@@ -368,6 +368,9 @@ internal val conversation = Built(
         conversation("Open-1.10", dm(mira, "@${mira.handle} · online").with(ConversationRow.Day("saturday", Cast.days[2]), *rows(message("side", mira, "19:58", text(Cast.Messages.otherSide)), message("care", ada, "20:02", text(Cast.Messages.takeCare))).toTypedArray()).copy(field = FieldState.Closed(FieldClosed.HasLeft(mira.name)))),
         conversation("Open-1.11", states.with(ConversationRow.Day("monday", Cast.days[1]), *rows(key, chest).toTypedArray()).copy(field = FieldState.Closed(FieldClosed.WaitsToBeLetIn))),
         conversation("Open-2.6", asked.field { copy(text = Cast.Messages.hereTheyAre, mostFiles = 10, files = listOf(readyPhoto.copy(step = UploadStep.Ready("2.1 MB")), FileCard.Upload("sunset", Cast.Files.sunset, PictureRef("sunset"), UploadStep.Ready("840 KB"), isCleaned = true))) }),
+        conversation("Open-3.1", states.copy(id = idOf("room-5"), place = general.copy(name = Cast.Channels.longName), field = FieldState.Open("", FieldPlace.Channel(Cast.Channels.longName)))
+            .with(*rows(message("sunset", lin, "20:21", text(Cast.Messages.bridgeAtSunset)), message("view", ada, "20:24", text(Cast.Messages.whatAView))).toTypedArray())),
+        conversation("Open-3.3", states.with(*rows(shields).toTypedArray()).copy(sheet = ConversationSheet.AskDelete("shields"))),
         lowConversation("Open-3.7", states.with(today, *rows(list, raid).toTypedArray()).field { copy(text = Cast.Messages.shields, reply = ReplyLine.To(bjorn.name, excerptOf(Cast.Messages.raidTonight))) }),
         lowConversation("Open-3.8", calls.copy(typing = null).with(today, ConversationRow.Message(list)).field { copy(text = Cast.Drafts.shieldsAndRope, editing = Editing.Open) }),
         conversation("Open-3.9", asked.field { copy(text = "${Cast.Messages.hereItIs}\n${Cast.Messages.routeForThursday}") }),

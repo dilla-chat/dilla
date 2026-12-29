@@ -263,23 +263,52 @@ class HeldMessageTest : OnPhone(conversation) {
         }
     }
 
-    /** A later one of the same thing has arrived, and this one would undo it. */
-    @Test fun whatIsOvertakenCanOnlyBeGivenUp() = page(of(failed("1", MessageActionKind.Edit).copy(text = "older", offers = ChangeOffer.Discard))) {
-        assertEquals(listOf("discard"), buttons())
-        assertEquals(listOf("Discard Edit"), actions().filter { "Edit" in it && it != "Edit" })
-    }
-    private fun buttons() = said().filter { it in listOf("retry", "copy the text", "discard") }
+    private fun buttons() = stops().filter { SemanticsActions.OnClick in it.config }.flatMap { it.speech() }.filter { it in listOf("retry", "copy the text", "copied", "discard") }
 
-    /** Whether it would undo something newer nobody knows after a new start. What was written is not lost all the same. */
+    /** Something newer stands there, or nobody knows after a new start. It cannot be tried again, but what was written is not lost. */
     @Test fun whatMayBeOvertakenCanBeCopied() {
-        val edit = failed("1", MessageActionKind.Edit).copy(text = "older", offers = ChangeOffer.CopyOrDiscard)
+        val edit = failed("1", MessageActionKind.Edit).copy(text = "older", offers = ChangeOffer.Discard)
         for (large in listOf(1f, 2f)) page(of(edit), large) {
             assertEquals(listOf("copy the text", "discard"), buttons())
             assertEquals(listOf("Edit · copy the text", "Discard Edit"), actions().filter { "Edit" in it && it != "Edit" })
             tap("copy the text")
             assertEquals(listOf<ConversationAction>(ConversationAction.Act("a", MessageAction.CopyChange("1"))), sent)
         }
+        // It says so for two seconds, and "discard" does not come under the finger meanwhile. A reader is told once, also after the action of the message.
+        for (large in listOf(1f, 2f)) page(of(edit, failed("2", MessageActionKind.Edit).copy(text = "newer", offers = ChangeOffer.Discard)), large) {
+            fun discards() = compose.onAllNodes(hasText("discard") and hasClickAction()).fetchSemanticsNodes().map { it.boundsInRoot }
+            fun told() = compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion)).fetchSemanticsNodes().count { node -> node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == "copied" } == true }
+            val before = discards()
+            assertEquals(0, told())
+            compose.onAllNodes(hasText("copy the text") and hasClickAction()).onFirst().performClick()
+            compose.waitForIdle()
+            assertEquals("the one that was pressed", listOf("copied", "discard", "copy the text", "discard"), buttons())
+            assertEquals(before to 1, discards() to told())
+            pass(1_800)
+            assertTrue("copied" in buttons())
+            pass(300)
+            assertTrue("${buttons()}", "copied" !in buttons())
+            // The other one a moment later: the same word is said again, so it has to go first.
+            later()
+            compose.onAllNodes(hasText("copy the text") and hasClickAction())[1].performClick()
+            compose.waitForIdle()
+            assertEquals("the first has been said", 0, told())
+            pass(200)
+            assertEquals("and now the second", 1, told())
+            pass(5_000)
+            assertEquals(0, told())
+            compose.runOnUiThread { compose.onNode(hasText("text of a", substring = true)).fetchSemanticsNode().config[SemanticsActions.CustomActions].last { it.label == "Edit · copy the text" }.action() }
+            compose.waitForIdle()
+            assertEquals(listOf("copy the text", "discard", "copied", "discard") to 1, buttons() to told())
+        }
         show({ ConversationScreen(of(edit)) { _, _ -> } }, 360, 640) { assertEquals("a small phone has room for it in one line", 1, part("Edit · not saved").layout().lineCount) }
+        // From the sheet of the message, which closes: only a reader is told.
+        page(with(row("a"), sheet = ConversationSheet.Actions("a", recent))) {
+            answer = { if (it is ConversationAction.Act) shown = shown.copy(sheet = null) }
+            compose.onNode(hasText("Copy text") and hasClickAction()).performClick()
+            pass(1_000)
+            assertEquals(1, stops().count { it.speech() == listOf("copied") })
+        }
         page(of(edit.copy(text = null))) { assertEquals("there is no text to copy", listOf("discard"), buttons()) }
     }
 
@@ -311,6 +340,15 @@ class HeldMessageTest : OnPhone(conversation) {
             ShadowSystemClock.advanceBy(Duration.ofMillis(300))
             first().performClick()
             assertEquals(listOf<ConversationAction>(ConversationAction.Act("a", MessageAction.DiscardChange("2"))), sent)
+        }
+        // The first one of a message, too: somebody may be about to tap what stands below it.
+        page(of()) {
+            change(of(delete))
+            tap("discard")
+            assertEquals(emptyList<ConversationAction>(), sent)
+            ShadowSystemClock.advanceBy(Duration.ofMillis(600))
+            tap("discard")
+            assertEquals(1, sent.size)
         }
         // One that nobody sees yet moves nothing.
         page(of(delete)) {
@@ -463,6 +501,18 @@ class HeldMessageTest : OnPhone(conversation) {
         }
     }
 
+    /** A title says what is asked, so it is never cut; what stands below it can still be reached. */
+    @Test fun theTitleOfASheetIsNeverCut() {
+        val file = "a-very-long-name-of-a-file-that-somebody-sends.mov"
+        val state = with(row("a"), sheet = ConversationSheet.TooLarge("video", file, "212 MB", "18 MB"))
+        show({ ConversationScreen(state) { _, _ -> } }, 360, 640, text = 2f) {
+            val title = parts().first { node -> SemanticsActions.GetTextLayoutResult in node.config && node.config.getOrNull(SemanticsProperties.Text)?.any { "212 MB" in it.text } == true }.layout()
+            assertTrue("${title.lineCount} lines", title.lineCount > 2 && !title.hasVisualOverflow)
+            assertEquals("lines of 42", 42f, (title.getLineTop(2) - title.getLineTop(1)) / title.layoutInput.density.density, 0.5f)
+            for (answer in listOf("Send a smaller version", "Don’t send it")) assertWhole(answer, compose.onNode(hasText(answer, substring = true) and hasClickAction()).performScrollTo().fetchSemanticsNode(), keyboard = false)
+        }
+    }
+
     /** A list that ends at a line between two rows looks as if that were all. */
     @Test fun nothingOfTheSheetIsBelowItsEdge() {
         page(with(row("a", "in. I bring the good shields").let { it.copy(actions = it.actions + MessageActionKind.Pin) }, sheet = ConversationSheet.Actions("a", recent))) {
@@ -478,7 +528,7 @@ class HeldMessageTest : OnPhone(conversation) {
     /** Where they do not all fit the last one in sight is cut in its middle, and what stands over them stays. */
     @Test fun aListThatGoesOnEndsWithinARow() {
         val state = with(row("a", "in. I bring the good shields").let { it.copy(actions = it.actions + MessageActionKind.Pin) }, sheet = ConversationSheet.Actions("a", recent))
-        for (height in listOf(560, 600, 640, 680, 720)) show({ ConversationScreen(state) { _, _ -> } }, 360, height, 2f) {
+        for (height in listOf(540, 560, 600, 640, 680)) show({ ConversationScreen(state) { _, _ -> } }, 360, height, 2f) {
             val cut = rowsOfTheSheet().filter { it.boundsInRoot.height > 0 && it.boundsInRoot.height < it.size.height - 1 }
             assertEquals("at $height", 1, cut.size)
             assertEquals("at $height: the middle", 0.5f, cut.single().run { boundsInRoot.height / size.height }, 0.03f)

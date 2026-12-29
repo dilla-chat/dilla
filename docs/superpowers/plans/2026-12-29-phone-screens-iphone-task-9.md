@@ -114,7 +114,7 @@ What this does not say: the emulator runs on a fast computer and paints without 
 - Each conversation has its own draft, by `ConversationState.id`.
 - `Closed` shows the reason in the place of the field. When it opens again the draft is there again, from the view-model.
 - With a sheet open the field keeps its text and takes no letters.
-- **A change that was not saved** leaves its text in the field, "Your change was not saved (E_…)." in the place of "Editing your message", and Send tries again. While it is saved nothing can be typed, sent or cancelled. The strip above the field is one element whose words change, and its changes are told.
+- **A change that was not saved** leaves its text in the field, "Your change was not saved (E_…)." in the place of "Editing your message", and Send sends it as a new edit, never as `retryChange`; see (f) 3. While it is saved nothing can be typed, sent or cancelled. The strip above the field is one element whose words change, and its changes are told.
 
 ### What it looks like
 - From the top: names to pick from, the strip of the reply or of the edit, the files, the preview that is fetched, the count of characters, slow mode, the field. The names lie above the call bar, over nothing.
@@ -137,6 +137,7 @@ What this does not say: the emulator runs on a fast computer and paints without 
 - **It takes the actions one after the other, each before `onAction` returns, on the main thread,** and `text` is then what the last one said. So a page that is made anew finds in the state all that the one before had.
 - **An action for a conversation that is not shown any more is taken all the same,** by the draft of that conversation. A quick last letter comes after the next page is open.
 - **What is stored for a conversation is always one text, written in one write:** what waits in `returned`, oldest first, then the draft, with an empty line between. While a message is changed the draft is the one that was put aside. It is written with a short delay, and at once when the app is put aside (`flush`). An entry never leaves in a write of its own.
+- **What `send` does while a message is changed, and what becomes of its failed edits, stands in (f) 3.** What the row of a failed edit offers stands in (f) 2.
 - **`send` of a new message goes through the engine's `hold`,** which keeps the text until it is in the outbox and takes the draft away in the same write. A delayed write from before it is dropped, or the sent text would be the draft again.
 - **When a conversation is opened, all that is stored is `text`, and `returned` is empty.**
 - `writing` and the numbers in `returned` only go up **as long as the page lives**, also under another page. Numbers that begin again would never be taken. The numbers in `returned` go in the order in which the messages were written. An entry leaves `returned` when an action comes whose `returned` is as high.
@@ -190,6 +191,7 @@ What this does not say: the emulator runs on a fast computer and paints without 
 - Over the sheet's emoji stands who wrote it and how it begins. What is hidden in it, or is from somebody blocked, is not in that line.
 - **Every list of actions is as high as what it holds,** and scrolls where that is more than there is room for; see (f) 5. "Delete" is always in sight, or it is seen that the list goes on.
 - A message that is not sent offers "Copy text", "Retry" (if it failed) and "Discard". Whoever may not write or react has "Copy text", "Mark unread" and "Report this message", and no row of emoji. The page shows what `actions` holds, in its order.
+- **After "Copy text", from the sheet or a reader's action, "copied" is said once.** Nothing is drawn: the sheet closes.
 - "Delete" in the sheet asks first (`askDelete`), and only the button of the question is `delete(id)`.
 - **Who reacted:** what was held stands first, then the others by how many they are. The page changes between them by itself. If the one that is looked at is taken back, the first is shown.
   - "Mira, Björn and you reacted with 👍", this person last. "Mira, Björn and Ada reacted" is for three in all: of more, two are named and the others counted as "2 others", where all are known. Where not all are known, see (f) 4.
@@ -215,7 +217,7 @@ What this does not say: the emulator runs on a fast computer and paints without 
 
 ## (e) The design's answers of 29 December
 
-The numbers are those of `Open-T`, which has the words and what a reader hears. This part holds what the page and the view-model do. Points 3, 4 and 10 come with the screens they belong to. Of point 6, 6a (the title of a conversation at the largest text: one line, shortened, in a header 64 high without a second line; a reader has the full name) and 6c (the title of a sheet wraps and is never shortened) belong to this page and come with part (c2); 6b (the name of a server) belongs to Home and comes after Task 9.
+The numbers are those of `Open-T`, which has the words and what a reader hears. This part holds what the page and the view-model do. Points 3, 4 and 10 come with the screens they belong to. Of point 6, 6a (the title of a conversation at the largest text: one line, shortened, in a header 64 high without a second line; a reader has the full name) and 6c (the title of a sheet wraps and is never shortened) belong to this page and stand at the end of this part; 6b (the name of a server) belongs to Home and comes after Task 9.
 
 ### 1 Who is typing
 - One line, and never more: `typing-line-height` (22), or where that is higher one line of the text at this size and the space below it. Where a name is too long for the line, the name is shortened and "is typing…" stays whole; a reader has the sentence as one stop. It stands between the list and what is over the field, with and without messages, fades in and out in 120 ms, and is not announced.
@@ -245,7 +247,7 @@ The numbers are those of `Open-T`, which has the words and what a reader hears. 
 - **What gives way, first to last:** the header, the typing line, the conversation down to one line, the names to pick from down to one, the files down to their count, the call bar down to one line of 28 (`call-bar-one-line-height`). What stands over the field besides these scrolls. **Never gone:** the call bar, the strip of the reply or the change, one line of text, and Send. `Open-T` begins with the tabs; this page has none.
 - **How that is reckoned:** first look whether all of them fit in their least form together with the header and the typing line, as `48-1.1` draws on 360 x 640. If not, the header goes, and if that is not enough the typing line too. The room that is left over the least forms is then given back: first to the field, up to its lines, then to the call bar, the files, the names, and last the conversation. A field of several lines shrinks to one line before anything of the least forms goes.
 - The call bar as one line of 28 is the step after the one line at the height of a touch target that a low window has, see (a). It stands at the top, under the status bar: "Voice connected · Lounge", or in a call that is no room "Voice connected · Mira", and at its end "microphone on" or "muted"; while it comes back "Rejoining Lounge…". It is one stop and no button: 28 is too low for a finger.
-- Where the conversation has less than one and a half touch targets, whatever took the height (a low window or the keyboard), **whoever is at the newest message** has the newest messages there with one line each: the name and how it begins. **Whoever has gone up keeps the list and their place in it,** however little of it is seen, and so does a list that moves or has a finger on it. Hidden texts, and people who are blocked, are as in every other excerpt. Nothing can be tapped on these lines. One that is not whole is left out, and if there is room for none there is none. In the catalogue this is so for `48-1.1` on 360 x 640 at both text sizes, although the board draws a row there, and on 412 x 915 at the largest text; and on 360 x 640 at the largest text for `DM:start=photo` (two lines), `E-2.1` and `Open-2.6`. Heights on the iPhone differ, so there it may be other pages.
+- Where the conversation has less than one and a half touch targets, whatever took the height (a low window or the keyboard), **whoever is at the newest message** has the newest messages there with one line each: the name and how it begins. **Whoever has gone up keeps the list and their place in it,** however little of it is seen, and so does a list that moves or has a finger on it. Hidden texts, and people who are blocked, are as in every other excerpt. Nothing can be tapped on these lines. One that is not whole is left out, and if there is room for none there is none. In the catalogue this is so for `48-1.1` on 360 x 640 at both text sizes, although the board draws a row there, and on 412 x 915 at the largest text; and on 360 x 640 at the largest text for `E-2.1` and `Open-2.6`. Heights on the iPhone differ, so there it may be other pages.
 
 ### 9 Enter on a connected keyboard
 - **Enter sends only if the key comes from a real keyboard.** Android: the event's device is there, is not virtual and has an alphabetic keyboard, and the event has no flag of a soft keyboard. So a barcode reader or a remote control does not send, unless it says of itself that it is such a keyboard. iPhone: a `UIKeyCommand` or `pressesBegan`, never `\n` in the text. The Enter of the number block counts. In doubt it is a new line.
@@ -270,6 +272,13 @@ The numbers are those of `Open-T`, which has the words and what a reader hears. 
 | How many files a message takes | yes (`MAX_ATTACHMENTS`) | |
 | What failed | yes | |
 
+### 6a and 6c Titles at the largest text
+`Open-3.1` and `Open-3.3`.
+- **From text factor 1.5 on, the header of a conversation has the title alone:** one line of 30 on 38, ended by "…" where it is too long, in a header 64 high. What stood below it (the server and its members, `@name` and presence, how many people) is not drawn. A reader has it as before: the whole name, then that, in one stop.
+- The board draws only the button for the channel's info. The one for the threads stays beside it here, as nothing else leads to them.
+- A second line that is a sentence, as in "New message", stays with large letters too, and wraps.
+- **The title of a sheet wraps and is never shortened,** at any text size: 34 on 42 at the largest. If the sheet gets too high for it, its content scrolls, and the buttons with it.
+
 ## (f) The design's second answers of 29 December (`Open2-1`)
 
 `Open2-1.2` (the viewer) comes with (c2), and `Open2-1.11` (the sentence about signing in again) with Home's other answers after this task.
@@ -285,20 +294,23 @@ The numbers are those of `Open-T`, which has the words and what a reader hears. 
 - **A row that is tried again keeps its place and its height,** says "saving…" at once and has no buttons, neither for a finger nor for a reader.
 - Under a failed "Edit" stands `text` in quotes, two lines and then shortened, also while it is tried again. Not while it is on its way for the first time. Without `text` there is no such line.
 - **Nothing newer is ever overwritten by one tap.** What a row offers once it has failed is `offers`:
-  - `retry`: "retry" and "discard". For an edit only while the message reads as it did when the failure was first seen. The view-model remembers that text.
-  - `discard`: only "discard". The message reads differently now.
-  - `copyOrDiscard`: "copy the text", if there is a `text`, and "discard". The app cannot know, as after a new start, until the engine says it. Copying leaves the change where it is. For a reader the action is "Edit · copy the text".
+  - `retry`: "retry" and "discard". For an edit only while the message reads as it did **when that edit was sent**: the view-model remembers that text then, not when it sees the failure, as something newer may have come before it. A removal, a reaction and a pin always offer it, also those from before the start.
+  - `discard`: "copy the text" and "discard"; **without a `text` only "discard".** The message does not read as it did then, be it by somebody's other device or by an earlier edit of one's own that arrived later, or the app cannot know, as after a new start, until the engine says it. Copying leaves the change where it is. For a reader the action is "Edit · copy the text". **Once it is copied the button reads "copied" for two seconds, as wide as before, and "copied" is said once,** also after the action of the message: older phones show nothing of their own.
   - `nothing`: no buttons and no actions. The field is open with that message, and there it is decided.
-- **The buttons of all rows take no tap** for one second after a tap on one of them, and for half a second after a row has come or gone, also by itself and also if nobody has tapped before. Rows that are there from the start wait for nobody, and a change that is not shown yet counts for nothing.
-- **A deleted message has no rows.** The view-model discards its failed changes with it.
-- For a reader: the message's stop ends with "1 change not saved" or "2 changes not saved"; those on their way are not counted and not told. Each row is a stop, and "Retry Delete" and "Discard Delete" are actions of the message too, for the first four that failed. What fails is told once, as in (e) 2.
+- **The buttons of all rows take no tap** for one second after a tap on one of them, and for half a second after a row has come or gone, also by itself and also if nobody has tapped before. The first row that comes to a message counts too, also one that comes already failed. Rows that are there from the start wait for nobody, and a change that is not shown yet counts for nothing.
+- **A deleted message has no rows.** The view-model discards its failed changes with it, but not where the removal could not be checked (`E_REMOVAL_UNVERIFIED`): such a message is only hidden, and so are its changes.
+- For a reader: the message's stop ends with "1 change not saved" or "2 changes not saved"; those on their way are not counted and not told. Each row is a stop, and "Retry Delete" and "Discard Delete" are actions of the message too, for the first four that failed. What fails is told once, as in (e) 2. **The same words twice within the five seconds in which they stand there** ("copied" for one edit and then for another) are said twice: they are taken away for a moment first.
 - A message that was not sent has its own row and none of these.
 
 ### 3 Leaving a change
 - "Throw your change away?", "The message stays as it was.", "Throw away" as the red button and "Keep editing" below it. Pulling the sheet down, a tap beside it and the way back all keep the change.
 - **The view-model asks** (`askThrowAway(writing)`): on `back`, on `cancel` (the cross and Escape) and on anything that opens another place, and only if the text differs from what the field began with. Not from the message: the two write a mention in different ways. Leaving the app asks nothing.
 - **`throwChangeAway(writing)`** also discards the failed edit that the field stood for, and then goes where the person wanted to go.
-- **"Send tries again" is a new edit** with what stands in the field, never `retryChange`. Once it is in the outbox, every failed edit of that message is discarded, in that order: so the words are always in one of the two.
+- **Send after a failure is a new edit** with what stands in the field, never `retryChange`. So that the words are always in one place at least:
+  1. Before it sends, the view-model notes the ids of the failed edits of that message.
+  2. Once the engine's `edit` has answered `Ok`, the new one is in the outbox, and exactly the noted ones are discarded. It may have failed itself by then, and is not among them.
+  3. If `edit` answers with an error, nothing is discarded and `editing` is `failed`.
+- **An edit has arrived when its entry is gone and the message has changed.** If the entry is gone and the message has not, the field stays open with its words. An entry that the view-model discarded itself says nothing.
 - **Leaving while the edit is saved** (`editing` is `saving`) asks nothing. It goes on, and if it fails its row says so.
 - The sheet stands while `editing` is `open` or `failed` with that number. If the message is deleted meanwhile, it goes, and the draft that came back is not touched.
 
@@ -317,5 +329,5 @@ The numbers are those of `Open-T`, which has the words and what a reader hears. 
 |---|---|---|
 | Several changes of one message | yes, one entry each, and a newer one replaces none (`PendingAction`) | |
 | Which reaction, and the text of an edit | not in `PendingAction` | on the list for the desktop's next release. Until then the view-model fills in `emoji` and `text` from what it sent itself since the start; else they are null. `text` is in the form of the field (`@mira`), and the outbox has another one |
-| That a later change of the same thing has arrived | not said | on the same list. Until then `retry` only for what failed since the start, by the text that the view-model remembers, and `copyOrDiscard` for the edits before that |
+| That a later change of the same thing has arrived | not said | on the same list. Until then an edit that was sent since the start offers `retry` by the text that the view-model remembers, and one from before the start `discard`. The other kinds always offer `retry` |
 | Who reacted | up to three names and the number | everybody |

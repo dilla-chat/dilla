@@ -3835,6 +3835,30 @@ object Catalogue {
             actions = mapOf(
                 "Mira, 20:12 · send me the map when you’re home?" to listOf("Message actions", "React", "Reply", "Reply in thread", "Copy text", "Mark unread", "Report this message", "Block Mira"),
             )),
+        CatalogueEntry("Open-3.1", "6a the title of a conversation at the largest text · 30 / 38, one line, shortened; the header is 64 high", Family.Conversation, listOf(Look.Normal, Look.Large, Look.Small), listOf(
+            "Back to Midgard Crew",
+            "screenshots-and-clips-from-saturday · Midgard Crew · 5 members",
+            "Threads",
+            "Channel info and members",
+            "Lin, 20:21 · the bridge at sunset",
+            "Ada, 20:24 · you · what a view",
+            "Attach a photo or file",
+            "Message #screenshots-and-clips-from-saturday",
+            "Send",
+        ),
+            actions = mapOf(
+                "Lin, 20:21 · the bridge at sunset" to listOf("Message actions", "React", "Reply", "Reply in thread", "Copy text", "Mark unread", "Report this message", "Block Lin"),
+                "Ada, 20:24 · you · what a view" to listOf("Message actions", "React", "Reply", "Reply in thread", "Copy text", "Mark unread", "Edit", "Delete"),
+            )),
+        CatalogueEntry("Open-3.3", "6c a sheet’s title at the largest text · 34 / 42, it wraps and is never shortened; the sheet grows, then scrolls", Family.Conversation, listOf(Look.Normal, Look.Large, Look.Small), listOf(
+            "Delete this message?",
+            "It is removed for everyone in this conversation, with its reactions and files. Copies someone already saved stay with them. This cannot be undone.",
+            "Delete",
+            "Cancel",
+        ),
+            actions = mapOf(
+                "Delete this message?" to listOf("Close"),
+            )),
         CatalogueEntry("Open-3.7", "8a on its side with the keyboard open, replying · the header went first; the conversation, the reply strip, one line of text and Send stay", Family.Conversation, listOf(Look.Normal, Look.Large, Look.Small), listOf(
             "Mira · packing list: rope, torches, snacks for Björn",
             "Björn · raid tonight at 20:00? last time the bridge troll took everything we had",

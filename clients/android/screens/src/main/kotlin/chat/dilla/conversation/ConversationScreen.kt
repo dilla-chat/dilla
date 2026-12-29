@@ -18,11 +18,13 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -53,6 +55,7 @@ import chat.dilla.components.EmojiPicker
 import chat.dilla.components.EmptyPage
 import chat.dilla.components.FieldItself
 import chat.dilla.components.HeaderAction
+import chat.dilla.components.LocalCopied
 import chat.dilla.components.MessageSheet
 import chat.dilla.components.PhoneHeader
 import chat.dilla.components.Question
@@ -105,13 +108,24 @@ private fun Page(state: ConversationState, send: (ConversationAction) -> Unit) {
     val sheet = state.sheet?.takeIf { it.stands(state) }
     // Whoever answers or changes a message writes next. What a draft held before, or what becomes of it, is no reason to open the keyboard.
     var writesNext by remember { mutableStateOf(false) }
+    // Older phones show nothing of their own when something was copied.
+    var copied by remember { mutableStateOf<String?>(null) }
+    var copies by remember { mutableIntStateOf(0) }
+    if (copied != null) LaunchedEffect(copies) { delay(COPIED); copied = null }
     val act = remember(send) { { action: ConversationAction ->
+        when (val done = (action as? ConversationAction.Act)?.action) {
+            is MessageAction.CopyChange -> { copied = done.id; copies++ }
+            is MessageAction.Do -> if (done.kind == MessageActionKind.CopyText) copies++
+            else -> Unit
+        }
         if (action is ConversationAction.Act && action.action.let { it is MessageAction.Do && (it.kind == MessageActionKind.Reply || it.kind == MessageActionKind.Edit) }) writesNext = true
         send(action)
     } }
     if (writesNext) LaunchedEffect(Unit) { delay(ANSWERED_WITHIN); writesNext = false }
-    SheetOver(sheet?.let { { Sheet(it, state, act) } }) { Conversation(state, writesNext && sheet == null, { writesNext = false }, act) }
+    SheetOver(sheet?.let { { Sheet(it, state, act) } }) { CompositionLocalProvider(LocalCopied provides copied) { Conversation(state, writesNext && sheet == null, { writesNext = false }, copies, act) } }
 }
+/** So long the button says it, in milliseconds. */
+private const val COPIED = 2000L
 
 /** The app shows what a tap has brought long before that, in milliseconds. */
 private const val ANSWERED_WITHIN = 1000L
@@ -127,9 +141,9 @@ private fun ConversationSheet.stands(state: ConversationState): Boolean = when (
     is ConversationSheet.Attach, is ConversationSheet.TooLarge -> true
 }
 
-/** [writesNext]: the field is to have the cursor, once it holds the answer or the change; [onWrites] is told. */
+/** [writesNext]: the field is to have the cursor, once it holds the answer or the change; [onWrites] is told. [copies]: how often a text was copied. */
 @Composable
-private fun Conversation(state: ConversationState, writesNext: Boolean, onWrites: () -> Unit, send: (ConversationAction) -> Unit) {
+private fun Conversation(state: ConversationState, writesNext: Boolean, onWrites: () -> Unit, copies: Int, send: (ConversationAction) -> Unit) {
     Column(Modifier.fillMaxSize().background(Colors.ground).windowInsetsPadding(WindowInsets.safeDrawing)) {
         if (state.connection != null) ConnectionLineView(state.connection)
         val isShort = isShort()
@@ -142,7 +156,7 @@ private fun Conversation(state: ConversationState, writesNext: Boolean, onWrites
             writing?.focus?.requestFocus()
             onWrites()
         }
-        HeardHere(state, suggestions.size)
+        HeardHere(state, suggestions.size, copies)
         val hold = remember { Hold() }
         val rows = (state.content as? Content.Rows)?.rows.orEmpty()
         Shared(
@@ -172,13 +186,14 @@ private fun isShort(): Boolean {
 
 /** What a reader is told as it comes. It stands beside the page, so that it lives through all that the page shows, and each beside the other: a reader does not find what is covered. */
 @Composable
-private fun HeardHere(state: ConversationState, offered: Int) = Row {
+private fun HeardHere(state: ConversationState, offered: Int, copies: Int) = Row {
     // Told once for each list, and not again as it gets shorter.
     val first = remember(offered == 0) { offered }
     Heard(offered == 0, if (first > 0) Words.eNToPickFrom(first) else null)
     HeardMessages(state.content)
     HeardFailures(state.content)
     HeardFiles(state.field)
+    Heard(copies, if (copies > 0) Words.d2ChangeRowCopied() else null)
     val loading = state.content as? Content.Loading
     HeardAsItComes(loading?.slow == false, Words.shellLogLoading(), atFirst = true)
     // Whoever hears the page has no other way to know that it goes on.

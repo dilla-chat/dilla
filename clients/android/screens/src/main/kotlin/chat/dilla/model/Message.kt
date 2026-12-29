@@ -155,12 +155,10 @@ data class Change(val id: String, val what: MessageActionKind, val step: ChangeS
 enum class ChangeStep { Saving, Failed }
 /** Nothing newer is ever overwritten by one tap. */
 enum class ChangeOffer {
-    /** To try it again or to give it up. An edit only while the message reads as it did when the edit was seen to fail. */
+    /** To try it again or to give it up. An edit only while the message reads as it did when that edit was sent. */
     Retry,
-    /** Only to give it up: something newer stands there, which it would undo. */
+    /** To give it up, and to copy its text if there is one: something else stands there now, which it would undo, or nobody knows, as after a new start of the app. */
     Discard,
-    /** Nobody knows whether something newer stands there, as after a new start of the app. It can be given up, and its text copied. */
-    CopyOrDiscard,
     /** Nothing: the field is open with that message, and there it is decided. */
     Nothing,
 }

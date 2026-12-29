@@ -149,6 +149,7 @@ public enum Cast {
     public static let foundTheStain = "found it. the stain is the lake"
     public static let turnLeft = "so we turn left at the stain"
     public static let bridgeAtSunset = "the bridge at sunset"
+    public static let whatAView = "what a view"
     public static let raidQuestion = "raid tonight at 20:00?"
     public static let tookEverything = "last time the troll took everything"
     public static let shortList = "packing list: rope, torches"

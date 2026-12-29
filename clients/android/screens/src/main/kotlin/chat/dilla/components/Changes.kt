@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -60,20 +61,21 @@ internal fun Emoji.written(spoken: Boolean = false): String = when (this) {
 /** What its row offers once it has failed, in this order. */
 internal fun Change.actions(): List<MessageAction> = when (offers) {
     ChangeOffer.Retry -> listOf(MessageAction.RetryChange(id), MessageAction.DiscardChange(id))
-    ChangeOffer.Discard -> listOf(MessageAction.DiscardChange(id))
-    ChangeOffer.CopyOrDiscard -> listOfNotNull(if (text != null) MessageAction.CopyChange(id) else null, MessageAction.DiscardChange(id))
+    ChangeOffer.Discard -> listOfNotNull(if (text != null) MessageAction.CopyChange(id) else null, MessageAction.DiscardChange(id))
     ChangeOffer.Nothing -> emptyList()
 }
 
 /** Under a message: each of its [changes] that is on its way or did not arrive, in a row of its own. They keep their order, and one that is tried again its place. */
 @Composable
 internal fun Changes(changes: List<Change>, onAction: (MessageAction) -> Unit) {
-    if (changes.isEmpty()) return
+    // What comes to a message that had none moves what stands below it.
+    val hadNone = remember { booleanArrayOf(false) }
+    if (changes.isEmpty()) { hadNone[0] = true; return }
     // Those that have been in sight. They stay so, also when the row of the message was scrolled away.
     var seen by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     val shown = changes.filter { it.step == ChangeStep.Failed || it.id in seen }
     // One guard for all of them: as a row comes or goes, another one stands under the finger.
-    val once = rememberOnceRead(shown.map { it.id }, onAction)
+    val once = rememberOnceRead(shown.map { it.id }, hadNone[0], onAction)
     Column(Modifier.padding(top = Sizes.textGapSmall)) { for (change in changes) key(change.id) { ChangeRow(change, change in shown, once) { if (change.id !in seen) seen = ArrayList(seen + change.id) } } }
 }
 
@@ -102,7 +104,12 @@ private fun ChangeRow(change: Change, isShown: Boolean, once: (MessageAction) ->
         if (failed || hasFailed.value) Row(if (failed) Modifier else Modifier.clearAndSetSemantics {}.keepsPlace()) {
             for (action in change.actions()) when (action) {
                 is MessageAction.DiscardChange -> WordButton(Words.shellMessageDiscard(), { once(action) }, type = type, color = Colors.textStrong)
-                is MessageAction.CopyChange -> WordButton(Words.d2ChangeRowCopyTheText(), { once(action) }, type = type)
+                is MessageAction.CopyChange -> Box(contentAlignment = Alignment.Center) {
+                    // As wide as before: "discard" must not come under the finger.
+                    val isCopied = LocalCopied.current == change.id
+                    if (isCopied) Box(Modifier.clearAndSetSemantics {}.keepsPlace()) { WordButton(Words.d2ChangeRowCopyTheText(), {}, type = type) }
+                    WordButton(if (isCopied) Words.d2ChangeRowCopied() else Words.d2ChangeRowCopyTheText(), { once(action) }, type = type)
+                }
                 else -> WordButton(Words.shellMessageRetry(), { once(action) }, type = type)
             }
         }
@@ -116,6 +123,9 @@ private fun ChangeRow(change: Change, isShown: Boolean, once: (MessageAction) ->
     }
 }
 
+/** The change whose text was copied a moment ago. */
+internal val LocalCopied = compositionLocalOf<String?> { null }
+
 /** It takes its room, and is neither drawn nor pressed. */
 private fun Modifier.keepsPlace(): Modifier = layout { measurable, room -> measurable.measure(room).let { layout(it.width, it.height) {} } }
 /** Into the empty lower edge of the row above. */
@@ -127,14 +137,14 @@ private fun Modifier.lifted(): Modifier = layout { measurable, room ->
 
 /**
  * Once something is settled, by a tap or by itself, the next one stands in its place and may look the same. So after a tap, and after [what] is there has changed, the
- * buttons take none for so long that whoever taps has seen which one it is. What is there at first has moved nothing, and waits for nobody.
+ * buttons take none for so long that whoever taps has seen which one it is. What is there at first has moved nothing, and waits for nobody, unless it [isNew].
  */
 @Composable
-internal fun rememberOnceRead(what: Any?, onAction: (MessageAction) -> Unit): (MessageAction) -> Unit {
+internal fun rememberOnceRead(what: Any?, isNew: Boolean = false, onAction: (MessageAction) -> Unit): (MessageAction) -> Unit {
     val act by rememberUpdatedState(onAction)
     val pressed = remember { mutableStateOf<Long?>(null) }
     val isFirst = remember { booleanArrayOf(true) }
-    val began = remember(what) { if (isFirst[0]) null.also { isFirst[0] = false } else SystemClock.uptimeMillis() }
+    val began = remember(what) { if (isFirst[0] && !isNew) null.also { isFirst[0] = false } else SystemClock.uptimeMillis() }
     return { action ->
         val now = SystemClock.uptimeMillis()
         val last = pressed.value

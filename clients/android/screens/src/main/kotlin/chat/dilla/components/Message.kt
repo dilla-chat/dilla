@@ -269,7 +269,7 @@ private fun Written(message: MessageRow, spans: List<Span>?, parts: List<Part>?,
 
 /** What a reader hears at this place of the text, and nobody sees: it is drawn elsewhere, or not at all. */
 @Composable
-private fun BoxScope.Said(parts: List<String>) {
+internal fun BoxScope.Said(parts: List<String>) {
     if (parts.isNotEmpty()) Box(Modifier.matchParentSize().semantics { text = AnnotatedString(plain(parts.joinToString(" · "))) })
 }
 
@@ -348,7 +348,7 @@ private fun Quiet(text: String) =
 /** The message did not go. */
 @Composable
 private fun Failed(what: String, retry: MessageAction?, discard: MessageAction?, onAction: (MessageAction) -> Unit) = FlowRow(Modifier.overlapping(Sizes.fieldPadding), itemVerticalAlignment = Alignment.CenterVertically) {
-    val once = rememberOnceRead(retry ?: discard, onAction)
+    val once = rememberOnceRead(retry ?: discard, onAction = onAction)
     val type = Type.`interface`
     DillaText(what, type, Modifier.unspoken(), Colors.danger)
     if (retry != null) WordButton(Words.shellMessageRetry(), { once(retry) }, type = type)

@@ -98,8 +98,8 @@ sealed interface ConversationSheet {
     /** Everybody who reacted to the message [id], at one [emoji] or at the first. */
     data class WhoReacted(val id: String, val emoji: Emoji?) : ConversationSheet { override fun toString() = printed(emoji, id = id) }
     /**
-     * Whether a change is to be thrown away. The app asks where somebody goes back, gives the change up or opens another place, and only if the text differs from the
-     * message. [writing]: which text of the field it is; it goes when that is over.
+     * Whether a change is to be thrown away. The app asks where somebody goes back, gives the change up or opens another place, and only if the text differs from
+     * what the field began with. [writing]: which text of the field it is; it goes when that is over.
      */
     data class AskThrowAway(val writing: Int) : ConversationSheet
     /** Not [cameraIsOpen]: the person has refused it. */
