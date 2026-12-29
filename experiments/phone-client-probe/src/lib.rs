@@ -6,6 +6,8 @@
 #[cfg(feature = "wide")]
 mod wide;
 
+pub mod ledger;
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
