@@ -122,6 +122,7 @@ struct ProblemLine: View {
     .frame(maxWidth: .infinity, alignment: .leading)
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(Text(said: parts[0])).accessibilityValue(Text(said: parts.dropFirst().joined(separator: " ")))
+    .accessibilityAddTraits(.isStaticText)
     .announced(parts.joined(separator: " "), turn: turn)
   }
 }

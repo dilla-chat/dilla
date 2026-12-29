@@ -489,6 +489,13 @@ private let largest = 3.1
     #expect(groups.allSatisfy { $0.count == 4 })
   }
 
+  /// Else a reader takes it for something to press.
+  @Test(arguments: ["A-2.1", "SI-4.1", "B-1.1"]) func aProblemIsText(id: String) async throws {
+    let page = try await Hosted.open(id), wrong = [Words.signinErrorLoginFailed(), Words.signinErrorKeyLength(), Words.signinErrorWrongKey()]
+    let line = try #require(page.stops.first { stop in wrong.contains { stop.spoken.hasPrefix($0) } }, "\(page.spoken)")
+    #expect(line.element.accessibilityTraits.contains(.staticText))
+  }
+
   @Test func aWrongGroupIsMarkedInWordsToo() async throws {
     let one = await key(Cast.Secrets.recoveryKey, .wrongKey(wrongGroups: [4])).spoken
     #expect(one.contains("\(Words.signinErrorWrongKey()) · Look at group 4."), "\(one)")

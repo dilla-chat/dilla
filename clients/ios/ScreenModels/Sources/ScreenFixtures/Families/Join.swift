@@ -156,7 +156,7 @@ extension Fixtures {
   private static let starts: [Fixture] = [
     Fixture("Start:state=noaccount", StartState(address: Cast.midgard.host, unfinished: .noAccount), next: typing),
     Fixture("Start:state=unknown", StartState(address: Cast.midgard.host, unfinished: .unknown(instance: instance, asking: false)), next: typing),
-    Fixture("Start:state=forget", StartState(address: Cast.midgard.host, unfinished: .unknown(instance: instance, forgetting: true)), next: typing),
+    Fixture("Start:state=forget", StartState(address: Cast.midgard.host, unfinished: .unknown(instance: instance, forgetting: true)), sends: StartAction.self), // a pull does not close it: the sweep would go on behind it
     Fixture("SignIn:state=mayexist", SignInState(instance: Cast.midgard.host, name: Cast.mira.handle, password: Secret(Cast.Secrets.password), problem: .accountMayExist, accountMayExist: true), next: typing),
     Fixture("Start:state=unknowninvite", StartState(invite: Secret(Cast.Invites.raid), address: Cast.midgard.host, unfinished: .unknown(instance: instance, asking: false), inviteHost: instance), next: typing),
   ]
