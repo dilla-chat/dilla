@@ -114,7 +114,7 @@ What this does not say: the emulator runs on a fast computer and paints without 
 - Each conversation has its own draft, by `ConversationState.id`.
 - `Closed` shows the reason in the place of the field. When it opens again the draft is there again, from the view-model.
 - With a sheet open the field keeps its text and takes no letters.
-- **A change that was not saved** leaves its text in the field, "Your change was not saved (E_…)." in the place of "Editing your message", and Send tries again. While it is saved nothing can be typed, sent or cancelled. The strip above the field is one element whose words change, and its changes are told.
+- **A change that was not saved** leaves its text in the field, "Your change was not saved (E_…)." in the place of "Editing your message", and Send sends it as a new edit, never as `retryChange`; see (f) 3. While it is saved nothing can be typed, sent or cancelled. The strip above the field is one element whose words change, and its changes are told.
 
 ### What it looks like
 - From the top: names to pick from, the strip of the reply or of the edit, the files, the preview that is fetched, the count of characters, slow mode, the field. The names lie above the call bar, over nothing.
@@ -137,6 +137,7 @@ What this does not say: the emulator runs on a fast computer and paints without 
 - **It takes the actions one after the other, each before `onAction` returns, on the main thread,** and `text` is then what the last one said. So a page that is made anew finds in the state all that the one before had.
 - **An action for a conversation that is not shown any more is taken all the same,** by the draft of that conversation. A quick last letter comes after the next page is open.
 - **What is stored for a conversation is always one text, written in one write:** what waits in `returned`, oldest first, then the draft, with an empty line between. While a message is changed the draft is the one that was put aside. It is written with a short delay, and at once when the app is put aside (`flush`). An entry never leaves in a write of its own.
+- **What `send` does while a message is changed, and what becomes of its failed edits, stands in (f) 3.** What the row of a failed edit offers stands in (f) 2.
 - **`send` of a new message goes through the engine's `hold`,** which keeps the text until it is in the outbox and takes the draft away in the same write. A delayed write from before it is dropped, or the sent text would be the draft again.
 - **When a conversation is opened, all that is stored is `text`, and `returned` is empty.**
 - `writing` and the numbers in `returned` only go up **as long as the page lives**, also under another page. Numbers that begin again would never be taken. The numbers in `returned` go in the order in which the messages were written. An entry leaves `returned` when an action comes whose `returned` is as high.
@@ -292,12 +293,12 @@ The numbers are those of `Open-T`, which has the words and what a reader hears. 
 - **A row that is tried again keeps its place and its height,** says "saving…" at once and has no buttons, neither for a finger nor for a reader.
 - Under a failed "Edit" stands `text` in quotes, two lines and then shortened, also while it is tried again. Not while it is on its way for the first time. Without `text` there is no such line.
 - **Nothing newer is ever overwritten by one tap.** What a row offers once it has failed is `offers`:
-  - `retry`: "retry" and "discard". For an edit only while the message reads as it did when the failure was first seen. The view-model remembers that text.
+  - `retry`: "retry" and "discard". For an edit only while the message reads as it did **when that edit was sent**: the view-model remembers that text then, not when it sees the failure, as something newer may have come before it. A removal, a reaction and a pin always offer it, also those from before the start.
   - `discard`: only "discard". The message reads differently now.
-  - `copyOrDiscard`: "copy the text", if there is a `text`, and "discard". The app cannot know, as after a new start, until the engine says it. Copying leaves the change where it is. For a reader the action is "Edit · copy the text".
+  - `copyOrDiscard`: "copy the text", if there is a `text`, and "discard". For an edit of which the app cannot know, as after a new start, until the engine says it. Copying leaves the change where it is. For a reader the action is "Edit · copy the text". **Once it is copied the button reads "copied" for two seconds, as wide as before, and "copied" is said once,** also after the action of the message: older phones show nothing of their own.
   - `nothing`: no buttons and no actions. The field is open with that message, and there it is decided.
-- **The buttons of all rows take no tap** for one second after a tap on one of them, and for half a second after a row has come or gone, also by itself and also if nobody has tapped before. Rows that are there from the start wait for nobody, and a change that is not shown yet counts for nothing.
-- **A deleted message has no rows.** The view-model discards its failed changes with it.
+- **The buttons of all rows take no tap** for one second after a tap on one of them, and for half a second after a row has come or gone, also by itself and also if nobody has tapped before. The first row that comes to a message counts too, also one that comes already failed. Rows that are there from the start wait for nobody, and a change that is not shown yet counts for nothing.
+- **A deleted message has no rows.** The view-model discards its failed changes with it, but not where the removal could not be checked (`E_REMOVAL_UNVERIFIED`): such a message is only hidden, and so are its changes.
 - For a reader: the message's stop ends with "1 change not saved" or "2 changes not saved"; those on their way are not counted and not told. Each row is a stop, and "Retry Delete" and "Discard Delete" are actions of the message too, for the first four that failed. What fails is told once, as in (e) 2.
 - A message that was not sent has its own row and none of these.
 
@@ -305,7 +306,11 @@ The numbers are those of `Open-T`, which has the words and what a reader hears. 
 - "Throw your change away?", "The message stays as it was.", "Throw away" as the red button and "Keep editing" below it. Pulling the sheet down, a tap beside it and the way back all keep the change.
 - **The view-model asks** (`askThrowAway(writing)`): on `back`, on `cancel` (the cross and Escape) and on anything that opens another place, and only if the text differs from what the field began with. Not from the message: the two write a mention in different ways. Leaving the app asks nothing.
 - **`throwChangeAway(writing)`** also discards the failed edit that the field stood for, and then goes where the person wanted to go.
-- **"Send tries again" is a new edit** with what stands in the field, never `retryChange`. Once it is in the outbox, every failed edit of that message is discarded, in that order: so the words are always in one of the two.
+- **Send after a failure is a new edit** with what stands in the field, never `retryChange`. So that the words are always in one place at least:
+  1. Before it sends, the view-model notes the ids of the failed edits of that message.
+  2. Once the engine's `edit` has answered `Ok`, the new one is in the outbox, and exactly the noted ones are discarded. It may have failed itself by then, and is not among them.
+  3. If `edit` answers with an error, nothing is discarded and `editing` is `failed`.
+- **An edit has arrived when its entry is gone and the message has changed.** If the entry is gone and the message has not, the field stays open with its words. An entry that the view-model discarded itself says nothing.
 - **Leaving while the edit is saved** (`editing` is `saving`) asks nothing. It goes on, and if it fails its row says so.
 - The sheet stands while `editing` is `open` or `failed` with that number. If the message is deleted meanwhile, it goes, and the draft that came back is not touched.
 
@@ -324,5 +329,5 @@ The numbers are those of `Open-T`, which has the words and what a reader hears. 
 |---|---|---|
 | Several changes of one message | yes, one entry each, and a newer one replaces none (`PendingAction`) | |
 | Which reaction, and the text of an edit | not in `PendingAction` | on the list for the desktop's next release. Until then the view-model fills in `emoji` and `text` from what it sent itself since the start; else they are null. `text` is in the form of the field (`@mira`), and the outbox has another one |
-| That a later change of the same thing has arrived | not said | on the same list. Until then `retry` only for what failed since the start, by the text that the view-model remembers, and `copyOrDiscard` for the edits before that |
+| That a later change of the same thing has arrived | not said | on the same list. Until then an edit that was sent since the start offers `retry` by the text that the view-model remembers, and one from before the start `copyOrDiscard`. The other kinds always offer `retry` |
 | Who reacted | up to three names and the number | everybody |

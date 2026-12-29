@@ -268,7 +268,7 @@ class HeldMessageTest : OnPhone(conversation) {
         assertEquals(listOf("discard"), buttons())
         assertEquals(listOf("Discard Edit"), actions().filter { "Edit" in it && it != "Edit" })
     }
-    private fun buttons() = said().filter { it in listOf("retry", "copy the text", "discard") }
+    private fun buttons() = stops().filter { SemanticsActions.OnClick in it.config }.flatMap { it.speech() }.filter { it in listOf("retry", "copy the text", "copied", "discard") }
 
     /** Whether it would undo something newer nobody knows after a new start. What was written is not lost all the same. */
     @Test fun whatMayBeOvertakenCanBeCopied() {
@@ -278,6 +278,26 @@ class HeldMessageTest : OnPhone(conversation) {
             assertEquals(listOf("Edit · copy the text", "Discard Edit"), actions().filter { "Edit" in it && it != "Edit" })
             tap("copy the text")
             assertEquals(listOf<ConversationAction>(ConversationAction.Act("a", MessageAction.CopyChange("1"))), sent)
+        }
+        // It says so for two seconds, and "discard" does not come under the finger meanwhile. A reader is told once, also after the action of the message.
+        for (large in listOf(1f, 2f)) page(of(edit, failed("2", MessageActionKind.Edit).copy(text = "newer", offers = ChangeOffer.CopyOrDiscard)), large) {
+            fun discards() = compose.onAllNodes(hasText("discard") and hasClickAction()).fetchSemanticsNodes().map { it.boundsInRoot }
+            fun told() = compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion)).fetchSemanticsNodes().count { node -> node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == "copied" } == true }
+            val before = discards()
+            assertEquals(0, told())
+            compose.onAllNodes(hasText("copy the text") and hasClickAction()).onFirst().performClick()
+            compose.waitForIdle()
+            assertEquals("the one that was pressed", listOf("copied", "discard", "copy the text", "discard"), buttons())
+            assertEquals(before to 1, discards() to told())
+            pass(1_800)
+            assertTrue("copied" in buttons())
+            pass(300)
+            assertTrue("${buttons()}", "copied" !in buttons())
+            pass(5_000)
+            assertEquals(0, told())
+            compose.runOnUiThread { compose.onNode(hasText("text of a", substring = true)).fetchSemanticsNode().config[SemanticsActions.CustomActions].last { it.label == "Edit · copy the text" }.action() }
+            compose.waitForIdle()
+            assertEquals(listOf("copy the text", "discard", "copied", "discard") to 1, buttons() to told())
         }
         show({ ConversationScreen(of(edit)) { _, _ -> } }, 360, 640) { assertEquals("a small phone has room for it in one line", 1, part("Edit · not saved").layout().lineCount) }
         page(of(edit.copy(text = null))) { assertEquals("there is no text to copy", listOf("discard"), buttons()) }
@@ -311,6 +331,15 @@ class HeldMessageTest : OnPhone(conversation) {
             ShadowSystemClock.advanceBy(Duration.ofMillis(300))
             first().performClick()
             assertEquals(listOf<ConversationAction>(ConversationAction.Act("a", MessageAction.DiscardChange("2"))), sent)
+        }
+        // The first one of a message, too: somebody may be about to tap what stands below it.
+        page(of()) {
+            change(of(delete))
+            tap("discard")
+            assertEquals(emptyList<ConversationAction>(), sent)
+            ShadowSystemClock.advanceBy(Duration.ofMillis(600))
+            tap("discard")
+            assertEquals(1, sent.size)
         }
         // One that nobody sees yet moves nothing.
         page(of(delete)) {

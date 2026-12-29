@@ -971,6 +971,9 @@ public enum Words {
   /// {change} · saving…
   public static func d2ChangeRowChangeSaving(change: String) -> String { Self.text("d2_change_row.change_saving", change) }
 
+  /// copied
+  public static func d2ChangeRowCopied() -> String { Self.text("d2_change_row.copied") }
+
   /// copy the text
   public static func d2ChangeRowCopyTheText() -> String { Self.text("d2_change_row.copy_the_text") }
 

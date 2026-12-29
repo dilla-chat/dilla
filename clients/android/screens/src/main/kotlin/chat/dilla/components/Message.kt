@@ -348,7 +348,7 @@ private fun Quiet(text: String) =
 /** The message did not go. */
 @Composable
 private fun Failed(what: String, retry: MessageAction?, discard: MessageAction?, onAction: (MessageAction) -> Unit) = FlowRow(Modifier.overlapping(Sizes.fieldPadding), itemVerticalAlignment = Alignment.CenterVertically) {
-    val once = rememberOnceRead(retry ?: discard, onAction)
+    val once = rememberOnceRead(retry ?: discard, onAction = onAction)
     val type = Type.`interface`
     DillaText(what, type, Modifier.unspoken(), Colors.danger)
     if (retry != null) WordButton(Words.shellMessageRetry(), { once(retry) }, type = type)
