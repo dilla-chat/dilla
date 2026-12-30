@@ -23,7 +23,8 @@ notes at the end.
 
 **Added after the freeze (31 December, a message's body by the desktop's markdown):** `MessageView.body: List<BlockView>`
 and the types `BlockView`, `SpanView`, `MentionView`, `EmojiView`, `ListItemView`, `NestedListView`, `CellView`,
-`TableRowView`. `MessageView.spans` stays until both phones draw `body`, then goes.
+`TableRowView`; `SpanView.shown`, a bare link shortened by round 5's rule. `MessageView.spans` stays until both phones draw
+`body`, then goes.
 
 **Added after the freeze (30 December, the new device's history, plan part 1):** `StatusView.restore: RestoreView` and the enum
 `RestorePhase` (`None`, `Restoring`, `Done`).
@@ -266,6 +267,9 @@ SpanView {                          // one run, one style
   muted: Boolean                    // the desktop's third ink: " (host)" after a named link's text, its destination in view
   spoiler: Int?                     // the spoiler it is in, numbered in the message's order: hidden until pressed
   link: String?                     // the full, normalised address it opens
+  shown: String?                    // a bare link as the phones show it (round 5): without "https://" and "www.", at most 40
+                                    //   characters, else its first 39 and "…"; the host is never cut (a longer one is shown
+                                    //   whole, then "…"). Draw this; text keeps the whole address for copying. None elsewhere
   mention: MentionView?             // Person(id, me) "@name"; Everyone(me) / Here(me) "@everyone" / "@here";
                                     //   Unknown "@" and 8 digits; Channel(id?) "#name", or "#unknown" with id null: opens nothing
   emoji: EmojiView?                 // { name, id }: a custom emoji; text ":name:" until the phones draw its picture

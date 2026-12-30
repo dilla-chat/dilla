@@ -299,6 +299,9 @@ pub struct SpanView {
     pub spoiler: Option<u32>,
     /// The full address the run opens (the normalised one the desktop opens).
     pub link: Option<String>,
+    /// A bare link's address as the phones show it (round 5's rule, [`shown_link`]); `None` for any other run. `text`
+    /// stays the whole address, for copying.
+    pub shown: Option<String>,
     pub mention: Option<MentionView>,
     /// A custom emoji: its name and id (32 hex digits); `text` is `:name:` until the phones draw the picture.
     pub emoji: Option<EmojiView>,
@@ -1064,6 +1067,7 @@ impl Reading<'_> {
                         text.clone(),
                         SpanView {
                             link: Some(href.clone()),
+                            shown: Some(shown_link(href)),
                             ..style.clone()
                         },
                     );
@@ -1220,6 +1224,33 @@ impl Reading<'_> {
         flush(&mut run, &mut out);
         out
     }
+}
+
+/// Round 5's `linkShownCharacters`: the most characters a bare link shows.
+const LINK_SHOWN: usize = 40;
+/// Round 5's `linkKeptCharacters`: what a longer one keeps before "…".
+const LINK_KEPT: usize = 39;
+
+/// A bare link as the phones show it: without "https://" and "www.", at most [`LINK_SHOWN`] characters, else its first
+/// [`LINK_KEPT`] and "…"; the host is never cut (a longer host is shown whole, then "…" if more follows).
+pub fn shown_link(href: &str) -> String {
+    let rest = href.strip_prefix("https://").unwrap_or(href);
+    let rest = rest.strip_prefix("www.").unwrap_or(rest);
+    if rest.chars().count() <= LINK_SHOWN {
+        return rest.to_owned();
+    }
+    // The host: up to the path, the query or the fragment.
+    let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let host = &rest[..host_end];
+    if host.chars().count() >= LINK_KEPT {
+        return if host_end < rest.len() {
+            format!("{host}…")
+        } else {
+            host.to_owned()
+        };
+    }
+    let kept: String = rest.chars().take(LINK_KEPT).collect();
+    format!("{kept}…")
 }
 
 /// `body` as the desktop's markdown reads it, its mentions and channels as the desktop names them.

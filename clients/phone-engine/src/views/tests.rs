@@ -969,6 +969,7 @@ fn a_body_is_the_desktops_markdown() {
                 run("see "),
                 SpanView {
                     link: Some("https://dilla.example/a/b?c=1".into()),
+                    shown: Some("dilla.example/a/b?c=1".into()),
                     ..run("https://dilla.example/a/b?c=1")
                 },
             ]
@@ -1048,4 +1049,27 @@ fn mentions_read_as_the_desktop_draws_them() {
             ("#unknown".to_owned(), MentionView::Channel { id: None }),
         ]
     );
+}
+
+#[test]
+fn a_bare_link_is_shown_short_by_round_5s_rule() {
+    // Short: only "https://" and "www." go.
+    assert_eq!(shown_link("https://www.dilla.example/a"), "dilla.example/a");
+    assert_eq!(shown_link("http://dilla.example/"), "http://dilla.example/");
+    // A long path: its first 39 characters, then "…".
+    let long = "https://dilla.example/notes/2026/12/31/the-long-name-of-a-page?x=1";
+    let shown = shown_link(long);
+    assert_eq!(shown, "dilla.example/notes/2026/12/31/the-long…");
+    assert_eq!(shown.chars().count(), 40);
+    // Exactly 40 characters stays whole.
+    let forty = format!("https://{}.example/", "a".repeat(31));
+    assert_eq!(shown_link(&forty).chars().count(), 40);
+    assert!(!shown_link(&forty).ends_with('…'));
+    // A host longer than 39 is never cut: whole, then "…" for what follows.
+    let host = format!("{}.example", "h".repeat(40));
+    assert_eq!(
+        shown_link(&format!("https://{host}/page")),
+        format!("{host}…")
+    );
+    assert_eq!(shown_link(&format!("https://{host}")), host);
 }
