@@ -61,7 +61,7 @@ class StartModel(private val engine: Engine, private val session: Session, priva
     override fun send(action: StartAction) {
         when (action) {
             is StartAction.EditAddress -> now.update { it.copy(address = action.text, problem = null) }
-            StartAction.Connect -> if (!now.value.checking && now.value.address.isNotBlank()) begin(now.value.address.trim())
+            StartAction.Connect -> if (!now.value.checking && now.value.address.isNotBlank()) begin(withScheme(now.value.address.trim()))
             is StartAction.Open -> {
                 val row = known.firstOrNull { it.id == action.instanceId } ?: return
                 if (row.id == session.instance) nav.reset(Page.Home) else begin(row.address)
@@ -72,12 +72,19 @@ class StartModel(private val engine: Engine, private val session: Session, priva
 
     private fun begin(address: String) {
         now.update { it.copy(checking = true, problem = null, checkedHost = address) }
-        ask({ engine.signIn(address).let { it to it.address() } }) { result ->
+        ask({ engine.signIn(address).let { it to shownHost(it.address()) } }) { result ->
             now.update { it.copy(checking = false) }
             result.onSuccess { (flow, at) -> nav.go(Page.SignIn(flow, at)) }.onFailure { now.update { state -> state.copy(problem = StartProblem.CouldNotConnect) } }
         }
     }
 }
+
+/** An instance as the pages name it: its host, and its port where it has one of its own. */
+internal fun shownHost(address: String): String =
+    address.substringAfter("://").substringBefore('/').substringBefore('?').substringBefore('#').substringAfterLast('@').ifEmpty { address }
+
+/** The engine takes a whole address: a host typed alone is one over HTTPS. */
+internal fun withScheme(address: String) = if ("://" in address) address else "https://$address"
 
 /** The name and the password. Passkeys and identity providers come later. */
 class SignInModel(private val flow: SignInFlow, private val address: String, private val nav: Navigator, scope: CoroutineScope, io: CoroutineDispatcher) :
@@ -103,7 +110,7 @@ class SignInModel(private val flow: SignInFlow, private val address: String, pri
                     }.onFailure { failure -> now.update { it.copy(problem = signInProblem(failure)) } }
                 }
             }
-            SignInAction.Back, SignInAction.BackToInstances -> { ask({ flow.close() }) {}; nav.back() }
+            SignInAction.Back, SignInAction.BackToInstances -> { ask({ flow.end() }) {}; nav.back() }
             else -> Unit
         }
     }
@@ -196,7 +203,7 @@ class AddDeviceModel(
             }
         }) { result ->
             result.onSuccess {
-                ask({ flow.close() }) {}
+                ask({ flow.end() }) {}
                 nav.reset(Page.Home)
             }.onFailure { failure ->
                 when (failure.code) {

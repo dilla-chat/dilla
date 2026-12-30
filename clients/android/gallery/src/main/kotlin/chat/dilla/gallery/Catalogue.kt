@@ -6709,7 +6709,7 @@ object Catalogue {
             "Dilla",
             "chat.midgard.example",
             "This device was signed out",
-            "Your account no longer accepts this device. Ask the host if you did not expect this. To start over here, forget this device.",
+            "The server no longer accepts this device. Ask the host if you did not expect this. To start over here, forget this device.",
             "Forgetting clears what Dilla saved for chat.midgard.example on this phone. Your other instances stay.",
             "Forget this device",
             "Contact the host",

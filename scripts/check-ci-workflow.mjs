@@ -64,9 +64,9 @@ export const REQUIRED_JOBS = {
   // desktop-gpui.yml (checkDesktopGpuiWorkflow, not checkCiWorkflow): the same-tree check and its named job, the areas,
   // the three OS builds, the Linux shards, the two package jobs, the aggregate check and the nightly issue.
   'desktop-gpui': ['check-tree', 'same-tree', 'changes', 'gpui', 'gpui-linux', 'gpui-mac-package', 'gpui-win-package', 'desktop-gpui-ok', 'nightly-report'],
-  // mobile.yml: the change filter, the design's generated code and the ok check, with no watcher and no barrier. The jobs
-  // that build the phone apps join them with their code.
-  mobile: ['changes', 'design', 'mobile-ok'],
+  // mobile.yml: the change filter, the design's generated code, the Android app over its engine and the ok check, with no
+  // watcher and no barrier. The jobs that build the phone apps join them with their code.
+  mobile: ['changes', 'design', 'android', 'mobile-ok'],
 };
 
 /**
@@ -200,6 +200,14 @@ const REQUIRED_STEPS = {
     '- run: node --test scripts/gen-phone-design.test.mjs scripts/phone-shots-list.test.mjs scripts/check-phone-sources.test.mjs',
     '- run: npm run check:phone-design',
     '- run: node scripts/check-phone-sources.mjs',
+  ],
+  // mobile.yml: the engine for the emulator's ABI with the NDK the script links with, then the Android unit tests and the
+  // engine's library with every Gradle download checked against the verification metadata.
+  android: [
+    "'ndk;28.2.13676358'",
+    '- run: rustup target add x86_64-linux-android',
+    '- run: bash clients/phone-engine/build-android.sh x86_64',
+    'run: ./gradlew --no-daemon --dependency-verification strict :screens:testDebugUnitTest :gallery:testDebugUnitTest :app:testDebugUnitTest :engine:assembleDebug',
   ],
   // The areas are computed by scripts/ci-areas.mjs (tested in ci-areas.test.mjs), which fails safe to everything.
   // fetch-depth: 0 gives it the base commit to diff against.
@@ -4069,14 +4077,16 @@ export const SCCACHE_JOB_ENV = {
 };
 /** SCCACHE_JOB_ENV as the job-level env lines of a workflow file. */
 const SCCACHE_ENV_LINES = Object.entries(SCCACHE_JOB_ENV).map(([k, v]) => `      ${k}: ${/^\d+$|^true$/.test(v) ? `'${v}'` : v}`);
-const SCCACHE_CI_FILES = ['desktop-gpui.yml', 'server.yml'];
+const SCCACHE_CI_FILES = ['desktop-gpui.yml', 'server.yml', 'mobile.yml'];
 /** The step that starts the job's sccache server (scripts/ci-sccache-start.sh: a local-only fallback). */
 export const SCCACHE_START = 'bash scripts/ci-sccache-start.sh';
 const SCCACHE_CLEAN_FILES = ['desktop-release.yml', 'desktop-sign.yml', 'server-release.yml'];
 /** Jobs that run cargo without compiling the workspace: `cargo deny` downloads a prebuilt binary and reads manifests. */
 const SCCACHE_EXEMPT_JOBS = new Set(['server.yml:deny']);
-/** A step that compiles: cargo on a command line (the install-ci-tool.sh downloads are prebuilt binaries). */
-const compilesRust = (step) => String(step?.run ?? '').split('\n').some((l) => !/install-ci-tool\.sh/.test(l) && /(?:^|[\s;&|(])cargo\s/.test(l.replace(/#.*/, '')));
+/** Scripts a CI step runs that compile with cargo themselves. */
+const CARGO_SCRIPTS = /(?:^|\s)(?:bash\s+)?clients\/phone-engine\/build-android\.sh(?:\s|$)/;
+/** A step that compiles: cargo on a command line, or a script that runs it (the install-ci-tool.sh downloads are prebuilt binaries). */
+const compilesRust = (step) => String(step?.run ?? '').split('\n').some((l) => !/install-ci-tool\.sh/.test(l) && (/(?:^|[\s;&|(])cargo\s/.test(l.replace(/#.*/, '')) || CARGO_SCRIPTS.test(l.replace(/#.*/, ''))));
 
 export function checkSccache(root) {
   const problems = [];

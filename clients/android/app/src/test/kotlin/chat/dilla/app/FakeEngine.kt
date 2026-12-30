@@ -31,12 +31,12 @@ class FakeFlow : SignInFlow {
     var addAnswer: () -> Enrolled = { Enrolled.Ready }
     val got: MutableList<String> = Collections.synchronizedList(mutableListOf())
     override fun instanceId() = "0123456789abcdef0123456789abcdef"
-    override fun address() = "chat.example.org"
+    override fun address() = "https://chat.example.org/"
     override fun login(username: String, password: String): Owed { got += "login $username $password"; return loginAnswer() }
     override fun code(code: String) { got += "code $code"; codeAnswer() }
     override fun addDevice(recoveryKey: String): Enrolled { got += "add $recoveryKey"; return addAnswer() }
     override fun addDeviceWithBackupCode(backupCode: String, recoveryKey: String): Enrolled { got += "add $backupCode $recoveryKey"; return addAnswer() }
-    override fun close() { got += "close" }
+    override fun end() { got += "end" }
 }
 
 class FakeClient : PhoneClient {

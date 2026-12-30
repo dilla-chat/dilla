@@ -1,0 +1,176 @@
+package chat.dilla.app
+
+import chat.dilla.engine.KeyStoreException
+import chat.dilla.engine.canonicalAddress as engineCanonicalAddress
+import chat.dilla.engine.setRoots as engineSetRoots
+import chat.dilla.engine.Engine as Generated
+import chat.dilla.engine.EngineException as Refusal
+import chat.dilla.engine.KeyStore as GeneratedKeyStore
+import chat.dilla.engine.PhoneClient as GeneratedClient
+import chat.dilla.engine.SignInFlow as GeneratedFlow
+
+/**
+ * The generated binding of clients/phone-engine (`chat.dilla.engine`) behind the app's own interfaces of Engine.kt: the one place that knows its
+ * types. Every refusal becomes [EngineException] with its code; the generated records become the app's, field for field.
+ */
+internal inline fun <T> refusing(call: () -> T): T = try {
+    call()
+} catch (refusal: Refusal.Refused) {
+    throw EngineException(refusal.code, refusal.seconds?.toLong())
+}
+
+object EngineCalls : EngineLibrary {
+    override fun setRoots(roots: List<ByteArray>) = engineSetRoots(roots)
+    override fun canonicalAddress(text: String, allowLoopback: Boolean): String = refusing { engineCanonicalAddress(text, allowLoopback) }
+}
+
+/** The engine over [root], with the phone's [keys]. [allowLoopback] only where the app can be debugged (the walk's test host is on the loopback). */
+fun openEngine(root: String, keys: KeyStore, allowLoopback: Boolean): Engine = refusing { EngineOf(Generated.open(root, KeysOf(keys), allowLoopback)) }
+
+/** The keystore, as the engine calls it from its own threads: any failure of the phone's is Unavailable, with nothing of it said. */
+private class KeysOf(private val keys: KeyStore) : GeneratedKeyStore {
+    private inline fun <T> kept(call: () -> T): T = try { call() } catch (failure: Exception) { throw KeyStoreException.Unavailable() }
+    override fun get(account: String): ByteArray? = kept { keys.get(account) }
+    override fun set(account: String, secret: ByteArray) = kept { keys.set(account, secret) }
+    override fun delete(account: String) = kept { keys.delete(account) }
+}
+
+private class EngineOf(private val engine: Generated) : Engine {
+    override fun instances() = refusing { engine.instances() }.map { InstanceRowView(it.id, it.address, it.host) }
+    override fun signIn(address: String): SignInFlow = FlowOf(refusing { engine.signIn(address) })
+    override fun start(instanceId: String): PhoneClient = ClientOf(refusing { engine.start(instanceId) })
+}
+
+private class FlowOf(private val flow: GeneratedFlow) : SignInFlow {
+    override fun instanceId() = flow.instanceId()
+    override fun address() = flow.address()
+    override fun login(username: String, password: String) = when (refusing { flow.login(username, password) }) {
+        chat.dilla.engine.Owed.NOTHING -> Owed.Nothing
+        chat.dilla.engine.Owed.CODE -> Owed.Code
+        chat.dilla.engine.Owed.PASSKEY -> Owed.Passkey
+    }
+    override fun code(code: String) = refusing { flow.code(code) }
+    override fun addDevice(recoveryKey: String) = enrolled(refusing { flow.addDevice(recoveryKey) })
+    override fun addDeviceWithBackupCode(backupCode: String, recoveryKey: String) = enrolled(refusing { flow.addDeviceWithBackupCode(backupCode, recoveryKey) })
+    override fun end() = flow.end()
+    private fun enrolled(enrolled: chat.dilla.engine.Enrolled): Enrolled = when (enrolled) {
+        chat.dilla.engine.Enrolled.Ready -> Enrolled.Ready
+        is chat.dilla.engine.Enrolled.FinishAtStart -> Enrolled.FinishAtStart(enrolled.code)
+    }
+}
+
+private class ClientOf(private val client: GeneratedClient) : PhoneClient {
+    override fun nextChange(waitMs: Long) = refusing { client.nextChange(waitMs.toULong()) }?.toLong()
+    override fun status() = refusing { client.status() }.mine()
+    override fun home() = refusing { client.home() }.mine()
+    override fun dms() = refusing { client.dms() }.mine()
+    override fun open(conversationId: String) = refusing { client.open(conversationId) }
+    override fun close(conversationId: String) = refusing { client.close(conversationId) }
+    override fun conversation(conversationId: String, utcOffsetMinutes: Int) = refusing { client.conversation(conversationId, utcOffsetMinutes) }?.mine()
+    override fun loadEarlier(conversationId: String) = refusing { client.loadEarlier(conversationId) }
+    override fun markRead(conversationId: String) = refusing { client.markRead(conversationId) }
+    override fun send(conversationId: String, text: String, replyTo: String?) = refusing { client.send(conversationId, text, replyTo) }
+    override fun takeBack(conversationId: String) = refusing { client.takeBack(conversationId) }
+    override fun react(conversationId: String, messageId: String, emoji: String, on: Boolean) = refusing { client.react(conversationId, messageId, emoji, on) }
+    override fun reconnect() = refusing { client.reconnect() }
+    override fun stop() = refusing { client.stop() }
+}
+
+internal fun chat.dilla.engine.StatusView.mine() = StatusView(
+    when (phase) {
+        chat.dilla.engine.Phase.LOADING -> Phase.Loading
+        chat.dilla.engine.Phase.READY -> Phase.Ready
+        chat.dilla.engine.Phase.NO_ACCOUNT -> Phase.NoAccount
+        chat.dilla.engine.Phase.REVOKED -> Phase.Revoked
+        chat.dilla.engine.Phase.FAILED -> Phase.Failed
+        chat.dilla.engine.Phase.TOO_OLD -> Phase.TooOld
+        chat.dilla.engine.Phase.INSTANCE_TOO_OLD -> Phase.InstanceTooOld
+        chat.dilla.engine.Phase.FACTOR_SETUP -> Phase.FactorSetup
+    },
+    failure,
+    when (connection) {
+        chat.dilla.engine.Connection.OFFLINE -> Connection.Offline
+        chat.dilla.engine.Connection.CONNECTING -> Connection.Connecting
+        chat.dilla.engine.Connection.ONLINE -> Connection.Online
+    },
+    userId, username,
+)
+
+private fun chat.dilla.engine.Badge.mine() = Badge(unread.toInt(), mentions.toInt())
+private fun chat.dilla.engine.PersonView.mine() = PersonView(id, name, handle, isBot)
+
+internal fun chat.dilla.engine.HomeView.mine() = HomeView(loaded, servers.map { server ->
+    ServerView(server.id, server.name, server.badge.mine(), server.channels.map { channel ->
+        val kind = when (channel.kind) {
+            chat.dilla.engine.ChannelKind.TEXT -> ChannelKind.Text
+            chat.dilla.engine.ChannelKind.VOICE -> ChannelKind.Voice
+            chat.dilla.engine.ChannelKind.CATEGORY -> ChannelKind.Category
+            chat.dilla.engine.ChannelKind.OTHER -> ChannelKind.Other
+        }
+        ChannelView(channel.id, channel.name, kind, channel.parentId, channel.position.toInt(), channel.isPrivate, channel.badge.mine())
+    })
+}, dmBadge.mine())
+
+internal fun chat.dilla.engine.DmsView.mine() = DmsView(loaded, rows.map { row ->
+    val last = row.last?.let { line ->
+        val kind = when (line.kind) {
+            chat.dilla.engine.LineKind.TEXT -> LineKind.Text
+            chat.dilla.engine.LineKind.PICTURE -> LineKind.Picture
+            chat.dilla.engine.LineKind.FILE -> LineKind.File
+            chat.dilla.engine.LineKind.OTHER -> LineKind.Other
+            chat.dilla.engine.LineKind.DELETED -> LineKind.Deleted
+            chat.dilla.engine.LineKind.CANNOT_READ -> LineKind.CannotRead
+            chat.dilla.engine.LineKind.BLOCKED -> LineKind.Blocked
+        }
+        LastLine(line.authorIsMe, line.author, line.text, line.atMs, kind)
+    }
+    DmRowView(row.id, row.isGroup, row.title, row.people.map { it.mine() }, last, row.badge.mine())
+})
+
+internal fun chat.dilla.engine.ConversationView.mine() = ConversationView(
+    id, isDm, title, serverId, serverName, people.map { it.mine() },
+    when (group) {
+        chat.dilla.engine.GroupState.READY -> GroupState.Ready
+        chat.dilla.engine.GroupState.JOINING -> GroupState.Joining
+        chat.dilla.engine.GroupState.NOT_MEMBER -> GroupState.NotMember
+        chat.dilla.engine.GroupState.UNSUPPORTED -> GroupState.Unsupported
+        chat.dilla.engine.GroupState.FAILED -> GroupState.Failed
+    },
+    hasEarlier,
+    rows.map { row ->
+        when (row) {
+            is chat.dilla.engine.RowView.Day -> RowView.Day(row.key, row.dayStartMs)
+            is chat.dilla.engine.RowView.Message -> RowView.Message(row.message.mine())
+            is chat.dilla.engine.RowView.HistoryGap -> RowView.HistoryGap(row.key, row.unchecked)
+        }
+    },
+    newFromKey,
+)
+
+private fun chat.dilla.engine.MessageView.mine() = MessageView(
+    key, id, seq?.toLong(), author?.mine(), own, fromThisPhone, atMs, text,
+    when (state) {
+        chat.dilla.engine.MessageState.SENT -> MessageState.Sent
+        chat.dilla.engine.MessageState.SENDING -> MessageState.Sending
+        chat.dilla.engine.MessageState.FAILED -> MessageState.Failed
+        chat.dilla.engine.MessageState.CANNOT_READ -> MessageState.CannotRead
+        chat.dilla.engine.MessageState.DELETED -> MessageState.Deleted
+    },
+    failure, edited, startsGroup,
+    reply?.let { reply ->
+        val state = when (reply.state) {
+            chat.dilla.engine.ReplyState.THERE -> ReplyState.There
+            chat.dilla.engine.ReplyState.DELETED -> ReplyState.Deleted
+            chat.dilla.engine.ReplyState.MISSING -> ReplyState.Missing
+        }
+        ReplyView(reply.id, state, reply.author?.mine(), reply.excerpt, reply.blocked)
+    },
+    reactions.map { ReactionView(it.emoji, it.count.toInt(), it.mine) },
+    mentionsMe, hasFiles,
+    when (val from = origin) {
+        chat.dilla.engine.Origin.Live -> Origin.Live
+        chat.dilla.engine.Origin.Archive -> Origin.Archive
+        is chat.dilla.engine.Origin.Shared -> Origin.Shared(from.by?.mine())
+    },
+    removalUnchecked, blocked,
+)

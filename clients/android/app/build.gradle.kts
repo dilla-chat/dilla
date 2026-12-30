@@ -39,6 +39,7 @@ tasks.withType<Test>().configureEach {
 
 dependencies {
     implementation(project(":screens"))
+    implementation(project(":engine"))
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     testImplementation("junit:junit:4.13.2")

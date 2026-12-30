@@ -6,6 +6,7 @@ import chat.dilla.conversation.ConversationRow
 import chat.dilla.conversation.ConversationState
 import chat.dilla.conversation.Older
 import chat.dilla.conversation.Place
+import chat.dilla.conversation.WhyGap
 import chat.dilla.design.initialsOf
 import chat.dilla.home.DmPreview
 import chat.dilla.home.DmRow
@@ -174,9 +175,12 @@ internal fun dmsState(host: Host, dms: DmsView, home: HomeView, texts: Texts): D
             LineKind.File -> Excerpt.Holds(Enclosed.File)
             LineKind.Other -> Excerpt.Holds(Enclosed.Other)
             LineKind.CannotRead -> Excerpt.Hidden
+            LineKind.Blocked -> Excerpt.Blocked
         }
         val preview = when {
             last == null || excerpt == null -> DmPreview.NoMessages
+            // Of a blocked person no name either.
+            last.kind == LineKind.Blocked -> DmPreview.FromThem(Excerpt.Blocked)
             last.authorIsMe -> DmPreview.FromYou(excerpt)
             row.isGroup -> DmPreview.FromMember(last.author, excerpt)
             else -> DmPreview.FromThem(excerpt)
@@ -237,10 +241,16 @@ internal fun conversationState(host: Host, id: String, view: ConversationView?, 
     val field = FieldState.Open("", FieldPlace.Channel(""), returned = returned)
     if (view == null) return ConversationState(RemoteId(host, id), Place.Channel("", "", null), Content.Loading(slow = false), field)
     val rows = buildList {
+        var sharer: Origin? = null
         for (row in view.rows) when (row) {
             is RowView.Day -> add(ConversationRow.Day(row.key, texts.day(row.dayStartMs)))
+            is RowView.HistoryGap -> add(ConversationRow.Gap(row.key, if (row.unchecked) WhyGap.Unchecked else WhyGap.NotShared))
             is RowView.Message -> {
                 if (row.message.key == view.newFromKey) add(ConversationRow.New)
+                // Before each run of messages that one member shared.
+                val origin = row.message.origin
+                if (origin is Origin.Shared && origin != sharer && origin.by != null) add(ConversationRow.SharedBy("shared-${row.message.key}", origin.by.name))
+                sharer = origin
                 add(ConversationRow.Message(messageRow(host, row.message, texts)))
             }
         }
@@ -261,21 +271,49 @@ internal fun conversationState(host: Host, id: String, view: ConversationView?, 
     return ConversationState(RemoteId(host, view.id), place, content, fieldState)
 }
 
+/**
+ * A message's words, with its spoilers as the desktop marks them: `||text||` on one line, not empty, where `\|` is no mark. The rest of the
+ * desktop's formatting comes later and stands as it was written.
+ */
+internal fun spansOf(text: String): List<Span> {
+    val spans = mutableListOf<Span>()
+    val plain = StringBuilder()
+    fun isMark(at: Int) = text.startsWith("||", at) && (at == 0 || text[at - 1] != '\\')
+    var at = 0
+    while (at < text.length) {
+        val end = if (isMark(at)) (at + 2 until text.length).firstOrNull { isMark(it) || text[it] == '\n' }?.takeIf { isMark(it) && it > at + 2 } else null
+        if (end == null) { plain.append(text[at]); at += 1; continue }
+        if (plain.isNotEmpty()) { spans += Span.Plain(plain.toString()); plain.clear() }
+        spans += Span.Spoiler(text.substring(at + 2, end))
+        at = end + 2
+    }
+    if (plain.isNotEmpty() || spans.isEmpty()) spans += Span.Plain(plain.toString())
+    return spans
+}
+
 private fun messageRow(host: Host, message: MessageView, texts: Texts): MessageRow {
-    val author = message.author?.let { personOf(host, it) } ?: Person(RemoteId(host, "unknown"), "", "", "", null, isBot = false, Presence.Unknown)
+    // Of somebody this person blocked the row carries no name: the engine keeps it for when they ask to see the message.
+    val author = message.author?.takeUnless { message.blocked }?.let { personOf(host, it) }
+        ?: Person(RemoteId(host, message.author?.id ?: "unknown"), "", "", "", null, isBot = false, Presence.Unknown)
     val body = when (message.state) {
-        MessageState.Deleted -> MessageBody.Deleted()
+        MessageState.Deleted -> MessageBody.Deleted(isChecked = !message.removalUnchecked)
         MessageState.CannotRead -> MessageBody.Unreadable
-        else -> MessageBody.Text(listOf(Span.Plain(message.text)))
+        // Of somebody this person blocked nothing shows before they ask for it; showing it comes later.
+        else -> if (message.blocked) MessageBody.Blocked(shown = null) else MessageBody.Text(spansOf(message.text))
     }
     val marks = buildSet {
         if (message.state == MessageState.Sending) add(MessageMark.Sending)
         if (message.state == MessageState.Failed) add(MessageMark.NotSent)
         if (message.edited) add(MessageMark.Edited)
+        when (val origin = message.origin) {
+            Origin.Live -> Unit
+            Origin.Archive -> add(MessageMark.FromArchive)
+            is Origin.Shared -> origin.by?.let { add(MessageMark.SharedBy(it.name)) }
+        }
     }
     val reply = message.reply?.let { reply ->
         when (reply.state) {
-            ReplyState.There -> ReplyLine.To(reply.author?.name ?: "", excerptOf(reply.excerpt))
+            ReplyState.There -> if (reply.blocked) ReplyLine.To("", Excerpt.Blocked) else ReplyLine.To(reply.author?.name ?: "", excerptOf(reply.excerpt))
             ReplyState.Deleted -> ReplyLine.Deleted
             ReplyState.Missing -> ReplyLine.Missing
         }
