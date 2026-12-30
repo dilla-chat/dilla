@@ -353,7 +353,10 @@ class MessageTest : OnStage() {
         }
     }
 
-    /** A video, or a photo whose preview has not come, counts as much as a photo with one: while any is not known to be cleaned, nothing is said. */
+    /**
+     * A video, or a photo whose preview has not come, counts as much as a photo with one: while any that will be sent is not known to be cleaned,
+     * nothing is said. One that is too large will not be sent, and does not count.
+     */
     @Test fun aVideoOrAPhotoWithoutItsPreviewCountsToo() {
         fun photo(id: String, isCleaned: Boolean) = FileCard.Upload(id, "$id.jpg", PictureRef(id), UploadStep.Ready("2 MB"), isCleaned, kind = UploadKind.Picture)
         fun video(id: String, isCleaned: Boolean) = FileCard.Upload(id, "$id.mov", null, UploadStep.Ready("20 MB"), isCleaned, kind = UploadKind.Video)
@@ -361,6 +364,9 @@ class MessageTest : OnStage() {
         for ((files, says) in listOf(
             listOf(photo("a", true), video("v", false)) to false, listOf(bare("b", false)) to false, listOf(photo("c", true), bare("d", false)) to false,
             listOf(photo("e", true), video("w", true), bare("f", true)) to true,
+            // What will not be sent does not count: the line stands beside a video that is too large (E-2.1).
+            listOf(photo("g", true), video("x", false).copy(step = UploadStep.TooLarge())) to true,
+            listOf(video("y", false).copy(step = UploadStep.TooLarge())) to false,
         )) {
             show { MessageField(FieldState.Open("", FieldPlace.Person("Mira"), files = files), {}) }
             assertEquals("$files", says, compose.onAllNodes(hasText("hidden details", substring = true)).fetchSemanticsNodes().isNotEmpty())

@@ -177,7 +177,7 @@ What this does not say: the emulator runs on a fast computer and paints without 
 | Files that are too many | more than 10 at once are refused together | the board leaves out only those over 10 |
 | Files: reading, preparing, uploading, waiting, failed | yes | |
 | "Send a smaller version" | no | until then `smaller` is null, and the sheet has only "Don’t send it" |
-| "The place it was taken and other hidden details are removed." | `isCleaned` comes from the engine; the sentence is shown only when it is true of every picture and video in the tray, by its kind and not by its preview | |
+| "The place it was taken and other hidden details are removed." | `isCleaned` comes from the engine; the sentence is shown only when it is true of every picture and video in the tray that will be sent, by its kind and not by its preview; one that is too large (`TooLarge`) will not be sent and does not count, as E-2.1 draws the line beside it (30 December) | |
 | Slow mode, read only, a break until a time, a stop for a safety number | yes | |
 
 ## (c1) What a held message offers

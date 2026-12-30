@@ -270,8 +270,9 @@ internal fun Tray(files: List<FileCard>, most: Int?, areFull: Boolean, isShort: 
             val spoken = uploads.mapIndexed { at, file -> if (uploads.size > 1) file.among(at + 1, uploads.size) else null }
             if (Dilla.look.stacks) uploads.forEachIndexed { at, file -> UploadRow(file, silent = false, { onRetry(file.id) }, { onRemove(file.id) }, spoken[at]) }
             else Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(Sizes.chipPadding)) { uploads.forEachIndexed { at, file -> TrayTile(file, spoken[at], { onRetry(file.id) }, { onRemove(file.id) }) } }
-            // Every picture and video counts, with its preview or without: while any is not known to be cleaned, nothing is said of any.
-            val media = uploads.filter { it.kind != UploadKind.File }
+            // Every picture and video that will be sent counts, with its preview or without: while any is not known to be cleaned, nothing is said of any.
+            // One that is too large will not be sent, and does not count (the design draws the line beside it, E-2.1).
+            val media = uploads.filter { it.kind != UploadKind.File && it.step !is UploadStep.TooLarge }
             if (media.isNotEmpty() && media.all { it.isCleaned }) DillaText(Words.dEAThePlaceItWasTaken(), Type.extraSmall, color = Dilla.colors.textQuiet)
         }
     }
