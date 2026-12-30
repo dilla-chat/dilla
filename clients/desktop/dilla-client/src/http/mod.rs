@@ -196,7 +196,8 @@ impl ReqwestHttp {
 
     /// A transport for the instance at `base`. It fails only when the TLS backend cannot start.
     pub fn new(base: Url, auth: AuthToken) -> Result<Self, HttpError> {
-        let client = reqwest::Client::builder()
+        let client = client_builder()
+            .map_err(|e| HttpError::Transport(e.to_string()))?
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(15))
             .build()
@@ -209,6 +210,15 @@ impl ReqwestHttp {
             generation: std::sync::Arc::default(),
         })
     }
+}
+
+/// A reqwest client of this platform's trust: reqwest's own on a desktop, [`crate::tls`] on a phone. Every reqwest
+/// client of the crate starts here but a link preview's, which has its own roots (`features::preview::fetch`).
+pub(crate) fn client_builder() -> Result<reqwest::ClientBuilder, rustls::Error> {
+    let builder = reqwest::Client::builder();
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let builder = builder.tls_backend_preconfigured(crate::tls::config()?);
+    Ok(builder)
 }
 
 /// What a path slot holds, by its name in the route table (the checks `routes.ts` makes before it builds a path).

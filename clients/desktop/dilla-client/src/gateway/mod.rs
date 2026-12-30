@@ -596,6 +596,13 @@ impl Driver {
         if let Some(config) = &self.tls {
             return Ok(config.clone());
         }
+        // A phone has no list of roots to read: its own trust ([`crate::tls`]), unless a test hands in its CA.
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if self.options.extra_roots.is_empty() {
+            let config = Arc::new(crate::tls::config()?);
+            self.tls = Some(config.clone());
+            return Ok(config);
+        }
         let mut roots = rustls::RootCertStore::empty();
         // A certificate the platform store holds but rustls cannot parse is skipped, as browsers skip it.
         let (_added, _skipped) =
