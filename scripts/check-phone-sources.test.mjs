@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { buildsPalette, keysRows, check, checkSettings, madeByATool, rulesOf } from './check-phone-sources.mjs';
+import { buildsPalette, keysRows, check, checkSettings, checkShipping, madeByATool, rulesOf } from './check-phone-sources.mjs';
 
 const refused = (language, what, sources) => {
   for (const source of sources) {
@@ -336,3 +336,21 @@ test('nothing of the app is on the lock screen or in a notification before M4', 
   assert.deepEqual(check('val notified = false', 'kt', { rules: 'code' }), []);
 });
 
+
+test('the iPhone app that ships takes nothing that a test asks for', () => {
+  const read = (path) => readFileSync(new URL(`../clients/ios/App/${path}`, import.meta.url), 'utf8');
+  const project = read('project.yml'), app = read('Dilla/DillaApp.swift');
+  assert.deepEqual(checkShipping(project, { 'DillaApp.swift': app }), []);
+  const whats = (found) => found.map(({ what }) => what.split(':')[0]);
+  // The target that ships, with the stand-in and the fixtures: the test host's own list says nothing.
+  const linked = project.replace('products: [PhoneClient]\n', 'products: [PhoneClient, StandInEngine]\n      - package: ScreenModels\n        products: [ScreenFixtures]\n');
+  assert.deepEqual(whats(checkShipping(linked, {})), ['the app that ships takes StandInEngine', 'the app that ships takes ScreenFixtures']);
+  assert.deepEqual(whats(checkShipping(project.replace('      - Dilla\n      - path', '      - Dilla\n      - TestHost\n      - path'), {})), ['the app that ships takes TestHost']);
+  // The switches, the stand-in, and the test host outside its condition.
+  for (const source of ['if arguments.contains("-asNew") { wipe() }', 'if arguments.contains("-standIn") { use() }', 'import StandInEngine', 'return StandIn(keys: keys)', 'import ScreenFixtures'])
+    assert.equal(checkShipping(project, { 'A.swift': source }).length, 1, source);
+  assert.deepEqual(whats(checkShipping(project, { 'A.swift': 'let a = TestHost.engine(keys, arguments, root: root)' })), ['the test host is reached outside #if TEST_HOST']);
+  // In a comment, or inside #if TEST_HOST, it is not built into the app.
+  for (const source of ['// -standIn is for tests', '#if TEST_HOST\n  if let a = TestHost.engine(k, ["-asNew"], root: r) { return a }\n#endif'])
+    assert.deepEqual(checkShipping(project, { 'A.swift': source }), [], source);
+});

@@ -45,6 +45,7 @@ const RULES = [
   ['clients/ios/PhoneClient/', 'code'],
   ['clients/ios/App/WalkUITests/', 'code'],
   ['clients/ios/App/Dilla/DillaApp.swift', 'code'],
+  ['clients/ios/App/TestHost/', 'code'],
   ['clients/ios/DillaUI/Package.swift', 'code'],
 ];
 export const rulesOf = (path) => RULES.find(([start]) => path.startsWith(start))?.[1] ?? 'views';
@@ -369,6 +370,32 @@ export function check(source, language, { rules = 'views', palette = false, keys
   return [...found.values()].sort((a, b) => a.line - b.line);
 }
 
+/** What only the walk's tests may ask of the iPhone app: the stand-in, the fixtures, and the switches that make a phone new or invented. */
+const ASKED_BY_TESTS = /\b(?:StandInEngine|ScreenFixtures|StandIn)\b|"-(?:standIn|asNew)"/g;
+/**
+ * The iPhone app that ships holds nothing that a test asks for: [{ line, what }]. `project`: App/project.yml; `sources`: { name: text }
+ * of App/Dilla. The test host (App/TestHost) has it, and the app's code reaches it only inside `#if TEST_HOST`.
+ */
+export function checkShipping(project, sources) {
+  const found = [];
+  const start = project.search(/^ {2}Dilla:\s*$/m);
+  if (start < 0) return [{ name: 'clients/ios/App/project.yml', line: 1, what: 'no target Dilla' }];
+  const rest = project.slice(start + 1);
+  const end = rest.search(/^ {2}\S[^\n]*:\s*$/m);
+  const block = project.slice(start, end < 0 ? project.length : start + 1 + end).replace(/#[^\n]*/g, (comment) => comment.replace(/[^\n]/g, ' '));
+  const lineAt = (text, index) => text.slice(0, index).split('\n').length;
+  for (const m of block.matchAll(/\b(?:StandInEngine|ScreenFixtures|TestHost)\b/g)) found.push({ name: 'clients/ios/App/project.yml', line: lineAt(project, start + m.index), what: `the app that ships takes ${m[0]}: only TestHost may` });
+  for (const [name, text] of Object.entries(sources)) {
+    const { code } = read(text, 'swift');
+    // Inside #if TEST_HOST … #endif the test host's own build reads it, and no other.
+    const outside = code.replace(/#if\s+TEST_HOST\b[^]*?#endif/g, (inner) => inner.replace(/[^\n]/g, ' '));
+    for (const m of outside.matchAll(/\bTestHost\b/g)) found.push({ name, line: lineAt(text, m.index), what: 'the test host is reached outside #if TEST_HOST' });
+    const plain = text.replace(/#if\s+TEST_HOST\b[^]*?#endif/g, (inner) => inner.replace(/[^\n]/g, ' ')).replace(/\/\/[^\n]*/g, (c) => c.replace(/[^\n]/g, ' '));
+    for (const m of plain.matchAll(ASKED_BY_TESTS)) found.push({ name, line: lineAt(text, m.index), what: `the app that ships holds ${m[0]}: it belongs in App/TestHost` });
+  }
+  return found;
+}
+
 /** Of these files in git, those that only a tool makes, for one person or one Mac. */
 const MADE = /(?:^|\/)xcuserdata\/|\.xcuserstate$|^clients\/ios\/Gallery\/Gallery\.xcodeproj\/|^clients\/ios\/Gallery\/App\/Info\.plist$|(?:^|\/)\.swiftpm\//;
 export const madeByATool = (tracked) => tracked.filter((path) => MADE.test(path));
@@ -400,6 +427,14 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
         wrong += 1;
         console.error(`${relative(process.cwd(), path)}:${line}: ${what}`);
       }
+    }
+  }
+  if (given.length === 0) {
+    const app = join(ROOT, 'clients/ios/App');
+    const sources = Object.fromEntries(sourcesOf(join(app, 'Dilla'), /\.swift$/).map((path) => [relative(ROOT, path), readFileSync(path, 'utf8')]));
+    for (const { name, line, what } of checkShipping(readFileSync(join(app, 'project.yml'), 'utf8'), sources)) {
+      wrong += 1;
+      console.error(`${name}:${line}: ${what}`);
     }
   }
   for (const path of madeByATool(execFileSync('git', ['ls-files', '--', 'clients/android', 'clients/ios'], { cwd: ROOT, encoding: 'utf8' }).split('\n'))) {

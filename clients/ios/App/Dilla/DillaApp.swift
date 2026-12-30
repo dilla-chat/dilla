@@ -1,6 +1,5 @@
 import DillaUI
 import PhoneClient
-import StandInEngine
 import SwiftUI
 import UIKit
 
@@ -15,19 +14,13 @@ import UIKit
     _session = State(initialValue: Session(engine: Self.engine(keys, arguments), deviceName: UIDevice.current.model, days: days))
   }
 
-  /// The engine, in a folder of its own that is in no backup. The walk's tests may ask for a phone that is new (`-asNew`), and for the
-  /// stand-in (`-standIn`); a test build alone reaches a host on this computer over plain http.
+  /// The engine, in a folder of its own that is in no backup. What a test may ask for (a phone that is new, the stand-in) is in the
+  /// test host's build alone (App/TestHost), never in the app that ships; a Debug build alone reaches a host on this computer over plain http.
   private static func engine(_ keys: Keychain, _ arguments: [String]) -> any Engine {
-    let isNew = arguments.contains("-asNew")
-    if arguments.contains("-standIn") {
-      if isNew { try? StandIn.forget(in: keys) }
-      return StandIn(keys: keys)
-    }
     var root = URL.applicationSupportDirectory.appending(path: "engine", directoryHint: .isDirectory)
-    if isNew {
-      try? FileManager.default.removeItem(at: root)
-      try? keys.removeAll()
-    }
+    #if TEST_HOST
+      if let asked = TestHost.engine(keys, arguments, root: root) { return asked }
+    #endif
     do {
       try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
       var values = URLResourceValues()

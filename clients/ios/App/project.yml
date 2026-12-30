@@ -32,8 +32,9 @@ targets:
       - package: DillaUI
       - package: ScreenModels
         products: [ScreenModels]
+      # Never StandInEngine or ScreenFixtures: what the tests ask for is in TestHost alone (check-phone-sources.mjs holds to it).
       - package: PhoneClient
-        products: [PhoneClient, StandInEngine]
+        products: [PhoneClient]
       - package: PhoneEngine
     settings:
       base:
@@ -48,12 +49,34 @@ targets:
         UILaunchScreen: {}
         UIUserInterfaceStyle: Dark
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+  # The app as the walk's tests drive it: the same sources, and what they may ask for (-asNew, -standIn). It is never archived.
+  TestHost:
+    type: application
+    platform: iOS
+    sources:
+      - Dilla
+      - TestHost
+      - path: ../Gallery/App/Assets.xcassets
+    dependencies:
+      - package: DillaUI
+      - package: ScreenModels
+        products: [ScreenModels]
+      - package: PhoneClient
+        products: [PhoneClient, StandInEngine]
+      - package: PhoneEngine
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: chat.dilla.app.testhost
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) TEST_HOST
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: Dilla/Info.plist
   WalkUITests:
     type: bundle.ui-testing
     platform: iOS
     sources: [WalkUITests]
     dependencies:
-      - target: Dilla
+      - target: TestHost
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: chat.dilla.app.walk
@@ -64,6 +87,7 @@ schemes:
       targets:
         Dilla: all
     test:
+      # On TestHost: the walk's tests start the app with what Dilla itself never reads.
       targets: [WalkUITests]
     run:
       config: Debug
