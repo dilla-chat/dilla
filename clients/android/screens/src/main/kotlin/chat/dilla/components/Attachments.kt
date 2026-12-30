@@ -338,7 +338,7 @@ internal fun LinkPreview.spoken(): String = listOfNotNull(link.host, title, text
 fun PreviewCard(preview: LinkPreview, onOpen: () -> Unit, modifier: Modifier = Modifier, silent: Boolean = false) {
     val name = preview.spoken()
     val shape = RoundedCornerShape(topEnd = Sizes.radiusButton, bottomEnd = Sizes.radiusButton)
-    val edge = Dilla.colors.decoration
+    val edge = Dilla.colors.faintSign
     Row(
         modifier.fillMaxWidth().clip(shape).background(Colors.surface).drawWithContent { drawContent(); drawRect(edge, size = Size(Sizes.previewEdge.toPx(), size.height)) }.clickable(null, Touch.raised(Sizes.radiusButton), role = Role.Button, onClick = onOpen).semantics { spokenName = name }.silentIf(silent)
             .padding(start = Sizes.previewEdge + Sizes.fileCardGap, top = Sizes.previewPaddingVertical, end = Sizes.fileCardGap, bottom = Sizes.previewPaddingVertical),

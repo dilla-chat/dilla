@@ -108,8 +108,8 @@ class FoundationTest {
             // T-414 names these beside the six: a chip on a picture, solid and with a white line, and decoration that says something.
             "chipOnPicture" to (Colors.chipOnPicture to Colors.icChipOnPicture),
             "chipOnPictureEdge" to (Color.Transparent to Colors.icChipOnPictureOutline),
+            "faintSign" to (Colors.edge to Colors.text2),
             "decoration" to (Colors.text3 to Colors.text2),
-            "decorationFaint" to (Colors.text4 to Colors.text2),
         )
         assertEquals(wanted.mapValues { it.value.first }, colorsOf(Palette(contrast = false)))
         assertEquals(wanted.mapValues { it.value.second }, colorsOf(Palette(contrast = true)))

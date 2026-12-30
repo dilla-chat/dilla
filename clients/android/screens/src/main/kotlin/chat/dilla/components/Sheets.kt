@@ -475,7 +475,7 @@ private fun SheetRow(action: SheetAction) {
             if (action.hint != null && large) DillaText(action.hint, Type.`interface`, color = Dilla.colors.textQuiet)
         }
         if (action.hint != null && !large) DillaText(action.hint, Type.`interface`, color = Dilla.colors.textQuiet, align = TextAlign.End)
-        if (action.leadsOn) DillaText("›", Type.`interface`, Modifier.unspoken(), Dilla.colors.decoration)
+        if (action.leadsOn) DillaText("›", Type.`interface`, Modifier.unspoken(), Dilla.colors.faintSign)
     }
 }
 

@@ -76,7 +76,7 @@ internal fun FoundRow(name: String, beside: String, query: String, onOpen: () ->
             called(Modifier.weight(1f))
             more(Modifier.atMost(FOUND_BESIDE), TextAlign.Right)
         }
-        DillaText("›", Type.`interface`, Modifier.unspoken(), Dilla.colors.decoration)
+        DillaText("›", Type.`interface`, Modifier.unspoken(), Dilla.colors.faintSign)
     }
 }
 private const val FOUND_BESIDE = 0.46f

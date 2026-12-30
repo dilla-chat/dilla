@@ -97,7 +97,7 @@ test('both phones change the same colours and lengths for more contrast, under t
   assert.ok(Object.keys(ios).length >= 10, JSON.stringify(ios));
   for (const [name, value] of Object.entries(ios)) assert.equal(android[name], value, name);
   // What has no place in the iPhone's palette yet. Empty when it has caught up.
-  assert.deepEqual(Object.keys(android).filter((name) => !(name in ios)), ['decoration', 'decorationFaint']);
+  assert.deepEqual(Object.keys(android).filter((name) => !(name in ios)), ['decoration', 'selectedOutline']);
 });
 
 test('a resource taken by hand is refused', () => {

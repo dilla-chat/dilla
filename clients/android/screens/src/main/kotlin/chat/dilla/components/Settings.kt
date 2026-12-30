@@ -78,7 +78,7 @@ internal fun Modifier.atMost(part: Float) = layout { measurable, room ->
 @Composable
 fun SettingsRow(title: String, onClick: () -> Unit, modifier: Modifier = Modifier, hint: String? = null, second: String? = null, danger: Boolean = false, leadsOn: Boolean = true) =
     SettingsFrame(title, second, modifier.clickable(null, Touch.raised(Sizes.radiusRow), role = Role.Button, onClick = onClick), if (danger) Colors.danger else Colors.text, hint) {
-        if (leadsOn) Sign(Icons.chevronRight, if (Dilla.look.stacks) Sizes.rowSign else Sizes.serverSwitchIcon, Dilla.colors.decoration)
+        if (leadsOn) Sign(Icons.chevronRight, if (Dilla.look.stacks) Sizes.rowSign else Sizes.serverSwitchIcon, Dilla.colors.faintSign)
     }
 
 /** Something that is on or off, and says which of them in a word. The whole row turns it. */

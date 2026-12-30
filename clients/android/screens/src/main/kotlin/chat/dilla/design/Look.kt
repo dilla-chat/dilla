@@ -94,10 +94,13 @@ class Palette(contrast: Boolean) {
     /** The ground of words that lie on a picture, and the line around it. */
     val chipOnPicture: Color = if (contrast) Colors.icChipOnPicture else Colors.chipOnPicture
     val chipOnPictureEdge: Color = if (contrast) Colors.icChipOnPictureOutline else Color.Transparent
-    /** A decoration that says something, such as a chevron. One that says nothing, and a disabled button, keep Colors.text3 and text4. */
+    /**
+     * A sign that is more than decoration, though it is drawn as faintly: a chevron, the arrow of a reply, the ring of someone idle, the edge of a
+     * banner, a preview or a toast (the boards' #5C636E, the iPhone's faintSign).
+     */
+    val faintSign: Color = if (contrast) Colors.text2 else Colors.edge
+    /** A decoration that says something and is drawn in Text 3, such as a role chip or a device's sign. One that says nothing, and a disabled button, keep Colors.text3 and text4. */
     val decoration: Color = if (contrast) Colors.text2 else Colors.text3
-    /** The same where the design draws it in Text 4, such as an idle ring. */
-    val decorationFaint: Color = if (contrast) Colors.text2 else Colors.text4
 }
 
 /** The lengths that change when the phone asks for more contrast (T-414), by what they are for. A view takes these from here and never from [Sizes]. */

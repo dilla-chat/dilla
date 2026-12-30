@@ -302,7 +302,7 @@ private fun ReplyLineView(reply: ReplyLine, silent: Boolean, onOpen: () -> Unit)
     val name = Words.shellMessageReplyJump()
     val leads = if (reply !is ReplyLine.To) Modifier else Modifier.clickable(null, Touch.raised(Sizes.radiusRow), role = Role.Button, onClick = onOpen).semantics { spokenName = name }.silentIf(silent)
     Row(leads.padding(start = Sizes.textGapSmall, bottom = Sizes.messagePaddingBottom), Arrangement.spacedBy(Sizes.chipGap)) {
-        DillaText("↳", Type.`interface`, Modifier.unspoken(), Dilla.colors.decoration)
+        DillaText("↳", Type.`interface`, Modifier.unspoken(), Dilla.colors.faintSign)
         if (reply is ReplyLine.To && reply.excerpt != Excerpt.Blocked) {
             DillaText(reply.author, Type.`interface`.copy(weight = SEMI_BOLD), Modifier.unspoken(), Colors.textStrong, shorten = Shortening.Name, maxLines = 1)
             DillaText(reply.excerpt.words(), Type.`interface`, Modifier.weight(1f, fill = false).unspoken(), Dilla.colors.textQuiet, shorten = Shortening.Preview, maxLines = 1)

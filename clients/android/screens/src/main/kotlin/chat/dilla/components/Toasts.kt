@@ -141,7 +141,7 @@ private fun ToastView(toast: Toast, onGone: (() -> Unit)?) {
 @Composable
 internal fun ToastLine(toast: Toast, modifier: Modifier = Modifier, ofText: Modifier = Modifier) {
     val shape = RoundedCornerShape(Sizes.radiusButton)
-    val edge = if (toast.isWarning) Colors.warn else Dilla.colors.controlEdge
+    val edge = if (toast.isWarning) Colors.warn else Dilla.colors.faintSign
     Row(
         modifier.shadowed(shape, Sizes.shadowLowY, Sizes.shadowLowBlur, Sizes.shadowLowOpacity).clip(shape).background(Colors.toast).border(1.dp, Dilla.colors.cardEdge, shape)
             .drawWithContent { drawContent(); drawRect(edge, size = Size(Sizes.bannerEdge.toPx(), size.height)) }

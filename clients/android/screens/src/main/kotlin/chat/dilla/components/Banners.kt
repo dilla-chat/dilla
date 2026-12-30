@@ -39,7 +39,7 @@ import kotlin.math.min
 @Composable
 fun BannerBlock(kind: BannerKind, text: String, modifier: Modifier = Modifier, second: String? = null, button: String? = null, counts: Boolean = false, isBusy: Boolean = false, isTold: Boolean = false, onButton: () -> Unit = {}) {
     val side = when (kind) {
-        BannerKind.News -> Dilla.colors.decorationFaint
+        BannerKind.News -> Dilla.colors.faintSign
         BannerKind.Warning -> Colors.warn
         BannerKind.Error -> Colors.danger
     }
