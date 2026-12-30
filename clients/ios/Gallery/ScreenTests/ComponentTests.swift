@@ -266,6 +266,21 @@ import UIKit
     }
   }
 
+  /// A message this app cannot show stands where every message does, its head and its words at the left, not in the middle.
+  @Test func aMessageThatCannotBeShownStandsAtTheLeft() async throws {
+    let unknown = MessageRow(id: "1", author: person(Cast.mira), time: "20:11", body: .text([]), actions: [.reply])
+    let known = MessageRow(id: "2", author: person(Cast.mira), time: "20:12", body: .text([.plain("hello")]), actions: [.reply])
+    let page = await Hosted(VStack(spacing: 0) {
+      MessageView(message: unknown, onAction: { _ in })
+      MessageView(message: known, onAction: { _ in })
+    })
+    let stops = page.stops.filter { $0.element.accessibilityLabel?.contains("20:1") == true }
+    #expect(stops.count == 2)
+    guard stops.count == 2 else { return }
+    // Each stop is as wide as what it says; both start at the row's margin, within the few points a line of words is set in by.
+    #expect(abs(stops[0].frame.minX - stops[1].frame.minX) < 4, "\(stops.map(\.frame))")
+  }
+
   /// Where nobody may react, a tap on a reaction tells who did, and there is no way to add one.
   @Test func withoutReactingAReactionTellsWhoItWas() async throws {
     let thumb = Emoji.sign("👍", name: "thumbs up")
