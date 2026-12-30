@@ -62,6 +62,26 @@ pub struct StatusView {
     pub connection: Connection,
     pub user_id: Option<String>,
     pub username: String,
+    /// The history restore after a sign-in with the recovery key: counts only.
+    pub restore: RestoreView,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum RestorePhase {
+    /// No restore under way (none owed, or the next attempt waits).
+    None,
+    /// `done` of `total` chunks of the archive were read, newest first.
+    Restoring,
+    /// Every chunk was tried; `gaps` could not be restored.
+    Done,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct RestoreView {
+    pub phase: RestorePhase,
+    pub done: u32,
+    pub total: u32,
+    pub gaps: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -358,6 +378,23 @@ pub fn status(s: &AppState) -> StatusView {
         },
         user_id: account.user_id.map(|u| u.hex()),
         username: account.username.clone(),
+        restore: restore(&s.restore),
+    }
+}
+
+fn restore(r: &dilla_client::state::restore::RestoreState) -> RestoreView {
+    use dilla_client::state::restore::RestoreState;
+    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    let (phase, done, total, gaps) = match r {
+        RestoreState::Idle => (RestorePhase::None, 0, 0, 0),
+        RestoreState::Running { done, total } => (RestorePhase::Restoring, *done, *total, 0),
+        RestoreState::Done { gaps } => (RestorePhase::Done, 0, 0, count(gaps.len())),
+    };
+    RestoreView {
+        phase,
+        done,
+        total,
+        gaps,
     }
 }
 

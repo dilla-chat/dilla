@@ -288,6 +288,7 @@ impl Upkeep {
             rx,
             self.archive_report.clone(),
             self.imports().clone(),
+            self.archive_cadence.clone(),
             move || me.upgrade().is_none_or(|upkeep| upkeep.leaving()),
         );
         // What it leaves of the edits is done at the next ready.

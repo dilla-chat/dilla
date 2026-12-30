@@ -46,6 +46,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import java.util.Date
+import java.util.Locale
 import java.util.TimeZone
 import chat.dilla.screens.R as ScreensR
 
@@ -75,6 +76,12 @@ private class Preferences(context: Context) : Remembered {
 private class PhoneTexts(private val context: Context) : Texts {
     override val utcOffsetMinutes: Int get() = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000
     override fun time(atMs: Long): String = DateFormat.getTimeFormat(context).format(Date(atMs))
+    override fun lastAt(atMs: Long, day: DayHint): String = when (day) {
+        DayHint.Today -> time(atMs)
+        DayHint.Yesterday -> context.getString(ScreensR.string.d1_day_yesterday)
+        DayHint.ThisWeek -> DateFormat.format(DateFormat.getBestDateTimePattern(Locale.getDefault(), "EEE"), atMs).toString()
+        DayHint.Older -> DateUtils.formatDateTime(context, atMs, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_NUMERIC_DATE)
+    }
     override fun day(dayStartMs: Long): String = when {
         DateUtils.isToday(dayStartMs) -> context.getString(ScreensR.string.d1_day_today)
         DateUtils.isToday(dayStartMs + DateUtils.DAY_IN_MILLIS) -> context.getString(ScreensR.string.d1_day_yesterday)

@@ -28,31 +28,47 @@ class AdapterTest {
     @Test fun theMessagesAndTheirLastLines() {
         val ben = chat.dilla.engine.PersonView("p1", "Ben", "ben", false)
         for (kind in chat.dilla.engine.LineKind.entries) {
-            val dms = chat.dilla.engine.DmsView(true, listOf(chat.dilla.engine.DmRowView("d1", false, "Ben", listOf(ben), chat.dilla.engine.LastLine(false, "Ben", "hi", 5, kind), chat.dilla.engine.Badge(0u, 0u)))).mine()
+            val dms = chat.dilla.engine.DmsView(true, listOf(chat.dilla.engine.DmRowView("d1", false, "Ben", listOf(ben), chat.dilla.engine.LastLine(false, "Ben", "hi", 5, kind, chat.dilla.engine.DayHint.TODAY), chat.dilla.engine.Badge(0u, 0u)))).mine()
             same(kind, dms.rows[0].last!!.kind)
             assertEquals(PersonView("p1", "Ben", "ben", false), dms.rows[0].people.single())
         }
-        for (state in chat.dilla.engine.MessageState.entries) for (reply in chat.dilla.engine.ReplyState.entries) for (group in chat.dilla.engine.GroupState.entries) {
-            val message = chat.dilla.engine.MessageView("k1", "m1", 9u, ben, false, false, 100, "hello", state, null, true, true,
+        for (state in chat.dilla.engine.MessageState.entries) for (reply in chat.dilla.engine.ReplyState.entries) for (earlier in chat.dilla.engine.Earlier.entries) {
+            val message = chat.dilla.engine.MessageView("k1", "m1", 9u, ben, false, false, 100, "hello ||you||",
+                listOf(chat.dilla.engine.TextSpan.Plain("hello "), chat.dilla.engine.TextSpan.Spoiler("you")), state, null, true, true,
                 chat.dilla.engine.ReplyView("m0", reply, ben, "before", true), listOf(chat.dilla.engine.ReactionView("👍", 2u, true)), true, false, chat.dilla.engine.Origin.Shared(ben), true, true)
-            val view = chat.dilla.engine.ConversationView("c1", false, "general", "s1", "Dilla", emptyList(), group, true,
+            val view = chat.dilla.engine.ConversationView("c1", false, "general", "s1", "Dilla", emptyList(), chat.dilla.engine.ConversationState.Ready, earlier, true,
                 listOf(chat.dilla.engine.RowView.Day("d", 50), chat.dilla.engine.RowView.Message(message), chat.dilla.engine.RowView.HistoryGap("g", true)), "k1").mine()
-            same(group, view.group)
+            same(earlier, view.earlier)
             assertEquals(RowView.Day("d", 50), view.rows[0])
             val mine = (view.rows[1] as RowView.Message).message
             same(state, mine.state)
             same(reply, mine.reply!!.state)
+            assertEquals(listOf(TextSpan.Plain("hello "), TextSpan.Spoiler("you")), mine.spans)
             assertEquals(Origin.Shared(PersonView("p1", "Ben", "ben", false)), mine.origin)
             assertEquals(RowView.HistoryGap("g", true), view.rows[2])
             assertEquals(listOf(true, true, true), listOf(mine.removalUnchecked, mine.blocked, mine.reply!!.blocked))
-            assertEquals(listOf<Any?>("k1", "m1", 9L, 100L, "hello", true, true, ReactionView("👍", 2, true), true), listOf(mine.key, mine.id, mine.seq, mine.atMs, mine.text, mine.edited, mine.startsGroup, mine.reactions.single(), mine.mentionsMe))
+            assertEquals(listOf<Any?>("k1", "m1", 9L, 100L, "hello ||you||", true, true, ReactionView("👍", 2, true), true), listOf(mine.key, mine.id, mine.seq, mine.atMs, mine.text, mine.edited, mine.startsGroup, mine.reactions.single(), mine.mentionsMe))
+        }
+    }
+
+    @Test fun everyStateOfAPageAndEveryDayOfALastLine() {
+        fun of(state: chat.dilla.engine.ConversationState) = chat.dilla.engine.ConversationView("c1", false, "g", null, null, emptyList(), state, chat.dilla.engine.Earlier.IDLE, false, emptyList(), null).mine().state
+        assertEquals(
+            listOf(PageState.Ready, PageState.Joining, PageState.NotAMember(true), PageState.Unsupported, PageState.Failed(FailReason.Open, "E_STORE", true)),
+            listOf(of(chat.dilla.engine.ConversationState.Ready), of(chat.dilla.engine.ConversationState.Joining), of(chat.dilla.engine.ConversationState.NotAMember(true)),
+                of(chat.dilla.engine.ConversationState.Unsupported), of(chat.dilla.engine.ConversationState.Failed(chat.dilla.engine.FailReason.OPEN, "E_STORE(a database operation failed)", true))),
+        )
+        for (reason in chat.dilla.engine.FailReason.entries) same(reason, (of(chat.dilla.engine.ConversationState.Failed(reason, "E_X", false)) as PageState.Failed).reason)
+        for (day in chat.dilla.engine.DayHint.entries) {
+            val line = chat.dilla.engine.DmsView(true, listOf(chat.dilla.engine.DmRowView("d1", false, "Ben", emptyList(), chat.dilla.engine.LastLine(false, "Ben", "hi", 5, chat.dilla.engine.LineKind.TEXT, day), chat.dilla.engine.Badge(0u, 0u)))).mine().rows[0].last!!
+            same(day, line.day)
         }
     }
 
     @Test fun everyOrigin() {
         val ben = chat.dilla.engine.PersonView("p1", "Ben", "ben", false)
-        fun of(origin: chat.dilla.engine.Origin) = chat.dilla.engine.ConversationView("c1", false, "g", null, null, emptyList(), chat.dilla.engine.GroupState.READY, false,
-            listOf(chat.dilla.engine.RowView.Message(chat.dilla.engine.MessageView("k", "m", null, null, false, false, 0, "", chat.dilla.engine.MessageState.SENT, null, false, false, null, emptyList(), false, false, origin, false, false))), null)
+        fun of(origin: chat.dilla.engine.Origin) = chat.dilla.engine.ConversationView("c1", false, "g", null, null, emptyList(), chat.dilla.engine.ConversationState.Ready, chat.dilla.engine.Earlier.IDLE, false,
+            listOf(chat.dilla.engine.RowView.Message(chat.dilla.engine.MessageView("k", "m", null, null, false, false, 0, "", emptyList(), chat.dilla.engine.MessageState.SENT, null, false, false, null, emptyList(), false, false, origin, false, false))), null)
             .mine().rows.filterIsInstance<RowView.Message>().single().message.origin
         assertEquals(listOf(Origin.Live, Origin.Archive, Origin.Shared(null)), listOf(of(chat.dilla.engine.Origin.Live), of(chat.dilla.engine.Origin.Archive), of(chat.dilla.engine.Origin.Shared(null))))
         assertEquals(Origin.Shared(PersonView("p1", "Ben", "ben", false)), of(chat.dilla.engine.Origin.Shared(ben)))

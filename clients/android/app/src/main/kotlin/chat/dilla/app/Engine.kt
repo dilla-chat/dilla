@@ -37,7 +37,7 @@ interface PhoneClient {
     fun nextChange(waitMs: Long): Long?
     fun status(): StatusView
     fun home(): HomeView
-    fun dms(): DmsView
+    fun dms(utcOffsetMinutes: Int): DmsView
     fun open(conversationId: String)
     fun close(conversationId: String)
     fun conversation(conversationId: String, utcOffsetMinutes: Int): ConversationView?
@@ -82,17 +82,28 @@ data class DmRowView(val id: String, val isGroup: Boolean, val title: String, va
     override fun toString() = "DmRowView(id=$id, $isGroup, ${title.length}, $people, $last, $badge)"
 }
 enum class LineKind { Text, Picture, File, Other, Deleted, CannotRead, Blocked }
-data class LastLine(val authorIsMe: Boolean, val author: String, val text: String, val atMs: Long, val kind: LineKind) {
-    override fun toString() = "LastLine($authorIsMe, ${author.length}, ${text.length}, $kind)"
+/** [day]: which day [atMs] was against today, in the phone's offset: the phone words it, the engine decides it. */
+data class LastLine(val authorIsMe: Boolean, val author: String, val text: String, val atMs: Long, val kind: LineKind, val day: DayHint = DayHint.Today) {
+    override fun toString() = "LastLine($authorIsMe, ${author.length}, ${text.length}, $kind, $day)"
 }
+enum class DayHint { Today, Yesterday, ThisWeek, Older }
 data class PersonView(val id: String, val name: String, val handle: String, val isBot: Boolean) { override fun toString() = "PersonView(id=$id, ${name.length}, ${handle.length}, $isBot)" }
 
-enum class GroupState { Ready, Joining, NotMember, Unsupported, Failed }
+/** What the page shows besides its rows: one mapping for both phones, the engine's (SURFACE.md's ConversationState; named so here, as the screens have a ConversationState of their own). */
+sealed interface PageState {
+    data object Ready : PageState
+    data object Joining : PageState
+    data class NotAMember(val rejoin: Boolean) : PageState
+    data object Unsupported : PageState
+    data class Failed(val reason: FailReason, val code: String, val canRetry: Boolean) : PageState
+}
+enum class FailReason { FeedRefused, FeedInvalid, Open }
+enum class Earlier { Idle, Loading, Failed, NoMore }
 data class ConversationView(
-    val id: String, val isDm: Boolean, val title: String, val serverId: String?, val serverName: String?, val people: List<PersonView>, val group: GroupState,
-    val hasEarlier: Boolean, val rows: List<RowView>, val newFromKey: String?,
+    val id: String, val isDm: Boolean, val title: String, val serverId: String?, val serverName: String?, val people: List<PersonView>, val state: PageState,
+    val earlier: Earlier, val joinedLater: Boolean, val rows: List<RowView>, val newFromKey: String?,
 ) {
-    override fun toString() = "ConversationView(id=$id, $isDm, ${title.length}, $group, $hasEarlier, ${rows.size}, $newFromKey)"
+    override fun toString() = "ConversationView(id=$id, $isDm, ${title.length}, $state, $earlier, $joinedLater, ${rows.size}, $newFromKey)"
 }
 sealed interface RowView {
     data class Day(val key: String, val dayStartMs: Long) : RowView
@@ -107,9 +118,14 @@ sealed interface Origin {
     data class Shared(val by: PersonView?) : Origin
 }
 enum class MessageState { Sent, Sending, Failed, CannotRead, Deleted }
+/** A message's text cut at its spoilers, by the desktop's rule: what is drawn. */
+sealed interface TextSpan {
+    data class Plain(val text: String) : TextSpan { override fun toString() = "Plain(${text.length})" }
+    data class Spoiler(val text: String) : TextSpan { override fun toString() = "Spoiler(${text.length})" }
+}
 data class MessageView(
     val key: String, val id: String?, val seq: Long?, val author: PersonView?, val own: Boolean, val fromThisPhone: Boolean, val atMs: Long, val text: String,
-    val state: MessageState, val failure: String?, val edited: Boolean, val startsGroup: Boolean, val reply: ReplyView?, val reactions: List<ReactionView>,
+    val spans: List<TextSpan>, val state: MessageState, val failure: String?, val edited: Boolean, val startsGroup: Boolean, val reply: ReplyView?, val reactions: List<ReactionView>,
     val mentionsMe: Boolean, val hasFiles: Boolean, val origin: Origin = Origin.Live,
     /** Removed, and this device could not check who removed it. */
     val removalUnchecked: Boolean = false,

@@ -862,3 +862,41 @@ fn a_dm_rows_day_is_worked_out_in_the_phones_offset() {
         DayHint::Yesterday
     );
 }
+
+#[test]
+fn the_restore_is_told_in_counts() {
+    use dilla_client::state::DeviceId;
+    use dilla_client::state::restore::RestoreState;
+    let mut s = world(Vec::new());
+    assert_eq!(
+        status(&s).restore,
+        RestoreView {
+            phase: RestorePhase::None,
+            done: 0,
+            total: 0,
+            gaps: 0
+        }
+    );
+    s.restore = RestoreState::Running { done: 3, total: 9 };
+    assert_eq!(
+        status(&s).restore,
+        RestoreView {
+            phase: RestorePhase::Restoring,
+            done: 3,
+            total: 9,
+            gaps: 0
+        }
+    );
+    s.restore = RestoreState::Done {
+        gaps: vec![(DeviceId([1; 16]), 4), (DeviceId([2; 16]), 1)],
+    };
+    assert_eq!(
+        status(&s).restore,
+        RestoreView {
+            phase: RestorePhase::Done,
+            done: 0,
+            total: 0,
+            gaps: 2
+        }
+    );
+}

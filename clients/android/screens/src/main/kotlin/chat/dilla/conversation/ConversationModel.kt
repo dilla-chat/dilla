@@ -73,6 +73,17 @@ sealed interface Content {
      * written there, or, with [joinedLater], not since this device came. That is so until it is known that nothing was there before.
      */
     data class Rows(val rows: List<ConversationRow>, val older: Older = Older.None, val startAt: StartAt = StartAt.Newest, val joinedLater: Boolean = true) : Content
+    /**
+     * Nothing of it can be shown, and it is no wait: [why]. With [canRetry] the page offers to try again ([ConversationAction.OpenAgain]). No board
+     * draws it yet: v0 shows the error banner over an empty page, on both phones, whatever the [why].
+     */
+    data class Failed(val why: WhyFailed, val canRetry: Boolean) : Content
+}
+/** FeedRefused and FeedInvalid: the server's list of removed messages could not be checked, so none is shown, as on the desktop. Open: the page could not be opened, with this code. */
+sealed interface WhyFailed {
+    data object FeedRefused : WhyFailed
+    data object FeedInvalid : WhyFailed
+    data class Open(val code: String) : WhyFailed { override fun toString() = printed(code) }
 }
 /**
  * Offered: there are more, and the page asks for them by itself when the oldest are near. Failed: there are more, and the last try did not bring them. The page
@@ -173,6 +184,8 @@ sealed interface ConversationAction {
     data class CallBack(val id: String) : ConversationAction
     /** The oldest rows are near. */
     data object LoadOlder : ConversationAction
+    /** Of a page that could not be opened ([Content.Failed]). */
+    data object OpenAgain : ConversationAction
     /**
      * Whether the person is at the end, where they see what comes. Told once as the list opens, and at each change. While they are not, no row may leave at
      * the other end: they may be reading it.

@@ -69,8 +69,10 @@ class SessionTest {
         // The activity stops and starts again for a new configuration: the client stays, and is not started twice.
         session.stop(changingConfigurations = true)
         assertTrue(session.seen.value)
+        // The start after the turn is done once the session has told the pages of it.
+        val before = session.changes.value
         session.start()
-        Thread.sleep(50)
+        waitFor { session.changes.value > before }
         assertFalse(engine.client.stopped)
         assertEquals(listOf("roots 1", "start"), engine.calls.toList())
         session.stop()

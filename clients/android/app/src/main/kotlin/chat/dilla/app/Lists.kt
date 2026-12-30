@@ -5,8 +5,11 @@ import chat.dilla.conversation.ConversationAction
 import chat.dilla.conversation.ConversationRow
 import chat.dilla.conversation.ConversationState
 import chat.dilla.conversation.Older
+import chat.dilla.conversation.Outdated
+import chat.dilla.conversation.WhyFailed
 import chat.dilla.conversation.Place
 import chat.dilla.conversation.WhyGap
+import chat.dilla.design.Motion
 import chat.dilla.design.initialsOf
 import chat.dilla.home.DmPreview
 import chat.dilla.home.DmRow
@@ -45,6 +48,7 @@ import chat.dilla.model.excerpt
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** Times and days as finished short text, in the phone's own way and offset. */
@@ -53,6 +57,8 @@ interface Texts {
     fun time(atMs: Long): String
     /** "Today", "Yesterday", or the date. */
     fun day(dayStartMs: Long): String
+    /** When a DM's newest message came, by the engine's [day]: the time today, "Yesterday", the weekday this week, else the date. */
+    fun lastAt(atMs: Long, day: DayHint): String
 }
 
 /**
@@ -149,7 +155,7 @@ internal fun homeState(host: Host, status: StatusView, home: HomeView, chosen: S
 class DmsModel(session: Session, private val texts: Texts, nav: Navigator, scope: CoroutineScope, io: CoroutineDispatcher) :
     Watching<DmsState, DmsAction, DmsState>(DmsState(Loadable.Loading, online = 0, connection = null, callBar = null, noMarks), session, nav, scope, io) {
     init { watch() }
-    override fun fetch(status: StatusView) = dmsState(hostOf(session.host), session.client().dms(), session.client().home(), texts)
+    override fun fetch(status: StatusView) = dmsState(hostOf(session.host), session.client().dms(texts.utcOffsetMinutes), session.client().home(), texts)
     override fun publish(seen: DmsState) { now.value = seen }
     override fun send(action: DmsAction) {
         when (action) {
@@ -183,7 +189,7 @@ internal fun dmsState(host: Host, dms: DmsView, home: HomeView, texts: Texts): D
             row.isGroup -> DmPreview.FromMember(last.author, excerpt)
             else -> DmPreview.FromThem(excerpt)
         }
-        DmRow(RemoteId(host, row.id), row.people.map { personOf(host, it) }, row.title, preview, last?.let { texts.time(it.atMs) } ?: "", markOf(row.badge), muted = false, callTime = null)
+        DmRow(RemoteId(host, row.id), row.people.map { personOf(host, it) }, row.title, preview, last?.let { texts.lastAt(it.atMs, it.day) } ?: "", markOf(row.badge), muted = false, callTime = null)
     }
     return DmsState(Loadable.Ready(rows), 0, null, null, tabs)
 }
@@ -194,10 +200,10 @@ internal fun dmsState(host: Host, dms: DmsView, home: HomeView, texts: Texts): D
  */
 class ConversationModel(
     session: Session, private val id: String, private val texts: Texts, nav: Navigator, scope: CoroutineScope, io: CoroutineDispatcher,
+    private val clock: () -> Long = System::currentTimeMillis,
 ) : Watching<ConversationState, ConversationAction, Pair<Host, ConversationView?>>(
     ConversationState(RemoteId(nowhere, id), Place.Channel("", "", null), Content.Loading(slow = false), FieldState.Open("", FieldPlace.Channel(""))), session, nav, scope, io,
 ) {
-    private var older: Older? = null
     private var returned = emptyList<Returned>()
     private var last: Pair<Host, ConversationView?>? = null
     init {
@@ -207,17 +213,25 @@ class ConversationModel(
 
     override fun fetch(status: StatusView) = hostOf(session.host) to session.client().conversation(id, texts.utcOffsetMinutes)
     override fun publish(seen: Pair<Host, ConversationView?>) { last = seen; show() }
-    private fun show() { last?.let { (host, view) -> now.value = conversationState(host, id, view, older, returned, texts) } }
+    /** Since when the page has been joining with nothing to show: after Motion.slowConnectionAfter it says it takes longer. */
+    private var joiningSince: Long? = null
+    private fun show() {
+        val (host, view) = last ?: return
+        val waits = view == null || view.state == PageState.Joining && view.rows.isEmpty()
+        val since = if (waits) joiningSince ?: clock().also { joiningSince = it } else null.also { joiningSince = null }
+        val slow = since != null && clock() - since >= SLOW_MS
+        if (since != null && !slow) scope.launch { delay(SLOW_MS - (clock() - since)); show() }
+        now.value = conversationState(host, id, view, returned, slow, texts)
+    }
 
     override fun leave() { CoroutineScope(io).launch { runCatching { session.client().close(id) } } }
 
     override fun send(action: ConversationAction) {
         when (action) {
             ConversationAction.Back -> nav.back()
-            ConversationAction.LoadOlder -> if (older != Older.Loading) {
-                older = Older.Loading; show()
-                ask({ session.client().loadEarlier(id) }) { result -> older = if (result.isSuccess) null else Older.Failed; show() }
-            }
+            // The engine keeps the older messages' state, and says when it changes.
+            ConversationAction.LoadOlder -> if (last?.second?.earlier != Earlier.Loading) ask({ session.client().loadEarlier(id) }) {}
+            ConversationAction.OpenAgain -> ask({ session.client().open(id) }) { read() }
             is ConversationAction.AtNewest -> if (action.isThere) ask({ session.client().markRead(id) }) {}
             is ConversationAction.Field -> (action.action as? FieldAction.Send)?.written?.text?.takeIf { it.isNotBlank() }?.let { text ->
                 ask({ session.client().send(id, text, null) }) { result ->
@@ -235,9 +249,12 @@ class ConversationModel(
     }
 }
 
-internal fun conversationState(host: Host, id: String, view: ConversationView?, older: Older?, returned: List<Returned>, texts: Texts): ConversationState {
+private val SLOW_MS = Motion.slowConnectionAfter.ms.toLong()
+
+/** The engine's page as the screens draw it. [slow]: it has been joining with nothing to show for a while. */
+internal fun conversationState(host: Host, id: String, view: ConversationView?, returned: List<Returned>, slow: Boolean, texts: Texts): ConversationState {
     val field = FieldState.Open("", FieldPlace.Channel(""), returned = returned)
-    if (view == null) return ConversationState(RemoteId(host, id), Place.Channel("", "", null), Content.Loading(slow = false), field)
+    if (view == null) return ConversationState(RemoteId(host, id), Place.Channel("", "", null), Content.Loading(slow), field)
     val rows = buildList {
         var sharer: Origin? = null
         for (row in view.rows) when (row) {
@@ -259,34 +276,32 @@ internal fun conversationState(host: Host, id: String, view: ConversationView?, 
         else -> Place.Channel(view.title, view.serverName ?: "", null)
     }
     val fieldPlace = if (view.isDm) FieldPlace.Person(view.title) else FieldPlace.Channel(view.title)
-    val fieldState = when (view.group) {
-        GroupState.NotMember -> FieldState.Closed(FieldClosed.WaitsToBeLetIn)
-        GroupState.Unsupported -> FieldState.Closed(FieldClosed.WaitsForUpdate)
+    val fieldState = when (view.state) {
+        is PageState.NotAMember -> FieldState.Closed(FieldClosed.WaitsToBeLetIn)
+        PageState.Unsupported -> FieldState.Closed(FieldClosed.WaitsForUpdate)
         else -> field.copy(place = fieldPlace)
     }
-    val content = if (rows.isEmpty() && view.group == GroupState.Joining) Content.Loading(slow = false)
-    else Content.Rows(rows, older ?: if (view.hasEarlier) Older.Offered else Older.None)
-    return ConversationState(RemoteId(host, view.id), place, content, fieldState)
-}
-
-/**
- * A message's words, with its spoilers as the desktop marks them: `||text||` on one line, not empty, where `\|` is no mark. The rest of the
- * desktop's formatting comes later and stands as it was written.
- */
-internal fun spansOf(text: String): List<Span> {
-    val spans = mutableListOf<Span>()
-    val plain = StringBuilder()
-    fun isMark(at: Int) = text.startsWith("||", at) && (at == 0 || text[at - 1] != '\\')
-    var at = 0
-    while (at < text.length) {
-        val end = if (isMark(at)) (at + 2 until text.length).firstOrNull { isMark(it) || text[it] == '\n' }?.takeIf { isMark(it) && it > at + 2 } else null
-        if (end == null) { plain.append(text[at]); at += 1; continue }
-        if (plain.isNotEmpty()) { spans += Span.Plain(plain.toString()); plain.clear() }
-        spans += Span.Spoiler(text.substring(at + 2, end))
-        at = end + 2
+    val older = when (view.earlier) {
+        Earlier.Idle -> Older.Offered
+        Earlier.Loading -> Older.Loading
+        Earlier.Failed -> Older.Failed
+        Earlier.NoMore -> Older.None
     }
-    if (plain.isNotEmpty() || spans.isEmpty()) spans += Span.Plain(plain.toString())
-    return spans
+    val content = when (val state = view.state) {
+        // A failure is said as one, never as an empty page or a wait.
+        is PageState.Failed -> Content.Failed(
+            when (state.reason) {
+                FailReason.FeedRefused -> WhyFailed.FeedRefused
+                FailReason.FeedInvalid -> WhyFailed.FeedInvalid
+                FailReason.Open -> WhyFailed.Open(state.code)
+            },
+            state.canRetry,
+        )
+        PageState.Unsupported -> Content.WaitsForUpdate(host.shown, Outdated.App)
+        PageState.Joining -> if (rows.isEmpty()) Content.Loading(slow) else Content.Rows(rows, older, joinedLater = view.joinedLater)
+        else -> Content.Rows(rows, older, joinedLater = view.joinedLater)
+    }
+    return ConversationState(RemoteId(host, view.id), place, content, fieldState)
 }
 
 private fun messageRow(host: Host, message: MessageView, texts: Texts): MessageRow {
@@ -297,7 +312,7 @@ private fun messageRow(host: Host, message: MessageView, texts: Texts): MessageR
         MessageState.Deleted -> MessageBody.Deleted(isChecked = !message.removalUnchecked)
         MessageState.CannotRead -> MessageBody.Unreadable
         // Of somebody this person blocked nothing shows before they ask for it; showing it comes later.
-        else -> if (message.blocked) MessageBody.Blocked(shown = null) else MessageBody.Text(spansOf(message.text))
+        else -> if (message.blocked) MessageBody.Blocked(shown = null) else MessageBody.Text(message.spans.map { span -> when (span) { is TextSpan.Plain -> Span.Plain(span.text); is TextSpan.Spoiler -> Span.Spoiler(span.text) } })
     }
     val marks = buildSet {
         if (message.state == MessageState.Sending) add(MessageMark.Sending)

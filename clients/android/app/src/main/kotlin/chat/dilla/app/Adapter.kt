@@ -64,7 +64,7 @@ private class ClientOf(private val client: GeneratedClient) : PhoneClient {
     override fun nextChange(waitMs: Long) = refusing { client.nextChange(waitMs.toULong()) }?.toLong()
     override fun status() = refusing { client.status() }.mine()
     override fun home() = refusing { client.home() }.mine()
-    override fun dms() = refusing { client.dms() }.mine()
+    override fun dms(utcOffsetMinutes: Int) = refusing { client.dms(utcOffsetMinutes) }.mine()
     override fun open(conversationId: String) = refusing { client.open(conversationId) }
     override fun close(conversationId: String) = refusing { client.close(conversationId) }
     override fun conversation(conversationId: String, utcOffsetMinutes: Int) = refusing { client.conversation(conversationId, utcOffsetMinutes) }?.mine()
@@ -123,21 +123,40 @@ internal fun chat.dilla.engine.DmsView.mine() = DmsView(loaded, rows.map { row -
             chat.dilla.engine.LineKind.CANNOT_READ -> LineKind.CannotRead
             chat.dilla.engine.LineKind.BLOCKED -> LineKind.Blocked
         }
-        LastLine(line.authorIsMe, line.author, line.text, line.atMs, kind)
+        val day = when (line.day) {
+            chat.dilla.engine.DayHint.TODAY -> DayHint.Today
+            chat.dilla.engine.DayHint.YESTERDAY -> DayHint.Yesterday
+            chat.dilla.engine.DayHint.THIS_WEEK -> DayHint.ThisWeek
+            chat.dilla.engine.DayHint.OLDER -> DayHint.Older
+        }
+        LastLine(line.authorIsMe, line.author, line.text, line.atMs, kind, day)
     }
     DmRowView(row.id, row.isGroup, row.title, row.people.map { it.mine() }, last, row.badge.mine())
 })
 
 internal fun chat.dilla.engine.ConversationView.mine() = ConversationView(
     id, isDm, title, serverId, serverName, people.map { it.mine() },
-    when (group) {
-        chat.dilla.engine.GroupState.READY -> GroupState.Ready
-        chat.dilla.engine.GroupState.JOINING -> GroupState.Joining
-        chat.dilla.engine.GroupState.NOT_MEMBER -> GroupState.NotMember
-        chat.dilla.engine.GroupState.UNSUPPORTED -> GroupState.Unsupported
-        chat.dilla.engine.GroupState.FAILED -> GroupState.Failed
+    when (val now = state) {
+        chat.dilla.engine.ConversationState.Ready -> PageState.Ready
+        chat.dilla.engine.ConversationState.Joining -> PageState.Joining
+        is chat.dilla.engine.ConversationState.NotAMember -> PageState.NotAMember(now.rejoin)
+        chat.dilla.engine.ConversationState.Unsupported -> PageState.Unsupported
+        is chat.dilla.engine.ConversationState.Failed -> PageState.Failed(
+            when (now.reason) {
+                chat.dilla.engine.FailReason.FEED_REFUSED -> FailReason.FeedRefused
+                chat.dilla.engine.FailReason.FEED_INVALID -> FailReason.FeedInvalid
+                chat.dilla.engine.FailReason.OPEN -> FailReason.Open
+            },
+            now.code.substringBefore('('), now.canRetry,
+        )
     },
-    hasEarlier,
+    when (earlier) {
+        chat.dilla.engine.Earlier.IDLE -> Earlier.Idle
+        chat.dilla.engine.Earlier.LOADING -> Earlier.Loading
+        chat.dilla.engine.Earlier.FAILED -> Earlier.Failed
+        chat.dilla.engine.Earlier.NO_MORE -> Earlier.NoMore
+    },
+    joinedLater,
     rows.map { row ->
         when (row) {
             is chat.dilla.engine.RowView.Day -> RowView.Day(row.key, row.dayStartMs)
@@ -150,6 +169,12 @@ internal fun chat.dilla.engine.ConversationView.mine() = ConversationView(
 
 private fun chat.dilla.engine.MessageView.mine() = MessageView(
     key, id, seq?.toLong(), author?.mine(), own, fromThisPhone, atMs, text,
+    spans.map {
+        when (it) {
+            is chat.dilla.engine.TextSpan.Plain -> TextSpan.Plain(it.text)
+            is chat.dilla.engine.TextSpan.Spoiler -> TextSpan.Spoiler(it.text)
+        }
+    },
     when (state) {
         chat.dilla.engine.MessageState.SENT -> MessageState.Sent
         chat.dilla.engine.MessageState.SENDING -> MessageState.Sending

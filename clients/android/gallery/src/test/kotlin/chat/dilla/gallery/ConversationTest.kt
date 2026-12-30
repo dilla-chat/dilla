@@ -14,6 +14,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -36,6 +37,7 @@ import chat.dilla.conversation.Older
 import chat.dilla.conversation.Place
 import chat.dilla.conversation.StartAt
 import chat.dilla.conversation.Typing
+import chat.dilla.conversation.WhyFailed
 import chat.dilla.design.Colors
 import chat.dilla.design.Sizes
 import chat.dilla.gallery.Written.message
@@ -205,6 +207,24 @@ class ConversationTest : OnPhone(conversation) {
     }
 
     /** At the largest text the title has the header alone, in one line, and a reader still has all of it. */
+    /** v0's ruling, both phones: a page that could not be opened is the error banner over an empty page, never "nothing here yet" or a wait. */
+    @Test fun aPageThatFailedSaysSoAndOffersToTryAgainWhereThatHelps() {
+        page(channel.copy(typing = null, content = Content.Failed(WhyFailed.Open("E_NETWORK"), canRetry = true))) {
+            compose.onNode(hasText("reach the server", substring = true)).assertExists()
+            compose.onNode(hasText("nothing here yet", substring = true, ignoreCase = true)).assertDoesNotExist()
+            compose.onNode(hasText("Try again") and hasClickAction()).performClick()
+            assertEquals(listOf<ConversationAction>(ConversationAction.OpenAgain), sent)
+        }
+    }
+
+    /** Where trying again cannot help (the server's list of removed messages), the banner stands without the button. */
+    @Test fun aPageThatCannotBeReadHasNoTryAgain() {
+        page(channel.copy(typing = null, content = Content.Failed(WhyFailed.FeedRefused, canRetry = false))) {
+            compose.onNode(hasText("reach the server", substring = true)).assertExists()
+            compose.onNode(hasText("Try again")).assertDoesNotExist()
+        }
+    }
+
     @Test fun aLongTitleKeepsToOneLine() {
         val name = Cast.Channels.longName
         for ((place, about) in listOf(Place.Channel(name, "Midgard Crew", 5) to "Midgard Crew · 5 members", Place.Group(name, 4) to "4 people")) page(state(rows(1..3)).copy(place = place), 360, 640, text = 2f) {
