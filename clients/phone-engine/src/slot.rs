@@ -52,8 +52,9 @@ pub(crate) struct Entry {
     /// Which owner this is: a later owner of the same instance has another, so an old one never touches its entry.
     token: u64,
     held: Held,
-    /// An erase is owed: known here first, and written down as a marker where the disk lets it be.
-    owed: bool,
+    /// The device was removed: shared with the owner, set the moment it sees `Revoked` (a status read, a stop, a drop,
+    /// a start refused), never cleared until the erase is done. Every settle reads it after the store has closed.
+    revoked: Arc<AtomicBool>,
     /// Kept for the entry's whole life, dropped last.
     _hold: InstanceGuard,
 }
@@ -135,6 +136,16 @@ fn nonce_of(cfg: &InstanceConfig) -> Option<String> {
     let mut lines = raw.lines();
     let (nonce, dir) = (lines.next()?.trim(), lines.next()?);
     (Some(dir.to_owned()) == folder_name(cfg)).then(|| nonce.to_owned())
+}
+
+/// Whether the folder's enrolment is another than `nonce` (a newer one, or none: then this one is gone).
+pub(crate) fn nonce_differs(cfg: &InstanceConfig, nonce: Option<&str>) -> bool {
+    nonce_of(cfg).as_deref() != nonce
+}
+
+/// This folder's enrolment nonce, made now if it has none: what an owner keeps to know its own enrolment later.
+pub(crate) fn enrolment(cfg: &InstanceConfig) -> Option<String> {
+    nonce_of(cfg).or_else(|| new_enrolment(cfg).ok().flatten())
 }
 
 /// Gives the folder a nonce of its own, a new one: at every new enrolment, and when a marker needs one. Nothing for a
@@ -293,7 +304,7 @@ impl Slot {
             // Held here: settled, which does the erase once its store has closed (not while its client runs). Else under a
             // hold of its own.
             let done = if entries.contains_key(&cfg.id) {
-                self.settle(entries, cfg.id, None, false, &|| false).is_ok()
+                self.settle(entries, cfg.id, None).is_ok()
             } else {
                 list.hold(cfg.id)
                     .is_ok_and(|_hold| finish(&self.root, cfg, &self.keys).is_ok())
@@ -306,14 +317,12 @@ impl Slot {
     }
 
     /// The only way out of `Stopping`, in this order:
-    /// 1. what is owed is known before the wait, in memory: `revoked` (the removal the caller saw), the entry's own
-    ///    `owed`, or a marker that is there (readable or not);
-    /// 2. with `revoked`, the marker is written, for a crash; a failed write is ignored, since the erase never rests on it;
-    /// 3. the wait for the store to close (at most [`STOP_LIMIT`], else `E_STILL_OPEN`, the entry kept held and owed);
-    /// 4. when owed, the erase under the hold (no marker needed), then the marker removed if there is one;
-    /// 5. only then the entry and its hold go. An erase that fails keeps the entry held, with the code.
-    ///
-    /// `later` is asked again once the store has closed, so a removal heard during the close is not missed.
+    /// 1. while the entry's removal flag is set and no marker is there, the marker is written, for a crash (a failed
+    ///    write is ignored: the erase never rests on it), before the wait and again when the wait times out;
+    /// 2. the wait for the store to close (at most [`STOP_LIMIT`], else `E_STILL_OPEN`, the entry kept held and owed);
+    /// 3. then, read now: the flag, or a marker (readable or not). If owed, the erase under the hold, then the marker
+    ///    removed;
+    /// 4. only then the entry and its hold go. An erase that fails keeps the entry held, with the code.
     ///
     /// Answers whether this call erased the instance (`false`: nothing was owed, or there was no entry); `E_RUNNING` for
     /// one in use.
@@ -322,8 +331,6 @@ impl Slot {
         entries: &mut Entries<'_>,
         id: InstanceId,
         token: Option<u64>,
-        revoked: bool,
-        later: &dyn Fn() -> bool,
     ) -> Result<bool, EngineError> {
         let Some(entry) = entries
             .get_mut(&id)
@@ -335,10 +342,8 @@ impl Slot {
             return Err(refused("E_RUNNING"));
         };
         let probe = probe.clone();
-        entry.owed |= revoked || owes(&entry.cfg);
-        // Written down while it is owed and not yet written (a write that failed before is tried again).
         let remember = |entry: &Entry| {
-            if entry.owed && !owes(&entry.cfg) {
+            if entry.revoked.load(Ordering::Acquire) && !owes(&entry.cfg) {
                 let _ = mark(&entry.cfg);
             }
         };
@@ -346,13 +351,14 @@ impl Slot {
         let begun = Instant::now();
         while !self.closed(probe.as_ref()) {
             if begun.elapsed() > STOP_LIMIT {
+                // A removal heard during the close is recorded too; the flag stays with the entry for the next settle.
+                remember(entry);
                 return Err(refused("E_STILL_OPEN"));
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        entry.owed |= later();
         remember(entry);
-        if !entry.owed {
+        if !entry.revoked.load(Ordering::Acquire) && !owes(&entry.cfg) {
             entries.remove(&id);
             return Ok(false);
         }
@@ -363,6 +369,37 @@ impl Slot {
         unmark(&entry.cfg)?;
         entries.remove(&id);
         Ok(true)
+    }
+
+    /// The erase of a removed device whose owner's entry is gone (it went without an erase): under a hold of its own, and
+    /// only when the folder still has `nonce`, the owner's enrolment; a folder without it is erased already or a newer
+    /// enrolment's, and is left. `E_RUNNING` while another owner has the instance.
+    pub(crate) fn erase_owned(
+        &self,
+        cfg: &InstanceConfig,
+        nonce: Option<&str>,
+    ) -> Result<(), EngineError> {
+        let entries = self.entries();
+        if entries.contains_key(&cfg.id) {
+            return Err(refused("E_RUNNING"));
+        }
+        let list = Instances::load(&self.root).map_err(|_| refused("E_STORE"))?;
+        if list.get(cfg.id).is_none_or(|c| c.server != cfg.server) {
+            return Ok(());
+        }
+        let _hold = list.hold(cfg.id).map_err(instance_error)?;
+        if nonce.is_none() || nonce_of(cfg).as_deref() != nonce {
+            return Ok(());
+        }
+        let _ = mark(cfg);
+        erase_held(&self.root, cfg, &self.keys)?;
+        unmark(cfg)
+    }
+
+    /// The removal flag of this owner's entry, to set when it sees `Revoked`.
+    pub(crate) fn flag(entries: &mut Entries<'_>, id: InstanceId, token: u64) -> Arc<AtomicBool> {
+        Self::own(entries, id, token)
+            .map_or_else(|| Arc::new(AtomicBool::new(false)), |e| e.revoked.clone())
     }
 
     /// Whether `cfg`'s instance is erased: no erase owed, and no longer listed for its server.
@@ -376,7 +413,7 @@ impl Slot {
     fn owed_in_memory(entries: &Entries<'_>) -> Vec<InstanceId> {
         entries
             .iter()
-            .filter(|(_, e)| e.owed)
+            .filter(|(_, e)| e.revoked.load(Ordering::Acquire))
             .map(|(id, _)| *id)
             .collect()
     }
@@ -390,7 +427,7 @@ impl Slot {
         cfg: &InstanceConfig,
         held: Held,
     ) -> Result<u64, EngineError> {
-        self.settle(entries, cfg.id, None, false, &|| false)
+        self.settle(entries, cfg.id, None)
             .map_err(|_| refused("E_RUNNING"))?;
         let list = Instances::load(&self.root).map_err(|_| refused("E_STORE"))?;
         let hold = list.hold(cfg.id).map_err(instance_error)?;
@@ -410,7 +447,7 @@ impl Slot {
                 cfg: cfg.clone(),
                 token,
                 held,
-                owed: false,
+                revoked: Arc::new(AtomicBool::new(false)),
                 _hold: hold,
             },
         );
@@ -450,7 +487,7 @@ impl Slot {
     /// still listed, `Instances::remove_erasing`.
     pub(crate) fn remove(&self, cfg: &InstanceConfig) -> Result<(), EngineError> {
         let mut entries = self.entries();
-        self.settle(&mut entries, cfg.id, None, false, &|| false)
+        self.settle(&mut entries, cfg.id, None)
             .map_err(|e| match e {
                 EngineError::Refused { code, .. } if code == "E_STILL_OPEN" => refused("E_RUNNING"),
                 other => other,
@@ -466,5 +503,115 @@ impl Slot {
         list.remove_erasing(cfg.id, &cfg.server, self.keys.as_ref())
             .map(drop)
             .map_err(instance_error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap as Map;
+
+    use super::*;
+    use crate::{KeyStore, KeyStoreError};
+
+    #[derive(Default)]
+    struct Memory(Mutex<Map<String, Vec<u8>>>);
+
+    impl KeyStore for Memory {
+        fn get(&self, account: String) -> Result<Option<Vec<u8>>, KeyStoreError> {
+            Ok(lock(&self.0).get(&account).cloned())
+        }
+        fn set(&self, account: String, secret: Vec<u8>) -> Result<(), KeyStoreError> {
+            lock(&self.0).insert(account, secret);
+            Ok(())
+        }
+        fn delete(&self, account: String) -> Result<(), KeyStoreError> {
+            lock(&self.0).remove(&account);
+            Ok(())
+        }
+    }
+
+    /// An engine folder with one instance whose folder holds a store file, and its slot.
+    fn one(tag: &str) -> (PathBuf, InstanceConfig, Arc<Slot>) {
+        let root = std::env::temp_dir().join(format!("phone-slot-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let root = dilla_client::instances::real_root(root);
+        let mut list = Instances::load(&root).unwrap();
+        let cfg = list
+            .add(url::Url::parse("https://dilla.example/").unwrap())
+            .unwrap();
+        std::fs::create_dir_all(&cfg.data_dir).unwrap();
+        std::fs::write(cfg.data_dir.join("store.db"), b"stand-in").unwrap();
+        let keys = Arc::new(Keys(Arc::new(Memory::default())));
+        (root.clone(), cfg, Slot::new(root, keys))
+    }
+
+    fn listed(root: &Path, cfg: &InstanceConfig) -> bool {
+        Instances::load(root).unwrap().get(cfg.id).is_some()
+    }
+
+    /// A removal heard while the store is still closing, then a settle that times out: it is recorded, and the next
+    /// settle (any caller's) erases.
+    #[test]
+    fn a_removal_heard_during_a_close_that_times_out_is_kept() {
+        let (root, cfg, slot) = one("closing");
+        let mut entries = slot.entries();
+        let token = slot.begin(&mut entries, &cfg, Held::Running).unwrap();
+        Slot::to(&mut entries, cfg.id, token, Held::Stopping(None));
+        slot.hold_open(true);
+        // Not removed when the stop was sampled; removed by the time the store closes.
+        assert_eq!(
+            {
+                // Not removed when the stop came; removed by the time it times out.
+                let flag = Slot::flag(&mut entries, cfg.id, token);
+                let heard = flag.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(500));
+                    heard.store(true, Ordering::Release);
+                });
+                slot.settle(&mut entries, cfg.id, Some(token))
+                    .unwrap_err()
+                    .to_string()
+            },
+            "E_STILL_OPEN"
+        );
+        slot.hold_open(false);
+        // A later caller (a listing) knows nothing of the removal itself.
+        let owed = slot.finish_owed(&mut entries).unwrap();
+        assert!(owed.is_empty(), "{owed:?}");
+        assert!(
+            !listed(&root, &cfg),
+            "a removal heard during the close was lost"
+        );
+        assert!(!cfg.data_dir.exists());
+        drop(entries);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The owner's entry went without an erase, and its device was removed: the owner erases its own enrolment, and only
+    /// its own.
+    #[test]
+    fn an_owner_whose_entry_went_without_an_erase_erases_its_own_enrolment_only() {
+        let (root, cfg, slot) = one("gone");
+        let nonce = {
+            let mut entries = slot.entries();
+            let token = slot.begin(&mut entries, &cfg, Held::Running).unwrap();
+            let nonce = enrolment(&cfg);
+            Slot::to(&mut entries, cfg.id, token, Held::Stopping(None));
+            // Released: nothing owed then.
+            assert!(!slot.settle(&mut entries, cfg.id, Some(token)).unwrap());
+            nonce
+        };
+        assert!(listed(&root, &cfg));
+        // Another enrolment's folder (a newer nonce) is left alone.
+        new_enrolment(&cfg).unwrap();
+        slot.erase_owned(&cfg, nonce.as_deref()).unwrap();
+        assert!(listed(&root, &cfg) && cfg.data_dir.join("store.db").exists());
+        // Its own is erased.
+        let ours = nonce_of(&cfg);
+        slot.erase_owned(&cfg, ours.as_deref()).unwrap();
+        assert!(!listed(&root, &cfg));
+        assert!(!cfg.data_dir.exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

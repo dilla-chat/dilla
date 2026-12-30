@@ -320,3 +320,8 @@ what counts there.)
   not missed, and `status()` reports the erase done only when it happened (or a listing did it), never on an entry that went
   without one. An erase owed in memory whose marker could not be written keeps the instance unlisted; every settle tries the
   marker again, and `instances()` and `Engine.open` retry the erase.
+- 30 December, the erase's whole family closed with one structure: each slot entry owns a sticky removal flag, shared with
+  its client, set the moment it sees `Revoked` (a status read, a stop, a drop, a start refused) and never cleared until the
+  erase is done. Every settle reads it once the store has closed; on a close that times out it is kept (and the marker
+  written, best effort). A client whose entry went without an erase erases its own enrolment (its nonce) under a hold of
+  its own. The samples and closures it replaces are gone.
