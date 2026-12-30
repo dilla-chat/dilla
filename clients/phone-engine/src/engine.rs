@@ -94,7 +94,9 @@ impl Engine {
         allow_loopback: bool,
     ) -> Result<Arc<Self>, EngineError> {
         let engine = Self {
-            root: PathBuf::from(root),
+            // The store opens only by a path without links (SQLite's NOFOLLOW), and a phone's own folder runs through one:
+            // Android's /data/user/0 is a link to /data/data. As the desktop does for its root, the real path is kept.
+            root: dilla_client::instances::real_root(PathBuf::from(root)),
             keys: Arc::new(Keys(keys)),
             allow_loopback,
             running: Mutex::new(Weak::new()),

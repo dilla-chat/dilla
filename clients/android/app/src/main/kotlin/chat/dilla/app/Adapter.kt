@@ -16,7 +16,8 @@ import chat.dilla.engine.SignInFlow as GeneratedFlow
 internal inline fun <T> refusing(call: () -> T): T = try {
     call()
 } catch (refusal: Refusal.Refused) {
-    throw EngineException(refusal.code, refusal.seconds?.toLong())
+    // The code alone: anything that comes after it ("E_STORE(…)") is no part of it, and is passed on nowhere.
+    throw EngineException(refusal.code.substringBefore('('), refusal.seconds?.toLong())
 }
 
 object EngineCalls : EngineLibrary {

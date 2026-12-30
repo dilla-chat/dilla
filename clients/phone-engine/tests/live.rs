@@ -252,14 +252,28 @@ async fn a_phone_is_added_with_the_recovery_key_reads_writes_and_stays_signed_in
     .await
     .unwrap();
     drop(keys);
-    std::fs::remove_dir_all(root).unwrap();
+    remove_tempdir(&root);
 }
 
-/// A new folder under the system's temporary one, as a path.
+/// A new folder under the system's temporary one, named through a link to it: a phone's own folder runs through one
+/// (Android's `/data/user/0` is a link to `/data/data`), and the store must open there too.
 fn tempdir(tag: &str) -> String {
-    let dir = std::env::temp_dir().join(format!("{tag}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir.to_str().unwrap().to_owned()
+    let base = std::env::temp_dir().join(format!("{tag}-{}", std::process::id()));
+    let real = base.join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    let link = base.join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    link.join("phone").to_str().unwrap().to_owned()
+}
+
+/// What [`tempdir`] made, all of it.
+fn remove_tempdir(dir: &str) {
+    let base = std::path::Path::new(dir)
+        .parent()
+        .and_then(|p| p.parent())
+        .unwrap()
+        .to_owned();
+    std::fs::remove_dir_all(base).unwrap();
 }
 
 /// The walk's order: bob makes the channel's group and the DM, and writes in both, before the phone is added. The phone then
@@ -435,7 +449,7 @@ async fn into_groups_made_before(tag: &str, ada_online: bool) {
     .await
     .unwrap();
     drop(ada_desk);
-    std::fs::remove_dir_all(root).unwrap();
+    remove_tempdir(&root);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

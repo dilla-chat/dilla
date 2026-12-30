@@ -89,10 +89,10 @@ test('the gallery may invent texts and lengths, and nothing else', () => {
   for (const source of ['Text(name).font(.body)', 'let a = Colors.scrim', 'Row().onTapGesture { open() }', 'print(name)']) assert.equal(check(source, 'swift', { rules: 'gallery' }).length, 1, source);
 });
 
-test('both phones change the same colours for more contrast, under the same names', () => {
+test('both phones change the same colours and lengths for more contrast, under the same names', () => {
   const read = (path) => readFileSync(new URL(`../clients/${path}`, import.meta.url), 'utf8');
-  const palette = (path, line) => Object.fromEntries([...read(path).matchAll(line)].map(([, name, more, usual]) => [name, `${more} else ${usual.replace(/^(?:Color)?\.(?:Transparent|clear)$/, 'nothing')}`]));
-  const android = palette('android/screens/src/main/kotlin/chat/dilla/design/Look.kt', /val (\w+): Color = if \(contrast\) ([\w.]+) else ([\w.]+)/g);
+  const palette = (path, line) => Object.fromEntries([...read(path).matchAll(line)].map(([, name, more, usual]) => [name, `${more} else ${usual.replace(/^(?:Color)?\.(?:Transparent|clear)$/, 'nothing')}`.replace(/\b(\d+(?:\.\d+)?)\.dp\b/g, '$1')]));
+  const android = palette('android/screens/src/main/kotlin/chat/dilla/design/Look.kt', /val (\w+): (?:Color|Dp) = if \(contrast\) ([\w.]+) else ([\w.]+)/g);
   const ios = palette('ios/DillaUI/Sources/DillaUI/Design/Look.swift', /(\w+) = contrast \? ([\w.]+) : ([\w.]+)/g);
   assert.ok(Object.keys(ios).length >= 10, JSON.stringify(ios));
   for (const [name, value] of Object.entries(ios)) assert.equal(android[name], value, name);

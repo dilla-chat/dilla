@@ -61,5 +61,7 @@ class AdapterTest {
     @Test fun aRefusalKeepsItsCodeAndSeconds() {
         val refusal = runCatching { refusing<Unit> { throw chat.dilla.engine.EngineException.Refused("E_RATE_LIMITED", 30u) } }.exceptionOrNull() as EngineException
         assertEquals("E_RATE_LIMITED" to 30L, refusal.code to refusal.seconds)
+        val withText = runCatching { refusing<Unit> { throw chat.dilla.engine.EngineException.Refused("E_STORE(a database operation failed)", null) } }.exceptionOrNull() as EngineException
+        assertEquals("only the code", "E_STORE", withText.code)
     }
 }

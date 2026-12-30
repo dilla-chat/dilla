@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 const TEST_ROOT = mkdtempSync(join(tmpdir(), 'dilla-ci-run-'));
 process.on('exit', () => rmSync(TEST_ROOT, { recursive: true, force: true }));
 import { areasFor, BOT_AREA, BOT_SHARDS, FORCES, gateExpression, gpuiLinuxShards, JOB_GATES, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
-import { checkMobileWorkflow, audioFigureProblems, BOT_HELPER_BUILD, botShardProblems, GO_POSTGRES_DSN, desktopAutomationSuiteProblems, checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_ASK_FEED, GPUI_SIGN_WATCHDOG, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, DESKTOP_PUBLISH_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, GPUI_SIGN_JOBS, GPUI_SIGN_NEEDS, GPUI_SIGN_ENVIRONMENTS, GPUI_SIGN_FIRST_ATTEMPT_JOBS, GPUI_SIGN_RERUN_JOBS, GPUI_SIGN_PUBLISH_IF, GPUI_SIGN_PUBLISH_RECHECK, GPUI_SIGN_PUBLISH_RECHECK_ENV, GPUI_SIGN_GATE_OUTPUTS, GPUI_SIGN_PUBLISH_JOB_KEYS, GPUI_SIGN_PUBLISH_STEP_KEYS, GPUI_SIGN_RUNS_ON, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_RENDER_FONTS, GPUI_RENDER_FONT_LEFT_OUT, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkActionPins, unpinned, ARTIFACT_MAJORS, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, OK_NEEDS_RULE, OK_NEEDS_STEP, GPUI_SHARE_FPS_END, GPUI_SHARE_FPS_LINES, GPUI_SHARE_FPS_60, GPUI_SHARE_FPS_30, GPUI_SHARE_FPS_COMMENT, GPUI_NIGHTLY_REPORT_IF, GPUI_NIGHTLY_REPORT_STEP } from './check-ci-workflow.mjs';
+import { checkAndroidReleaseWorkflow, ANDROID_CERT_SHA256, checkMobileWorkflow, audioFigureProblems, BOT_HELPER_BUILD, botShardProblems, GO_POSTGRES_DSN, desktopAutomationSuiteProblems, checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_ASK_FEED, GPUI_SIGN_WATCHDOG, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, DESKTOP_PUBLISH_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, GPUI_SIGN_JOBS, GPUI_SIGN_NEEDS, GPUI_SIGN_ENVIRONMENTS, GPUI_SIGN_FIRST_ATTEMPT_JOBS, GPUI_SIGN_RERUN_JOBS, GPUI_SIGN_PUBLISH_IF, GPUI_SIGN_PUBLISH_RECHECK, GPUI_SIGN_PUBLISH_RECHECK_ENV, GPUI_SIGN_GATE_OUTPUTS, GPUI_SIGN_PUBLISH_JOB_KEYS, GPUI_SIGN_PUBLISH_STEP_KEYS, GPUI_SIGN_RUNS_ON, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_RENDER_FONTS, GPUI_RENDER_FONT_LEFT_OUT, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkActionPins, unpinned, ARTIFACT_MAJORS, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, OK_NEEDS_RULE, OK_NEEDS_STEP, GPUI_SHARE_FPS_END, GPUI_SHARE_FPS_LINES, GPUI_SHARE_FPS_60, GPUI_SHARE_FPS_30, GPUI_SHARE_FPS_COMMENT, GPUI_NIGHTLY_REPORT_IF, GPUI_NIGHTLY_REPORT_STEP } from './check-ci-workflow.mjs';
 import { SIGN_BUILD_JOBS, SIGN_CANCEL_STEP, SIGN_STARVED_MARKER, SIGN_WATCHDOG_JOB } from './ci-rerun-starved.mjs';
 import { conclusionOf, PASSING_RESULTS, resultsOfNeeds } from './ci-nightly-issue.mjs';
 import { POSTGRES_ENV, SETS as GO_SHARD_SETS } from './go-shard.mjs';
@@ -639,7 +639,7 @@ function fixture(body, gated = GATED) {
   writeFileSync(join(dir, '.github', 'workflows', 'server-release.yml'), REAL_RELEASE);
   // ... and the other workflows the CLI checks.
   releaseRoots.push(dir);
-  for (const file of RELEASE_FILES.filter(path => !path.startsWith('.github/') || /ci-rerun-starved\.yml$|store-auth-check\.yml$|store-submit\.yml$|desktop-gpui\.yml$|mobile\.yml$|desktop-(?:release|sign)\.yml$|releases-feed\.yml$|github-known-hosts$/.test(path))) {
+  for (const file of RELEASE_FILES.filter(path => !path.startsWith('.github/') || /ci-rerun-starved\.yml$|store-auth-check\.yml$|store-submit\.yml$|desktop-gpui\.yml$|mobile\.yml$|android-release\.yml$|desktop-(?:release|sign)\.yml$|releases-feed\.yml$|github-known-hosts$/.test(path))) {
     mkdirSync(dirname(join(dir, file)), { recursive: true });
     writeFileSync(join(dir, file), readFileSync(join(REPO_ROOT, file), 'utf8'));
   }
@@ -5400,4 +5400,49 @@ test('Store credentials: id-token only in the listed jobs, the secret only in on
   assertReported(checkStoreCredentialsReach(root), 'scripts/msstore-auth.mjs: missing');
   writeFileSync(join(root, 'scripts', 'msstore-auth.mjs'), readFileSync(join(REPO_ROOT, 'scripts', 'msstore-auth.mjs'), 'utf8').replace("'api://AzureADTokenExchange'", "'api://other'"));
   assertReported(checkStoreCredentialsReach(root), 'must request the OIDC audience api://AzureADTokenExchange');
+});
+
+// android-release.yml: the Android pre-release. The real file passes; each weakening of the key's reach, the certificate
+// check or the build's inputs is reported.
+const ANDROID = 'android-release.yml';
+const androidProblems = (change, other = {}) => checkAndroidReleaseWorkflow(workflowsRoot({ [ANDROID]: change, ...other }));
+
+test('the Android pre-release signs in its environment, checks the pinned certificate and publishes without the key', () => {
+  assert.deepEqual(checkAndroidReleaseWorkflow(REPO_ROOT), []);
+  assert.equal(ANDROID_CERT_SHA256, 'E8:5F:D2:36:A2:3D:93:7F:77:48:16:46:7A:A3:D2:49:FE:18:CD:8B:3E:B0:C7:E5:B7:B8:D6:F7:92:D6:47:34'.replaceAll(':', '').toLowerCase());
+  const { jobs } = yaml.load(readFileSync(join(REPO_ROOT, '.github', 'workflows', ANDROID), 'utf8'));
+  assert.equal(jobs.sign.environment, 'android-release');
+  assert.equal(jobs.sign.env.ANDROID_CERT_SHA256, ANDROID_CERT_SHA256);
+  assert.equal(jobs.publish.environment, undefined);
+  const key = '          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}\n';
+  for (const [what, from, to, needle] of [
+    ['no environment', '    environment: android-release\n', '', 'job "sign" must run in environment: android-release'],
+    ['another environment', '    environment: android-release\n', '    environment: desktop-release\n', 'job "sign" must run in environment: android-release'],
+    ['another certificate', `ANDROID_CERT_SHA256: ${ANDROID_CERT_SHA256}`, `ANDROID_CERT_SHA256: ${'0'.repeat(64)}`, 'must pin ANDROID_CERT_SHA256'],
+    ['no comparison with it', 'if [ "$got" != "$ANDROID_CERT_SHA256" ]; then', 'if false; then', 'job "sign" is missing: if [ "$got" != "$ANDROID_CERT_SHA256" ]; then'],
+    ['no verification', '"$bt/apksigner" verify --verbose --print-certs --min-sdk-version 24 "$apk"', 'true', 'job "sign" is missing: "$bt/apksigner" verify'],
+    ['v2 not checked', "grep -qx 'Verified using v2 scheme (APK Signature Scheme v2): true'", 'true', 'Verified using v2 scheme'],
+    ['a second signer allowed', "grep -qx 'Number of signers: 1'", 'true', 'Number of signers: 1'],
+    ['the keystore left behind', `trap 'rm -f "$ks"' EXIT`, 'true', 'job "sign" is missing: trap'],
+    ['lenient verification', ' --dependency-verification strict ', ' --dependency-verification lenient ', 'job "sign" is missing: run: ./gradlew'],
+    ['one ABI', 'build-android.sh arm64 x86_64', 'build-android.sh arm64', 'job "sign" is missing: - run: bash clients/phone-engine/build-android.sh arm64 x86_64'],
+    ['no debuggable check', "if grep -q 'android:debuggable' <<<\"$manifest\"; then", 'if false; then', 'android:debuggable'],
+    ['a tag off main', 'git merge-base --is-ancestor "$GITHUB_SHA" origin/main', 'true', 'git merge-base'],
+    ['a signing job that writes', '    environment: android-release\n    permissions:\n      contents: read\n', '    environment: android-release\n    permissions:\n      contents: write\n', 'job "sign" must have permissions: contents: read'],
+    ['a dry run that publishes', "    if: github.event_name == 'push'\n", '', 'job "publish" must run on a tag\'s push only'],
+    ['a publish job in the environment', "    if: github.event_name == 'push'\n", "    if: github.event_name == 'push'\n    environment: android-release\n", 'job "publish" must enter no environment'],
+    ['a release that is the latest', ' --latest=false', '', 'gh release create'],
+    ['a cache', '      - run: rustup target add', '      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        with:\n          path: ~/.gradle/caches\n          key: x\n      - run: rustup target add', 'a build cache in the release workflow'],
+    ['a third-party action', '      - run: rustup target add', '      - uses: gradle/actions/setup-gradle@0000000000000000000000000000000000000000 # v5\n      - run: rustup target add', 'is not a GitHub-owned action'],
+    ['a pull request trigger', '  workflow_dispatch:\n', '  pull_request:\n  workflow_dispatch:\n', "must run on a push of tags 'android-v*'"],
+    ['the key in another step', '      - name: SHA256SUMS\n        env:\n', `      - name: SHA256SUMS\n        env:\n${key}`, 'step "SHA256SUMS" names the Android release key'],
+    ['the key in the publish job', '          GH_TOKEN: ${{ github.token }}\n', `          GH_TOKEN: \${{ github.token }}\n${key}`, 'job "publish" names a secret'],
+    ['the key at job level', '      PHONE_ENGINE_OUT:', `      ANDROID_KEY_ALIAS: \${{ secrets.ANDROID_KEY_ALIAS }}\n      PHONE_ENGINE_OUT:`, 'job "sign" names the Android release key outside a step'],
+  ]) assertReported(androidProblems((text) => mustChange(text, from, to)), needle, what);
+  // Another workflow never names the key.
+  const elsewhere = { 'mobile.yml': (text) => mustChange(text, '        working-directory: clients/android\n', `        working-directory: clients/android\n        env:\n          ANDROID_KEYSTORE_PASSWORD: \${{ secrets.ANDROID_KEYSTORE_PASSWORD }}\n`) };
+  assertReported(checkAndroidReleaseWorkflow(workflowsRoot(elsewhere)), 'mobile.yml: job "android" step', 'the key in the CI workflow');
+  // Pinned like every action, and no sccache in a release build.
+  assertReported(checkActionPins(workflowsRoot({ [ANDROID]: (text) => mustChange(text, 'actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0', 'actions/setup-java@v6') })), 'actions/setup-java@v6 must be pinned', 'an action by tag');
+  assertReported(checkSccache(workflowsRoot({ [ANDROID]: (text) => mustChange(text, "      CARGO_INCREMENTAL: '0'\n", "      CARGO_INCREMENTAL: '0'\n      RUSTC_WRAPPER: sccache\n") })), 'android-release.yml: a release build starts clean', 'sccache');
 });

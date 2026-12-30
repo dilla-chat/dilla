@@ -197,7 +197,8 @@ sealed interface FileCard {
     /**
      * On its way out. [picture]: its preview, null for what is no picture and for a picture whose preview has not come. [kind]: a picture, a video or another
      * file, whether its preview has come or not. [isCleaned] comes from the engine: true only where the place it was taken and other hidden details are known
-     * to be removed; the sentence is shown only when it is true of every picture and video in the tray.
+     * to be removed; the sentence is shown only when it is true of every picture and video in the tray that will be sent (one that is too large
+     * will not be, and does not count).
      */
     data class Upload(
         override val id: String, val name: String, val picture: PictureRef?, val step: UploadStep, val isCleaned: Boolean = false,
