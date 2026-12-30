@@ -123,8 +123,8 @@ fun HeaderCall(bar: CallBar, onAction: (CallBarAction) -> Unit) = Row(verticalAl
     val rejoining = bar.state == CallBarState.Rejoining
     val name = when {
         rejoining -> Words.j3RejoiningRoom(isolated(where))
-        place is CallPlace.Room -> Words.j3HomeDuringVoiceConnectedInRoomReturn(isolated(where))
-        else -> Words.k3DmDuringVoiceConnectedCallWithName(isolated(where))
+        // Leave is not beside it while writing: the name says where it is.
+        else -> Words.callHeaderPill(isolated(where))
     }
     val shape = RoundedCornerShape(Sizes.radiusHeaderCall)
     Row(

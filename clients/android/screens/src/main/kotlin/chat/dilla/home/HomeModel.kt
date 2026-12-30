@@ -34,8 +34,8 @@ data class HomeState(
     val lostChannel: String? = null,
     /** Something about the person's own account that pauses sending; it stands until the device is removed. */
     val ownTrust: OwnTrust? = null,
-    /** The voice channel whose call was lost while the person was elsewhere: it says so, with the way back. */
-    val callLost: String? = null,
+    /** The call of a voice channel ended while the person was elsewhere: it says so, and only where the connection dropped is there a way back. */
+    val callLost: CallLost? = null,
     /** What the person watches, small, while elsewhere: from the engine's frames only, as on the stage. */
     val small: StageTileState? = null,
     val servers: ServersState? = null,
@@ -235,3 +235,7 @@ sealed interface HomeAction {
     data object CloseHistory : HomeAction
     data class OnCall(val action: CallBarAction) : HomeAction
 }
+
+/** The call in [room] ended for this phone. [dropped]: the connection was lost, and Rejoin may bring it back; any other end the engine does not name is said neutrally. */
+data class CallLost(val room: String, val dropped: Boolean) { override fun toString() = printed(room, dropped) }
+

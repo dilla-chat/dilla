@@ -390,6 +390,7 @@
   "own": {
     "room.weak_ms": { "text": "Weak connection · {n} ms", "where": "VoiceRoom" },
     "room.voice_connected_ms": { "text": "Voice connected · {n} ms", "where": "VoiceRoom" },
+    "call.header_pill": { "text": "{name}, call. Leave is in the call.", "where": "States-J-6" },
     "g5.this_search_text_is_too": { "text": "This search text is too long. Use fewer words.", "where": "States-G-3" },
     "g5.the_newest_n_are_shown": { "text": "The newest {n} messages are shown.", "where": "States-G-3" },
     "a1_start.your_people": { "text": "Your people.", "where": "Start" },

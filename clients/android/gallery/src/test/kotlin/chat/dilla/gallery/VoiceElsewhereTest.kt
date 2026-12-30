@@ -1,5 +1,7 @@
 package chat.dilla.gallery
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onRoot
@@ -64,8 +66,8 @@ class VoiceElsewhereTest : OnPhone(voice) {
     @Test fun whileWritingTheCallIsInTheHeader() = open("J-6.2") {
         assertTrue("${speech()}", says("Leave voice"))
         showKeyboard()
-        assertTrue("${speech()}", says(RETURN) && says("Mute") && !says("Leave voice"))
-        val call = stop(RETURN).boundsInRoot
+        assertTrue("${speech()}", says(PILL) && says("Mute") && !says("Leave voice"))
+        val call = stop(PILL).boundsInRoot
         val back = stop("Back to messages").boundsInRoot
         assertTrue("$call beside $back", call.top < back.bottom && call.bottom > back.top)
     }
@@ -123,8 +125,38 @@ class VoiceElsewhereTest : OnPhone(voice) {
         assertTrue("${speech()}", says("Make it small and keep watching"))
     }
 
+    /** Only a dropped connection is said to be one, with Rejoin: any other end is neutral, and offers nothing. */
+    @Test fun anotherEndIsNotALostConnection() {
+        show({ HomeScreen(main.copy(callLost = chat.dilla.home.CallLost(chat.dilla.gallery.Cast.Rooms.lounge, dropped = false))) { asked += it } }) {
+            assertTrue("${speech()}", says("You are no longer in Lounge.") && speech().none { "connection" in it } && speech().none { it == "Rejoin" })
+        }
+        show({ HomeScreen(main.copy(callLost = chat.dilla.home.CallLost(chat.dilla.gallery.Cast.Rooms.lounge, dropped = true))) { asked += it } }) {
+            assertTrue("${speech()}", says("You are no longer in Lounge: the connection was lost.") && speech().any { it == "Rejoin" })
+        }
+    }
+
+    /** A share is watched only while its picture is drawn: on a page without it it leaves the watched set, and comes back with Home. */
+    @Test fun aShareIsWatchedOnlyWhileItIsDrawn() {
+        val sets = mutableListOf<Set<chat.dilla.model.ShareFrame>>()
+        var onHome by androidx.compose.runtime.mutableStateOf(true)
+        show({
+            androidx.compose.runtime.CompositionLocalProvider(chat.dilla.design.LocalWatchCover provides androidx.compose.runtime.remember { chat.dilla.design.WatchCover(cover = {}, watched = { sets += it }) }) {
+                if (onHome) HomeScreen(homeWithSmall) {} else ConversationScreen(channelInVoice) { _, _ -> }
+            }
+        }) {
+            assertEquals(listOf(setOf(samsScreen.picture)), sets)
+            compose.runOnIdle { onHome = false }
+            compose.waitForIdle()
+            assertEquals(setOf<chat.dilla.model.ShareFrame>(), sets.last())
+            compose.runOnIdle { onHome = true }
+            compose.waitForIdle()
+            assertEquals(setOf(samsScreen.picture), sets.last())
+        }
+    }
+
     private companion object {
         const val RETURN = "Voice connected in Lounge. Return to the call"
+        const val PILL = "Lounge, call. Leave is in the call."
         const val SMALL = "Sam’s screen, live. Back to the room"
         const val STOP_WATCHING = "Stop watching"
         const val HEADER = "Midgard Crew"

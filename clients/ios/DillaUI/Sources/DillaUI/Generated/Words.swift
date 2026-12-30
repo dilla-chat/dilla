@@ -842,6 +842,9 @@ public enum Words {
   /// You join as @{name} on {instance}.
   public static func c4YouJoinAsNameOn(name: String, instance: String) -> String { Self.text("c4.you_join_as_name_on", name, instance) }
 
+  /// {name}, call. Leave is in the call.
+  public static func callHeaderPill(name: String) -> String { Self.text("call.header_pill", name) }
+
   /// {name} declined.
   public static func callOutgoingDeclined(name: String) -> String { Self.text("call.outgoing.declined", name) }
 

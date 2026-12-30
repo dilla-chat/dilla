@@ -109,9 +109,12 @@ private fun ColumnScope.Channels(state: HomeState, send: (HomeAction) -> Unit) {
         if (state.small != null) SmallPicture(state.small, send)
     }
     if (state.callBar != null) CallBarView(state.callBar, { send(HomeAction.OnCall(it)) })
+    // Only a dropped connection is said to be one, and only there is Rejoin: an end the engine does not name is said neutrally, as the room says it.
     else if (state.callLost != null) BannerBlock(
-        BannerKind.Warning, Words.j3YouAreNoLongerIn(isolated(state.callLost)), Modifier.padding(start = Sizes.marginBanner, end = Sizes.marginBanner, bottom = Sizes.bannerMarginTop),
-        button = Words.j3Rejoin(), onButton = { send(HomeAction.Rejoin) },
+        if (state.callLost.dropped) BannerKind.Warning else BannerKind.News,
+        if (state.callLost.dropped) Words.j3YouAreNoLongerIn(isolated(state.callLost.room)) else Words.removedNotice(isolated(state.callLost.room)),
+        Modifier.padding(start = Sizes.marginBanner, end = Sizes.marginBanner, bottom = Sizes.bannerMarginTop),
+        button = Words.j3Rejoin().takeIf { state.callLost.dropped }, onButton = { send(HomeAction.Rejoin) },
     )
     TabBar(TabsState(HomeTab.Home, state.tabs)) { send(HomeAction.Tab(it)) }
 }

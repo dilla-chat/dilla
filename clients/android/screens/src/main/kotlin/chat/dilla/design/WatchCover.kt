@@ -13,18 +13,33 @@ import chat.dilla.model.ShareFrame
 /**
  * Who shows the screens gives one of these in [LocalWatchCover]. [cover] is told true as a share begins to be watched and false once nothing is. The system's
  * picture of the app among the recent ones then shows nothing of it. The person's own screenshots stay theirs: this is for the picture the system keeps.
+ *
+ * [watched]: the shares whose picture is drawn now, told as that changes. A share is watched only while its picture is drawn: on a page without it, it leaves
+ * the set the engine counts, and it comes back as the person returns. From the stage to the small picture the one goes as the other comes: what goes is let go
+ * only once nothing has come back.
  */
-class WatchCover(private val cover: (Boolean) -> Unit) {
-    private var open = 0
+class WatchCover(private val watched: (Set<ShareFrame>) -> Unit = {}, private val cover: (Boolean) -> Unit) {
+    private val drawn = mutableMapOf<ShareFrame, Int>()
+    private var told = emptySet<ShareFrame>()
     private var isOn = false
     private val main = Handler(Looper.getMainLooper())
-    // From the stage to the small picture the one goes as the other comes: the cover is lifted only once nothing has come.
-    private val lift = Runnable { if (open == 0 && isOn) { isOn = false; cover(false) } }
-    internal fun enter() {
-        main.removeCallbacks(lift)
-        if (open++ == 0 && !isOn) { isOn = true; cover(true) }
+    private val lift = Runnable { tell() }
+    private fun tell() {
+        val now = drawn.keys.toSet()
+        if (now != told) { told = now; watched(now) }
+        if (now.isEmpty() && isOn) { isOn = false; cover(false) }
     }
-    internal fun leave() { if (--open == 0) main.post(lift) }
+    internal fun enter(frame: ShareFrame) {
+        drawn[frame] = (drawn[frame] ?: 0) + 1
+        if (!isOn) { isOn = true; cover(true) }
+        if (frame !in told) { told = told + frame; watched(told) }
+    }
+    internal fun leave(frame: ShareFrame) {
+        val left = (drawn[frame] ?: 1) - 1
+        if (left > 0) drawn[frame] = left else drawn -= frame
+        main.removeCallbacks(lift)
+        main.post(lift)
+    }
 }
 /** Without one a share is not watched: the system would keep a picture of it. */
 val LocalWatchCover = staticCompositionLocalOf<WatchCover> { error("no WatchCover around a share that is watched") }
@@ -34,17 +49,17 @@ val LocalWatchCover = staticCompositionLocalOf<WatchCover> { error("no WatchCove
  */
 @Composable
 fun SharePicture(frame: ShareFrame, modifier: Modifier = Modifier, whole: Boolean = false) {
-    WatchedShare()
+    WatchedShare(frame)
     Dilla.pictures.Picture(frame.picture, modifier, whole)
 }
 
 /** Something is watched here. */
 @Composable
-private fun WatchedShare() {
+private fun WatchedShare(frame: ShareFrame) {
     val cover = LocalWatchCover.current
-    DisposableEffect(cover) {
-        cover.enter()
-        onDispose { cover.leave() }
+    DisposableEffect(cover, frame) {
+        cover.enter(frame)
+        onDispose { cover.leave(frame) }
     }
 }
 

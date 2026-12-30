@@ -3136,6 +3136,17 @@
         }
       }
     },
+    "call.header_pill": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@, call. Leave is in the call."
+          }
+        }
+      }
+    },
     "call.outgoing.declined": {
       "extractionState": "manual",
       "localizations": {

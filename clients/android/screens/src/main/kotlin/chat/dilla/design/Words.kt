@@ -1453,6 +1453,11 @@ object Words {
     fun c4YouJoinAsNameOn(name: String, instance: String): String =
         stringResource(R.string.c4_you_join_as_name_on, name, instance)
 
+    /** {name}, call. Leave is in the call. */
+    @Composable
+    fun callHeaderPill(name: String): String =
+        stringResource(R.string.call_header_pill, name)
+
     /** {name} declined. */
     @Composable
     fun callOutgoingDeclined(name: String): String =

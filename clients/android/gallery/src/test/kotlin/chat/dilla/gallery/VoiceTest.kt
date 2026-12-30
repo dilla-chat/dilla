@@ -414,7 +414,7 @@ class VoiceTest : OnPhone(voice) {
             val activity = checkNotNull(androidx.activity.compose.LocalActivity.current)
             androidx.compose.runtime.CompositionLocalProvider(
                 chat.dilla.design.LocalSecretPages provides androidx.compose.runtime.remember { chat.dilla.design.SecretPages { chat.dilla.design.SecureWindow.hold(activity.window, chat.dilla.design.SecureWindow.Reason.SecretPage, it) } },
-                chat.dilla.design.LocalWatchCover provides androidx.compose.runtime.remember { chat.dilla.design.WatchCover(chat.dilla.design.recentsCover(activity, sdk = 32)) },
+                chat.dilla.design.LocalWatchCover provides androidx.compose.runtime.remember { chat.dilla.design.WatchCover(cover = chat.dilla.design.recentsCover(activity, sdk = 32)) },
             ) {
                 when (page) {
                     "stage" -> chat.dilla.components.StageTile(samsScreen, controls = true, {})

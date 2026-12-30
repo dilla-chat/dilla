@@ -13,6 +13,7 @@ import chat.dilla.conversation.ConversationState
 import chat.dilla.conversation.Place
 import chat.dilla.gallery.Shown
 import chat.dilla.gallery.Walk
+import chat.dilla.home.CallLost
 import chat.dilla.home.HomeAction
 import chat.dilla.home.HomeRow
 import chat.dilla.home.HomeRows
@@ -203,7 +204,6 @@ private fun HomeState.inLounge() = copy(rows = (rows as HomeRows.Ready).let { re
 internal val homeInVoice = main.inLounge()
 internal val homeWithSmall = homeInVoice.copy(small = samsScreen)
 /** The call was lost while the person read elsewhere: Lounge without them, and the way back. */
-internal val callLost = main.copy(callLost = Cast.Rooms.lounge)
 private fun inVoice(state: HomeState, action: HomeAction): HomeState = when (action) {
     HomeAction.StopWatching -> state.copy(small = null)
     HomeAction.Rejoin -> state.copy(callLost = null).inLounge()
@@ -274,7 +274,7 @@ private fun WatchWalk() {
 
 internal val voice = Built(
     fixtures = built + listOf(
-        home("HomeVoice", homeInVoice), home("HomePip", homeWithSmall), home("J-6.3", main.copy(callLost = Cast.Rooms.lounge)),
+        home("HomeVoice", homeInVoice), home("HomePip", homeWithSmall), home("J-6.3", main.copy(callLost = CallLost(Cast.Rooms.lounge, dropped = true))),
         conversation("ChannelVoice", channelInVoice), conversation("J-6.2", writingInVoice),
     ),
     walks = listOf(Walk(5) { VoiceWalk() }, Walk(7) { WatchWalk() }),
