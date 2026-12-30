@@ -92,6 +92,9 @@ has none (an earlier sign-in did not finish), and Start offers to sign in there 
 | `instanceId(): String`, `address(): String` | | |
 | `login(username: String, password: String): Owed` | `Owed.Nothing`, `Owed.Code`, `Owed.Passkey` | `E_UNAUTHENTICATED` wrong name or password, `E_RATE_LIMITED` (with `seconds`), `E_NETWORK`, `E_TIMEOUT` |
 | `code(code: String)` | – | `E_UNAUTHENTICATED` wrong code, `E_NO_ASSERTION` (log in again), `E_RATE_LIMITED`, `E_NETWORK`, `E_TIMEOUT` |
+| `passkeyPage(): String` | the instance's page (`<instance>/desktop-auth/<request id>`), which the app opens in a sheet: alone (the passkey names the account) or after a `login` that owes `Owed.Passkey` | `E_RATE_LIMITED`, `E_UNSUPPORTED` (an instance older than the page), `E_NETWORK`, `E_TIMEOUT` |
+| `passkeyResult(): Owed` | blocks until the page has a passkey (at most two minutes), then signs in with it: `Owed.Nothing`, or `Owed.Code` when the passkey did not verify the person | `E_PASSKEY_CANCELLED` (the page was closed, or `cancelPasskey`), `E_PASSKEY_WRONG_ADDRESS`, `E_PASSKEY_UNKNOWN`, `E_PASSKEY_OTHER_ACCOUNT`, `E_PASSKEY`, `E_NO_PASSKEY_PAGE`, `E_NETWORK`, `E_TIMEOUT` |
+| `cancelPasskey()` | – | ends the ceremony under way at once: its `passkeyResult` answers `E_PASSKEY_CANCELLED`; nothing more is sent |
 
 **`E_TIMEOUT` or `E_NETWORK` on `login` or `code`:** the step was dropped halfway, and the flow cannot go on from there. The view-model
 ends the flow and signs in again from the name and password (a code of the authenticator app is then a new one).
@@ -99,7 +102,10 @@ ends the flow and signs in again from the name and password (a code of the authe
 | `addDeviceWithBackupCode(backupCode: String, recoveryKey: String): Enrolled` | as `addDevice`, for a backup code in place of the authenticator's | as `addDevice`, and `E_UNAUTHENTICATED` for the backup code |
 | `end()` | – | ends the flow; nothing of it is kept but the instance in the list |
 
-`Owed.Passkey` is not offered by v0: the page says the account needs a passkey, which this version cannot use yet.
+**A passkey** is used on the instance's own page, as on the desktop: the phone's browser (Safari's view on iPhone, a Custom Tab on
+Android) offers the phone's passkeys for the instance's address, so the app needs no entitlement and the instance no file of its
+own. The view-model calls `passkeyResult` on its own thread once the sheet is open and closes the sheet when it answers; closing the
+sheet by hand calls `cancelPasskey`. The engine sees only the page's response and keeps none of it.
 The recovery key is passed as typed: the engine takes out spaces and dashes and checks its length and checksum.
 **After a lost answer** (`E_NETWORK` or `E_TIMEOUT` on `addDevice`) the phone may already be a device of the account. The
 view-model then starts the client (`Engine.start`): if its phase becomes `Ready`, the phone was added.

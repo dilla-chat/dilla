@@ -812,3 +812,55 @@ async fn a_phone_comes_into_groups_made_before_it_with_only_the_other_person_onl
 async fn a_phone_comes_into_groups_made_before_it_with_its_first_device_online() {
     into_groups_made_before("phone-engine-before-both", true).await;
 }
+
+/// A passkey sign-in runs on the instance's own page, as on the desktop: the engine asks for the request, answers the page's
+/// address under `desktop-auth/` (dilla-client's own test fetches that page), and waits for its result; a cancel ends the wait at once. No
+/// browser runs here, so no ceremony finishes (the page has its own tests in the server).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dilla-testhost and the WASI core: see the top of this file"]
+async fn a_passkey_sign_in_opens_the_instances_page_and_a_cancel_ends_it() {
+    let host =
+        tokio::task::spawn_blocking(|| start_host("phone-engine-passkey", "127.0.0.1:0", None))
+            .await
+            .unwrap();
+    let root = tempdir("phone-engine-passkey");
+    let (public, phone_root) = (host.public.clone(), root.clone());
+    let (page, flow) = tokio::task::spawn_blocking(move || {
+        let engine = Engine::open(phone_root, Arc::new(Keys::default()), true).unwrap();
+        let flow = engine.sign_in(public).unwrap();
+        let page = flow.passkey_page().unwrap();
+        (page, flow)
+    })
+    .await
+    .unwrap();
+    let base = format!("{}/desktop-auth/", host.public.trim_end_matches('/'));
+    let id = page
+        .strip_prefix(&base)
+        .unwrap_or_else(|| panic!("the instance's page"));
+    assert_eq!(
+        id.len(),
+        43,
+        "an opaque request id, and nothing else in the address"
+    );
+
+    // Cancelled while it waits, or before: the wait ends at once either way.
+    let started = Instant::now();
+    let waiting = flow.clone();
+    let result = tokio::task::spawn_blocking(move || waiting.passkey_result());
+    flow.cancel_passkey();
+    let e = result.await.unwrap().unwrap_err();
+    assert_eq!(e.to_string(), "E_PASSKEY_CANCELLED");
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "the cancel ends the wait"
+    );
+    assert_eq!(
+        flow.passkey_result().unwrap_err().to_string(),
+        "E_NO_PASSKEY_PAGE",
+        "nothing is waited for any more"
+    );
+    tokio::task::spawn_blocking(move || flow.end())
+        .await
+        .unwrap();
+    remove_tempdir(&root);
+}

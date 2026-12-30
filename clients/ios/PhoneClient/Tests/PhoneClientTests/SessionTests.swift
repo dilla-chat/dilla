@@ -6,7 +6,8 @@ import Testing
 
 @MainActor @Suite struct SessionTests {
   let days = Days(today: "Today", yesterday: "Yesterday")
-  func session(_ engine: StandIn) -> Session { Session(engine: engine, deviceName: "iPhone", days: days) }
+  /// What a session remembers stays in a place of this test's own.
+  func session(_ engine: StandIn) -> Session { Session(engine: engine, deviceName: "iPhone", days: days, remembered: RememberedInMemory()) }
 
   /// Waits for what the session's own tasks bring, without a sleep of a guessed length: it looks again after each turn of the main actor.
   /// Waits for what the session shows to change until it is there, and says so when it has not come by the end.
@@ -49,6 +50,69 @@ import Testing
     try await until("added") { session.place == .added }
     session.added.send(.openDilla)
     try await until("Home with the server") { session.place == .home && session.home.state.server != nil }
+  }
+
+  func toSignIn(_ session: Session) async throws {
+    await session.open()
+    session.start.send(.editAddress(StandIn.address))
+    session.start.send(.connect)
+    try await until("the sign-in") { session.place == .signIn }
+  }
+
+  /// A passkey alone: the instance's page opens in a sheet; its passkey goes on to the recovery key, and the sheet closes.
+  @Test func aPasskeyOnTheInstancesPageSignsIn() async throws {
+    let engine = StandIn(keys: KeysInMemory())
+    let session = session(engine)
+    try await toSignIn(session)
+    session.signIn.send(.usePasskey)
+    try await until("the page") { session.passkeyPage != nil }
+    #expect(session.passkeyPage?.absoluteString.hasPrefix(StandIn.whole + "/desktop-auth/") == true)
+    #expect(session.signIn.state.passkey == .waiting)
+    engine.answerPasskey(.nothing)
+    try await until("the recovery key") { session.place == .addDevice }
+    #expect(session.passkeyPage == nil, "the sheet closes")
+    #expect(session.signIn.state.passkey == .offered)
+  }
+
+  /// A password login that owes a passkey opens the page at once; a passkey that did not verify the person still owes the code.
+  @Test func aLoginThatOwesAPasskeyOpensThePage() async throws {
+    let engine = StandIn(keys: KeysInMemory())
+    engine.owesPasskey = true
+    let session = session(engine)
+    try await toSignIn(session)
+    session.signIn.send(.editName("ada"))
+    session.signIn.send(.editPassword(Secret("correct-horse-battery")))
+    session.signIn.send(.signIn)
+    try await until("the page") { session.passkeyPage != nil }
+    engine.answerPasskey(.code)
+    try await until("the code") { session.place == .code }
+    #expect(session.passkeyPage == nil)
+  }
+
+  /// The sheet closed by hand says the passkey was not used; Cancel goes back without a word; an unknown passkey is said.
+  @Test func aPasskeyNotGivenIsSaidAsTheDesignHasIt() async throws {
+    let engine = StandIn(keys: KeysInMemory())
+    let session = session(engine)
+    try await toSignIn(session)
+    session.signIn.send(.usePasskey)
+    try await until("the page") { session.passkeyPage != nil }
+    session.passkeyPageClosed()
+    try await until("closed") { session.signIn.state.problem == .passkeyClosed }
+    #expect(session.passkeyPage == nil && session.signIn.state.passkey == .offered && !session.signIn.state.busy)
+
+    session.signIn.send(.usePasskey)
+    try await until("the page again") { session.passkeyPage != nil }
+    #expect(session.signIn.state.problem == nil)
+    session.signIn.send(.cancelPasskey)
+    try await until("back") { session.passkeyPage == nil }
+    try await until("offered") { session.signIn.state.passkey == .offered }
+    #expect(session.signIn.state.problem == nil)
+
+    session.signIn.send(.usePasskey)
+    try await until("the page a third time") { session.passkeyPage != nil }
+    engine.answerPasskey(nil, refused: EngineError(EngineError.passkeyUnknown))
+    try await until("unknown") { session.signIn.state.problem == .passkeyUnknown }
+    #expect(session.place == .signIn)
   }
 
   @Test func aPhoneIsAddedSendsAndReceivesAndStaysSignedIn() async throws {
@@ -116,7 +180,7 @@ import Testing
   /// The history restore fills Home's card: how far it is while it runs, the finished card for a moment, and its gaps until closed, once.
   @Test func theRestoreShowsOnHomeAsTheDesignHasIt() async throws {
     let keys = KeysInMemory(), engine = StandIn(keys: keys, answerAfter: nil)
-    let session = Session(engine: engine, deviceName: "iPhone", days: days, doneShownFor: .zero)
+    let session = Session(engine: engine, deviceName: "iPhone", days: days, doneShownFor: .zero, remembered: RememberedInMemory())
     try await signIn(session)
     engine.restore = RestoreView(phase: .restoring, done: 2, total: 5, gaps: 0)
     await session.refresh()
@@ -139,6 +203,24 @@ import Testing
     #expect(session.home.state.restored == nil && !session.home.state.hasGaps)
   }
 
+  /// Once closed, the gaps card stays closed for that instance, also after a new start; another instance says its own.
+  @Test func closedGapsStayClosedAfterANewStart() async throws {
+    let defaults = RememberedInMemory()
+    let keys = KeysInMemory(), engine = StandIn(keys: keys, answerAfter: nil)
+    engine.restore = RestoreView(phase: .done, gaps: 1)
+    let session = Session(engine: engine, deviceName: "iPhone", days: days, remembered: defaults)
+    try await signIn(session)
+    #expect(session.home.state.hasGaps)
+    session.home.send(.closeHistory)
+    await session.background()
+
+    let again = Session(engine: engine, deviceName: "iPhone", days: days, remembered: defaults)
+    await again.open()
+    try await until("Home") { again.place == .home }
+    #expect(!again.home.state.hasGaps, "closed before")
+    #expect(defaults.keys == ["gapsClosed.\(StandIn.instanceId)"], "the instance alone")
+  }
+
   /// A DM's time says "Yesterday" once the day has turned, without a change from the engine.
   @Test func theDMListIsReadAgainWhenTheDayTurns() async throws {
     var calendar = Calendar(identifier: .gregorian)
@@ -147,7 +229,7 @@ import Testing
     let days = Days(today: "Today", yesterday: "Yesterday", calendar: calendar, now: { clock.now })
     #expect(days.untilTomorrow == .seconds(60))
     let keys = KeysInMemory(), engine = StandIn(keys: keys, answerAfter: nil, now: { clock.now })
-    let session = Session(engine: engine, deviceName: "iPhone", days: days)
+    let session = self.session(engine)
     try await signIn(session)
     engine.lastDay = .today
     await session.refresh()

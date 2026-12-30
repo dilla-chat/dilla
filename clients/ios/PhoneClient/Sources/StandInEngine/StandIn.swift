@@ -10,10 +10,12 @@ public final class StandIn: Engine, @unchecked Sendable {
   /// What a person types.
   public static let address = Cast.midgard.host
   /// What the engine keeps.
-  static let whole = "https://" + address
+  public static let whole = "https://" + address
   /// Ids are 32 hex digits, as the engine's.
   static func id(_ n: Int) -> String { String(format: "%032x", n) }
-  static let instanceId = id(1), serverId = id(2), general = id(3), loot = id(4), dm = id(5)
+  /// The one instance's id, for tests.
+  public static let instanceId = id(1)
+  static let serverId = id(2), general = id(3), loot = id(4), dm = id(5)
   static let me = PersonView(id: id(10), name: Cast.ada.name, handle: Cast.ada.handle)
   static let mira = PersonView(id: id(11), name: Cast.mira.name, handle: Cast.mira.handle)
   /// The key store's entry that says this phone is a device of the account.
@@ -21,8 +23,9 @@ public final class StandIn: Engine, @unchecked Sendable {
 
   let keys: any KeyStore
   let world: World
-  private let lock = NSLock()
+  fileprivate let lock = NSLock()
   private var added = false
+  fileprivate var signingIn = false
   private var running: Client?
 
   /// `answerAfter`: how long Mira takes to answer; nil, she does not.
@@ -46,13 +49,15 @@ public final class StandIn: Engine, @unchecked Sendable {
 
   public func signIn(address: String) throws -> any SignInFlow {
     guard try canonicalAddress(text: address, allowLoopback: false) == Self.whole else { throw EngineError(EngineError.network) }
-    lock.withLock { added = true }
+    lock.withLock { (added, signingIn) = (true, true) }
     return Flow(self)
   }
 
   public func start(instanceId: String) throws -> any PhoneClient {
     guard instanceId == Self.instanceId else { throw EngineError("E_NO_INSTANCE") }
     return try lock.withLock {
+      // As the engine: a sign-in holds its instance until its flow ends.
+      if signingIn { throw EngineError(EngineError.running) }
       if let running, !running.isStopped { throw EngineError(EngineError.running) }
       let client = Client(self, hasAccount: try keys.get(account: Self.device) != nil)
       running = client
@@ -62,6 +67,20 @@ public final class StandIn: Engine, @unchecked Sendable {
 
   /// Forgets that this phone was added: the next start is the first. For the walk's tests.
   public static func forget(in keys: any KeyStore) throws { try keys.delete(account: device) }
+
+  /// The login of ada owes a passkey, not a code. For tests.
+  public var owesPasskey: Bool {
+    get { world.lock.withLock { world.owesPasskey } }
+    set { world.lock.withLock { world.owesPasskey = newValue } }
+  }
+
+  /// What the instance's passkey page answers: what is still owed, or a refusal. For tests; until then the wait goes on.
+  public func answerPasskey(_ owed: Owed?, refused: EngineError? = nil) {
+    world.lock.withLock {
+      world.passkey = refused.map { .failure($0) } ?? owed.map { .success($0) }
+      world.lock.broadcast()
+    }
+  }
 
   /// The history restore the status says. For tests.
   public var restore: RestoreView {
@@ -96,7 +115,32 @@ public final class StandIn: Engine, @unchecked Sendable {
     func login(username: String, password: String) throws -> Owed {
       guard username == Cast.ada.handle, password == Cast.Secrets.password else { throw EngineError(EngineError.unauthenticated) }
       lock.withLock { step = 1 }
-      return .code
+      return engine.owesPasskey ? .passkey : .code
+    }
+
+    func passkeyPage() throws -> String {
+      engine.world.lock.withLock { (engine.world.passkey, engine.world.passkeyCancelled) = (nil, false) }
+      return StandIn.whole + "/desktop-auth/" + String(repeating: "A", count: 43)
+    }
+
+    func passkeyResult() throws -> Owed {
+      let world = engine.world
+      world.lock.lock()
+      defer { world.lock.unlock() }
+      while world.passkey == nil && !world.passkeyCancelled { world.lock.wait() }
+      if world.passkeyCancelled { world.passkeyCancelled = false; throw EngineError(EngineError.passkeyCancelled) }
+      let answer = world.passkey!
+      world.passkey = nil
+      let owed = try answer.get()
+      lock.withLock { step = owed == .code ? 1 : 2 }
+      return owed
+    }
+
+    func cancelPasskey() {
+      engine.world.lock.withLock {
+        engine.world.passkeyCancelled = true
+        engine.world.lock.broadcast()
+      }
     }
 
     func code(code: String) throws {
@@ -119,7 +163,7 @@ public final class StandIn: Engine, @unchecked Sendable {
       return try addDevice(recoveryKey: recoveryKey)
     }
 
-    func end() {}
+    func end() { engine.lock.withLock { engine.signingIn = false } }
   }
 
   /// What is said where, shared by the clients of one engine, as a server would.
@@ -135,6 +179,10 @@ public final class StandIn: Engine, @unchecked Sendable {
     var refusesSends = false
     var restore = RestoreView()
     var lastDay = DayHint.today
+    var owesPasskey = false
+    /// The page's answer, until a wait takes it.
+    var passkey: Result<Owed, EngineError>?
+    var passkeyCancelled = false
 
     init(answerAfter: Duration?, now: @escaping @Sendable () -> Date) {
       (self.answerAfter, self.now) = (answerAfter, now)
@@ -295,10 +343,20 @@ public final class StandIn: Engine, @unchecked Sendable {
 
 /// A key store in memory, for tests.
 public final class KeysInMemory: KeyStore, @unchecked Sendable {
-  private let lock = NSLock()
+  fileprivate let lock = NSLock()
   private var values: [String: Data] = [:]
   public init() {}
   public func get(account: String) throws -> Data? { lock.withLock { values[account] } }
   public func set(account: String, secret: Data) throws { lock.withLock { values[account] = secret } }
   public func delete(account: String) throws { lock.withLock { values[account] = nil } }
+}
+
+/// What a session remembers, in memory, for tests.
+public final class RememberedInMemory: Remembers, @unchecked Sendable {
+  fileprivate let lock = NSLock()
+  private var values: [String: Bool] = [:]
+  public init() {}
+  public var keys: [String] { lock.withLock { values.keys.sorted() } }
+  public func bool(forKey key: String) -> Bool { lock.withLock { values[key] ?? false } }
+  public func set(_ value: Bool, forKey key: String) { lock.withLock { values[key] = value } }
 }

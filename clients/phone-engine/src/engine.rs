@@ -3,6 +3,9 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use dilla_client::features::browser_auth::{
+    BrowserAuth, BrowserAuthError, Cancel, CeremonyKind, CeremonyResult, Opener, PasskeyProblem,
+};
 use dilla_client::instances::Instances;
 use dilla_client::seams::InstanceConfig;
 use dilla_client::signin::{self, SignIn, SignInError};
@@ -159,6 +162,9 @@ impl Engine {
         match made {
             Ok((flow, waits)) => Ok(Arc::new(SignInFlow {
                 cfg,
+                allow_loopback: self.allow_loopback,
+                passkey: Mutex::new(None),
+                cancel: Mutex::new(None),
                 flow: Mutex::new(Some(flow)),
                 slot: self.slot.clone(),
                 token,
@@ -200,6 +206,11 @@ impl Engine {
 #[derive(uniffi::Object)]
 pub struct SignInFlow {
     cfg: InstanceConfig,
+    allow_loopback: bool,
+    /// The passkey ceremony whose page is open, until its result is taken.
+    passkey: Mutex<Option<Ceremony>>,
+    /// Ends that ceremony; apart from it, so a cancel never waits for the one waiting on the result.
+    cancel: Mutex<Option<Cancel>>,
     flow: Mutex<Option<SignIn>>,
     /// The instance's owner; this flow is the entry of `token` there until it ends.
     slot: Arc<Slot>,
@@ -225,6 +236,48 @@ impl SignInFlow {
     }
 }
 
+/// A passkey ceremony on the instance's page: the request's id at the instance, and the wait for the page's result.
+struct Ceremony {
+    id: [u8; 16],
+    result: tokio::task::JoinHandle<Result<CeremonyResult, BrowserAuthError>>,
+}
+
+/// Hands the page's address to the app, which opens it in a sheet of its own.
+struct HandOver(Mutex<Option<tokio::sync::oneshot::Sender<String>>>);
+
+impl Opener for HandOver {
+    fn open(&self, url: &str) -> Result<(), String> {
+        let sender = lock(&self.0).take().ok_or("opened twice")?;
+        sender
+            .send(url.to_owned())
+            .map_err(|_| "no one waits".to_owned())
+    }
+}
+
+/// Why a ceremony ended without a passkey, as a code: the person closed the page, the page took no passkey here, it ran
+/// out, or the instance could not be reached.
+fn ceremony_code(e: &BrowserAuthError) -> EngineError {
+    refused(match e {
+        BrowserAuthError::Cancelled | BrowserAuthError::Passkey(PasskeyProblem::Cancelled) => {
+            "E_PASSKEY_CANCELLED"
+        }
+        BrowserAuthError::Passkey(PasskeyProblem::WrongAddress) => "E_PASSKEY_WRONG_ADDRESS",
+        BrowserAuthError::TimedOut => "E_TIMEOUT",
+        BrowserAuthError::Network(_) => "E_NETWORK",
+        BrowserAuthError::RateLimited => "E_RATE_LIMITED",
+        BrowserAuthError::Unsupported => "E_UNSUPPORTED",
+        _ => "E_PASSKEY",
+    })
+}
+
+fn owed(o: signin::Owed) -> Owed {
+    match o {
+        signin::Owed::Nothing => Owed::Nothing,
+        signin::Owed::Code => Owed::Code,
+        signin::Owed::Passkey => Owed::Passkey,
+    }
+}
+
 fn enrolled(e: signin::Enrolled) -> Enrolled {
     match e {
         signin::Enrolled::Ready => Enrolled::Ready,
@@ -244,12 +297,80 @@ impl SignInFlow {
 
     pub fn login(&self, username: String, password: String) -> Result<Owed, EngineError> {
         let password = zeroize::Zeroizing::new(password);
-        let owed = self.step(async |f| f.login(&username, &password).await)?;
-        Ok(match owed {
-            signin::Owed::Nothing => Owed::Nothing,
-            signin::Owed::Code => Owed::Code,
-            signin::Owed::Passkey => Owed::Passkey,
-        })
+        self.step(async |f| f.login(&username, &password).await)
+            .map(owed)
+    }
+
+    /// Begins a passkey sign-in: alone (the passkey names the account), or as the factor a password login owes. Answers the
+    /// instance's page, which the app opens in a sheet; the phone's browser offers its passkeys there. Then
+    /// `passkey_result`.
+    pub fn passkey_page(&self) -> Result<String, EngineError> {
+        self.cancel_passkey();
+        let ceremony = self.step(async |f| f.passkey_begin().await)?;
+        let (sender, page) = tokio::sync::oneshot::channel();
+        let auth = BrowserAuth::new(
+            Arc::new(HandOver(Mutex::new(Some(sender)))),
+            self.allow_loopback,
+        );
+        let (server, options, cancel) = (self.cfg.server.clone(), ceremony.options, Cancel::new());
+        *lock(&self.cancel) = Some(cancel.clone());
+        let mut result = self.waits.spawn(async move {
+            auth.run_cancellable(&server, CeremonyKind::Get, &options, &cancel)
+                .await
+        });
+        let opened = self.waits.block_on(async {
+            tokio::time::timeout(CALL_LIMIT, async {
+                tokio::select! {
+                    page = page => page.map_err(|_| refused("E_PASSKEY")),
+                    ended = &mut result => Err(match ended {
+                        Ok(Err(e)) => ceremony_code(&e),
+                        _ => refused("E_PASSKEY"),
+                    }),
+                }
+            })
+            .await
+            .unwrap_or_else(|_| Err(refused("E_TIMEOUT")))
+        });
+        match opened {
+            Ok(page) => {
+                *lock(&self.passkey) = Some(Ceremony {
+                    id: ceremony.id,
+                    result,
+                });
+                Ok(page)
+            }
+            Err(e) => {
+                result.abort();
+                lock(&self.cancel).take();
+                Err(e)
+            }
+        }
+    }
+
+    /// Waits for the page's passkey (at most the ceremony's two minutes), then signs in with it: answers what is still owed,
+    /// a code when the passkey did not verify the person. `E_PASSKEY_CANCELLED` once the page was closed or
+    /// `cancel_passkey` called; `E_NO_PASSKEY_PAGE` with no page open.
+    pub fn passkey_result(&self) -> Result<Owed, EngineError> {
+        let ceremony = lock(&self.passkey)
+            .take()
+            .ok_or_else(|| refused("E_NO_PASSKEY_PAGE"))?;
+        let answer = self.waits.block_on(ceremony.result);
+        lock(&self.cancel).take();
+        let answer = match answer {
+            Ok(Ok(answer)) => answer,
+            Ok(Err(e)) => return Err(ceremony_code(&e)),
+            Err(_) => return Err(refused("E_PASSKEY_CANCELLED")),
+        };
+        let response = answer.response.ok_or_else(|| refused("E_PASSKEY"))?;
+        self.step(async |f| f.passkey_finish(ceremony.id, &response).await)
+            .map(owed)
+    }
+
+    /// Ends the passkey ceremony under way: its page is closed, or the person went back. Nothing more is sent for it.
+    pub fn cancel_passkey(&self) {
+        if let Some(cancel) = lock(&self.cancel).take() {
+            cancel.cancel();
+        }
     }
 
     pub fn code(&self, code: String) -> Result<(), EngineError> {
@@ -278,6 +399,10 @@ impl SignInFlow {
     /// Ends the flow; nothing of it is kept but the instance in the list. Not `close`: that is the name of every Kotlin
     /// object's own end (`AutoCloseable`), which frees the object.
     pub fn end(&self) {
+        self.cancel_passkey();
+        if let Some(ceremony) = lock(&self.passkey).take() {
+            ceremony.result.abort();
+        }
         let flow = lock(&self.flow).take();
         if let Some(flow) = flow {
             // The flow's store closes as it drops; then the instance is free.

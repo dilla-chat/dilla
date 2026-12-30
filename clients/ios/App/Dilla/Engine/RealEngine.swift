@@ -60,6 +60,15 @@ private final class Flow: SurfaceFlow, @unchecked Sendable {
     }
   }
   func code(code: String) throws { try call { try flow.code(code: code) } }
+  func passkeyPage() throws -> String { try call { try flow.passkeyPage() } }
+  func passkeyResult() throws -> SurfaceOwed {
+    switch try call({ try flow.passkeyResult() }) {
+    case .nothing: .nothing
+    case .code: .code
+    case .passkey: .passkey
+    }
+  }
+  func cancelPasskey() { flow.cancelPasskey() }
   func addDevice(recoveryKey: String) throws -> SurfaceEnrolled { enrolled(try call { try flow.addDevice(recoveryKey: recoveryKey) }) }
   func addDeviceWithBackupCode(backupCode: String, recoveryKey: String) throws -> SurfaceEnrolled {
     enrolled(try call { try flow.addDeviceWithBackupCode(backupCode: backupCode, recoveryKey: recoveryKey) })

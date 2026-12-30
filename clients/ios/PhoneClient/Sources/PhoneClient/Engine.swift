@@ -24,6 +24,9 @@ public struct EngineError: Error, Equatable, Sendable, CustomStringConvertible {
   public static let running = "E_RUNNING"
   public static let stopped = "E_STOPPED"
   public static let keystore = "E_KEYSTORE"
+  public static let passkeyCancelled = "E_PASSKEY_CANCELLED"
+  public static let passkeyUnknown = "E_PASSKEY_UNKNOWN"
+  public static let passkeyOtherAccount = "E_PASSKEY_OTHER_ACCOUNT"
 
   /// The answer may have been lost, and what was asked may have happened.
   public var mayHaveArrived: Bool { code == Self.network || code == Self.timeout }
@@ -65,6 +68,12 @@ public protocol SignInFlow: AnyObject, Sendable {
   func address() -> String
   func login(username: String, password: String) throws -> Owed
   func code(code: String) throws
+  /// A passkey on the instance's own page, alone or as the factor a login owes: the page's address, which the app opens in a sheet.
+  func passkeyPage() throws -> String
+  /// Blocks until the page has a passkey (at most two minutes) and signs in with it; `E_PASSKEY_CANCELLED` once cancelled.
+  func passkeyResult() throws -> Owed
+  /// Ends the wait of `passkeyResult` at once. Does not block.
+  func cancelPasskey()
   /// The key as typed: the engine takes out spaces and dashes.
   func addDevice(recoveryKey: String) throws -> Enrolled
   func addDeviceWithBackupCode(backupCode: String, recoveryKey: String) throws -> Enrolled

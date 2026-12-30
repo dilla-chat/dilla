@@ -11,7 +11,11 @@ struct Root: View {
     switch session.place {
     case .opening: Color.clear
     case .start: StartState.screen(session.start)
-    case .signIn: SignInState.screen(session.signIn)
+    case .signIn:
+      SignInState.screen(session.signIn)
+        .sheet(isPresented: Binding(get: { session.passkeyPage != nil }, set: { if !$0 { session.passkeyPageClosed() } })) {
+          if let page = session.passkeyPage { PasskeyPage(page: page) { session.passkeyPageClosed() }.ignoresSafeArea() }
+        }
     case .code: CodeState.screen(session.code)
     case .addDevice: AddDeviceState.screen(session.addDevice)
     case .added: AddedState.screen(session.added)
