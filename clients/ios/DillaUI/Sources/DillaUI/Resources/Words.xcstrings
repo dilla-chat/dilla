@@ -8603,6 +8603,17 @@
         }
       }
     },
+    "presence.error": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not change your status. Try again."
+          }
+        }
+      }
+    },
     "presence.idle": {
       "extractionState": "manual",
       "localizations": {

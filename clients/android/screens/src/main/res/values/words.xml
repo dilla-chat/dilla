@@ -809,6 +809,7 @@
     <string name="perm_allow">Allow</string>
     <string name="perm_connect">Connect</string>
     <string name="presence_dnd">do not disturb</string>
+    <string name="presence_error">Could not change your status. Try again.</string>
     <string name="presence_idle">idle</string>
     <string name="presence_invisible">invisible</string>
     <string name="presence_offline">offline</string>

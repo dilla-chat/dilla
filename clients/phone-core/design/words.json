@@ -159,6 +159,7 @@
     "perm.allow",
     "perm.connect",
     "presence.dnd",
+    "presence.error",
     "presence.idle",
     "presence.invisible",
     "presence.offline",

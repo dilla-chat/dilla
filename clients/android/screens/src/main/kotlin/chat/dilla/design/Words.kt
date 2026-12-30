@@ -3778,6 +3778,11 @@ object Words {
     fun presenceDnd(): String =
         stringResource(R.string.presence_dnd)
 
+    /** Could not change your status. Try again. */
+    @Composable
+    fun presenceError(): String =
+        stringResource(R.string.presence_error)
+
     /** idle */
     @Composable
     fun presenceIdle(): String =

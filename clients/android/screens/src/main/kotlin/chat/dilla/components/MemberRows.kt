@@ -106,7 +106,7 @@ internal fun PersonPick(person: Person, picked: Boolean, onPick: (Boolean) -> Un
 
 /** Full, a ring, a bar, and a thin ring: to be told apart without their colours. */
 @Composable
-private fun PresenceShape(presence: Presence) {
+internal fun PresenceShape(presence: Presence) {
     val faint = Dilla.colors.decorationFaint
     Box(Modifier.size(Sizes.memberStatusDot).drawBehind {
         fun ring(color: Color, width: Float) = drawCircle(color, (size.minDimension - width) / 2, style = Stroke(width))

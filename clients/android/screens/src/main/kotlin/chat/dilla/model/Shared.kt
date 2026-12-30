@@ -1,5 +1,7 @@
 package chat.dilla.model
 
+import androidx.compose.ui.graphics.Color
+
 
 // What several screens show. An id is an opaque string, and what an instance gave one is a [RemoteId]; a time finished short text.
 
@@ -87,3 +89,7 @@ sealed interface TrustStop {
 data class Progress(val done: Int, val total: Int)
 
 enum class SecondFactor { AuthenticatorApp, Passkey }
+
+/** A colour as an instance keeps it, of a role for one: red, green and blue in one number, 0 for none. */
+fun instanceColor(rgb: Int): Color? = if (rgb == 0) null else Color(rgb or OPAQUE)
+private const val OPAQUE = 0xFF000000.toInt()

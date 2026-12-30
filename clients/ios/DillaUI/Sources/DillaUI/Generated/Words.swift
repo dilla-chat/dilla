@@ -2249,6 +2249,9 @@ public enum Words {
   /// do not disturb
   public static func presenceDnd() -> String { Self.text("presence.dnd") }
 
+  /// Could not change your status. Try again.
+  public static func presenceError() -> String { Self.text("presence.error") }
+
   /// idle
   public static func presenceIdle() -> String { Self.text("presence.idle") }
 
