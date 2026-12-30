@@ -28,11 +28,24 @@ type election struct {
 	// lost counts ACKNOWLEDGED rounds this device failed to commit. An unacknowledged round only
 	// advances the election — the frame reaching the connection's writer is not an
 	// acknowledgement (protocol/02 invariant 7 as amended).
-	lost  map[id.ID]int
-	tried map[id.ID]struct{}
-	// keptBackoff survives lost-count resets until the epoch advances or a commit clears the election.
-	keptBackoff map[id.ID]time.Duration
-	retryAt     time.Time
+	lost map[id.ID]int
+	// asked is the last round each device was the candidate of. The next round goes to the one asked
+	// longest ago, so a device that has just come online is next.
+	asked map[id.ID]uint64
+	// kept is the delay of each device that lost its rounds (keepCommitter). It survives lost-count
+	// resets until the epoch advances, a commit clears the election or the device answers (endDelay).
+	kept map[id.ID]keptDevice
+	// missed is the proposals, by ref, that each device's refused commits left out: each of them ends
+	// the device's delay once.
+	missed map[id.ID]map[string]bool
+	// resting says that no round runs: every candidate online is a kept device whose delay is not over.
+	resting bool
+}
+
+// keptDevice is a kept device's delay, and when it ends: until then the device is not asked again.
+type keptDevice struct {
+	delay time.Duration
+	until time.Time
 }
 
 type elections struct {
@@ -79,14 +92,16 @@ func (d *DS) RequestCommit(ctx context.Context, groupID id.ID) error {
 		return leavingDevice[c.DeviceID] || leavingLeaf[c.LeafIndex]
 	})
 	if len(candidates) == 0 {
-		// No candidate: arm nothing. The next ready re-elects, which is what the online predicate
-		// is for. The same when the only devices online are the ones being removed.
+		// No candidate: arm nothing. A device that comes online volunteers, and the next proposal
+		// elects. The same when the only devices online are the ones being removed.
 		d.clearElection(groupID)
 		return nil
 	}
 
+	d.renewFirst(ctx, groupID, row.Epoch, candidates)
+
 	// The whole mutate-and-choose block runs under d.elections.mu, inside beginRound. Writing
-	// e.tried, e.candidate, e.acked and e.sentAt out here with no lock held would race
+	// e.asked, e.candidate, e.acked and e.sentAt out here with no lock held would race
 	// RunWatchdogOnce, which reads exactly those fields under the mutex from its own goroutine —
 	// a map write against a map read, which `go test -race ./internal/ds/` reports.
 	chosen, round := d.beginRound(groupID, candidates, d.opts.Clock.Now(), row.Epoch)
@@ -112,8 +127,7 @@ func (d *DS) RequestCommit(ctx context.Context, groupID id.ID) error {
 // leaving is the devices (and, for a Remove that recorded none, the leaves) an outstanding
 // instance Remove among rows is taking out. Such a device can never commit its own removal —
 // OpenMLS refuses a commit that removes the committer — so electing it only wastes a round, and
-// charges it a lost one if it acks (DS-5 of the server-half review); and it is no member the
-// watchdog can hand the group to (isLastCommitter).
+// charges it a lost one if it acks (DS-5 of the server-half review).
 func leaving(rows []store.ProposalRow) (devices map[id.ID]bool, leaves map[uint32]bool) {
 	devices, leaves = map[id.ID]bool{}, map[uint32]bool{}
 	for _, r := range rows {
@@ -149,45 +163,45 @@ func (d *DS) AckCommitNeeded(_ context.Context, groupID, deviceID id.ID, round u
 	d.elections.mu.Lock()
 	defer d.elections.mu.Unlock()
 	e, ok := d.elections.m[groupID]
-	if !ok || e.round != round || e.candidate != deviceID || !e.retryAt.IsZero() {
+	if !ok || e.round != round || e.candidate != deviceID || e.resting {
 		return nil // a stale ack is ignored, never an error
 	}
 	e.acked = true
 	return nil
 }
 
-// beginRound advances the round and picks the next untried candidate, entirely under the mutex,
-// and returns copies. Nothing outside this function touches an *election's fields.
+// beginRound advances the round and picks the next candidate, entirely under the mutex, and returns
+// copies: the one asked longest ago, the first of the list among equals. A kept device whose delay is
+// running is passed over, and when there is no other the election rests and nobody is chosen. Nothing
+// outside this file and watchdog.go touches an *election's fields.
 func (d *DS) beginRound(groupID id.ID, candidates []gateway.OnlineDevice, now time.Time, epoch uint64) (chosen id.ID, round uint64) {
 	d.elections.mu.Lock()
 	defer d.elections.mu.Unlock()
 	e, ok := d.elections.m[groupID]
 	if !ok || e.epoch != epoch {
-		e = &election{lost: map[id.ID]int{}, tried: map[id.ID]struct{}{}, keptBackoff: map[id.ID]time.Duration{}}
+		e = &election{
+			epoch: epoch, lost: map[id.ID]int{}, asked: map[id.ID]uint64{},
+			kept: map[id.ID]keptDevice{}, missed: map[id.ID]map[string]bool{},
+		}
 		d.elections.m[groupID] = e
 	}
-	if now.Before(e.retryAt) {
-		return id.ID{}, e.round
-	}
-	e.retryAt = time.Time{}
-	e.round++
 	for _, c := range candidates {
-		if _, tried := e.tried[c.DeviceID]; tried {
+		if now.Before(e.kept[c.DeviceID].until) {
 			continue
 		}
-		chosen = c.DeviceID
-		break
+		if chosen == (id.ID{}) || e.asked[c.DeviceID] < e.asked[chosen] {
+			chosen = c.DeviceID
+		}
 	}
-	if chosen == (id.ID{}) {
-		// Every candidate has had this round; start the rotation again.
-		e.tried = map[id.ID]struct{}{}
-		chosen = candidates[0].DeviceID
+	e.resting = chosen == (id.ID{})
+	if e.resting {
+		return id.ID{}, e.round
 	}
-	e.tried[chosen] = struct{}{}
+	e.round++
+	e.asked[chosen] = e.round
 	e.candidate = chosen
 	e.acked = false
 	e.sentAt = now
-	e.epoch = epoch
 	return chosen, e.round
 }
 
@@ -196,11 +210,10 @@ func (d *DS) beginRound(groupID id.ID, candidates []gateway.OnlineDevice, now ti
 // proposals in one operation therefore elects once, when they are all durable, and not once per
 // proposal.
 //
-// Without the window, ProposeAddBatch's 256 Adds held 256 elections: beginRound marks each chosen
-// candidate `tried` and restarts the rotation when everybody has been tried, so a batch told
-// several devices at once that they were the committer — the conflict storm invariant 7 exists to
-// prevent — and left the last frame wherever the rotation happened to land rather than at the
-// lowest-index online device.
+// Without the window, ProposeAddBatch's 256 Adds held 256 elections: beginRound gives each round to
+// the candidate asked longest ago, so a batch told several devices at once that they were the
+// committer — the conflict storm invariant 7 exists to prevent — and left the last frame wherever
+// the rotation happened to land rather than at the lowest-index online device.
 //
 // RequestCommit itself is NOT suppressed: it is the explicit call, and the batch makes it once
 // after its loop.

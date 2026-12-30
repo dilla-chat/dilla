@@ -31,6 +31,9 @@ pub const VARIANTS: u64 = 15;
 const REACH_X: f32 = 13.0;
 const REACH_ABOVE: f32 = 24.0;
 const REACH_BELOW: f32 = 8.0;
+/// A hat whose avatar is drawn at least this strongly looks whole: it can be knocked off and falls as a body, which is drawn
+/// at full strength. A fainter one is still fading in.
+const WHOLE: f32 = 0.95;
 /// A body's look packs the variant and the size in thousandths.
 const SIZE_UNIT: f32 = 1000.0;
 
@@ -46,6 +49,8 @@ pub struct WornHat {
     pub wobble: f32,
     pub variant: u8,
     pub scale: f32,
+    /// How strongly its avatar is drawn, 0 to 1.
+    pub opacity: f32,
 }
 
 /// The look of a flying hat, for its [`Body`](super::bodies::Body)'s `item`.
@@ -132,14 +137,14 @@ impl Hats {
         self.decors.knock(part, push, rng)
     }
 
-    /// The pointer at `at` knocks off the one hat under it, at once.
+    /// The pointer at `at` knocks off the one hat under it, at once. A hat still fading in with its avatar stays on.
     pub fn brush(&mut self, at: (f32, f32), push: f32, bodies: &mut Bodies, rng: &mut EffectsRng) {
         let decors = &self.decors;
         let points = self
             .hats
             .iter()
             .enumerate()
-            .filter(|(i, _)| decors.shown(*i))
+            .filter(|(i, h)| decors.shown(*i) && h.spot.opacity >= WHOLE)
             .map(|(i, h)| {
                 let (x, y) = Self::anchor(h);
                 (i, x, y)
@@ -154,8 +159,13 @@ impl Hats {
         }
     }
 
+    /// Hat `i` goes into the air. One whose avatar is still fading in goes without a body: a falling hat is drawn at full
+    /// strength.
     fn throw(&self, i: usize, push: f32, bodies: &mut Bodies, rng: &mut EffectsRng) {
         let h = &self.hats[i];
+        if h.spot.opacity < WHOLE {
+            return;
+        }
         let (x, y) = Self::anchor(h);
         let s = h.spot.scale();
         bodies.throw(x, y, h.tilt, push, body_item(h.variant, s), rng);
@@ -196,6 +206,7 @@ impl Hats {
                     wobble: self.decors.wobble(i),
                     variant: h.variant,
                     scale: self.decors.pop_scale(i),
+                    opacity: h.spot.opacity,
                 }
             })
     }
@@ -233,6 +244,7 @@ impl Hats {
                 key: h.spot.key,
                 at: Self::anchor(h),
                 on: self.decors.shown(i),
+                opacity: h.spot.opacity,
             });
         }
     }

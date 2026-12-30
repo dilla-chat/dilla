@@ -85,29 +85,6 @@ fn sql_seq(seq: u64) -> i64 {
     i64::try_from(seq).expect("a seq fits an INTEGER")
 }
 
-fn signed_removal(
-    actor: &mut Core,
-    group: &[u8; 16],
-    revision: u64,
-    target: u64,
-) -> RemovalFeedEntry {
-    let signed = actor
-        .core
-        .sign_removal(&[revision as u8 + 90; 16], group, target, NOW + 29, NOW)
-        .expect("sign proof");
-    let (proof, signature) = decode_strict(&signed, |d| {
-        d.array(2)?;
-        Ok((d.bytes()?.to_vec(), d.bytes_exact::<64>()?))
-    })
-    .expect("signed removal shape");
-    RemovalFeedEntry {
-        revision,
-        proof,
-        signature,
-        accepted_at: NOW + 1,
-    }
-}
-
 #[test]
 fn moderator_removal_feed_is_contiguous_replay_safe_persistent_and_applies_before_history() {
     let (_instance, mut relay, mut a, mut b) = alice_and_bob_trusted();
@@ -127,7 +104,6 @@ fn moderator_removal_feed_is_contiguous_replay_safe_persistent_and_applies_befor
             &msg_id,
             seq,
             "manual reason",
-            "bounded excerpt",
             NOW + 5,
             NOW + 30,
             NOW + 5,
@@ -290,6 +266,24 @@ fn a_removal_of_someone_elses_message_records_none() {
     assert!(b.purges().is_empty());
 }
 
+/// A stored message without an id has no repeats. It is deleted like any other.
+#[test]
+fn a_message_of_mine_that_was_stored_without_an_id_is_deleted_with_its_files() {
+    let (_instance, mut relay, mut a, mut b) = alice_and_bob_trusted();
+    let (seq, want) = a_message_of_alice_with_files(&mut relay, &mut a, &mut b);
+    a.probe
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE app_messages SET msg_id=NULL WHERE seq=?1",
+            [sql_seq(seq)],
+        )
+        .expect("no id");
+    a.core.message_deleted(&GROUP, seq).expect("the frame");
+    assert_eq!(a.row_at(&GROUP, seq).status, 2);
+    assert_eq!(a.purges(), want);
+}
+
 /// The author's message held only as a copy another member shared (provenance 2: this device joined later) records its
 /// purge like any other: the import let it in only because its commitment, which covers the attachments, and its uploader
 /// are the instance's own.
@@ -321,6 +315,63 @@ fn a_row_served_again_as_deleted_records_a_purge() {
     a.sync(&relay);
     assert_eq!(a.row_at(&GROUP, seq).status, 2);
     assert_eq!(a.purges(), want);
+}
+
+/// An upload of this device whose answer never came is served as deleted, and the device holds the message already: as a
+/// restored or shared copy, shown or deleted, or not at all. The entry leaves the outbox, so that nothing is sent again,
+/// and the files that only it named are deleted.
+#[test]
+fn an_upload_that_is_served_as_deleted_is_never_sent_again() {
+    for held in [None, Some((1, 0)), Some((2, 0)), Some((1, 2)), Some((2, 2))] {
+        let (_instance, mut relay, mut a, _b) = alice_and_bob_trusted();
+        let files = [attachment(0x41), attachment(0x42)];
+        let (msg_id, seq) = a.post_request(
+            &mut relay,
+            &GROUP,
+            &request(0, None, "regret this", &files),
+            NOW + 1,
+        );
+        if let Some((provenance, status)) = held {
+            a.probe
+                .lock()
+                .unwrap()
+                .execute(
+                    "INSERT INTO app_messages(group_id,seq,epoch,recv_ts,status,sender_user,sender_device,msg_id,type,body, \
+                     envelope,franking_tag,provenance) \
+                     SELECT group_id,?2,1,1,?6,?3,?4,CASE WHEN ?6=0 THEN msg_id END,CASE WHEN ?6=0 THEN 0 END, \
+                     CASE WHEN ?6=0 THEN 'regret this' ELSE '' END,CASE WHEN ?6=0 THEN envelope END,zeroblob(32),?5 \
+                     FROM app_outbox WHERE msg_id=?1",
+                    rusqlite::params![
+                        msg_id.as_slice(),
+                        sql_seq(seq),
+                        a.user.as_slice(),
+                        a.device.as_slice(),
+                        provenance,
+                        status
+                    ],
+                )
+                .expect("the copy");
+        }
+        relay.delete_message(seq);
+        assert_eq!(a.sync(&relay).flags & OWN_ADOPTED, OWN_ADOPTED, "{held:?}");
+        assert!(a.outbox(&GROUP).is_empty(), "{held:?}");
+        assert_eq!(code(a.core.send_requeue(&msg_id)), "E_CORE_NOT_FOUND");
+        assert_eq!(code(a.core.send_encrypt(&msg_id)), "E_CORE_NOT_FOUND");
+        let row = a.row_at(&GROUP, seq);
+        assert_eq!((row.status, row.body.as_str()), (2, ""), "{held:?}");
+        assert_eq!(a.places("regret this"), [""; 0], "{held:?}");
+        assert_eq!(
+            a.purges(),
+            [PurgeRow {
+                group_id: GROUP,
+                seq,
+                channel_id: CHANNEL,
+                blob_ids: vec![[0x41; 32], [0x42; 32]],
+            }],
+            "{held:?}"
+        );
+        a.send(&mut relay, &GROUP, "the group sends on", NOW + 2);
+    }
 }
 
 /// Two stored rows of the author with one message id (one envelope stored twice) name the same files, and the repeat is
@@ -921,6 +972,66 @@ fn the_echo_of_an_own_commit_before_its_confirm_merges_it_and_confirm_is_a_no_op
     assert_eq!(b.timeline(&GROUP).pop().map(|r| r.status), Some(0));
 }
 
+/// A commit landed and its answer was lost. The device that keeps it staged takes it from the log, also after a restart,
+/// and reads what is sent in the new epoch: whether the commit has a path (Adds of a device whose leaf is still the one
+/// it came in with, a Remove) or not. Once it is dropped, a commit with a path cannot be read by the device that made it.
+#[test]
+fn a_commit_whose_answer_was_lost_is_taken_from_the_log() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Commit {
+        AddsWithPath,
+        AddsAlone,
+        Remove,
+    }
+    for commit in [Commit::AddsWithPath, Commit::AddsAlone, Commit::Remove] {
+        for kept in [true, false] {
+            let (instance, mut relay, a, b) = alice_and_bob_trusted();
+            // Alice created the group; Bob's leaf is from the commit he joined by.
+            let (mut me, mut other) = match commit {
+                Commit::AddsAlone => (b, a),
+                _ => (a, b),
+            };
+            other.sync(&relay);
+            let mut carol = ready_core(0xc3, "carol");
+            let kp = carol.first_key_package();
+            instance.propose_add(&mut relay, &kp);
+            for x in [&mut me, &mut other] {
+                x.sync(&relay);
+                ingest_add_candidate(x, &relay, &carol);
+            }
+            if commit == Commit::Remove {
+                me.commit(&mut relay);
+                other.sync(&relay);
+                instance.propose_remove(&mut relay, carol.device);
+                me.sync(&relay);
+            }
+            let body = me
+                .core
+                .commit_build(&GROUP, &relay.proposals_body())
+                .expect("commit_build");
+            relay.commit(&body).expect("it lands");
+            if !kept {
+                me.core.commit_abort(&GROUP).expect("abort");
+            }
+            let mut me = me.reopen();
+            let applied = me.sync(&relay);
+            if !kept && commit != Commit::AddsAlone {
+                assert_eq!(applied.state, 3, "{commit:?}: out until a resync");
+                continue;
+            }
+            assert_eq!(
+                (applied.state, applied.epoch),
+                (2, relay.epoch()),
+                "{commit:?}"
+            );
+            assert_eq!(me.group(&GROUP).map(|g| g.pending_commit), Some(0));
+            other.sync(&relay);
+            let (_, seq) = other.send(&mut relay, &GROUP, "in the new epoch", NOW + 1);
+            assert_eq!(me.sync(&relay).new_seqs, vec![seq], "{commit:?}");
+        }
+    }
+}
+
 #[test]
 fn the_loser_of_a_commit_race_aborts_applies_the_winner_and_commits_again() {
     let (instance, mut relay, mut a, mut b) = alice_and_bob_trusted();
@@ -1042,6 +1153,11 @@ fn a_commit_that_removes_this_device_marks_the_group_gone_and_keeps_its_history(
     let (instance, mut relay, mut a, mut b) = alice_and_bob_trusted();
     a.send(&mut relay, &GROUP, "before the removal", NOW + 1);
     b.sync(&relay);
+    b.core
+        .send_prepare(&GROUP, &request(0, None, "waits", &[]), NOW + 1)
+        .expect("a message that waits");
+    let waiting = b.outbox(&GROUP);
+    assert_eq!(waiting.len(), 1);
     instance.propose_remove(&mut relay, b.device);
     a.sync(&relay);
     a.commit(&mut relay);
@@ -1069,6 +1185,7 @@ fn a_commit_that_removes_this_device_marks_the_group_gone_and_keeps_its_history(
     );
     let bodies: Vec<String> = b.timeline(&GROUP).into_iter().map(|r| r.body).collect();
     assert_eq!(bodies, vec!["before the removal"]);
+    assert_eq!(b.outbox(&GROUP), waiting, "a person keeps what they wrote");
 
     assert_eq!(code(b.try_sync(&relay)), "E_CORE_STATE");
     assert_eq!(

@@ -221,6 +221,9 @@ active row (never over the row above); cards fill the width; the lightbox and th
 | an eleventh file | nothing is added; the alert says `A message carries at most 10 files.` |
 | send while a file is not ready | nothing is sent; the toast says `Waiting for uploads to finish` |
 | a tray entry that failed | `failed ({code})` and, under it, `Remove it and attach it again.` (`shell.tray.failedHint`) |
+| one picture or video in the tray that could not be cleaned | its card is wide and says `shell.tray.notCleaned` beside a small mark, in plain grey; nothing is asked and nothing is blocked (Claude Design 2026-12-29, B6) |
+| several files in the tray, some of them such pictures or videos | a small mark on each such card, and `shell.tray.notCleanedMany` once under the cards, with their number and names; other kinds of file (a PDF, a text, a sound) carry no mark. A picture or video is one by its own bytes, its name or its type |
+| more cards in the tray than one line holds | the cards wrap; higher than half of the window they scroll, so the message box stays in it |
 | a message failed because a file is no longer on the server | `shell.message.attachmentGone` (`A file of this message is no longer on the server. Discard it and attach the file again.`), discard only |
 | a mention of me, of a role I hold, `@everyone` or a received `@here` | the pill in the mention colour; the row has the mention bar |
 | a mention of someone else | a quiet pill with their `@name` |
@@ -236,6 +239,12 @@ No single-character key anywhere (WCAG 2.1.4) and no new modifier shortcut (Q14)
 - Inside the active row, after the row itself: the toolbar (one stop; `ArrowLeft` / `ArrowRight`, `Home` / `End`), the reply line's button, each attachment card's button, the reaction bar (one stop; `ArrowLeft` / `ArrowRight` across the chips and `+`). `Escape` inside any of them returns focus to the row. The controls of every other row are not in the tab order; pointers still reach them.
 - The toolbar is hidden while the person types in the composer (it never floats over the row above). Shift+Tab from the composer enters the active row at its last visible stop; the toolbar appears once focus is in the log.
 - The emoji picker: opens in its search field; `Tab` walks search, the category bar, the grid and the skin-tone row; in the grid the arrows move in two dimensions (9 columns, no wrapping), `Home` / `End` go to the ends, `Enter` or `Space` picks, and typing goes to the search; the category bar and the tone row take `ArrowLeft` / `ArrowRight`; `Escape` closes; focus returns to the control that opened it. A search says how many emoji it found.
+- What is open on a message is that message's: its menus and its emoji picker close when another conversation opens, an
+  open editor waits with what was typed until its conversation is open again, or the settings are closed. An editor
+  nothing was typed in follows its message: it shows a change from another device, and closes when the message is
+  deleted. With something typed it stays: `message deleted` (`shell.message.deleted`) stands in the hint's place and
+  `save` is off. When the focus was in something that went
+  away with its conversation, it is in the next conversation's log.
 - The editor: `Enter` saves, `Shift+Enter` breaks the line, `Escape` cancels; never during an IME composition; focus returns to the row.
 - The composer: `ArrowUp` with an empty value and no open mention list edits the newest own sent message. With the mention list open, `ArrowUp` / `ArrowDown` move, `Enter` or `Tab` picks, `Escape` closes it; with no list open and a reply chip, `Escape` cancels the reply.
 - The composer's textarea keeps its `textbox` role and its name at all times. While the mention list is open it carries `aria-controls` (the list's id), `aria-activedescendant` (the active option) and `aria-autocomplete="list"`; the list is a `listbox` of `option`s and none of them takes focus.
@@ -249,7 +258,7 @@ When the focused control goes away, focus never falls to the page:
 - un-reacting the last chip of a row (the reaction bar goes away) → the row;
 - removing a tray entry → the next entry's remove button, else the composer's textarea;
 - `cancel reply` → the composer's textarea;
-- `unpin` in the pins dialog: the dialog stays open and focus moves to the next item's `unpin`, else to `Close`;
+- `unpin` in the pins dialog: the dialog stays open and the focus is on no other item's button; `Tab` goes to the first;
 - dismissing the `shell.message.replyNotLoaded` banner → the log's active row;
 - `discard` on the `shell.message.attachmentGone` line (the message leaves the log) → the row web-1 hands focus on to (`handOnFromRow(1)`);
 - a click outside the emoji picker closes it without moving focus.
@@ -262,6 +271,10 @@ When the focused control goes away, focus never falls to the page:
   emoji picker is a popover outside the log and is never read as log content.
 - A tray entry's phase is a polite live region: `reading`, `preparing`, `uploading`, `ready`, `failed ({code})`; a failed
   entry adds `Remove it and attach it again.`
+- A picture or video that could not be cleaned is read out once, politely: `{name}, {size}.` and the sentence for the only
+  file, the line under the cards for several. That is when no file is being read any more, and again only for a file added
+  later. Each such card is named by its file, its size and the sentence; the line under the cards is not in the tree a
+  second time. It is cut after two lines on the screen and read out whole.
 - A tray refusal (`shell.tray.tooMany`) is an alert (`role="alert"`) above the tray in the
   composer; `shell.message.replyNotLoaded` is an info banner above the log with a dismiss action. Neither is shown by
   colour alone.
@@ -308,6 +321,11 @@ the mention list): they are not keys of `en.ts` and have no row in this table.
 | `shell.message.replyDeleted` | `the original message was deleted` | the reply line, original deleted |
 | `shell.message.replyJump` | `go to the original message` | the reply line's description (second part); the button is named by its visible text |
 | `shell.message.replyNotLoaded` | `The original message is further back. Load earlier messages to reach it.` | info banner above the log after a jump, with dismiss |
+| `history.unchecked` | `Some messages could not be checked yet.` | one line where shared messages wait for their sender's device list; gone once they show or are refused |
+| `shell.send.textBack` | `Your text is back in the message field of {place}.` | after the reason a message was not sent. Words of our own; the drawing follows (desktop round 4). |
+| `shell.send.placeGone` | `{place} is gone. Copy your text to keep it.` | the same, when its channel is gone. Words of our own; the drawing follows (desktop round 4). |
+| `shell.send.filesGone` | `The files were not kept. Add them again.` | the same, for a message with files. Words of our own; the drawing follows (desktop round 4). |
+| `privacy.notLoaded` | `This conversation could not be opened on this device, so nothing can be sent here right now.` | in place of the message field's use, where the conversation's group does not load. Words of our own; the drawing follows (desktop round 4). |
 | `shell.message.reactions` | `reactions` | the reaction bar's name |
 | `shell.message.reaction` | `{name}, {count}` | a reaction chip's name |
 | `shell.message.reactionAdd` | `add a reaction` | the reaction bar's `+` |
@@ -363,6 +381,12 @@ the mention list): they are not keys of `en.ts` and have no row in this table.
 | `shell.tray.overLimit` | `Over 25 MB` | failed oversized card meta |
 | `shell.tray.tooMany` | `A message carries at most 10 files.` | alert above the tray in the composer |
 | `shell.tray.notReady` | `Waiting for uploads to finish` | toast |
+| `shell.tray.notCleaned` | `Dilla could not take the place, camera and date out of this file. They may still be in it.` | on the card of the one file; in the card's name |
+| `shell.tray.notCleanedMany` | `Dilla could not take the place, camera and date out of {n} of these files: {names}. They may still be in them.` | once under several cards |
+| `conversation.waitingRejoin.title` | `This device is waiting to be let back into this conversation.` | at the end of the log while this device waits to be let back in; read out politely with the next as it appears |
+| `conversation.waitingRejoin.body` | `Until then it cannot read new messages or send any. It happens by itself once another device in the conversation is online, which can take seconds or days. Messages sent meanwhile may not be readable here.` | under it |
+| `conversation.waitingRejoin.field` | `You can write here again once this device is let back in.` | in the empty message field, which takes no text meanwhile; under it when it holds a draft |
+| `shell.composer.unavailable` | `Message field, unavailable. {why}` | the name of that field for a screen reader; `{why}` is the sentence above |
 | `shell.attachment.open` | `open {name}` | image card button |
 | `shell.attachment.save` | `save {name}` | file card button |
 | `shell.attachment.opening` | `opening…` | card state while opening |

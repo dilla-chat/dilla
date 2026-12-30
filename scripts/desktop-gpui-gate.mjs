@@ -8,7 +8,8 @@
 // untrusted hints. This gate re-derives everything from the API and git, and refuses unless all of it holds:
 //   1. it runs as main's desktop-sign.yml, a workflow_run or a workflow_dispatch, on its first attempt (a partial
 //      re-run would reuse this gate's outputs without re-running it), and no other desktop-sign run is queued, in
-//      progress or waiting for its reviewer (a held release): none of the newest runs but this one is unfinished;
+//      progress or waiting for its reviewer (a held release): none of the newest runs but this one is unfinished
+//      (a fork's pull request run listed under the same file is none of ours);
 //   2. the hint is a desktop release tag (TAG: desktop-v<X.Y.Z>-alpha.<N>, or desktop-gpui-v<X.Y.Z>-alpha.<N> in the
 //      old format, at 0.2.0 or later; the D9 dry run only as desktop-gpui-v0.0.0-alpha.0); the API resolves it to its
 //      commit;
@@ -60,6 +61,7 @@ import { appendFileSync, readdirSync, readFileSync, mkdirSync, lstatSync, realpa
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { run as greenRunGate } from './server-release-gate.mjs';
+import { isForeignSignRun, SIGN_EVENTS } from './ci-rerun-starved.mjs';
 import { assetNames, loadTrust, verify as verifyFeed } from './desktop-gpui-feed.mjs';
 import { serverLines } from './check-release-notes.mjs';
 import { compareVersions } from './desktop-gpui-release-notes.mjs';
@@ -100,8 +102,8 @@ const SHA256 = /^[a-f0-9]{64}$/;
 
 /** A GitHub API GET returning JSON. A 5xx or network error is retried; a 4xx is not; redirects are refused. */
 export function githubApi({ token, fetchImpl = fetch, sleep = (ms) => delay(ms), log = (line) => console.log(line) }) {
-  return async (path) => {
-    const attempts = RETRY_DELAYS.length + 1;
+  return async (path, { delays = RETRY_DELAYS } = {}) => {
+    const attempts = delays.length + 1;
     for (let attempt = 1; ; attempt++) {
       const last = attempt >= attempts;
       let response;
@@ -115,16 +117,16 @@ export function githubApi({ token, fetchImpl = fetch, sleep = (ms) => delay(ms),
       } catch (error) {
         if (last) throw error;
         log(`GitHub API GET ${path.split('?')[0]} network error (${error?.name ?? 'Error'}); retrying`);
-        await sleep(RETRY_DELAYS[attempt - 1]);
+        await sleep(delays[attempt - 1]);
         continue;
       }
       if (response.status >= 500 && !last) {
         await response.body?.cancel();
         log(`GitHub API GET ${path.split('?')[0]} failed (${response.status}); retrying`);
-        await sleep(RETRY_DELAYS[attempt - 1]);
+        await sleep(delays[attempt - 1]);
         continue;
       }
-      if (!response.ok) throw new Error(`GitHub API GET ${path.split('?')[0]} failed (${response.status})`);
+      if (!response.ok) throw Object.assign(new Error(`GitHub API GET ${path.split('?')[0]} failed (${response.status})`), { status: response.status });
       return response.json();
     }
   };
@@ -304,19 +306,23 @@ export async function runGate({ env, api, git, gh, downloadDir, greenRun = green
   if (!RUN_ID.test(env.GITHUB_RUN_ID ?? '')) throw new Error('invalid GITHUB_RUN_ID');
   if (!env.GITHUB_OUTPUT) throw new Error('GITHUB_OUTPUT is not set');
   if (!env.GH_TOKEN) throw new Error('GH_TOKEN is required');
-  for (const status of ACTIVE_STATUSES) {
-    const result = await api(`/repos/${repo}/actions/workflows/${SIGN_WORKFLOW.split('/').pop()}/runs?status=${status}&per_page=100`);
+  const others = async (query) => {
+    const result = await api(`/repos/${repo}/actions/workflows/${SIGN_WORKFLOW.split('/').pop()}/runs?${query}per_page=100`);
     if (!Array.isArray(result?.workflow_runs)) throw new Error('malformed workflow run list');
-    const other = result.workflow_runs.find((r) => String(r?.id) !== env.GITHUB_RUN_ID);
-    if (other) throw new Error(`another desktop-sign run is ${status}; one release at a time`);
+    return result.workflow_runs.filter((r) => String(r?.id) !== env.GITHUB_RUN_ID && !isForeignSignRun(r, repo));
+  };
+  for (const status of ACTIVE_STATUSES) {
+    // Asked by event, so that no number of pull request runs pushes one of ours off a page.
+    for (const event of SIGN_EVENTS) if ((await others(`status=${status}&event=${event}&`)).length > 0) throw new Error(`another desktop-sign run is ${status}; one release at a time`);
   }
   // A held release waits in publish, and no other release may pass it. That a run waiting for a reviewer lists under
   // `waiting` is not confirmed by a real run, so the guard does not rest on the status names alone: among the newest
   // runs, read with no status filter, any other run that has not completed blocks too.
-  const recent = await api(`/repos/${repo}/actions/workflows/${SIGN_WORKFLOW.split('/').pop()}/runs?per_page=100`);
-  if (!Array.isArray(recent?.workflow_runs)) throw new Error('malformed workflow run list');
-  const unfinished = recent.workflow_runs.find((r) => String(r?.id) !== env.GITHUB_RUN_ID && r?.status !== 'completed');
-  if (unfinished) throw new Error(`another desktop-sign run is ${typeof unfinished.status === 'string' && /^[a-z_]+$/.test(unfinished.status) ? unfinished.status : 'not completed'}; one release at a time`);
+  // Once more with no filter at all, so that it does not rest on GitHub's event filter alone either.
+  const recent = [];
+  for (const query of [...SIGN_EVENTS.map((event) => `event=${event}&`), '']) recent.push(...await others(query));
+  const unfinished = recent.find((r) => r?.status !== 'completed');
+  if (unfinished !== undefined) throw new Error(`another desktop-sign run is ${typeof unfinished?.status === 'string' && /^[a-z_]+$/.test(unfinished.status) ? unfinished.status : 'not completed'}; one release at a time`);
 
   // 2. The tag hint is a name to look up; its commit comes from the API.
   const hint = parseTag(env.HINT_TAG ?? '');

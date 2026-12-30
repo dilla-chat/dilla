@@ -24,6 +24,7 @@ use dilla_client::state::{AppState, ChannelId, TimelineItemState, UserId};
 use dilla_client::store::open_store;
 use dilla_client::sync::requests::SocketRequests;
 use dilla_client::testing::host::ADDED_BEFORE_S;
+use dilla_client::testing::scratch::ScratchDir;
 use dilla_core::cbor::{Encoder, decode_strict};
 
 pub const IGNORE: &str = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)";
@@ -40,7 +41,7 @@ pub struct Host {
     pub public: String,
     pub control: String,
     pub invites: Vec<String>,
-    data: PathBuf,
+    data: ScratchDir,
 }
 
 impl Host {
@@ -55,7 +56,6 @@ impl Drop for Host {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        let _ = std::fs::remove_dir_all(&self.data);
     }
 }
 
@@ -77,9 +77,7 @@ pub fn start_host(tag: &str) -> Host {
         "{} missing: cargo build -p dilla-core-wasi --target wasm32-wasip1 --release",
         wasm.display()
     );
-    let data = root.join(format!("target/t2-test-host-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&data);
-    std::fs::create_dir_all(&data).unwrap();
+    let data = ScratchDir::in_target(&format!("t2-test-host-{tag}"));
     let mut child = std::process::Command::new(bin)
         .args([
             "-listen",
@@ -93,7 +91,7 @@ pub fn start_host(tag: &str) -> Host {
         .arg("-core")
         .arg(&wasm)
         .arg("-data-dir")
-        .arg(&data)
+        .arg(&*data)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::inherit())
         .spawn()
@@ -156,14 +154,8 @@ pub struct Person {
     pub user_id: [u8; 16],
     pub device_id: [u8; 16],
     pub token: String,
-    _root: TempRoot,
-}
-
-struct TempRoot(PathBuf);
-impl Drop for TempRoot {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
+    /// The data root: it goes with the person and the clients started for them.
+    scratch: Arc<ScratchDir>,
 }
 
 pub fn cbor(f: impl FnOnce(&mut Encoder)) -> Vec<u8> {
@@ -211,11 +203,7 @@ pub async fn sign_up_with(
     tag: &str,
     owe_factor: bool,
 ) -> Person {
-    let root = repo_root().join(format!(
-        "target/t2-test-client-{tag}-{username}-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = ScratchDir::in_target(&format!("t2-test-client-{tag}-{username}"));
     let mut instances = Instances::load(&root).unwrap();
     let base = url::Url::parse(&host.public).unwrap();
     let cfg = instances.add(base.clone()).unwrap();
@@ -288,7 +276,7 @@ pub async fn sign_up_with(
         user_id,
         device_id,
         token,
-        _root: TempRoot(root),
+        scratch: Arc::new(root),
     };
     if !owe_factor {
         enrol_totp(host, &person).await;
@@ -397,9 +385,12 @@ pub async fn two_people(tag: &str) -> (Host, Person, Person, [u8; 16]) {
 /// `Client::start` blocks on its own runtime, so it is called off the test's.
 pub async fn start(p: &Person) -> Client {
     let (cfg, kc) = (p.cfg.clone(), p.kc.clone());
-    tokio::task::spawn_blocking(move || Client::start(cfg, kc).expect("client starts"))
-        .await
-        .unwrap()
+    let mut client =
+        tokio::task::spawn_blocking(move || Client::start(cfg, kc).expect("client starts"))
+            .await
+            .unwrap();
+    client.hold_scratch(p.scratch.clone());
+    client
 }
 
 /// [`start`], with every snapshot the client ever publishes, its first included (`Client::start_observed`).
@@ -407,9 +398,13 @@ pub async fn start_observed(
     p: &Person,
 ) -> (Client, tokio::sync::mpsc::UnboundedReceiver<Arc<AppState>>) {
     let (cfg, kc) = (p.cfg.clone(), p.kc.clone());
-    tokio::task::spawn_blocking(move || Client::start_observed(cfg, kc).expect("client starts"))
-        .await
-        .unwrap()
+    let (mut client, seen) = tokio::task::spawn_blocking(move || {
+        Client::start_observed(cfg, kc).expect("client starts")
+    })
+    .await
+    .unwrap();
+    client.hold_scratch(p.scratch.clone());
+    (client, seen)
 }
 
 /// Stops a client off the test's runtime (its drop shuts its own runtime down) and waits a moment for its socket to go.

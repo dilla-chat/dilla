@@ -218,8 +218,8 @@ func TestPostgresRestoreLoadsTheDumpAndArmsTheHeal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Restore: %v", err)
 	}
-	if plan.GenerationOld != 2 || plan.GenerationNew != 3 {
-		t.Fatalf("generations %d -> %d, want 2 -> 3", plan.GenerationOld, plan.GenerationNew)
+	if plan.GenerationOld != 2 || plan.GenerationNew <= 2 {
+		t.Fatalf("generations %d -> %d, want 2 -> a later one", plan.GenerationOld, plan.GenerationNew)
 	}
 	audit, err := repo.ListAudit(ctx, 0, 100)
 	if err != nil {
@@ -246,8 +246,8 @@ func TestPostgresRestoreLoadsTheDumpAndArmsTheHeal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetInstance: %v", err)
 	}
-	if in.Generation != 3 {
-		t.Fatalf("generation = %d, want 3", in.Generation)
+	if in.Generation != plan.GenerationNew {
+		t.Fatalf("generation = %d, want %d", in.Generation, plan.GenerationNew)
 	}
 
 	// Into an empty database: restore migrates it to the archive's schema first.

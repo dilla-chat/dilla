@@ -169,14 +169,16 @@ fn main() {
     let app = gpui_platform::application().with_assets(dilla_desktop_ui::theme::Assets);
     native::prepare(&app);
     app.run(move |cx| {
-        // Videos handed to the system player are wiped when the app quits (Task 12); live calls are left, with a
-        // bounded wait (Task 28 item 3).
+        // Videos handed to the system player are wiped when the app quits (Task 12); what is typed is kept and
+        // live calls are left, with one bounded wait (Task 28 item 3).
         cx.on_app_quit(|cx| {
-            let _ = dilla_desktop::screens::voice::on_quit(cx);
+            windows::on_quit(cx);
             dilla_desktop::screens::attachments::ui::on_quit(cx);
             async {}
         })
         .detach();
+        #[cfg(target_os = "linux")]
+        native::signals::install(cx);
         // Each instance window opens in Task 8's start shape (`open_main_window_with` on a shipping launch) and
         // takes the authentication and workspace shapes from there; one window and one client per instance (27).
         let launch = Launch::os();
@@ -216,8 +218,10 @@ fn main() {
             }
         }
         if !opened {
-            windows::open_manager(cx, &launch, args.allow_loopback)
-                .expect("the manager window opens");
+            match windows::open_manager(cx, &launch, args.allow_loopback) {
+                Err(windows::OpenError::StartsAgain) => return,
+                manager => manager.expect("the manager window opens"),
+            };
         }
         cx.activate(true);
     });

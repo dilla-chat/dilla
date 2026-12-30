@@ -167,12 +167,16 @@ on the order in which rows reach it.
   an original the receiver does not hold (deleted or undecryptable when fetched, or sent before it
   joined) and is never a target either. A fold applies only to a target with a lower `seq` than its
   own; a fold whose target is not held is kept, not shown, and applied when a target with a lower
-  `seq` is stored.
+  `seq` is stored. An edit whose target the receiver does not show never leaves the device: it goes
+  neither into the archive nor into a history bundle (`06`).
 - **Delete wins.** A type-2 envelope from the target's author (the same `user_id` in the MLS
   credential, from any of the author's devices), or the delivery service's deletion of the target
   (`02` message delete, gateway `message.deleted`), deletes the target: its body, attachments and
   previews are no longer shown, the bodies of its edits are dropped, and its reactions and its pin
-  are removed. It applies whichever of the two arrives first. It applies also when the target
+  are removed. It applies whichever of the two arrives first. A receiver that does not hold the
+  message live (it holds no row, or a restored or shared copy) remembers the `seq` that
+  `message.deleted` names, so neither a copy from the archive or from another member nor a live row
+  that comes late brings the message back. The deletion applies also when the target
   itself is not held: a receiver then drops the bodies of the type-1 envelopes from the same author
   that name the target. A type-2 envelope from anyone else changes nothing. The sender's client also
   asks the delivery service to delete its copy, which the service does only for the uploading user
@@ -234,8 +238,8 @@ on the order in which rows reach it.
   it. A row with a null class (a legacy upload, or one served by an instance before the class) is
   never dropped for it.
 - **History envelopes.** A type 7 or 8 (§ History envelopes) is never shown, in the timeline or a
-  thread, never counts as unread or as a mention, raises no notification, is never indexed for
-  search, and never reaches a Bot's event journal. It neither folds onto a target nor is one,
+  thread, never counts as unread or as a mention, raises no notification, and is never indexed for
+  search. It neither folds onto a target nor is one,
   whatever its `msg_id`: a fold naming it finds no target. While it waits for its sender's signed
   device list, or is refused (a revoked device, a mis-attributed sender), it shows no placeholder
   either. A device does not back it up in its archive (`06`):
@@ -755,8 +759,16 @@ instance ever reading content and without the reporter being able to forge it.
     re-attribute nor re-date a message. The user is bound by the row, not by device lists: a user
     signs only their own list and may name any device id in it;
   - the sender device is listed, and not revoked, in the newest signed device list the device holds
-    for the sender user under that user's pinned key. With no such list, the entry is dropped (fail
-    closed).
+    for the sender user under that user's pinned key.
+
+  With no such list yet (none could be read, or a key change is not confirmed), an entry that passed
+  every other check is not dropped but waits unseen, and nothing of it is shown. It is kept on the
+  device, so the bundle is not needed again. When the device accepts a list of that user, or the
+  person confirms the changed key, the entry is judged by that list: stored in its place, or
+  dropped, which makes its seq a gap. While it waits, the timeline says that some messages could not
+  be checked yet, and the device goes on asking for the list, unless what it waits for is the person's word on a changed key. A list is only accepted for a leaf, so
+  if the user has none in any active group the device holds (they left or were removed), the timeline
+  shows a gap instead, for as long as that is so.
 
   A kept entry is stored as shared history, whatever provenance the sharer gave it. It is labelled
   with the sharer that sent the type 7, whom MLS authenticates; a first sharer the bundle names
@@ -764,6 +776,12 @@ instance ever reading content and without the reporter being able to forge it.
   row's `T` as its tag, so it can be reported like a live message. It is never unread and never a
   mention, and it never replaces a row the device holds at that seq: a live or restored copy, or a
   deletion or removal, always wins.
+
+  After the last entry, the device removes each edit it stored whose message, by the same author and
+  with a lower `seq`, it neither shows nor keeps waiting for its sender's list or attestation. The
+  edit counts as dropped. An edit kept for a waiting message goes when that message is then not
+  stored. If a later bundle brings the message without the edit, the message shows
+  its first text, and the gap at the edit's `seq` is the only sign of the edit.
 
   A fingerprint row with no kept entry and nothing held at its seq is missing, but only inside the
   seq range of the entries of its own group. A bundle may span several groups of the channel, and

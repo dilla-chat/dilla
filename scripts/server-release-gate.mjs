@@ -2,7 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { ISSUE_TITLE, ISSUE_LABEL } from './ci-nightly-issue.mjs';
-import { shouldRerun, starvedJobs } from './ci-rerun-starved.mjs';
+import { listJobs, shouldRerun, starvedJobs } from './ci-rerun-starved.mjs';
 
 /**
  * The release gates (CI speed plan, Task 5). Everything is re-derived from the API, never from the tag's name. A run
@@ -25,10 +25,11 @@ import { shouldRerun, starvedJobs } from './ci-rerun-starved.mjs';
  *   3. while such a run is queued or in progress it waits for it; otherwise it dispatches desktop-gpui.yml on the tag
  *      (RELEASE_TAG) with tier=release and follows that one run until it is green (pass) or anything else (refuse,
  *      `cancelled` included), all within 150 min. The issue is checked again before it passes.
- *      One exception: when the dispatched run's attempt 1 failed only because a job never got a runner (GitHub's macOS
+ *      One exception: when an attempt of the dispatched run failed only because a job never got a runner (GitHub's macOS
  *      capacity; scripts/ci-rerun-starved.mjs decides, a real failure never counts), the gate re-runs the failed jobs
- *      once (POST .../rerun-failed-jobs, never retried), keeps following the same run and has RERUN_BOUND_MS (120 min,
- *      gpui-mac-package's own timeout) more. Attempt 2 must be green: a second red or starved attempt refuses.
+ *      (POST .../rerun-failed-jobs, never retried), keeps following the same run and has RERUN_BOUND_MS more, once. It
+ *      does so again after every attempt that only starved, up to MAX_ATTEMPTS, but its bound comes first: GitHub ends a
+ *      hosted job after 6 hours, room for some 20 starved attempts.
  *      (The dispatch uses GITHUB_TOKEN, so GitHub raises no workflow_run event and ci-rerun-starved.yml never sees it.)
  *   4. the Bot suites (the two BOT_JOBS shards, botJobState): a tier run proves them with both jobs green in the run
  *      itself, or through main's push proof, the best botJobState over the own push runs on main on the tag's tree (the
@@ -67,21 +68,24 @@ export const BOT_JOBS = ['gpui-linux-x64-bot', 'gpui-linux-x64-bot-app'];
 const BOT_NAMES = BOT_JOBS.join(' and ');
 const POLL_MS = 30 * 1000;
 export const BOUND_MS = 150 * 60 * 1000;
-/** What the one re-run of a starved dispatched run adds to the bound: gpui-mac-package's own timeout-minutes. */
-export const RERUN_BOUND_MS = 120 * 60 * 1000;
+/**
+ * What the first re-run of a starved dispatched run adds to the bound, for that and all further ones. The sum stays under the
+ * 360 minutes GitHub gives a hosted job (desktop-release.yml's `tag` job sets no timeout of its own), so the gate refuses in
+ * its own words.
+ */
+export const RERUN_BOUND_MS = 190 * 60 * 1000;
 /** How long a dispatched run may take to show up in the listing before the gate gives up on it. */
 const APPEAR_MS = 10 * 60 * 1000;
 /** GitHub's clock and the runner's may differ: a dispatched run created this much before the dispatch still counts. */
 const CLOCK_SKEW_MS = 60 * 1000;
-const MAX_JOB_PAGES = 20;
 
-/** One GitHub API request. A GET is retried on a 5xx or a network error; a 4xx is not, nor a POST. Redirects are refused and the token is never logged. */
-export async function request({ token, fetchImpl, sleep, log, path, method = 'GET', body }) {
-  const attempts = method === 'GET' ? RETRY_DELAYS.length + 1 : 1;
+/** One GitHub API request. A GET is retried on a 5xx or a network error; a 4xx is not, nor a POST; `delays` are the waits between the tries. Redirects are refused and the token is never logged. */
+export async function request({ token, fetchImpl, sleep, log, path, method = 'GET', body, delays = RETRY_DELAYS }) {
+  const attempts = method === 'GET' ? delays.length + 1 : 1;
   for (let attempt = 1; ; attempt++) {
     const last = attempt >= attempts;
     // The log names the path (no query) and the status or error class only.
-    const retry = async (reason) => { log(`GitHub API ${method} ${path.split('?')[0]} ${reason}; retrying (attempt ${attempt + 1} of ${attempts})`); await sleep(RETRY_DELAYS[attempt - 1]); };
+    const retry = async (reason) => { log(`GitHub API ${method} ${path.split('?')[0]} ${reason}; retrying (attempt ${attempt + 1} of ${attempts})`); await sleep(delays[attempt - 1]); };
     let response;
     try {
       response = await fetchImpl(new URL(path, API_ORIGIN), {
@@ -97,7 +101,7 @@ export async function request({ token, fetchImpl, sleep, log, path, method = 'GE
       continue;
     }
     if (response.status >= 500 && response.status <= 599 && !last) { await response.body?.cancel(); await retry(`failed (${response.status})`); continue; }
-    if (!response.ok) throw new Error(`GitHub API ${method} ${path.split('?')[0]} failed (${response.status})`);
+    if (!response.ok) throw Object.assign(new Error(`GitHub API ${method} ${path.split('?')[0]} failed (${response.status})`), { status: response.status });
     // A write's answer is never parsed: any 2xx (204, or 201 with an empty body or none) is success.
     if (response.status === 204 || method !== 'GET') { await response.body?.cancel(); return null; }
     return response.json();
@@ -124,19 +128,12 @@ const newestFirst = (a, b) => b.run_number - a.run_number || b.id - a.id;
 const duration = (ms) => (ms % 60000 === 0 ? `${ms / 60000} min` : `${ms / 1000} s`);
 const runsOf = (result) => (Array.isArray(result?.workflow_runs) ? result.workflow_runs : []);
 
-/** Every job of run `r` (every attempt, every page), as GitHub lists them; `api(path)` is a bound `request`. Throws when the list is incomplete. */
-export async function runJobs(api, repository, r) {
-  const all = [];
-  for (let page = 1; ; page++) {
-    const result = await api(`/repos/${repository}/actions/runs/${r.id}/jobs?filter=all&per_page=100&page=${page}`);
-    const jobs = Array.isArray(result?.jobs) ? result.jobs : null;
-    if (!jobs || !Number.isSafeInteger(result.total_count)) throw new Error(`GitHub returned a malformed job list for run ${r.id}`);
-    all.push(...jobs);
-    if (all.length >= result.total_count) break;
-    if (!jobs.length || page >= MAX_JOB_PAGES) throw new Error(`cannot list every job of run ${r.id}`);
-  }
-  return all;
-}
+/**
+ * Every job of run `r`, of every attempt: both rules that read it (no job is SKIPPED_JOB; a Bot job green in any attempt)
+ * are about all of them, so the last attempt alone would not do. `api(path, extra)` is a bound `request`. Throws when the
+ * list is incomplete, or empty though the run has ended (listJobs).
+ */
+export const runJobs = (api, repository, r, options) => listJobs({ api, path: `/repos/${repository}/actions/runs/${r.id}/jobs?filter=all`, mayBeEmpty: r.status !== 'completed', ...options });
 
 /**
  * The state of the BOT_JOBS among `jobs` (every attempt). Of one job: 'success' when any attempt completed green, else
@@ -183,7 +180,7 @@ export async function run(env, sha, { fetchImpl = fetch, sleep = (ms) => delay(m
   const jobsOf = async (r) => {
     const key = `${r.id}:${r.run_attempt}`;
     if (jobCache.has(key)) return jobCache.get(key);
-    const jobs = await runJobs(api, repository, r);
+    const jobs = await runJobs(api, repository, r, { sleep, log });
     if (r.status === 'completed') jobCache.set(key, jobs);
     return jobs;
   };
@@ -209,7 +206,7 @@ export async function run(env, sha, { fetchImpl = fetch, sleep = (ms) => delay(m
   const what = workflow === 'server' ? 'server run' : `${label} [nightly] or [release] run`;
   const refuse = (why) => new Error(`There is no green ${what} on the tree of ${sha} (${tagTree})${why}; the ${label} release needs one`);
   const started = now();
-  let bound = boundMs; // the one re-run of a starved dispatched run raises it
+  let bound = boundMs; // the first re-run of a starved dispatched run raises it, once
   const waitOr = async (pending) => {
     const waited = now() - started;
     if (waited + pollMs > bound) throw refuse(`: ${label} run ${pending.id} (#${pending.run_number}) is still ${String(pending.status)} after ${duration(bound)}`);
@@ -312,39 +309,29 @@ export async function run(env, sha, { fetchImpl = fetch, sleep = (ms) => delay(m
     await sleep(pollMs);
   }
   log(`following ${label} run ${ours.id} (#${ours.run_number}), dispatched on ${tag}`);
-  /** Every job of attempt 1 of the run, paged like ci-rerun-starved does. */
-  const attemptOneJobs = async (id) => {
-    const jobs = [];
-    for (let page = 1; ; page++) {
-      const result = await api(`/repos/${repository}/actions/runs/${id}/attempts/1/jobs?per_page=100&page=${page}`);
-      if (!Array.isArray(result?.jobs)) throw new Error(`GitHub returned a malformed job list for run ${id}`);
-      jobs.push(...result.jobs);
-      if (result.jobs.length < 100) return jobs;
-      if (page >= MAX_JOB_PAGES) throw new Error(`cannot list every job of run ${id}`);
-    }
-  };
-  let reran = false; // at most one re-run per gate invocation
+  const attemptJobs = (id, attempt) => listJobs({ api, path: `/repos/${repository}/actions/runs/${id}/attempts/${attempt}/jobs`, sleep, log });
+  let reran = 0; // the newest attempt this gate has re-run
   for (;;) {
     const r = await api(`/repos/${repository}/actions/runs/${ours.id}`);
     if (!r || r.id !== ours.id || !isOwnRun(r, repository, gated) || r.head_sha !== sha || r.display_title !== RELEASE_TITLE || r.event !== 'workflow_dispatch') {
       throw refuse(`: run ${ours.id} no longer looks like the dispatched ${RELEASE_TITLE} run`);
     }
-    // Right after the re-run the run may still read as its completed attempt 1: keep waiting for attempt 2.
-    if (r.status === 'completed' && !(reran && r.run_attempt === 1)) {
-      if (r.conclusion !== 'success' && !reran && r.run_attempt === 1 && r.conclusion === 'failure') {
-        const jobs = await attemptOneJobs(r.id);
-        // A job not final yet may still fail for real or recover: judge only once every attempt-1 job has completed.
+    // Right after a re-run the run may still read as the completed attempt before it: keep waiting for the next one.
+    if (r.status === 'completed' && !(r.run_attempt <= reran)) {
+      if (r.conclusion === 'failure') {
+        const jobs = await attemptJobs(r.id, r.run_attempt);
+        // A job not final yet may still fail for real or recover: judge only once every job of the attempt has completed.
         if (jobs.some((j) => j?.status !== 'completed')) { await waitOr(r); continue; }
-        if (shouldRerun({ attempt: 1, conclusion: r.conclusion, jobs })) {
+        if (shouldRerun({ attempt: r.run_attempt, conclusion: r.conclusion, jobs })) {
           // Job ids, never names (a fork controls names).
-          log(`${label} run ${r.id}: ${starvedJobs(jobs).length} job(s) never got a runner (ids ${starvedJobs(jobs).map((j) => Number(j.id)).join(', ')}); re-running failed jobs once`);
-          reran = true;
+          log(`${label} run ${r.id}: ${starvedJobs(jobs).length} job(s) never got a runner (ids ${starvedJobs(jobs).map((j) => Number(j.id)).join(', ')}); re-running the failed jobs as attempt ${r.run_attempt + 1}`);
+          if (!reran) bound += RERUN_BOUND_MS;
+          reran = r.run_attempt;
           try {
             await api(`/repos/${repository}/actions/runs/${r.id}/rerun-failed-jobs`, { method: 'POST' });
           } catch (error) {
             throw refuse(`: the dispatched ${label} run ${r.id} could not be re-run after a starved job (${error.message})`);
           }
-          bound += RERUN_BOUND_MS;
           await sleep(pollMs);
           continue;
         }

@@ -22,6 +22,8 @@ pub enum TrustBlock {
     DeviceRevoked,
     TierMismatch,
     Binding,
+    /// The group does not load, and somebody's list came in meanwhile: who may be sent to is not known.
+    NotLoaded,
 }
 
 impl TrustBlock {
@@ -33,6 +35,7 @@ impl TrustBlock {
             "E_DEVICE_REVOKED" => Self::DeviceRevoked,
             "E_TIER_MISMATCH" => Self::TierMismatch,
             "E_BINDING" => Self::Binding,
+            "E_DEVICE_LIST_STALE" => Self::NotLoaded,
             _ => Self::Credential,
         }
     }
@@ -45,6 +48,7 @@ impl TrustBlock {
             Self::DeviceRevoked => "E_DEVICE_REVOKED",
             Self::TierMismatch => "E_TIER_MISMATCH",
             Self::Binding => "E_BINDING",
+            Self::NotLoaded => "E_DEVICE_LIST_STALE",
         }
     }
 }
@@ -160,8 +164,8 @@ impl TrustState {
 }
 
 /// Shell.tsx `blockReason`: a block only own-user leaves hold names the own account; a changed key asks for a comparison
-/// only when a changed member of the conversation has a key to compare, else it says there is nothing to compare yet; any
-/// other failed leaf is `privacy.leafFailed`.
+/// only when a changed member of the conversation has a key to compare, else it says there is nothing to compare yet; a
+/// conversation that does not load says so; any other failed leaf is `privacy.leafFailed`.
 pub fn block_reason(block: SendBlock, changed: &[&TrustSummary]) -> &'static str {
     if block.own {
         return if block.code == TrustBlock::UmkChanged {
@@ -169,6 +173,9 @@ pub fn block_reason(block: SendBlock, changed: &[&TrustSummary]) -> &'static str
         } else {
             "privacy.ownUnlisted"
         };
+    }
+    if block.code == TrustBlock::NotLoaded {
+        return "privacy.notLoaded";
     }
     if block.code != TrustBlock::UmkChanged {
         return "privacy.leafFailed";
@@ -417,6 +424,11 @@ mod tests {
         assert_eq!(
             block_reason(block(TrustBlock::Credential, false), &changed),
             "privacy.leafFailed"
+        );
+        let unread = TrustBlock::of("E_DEVICE_LIST_STALE");
+        assert_eq!(
+            block_reason(block(unread, false), &changed),
+            "privacy.notLoaded"
         );
         assert_eq!(
             block_reason(block(TrustBlock::UmkChanged, false), &changed),

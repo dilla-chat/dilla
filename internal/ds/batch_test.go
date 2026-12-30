@@ -70,7 +70,12 @@ func (h *dsHarness) eligibleDeviceWithKeyPackage(t *testing.T) id.ID {
 // outstandingAdds is the instance Adds outstanding at the fixture group's epoch (6).
 func (h *dsHarness) outstandingAdds(t *testing.T, groupID id.ID) []store.ProposalRow {
 	t.Helper()
-	rows, err := h.repo.ListProposals(context.Background(), groupID, 6, false)
+	return h.outstandingAddsAt(t, groupID, 6)
+}
+
+func (h *dsHarness) outstandingAddsAt(t *testing.T, groupID id.ID, epoch uint64) []store.ProposalRow {
+	t.Helper()
+	rows, err := h.repo.ListProposals(context.Background(), groupID, epoch, false)
 	if err != nil {
 		t.Fatalf("ListProposals: %v", err)
 	}
@@ -261,7 +266,7 @@ func TestADrainDropsWhatStoppedBeingEligibleSinceTheBatchWasPlanned(t *testing.T
 	if err := h.repo.RevokeDevice(ctx, revoked, h.clk.Now().Unix()); err != nil {
 		t.Fatalf("RevokeDevice: %v", err)
 	}
-	if _, err := h.repo.TakeKeyPackage(ctx, noKeyPackage, h.clk.Now().Unix()); err != nil {
+	if _, err := h.repo.TakeKeyPackage(ctx, noKeyPackage, h.clk.Now().Unix(), h.clk.Now().Unix()); err != nil {
 		t.Fatalf("TakeKeyPackage: %v", err)
 	}
 	// The commit that applied the placeholders lands, and the next slice is drained.
@@ -342,37 +347,52 @@ func TestStillEligibleAnswersForOneDevice(t *testing.T) {
 	}
 }
 
-// The sweeper re-drives a storm no commit re-drives: here the storm's own Adds were voided by
-// invariant 6's TTL, which frees the room, and the next tick proposes the waiting device.
-func TestTheSweeperDrainsAStormWhoseAddsWereVoided(t *testing.T) {
+// A storm goes on in the next epoch when its first Adds were voided by invariant 6's TTL: the clients' commit
+// may still carry those, so another Add would not fit into it. The sweep that voids them asks for the epoch's end
+// at once, and the commit that ends it proposes the waiting device: one sweep and one commit.
+func TestAStormWhoseAddsWereVoidedGoesOnInTheNextEpoch(t *testing.T) {
 	h := newDSHarness(t)
 	ctx := context.Background()
-	reg, _ := h.mustRegister(t)
-	h.fillTheCommit(t, reg.GroupID)
+	g := h.enrolledGroup(t)
+	for range ds.DefaultPolicy().MaxAddsPerCommit {
+		h.putDSAddProposal(t, g.id, g.epoch)
+	}
 	waiting := h.eligibleDeviceWithKeyPackage(t)
-	if err := h.ds.ProposeAddBatch(ctx, reg.GroupID, []id.ID{waiting}); err != nil {
+	if err := h.ds.ProposeAddBatch(ctx, g.id, []id.ID{waiting}); err != nil {
 		t.Fatalf("ProposeAddBatch: %v", err)
 	}
-	if got := ds.PendingJoinsForTest(h.ds, reg.GroupID); got != 1 {
-		t.Fatalf("%d devices queued, want 1", got)
+	waits := func(when string) {
+		t.Helper()
+		if got := h.queuedDevices(t, g.id); !slices.Equal(got, []id.ID{waiting}) {
+			t.Fatalf("%s: %v wait to be added, want the device", when, got)
+		}
 	}
+	waits("beside a full commit")
 
 	h.clk.Advance(25 * time.Hour) // past the text group's 24-hour proposal TTL
+	h.online(g.device)
 	report, err := h.ds.Sweep(ctx)
 	if err != nil {
 		t.Fatalf("Sweep: %v", err)
 	}
-	if report.JoinsDrained != 1 {
-		t.Fatalf("the sweep drained %d devices, want 1", report.JoinsDrained)
+	if got := h.outstandingAddsAt(t, g.id, g.epoch); report.JoinsDrained != 0 || len(got) != 0 {
+		t.Fatalf("%d Adds stand in the epoch of as many voided ones as a commit holds, want none", len(got))
 	}
-	adds := h.outstandingAdds(t, reg.GroupID)
-	var found bool
-	for _, a := range adds {
-		if *a.TargetDevice == waiting && a.VoidAt == nil {
-			found = true
-		}
+	waits("beside the voided Adds")
+	if h.commitNeededFrames(t, g.device) == 0 {
+		t.Fatal("the sweep that voided the Adds did not ask for the end of the epoch")
 	}
-	if !found {
-		t.Fatal("the waiting device was not proposed after its storm's Adds were voided")
+
+	if _, err := h.ds.Commit(ctx, g.session, g.id, ds.CommitRequest{
+		Epoch: g.epoch, Commit: g.own.nextCommit, GroupInfo: g.own.nextGroupInfo,
+	}); err != nil {
+		t.Fatalf("the commit that ends the epoch: %v", err)
+	}
+	adds := h.outstandingAddsAt(t, g.id, g.epoch+1)
+	if len(adds) != 1 || *adds[0].TargetDevice != waiting {
+		t.Fatalf("%d Adds stand in the next epoch, want the waiting device's", len(adds))
+	}
+	if got := h.queuedDevices(t, g.id); len(got) != 0 {
+		t.Errorf("%v still wait to be added", got)
 	}
 }

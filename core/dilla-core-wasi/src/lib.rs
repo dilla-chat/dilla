@@ -3,7 +3,7 @@
 //! **This module is a WASI reactor: it exports `_initialize`, and the host calls it exactly once.**
 //! Since rustc 1.100, a `cdylib` for `wasm32-wasip1` is linked with wasi-libc's `crt1-reactor.o`
 //! next to `--no-entry` (`cargo rustc … -- --print link-args` shows it), so the export section holds
-//! the dilla exports, `memory` and `_initialize` — 26 + 1 + 1 entries at ABI v10 (the 24
+//! the dilla exports, `memory` and `_initialize` — 29 + 1 + 1 entries at ABI v12 (the 27
 //! `abi_export!` lines plus `dilla_alloc` and `dilla_free`). `_initialize` runs `__wasm_call_ctors`
 //! behind a once-flag and traps on a second call. rustc 1.98.1 linked no crt object and its module
 //! had no `_initialize`; facts-wazero §3.1, gap-19 §0 items 6-8 and interfaces §2.10 described the
@@ -139,6 +139,9 @@ mod shims {
     abi_export!(public_group_proposal_list);
     abi_export!(public_group_group_info_validate);
     abi_export!(public_group_staged_group_info_validate);
+    abi_export!(public_group_queue_judge);
+    abi_export!(public_group_group_info_serves);
+    abi_export!(public_group_broken_nodes);
     abi_export!(public_group_proposal_inspect);
     abi_export!(private_message_aad);
     abi_export!(validate_key_package);

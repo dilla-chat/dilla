@@ -16,6 +16,16 @@ use jiff::{
 
 use crate::strings::{t, tf};
 
+/// `Intl.ListFormat('en', { type: 'conjunction' })`: "a", "a and b", "a, b, and c".
+pub fn list_and(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [a, b] => format!("{a} and {b}"),
+        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
+    }
+}
+
 /// The locale the app was pinned to ([`pin_locale`]): a drawn fixture's and the unit tests', which must not depend on the
 /// machine (`sys-locale` reads `LANGUAGE` before `LC_ALL` on Unix and no environment at all on macOS).
 static PINNED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
@@ -389,7 +399,7 @@ mod tests {
     fn utc(y: i32, m: u32, d: u32, h: u32, min: u32) -> u64 {
         jiff::civil::date(y as i16, m as i8, d as i8)
             .at(h as i8, min as i8, 0, 0)
-            .to_zoned(TimeZone::UTC)
+            .to_zoned_datetime(TimeZone::UTC)
             .unwrap()
             .timestamp()
             .as_second() as u64

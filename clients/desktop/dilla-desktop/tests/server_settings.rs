@@ -1638,6 +1638,67 @@ fn the_server_menu_opens_the_server_settings_over_the_shell(cx: &mut gpui::TestA
     assert!(app.read_with(vcx, |a, _| a.server_settings()).is_none());
 }
 
+/// An edit waits with what was typed while the settings, the person's or the server's, are open over the shell.
+#[cfg(feature = "automation")]
+#[gpui::test]
+fn an_edit_waits_while_the_settings_are_open(cx: &mut gpui::TestAppContext) {
+    use dilla_client::state::TimelineItemState;
+    use dilla_desktop::app::{AppView, Launch};
+    use dilla_desktop::router::Route;
+    use dilla_desktop::screens::messages::ui;
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../parity/fixtures/shell/channel-view.json");
+    let loaded = dilla_desktop::fixture::Fixture::load(&path, None).expect("the shell fixture");
+    cx.update(dilla_desktop::install);
+    let (app, vcx) =
+        cx.add_window_view(|window, cx| AppView::new(Launch::fixture(loaded), window, cx));
+    vcx.run_until_parked();
+    vcx.update(|window, cx| {
+        let ui = ui::handle(window, cx).expect("the log");
+        ui.update(cx, |u, cx| {
+            let ctx = u.ctx.clone().expect("the log's context");
+            let channel = ctx.channel.expect("an open channel");
+            let own = ctx.state.timelines[&channel]
+                .items
+                .iter()
+                .find(|i| i.state == TimelineItemState::Ok && i.mine(ctx.state.account.user_id));
+            u.begin_edit(&ctx, own.expect("an own message"), window, cx);
+            let input = u.editing.values().next().unwrap().input.clone();
+            input.update(cx, |s, cx| s.set_value("typed", window, cx));
+        });
+    });
+    let community = vcx.update(|window, cx| {
+        let ui = ui::handle(window, cx).expect("the log");
+        let ctx = ui.read(cx).ctx.clone().expect("the log's context");
+        ctx.community.expect("a server")
+    });
+    for (route, screen) in [
+        (Route::Settings(None), "settings"),
+        (
+            Route::ServerSettings {
+                community,
+                section: None,
+            },
+            "server-settings",
+        ),
+    ] {
+        app.update_in(vcx, |a, window, cx| a.open_route(&route, window, cx));
+        vcx.run_until_parked();
+        assert_eq!(app.read_with(vcx, |a, _| a.screen_name()), screen);
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        assert_eq!(app.read_with(vcx, |a, _| a.screen_name()), "shell");
+        let texts = vcx.update(|window, cx| {
+            let ui = ui::handle(window, cx).expect("the log");
+            let open = ui.read(cx).editing.values();
+            open.map(|e| e.input.read(cx).value().to_string())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(texts, ["typed"], "after the {screen}");
+        assert!(vcx.debug_bounds("message-editor").is_some());
+    }
+}
+
 /// M7 (Shell.tsx `serverMenu`): the channel list head's ⌄ is the server's menu (ActionMenu, labelled `admin.open`; its
 /// trigger is a tab stop, `tests/components.rs`): Server settings, Mute server and the four notify modes. Escape closes it
 /// and leaves focus on the ⌄, from which Down opens it again; Enter on Mute server toggles it and keeps the menu open;

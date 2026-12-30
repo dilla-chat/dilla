@@ -264,12 +264,15 @@ type Gateway struct {
 	// bootID is random per process and never persisted: it is element 9 of ready, so a client can tell that the instance
 	// it reconnected to is not the process its unanswered request went to (and that process's replay record is gone).
 	bootID    id.ID
+	started   time.Time // LastConnected's floor
 	opts      Options
 	reg       *registry
 	tickets   *Tickets
 	presence  *presence
 	beat      heartbeatPolicy
 	suspended sync.Map // resume token string -> *conn, inside the resume window
+	// moving holds a connection on its way between reg and suspended, either way, when it may be in neither.
+	moving movingConns
 	// bots indexes the Bot runtime connections by device, live, suspended or mid-resume (bot_feed.go):
 	// DeliverBot reaches a Bot connection through every state change, not only while it is registered.
 	bots botIndex
@@ -311,6 +314,7 @@ func New(o Options) *Gateway {
 	}
 	g := &Gateway{
 		bootID:   id.New(),
+		started:  o.Clock.Now(),
 		opts:     o,
 		reg:      newRegistry(),
 		tickets:  NewTickets(o.Clock),
@@ -530,7 +534,7 @@ func (g *Gateway) addLive(c *conn) {
 // removeLive takes a connection out of the live registry, decrementing the gauge only if this
 // call is the one that removed it.
 func (g *Gateway) removeLive(c *conn) {
-	if removed, last := g.reg.remove(c); removed {
+	if removed, last := g.reg.remove(c, g.opts.Clock.Now()); removed {
 		if pool := g.telemetryPool(); pool != nil {
 			pool.disconnect(c)
 		}
@@ -584,6 +588,7 @@ func (g *Gateway) suspend(c *conn) {
 	w := c.writer
 	resumable := !c.noResume
 	c.mu.Unlock()
+	defer g.moving.begin(c)()
 	g.removeLive(c)
 	// A connection closed with a non-resumable code (4004 session_revoked, 4009 session_timeout)
 	// is NOT parked in the resume window. readLoop's `defer g.suspend(c)` fires after the close,
@@ -683,6 +688,71 @@ func (g *Gateway) DeliverDevice(deviceID id.ID, f Frame) {
 		})
 	}
 	g.countFrame(f)
+}
+
+// movingConns counts the moves of each connection that is on its way. A client may resume before its connection is
+// wholly parked, so there may be two.
+type movingConns struct {
+	mu    sync.Mutex
+	conns map[*conn]int
+}
+
+// begin notes a move of the connection, until end.
+func (m *movingConns) begin(c *conn) (end func()) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.conns == nil {
+		m.conns = map[*conn]int{}
+	}
+	m.conns[c]++
+	return func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.conns[c]--; m.conns[c] == 0 {
+			delete(m.conns, c)
+		}
+	}
+}
+
+func (m *movingConns) of(deviceID id.ID) (conns []*conn) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for c := range m.conns {
+		if c.deviceID == deviceID {
+			conns = append(conns, c)
+		}
+	}
+	return conns
+}
+
+// DenyResume makes the next connection of the device a new one: its live connections and those in the resume
+// window cannot be resumed any more, and a resume that is in progress is refused. It is for what the device learns
+// only from a fresh `ready`, when a frame that says so is not replayable and may be lost with the socket. That frame
+// is delivered after this call: a resume that this does not refuse is live by then and gets it.
+func (g *Gateway) DenyResume(deviceID id.ID) {
+	live := func() {
+		for _, c := range g.reg.connsOfDevice(deviceID) {
+			c.denyResume()
+		}
+	}
+	moving := func() {
+		for _, c := range g.moving.of(deviceID) {
+			c.denyResume()
+		}
+	}
+	// In the order in which a connection moves, so that none is missed on its way.
+	live()
+	moving()
+	g.suspended.Range(func(k, v any) bool {
+		if c, ok := v.(*conn); ok && c.deviceID == deviceID {
+			c.denyResume()
+			g.suspended.Delete(k)
+			g.bots.drop(c)
+		}
+		return true
+	})
+	moving()
+	live()
 }
 
 // DeliverBot hands a frame for the Bot runtime, a sealed command (op 64, Bot v2 task 10) or a feed
@@ -887,6 +957,29 @@ func (g *Gateway) Online(deviceID id.ID) bool {
 	return false
 }
 
+// LastConnected is when the device was last known to have a connection that lived, within GoneKept, or else
+// when the gateway started: before that nobody could have one. A reconnect moves it, however short it is.
+func (g *Gateway) LastConnected(deviceID id.ID) time.Time {
+	last := g.started
+	if at, ok := g.reg.lastGone(deviceID); ok && at.After(last) {
+		last = at
+	}
+	for _, c := range g.reg.connsOfDevice(deviceID) {
+		c.mu.Lock()
+		if c.lastLive.After(last) {
+			last = c.lastLive
+		}
+		c.mu.Unlock()
+	}
+	return last
+}
+
+// LastGone is when the device's last connection before now ended, within GoneKept, or the zero time.
+func (g *Gateway) LastGone(deviceID id.ID) time.Time {
+	at, _ := g.reg.lastGone(deviceID)
+	return at
+}
+
 // Draining reports whether Shutdown has begun: from then on every connection is closing, and no
 // user's lack of one means they went offline (AW2, R-AW5).
 func (g *Gateway) Draining() bool { return g.isDraining() }
@@ -939,6 +1032,7 @@ func (g *Gateway) sweepLiveness() {
 		}
 	}
 	g.sweepSuspended()
+	g.reg.forgetGone(now)
 }
 
 // Run starts the gateway's maintenance loop and returns the function that stops it. Every

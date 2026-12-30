@@ -8,7 +8,7 @@ use dilla_client::features::bot_admin::BotAdmin;
 use dilla_client::features::channel_access::AccessDraft;
 use dilla_client::features::server_admin::{AdminError, Direction, Parent, Reply, ServerAdmin};
 use dilla_client::state::roles::RoleId;
-use dilla_client::state::server_admin::{GifRating, InviteId, WelcomeSettings};
+use dilla_client::state::server_admin::{GifRating, GifSettings, InviteId, WelcomeSettings};
 use dilla_client::state::{ChannelId, CommunityId, UserId};
 use std::future::Future;
 use std::pin::Pin;
@@ -42,6 +42,8 @@ pub enum AdminCall {
     },
     /// The Edit dialog's Save: the Bot channel switch.
     MarkBotChannel(ChannelId, bool),
+    /// Emoji & GIFs: the read of the GIF settings.
+    ReadGifs,
     SetGifKey,
     ClearGifKey,
     SetGifRating(GifRating),
@@ -111,6 +113,19 @@ impl Admin {
             server: c.server_admin(),
             bot: c.bot_admin(),
         })
+    }
+
+    /// The GIF settings of `community`, into the state.
+    pub fn load_gifs(&self, community: CommunityId) -> Answer<GifSettings> {
+        self.send(
+            AdminCall::ReadGifs,
+            false,
+            || GifSettings {
+                on: false,
+                rating: GifRating::ALL[0],
+            },
+            |a| a.load_gifs(community),
+        )
     }
 
     fn send<T: 'static>(

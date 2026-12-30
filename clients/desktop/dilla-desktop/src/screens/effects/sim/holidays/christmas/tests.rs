@@ -26,6 +26,7 @@ fn avatar(key: u64, x: f32, top: f32, w: f32, room: f32) -> Spot {
         outline: Outline::Circle,
         role: Role::Avatar,
         layer: 0,
+        opacity: 1.0,
     }
 }
 

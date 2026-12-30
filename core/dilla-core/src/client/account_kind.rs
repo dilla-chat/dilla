@@ -63,7 +63,8 @@ CREATE INDEX IF NOT EXISTS app_awaiting_kind_by_user ON app_awaiting_kind(user_i
 
 /// `app_awaiting_kind.origin` of a restored archive entry (`archive.rs`).
 pub(super) const AWAITING_RESTORED: i64 = 1;
-/// `app_awaiting_kind.origin` of a verified shared-history entry (`history.rs`).
+/// `app_awaiting_kind.origin` of a verified shared-history entry (`history.rs`). It waits for its sender's kind, for the
+/// signed list that names its device, or for both.
 pub(super) const AWAITING_SHARED: i64 = 2;
 
 /// What a stored entry's sender may send, judged from the instance's attestation alone (a shared
@@ -130,26 +131,40 @@ pub(super) fn await_kind(
 /// One waiting entry: origin, encoded entry, sharer, tag.
 pub(super) type AwaitingRow = (i64, Vec<u8>, Option<Vec<u8>>, Option<Vec<u8>>);
 
-/// Takes every entry waiting for `user`'s kind out of `app_awaiting_kind`.
-fn take_awaiting(
+/// Whether a shared entry of `user` waits, for their kind or their signed list.
+pub(super) fn shared_waits(
     c: &rusqlite::Connection,
     user: &[u8; 16],
+) -> Result<bool, StorageError> {
+    Ok(
+        c.prepare_cached("SELECT 1 FROM app_awaiting_kind WHERE user_id=?1 AND origin=?2 LIMIT 1")?
+            .exists(params![user.as_slice(), AWAITING_SHARED])?,
+    )
+}
+
+/// Takes every entry waiting for `user` out of `app_awaiting_kind`; a shared one that waits for more than what is known
+/// now is put back by its release (`history::release_shared`).
+pub(super) fn take_awaiting(
+    c: &rusqlite::Connection,
+    user: &[u8; 16],
+    origins: std::ops::RangeInclusive<i64>,
 ) -> Result<Vec<AwaitingRow>, StorageError> {
+    let which = params![user.as_slice(), origins.start(), origins.end()];
     let rows: Vec<AwaitingRow> = {
         let mut q = c.prepare(
             "SELECT origin,entry,sharer,tag FROM app_awaiting_kind WHERE user_id=?1 \
-             ORDER BY origin,group_id,seq",
+             AND origin BETWEEN ?2 AND ?3 ORDER BY origin,group_id,seq",
         )?;
-        q.query_map([user.as_slice()], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-        })?
-        .collect::<Result<_, _>>()?
+        q.query_map(which, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<Result<_, _>>()?
     };
     if !rows.is_empty() {
         c.execute(
-            "DELETE FROM app_awaiting_kind WHERE user_id=?1",
-            [user.as_slice()],
+            "DELETE FROM app_awaiting_kind WHERE user_id=?1 AND origin BETWEEN ?2 AND ?3",
+            which,
         )?;
+        // One may be refused now, and its restored edits stay.
+        super::unlinked::owe(c)?;
     }
     Ok(rows)
 }
@@ -295,7 +310,8 @@ impl ClientCore {
     /// not verify, or is malformed, is refused (`E_CORE_INPUT`) and stored nowhere, and it never
     /// replaces a verified one. A verified one sets the "attestation seen" flag; an identical one
     /// is no write (no trust-generation bump). Shared or restored entries that waited for this
-    /// user's kind (`app_awaiting_kind`) are then stored (a Bot) or dropped (any other kind).
+    /// user's kind (`app_awaiting_kind`) are then stored (a Bot) or dropped (any other kind); a shared one whose sender's
+    /// signed list is missing too waits on for that.
     pub fn account_kind_ingest(
         &mut self,
         user_id: &[u8; 16],
@@ -309,7 +325,7 @@ impl ClientCore {
         // not be able to steer a client into showing it.
         let a = AccountKindAttestation::decode(attestation)
             .map_err(|_| ClientError::new(E_CORE_INPUT, "malformed account-kind attestation"))?;
-        self.write(|_, u| {
+        self.write_beside_groups(|u| {
             let (key, instance) = u.with_conn(pinned_instance)?.ok_or_else(|| {
                 ClientError::new(E_CORE_STATE, "instance signing key is not pinned")
             })?;
@@ -328,7 +344,7 @@ impl ClientCore {
             {
                 return Err(ClientError::new(E_ACCOUNT_KIND_CHANGED, "an account's kind never changes"));
             }
-            u.with_conn(|c| {
+            let last = u.with_conn(|c| {
                 let held: Option<StoredAttestation> = c
                     .query_row(
                         "SELECT kind,signature,instance_key,instance_id FROM app_account_kinds WHERE user_id=?1",
@@ -364,23 +380,31 @@ impl ClientCore {
                 if changed {
                     super::trust::bump_generation(c)?;
                 }
-                Ok(())
+                // The same kind again, with no list yet: nothing that is shared can settle, so it is left as it is.
+                Ok(if same && super::trust::trusted_list(c, user_id)?.is_err() {
+                    AWAITING_RESTORED
+                } else {
+                    AWAITING_SHARED
+                })
             })?;
             // The entries that waited for this account's kind (protocol/04 § Envelope, the sender
             // rule) are settled now: shown from a Bot, dropped from anyone else.
-            let waiting = u.with_conn(|c| take_awaiting(c, user_id))?;
+            let waiting = u.with_conn(|c| take_awaiting(c, user_id, AWAITING_RESTORED..=last))?;
             if !waiting.is_empty() {
                 let (restored, shared): (Vec<_>, Vec<_>) = waiting
                     .into_iter()
                     .partition(|row| row.0 == AWAITING_RESTORED);
+                let mut settled = !restored.is_empty();
                 if !restored.is_empty() {
                     let entries: Vec<Vec<u8>> = restored.into_iter().map(|row| row.1).collect();
                     super::archive::release_restored(u, &entries)?;
                 }
                 if !shared.is_empty() {
-                    super::history::release_shared(u, &shared)?;
+                    settled |= super::history::release_shared(u, &shared)?;
                 }
-                u.with_conn(super::trust::bump_generation)?;
+                if settled {
+                    u.with_conn(super::trust::bump_generation)?;
+                }
             }
             Ok(())
         })

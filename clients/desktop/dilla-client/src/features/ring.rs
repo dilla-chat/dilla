@@ -478,6 +478,14 @@ impl AfkBook {
         Some(self.next_read)
     }
 
+    /// A read of `community` starts whatever runs or failed before; one in flight lands no more ([`land`](Self::land)).
+    pub(crate) fn begin_anew(&mut self, community: CommunityId) -> u64 {
+        self.next_read += 1;
+        // The frames the older read kept are for this one too: each says how one member stands now.
+        self.reads.entry(community).or_default().0 = self.next_read;
+        self.next_read
+    }
+
     /// op 55: kept for the read in flight, and the held snapshot patched in place (its seq stays, so no move is
     /// announced). Answers the patched snapshot, or `None` when nothing is held or nothing changed.
     pub fn frame(&mut self, held: Option<&AfkSnapshot>, f: &AfkAwayFrame) -> Option<AfkSnapshot> {
@@ -1079,6 +1087,27 @@ pub(crate) fn read_afk(
         let _ = tx.send(Ok(()));
         return rx;
     };
+    run_afk_read(inner, pc, community, token)
+}
+
+/// [`read_afk`] after a call ended: what the instance says from now on counts (whether it cut or moved this device), so
+/// this read starts whatever runs or failed before, and answers once it has landed.
+pub(crate) fn read_afk_anew(
+    inner: &Arc<Inner>,
+    community: CommunityId,
+) -> oneshot::Receiver<Result<(), ClientError>> {
+    let pc = per_client(inner);
+    let token = guard(&pc.afk).begin_anew(community);
+    run_afk_read(inner.clone(), pc, community, token)
+}
+
+/// The read `token` of the book.
+fn run_afk_read(
+    inner: Arc<Inner>,
+    pc: Arc<PerClient>,
+    community: CommunityId,
+    token: u64,
+) -> oneshot::Receiver<Result<(), ClientError>> {
     let spawner = inner.clone();
     spawner.spawn(async move {
         let read = socket(&inner)
@@ -1106,9 +1135,9 @@ pub(crate) fn read_afk(
             (landed, book.take_again(community))
         };
         let Some(snapshot) = landed else {
-            // A newer read superseded this one: the wanted read still follows.
+            // A newer read superseded this one: the wanted read still follows, after that one.
             if again {
-                drop(read_afk(&inner, community, false));
+                drop(read_afk(&inner, community, true));
             }
             return Ok(());
         };

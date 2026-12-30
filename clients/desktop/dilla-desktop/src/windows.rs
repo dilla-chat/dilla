@@ -12,11 +12,12 @@ use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
-use dilla_client::instances::{InstanceError, InstanceGuard, Instances};
+use dilla_client::features::drafts::Drafts;
+use dilla_client::instances::{InstanceError, InstanceGuard, Instances, missing_folder, real_root};
 use dilla_client::keychain::QuietKeychain;
 use dilla_client::seams::{InstanceConfig, InstanceId, Keychain};
 use dilla_client::store::StoreError;
-use dilla_client::{Client, ClientError};
+use dilla_client::{Client, ClientError, StoreProbe};
 use gpui::{
     App, AppContext as _, Bounds, Global, TitlebarOptions, WindowBounds, WindowHandle, WindowId,
     WindowOptions, px, size,
@@ -41,6 +42,8 @@ pub enum OpenError {
     Instance(InstanceError),
     /// The platform refused the window.
     Window(String),
+    /// The data folder is back: no window opens here, the app starts again.
+    StartsAgain,
 }
 
 impl std::fmt::Display for OpenError {
@@ -48,11 +51,30 @@ impl std::fmt::Display for OpenError {
         match self {
             Self::Instance(e) => e.fmt(f),
             Self::Window(e) => f.write_str(e),
+            Self::StartsAgain => f.write_str("the app starts again"),
         }
     }
 }
 
 impl std::error::Error for OpenError {}
+
+/// `launch` as a window opens on it. When its data folder was not there at the start and is now, the app starts again
+/// ([`OpenError::StartsAgain`]): the lock, the instances and the keys are the folder's. If it cannot be started again, the
+/// window opens on the folder as it is now.
+fn with_folder(cx: &mut App, launch: &Launch) -> Result<Launch, OpenError> {
+    let mut launch = launch.clone();
+    if launch.folder_missing
+        && let Some(root) = launch.root.take_if(|r| missing_folder(r).is_none())
+    {
+        // With an instance running, an earlier try failed, and it is not ended for another one.
+        if Registry::of(cx).live.is_empty() && (launch.start_again)(cx).is_ok() {
+            return Err(OpenError::StartsAgain);
+        }
+        launch.root = Some(real_root(root));
+        launch.folder_missing = false;
+    }
+    Ok(launch)
+}
 
 struct Live {
     /// The instance's hold, kept while its window or its client exists.
@@ -137,6 +159,42 @@ pub fn running_client(cx: &App, id: InstanceId) -> Option<Rc<Client>> {
         .and_then(|l| l.client.clone())
 }
 
+/// The app quits, asked or not, also when the system ends it: what is typed is kept, the calls are left and the clients
+/// stop. All of it waits [`crate::screens::voice::QUIT_WAIT`] at most.
+pub fn on_quit(cx: &mut App) {
+    keep_drafts(cx);
+    let _ = crate::screens::voice::on_quit(cx);
+    for id in running_instances(cx) {
+        if let Some(client) = running_client(cx, id) {
+            client.halt();
+        }
+    }
+}
+
+/// The app is about to quit and every client is let go next: their stores have what is typed in the windows until now.
+/// The calls are left first, and their leaves go on beside the wait for the stores.
+pub fn keep_drafts(cx: &mut App) {
+    let by = crate::screens::voice::begin_quit(cx);
+    for window in cx.windows() {
+        crate::screens::composer::keep_typed(window.window_id(), cx);
+    }
+    if !Drafts::flush_last(&all_drafts(cx), by) {
+        log::warn!("dilla-desktop: unsent text could not be kept before the quit");
+    }
+}
+
+/// The app may be about to quit: every client's store gets what it does not have yet, with one wait for all.
+pub fn write_drafts(cx: &App) {
+    Drafts::flush_all(&all_drafts(cx));
+}
+
+fn all_drafts(cx: &App) -> Vec<Drafts> {
+    let clients = running_instances(cx).into_iter();
+    clients
+        .filter_map(|id| Some(running_client(cx, id)?.drafts()))
+        .collect()
+}
+
 /// Re-review C: the instances whose store a Sign out still has to wipe (a holder kept the old client), and how often
 /// each instance was started, so a wipe that waited never deletes a session started after it. Pending wipes are
 /// counted (final review M6): two wipes of one instance keep it pending until both ended.
@@ -186,6 +244,26 @@ pub fn wipe_may_delete(cx: &App, id: InstanceId, generation: u64) -> bool {
         .and_then(|w| w.starts.get(&id).copied())
         .unwrap_or(0);
     running_client(cx, id).is_none() && !is_starting(cx, id) && starts == generation
+}
+
+/// The stores of clients that ended while they ran (`AppView::client_ended`): each is still open until the last job of its
+/// client let go of it. On the App, since the window may close and another one open meanwhile.
+#[derive(Default)]
+struct Closing(HashMap<InstanceId, StoreProbe>);
+
+impl Global for Closing {}
+
+/// The client of `id` ended and was let go: nothing may open or delete its store before `probe` says it is closed.
+pub fn store_closing(cx: &mut App, id: InstanceId, probe: StoreProbe) {
+    cx.default_global::<Closing>().0.insert(id, probe);
+}
+
+/// The store of `id`'s ended client, while it is still open.
+pub fn open_store_of(cx: &App, id: InstanceId) -> Option<StoreProbe> {
+    cx.try_global::<Closing>()
+        .and_then(|c| c.0.get(&id))
+        .filter(|probe| !probe.is_closed())
+        .cloned()
 }
 
 /// Hands the registry the client a window (or a hidden start, [`start_headless`]) started for `id`, so closing the
@@ -446,7 +524,9 @@ pub fn held_here(cx: &App, id: InstanceId) -> bool {
 pub fn stopped(cx: &mut App, id: InstanceId) -> bool {
     let registry = Registry::of(cx);
     registry.retired.retain(|t| t.alive.upgrade().is_some());
-    !registry.live.contains_key(&id.0) && !registry.retired.iter().any(|t| t.id == id)
+    !registry.live.contains_key(&id.0)
+        && !registry.retired.iter().any(|t| t.id == id)
+        && open_store_of(cx, id).is_none()
 }
 
 /// Keeps `guard` (the hold of `id`) until `alive` is dropped: [`release_instance`] hands over the client it stops, and
@@ -503,6 +583,7 @@ pub fn open_manager(
     allow_loopback: bool,
 ) -> Result<WindowHandle<ManagerView>, OpenError> {
     crate::install(cx);
+    let launch = with_folder(cx, launch)?;
     install_close_hook(cx, launch.clone(), allow_loopback);
     if let Some(open) = Registry::of(cx).manager {
         if open
@@ -518,7 +599,6 @@ pub fn open_manager(
         None => Err(StoreError::NoDataDir),
     };
     let bounds = Bounds::centered(None, size(px(MANAGER_SIZE.0), px(MANAGER_SIZE.1)), cx);
-    let launch = launch.clone();
     let handle = cx
         .open_window(manager_options(bounds), move |window, cx| {
             window.set_window_title(copy::WINDOW_TITLE);
@@ -527,7 +607,12 @@ pub fn open_manager(
                 held_here: Rc::new(|id, cx| held_here(cx, id)),
                 stopped: Rc::new(|id, cx| stopped(cx, id)),
             };
+            let unread = model.is_err();
             let view = cx.new(|cx| ManagerView::new(model, host, window, cx));
+            if let Some(root) = launch.root.clone().filter(|_| unread) {
+                let again = Rc::new(launch.start_again);
+                view.update(cx, |v, cx| v.look_for_folder(root, again, window, cx));
+            }
             let weak = view.downgrade();
             cx.subscribe(&view, move |_, event: &ManagerEvent, cx| {
                 let ManagerEvent::Open { instance, invite } = event;
@@ -617,6 +702,10 @@ pub fn open_instance(
     invite: Option<String>,
     allow_loopback: bool,
 ) -> Result<(), OpenError> {
+    let launch = &match with_folder(cx, launch) {
+        Err(OpenError::StartsAgain) => return Ok(()),
+        launch => launch?,
+    };
     install_close_hook(cx, launch.clone(), allow_loopback);
     if let Some(live) = Registry::of(cx).live.get(&cfg.id.0) {
         if let Some(window) = live.window
@@ -711,7 +800,7 @@ pub fn release_instance(cx: &mut App, id: InstanceId) {
     // release path. The client stops syncing (its key is already erased), every app-wide area lets go of it and clears
     // what it decrypted, and the window goes, so its last handle goes with the window and the removal can delete its
     // data.
-    let mut leave = client.voice().leave();
+    let mut leave = crate::screens::voice::leave_call(&client, cx);
     cx.spawn(async move |cx| {
         let polls = LEAVE_WAIT.as_millis() / LEAVE_POLL.as_millis();
         for _ in 0..polls {
@@ -776,6 +865,8 @@ fn install_close_hook(cx: &mut App, launch: Launch, allow_loopback: bool) {
         if crate::screens::overlay::controller::OverlayController::closed(id, cx) {
             return;
         }
+        // Its views are still there, and go with the end of this update.
+        crate::screens::composer::keep_typed(id, cx);
         on_closed(cx, id);
         let closed = note_closed(cx, id);
         // The client stays in the background: its messages notify from the tray, even when the window closed before

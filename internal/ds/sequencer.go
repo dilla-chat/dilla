@@ -3,6 +3,7 @@ package ds
 import (
 	"context"
 	"math"
+	"slices"
 
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/mlswasi"
@@ -98,6 +99,19 @@ func (d *DS) Proposals(ctx context.Context, groupID id.ID, session Session) ([]P
 	out := make([]Proposal, 0, len(rows))
 	for _, r := range rows {
 		out = append(out, Proposal{Row: r, Blob: blobs[string(r.Ref)]})
+	}
+	// A device that was asked for a commit, to end the epoch (epoch_end.go) or to renew its leaf (leaflife.go),
+	// and nothing else to commit.
+	ends, rejoin := d.epochEnds.take(groupID, session.DeviceID, row.Epoch, d.opts.Clock.Now())
+	if rejoin {
+		return nil, errLeafNotCurrent()
+	}
+	if !slices.ContainsFunc(rows, func(r store.ProposalRow) bool { return r.VoidAt == nil }) {
+		if ends {
+			out = append(out, commitItem(groupID, row.Epoch))
+		} else if item, ok := d.renewalItem(groupID, session.DeviceID, row.Epoch); ok {
+			out = append(out, item)
+		}
 	}
 	return out, nil
 }

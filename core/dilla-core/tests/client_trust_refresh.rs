@@ -779,6 +779,24 @@ mod pushed {
     /// A Bot channel group of 50 users (one device each). Every user's v1 list is pushed and
     /// each leaf is judged once (`revalidate_pending`, what `trust.Changed` calls per leaf).
     fn fleet() -> Fleet {
+        let mut f = unlisted_fleet();
+        for (peer, list) in f.peers.iter().zip(&f.lists) {
+            f.bot
+                .core
+                .ingest_device_list(&peer.user, &push_of(peer, &[list]), NOW + 1)
+                .expect("first push pins and caches");
+        }
+        for (group, leaf, ..) in pending(&f.bot) {
+            f.bot
+                .core
+                .revalidate_pending(&group, leaf as u32, 256)
+                .expect("judge the leaf");
+        }
+        f
+    }
+
+    /// [`fleet`] before any list came.
+    fn unlisted_fleet() -> Fleet {
         let instance = Instance::generate();
         let mut relay = Relay::new(GROUP);
         let mut bot = bot_core();
@@ -794,16 +812,6 @@ mod pushed {
         assert_eq!(before.len(), 50, "every member's leaf, not the Bot's own");
         assert!(before.iter().all(|r| r.4 == "unknown"), "{before:?}");
         let lists: Vec<DeviceList> = peers.iter().map(v1_of).collect();
-        for (peer, list) in peers.iter().zip(&lists) {
-            bot.core
-                .ingest_device_list(&peer.user, &push_of(peer, &[list]), NOW + 1)
-                .expect("first push pins and caches");
-        }
-        for (group, leaf, ..) in pending(&bot) {
-            bot.core
-                .revalidate_pending(&group, leaf as u32, 256)
-                .expect("judge the leaf");
-        }
         Fleet { bot, peers, lists }
     }
 
@@ -846,6 +854,157 @@ mod pushed {
             Vec::new(),
             "judged under v2: current again"
         );
+    }
+
+    fn marked(core: &Core) -> i64 {
+        let db = core.probe.lock().unwrap();
+        db.query_row("SELECT count(*) FROM app_unjudged_groups", [], |r| r.get(0))
+            .expect("the marks")
+    }
+
+    /// Pushes the list after the first one of peer `i`, its device revoked if `revoked`.
+    fn push_next(f: &mut Fleet, i: usize, revoked: bool) {
+        let (peer, v1) = (&f.peers[i], &f.lists[i]);
+        let mut entries = v1.unsigned.entries.clone();
+        if revoked {
+            entries[0].revoked_at = Some(NOW + 2);
+        }
+        let v2 = sec_next(v1, entries, peer.user[0].wrapping_add(0x40));
+        f.bot
+            .core
+            .ingest_device_list(&peer.user, &push_of(peer, &[v1, &v2]), NOW + 2)
+            .expect("a newer list");
+    }
+
+    /// Re-review of 112f8846e (Minor 1): a push writes the list and judges nobody, so the verdict of the list before it let
+    /// a revoked device be sent to until the caller had judged its leaf. The send gate refuses it from the push on.
+    #[test]
+    fn a_device_that_a_push_revokes_is_refused_before_anybody_judges_it() {
+        let mut f = fleet();
+        assert_eq!(f.bot.core.send_block_code(&GROUP).unwrap(), None);
+        let waiting = f.bot.prepare(&GROUP, "queued before the push", NOW + 1);
+        push_next(&mut f, 3, true);
+        let refused = Some("E_DEVICE_REVOKED");
+        assert_eq!(f.bot.core.send_block_code(&GROUP).unwrap(), refused);
+        let sent = f.bot.core.send_encrypt(&waiting);
+        assert_eq!(sent.unwrap_err().code, "E_DEVICE_REVOKED");
+        let next = f
+            .bot
+            .core
+            .send_prepare(&GROUP, &request(0, None, "after", &[]), NOW + 3);
+        assert_eq!(next.unwrap_err().code, "E_DEVICE_REVOKED");
+        assert_eq!(marked(&f.bot), 0, "judged once, and written down");
+        assert_eq!(f.bot.core.send_block_code(&GROUP).unwrap(), refused);
+    }
+
+    /// Neither what was queued before nor a new post goes out.
+    fn refuses_a_revoked_device(f: &mut Fleet, waiting: &[u8; 16]) {
+        let sent = f.bot.core.send_encrypt(waiting);
+        assert_eq!(sent.unwrap_err().code, "E_DEVICE_REVOKED");
+        let next = request(0, None, "after", &[]);
+        let next = f.bot.core.send_prepare(&GROUP, &next, NOW + 3);
+        assert_eq!(next.unwrap_err().code, "E_DEVICE_REVOKED");
+    }
+
+    /// The same for a leaf that nobody ever judged: no list of its person was known, and the first one that comes revokes
+    /// the device. That no verdict is stored says nothing about the leaf.
+    #[test]
+    fn a_first_list_that_revokes_a_pending_device_is_judged_before_the_next_send() {
+        let mut f = unlisted_fleet();
+        let waiting = f
+            .bot
+            .prepare(&GROUP, "a pending leaf blocks no text", NOW + 1);
+        push_next(&mut f, 3, true);
+        refuses_a_revoked_device(&mut f, &waiting);
+    }
+
+    /// The same while the Bot's join waits for the instance's answer: its leaves were judged when the join was staged, and
+    /// the push finds no active group. Without a push the first send judges the joined group once.
+    #[test]
+    fn a_list_that_comes_during_a_join_is_judged_before_the_first_send() {
+        for revoked in [true, false] {
+            let mut relay = Relay::new(GROUP);
+            let mut owner = ready_core(0xa1, "alice");
+            owner.create_and_register(&mut relay, &Instance::generate());
+            let mut peer = RawPeer::new(0x13, 0x63);
+            peer.join_external(&mut relay);
+            let mut bot = bot_core();
+            let (info, tree) = (relay.info_body(), relay.tree_body());
+            let join = bot
+                .core
+                .group_join_external(&GROUP, Some(&COMMUNITY), &CHANNEL, POLICY, &info, &tree)
+                .unwrap();
+            let lists = vec![v1_of(&peer)];
+            let peers = vec![peer];
+            let mut f = Fleet { bot, peers, lists };
+            push_next(&mut f, 0, revoked);
+            assert_eq!(
+                marked(&f.bot),
+                0,
+                "a group that is being joined is not looked at"
+            );
+            let answer = relay.resync(&join).unwrap();
+            let seq = decode_strict(&answer, |d| {
+                d.array(2)?;
+                let seq = d.uint()?;
+                d.uint()?;
+                Ok(seq)
+            });
+            f.bot.core.group_joined(&GROUP, seq.unwrap()).unwrap();
+            assert_eq!(marked(&f.bot), 1);
+            let first = request(0, None, "the first post", &[]);
+            let first = f.bot.core.send_prepare(&GROUP, &first, NOW + 3);
+            let code = first.err().map(|e| e.code);
+            assert_eq!(code, revoked.then_some("E_DEVICE_REVOKED"));
+            assert_eq!(marked(&f.bot), 0, "judged once");
+        }
+    }
+
+    /// And for a store whose verdicts are gone: a table of an older form is replaced by an empty one.
+    #[test]
+    fn a_push_is_judged_before_the_next_send_when_the_verdicts_are_gone() {
+        let mut f = fleet();
+        let waiting = f.bot.prepare(&GROUP, "queued before the push", NOW + 1);
+        let db = f.bot.probe.lock().unwrap();
+        assert!(db.execute("DELETE FROM app_leaf_checked", []).unwrap() > 0);
+        drop(db);
+        push_next(&mut f, 3, true);
+        refuses_a_revoked_device(&mut f, &waiting);
+    }
+
+    /// A group that does not load may have a leaf of theirs: it is marked as well.
+    #[test]
+    fn a_push_marks_a_group_that_does_not_load() {
+        let mut f = fleet();
+        f.bot
+            .prepare(&GROUP, "judges what the first lists said", NOW + 1);
+        assert_eq!(marked(&f.bot), 0);
+        let db = f.bot.probe.lock().unwrap();
+        db.execute(
+            "INSERT INTO app_groups(group_id,kind,target_id,state) VALUES(zeroblob(16),0,zeroblob(16),2)",
+            [],
+        )
+        .unwrap();
+        drop(db);
+        push_next(&mut f, 7, false);
+        assert_eq!(marked(&f.bot), 2, "the group and the one without a state");
+        let refused = f.bot.core.send_block_code(&[0; 16]).unwrap();
+        assert_eq!(refused, Some("E_DEVICE_LIST_STALE"));
+    }
+
+    /// The first send after a push judges the group and takes the mark off, so the ones after it do not judge again.
+    #[test]
+    fn the_first_send_after_a_push_takes_the_mark_off() {
+        let mut f = fleet();
+        f.bot
+            .prepare(&GROUP, "judges what the first lists said", NOW + 1);
+        assert_eq!(marked(&f.bot), 0);
+        push_next(&mut f, 7, false);
+        assert_eq!(marked(&f.bot), 1);
+        let queued = f.bot.prepare(&GROUP, "after the push", NOW + 3);
+        assert_eq!(marked(&f.bot), 0);
+        f.bot.encrypt(&queued);
+        assert_eq!(pending(&f.bot), Vec::new(), "every leaf is judged");
     }
 
     #[test]

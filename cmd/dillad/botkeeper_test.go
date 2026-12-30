@@ -245,3 +245,23 @@ func TestDoctorWarnsOnFailedCommands(t *testing.T) {
 		t.Fatalf("leg says encrypted: %+v", leg)
 	}
 }
+
+// Text that an older Bot stored and the new one could not clear is a WARN with what to do about it.
+func TestDoctorSaysOldTextIsLeft(t *testing.T) {
+	c := config.Default()
+	c.Bot.Enabled = true
+	c.Instance.DataDir = t.TempDir()
+	tracker := api.NewBotHealth(clock.NewFake(time.Date(2026, 12, 26, 9, 30, 0, 0, time.UTC)))
+	tracker.Persist(filepath.Join(c.Instance.DataDir, api.BotHealthFile), nil)
+	community := id.New()
+	tracker.Record(community, api.BotHealthReport{ProbeOK: true, ProbeAt: 1, StoredTextKept: true})
+	leg := doctorBotHealthLeg(c)
+	want := "message text that an older Bot stored is not cleared (community " + community.String() + ")"
+	if leg.Status != ops.Yellow || leg.Detail != want || !strings.Contains(leg.Fix, "free disk space") || strings.Contains(leg.Fix, "error_class") {
+		t.Fatalf("leg = %+v, want WARN %q and only that fix", leg, want)
+	}
+	tracker.Record(community, api.BotHealthReport{ProbeOK: true, ProbeAt: 2})
+	if leg := doctorBotHealthLeg(c); leg.Status != ops.Green {
+		t.Fatalf("leg = %+v after a clearing, want OK", leg)
+	}
+}

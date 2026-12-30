@@ -10,14 +10,17 @@
 //! (`CARGO`, `CARGO_HOME`, `CARGO_TARGET_DIR`, `CARGO_BUILD_*`, `RUSTFLAGS`, `CC`, ...).
 //!
 //! `dilla-parity` carries a copy of this (`clients/desktop/parity/src/driver.rs`): it has no
-//! dependency on the testkit, and gains none for a helper this small. Keep the two in step.
+//! dependency on the testkit, and gains none for a helper this small. Keep the two in step. It copies [`command`]
+//! only: its one executable has a fixed path of its own, so it has no old copies to remove ([`private_copy`]).
 
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::UNIX_EPOCH;
 
 /// Whether cargo sets `name` for a running test, build script or `cargo run` child, rather than the
@@ -99,16 +102,18 @@ fn build(args: &[OsString], target_name: &str) -> PathBuf {
         .unwrap_or_else(|| panic!("cargo reported no executable for {target_name}"))
 }
 
-/// A copy of the executable `built` that no cargo run replaces or removes: `.testkit-exe/<stem>-<len>-<mtime>[.ext]`
+/// A copy of the executable `built` that no cargo run replaces or removes: `.testkit-exe-2/<stem>-<len>-<mtime>[.ext]`
 /// beside it (inside the target directory, so `cargo clean` removes it). The name is keyed on the build it was copied
 /// from, so every test process of one build shares one copy, and a rebuild gets a new name rather than overwriting a
 /// copy a running test may still spawn. The copy is written under a unique temporary name and renamed into place, so
 /// its path never names a partial file. The source is opened once and its length and time read from that open file,
 /// so a rebuild mid-copy cannot mix two builds.
 ///
-/// Nothing here removes a copy: a copy's age says nothing of whether a running test still spawns it (an old build's
-/// copy is reused as is), so any in-run pruning could take the path from under a test again. The copies live under the
-/// target directory, and `cargo clean` removes them.
+/// A copy's age says nothing of whether a running test still spawns it (an old build's copy is reused as is), so a lock
+/// says it ([`hold`]): each process holds a shared lock on `<copy>.lock` from before it looks for the copy until it ends,
+/// and a process that has just made a new copy removes the older ones nobody holds ([`remove_free_copies`]). The lock
+/// files stay: they are empty, and a removed one would let two processes lock two different files of one name. The folder
+/// is the second of its kind: a checkout from before the locks uses the copies of `.testkit-exe` without holding them.
 fn private_copy(built: &Path) -> io::Result<PathBuf> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let mut source = File::open(built)?;
@@ -130,17 +135,22 @@ fn private_copy(built: &Path) -> io::Result<PathBuf> {
     let dir = built
         .parent()
         .unwrap_or_else(|| Path::new("."))
-        .join(".testkit-exe");
+        .join(".testkit-exe-2");
     fs::create_dir_all(&dir)?;
     let dest = dir.join(format!("{stem}-{}-{mtime}{ext}", meta.len()));
+    // Before the look: a copy that is there once the lock is held stays there.
+    let held = hold(&dest)?;
     if fs::metadata(&dest).is_ok_and(|m| m.len() == meta.len()) {
         return Ok(dest);
     }
-    let tmp = dir.join(format!(
-        ".{stem}.{}.{}.tmp",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
+    let tmp = with_suffix(
+        &dest,
+        &format!(
+            ".{}.{}.tmp",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ),
+    );
     let written = (|| {
         let mut out = File::create(&tmp)?;
         io::copy(&mut source, &mut out)?;
@@ -158,7 +168,88 @@ fn private_copy(built: &Path) -> io::Result<PathBuf> {
             return Err(err);
         }
     }
+    if held {
+        remove_free_copies(&dir, &stem, &ext);
+    }
     Ok(dest)
+}
+
+/// `path` with `suffix` behind its whole file name.
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    name.into()
+}
+
+/// Takes the shared lock of the copy `dest` for the rest of this process, once. The file is kept open on purpose: the
+/// system gives the lock back when the process ends, however it ends. It waits only while another process removes this
+/// very copy. Answers whether it has the lock: a file system may refuse a shared one and still give an exclusive one, so a
+/// process that holds nothing removes nothing ([`private_copy`]).
+fn hold(dest: &Path) -> io::Result<bool> {
+    static HELD: Mutex<Option<HashMap<PathBuf, File>>> = Mutex::new(None);
+    let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+    let held = held.get_or_insert_default();
+    if held.contains_key(dest) {
+        return Ok(true);
+    }
+    let lock = open_lock(&with_suffix(dest, LOCK))?;
+    let locked = lock.lock_shared().is_ok();
+    if locked {
+        held.insert(dest.to_owned(), lock);
+    }
+    Ok(locked)
+}
+
+const LOCK: &str = ".lock";
+
+/// The lock file, open for reading and writing: NFS emulates these locks with byte ranges, where a shared lock needs a file
+/// open for reading and an exclusive one a file open for writing.
+fn open_lock(path: &Path) -> io::Result<File> {
+    File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)
+}
+
+/// Removes every copy of `stem` whose lock no process holds, and what a process that died while it copied left of it.
+/// This process's own copies are held, the new one too. A copy without a lock file is not touched: it is from before the
+/// locks, and nothing says whether it is in use. Nothing here is an error: a copy that cannot go now (Windows keeps the
+/// file of a running program, which can outlive the test that started it) goes when the next build makes its copy.
+fn remove_free_copies(dir: &Path, stem: &str, ext: &str) {
+    let names: Vec<String> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .collect();
+    for copy in names.iter().filter_map(|name| name.strip_suffix(LOCK)) {
+        if !is_copy_of(copy, stem, ext) {
+            continue;
+        }
+        let Ok(lock) = open_lock(&dir.join(format!("{copy}{LOCK}"))) else {
+            continue;
+        };
+        if lock.try_lock().is_err() {
+            continue;
+        }
+        let left = names.iter().filter(|name| {
+            name.strip_prefix(copy).is_some_and(|rest| {
+                rest.is_empty() || (rest.starts_with('.') && rest.ends_with(".tmp"))
+            })
+        });
+        for name in left {
+            let _ = fs::remove_file(dir.join(name));
+        }
+    }
+}
+
+/// Whether `name` is `<stem>-<len>-<mtime><ext>`, so that `call-peer` does not take the copies of `call-peer-x`.
+fn is_copy_of(name: &str, stem: &str, ext: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    name.strip_prefix(stem)
+        .and_then(|rest| rest.strip_prefix('-')?.strip_suffix(ext)?.split_once('-'))
+        .is_some_and(|(len, mtime)| digits(len) && digits(mtime))
 }
 
 /// The last `executable` of a `compiler-artifact` message for `target_name` in cargo's JSON `stdout`.
@@ -173,10 +264,14 @@ fn executable_of(stdout: &[u8], target_name: &str) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{executable_of, is_per_crate, private_copy};
+    use super::{
+        LOCK, executable_of, hold, is_copy_of, is_per_crate, open_lock, private_copy, with_suffix,
+    };
     use std::ffi::OsStr;
     use std::fs;
-    use std::path::PathBuf;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, Command, Stdio};
 
     /// A fresh directory under the temporary directory, for one test.
     fn scratch(name: &str) -> PathBuf {
@@ -252,12 +347,126 @@ mod tests {
             assert_eq!(path, &paths[0]);
             assert_eq!(fs::read(path).unwrap(), body);
         }
-        let names: Vec<_> = fs::read_dir(paths[0].parent().unwrap())
+        let mut names: Vec<_> = fs::read_dir(paths[0].parent().unwrap())
             .unwrap()
-            .map(|e| e.unwrap().file_name())
+            .map(|e| e.unwrap().path())
             .collect();
-        assert_eq!(names.len(), 1, "{names:?}");
+        names.sort();
+        assert_eq!(names, [paths[0].clone(), with_suffix(&paths[0], LOCK)]);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    const HOLD_COPY_OF: &str = "DILLA_TESTKIT_HOLD_COPY_OF";
+
+    /// The other process of the two tests below, which run it from this test binary: it takes a copy of the file
+    /// `HOLD_COPY_OF` names, says its path and lives until it is killed. Without the variable it does nothing.
+    #[test]
+    #[ignore = "a helper process of the lock tests, which start it themselves"]
+    fn holds_a_copy_until_killed() {
+        let Some(built) = std::env::var_os(HOLD_COPY_OF) else {
+            return;
+        };
+        println!(
+            "\ncopy {}",
+            private_copy(Path::new(&built)).unwrap().display()
+        );
+        std::thread::sleep(std::time::Duration::from_secs(120));
+    }
+
+    /// Another process that holds a copy of `built`, and that copy's path.
+    fn another_process_holds(built: &Path) -> (Child, PathBuf) {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "nested_cargo::tests::holds_a_copy_until_killed"])
+            .args(["--ignored", "--nocapture"])
+            .env(HOLD_COPY_OF, built)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let copy = BufReader::new(child.stdout.take().unwrap())
+            .lines()
+            .find_map(|line| Some(PathBuf::from(line.unwrap().strip_prefix("copy ")?)))
+            .expect("the other process says its copy");
+        (child, copy)
+    }
+
+    /// A new build's copy takes the place of the older ones, but never of one a living process may still spawn.
+    #[test]
+    fn a_copy_another_process_holds_stays() {
+        let dir = scratch("held");
+        let built = dir.join("call-peer");
+        fs::write(&built, b"build one").unwrap();
+        let (mut child, held) = another_process_holds(&built);
+        fs::write(&built, b"build two, longer").unwrap();
+        let mine = private_copy(&built).unwrap();
+        let there = fs::read(&held);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_ne!(mine, held);
+        assert_eq!(there.unwrap(), b"build one");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A process that ended, here by a kill, holds nothing: the next build's copy removes its copy and what it left of
+    /// an unfinished one. The lock file, a copy from before the locks and another program's copy stay.
+    #[test]
+    fn a_free_copy_goes_when_the_next_build_makes_its_own() {
+        let dir = scratch("free");
+        let built = dir.join("call-peer");
+        fs::write(&built, b"build one").unwrap();
+        let (mut child, free) = another_process_holds(&built);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let unfinished = with_suffix(&free, ".4711.0.tmp");
+        let anothers = with_suffix(&free, "9.4711.0.tmp");
+        let copies = free.parent().unwrap();
+        let unlocked = copies.join("call-peer-7-7");
+        let other = copies.join("call-peer-x-7-7");
+        for file in [
+            &unfinished,
+            &anothers,
+            &unlocked,
+            &other,
+            &with_suffix(&other, LOCK),
+        ] {
+            fs::write(file, b"").unwrap();
+        }
+        assert!(free.exists(), "nothing was removed before a new copy");
+        fs::write(&built, b"build two, longer").unwrap();
+        let mine = private_copy(&built).unwrap();
+        assert_eq!(fs::read(&mine).unwrap(), b"build two, longer");
+        assert!(!free.exists() && !unfinished.exists());
+        for stays in [&with_suffix(&free, LOCK), &anothers, &unlocked, &other] {
+            assert!(stays.exists(), "{}", stays.display());
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Over NFS a shared lock needs the file open for reading and an exclusive one for writing.
+    #[test]
+    fn a_lock_file_is_open_for_reading_and_writing_and_the_lock_is_answered() {
+        let dir = scratch("lock");
+        let copy = dir.join("call-peer-1-1");
+        let mut lock = open_lock(&with_suffix(&copy, LOCK)).unwrap();
+        lock.write_all(b"").unwrap();
+        assert_eq!(lock.read(&mut [0]).unwrap(), 0);
+        assert!(hold(&copy).unwrap() && hold(&copy).unwrap());
+        assert!(lock.try_lock().is_err(), "held by this process");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_copy_is_known_by_its_whole_name() {
+        assert!(is_copy_of("call-peer-12-34", "call-peer", ""));
+        assert!(is_copy_of("call-peer-12-34.exe", "call-peer", ".exe"));
+        for other in [
+            "call-peer-x-12-34",
+            "call-peer-12",
+            "call-peer-12-",
+            "call-peer-12-34.exe",
+            "call-peer",
+        ] {
+            assert!(!is_copy_of(other, "call-peer", ""), "{other}");
+        }
     }
 
     #[cfg(unix)]

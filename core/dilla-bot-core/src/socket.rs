@@ -11,6 +11,9 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+/// The pause between two steps of the search index's refill, in which a request is taken at once.
+const REFILL_PAUSE_MS: i32 = 50;
+
 pub fn serve_fd3(mut helper: Helper) -> std::io::Result<()> {
     let mut kind: libc::c_int = 0;
     let mut size = std::mem::size_of_val(&kind) as libc::socklen_t;
@@ -72,6 +75,33 @@ pub fn serve_fd3(mut helper: Helper) -> std::io::Result<()> {
         if shutdown {
             return Ok(());
         }
+        // After the answer, which so waits for nothing.
+        tidy_until_asked(&stream, &mut helper)?;
+    }
+}
+
+/// Fills the search index anew, a step at a time with a pause after each, until it is done or the next request comes.
+fn tidy_until_asked(stream: &UnixStream, helper: &mut Helper) -> std::io::Result<()> {
+    while helper.refill_search_step(std::time::Instant::now()) {
+        if poll(stream, libc::POLLIN, REFILL_PAUSE_MS)? {
+            break;
+        }
+        helper.expire_transfer();
+    }
+    Ok(())
+}
+
+/// Whether `events`, or an end, came within `timeout` milliseconds (-1: without a limit).
+fn poll(stream: &UnixStream, events: libc::c_short, timeout: i32) -> std::io::Result<bool> {
+    let mut fd = libc::pollfd {
+        fd: stream.as_raw_fd(),
+        events,
+        revents: 0,
+    };
+    match unsafe { libc::poll(&mut fd, 1, timeout) } {
+        0 => Ok(false),
+        1.. => Ok(true),
+        _ => Err(std::io::Error::last_os_error()),
     }
 }
 
@@ -143,22 +173,14 @@ fn write_all_poll(
                         .saturating_add(1)
                         .min(i32::MAX as u128) as i32
                 });
-                let mut fd = libc::pollfd {
-                    fd: stream.as_raw_fd(),
-                    events: libc::POLLOUT,
-                    revents: 0,
-                };
-                let ready = unsafe { libc::poll(&mut fd, 1, timeout) };
-                if ready < 0 {
-                    let error = std::io::Error::last_os_error();
-                    if error.kind() == std::io::ErrorKind::Interrupted {
-                        continue;
+                match poll(stream, libc::POLLOUT, timeout) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        helper.expire_transfer();
+                        return Ok(false);
                     }
-                    return Err(error);
-                }
-                if ready == 0 {
-                    helper.expire_transfer();
-                    return Ok(false);
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(e),
                 }
             }
             Err(e) => return Err(e),
@@ -195,6 +217,43 @@ mod tests {
             helper.transfer_timeout().is_none(),
             "timeout expiration must release the transfer while preserving partial-frame progress"
         );
+    }
+
+    /// A Bot that nobody asks anything fills its search index all the same; a request waits for one step at most.
+    #[test]
+    fn the_search_index_is_filled_while_no_request_waits() {
+        let conn = std::sync::Arc::new(std::sync::Mutex::new(
+            rusqlite::Connection::open_in_memory().unwrap(),
+        ));
+        let mut helper = Helper::new(std::env::temp_dir());
+        helper.test_core(dilla_core::client::ClientCore::open(conn.clone()).unwrap());
+        conn.lock()
+            .unwrap()
+            .execute_batch(
+                "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<4000)
+                 INSERT INTO app_search_rows(group_id,seq,user_id,device_id,body,terms)
+                   SELECT zeroblob(16),i,zeroblob(16),zeroblob(16),'lantern',' lantern' FROM n;
+                 DELETE FROM app_search_rows WHERE seq=1;",
+            )
+            .unwrap();
+        let under_way = || -> bool {
+            conn.lock()
+                .unwrap()
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='app_search_next')",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        let (mut stream, mut peer) = UnixStream::pair().unwrap();
+        peer.write_all(&[7]).unwrap();
+        tidy_until_asked(&stream, &mut helper).unwrap();
+        assert!(under_way(), "the request comes after one step");
+        stream.read_exact(&mut [0]).unwrap();
+        tidy_until_asked(&stream, &mut helper).unwrap();
+        assert!(!under_way());
+        assert!(!helper.refill_search_step(std::time::Instant::now()));
     }
 
     #[test]

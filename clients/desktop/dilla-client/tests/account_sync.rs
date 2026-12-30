@@ -124,7 +124,8 @@ async fn posts(
 
 /// A halted device's core and its #general group, with `n` posts by Björn held: no engine of the client's own writes
 /// to it any more. With `other`, a second device of Ada's account is enrolled first (so the halted device's own device
-/// list names it) and answered halted too.
+/// list names it) and answered halted too: the client, not its core alone, because the client holds the folder the core
+/// writes in.
 async fn halted_core(
     tag: &str,
     n: usize,
@@ -136,13 +137,13 @@ async fn halted_core(
     CoreHandle,
     [u8; 16],
     Vec<u64>,
-    Option<CoreHandle>,
+    Option<Client>,
 ) {
     let (host, mut ada, bjorn, c) = people(tag).await;
     let other = if other {
-        let (o, _root) = second_device(&host, &mut ada, tag).await;
+        let o = second_device(&host, &mut ada, tag).await;
         o.halt();
-        Some(o.core_handle())
+        Some(o)
     } else {
         None
     };
@@ -456,7 +457,8 @@ async fn uploads_happen_only_on_the_tick_and_are_bucketed() {
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 async fn a_lost_race_is_merged_and_retried_three_times_a_tick() {
     let (_host, _ada, bjorn, core, group, seqs, other) = halted_core("sync-race", 2, true).await;
-    let other_core = other.unwrap();
+    let other = other.unwrap();
+    let other_core = other.core_handle();
     let fake = Arc::new(Fake::default());
     let bjorn_id = bjorn.user_id;
     on_paused_clock(move || async move {
@@ -596,7 +598,8 @@ async fn a_rate_limited_section_waits_out_its_retry_after() {
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 async fn a_newer_copy_that_does_not_open_is_never_written_over() {
     let (_host, _ada, _bjorn, core, group, seqs, other) = halted_core("sync-skew", 2, true).await;
-    let other_core = other.unwrap();
+    let other = other.unwrap();
+    let other_core = other.core_handle();
     let fake = Arc::new(Fake::default());
     on_paused_clock(move || async move {
         let (engine, start) = flushed(&core, &fake).await;
@@ -653,7 +656,8 @@ async fn a_newer_copy_that_does_not_open_is_never_written_over() {
 async fn a_rolled_back_instance_is_written_over_above_the_floor() {
     let (_host, _ada, _bjorn, core, _group, _seqs, other) =
         halted_core("sync-rollback", 1, true).await;
-    let other_core = other.unwrap();
+    let other = other.unwrap();
+    let other_core = other.core_handle();
     let fake = Arc::new(Fake::default());
     on_paused_clock(move || async move {
         let (engine, start) = flushed(&core, &fake).await;
@@ -764,7 +768,8 @@ fn other_copy(other: &CoreHandle, version: u64) -> Vec<u8> {
 async fn a_change_survives_a_rollback_when_the_floors_differ() {
     let (_host, _ada, _bjorn, core, _group, _seqs, other) =
         halted_core("sync-floors", 1, true).await;
-    let b_core = other.unwrap();
+    let other = other.unwrap();
+    let b_core = other.core_handle();
     let fake = Arc::new(Fake::default());
     on_paused_clock(move || async move {
         let (a, _start) = flushed(&core, &fake).await;
@@ -825,7 +830,8 @@ async fn a_change_survives_a_rollback_when_the_floors_differ() {
 async fn a_misreported_write_and_a_deep_rollback_stay_failed() {
     let (_host, _ada, _bjorn, core, _group, _seqs, other) =
         halted_core("sync-hostile", 1, true).await;
-    let b_core = other.unwrap();
+    let other = other.unwrap();
+    let b_core = other.core_handle();
     let fake = Arc::new(Fake::default());
     on_paused_clock(move || async move {
         let (a, _start) = flushed(&core, &fake).await;
@@ -906,7 +912,7 @@ fn blocks(core: &CoreHandle, user: &[u8; 16]) -> bool {
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 async fn two_devices_writing_at_once_both_keep_their_change() {
     let (host, mut ada, _bjorn, c) = people("sync-both").await;
-    let (b, _root) = second_device(&host, &mut ada, "sync-both").await;
+    let b = second_device(&host, &mut ada, "sync-both").await;
     let a = start(&ada).await;
     let ch = general(&a, c).await;
     general(&b, c).await;
@@ -963,7 +969,7 @@ async fn two_devices_writing_at_once_both_keep_their_change() {
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 async fn what_a_device_held_before_sync_reaches_the_other_device() {
     let (host, mut ada, bjorn, c) = people("sync-seed").await;
-    let (b, _root) = second_device(&host, &mut ada, "sync-seed").await;
+    let b = second_device(&host, &mut ada, "sync-seed").await;
     let bjorn_id = UserId(bjorn.user_id);
 
     // A runs as an older release did: no sync (K_backup set aside), nothing recorded for the account.
@@ -1085,7 +1091,7 @@ async fn what_a_device_held_before_sync_reaches_the_other_device() {
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 async fn a_second_device_sees_a_read_marker_after_the_nudge() {
     let (host, mut ada, bjorn, c) = people("sync-read").await;
-    let (b, _root) = second_device(&host, &mut ada, "sync-read").await;
+    let b = second_device(&host, &mut ada, "sync-read").await;
     let a = start(&ada).await;
     let poster = start(&bjorn).await;
     let ch = general(&a, c).await;
@@ -1158,7 +1164,7 @@ async fn a_device_without_the_key_never_syncs() {
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 async fn two_devices_changing_one_section_at_once_both_keep_their_change() {
     let (host, mut ada, bjorn, _c) = people("sync-same").await;
-    let (b, _root) = second_device(&host, &mut ada, "sync-same").await;
+    let b = second_device(&host, &mut ada, "sync-same").await;
     let a = start(&ada).await;
     for client in [&a, &b] {
         tokio::time::timeout(WAIT, client.sync_reports().wait_for(|r| r.passes >= 1))
@@ -1231,8 +1237,8 @@ async fn upload_now(client: &Client) {
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 async fn a_kind_last_written_by_a_revoked_device_is_rewritten() {
     let (host, mut ada, bjorn, c) = people("sync-revoked").await;
-    let (b, _root_b) = second_device(&host, &mut ada, "sync-revoked-b").await;
-    let (cdev, _root_c) = second_device(&host, &mut ada, "sync-revoked-c").await;
+    let b = second_device(&host, &mut ada, "sync-revoked-b").await;
+    let cdev = second_device(&host, &mut ada, "sync-revoked-c").await;
     let a = start(&ada).await;
     let poster = start(&bjorn).await;
     let ch = general(&a, c).await;
@@ -1334,7 +1340,7 @@ fn forget_k_backup(person: &Person) {
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 async fn a_synced_mute_mutes_the_channel_here() {
     let (host, mut ada, _bjorn, c) = people("sync-mute").await;
-    let (b, _root) = second_device(&host, &mut ada, "sync-mute").await;
+    let b = second_device(&host, &mut ada, "sync-mute").await;
     let a = start(&ada).await;
     let ch = general(&a, c).await;
     general(&b, c).await;
@@ -1364,7 +1370,7 @@ async fn a_synced_mute_mutes_the_channel_here() {
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 async fn applying_a_synced_setting_does_not_record_it_again() {
     let (host, mut ada, _bjorn, c) = people("sync-echo").await;
-    let (b, _root) = second_device(&host, &mut ada, "sync-echo").await;
+    let b = second_device(&host, &mut ada, "sync-echo").await;
     let a = start(&ada).await;
     let ch = general(&a, c).await;
     general(&b, c).await;
@@ -1453,6 +1459,46 @@ async fn turning_sync_on_with_a_wrong_key_says_so_and_stays_off() {
     );
 }
 
+/// A stored root that is not this account's does not stop turning sync on: that opens the state object, which the
+/// devices keep right. The desktop's "Turn on sync" dialog asks for the key on this ground.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_foreign_root_does_not_stop_turning_sync_on() {
+    let (_host, ada, bjorn, _c) = people("sync-root").await;
+    // Björn's root object stands where Ada's was; her state object is untouched.
+    let db = dilla_client::testing::host::repo_root().join(format!(
+        "target/slice-test-host-sync-root-{}/dilla.db",
+        std::process::id()
+    ));
+    let (to, from) = (ada.user_id, bjorn.user_id);
+    let swapped = tokio::task::spawn_blocking(move || {
+        let db = rusqlite::Connection::open(db).unwrap();
+        db.busy_timeout(Duration::from_secs(10)).unwrap();
+        db.execute(
+            "UPDATE backups SET blob_id = (SELECT blob_id FROM backups WHERE kind = 0 AND user_id = ?2) \
+             WHERE kind = 0 AND user_id = ?1",
+            rusqlite::params![to.as_slice(), from.as_slice()],
+        )
+        .unwrap()
+    })
+    .await
+    .unwrap();
+    assert_eq!(swapped, 1, "Ada's root row");
+    forget_k_backup(&ada);
+    let a = start(&ada).await;
+    wait_for(&a, WAIT, "the mismatch published", |s| {
+        s.profile.root_mismatch
+    })
+    .await;
+    assert_eq!(a.sync().status(), SyncStatus::Off);
+    a.sync()
+        .turn_on(&ada.recovery_key)
+        .await
+        .unwrap()
+        .expect("the right key turns sync on");
+    assert!(a.backup_root_mismatch(), "with the root still foreign");
+}
+
 /// A device without K_backup turns sync on with the recovery key: the account's record is fetched at once (no nudge,
 /// no tick) and applied, the account's newer settings win over the ones this device held, and a setting only this
 /// device held joins the record.
@@ -1460,7 +1506,7 @@ async fn turning_sync_on_with_a_wrong_key_says_so_and_stays_off() {
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 async fn turning_sync_on_pulls_the_record_at_once() {
     let (host, mut ada, _bjorn, c) = people("sync-on").await;
-    let (b, _root) = second_device(&host, &mut ada, "sync-on").await;
+    let b = second_device(&host, &mut ada, "sync-on").await;
     let ch = general(&b, c).await;
     b.open_channel(ch).await.unwrap().expect("b opens #general");
     tokio::time::timeout(WAIT, b.sync_reports().wait_for(|r| r.passes >= 1))

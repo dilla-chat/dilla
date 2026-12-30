@@ -16,7 +16,7 @@
 //! * **Unread** per thread: each thread has its own read marker. Opening a thread reads it (its divider is the marker as it
 //!   stood before), [`Threads::mark_unread`] moves it back and holds it until the pane closes, and every summary carries
 //!   the core's `thread_activity` counts.
-//! * **Drafts** are kept per thread in the instance's prefs (`threads.draft.<root>`), apart from the channel's draft.
+//! * **Drafts** are kept per thread ([`super::drafts`], `threads.draft.<root>`), apart from the channel's draft.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -300,10 +300,16 @@ pub struct Threads {
 impl Client {
     /// The [`Threads`] handle.
     pub fn threads(&self) -> Threads {
-        Threads {
-            inner: self.inner().clone(),
-            state: self.state(),
-            me: per_client(self.inner()),
+        Threads::of(self.inner())
+    }
+}
+
+impl Threads {
+    pub(crate) fn of(inner: &Arc<Inner>) -> Self {
+        Self {
+            inner: inner.clone(),
+            state: inner.states(),
+            me: per_client(inner),
         }
     }
 }
@@ -316,11 +322,6 @@ fn sync_err(code: impl Into<String>) -> ClientError {
 
 fn decode_err(e: DecodeError) -> ClientError {
     sync_err(format!("E_CORE_DECODE: {e}"))
-}
-
-/// The prefs key of a thread's draft.
-fn draft_key(root: MessageId) -> String {
-    format!("threads.draft.{}", root.hex())
 }
 
 impl Threads {
@@ -622,7 +623,13 @@ impl Threads {
         previews: Vec<crate::features::preview::LinkPreview>,
     ) -> Done<MessageId> {
         let (inner, me) = (self.inner.clone(), self.me.clone());
+        // A reply in the channel's log takes its place among the texts, now ([`Inner::send_text`]).
+        let turn = thread.is_none();
+        let mut turn = turn.then(|| inner.engine().send_place(channel.0)).flatten();
         self.inner.spawn_send(async move {
+            if let Some(turn) = &mut turn {
+                turn.turn().await;
+            }
             let group = group_of(&inner, channel).await?;
             let request = request_of(0, reply_to, &text, thread, previews);
             let msg = prepare(&inner, group, request).await?;
@@ -642,20 +649,15 @@ impl Threads {
 
     /// The unsent text of `root`'s thread composer (empty when none).
     pub fn draft(&self, root: MessageId) -> String {
-        self.inner
-            .prefs()
-            .get::<String>(&draft_key(root))
-            .unwrap_or_default()
+        let key = super::drafts::thread_key(root);
+        self.inner.drafts().get(&key).unwrap_or_default()
     }
 
     /// Keeps `text` as `root`'s draft; an empty one removes it. A thread's draft never touches the channel's.
     pub fn set_draft(&self, root: MessageId, text: &str) {
-        let key = draft_key(root);
-        let _ = if text.is_empty() {
-            self.inner.prefs().remove(&key)
-        } else {
-            self.inner.prefs().set(&key, &text)
-        };
+        self.inner
+            .drafts()
+            .set(super::drafts::thread_key(root), text);
     }
 
     // ---- the refresh loop ----
@@ -1569,13 +1571,6 @@ mod tests {
         assert!(!b.has_send(&[0xbb; 16]), "b's stored send is forgotten");
         a.settle([9; 16], &HashSet::new());
         assert!(!a.has_send(&msg), "the core stored a's");
-    }
-
-    #[test]
-    fn a_draft_key_is_per_thread_and_names_no_secret() {
-        let k = draft_key(MessageId([0xab; 16]));
-        assert_eq!(k, format!("threads.draft.{}", "ab".repeat(16)));
-        assert!(!crate::prefs::names_a_secret(&k));
     }
 
     fn reply(seq: u64) -> TimelineItem {

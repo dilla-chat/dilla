@@ -63,6 +63,11 @@ it was added to (marking a channel and a Bot restart can land at the same moment
 adding to this channel again** for that channel. Press **Add the Bot again**. If the channel then shows **Still
 adding the Bot**, the Bot is first being taken out of the channel: wait a moment and press the button again.
 
+**What the Bot keeps.** The Bot is in its channels, but it only acts on commands. It does not store what people write
+there. It keeps that a message was sent, when and by whom, but not what it says. What you give the Bot to keep, it
+stores in its own encrypted database: for example polls, reminders, announcements, welcome texts, the music queue and the
+moderation log. The log has the reasons in it, but not the words of a removed message.
+
 ## Greyed commands
 
 A command that cannot run now stays in the picker, greyed, with the reason under it. It does not disappear. The
@@ -200,8 +205,8 @@ Anyone who can read the log could post to the channel.
 ## Update dilla to continue
 
 This version changed how the app talks to the server, and older apps cannot connect to it. The desktop app shows
-**Update dilla to continue** with an **Update** button. Press it and the app downloads the new version and restarts.
-If no update is ready yet, it says so; try again in a little while.
+**Update dilla to continue** with an **Update** button. Press it and the app downloads the new version.
+Then press **Restart to update**. If no update is ready yet, the app says so; try again in a little while.
 
 ## Polls
 

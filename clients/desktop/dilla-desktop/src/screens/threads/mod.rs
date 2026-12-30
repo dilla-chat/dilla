@@ -80,20 +80,18 @@ fn reply_quote(
     ))
 }
 
-/// [`reply_quote`] of an excerpt the sender's client already cut (a reply's, a thread root's): a spoiler the cut left open
-/// is closed first, so none of its text shows.
-pub(super) fn cut_reply_quote(
+/// [`reply_quote`] of an excerpt the core made (a reply's, a thread root's).
+pub(super) fn excerpt_line(
     state: &AppState,
     channel: Option<ChannelId>,
     community: Option<CommunityId>,
     excerpt_text: &str,
 ) -> String {
-    excerpt(&super::messages::mentions::cut_preview_text(
+    excerpt(&super::messages::mentions::excerpt_text(
         state,
         channel,
         community,
         excerpt_text,
-        dilla_client::features::notify::CORE_EXCERPT_CHARS,
     ))
 }
 
@@ -558,7 +556,7 @@ pub fn reply_chip(
     };
     let author = name_of(&ctx.state, ctx.community, reply.sender_user);
     let text = match state {
-        ReplyState::Ok => cut_reply_quote(&ctx.state, ctx.channel, ctx.community, &reply.excerpt),
+        ReplyState::Ok => excerpt_line(&ctx.state, ctx.channel, ctx.community, &reply.excerpt),
         ReplyState::Missing => t("shell.message.replyMissing").to_owned(),
         ReplyState::Deleted => t("shell.message.replyDeleted").to_owned(),
     };
@@ -893,31 +891,29 @@ mod tests {
     use gpui::TestAppContext;
     use std::sync::Arc;
 
-    /// Fix round 1 (I1): a reply's or a thread root's excerpt cut inside a spoiler, and the search snippet the same, show none
-    /// of it; the sender's own cut (names first, then the excerpt) hides it before it is cut.
+    /// A reply's or a thread root's excerpt, a search hit and the reply bar show nothing of a spoiler, wherever the cut or a
+    /// line break falls; any other `||` stays as it was typed.
     #[test]
-    fn a_cut_excerpt_hides_the_spoilers_start() {
-        use crate::screens::messages::mentions::cut_preview_text;
+    fn an_excerpt_line_shows_nothing_of_a_spoiler() {
+        use crate::screens::messages::mentions::excerpt_text;
+        use dilla_client::features::notify::{self, EXCERPT_CHARS};
         let s = AppState::default();
-        let body = "x".repeat(110) + "||secret||";
-        let cut = excerpt(&body);
-        assert!(cut.contains("sec"));
-        assert!(!cut_reply_quote(&s, None, None, &cut).contains("sec"));
-        let max = dilla_client::features::notify::CORE_EXCERPT_CHARS;
-        assert!(!cut_preview_text(&s, None, None, &cut, max).contains("sec"));
-        let snippet: String = body.chars().take(160).collect();
-        assert!(!cut_preview_text(&s, None, None, &snippet, 160).contains("sec"));
-        assert!(!reply_quote(&s, None, None, &body).contains("sec"));
+        let core = |body: &str| notify::excerpt(body, EXCERPT_CHARS);
+        for body in [
+            "x".repeat(110) + "||secret||",
+            "a || b\n||secret|| c".to_owned(),
+        ] {
+            assert!(!excerpt_line(&s, None, None, &core(&body)).contains("sec"));
+            assert!(!excerpt_text(&s, None, None, &core(&body)).contains("sec"));
+            assert!(!reply_quote(&s, None, None, &body).contains("sec"));
+        }
         assert_eq!(
-            cut_preview_text(&s, None, None, "a ||b|| c", max),
+            excerpt_line(&s, None, None, &core("a ||b|| c")),
             "a spoiler c"
         );
-        // Not cut (shorter than the cap): a literal `||` stays, on the excerpt, snippet and quote paths.
         for short in ["run a || b", "`x || y`"] {
             assert_eq!(excerpt(short), short);
-            assert_eq!(cut_preview_text(&s, None, None, short, max), short);
-            assert_eq!(cut_preview_text(&s, None, None, short, 160), short);
-            assert_eq!(cut_reply_quote(&s, None, None, short), short);
+            assert_eq!(excerpt_line(&s, None, None, &core(short)), short);
         }
     }
 
@@ -1901,11 +1897,11 @@ mod tests {
             .expect("the messages area's ui");
         press(vcx, "thread-row-s2", "thread-edit-s2");
         assert_eq!(
-            ui.read_with(vcx, |u, _| u.editing.as_ref().map(|e| e.key.clone())),
+            ui.read_with(vcx, |u, _| u.editing.keys().next().cloned()),
             Some("s2".to_owned()),
             "Edit opens the editor on the own reply"
         );
-        vcx.update(|_, cx| ui.update(cx, |u, cx| u.cancel_edit(cx)));
+        vcx.update(|_, cx| ui.update(cx, |u, cx| u.cancel_edit("s2", cx)));
         vcx.run_until_parked();
         press(vcx, "thread-row-s2", "thread-delete-s2");
         assert!(
@@ -2011,7 +2007,7 @@ mod tests {
     }
 
     /// Task 28 item 12: the thread pane's Edit opens the messages area's editor on that message, and its Delete asks
-    /// first, through the messages area's dialog (one editor and one delete dialog per window, as the web's).
+    /// first, through the messages area's dialog (one delete dialog per window, as the web's).
     #[gpui::test]
     fn the_thread_pane_edits_and_deletes_through_the_messages_area(cx: &mut TestAppContext) {
         let channel = ChannelId([3; 16]);
@@ -2030,7 +2026,7 @@ mod tests {
         w.update(cx, |_, window, cx| view::edit_row(&ctx, &own, window, cx))
             .unwrap();
         assert_eq!(
-            ui.read_with(cx, |u, _| u.editing.as_ref().map(|e| e.key.clone())),
+            ui.read_with(cx, |u, _| u.editing.keys().next().cloned()),
             Some(own.key.clone())
         );
         w.update(cx, |_, window, cx| {

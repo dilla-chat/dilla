@@ -53,12 +53,13 @@ describe('the copy rules', () => {
     assert.strictEqual(en['devices.renameSuggestion'], '{browser} on {os}');
     assert.strictEqual(en['settings.error.other'], 'That did not work ({code}). Try again.');
     // BACKUPS-RECOVERY-04 adds devices.rootMismatch.
-    assert.strictEqual(en['devices.rootMismatch'], 'The recovery data stored for this account on {instance} is not this account’s. The recovery key will not work until the operator resets it.');
+    assert.strictEqual(en['devices.rootMismatch'], 'The recovery data stored for this account on {instance} is not this account’s. Your recovery key will not work until the people who run this host reset it. Keep the devices you have signed in.');
     // Flow 15 (change password) adds 23: settings.password.*.
     // Flow 06 (web-3) adds 19: settings.nav.voice, settings.voice.* (15), settings.notify.sounds and settings.sound.voice / .ring.
     // Honest labels (2026-12-24) drops the 29 keys nothing reads: eleven notify.*, three appearance.theme.* and fifteen settings.voice.* (the browser's noise suppression notes among them).
     // The small client wins (2026-12-25) drop settings.voice.outputUnsupported, a browser's output limit.
-    assert.strictEqual((Object.keys(en).filter(k => /^(settings|devices|notify|appearance)\./.test(k))).length, 133); // live bug T9 adds notify.voice.hint and notify.ring.hint; 2026-11-04 adds the five devices.platform.* (the own device's informational platform tag); wave B Task 5 adds devices.removed and devices.unnamed; fix round 2 adds devices.subOwn and devices.subOther; flow 17 adds settings.nav.profile, EOD E7 adds six devices.rename*, web3.12.1 devices.renameServerReads; Signal task 10 fix round 1 adds the twelve notify.* of the prototype's rows and drops settings.voice.automaticBeta; task 10b drops the nine strings of the record-and-play test and the input meter (Let's check is signalSettings.voice.*)
+    // Quiet failures (2026-12-29) adds settings.password.error.already, .noAnswer and .unsure, what became of a password (+3).
+    assert.strictEqual((Object.keys(en).filter(k => /^(settings|devices|notify|appearance)\./.test(k))).length, 136); // live bug T9 adds notify.voice.hint and notify.ring.hint; 2026-11-04 adds the five devices.platform.* (the own device's informational platform tag); wave B Task 5 adds devices.removed and devices.unnamed; fix round 2 adds devices.subOwn and devices.subOther; flow 17 adds settings.nav.profile, EOD E7 adds six devices.rename*, web3.12.1 devices.renameServerReads; Signal task 10 fix round 1 adds the twelve notify.* of the prototype's rows and drops settings.voice.automaticBeta; task 10b drops the nine strings of the record-and-play test and the input meter (Let's check is signalSettings.voice.*)
     assert.ok(!Object.keys(en).includes('devices.error.other'));
     assert.ok(!Object.keys(en).includes('devices.cap'));
   });
@@ -98,7 +99,10 @@ describe('the copy rules', () => {
     // Its final review adds shell.moderation.refusedClock, a removal this device refuses itself (+1).
     // The reader's rule for a removal a device cannot check adds shell.message.deletedUnverified, shell.log.feedRefused,
     // shell.log.feedInvalid and shell.banner.channelUnavailable (+4).
-    assert.strictEqual((Object.keys(en).filter(k => k.startsWith('shell.'))).length, 190);
+    // Quiet failures (2026-12-29) adds shell.send.textBack, .placeGone and .filesGone, the notices of a refused message (+3).
+    // Files that could not be cleaned (Claude Design 2026-12-29, B6) adds shell.tray.notCleaned and .notCleanedMany (+2).
+    // Waiting to be let back in (Claude Design 2026-12-29, A3) adds shell.composer.unavailable (+1).
+    assert.strictEqual((Object.keys(en).filter(k => k.startsWith('shell.'))).length, 196);
   });
   it('holds the conversation copy of L-COPY-03: chrome lower case, dialogs and refusals sentence case', () => {
     assert.strictEqual((Object.keys(en).filter(k => k.startsWith('shell.emoji.'))).length, 0);
@@ -121,6 +125,10 @@ describe('the copy rules', () => {
     assert.strictEqual(en['shell.drop.body'], 'Up to 10 files, 25 MB each.');
     assert.strictEqual(en['shell.tray.overLimitToast'], 'Files over 25 MB can’t be sent from a browser');
     assert.ok(!Object.keys(en).includes('shell.tray.tooLarge'));
+    assert.strictEqual(en['shell.tray.notCleaned'], 'Dilla could not take the place, camera and date out of this file. They may still be in it.');
+    assert.strictEqual(en['shell.tray.notCleanedMany'], 'Dilla could not take the place, camera and date out of {n} of these files: {names}. They may still be in them.');
+    assert.strictEqual(en['conversation.waitingRejoin.field'], 'You can write here again once this device is let back in.');
+    assert.strictEqual(en['startup.dataFolderMissing.where'], 'Your profile is kept in a folder that is not there right now:');
     assert.strictEqual(en['shell.pins.by'], 'pinned by {name}');
   });
 

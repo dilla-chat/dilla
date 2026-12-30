@@ -40,6 +40,8 @@ pub fn through_of(ms: PageInfo, hs: PageInfo, carry: Option<u64>) -> u64 {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LiveRow {
     pub seq: u64,
+    /// The epoch the group is at with this row: the row's own, or the next one after a commit.
+    pub epoch: u64,
     pub handshakes: Vec<u8>,
     pub messages: Vec<u8>,
 }
@@ -60,14 +62,15 @@ pub fn live_row(f: &Frame) -> Result<LiveRow, DecodeError> {
             return Err(DecodeError("a handshake has 5 elements"));
         }
         let seq = uint(&p[0])?;
-        uint(&p[1])?;
-        uint(&p[2])?;
+        // The kinds: 0 a proposal, 1 a commit, 2 an external commit.
+        let epoch = uint(&p[1])?.saturating_add(u64::from(matches!(uint(&p[2])?, 1 | 2)));
         if !matches!(p[3], Value::Null) {
             uint(&p[3])?;
         }
         p[4].as_bytes().ok_or(DecodeError("handshake message"))?;
         return Ok(LiveRow {
             seq,
+            epoch,
             handshakes: Value::Array(vec![Value::Array(p.clone())]).encode(),
             messages: empty(),
         });
@@ -79,7 +82,7 @@ pub fn live_row(f: &Frame) -> Result<LiveRow, DecodeError> {
         return Err(DecodeError("message.ct has 6 or 7 elements"));
     }
     let seq = uint(&p[0])?;
-    uint(&p[1])?;
+    let epoch = uint(&p[1])?;
     if p[2].as_bytes().is_none_or(|b| b.len() != 16)
         || p[3].as_bytes().is_none()
         || p[4].as_bytes().is_none_or(|b| b.len() != 32)
@@ -107,6 +110,7 @@ pub fn live_row(f: &Frame) -> Result<LiveRow, DecodeError> {
     }
     Ok(LiveRow {
         seq,
+        epoch,
         handshakes: empty(),
         messages: Value::Array(vec![Value::Array(row)]).encode(),
     })
@@ -427,7 +431,7 @@ mod tests {
             Value::Uint(1_700_000_000),
         ];
         let row = live_row(&frame(Op::MESSAGE_CT, base.clone())).unwrap();
-        assert_eq!(row.seq, 5);
+        assert_eq!((row.seq, row.epoch), (5, 2));
         assert_eq!(row.handshakes, Value::Array(vec![]).encode());
         let want = Value::Array(vec![Value::Array(vec![
             Value::Uint(5),
@@ -476,7 +480,11 @@ mod tests {
             Value::Bytes(vec![7; 10]),
         ];
         let row = live_row(&frame(Op::HANDSHAKE, payload.clone())).unwrap();
-        assert_eq!(row.seq, 8);
+        assert_eq!((row.seq, row.epoch), (8, 4), "past its commit");
+        let mut proposal = payload.clone();
+        proposal[2] = Value::Uint(0);
+        let proposal = live_row(&frame(Op::HANDSHAKE, proposal)).unwrap();
+        assert_eq!(proposal.epoch, 3);
         assert_eq!(row.messages, Value::Array(vec![]).encode());
         assert_eq!(
             row.handshakes,

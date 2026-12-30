@@ -10,7 +10,7 @@ pub mod mic_test;
 pub mod seasonal;
 pub mod section;
 pub mod sounds;
-#[cfg(any(test, feature = "automation"))]
+#[cfg(any(test, feature = "test-hooks"))]
 pub mod testing;
 
 use std::sync::{Arc, Mutex};

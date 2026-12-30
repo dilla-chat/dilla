@@ -340,6 +340,8 @@ pub struct Body {
     making: bool,
     invite_message: Option<(SharedString, bool)>,
     invite_load_error: Option<SharedString>,
+    /// The code of the GIF settings' read that failed.
+    gif_load_error: Option<String>,
     busy_invite: Option<InviteId>,
     host: String,
     requested: Vec<ServerSection>,
@@ -589,6 +591,7 @@ impl Body {
             making: false,
             invite_message: None,
             invite_load_error: None,
+            gif_load_error: None,
             busy_invite: None,
             host,
             requested: Vec::new(),
@@ -775,17 +778,24 @@ impl Body {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let community = self.community;
+        // Emoji & GIFs (the settings redesign): the GIFs part's read, as the GIFs section's was.
+        if section == ServerSection::Emoji
+            && let Some(admin) = self.admin()
+        {
+            self.gif_load_error = None;
+            cx.notify();
+            let read = admin.load_gifs(community);
+            return self.run_answer(read, window, cx, |this, result, _, cx| {
+                this.gif_load_error = result.err().map(|e| e.code);
+                cx.notify();
+            });
+        }
         let Some(client) = self.client.clone() else {
             return;
         };
         let admin = client.server_admin();
-        let community = self.community;
         match section {
-            // Emoji & GIFs (the settings redesign): the GIFs part's read, as the GIFs section's was.
-            ServerSection::Emoji => {
-                let reply = admin.load_gifs(community);
-                self.run(reply, window, cx, |_, _, _, cx| cx.notify());
-            }
             ServerSection::Invites => {
                 self.invite_load_error = None;
                 let reply = admin.load_invites(community, self.clock.now());

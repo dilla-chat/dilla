@@ -16,6 +16,7 @@
 //! validates against.
 
 mod binding;
+mod context;
 mod policy;
 
 #[cfg(any(not(target_arch = "wasm32"), target_os = "unknown"))]
@@ -33,6 +34,8 @@ pub use binding::{
     DILLA_BINDING, DILLA_BINDING_ID, DillaBinding, GroupKind, external_senders,
     instance_credential, instance_credential_identity, instance_sender_index,
 };
+pub(crate) use context::context_extensions;
+pub use context::{CIPHERSUITE, leaf_capabilities};
 pub use policy::{
     CALL_SWEEP, PAST_EPOCHS_CALL, PAST_EPOCHS_TEXT, TEXT_SWEEP, past_epoch_policy,
     past_epoch_sweep, validate_staged_commit,
@@ -44,9 +47,9 @@ pub(crate) use policy::{
 
 #[cfg(any(not(target_arch = "wasm32"), target_os = "unknown"))]
 pub use config::{
-    CIPHERSUITE, INACTIVITY_REMOVE_DAYS, KEY_PACKAGE_LIFETIME_DAYS, MAX_ADDS_PER_COMMIT,
-    PADDING_SIZE, build_key_package, build_key_package_with_expiry, create_config,
-    group_context_extensions, join_config, leaf_capabilities, rotate_external_senders_extensions,
+    INACTIVITY_REMOVE_DAYS, KEY_PACKAGE_LIFETIME_DAYS, MAX_ADDS_PER_COMMIT, PADDING_SIZE,
+    build_key_package, build_key_package_with_expiry, create_config, group_context_extensions,
+    join_config, rotate_external_senders_extensions,
 };
 // Test-only (feature `testkit`): long-lived leaves for the committed MLS fixtures. See
 // `config::FIXTURE_LIFETIME_SECS`.
@@ -66,7 +69,7 @@ pub use group::{
 #[cfg(any(not(target_arch = "wasm32"), target_os = "unknown"))]
 pub use provider::DillaProvider;
 #[cfg(any(not(target_arch = "wasm32"), target_os = "unknown"))]
-pub use storage::{ConnHandle, DillaStorage};
+pub use storage::{ConnHandle, DillaStorage, empty_log, empty_log_waiting};
 #[cfg(any(not(target_arch = "wasm32"), target_os = "unknown"))]
 pub use tx::{TxError, UnitScope};
 

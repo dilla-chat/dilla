@@ -116,6 +116,30 @@ func (q *Queries) DeleteSessionsByUser(ctx context.Context, arg DeleteSessionsBy
 	return result.RowsAffected()
 }
 
+const deviceHasSession = `-- name: DeviceHasSession :one
+SELECT EXISTS (SELECT 1 FROM sessions WHERE device_id = $1 AND scope = $2 AND expires > $3 AND idle_expires > $4)
+`
+
+type DeviceHasSessionParams struct {
+	DeviceID    id.ID
+	Scope       int64
+	Expires     int64
+	IdleExpires int64
+}
+
+// Whether the device holds a session of the scope that is still good.
+func (q *Queries) DeviceHasSession(ctx context.Context, arg DeviceHasSessionParams) (bool, error) {
+	row := q.db.QueryRowContext(ctx, deviceHasSession,
+		arg.DeviceID,
+		arg.Scope,
+		arg.Expires,
+		arg.IdleExpires,
+	)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const getSessionByHash = `-- name: GetSessionByHash :one
 SELECT s.token_hash, s.device_id, s.user_id, s.scope, s.tier, s.created, s.expires, s.idle_expires, s.e2ee_version, s.media_version, s.wire_version, u.factor_owed FROM sessions s JOIN users u ON u.id = s.user_id
 WHERE s.token_hash = $1 AND s.expires > $2 AND s.idle_expires > $3

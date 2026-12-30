@@ -535,3 +535,68 @@ async fn a_locked_channel_backlog_shows_after_restart_when_its_feed_failed() {
     let b = start(&pb).await;
     backlog_shows(&b, pa.user_id, channels, &want).await;
 }
+
+/// b misses a's first message, and the read that the second one asks for fails once. The channel is quiet from there on;
+/// both messages are shown all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_gap_in_a_quiet_channel_is_closed_after_a_failed_read() {
+    use dilla_client::client::read_faults;
+    let (_host, pa, pb, c) = two_people("gap-channel").await;
+    let a = start(&pa).await;
+    let b = start(&pb).await;
+    let channel = general(&a, c).await;
+    general(&b, c).await;
+    both_in(&a, &b, channel).await;
+    let group = read_faults::group_of(&b, channel).await.expect("b's group");
+    // Let the join's own reads end: the one that fails below is the gap's.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    read_faults::lose_next_frame(pb.device_id, group);
+    read_faults::fail_next_catch_up(pb.device_id, group, 1);
+    let want = ["lost on its way", "with a gap before it"];
+    for text in want {
+        a.send_text(channel, text.into())
+            .await
+            .unwrap()
+            .expect("queued");
+    }
+    wait_for(&b, Duration::from_secs(20), "both messages", |s| {
+        bodies_from(s, channel, pa.user_id) == want
+    })
+    .await;
+}
+
+/// The start (plan 2026-12-29, step 3a): a device that comes back reads everybody's device lists again, but not before the
+/// page a person opened is shown, which it does at once then and not only when the longest wait is over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_start_shows_the_open_page_before_it_reads_the_lists() {
+    use dilla_client::sync::trust::faults::fail_device_list_reads;
+    let (_host, alice, bob, c) = two_people("page-first").await;
+    let (a, b) = (start(&alice).await, start(&bob).await);
+    let channel = general(&a, c).await;
+    both_in(&a, &b, channel).await;
+    a.send_text(channel, "comet".into())
+        .await
+        .unwrap()
+        .expect("queued");
+    let read = |s: &AppState| bodies_from(s, channel, alice.user_id) == ["comet"];
+    wait_for(&b, Duration::from_secs(30), "bob reads it", read).await;
+    tokio::task::spawn_blocking(move || b.stop()).await.unwrap();
+
+    let lists = fail_device_list_reads(bob.device_id, alice.user_id);
+    lists.hold_trust_reads();
+    let b = start(&bob).await;
+    let ready = |s: &AppState| s.connection.readies > 0;
+    wait_for(&b, Duration::from_secs(30), "the ready", ready).await;
+    let at = Instant::now();
+    assert!(
+        !lists.trust_read_waiting(Duration::from_millis(1500)).await,
+        "no page is open yet"
+    );
+    b.open_page(channel);
+    assert!(lists.trust_read_waiting(Duration::from_secs(30)).await);
+    let took = at.elapsed();
+    assert!(took < Duration::from_secs(4), "with the page: {took:?}");
+    assert!(read(&b.state().borrow()), "the page came first");
+}

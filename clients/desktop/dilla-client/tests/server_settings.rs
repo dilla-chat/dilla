@@ -1345,7 +1345,7 @@ mod releases {
     async fn a_second_device_sees_the_releases_channel_as_a_bot_channel() {
         let tag = "releases-botch2";
         let (host, a, c, mut alice, _bob) = owner_person(tag).await;
-        let (a2, root) = dilla_client::testing::host::second_device(&host, &mut alice, tag).await;
+        let a2 = dilla_client::testing::host::second_device(&host, &mut alice, tag).await;
         // The second device's own read at ready, before the turn-on: what it holds is the old list.
         wait_for(&a2, Duration::from_secs(30), "the Bot channels read", |s| {
             s.bot
@@ -1372,6 +1372,5 @@ mod releases {
         })
         .await;
         a2.stop();
-        let _ = std::fs::remove_dir_all(root);
     }
 }

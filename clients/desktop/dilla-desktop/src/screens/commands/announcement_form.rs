@@ -166,7 +166,7 @@ pub fn occurrence(date: &str, hour: u8, minute: u8, zone: &str) -> Option<jiff::
     let zoned = jiff::tz::db()
         .get(zone)
         .ok()?
-        .to_ambiguous_zoned(local)
+        .to_ambiguous_zoned_datetime(local)
         .compatible()
         .ok()?;
     // A minute skipped over is moved to the other side of the gap: it did not happen.
@@ -303,8 +303,8 @@ pub fn opening(
     let (zone_name, zone) = device_zone(clock);
     let now = jiff::Timestamp::from_second(i64::try_from(clock.now()).unwrap_or(0))
         .unwrap_or(jiff::Timestamp::UNIX_EPOCH);
-    let soon = (now + jiff::SignedDuration::from_secs(60)).to_zoned(zone.clone());
-    let today = now.to_zoned(zone);
+    let soon = (now + jiff::SignedDuration::from_secs(60)).to_zoned_datetime(zone.clone());
+    let today = now.to_zoned_datetime(zone);
     let default_date = format!("{:04}-{:02}-{:02}", soon.year(), soon.month(), soon.day());
     Opening {
         channel: existing

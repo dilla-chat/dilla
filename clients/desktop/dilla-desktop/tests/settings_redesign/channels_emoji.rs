@@ -517,6 +517,41 @@ fn gifs_unread_show_a_skeleton(cx: &mut TestAppContext) {
     assert!(!tree.has("Button", t("settingsRedesign.emojiGifs.replace")));
 }
 
+/// GIF settings that could not be read say so instead of loading for ever; Try again reads them again.
+#[gpui::test]
+fn gif_settings_that_cannot_be_read_say_so(cx: &mut TestAppContext) {
+    let (view, vcx, test, state) = open(cx, "gifs", ServerSection::Emoji, |s| {
+        s.server_admin.gifs.clear();
+    });
+    let failed = t("settingsRedesign.state.couldNotLoad.gifs");
+    let loading = t("settingsRedesign.state.loading.gifs");
+    let body = body_of(&view, vcx);
+    test.fail.set(true);
+    vcx.update(|window, cx| body.update(cx, |b, cx| b.load_for(ServerSection::Emoji, window, cx)));
+    redraw(vcx);
+    assert!(says(&tree_now(vcx), failed));
+    assert!(!described(vcx, loading), "no skeleton beside it");
+    test.fail.set(false);
+    click_node(vcx, "Button", t("settingsRedesign.state.retry"));
+    redraw(vcx);
+    assert_eq!(
+        *test.calls.borrow(),
+        vec![AdminCall::ReadGifs, AdminCall::ReadGifs]
+    );
+    assert!(!says(&tree_now(vcx), failed));
+    let mut read = (*state).clone();
+    with_key(&mut read);
+    view.update(vcx, |v, cx| v.set_state(Arc::new(read), cx));
+    redraw(vcx);
+    let replace = t("settingsRedesign.emojiGifs.replace");
+    assert!(tree_now(vcx).has("Button", replace));
+    // A later read that fails takes nothing away.
+    test.fail.set(true);
+    vcx.update(|window, cx| body.update(cx, |b, cx| b.load_for(ServerSection::Emoji, window, cx)));
+    redraw(vcx);
+    assert!(tree_now(vcx).has("Button", replace));
+}
+
 /// Rating saves at once and its row says Saved.
 #[gpui::test]
 fn rating_saves_at_once_with_saved(cx: &mut TestAppContext) {

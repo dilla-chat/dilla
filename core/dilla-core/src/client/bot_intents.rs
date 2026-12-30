@@ -313,6 +313,21 @@ pub(super) fn discard_pending_for_forgotten_group(
     Ok(())
 }
 
+/// Drops the posts that wait in a text group the Bot is no longer in: the server answers nobody about them, so their text
+/// would stay. In a Bot's store only; a person's device keeps what its owner wrote.
+pub(super) fn drop_left_posts(
+    c: &rusqlite::Connection,
+    group_id: &[u8; 16],
+) -> Result<(), StorageError> {
+    if bot_identity::is_bot_store(c)? {
+        c.execute(
+            "DELETE FROM app_outbox WHERE group_id=?1 AND EXISTS(SELECT 1 FROM app_groups WHERE group_id=?1 AND kind=?2)",
+            params![group_id.as_slice(), super::groups::row_kind(GroupKind::Text)],
+        )?;
+    }
+    Ok(())
+}
+
 fn intent_kind(
     core: &ClientCore,
     operation_id: &[u8; 16],

@@ -61,7 +61,7 @@ jobs:
   # unless skip is 'true', also when the check itself failed: a broken check never turns into a skip.
   check-tree:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       actions: read
       contents: read
@@ -174,11 +174,11 @@ jobs:
           done
           sudo rm -rf "$HOME/Library/Android" /usr/local/share/dotnet "$HOME/.dotnet" "$HOME/Library/Developer/CoreSimulator/Caches"
           df -h /
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: .nvmrc
       # dilla-client's real-server tests start dilla-testhost (Go) on the WASI core, so every OS builds both below.
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
@@ -285,6 +285,11 @@ jobs:
       - name: The audio callbacks' CPU figures (Linux)
         if: runner.os == 'Linux' && !cancelled()
         run: cargo test $GPUI_CRATES --lib --test audio --locked -- --show-output cpu_budget a_stalled_consumer || echo "::warning title=Audio callbacks::the repeat that prints the figures failed; the cargo test step before this one decides"
+      # macOS's temp folder has a link in its path, and a store is never opened through one: a test that forgets it is red
+      # here too (testing::scratch has the folder to take). The package list keeps the features, so nothing is built again.
+      - name: The lib tests with a link in the temp folder's path (Linux)
+        if: runner.os == 'Linux' && !cancelled()
+        run: ln -s "$RUNNER_TEMP" "$HOME/linked-tmp" && TMPDIR="$HOME/linked-tmp" cargo test $GPUI_CRATES --lib --locked
       # The vendored GPUI's Linux notification test claims org.freedesktop.Notifications on a session bus, so it runs on a
       # private one (DILLA_PRIVATE_BUS=1 is only safe under dbus-run-session; without it the test skips itself).
       - name: Linux notifications close and replace by tag (private session bus)
@@ -405,10 +410,10 @@ jobs:
           df -h /
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
           df -h /
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: .nvmrc
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
@@ -558,6 +563,15 @@ jobs:
           cargo test -p dilla-client --test avatars --locked -- --ignored
           cargo test -p dilla-client --test structure_retry --locked -- --ignored
           cargo test -p dilla-client --test emoji --locked -- --ignored
+      # dilla-core's one slow test: 4,097 real leaves, which takes minutes. Named, because the other ignored tests of this
+      # crate write fixtures. cargo exits 0 when a name matches no test, so it must report one test passed.
+      - name: Run the large-account test of the core (Linux)
+        if: matrix.shard == 'client' && env.TIER != 'pr' && !cancelled()
+        timeout-minutes: 25
+        shell: bash
+        run: |
+          cargo test -p dilla-core --test client_trust --locked -- --ignored --exact every_leaf_of_a_large_account_is_listed | tee "$RUNNER_TEMP/large-account.txt"
+          grep -q '^test result: ok\. 1 passed; 0 failed;' "$RUNNER_TEMP/large-account.txt" || { echo "::error::the named test did not run: was it renamed or moved?"; exit 1; }
       - name: Run the ignored tests (Linux, Bot)
         if: matrix.shard == 'bot' && !cancelled()
         shell: bash
@@ -644,7 +658,7 @@ jobs:
           done
           sudo rm -rf "$HOME/Library/Android" /usr/local/share/dotnet "$HOME/.dotnet" "$HOME/Library/Developer/CoreSimulator/Caches"
           df -h /
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: .nvmrc
       - run: rustup show active-toolchain
@@ -773,7 +787,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: .nvmrc
       - run: node --test scripts/desktop-gpui-package-win.test.mjs
@@ -938,7 +952,8 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: jq -es 'length == 1 and (.[0] | type == "object" and all(.[]; .result == "success" or .result == "skipped") and any(.[]; .result == "success"))' <<<"$NEEDS"
       - run: echo ok
-  # A red nightly opens the one tracking issue (a second comments on it), a green one closes it; the release gate refuses while it is open.
+  # A red nightly opens the one tracking issue (a second comments on it), but not while a starved one is re-run; a green
+  # one closes it; the release gate refuses while it is open.
   # It runs only in the nightly tier (the job `if` cannot read `env`, so it repeats TIER's schedule/dispatch test) and after every other job.
   # It reads the needs as desktop-gpui-ok does: the whole context, in one quoted argument, so no shell splits the results
   # and an empty one reaches conclusionOf (a list of words lost it, and the run counted as green).
@@ -946,15 +961,19 @@ jobs:
     needs: [check-tree, same-tree, changes, gpui, gpui-linux, gpui-mac-package, gpui-win-package, desktop-gpui-ok]
     if: "!cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.tier == 'nightly'))"
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    # issues: write is this job's only grant; contents: read is the workflow's own, which the checkout needs.
+    timeout-minutes: 10
+    # issues: write is this job's only write; contents: read is the workflow's own, which the checkout needs, and actions:
+    # read shows it the run's jobs, to tell a nightly that only starved (ci-rerun-starved re-runs it) from a failed one.
     permissions:
+      actions: read
       contents: read
       issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          sparse-checkout: scripts/ci-nightly-issue.mjs
+          sparse-checkout: |
+            scripts/ci-nightly-issue.mjs
+            scripts/ci-rerun-starved.mjs
           sparse-checkout-cone-mode: false
       - name: Open, update or close the tracking issue
         env:

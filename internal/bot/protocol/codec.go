@@ -1055,8 +1055,8 @@ const (
 	HelperKeyPackagesUploaded
 	HelperShutdown
 	HelperGroupTransfer
-	HelperIngestRemovals
-	HelperRefreshRemovalActorHistory
+	_ // 17 and 18 were the removal feed's; their numbers are not given out again.
+	_
 	HelperCallJoinCheck
 	HelperCallGroupForget
 	// Sealed Bot commands (Bot v2 task 8).

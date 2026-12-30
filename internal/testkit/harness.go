@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"testing"
 	"time"
 
@@ -52,6 +53,8 @@ type Options struct {
 	// ProductionACL runs the instance with the seams production wires (dilladtest.HostOptions):
 	// the scenario builds community structure and its kicks and revocations go through /v1.
 	ProductionACL bool
+	// MarkRevoked is dilladtest.HostOptions.MarkRevoked.
+	MarkRevoked func(ctx context.Context, h *dilladtest.Host, device id.ID) error
 	// SFU starts the harness call service for native voice signal fixtures.
 	SFU bool
 }
@@ -89,12 +92,18 @@ func Start(tb testing.TB, o Options) *Harness {
 			"and copy it there (CI downloads the rust-wasi job's artifact): %v", core, err)
 	}
 
+	cache, err := wasmCache()
+	if err != nil {
+		tb.Fatalf("create the shared cache of the wasi core: %v", err)
+	}
 	host, err := dilladtest.NewHost(context.Background(), dilladtest.HostOptions{
 		DataDir:       o.DataDir,
+		WasmCacheDir:  cache,
 		CorePath:      core,
 		Clock:         o.Clock,
 		LogLevel:      o.LogLevel,
 		ProductionACL: o.ProductionACL,
+		MarkRevoked:   o.MarkRevoked,
 		SFU:           o.SFU,
 		// Free ports, never the 7880/7882 default: parallel shards and jobs each start their own SFU.
 		// The host leases them and holds them until the SFU stops, so no other test takes one.
@@ -116,6 +125,20 @@ func Start(tb testing.TB, o Options) *Harness {
 		}
 	}
 	return h
+}
+
+// wasmCache is the directory in which every host of this process keeps the compiled wasi core, so that the first one
+// compiles it and the others read it. Main removes it.
+var wasmCache = sync.OnceValues(func() (string, error) { return os.MkdirTemp("", "testkit-wasm-cache-") })
+
+// Main runs a package's tests and then removes what its harnesses shared. A package that calls Start calls it from
+// its TestMain.
+func Main(m *testing.M) {
+	code := m.Run()
+	if dir, err := wasmCache(); err == nil {
+		_ = os.RemoveAll(dir)
+	}
+	os.Exit(code)
 }
 
 // RequiredEnv names the variable that, when set to anything, makes a missing or unusable dilla-testkit a failure rather

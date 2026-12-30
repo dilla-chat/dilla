@@ -6,6 +6,7 @@
 
 pub mod copy;
 pub mod keys;
+pub mod missing;
 pub mod model;
 pub mod view;
 

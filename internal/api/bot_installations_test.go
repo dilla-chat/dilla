@@ -760,7 +760,7 @@ func TestBotChannelSyncWaitsForKeyPackagesAndStaysBoundToItsInstallation(t *test
 		t.Fatalf("Adds before KeyPackages = %+v, want none", got)
 	}
 	ref := id.New()
-	if err := deps.Repo.PutKeyPackages(ctx, deviceID, []store.KeyPackageRow{{DeviceID: deviceID, KPRef: ref[:], Blob: []byte{1}, Expires: now + 3600, Created: now}}); err != nil {
+	if err := deps.Repo.PutKeyPackages(ctx, deviceID, []store.KeyPackageRow{{DeviceID: deviceID, KPRef: ref[:], Blob: []byte{1}, Expires: now + 30*86_400, Created: now}}); err != nil {
 		t.Fatal(err)
 	}
 	resolved, err := api.NewResolver(deps.Repo).Resolve(ctx, botID, store.ChannelRow{ID: channelA, CommunityID: &cidA, Kind: api.ChannelText, Mode: api.ModeE2EE})

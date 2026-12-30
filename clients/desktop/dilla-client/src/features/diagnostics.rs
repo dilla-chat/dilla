@@ -58,6 +58,7 @@ pub(crate) fn client_error_code(error: &crate::ClientError) -> &str {
         E::Store(_) => "E_STORE",
         E::NoIdentity => "E_NO_IDENTITY",
         E::Revoked => "E_REVOKED",
+        E::ServerRestored => "E_SERVER_RESTORED",
         E::FactorRequired => "E_FACTOR_REQUIRED",
         E::Network(_) => "E_NETWORK",
         E::Sync(code) => stable_code(code),

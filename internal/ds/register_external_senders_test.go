@@ -288,3 +288,33 @@ func TestAHealsReplayedTailRefusesACommitThatChangesTheGroupContextExtensions(t 
 		})
 	}
 }
+
+// A group is taken only with the suite and the context extensions that every client writes, at
+// registration and from a heal's own tree.
+func TestAGroupHasTheContextThatClientsWrite(t *testing.T) {
+	onEachEngine(t, func(t *testing.T, h *dsHarness) {
+		ctx := context.Background()
+		s := h.honestRegistrant(t)
+		names := []string{"context-extra-extension", "context-requires-more", "context-requires-nothing",
+			"context-other-order", "context-other-suite"}
+		for _, name := range names {
+			_, err := h.ds.Register(ctx, registration(t, name, s))
+			if code := dsErrCode(err); code != "E_BINDING_INVALID" {
+				t.Errorf("%s = %v, want E_BINDING_INVALID", name, err)
+			}
+			if _, err := h.repo.GetGroup(ctx, registrationFixture(t).groups[name].groupID); !errors.Is(err, store.ErrNotFound) {
+				t.Errorf("%s left a group row (%v)", name, err)
+			}
+		}
+		if _, err := h.ds.Register(ctx, registration(t, "one-leaf-0", s)); err != nil {
+			t.Fatalf("an honest group: %v", err)
+		}
+		for _, name := range names[:2] {
+			g := h.seededGroup(t, name, s)
+			tree, groupInfo := h.restoreWithoutBlob(t, g)
+			if _, err := h.ds.Heal(ctx, s, g.id, ds.HealRequest{GroupInfo: groupInfo, RatchetTree: tree}); !hasRule(err, "reseed") {
+				t.Errorf("a reseed of %s = %v, want E_COMMIT_INVALID/reseed", name, err)
+			}
+		}
+	})
+}

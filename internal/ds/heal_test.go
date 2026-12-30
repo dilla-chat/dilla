@@ -331,6 +331,7 @@ func TestAHealAfterTheWindowIsRefused(t *testing.T) {
 func TestAHealWhoseTailAddsAnIneligibleDeviceIsRefused(t *testing.T) {
 	h := newDSHarness(t)
 	g := h.group(t)
+	h.membersMayAdd(g.id, &g.session)
 	if err := h.ds.OnRestore(context.Background(), h.generation(t)+1); err != nil {
 		t.Fatalf("OnRestore: %v", err)
 	}
@@ -363,9 +364,10 @@ func TestAHealWhoseTailAddsAnIneligibleDeviceIsRefused(t *testing.T) {
 // when every leaf passes the Add clause (hardening G2b).
 func TestAReseedingHealSkipsTheTailTheTreeAlreadyHolds(t *testing.T) {
 	h := newDSHarness(t)
-	g := h.enrolledGroup(t)
+	g := h.enrolledGroupAfterACommit(t)
 	tree := h.currentTree(t, g)
 	groupInfo := h.groupInfoAt(t, g, g.Epoch())
+	logged := h.handshakeCount(t, g.id)
 	if err := h.ds.OnRestore(context.Background(), h.generation(t)+1); err != nil {
 		t.Fatalf("OnRestore: %v", err)
 	}
@@ -374,7 +376,7 @@ func TestAReseedingHealSkipsTheTailTheTreeAlreadyHolds(t *testing.T) {
 	leaf := uint32(0)
 	tail := append([]ds.HealTailItem{{
 		// An earlier epoch's commit: the reseeded tree already includes it.
-		Seq: 1, Epoch: g.Epoch() - 1, Kind: 1, Sender: &leaf, Blob: fixtureFile(t, "commits/09.mls"),
+		Seq: 1, Epoch: g.Epoch() - 1, Kind: 1, Sender: &leaf, Blob: g.own.pastCommit,
 	}}, h.proposalTail(t, g, 1)...)
 	out, err := h.ds.Heal(context.Background(), g.session, g.id, ds.HealRequest{
 		GroupInfo: groupInfo, Tail: tail, RatchetTree: tree,
@@ -385,7 +387,7 @@ func TestAReseedingHealSkipsTheTailTheTreeAlreadyHolds(t *testing.T) {
 	if out.Epoch != g.Epoch() {
 		t.Errorf("healed to epoch %d, want %d", out.Epoch, g.Epoch())
 	}
-	rows := h.handshakes(t, g.id)
+	rows := h.handshakes(t, g.id)[logged:]
 	if len(rows) != 1 || rows[0].Kind != 0 {
 		t.Fatalf("%d handshake rows appended, want only the 1 proposal the tree did not hold", len(rows))
 	}
@@ -674,8 +676,8 @@ func TestAHealThatMovesTheEpochDropsWhatNoLongerApplies(t *testing.T) {
 }
 
 // R-2 of the DS re-review: a fork-quarantine Remove the heal's carry fails to re-issue is dropped
-// with the restored epoch's rows — and the next reconcile pass proposes it again at the healed
-// epoch, bound to the quarantined device, so the device is still removed.
+// with the restored epoch's rows, and the heal's own look at its leaves proposes it again at the
+// healed epoch, bound to the quarantined device, so the device is still removed.
 func TestAQuarantineRemoveTheHealFailsToCarryIsProposedAgain(t *testing.T) {
 	h := newDSHarness(t)
 	ctx := context.Background()
@@ -691,17 +693,10 @@ func TestAQuarantineRemoveTheHealFailsToCarryIsProposedAgain(t *testing.T) {
 	h.failNextTx("ReissueProposal") // the carry's re-issue, which the heal's own transaction never calls
 	h.healAcrossOneEpoch(t, g)
 	h.failNextTx("")
-	if rows := h.proposalsAt(t, g.id, g.Epoch()+1, true); len(rows) != 0 {
-		t.Fatalf("rows at the healed epoch %+v, want none: the carry was meant to fail", rows)
-	}
-
-	if _, err := ds.ReconcileLeavesForTest(h.ds, ctx); err != nil {
-		t.Fatalf("reconcile: %v", err)
-	}
 	rows := h.proposalsAt(t, g.id, g.Epoch()+1, false)
 	if len(rows) != 1 || rows[0].Origin != 0 || rows[0].TargetLeaf == nil || *rows[0].TargetLeaf != 1 ||
 		rows[0].TargetDevice == nil || *rows[0].TargetDevice != target.DeviceID {
-		t.Fatalf("rows at the healed epoch after the reconcile: %+v, want the quarantined device's Remove", rows)
+		t.Fatalf("rows at the healed epoch: %+v, want the quarantined device's Remove", rows)
 	}
 }
 
@@ -843,6 +838,15 @@ func (h *dsHarness) liveCallGroup(t *testing.T) id.ID {
 // `commits/09.mls` merges to. Any other epoch is a test asking for material that does not exist.
 func (h *dsHarness) groupInfoAt(t *testing.T, g *dsMessageGroup, epoch uint64) []byte {
 	t.Helper()
+	if g.own != nil {
+		switch {
+		case epoch == g.Epoch():
+			return g.own.groupInfo
+		case epoch == g.Epoch()+1 && g.own.nextGroupInfo != nil:
+			return g.own.nextGroupInfo
+		}
+		t.Fatalf("the group at epoch %d has no GroupInfo of epoch %d", g.Epoch(), epoch)
+	}
 	switch epoch {
 	case g.Epoch():
 		return dsFixture(t).groupInfo
@@ -856,8 +860,11 @@ func (h *dsHarness) groupInfoAt(t *testing.T, g *dsMessageGroup, epoch uint64) [
 
 // currentTree is the ratchet tree of the group's current epoch, as a healing member would upload
 // it when the instance holds no blob of its own.
-func (h *dsHarness) currentTree(t *testing.T, _ *dsMessageGroup) []byte {
+func (h *dsHarness) currentTree(t *testing.T, g *dsMessageGroup) []byte {
 	t.Helper()
+	if g.own != nil {
+		return g.own.tree
+	}
 	return dsFixture(t).ratchetTree
 }
 
@@ -881,16 +888,34 @@ func (h *dsHarness) commitTail(t *testing.T, g *dsMessageGroup, from uint64) []d
 	}}
 }
 
-// proposalTail is a tail that only queues: the fixture's one proposal, the instance's external
-// Remove of leaf 0, numbered from the seq the caller is behind at.
+// proposalTail is a tail that only queues: the instance's external Remove of leaf 0 (the fixture's, or
+// one made for a group of its own), numbered from the seq the caller is behind at.
 func (h *dsHarness) proposalTail(t *testing.T, g *dsMessageGroup, from uint64) []ds.HealTailItem {
 	t.Helper()
 	return []ds.HealTailItem{{
 		Seq:   from + 1,
 		Epoch: g.Epoch(),
 		Kind:  0, // proposal
-		Blob:  fixtureFile(t, "remove_leaf0.mls"),
+		Blob:  h.removeOfLeafZero(t, g),
 	}}
+}
+
+func (h *dsHarness) removeOfLeafZero(t *testing.T, g *dsMessageGroup) []byte {
+	t.Helper()
+	if g.own == nil {
+		return fixtureFile(t, "remove_leaf0.mls")
+	}
+	inst, err := h.wasm.Acquire(context.Background())
+	if err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	defer inst.Release()
+	key := testInstanceKeys(t).ExternalSenderPriv
+	blob, err := inst.ExternalProposeRemove(context.Background(), g.id[:], g.Epoch(), 0, key[:])
+	if err != nil {
+		t.Fatalf("ExternalProposeRemove: %v", err)
+	}
+	return blob
 }
 
 // appendLoggedHandshake writes one tail item into the log the way the live path would have before

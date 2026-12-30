@@ -47,6 +47,14 @@ pub enum ButtonSize {
     SettingsRow,
 }
 
+/// How wide a [`ButtonSize::SettingsRow`] button with `label` alone is drawn: for a caller that wraps text beside it.
+pub(crate) fn settings_row_width(label: &str) -> f32 {
+    let border = 2.0;
+    crate::text::text_advance(label, f32::from(crate::tokens::text::BTN))
+        + 2.0 * f32::from(crate::tokens::settings::BUTTON_PAD_X)
+        + border
+}
+
 /// The colours of one state, resolved from the variant.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Palette {

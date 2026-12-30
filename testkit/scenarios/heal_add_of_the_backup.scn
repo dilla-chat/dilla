@@ -1,0 +1,24 @@
+# protocol/02 invariant 11: the backup holds carol's Add and the members' tail the commit that applied it.
+# carol has lost her place by the time of the heal (mark_revoked, one way for each run of the Go test). The
+# heal takes the history as it was, and carol's Remove holds the group until it is committed.
+instance dilla
+client alice
+client bob
+client carol
+channel c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7 visibility=private mode=e2ee community=c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8 members=alice,bob
+group chat kind=text target=c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7 community=c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8 creator=alice
+join bob chat via=welcome
+channel c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7 community=c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8 members=carol
+admit chat carol
+snapshot before
+sync alice
+commit alice
+sync alice
+sync bob
+restore_snapshot before
+mark_revoked carol
+heal alice chat
+expect_425 send alice chat while carol holds a leaf
+commit alice
+send alice chat after carol
+expect_decrypts bob chat after carol

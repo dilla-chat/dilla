@@ -11,6 +11,7 @@ fn spot(key: u64, x: f32, w: f32, outline: Outline) -> Spot {
         outline,
         role: Role::Other,
         layer: 0,
+        opacity: 1.0,
     }
 }
 
@@ -282,4 +283,31 @@ fn held_ledges_keep_what_lies_on_them() {
     spots.pop();
     lying.sync(&spots, MAX_PIECES, false, &mut out, &mut rng);
     assert_eq!(out.len(), two);
+}
+
+/// Review focus 5: a card that came in without moving again keeps its confetti, and the confetti comes in with it.
+#[test]
+fn what_lies_on_a_fading_ledge_comes_in_with_it() {
+    let mut rng = EffectsRng::new(6);
+    let mut lying = Lying::new();
+    let faint = Spot {
+        opacity: 0.2,
+        ..wide()
+    };
+    for i in 0..30 {
+        let b = piece(20.0 + i as f32 * 5.0, 101.0, 3.0);
+        lying.land(&b, 99.0, &[faint], |_| false, &mut rng);
+    }
+    let n = lying.len();
+    assert!(n > 0, "something lies there");
+    for (opacity, hold) in [(0.6, true), (1.0, false)] {
+        let mut out = Vec::new();
+        let now = Spot { opacity, ..wide() };
+        lying.sync(&[now], 100, hold, &mut out, &mut rng);
+        assert_eq!(lying.iter().next().unwrap().0.opacity, opacity);
+        assert!(
+            out.is_empty() && lying.len() == n,
+            "a fade shakes nothing off"
+        );
+    }
 }

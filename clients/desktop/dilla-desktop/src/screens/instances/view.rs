@@ -5,6 +5,7 @@
 //! invite field, Join, then the list, which is one tab stop that Up, Down, Home and End rove; Enter opens the focused
 //! instance and Delete removes it after a confirmation.
 
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use dilla_client::instances::{InstanceError, Instances};
@@ -28,6 +29,7 @@ use dilla_desktop_ui::tokens::{color, font, radius, text};
 use dilla_desktop_ui::{Icon, IconName};
 
 use super::copy;
+use super::missing::{MissingPage, StartAgain};
 use super::model::{Connect, Entry, Manager, Refusal, label_of};
 use crate::screens::{FocusNext, FocusPrevious};
 use crate::strings::t;
@@ -64,6 +66,8 @@ pub const STOP_ATTEMPTS: u32 = 300;
 enum Confirm {
     /// The instance and the server the person saw in the list: an id reused for another server is not removed.
     Remove(InstanceId, url::Url),
+    /// The keychain would not delete that instance's key: remove it all the same, and leave the key?
+    RemoveKeepingKey(InstanceId, url::Url),
     /// A pasted invite naming an instance not listed yet: ask before adding it.
     NewInstance { input: String, host: String },
 }
@@ -81,6 +85,8 @@ pub struct ManagerView {
     host: Host,
     /// A removal is running (its keychain and disk work is off the UI thread).
     busy: bool,
+    /// The data folder is not there: this page is shown instead.
+    missing: Option<MissingPage>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -131,8 +137,20 @@ impl ManagerView {
             row_focus: Vec::new(),
             host,
             busy: false,
+            missing: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Shows [`MissingPage`] when the folder of the data root `root` is not there.
+    pub fn look_for_folder(
+        &mut self,
+        root: PathBuf,
+        start_again: StartAgain,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.missing = MissingPage::new(root, start_again, window, cx);
     }
 
     /// Types `text` into the address field (as a person would, replacing what is there).
@@ -279,7 +297,10 @@ impl ManagerView {
 
     pub fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.confirm.take() {
-            Some(Confirm::Remove(id, server)) => self.start_removal(id, server, window, cx),
+            Some(Confirm::Remove(id, server)) => self.start_removal(id, server, false, window, cx),
+            Some(Confirm::RemoveKeepingKey(id, server)) => {
+                self.start_removal(id, server, true, window, cx);
+            }
             Some(Confirm::NewInstance { input, .. }) => self.finish_invite(&input, window, cx),
             None => {}
         }
@@ -287,13 +308,15 @@ impl ManagerView {
     }
 
     /// Removal, in steps, so a refusal changes nothing and nothing waits on the UI thread:
-    /// 1. off the UI thread, the key is deleted from the keychain, but only if `id` is still listed for `server`;
+    /// 1. off the UI thread, the key is deleted from the keychain, but only if `id` is still listed for `server`
+    ///    (with `keep_key` that is only checked: the person gave the key up);
     /// 2. only then the instance's window and client are released (a refused keychain closes nothing);
     /// 3. once the client has really stopped, off the UI thread again, the data dir and the entry go.
     fn start_removal(
         &mut self,
         id: InstanceId,
         server: url::Url,
+        keep_key: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -306,9 +329,10 @@ impl ManagerView {
         self.error = None;
         let expected = server.clone();
         let task = cx.background_spawn(async move {
+            let kc = (!keep_key).then_some(kc.as_ref());
             Instances::load(&root)
                 .map_err(InstanceError::from)
-                .and_then(|mut list| list.erase_key(id, &expected, kc.as_ref(), hold))
+                .and_then(|mut list| list.erase_key(id, &expected, kc, hold))
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
@@ -335,13 +359,20 @@ impl ManagerView {
             }
             // Gone already: nothing to erase.
             Ok(None) => self.removed(Ok(()), window, cx),
-            Err(e) => self.removed(Err(Refusal::from(e)), window, cx),
+            Err(e) => {
+                let kept = matches!(e, InstanceError::Keychain);
+                self.removed(Err(Refusal::from(e)), window, cx);
+                if kept {
+                    self.confirm = Some(Confirm::RemoveKeepingKey(id, server));
+                }
+            }
         }
     }
 
     /// Waits until the released client has stopped, asking every [`STOP_POLL`] on the executor (a client that is
     /// still starting or shutting down takes real time), then deletes the data. After [`STOP_ATTEMPTS`] asks it gives
-    /// up with "removal still in progress": the key is already erased, so removing it again finishes the job.
+    /// up with "removal still in progress". The key is erased by then, unless the person chose to remove without it; either
+    /// way removing it again finishes the job.
     fn await_stop(
         &mut self,
         id: InstanceId,
@@ -421,7 +452,10 @@ impl ManagerView {
     }
 
     pub fn cancel_confirmation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let was_remove = matches!(self.confirm, Some(Confirm::Remove(..)));
+        let was_remove = matches!(
+            self.confirm,
+            Some(Confirm::Remove(..) | Confirm::RemoveKeepingKey(..))
+        );
         self.confirm = None;
         if was_remove {
             self.focus_row(self.stop, window, cx);
@@ -695,6 +729,11 @@ impl Render for ManagerView {
                     .children(footer),
             );
 
+        let main = match &self.missing {
+            Some(page) => div().w(content).child(page.render(content_px)),
+            None => main,
+        };
+
         let dialog = self.confirm.as_ref().map(|confirm| {
             let weak = cx.entity().downgrade();
             let (title, body, confirm_label, tone) = match confirm {
@@ -702,6 +741,12 @@ impl Render for ManagerView {
                     copy::REMOVE_TITLE,
                     copy::REMOVE_BODY.replace("{host}", &label_of(server)),
                     copy::REMOVE_CONFIRM,
+                    Tone::Danger,
+                ),
+                Confirm::RemoveKeepingKey(_, server) => (
+                    copy::KEEP_KEY_TITLE,
+                    copy::KEEP_KEY_BODY.replace("{host}", &label_of(server)),
+                    copy::KEEP_KEY_CONFIRM,
                     Tone::Danger,
                 ),
                 Confirm::NewInstance { host, .. } => (

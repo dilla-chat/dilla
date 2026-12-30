@@ -13,7 +13,7 @@
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command};
 
 use super::{Error, Installed, RELAUNCHED};
 
@@ -125,20 +125,21 @@ pub fn apply(app: &Path) -> Result<(), Error> {
 }
 
 fn open(bundle: &Path) -> Result<(), Error> {
-    Command::new("/usr/bin/open")
-        .arg("-n")
-        .arg(bundle)
-        .arg("--args")
-        .arg(RELAUNCHED)
-        .spawn()?;
+    opening(bundle).spawn()?;
     Ok(())
 }
 
+/// `open` hands its environment on to the app it opens (open(1)), so the new copy has this one's data folder.
+fn opening(bundle: &Path) -> Command {
+    let mut open = Command::new("/usr/bin/open");
+    open.arg("-n").arg(bundle).arg("--args").arg(RELAUNCHED);
+    open
+}
+
 /// Opens this copy again (an update that could not be applied: the app comes back as it was).
-pub fn relaunch_current() {
-    if let Some(bundle) = running_bundle() {
-        let _ = open(&bundle);
-    }
+pub fn relaunch_current() -> std::io::Result<Child> {
+    let bundle = running_bundle().ok_or(std::io::ErrorKind::NotFound)?;
+    opening(&bundle).spawn()
 }
 
 #[cfg(target_os = "macos")]

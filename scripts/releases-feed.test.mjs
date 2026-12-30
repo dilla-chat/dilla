@@ -74,11 +74,11 @@ function fakeApi(releases, over = {}) {
       };
       return { workflow_runs: [run] };
     }
-    const jobs = /\/actions\/runs\/(\d+)\/jobs\?per_page=100$/.exec(path);
+    const jobs = /\/actions\/runs\/(\d+)\/jobs\?filter=all&per_page=30&page=1$/.exec(path);
     if (jobs) {
       const t = releases[Number(jobs[1]) - 100].tag_name;
       const red = over[t]?.run === 'red';
-      return { jobs: [{ name: 'tag', status: 'completed', conclusion: 'success' }, { name: 'release', status: 'completed', conclusion: red ? 'failure' : 'success' }, { name: 'releases-feed', status: 'in_progress', conclusion: null }] };
+      return { total_count: 3, jobs: [{ id: 1, name: 'tag', status: 'completed', conclusion: 'success' }, { id: 2, name: 'release', status: 'completed', conclusion: red ? 'failure' : 'success' }, { id: 3, name: 'releases-feed', status: 'in_progress', conclusion: null }] };
     }
     throw new Error(`GitHub API GET ${path} failed (404)`);
   };
@@ -367,6 +367,25 @@ test('vet accepts a release made by either the old or the renamed workflow', asy
   // Any other failure of a run listing is never a skip.
   const broken = async (path) => { if (path.includes('/workflows/desktop-release.yml/')) throw new Error(`GitHub API GET ${path} failed (500)`); return api(path); };
   await assert.rejects(vetReleases(releases, { repo: REPO, api: broken }), /failed \(500\)/);
+});
+
+test('a release never leaves the feed because its run has no jobs in the answer', async () => {
+  const releases = [release('v0.1.0-gpui15', 2), release('v0.1.0-gpui14', 1)];
+  const { api } = fakeApi(releases);
+  const empty = async (path) => (/\/runs\/100\/jobs\?/.test(path) ? { total_count: 0, jobs: [] } : api(path));
+  await assert.rejects(vetReleases(releases, { repo: REPO, api: empty, sleep: async () => {} }), /cannot list every job/);
+  // Also while the run still goes on: a release it made proves that it has jobs.
+  const running = fakeApi(releases, { 'v0.1.0-gpui15': { run: 'running' } }).api;
+  const both = async (path) => (/\/runs\/100\/jobs\?/.test(path) ? { total_count: 0, jobs: [] } : running(path));
+  await assert.rejects(vetReleases(releases, { repo: REPO, api: both, sleep: async () => {} }), /cannot list every job/);
+});
+
+test('a release job green in an earlier attempt keeps its release in the feed while the run is run again', async () => {
+  const releases = [release('v0.1.0-gpui15', 1)];
+  const { api } = fakeApi(releases, { 'v0.1.0-gpui15': { run: 'running' } });
+  const rerun = async (path) => (/\/jobs\?filter=all/.test(path) ? { total_count: 2, jobs: [
+    { id: 1, name: 'release', status: 'completed', conclusion: 'success' }, { id: 2, name: 'release', status: 'queued', conclusion: null }] } : api(path));
+  assert.equal((await vetReleases(releases, { repo: REPO, api: rerun })).length, 1);
 });
 
 test('vetting stops at the newest 20 vetted releases', async () => {

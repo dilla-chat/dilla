@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -63,6 +64,7 @@ type musicNoticeSender struct {
 	attempts  chan SendInput
 	before    func(context.Context) error
 	failures  int
+	closed    int // the next attempts are closed
 	mu        sync.Mutex
 }
 
@@ -91,7 +93,14 @@ func (s *musicNoticeSender) SendAuthorized(ctx context.Context, _ SendSession, i
 	if fail {
 		return protocol.SendReceipt{}, context.DeadlineExceeded
 	}
-	return protocol.SendReceipt{OperationID: in.OperationID, AttemptID: in.AttemptID, GroupID: in.GroupID, CommunityID: s.community, Outcome: protocol.ReceiptAccepted}, nil
+	outcome := protocol.ReceiptAccepted
+	s.mu.Lock()
+	if s.closed > 0 {
+		s.closed--
+		outcome = protocol.ReceiptClosedNotAccepted
+	}
+	s.mu.Unlock()
+	return protocol.SendReceipt{OperationID: in.OperationID, AttemptID: in.AttemptID, GroupID: in.GroupID, CommunityID: s.community, Outcome: outcome}, nil
 }
 func noticeFixture(t *testing.T) (*MusicSkipNotices, *musicAnnounceFixture, *musicNoticeSender) {
 	return noticeFixtureWithClock(t, nil)
@@ -916,5 +925,100 @@ func TestMusicSkipNoticeRegistrationCannotCarryIntoFreshCall(t *testing.T) {
 	current := noticeRoute(n, f.voice)
 	if current.grant == oldRoute.grant || current.group != f.authority.call.GroupID {
 		t.Fatal("fresh call reused old registration grant")
+	}
+}
+
+// A notice that is not prepared yet waits too when the Bot knows that it is out of the channel's group.
+func TestMusicSkipNoticeWaitsUntilTheBotIsInTheGroup(t *testing.T) {
+	var ticks atomic.Int64
+	clock := func() time.Time { return time.Unix(1000+20*ticks.Add(1), 0) } // each look is past the gap
+	f := newMusicAnnounceFixture(id.New(), true)
+	sender := &musicNoticeSender{community: f.community, inputs: make(chan SendInput, 1)}
+	n := &MusicSkipNotices{}
+	n.Configure(MusicAnnouncements{Music: &MusicInteractions{Authority: f.authority}, Channels: f.member,
+		Destination: &joinDestination{group: f.group, refusals: 2}, Sender: sender, Discovery: &rolePanelDiscoveryFake{generation: 7},
+		Session: &client.Session{}, CommunityID: f.community, Now: clock}, slog.New(slog.DiscardHandler))
+	t.Cleanup(n.Close)
+	n.Register(f.voice, f.text, InteractionActor{User: f.actor})
+	n.Notify(context.Background(), f.voice, noticeSkips("a"))
+	if in := nextNotice(t, sender); in.GroupID != f.group {
+		t.Fatalf("sent into %s, want the group that the Bot is in again", in.GroupID)
+	}
+}
+
+// lockedBuffer is a log that a worker writes while the test reads it.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// A notice that comes too soon after another of its voice channel is dropped, and the log says so once, without what
+// it was about.
+func TestADroppedMusicSkipNoticeIsLogged(t *testing.T) {
+	var logs lockedBuffer
+	f := newMusicAnnounceFixture(id.New(), true)
+	sender := &musicNoticeSender{community: f.community, inputs: make(chan SendInput, 1)}
+	n := &MusicSkipNotices{}
+	n.Configure(MusicAnnouncements{Music: &MusicInteractions{Authority: f.authority}, Channels: f.member,
+		Destination: &joinDestination{group: f.group}, Sender: sender, Discovery: &rolePanelDiscoveryFake{generation: 7},
+		Session: &client.Session{}, CommunityID: f.community, Now: func() time.Time { return time.Unix(1000, 0) }},
+		slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(n.Close)
+	n.Register(f.voice, f.text, InteractionActor{User: f.actor})
+	n.Notify(context.Background(), f.voice, noticeSkips("a"))
+	nextNotice(t, sender)
+	n.Notify(context.Background(), f.voice, noticeSkips("b"))
+	const line = "bot music skip notice dropped"
+	for deadline := time.Now().Add(5 * time.Second); !strings.Contains(logs.String(), line); {
+		if time.Now().After(deadline) {
+			t.Fatal("the dropped notice left no line")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if got := logs.String(); strings.Count(got, line) != 1 || !strings.Contains(got, "reason=too_soon") || strings.Contains(got, f.text.String()) {
+		t.Errorf("the log = %s", got)
+	}
+}
+
+// A notice whose attempt was closed is sent again as its successor, also from the journal after a restart; a
+// journal that names any other attempt is refused.
+func TestMusicSkipNoticeSendsASuccessorOfAClosedAttempt(t *testing.T) {
+	n, f, s := noticeFixture(t)
+	s.closed = 2
+	job := musicNoticeJob{Voice: f.voice, Destination: noticeRoute(n, f.voice), Items: []string{"a"}, Reason: "provider unavailable"}
+	var sent []SendInput
+	for range 2 {
+		if err := n.send(context.Background(), &job); err == nil || errors.Is(err, ErrSendTerminal) {
+			t.Fatalf("a closed attempt = %v, want another try", err)
+		}
+		sent = append(sent, nextNotice(t, s))
+	}
+	if err := n.send(context.Background(), &job); err != nil {
+		t.Fatalf("the second successor: %v", err)
+	}
+	sent = append(sent, nextNotice(t, s))
+	_, first := musicSkipNoticeIDs(f.community, f.voice, job.Items)
+	for i, in := range sent {
+		if in.OperationID != sent[0].OperationID || !bytes.Equal(in.RequestBody, sent[0].RequestBody) || !musicSkipAttemptOf(in, first) ||
+			i > 0 && (in.PredecessorAttemptID == nil || *in.PredecessorAttemptID != sent[i-1].AttemptID || in.AttemptID == sent[i-1].AttemptID) {
+			t.Errorf("attempt %d = %+v, want the successor of the one before", i, in)
+		}
+	}
+	forged := sent[1]
+	forged.AttemptID = id.New()
+	if musicSkipAttemptOf(forged, first) {
+		t.Error("an attempt outside the chain passes")
 	}
 }

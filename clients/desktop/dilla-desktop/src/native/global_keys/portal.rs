@@ -90,12 +90,13 @@ fn all(wanted: &[(VoiceAction, String)], r: Registration) -> Vec<(VoiceAction, R
 }
 
 /// The session: registers, binds when the set changed, then forwards the bound shortcuts' presses until the switch goes
-/// off. Answers why it ended early.
+/// off. Answers why it ended early. `pressed` has the actions that are pressed when it ends or is dropped.
 async fn session(
     wanted: Vec<(VoiceAction, String)>,
     device: Option<Prefs>,
     generation: Generation,
     events: &Events,
+    pressed: &mut Vec<VoiceAction>,
 ) -> Result<(), Unsupported> {
     let conn = zbus::Connection::session()
         .await
@@ -169,8 +170,6 @@ async fn session(
         .map(|c| Signal::Changed(c.shortcuts().to_vec()));
     let mut signals = activated.or(deactivated).or(changed);
     let mut current = shortcuts;
-    // The actions pressed now (by id only), so an end of the session lets go of them (review I2).
-    let mut pressed: Vec<VoiceAction> = Vec::new();
     while let Some(signal) = signals.next().await {
         let (id, edge) = match signal {
             Signal::Edge(id, edge) => (id, edge),
@@ -199,10 +198,7 @@ async fn session(
             return Ok(());
         }
     }
-    // The portal's signals ended (the portal or the bus went away): nothing stays pressed, and the rows say it stopped.
-    for action in pressed {
-        let _ = events.send(Event::Key(action, Edge::Released));
-    }
+    // The portal's signals ended (the portal or the bus went away): the rows say it stopped.
     drop(session);
     Err(Unsupported::PortalRefused)
 }
@@ -220,13 +216,18 @@ impl Backend for Portal {
         let spawned = std::thread::Builder::new()
             .name("dilla-global-keys".into())
             .spawn(move || {
+                let mut pressed = Vec::new();
                 let ended = futures_lite::future::block_on(futures_lite::future::or(
-                    session(w.clone(), device, generation, &events),
+                    session(w.clone(), device, generation, &events, &mut pressed),
                     async {
                         let _ = stopped.await;
                         Ok(())
                     },
                 ));
+                // However it ended, nothing stays pressed (review I2): a press can still be on its way to the UI thread.
+                for action in pressed {
+                    let _ = events.send(Event::Key(action, Edge::Released));
+                }
                 if let Err(why) = ended {
                     let _ = events.send(Event::Registered(
                         generation,

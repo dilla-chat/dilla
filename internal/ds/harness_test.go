@@ -110,16 +110,22 @@ func newDSHarnessWithPool(t *testing.T, maxFrameBytes uint64, poolSize int) *dsH
 // validate the native Bot KeyPackages (nativeBotFixtureNow) start elsewhere than the anchor.
 func newDSHarnessAt(t *testing.T, maxFrameBytes uint64, poolSize int, start time.Time) *dsHarness {
 	t.Helper()
-	ctx := context.Background()
-	clk := clock.NewFake(start)
-
 	// A file, not :memory:: restartDS reopens the same database, and an in-memory database
 	// vanishes with its first connection.
 	path := filepath.Join(t.TempDir(), "dilla.db")
-	base := openMigratedSQLite(t, path)
+	h := newDSHarnessOver(t, openMigratedSQLite(t, path), maxFrameBytes, poolSize, start)
+	h.path = path
+	return h
+}
+
+// newDSHarnessOver builds the harness over an open, migrated and empty database of either engine.
+func newDSHarnessOver(t *testing.T, base store.Repository, maxFrameBytes uint64, poolSize int, start time.Time) *dsHarness {
+	t.Helper()
+	ctx := context.Background()
+	clk := clock.NewFake(start)
 	repo := &failingRepo{Repository: base, welcomeReads: &atomic.Int64{}, calls: &sync.Map{}, communities: &sync.Map{}}
 
-	h := &dsHarness{t: t, path: path, clk: clk, repo: repo, calls: map[string]int64{}}
+	h := &dsHarness{t: t, clk: clk, repo: repo, calls: map[string]int64{}}
 
 	// The `instances` row, which task 27 made load-bearing: invariant 11's generation lives in it,
 	// and `HealStatus` and `OnRestore` both read it. Registration never writes one — `dillad init`
@@ -411,6 +417,8 @@ type failingRepo struct {
 	// broken holds the groups whose GetGroup fails, on the outer repository only: one call group
 	// whose sweep fails must not stop the call sweeper's tick.
 	broken sync.Map
+	// gone holds the groups that GetGroup does not find any more, on the outer repository only.
+	gone sync.Map
 	// readHooks runs once, after the next ListMembers of its group returns: the window between a
 	// caller's read of the member set and its next statement, in which a commit can reuse a leaf.
 	readHooks map[id.ID]func(context.Context)
@@ -427,6 +435,9 @@ type failingRepo struct {
 
 // breakGroup makes the store's GetGroup of groupID fail.
 func (r *failingRepo) breakGroup(groupID id.ID) { r.broken.Store(groupID, true) }
+
+// dropGroup makes the store answer that groupID does not exist.
+func (r *failingRepo) dropGroup(groupID id.ID) { r.gone.Store(groupID, true) }
 
 // reuseLeafAfterNextRead hands leaf to newcomer in mls_members right after the next ListMembers of
 // groupID returns — what a commit that removed the leaf's device and added another at its index
@@ -503,6 +514,9 @@ func (r *failingRepo) GetGroup(ctx context.Context, groupID id.ID) (store.GroupR
 	}
 	if _, broken := r.broken.Load(groupID); broken {
 		return store.GroupRow{}, errInjected
+	}
+	if _, gone := r.gone.Load(groupID); gone {
+		return store.GroupRow{}, store.ErrNotFound
 	}
 	row, err := r.Repository.GetGroup(ctx, groupID)
 	if err == nil {
@@ -617,6 +631,20 @@ func (r *failingRepo) PutWelcomes(ctx context.Context, rows []store.WelcomeRow) 
 	return r.Repository.PutWelcomes(ctx, rows)
 }
 
+func (r *failingRepo) GetDeviceList(ctx context.Context, user id.ID) (store.DeviceListRow, error) {
+	if r.take("GetDeviceList") {
+		return store.DeviceListRow{}, errInjected
+	}
+	return r.Repository.GetDeviceList(ctx, user)
+}
+
+func (r *failingRepo) QueuePendingJoins(ctx context.Context, groupID id.ID, devices []id.ID, now int64) error {
+	if r.take("QueuePendingJoins") {
+		return errInjected
+	}
+	return r.Repository.QueuePendingJoins(ctx, groupID, devices, now)
+}
+
 // welcomeQueueReads is how many `ListWelcomes` round trips the store has served so far.
 func (h *dsHarness) welcomeQueueReads() int64 { return h.repo.welcomeReads.Load() }
 
@@ -669,6 +697,13 @@ func (r *failingRepo) snapshotFailOn() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.failOn
+}
+
+func (r *failingRepo) ListBotInstallationsByDevice(ctx context.Context, deviceID, after id.ID, limit int32) ([]store.BotInstallationRow, error) {
+	if r.take("ListBotInstallationsByDevice") {
+		return nil, errInjected
+	}
+	return r.Repository.ListBotInstallationsByDevice(ctx, deviceID, after, limit)
 }
 
 func (r *failingRepo) CreateGroup(ctx context.Context, row store.GroupRow) error {

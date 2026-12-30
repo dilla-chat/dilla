@@ -138,7 +138,7 @@ func TestEvidenceReadRequiresFreshViewAuditLogAuthority(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Excerpt != "bounded excerpt" || got.MessageID != (id.ID{2}) || authority.calls != 1 || state.reads != 1 {
+	if got.MessageID != (id.ID{2}) || authority.calls != 1 || state.reads != 1 {
 		t.Fatalf("evidence=%+v authority calls=%d state reads=%d", got, authority.calls, state.reads)
 	}
 	// A previously allowed actor can lose the permission; the next read must
@@ -187,7 +187,7 @@ func TestEvidenceWriterRoundTripsOnlyInstallationBoundEncryptedState(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.ID != input.OperationID || got.OperationID != input.OperationID || got.MessageID != input.MessageID || got.Action != input.Action || got.Rule != input.Rule || got.Reason != input.Reason || got.Excerpt != input.Excerpt || !got.ExpiresAt.Equal(input.CreatedAt.Add(EvidenceRetention)) {
+	if got.ID != input.OperationID || got.OperationID != input.OperationID || got.MessageID != input.MessageID || got.Action != input.Action || got.Rule != input.Rule || got.Reason != input.Reason || !got.ExpiresAt.Equal(input.CreatedAt.Add(EvidenceRetention)) {
 		t.Fatalf("evidence round trip = %+v", got)
 	}
 	wrongBindingValue := state.rows[string(evidenceKey(binding, input.OperationID))]
@@ -220,7 +220,7 @@ func TestManualEvidencePersistsAcceptedReceiptAndActorBinding(t *testing.T) {
 	binding := native.Binding{Instance: id.ID{3}, Community: id.ID{4}, Installation: id.ID{5}}
 	state := &evidenceState{binding: binding}
 	input := EvidenceInput{OperationID: id.ID{7}, Action: ActionRemove, Rule: RuleManual,
-		Reason: "reviewed by moderator", Excerpt: "bounded excerpt", CreatedAt: time.Now().UTC(),
+		Reason: "reviewed by moderator", CreatedAt: time.Now().UTC(),
 		AcceptedActionID: id.ID{8}, AcceptedRevision: 12, ActorUserID: id.ID{9}, ActorDeviceID: id.ID{10}, GroupID: id.ID{11}, TargetSequence: 123}
 	writer := NewEvidenceWriter(state)
 	if !writer.BoundTo(binding.Installation, binding.Community) || writer.BoundTo(binding.Installation, id.ID{11}) {
@@ -235,7 +235,7 @@ func TestManualEvidencePersistsAcceptedReceiptAndActorBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got.Rule != RuleManual || got.AcceptedActionID != input.AcceptedActionID || got.AcceptedRevision != input.AcceptedRevision ||
-		got.ActorUserID != input.ActorUserID || got.ActorDeviceID != input.ActorDeviceID || got.GroupID != input.GroupID || got.TargetSequence != input.TargetSequence || got.Reason != input.Reason || got.Excerpt != input.Excerpt {
+		got.ActorUserID != input.ActorUserID || got.ActorDeviceID != input.ActorDeviceID || got.GroupID != input.GroupID || got.TargetSequence != input.TargetSequence || got.Reason != input.Reason {
 		t.Fatalf("manual accepted evidence round trip = %+v", got)
 	}
 	input.AcceptedActionID = id.ID{}
@@ -286,7 +286,6 @@ func TestEvidenceWriterBoundsSensitiveFieldsAndHidesStateErrors(t *testing.T) {
 	}{
 		{"empty reason", func(e *EvidenceInput) { e.Reason = "" }},
 		{"oversized reason", func(e *EvidenceInput) { e.Reason = string(make([]byte, MaxEvidenceReasonBytes+1)) }},
-		{"oversized excerpt", func(e *EvidenceInput) { e.Excerpt = string(make([]byte, ExcerptMaxBytes+1)) }},
 		{"invalid action", func(e *EvidenceInput) { e.Action = Action("ban") }},
 		{"missing message", func(e *EvidenceInput) { e.MessageID = id.ID{} }},
 		{"expired input", func(e *EvidenceInput) { e.CreatedAt = time.Now().UTC().Add(-EvidenceRetention - time.Second) }},
@@ -427,7 +426,7 @@ func TestEvidencePurgeResumesAcrossRestartAndKeepsUnexpiredRecords(t *testing.T)
 
 func validEvidenceInput() EvidenceInput {
 	return EvidenceInput{OperationID: id.ID{1}, MessageID: id.ID{2}, Action: ActionRemove, Rule: RuleDuplicate,
-		Reason: "Repeated message", Excerpt: "bounded excerpt", CreatedAt: evidenceCreated}
+		Reason: "Repeated message", CreatedAt: evidenceCreated}
 }
 
 func TestEvidenceListReturnsBoundedManualRowsAndRechecksAuthority(t *testing.T) {

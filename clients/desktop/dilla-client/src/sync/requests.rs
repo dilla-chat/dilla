@@ -14,7 +14,7 @@
 //! outbox, resyncs, cursors, Bot traffic, startup reads) waits for the socket however long it takes.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::oneshot;
@@ -23,12 +23,13 @@ use tokio::time::Instant;
 use zeroize::Zeroizing;
 
 use crate::gateway::WsGateway;
-use crate::gateway::frames::{self, MAX_REQUEST_BODY, RequestFrame};
+use crate::gateway::frames::{self, MAX_REQUEST_BODY, RequestFrame, Value};
 use crate::http::routes::{self, Transport};
 use crate::http::{BODY_CEILING, answer_of, body_of, fill_path};
 use crate::seams::{GatewayError, Http, HttpError, Route};
 
 use super::api::ApiError;
+use super::value;
 
 /// requests.ts `SOCKET_ATTEMPT_TIMEOUT_MS`: just above the instance's 60 s dispatch deadline.
 pub const ATTEMPT_TIMEOUT: Duration = Duration::from_millis(65_000);
@@ -162,10 +163,56 @@ impl RequestSink for WsGateway {
 #[derive(Default)]
 pub struct SocketRequests {
     inner: Mutex<Inner>,
+    /// Whether the lists of servers and channels are those of an earlier start ([`SocketRequests::keep_to_names`]).
+    kept: tokio::sync::watch::Sender<bool>,
+    /// The groups and channels, in hex, of this account's direct messages: no server's list names them
+    /// ([`SocketRequests::let_direct`]).
+    direct: Mutex<std::collections::HashSet<String>>,
+    /// How often each work was asked for that waits for this start's lists ([`SocketRequests::turn`]).
+    turns: Mutex<HashMap<std::any::TypeId, u64>>,
+}
+
+/// Whether a request changes something that a person found in the lists of servers and channels: everything does but a
+/// read, what this device does for its account, keeping the groups it is in readable, and joining or making a server. A
+/// call has an id only once this device was let into it, or was rung.
+fn acts_on_the_lists(method: &str, parts: &[&str]) -> bool {
+    let free = matches!(
+        parts,
+        ["accounts" | "communities" | "keypackages"]
+            | ["accounts", "me", ..]
+            | ["auth" | "backups" | "calls" | "devices", _, ..]
+            | ["gateway", "ticket"]
+            | ["sessions", "negotiate"]
+            | ["users", _, "device-list"]
+            | ["welcomes", _]
+            | ["communities", _, "join"]
+            | [
+                "groups",
+                _,
+                "commit" | "cursor" | "heal" | "proposal" | "resync"
+            ]
+    );
+    method != "GET" && !free
+}
+
+/// Whether `body`, of a `POST /v1/groups` (`[id, binding, ..]`), registers a group of no server: its own binding says so.
+fn of_no_server(body: &[u8]) -> bool {
+    let binding = value::decode(body).ok().and_then(|v| {
+        let binding = v.as_array()?.get(1)?.as_bytes()?;
+        value::decode(binding).ok()
+    });
+    let community = binding.as_ref().and_then(|b| b.as_array()?.get(2));
+    community == Some(&Value::Null)
 }
 
 fn lock(m: &Mutex<Inner>) -> std::sync::MutexGuard<'_, Inner> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// `wait` and up to a quarter of it more, at random: devices an instance turned away together do not come back together.
+pub(crate) fn spread(wait: std::time::Duration) -> std::time::Duration {
+    let quarter = u64::try_from(wait.as_millis() / 4).unwrap_or(0);
+    wait + std::time::Duration::from_millis(jitter(quarter + 1))
 }
 
 /// A random wait of `0..max` ms for another module's backoff.
@@ -187,6 +234,72 @@ impl SocketRequests {
         let this = Self::default();
         lock(&this.inner).next_id = 1;
         Arc::new(this)
+    }
+
+    /// The lists shown are those of an earlier start. **A kept list may name things; it never permits anything**, and this
+    /// is the one place that says so: until [`Self::lists_confirmed`], a request that acts on what the lists name
+    /// ([`acts_on_the_lists`]) is refused as if the instance could not be reached, over the socket and over HTTP.
+    pub(crate) fn keep_to_names(&self) {
+        self.kept.send_replace(true);
+    }
+
+    /// This start's own lists are shown.
+    pub(crate) fn lists_confirmed(&self) {
+        self.kept.send_replace(false);
+    }
+
+    /// Whether the lists shown only name things ([`Self::keep_to_names`]).
+    pub(crate) fn only_names(&self) -> bool {
+        *self.kept.borrow()
+    }
+
+    /// Waits until this start's own lists are shown, for one request's time at most.
+    pub(crate) async fn when_confirmed(&self) {
+        let _ = tokio::time::timeout(ATTEMPT_TIMEOUT, self.confirmed()).await;
+    }
+
+    /// Waits until this start's own lists are shown, however long that takes.
+    pub(crate) async fn confirmed(&self) {
+        let _ = self.kept.subscribe().wait_for(|kept| !kept).await;
+    }
+
+    /// Counts one more asking for `work`: its number. Of those that wait for the lists, only the last one runs
+    /// ([`Self::last_turn`]).
+    pub(crate) fn turn(&self, work: std::any::TypeId) -> u64 {
+        let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        let turn = turns.entry(work).or_default();
+        *turn += 1;
+        *turn
+    }
+
+    pub(crate) fn last_turn(&self, work: std::any::TypeId, turn: u64) -> bool {
+        let turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.get(&work) == Some(&turn)
+    }
+
+    /// `group` of `channel` is of a direct message, as the core's own row says: what is done in it rests on no list.
+    pub(crate) fn let_direct(&self, group: &[u8; 16], channel: &[u8; 16]) {
+        let mut direct = self.direct.lock().unwrap_or_else(PoisonError::into_inner);
+        direct.extend([crate::state::hex(group), crate::state::hex(channel)]);
+    }
+
+    /// Refuses `route` while the lists shown only name things.
+    pub(crate) fn permits(&self, method: &str, route: &str) -> Result<(), ApiError> {
+        if !self.only_names() {
+            return Ok(());
+        }
+        let path = route.split('?').next().unwrap_or_default();
+        let path = path.strip_prefix("/v1/").unwrap_or_default();
+        let parts: Vec<&str> = path.split('/').collect();
+        let direct = matches!(parts.as_slice(), ["groups" | "channels", id, _, ..] if {
+            let direct = self.direct.lock().unwrap_or_else(PoisonError::into_inner);
+            direct.contains(*id)
+        });
+        if !direct && acts_on_the_lists(method, &parts) {
+            let why = "the lists were not read since the start";
+            return Err(ApiError::local(0, "E_NETWORK", why));
+        }
+        Ok(())
     }
 
     /// The gateway requests are written to from now on (`None` while there is none).
@@ -236,6 +349,9 @@ impl SocketRequests {
         body: Zeroizing<Vec<u8>>,
         idem: Option<Vec<u8>>,
     ) -> Result<Answer, ApiError> {
+        if !(method == "POST" && route == "/v1/groups" && of_no_server(&body)) {
+            self.permits(method, &route)?;
+        }
         if method != "GET" && idem.as_ref().is_none_or(Vec::is_empty) {
             return Err(ApiError::local(
                 0,

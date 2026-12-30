@@ -262,6 +262,9 @@ func (h *Host) mountSFU(mux *http.ServeMux) {
 			// false (task 10, MD-16), so LiveKit refuses a join to a room nobody opened with
 			// CreateRoom. A test that wants that refusal leaves it false.
 			Create bool `json:"create"`
+			// NoPublish leaves the publish grant out: the SFU refuses the microphone, as it does for a
+			// device whose member was server-muted while it joined.
+			NoPublish bool `json:"no_publish"`
 		}
 		if !decode(w, r, &body) {
 			return
@@ -277,10 +280,10 @@ func (h *Host) mountSFU(mux *http.ServeMux) {
 			}
 			h.debugRooms.add(body.Room)
 		}
-		// A raw debug token carries every grant, data included (MD-13: the canary and the harness
-		// smoke connect straight to LiveKit, never through the /rtc gate).
+		// A raw debug token carries every grant (but the one NoPublish leaves out), data included (MD-13:
+		// the canary and the harness smoke connect straight to LiveKit, never through the /rtc gate).
 		token, err := h.sfu.Token(body.Room, body.Identity, &livekit.ParticipantPermission{
-			CanSubscribe: true, CanPublish: true, CanPublishData: true,
+			CanSubscribe: true, CanPublish: !body.NoPublish, CanPublishData: true,
 		}, nil)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)

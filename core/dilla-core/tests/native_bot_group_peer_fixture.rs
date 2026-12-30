@@ -179,6 +179,17 @@ fn bridge_public_cbor_peer() {
                     .bytes(&welcome.tree_hash);
                 e.into_vec()
             }
+            5 => {
+                // The commit that removes the device in `data`.
+                let device = decode_strict(&data, |d| d.bytes_exact::<16>()).expect("a device id");
+                let from = relay.through() + 1;
+                peer.remove(&mut relay, &instance, device);
+                let mut e = Encoder::new();
+                e.array(2)
+                    .bytes(&relay.handshakes_from(from))
+                    .uint(relay.through());
+                e.into_vec()
+            }
             _ => panic!("unknown fixture operation {op}"),
         };
         write(&response, &result);

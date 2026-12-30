@@ -10,6 +10,7 @@ Desktop layout with the call panel at the bottom left above the user panel, stag
 | 2. Stage open | The call panel, the user panel, and the stage toolbar pinned bottom centre. | `stage.fullscreen` |
 | 3. Speaking on own and remote tiles | Speaking state shown on own audio or video tile and remote tiles, and on the nested rows. | `voice.state.speaking` |
 | 4. Desktop link offline and connecting | One line, no status bar. Shows `nav.link.offline` and `nav.link.connecting`. | `nav.link.offline`, `nav.link.connecting` |
+| 4b. Lists not confirmed | The servers and channels are those of the last start, and the server has not confirmed them for about ten seconds: a second line under the link line. In a server's channel the message field says that sending waits; it stays open, and what is sent stands in the log as sending. "You can read; sending waits." only where the channel's messages are shown, never in a direct message. | `nav.link.unconfirmed`, `nav.link.unconfirmedRead`, `nav.link.unconfirmedField`, `nav.link.unconfirmedFieldLabel` |
 | 5. Settings → Diagnostics | Holds node, link, generation and devices. | `settings.nav.diagnostics` |
 | 6. Version refusal | The version close refusal shows `shell.banner.clientTooOld` with `reload.action`. | `shell.banner.clientTooOld`, `reload.action` |
 | 7. Sign-in key step after the factor | The sign-in form shows the key step with keys `signin.key.*` and `signIn.key.isBackupCode`. | `signin.key.body`, `signIn.key.isBackupCode` |
@@ -50,6 +51,7 @@ Desktop layout with the call panel at the bottom left above the user panel, stag
 ## Announcements
 
 - The link banner (`nav.link.offline`, `nav.link.connecting`) is `role="status"`.
+- The second line of the link banner (`nav.link.unconfirmed`) is read politely once, when it appears.
 - No new announcement for focus or full screen: `aria-pressed` carries both.
 
 ## Copy

@@ -59,9 +59,10 @@ fn color(hex: u32, alpha: f32) -> Hsla {
     c.into()
 }
 
-/// What the last pass painted (tests): the flakes' boxes, and each pile's box with the lowest point of its straight run.
+/// What the last pass painted (tests): the flakes' boxes, and each pile's box with the lowest point of its straight run and
+/// the opacity it was drawn with.
 #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
-pub type Painted = (Vec<Bounds<Pixels>>, Vec<(Bounds<Pixels>, f32)>);
+pub type Painted = (Vec<Bounds<Pixels>>, Vec<(Bounds<Pixels>, f32, f32)>);
 
 pub struct EffectsLayer {
     window: WindowId,
@@ -201,6 +202,11 @@ fn spot(l: &LedgeRect) -> Spot {
             _ => Role::Other,
         },
         layer: l.layer,
+        opacity: if l.opacity.is_nan() {
+            1.0
+        } else {
+            l.opacity.clamp(0.0, 1.0)
+        },
     }
 }
 
@@ -321,23 +327,43 @@ fn fill_stops(min_y: f32, max_y: f32, edge_y: f32, ledge_max: f32) -> (Hsla, Hsl
     (at(min_y), at(max_y))
 }
 
-/// Paints `pile`'s glow and fill (the scratch buffers are the layer's). Returns the pile's box and the lowest point of its
-/// straight run (the `painted` probe), or `None` when it holds no snow.
+/// A pile's colours: each glow ring's ([`GLOW_RINGS`]) and the fill's two stops ([`fill_stops`]).
+struct PileInks {
+    glow: [Hsla; 2],
+    top: Hsla,
+    edge: Hsla,
+}
+
+/// The colours of a pile whose outline spans `min_y..max_y`, on a ledge drawn at `opacity`.
+fn pile_inks(min_y: f32, max_y: f32, edge_y: f32, ledge_max: f32, opacity: f32) -> PileInks {
+    let (top, edge) = fill_stops(min_y, max_y, edge_y, ledge_max);
+    PileInks {
+        glow: GLOW_RINGS.map(|(_, alpha)| color(GLOW, alpha).opacity(opacity)),
+        top: top.opacity(opacity),
+        edge: edge.opacity(opacity),
+    }
+}
+
+/// How strongly the host of the ledge `key` is drawn (as [`spot`] reads it); 1 when the ledge is not listed.
+fn opacity_of(ledges: &[LedgeRect], key: u64) -> f32 {
+    ledges
+        .iter()
+        .find(|l| l.key == key)
+        .map_or(1.0, |l| spot(l).opacity)
+}
+
+/// Paints `pile`'s glow and fill at `opacity` (the scratch buffers are the layer's). Returns the pile's box, the lowest
+/// point of its straight run and `opacity` (the `painted` probe), or `None` when it holds no snow.
 fn paint_pile(
     pile: &Pile,
     outline: &mut Vec<(f32, f32)>,
     thick: &mut Vec<f32>,
     glow: &mut Vec<(f32, f32)>,
     window: &mut Window,
-) -> Option<(Bounds<Pixels>, f32)> {
+    opacity: f32,
+) -> Option<(Bounds<Pixels>, f32, f32)> {
     if !pile.outline_thick(outline, thick) {
         return None;
-    }
-    for (grow, alpha) in GLOW_RINGS {
-        glow_points(outline, thick, grow, glow);
-        if let Some(path) = polygon(glow) {
-            window.paint_path(path, color(GLOW, alpha));
-        }
     }
     let (lo, hi) = outline.iter().fold(
         (point(f32::MAX, f32::MAX), point(f32::MIN, f32::MIN)),
@@ -348,6 +374,13 @@ fn paint_pile(
             )
         },
     );
+    let inks = pile_inks(lo.y, hi.y, pile.geom.top, pile.geom.max, opacity);
+    for ((grow, _), ink) in GLOW_RINGS.into_iter().zip(inks.glow) {
+        glow_points(outline, thick, grow, glow);
+        if let Some(path) = polygon(glow) {
+            window.paint_path(path, ink);
+        }
+    }
     // The lowest point along the straight run of the edge (a rounded edge curves down at its corners).
     let radius = match pile.geom.outline {
         Outline::Rounded(r) => r,
@@ -359,13 +392,12 @@ fn paint_pile(
         .filter(|(x, _)| *x >= from && *x <= to)
         .fold(f32::MIN, |m, (_, y)| m.max(*y));
     if let Some(path) = polygon(outline) {
-        let (top, edge) = fill_stops(lo.y, hi.y, pile.geom.top, pile.geom.max);
         window.paint_path(
             path,
             linear_gradient(
                 TOP_TO_BOTTOM,
-                linear_color_stop(top, 0.0),
-                linear_color_stop(edge, 1.0),
+                linear_color_stop(inks.top, 0.0),
+                linear_color_stop(inks.edge, 1.0),
             ),
         );
     }
@@ -375,6 +407,7 @@ fn paint_pile(
             size: size(px(hi.x - lo.x), px(hi.y - lo.y)),
         },
         straight,
+        opacity,
     ))
 }
 
@@ -1122,12 +1155,14 @@ impl EffectsLayer {
         }
         let mut any = false;
         if let Some(pile) = self.piles.get(key) {
+            // (GPUI fades what is painted here with the overlay itself.)
             let painted = paint_pile(
                 pile,
                 &mut self.outline,
                 &mut self.thick,
                 &mut self.glow,
                 window,
+                1.0,
             );
             #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
             self.painted.1.extend(painted);
@@ -1269,6 +1304,7 @@ impl EffectsLayer {
                 &mut self.thick,
                 &mut self.glow,
                 window,
+                opacity_of(&self.ledges, key),
             );
             #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
             self.painted.1.extend(_painted);
@@ -1744,6 +1780,27 @@ mod tests {
             ),
             room: px(ROOM),
             layer: 0,
+            opacity: 1.0,
+        }
+    }
+
+    /// What sits on a ledge is drawn as faint as its host. A value no host can have never reaches the pen: out of 0 to 1 it
+    /// is the nearer end, not a number is the host at rest.
+    #[test]
+    fn a_spot_is_as_faint_as_its_ledge() {
+        for (recorded, drawn) in [
+            (0.0, 0.0),
+            (0.4, 0.4),
+            (1.0, 1.0),
+            (-0.5, 0.0),
+            (1.5, 1.0),
+            (f32::NAN, 1.0),
+        ] {
+            let ledge = LedgeRect {
+                opacity: recorded,
+                ..rect(0.0, 30.0, 0.0, 500.0, LedgeShape::Circle)
+            };
+            assert_eq!(spot(&ledge).opacity, drawn, "{recorded}");
         }
     }
 
@@ -1936,5 +1993,32 @@ mod tests {
         let (_, low) = fill_stops(99.0, 101.5, 100.0, 8.0);
         assert_ne!(low, e2);
         assert!(Rgba::from(low).r < Rgba::from(e2).r);
+    }
+
+    #[test]
+    fn a_pile_is_as_faint_as_what_it_lies_on() {
+        let whole = pile_inks(92.0, 101.0, 100.0, 8.0, 1.0);
+        let faint = pile_inks(92.0, 101.0, 100.0, 8.0, 0.25);
+        assert!(
+            (whole.top.a - 0.96).abs() < 1e-3,
+            "the reference's own strength at rest"
+        );
+        for (w, f) in [
+            (whole.top, faint.top),
+            (whole.edge, faint.edge),
+            (whole.glow[0], faint.glow[0]),
+            (whole.glow[1], faint.glow[1]),
+        ] {
+            assert!((f.a - w.a * 0.25).abs() < 1e-4, "{} of {}", f.a, w.a);
+            assert_eq!((f.h, f.s, f.l), (w.h, w.s, w.l), "the same colour");
+        }
+        let mut ledge = rect(0.0, 200.0, 0.0, 500.0, LedgeShape::Circle);
+        ledge.opacity = 0.25;
+        assert_eq!(opacity_of(&[ledge], 1), 0.25);
+        assert_eq!(
+            opacity_of(&[ledge], 2),
+            1.0,
+            "a pile whose ledge is not listed"
+        );
     }
 }

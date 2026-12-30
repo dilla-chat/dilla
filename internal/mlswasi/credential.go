@@ -12,7 +12,8 @@ import (
 const maxCredentialBytes = 8192
 const maxCredentialResultBytes = 1024
 
-var errCredentialInput = errors.New("mlswasi: invalid credential input")
+// ErrCredentialInput refuses, before the guest is asked, a credential or key of an impossible size.
+var ErrCredentialInput = errors.New("mlswasi: invalid credential input")
 
 // CredentialInfo contains the public identity fields returned by the core's strict credential
 // verifier. It never contains private key material or the device signature.
@@ -31,7 +32,7 @@ type CredentialInfo struct {
 // the DSK from its MLS leaf. The guest applies the same Ed25519 verification rules as clients.
 func (i *Instance) VerifyCredential(ctx context.Context, credential, dskPub []byte) (CredentialInfo, error) {
 	if len(credential) == 0 || len(credential) > maxCredentialBytes || len(dskPub) != 32 {
-		return CredentialInfo{}, errCredentialInput
+		return CredentialInfo{}, ErrCredentialInput
 	}
 	elems, err := i.call(ctx, "verify_credential", credential, dskPub)
 	if err != nil {
@@ -77,6 +78,12 @@ func (i *Instance) VerifyCredential(ctx context.Context, credential, dskPub []by
 		return CredentialInfo{}, err
 	}
 	return out, nil
+}
+
+// VerifyCredential is Instance.VerifyCredential on the instance this group lives in, for a caller that
+// holds the group and must not acquire a second instance.
+func (g *PublicGroup) VerifyCredential(ctx context.Context, credential, dskPub []byte) (CredentialInfo, error) {
+	return g.inst.VerifyCredential(ctx, credential, dskPub)
 }
 
 func copyCredentialBytes(raw cbor.RawMessage, dst []byte) error {

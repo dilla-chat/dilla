@@ -25,13 +25,16 @@ use dilla_client::features::attachments::{
     ATTACHMENT_CAP, AttachmentKind, GIF_AUTOPLAY_MAX, MAX_ATTACHMENTS, attachment_kind, safe_name,
 };
 use dilla_client::features::gifs::{GifScope, gif_scope};
-use dilla_client::state::{TimelineItem, attachments::TrayPhase};
+use dilla_client::state::{
+    TimelineItem,
+    attachments::{TrayItem, TrayPhase},
+};
 use dilla_desktop_ui::components::attachments::card::{
     self, FILE_W, GIF_W, IMAGE_W, STATE_GAP, file_card, file_card_height, image_tile, state_line,
     state_line_height, tile_height, too_large_image,
 };
 use dilla_desktop_ui::components::attachments::player::{MediaCardProps, PlayerState, media_card};
-use dilla_desktop_ui::components::attachments::tray::{Preview, Step, TrayEntry};
+use dilla_desktop_ui::components::attachments::tray::{NotCleaned, Preview, Step, TrayEntry};
 use dilla_desktop_ui::components::attachments::video::{
     MenuView, PipMode, VideoView, video_fullscreen, video_pip_window,
 };
@@ -584,15 +587,71 @@ pub fn raises_over_cap_toast(sizes: &[u64], in_tray: usize) -> bool {
     sizes.iter().any(|&s| over_the_cap(s)) && in_tray + sizes.len() <= MAX_ATTACHMENTS
 }
 
+/// The most of a window's height the tray's cards take.
+const TRAY_SHARE: f32 = 0.5;
+
+/// What the tray tells of its files that could not be cleaned.
+#[derive(Debug, PartialEq, Eq)]
+struct Told {
+    /// Read out once, whole also where the line under the cards is cut.
+    said: SharedString,
+    /// Under the cards, where there are several: one card has room for the sentence itself.
+    under: Option<SharedString>,
+}
+
+/// A card with its sentence, as a screen reader names it.
+fn not_cleaned_label(item: &TrayItem) -> String {
+    let size = ui::format_size(item.size);
+    format!("{}, {size}. {}", item.name, t("shell.tray.notCleaned"))
+}
+
+/// B6 (Claude Design, 2026-12-29): the pictures and videos that go out as they are, or in part so. It blocks nothing.
+fn not_cleaned(items: &[TrayItem]) -> Option<Told> {
+    let names: Vec<String> = items
+        .iter()
+        .filter(|i| i.may_say_where())
+        .map(|i| i.name.clone())
+        .collect();
+    if names.is_empty() {
+        return None;
+    }
+    if let [one] = items {
+        return Some(Told {
+            said: not_cleaned_label(one).into(),
+            under: None,
+        });
+    }
+    let all: SharedString = tf(
+        "shell.tray.notCleanedMany",
+        &[
+            ("n", &names.len().to_string()),
+            ("names", &crate::format::list_and(&names)),
+        ],
+    )
+    .into();
+    Some(Told {
+        said: all.clone(),
+        under: Some(all),
+    })
+}
+
 /// The attachment tray over the composer's box (`slots::composer_tray`, after the reply bar), under the "Sending GIF…"
 /// line while a picked GIF of this client goes to this channel ([`gif_status`]).
-pub fn tray(ctx: &SlotCx, _window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+pub fn tray(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let channel = ctx.channel?;
     let client = ctx.client.clone();
     let sending = client
         .as_deref()
         .is_some_and(|c| ui::gif_sending(c, channel, cx));
     let items = ctx.state.attachments.tray(channel).to_vec();
+    let told = not_cleaned(&items);
+    let owner = client.as_deref().map_or(0, ui::owner_of);
+    if !items.iter().any(|i| i.phase == TrayPhase::Reading) {
+        let files = items.iter().filter(|i| i.may_say_where());
+        let files = files.map(|i| i.id.clone()).collect();
+        let said = told.as_ref().map(|t| t.said.clone());
+        ui::say_not_cleaned((owner, channel), files, said, window, cx);
+    }
     let entries = items
         .into_iter()
         .map(|item| {
@@ -610,7 +669,6 @@ pub fn tray(ctx: &SlotCx, _window: &mut Window, cx: &mut App) -> Option<AnyEleme
                 TrayPhase::Failed => tf("shell.tray.failed", &[("code", &item.reason)]),
                 p => t(&format!("shell.tray.{}", p.as_str())).to_owned(),
             };
-            let owner = client.as_deref().map_or(0, ui::owner_of);
             let preview = match ui::ui(cx)
                 .tray_previews
                 .get(&(owner, channel, item.id.clone()))
@@ -622,6 +680,10 @@ pub fn tray(ctx: &SlotCx, _window: &mut Window, cx: &mut App) -> Option<AnyEleme
             let id = item.id.clone();
             let client = client.clone();
             TrayEntry {
+                not_cleaned: item.may_say_where().then(|| NotCleaned {
+                    sentence: t("shell.tray.notCleaned").into(),
+                    label: not_cleaned_label(&item).into(),
+                }),
                 id: item.id.clone().into(),
                 name: item.name.clone().into(),
                 size: ui::format_size(item.size).into(),
@@ -637,7 +699,12 @@ pub fn tray(ctx: &SlotCx, _window: &mut Window, cx: &mut App) -> Option<AnyEleme
             }
         })
         .collect();
-    let tray = tray_view::tray(entries, cx);
+    let tray = tray_view::tray(
+        entries,
+        told.and_then(|t| t.under),
+        window.viewport_size().height * TRAY_SHARE,
+        cx,
+    );
     if !sending {
         return tray;
     }
@@ -1345,6 +1412,50 @@ pub fn tray_busy(ctx: &SlotCx) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn file(name: &str, cleaning: Option<dilla_client::state::attachments::Cleaning>) -> TrayItem {
+        TrayItem {
+            id: name.into(),
+            name: name.into(),
+            size: 2048,
+            mime: dilla_client::features::attachments::mime_of(name).into(),
+            image: false,
+            phase: TrayPhase::Ready,
+            reason: String::new(),
+            cleaning,
+        }
+    }
+
+    /// B6: one file's sentence is on its card; of several, one sentence says how many and which, pictures and videos only.
+    #[test]
+    fn the_tray_tells_which_pictures_and_videos_were_not_cleaned() {
+        use dilla_client::state::attachments::Cleaning::{Cleaned, NotCleaned, Nothing};
+        let not = |name: &str| file(name, Some(NotCleaned { picture: false }));
+        let sentence = "Dilla could not take the place, camera and date out of this file. They may still be in it.";
+        let one = not_cleaned(&[not("IMG_2041.heic")]).unwrap();
+        assert_eq!(one.said, format!("IMG_2041.heic, 2.0 KB. {sentence}"));
+        assert_eq!(one.under, None);
+        let mut items = vec![
+            file("bridge.jpg", Some(Cleaned)),
+            not("IMG_2041.heic"),
+            file("troll.png", Some(Nothing)),
+            not("route.pdf"),
+            not("raid-clip.mkv"),
+            not("loot-list.txt"),
+            not("war-drums.wav"),
+            file("camp.jpg", None),
+        ];
+        let several = not_cleaned(&items).unwrap();
+        let line = "Dilla could not take the place, camera and date out of 2 of these files: IMG_2041.heic and raid-clip.mkv. They may still be in them.";
+        assert_eq!(several.said, line);
+        assert_eq!(several.under.as_deref(), Some(line));
+        // A file that failed is not sent.
+        items[1].phase = TrayPhase::Failed;
+        items[4].phase = TrayPhase::Failed;
+        assert_eq!(not_cleaned(&items), None);
+        assert_eq!(not_cleaned(&[not("route.pdf")]), None);
+        assert_eq!(not_cleaned(&[]), None);
+    }
 
     /// Part C wave 4 (Task 29): the attachments of shared history are referenced, not copied. One past the server's
     /// retention is gone for everyone: its open stops with `E_ATTACHMENT_MISSING`, and its card shows that as a failed

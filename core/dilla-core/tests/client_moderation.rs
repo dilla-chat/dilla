@@ -114,7 +114,6 @@ fn no_removal_is_signed_from_before_the_device_was_added() {
                 &[0x73; 16],
                 TARGET_SEQUENCE,
                 "reason",
-                "",
                 at,
                 at + 25,
                 at,
@@ -154,7 +153,6 @@ fn manual_removal_evidence_is_durable_and_follows_the_acceptance_state() {
             &[0x73; 16],
             TARGET_SEQUENCE,
             "reviewed by moderator",
-            "bounded excerpt",
             NOW,
             NOW + 30,
             NOW,
@@ -169,7 +167,6 @@ fn manual_removal_evidence_is_durable_and_follows_the_acceptance_state() {
     assert_eq!(pending[0].evidence_request_id, evidence_id);
     assert_eq!(pending[0].signed_body, body);
     assert_eq!(pending[0].reason, "reviewed by moderator");
-    assert_eq!(pending[0].excerpt, "bounded excerpt");
     assert_eq!(pending[0].state, 0);
 
     core.core
@@ -214,7 +211,6 @@ fn manual_removal_evidence_is_durable_and_follows_the_acceptance_state() {
             &[0x83; 16],
             TARGET_SEQUENCE + 1,
             "refused request",
-            "excerpt",
             NOW + 2,
             NOW + 32,
             NOW + 2,
@@ -252,7 +248,6 @@ fn settled_removals_make_room_and_unanswered_ones_do_not() {
                 &[0x92; 16],
                 TARGET_SEQUENCE,
                 reason,
-                "",
                 at,
                 at + 30,
                 at,
@@ -305,7 +300,6 @@ fn a_verdict_on_one_removal_makes_room_for_the_next() {
                 &member,
                 TARGET_SEQUENCE,
                 "reason",
-                "",
                 at,
                 at + 30,
                 at,
@@ -406,7 +400,6 @@ fn an_accepted_removal_whose_evidence_is_owed_makes_room() {
             &[0x92; 16],
             TARGET_SEQUENCE,
             "reason",
-            "",
             at,
             at + 30,
             at,

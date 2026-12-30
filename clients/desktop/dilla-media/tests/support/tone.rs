@@ -79,35 +79,56 @@ impl Drop for NullSink {
 }
 
 /// A `pw-play` process outside this process's tree (a shell starts it in the background and exits, so it is
-/// reparented): this test process stands in for Dilla, whose whole tree the list leaves out. Dropping it kills it.
-pub struct Player(u32);
+/// reparented): this test process stands in for Dilla, whose whole tree the list leaves out. Dropping it kills it, and
+/// in a test that failed says first whether it still played, with what it wrote.
+pub struct Player {
+    pid: u32,
+    log: PathBuf,
+}
 
 impl Player {
     pub fn start(sink: &str, file: &Path) -> Player {
+        let log = file.with_extension("log");
         let out = Command::new("sh")
             .arg("-c")
-            .arg("pw-play --target \"$1\" \"$2\" >/dev/null 2>&1 & echo $!")
+            .arg("pw-play --target \"$1\" \"$2\" >\"$3\" 2>&1 & echo $!")
             .args(["sh", sink])
-            .arg(file)
+            .args([file, &log])
             .stderr(Stdio::null())
             .output()
             .expect("sh");
-        Player(
-            String::from_utf8_lossy(&out.stdout)
-                .trim()
-                .parse()
-                .expect("a pid"),
-        )
+        let pid = String::from_utf8_lossy(&out.stdout).trim().parse();
+        Player {
+            pid: pid.expect("a pid"),
+            log,
+        }
     }
 
     pub fn id(&self) -> u32 {
-        self.0
+        self.pid
+    }
+
+    /// Whether it still runs, and what it wrote.
+    fn state(&self) -> (bool, String) {
+        let runs = Path::new(&format!("/proc/{}", self.pid)).exists();
+        let wrote = std::fs::read(&self.log).unwrap_or_default();
+        (runs, String::from_utf8_lossy(&wrote).trim().to_owned())
+    }
+
+    /// Fails when it has ended by itself: a capture of it could only fail.
+    pub fn must_play(&self) {
+        let (runs, wrote) = self.state();
+        assert!(runs, "the player died before the capture: {wrote:?}");
     }
 }
 
 impl Drop for Player {
     fn drop(&mut self) {
-        let _ = Command::new("kill").arg(self.0.to_string()).status();
+        if std::thread::panicking() {
+            let (runs, wrote) = self.state();
+            eprintln!("the player still ran: {runs}; it wrote {wrote:?}");
+        }
+        let _ = Command::new("kill").arg(self.pid.to_string()).status();
     }
 }
 

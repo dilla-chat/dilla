@@ -147,3 +147,8 @@ func TestAMemberReUploadingItsVoidProposalIsReArmedAndRemoved(t *testing.T) {
 		t.Fatalf("%d member proposals logged, want 1", n)
 	}
 }
+
+// protocol/02 invariant 7: the device whose leaf ends first is elected, and its commit renews the leaf.
+func TestTheElectionRenewsALeafThatEnds(t *testing.T) {
+	runDSScenario(t, "election_renews_ending_leaf.scn")
+}

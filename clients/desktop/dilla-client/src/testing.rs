@@ -5,11 +5,14 @@
 //! - `host` (feature `testing-host`): a real dillad (dilla-testhost), accounts made the way the app makes them,
 //!   communities, started clients and state waits: the helpers `tests/sync.rs` and the desktop's
 //!   `tests/support/world.rs` used to carry each their own copy of.
+//! - `scratch` (feature `testing-host`): the folder a test works in, removed when the test passes.
 
 pub mod spec;
 
 #[cfg(feature = "testing-host")]
 pub mod host;
+#[cfg(feature = "testing-host")]
+pub mod scratch;
 
 use crate::state::{AppState, TimelineItem};
 

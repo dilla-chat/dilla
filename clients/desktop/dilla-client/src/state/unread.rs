@@ -21,6 +21,30 @@ pub struct DividerKey {
     pub thread: Option<MessageId>,
 }
 
+/// Why a message is in the inbox.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MentionWhy {
+    /// It names this account, or a role it has.
+    #[default]
+    Named,
+    /// It replies to a message of this account.
+    Reply,
+    /// It is for everyone (`@everyone`, `@here`).
+    Everyone,
+    /// It did when it came; what made it so is not there any more (an edit, a role).
+    Unknown,
+}
+
+/// What a message that is no text holds, and how many of it. Pictures and other files together are files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MentionHolds {
+    Pictures(u64),
+    Gifs(u64),
+    Files(u64),
+    /// A poll of the Bot.
+    Poll,
+}
+
 /// One mention of this account in the inbox: its place, who wrote it and a one-line excerpt.
 #[derive(Clone, PartialEq, Eq)]
 pub struct MentionRow {
@@ -35,7 +59,10 @@ pub struct MentionRow {
     pub ts: u64,
     /// Unread against the marker of its own thread or channel.
     pub unread: bool,
+    pub why: MentionWhy,
     pub excerpt: String,
+    /// Only of a message that is no text: `excerpt` is empty then.
+    pub holds: Option<MentionHolds>,
 }
 
 impl std::fmt::Debug for MentionRow {
@@ -49,7 +76,9 @@ impl std::fmt::Debug for MentionRow {
             .field("sender", &self.sender)
             .field("ts", &self.ts)
             .field("unread", &self.unread)
+            .field("why", &self.why)
             .field("excerpt", &super::Redacted(&self.excerpt))
+            .field("holds", &self.holds)
             .finish()
     }
 }

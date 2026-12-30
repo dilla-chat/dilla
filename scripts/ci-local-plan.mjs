@@ -114,6 +114,8 @@ export const EXTRA_JOBS = {
       'cargo test -p dilla-client --test avatars --locked -- --ignored',
       'cargo test -p dilla-client --test structure_retry --locked -- --ignored',
       'cargo test -p dilla-client --test emoji --locked -- --ignored',
+      // dilla-core's one slow test, 4,097 real leaves (desktop-gpui.yml's "Run the large-account test of the core").
+      'cargo test -p dilla-core --test client_trust --locked -- --ignored --exact every_leaf_of_a_large_account_is_listed',
       // The automation build's window, keyboard and fixture tests (review I4: CI built no automation, so the
       // automation-gated suites never ran), and its lint.
       'cargo clippy -p dilla-desktop --all-targets --features automation --locked -- -D warnings',

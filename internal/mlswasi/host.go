@@ -71,9 +71,15 @@ import (
 // Ed25519 verifier. **8** since 2026-10-21 (DILLA-BOT-04 Task5): validate_key_package appends the
 // validated leaf credential bytes so managed Bot admission can compare the exact registered value.
 // **9** adds bounded authenticated roster extraction. **10** adds strict Welcome recipient-ref inspection.
-const ABIVersion uint64 = 10
+// **11** since 2026-12-29: public_group_state reports when each leaf's lifetime ends.
+// **12**, of the same day: public_group_queue_judge says of each queued proposal whether a member can
+// commit it, public_group_group_info_serves whether a device can join by a GroupInfo and
+// public_group_broken_nodes how many nodes of a stored tree are unusable, public_group_state says whether
+// the group context is the core's own, and validate_key_package answers E_KEY_PACKAGE for a package that is
+// not valid.
+const ABIVersion uint64 = 12
 
-// RequiredExports is the 26-export ABI v10 surface plus the WASI reactor entry _initialize. New
+// RequiredExports is the 29-export ABI v12 surface plus the WASI reactor entry _initialize. New
 // refuses any module that does not carry all of them: see the package comment.
 var RequiredExports = []string{
 	"_initialize",
@@ -94,6 +100,9 @@ var RequiredExports = []string{
 	"public_group_staged_discard",
 	"public_group_group_info_validate",
 	"public_group_staged_group_info_validate",
+	"public_group_queue_judge",
+	"public_group_group_info_serves",
+	"public_group_broken_nodes",
 	"public_group_proposal_inspect",
 	"private_message_aad",
 	"validate_key_package",

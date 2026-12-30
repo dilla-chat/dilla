@@ -1,5 +1,7 @@
 //! The client's own decisions: how a refused session is renewed, where `start` may be called, and a poisoned core.
 
+use crate::features::members::PresenceRead;
+use crate::state::members::Presence;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -34,20 +36,33 @@ fn a_structure_read_that_could_not_read_privacy_keeps_the_lock() {
     let before = vec![was, also];
     let mut loaded = Loaded {
         communities: Vec::new(),
-        channels: vec![channel(10, a), channel(11, a), channel(20, b)],
+        channels: vec![
+            channel(10, a),
+            channel(11, a),
+            channel(20, b),
+            channel(21, b),
+        ],
         members: HashMap::new(),
         // Community `a` was read: only 11 is private now. Community `b`'s read failed.
         private: HashMap::from([(a, HashSet::from([ChannelId([11; 16])]))]),
         unread: HashSet::new(),
         due: None,
     };
-    carry_private(&before, &mut loaded);
+    let mut before = AppState {
+        channels: before,
+        ..AppState::default()
+    };
+    let unread = carry_private(&before, &mut loaded);
     let flags: Vec<bool> = loaded.channels.iter().map(|c| c.private).collect();
     assert_eq!(
         flags,
-        vec![false, true, true],
+        vec![false, true, true, false],
         "a read replaces the flag; a failed read keeps it"
     );
+    assert_eq!(unread, HashSet::from([ChannelId([21; 16])]), "never seen");
+    before.channels = loaded.channels.clone();
+    before.private_unread = unread.clone();
+    assert_eq!(carry_private(&before, &mut loaded), unread, "still not");
 }
 
 #[test]
@@ -55,29 +70,55 @@ fn a_disconnect_during_a_renewal_keeps_the_connection_down() {
     // A refusal starts the one renewal; the app takes the connection down before it ends: the renewed session is kept
     // for the app's own reconnect, and no gateway is started against the disconnect.
     let mut gate = RenewGate::default();
-    assert_eq!(gate.refused(), OnRefused::Renew);
+    assert_eq!(gate.refused(), OnRefused::Renew(Duration::ZERO));
     assert_eq!(gate.done(Renewal::Renewed, true), AfterRenewal::Stay);
 }
 
 #[test]
 fn a_reconnect_overtaking_a_renewal_waits_for_its_verdict() {
     // disconnect + reconnect while the renewal is out: the new gateway, on the old token, is refused too. That refusal
-    // waits (no "sign in again"); the renewal then restarts the gateway on the new session, and its ready re-arms.
+    // waits (no "sign in again"); the renewal then restarts the gateway on the new session.
     let mut gate = RenewGate::default();
-    assert_eq!(gate.refused(), OnRefused::Renew);
+    assert_eq!(gate.refused(), OnRefused::Renew(Duration::ZERO));
     assert_eq!(gate.refused(), OnRefused::Wait);
     assert_eq!(gate.done(Renewal::Renewed, false), AfterRenewal::Restart);
-    gate.ready();
-    assert_eq!(gate.refused(), OnRefused::Renew, "one renewal per ready");
 }
 
-#[test]
-fn a_second_refusal_before_the_next_ready_signs_out() {
+/// A host that refuses a session it has just issued contradicts itself: no verdict about this device. Each further
+/// renewal waits longer. A ready starts the waits over, but only once [`RENEWAL_PACE`] passed since the last renewal, or
+/// a host that ends each connection right after its ready would be asked again and again without a wait.
+#[tokio::test(start_paused = true)]
+async fn a_second_refusal_before_the_next_ready_renews_again() {
     let mut gate = RenewGate::default();
-    assert_eq!(gate.refused(), OnRefused::Renew);
-    assert_eq!(gate.done(Renewal::Renewed, false), AfterRenewal::Restart);
-    assert_eq!(gate.refused(), OnRefused::SignOut);
-    let mut gate = RenewGate::default();
+    let renewed_after = |gate: &mut RenewGate| {
+        let OnRefused::Renew(wait) = gate.refused() else {
+            panic!("a refusal renews");
+        };
+        assert_eq!(gate.done(Renewal::Renewed, false), AfterRenewal::Restart);
+        wait
+    };
+    // A host that ends each connection at its ready. The renewal asks after its wait, and is answered at once.
+    let mut waits = Vec::new();
+    for _ in 0..12 {
+        let wait = renewed_after(&mut gate);
+        tokio::time::advance(wait).await;
+        gate.ready();
+        waits.push(nominal(wait));
+    }
+    assert_eq!(waits, [0, 1, 2, 4, 8, 16, 30, 30, 30, 30, 30, 30]);
+    let renewed_after = |gate: &mut RenewGate| nominal(renewed_after(gate));
+    // Time alone does not start them over.
+    gate.ready = false;
+    tokio::time::advance(RENEWAL_PACE * 2).await;
+    assert_eq!(renewed_after(&mut gate), 30);
+    tokio::time::advance(RENEWAL_PACE * 2).await;
+    // A ready that lasts does, also when the connection came back once more just before the refusal.
+    gate.ready();
+    tokio::time::advance(RENEWAL_PACE).await;
+    gate.ready();
+    assert_eq!(renewed_after(&mut gate), 0);
+    assert_eq!(renewed_after(&mut gate), 1);
+    // The device's own refusal, confirmed, still signs out.
     gate.refused();
     assert_eq!(gate.done(Renewal::SignedOut, false), AfterRenewal::SignOut);
 }
@@ -171,16 +212,25 @@ fn offline_parts_on(
     conn: Arc<Mutex<rusqlite::Connection>>,
     tx: mpsc::UnboundedSender<Update>,
 ) -> (CoreHandle, Arc<Api>, Arc<Engine>) {
+    parts_at(crate::http::UNREACHABLE, conn, tx)
+}
+
+/// [`offline_parts_on`] whose HTTP requests go to `base` ([`http_host`]).
+fn parts_at(
+    base: &str,
+    conn: Arc<Mutex<rusqlite::Connection>>,
+    tx: mpsc::UnboundedSender<Update>,
+) -> (CoreHandle, Arc<Api>, Arc<Engine>) {
     let core: CoreHandle = Arc::new(Mutex::new(
         dilla_core::client::ClientCore::open(conn).unwrap(),
     ));
     let auth = AuthToken::new("token");
-    let http =
-        ReqwestHttp::new(url::Url::parse("http://127.0.0.1:9").unwrap(), auth.clone()).unwrap();
+    let http = ReqwestHttp::new(url::Url::parse(base).unwrap(), auth.clone()).unwrap();
     // The client's own Api, wired as `Client::start` wires it (re-review N3).
     let api = client_api(http, SocketRequests::new(), auth, core.clone(), &tx);
     let instance = crate::sync::api::InstanceInfo {
         instance_id: [1; 16],
+        generation: 1,
         policy_version: 1,
         external_sender_pub: [0; 32],
     };
@@ -333,8 +383,11 @@ fn canned_publisher(
 ) -> (Publisher, mpsc::UnboundedReceiver<Update>, Arc<Canned>) {
     let (mut p, rx, _state_rx, core, _engine) = offline_publisher();
     let auth = AuthToken::new("token");
-    let http =
-        ReqwestHttp::new(url::Url::parse("http://127.0.0.1:9").unwrap(), auth.clone()).unwrap();
+    let http = ReqwestHttp::new(
+        url::Url::parse(crate::http::UNREACHABLE).unwrap(),
+        auth.clone(),
+    )
+    .unwrap();
     let socket = SocketRequests::new();
     let canned = Arc::new(Canned {
         socket: socket.clone(),
@@ -361,7 +414,9 @@ fn publisher_on_canned(refuse: bool) -> (Publisher, Arc<Api>) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_structure_read_marks_the_channel_everyone_may_not_view_private() {
     let (mut p, api) = publisher_on_canned(false);
-    let loaded = load_structure(&api, None).await.expect("the structure");
+    let loaded = load_structure(&api, None, &Early::default())
+        .await
+        .expect("the structure");
     p.on_loaded(loaded).await;
     let flags = |name: &str| {
         p.state
@@ -405,7 +460,9 @@ async fn a_refused_privacy_read_keeps_the_old_flag() {
         before(VAULT, "vault", true),
         before(GENERAL, "general", false),
     ];
-    let loaded = load_structure(&api, None).await.expect("the structure");
+    let loaded = load_structure(&api, None, &Early::default())
+        .await
+        .expect("the structure");
     assert!(
         loaded.private.is_empty(),
         "the refused reads leave the community out"
@@ -427,7 +484,7 @@ async fn a_refused_privacy_read_keeps_the_old_flag() {
 async fn read_once(p: &mut Publisher) -> bool {
     let seq = p.structure.start();
     let due = p.privacy_due.replace(HashSet::new());
-    let loaded = load_structure(&p.api, due.as_ref())
+    let loaded = load_structure(&p.api, due.as_ref(), &Early::default())
         .await
         .expect("the structure");
     p.on_structure_read(seq, loaded).await
@@ -550,11 +607,15 @@ async fn a_whole_read_beside_an_owed_community_does_not_start_the_partial_count_
         p.note_structure(Some(CommunityId(COMMUNITY)));
         let first = p.structure.start();
         let due = p.privacy_due.replace(HashSet::new());
-        let partial = load_structure(&p.api, due.as_ref()).await.unwrap();
+        let partial = load_structure(&p.api, due.as_ref(), &Early::default())
+            .await
+            .unwrap();
         p.note_structure(Some(CommunityId(OTHER)));
         let second = p.structure.start();
         let due = p.privacy_due.replace(HashSet::new());
-        let whole = load_structure(&p.api, due.as_ref()).await.unwrap();
+        let whole = load_structure(&p.api, due.as_ref(), &Early::default())
+            .await
+            .unwrap();
         assert!(!p.on_structure_read(first, partial).await);
         assert!(!p.on_structure_read(second, whole).await);
         assert_eq!(p.privacy_due, Some(HashSet::from([CommunityId(COMMUNITY)])));
@@ -711,7 +772,7 @@ async fn a_structure_read_fetches_privacy_only_for_the_communities_named() {
         let api = api.clone();
         let due = due.cloned();
         async move {
-            load_structure(&api, due.as_ref())
+            load_structure(&api, due.as_ref(), &Early::default())
                 .await
                 .expect("the structure")
                 .private
@@ -987,16 +1048,16 @@ async fn a_connects_connecting_is_queued_before_its_gateway_starts() {
 #[test]
 fn renewed_token_after_ready_does_not_restart() {
     let mut gate = RenewGate::default();
-    assert_eq!(gate.refused(), OnRefused::Renew);
+    assert!(matches!(gate.refused(), OnRefused::Renew(_)));
     gate.ready();
     assert_eq!(gate.done(Renewal::Renewed, false), AfterRenewal::Stay);
-    // The next refusal is a new one: this ready re-armed the renewal, and it restarts as usual.
-    assert_eq!(gate.refused(), OnRefused::Renew);
+    // The next refusal is a new one, and its renewal restarts as usual.
+    assert!(matches!(gate.refused(), OnRefused::Renew(_)));
     assert_eq!(gate.done(Renewal::Renewed, false), AfterRenewal::Restart);
     // A ready before a renewal starts is no reason to skip its restart.
     let mut gate = RenewGate::default();
     gate.ready();
-    assert_eq!(gate.refused(), OnRefused::Renew);
+    assert!(matches!(gate.refused(), OnRefused::Renew(_)));
     assert_eq!(gate.done(Renewal::Renewed, false), AfterRenewal::Restart);
     // A device the instance refused is signed out whatever came meanwhile.
     let mut gate = RenewGate::default();
@@ -1030,8 +1091,23 @@ fn offline_publisher_on(
     CoreHandle,
     Arc<Engine>,
 ) {
+    publisher_at(crate::http::UNREACHABLE, conn)
+}
+
+/// [`offline_publisher_on`] whose HTTP requests go to `base` ([`http_host`]).
+#[allow(clippy::type_complexity)]
+fn publisher_at(
+    base: &str,
+    conn: Arc<Mutex<rusqlite::Connection>>,
+) -> (
+    Publisher,
+    mpsc::UnboundedReceiver<Update>,
+    watch::Receiver<Arc<AppState>>,
+    CoreHandle,
+    Arc<Engine>,
+) {
     let (tx, rx) = mpsc::unbounded_channel();
-    let (core, api, engine) = offline_parts_on(conn, tx.clone());
+    let (core, api, engine) = parts_at(base, conn, tx.clone());
     let link = offline_link(engine.clone(), tx.clone());
     let (state_tx, state_rx) = watch::channel(Arc::new(AppState::default()));
     let initial = AppState {
@@ -1063,7 +1139,10 @@ fn offline_publisher_on(
         held: None,
         settling: None,
         pages: HashMap::new(),
+        read_all: false,
+        outranked: false,
         not_member: HashSet::new(),
+        waiting: HashSet::new(),
         first_list_resyncs: HashMap::new(),
         late_rejoined: HashSet::new(),
         privacy_due: None,
@@ -1075,8 +1154,11 @@ fn offline_publisher_on(
         upkeep,
         inner: Arc::default(),
         removals_due: false,
+        read_since: HashMap::new(),
         structure: ReadOrder::default(),
         structure_retry: StructureRetry::default(),
+        kept: None,
+        kept_writes: 0,
         removals: Arc::new(Mutex::new(RemovalGate::with_owed(engine.removals_owed()))),
         taps: Taps::default(),
     };
@@ -1133,6 +1215,1263 @@ async fn an_http_pin_refusal_stops_the_gateway_and_fails_the_account() {
         ConnectionStatus::Offline
     );
     assert!(!has_gateway(&link), "the gateway is down");
+}
+
+/// What only this session could use goes with it, whichever way it ended.
+#[tokio::test]
+async fn an_ended_session_takes_the_bot_secrets_with_it() {
+    use crate::features::bot::sealed::{Sealed, tests::Fake};
+    use crate::state::bot::Conversation;
+    for ended in [Renewal::SignedOut, Renewal::Restored, Renewal::OtherHost] {
+        let what = format!("{ended:?}");
+        let (publisher, rx, state_rx, _core, _engine) = offline_publisher();
+        let updates = publisher.updates.clone();
+        let (inner, _dir) = inner_of(&publisher, state_rx);
+        let sealed = Sealed::new(Arc::new(Fake::default()));
+        crate::features::bot::seal_with(&inner, sealed.clone());
+        let here = Conversation {
+            channel: ChannelId([1; 16]),
+            thread: None,
+        };
+        let memory = sealed.memory();
+        let uncertain = |m: &mut crate::features::bot::memory::CommandMemory| {
+            m.uncertain(here, "/warn user:x reason:y", [1; 16], "warn");
+        };
+        uncertain(&mut memory.lock().unwrap());
+        tokio::spawn(publisher.run(rx));
+        updates.send(Update::Renewed(ended)).unwrap();
+        applied(&updates).await;
+        let left = memory.lock().unwrap().take_reopen(here);
+        assert_eq!(left, None, "{what}");
+    }
+}
+
+/// One request a test's own host got ([`http_host`]).
+pub(crate) struct Asked {
+    pub(crate) method: String,
+    pub(crate) path: String,
+    /// Whether it carried a session token.
+    pub(crate) bearer: bool,
+    pub(crate) body: Vec<u8>,
+}
+
+/// [`http_host`]'s status for a request it never answers, keeping the connection.
+pub(crate) const SILENT: u16 = 0;
+/// [`http_host`]'s status for a 200 whose body ends one byte before its length.
+pub(crate) const CUT: u16 = 1;
+
+/// A host of the test's own on the loopback: `answer` gives each request its status and body. Answers its address. Its
+/// generation is 1, as [`bare_ready`]'s.
+pub(crate) async fn http_host(
+    answer: impl Fn(&Asked) -> (u16, Vec<u8>) + Send + Sync + 'static,
+) -> url::Url {
+    http_host_of(1, answer).await
+}
+
+/// [`http_host`] of this generation. As the real one, it names it in every answer that is not a refusal.
+async fn http_host_of(
+    generation: u64,
+    answer: impl Fn(&Asked) -> (u16, Vec<u8>) + Send + Sync + 'static,
+) -> url::Url {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    /// The request in `got`, once all of it is there.
+    fn whole(got: &[u8]) -> Option<Asked> {
+        let end = got.windows(4).position(|w| w == b"\r\n\r\n")?;
+        let head = String::from_utf8_lossy(&got[..end]).into_owned();
+        let header = |name: &str| {
+            head.lines().skip(1).find_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                k.eq_ignore_ascii_case(name).then(|| v.trim().to_owned())
+            })
+        };
+        let len = header("content-length").map_or(0, |v| v.parse().unwrap());
+        let body = got.get(end + 4..end + 4 + len)?.to_vec();
+        let mut line = head.lines().next()?.split(' ');
+        Some(Asked {
+            method: line.next()?.to_owned(),
+            path: line.next()?.to_owned(),
+            bearer: header("authorization").is_some(),
+            body,
+        })
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let answer = Arc::new(answer);
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let answer = answer.clone();
+            tokio::spawn(async move {
+                let (mut got, mut buf) = (Vec::new(), vec![0; 65536]);
+                let asked = loop {
+                    match stream.read(&mut buf).await {
+                        Ok(n) if n > 0 => got.extend_from_slice(&buf[..n]),
+                        _ => return,
+                    }
+                    if let Some(asked) = whole(&got) {
+                        break asked;
+                    }
+                };
+                let (status, body) = answer(&asked);
+                let (status, length) = match status {
+                    SILENT => std::future::pending().await,
+                    CUT => (200, body.len() + 1),
+                    _ => (status, body.len()),
+                };
+                let named = match status {
+                    ..400 => format!("x-dilla-generation: {generation}\r\n"),
+                    _ => String::new(),
+                };
+                let head = format!(
+                    "HTTP/1.1 {status} X\r\nconnection: close\r\n{named}content-length: {length}\r\n\r\n",
+                );
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(&body).await;
+            });
+        }
+    });
+    url::Url::parse(&base).unwrap()
+}
+
+/// The instance's own refusal with `code`.
+pub(crate) fn refusal(code: &str) -> Vec<u8> {
+    crate::sync::requests::script::refusal(code, None)
+}
+
+/// What `POST /v1/devices/{id}/sessions/challenge` answers.
+pub(crate) fn challenge_answer() -> Vec<u8> {
+    let mut e = dilla_core::cbor::Encoder::new();
+    e.array(2).bytes(&[7; 32]).uint(1 << 40);
+    e.into_vec()
+}
+
+/// What `POST /v1/devices/{id}/sessions` answers for the seeded store's device: an enrolled session.
+pub(crate) fn session_answer() -> Vec<u8> {
+    let mut e = dilla_core::cbor::Encoder::new();
+    e.array(7).text("renewed").uint(0);
+    e.bytes(&[2; 16]).bytes(&[9; 16]);
+    e.uint(1 << 40).uint(1 << 40).uint(1);
+    e.into_vec()
+}
+
+/// What `GET /v1/auth/factors` answers for an account that owes none.
+pub(crate) fn no_factor_owed() -> Vec<u8> {
+    let mut e = dilla_core::cbor::Encoder::new();
+    e.array(5).uint(0).uint(0).uint(0).uint(0).uint(0);
+    e.into_vec()
+}
+
+/// `GET /v1/instance`'s document, as far as the client reads it here.
+pub(crate) fn instance_document(id: [u8; 16], signer: [u8; 32]) -> Vec<u8> {
+    instance_document_of(id, signer, 1)
+}
+
+fn instance_document_of(id: [u8; 16], signer: [u8; 32], generation: u64) -> Vec<u8> {
+    let mut e = dilla_core::cbor::Encoder::new();
+    e.array(11).null().null().null().bytes(&id);
+    e.uint(generation).null().null().null();
+    e.uint(1).null().bytes(&signer);
+    e.into_vec()
+}
+
+/// The first published state that `is` holds for.
+async fn until(
+    state: &mut watch::Receiver<Arc<AppState>>,
+    what: &str,
+    is: impl Fn(&AppState) -> bool,
+) -> Arc<AppState> {
+    tokio::time::timeout(Duration::from_secs(20), state.wait_for(|s| is(s)))
+        .await
+        .unwrap_or_else(|_| panic!("timed out: {what}"))
+        .unwrap()
+        .clone()
+}
+
+/// Everything sent to the publisher before this is applied and published.
+async fn applied(updates: &mpsc::UnboundedSender<Update>) {
+    let (tx, done) = oneshot::channel();
+    let nothing = Box::new(|_: &mut AppState| {});
+    updates.send(Update::ApplyPublished(nothing, tx)).unwrap();
+    done.await.unwrap().unwrap();
+}
+
+fn refused_session() -> Update {
+    Update::Connection(ConnectionEvent::Refused(Refusal::Revoked, 4004))
+}
+
+/// The whole way of a removal: the gateway is refused, the instance refuses the device's key too, and refuses it again
+/// [`REVOKE_CONFIRM`] later. Until then the app says that it connects; from then on it holds no session, and nothing that
+/// still comes in connects it again.
+#[tokio::test]
+async fn a_removed_device_is_signed_out_by_the_second_refusal() {
+    for code in ["E_UNAUTHENTICATED", "E_ACCOUNT_DELETED"] {
+        let attempts = Arc::new(Mutex::new(Vec::new()));
+        let seen = attempts.clone();
+        let base = http_host(move |r| {
+            if r.path.ends_with("/challenge") {
+                return (201, challenge_answer());
+            }
+            if r.path.ends_with("/sessions") {
+                seen.lock().unwrap().push(tokio::time::Instant::now());
+            }
+            (401, refusal(code))
+        })
+        .await;
+        let (store, _) = seeded_community_store();
+        let (publisher, rx, mut state_rx, core, _engine) = publisher_at(base.as_str(), store);
+        with_core(&core, |c| c.session_store("stored", 1 << 40, 1 << 40))
+            .await
+            .unwrap();
+        let (updates, link) = (publisher.updates.clone(), publisher.link.clone());
+        link.connect();
+        tokio::spawn(publisher.run(rx));
+        updates.send(refused_session()).unwrap();
+        applied(&updates).await;
+        let asking = state_rx.borrow_and_update().clone();
+        assert_eq!(asking.account.phase, AccountPhase::Ready, "{code}");
+        assert_eq!(asking.connection.status, ConnectionStatus::Connecting);
+
+        let out = until(&mut state_rx, "signed out", |s| {
+            s.account.phase != AccountPhase::Ready
+        })
+        .await;
+        assert_eq!(out.account.phase, AccountPhase::Revoked, "{code}");
+        assert_eq!(out.account.failure, None);
+        {
+            // An establishment asks twice by itself (a nonce may be lost): the confirmation is a second one.
+            let at = attempts.lock().unwrap();
+            assert_eq!(at.len(), 4, "{code}");
+            assert!(at[2] - at[1] >= REVOKE_CONFIRM, "{code}");
+        }
+        assert!(!has_gateway(&link), "the gateway is down");
+        let session = with_core(&core, |c| c.session().unwrap()).await;
+        assert_eq!(session, b"\xf6", "no session is stored");
+
+        // What was still on its way: the end of a renewal that got a session, and a refusal.
+        updates.send(Update::Renewed(Renewal::Renewed)).unwrap();
+        updates.send(refused_session()).unwrap();
+        applied(&updates).await;
+        assert!(!has_gateway(&link), "nothing connects a removed device");
+        let after = state_rx.borrow().clone();
+        assert_eq!(after.account.phase, AccountPhase::Revoked);
+        assert_eq!(after.connection.status, ConnectionStatus::Offline);
+    }
+}
+
+/// An account that owes a factor has no gateway to be refused: the device learns that it was removed from the next thing
+/// it asks (the factor screen's own requests). Elsewhere the gateway says it, and a refused request alone does not.
+#[tokio::test]
+async fn a_removal_is_noticed_while_a_factor_is_owed() {
+    for (owed, removed) in [(true, true), (true, false), (false, true)] {
+        let refused = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let sessions = refused.clone();
+        let base = http_host(move |r| match r.path.as_str() {
+            p if p.ends_with("/challenge") => (201, challenge_answer()),
+            // Not removed: two quick refusals, as from a host that has just started.
+            p if p.ends_with("/sessions")
+                && (removed || sessions.fetch_add(1, Ordering::SeqCst) < 2) =>
+            {
+                (401, refusal("E_UNAUTHENTICATED"))
+            }
+            p if p.ends_with("/sessions") => (201, session_answer()),
+            "/v1/instance" => (200, instance_document([1; 16], seed_signer())),
+            _ if !removed && sessions.load(Ordering::SeqCst) > 2 => {
+                let mut e = dilla_core::cbor::Encoder::new();
+                e.array(5).uint(1).uint(0).uint(0).uint(0).uint(0);
+                (200, e.into_vec())
+            }
+            _ => (401, refusal("E_UNAUTHENTICATED")),
+        })
+        .await;
+        let (store, _) = seeded_community_store();
+        let (mut publisher, rx, mut state_rx, _core, _engine) = publisher_at(base.as_str(), store);
+        if owed {
+            publisher.state.account.phase = AccountPhase::FactorSetup;
+        } else {
+            publisher.state.connection.status = ConnectionStatus::Online;
+        }
+        let (updates, api) = (publisher.updates.clone(), publisher.api.clone());
+        tokio::spawn(publisher.run(rx));
+        let answer = factors_owed(&api).await;
+        assert!(answer.is_err(), "{answer:?}");
+        applied(&updates).await;
+        if owed && removed {
+            until(&mut state_rx, "removed", |s| {
+                s.account.phase == AccountPhase::Revoked
+            })
+            .await;
+            continue;
+        }
+        if owed {
+            // It was asked again, took this device, and still wants the factor.
+            until(&mut state_rx, "asked again", |s| {
+                refused.load(Ordering::SeqCst) > 2
+                    && s.connection.status == ConnectionStatus::Offline
+            })
+            .await;
+            applied(&updates).await;
+        }
+        let state = state_rx.borrow().clone();
+        let stays = if owed {
+            (AccountPhase::FactorSetup, ConnectionStatus::Offline)
+        } else {
+            (AccountPhase::Ready, ConnectionStatus::Online)
+        };
+        assert_eq!((state.account.phase, state.connection.status), stays);
+    }
+}
+
+/// What a start asks the instance ([`start_session`]), by route.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    Session,
+    Instance,
+    List,
+    Factors,
+}
+
+/// How [`start_session`] ended against a host that serves the seeded account, except that `refuse` says for a step and
+/// the number of times it was asked before what the host answers instead. With `stored` the device still holds a session
+/// that has not run out. Also the time of each session request.
+async fn started_against(
+    stored: bool,
+    refuse: impl Fn(Step, usize) -> Option<(u16, Vec<u8>)> + Send + Sync + 'static,
+) -> (Result<bool, ClientError>, Vec<tokio::time::Instant>) {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    let base = http_host(move |r| {
+        let step = match r.path.as_str() {
+            p if p.ends_with("/challenge") => return (201, challenge_answer()),
+            p if p.ends_with("/sessions") => Step::Session,
+            p if p.ends_with("/device-list") => Step::List,
+            "/v1/instance" => Step::Instance,
+            "/v1/auth/factors" => Step::Factors,
+            _ => return (404, refusal("E_NOT_FOUND")),
+        };
+        let mut asked = seen.lock().unwrap();
+        let before = asked.iter().filter(|(s, _)| *s == step).count();
+        asked.push((step, tokio::time::Instant::now()));
+        if let Some(answer) = refuse(step, before) {
+            return answer;
+        }
+        match step {
+            Step::Session => (201, session_answer()),
+            Step::Instance => (200, instance_document([1; 16], seed_signer())),
+            Step::List => (204, Vec::new()),
+            Step::Factors => (200, no_factor_owed()),
+        }
+    })
+    .await;
+    let (store, _) = seeded_community_store();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let (core, api, _engine) = parts_at(base.as_str(), store, tx);
+    if stored {
+        with_core(&core, |c| c.session_store("stored", 1 << 40, 1 << 40))
+            .await
+            .unwrap();
+    }
+    let ended = start_session(&api, &core, &[2; 16], &[9; 16]).await;
+    let mut asked = asked.lock().unwrap().clone();
+    asked.retain(|(step, _)| *step == Step::Session);
+    let sessions = asked.into_iter().map(|(_, at)| at).collect();
+    (ended.map(|(_, owed)| owed), sessions)
+}
+
+/// A page of something in front of the instance.
+fn login_page() -> (u16, Vec<u8>) {
+    (401, b"<html>Sign in to the network</html>".to_vec())
+}
+
+/// A start holds the instance to the same rule as a running client: a removal is the instance's own refusal, given again
+/// [`REVOKE_CONFIRM`] later. A device removed while it still held a session is told the same way.
+#[tokio::test]
+async fn a_removed_device_is_told_at_the_start_by_the_second_refusal() {
+    for stored in [false, true] {
+        for code in ["E_UNAUTHENTICATED", "E_ACCOUNT_DELETED"] {
+            let (ended, at) = started_against(stored, move |step, _| {
+                // With the device removed its session is refused at every route.
+                (stored || step == Step::Session).then(|| (401, refusal(code)))
+            })
+            .await;
+            assert!(matches!(ended, Err(ClientError::Revoked)), "{ended:?}");
+            // The last two establishments ask twice each.
+            let n = at.len();
+            assert!(n >= 4, "{code}, stored {stored}: asked {n} times");
+            assert!(at[n - 2] - at[n - 3] >= REVOKE_CONFIRM, "{code}, {stored}");
+            assert!(at[n - 1] - at[0] < REVOKE_CONFIRM * 2, "{code}, {stored}");
+        }
+    }
+}
+
+/// Two quick refusals are one establishment: a host that has just started can give them. The start goes on when the
+/// host then takes the device.
+#[tokio::test]
+async fn two_quick_refusals_do_not_end_a_start() {
+    let (ended, at) = started_against(false, |step, n| {
+        (step == Step::Session && n < 2).then(|| (401, refusal("E_UNAUTHENTICATED")))
+    })
+    .await;
+    assert!(matches!(ended, Ok(false)), "{ended:?}");
+    assert!(at[2] - at[1] >= REVOKE_CONFIRM);
+}
+
+/// A 401 that is not the instance's word about this device, at any step of a start, is tried again; one that stays is a
+/// fault with its code, never a removal. So is the instance's own code at a step after it issued a session: only its
+/// answer to the device's key counts.
+#[tokio::test]
+async fn a_start_takes_no_other_401_for_a_removal() {
+    let page = || (login_page(), "E_HTTP");
+    let own = || ((401, refusal("E_UNAUTHENTICATED")), "E_UNAUTHENTICATED");
+    let cases = [
+        (Step::Session, page()),
+        (Step::Instance, page()),
+        (Step::Instance, own()),
+        (Step::List, page()),
+        (Step::List, own()),
+        (Step::Factors, page()),
+        (Step::Factors, own()),
+    ];
+    for (at, (answer, code)) in cases {
+        let always = answer.clone();
+        let (ended, _) =
+            started_against(false, move |step, _| (step == at).then(|| always.clone())).await;
+        assert!(
+            matches!(&ended, Err(ClientError::Sync(c)) if c == code),
+            "{at:?} {code} for good: {ended:?}"
+        );
+        // One request is asked twice by itself, but a session only once: this lasts longer than that.
+        let lasts = if at == Step::Session { 1 } else { 2 };
+        let (ended, _) = started_against(false, move |step, n| {
+            (step == at && n < lasts).then(|| answer.clone())
+        })
+        .await;
+        assert!(
+            matches!(ended, Ok(false)),
+            "{at:?} {code} for a moment: {ended:?}"
+        );
+    }
+}
+
+/// The host's store failed for a moment while the device signed in: that is a 500 now, and a start asks again as it did
+/// when it was a 401.
+#[tokio::test]
+async fn a_start_asks_again_after_a_fault_of_the_host() {
+    let (ended, _) = started_against(false, |step, n| {
+        (step == Step::Session && n < 1).then(|| (500, refusal("E_INTERNAL")))
+    })
+    .await;
+    assert!(matches!(ended, Ok(false)), "{ended:?}");
+}
+
+/// A session the instance issues and then refuses is renewed again, and the second renewal waits before it asks.
+#[tokio::test]
+async fn a_renewal_after_a_refused_one_waits_before_it_asks() {
+    let challenges = Arc::new(Mutex::new(Vec::new()));
+    let seen = challenges.clone();
+    let base = http_host(move |r| {
+        if r.path.ends_with("/challenge") {
+            seen.lock().unwrap().push(tokio::time::Instant::now());
+            return (201, challenge_answer());
+        }
+        match r.path.as_str() {
+            "/v1/instance" => (200, instance_document([1; 16], seed_signer())),
+            "/v1/auth/factors" => (200, no_factor_owed()),
+            _ => (201, session_answer()),
+        }
+    })
+    .await;
+    let (store, _) = seeded_community_store();
+    let (publisher, rx, mut state_rx, _core, _engine) = publisher_at(base.as_str(), store);
+    let (updates, link) = (publisher.updates.clone(), publisher.link.clone());
+    tokio::spawn(publisher.run(rx));
+    let mut refused_at = Vec::new();
+    for _ in 0..2 {
+        refused_at.push(tokio::time::Instant::now());
+        updates.send(refused_session()).unwrap();
+        // The renewal is over once it started a gateway.
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while !has_gateway(&link) {
+                applied(&updates).await;
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the renewal connects again");
+        link.disconnect();
+    }
+    let at = challenges.lock().unwrap().clone();
+    assert_eq!(at.len(), 2, "one establishment each");
+    assert!(at[1] - refused_at[1] >= renewal_backoff(1));
+    let state = until(&mut state_rx, "a state", |_| true).await;
+    assert_eq!(state.account.phase, AccountPhase::Ready, "never signed out");
+}
+
+/// A session a running client got again is held to the pin before anything goes out over it: while the instance cannot be
+/// read, no gateway is started and the renewal asks again; an instance that is another one ends it for good.
+#[tokio::test]
+async fn a_renewed_session_is_held_to_the_pin() {
+    for (then, holds) in [
+        (instance_document([1; 16], seed_signer()), true),
+        (instance_document([5; 16], seed_signer()), false),
+    ] {
+        let instance = Arc::new(Mutex::new((503, Vec::new())));
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let (served, seen) = (instance.clone(), asked.clone());
+        let base = http_host(move |r| {
+            seen.lock().unwrap().push(r.path.clone());
+            match r.path.as_str() {
+                "/v1/instance" => served.lock().unwrap().clone(),
+                "/v1/auth/factors" => (200, no_factor_owed()),
+                p if p.ends_with("/challenge") => (201, challenge_answer()),
+                _ => (201, session_answer()),
+            }
+        })
+        .await;
+        let sessions = || {
+            let asked = asked.lock().unwrap();
+            asked.iter().filter(|p| p.ends_with("/sessions")).count()
+        };
+        let (store, _) = seeded_community_store();
+        let (publisher, rx, mut state_rx, _core, _engine) = publisher_at(base.as_str(), store);
+        let (updates, link) = (publisher.updates.clone(), publisher.link.clone());
+        tokio::spawn(publisher.run(rx));
+        updates.send(refused_session()).unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while sessions() < 2 {
+            assert!(tokio::time::Instant::now() < deadline, "it asks again");
+            applied(&updates).await;
+            assert!(!has_gateway(&link), "the instance was not checked");
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            !asked.lock().unwrap().iter().any(|p| p.contains("factors")),
+            "nothing goes out over an unchecked session"
+        );
+        *instance.lock().unwrap() = (200, then);
+        if holds {
+            while !has_gateway(&link) {
+                assert!(tokio::time::Instant::now() < deadline, "it connects");
+                applied(&updates).await;
+                tokio::task::yield_now().await;
+            }
+            link.disconnect();
+        } else {
+            let state = until(&mut state_rx, "the other host", |s| {
+                s.account.phase == AccountPhase::Failed
+            })
+            .await;
+            assert_eq!(state.account.failure, Some(AccountFailure::OtherHost));
+            assert!(!has_gateway(&link));
+        }
+    }
+}
+
+/// Before a confirmed refusal counts as a removal the host is held to the pin and to the generation this device was last
+/// connected to: another host's refusal, and that of one restored from a backup older than the device, have causes of
+/// their own. The same at a start and in a running client. A host that shows its document to its members only names its
+/// generation in its other answers.
+#[tokio::test]
+async fn a_restored_server_is_not_a_removal() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Cause {
+        Removed,
+        Restored,
+        OtherHost,
+    }
+    let mut changed = seed_signer();
+    changed[0] ^= 1;
+    let served = |id, signer, generation| {
+        let document = instance_document_of([id; 16], signer, generation);
+        (generation, (200, document))
+    };
+    let private = |generation| (generation, (401, refusal("E_UNAUTHENTICATED")));
+    // The generation this device was last connected to, the host's own with its document, and what the refusal means.
+    let cases = [
+        (Some(3), served(1, seed_signer(), 3), Cause::Removed),
+        (Some(3), served(1, seed_signer(), 4), Cause::Restored),
+        (Some(3), private(3), Cause::Removed),
+        (Some(3), private(4), Cause::Restored),
+        // Never connected: there is nothing to compare with.
+        (None, served(1, seed_signer(), 4), Cause::Removed),
+        (Some(3), served(5, seed_signer(), 3), Cause::OtherHost),
+        (Some(3), served(1, changed, 4), Cause::OtherHost),
+    ];
+    // Side by side: each waits out the confirmation.
+    let mut waiting = tokio::task::JoinSet::new();
+    for (n, (last, (generation, document), cause)) in cases.into_iter().enumerate() {
+        for running in [false, true] {
+            let document = document.clone();
+            waiting.spawn(async move {
+                let what = format!("case {n}, running {running}");
+                let base = http_host_of(generation, move |r| match r.path.as_str() {
+                    "/v1/instance" => document.clone(),
+                    p if p.ends_with("/challenge") => (201, challenge_answer()),
+                    _ => (401, refusal("E_UNAUTHENTICATED")),
+                })
+                .await;
+                let (store, _) = seeded_community_store();
+                if !running {
+                    let (tx, _rx) = mpsc::unbounded_channel();
+                    let (core, api, _engine) = parts_at(base.as_str(), store, tx);
+                    if let Some(last) = last {
+                        with_core(&core, move |c| c.instance_generation_put(last))
+                            .await
+                            .unwrap();
+                    }
+                    let ended = start_session(&api, &core, &[2; 16], &[9; 16]).await;
+                    let as_said = match &ended {
+                        Err(ClientError::Revoked) => cause == Cause::Removed,
+                        Err(ClientError::ServerRestored) => cause == Cause::Restored,
+                        Err(ClientError::Sync(code)) => {
+                            cause == Cause::OtherHost && code == "E_CORE_STATE"
+                        }
+                        _ => false,
+                    };
+                    assert!(as_said, "{what}: {cause:?}, not {ended:?}");
+                    return;
+                }
+                let (publisher, rx, mut state_rx, core, _engine) =
+                    publisher_at(base.as_str(), store);
+                let (updates, link) = (publisher.updates.clone(), publisher.link.clone());
+                link.connect();
+                tokio::spawn(publisher.run(rx));
+                if let Some(generation) = last {
+                    // The ready keeps it in the store, for the next start as well.
+                    let info = crate::gateway::ReadyInfo {
+                        generation,
+                        ..bare_ready()
+                    };
+                    let ready = ConnectionEvent::Ready(Box::new(info));
+                    updates.send(Update::Connection(ready)).unwrap();
+                    let kept = || with_core(&core, |c| c.instance_generation().unwrap());
+                    tokio::time::timeout(Duration::from_secs(20), async {
+                        while kept().await != last {
+                            tokio::task::yield_now().await;
+                        }
+                    })
+                    .await
+                    .expect("the generation is kept");
+                }
+                updates.send(refused_session()).unwrap();
+                let out = until(&mut state_rx, &what, |s| {
+                    matches!(
+                        s.account.phase,
+                        AccountPhase::Revoked | AccountPhase::Failed
+                    )
+                })
+                .await;
+                let expected = match cause {
+                    Cause::Removed => (AccountPhase::Revoked, None),
+                    Cause::Restored => (AccountPhase::Failed, Some(AccountFailure::ServerRestored)),
+                    Cause::OtherHost => (AccountPhase::Failed, Some(AccountFailure::OtherHost)),
+                };
+                assert_eq!((out.account.phase, out.account.failure), expected, "{what}");
+                assert_eq!(out.connection.status, ConnectionStatus::Offline, "{what}");
+                // Each of them is final, and leaves no session behind.
+                updates.send(refused_session()).unwrap();
+                applied(&updates).await;
+                assert!(!has_gateway(&link), "{what}: the gateway is down");
+                let session = with_core(&core, |c| c.session().unwrap()).await;
+                assert_eq!(session, b"\xf6", "{what}: no session is stored");
+            });
+        }
+    }
+    while let Some(ended) = waiting.join_next().await {
+        ended.unwrap();
+    }
+}
+
+/// A host whose document cannot be read is no known host: its refusal is asked about again, for as long as a running
+/// client asks and for as long as a start does, and is never called a removal.
+#[tokio::test(start_paused = true)]
+async fn a_refusal_of_an_unread_host_is_no_removal() {
+    let revoked = || Err(SessionError::Revoked);
+    let unread = || answered(503, "E_UNAVAILABLE");
+    for (found, outcome) in [
+        (Ok(()), Renewal::SignedOut),
+        (Err(SessionError::Restored), Renewal::Restored),
+        (Err(SessionError::OtherHost), Renewal::OtherHost),
+    ] {
+        let refusals = vec![revoked(), revoked(), revoked()];
+        assert_eq!(
+            renew_with(refusals, vec![unread(), found]).await,
+            (outcome, vec![3, 1])
+        );
+    }
+    let started = settle_session(|| async { revoked() }, || async { unread() }, start_retry);
+    let ended = tokio::time::timeout(Duration::from_secs(60), started).await;
+    let ended = ended.expect("a start ends");
+    assert!(
+        matches!(&ended, Err(SessionError::Api(e)) if e.is(503, "E_UNAVAILABLE")),
+        "{ended:?}"
+    );
+}
+
+/// The store lost its identity: that is this device's own failure, not the instance's word that it was removed. The
+/// instance is not even asked.
+#[tokio::test]
+async fn a_store_without_an_identity_is_a_failure_and_no_removal() {
+    let (publisher, rx, mut state_rx, _core, _engine) = offline_publisher();
+    let (updates, link) = (publisher.updates.clone(), publisher.link.clone());
+    link.connect();
+    tokio::spawn(publisher.run(rx));
+    updates.send(refused_session()).unwrap();
+    let state = until(&mut state_rx, "a verdict", |s| {
+        s.account.phase != AccountPhase::Ready && s.account.phase != AccountPhase::Loading
+    })
+    .await;
+    assert_eq!(state.account.phase, AccountPhase::Failed);
+    assert_eq!(state.account.failure, Some(AccountFailure::Broken));
+    assert!(!has_gateway(&link));
+}
+
+/// The session that a first password starts on is held to the known host like any other: a host with a changed key gets no
+/// socket. The known one gets a socket, and one that never says ready is an answer that did not come.
+#[tokio::test]
+async fn a_fresh_session_is_held_to_the_known_host() {
+    let mut key = [0x66; 32];
+    key[0] = 0x58;
+    key[31] = 0xe6;
+    for (signer, known) in [(key, false), (seed_signer(), true)] {
+        let sockets = Arc::new(tokio::sync::Semaphore::new(0));
+        let opened = sockets.clone();
+        let base = http_host(move |r| match r.path.as_str() {
+            "/gateway" => {
+                opened.add_permits(1);
+                (503, Vec::new())
+            }
+            "/v1/instance" => (200, instance_document([1; 16], signer)),
+            p if p.ends_with("/challenge") => (201, challenge_answer()),
+            p if p.ends_with("/sessions") => (201, session_answer()),
+            _ => (404, refusal("E_NOT_FOUND")),
+        })
+        .await;
+        let (store, _) = seeded_community_store();
+        let (mut publisher, rx, state_rx, core, engine) = publisher_at(base.as_str(), store);
+        let link = Arc::new(Link {
+            server: base,
+            pre_connect: Some(pin_check(publisher.api.clone(), core)),
+            ..Arc::into_inner(offline_link(engine, publisher.updates.clone())).unwrap()
+        });
+        publisher.link = link.clone();
+        let (inner, _dir) = inner_of(&publisher, state_rx);
+        tokio::spawn(publisher.run(rx));
+        let fresh = crate::features::factors::Factors::of(inner).fresh_session();
+        if known {
+            let _ = sockets.acquire().await.unwrap();
+            tokio::time::pause();
+            tokio::time::advance(crate::features::factors::FRESH_SESSION_WAIT).await;
+            tokio::time::resume();
+        }
+        let refused = fresh.await.unwrap_err();
+        let code = if known { "E_NETWORK" } else { "E_CORE_STATE" };
+        assert!(refused.is(0, code), "{refused:?}");
+        assert_eq!(has_gateway(&link), known);
+        if !known {
+            assert_eq!(sockets.available_permits(), 0, "nothing connects");
+        }
+    }
+}
+
+/// A document that does not decode (a hotel's login page) is no other instance: it is asked for again, and until it is
+/// the pinned one no socket is opened and no session is held. A changed key or another instance's id refuses for good.
+#[tokio::test]
+async fn an_undecodable_instance_document_is_retried() {
+    let pinned = instance_document([1; 16], seed_signer());
+    let mut key = [0x66; 32];
+    key[0] = 0x58;
+    key[31] = 0xe6;
+    let changed = instance_document([1; 16], key);
+    let other = instance_document([5; 16], seed_signer());
+    // A host shows its document to anyone, or to its members only.
+    let cases = [(pinned, true), (changed, false), (other, false)]
+        .into_iter()
+        .flat_map(|(then, opens)| [(then.clone(), opens, false), (then, opens, true)]);
+    for (n, (then, opens, public)) in cases.enumerate() {
+        let document = Arc::new(Mutex::new(b"<html>Welcome to the hotel</html>".to_vec()));
+        // The instance reads (with a session or not) and the sockets asked for.
+        let reads = Arc::new(Mutex::new(Vec::new()));
+        let sockets = Arc::new(AtomicU32::new(0));
+        let (served, read, opened) = (document.clone(), reads.clone(), sockets.clone());
+        let asked = Arc::new(AtomicU32::new(0));
+        let any = asked.clone();
+        let base = http_host(move |r| {
+            any.fetch_add(1, Ordering::SeqCst);
+            match r.path.as_str() {
+                // Before the instance is known there is no socket at all, and one without a session is refused as anywhere.
+                "/gateway" if !r.bearer => {
+                    assert!(public, "a private host was read over a session");
+                    (401, refusal("E_UNAUTHENTICATED"))
+                }
+                "/gateway" => {
+                    opened.fetch_add(1, Ordering::SeqCst);
+                    (503, Vec::new())
+                }
+                "/v1/instance" => {
+                    read.lock().unwrap().push(r.bearer);
+                    let document = served.lock().unwrap().clone();
+                    // The page comes whoever asks.
+                    if r.bearer || public || document.starts_with(b"<") {
+                        (200, document)
+                    } else {
+                        (401, refusal("E_UNAUTHENTICATED"))
+                    }
+                }
+                p if p.ends_with("/challenge") => (201, challenge_answer()),
+                p if p.ends_with("/sessions") => (201, session_answer()),
+                _ => (404, refusal("E_NOT_FOUND")),
+            }
+        })
+        .await;
+        let (store, _) = seeded_community_store();
+        let (mut publisher, rx, mut state_rx, core, engine) = publisher_at(base.as_str(), store);
+        let api = publisher.api.clone();
+        with_core(&core, |c| c.session_store("stored", 1 << 40, 1 << 40))
+            .await
+            .unwrap();
+        let link = Arc::new(Link {
+            server: base,
+            pre_connect: Some(pin_check(publisher.api.clone(), core.clone())),
+            ..Arc::into_inner(offline_link(engine, publisher.updates.clone())).unwrap()
+        });
+        publisher.link = link.clone();
+        link.connect();
+        let updates = publisher.updates.clone();
+        tokio::spawn(publisher.run(rx));
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while reads.lock().unwrap().len() < 2 {
+            assert!(tokio::time::Instant::now() < deadline, "asked again");
+            applied(&updates).await;
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(sockets.load(Ordering::SeqCst), 0, "case {n}: no socket");
+        assert_eq!(
+            reads.lock().unwrap()[..2],
+            [true, false],
+            "case {n}: a session with a host that was not checked is not used on"
+        );
+        let state = state_rx.borrow_and_update().clone();
+        assert_eq!(state.account.phase, AccountPhase::Ready, "case {n}");
+        assert_eq!(state.connection.status, ConnectionStatus::Connecting);
+
+        *document.lock().unwrap() = then;
+        if opens {
+            while sockets.load(Ordering::SeqCst) == 0 {
+                assert!(tokio::time::Instant::now() < deadline, "it connects");
+                applied(&updates).await;
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(state_rx.borrow().account.failure, None);
+        } else {
+            let state = until(&mut state_rx, "refused for good", |s| {
+                s.account.phase != AccountPhase::Ready
+            })
+            .await;
+            assert_eq!(state.account.phase, AccountPhase::Failed, "case {n}");
+            assert_eq!(state.account.failure, Some(AccountFailure::OtherHost));
+            assert!(!has_gateway(&link), "case {n}");
+            assert_eq!(sockets.load(Ordering::SeqCst), 0, "case {n}: no socket");
+            // Views and running tasks still ask. Nothing of it reaches that host, and no session is left for a next start.
+            let before = asked.load(Ordering::SeqCst);
+            let call = api.http_call::<crate::http::routes::GetFactors>(
+                &[],
+                crate::http::routes::NoBody,
+                true,
+            );
+            assert!(call.await.is_err(), "case {n}");
+            assert!(matches!(
+                api.establish().await,
+                Err(SessionError::OtherHost)
+            ));
+            assert_eq!(asked.load(Ordering::SeqCst), before, "case {n}: it asked");
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+            while with_core(&core, |c| c.session().unwrap()).await != b"\xf6" {
+                assert!(tokio::time::Instant::now() < deadline, "no stored session");
+                tokio::task::yield_now().await;
+            }
+        }
+        link.disconnect();
+    }
+}
+
+/// [`AccountState::failure`](crate::state::AccountState::failure) tells a broken store from another host, with the code
+/// each one's next start reports; in every other phase there is none.
+#[tokio::test]
+async fn a_failure_names_its_cause() {
+    assert_eq!(AccountFailure::Broken.code(), "E_CORE_STORAGE");
+    assert_eq!(AccountFailure::OtherHost.code(), "E_CORE_STATE");
+    assert_eq!(AccountFailure::ServerRestored.code(), "E_SERVER_RESTORED");
+    type Cause = fn(&Arc<Api>, &mpsc::UnboundedSender<Update>);
+    let causes: [(&str, Cause, AccountFailure); 3] = [
+        (
+            "a panicked job",
+            |_, updates| updates.send(Update::Panicked).unwrap(),
+            AccountFailure::Broken,
+        ),
+        (
+            "the gateway's pin check",
+            |_, updates| {
+                let changed = ConnectionEvent::Refused(Refusal::InstanceSignerChanged, 0);
+                updates.send(Update::Connection(changed)).unwrap();
+            },
+            AccountFailure::OtherHost,
+        ),
+        (
+            "the pin check of a session renewed over HTTP",
+            |api, _| drop(api.refuse_pin("E_CORE_STATE")),
+            AccountFailure::OtherHost,
+        ),
+    ];
+    for (what, cause, failure) in causes {
+        let (publisher, rx, mut state_rx, _core, _engine) = offline_publisher();
+        let (api, updates) = (publisher.api.clone(), publisher.updates.clone());
+        tokio::spawn(publisher.run(rx));
+        let ready = ConnectionEvent::Ready(Box::new(bare_ready()));
+        updates.send(Update::Connection(ready)).unwrap();
+        applied(&updates).await;
+        let state = state_rx.borrow_and_update().account.clone();
+        assert_eq!((state.phase, state.failure), (AccountPhase::Ready, None));
+        cause(&api, &updates);
+        let state = until(&mut state_rx, what, |s| {
+            s.account.phase == AccountPhase::Failed
+        })
+        .await;
+        assert_eq!(state.account.failure, Some(failure), "{what}");
+        assert_eq!(state.connection.status, ConnectionStatus::Offline, "{what}");
+    }
+    // A failed one keeps its first cause.
+    let (publisher, rx, state_rx, _core, _engine) = offline_publisher();
+    let (api, updates) = (publisher.api.clone(), publisher.updates.clone());
+    tokio::spawn(publisher.run(rx));
+    updates.send(Update::Renewed(Renewal::Restored)).unwrap();
+    let changed = ConnectionEvent::Refused(Refusal::InstanceSignerChanged, 0);
+    updates.send(Update::Connection(changed)).unwrap();
+    api.refuse_pin("E_CORE_STATE");
+    applied(&updates).await;
+    let first = state_rx.borrow().account.failure;
+    assert_eq!(first, Some(AccountFailure::ServerRestored));
+    // A removed device stays removed, whatever the host is found to be after it.
+    let (publisher, rx, state_rx, _core, _engine) = offline_publisher();
+    let (api, updates) = (publisher.api.clone(), publisher.updates.clone());
+    tokio::spawn(publisher.run(rx));
+    updates.send(Update::Unlisted).unwrap();
+    let changed = ConnectionEvent::Refused(Refusal::InstanceSignerChanged, 0);
+    updates.send(Update::Connection(changed)).unwrap();
+    api.refuse_pin("E_CORE_STATE");
+    applied(&updates).await;
+    let state = state_rx.borrow().account.clone();
+    assert_eq!((state.phase, state.failure), (AccountPhase::Revoked, None));
+}
+
+/// How a sign-out made here can go ([`sign_out_marked`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum SignOutCase {
+    WrongKey,
+    RootRefused,
+    StateRefused,
+    ListRefused,
+    /// 409, and the served list still names this device.
+    ListRace,
+    /// 409, but the served list is the one this device sent: its first answer was lost.
+    LostAnswer,
+    /// No answer, and the served list still names this device.
+    NoAnswerListed,
+    /// No answer, and it does not.
+    NoAnswerLanded,
+    /// No answer, and nothing after it says what became of the list.
+    NoAnswer,
+    /// The same, on a gateway that stays up; asked again a while later, the host still lists this device.
+    LaterListed,
+    /// Asked again, it does not.
+    LaterLanded,
+    /// The same, but a ready takes the mark back while the list is read.
+    LaterReady,
+    Done,
+}
+
+/// Signing this device out here removes it at the instance, whose refusal can overtake the answer. The state says that it
+/// is the person's own doing before the instance can know of it, and takes it back on each way the sign-out can fail.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sign_out_made_here_is_marked_before_the_host_can_answer() {
+    use SignOutCase::*;
+    sign_out_marked(&[
+        WrongKey,
+        RootRefused,
+        StateRefused,
+        ListRefused,
+        ListRace,
+        LostAnswer,
+        NoAnswerListed,
+        NoAnswerLanded,
+        NoAnswer,
+        Done,
+    ])
+    .await;
+}
+
+/// Without an answer the host is asked again until it says what became of the list. One thread: the clock is moved.
+#[tokio::test]
+async fn a_sign_out_without_an_answer_is_asked_after_until_the_host_says() {
+    use SignOutCase::*;
+    sign_out_marked(&[LaterListed, LaterLanded, LaterReady]).await;
+}
+
+async fn sign_out_marked(cases: &[SignOutCase]) {
+    const REFUSED: u16 = 403;
+    use SignOutCase::*;
+    for &case in cases {
+        // An account signed up on this device, its list published: what the host serves of it.
+        let store = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
+        let (key, device, root, sealed, list) = {
+            let mut core = dilla_core::client::ClientCore::open(store.clone()).unwrap();
+            let key = core.signup_begin(&[1; 16]).unwrap();
+            let list = core
+                .signup_complete(&[2; 16], "dag", SEED_ADDED as u64, &seed_signer())
+                .unwrap();
+            core.device_list_published().unwrap();
+            let device = Identity::decode(&core.identity().unwrap()).unwrap();
+            let sealed = crate::sync::value::decode(&core.sealed_objects().unwrap()).unwrap();
+            let sealed = crate::sync::value::arr(&sealed, 3).unwrap().to_vec();
+            let bytes = |n: usize| crate::sync::value::bytes(&sealed[n]).unwrap();
+            (key, device.device_id.unwrap(), bytes(0), bytes(1), list)
+        };
+        let object = |bytes: &[u8]| {
+            let mut e = dilla_core::cbor::Encoder::new();
+            e.array(2).bytes(bytes).uint(1);
+            e.into_vec()
+        };
+        let (root, sealed) = (object(&root), object(&sealed));
+        let served = Arc::new(Mutex::new(list));
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let (later_served, sent_list) = (served.clone(), sent.clone());
+        // What the state said when each request that changes the account came in.
+        let marks = Arc::new(Mutex::new(Vec::new()));
+        let marked = marks.clone();
+        let state = Arc::new(OnceLock::<watch::Receiver<Arc<AppState>>>::new());
+        let states = state.clone();
+        let gone = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let away = gone.clone();
+        let unread = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let refused = unread.clone();
+        let ready_to = Arc::new(OnceLock::<mpsc::UnboundedSender<Update>>::new());
+        let ready = ready_to.clone();
+        let base = http_host(move |r| {
+            if gone.load(Ordering::SeqCst) {
+                refused.fetch_add(1, Ordering::SeqCst);
+                return if matches!(case, LaterListed | LaterLanded | LaterReady) {
+                    (502, b"<html>Bad gateway</html>".to_vec())
+                } else {
+                    (401, refusal("E_UNAUTHENTICATED"))
+                };
+            }
+            if r.method == "PUT" {
+                let signing_out = states.get().unwrap().borrow().profile.signing_out;
+                marked.lock().unwrap().push((r.path.clone(), signing_out));
+            }
+            match (r.method.as_str(), r.path.as_str()) {
+                ("GET", "/v1/backups/0/0") if case == RootRefused => {
+                    (REFUSED, refusal("E_FORBIDDEN"))
+                }
+                ("GET", "/v1/backups/0/0") => (200, root.clone()),
+                ("GET", "/v1/backups/1/0") => (200, sealed.clone()),
+                ("PUT", "/v1/backups/1/0") if case == StateRefused => {
+                    (REFUSED, refusal("E_FORBIDDEN"))
+                }
+                ("PUT", "/v1/backups/1/0") => (204, Vec::new()),
+                ("GET", p) if p.contains("/device-list?after=") => {
+                    if case == LaterReady && !sent.lock().unwrap().is_empty() {
+                        let event = ConnectionEvent::Ready(Box::new(bare_ready()));
+                        ready
+                            .get()
+                            .unwrap()
+                            .send(Update::Connection(event))
+                            .unwrap();
+                    }
+                    let mut page = vec![0x81];
+                    page.extend_from_slice(&served.lock().unwrap());
+                    (200, page)
+                }
+                ("GET", p) if p.ends_with("/device-list") => (200, served.lock().unwrap().clone()),
+                ("PUT", p) if p.ends_with("/device-list") => match case {
+                    ListRefused => (REFUSED, refusal("E_FORBIDDEN")),
+                    ListRace => (409, refusal("E_INVALID_REQUEST")),
+                    LostAnswer => {
+                        *served.lock().unwrap() = r.body.clone();
+                        (409, refusal("E_INVALID_REQUEST"))
+                    }
+                    NoAnswerListed => (503, refusal("E_UNAVAILABLE")),
+                    NoAnswerLanded => {
+                        *served.lock().unwrap() = r.body.clone();
+                        (503, refusal("E_UNAVAILABLE"))
+                    }
+                    NoAnswer | LaterListed | LaterLanded | LaterReady => {
+                        *sent.lock().unwrap() = r.body.clone();
+                        gone.store(true, Ordering::SeqCst);
+                        (503, refusal("E_UNAVAILABLE"))
+                    }
+                    _ => (204, Vec::new()),
+                },
+                _ => (404, refusal("E_NOT_FOUND")),
+            }
+        })
+        .await;
+        let (mut publisher, rx, state_rx, _core, _engine) = publisher_at(base.as_str(), store);
+        publisher.state.account.user_id = Some(UserId([2; 16]));
+        publisher.state.account.device_id = Some(DeviceId(device));
+        let (inner, _dir) = inner_of(&publisher, state_rx.clone());
+        state.set(state_rx.clone()).unwrap();
+        let updates = publisher.updates.clone();
+        assert!(ready_to.set(updates.clone()).is_ok());
+        tokio::spawn(publisher.run(rx));
+        applied(&updates).await;
+        let typed = if case == WrongKey {
+            "A".repeat(52)
+        } else {
+            key
+        };
+        // Held to the end, as a running client holds it.
+        let answer = crate::features::devices::Devices::of(inner.clone())
+            .sign_out_and_remove(zeroize::Zeroizing::new(typed))
+            .await
+            .unwrap();
+        applied(&updates).await;
+        let profile = state_rx.borrow().profile.clone();
+        let marks = marks.lock().unwrap().clone();
+        let sent = marks.iter().any(|(p, _)| p.ends_with("/device-list"));
+        assert_eq!(
+            sent,
+            !matches!(case, WrongKey | RootRefused | StateRefused),
+            "{case:?}: the list reached the host"
+        );
+        assert!(
+            marks
+                .iter()
+                .filter(|(p, _)| p.ends_with("/device-list"))
+                .all(|(_, signing_out)| *signing_out),
+            "{case:?}: marked before the list is sent"
+        );
+        let done = matches!(case, LostAnswer | NoAnswerLanded | Done);
+        assert_eq!(answer.is_ok(), done, "{case:?}: {answer:?}");
+        assert_eq!(profile.signed_out, done, "{case:?}");
+        let open = matches!(case, NoAnswer | LaterListed | LaterLanded | LaterReady);
+        assert_eq!(profile.signing_out, done || open, "{case:?}: taken back");
+        assert_eq!(profile.sign_out_unanswered, open, "{case:?}");
+        if !matches!(case, LaterListed | LaterLanded | LaterReady) {
+            continue;
+        }
+        // The gateway was never down, so no ready says anything. The first question after it is not answered either.
+        let later = |updates: mpsc::UnboundedSender<Update>| async move {
+            tokio::time::pause();
+            tokio::time::advance(crate::features::devices::UNANSWERED_ASK).await;
+            tokio::time::resume();
+            applied(&updates).await;
+        };
+        let before = unread.load(Ordering::SeqCst);
+        later(updates.clone()).await;
+        let asked = async {
+            while unread.load(Ordering::SeqCst) == before {
+                tokio::task::yield_now().await;
+            }
+        };
+        let asked = tokio::time::timeout(Duration::from_secs(20), asked).await;
+        asked.expect("it asks again");
+        applied(&updates).await;
+        assert!(state_rx.borrow().profile.sign_out_unanswered, "{case:?}");
+        if matches!(case, LaterLanded | LaterReady) {
+            *later_served.lock().unwrap() = sent_list.lock().unwrap().clone();
+        }
+        away.store(false, Ordering::SeqCst);
+        let mut states = state_rx.clone();
+        for _ in 0..50 {
+            later(updates.clone()).await;
+            let settled = |s: &AppState| s.profile.signed_out || !s.profile.sign_out_unanswered;
+            let settled = states.wait_for(|s| settled(s));
+            if let Ok(Ok(_)) = tokio::time::timeout(Duration::from_secs(1), settled).await {
+                break;
+            }
+        }
+        let profile = state_rx.borrow().profile.clone();
+        assert_eq!(profile.signed_out, case == LaterLanded, "{case:?}");
+        if case == LaterReady {
+            // The question holds the client until it is done with the answer.
+            let asked = async {
+                while Arc::strong_count(&inner) > 1 {
+                    tokio::task::yield_now().await;
+                }
+            };
+            let asked = tokio::time::timeout(Duration::from_secs(20), asked).await;
+            asked.expect("the question ends");
+            assert!(!inner.engine().stopped(), "the client that is back goes on");
+            assert!(!profile.signing_out && !profile.sign_out_unanswered);
+        }
+        if case == LaterListed {
+            assert!(!profile.signing_out && !profile.sign_out_unanswered);
+            // Another device removes this one later, on the same connection: that is no sign-out made here.
+            updates.send(Update::Renewed(Renewal::SignedOut)).unwrap();
+            applied(&updates).await;
+            let state = state_rx.borrow().clone();
+            assert_eq!(state.account.phase, AccountPhase::Revoked);
+            assert!(!state.profile.signed_out && !state.profile.signing_out);
+        }
+    }
+}
+
+/// The host took the list that removes this device and its answer was lost. What it says next decides: a refusal is the
+/// sign-out the person asked for, not a removal by somebody else; a connection means that the list never arrived.
+#[tokio::test]
+async fn an_unanswered_sign_out_is_settled_by_the_hosts_next_word() {
+    let unanswered = |s: &mut AppState| {
+        s.profile.signing_out = true;
+        s.profile.sign_out_unanswered = true;
+    };
+    // The refusal can be confirmed before the sign-out here gives up on its answer.
+    for refused_first in [false, true] {
+        let (publisher, rx, mut state_rx, _core, _engine) = offline_publisher();
+        let updates = publisher.updates.clone();
+        let mut publisher = publisher;
+        publisher.state.profile.signing_out = true;
+        if !refused_first {
+            unanswered(&mut publisher.state);
+        }
+        tokio::spawn(publisher.run(rx));
+        updates.send(Update::Renewed(Renewal::SignedOut)).unwrap();
+        if refused_first {
+            applied(&updates).await;
+            assert!(!state_rx.borrow_and_update().profile.signed_out);
+            let patch = crate::features::devices::sign_out_unanswered;
+            updates.send(Update::Apply(Box::new(patch))).unwrap();
+        }
+        let state = until(&mut state_rx, "signed out", |s| s.profile.signed_out).await;
+        assert_eq!(state.account.phase, AccountPhase::Revoked);
+    }
+    let (mut publisher, rx, mut state_rx, _core, _engine) = offline_publisher();
+    unanswered(&mut publisher.state);
+    let updates = publisher.updates.clone();
+    tokio::spawn(publisher.run(rx));
+    let ready = ConnectionEvent::Ready(Box::new(bare_ready()));
+    updates.send(Update::Connection(ready)).unwrap();
+    let state = until(&mut state_rx, "taken back", |s| !s.profile.signing_out).await;
+    assert!(!state.profile.sign_out_unanswered && !state.profile.signed_out);
+    // Removed by another device later: no sign-out of the person's any more.
+    updates.send(Update::Renewed(Renewal::SignedOut)).unwrap();
+    applied(&updates).await;
+    let state = state_rx.borrow().clone();
+    assert_eq!(state.account.phase, AccountPhase::Revoked);
+    assert!(!state.profile.signed_out);
+}
+
+/// The mark goes too when the sign-out unwinds half way: the account is then shown as what it is, failed.
+#[tokio::test]
+async fn a_failed_client_is_not_signing_out() {
+    let (mut publisher, rx, mut state_rx, _core, _engine) = offline_publisher();
+    publisher.state.profile.signing_out = true;
+    let updates = publisher.updates.clone();
+    tokio::spawn(publisher.run(rx));
+    updates.send(Update::Panicked).unwrap();
+    let state = until(&mut state_rx, "failed", |s| {
+        s.account.phase == AccountPhase::Failed
+    })
+    .await;
+    assert!(!state.profile.signing_out);
 }
 
 /// A panic in an engine job that does not poison the core (a bug in the engine, not the store): the engine stops and
@@ -1220,6 +2559,11 @@ fn quick(_: u32) -> Duration {
     Duration::from_millis(5)
 }
 
+/// A confirmed refusal is a removal.
+async fn stands() -> Result<(), SessionError> {
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_transient_failure_is_retried_until_the_instance_answers() {
     // The instance unreachable twice, then a 503, then it answers: the session is renewed, never signed out.
@@ -1239,6 +2583,7 @@ async fn a_transient_failure_is_retried_until_the_instance_answers() {
                 }
             }
         },
+        stands,
         quick,
     )
     .await;
@@ -1257,32 +2602,199 @@ async fn a_transient_failure_is_retried_until_the_instance_answers() {
                 }
             }
         },
+        stands,
         quick,
     )
     .await;
     assert_eq!(outcome, Renewal::Renewed);
 }
 
-#[tokio::test]
-async fn only_the_instances_refusal_signs_out() {
-    for refusal in [
-        SessionError::Revoked,
-        SessionError::Scope,
-        SessionError::NoIdentity,
-    ] {
-        let calls = AtomicU32::new(0);
-        let outcome = renew(
-            || {
-                calls.fetch_add(1, Ordering::AcqRel);
-                let e = refusal.clone();
-                async move { Err(e) }
-            },
-            quick,
-        )
-        .await;
-        assert_eq!(outcome, Renewal::SignedOut);
-        assert_eq!(calls.load(Ordering::Acquire), 1, "no retry after a verdict");
+/// The wait in seconds that `waited` stands for: each is spread by up to a quarter ([`spread`]).
+fn nominal(waited: Duration) -> u64 {
+    let of = [0, 1, 2, 3, 4, 8, 12, 16, 30, 300]
+        .into_iter()
+        .rfind(|s| Duration::from_secs(*s) <= waited);
+    let of = of.unwrap();
+    // The clock of a paused runtime counts whole milliseconds.
+    let most = Duration::from_secs(of) * 5 / 4 + Duration::from_millis(2);
+    assert!(waited <= most, "{waited:?} is no spread wait");
+    of
+}
+
+/// [`renew`] over these answers, one per attempt: how it ended, and the waits between the attempts ([`nominal`]).
+async fn renew_over(answers: Vec<Result<(), SessionError>>) -> (Renewal, Vec<u64>) {
+    renew_with(answers, vec![Ok(())]).await
+}
+
+/// [`renew_over`], with what each confirmed refusal in turn is found to be.
+async fn renew_with(
+    answers: Vec<Result<(), SessionError>>,
+    found: Vec<Result<(), SessionError>>,
+) -> (Renewal, Vec<u64>) {
+    let mut found = found.into_iter();
+    let mut answers = answers.into_iter();
+    let mut at = Vec::new();
+    let outcome = renew(
+        || {
+            at.push(tokio::time::Instant::now());
+            let answer = answers.next().expect("asked after the last answer");
+            async move { answer }
+        },
+        || {
+            let found = found.next().expect("one confirmed refusal too many");
+            async move { found }
+        },
+        renewal_backoff,
+    )
+    .await;
+    assert!(answers.next().is_none(), "an answer was never asked for");
+    let waits = at.windows(2).map(|w| nominal(w[1] - w[0])).collect();
+    (outcome, waits)
+}
+
+fn answered(status: u16, code: &str) -> Result<(), SessionError> {
+    Err(SessionError::Api(ApiError::local(status, code, "")))
+}
+
+/// One refusal may be a host that has just started or whose database was busy: it is asked again after
+/// [`REVOKE_CONFIRM`], and only a second refusal is the verdict.
+#[tokio::test(start_paused = true)]
+async fn one_refusal_is_asked_again_before_it_signs_out() {
+    let revoked = || Err(SessionError::Revoked);
+    assert_eq!(REVOKE_CONFIRM, Duration::from_secs(3));
+    assert_eq!(
+        renew_over(vec![revoked(), Ok(())]).await,
+        (Renewal::Renewed, vec![3])
+    );
+    assert_eq!(
+        renew_over(vec![revoked(), revoked()]).await,
+        (Renewal::SignedOut, vec![3])
+    );
+    // No answer between the two is not the host taking its word back, nor is one that says only that somebody asked too
+    // often: the removal is not put off by it.
+    for between in [answered(0, "E_NETWORK"), answered(429, "E_RATE_LIMITED")] {
+        assert_eq!(
+            renew_over(vec![revoked(), between, revoked()]).await,
+            (Renewal::SignedOut, vec![3, 1])
+        );
     }
+    // But a refusal does not wait for its second one for ever.
+    let mut long = vec![revoked()];
+    long.extend(vec![answered(0, "E_NETWORK"); 6]);
+    long.extend([revoked(), revoked()]);
+    assert_eq!(
+        renew_over(long).await,
+        (Renewal::SignedOut, vec![3, 1, 2, 4, 8, 16, 30, 3])
+    );
+    // Another answer is: a host in trouble, or something in front of it. The count starts over.
+    for other in [
+        answered(500, "E_INTERNAL"),
+        answered(503, "E_HTTP"),
+        answered(401, "E_HTTP"),
+    ] {
+        assert_eq!(
+            renew_over(vec![revoked(), other.clone(), revoked(), Ok(())]).await,
+            (Renewal::Renewed, vec![3, 1, 3])
+        );
+        assert_eq!(
+            renew_over(vec![revoked(), other, revoked(), revoked()]).await,
+            (Renewal::SignedOut, vec![3, 1, 3])
+        );
+    }
+}
+
+/// Only the instance's own refusal of the device signs out: the challenge not answered for it, or a scope it cannot use.
+#[tokio::test(start_paused = true)]
+async fn only_the_instances_refusal_signs_out() {
+    let refusals = [SessionError::Revoked, SessionError::Scope];
+    for first in &refusals {
+        for second in &refusals {
+            let answers = vec![Err(first.clone()), Err(second.clone())];
+            assert_eq!(renew_over(answers).await.0, Renewal::SignedOut);
+        }
+    }
+    // This device's own store has no identity: no word of the instance, and asking again changes nothing.
+    assert_eq!(
+        renew_over(vec![Err(SessionError::NoIdentity)]).await,
+        (Renewal::NoIdentity, vec![])
+    );
+    // Everything else is asked again for as long as it lasts, never without a wait.
+    let passing = [
+        answered(0, "E_DECODE"),
+        answered(401, "E_HTTP"),
+        answered(403, "E_FORBIDDEN"),
+        Err(SessionError::Core("E_CORE_STORAGE".into())),
+        answered(500, "E_INTERNAL"),
+        answered(0, "E_NETWORK"),
+        Ok(()),
+    ];
+    assert_eq!(
+        renew_over(passing.to_vec()).await,
+        (Renewal::Renewed, vec![1, 2, 4, 8, 16, 30])
+    );
+}
+
+/// An instance that names a time is not asked before it, within a bound. A start does not wait that long: it ends with the
+/// code, as it does after its retries.
+#[tokio::test(start_paused = true)]
+async fn an_instance_is_left_alone_as_long_as_it_asks() {
+    let busy = |status, seconds: u64| {
+        let mut e = ApiError::local(status, "E_BUSY", "");
+        e.retry_after_ms = Some(seconds * 1000);
+        Err(SessionError::Api(e))
+    };
+    // A shorter time than the client's own wait changes nothing.
+    let answers = vec![
+        busy(429, 12),
+        busy(503, 12),
+        busy(429, 1),
+        busy(429, 86_400),
+    ];
+    let waits = vec![12, 12, 4, 300];
+    let answers = [answers, vec![Ok(())]].concat();
+    assert_eq!(renew_over(answers).await, (Renewal::Renewed, waits));
+
+    for (seconds, asked) in [(1, START_RETRIES + 1), (12, 1)] {
+        for status in [429, 503] {
+            let calls = AtomicU32::new(0);
+            let session = || {
+                calls.fetch_add(1, Ordering::AcqRel);
+                async { busy(status, seconds) }
+            };
+            let ended = settle_session(session, stands, start_retry).await;
+            assert!(
+                matches!(&ended, Err(SessionError::Api(e)) if e.is(status, "E_BUSY")),
+                "{ended:?}"
+            );
+            assert_eq!(
+                calls.load(Ordering::Acquire),
+                asked,
+                "{status}, {seconds} s"
+            );
+        }
+    }
+}
+
+/// Two refusals make a pair within a minute by either clock: the runtime's stands still while the computer sleeps, and the
+/// computer's can be set back.
+#[test]
+fn a_refusal_before_the_computer_slept_does_not_count() {
+    let (now, hour) = (Duration::from_secs(4), Duration::from_secs(3600));
+    assert!(still_counts(now, now));
+    assert!(!still_counts(now, hour), "asleep in between");
+    assert!(!still_counts(hour, Duration::ZERO), "set back in between");
+    assert!(RefusedAt::now().counts());
+}
+
+/// Devices that were turned away together come back apart, and none sooner than its wait.
+#[test]
+fn waits_are_spread_by_up_to_a_quarter() {
+    let wait = Duration::from_secs(4);
+    let spreads: std::collections::BTreeSet<_> = (0..200).map(|_| spread(wait)).collect();
+    assert!(spreads.len() > 50, "{} different waits", spreads.len());
+    assert!(*spreads.first().unwrap() >= wait);
+    assert!(*spreads.last().unwrap() <= wait + wait / 4);
+    assert_eq!(spread(Duration::ZERO), Duration::ZERO);
 }
 
 #[test]
@@ -1335,8 +2847,11 @@ async fn a_poisoned_core_stops_the_engine_and_is_never_used_again() {
     );
 
     let auth = AuthToken::new("token");
-    let http =
-        ReqwestHttp::new(url::Url::parse("http://127.0.0.1:9").unwrap(), auth.clone()).unwrap();
+    let http = ReqwestHttp::new(
+        url::Url::parse(crate::http::UNREACHABLE).unwrap(),
+        auth.clone(),
+    )
+    .unwrap();
     let api = Arc::new(Api::new(
         http,
         SocketRequests::new(),
@@ -1347,6 +2862,7 @@ async fn a_poisoned_core_stops_the_engine_and_is_never_used_again() {
     let (tx, _rx) = mpsc::unbounded_channel();
     let instance = crate::sync::api::InstanceInfo {
         instance_id: [1; 16],
+        generation: 1,
         policy_version: 1,
         external_sender_pub: [0; 32],
     };
@@ -1386,19 +2902,29 @@ fn refused(g: [u8; 16]) -> HashMap<[u8; 16], FeedFailure> {
     )])
 }
 
+/// A gate over feeds that count as read since the last ready: what else holds a group is what the test is about.
+fn gate_after_the_reads() -> RemovalGate {
+    let gate = RemovalGate::default();
+    gate.owed.read_all_for_test();
+    gate
+}
+
 /// Review fix (round 1): a ready's removal read carries its generation, so an older ready's answer cannot clear a newer
 /// one's gate; groups whose read failed stay unreadable and are retried with the key-package backoff until cleared.
 #[test]
 fn removal_gate_tokens_and_unread_groups() {
     let (g1, g2) = ([1u8; 16], [2u8; 16]);
-    let mut gate = RemovalGate::default();
+    let mut gate = gate_after_the_reads();
     let (one, at_one) = gate.start();
     let (two, at_two) = gate.start();
     assert!(
         !gate.read(one, (at_one, HashMap::new())),
         "an older ready's answer"
     );
-    assert!(!gate.readable(&g1), "the newer ready's read is still out");
+    assert!(
+        gate.pending.is_some(),
+        "the newer ready's read is still out"
+    );
     assert!(gate.read(two, (at_two, transient(&[g2]))));
     assert!(gate.readable(&g1));
     assert!(!gate.readable(&g2), "its read failed");
@@ -1420,7 +2946,7 @@ fn removal_gate_tokens_and_unread_groups() {
 #[tokio::test(start_paused = true)]
 async fn a_refused_feed_is_terminal_and_never_retried() {
     let (g1, g2) = ([1u8; 16], [2u8; 16]);
-    let mut gate = RemovalGate::default();
+    let mut gate = gate_after_the_reads();
     let (generation, at) = gate.start();
     let mut answers = refused(g1);
     answers.extend(transient(&[g2]));
@@ -1454,7 +2980,7 @@ async fn a_refused_feed_is_terminal_and_never_retried() {
 #[test]
 fn a_clearing_after_a_read_started_wins_over_its_answer() {
     let g = [3u8; 16];
-    let mut gate = RemovalGate::default();
+    let mut gate = gate_after_the_reads();
     let (generation, started) = gate.start();
     gate.cleared(&g);
     assert!(gate.read(generation, (started, refused(g))));
@@ -1474,7 +3000,7 @@ fn a_clearing_after_a_read_started_wins_over_its_answer() {
 #[test]
 fn an_apply_unread_feed_holds_the_group_until_a_read() {
     let g = [5u8; 16];
-    let mut gate = RemovalGate::default();
+    let mut gate = gate_after_the_reads();
     gate.unread(g, crate::sync::removals::not_read_yet());
     assert!(!gate.readable(&g), "held back");
     let (_, _, groups) = gate.next_retry().expect("a retry is armed");
@@ -1488,7 +3014,7 @@ fn an_apply_unread_feed_holds_the_group_until_a_read() {
 #[test]
 fn a_retry_that_started_before_an_apply_unread_does_not_release_it() {
     let (g, h) = ([6u8; 16], [7u8; 16]);
-    let mut gate = RemovalGate::default();
+    let mut gate = gate_after_the_reads();
     gate.unread(g, crate::sync::removals::not_read_yet());
     gate.unread(h, crate::sync::removals::not_read_yet());
     let (_, started, groups) = gate.next_retry().expect("a retry is armed");
@@ -1509,7 +3035,7 @@ fn a_retry_that_started_before_an_apply_unread_does_not_release_it() {
 #[test]
 fn a_hold_after_a_retry_started_is_not_released_by_it() {
     let (g, h) = ([8u8; 16], [9u8; 16]);
-    let mut gate = RemovalGate::default();
+    let mut gate = gate_after_the_reads();
     gate.hold(h);
     let (_, started, groups) = gate.next_retry().expect("a retry is armed");
     gate.hold(g);
@@ -1570,7 +3096,7 @@ fn a_gone_row_does_not_keep_the_backoff_at_5_min_for_another_group() {
             })
             .collect()
     };
-    let mut gate = RemovalGate::default();
+    let mut gate = gate_after_the_reads();
     gate.hold(gone);
     let (wait, at, groups) = gate.next_retry().expect("retried");
     assert_eq!(wait, Duration::from_secs(5));
@@ -1616,6 +3142,7 @@ fn a_group_turned_active_is_unreadable_before_any_hold_reaches_the_gate() {
     set_state(4);
     let owed = crate::sync::RemovalsOwed::default();
     let gate = RemovalGate::with_owed(owed.clone());
+    owed.read_all_for_test();
     assert!(gate.readable(&g));
     // The Welcome's transition of a gone row (`UPDATE app_groups SET state=2`), inside the wrapped core call.
     let ((), turned) = owed.activating(&mut core, |_| Vec::new(), |_| set_state(2));
@@ -1629,7 +3156,7 @@ fn a_group_turned_active_is_unreadable_before_any_hold_reaches_the_gate() {
 fn a_non_active_group_stays_gated_until_a_read() {
     let g = [4u8; 16];
     let not_active = HashMap::from([(g, FeedFailure::Transient("E_GROUP_NOT_ACTIVE".into()))]);
-    let mut gate = RemovalGate::default();
+    let mut gate = gate_after_the_reads();
     let (generation, started) = gate.start();
     assert!(gate.read(generation, (started, not_active.clone())));
     assert!(!gate.readable(&g));
@@ -1665,6 +3192,7 @@ async fn the_start_fails_closed_on_another_instance_signer_key() {
     let core: CoreHandle = Arc::new(Mutex::new(core));
     let info = |instance_id, external_sender_pub| crate::sync::api::InstanceInfo {
         instance_id,
+        generation: 1,
         policy_version: 1,
         external_sender_pub,
     };
@@ -1693,8 +3221,8 @@ async fn the_start_fails_closed_on_another_instance_signer_key() {
 }
 
 /// Wave 2 H (controller.ts `mintTicket` and `checkInstanceSignerPin`): the check before each connection. An unreachable
-/// instance or a 5xx is tried again; a document that does not decode, a changed signer key or another instance stops
-/// the gateway, closed.
+/// instance, a 5xx or a document that does not decode is tried again; a changed signer key or another instance stops the
+/// gateway, closed.
 #[test]
 fn the_pre_connect_pin_check_fails_closed() {
     use crate::gateway::PreConnectVerdict as V;
@@ -1703,7 +3231,9 @@ fn the_pre_connect_pin_check_fails_closed() {
     let garbled = ApiError::local(0, "E_DECODE", "a list");
     assert_eq!(pin_verdict(Err(&network), None), V::Retry);
     assert_eq!(pin_verdict(Err(&unavailable), None), V::Retry);
-    assert_eq!(pin_verdict(Err(&garbled), None), V::Refuse);
+    // A captive portal's page says nothing about the instance: asked again, and nothing connects meanwhile
+    // (`an_undecodable_instance_document_is_retried`).
+    assert_eq!(pin_verdict(Err(&garbled), None), V::Retry);
     // Review HL I1: the read is an authenticated route; a 401 after `http_call`'s own re-establish failed is a device
     // the instance no longer knows (revoked while asleep). It ends the gateway as revoked, so the renewal and sign-out
     // path runs (controller.ts: a refused `establish` enters Revoked) instead of retrying forever.
@@ -1955,6 +3485,7 @@ async fn a_renames_answer_comes_with_the_renamed_channel_published() {
         state: state_rx.clone(),
         runtime: tokio::runtime::Handle::current(),
         prefs: Prefs::instance(dir.path()),
+        drafts: Default::default(),
         upkeep: Upkeep::new(
             core.clone(),
             p.api.clone(),
@@ -1966,6 +3497,7 @@ async fn a_renames_answer_comes_with_the_renamed_channel_published() {
         blobs: Arc::default(),
         sync_applier: crate::features::sync::Applier::default(),
         sharer: Arc::default(),
+        presence_reads: Default::default(),
         receiver: Arc::default(),
         soundboard: Arc::new(crate::features::soundboard::Runtime::new(
             crate::features::soundboard::clips::ClipStore::memory(),
@@ -1975,6 +3507,7 @@ async fn a_renames_answer_comes_with_the_renamed_channel_published() {
         emoji: Arc::default(),
         previews: Arc::default(),
         pins_waiting: Arc::default(),
+        returned: Default::default(),
         searches: Arc::default(),
         purges: Default::default(),
         settled_removals: Default::default(),
@@ -1990,6 +3523,7 @@ async fn a_renames_answer_comes_with_the_renamed_channel_published() {
             data_dir: dir.path().to_path_buf(),
         },
         serial: 0,
+        scratch: None,
     };
     let updates = p.updates.clone();
     tokio::spawn(p.run(rx));
@@ -2094,11 +3628,13 @@ fn offline_client_tapped(
             state: state_rx,
             runtime: rt.handle().clone(),
             prefs: Prefs::instance(dir.path()),
+            drafts: Default::default(),
             upkeep: Upkeep::new(core, api, rt.handle().clone(), [1; 16], [2; 16]),
             self_removed: Arc::default(),
             blobs: Arc::default(),
             sync_applier: crate::features::sync::Applier::default(),
             sharer: Arc::default(),
+            presence_reads: Default::default(),
             receiver: Arc::default(),
             soundboard: Arc::new(crate::features::soundboard::Runtime::new(
                 crate::features::soundboard::clips::ClipStore::memory(),
@@ -2108,6 +3644,7 @@ fn offline_client_tapped(
             emoji: Arc::default(),
             previews: Arc::default(),
             pins_waiting: Arc::default(),
+            returned: Default::default(),
             searches: Arc::default(),
             purges: Default::default(),
             settled_removals: Default::default(),
@@ -2124,6 +3661,7 @@ fn offline_client_tapped(
             data_dir: dir.path().to_path_buf(),
         },
         serial: 0,
+        scratch: None,
     };
     (client, dir, rx)
 }
@@ -2249,6 +3787,34 @@ async fn a_ready_reads_every_held_afk_list_again() {
     );
 }
 
+/// A server that is not listed any more takes its presence with it: joined again, nobody is counted by the old one.
+#[tokio::test]
+async fn a_server_left_takes_its_presence_with_it() {
+    use crate::state::members::Presence;
+    let (mut p, _rx, _g, midgard, loaded) = first_list_publisher();
+    lands(&mut p, loaded).await;
+    let held = HashMap::from([(UserId([1; 16]), Presence::Online)]);
+    p.state.people.presence.insert(midgard, held);
+    p.state.people.presence_ready.insert(midgard, 1);
+    let (_, _, _, _, listed) = first_list_publisher();
+    lands(&mut p, listed).await;
+    assert!(
+        p.state.people.presence.contains_key(&midgard),
+        "still listed"
+    );
+    let none = Loaded {
+        communities: Vec::new(),
+        channels: Vec::new(),
+        members: HashMap::new(),
+        private: HashMap::new(),
+        unread: HashSet::new(),
+        due: Some(HashSet::new()),
+    };
+    lands(&mut p, none).await;
+    assert!(p.state.people.presence.is_empty());
+    assert!(p.state.people.presence_ready.is_empty());
+}
+
 /// A ready within the back-off of a failed AFK read does not drop that list's refresh: it is read once the back-off is
 /// over, with no view asking (PR #303 review).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2283,13 +3849,24 @@ async fn afk_answer(
     n: usize,
     status: u16,
 ) {
+    afk_answer_with(script, socket, n, status, 0).await;
+}
+
+/// [`afk_answer`], the list saying why this device was cut (`reason`; 0: it was not).
+async fn afk_answer_with(
+    script: &crate::sync::requests::script::Script,
+    socket: &Arc<crate::sync::requests::SocketRequests>,
+    n: usize,
+    status: u16,
+    reason: u64,
+) {
     use crate::gateway::frames::Value;
     let (id, _) = script.request(n).await;
     let body = Value::Array(vec![
         Value::Null,
         Value::Uint(60),
         Value::Array(vec![]),
-        Value::Uint(0),
+        Value::Uint(reason),
         Value::Array(vec![]),
     ])
     .encode();
@@ -2317,6 +3894,285 @@ fn afk_client() -> (
     (inner, script, socket, published, dir)
 }
 
+/// Who can see a channel is not known without the overwrites: the member list's read says that it failed, and the roles
+/// and the presence that came are there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_member_read_without_the_overwrites_has_failed() {
+    use crate::gateway::frames::Value;
+    use crate::sync::requests::script::{Script, refusal, response};
+    for fails in [true, false] {
+        let (inner, mut published, _dir) = offline_inner(
+            Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap())),
+            seeded_state(),
+        );
+        let script = Arc::new(Script::default());
+        let socket = inner.api().socket().clone();
+        socket.attach_sink(Some(script.clone()));
+        socket.on_ready("one".into());
+        let community = seeded_state().communities[0].id;
+        let members = crate::features::members::Members::of(inner);
+        let open = tokio::spawn(async move { members.open(community).await });
+        for n in 0..4 {
+            let (id, _) = script.request(n).await;
+            let route = script.route(n);
+            let answer = if route.ends_with("/permissions") {
+                Value::Array(vec![Value::Uint(0), Value::Uint(0)]).encode()
+            } else {
+                Value::Array(vec![]).encode()
+            };
+            let answer = match fails && route.ends_with("/overwrites") {
+                true => response(id, 500, &refusal("E_INTERNAL", None)),
+                false => response(id, 200, &answer),
+            };
+            socket.on_response(&answer);
+        }
+        let read = open.await.unwrap();
+        assert_eq!(read.err().map(|e| e.status), fails.then_some(500));
+        let mut state = seeded_state();
+        published.apply(&mut state);
+        assert!(state.roles.access.contains_key(&community));
+        assert!(state.people.presence.contains_key(&community));
+        assert_eq!(state.roles.overwrites.contains_key(&community), !fails);
+    }
+}
+
+/// Whole reads of a server's presence, held back by the test. Three people are in it: `[1; 16]`, `[2; 16]` and `[3; 16]`.
+struct HeldPresence {
+    inner: Arc<Inner>,
+    published: Published,
+    _dir: tempfile::TempDir,
+    script: Arc<crate::sync::requests::script::Script>,
+    state: AppState,
+}
+
+impl HeldPresence {
+    /// The app shows `[2; 16]` as offline and the others as online.
+    fn new() -> Self {
+        let mut state = seeded_state();
+        let member = |n: u8| crate::state::members::Member {
+            user_id: UserId([n; 16]),
+            username: String::new(),
+            display: String::new(),
+            kind: 0,
+            role_ids: Vec::new(),
+            status_msg: String::new(),
+            bio: String::new(),
+        };
+        let community = CommunityId(SEED_COMMUNITY);
+        state
+            .members
+            .insert(community, vec![member(1), member(2), member(3)]);
+        let shown = [
+            (1, Presence::Online),
+            (2, Presence::Offline),
+            (3, Presence::Online),
+        ];
+        let shown = shown.map(|(n, p)| (UserId([n; 16]), p)).into();
+        state.people.presence.insert(community, shown);
+        let store = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
+        let (inner, published, _dir) = offline_inner(store, state.clone());
+        let script = Arc::new(crate::sync::requests::script::Script::default());
+        let socket = inner.api().socket();
+        socket.attach_sink(Some(script.clone()));
+        socket.on_ready("one".into());
+        Self {
+            inner,
+            published,
+            _dir,
+            script,
+            state,
+        }
+    }
+
+    /// Asks for the presence of everybody: the read, and the number of its request.
+    async fn ask(
+        &self,
+    ) -> (
+        tokio::task::JoinHandle<Result<PresenceRead, crate::sync::api::ApiError>>,
+        usize,
+    ) {
+        let members = crate::features::members::Members::of(self.inner.clone());
+        let n = self.script.written();
+        let read = async move { members.load_presence(CommunityId(SEED_COMMUNITY)).await };
+        let read = tokio::spawn(read);
+        self.script.request(n).await;
+        assert!(self.script.route(n).ends_with("/presence"));
+        (read, n)
+    }
+
+    /// The instance answers request `n` with the statuses of the three.
+    async fn answer(&self, n: usize, statuses: [u64; 3]) {
+        use crate::gateway::frames::Value;
+        let (id, _) = self.script.request(n).await;
+        let row = |(i, s): (usize, u64)| {
+            Value::Array(vec![Value::Bytes(vec![i as u8 + 1; 16]), Value::Uint(s)])
+        };
+        let rows = statuses.into_iter().enumerate().map(row).collect();
+        let rows = Value::Array(rows).encode();
+        let answer = crate::sync::requests::script::response(id, 200, &rows);
+        self.inner.api().socket().on_response(&answer);
+    }
+
+    /// The instance says that the status of `[user; 16]` changed.
+    fn change(&self, user: u8, status: u64) {
+        use crate::gateway::frames::Value;
+        use crate::sync::route::AreaFrames;
+        let frame = Frame {
+            op: crate::gateway::frames::Op::PRESENCE,
+            n: 0,
+            group_id: None,
+            payload: vec![Value::Bytes(vec![user; 16]), Value::Uint(status)],
+        };
+        crate::features::members::Members::on_frame(&self.inner, &frame);
+    }
+
+    /// The connection is ready anew.
+    fn ready(&mut self) {
+        let hooks = Hooks {
+            tx: self.inner.updates.clone(),
+            inner: Arc::new(OnceLock::from(Arc::downgrade(&self.inner))),
+        };
+        hooks.connection(ConnectionEvent::Ready(Box::new(bare_ready())));
+        self.state.connection.readies += 1;
+    }
+
+    /// What the app shows of the three. `None`: that it does not know.
+    fn shown(&mut self) -> Option<[Presence; 3]> {
+        self.published.apply(&mut self.state);
+        let of = |n| {
+            let state = &self.state;
+            state.presence_of(CommunityId(SEED_COMMUNITY), UserId([n; 16]))
+        };
+        Some([of(1)?, of(2)?, of(3)?])
+    }
+}
+
+/// A whole read of the presence that comes late takes nobody back to what they were: who left or made themselves
+/// invisible meanwhile stays offline, and who came stays.
+#[tokio::test]
+async fn a_late_presence_read_undoes_no_change() {
+    let mut reads = HeldPresence::new();
+    let (read, n) = reads.ask().await;
+    reads.change(1, 0);
+    reads.change(2, 1);
+    reads.answer(n, [1, 0, 2]).await;
+    assert_eq!(read.await.unwrap().unwrap(), PresenceRead::Applied);
+    let (left, came, other) = (Presence::Offline, Presence::Online, Presence::Idle);
+    assert_eq!(reads.shown(), Some([left, came, other]));
+    // A change from before a read does not stand against it.
+    let (read, n) = reads.ask().await;
+    reads.answer(n, [2, 2, 2]).await;
+    assert_eq!(read.await.unwrap().unwrap(), PresenceRead::Applied);
+    assert_eq!(reads.shown(), Some([Presence::Idle; 3]));
+}
+
+/// Of two reads, the one asked for last counts, in whichever order they come; the other one says that it changed nothing.
+#[tokio::test]
+async fn an_older_presence_read_does_not_replace_a_newer_one() {
+    let mut reads = HeldPresence::new();
+    let (older, first) = reads.ask().await;
+    // The newer read knows of it already.
+    reads.change(2, 0);
+    let (newer, second) = reads.ask().await;
+    reads.answer(second, [1, 1, 1]).await;
+    assert_eq!(newer.await.unwrap().unwrap(), PresenceRead::Applied);
+    reads.change(1, 0);
+    reads.answer(first, [1, 0, 0]).await;
+    assert_eq!(older.await.unwrap().unwrap(), PresenceRead::Superseded);
+    let here = Presence::Online;
+    assert_eq!(reads.shown(), Some([Presence::Offline, here, here]));
+}
+
+/// The changes made while the connection was down are never told. A read that was out then may be from before them: it is
+/// asked for again, and only the new answer counts.
+#[tokio::test]
+async fn a_presence_read_from_before_a_ready_is_asked_for_again() {
+    let mut reads = HeldPresence::new();
+    let (read, n) = reads.ask().await;
+    assert!(reads.shown().is_some());
+    reads.ready();
+    assert_eq!(reads.shown(), None, "what is held is from before it");
+    reads.answer(n, [1, 1, 1]).await;
+    let again = async {
+        let mut n = n + 1;
+        loop {
+            reads.script.request(n).await;
+            if reads.script.route(n).ends_with("/presence") {
+                break n;
+            }
+            n += 1;
+        }
+    }
+    .await;
+    reads.answer(again, [0, 2, 0]).await;
+    assert_eq!(read.await.unwrap().unwrap(), PresenceRead::Applied);
+    let gone = Presence::Offline;
+    assert_eq!(reads.shown(), Some([gone, Presence::Idle, gone]));
+    // And each ready after it.
+    reads.ready();
+    reads.change(1, 1);
+    assert_eq!(reads.shown(), None);
+}
+
+/// A change is told once. Somebody who joined a moment ago may not be in this device's member list yet: what is told of
+/// them stands all the same, with a read out and without one.
+#[tokio::test]
+async fn a_presence_change_of_somebody_not_listed_yet_is_kept() {
+    for out in [true, false] {
+        let mut reads = HeldPresence::new();
+        let listed = reads.state.members.get_mut(&CommunityId(SEED_COMMUNITY));
+        listed.expect("members").truncate(2);
+        let store = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
+        (reads.inner, reads.published, reads._dir) = offline_inner(store, reads.state.clone());
+        let socket = reads.inner.api().socket();
+        socket.attach_sink(Some(reads.script.clone()));
+        socket.on_ready("one".into());
+        let read = match out {
+            true => Some(reads.ask().await),
+            false => None,
+        };
+        reads.change(3, 2);
+        if let Some((read, n)) = read {
+            reads.answer(n, [1, 1, 0]).await;
+            assert_eq!(read.await.unwrap().unwrap(), PresenceRead::Applied);
+        }
+        let shown = reads.shown().expect("known");
+        assert_eq!(shown[2], Presence::Idle, "a read out: {out}");
+    }
+}
+
+/// Somebody who is no longer in the member list takes their presence with them: let in again, they are not shown by the
+/// old one. A change that came before the list named them stays.
+#[tokio::test]
+async fn a_member_who_went_takes_their_presence_with_them() {
+    let (mut p, _rx, _g, midgard, loaded) = first_list_publisher();
+    let member = |n: u8| crate::state::members::Member {
+        user_id: UserId([n; 16]),
+        username: String::new(),
+        display: String::new(),
+        kind: 0,
+        role_ids: Vec::new(),
+        status_msg: String::new(),
+        bio: String::new(),
+    };
+    let with = |mut loaded: Loaded, people: &[u8]| {
+        let people = people.iter().map(|n| member(*n)).collect();
+        loaded.members.insert(midgard, people);
+        loaded
+    };
+    lands(&mut p, with(loaded, &[1, 2])).await;
+    // `[3; 16]` is not listed yet.
+    let held = [1, 2, 3].map(|n| (UserId([n; 16]), Presence::Online));
+    p.state.people.presence.insert(midgard, held.into());
+    let shown =
+        |p: &Publisher| [1, 2, 3].map(|n| p.state.presence_of(midgard, UserId([n; 16])).is_some());
+    for people in [&[1][..], &[1, 2, 3]] {
+        let (_, _, _, _, again) = first_list_publisher();
+        lands(&mut p, with(again, people)).await;
+        assert_eq!(shown(&p), [true, false, true], "{people:?}");
+    }
+}
+
 /// An op 54 during an in-flight read reads once more after it lands: exactly two GetAfk frames, however many op 54s came.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_op_54_during_an_afk_read_reads_again_once() {
@@ -2333,6 +4189,38 @@ async fn an_op_54_during_an_afk_read_reads_again_once() {
     afk_answer(&script, &socket, 1, 200).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(script.written(), 2, "one more read, not two");
+}
+
+/// A call's end reads the AFK list anew: the answer to a read asked before it says nothing about the cut, whichever
+/// comes first, and an op 54 meanwhile is still read once more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_afk_read_after_a_call_is_not_an_older_one() {
+    for older_first in [true, false] {
+        let (inner, script, socket, mut published, _dir) = afk_client();
+        let c = crate::state::CommunityId([5; 16]);
+        let older = crate::features::ring::read_afk(&inner, c, false);
+        script.request(0).await;
+        let mut anew = crate::features::ring::read_afk_anew(&inner, c);
+        script.request(1).await;
+        assert!(anew.try_recv().is_err(), "it waits for its own answer");
+        drop(crate::features::ring::read_afk(&inner, c, true));
+        if older_first {
+            afk_answer(&script, &socket, 0, 200).await;
+            let _ = older.await;
+            afk_answer_with(&script, &socket, 1, 200, 5).await;
+            let _ = anew.await;
+        } else {
+            afk_answer_with(&script, &socket, 1, 200, 5).await;
+            let _ = anew.await;
+            afk_answer(&script, &socket, 0, 200).await;
+            let _ = older.await;
+        }
+        let mut state = seeded_state();
+        published.apply(&mut state);
+        let held = state.ring.afk.get(&c).expect("the read landed");
+        assert_eq!((held.pending_reason, held.seq), (5, 1));
+        script.request(2).await;
+    }
 }
 
 /// An op 54 during the back-off after a failed read is read once the back-off is over, by one sleeper however many came.
@@ -3209,6 +5097,29 @@ async fn a_not_member_reported_after_the_first_list_rejoins_its_server_once() {
     assert!(gate(&p.removals).unread.is_empty(), "once");
 }
 
+/// The conversations this device waits to be let back into are in the state: through the tries that run meanwhile, until
+/// it is a member or the last refusal said otherwise.
+#[tokio::test]
+async fn a_conversation_waits_until_the_device_is_let_back_in() {
+    let (mut p, _rx, g, _midgard, loaded) = first_list_publisher();
+    lands(&mut p, loaded).await;
+    let general = ChannelId([8; 16]);
+    for (told, waits) in [
+        (Membership::NotMember, false),
+        (Membership::Waiting, true),
+        (Membership::Resyncing, true),
+        (Membership::Waiting, true),
+        (Membership::Member, false),
+        (Membership::Waiting, true),
+        (Membership::NotMember, false),
+    ] {
+        p.on_membership(g, told).await;
+        p.refresh_channels(&HashSet::new()).await;
+        let waiting = &p.state.messages.waiting;
+        assert_eq!(waiting.contains(&general), waits, "{told:?}");
+    }
+}
+
 /// The window is the ready's resyncs still out at the first list: a not-member reported later in the session (a resync
 /// that failed for another reason, a revoked private channel) is never a rejoin.
 #[tokio::test]
@@ -3522,6 +5433,7 @@ pub(crate) fn offline_inner_closed(
         state: state_rx,
         runtime: tokio::runtime::Handle::current(),
         prefs: Prefs::instance(dir.path()),
+        drafts: Default::default(),
         upkeep: Upkeep::new(
             core,
             api,
@@ -3533,6 +5445,7 @@ pub(crate) fn offline_inner_closed(
         blobs: Arc::default(),
         sync_applier: crate::features::sync::Applier::default(),
         sharer: Arc::default(),
+        presence_reads: Default::default(),
         receiver: Arc::default(),
         soundboard: Arc::new(crate::features::soundboard::Runtime::new(
             crate::features::soundboard::clips::ClipStore::memory(),
@@ -3542,6 +5455,7 @@ pub(crate) fn offline_inner_closed(
         emoji: Arc::default(),
         previews: Arc::default(),
         pins_waiting: Arc::default(),
+        returned: Default::default(),
         searches: Arc::default(),
         purges: Default::default(),
         settled_removals: Default::default(),
@@ -3625,12 +5539,23 @@ fn the_stored_messages_rule() {
         StoredAccess::Read,
         "a DM has no feed"
     );
-    let (generation, started) = gate.start();
+    let before = gate.owed.read_started();
+    gate.owed.ready();
+    gate.start();
     assert_eq!(
         stored_access(&row(None, 2), &gate, &listed),
-        StoredAccess::Wait
+        StoredAccess::Read,
+        "a DM waits for nobody's feed"
     );
-    assert!(gate.read(generation, (started, HashMap::new())));
+    gate.owed.read(&g, before);
+    gate.owed.read(&[1; 16], gate.owed.read_started());
+    assert_eq!(
+        stored_access(&row(community, 2), &gate, &listed),
+        StoredAccess::Wait,
+        "neither an answer from before the ready nor another group's counts"
+    );
+    gate.owed.read(&g, gate.owed.read_started());
+    assert!(gate.pending.is_some(), "the other feeds are still out");
     for state in [0, 1, 2, 3] {
         assert_eq!(
             stored_access(&row(community, state), &gate, &listed),
@@ -3703,6 +5628,7 @@ fn a_gone_row_staged_joining_is_held_before_any_hold_reaches_the_gate() {
     let mut gate = RemovalGate::with_owed(owed.clone());
     let (generation, started) = gate.start();
     gate.read(generation, (started, HashMap::new()));
+    owed.read_all_for_test();
     let listed = seeded_state();
     let ((), turned) = owed.activating(&mut core, |_| vec![SEED_GROUP], |_| set_state(1));
     assert_eq!(turned, vec![SEED_GROUP]);
@@ -3755,14 +5681,21 @@ async fn a_ready_that_cannot_read_the_groups_keeps_the_gate_closed() {
 
 /// A ready's read of every removal feed ended with nothing unread ([`Update::RemovalsRead`]): the gate opens.
 pub(crate) fn open_removals(inner: &Inner) {
-    let mut g = gate(&inner.removals);
+    open_gate(&inner.removals);
+}
+
+fn open_gate(removals: &Mutex<RemovalGate>) {
+    let mut g = gate(removals);
     let (generation, started) = g.start();
+    g.owed.read_all_for_test();
     g.read(generation, (started, HashMap::new()));
 }
 
 /// A ready's read of every removal feed starts (a reconnect): every group waits until [`open_removals`].
 pub(crate) fn await_removals(inner: &Inner) {
-    gate(&inner.removals).start();
+    let mut g = gate(&inner.removals);
+    g.owed.ready();
+    g.start();
 }
 
 /// The snapshots `inner` reads.
@@ -3777,11 +5710,7 @@ async fn a_channel_needing_a_resync_keeps_its_timeline() {
     let (store, _) = seeded_community_store();
     let (mut p, _rx, _state, _core, _engine) = offline_publisher_on(store.clone());
     p.state = seeded_state();
-    {
-        let mut g = gate(&p.removals);
-        let (generation, started) = g.start();
-        g.read(generation, (started, HashMap::new()));
-    }
+    open_gate(&p.removals);
     store
         .lock()
         .unwrap()
@@ -3842,7 +5771,9 @@ pub(crate) fn show_stored(s: &mut AppState, c: ChannelId, root: MessageId) {
         sender: UserId([1; 16]),
         ts: 0,
         unread: true,
+        why: Default::default(),
         excerpt: "a mention".into(),
+        holds: None,
     });
     s.search.hits.push(SearchHit {
         channel: c,
@@ -3921,20 +5852,28 @@ fn only_a_real_release_moves_the_gate() {
     assert!(gate.read(generation, (started, HashMap::new())));
     assert_ne!(gate.released, at, "the first read ends the wait");
     let at = gate.released;
-    gate.cleared_by_read(&g, false);
+    gate.cleared_by_read(&g, false, false);
     assert_eq!(
         gate.released, at,
         "a readable group's read releases nothing"
     );
-    gate.cleared_by_read(&g, true);
+    gate.cleared_by_read(&g, true, false);
     assert_ne!(
         gate.released, at,
         "a read that took the owed mark off releases"
     );
     gate.hold(g);
     let at = gate.released;
-    gate.cleared_by_read(&g, false);
+    gate.cleared_by_read(&g, false, false);
     assert_ne!(gate.released, at, "a held group's read releases");
+    // While a ready's reads are out, only an open channel's group counts at once.
+    let (generation, started) = gate.start();
+    let at = gate.released;
+    gate.cleared_by_read(&g, true, false);
+    assert_eq!(gate.released, at, "the end of the reads tells of this one");
+    gate.cleared_by_read(&g, true, true);
+    assert_ne!(gate.released, at, "somebody looks at it");
+    gate.read(generation, (started, HashMap::new()));
     // A ready's read: the newest ends the wait; an older one releases only what it lets go.
     let (old, old_started) = gate.start();
     let (newest, started) = gate.start();
@@ -4075,11 +6014,7 @@ async fn a_structure_read_without_a_server_or_channel_takes_down_what_it_showed(
         // The group is held (a store without it would be taken down as gone): the read gate is open.
         let (store, _) = seeded_community_store();
         let (mut p, _rx, _state_rx, _core, _engine) = offline_publisher_on(store);
-        {
-            let mut g = gate(&p.removals);
-            let (generation, started) = g.start();
-            g.read(generation, (started, HashMap::new()));
-        }
+        open_gate(&p.removals);
         p.state = seeded_state();
         show_stored(&mut p.state, channel, root);
         open_thread_of(&mut p.state, channel, root);
@@ -4118,6 +6053,7 @@ fn inner_of(
         state,
         runtime: tokio::runtime::Handle::current(),
         prefs: Prefs::instance(dir.path()),
+        drafts: Default::default(),
         upkeep: Upkeep::new(
             p.core.clone(),
             p.api.clone(),
@@ -4129,6 +6065,7 @@ fn inner_of(
         blobs: Arc::default(),
         sync_applier: crate::features::sync::Applier::default(),
         sharer: Arc::default(),
+        presence_reads: Default::default(),
         receiver: Arc::default(),
         soundboard: Arc::new(crate::features::soundboard::Runtime::new(
             crate::features::soundboard::clips::ClipStore::memory(),
@@ -4138,6 +6075,7 @@ fn inner_of(
         emoji: Arc::default(),
         previews: Arc::default(),
         pins_waiting: Arc::default(),
+        returned: Default::default(),
         searches: Arc::default(),
         purges: Default::default(),
         settled_removals: Default::default(),
@@ -4164,11 +6102,7 @@ async fn mentions_of_a_server_listed_later_appear_without_a_release() {
         )
         .unwrap();
     let (mut p, rx, mut state_rx, _core, _engine) = offline_publisher_on(store);
-    {
-        let mut g = gate(&p.removals);
-        let (generation, started) = g.start();
-        g.read(generation, (started, HashMap::new()));
-    }
+    open_gate(&p.removals);
     let mut unlisted = seeded_state();
     unlisted.communities.clear();
     unlisted.channels.clear();
@@ -4242,11 +6176,7 @@ async fn a_group_held_during_the_refresh_reads_is_taken_down_before_the_publish(
     let root = MessageId([3; 16]);
     let (store, _) = seeded_community_store();
     let (mut p, _rx, _state_rx, _core, engine) = offline_publisher_on(store);
-    {
-        let mut g = gate(&p.removals);
-        let (generation, started) = g.start();
-        g.read(generation, (started, HashMap::new()));
-    }
+    open_gate(&p.removals);
     p.state = seeded_state();
     show_stored(&mut p.state, channel, root);
     open_thread_of(&mut p.state, channel, root);
@@ -4273,4 +6203,825 @@ fn the_structure_retry_backs_off_from_1_s_to_30_s() {
         seen,
         [1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000, 30_000]
     );
+}
+
+/// Review of 3a3fd18fd (M2): whether what waits for somebody's list can still come is known by every group, so an open
+/// channel whose line says "yet" is read again when another group changes. One that nobody looks at is not.
+#[tokio::test]
+async fn a_line_that_says_yet_is_read_again_when_another_group_changes() {
+    for open in [true, false] {
+        let (store, _) = seeded_community_store();
+        let (mut p, _rx, _state, _core, engine) = offline_publisher_on(store);
+        open_gate(&p.removals);
+        p.state = seeded_state();
+        let channel = ChannelId(SEED_CHANNEL);
+        p.refresh_channels(&HashSet::from([SEED_CHANNEL])).await;
+        let shown = p.state.timelines.get_mut(&channel).expect("its timeline");
+        let mut line = shown.items[0].clone();
+        line.state = crate::state::TimelineItemState::CannotRead;
+        line.reason = crate::state::messages::HISTORY_UNCHECKED.into();
+        assert!(line.is_unchecked_history());
+        shown.items.push(line);
+        if open {
+            let page = OpenPage {
+                holders: 1,
+                limit: TIMELINE_PAGE,
+            };
+            p.pages.insert(channel, page);
+        }
+        p.refresh_groups(&HashSet::from([[0x77; 16]]), &HashSet::new())
+            .await;
+        let items = &p.state.timelines[&channel].items;
+        assert_eq!(items.iter().any(|i| i.is_unchecked_history()), !open);
+        engine.stop();
+    }
+}
+
+/// A read of every channel shows the page a person has open before it reads the others, with nothing of a channel that
+/// waits for its feed. With no page open nothing is shown in between.
+#[tokio::test]
+async fn an_open_page_is_shown_before_the_other_channels_are_read() {
+    for open in [true, false] {
+        let (store, _) = seeded_community_store();
+        for n in 1..=6u8 {
+            let (group, channel) = ([n; 16], [0x40 + n; 16]);
+            let row = rusqlite::params![&group[..], &channel[..], &SEED_COMMUNITY[..]];
+            let add = "INSERT INTO app_groups (group_id, kind, target_id, community_id, state, \
+                       next_seq) VALUES (?1, 0, ?2, ?3, 2, 1)";
+            store.lock().unwrap().execute(add, row).unwrap();
+        }
+        let (mut p, _rx, _state, _core, engine) = offline_publisher_on(store);
+        open_gate(&p.removals);
+        p.state = seeded_state();
+        for n in 1..=6 {
+            let mut c = p.state.channels[0].clone();
+            c.id = ChannelId([0x40 + n; 16]);
+            c.text_group_id = Some(GroupId([n; 16]));
+            p.state.channels.push(c);
+        }
+        let all: HashSet<_> = p.state.channels.iter().map(|c| c.id.0).collect();
+        let (page, held) = (ChannelId(SEED_CHANNEL), ChannelId([0x41; 16]));
+        p.refresh_channels(&HashSet::from([held.0])).await;
+        assert!(p.state.timelines.contains_key(&held));
+        gate(&p.removals).unread([1; 16], crate::sync::removals::not_read_yet());
+        if open {
+            let (holders, limit) = (1, TIMELINE_PAGE);
+            p.pages.insert(page, OpenPage { holders, limit });
+        }
+        let (tx, mut shown) = mpsc::unbounded_channel();
+        lock_taps(&p.taps).push(tx);
+        p.refresh_channels(&all).await;
+        assert_eq!(p.state.timelines.len(), 6, "all but the one held");
+        let first = shown.try_recv().ok();
+        assert_eq!(first.is_some(), open);
+        if let Some(first) = first {
+            let shown: Vec<_> = first.timelines.keys().copied().collect();
+            assert_eq!(shown, [page]);
+        }
+        assert!(shown.try_recv().is_err(), "once");
+        engine.stop();
+    }
+}
+
+/// A channel focused at launch, whose new messages came in as it was read, is shown with its divider also where the page is
+/// shown before the other channels are read.
+#[tokio::test]
+async fn an_open_page_shown_first_has_its_divider() {
+    let (store, root) = seeded_community_store();
+    {
+        let db = store.lock().unwrap();
+        let by = "UPDATE app_messages SET sender_user = ?1 WHERE msg_id = ?2";
+        let changed = db.execute(by, rusqlite::params![&[0x77u8; 16][..], &root[..]]);
+        assert_eq!(changed.unwrap(), 1, "somebody else's message");
+        let add = "INSERT INTO app_groups (group_id, kind, target_id, community_id, state, \
+                   next_seq) VALUES (?1, 0, ?2, ?3, 2, 1)";
+        let row = rusqlite::params![&[1u8; 16][..], &[0x41u8; 16][..], &SEED_COMMUNITY[..]];
+        db.execute(add, row).unwrap();
+    }
+    let (mut p, _rx, _state, _core, engine) = offline_publisher_on(store);
+    open_gate(&p.removals);
+    p.state = seeded_state();
+    let mut c = p.state.channels[0].clone();
+    (c.id, c.text_group_id) = (ChannelId([0x41; 16]), Some(GroupId([1; 16])));
+    p.state.channels.push(c);
+    let page = ChannelId(SEED_CHANNEL);
+    (p.focus, p.settling) = (Some(page), Some(page));
+    let (tx, mut shown) = mpsc::unbounded_channel();
+    lock_taps(&p.taps).push(tx);
+    let all: HashSet<_> = p.state.channels.iter().map(|c| c.id.0).collect();
+    p.refresh_channels(&all).await;
+    let first = shown.try_recv().expect("the page is shown first");
+    assert!(first.timelines.contains_key(&page));
+    let key = DividerKey {
+        channel: page,
+        thread: None,
+    };
+    assert_eq!(first.dividers.get(&key), Some(&0));
+    assert_eq!(p.settling, Some(page), "its marker is still held");
+    engine.stop();
+}
+
+/// A server's channels found in its list and the whole lists after them, in one turn: the channels are read once.
+/// Counted by what is shown: each read of a page that is open and of another channel shows the page in between.
+#[tokio::test]
+async fn channels_found_and_then_loaded_are_read_once() {
+    let (store, _) = seeded_community_store();
+    let other = [0x41; 16];
+    let row = rusqlite::params![&[1u8; 16][..], &other[..], &SEED_COMMUNITY[..]];
+    let add = "INSERT INTO app_groups (group_id, kind, target_id, community_id, state, next_seq) \
+               VALUES (?1, 0, ?2, ?3, 2, 1)";
+    store.lock().unwrap().execute(add, row).unwrap();
+    let (mut p, rx, _state, _core, engine) = offline_publisher_on(store);
+    open_gate(&p.removals);
+    let mut s = seeded_state();
+    let mut c = s.channels[0].clone();
+    (c.id, c.text_group_id) = (ChannelId(other), Some(GroupId([1; 16])));
+    s.channels.push(c);
+    p.show_kept(crate::kept::Lists {
+        communities: s.communities.clone(),
+        channels: s.channels.clone(),
+        ..Default::default()
+    })
+    .await;
+    let page = ChannelId(SEED_CHANNEL);
+    let (holders, limit) = (1, TIMELINE_PAGE);
+    p.pages.insert(page, OpenPage { holders, limit });
+    let (tx, mut shown) = mpsc::unbounded_channel();
+    lock_taps(&p.taps).push(tx);
+    let loaded = Loaded {
+        channels: s.channels.clone(),
+        ..seeded_loaded(true, true)
+    };
+    let seq = p.structure.start();
+    let updates = p.updates.clone();
+    let found = Update::Listed(0, s.channels.iter().map(|c| c.id).collect());
+    assert!(updates.send(found).is_ok());
+    assert!(updates.send(Update::Loaded(seq, Box::new(loaded))).is_ok());
+    let running = tokio::spawn(p.run(rx));
+    let mut pages = Vec::new();
+    while let Ok(Some(s)) = tokio::time::timeout(Duration::from_secs(2), shown.recv()).await {
+        pages.push(s.timelines.len());
+    }
+    assert_eq!(pages, [0, 1, 2], "the lists, the page, the rest");
+    running.abort();
+    engine.stop();
+}
+
+/// What is queued behind the lists and takes the page away does so before anybody sees it: a read of the page's feed that
+/// failed (reported by the engine), newer lists without the channel, the end of the account, a gateway's refusal.
+#[tokio::test]
+async fn what_waits_behind_the_lists_keeps_the_page_from_being_shown() {
+    // A feed of its own: the injected failure is by group.
+    let (group, page) = ([0x9d; 16], ChannelId([0x9e; 16]));
+    for behind in [
+        "nothing",
+        "failed feed",
+        "newer lists",
+        "account's end",
+        "signer refused",
+        "second factor",
+        "version refused",
+    ] {
+        let (store, _) = seeded_community_store();
+        let row = rusqlite::params![&group[..], &page.0[..], &SEED_COMMUNITY[..]];
+        let add = "INSERT INTO app_groups (group_id, kind, target_id, community_id, state, \
+                   next_seq) VALUES (?1, 0, ?2, ?3, 2, 1)";
+        store.lock().unwrap().execute(add, row).unwrap();
+        let (mut p, rx, _state, _core, engine) = offline_publisher_on(store);
+        open_gate(&p.removals);
+        let mut channels = seeded_state().channels;
+        let mut c = channels[0].clone();
+        (c.id, c.text_group_id) = (page, Some(GroupId(group)));
+        channels.push(c);
+        let (holders, limit) = (1, TIMELINE_PAGE);
+        p.pages.insert(page, OpenPage { holders, limit });
+        let (tx, mut shown) = mpsc::unbounded_channel();
+        lock_taps(&p.taps).push(tx);
+        let updates = p.updates.clone();
+        let lists = |seq, channels| {
+            let loaded = seeded_loaded(true, true);
+            Update::Loaded(seq, Box::new(Loaded { channels, ..loaded }))
+        };
+        let seq = p.structure.start();
+        assert!(updates.send(lists(seq, channels)).is_ok());
+        match behind {
+            "failed feed" => {
+                crate::sync::removals::faults::fail_next_feed_reads(group, 1_000);
+                engine.request_removal_read(group);
+                for _ in 0..500 {
+                    if rx.len() > 1 {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                assert_eq!(rx.len(), 2, "the lists, then the failure");
+            }
+            "newer lists" => {
+                let newer = lists(p.structure.start(), seeded_state().channels);
+                assert!(updates.send(newer).is_ok());
+            }
+            "account's end" => assert!(updates.send(Update::Unlisted).is_ok()),
+            "nothing" => {}
+            by_gateway => {
+                let refusal = match by_gateway {
+                    "signer refused" => Refusal::InstanceSignerChanged,
+                    "second factor" => Refusal::SecondFactorRequired,
+                    _ => Refusal::UpgradeRequired,
+                };
+                let refused = ConnectionEvent::Refused(refusal, 4000);
+                assert!(updates.send(Update::Connection(refused)).is_ok());
+            }
+        }
+        let running = tokio::spawn(p.run(rx));
+        let (mut seen, mut turns) = (false, 0);
+        while let Ok(Some(s)) = tokio::time::timeout(Duration::from_secs(1), shown.recv()).await {
+            turns += 1;
+            seen |= s.account.phase == AccountPhase::Ready && s.timelines.contains_key(&page);
+        }
+        assert!(turns > 0);
+        assert_eq!(seen, behind == "nothing", "{behind}");
+        running.abort();
+        engine.stop();
+    }
+}
+
+/// The first lists a start reads are compared with the kept ones only to take down what is gone. Who was removed, and
+/// which server was joined again, is told exactly as without a kept list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn kept_lists_change_no_answer_about_removals_and_rejoins() {
+    let channel = ChannelId(SEED_CHANNEL);
+    for listed in [true, false] {
+        for not_member in [true, false] {
+            let mut answers = Vec::new();
+            for kept in [true, false] {
+                let (store, _) = seeded_community_store();
+                let (mut p, _rx, _state_rx, _core, engine) = offline_publisher_on(store);
+                if kept {
+                    p.link.socket.keep_to_names();
+                    let s = seeded_state();
+                    let lists = crate::kept::Lists {
+                        communities: s.communities,
+                        channels: s.channels,
+                        ..Default::default()
+                    };
+                    p.show_kept(lists).await;
+                    assert!(!p.state.communities_loaded && p.state.channel(channel).is_some());
+                    assert!(p.listed.is_none() && p.state.timelines.is_empty());
+                }
+                if not_member {
+                    let groups = engine.groups().await;
+                    p.not_member
+                        .extend(groups.iter().map(|g| GroupId(g.group_id)));
+                }
+                p.on_loaded(seeded_loaded(listed, listed)).await;
+                assert!(p.state.communities_loaded);
+                assert_eq!(p.state.channel(channel).is_some(), listed);
+                answers.push((
+                    p.state.removal_notices.len(),
+                    p.not_member.len(),
+                    p.late_rejoined.clone(),
+                    p.first_list_resyncs.clone(),
+                ));
+            }
+            assert_eq!(answers[0], answers[1], "{listed} {not_member}");
+        }
+    }
+}
+
+/// Kept lists show no message, though the group's feed was read: the instance answers it to a device whose account was
+/// removed from the server until a member commits that. This start's own list has to name the channel first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn kept_lists_show_no_message_until_the_channel_is_listed() {
+    let channel = ChannelId(SEED_CHANNEL);
+    let (store, _) = seeded_community_store();
+    let (mut p, _rx, _state_rx, _core, _engine) = offline_publisher_on(store);
+    p.link.socket.keep_to_names();
+    let s = seeded_state();
+    let lists = crate::kept::Lists {
+        communities: s.communities,
+        channels: s.channels,
+        ..Default::default()
+    };
+    p.show_kept(lists).await;
+    let all = HashSet::from([channel.0]);
+    gate(&p.removals).owed.read_all_for_test();
+    p.refresh_channels(&all).await;
+    assert!(p.state.timelines.is_empty(), "read, but not listed");
+    assert!(gate(&p.removals).list(&[ChannelId([0xee; 16])]));
+    p.refresh_channels(&all).await;
+    assert!(p.state.timelines.is_empty(), "another channel is listed");
+    gate(&p.removals).list(&[channel]);
+    p.refresh_channels(&all).await;
+    assert!(p.state.timelines.contains_key(&channel), "before the rest");
+    assert!(!p.state.communities_loaded);
+    p.on_loaded(seeded_loaded(true, true)).await;
+    assert!(gate(&p.removals).listed.is_none());
+    assert!(!gate(&p.removals).list(&[channel]), "the lists are its own");
+}
+
+/// What was listed before a ready proves nothing after it: the account may have been removed while the connection was
+/// down, and the feed is still answered then. Neither does a read that was out meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ready_ends_what_was_listed_before_it() {
+    let channel = ChannelId(SEED_CHANNEL);
+    let (store, _) = seeded_community_store();
+    let (mut p, _rx, _state_rx, _core, _engine) = offline_publisher_on(store);
+    p.link.socket.keep_to_names();
+    let s = seeded_state();
+    let lists = crate::kept::Lists {
+        communities: s.communities,
+        channels: s.channels,
+        ..Default::default()
+    };
+    p.show_kept(lists).await;
+    p.focus = Some(channel);
+    let ready = || ConnectionEvent::Ready(Box::new(bare_ready()));
+    assert!(p.on_connection(ready()));
+    let first = p.structure.start();
+    let (pages, focused) = p.on_listed(1, &[channel]).await;
+    assert_eq!((pages, focused), (vec![channel.0], Some(SEED_GROUP)));
+    assert!(gate(&p.removals).lists(&channel.0));
+    assert!(p.on_connection(ready()));
+    assert!(!gate(&p.removals).lists(&channel.0), "asked again");
+    assert_eq!(p.on_listed(1, &[channel]).await, (Vec::new(), None));
+    assert!(!gate(&p.removals).lists(&channel.0), "an older read");
+    p.on_structure_read(first, seeded_loaded(true, true)).await;
+    assert!(!p.state.communities_loaded, "nor a whole one");
+    let now = p.structure.start();
+    let before = gate(&p.removals).released;
+    p.on_structure_read(now, seeded_loaded(true, true)).await;
+    assert!(p.state.communities_loaded);
+    assert!(gate(&p.removals).released > before, "who waited asks again");
+}
+
+/// Whoever acts in "the servers" by itself gets none from a kept list, and the app does not say that it is online.
+#[test]
+fn a_kept_list_hands_out_no_server_to_act_in() {
+    let mut s = seeded_state();
+    s.connection.status = ConnectionStatus::Online;
+    let c = CommunityId(SEED_COMMUNITY);
+    assert!(s.listed_servers().is_empty() && s.listed_server(c).is_none());
+    assert_eq!(s.link(), ConnectionStatus::Connecting);
+    s.communities_loaded = true;
+    assert_eq!(s.listed_servers(), [s.listed_server(c).unwrap()]);
+    assert_eq!(s.link(), ConnectionStatus::Online);
+}
+
+/// What a ready starts by itself is not refused by the kept lists and lost: it waits for this start's own.
+#[test]
+fn a_readys_own_work_waits_for_the_lists() {
+    let (client, _dir) = offline_client();
+    let socket = client.inner.socket_requests();
+    let (tx, ran) = std::sync::mpsc::channel();
+    let start = |what: &'static str| {
+        let tx = tx.clone();
+        client
+            .inner
+            .once_lists_are_read(move |_| tx.send(what).unwrap());
+    };
+    start("at once");
+    assert_eq!(ran.try_recv(), Ok("at once"));
+    socket.keep_to_names();
+    start("later");
+    assert!(ran.recv_timeout(Duration::from_millis(200)).is_err());
+    socket.lists_confirmed();
+    assert_eq!(ran.recv_timeout(Duration::from_secs(10)), Ok("later"));
+    // The connection dropped twice meanwhile: the work of the last ready is enough.
+    socket.keep_to_names();
+    for what in ["first", "second", "third"] {
+        start(what);
+    }
+    socket.lists_confirmed();
+    assert_eq!(ran.recv_timeout(Duration::from_secs(10)), Ok("third"));
+    assert!(
+        ran.recv_timeout(Duration::from_millis(300)).is_err(),
+        "once"
+    );
+}
+
+/// The routes that a client asked for, none of them answered.
+struct Routes(Mutex<Vec<String>>);
+
+impl crate::sync::requests::RequestSink for Routes {
+    fn send_now(&self, frame: Vec<u8>) -> Result<(), crate::seams::GatewayError> {
+        let f = crate::gateway::frames::decode(&frame).expect("a request frame");
+        let route = f.payload[2].as_text().expect("a route").to_owned();
+        self.0.lock().unwrap().push(route);
+        Ok(())
+    }
+}
+
+impl Routes {
+    /// Whether anything of `channel` was asked for, or is within 2 s.
+    fn of(&self, channel: [u8; 16]) -> bool {
+        let hex: String = channel.iter().map(|b| format!("{b:02x}")).collect();
+        let until = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            if self.0.lock().unwrap().iter().any(|r| r.contains(&hex)) {
+                return true;
+            }
+            if std::time::Instant::now() > until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// A connected client that shows the last start's lists.
+fn client_of_kept_lists() -> (Client, tempfile::TempDir, Arc<Routes>) {
+    let (client, dir) = offline_client();
+    let sink = Arc::new(Routes(Mutex::default()));
+    let socket = client.inner.socket_requests();
+    socket.attach_sink(Some(sink.clone()));
+    socket.on_ready("one".into());
+    // The app has one socket; this client's engine has one of its own.
+    socket.keep_to_names();
+    client.inner.api.socket().keep_to_names();
+    (client, dir, sink)
+}
+
+fn call_of(client: &Client, channel: [u8; 16], server: bool) -> crate::calls::CallJoin {
+    let join = client.calls().join(crate::calls::CallTarget {
+        channel,
+        community: server.then_some(SEED_COMMUNITY),
+        vdec: String::new(),
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    join
+}
+
+/// This start's lists name the channels `listed`.
+fn lists_come(client: &Client, listed: &[[u8; 16]]) {
+    let listed = listed.iter().copied().collect();
+    let runtime = client.runtime.as_ref().unwrap();
+    runtime.block_on(client.inner.engine.lists_read(&listed));
+    client.inner.socket_requests().lists_confirmed();
+}
+
+/// Why `join` was refused; it must be over by now.
+fn refused_with(client: &Client, join: crate::calls::CallJoin) -> String {
+    let outcome = async { tokio::time::timeout(Duration::from_secs(2), join.outcome()).await };
+    let outcome = client.runtime.as_ref().unwrap().block_on(outcome);
+    let outcome = outcome.expect("it does not wait").unwrap();
+    outcome.expect_err("not joined").code
+}
+
+/// A call of a server's channel is not joined on the word of a kept list: nothing is asked for it before this start has
+/// read the lists. A direct message's call waits for nobody.
+#[test]
+fn a_kept_list_lets_nobody_join_a_call() {
+    let (client, _dir, asked) = client_of_kept_lists();
+    let _direct = call_of(&client, [0x31; 16], false);
+    assert!(asked.of([0x31; 16]));
+    let _server = call_of(&client, SEED_CHANNEL, true);
+    assert!(!asked.of(SEED_CHANNEL));
+    lists_come(&client, &[SEED_CHANNEL]);
+    assert!(asked.of(SEED_CHANNEL));
+}
+
+/// Nor is it joined after them, when they do not name the channel any more.
+#[test]
+fn the_call_of_a_channel_that_is_gone_is_not_joined() {
+    let (client, _dir, asked) = client_of_kept_lists();
+    let gone = call_of(&client, [0x33; 16], true);
+    lists_come(&client, &[SEED_CHANNEL]);
+    assert!(!asked.of([0x33; 16]));
+    assert_eq!(refused_with(&client, gone), "E_NOT_FOUND");
+}
+
+/// Whoever leaves while the lists are out does not wait, nor what stands behind that join.
+#[test]
+fn a_call_left_while_the_lists_are_out_ends_at_once() {
+    let (client, _dir, _asked) = client_of_kept_lists();
+    let left = call_of(&client, SEED_CHANNEL, true);
+    left.cancel();
+    assert_eq!(refused_with(&client, left), "E_NO_CALL");
+}
+
+/// What a person writes while the lists are out is posted in the order it was written, although every message waits for
+/// them by itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_waited_for_the_lists_is_posted_in_order() {
+    let (store, root) = seeded_community_store();
+    let (inner, mut published, _dir) = offline_inner(store.clone(), seeded_state());
+    // A send answers once its row is shown.
+    tokio::spawn(async move { while published.0.recv().await.is_some() {} });
+    let threads = crate::features::threads::Threads::of(&inner);
+    let socket = inner.api().socket().clone();
+    socket.attach_sink(Some(Arc::new(Numbering {
+        socket: socket.clone(),
+        // The seeded store holds two messages.
+        last: AtomicU64::new(2),
+    })));
+    socket.on_ready("one".into());
+    let state = |n: u8| {
+        let set = "UPDATE app_groups SET state=?1";
+        assert_eq!(store.lock().unwrap().execute(set, [n]).unwrap(), 1);
+    };
+    for round in 0..5 {
+        socket.keep_to_names();
+        state(4); // Not held, so that every open waits.
+        let written: Vec<_> = (0..10).map(|n| format!("{round}.{n}")).collect();
+        // Every other one replies to a message.
+        let send = |(n, text): (usize, &String)| {
+            let (channel, text) = (ChannelId(SEED_CHANNEL), text.clone());
+            match n % 2 {
+                0 => inner.send_text(channel, text, Vec::new()),
+                _ => threads.reply(channel, MessageId(root), text),
+            }
+        };
+        let sent: Vec<_> = written.iter().enumerate().map(send).collect();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        state(2);
+        let listed = HashSet::from([SEED_CHANNEL]);
+        inner.engine.lists_read(&listed).await;
+        for sent in sent {
+            sent.await.unwrap().expect("queued");
+        }
+        let posted = || {
+            let store = store.lock().unwrap();
+            let of_round = "SELECT body FROM app_messages WHERE body LIKE ?1 ORDER BY seq";
+            let mut rows = store.prepare(of_round).unwrap();
+            let bodies = rows.query_map([format!("{round}.%")], |r| r.get(0));
+            bodies.unwrap().map(Result::unwrap).collect::<Vec<String>>()
+        };
+        for _ in 0..100 {
+            if posted().len() == written.len() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(posted(), written);
+    }
+}
+
+/// A file added in a server's channel while the lists are out waits for them. It does not fail.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_waits_for_the_lists() {
+    use crate::state::attachments::TrayPhase;
+    let (store, _) = seeded_community_store();
+    let (inner, _published, _dir) = offline_inner(store, seeded_state());
+    let socket = inner.socket_requests();
+    socket.keep_to_names();
+    let files = crate::features::attachments::Attachments::of(inner);
+    let tray = files.tray(ChannelId(SEED_CHANNEL));
+    let file =
+        crate::features::attachments::NewFile::from_bytes("a.txt", "text/plain", b"a".to_vec());
+    files.attach(&tray, vec![file]).unwrap();
+    let phase = || tray.entries()[0].phase;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(phase(), TrayPhase::Reading);
+    // No instance is there: the upload that starts now fails.
+    socket.lists_confirmed();
+    for _ in 0..100 {
+        if phase() == TrayPhase::Failed {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("{:?}", phase());
+}
+
+/// A picture that waited for the lists is cleaned as any other before it goes, and until then nothing is said of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_picture_that_waited_for_the_lists_is_cleaned() {
+    use crate::features::attachments::{Attachments, NewFile};
+    use crate::state::attachments::{Cleaning, TrayPhase};
+    let photo: &[u8] = include_bytes!("../../tests/fixtures/with-a-place/photo.jpg");
+    let (store, _) = seeded_community_store();
+    let (inner, _published, _dir) = offline_inner(store, seeded_state());
+    let socket = inner.socket_requests();
+    socket.keep_to_names();
+    let files = Attachments::of(inner);
+    let tray = files.tray(ChannelId(SEED_CHANNEL));
+    let file = NewFile::from_bytes("photo.jpg", "image/jpeg", photo.to_vec());
+    files.attach(&tray, vec![file]).unwrap();
+    let item = || tray.entries().remove(0);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!((item().phase, item().cleaning), (TrayPhase::Reading, None));
+    // No instance is there: the upload that starts now fails, once the file is as it would go.
+    socket.lists_confirmed();
+    for _ in 0..100 {
+        if item().phase == TrayPhase::Failed {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(item().cleaning, Some(Cleaning::Cleaned));
+    assert!(item().size < photo.len() as u64);
+}
+
+/// Text written in a channel that this device cannot read yet comes back to the field when the lists do not come, before
+/// what was typed since, and is kept meanwhile.
+#[tokio::test(start_paused = true)]
+async fn a_text_that_waited_in_vain_for_the_lists_comes_back() {
+    let (store, _) = seeded_community_store();
+    let (inner, mut published, _dir) = offline_inner(store.clone(), seeded_state());
+    // A send answers once its row is taken away.
+    tokio::spawn(async move { while published.0.recv().await.is_some() {} });
+    let gone = "UPDATE app_groups SET state=4";
+    assert_eq!(store.lock().unwrap().execute(gone, []).unwrap(), 1);
+    inner.api().socket().keep_to_names();
+    let channel = ChannelId(SEED_CHANNEL);
+    let messages = crate::features::messages::Messages::of(&inner);
+    let sent = ["first", "second"].map(|typed| {
+        let held = messages.hold(&crate::features::sending::Post {
+            channel,
+            typed,
+            body: typed,
+            files: &[],
+            reply: None,
+        });
+        held.run(|| inner.send_text(channel, typed.into(), Vec::new()))
+    });
+    inner.drafts().set_channel(channel, "since");
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(messages.take_back(channel, || "since".into()), None);
+    assert_eq!(
+        inner.drafts().all().len(),
+        3,
+        "both are kept, and the draft"
+    );
+    for sent in sent {
+        sent.await.unwrap().expect_err("the lists did not come");
+    }
+    let field = messages.take_back(channel, || "since".into());
+    assert_eq!(field.as_deref(), Some("first\n\nsecond\n\nsince"));
+    assert_eq!(inner.drafts().all().len(), 1);
+}
+
+/// An edit made while the lists are out is posted between what was written before it and after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_edit_made_while_the_lists_are_out_keeps_its_place() {
+    let (store, root) = seeded_community_store();
+    let (inner, mut published, _dir) = offline_inner(store.clone(), seeded_state());
+    tokio::spawn(async move { while published.0.recv().await.is_some() {} });
+    let socket = inner.api().socket().clone();
+    let sink = Arc::new(Numbering {
+        socket: socket.clone(),
+        last: AtomicU64::new(2),
+    });
+    socket.attach_sink(Some(sink.clone()));
+    socket.on_ready("one".into());
+    socket.keep_to_names();
+    let channel = ChannelId(SEED_CHANNEL);
+    let text = |text: &str| inner.send_text(channel, text.into(), Vec::new());
+    text("before").await.unwrap().expect("queued");
+    let messages = crate::features::messages::Messages::of(&inner);
+    let edited = messages.edit(channel, MessageId(root), "as edited".into());
+    edited.await.unwrap().expect("queued");
+    text("later").await.unwrap().expect("queued");
+    assert_eq!(sink.last.load(Ordering::Acquire), 2, "all three wait");
+    let listed = HashSet::from([SEED_CHANNEL]);
+    inner.engine.lists_read(&listed).await;
+    let shown = || {
+        let store = store.lock().unwrap();
+        let sql = "SELECT seq,body FROM app_messages WHERE body IN ('before','as edited','later') ORDER BY seq";
+        let mut rows = store.prepare(sql).unwrap();
+        let rows = rows.query_map([], |r| Ok((r.get(0)?, r.get(1)?)));
+        rows.unwrap()
+            .map(Result::unwrap)
+            .collect::<Vec<(i64, String)>>()
+    };
+    for _ in 0..100 {
+        if shown().last().is_some_and(|r| r.0 == 5) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let row = |seq, body: &str| (seq, body.to_owned());
+    let whole = [row(3, "before"), row(4, "as edited"), row(5, "later")];
+    assert_eq!(shown(), whole);
+}
+
+/// An instance whose feeds and pages are empty. It numbers the messages as they are posted, and answers nothing else.
+struct Numbering {
+    socket: Arc<SocketRequests>,
+    last: AtomicU64,
+}
+
+impl crate::sync::requests::RequestSink for Numbering {
+    fn send_now(&self, frame: Vec<u8>) -> Result<(), crate::seams::GatewayError> {
+        use crate::gateway::frames::{self, Value};
+        let f = frames::decode(&frame).expect("a request frame");
+        let id = f.payload[0].as_uint().expect("an id");
+        let route = f.payload[2].as_text().expect("a route");
+        let none = Value::Array(Vec::new());
+        let body = if let Some((_, query)) = route.split_once("/moderation/removals?after=") {
+            let after = query.split('&').next().unwrap().parse().unwrap();
+            Value::Array(vec![none, Value::Uint(after)])
+        } else if route.contains("/messages?") || route.contains("/handshakes?") {
+            none
+        } else if route.ends_with("/message") {
+            let seq = self.last.fetch_add(1, Ordering::AcqRel) + 1;
+            let hash = Value::Bytes(vec![seq as u8; 32]);
+            Value::Array(vec![
+                Value::Uint(seq),
+                hash,
+                Value::Uint(1_800_000_000 + seq),
+            ])
+        } else {
+            return Ok(());
+        };
+        let reply = crate::sync::requests::script::response(id, 200, &body.encode());
+        let socket = self.socket.clone();
+        tokio::spawn(async move { socket.on_response(&reply) });
+        Ok(())
+    }
+}
+
+/// A channel made while the lists are out, which the open found by a read of its own, is not told as gone because the
+/// lists of this start were read before it was made. It waits for them as any other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_channel_made_while_the_lists_are_out_is_not_gone() {
+    let store = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
+    let (inner, _published, _dir) = offline_inner(store, AppState::default());
+    let socket = inner.api().socket().clone();
+    socket.attach_sink(Some(Arc::new(Canned {
+        socket: socket.clone(),
+        private_status: Mutex::new(BTreeMap::from([(COMMUNITY, 200)])),
+        private_reads: Mutex::default(),
+        structure_reads: Mutex::default(),
+    })));
+    socket.on_ready("one".into());
+    socket.keep_to_names();
+    let opener = inner.clone();
+    let open = tokio::spawn(async move { opener.open(ChannelId(GENERAL)).await });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!open.is_finished(), "it waits");
+    inner.engine.lists_read(&HashSet::from([VAULT])).await;
+    let opened = tokio::time::timeout(Duration::from_secs(20), open).await;
+    // The store has no identity, so making the channel's group ends there: past the lists.
+    let refused = opened.expect("the wait is over").unwrap().unwrap_err();
+    assert_eq!(refused.code(), "E_CORE_NO_IDENTITY");
+}
+
+/// A call that no lists ever come for ends as if the instance could not be reached.
+#[test]
+fn a_call_does_not_wait_for_the_lists_for_ever() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .unwrap();
+    let (client, _dir) = offline_client_on(rt);
+    client.inner.api.socket().keep_to_names();
+    let join = client.calls().join(crate::calls::CallTarget {
+        channel: SEED_CHANNEL,
+        community: Some(SEED_COMMUNITY),
+        vdec: String::new(),
+    });
+    let patience = crate::sync::requests::ATTEMPT_TIMEOUT * 3 / 2;
+    let outcome = async { tokio::time::timeout(patience, join.outcome()).await };
+    let outcome = client.runtime.as_ref().unwrap().block_on(outcome);
+    let outcome = outcome.expect("it ends").unwrap();
+    assert_eq!(outcome.expect_err("not joined").code, "E_NETWORK");
+}
+
+/// Activity is read again when the messages of a group it lists changed (their author may have deleted one), and when
+/// that group's feed was read; not for any other group.
+#[test]
+fn a_change_in_a_group_that_activity_lists_reads_it_again() {
+    let (store, _) = seeded_community_store();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let handle = rt.handle().clone();
+    let (client, _dir, mut asked) = offline_client_tapped(rt, store.clone());
+    for (update, reads) in [
+        (Update::Group(SEED_GROUP), true),
+        (Update::RemovalsCleared(SEED_GROUP, true), true),
+        (Update::Group([0xee; 16]), false),
+        (Update::RemovalsCleared([0xee; 16], true), false),
+    ] {
+        let _entered = handle.enter();
+        let (mut p, rx, _state_rx, _core, _engine) = offline_publisher_on(store.clone());
+        let _ = p.inner.set(Arc::downgrade(&client.inner));
+        p.state = seeded_state();
+        // Reads are out: a feed that lets go of a channel nobody looks at is no release by itself.
+        gate(&p.removals).pending = Some(1);
+        p.state.mentions.rows = vec![crate::state::unread::MentionRow {
+            channel: ChannelId(SEED_CHANNEL),
+            community: None,
+            seq: 1,
+            msg_id: MessageId([1; 16]),
+            thread_root: None,
+            sender: UserId([5; 16]),
+            ts: 1,
+            unread: true,
+            excerpt: "deleted since".into(),
+            why: Default::default(),
+            holds: None,
+        }];
+        while asked.try_recv().is_ok() {}
+        let updates = p.updates.clone();
+        let running = handle.spawn(p.run(rx));
+        updates.send(update).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let mut read = false;
+        while let Ok(update) = asked.try_recv() {
+            read |= matches!(update, Update::ApplyPublished(..));
+        }
+        assert_eq!(read, reads);
+        running.abort();
+    }
 }

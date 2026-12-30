@@ -27,6 +27,7 @@ const (
 	moderationCaseScanLimit      = uint64(100)
 	moderationCaseMaxValue       = 16 << 10
 	moderationCaseMaxCursor      = 128
+	moderationCaseExcerptElement = 13 // emptied by the helper at its open: the Bot keeps no message text
 	moderationPurgeCursorVersion = uint64(1)
 )
 
@@ -69,7 +70,7 @@ type moderationCaseNative interface {
 }
 
 // ModerationCase is an installation-bound record stored in encrypted helper
-// app state. Excerpt is retained only as a bounded, explicitly supplied preview.
+// app state. It holds no message text.
 type ModerationCase struct {
 	EnforcementRefused                        bool
 	Community, Group, Channel, Actor, Message string
@@ -77,7 +78,6 @@ type ModerationCase struct {
 	Rules                                     []moderation.Rule
 	Action                                    moderation.Action
 	Timeout                                   time.Duration
-	Excerpt                                   string
 	ReceivedAt                                time.Time
 	ServerActionID                            id.ID
 	ServerOperationID                         id.ID
@@ -207,7 +207,8 @@ func decodeModerationCase(raw []byte, binding native.Binding) (ModerationCase, e
 		return ModerationCase{}, ErrModerationCaseState
 	}
 	c.Timeout = time.Duration(ms) * time.Millisecond
-	if c.Excerpt, ok = a[13].(string); !ok || !utf8.ValidString(c.Excerpt) || len(c.Excerpt) > moderation.ExcerptMaxBytes {
+	// An earlier version stored the message's words here: checked, never read out, and emptied by the helper.
+	if excerpt, ok := a[moderationCaseExcerptElement].(string); !ok || !utf8.ValidString(excerpt) || len(excerpt) > moderation.ExcerptMaxBytes {
 		return ModerationCase{}, ErrModerationCaseState
 	}
 	timestamp, ok := a[14].(uint64)
@@ -276,7 +277,7 @@ func (s *ModerationCaseSink) list(ctx context.Context, after []byte, limit uint6
 	return rows, append([]byte(nil), page.Next...), nil
 }
 
-// PurgeExpired removes at most one native state page per call. Callers should
+// PurgeExpired removes the expired cases of at most one native state page per call. Callers should
 // persist the returned cursor and resume until it is nil, including after a restart.
 func (s *ModerationCaseSink) PurgeExpired(ctx context.Context, after []byte) (int, []byte, error) {
 	if s == nil || ctx == nil || after != nil && (len(after) == 0 || len(after) > moderationCaseMaxCursor) {

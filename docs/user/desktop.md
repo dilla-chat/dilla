@@ -88,8 +88,10 @@ These are frames of the client itself (Linux, 1280 by 800 at twice the scale), s
 - A dialog has one **Cancel**, and a field's hint wraps inside the dialog. The command picker's fields show a blinking
   cursor (a steady one with reduced motion).
 - The call panel shows the link as bars and a label; the ping, the rates and the loss are in its details.
-- Two banners explain a stopped state: "You are no longer in {server}." after you were removed, and "This server needs an
-  update before this app can connect. Ask its admin." when the server is too old for the app.
+- Three banners explain a stopped state: "You are no longer in {server}." after you were removed, "This server needs an
+  update before this app can connect. Ask its admin." when the server is too old for the app, and "Update Dilla to
+  continue" when the app is too old for the server. That one looks for the update by itself and has the button for the
+  next step: restart into the update, or open the page to download it.
 
 #### Polls and commands
 
@@ -219,6 +221,20 @@ copy of the app on another instance, beside the first), and a debug build accept
 the link the instance shows under Server settings → Invites (`https://<instance>/i/<code>`) as well as a
 `dilla://invite/<host>/<code>` link.
 
+**The data folder on another drive.** On Linux and macOS you can move Dilla's data folder to another drive and leave a
+link in its place. It is `~/.local/share/Dilla Preview` on Linux and `~/Library/Application Support/Dilla Preview` on
+macOS. While the drive is not there, Dilla says which folder is missing; connect it and press **Try again**.
+
+**Start fresh…** makes a new, empty profile instead. Your old profile stays on the drive, and the link to it is kept
+beside the new folder as `Dilla Preview (link)`, or `Dilla Preview (link 2)` if that name was taken. To go back to the
+old profile:
+
+1. Quit Dilla from the tray or the app menu (closing the window is not enough), and connect the drive.
+2. Rename the new folder `Dilla Preview`, for example to `Dilla Preview (new)`.
+3. Rename `Dilla Preview (link)` to `Dilla Preview`, and start Dilla.
+
+The two profiles stay apart: what you did in the new one is not in the old one.
+
 **A second profile (a testing aid).** To run two separate clients on one machine (two accounts talking to each
 other, or CI), start the second with `DILLA_DATA_DIR` set to an absolute folder of its own:
 
@@ -244,11 +260,14 @@ yours has Sync on. Keep another signed-in device and the recovery key at hand.
 - One window and one client per instance. Opening an instance from "Dilla - your instances" closes that window (the
   instance's window replaces it); "Your instances…" in the tray or the app menu brings it back. Closing a window keeps its client running until you remove the instance or
   quit the app; opening the instance again shows a new window on the running client.
+- Removing an instance (or forgetting this device) deletes its key from the system keychain first, then its data. If the
+  keychain refuses, nothing is deleted and Dilla says so. If the keychain is gone for good, "Your instances" offers
+  **Remove anyway**: the data goes, and only the key stays in the keychain, where it no longer opens anything.
 - One app for all instances (per profile): starting Dilla again brings the running app forward, and a `dilla://invite/<host>/<code>`
   link opens that instance's join step (an instance you have not added yet is asked about first).
 - Quitting during a call, or with files waiting to be sent or text typed in the last moment, asks first ("Quit
-  Dilla?"). Drafts are kept per channel across restarts. A microphone the operating system blocks joins calls
-  listen-only, with a notice.
+  Dilla?"). Drafts are kept per channel and per thread across restarts, encrypted like your messages. A microphone the
+  operating system blocks joins calls listen-only, with a notice.
 - Inline audio plays in the app (MP3, AAC, Vorbis, Opus, FLAC, WAV). Videos play in their card too: WebM and MP4 with VP8, VP9, AV1 or H.264 (H.264 not on macOS yet), with play and pause, the timeline, volume
   and full screen (Escape leaves it). The ⋮ menu downloads the video, sets the playback speed (0.25× to 2×) and moves
   it to a small picture-in-picture window (back returns it to its card; close also pauses it). A video the app cannot decode (Ogg Theora, H.265, and H.264 on macOS) opens
@@ -357,8 +376,8 @@ what the client still does not do.
   hours and on the tray's "Check for updates". An AppImage, the macOS app in a folder you can write to and the Windows
   per-user install download the update, check it (the feed's signature, the file's size and SHA-512, and on macOS the
   Developer ID signature) and offer "Restart to update"; the restart asks first when a call or unsent text would be
-  lost. A deb, rpm, AUR or tar.gz install only says that a new version is available: update it with your package
-  manager or from the release page. An alpha before the first signed one does not check: download the next alpha by
+  lost. A deb, rpm, AUR or tar.gz install only says that a new version is available: update it from
+  the release page. An alpha before the first signed one does not check: download the next alpha by
   hand. From alpha.28 on, Dilla gets its updates from the new feed. Older versions update to alpha.28 first. Linux has an AppImage, a tar.gz, a deb, an rpm and an AUR recipe (a release file, not on the AUR).
 - **Screen capture and camera:** sharing a screen or a window works. Share opens one dialog, **Share your screen**, with
   a thumbnail of every window and screen, the sound others hear, and the quality. On KDE Plasma

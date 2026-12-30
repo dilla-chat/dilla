@@ -291,3 +291,30 @@ func TestStateScanRejectsOrderingAndLocalInvalidInputDoesNotDispatch(t *testing.
 		t.Fatalf("invalid local input dispatched: calls=%d", len(f.calls))
 	}
 }
+
+// After the open the helper says whether text that an older Bot stored is left. An older helper does not know the
+// question, which is no reason not to run; an answer that is not one is.
+func TestTheHelperSaysWhetherOldTextIsLeft(t *testing.T) {
+	for name, tc := range map[string]struct {
+		f    *fakeTransport
+		kept bool
+		ok   bool
+	}{
+		"cleared":        {&fakeTransport{responses: [][]any{{[]byte{0x00}}}}, false, true},
+		"left":           {&fakeTransport{responses: [][]any{{[]byte{0x01}}}}, true, true},
+		"older helper":   {&fakeTransport{statuses: []uint64{1}}, false, true},
+		"no such answer": {&fakeTransport{responses: [][]any{{[]byte{0x02}}}}, false, false},
+	} {
+		c := newFakeClient(t, tc.f)
+		err := c.askStoredText(t.Context())
+		if (err == nil) != tc.ok || c.StoredTextKept() != tc.kept {
+			t.Errorf("%s: %v, kept %v; want ok %v, kept %v", name, err, c.StoredTextKept(), tc.ok, tc.kept)
+		}
+		if len(tc.f.callPayloads) != 1 || len(tc.f.callPayloads[0]) != 1 || tc.f.callPayloads[0][0] != uint64(7) {
+			t.Errorf("%s: asked %v, want session suboperation 7", name, tc.f.callPayloads)
+		}
+	}
+	if (*Client)(nil).StoredTextKept() {
+		t.Error("no client has old text")
+	}
+}

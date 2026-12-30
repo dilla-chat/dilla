@@ -8,7 +8,6 @@ mod archive;
 mod assets;
 mod avatars;
 mod bot_command;
-mod bot_events;
 mod bot_identity;
 mod bot_intents;
 mod bot_keypackages;
@@ -16,6 +15,7 @@ mod bot_probe;
 mod calls;
 mod emoji;
 mod error;
+mod excerpt;
 mod fold;
 mod groups;
 mod heal;
@@ -26,9 +26,11 @@ mod moderation;
 mod removals;
 mod schema;
 mod search;
+mod search_refill;
 mod settings;
 mod sync;
 mod trust;
+mod unlinked;
 mod wire;
 
 pub use account_record::{
@@ -37,15 +39,19 @@ pub use account_record::{
 pub use archive::CHUNK_BUCKETS;
 pub use avatars::AvatarSend;
 pub use error::ClientError;
+pub use excerpt::{
+    EXCERPT_CHARS, SNIPPET_CHARS, SPOILER_MARK, excerpt, final_poll_marker, spoiler_spans,
+};
 pub use history::{BUNDLE_MAX_ENTRIES, BUNDLE_MAX_PLAINTEXT};
 pub use identity::{recovery_key_check, session_preimage};
-pub use messages::{mentions_me, mentions_me_with_roles};
+pub use messages::{RENDERABLE_IMAGE, mentions_me, mentions_me_with_roles};
 pub use moderation::{ManualRemovalEvidence, ManualWarningEvidence, REMOVAL_PROOF_LIFETIME_SECS};
 pub use removals::RemovalFeedEntry;
 #[cfg(feature = "test-hooks")]
 pub use schema::test_force_missing_fts5;
 pub use schema::{APP_SCHEMA_SUPPORTED, HANDSHAKE_TAIL, migrate_app};
-pub use trust::PushedList;
+pub use trust::{LeavesPage, PlacesJudged, PushedList};
+pub use unlinked::UnlinkedEdits;
 
 use crate::identity::CredentialIdentity;
 use crate::mls::{
@@ -63,9 +69,19 @@ pub struct ClientCore {
     groups: BTreeMap<[u8; 16], DillaGroup>,
     /// The kind-3 groups `open` removed (Bot v2 Task 23); the native Bot helper logs it once.
     interaction_groups_removed: u64,
+    /// Whether text that an older Bot stored may be left (`bot_identity::drop_stored_text`).
+    bot_stored_text_kept: bool,
     /// Per account record kind, what the last merged copy lacked of this device's body (ruling
     /// R35). Memory only: after a restart a copy that still lacks it is answered once more.
     sync_lacked: BTreeMap<u8, account_record::Lacked>,
+    /// The last answer of [`ClientCore::archive_pending_bytes`], and how many changes the store had seen then.
+    archive_pending: std::cell::Cell<Option<(u64, u64)>>,
+    /// The current leaves of every active group, for the turns of one trust pass. Every [`ClientCore::write`] drops it.
+    leaves: Option<trust::Leaves>,
+    /// The people with a leaf in each active group, by the epoch they were read at ([`ClientCore::with_a_leaf`]).
+    people: std::cell::RefCell<trust::People>,
+    /// How often the leaves of all groups were read together ([`ClientCore::leaf_walks`]).
+    leaf_walks: std::cell::Cell<u64>,
 }
 
 struct Ctx<'a> {
@@ -159,7 +175,7 @@ impl ClientCore {
         if let Some(group) = self.groups.remove(group_id) {
             return Ok(Some(group));
         }
-        let Some(group) = self.take_group_unchecked(group_id)? else {
+        let Some(group) = self.take_stored_group(group_id)? else {
             return Ok(None);
         };
         let row = self.read(|c| groups::group_row(c, group_id))?;
@@ -172,8 +188,16 @@ impl ClientCore {
     }
 
     /// The group from the cache or the store without comparing it with its row: for the paths
-    /// that delete it (joins over a stale group, discard).
+    /// that delete it (joins over a stale group, discard). Who had a leaf in it is forgotten with it.
     fn take_group_unchecked(
+        &mut self,
+        group_id: &[u8; 16],
+    ) -> Result<Option<DillaGroup>, ClientError> {
+        self.people.get_mut().remove(group_id);
+        self.take_stored_group(group_id)
+    }
+
+    fn take_stored_group(
         &mut self,
         group_id: &[u8; 16],
     ) -> Result<Option<DillaGroup>, ClientError> {
@@ -195,12 +219,43 @@ impl ClientCore {
         let first = f(self);
         if matches!(&first, Err(e) if e.code == E_CORE_RELOAD) {
             self.groups.remove(group_id);
+            self.leaves = None;
             f(self)
         } else {
             first
         }
     }
+    /// One write to the store. It may change a group, so the leaves kept for the trust pass are read anew after it.
     fn write<T>(
+        &mut self,
+        f: impl FnOnce(&Ctx<'_>, &UnitScope<'_>) -> Result<T, ClientError>,
+    ) -> Result<T, ClientError> {
+        self.leaves = None;
+        self.write_unit(f)
+    }
+
+    /// [`Self::write`] for what a trust pass itself writes: lists, pins, verdicts, messages and marks, but no group's
+    /// tree, state or row. The leaves kept for the pass ([`trust::Leaves`]) stay. Anything else uses [`Self::write`]: `f`
+    /// gets neither the provider nor the signer that a change of a group needs, and a debug build compares `app_groups`.
+    fn write_beside_groups<T>(
+        &mut self,
+        f: impl FnOnce(&UnitScope<'_>) -> Result<T, ClientError>,
+    ) -> Result<T, ClientError> {
+        self.write_unit(|_, u| {
+            #[cfg(debug_assertions)]
+            let before = u.with_conn(group_states)?;
+            let done = f(u)?;
+            #[cfg(debug_assertions)]
+            assert_eq!(
+                before,
+                u.with_conn(group_states)?,
+                "a group changed beside `write`"
+            );
+            Ok(done)
+        })
+    }
+
+    fn write_unit<T>(
         &mut self,
         f: impl FnOnce(&Ctx<'_>, &UnitScope<'_>) -> Result<T, ClientError>,
     ) -> Result<T, ClientError> {
@@ -208,6 +263,7 @@ impl ClientCore {
             provider,
             signer,
             groups,
+            leaves,
             ..
         } = self;
         let result = provider
@@ -224,6 +280,7 @@ impl ClientCore {
             .map_err(ClientError::from);
         if result.is_err() {
             groups.clear();
+            *leaves = None;
         }
         result
     }
@@ -242,6 +299,17 @@ impl ClientCore {
     }
 
     pub fn open(conn: ConnHandle) -> Result<Self, ClientError> {
+        Self::open_with_room(conn, &|| u64::MAX, &|_, _| Ok(false))
+    }
+
+    /// `open` for the Bot's helper, which has tables of its own in the store and says what the clearing of old text
+    /// needs to know (`bot_identity::drop_stored_text`). `free` answers how many bytes the store's disk has left. `text`
+    /// answers whether the helper's tables hold such text, and takes it out when its second argument is true.
+    pub fn open_with_room(
+        conn: ConnHandle,
+        free: &dyn Fn() -> u64,
+        text: bot_identity::HelpersText,
+    ) -> Result<Self, ClientError> {
         let provider = DillaProvider::new(conn);
         // C4x: a store a newer client wrote is refused (E_STORE_NEWER) by a read before any
         // migration, the OpenMLS storage's included, can create or change anything in it.
@@ -276,6 +344,7 @@ impl ClientCore {
         let phase = identity::decode_phase(identity, signup, enrol)?;
         let interaction_groups_removed = remove_interaction_groups(&provider)?;
         let bot_pending_dsk = bot_identity::validate_open(&provider, &phase)?;
+        let bot_stored_text_kept = bot_identity::drop_stored_text(&provider, free, text)?;
         let dsk_pub = match &phase {
             identity::Phase::None => None,
             identity::Phase::Pending(rec) => Some(rec.dsk_pub()),
@@ -295,13 +364,20 @@ impl ClientCore {
                 })
             })
             .transpose()?;
-        Ok(Self {
+        let mut core = Self {
             provider,
             signer,
             groups: BTreeMap::new(),
             interaction_groups_removed,
+            bot_stored_text_kept,
             sync_lacked: BTreeMap::new(),
-        })
+            archive_pending: Default::default(),
+            leaves: None,
+            people: Default::default(),
+            leaf_walks: Default::default(),
+        };
+        removals::settle_hidden(&mut core)?;
+        Ok(core)
     }
 
     /// How many kind-3 (Bot interaction) groups this open removed from the store (Bot v2 Task 23). A
@@ -310,9 +386,28 @@ impl ClientCore {
         self.interaction_groups_removed
     }
 
+    /// Whether this open could not clear all the text that an older Bot stored. The next one tries again.
+    pub fn bot_stored_text_kept(&self) -> bool {
+        self.bot_stored_text_kept
+    }
+
     pub fn unload(&mut self) {
         self.groups.clear();
+        self.leaves = None;
     }
+}
+
+/// What `app_groups` says of each group's tree, as text ([`ClientCore::write_beside_groups`]).
+#[cfg(debug_assertions)]
+fn group_states(c: &rusqlite::Connection) -> Result<Vec<String>, StorageError> {
+    let mut q = c.prepare_cached(
+        "SELECT group_id,state,epoch,pending_commit FROM app_groups ORDER BY group_id",
+    )?;
+    let states = q.query_map([], |r| {
+        let of = (r.get_ref(0)?, r.get_ref(1)?, r.get_ref(2)?, r.get_ref(3)?);
+        Ok(format!("{of:?}"))
+    })?;
+    Ok(states.collect::<Result<_, _>>()?)
 }
 
 /// Bot v2 Task 23: kind-3 (Bot interaction) groups are gone. A store that still holds one is cleaned
@@ -356,6 +451,7 @@ fn remove_interaction_groups(provider: &DillaProvider) -> Result<u64, ClientErro
                         "app_proposals",
                         "app_handshake_tail",
                         "app_quarantine",
+                        "app_unjudged_groups",
                         "app_trust_audit",
                         "app_pending_history",
                         "app_awaiting_kind",
@@ -525,4 +621,25 @@ fn stored_reply_to(envelope: &[u8]) -> Result<Option<[u8; 16]>, StorageError> {
         Ok(reply)
     })
     .map_err(|_| StorageError::Codec("app_messages envelope does not decode".into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The leaves kept for a trust pass would be stale without a sign: the write that keeps them may not change a group.
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "a group changed beside `write`")]
+    fn the_write_that_keeps_the_leaves_may_not_change_a_group() {
+        let store = rusqlite::Connection::open_in_memory().unwrap();
+        let mut core = ClientCore::open(std::sync::Arc::new(std::sync::Mutex::new(store))).unwrap();
+        let sql = |sql: &'static str| {
+            move |c: &rusqlite::Connection| Ok(c.execute(sql, []).map(|_| ())?)
+        };
+        let group = "INSERT INTO app_groups(group_id,kind,target_id,state) VALUES(zeroblob(16),0,zeroblob(16),2)";
+        core.write(|_, u| Ok(u.with_conn(sql(group))?)).unwrap();
+        let _ =
+            core.write_beside_groups(|u| Ok(u.with_conn(sql("UPDATE app_groups SET state=4"))?));
+    }
 }

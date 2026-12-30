@@ -2,9 +2,11 @@ package ds
 
 import (
 	"context"
+	"encoding/binary"
 	"sync"
 	"time"
 
+	"github.com/dilla-chat/dilla/internal/gateway"
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/mlswasi"
 	"github.com/dilla-chat/dilla/internal/store"
@@ -35,6 +37,46 @@ func ExternalSendersProblemForTest(d *DS, kind uint8, senders []mlswasi.External
 	return d.externalSendersProblem(kind, senders)
 }
 
+// CheckAppliedForTest and CheckHealedForTest are invariant 4's content clauses over one commit, live and
+// replayed.
+func CheckAppliedForTest(d *DS, ctx context.Context, s Session, groupID id.ID, p mlswasi.Processed) error {
+	row, err := d.opts.Store.GetGroup(ctx, groupID)
+	if err != nil {
+		return err
+	}
+	return d.withGroup(ctx, groupID, func(g *mlswasi.PublicGroup) error {
+		_, _, err := d.checkAppliedProposals(ctx, g, groupID, row, s, p, commitOptions{})
+		return err
+	})
+}
+
+func CheckHealedForTest(d *DS, ctx context.Context, groupID id.ID, p mlswasi.Processed) error {
+	return d.withGroup(ctx, groupID, func(g *mlswasi.PublicGroup) error {
+		return d.checkHealedCommit(ctx, g, groupID, groupKindText, map[uint32]leafIdentity{}, nil, p)
+	})
+}
+
+// LockForTest is lock. MaxRehearsalsForTest and RehearseForTest are the memory of rehearsed KeyPackages: the
+// second adds n to it and answers how many it holds.
+func LockForTest(d *DS, groupID id.ID) func() { return d.lock(groupID) }
+
+// CountLeavesForTest is unacceptedLeaves.
+func CountLeavesForTest(d *DS, ctx context.Context, groupID id.ID) (n, nodes int, err error) {
+	return d.unacceptedLeaves(ctx, groupID)
+}
+
+const MaxRehearsalsForTest = maxRehearsals
+
+func RehearseForTest(n int) (held int, last bool) {
+	var r rehearsals
+	var key []byte
+	for i := range n {
+		key = binary.BigEndian.AppendUint64(nil, uint64(i))
+		r.add(key)
+	}
+	return len(r.done), r.has(key)
+}
+
 // ReconcileLeavesForTest is the sweeper's leaf reconcile on its own, without the rest of Sweep
 // (whose inactivity pass would also propose Removes over the fixture's devices).
 func ReconcileLeavesForTest(d *DS, ctx context.Context) (int, error) { return d.reconcileLeaves(ctx) }
@@ -54,6 +96,13 @@ func RemoveInactiveForTest(d *DS, ctx context.Context) (int, error) { return d.r
 func ACLForTest(d *DS) ACL { return d.opts.ACL }
 
 func DeviceListsForTest(d *DS) DeviceLists { return d.opts.DeviceLists }
+
+// RemoveBarredForTest is removeBarredLocked under the group's lock.
+func RemoveBarredForTest(d *DS, ctx context.Context, groupID id.ID, barred ...id.ID) error {
+	unlock := d.lock(groupID)
+	defer unlock()
+	return d.removeBarredLocked(ctx, groupID, barred)
+}
 
 // CheckAddedMemberForTest is invariant 4's Add clause on its own, verified in the group's own
 // instance exactly as the commit path does. No committed commit adds a device this instance can
@@ -176,9 +225,8 @@ func SuppressElectionsForTest(d *DS, groupID id.ID) func() { return d.suppressEl
 // one.
 func ElectionSuppressedForTest(d *DS, groupID id.ID) bool { return d.electionsSuppressed(groupID) }
 
-// LostRoundsForTest is how many acknowledged-and-lost rounds a device has been charged. Three of
-// them remove it from the group, and the charge itself is in memory: nothing on the wire or in SQL
-// shows a device one round away from an instance Remove.
+// LostRoundsForTest is how many acknowledged-and-lost rounds a device has been charged. The charge is
+// in memory: nothing on the wire or in SQL shows it.
 func LostRoundsForTest(d *DS, groupID, deviceID id.ID) int { return d.lostRounds(groupID, deviceID) }
 
 // PolicyForTest is the Policy the delivery service actually runs with, after New filled in
@@ -395,3 +443,78 @@ func StoreInstanceProposalForTest(d *DS, ctx context.Context, groupID id.ID, row
 
 // PublicMessageEpochForTest is publicMessageEpoch: the framed epoch of a PublicMessage.
 func PublicMessageEpochForTest(msg []byte) (uint64, bool) { return publicMessageEpoch(msg) }
+
+// QueueUnjudgedAddForTest signs an Add of the KeyPackage and puts it into the guest's queue, with none of
+// the questions storeInstanceProposal asks.
+func QueueUnjudgedAddForTest(d *DS, ctx context.Context, groupID id.ID, keyPackage []byte) ([]byte, error) {
+	row, err := d.opts.Store.GetGroup(ctx, groupID)
+	if err != nil {
+		return nil, err
+	}
+	var blob, ref []byte
+	inst, err := d.opts.Wasm.Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	blob, err = inst.ExternalProposeAdd(ctx, groupID[:], row.Epoch, keyPackage, d.opts.Keys.ExternalSenderPriv[:])
+	inst.Release()
+	if err != nil {
+		return nil, err
+	}
+	err = d.withGroup(ctx, groupID, func(g *mlswasi.PublicGroup) (err error) {
+		ref, err = g.ProposalPut(ctx, 0, blob)
+		return err
+	})
+	return ref, err
+}
+
+// CoreRefusedForTest is coreRefused.
+var CoreRefusedForTest = coreRefused
+
+// AskTwiceForTest is askTwice.
+var AskTwiceForTest = askTwice
+
+// ErrLeafRefusedForTest is errLeafRefused.
+var ErrLeafRefusedForTest = errLeafRefused
+
+// OrderByLeafEndForTest is renewFirst's order.
+func OrderByLeafEndForTest(candidates []gateway.OnlineDevice, ends map[uint32]uint64, now time.Time) {
+	orderByLeafEnd(candidates, ends, now)
+}
+
+// SetLeafEndsForTest is what the group's tree says of its leaves' ends, for its current epoch.
+func SetLeafEndsForTest(d *DS, groupID id.ID, epoch uint64, ends map[uint32]uint64) {
+	d.leafLives.mu.Lock()
+	defer d.leafLives.mu.Unlock()
+	g := d.leafLives.of(groupID)
+	g.epoch, g.readAt, g.ends = epoch, d.opts.Clock.Now(), ends
+}
+
+// RemoveEndedBesideForTest is what a slice of Adds does for the ended leaves.
+func RemoveEndedBesideForTest(ctx context.Context, d *DS, groupID id.ID) {
+	d.removeEndedBeside(ctx, groupID)
+}
+
+// EndedLeavesGoingForTest is the devices a commit now would have to tell.
+func EndedLeavesGoingForTest(ctx context.Context, d *DS, groupID id.ID) ([]id.ID, error) {
+	row, err := d.opts.Store.GetGroup(ctx, groupID)
+	if err != nil {
+		return nil, err
+	}
+	return d.endedLeavesGoing(ctx, row)
+}
+
+// SweepLeafLivesForTest is the sweep's walk over the groups' leaves.
+func SweepLeafLivesForTest(ctx context.Context, d *DS) { d.sweepLeafLives(ctx) }
+
+// EndedLeafGoesForTest is endedLeafGoes.
+var EndedLeafGoesForTest = endedLeafGoes
+
+// DrainPendingJoinsForTest is drainPendingJoins, with the group's lock held.
+func DrainPendingJoinsForTest(ctx context.Context, d *DS, groupID id.ID) (int, error) {
+	defer d.lock(groupID)()
+	return d.drainPendingJoins(ctx, groupID)
+}
+
+// LockGroupForTest takes the group's lock and answers its unlock.
+func LockGroupForTest(d *DS, groupID id.ID) func() { return d.lock(groupID) }

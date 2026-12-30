@@ -78,6 +78,16 @@ struct Open {
     close: Option<CloseHandler>,
 }
 
+/// A dialog is open in window `w`.
+pub(crate) fn is_open_in(w: WindowId, cx: &App) -> bool {
+    cx.try_global::<Dialogs>().is_some_and(|dialogs| {
+        dialogs.0.iter().filter_map(WeakEntity::upgrade).any(|d| {
+            let m = d.read(cx);
+            m.window == Some(w) && m.focus.was_open
+        })
+    })
+}
+
 /// The topmost open dialog of `w`: of the open ones, the one no other open one sits inside (a dialog opened from another's
 /// body is drawn inside it); of two side by side, the last opened.
 fn topmost(w: WindowId, window: &Window, cx: &mut App) -> Option<Open> {

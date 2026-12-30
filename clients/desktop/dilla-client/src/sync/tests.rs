@@ -13,10 +13,10 @@ use tokio_tungstenite::tungstenite::Message;
 use super::api::{Api, ApiError, CoreHandle, InstanceInfo, with_core};
 use super::requests::SocketRequests;
 use super::{
-    COMMIT_RETRY_MAX, ConnectionEvent, CoreError, Engine, ExpectedGroup, JoinPort, JoinRetry,
-    JoinStep, MEMBERSHIP_WAIT, Membership, SyncError, SyncHooks, UNFROZEN_POLL, end_open,
-    epoch_moved, feed_unreadable, group_info_epoch, join_named, join_one_again, join_retry,
-    open_afresh, open_resync, open_row, wait_unfrozen,
+    COMMIT_RETRY_MAX, ConnectionEvent, CoreError, Engine, ExpectedGroup, Gid, HashMap, JoinPort,
+    JoinRetry, JoinStep, MEMBERSHIP_WAIT, Membership, SyncError, SyncHooks, UNFROZEN_POLL,
+    end_open, epoch_moved, feed_unreadable, group_info_epoch, join_named, join_one_again,
+    join_retry, open_afresh, open_resync, open_row, wait_unfrozen,
 };
 use crate::auth::AuthToken;
 use crate::gateway::frames::{self, Frame, Op, Value};
@@ -204,8 +204,11 @@ fn engine_and_store(
         dilla_core::client::ClientCore::open(conn.clone()).unwrap(),
     ));
     let auth = AuthToken::new("token");
-    let http =
-        ReqwestHttp::new(url::Url::parse("http://127.0.0.1:9").unwrap(), auth.clone()).unwrap();
+    let http = ReqwestHttp::new(
+        url::Url::parse(crate::http::UNREACHABLE).unwrap(),
+        auth.clone(),
+    )
+    .unwrap();
     let api = Arc::new(Api::new(
         http,
         socket,
@@ -215,6 +218,7 @@ fn engine_and_store(
     ));
     let instance = InstanceInfo {
         instance_id: [1; 16],
+        generation: 1,
         policy_version: 1,
         external_sender_pub: [0; 32],
     };
@@ -572,6 +576,10 @@ impl Script {
 impl JoinPort for Script {
     fn join_stopped(&self) -> bool {
         self.stopped.load(Ordering::Acquire)
+    }
+
+    async fn may_join(&self, _: &ExpectedGroup) -> bool {
+        true
     }
 
     async fn read_group_info(&self, _: [u8; 16]) -> Result<Vec<u8>, ApiError> {
@@ -1137,7 +1145,9 @@ async fn a_resync_refused_as_not_a_member_leaves_the_row_needing_a_resync() {
     for (status, code) in [(404, "E_NOT_FOUND"), (409, "E_REMOVE_PENDING")] {
         let engine = engine_with_active_group();
         assert_eq!(engine.state_of(G).await, Some(2));
-        engine.resync_refused(G, &refused(status, code, None)).await;
+        engine
+            .resync_refused(G, &refused(status, code, None), None)
+            .await;
         assert_eq!(engine.state_of(G).await, Some(3), "{status} {code}");
     }
 }
@@ -1152,8 +1162,59 @@ async fn a_resync_refused_for_another_reason_keeps_the_row_active() {
         SyncError::Stopped,
     ] {
         let engine = engine_with_active_group();
-        engine.resync_refused(G, &e).await;
+        engine.resync_refused(G, &e, None).await;
         assert_eq!(engine.state_of(G).await, Some(2), "{e:?}");
+    }
+}
+
+/// Hooks that keep what was said of the membership.
+#[derive(Default)]
+struct Memberships(Mutex<Vec<Membership>>);
+
+impl SyncHooks for Memberships {
+    fn group_changed(&self, _: [u8; 16]) {}
+    fn membership(&self, _: [u8; 16], status: Membership) {
+        self.0.lock().unwrap().push(status);
+    }
+    fn trust_changed(&self) {}
+    fn connection(&self, _: ConnectionEvent) {}
+    fn community_changed(&self, _: [u8; 16]) {}
+}
+
+/// A refused rejoin says that it waits for a member only where a member's commit lets the device back in. It stays said
+/// through refusals that can pass, and ends with one that is final and with the membership.
+#[tokio::test]
+async fn a_refused_rejoin_says_when_it_waits_for_a_member() {
+    let core = |code: &'static str| {
+        SyncError::Core(dilla_core::client::ClientError {
+            code,
+            detail: String::new(),
+        })
+    };
+    let frozen = || refused(425, "E_COMMIT_REQUIRED", Some(2_000));
+    let (waits, lost) = (Membership::Waiting, Membership::NotMember);
+    for (refusals, says) in [
+        (vec![frozen()], waits),
+        (vec![refused(409, "E_REMOVE_PENDING", None)], waits),
+        (vec![invalid("outstanding_proposals")], waits),
+        (vec![core("E_CORE_MLS")], waits),
+        (vec![refused(0, "E_NETWORK", None)], lost),
+        (vec![refused(503, "E_UNAVAILABLE", None)], lost),
+        (vec![refused(404, "E_NOT_FOUND", None)], lost),
+        (vec![frozen(), refused(0, "E_NETWORK", None)], waits),
+        (vec![frozen(), refused(404, "E_NOT_FOUND", None)], lost),
+    ] {
+        let told = Arc::new(Memberships::default());
+        let engine = engine_with_active_group_hooked(told.clone(), SocketRequests::new());
+        for e in &refusals {
+            engine.resync_refused(G, e, None).await;
+        }
+        let last = |told: &Memberships| told.0.lock().unwrap().last().copied();
+        assert_eq!(last(&told), Some(says), "{refusals:?}");
+        engine.report_membership(G, Membership::Member);
+        engine.report_membership(G, lost);
+        assert_eq!(last(&told), Some(lost), "after {refusals:?}");
+        engine.stop();
     }
 }
 
@@ -1389,21 +1450,62 @@ async fn a_drain_between_prepare_and_queue_never_posts_the_new_row_first() {
 
 // ---- the ready's backlog, retried until it is read (history.md § 3, fixes 1 and 2) ----
 
-/// An instance for the backlog tests: it answers `G`'s heal-state (the first `heal_fails` with 503) and its message and
-/// handshake pages (the first `message_fails` message pages with 503, the rest empty), counting each read; every other
-/// request is answered 204.
+/// An instance for the backlog tests: it answers a group's heal-state (the first `heal_fails` with 503) and its message
+/// and handshake pages (the first `message_fails` message pages with `message_refusal`, the rest empty), counting each
+/// read; every other request is answered 204.
 struct Backlog {
     socket: Arc<SocketRequests>,
     heal_fails: AtomicUsize,
     message_fails: AtomicUsize,
     heal_reads: AtomicUsize,
     message_reads: AtomicUsize,
+    /// The status and body of a refused message page.
+    message_refusal: Mutex<(u64, Vec<u8>)>,
+    /// How long a message page takes, and how many were asked for at once at most.
+    message_takes: Mutex<Duration>,
+    messages_now: Arc<AtomicUsize>,
+    messages_at_once: AtomicUsize,
     /// How many removal feed reads still fail with 503 (the rest answer an empty page at the asked cursor).
     feed_fails: AtomicUsize,
     /// How many are refused before that with the 404 of a lost leaf.
     feed_gone: AtomicUsize,
     /// The `next_seq` the heal-state answers.
     next_seq: AtomicU64,
+    /// How often a rejoin read the GroupInfo.
+    rejoins: AtomicUsize,
+    /// The epoch of the GroupInfo and the tree it answers, which the core refuses (they hold no group), or the refusal
+    /// answered in their place.
+    epoch: AtomicU64,
+    rejoin_refusal: Mutex<Option<(u64, Vec<u8>)>>,
+    feeds: Feeds,
+}
+
+/// The removal feed reads a [`Backlog`] answered.
+#[derive(Default)]
+struct Feeds {
+    /// The groups asked for, in order, as the route names them.
+    asked: Mutex<Vec<String>>,
+    /// How long each group's answer takes.
+    takes: Mutex<HashMap<String, Duration>>,
+    now: Arc<AtomicUsize>,
+    at_once: AtomicUsize,
+    /// The groups whose heal-state was asked for, in order, and how long each answer takes.
+    heals: Mutex<Vec<String>>,
+    heal_takes: Mutex<Duration>,
+}
+
+impl Feeds {
+    fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+
+    fn takes(&self, group: [u8; 16], takes: Duration) {
+        self.takes.lock().unwrap().insert(hex(&group), takes);
+    }
+}
+
+fn hex(id: &[u8; 16]) -> String {
+    id.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 impl super::requests::RequestSink for Backlog {
@@ -1415,8 +1517,14 @@ impl super::requests::RequestSink for Backlog {
             n.try_update(Ordering::AcqRel, Ordering::Acquire, |v| v.checked_sub(1))
                 .is_ok()
         };
+        let mut takes = Duration::ZERO;
+        let mut reading = None;
         let (status, body) = if route.ends_with("/heal-state") {
             self.heal_reads.fetch_add(1, Ordering::AcqRel);
+            let group = route.trim_end_matches("/heal-state");
+            let group = group.rsplit('/').next().unwrap().to_owned();
+            self.feeds.heals.lock().unwrap().push(group);
+            takes = *self.feeds.heal_takes.lock().unwrap();
             if take(&self.heal_fails) {
                 (503, Vec::new())
             } else {
@@ -1431,18 +1539,32 @@ impl super::requests::RequestSink for Backlog {
             }
         } else if route.contains("/messages?") {
             self.message_reads.fetch_add(1, Ordering::AcqRel);
+            takes = *self.message_takes.lock().unwrap();
+            let now = self.messages_now.fetch_add(1, Ordering::AcqRel) + 1;
+            self.messages_at_once.fetch_max(now, Ordering::AcqRel);
+            reading = Some(self.messages_now.clone());
             if take(&self.message_fails) {
-                (503, Vec::new())
+                self.message_refusal.lock().unwrap().clone()
             } else {
                 (200, Value::Array(Vec::new()).encode())
             }
         } else if route.contains("/handshakes?") {
             (200, Value::Array(Vec::new()).encode())
-        } else if let Some(query) = route.split("/moderation/removals?after=").nth(1) {
+        } else if let Some((group, query)) = route.split_once("/moderation/removals?after=") {
+            let group = group.rsplit('/').next().unwrap().to_owned();
+            takes = *self
+                .feeds
+                .takes
+                .lock()
+                .unwrap()
+                .get(&group)
+                .unwrap_or(&takes);
+            self.feeds.asked.lock().unwrap().push(group);
+            let now = self.feeds.now.fetch_add(1, Ordering::AcqRel) + 1;
+            self.feeds.at_once.fetch_max(now, Ordering::AcqRel);
+            reading = Some(self.feeds.now.clone());
             if take(&self.feed_gone) {
-                let refusal = [Value::Text("E_NOT_FOUND".into()), Value::Text("".into())];
-                let refusal = refusal.into_iter().chain([Value::Null]).collect();
-                (404, Value::Array(refusal).encode())
+                (404, refusal_body("E_NOT_FOUND", None))
             } else if take(&self.feed_fails) {
                 (503, Vec::new())
             } else {
@@ -1450,6 +1572,25 @@ impl super::requests::RequestSink for Backlog {
                 let page = Value::Array(vec![Value::Array(Vec::new()), Value::Uint(after)]);
                 (200, page.encode())
             }
+        } else if route.ends_with("/info") {
+            self.rejoins.fetch_add(1, Ordering::AcqRel);
+            let refusal = self.rejoin_refusal.lock().unwrap().clone();
+            refusal.unwrap_or_else(|| {
+                let info = Value::Array(vec![
+                    Value::Uint(self.epoch.load(Ordering::Acquire)),
+                    Value::Bytes(vec![0; 4]),
+                    Value::Bytes(vec![0; 32]),
+                    Value::Uint(9),
+                ]);
+                (200, info.encode())
+            })
+        } else if route.ends_with("/tree") {
+            let tree = Value::Array(vec![
+                Value::Uint(self.epoch.load(Ordering::Acquire)),
+                Value::Bytes(vec![0; 4]),
+                Value::Bytes(vec![0; 32]),
+            ]);
+            (200, tree.encode())
         } else {
             (204, Vec::new())
         };
@@ -1461,9 +1602,25 @@ impl super::requests::RequestSink for Backlog {
         })
         .expect("a response frame");
         let socket = self.socket.clone();
-        tokio::spawn(async move { socket.on_response(&reply) });
+        tokio::spawn(async move {
+            tokio::time::sleep(takes).await;
+            if let Some(reading) = reading {
+                reading.fetch_sub(1, Ordering::AcqRel);
+            }
+            socket.on_response(&reply);
+        });
         Ok(())
     }
+}
+
+/// An error body as the instance writes it.
+fn refusal_body(code: &str, retry_after_ms: Option<u64>) -> Vec<u8> {
+    Value::Array(vec![
+        Value::Text(code.into()),
+        Value::Text(String::new()),
+        retry_after_ms.map_or(Value::Null, Value::Uint),
+    ])
+    .encode()
 }
 
 /// An engine holding `G` active, and its scripted instance (generation 1, `G` read to its local end).
@@ -1475,9 +1632,17 @@ async fn backlog_engine(heal_fails: usize, message_fails: usize) -> (Arc<Engine>
         message_fails: AtomicUsize::new(message_fails),
         heal_reads: AtomicUsize::new(0),
         message_reads: AtomicUsize::new(0),
+        message_refusal: Mutex::new((503, Vec::new())),
+        message_takes: Mutex::new(Duration::ZERO),
+        messages_now: Arc::default(),
+        messages_at_once: AtomicUsize::new(0),
         feed_fails: AtomicUsize::new(0),
         feed_gone: AtomicUsize::new(0),
         next_seq: AtomicU64::new(0),
+        rejoins: AtomicUsize::new(0),
+        epoch: AtomicU64::new(1),
+        rejoin_refusal: Mutex::new(None),
+        feeds: Feeds::default(),
     });
     socket.attach_sink(Some(sink.clone() as Arc<dyn super::requests::RequestSink>));
     socket.on_ready("one".into());
@@ -1577,7 +1742,7 @@ async fn a_group_that_left_is_not_retried() {
         "the ready's heal check ran"
     );
     engine
-        .resync_refused(G, &refused(404, "E_NOT_FOUND", None))
+        .resync_refused(G, &refused(404, "E_NOT_FOUND", None), None)
         .await;
     assert_eq!(engine.state_of(G).await, Some(3));
     tokio::time::sleep(Duration::from_secs(1800)).await;
@@ -1607,6 +1772,615 @@ async fn a_backlog_that_keeps_failing_backs_off_and_a_stop_ends_it() {
     engine.stop();
     tokio::time::sleep(Duration::from_secs(1800)).await;
     assert_eq!(sink.heal_reads.load(Ordering::Acquire), reads, "stopped");
+}
+
+// ---- a frame with a gap before it, whose catch-up fails ----
+
+/// [`backlog_engine`] whose ready has read `G` to its end and owes nothing any more: what a failed catch-up does from
+/// here on is not the ready's.
+async fn caught_up_engine() -> (Arc<Engine>, Arc<Backlog>) {
+    let (engine, sink) = backlog_engine(0, 0).await;
+    engine.st().ready_gen = 1;
+    engine.on_ready(ready_info());
+    assert!(
+        eventually(Duration::from_secs(60), || message_reads(&sink) == 1
+            && !engine.st().backlog_owed.contains_key(&G)
+            && engine.lanes.queued("w") == 0)
+        .await,
+        "the ready's job ran and read the backlog"
+    );
+    sink.message_reads.store(0, Ordering::Release);
+    (engine, sink)
+}
+
+/// The device holds one more active group, a call's or a channel's.
+fn hold_group(engine: &Engine, g: [u8; 16], call: bool) {
+    let mut signer = [0x66; 32];
+    signer[0] = 0x58;
+    let mut core = engine.core.lock().unwrap();
+    if call {
+        core.call_group_create(&g, Some(&[8; 16]), &g, 1, &signer)
+    } else {
+        core.group_create(&g, Some(&[8; 16]), &g, 1, &signer)
+    }
+    .unwrap();
+    core.group_registered(&g, 1).unwrap();
+}
+
+/// Four channels that failed together and hold every turn of the retries: two of them ask and are never answered, two
+/// wait for their lane.
+async fn four_stuck_groups(engine: &Arc<Engine>, sink: &Backlog) {
+    let stuck = [[100; 16], [101; 16], [102; 16], [103; 16]];
+    sink.message_fails.store(stuck.len(), Ordering::Release);
+    for g in stuck {
+        hold_group(engine, g, false);
+        frame_past_a_gap(engine, g).await;
+    }
+    assert!(
+        eventually(Duration::from_secs(1), || message_reads(sink)
+            == stuck.len())
+        .await
+    );
+    for g in &stuck[2..] {
+        engine.lane_spawn(&super::key(g), std::future::pending());
+    }
+    *sink.message_takes.lock().unwrap() = Duration::from_secs(3600);
+    assert!(
+        eventually(Duration::from_secs(7), || {
+            engine.backlog_turns.available_permits() == 0 && message_reads(sink) == stuck.len() + 2
+        })
+        .await,
+        "every turn is held"
+    );
+    *sink.message_takes.lock().unwrap() = Duration::ZERO;
+    sink.message_reads.store(0, Ordering::Release);
+}
+
+/// A live frame of `group` with a gap before it reaches its lane.
+async fn frame_past_a_gap(engine: &Arc<Engine>, group: [u8; 16]) {
+    let seq = engine.row(group).await.expect("the group").next_seq + 1;
+    let Message::Binary(bytes) = message_ct(seq) else {
+        unreachable!("a frame is binary")
+    };
+    let mut f = frames::decode(&bytes).expect("a frame");
+    f.group_id = Some(group);
+    let this = engine.clone();
+    engine.lane_spawn(&super::key(&group), async move { this.frame_job(f).await });
+}
+
+fn message_reads(sink: &Backlog) -> usize {
+    sink.message_reads.load(Ordering::Acquire)
+}
+
+/// A device that missed a frame reads the group again. When that read fails and the group stays quiet, it is tried
+/// again by itself: left at that, a call's device stays at an old epoch and does not hear who joined.
+#[tokio::test(start_paused = true)]
+async fn a_failed_catch_up_after_a_gap_is_tried_again_without_a_new_frame() {
+    let (engine, sink) = caught_up_engine().await;
+    sink.message_fails.store(1, Ordering::Release);
+    frame_past_a_gap(&engine, G).await;
+    assert!(
+        eventually(Duration::from_secs(1), || message_reads(&sink) == 1).await,
+        "the gap is read"
+    );
+    assert!(
+        !engine.behind(G),
+        "a feed waits only for what a ready owes: the channel is not closed meanwhile"
+    );
+    assert!(
+        eventually(Duration::from_secs(7), || message_reads(&sink) == 2).await,
+        "read again within the first backoff"
+    );
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert_eq!(message_reads(&sink), 2, "read to the end, so no more");
+    engine.stop();
+}
+
+/// It never spins: 5 s doubling to 5 min, and nothing after a stop.
+#[tokio::test(start_paused = true)]
+async fn a_catch_up_after_a_gap_that_keeps_failing_backs_off_and_a_stop_ends_it() {
+    let (engine, sink) = caught_up_engine().await;
+    sink.message_fails.store(usize::MAX, Ordering::Release);
+    frame_past_a_gap(&engine, G).await;
+    tokio::time::sleep(Duration::from_secs(1200)).await;
+    let reads = message_reads(&sink);
+    assert!((7..=10).contains(&reads), "{reads} reads in 20 min");
+    engine.stop();
+    tokio::time::sleep(Duration::from_secs(1800)).await;
+    assert_eq!(message_reads(&sink), reads, "stopped");
+}
+
+/// The wait the instance asks for is kept, also when it is longer than the backoff's own step.
+#[tokio::test(start_paused = true)]
+async fn a_catch_up_refused_for_its_rate_waits_as_long_as_asked() {
+    let (engine, sink) = caught_up_engine().await;
+    *sink.message_refusal.lock().unwrap() = (429, refusal_body("E_RATE_LIMITED", Some(50_000)));
+    // The request itself waits once and asks a second time before the refusal ends the catch-up.
+    sink.message_fails.store(2, Ordering::Release);
+    frame_past_a_gap(&engine, G).await;
+    assert!(
+        eventually(Duration::from_secs(60), || message_reads(&sink) == 2).await,
+        "refused twice"
+    );
+    tokio::time::sleep(Duration::from_secs(49)).await;
+    assert_eq!(message_reads(&sink), 2, "not before the asked wait is over");
+    assert!(
+        eventually(Duration::from_secs(15), || message_reads(&sink) == 3).await,
+        "read once it is"
+    );
+    engine.stop();
+}
+
+/// A longer wait asked for while a retry is armed moves that retry; there is still one.
+#[tokio::test(start_paused = true)]
+async fn a_longer_wait_asked_for_moves_the_armed_retry() {
+    let (engine, sink) = caught_up_engine().await;
+    engine
+        .st()
+        .backlog_owed
+        .insert(G, super::BacklogOwed::default());
+    for asked_ms in [0, 60_000, 0] {
+        engine.retry_backlog(G, asked_ms).await;
+    }
+    tokio::time::sleep(Duration::from_secs(59)).await;
+    assert_eq!(message_reads(&sink), 0, "the asked wait is kept");
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert_eq!(message_reads(&sink), 1, "one retry, which read the group");
+    engine.stop();
+}
+
+/// The group's next frame does not wait for the retry, and what it reads ends the need for it.
+#[tokio::test(start_paused = true)]
+async fn the_next_frame_reads_the_group_at_once_and_ends_the_retry() {
+    let (engine, sink) = caught_up_engine().await;
+    sink.message_fails.store(1, Ordering::Release);
+    frame_past_a_gap(&engine, G).await;
+    assert!(eventually(Duration::from_secs(1), || message_reads(&sink) == 1).await);
+    frame_past_a_gap(&engine, G).await;
+    assert!(
+        eventually(Duration::from_secs(1), || message_reads(&sink) == 2).await,
+        "the frame is not held back"
+    );
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert_eq!(message_reads(&sink), 2, "nothing left to retry");
+    engine.stop();
+}
+
+/// So does a ready, which reads every group itself.
+#[tokio::test(start_paused = true)]
+async fn a_ready_takes_the_retry_over() {
+    let (engine, sink) = caught_up_engine().await;
+    sink.message_fails.store(1, Ordering::Release);
+    frame_past_a_gap(&engine, G).await;
+    assert!(eventually(Duration::from_secs(1), || message_reads(&sink) == 1).await);
+    engine.on_ready(ready_info());
+    assert!(
+        eventually(Duration::from_secs(1), || message_reads(&sink) == 2).await,
+        "the ready is not held back"
+    );
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert_eq!(message_reads(&sink), 2, "nothing left to retry");
+    engine.stop();
+}
+
+/// A device the instance says holds no leaf of the group (it was removed) is out: nothing asks again.
+#[tokio::test(start_paused = true)]
+async fn a_catch_up_refused_as_not_a_member_is_not_tried_again() {
+    let (engine, sink) = caught_up_engine().await;
+    *sink.message_refusal.lock().unwrap() = (404, refusal_body("E_NOT_FOUND", None));
+    *sink.rejoin_refusal.lock().unwrap() = Some((404, refusal_body("E_NOT_FOUND", None)));
+    sink.message_fails.store(usize::MAX, Ordering::Release);
+    frame_past_a_gap(&engine, G).await;
+    tokio::time::sleep(Duration::from_secs(1800)).await;
+    assert_eq!(message_reads(&sink), 1);
+    engine.stop();
+}
+
+/// Nor is a group this device has left since.
+#[tokio::test(start_paused = true)]
+async fn a_group_left_after_a_failed_catch_up_is_not_read_again() {
+    let (engine, sink) = caught_up_engine().await;
+    sink.message_fails.store(1, Ordering::Release);
+    frame_past_a_gap(&engine, G).await;
+    assert!(eventually(Duration::from_secs(1), || message_reads(&sink) == 1).await);
+    engine
+        .resync_refused(G, &refused(404, "E_NOT_FOUND", None), None)
+        .await;
+    tokio::time::sleep(Duration::from_secs(1800)).await;
+    assert_eq!(message_reads(&sink), 1);
+    assert!(engine.st().backlog_owed.is_empty(), "nothing is kept of it");
+    engine.stop();
+}
+
+/// An engine whose group was pruned past what it read, and whose rejoin is refused: with `refusal`, or by its core.
+async fn pruned_engine(refusal: Option<(u64, &str)>) -> (Arc<Engine>, Arc<Backlog>) {
+    let (engine, sink) = caught_up_engine().await;
+    *sink.message_refusal.lock().unwrap() = (410, refusal_body("E_PRUNED", None));
+    sink.message_fails.store(usize::MAX, Ordering::Release);
+    *sink.rejoin_refusal.lock().unwrap() =
+        refusal.map(|(status, code)| (status, refusal_body(code, None)));
+    (engine, sink)
+}
+
+fn rejoins(sink: &Backlog) -> usize {
+    sink.rejoins.load(Ordering::Acquire)
+}
+
+/// A commit made in `epoch` reaches the engine past a gap, and is worked off.
+async fn commit_past_a_gap(engine: &Arc<Engine>, epoch: u64) {
+    let seq = engine.row(G).await.expect("G").next_seq + 1;
+    let f = Frame {
+        op: Op::HANDSHAKE,
+        n: 0,
+        group_id: Some(G),
+        payload: vec![
+            Value::Uint(seq),
+            Value::Uint(epoch),
+            Value::Uint(1),
+            Value::Null,
+            Value::Bytes(vec![0; 64]),
+        ],
+    };
+    engine
+        .lanes
+        .run(&super::key(&G), engine.clone().frame_job(f))
+        .await;
+}
+
+/// The time within which a reason to try a refused rejoin again takes effect.
+const SOON: Duration = Duration::from_millis(super::RESYNC_SPREAD_MS + 100);
+
+/// A device whose unread messages were pruned rejoins; a refusal that can pass is not the end of it. Each new epoch of
+/// the group brings the next try forward, not to that moment but to one soon after it, and no epoch brings two.
+#[tokio::test(start_paused = true)]
+async fn a_refused_rejoin_is_tried_once_more_for_each_new_epoch() {
+    let (engine, sink) = pruned_engine(None).await;
+    // The GroupInfo is of epoch 1; the core refuses it.
+    frame_past_a_gap(&engine, G).await;
+    assert!(eventually(Duration::from_secs(1), || rejoins(&sink) > 0).await);
+    let a_try = rejoins(&sink);
+    commit_past_a_gap(&engine, 0).await;
+    tokio::time::sleep(SOON).await;
+    assert_eq!(rejoins(&sink), a_try, "epoch 1 was tried");
+    sink.epoch.store(2, Ordering::Release);
+    commit_past_a_gap(&engine, 1).await;
+    assert_eq!(rejoins(&sink), a_try, "not at once");
+    tokio::time::sleep(SOON).await;
+    assert_eq!(rejoins(&sink), 2 * a_try, "epoch 2 is new");
+    commit_past_a_gap(&engine, 1).await;
+    tokio::time::sleep(SOON).await;
+    assert_eq!(rejoins(&sink), 2 * a_try, "and was tried");
+    // An instance whose frames name epochs its GroupInfo never reaches gets one try out of many.
+    for epoch in 6..40 {
+        commit_past_a_gap(&engine, epoch).await;
+    }
+    tokio::time::sleep(SOON).await;
+    assert_eq!(rejoins(&sink), 3 * a_try);
+    engine.stop();
+}
+
+/// Many devices that wait for the same group do not all come at the moment its epoch moves.
+#[tokio::test(start_paused = true)]
+async fn rejoins_that_wait_for_an_epoch_come_spread() {
+    let start = tokio::time::Instant::now();
+    let mut waits = Vec::new();
+    for _ in 0..12 {
+        let (engine, sink) = pruned_engine(Some((425, "E_COMMIT_REQUIRED"))).await;
+        frame_past_a_gap(&engine, G).await;
+        assert!(eventually(Duration::from_secs(1), || rejoins(&sink) == 1).await);
+        let moved = start.elapsed();
+        commit_past_a_gap(&engine, 4).await;
+        assert!(eventually(SOON, || rejoins(&sink) == 2).await);
+        waits.push(start.elapsed() - moved);
+        engine.stop();
+    }
+    let (min, max) = (waits.iter().min().unwrap(), waits.iter().max().unwrap());
+    assert!(*max - *min > Duration::from_millis(300), "{waits:?}");
+}
+
+/// The Remove of a device's ended leaf is outstanding when the device comes back: the instance refuses its rejoin until a
+/// member has committed that, and asks the device once more then (server 0.6.3). It is in again on the same connection,
+/// long before its backoff's turn.
+#[tokio::test(start_paused = true)]
+async fn a_rejoin_that_waited_for_its_remove_is_tried_when_the_instance_says_so() {
+    let (engine, sink) = pruned_engine(Some((409, "E_REMOVE_PENDING"))).await;
+    let gateway = Arc::new(WsGateway::connect_with(
+        url::Url::parse("http://127.0.0.1:1").unwrap(),
+        AuthToken::new("token"),
+        GatewayOptions::default(),
+    ));
+    let asked = || {
+        let f = Frame {
+            op: Op::COMMIT_NEEDED,
+            n: 0,
+            group_id: Some(G),
+            payload: vec![
+                Value::Uint(1),
+                Value::Array(Vec::new()),
+                Value::Uint(30_000),
+                Value::Uint(0),
+            ],
+        };
+        engine.on_frame(&gateway, f);
+    };
+    frame_past_a_gap(&engine, G).await;
+    assert!(eventually(Duration::from_secs(1), || rejoins(&sink) == 1).await);
+    assert_eq!(engine.state_of(G).await, Some(3));
+    // Its backoff has grown to five minutes meanwhile, and its turn has just been.
+    tokio::time::sleep(Duration::from_secs(1800)).await;
+    let tries = rejoins(&sink) + 1;
+    assert!(eventually(Duration::from_secs(400), || rejoins(&sink) == tries).await);
+    asked();
+    assert!(eventually(SOON, || rejoins(&sink) == tries + 1).await);
+    // Who was kicked is told so then, and that is the end of it.
+    *sink.rejoin_refusal.lock().unwrap() = Some((404, refusal_body("E_NOT_FOUND", None)));
+    asked();
+    assert!(eventually(SOON, || rejoins(&sink) == tries + 2).await);
+    asked();
+    tokio::time::sleep(Duration::from_secs(1800)).await;
+    assert_eq!(rejoins(&sink), tries + 2);
+    engine.stop();
+}
+
+/// In a quiet group the rejoin is tried again on the catch-up's backoff: soon at first, then every five minutes.
+#[tokio::test(start_paused = true)]
+async fn a_refused_rejoin_is_tried_again_on_the_backoff() {
+    let (engine, sink) = pruned_engine(Some((425, "E_COMMIT_REQUIRED"))).await;
+    frame_past_a_gap(&engine, G).await;
+    assert!(eventually(Duration::from_secs(1), || rejoins(&sink) == 1).await);
+    assert!(
+        eventually(Duration::from_secs(7), || rejoins(&sink) == 2).await,
+        "tried again within the first backoff"
+    );
+    tokio::time::sleep(Duration::from_secs(3600)).await;
+    let tries = rejoins(&sink);
+    assert!((10..=20).contains(&tries), "{tries} tries in an hour");
+    engine.stop();
+}
+
+/// A device rejoins a group that it holds also while the lists are the last start's, and is tried again when it is
+/// refused. What was written meanwhile waits for both: for the lists, and to be let in.
+#[tokio::test(start_paused = true)]
+async fn a_refused_rejoin_is_tried_again_while_the_lists_are_kept() {
+    let (engine, sink) = pruned_engine(Some((425, "E_COMMIT_REQUIRED"))).await;
+    engine.api.socket().keep_to_names();
+    frame_past_a_gap(&engine, G).await;
+    assert!(eventually(Duration::from_secs(1), || rejoins(&sink) == 1).await);
+    assert!(eventually(Duration::from_secs(7), || rejoins(&sink) == 2).await);
+    let text = Value::Array(vec![
+        Value::Uint(0),
+        Value::Null,
+        Value::Text("still to be sent".into()),
+        Value::Array(Vec::new()),
+    ]);
+    let queued = engine
+        .core
+        .lock()
+        .unwrap()
+        .send_prepare(&G, &text.encode(), 1_800_000_000);
+    queued.unwrap();
+    let target = engine.row(G).await.unwrap().target_id;
+    engine.lists_read(&[target].into()).await;
+    commit_past_a_gap(&engine, 4).await;
+    assert!(eventually(SOON, || rejoins(&sink) == 3).await);
+    let states: Vec<_> = engine.outbox(G).await.iter().map(|r| r.state).collect();
+    assert!(matches!(states[..], [0 | 1]), "not failed: {states:?}");
+    engine.stop();
+}
+
+/// What is written while a refused rejoin waits is not failed by the tries that follow, only by a refusal that is final.
+#[tokio::test(start_paused = true)]
+async fn a_rejoin_tried_again_keeps_what_was_written_meanwhile() {
+    for lost in [false, true] {
+        let (engine, sink) = pruned_engine(None).await;
+        let states = || async {
+            engine
+                .outbox(G)
+                .await
+                .iter()
+                .map(|r| r.state)
+                .collect::<Vec<_>>()
+        };
+        frame_past_a_gap(&engine, G).await;
+        assert!(eventually(Duration::from_secs(1), || rejoins(&sink) > 0).await);
+        // Held in the outbox, as a message whose turn has not come.
+        engine.st().heal_blocked.insert(G);
+        let text = Value::Array(vec![
+            Value::Uint(0),
+            Value::Null,
+            Value::Text("still to be sent".into()),
+            Value::Array(Vec::new()),
+        ]);
+        engine
+            .core
+            .lock()
+            .unwrap()
+            .send_prepare(&G, &text.encode(), 1_800_000_000)
+            .unwrap();
+        let tries = rejoins(&sink);
+        commit_past_a_gap(&engine, 1).await;
+        assert!(eventually(SOON, || rejoins(&sink) > tries).await);
+        assert!(matches!(states().await[..], [0 | 1]), "not failed");
+        // Refused at its commit now, as an instance does: the group needs a rejoin before anything else.
+        if lost {
+            engine
+                .core
+                .lock()
+                .unwrap()
+                .group_membership_lost(&G)
+                .unwrap();
+            assert!(matches!(states().await[..], [0 | 1]), "not failed");
+        }
+        *sink.rejoin_refusal.lock().unwrap() = Some((404, refusal_body("E_NOT_FOUND", None)));
+        commit_past_a_gap(&engine, 2).await;
+        assert!(eventually(SOON, || engine.st().backlog_owed.is_empty()).await);
+        assert_eq!(states().await, [2], "failed");
+        engine.stop();
+    }
+}
+
+/// A refusal that is final stays one: no access, no such group, a closed group.
+#[tokio::test(start_paused = true)]
+async fn a_rejoin_refused_for_good_is_not_tried_again() {
+    for refusal in [
+        (403, "E_FORBIDDEN"),
+        (404, "E_NOT_FOUND"),
+        (409, "E_GROUP_CLOSED"),
+    ] {
+        let (engine, sink) = pruned_engine(Some(refusal)).await;
+        frame_past_a_gap(&engine, G).await;
+        assert!(eventually(Duration::from_secs(1), || rejoins(&sink) == 1).await);
+        commit_past_a_gap(&engine, 4).await;
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+        assert_eq!(rejoins(&sink), 1, "{refusal:?}");
+        assert!(engine.st().backlog_owed.is_empty(), "{refusal:?}");
+        engine.stop();
+    }
+}
+
+/// A group that needs a rejoin already when the app starts is no worse off: its refused rejoin is tried again on the
+/// backoff, for a new epoch, and at the next ready.
+#[tokio::test(start_paused = true)]
+async fn a_refused_rejoin_of_a_lost_group_is_tried_again() {
+    let (engine, sink) = backlog_engine(0, 0).await;
+    *sink.rejoin_refusal.lock().unwrap() = Some((425, refusal_body("E_COMMIT_REQUIRED", None)));
+    engine
+        .core
+        .lock()
+        .unwrap()
+        .group_membership_lost(&G)
+        .unwrap();
+    engine.on_ready(ready_info());
+    assert!(eventually(Duration::from_secs(1), || rejoins(&sink) == 1).await);
+    assert_eq!(engine.state_of(G).await, Some(3));
+    assert!(
+        eventually(Duration::from_secs(7), || rejoins(&sink) == 2).await,
+        "the backoff"
+    );
+    commit_past_a_gap(&engine, 4).await;
+    assert!(
+        eventually(SOON, || rejoins(&sink) == 3).await,
+        "a new epoch"
+    );
+    commit_past_a_gap(&engine, 4).await;
+    tokio::time::sleep(SOON).await;
+    assert_eq!(rejoins(&sink), 3, "the same one");
+    engine.on_ready(ready_info());
+    assert!(
+        eventually(Duration::from_secs(1), || rejoins(&sink) == 4).await,
+        "a new ready"
+    );
+    assert!(
+        eventually(Duration::from_secs(7), || rejoins(&sink) == 5).await,
+        "and its backoff"
+    );
+    engine.stop();
+}
+
+/// Many groups whose catch-ups failed together are not all read again at once.
+#[tokio::test(start_paused = true)]
+async fn many_failed_catch_ups_are_tried_again_a_few_at_a_time() {
+    let (engine, sink) = caught_up_engine().await;
+    let groups: Vec<[u8; 16]> = (0..40).map(|i| [100 + i; 16]).collect();
+    for g in &groups {
+        hold_group(&engine, *g, false);
+    }
+    sink.message_fails.store(groups.len(), Ordering::Release);
+    for g in &groups {
+        frame_past_a_gap(&engine, *g).await;
+    }
+    assert!(
+        eventually(Duration::from_secs(1), || message_reads(&sink)
+            == groups.len())
+        .await,
+        "every gap is read"
+    );
+    *sink.message_takes.lock().unwrap() = Duration::from_secs(1);
+    sink.messages_at_once.store(0, Ordering::Release);
+    assert!(
+        eventually(Duration::from_secs(60), || message_reads(&sink)
+            == 2 * groups.len())
+        .await,
+        "every group is read again"
+    );
+    // A number of its own, not the constant: that is what this holds.
+    let at_once = sink.messages_at_once.load(Ordering::Acquire);
+    assert!(at_once <= 4, "{at_once} groups read at once");
+    engine.stop();
+}
+
+/// A call takes no turn: the people in it do not hear each other while its device is behind.
+#[tokio::test(start_paused = true)]
+async fn a_call_s_failed_catch_up_waits_for_no_other_group() {
+    let (engine, sink) = caught_up_engine().await;
+    let call = [0xCA; 16];
+    hold_group(&engine, call, true);
+    four_stuck_groups(&engine, &sink).await;
+    sink.message_fails.store(1, Ordering::Release);
+    frame_past_a_gap(&engine, call).await;
+    assert!(eventually(Duration::from_secs(1), || message_reads(&sink) == 1).await);
+    assert!(
+        eventually(Duration::from_secs(7), || message_reads(&sink) == 2).await,
+        "read again within the first backoff"
+    );
+    engine.stop();
+}
+
+/// Nor does its pause grow to minutes: after an outage of any length the people in it hear each other again soon.
+#[tokio::test(start_paused = true)]
+async fn a_call_s_failed_catch_up_is_tried_again_at_least_every_half_minute() {
+    let (engine, sink) = caught_up_engine().await;
+    let call = [0xCA; 16];
+    hold_group(&engine, call, true);
+    sink.message_fails.store(usize::MAX, Ordering::Release);
+    frame_past_a_gap(&engine, call).await;
+    tokio::time::sleep(Duration::from_secs(1200)).await;
+    let reads = message_reads(&sink);
+    assert!((32..=45).contains(&reads), "{reads} reads in 20 min");
+    sink.message_fails.store(0, Ordering::Release);
+    assert!(
+        eventually(Duration::from_secs(38), || message_reads(&sink) > reads).await,
+        "read soon after the outage"
+    );
+    engine.stop();
+}
+
+/// An instance deletes the lines, plays and states of a call that has ended, and says nothing of it: a device that was
+/// behind reads nothing, and its number stays below the instance's. That is the end of it, not a read to be repeated.
+#[tokio::test(start_paused = true)]
+async fn an_ended_call_whose_messages_are_deleted_is_read_once() {
+    let (engine, sink) = backlog_engine(0, 0).await;
+    let call = [0xCA; 16];
+    hold_group(&engine, call, true);
+    // Only the call is behind.
+    let empty = Value::Array(Vec::new()).encode();
+    {
+        let mut core = engine.core.lock().unwrap();
+        core.group_apply(&G, &empty, &empty, 9).unwrap();
+    }
+    sink.next_seq.store(10, Ordering::Release);
+    engine.on_ready(ready_info());
+    assert!(eventually(Duration::from_secs(1), || message_reads(&sink) == 2).await);
+    assert!(engine.row(call).await.expect("the call").next_seq < 10);
+    tokio::time::sleep(Duration::from_secs(1200)).await;
+    assert_eq!(message_reads(&sink), 2, "nothing is read again");
+    assert!(!engine.st().backlog_owed.contains_key(&call), "nor owed");
+    engine.stop();
+}
+
+/// A group whose retry hangs gives its turn on, long before its request is given up.
+#[tokio::test(start_paused = true)]
+async fn stuck_groups_do_not_keep_the_turns_of_the_retries() {
+    let (engine, sink) = caught_up_engine().await;
+    four_stuck_groups(&engine, &sink).await;
+    sink.message_fails.store(1, Ordering::Release);
+    frame_past_a_gap(&engine, G).await;
+    assert!(eventually(Duration::from_secs(1), || message_reads(&sink) == 1).await);
+    assert!(
+        eventually(Duration::from_secs(15), || message_reads(&sink) == 2).await,
+        "read again once a turn is given on"
+    );
+    engine.stop();
 }
 
 /// Task 1 review, rounds 3 and 4: a community group's feed is read only while it is active and settled; a registering,
@@ -1726,9 +2500,17 @@ async fn gated_engine_and_store(
         message_fails: AtomicUsize::new(0),
         heal_reads: AtomicUsize::new(0),
         message_reads: AtomicUsize::new(0),
+        message_refusal: Mutex::new((503, Vec::new())),
+        message_takes: Mutex::new(Duration::ZERO),
+        messages_now: Arc::default(),
+        messages_at_once: AtomicUsize::new(0),
         feed_fails: AtomicUsize::new(feed_fails),
         feed_gone: AtomicUsize::new(0),
         next_seq: AtomicU64::new(0),
+        rejoins: AtomicUsize::new(0),
+        epoch: AtomicU64::new(1),
+        rejoin_refusal: Mutex::new(None),
+        feeds: Feeds::default(),
     });
     socket.attach_sink(Some(sink.clone() as Arc<dyn super::requests::RequestSink>));
     socket.on_ready("one".into());
@@ -1743,6 +2525,7 @@ async fn gated_engine_and_store(
 #[tokio::test(start_paused = true)]
 async fn an_activated_community_group_is_held_until_its_feed_is_read() {
     let (engine, events, _sink) = gated_engine(0).await;
+    engine.removals_owed.mark(&[G]);
     engine.clone().activate(G).await;
     assert!(
         eventually(Duration::from_secs(5), || events.seen().contains(&"read")).await,
@@ -1768,6 +2551,7 @@ async fn an_activated_community_group_is_held_until_its_feed_is_read() {
 #[tokio::test(start_paused = true)]
 async fn an_activated_community_group_whose_feed_fails_stays_held() {
     let (engine, events, _sink) = gated_engine(usize::MAX).await;
+    engine.removals_owed.mark(&[G]);
     engine.clone().activate(G).await;
     assert!(
         eventually(Duration::from_secs(5), || events
@@ -1784,6 +2568,33 @@ async fn an_activated_community_group_whose_feed_fails_stays_held() {
     assert_eq!(seen.first(), Some(&"unread"), "{seen:?}");
     assert!(!seen.contains(&"read"), "never released: {seen:?}");
     engine.stop();
+}
+
+/// A feed read between the core call that turned the group active and its activation has released it: the activation does
+/// not hold it again, which took the open messages off the screen until the next read. A mark set after that read (the
+/// group moved again) still holds it.
+#[tokio::test(start_paused = true)]
+async fn an_activation_after_the_feed_read_holds_only_a_group_marked_again() {
+    for moved_again in [false, true] {
+        let (engine, events, _sink) = gated_engine(0).await;
+        engine.removals_owed.mark(&[G]);
+        engine.recover_removals(G).await.expect("the feed is read");
+        assert_eq!(events.seen(), ["read"]);
+        assert!(!engine.removals_owed.contains(&G));
+        if moved_again {
+            engine.removals_owed.mark(&[G]);
+        }
+        engine.clone().activate(G).await;
+        let reads = || events.seen().iter().filter(|e| **e == "read").count();
+        assert!(eventually(Duration::from_secs(5), || reads() >= 2).await);
+        let seen = events.seen();
+        let next = if moved_again { "unread" } else { "changed" };
+        assert_eq!(seen[1], next, "{seen:?}");
+        let held = seen.iter().filter(|e| **e == "unread").count();
+        assert_eq!(held, usize::from(moved_again), "{seen:?}");
+        assert!(!engine.removals_owed.contains(&G));
+        engine.stop();
+    }
 }
 
 /// Moves `G`'s row to `state` in the store, as the core's own transitions do (a removal leaves it gone, an external
@@ -2056,4 +2867,1001 @@ fn what_a_call_leaves_owed() {
     let mut all = super::owed_after(None, &HashMap::from([(a, 4), (b, 1), (c, 2)]));
     all.sort();
     assert_eq!(all, vec![b, c]);
+}
+
+/// A catch-up that another task asks for (the history share's, while a join is handled) waits for its turn on the
+/// group's lane: it does not take a commit that is still on its way for one that did not land.
+#[tokio::test(start_paused = true)]
+async fn a_catch_up_of_another_task_waits_for_a_commit_on_its_way() {
+    let (engine, sink) = backlog_engine(0, 0).await;
+    let staged = |engine: &Arc<Engine>| {
+        let engine = engine.clone();
+        async move { engine.row(G).await.expect("G").pending_commit }
+    };
+    let none = Value::Array(Vec::new()).encode();
+    engine.core.lock().unwrap().commit_build(&G, &none).unwrap();
+    let (answer, answered) = tokio::sync::oneshot::channel::<()>();
+    engine.lane_spawn(&super::key(&G), async move {
+        let _ = answered.await;
+    });
+    let this = engine.clone();
+    let asked = tokio::spawn(async move { this.catch_up(G).await });
+    assert!(
+        eventually(Duration::from_secs(1), || asked.is_finished()
+            || engine.lanes.queued(&super::key(&G)) == 2)
+        .await
+    );
+    assert!(staged(&engine).await, "the commit is not dropped");
+    assert_eq!(message_reads(&sink), 0);
+    answer.send(()).unwrap();
+    assert!(asked.await.unwrap());
+    assert!(!staged(&engine).await, "the log has no such commit");
+}
+
+/// The start (plan 2026-12-29, step 3a): the pass nobody waits for stays back until the page is shown. One group's own
+/// pass, for somebody who waits, and the pass a removal feed asks for run at once meanwhile.
+#[tokio::test(start_paused = true)]
+async fn only_a_pass_nobody_waits_for_waits_for_the_page() {
+    let engine = engine(Arc::new(NoHooks {
+        ready: AtomicUsize::new(0),
+        down: AtomicUsize::new(0),
+    }));
+    let page = super::trust::PAGE_WAIT;
+    let at = tokio::time::Instant::now();
+    engine.expect_page();
+    engine.refresh_trust().await;
+    assert_eq!(at.elapsed(), Duration::ZERO, "no ready yet");
+    engine.page.ready(1);
+    engine.refresh_group_trust([1; 16]).await;
+    engine.refresh_joining_trust([1; 16]).await;
+    engine
+        .refresh_trust_for(super::trust::Scope::All, Some([1; 16]))
+        .await;
+    assert_eq!(at.elapsed(), Duration::ZERO, "somebody waits for these");
+    tokio::join!(engine.refresh_trust(), async {
+        tokio::time::sleep(page / 5).await;
+        engine.page_shown(1);
+    });
+    assert_eq!(at.elapsed(), page / 5, "until the page is shown");
+    engine.page.ready(2);
+    engine.refresh_trust().await;
+    assert_eq!(at.elapsed(), page / 5 + page, "no longer than that");
+    engine.page.ready(3);
+    tokio::join!(engine.refresh_trust(), async { engine.stop() });
+    assert_eq!(at.elapsed(), page / 5 + page, "a stop lets it go");
+}
+
+/// Somebody who asks for a group's leaves anew gets them read after they asked, also when the pass that ran meanwhile had
+/// read one of them before: it settles that leaf after it was forgotten.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_group_asked_for_anew_is_not_settled_by_the_pass_before() {
+    let engine = engine(Arc::new(NoHooks {
+        ready: AtomicUsize::new(0),
+        down: AtomicUsize::new(0),
+    }));
+    let g = [1; 16];
+    let (begun, is_begun) = tokio::sync::oneshot::channel();
+    let (end, ends) = tokio::sync::oneshot::channel::<()>();
+    let running = engine.clone();
+    let before = tokio::spawn(async move {
+        let pass = async move {
+            begun.send(()).unwrap();
+            ends.await.unwrap();
+        };
+        running.trust_pass.run_first(pass).await;
+    });
+    is_begun.await.unwrap();
+    let asks = engine.clone();
+    let asked = tokio::spawn(async move { asks.refresh_group_trust(g).await });
+    while !engine.trust_pass.first_waits() {
+        tokio::task::yield_now().await;
+    }
+    engine.trust.lock().await.settle_for_test(&g, 0);
+    end.send(()).unwrap();
+    before.await.unwrap();
+    asked.await.unwrap();
+    assert!(!engine.trust.lock().await.settled_for_test(&g));
+    engine.stop();
+}
+
+/// The refusal of [`refused_lists`], one at a time: every engine here is the same device to it.
+struct RefusedLists {
+    fault: super::trust::faults::DeviceListFault,
+    _alone: tokio::sync::MutexGuard<'static, ()>,
+}
+
+impl std::ops::Deref for RefusedLists {
+    type Target = super::trust::faults::DeviceListFault;
+    fn deref(&self) -> &Self::Target {
+        &self.fault
+    }
+}
+
+/// Refuses `engine`'s reads of the own user's list, whose leaf is in `G`, at once, and counts them. The refusal asks for
+/// no wait, so that only the client's own backoff is between two tries.
+async fn refused_lists(engine: &Arc<Engine>) -> RefusedLists {
+    static ALONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let alone = ALONE.lock().await;
+    let raw = super::api::with_core(&engine.core, |c| c.identity()).await;
+    let own = super::api::Identity::decode(&raw.unwrap()).unwrap();
+    let (device, user) = (own.device_id.unwrap(), own.user_id.unwrap());
+    RefusedLists {
+        fault: super::trust::faults::fail_device_list_reads_with(
+            device,
+            user,
+            503,
+            "E_UNAVAILABLE",
+        ),
+        _alone: alone,
+    }
+}
+
+/// A ready of the test's own, without groups to catch up.
+fn a_ready(generation: u64) -> crate::gateway::ReadyInfo {
+    crate::gateway::ReadyInfo {
+        n: generation,
+        device_id: [3; 16],
+        user_id: [2; 16],
+        generation,
+        resume_token: [0; 32],
+        wire: 0,
+        e2ee: 0,
+        media: 0,
+        keypackages_remaining: 0,
+        groups: Vec::new(),
+        boot_id: [4; 16],
+    }
+}
+
+/// An engine that expects a page, right after a ready whose page is not shown.
+async fn waits_for_its_page() -> (Arc<Engine>, RefusedLists) {
+    let (engine, _events, _sink) = gated_engine(0).await;
+    let lists = refused_lists(&engine).await;
+    engine.expect_page();
+    engine.st().ready_gen = 1;
+    engine.page.ready(1);
+    (engine, lists)
+}
+
+/// Well under the wait for the page, and well over what the store needs.
+const AT_ONCE: Duration = Duration::from_millis(2_500);
+
+/// Review of step 3a, I1: the wait for the page keeps nothing else: a join, whose first step is the read of the Welcomes,
+/// and the job of the next ready run meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_join_and_the_next_ready_do_not_wait_for_the_page() {
+    let (engine, lists) = waits_for_its_page().await;
+    engine.on_ready(a_ready(1));
+    let welcomes = tokio::time::timeout(AT_ONCE, engine.poll_welcomes());
+    welcomes.await.expect("the Welcomes are read at once");
+    assert_eq!(lists.refused(), 0, "the pass waits");
+    engine.st().ready_gen = 2;
+    engine.page.ready(2);
+    engine.on_ready(a_ready(2));
+    let job = async {
+        while engine.st().swept_gen != 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let job = tokio::time::timeout(AT_ONCE, job).await;
+    job.expect("the next ready's job runs at once");
+    engine.page_shown(2);
+    assert!(eventually(AT_ONCE, || engine.ready_job_done_for_test() == 2).await);
+    assert!(lists.refused() > 0, "and with the page the pass");
+    engine.stop();
+}
+
+/// Review of step 3a, I1: a list read before a ready does not count as read after it, though the pass that read it ends
+/// later.
+#[test]
+fn a_leaf_read_before_a_ready_is_not_settled_after_it() {
+    let mut memory = super::trust::TrustMemory::default();
+    let read = memory.reading();
+    memory.forget_read_leaves();
+    memory.settle_for_test(&G, read);
+    assert!(!memory.settled_for_test(&G));
+    let read = memory.reading();
+    memory.settle_for_test(&G, read);
+    assert!(memory.settled_for_test(&G));
+}
+
+/// Review of step 3a, I2: an import of history needs the lists of the people who wrote it, and one of them may have left
+/// the group: every group's lists are read, at once, and a list that could not be read before is asked for again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_import_reads_the_lists_of_senders_outside_its_group() {
+    let (engine, lists) = waits_for_its_page().await;
+    let left = [0x4e; 16];
+    assert_ne!(left, G, "the senders' leaf is in another group");
+    let senders = std::collections::BTreeSet::from([[2; 16]]);
+    let read = engine.refresh_senders_trust(left, &senders);
+    tokio::time::timeout(AT_ONCE, read).await.expect("at once");
+    assert_eq!(lists.refused(), 1);
+    let read = engine.refresh_senders_trust(left, &senders);
+    tokio::time::timeout(AT_ONCE, read).await.expect("at once");
+    assert_eq!(lists.refused(), 2, "again, before its backoff ended");
+    engine.stop();
+}
+
+/// Review of step 3a, I3 and N1: a member without a known list who joins a running call is read at once: the call is
+/// silent until then. A new member comes with an epoch: the messages of a call ask for no pass of its group, or a busy
+/// call would keep the pass of everything from its end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_new_epoch_of_a_running_call_is_read_at_once() {
+    let (engine, _events, _sink, store) = gated_engine_and_store(0).await;
+    let lists = refused_lists(&engine).await;
+    engine.expect_page();
+    engine.st().ready_gen = 1;
+    engine.page.ready(1);
+    let to_call = "UPDATE app_groups SET kind=1 WHERE group_id=?1";
+    let changed = store.lock().unwrap().execute(to_call, [G.as_slice()]);
+    assert_eq!(changed.unwrap(), 1);
+    let apply = async |seq: u64, epoch_changed: bool| {
+        let applied = super::timeline::ApplyResult {
+            state: 2,
+            epoch: 1,
+            next_seq: seq + 1,
+            new_seqs: vec![seq],
+            epoch_changed,
+            ..Default::default()
+        };
+        let applied = engine.clone().apply_hook(G, applied, super::Source::Frame);
+        applied.await.expect("applied");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    for seq in 1..=5 {
+        apply(seq, false).await;
+    }
+    assert_eq!(lists.refused(), 0, "passes for five messages");
+    apply(6, true).await;
+    assert!(eventually(AT_ONCE, || lists.refused() > 0).await, "at once");
+    engine.stop();
+}
+
+/// Review of step 3a, M2: a pass that has to step aside reads somebody first, or groups that ask again and again would
+/// keep it from its end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pass_that_steps_aside_has_read_somebody_first() {
+    let (engine, lists) = waits_for_its_page().await;
+    let pass = super::trust::TrustPass::default();
+    let mut runs = Box::pin(pass.run_first(std::future::pending()));
+    let mut waits = Box::pin(pass.run_first(std::future::pending()));
+    assert!(futures_util::poll!(&mut runs).is_pending());
+    assert!(futures_util::poll!(&mut waits).is_pending());
+    assert!(pass.first_waits());
+    let scope = super::trust::Scope::All;
+    super::trust::refresh_once(&engine.api, &engine.core, &engine.trust, &pass, scope, 1).await;
+    assert_eq!(lists.refused(), 1);
+    engine.stop();
+}
+
+/// Review of step 3a, M3: a call waits ten seconds for its group's pass and goes on; the pass still comes to its end, so
+/// that what it did is reported and what failed is tried again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_groups_pass_ends_though_its_caller_stopped_waiting() {
+    let (engine, lists) = waits_for_its_page().await;
+    lists.hold_trust_reads();
+    let mut asks = Box::pin(engine.refresh_group_trust(G));
+    tokio::select! {
+        () = &mut asks => panic!("the read is held"),
+        waits = lists.trust_read_waiting(AT_ONCE) => assert!(waits),
+    }
+    drop(asks);
+    lists.fail_held_then_lift();
+    assert!(eventually(AT_ONCE, || engine.trust_retry_due().is_some()).await);
+    engine.stop();
+}
+
+/// Review of 11f72b57d, N2: a read that began before the leaves were forgotten (a ready, an import) and fails after it
+/// sets no wait of the client's own: who asked for the forgetting wants the list read now.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_that_fails_after_the_forgetting_does_not_put_the_next_off() {
+    let (engine, lists) = waits_for_its_page().await;
+    lists.hold_trust_reads();
+    let pass = super::trust::TrustPass::default();
+    let read = async || {
+        let scope = super::trust::Scope::All;
+        super::trust::refresh_once(&engine.api, &engine.core, &engine.trust, &pass, scope, 1).await
+    };
+    let forget = async {
+        assert!(lists.trust_read_waiting(AT_ONCE).await);
+        engine.trust.lock().await.forget_read_leaves();
+        lists.fail_held_then_lift();
+    };
+    tokio::join!(read(), forget);
+    assert_eq!(lists.trust_failures(), 1);
+    drop(lists);
+    let lists = refused_lists(&engine).await;
+    read().await;
+    assert_eq!(lists.refused(), 1, "read again at once");
+    read().await;
+    assert_eq!(lists.refused(), 1, "and that failure waits");
+    engine.stop();
+}
+
+/// Above 4,096 leaves the pass read nobody's list. Now it takes them page by page (two at a time here), and all of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_pass_takes_every_page_of_the_leaves() {
+    let (engine, _events, _sink, store) = gated_engine_and_store(0).await;
+    super::api::with_core(&engine.core, |c| {
+        for n in 0x71..=0x74 {
+            c.group_create(&[n; 16], Some(&[7; 16]), &[n; 16], 1, &[9; 32])
+                .expect("a group");
+        }
+    })
+    .await;
+    let active = "UPDATE app_groups SET state=2";
+    store.lock().unwrap().execute(active, []).unwrap();
+    let (leaves, _) = super::trust::every_leaf(&engine.core).await.unwrap();
+    let mut groups: Vec<u8> = leaves.iter().map(|l| l.group_id[0]).collect();
+    groups.retain(|n| (0x71..=0x74).contains(n));
+    assert_eq!(groups, [0x71, 0x72, 0x73, 0x74]);
+    engine.stop();
+}
+
+/// `user`'s list is stored and trusted, and shared history of theirs waits all the same: its release was lost. The entry
+/// holds nothing, so its release drops it.
+fn owe_a_release(store: &Mutex<rusqlite::Connection>, user: [u8; 16], seq: i64) {
+    use dilla_core::identity::{DeviceList, DeviceListUnsigned, SskSigner};
+    let ssk = SskSigner::from_bytes(&[8; 32]);
+    let unsigned = DeviceListUnsigned {
+        v: 1,
+        user_id: dilla_core::ids::UserId::from_bytes(user),
+        version: 1,
+        prev_hash: [0; 32],
+        entries: Vec::new(),
+    };
+    let list = DeviceList {
+        sig_ssk: ssk.sign_device_list(&unsigned),
+        unsigned,
+    };
+    let sql = |sql: &str, values: &[&dyn rusqlite::ToSql]| {
+        store.lock().unwrap().execute(sql, values).unwrap();
+    };
+    let (umk, key) = ([9_u8; 32], ssk.public());
+    sql(
+        "INSERT INTO app_awaiting_kind(origin,group_id,seq,user_id,entry) VALUES(2,?1,?2,?3,x'00')",
+        &[&G.as_slice(), &seq, &user.as_slice()],
+    );
+    sql(
+        "INSERT OR REPLACE INTO app_trust_pins(user_id,umk_pub,first_seen,verified) VALUES(?1,?2,1,0)",
+        &[&user.as_slice(), &umk.as_slice()],
+    );
+    sql(
+        "INSERT OR REPLACE INTO app_device_lists(user_id,version,list,umk_pub,ssk_pub) VALUES(?1,1,?2,?3,?4)",
+        &[
+            &user.as_slice(),
+            &list.encode(),
+            &umk.as_slice(),
+            &key.as_slice(),
+        ],
+    );
+}
+
+/// This device's own device and user: the only leaf of the group.
+async fn own_ids(engine: &Engine) -> ([u8; 16], [u8; 16]) {
+    let raw = super::api::with_core(&engine.core, |c| c.identity()).await;
+    let own = super::api::Identity::decode(&raw.unwrap()).unwrap();
+    (own.device_id.unwrap(), own.user_id.unwrap())
+}
+
+/// Whose release is owed.
+async fn owed(engine: &Engine) -> Vec<[u8; 16]> {
+    let owed = super::api::with_core(&engine.core, |c| c.shared_history_owed()).await;
+    owed.unwrap()
+}
+
+/// One pass over everything.
+async fn one_pass(engine: &Engine) -> super::trust::Refreshed {
+    let (pass, all) = (super::trust::TrustPass::default(), super::trust::Scope::All);
+    super::trust::refresh_once(&engine.api, &engine.core, &engine.trust, &pass, all, 1).await
+}
+
+/// Review of 3a3fd18fd, I1: a list was stored and what waited for it was not released. The end of a pass releases it, but
+/// not for somebody whose list could not be read in it: one of their places may bring a doubt yet. Who has no place any
+/// more is not waited for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_end_of_a_pass_releases_what_an_earlier_one_owes() {
+    let (engine, _events, _sink, store) = gated_engine_and_store(0).await;
+    let lists = refused_lists(&engine).await;
+    let (_, user) = own_ids(&engine).await;
+    owe_a_release(&store, user, 1);
+    assert_eq!(owed(&engine).await, [user]);
+    one_pass(&engine).await;
+    assert_eq!(lists.refused(), 1);
+    assert_eq!(owed(&engine).await, [user], "their list was not read");
+    let gone = "UPDATE app_groups SET state=4";
+    store.lock().unwrap().execute(gone, []).unwrap();
+    one_pass(&engine).await;
+    assert!(owed(&engine).await.is_empty(), "nobody is left to judge");
+    engine.stop();
+}
+
+/// Review of 219a63245, M1: the pass read a newer list, and it was refused at every place of the person: it may have
+/// revoked the device that the stored one still names. What waited is not released by the stored one, neither in this
+/// pass nor in the next, in which the refused place waits for its backoff.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_list_refused_at_every_place_releases_nothing_by_the_one_before() {
+    let head = Value::Array(vec![
+        Value::Uint(2),
+        Value::Bytes(vec![0x80]),
+        Value::Bytes(vec![0; 64]),
+        Value::Bytes(vec![0; 32]),
+    ]);
+    // A head that does not decode, and one that the core refuses.
+    for head in [vec![0x80], head.encode()] {
+        let (engine, _events, _sink, store) = gated_engine_and_store(0).await;
+        let _refused = refused_lists(&engine).await;
+        let (device, user) = own_ids(&engine).await;
+        owe_a_release(&store, user, 1);
+        super::trust::faults::answer_trust_reads(device, user, (head, vec![0x80]));
+        for pass in 1..=2 {
+            one_pass(&engine).await;
+            assert!(engine.trust.lock().await.next_retry().is_some());
+            assert_eq!(owed(&engine).await, [user], "pass {pass}");
+        }
+        engine.stop();
+    }
+}
+
+/// Review of 219a63245, M2: who has no place any more is paid before the first person's turn, as a pass that is cut off
+/// again and again never comes to its end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn who_has_no_place_is_paid_before_the_first_turn() {
+    let (engine, _events, _sink, store) = gated_engine_and_store(0).await;
+    let lists = refused_lists(&engine).await;
+    let (_, user) = own_ids(&engine).await;
+    let gone = [0xee; 16];
+    owe_a_release(&store, user, 1);
+    owe_a_release(&store, gone, 2);
+    lists.hold_trust_reads();
+    let running = {
+        let engine = Arc::clone(&engine);
+        tokio::spawn(async move { one_pass(&engine).await })
+    };
+    assert!(lists.trust_read_waiting(Duration::from_secs(10)).await);
+    assert_eq!(owed(&engine).await, [user]);
+    running.abort();
+    engine.stop();
+}
+
+/// Review of 219a63245, M3: a group that does not load does not end the pass for the people in the others, and the pass
+/// comes again for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_group_that_does_not_load_does_not_end_the_pass() {
+    let (engine, _events, _sink, store) = gated_engine_and_store(0).await;
+    let lists = refused_lists(&engine).await;
+    let row = "INSERT INTO app_groups(group_id,kind,target_id,state) VALUES(?1,0,?1,2)";
+    for id in [[0x00_u8; 16], [0xff; 16]] {
+        let id = id.as_slice();
+        store.lock().unwrap().execute(row, [id]).unwrap();
+    }
+    assert!(one_pass(&engine).await.whole);
+    assert_eq!(
+        lists.refused(),
+        1,
+        "the list of the other group was asked for"
+    );
+    let (_, skipped) = super::trust::every_leaf(&engine.core).await.unwrap();
+    assert_eq!(skipped, Some("E_CORE_NOT_FOUND"));
+    let left = "UPDATE app_groups SET state=4 WHERE group_id=?1";
+    store.lock().unwrap().execute(left, [G.as_slice()]).unwrap();
+    one_pass(&engine).await;
+    let retry = engine.trust.lock().await.next_retry();
+    assert!(
+        retry.is_some(),
+        "only the groups that did not load are left"
+    );
+    engine.stop();
+}
+
+/// Who is in a group that does not load is not known. So nobody who is missing from the leaves counts as gone: what the
+/// passes before learned of them stays, and nothing that waits for their list is released, until every group loads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nobody_counts_as_gone_while_a_group_does_not_load() {
+    let (engine, _events, _sink, store) = gated_engine_and_store(0).await;
+    let _refused = refused_lists(&engine).await;
+    let (_, user) = own_ids(&engine).await;
+    let sql = |sql: &str| store.lock().unwrap().execute(sql, []).unwrap();
+    one_pass(&engine).await;
+    let unanswered = async || engine.trust.lock().await.unanswered().unwrap();
+    assert!(unanswered().await.contains(&user));
+    owe_a_release(&store, [0xee; 16], 1);
+    sql("UPDATE app_groups SET state=4");
+    sql(
+        "INSERT INTO app_groups(group_id,kind,target_id,state) VALUES(zeroblob(16),0,zeroblob(16),2)",
+    );
+    one_pass(&engine).await;
+    assert!(unanswered().await.contains(&user));
+    assert_eq!(owed(&engine).await, [[0xee; 16]]);
+    sql("DELETE FROM app_groups WHERE group_id=zeroblob(16)");
+    one_pass(&engine).await;
+    assert!(!unanswered().await.contains(&user));
+    assert!(owed(&engine).await.is_empty());
+    engine.stop();
+}
+
+/// The rule every reader of stored messages asks for ([`super::RemovalsOwed::read_since_ready`]): a feed counts as read
+/// only by its own read, which started after the last ready and after the group was last marked.
+#[test]
+fn a_feed_counts_only_by_its_own_read_since_the_last_ready() {
+    let owed = super::RemovalsOwed::default();
+    let read = |g: Gid, at| owed.read(&g, at);
+    let (other, start) = ([0x99; 16], || owed.read_started());
+    assert!(!read(G, start()), "before the first ready");
+    assert!(!owed.read_since_ready(&G));
+
+    let before = start();
+    owed.ready();
+    assert!(!read(G, before), "begun before the ready");
+    assert!(!owed.read_since_ready(&G));
+    assert!(read(G, start()), "let go");
+    assert!(owed.read_since_ready(&G) && !owed.read_since_ready(&other));
+    assert!(!read(G, start()), "nothing held it any more");
+
+    let during = start();
+    owed.ready();
+    assert!(!owed.read_since_ready(&G), "the next ready asks anew");
+    assert!(!read(G, during), "answered after the second ready");
+    assert!(!owed.read_since_ready(&G));
+
+    let before = start();
+    owed.mark(&[G]);
+    assert!(!read(G, before), "marked since");
+    assert!(!owed.read_since_ready(&G) && owed.contains(&G));
+    assert!(read(G, start()));
+    assert!(owed.read_since_ready(&G) && !owed.contains(&G));
+    owed.mark(&[G]);
+    assert!(!owed.read_since_ready(&G), "a mark takes it back");
+}
+
+/// A group turned active, and a ready comes while its feed is read: that read takes the mark off, but lets nothing be
+/// shown. The next one does.
+#[tokio::test(start_paused = true)]
+async fn a_feed_read_that_a_ready_overtakes_shows_nothing() {
+    let (engine, _events, sink) = gated_engine(0).await;
+    let owed = engine.removals_owed();
+    owed.ready();
+    owed.mark(&[G]);
+    sink.feeds.takes(G, Duration::from_secs(5));
+    let read = |engine: &Arc<Engine>| {
+        let engine = engine.clone();
+        tokio::spawn(async move { engine.recover_removals_of(vec![G]).await })
+    };
+    let overtaken = read(&engine);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    owed.ready();
+    assert!(overtaken.await.unwrap().is_empty(), "it was read");
+    assert!(!owed.contains(&G));
+    assert!(!owed.read_since_ready(&G), "but not since the ready");
+    assert!(read(&engine).await.unwrap().is_empty());
+    assert!(owed.read_since_ready(&G));
+    engine.stop();
+}
+
+/// [`gated_engine_and_store`] with ten more community groups, whose targets are their own ids, after a ready.
+async fn many_feeds() -> (Arc<Engine>, Arc<GateEvents>, Arc<Backlog>, Vec<Gid>) {
+    feeds_of(10).await
+}
+
+/// `n` groups beside [`G`], each with a feed of its own.
+async fn feeds_of(n: u8) -> (Arc<Engine>, Arc<GateEvents>, Arc<Backlog>, Vec<Gid>) {
+    let (engine, events, sink, store) = gated_engine_and_store(0).await;
+    let groups: Vec<Gid> = (0x60..0x60 + n).map(|n| [n; 16]).collect();
+    for g in &groups {
+        let added = store.lock().unwrap().execute(
+            "INSERT INTO app_groups(group_id,kind,target_id,community_id,state) VALUES(?1,0,?1,?2,2)",
+            rusqlite::params![g.as_slice(), [8u8; 16].as_slice()],
+        );
+        assert_eq!(added.unwrap(), 1);
+    }
+    engine.removals_owed().ready();
+    (engine, events, sink, groups)
+}
+
+/// After a ready, the feed of the channel a person looks at is read first and alone, then the others, four at once.
+#[tokio::test(start_paused = true)]
+async fn the_open_channels_feed_is_read_first_and_the_others_four_at_once() {
+    let (engine, _events, sink, groups) = many_feeds().await;
+    let open = groups[7];
+    for g in groups.iter().chain([&G]) {
+        sink.feeds.takes(*g, Duration::from_millis(200));
+    }
+    let owed = engine.removals_owed();
+    let all = tokio::spawn({
+        let engine = engine.clone();
+        async move { engine.recover_removals_all(Some(open)).await }
+    });
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(sink.feeds.asked(), [hex(&open)], "alone");
+    let first = eventually(Duration::from_secs(5), || owed.read_since_ready(&open));
+    assert!(first.await);
+    assert!(!owed.read_since_ready(&groups[0]), "each for itself");
+    assert_eq!(all.await.unwrap(), Some(HashMap::new()));
+    assert!(groups.iter().chain([&G]).all(|g| owed.read_since_ready(g)));
+    assert_eq!(sink.feeds.asked().len(), 11);
+    assert_eq!(sink.feeds.at_once.load(Ordering::Acquire), 4);
+    engine.stop();
+}
+
+/// A slow feed of the open channel holds the others back for a second, and none of them shows in its place.
+#[tokio::test(start_paused = true)]
+async fn a_slow_open_feed_does_not_hold_the_others_for_long() {
+    let (engine, _events, sink, groups) = many_feeds().await;
+    let open = groups[7];
+    sink.feeds.takes(open, Duration::from_secs(20));
+    let owed = engine.removals_owed();
+    let all = tokio::spawn({
+        let engine = engine.clone();
+        async move { engine.recover_removals_all(Some(open)).await }
+    });
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(
+        groups
+            .iter()
+            .all(|g| owed.read_since_ready(g) == (*g != open))
+    );
+    assert_eq!(all.await.unwrap(), Some(HashMap::new()));
+    assert!(owed.read_since_ready(&open));
+    engine.stop();
+}
+
+/// An instance that answers no feed costs the time of one request, with its repeats, and a little, not one for every four groups.
+#[tokio::test(start_paused = true)]
+async fn silent_feeds_end_together() {
+    let (engine, _events, sink, groups) = many_feeds().await;
+    for g in groups.iter().chain([&G]) {
+        sink.feeds.takes(*g, Duration::from_secs(3_600));
+    }
+    let limit = super::requests::ATTEMPT_TIMEOUT * super::requests::TIMEOUT_ATTEMPTS;
+    let all = tokio::spawn({
+        let engine = engine.clone();
+        async move { engine.recover_removals_all(None).await }
+    });
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(sink.feeds.asked().len(), 4, "four at once");
+    tokio::time::sleep(Duration::from_secs(9)).await;
+    assert_eq!(sink.feeds.asked().len(), 11, "none waits for a silent one");
+    let ended = tokio::time::timeout(limit, all)
+        .await
+        .expect("in one limit");
+    assert_eq!(ended.unwrap().unwrap().len(), 11, "all unread");
+    assert!(
+        !groups
+            .iter()
+            .any(|g| engine.removals_owed().read_since_ready(g))
+    );
+    engine.stop();
+}
+
+/// After a ready the groups' messages are fetched one group after another. The channel a person looks at comes first,
+/// also one opened meanwhile: what its author deleted while this device was away goes with that answer.
+#[tokio::test(start_paused = true)]
+async fn a_ready_catches_up_the_open_channel_first() {
+    let (engine, _events, sink, groups) = many_feeds().await;
+    *sink.feeds.heal_takes.lock().unwrap() = Duration::from_secs(1);
+    let (open, next) = (groups[9], groups[7]);
+    engine.looks_at(Some(open));
+    engine.on_ready(ready_info());
+    let heals = || sink.feeds.heals.lock().unwrap().clone();
+    assert!(eventually(Duration::from_secs(5), || heals().len() == 2).await);
+    assert_eq!(heals()[0], hex(&open));
+    assert_ne!(heals()[1], hex(&next));
+    engine.looks_at(Some(next));
+    assert!(eventually(Duration::from_secs(5), || heals().len() == 3).await);
+    assert_eq!(heals()[2], hex(&next), "opened meanwhile");
+    assert!(eventually(Duration::from_secs(60), || heals().len() >= 11).await);
+    let all: std::collections::HashSet<_> = heals()[..11].iter().cloned().collect();
+    assert_eq!(all.len(), 11, "each once");
+    engine.stop();
+}
+
+/// The open channel's failure is told at once, not with the end of all the others.
+#[tokio::test(start_paused = true)]
+async fn a_failed_open_feed_is_told_at_once() {
+    let (engine, events, sink, groups) = many_feeds().await;
+    sink.feed_fails.store(1, Ordering::Release);
+    for g in &groups[1..] {
+        sink.feeds.takes(*g, Duration::from_secs(30));
+    }
+    let open = groups[0];
+    let all = tokio::spawn({
+        let engine = engine.clone();
+        async move { engine.recover_removals_all(Some(open)).await }
+    });
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(events.seen().contains(&"unread"), "{:?}", events.seen());
+    assert!(!engine.removals_owed().read_since_ready(&open));
+    assert!(!all.is_finished());
+    assert_eq!(all.await.unwrap(), Some(HashMap::new()), "told already");
+    engine.stop();
+}
+
+/// A feed that was read since the ready and cannot be read the next time: the group is held by the engine's mark before
+/// anybody hears of it, wherever the read was asked for. The next read that succeeds lets it go.
+#[tokio::test(start_paused = true)]
+async fn a_failed_feed_read_holds_the_group_until_one_succeeds() {
+    for asked_by in ["an open", "an apply", "a ready"] {
+        let (engine, events, sink) = gated_engine(0).await;
+        let owed = engine.removals_owed();
+        owed.ready();
+        assert!(engine.clone().feed_read(G).await.is_ok());
+        assert!(owed.read_since_ready(&G) && !owed.contains(&G));
+        events.owed.set(owed.clone()).unwrap();
+        events.seen.lock().unwrap().clear();
+        sink.feed_fails.store(1, Ordering::Release);
+        match asked_by {
+            "an open" => engine.request_removal_read(G),
+            "an apply" => {
+                let applied = super::timeline::ApplyResult {
+                    state: 2,
+                    epoch: 1,
+                    next_seq: 2,
+                    new_seqs: vec![1],
+                    ..Default::default()
+                };
+                let applied = engine
+                    .clone()
+                    .apply_hook(G, applied, super::Source::CatchUp);
+                let _ = applied.await;
+            }
+            _ => {
+                let channel = engine.row(G).await.unwrap().target_id;
+                let _ = engine.recover_removals_all(Some(channel)).await;
+            }
+        }
+        let told = eventually(Duration::from_secs(5), || events.seen().contains(&"unread"));
+        assert!(told.await, "{asked_by}");
+        assert_eq!(events.seen(), ["unread"], "{asked_by}");
+        assert_eq!(events.owed_seen(), [true], "{asked_by}");
+        assert!(owed.contains(&G) && !owed.read_since_ready(&G));
+        // What the publisher's retry asks.
+        assert_eq!(engine.recover_removals_of(vec![G]).await, HashMap::new());
+        assert!(
+            owed.read_since_ready(&G) && !owed.contains(&G),
+            "{asked_by}"
+        );
+        engine.stop();
+    }
+}
+
+/// A feed read is out when the next ready comes. Its answer lacks what was removed since, so it lets nothing go.
+#[tokio::test(start_paused = true)]
+async fn an_answer_from_before_the_next_ready_lets_nothing_go() {
+    let (engine, _events, sink, groups) = many_feeds().await;
+    let open = groups[0];
+    sink.feeds.takes(open, Duration::from_secs(3));
+    let read = tokio::spawn(engine.clone().feed_read(open));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let owed = engine.removals_owed();
+    owed.ready();
+    assert!(read.await.unwrap().is_ok(), "answered");
+    assert!(!owed.read_since_ready(&open));
+    assert!(engine.clone().feed_read(open).await.is_ok());
+    assert!(owed.read_since_ready(&open));
+    engine.stop();
+}
+
+/// What goes past the outbox (a sound, a picture's key, a call state) is not posted to a server on the word of a kept
+/// list. A direct message rests on no list: what is written there goes out, by the outbox too.
+#[tokio::test(start_paused = true)]
+async fn kept_lists_let_nothing_past_the_outbox_but_direct_messages() {
+    for direct in [false, true] {
+        let (engine, _events, _sink, store) = gated_engine_and_store(0).await;
+        if direct {
+            let set = "UPDATE app_groups SET community_id=NULL WHERE group_id=?1";
+            let done = store.lock().unwrap().execute(set, [G.as_slice()]);
+            assert_eq!(done.unwrap(), 1);
+        }
+        engine.api.socket().keep_to_names();
+        let posted = engine.post_uploads(vec![(G, vec![0x80])]).await.pop();
+        let held = posted
+            .unwrap()
+            .is_err_and(|e| e.detail.contains("since the start"));
+        assert_eq!(held, !direct);
+        let route = format!("/v1/channels/{}/calls", hex(&[7; 16]));
+        let call = engine.api.socket().permits("POST", &route);
+        assert_eq!(call.is_ok(), direct);
+        engine
+            .send_text(G, "seeds are in".into(), Vec::new())
+            .await
+            .unwrap();
+        engine.request_drain(G);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let row = engine.outbox(G).await.into_iter().next();
+        let waits = row.is_some_and(|r| r.state == 0);
+        assert_eq!(waits, !direct, "the outbox");
+        engine.stop();
+    }
+}
+
+/// A group that a kept list names and this device does not hold is not joined, by an open or beside it, until this start
+/// has read the lists; and then only what they name: nobody ever asks for the group of a channel that is gone, or for the
+/// one a channel had before.
+#[tokio::test(start_paused = true)]
+async fn a_kept_list_lets_nobody_join_a_group() {
+    let (named, other): (Gid, Gid) = ([0x55; 16], [0x66; 16]);
+    for now in [Some(named), Some(other), None] {
+        let socket = SocketRequests::new();
+        let sink = Arc::new(Deletes {
+            socket: socket.clone(),
+            seen: Mutex::new(Vec::new()),
+        });
+        socket.attach_sink(Some(sink.clone() as Arc<dyn super::requests::RequestSink>));
+        socket.on_ready("one".into());
+        let engine = engine_with_active_group_on(socket.clone());
+        socket.keep_to_names();
+        let asked = |g: Gid| {
+            let seen = sink.seen.lock().unwrap();
+            seen.iter().any(|(_, r)| r.contains(&hex(&g)))
+        };
+        let eg = |group_id| ExpectedGroup {
+            group_id,
+            community_id: Some([8; 16]),
+            channel_id: [0x44; 16],
+            policy_version: 1,
+        };
+        assert!(!engine.clone().join_one(eg(named)).await);
+        assert!(!asked(named), "beside an open");
+        let opener = engine.clone();
+        let open = async move {
+            opener
+                .open_channel(Some([8; 16]), [0x44; 16], Some(named), true)
+                .await
+        };
+        let open = tokio::spawn(open);
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert!(!asked(named), "an open waits");
+        engine.set_expected(now.map(eg).into_iter().collect());
+        engine
+            .lists_read(&now.map(|_| [0x44; 16]).into_iter().collect())
+            .await;
+        if let Some(g) = now {
+            assert!(eventually(Duration::from_secs(5), || asked(g)).await);
+            open.abort();
+        } else {
+            assert!(matches!(open.await.unwrap(), Err(SyncError::ChannelGone)));
+        }
+        // Nor by a later pass.
+        tokio::time::sleep(super::JOIN_ALL_RETRY * 2).await;
+        assert_eq!(asked(named), now == Some(named), "{now:?}");
+        engine.stop();
+    }
+}
+
+/// An open that no lists ever come for ends as if the instance could not be reached; the next one of the channel does not
+/// wait behind it. A group this device holds is joined again meanwhile: that is its own membership.
+#[tokio::test(start_paused = true)]
+async fn an_open_does_not_wait_for_the_lists_for_ever() {
+    let (engine, _events, _sink, store) = gated_engine_and_store(0).await;
+    engine.api.socket().keep_to_names();
+    let began = tokio::time::Instant::now();
+    let open = || {
+        let opener = engine.clone();
+        let (community, channel) = (Some([8; 16]), [0x44; 16]);
+        async move {
+            opener
+                .open_channel(community, channel, Some([0x55; 16]), true)
+                .await
+        }
+    };
+    let (first, second) = tokio::join!(open(), open());
+    for ended in [first, second] {
+        assert_eq!(ended.unwrap_err().code(), "E_NETWORK");
+    }
+    assert!(began.elapsed() < super::requests::ATTEMPT_TIMEOUT * 3 / 2);
+    let lost = "UPDATE app_groups SET state=3";
+    assert_eq!(store.lock().unwrap().execute(lost, []).unwrap(), 1);
+    let eg = |group_id| ExpectedGroup {
+        group_id,
+        community_id: Some([8; 16]),
+        channel_id: [7; 16],
+        policy_version: 1,
+    };
+    assert!(engine.may_join(&eg(G)).await && !engine.may_join(&eg([0x55; 16])).await);
+    engine.stop();
+}
+
+/// The groups that this start's lists bring are joined with them: the pass that began a moment too early does not wait
+/// out its minute.
+#[tokio::test(start_paused = true)]
+async fn what_the_lists_bring_is_joined_as_soon_as_they_are_read() {
+    let socket = SocketRequests::new();
+    let sink = Arc::new(Deletes {
+        socket: socket.clone(),
+        seen: Mutex::new(Vec::new()),
+    });
+    socket.attach_sink(Some(sink.clone() as Arc<dyn super::requests::RequestSink>));
+    socket.on_ready("one".into());
+    let engine = engine_with_active_group_on(socket.clone());
+    socket.keep_to_names();
+    let named: Gid = [0x55; 16];
+    let asked = || {
+        let seen = sink.seen.lock().unwrap();
+        seen.iter().any(|(_, r)| r.contains(&hex(&named)))
+    };
+    engine.set_expected(vec![ExpectedGroup {
+        group_id: named,
+        community_id: Some([8; 16]),
+        channel_id: [0x44; 16],
+        policy_version: 1,
+    }]);
+    engine.request_join_all();
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(!asked());
+    engine.lists_read(&Default::default()).await;
+    assert!(eventually(Duration::from_secs(5), asked).await);
+    engine.stop();
+}
+
+/// The snapshot owed after a commit into an assets group waits for this start's own lists too.
+#[tokio::test(start_paused = true)]
+async fn an_assets_snapshot_waits_for_the_lists() {
+    let (engine, _events, _sink, store) = gated_engine_and_store(0).await;
+    let run = |sql: &str| store.lock().unwrap().execute(sql, []).unwrap();
+    assert_eq!(run("UPDATE app_groups SET kind=4 WHERE state=2"), 1);
+    let owes = "INSERT INTO app_asset_state(community_id,owed_epoch) SELECT target_id,9 FROM app_groups WHERE kind=4";
+    assert_eq!(run(owes), 1);
+    let owed = || {
+        let sql = "SELECT count(owed_epoch) FROM app_asset_state";
+        let conn = store.lock().unwrap();
+        conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap()
+    };
+    engine.api.socket().keep_to_names();
+    engine.after_assets_commit(G).await;
+    tokio::time::sleep(Duration::from_secs(100)).await;
+    assert_eq!(owed(), 1, "not taken yet");
+    engine.api.socket().lists_confirmed();
+    assert!(eventually(Duration::from_secs(5), || owed() == 0).await);
+    engine.stop();
+}
+
+/// What is written while the lists only name things waits in the outbox. It goes out once this start's own lists are read
+/// and still have the channel; otherwise it stays unsent and says why.
+#[tokio::test(start_paused = true)]
+async fn a_post_written_by_kept_lists_waits_until_the_channel_is_listed_again() {
+    for listed in [true, false] {
+        let (engine, _events, _sink) = gated_engine(0).await;
+        engine.api.socket().keep_to_names();
+        engine
+            .send_text(G, "seeds are in".into(), Vec::new())
+            .await
+            .unwrap();
+        engine.request_drain(G);
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        let row = async || engine.outbox(G).await.into_iter().next();
+        assert_eq!(row().await.unwrap().state, 0, "it waits");
+        let channels = if listed { vec![[7; 16]] } else { Vec::new() };
+        // Over HTTP too, nothing that acts on a channel or a server leaves.
+        let picture = engine.api.confirm_asset(&[8; 16], &[1; 32]).await;
+        assert!(picture.unwrap_err().detail.contains("since the start"));
+        engine.lists_read(&channels.into_iter().collect()).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let after = row().await;
+        if listed {
+            assert!(after.is_none_or(|r| r.state == 1), "it went out");
+        } else {
+            let after = after.unwrap();
+            assert_eq!((after.state, after.error.as_str()), (2, "E_CHANNEL_GONE"));
+        }
+        assert!(!engine.api.socket().only_names());
+        engine.stop();
+    }
+}
+
+/// However many feeds hang, half of the connection's requests stay free for what the person does, also when a retry reads
+/// feeds beside those of the ready.
+#[tokio::test(start_paused = true)]
+async fn feeds_that_hang_leave_room_for_the_person() {
+    let (engine, _events, sink, groups) = feeds_of(90).await;
+    for g in groups.iter().chain([&G]) {
+        sink.feeds.takes(*g, Duration::from_secs(3_600));
+    }
+    let (ready, retry) = groups.split_at(45);
+    for some in [ready, retry] {
+        let (engine, some) = (engine.clone(), some.to_vec());
+        tokio::spawn(async move { engine.recover_removals_of(some).await });
+    }
+    tokio::time::sleep(super::requests::ATTEMPT_TIMEOUT - Duration::from_secs(5)).await;
+    assert_eq!(sink.feeds.asked().len(), super::requests::MAX_IN_FLIGHT / 2);
+    engine.stop();
 }

@@ -45,7 +45,7 @@ type evidenceAuthorityClient interface {
 	BotActorAuthority(context.Context, id.ID, id.ID) (client.ActorAuthority, bool, error)
 }
 
-// Evidence is sensitive content held only in the helper's encrypted state.
+// Evidence is sensitive content held only in the helper's encrypted state. It holds no message text.
 // Read access is checked against the actor's current server permissions each time.
 type Evidence struct {
 	ID                         id.ID
@@ -60,7 +60,6 @@ type Evidence struct {
 	Action                     Action
 	Rule                       Rule
 	Reason                     string
-	Excerpt                    string
 	CreatedAt                  time.Time
 	ExpiresAt                  time.Time
 }
@@ -74,7 +73,6 @@ type EvidenceInput struct {
 	Action                     Action
 	Rule                       Rule
 	Reason                     string
-	Excerpt                    string
 	CreatedAt                  time.Time
 	AcceptedActionID           id.ID
 	AcceptedRevision           uint64
@@ -137,7 +135,7 @@ func (w *EvidenceWriter) Save(ctx context.Context, input EvidenceInput) error {
 	manual := input.Rule == RuleManual
 	if w == nil || w.state == nil || !validConfigBinding(w.binding) || input.OperationID.IsZero() || (!manual && input.MessageID.IsZero()) ||
 		!validEvidenceAction(input.Action) || !validEvidenceRule(input.Rule) || len(input.Reason) == 0 || len(input.Reason) > MaxEvidenceReasonBytes ||
-		strings.TrimSpace(input.Reason) == "" || !utf8.ValidString(input.Reason) || len(input.Excerpt) > ExcerptMaxBytes || !utf8.ValidString(input.Excerpt) || input.CreatedAt.IsZero() {
+		strings.TrimSpace(input.Reason) == "" || !utf8.ValidString(input.Reason) || input.CreatedAt.IsZero() {
 		return ErrEvidenceWrite
 	}
 	if manual {
@@ -145,7 +143,7 @@ func (w *EvidenceWriter) Save(ctx context.Context, input EvidenceInput) error {
 			!input.ActorUserID.IsZero() && !input.ActorDeviceID.IsZero() && !input.GroupID.IsZero() && input.TargetSequence > 0 && input.TargetUserID.IsZero()
 		validWarning := input.Action == ActionWarn && !input.AcceptedActionID.IsZero() && input.AcceptedRevision > 0 &&
 			!input.ActorUserID.IsZero() && !input.ActorDeviceID.IsZero() && !input.TargetUserID.IsZero() && input.GroupID.IsZero() &&
-			input.TargetSequence == 0 && input.MessageID.IsZero() && input.Excerpt == ""
+			input.TargetSequence == 0 && input.MessageID.IsZero()
 		if !validRemoval && !validWarning {
 			return ErrEvidenceWrite
 		}
@@ -317,7 +315,7 @@ func (r *EvidenceReader) Read(ctx context.Context, actor, evidenceID id.ID) (Evi
 	}
 	return Evidence{ID: storedID, OperationID: operationID, MessageID: messageID, AcceptedActionID: acceptedActionID, AcceptedRevision: acceptedRevision,
 		ActorUserID: actorUserID, ActorDeviceID: actorDeviceID, GroupID: groupID, TargetSequence: targetSequence, TargetUserID: targetUserID,
-		Action: Action(actionText), Rule: Rule(ruleText), Reason: reason, Excerpt: excerpt,
+		Action: Action(actionText), Rule: Rule(ruleText), Reason: reason,
 		CreatedAt: createdAt, ExpiresAt: expiresAt}, nil
 }
 
@@ -398,7 +396,7 @@ func encodeEvidence(binding native.Binding, input EvidenceInput) ([]byte, error)
 		return nil, ErrEvidenceWrite
 	}
 	return cborx.Marshal([]any{evidenceVersion, binding.Instance, binding.Community, binding.Installation, input.OperationID, input.OperationID,
-		input.MessageID, string(input.Action), string(input.Rule), input.Reason, input.Excerpt, uint64(createdUnix), uint64(expiresUnix),
+		input.MessageID, string(input.Action), string(input.Rule), input.Reason, "", uint64(createdUnix), uint64(expiresUnix),
 		input.AcceptedActionID, input.AcceptedRevision, input.ActorUserID, input.ActorDeviceID, input.GroupID, input.TargetSequence, input.TargetUserID})
 }
 
@@ -449,7 +447,7 @@ func evidenceMatches(value native.StateValue, binding native.Binding, input Evid
 		instance == binding.Instance && community == binding.Community && installation == binding.Installation &&
 		operation == input.OperationID && storedID == input.OperationID && message == input.MessageID &&
 		((len(row) == 13 && row[0] == uint64(1)) || (len(row) == 19 && row[0] == uint64(2)) || (len(row) == 20 && row[0] == evidenceVersion)) && row[7] == string(input.Action) && row[8] == string(input.Rule) &&
-		row[9] == input.Reason && row[10] == input.Excerpt && created == uint64(createdUnix) && expires == uint64(expiresUnix) &&
+		row[9] == input.Reason && created == uint64(createdUnix) && expires == uint64(expiresUnix) &&
 		(len(row) == 13 || acceptedActionID == input.AcceptedActionID && acceptedRevision == input.AcceptedRevision && actorUserID == input.ActorUserID && actorDeviceID == input.ActorDeviceID && groupID == input.GroupID && targetSequence == input.TargetSequence && (len(row) == 19 || targetUserID == input.TargetUserID))
 }
 
@@ -475,8 +473,9 @@ func legacyEvidenceKey(binding native.Binding, evidenceID id.ID) []byte {
 	return []byte(fmt.Sprintf("dilla.bot.moderation.evidence.v1/%x/%x/%x/%x", binding.Instance, binding.Community, binding.Installation, evidenceID))
 }
 
-// PurgeExpired removes expired evidence from at most one native scan page.
-// Its caller can resume from the returned opaque state key.
+// PurgeExpired removes expired evidence from at most one native scan page. It rewrites nothing that stays: an excerpt that
+// an earlier version stored is the helper's to clear, with the receipt of its write.
+// Its caller can resume from the returned opaque state key. The count is of removed records.
 func (w *EvidenceWriter) PurgeExpired(ctx context.Context, after []byte) (int, []byte, error) {
 	if w == nil || w.state == nil || ctx == nil || !validConfigBinding(w.binding) ||
 		after != nil && (len(after) == 0 || len(after) > evidenceCursorMax) {

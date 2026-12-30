@@ -71,6 +71,12 @@ type DeviceListRow struct {
 	Created      int64
 }
 
+// DeviceListHistorySize is what a client reads when it walks a user's whole list history.
+type DeviceListHistorySize struct {
+	Versions int64
+	Bytes    int64
+}
+
 type SessionRow struct {
 	TokenHash    []byte
 	DeviceID     id.ID

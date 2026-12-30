@@ -974,6 +974,34 @@ impl ClientCore {
             }
         })
     }
+
+    /// The instance's generation when this device was last connected to it
+    /// ([`Self::instance_generation_put`]); `None` before the first time.
+    pub fn instance_generation(&self) -> Result<Option<u64>, ClientError> {
+        let raw = self.read(|c| schema::meta_get(c, schema::INSTANCE_GENERATION))?;
+        raw.map(|raw| {
+            raw.try_into()
+                .map(u64::from_be_bytes)
+                .map_err(|_| ClientError::new(E_CORE_STORAGE, "malformed instance generation"))
+        })
+        .transpose()
+    }
+
+    /// Keep the generation of an instance that has just accepted this device. A restore from a
+    /// backup raises it, so a refusal under another one can come from a backup older than the
+    /// device.
+    pub fn instance_generation_put(&mut self, generation: u64) -> Result<(), ClientError> {
+        if self.instance_generation().ok().flatten() == Some(generation) {
+            return Ok(());
+        }
+        self.write(|_, u| {
+            u.with_conn(|c| {
+                schema::meta_put(c, schema::INSTANCE_GENERATION, &generation.to_be_bytes())
+            })?;
+            Ok(())
+        })
+    }
+
     pub fn signup_reset(&mut self) -> Result<(), ClientError> {
         self.write(|ctx, u| {
             ensure_no_bot_identity(u)?;

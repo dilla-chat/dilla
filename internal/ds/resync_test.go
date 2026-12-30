@@ -28,6 +28,7 @@ package ds_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -395,10 +396,49 @@ func TestABotsTextGroupResyncOutsideABotChannelIsRefused(t *testing.T) {
 	bot := botSession(g, 0)
 	h.acl.forbid(bot.UserID)
 	wantCode(t, resyncPlaceholder(h, bot, g.id), "E_NOT_FOUND", http.StatusNotFound)
-	// A human leaf holder the ACL no longer admits still resyncs: no ACL check for its own leaf, as before.
-	human := g.sessionOf(1)
-	h.acl.forbid(human.UserID)
-	wantCode(t, resyncPlaceholder(h, human, g.id), "E_COMMIT_INVALID", http.StatusUnprocessableEntity)
+}
+
+// Who lost their access and still holds a leaf is owed a Remove. Until that stands, neither a resync nor the
+// GroupInfo and the tree it needs are given to the device, and once the access is back they are.
+func TestALeafWithoutAccessDoesNotResync(t *testing.T) {
+	for _, call := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a call %t", call), func(t *testing.T) {
+			h := newDSHarness(t)
+			ctx := context.Background()
+			g := h.groupWithMembers(t, 2)
+			if call {
+				h.repo.markCall(g.id)
+			}
+			person := g.sessionOf(1)
+			reads := func() [2]error {
+				_, info := h.ds.Info(ctx, g.id, person)
+				_, tree := h.ds.Tree(ctx, g.id, person)
+				return [2]error{info, tree}
+			}
+			h.acl.forbid(person.UserID)
+			wantCode(t, resyncPlaceholder(h, person, g.id), "E_NOT_FOUND", http.StatusNotFound)
+			for _, err := range reads() {
+				wantCode(t, err, "E_NOT_FOUND", http.StatusNotFound)
+			}
+			h.acl.allow(person.UserID)
+			wantCode(t, resyncPlaceholder(h, person, g.id), "E_COMMIT_INVALID", http.StatusUnprocessableEntity)
+			if got := reads(); got != [2]error{} {
+				t.Errorf("the GroupInfo and the tree with the access back: %v", got)
+			}
+			// Its Remove stands: it waits. In a call it may read on, for released clients wait by reading.
+			if err := h.ds.ProposeRemove(ctx, g.id, g.leafOf(1), id.New()); err != nil {
+				t.Fatalf("ProposeRemove: %v", err)
+			}
+			wantCode(t, resyncPlaceholder(h, person, g.id), "E_REMOVE_PENDING", http.StatusConflict)
+			for _, err := range reads() {
+				if call && err != nil {
+					t.Errorf("a call's GroupInfo and tree while the Remove stands: %v", err)
+				} else if !call {
+					wantCode(t, err, "E_REMOVE_PENDING", http.StatusConflict)
+				}
+			}
+		})
+	}
 }
 
 func TestABotsCallGroupJoinByResyncIsUnchanged(t *testing.T) {
@@ -414,8 +454,9 @@ func TestABotsCallGroupJoinByResyncIsUnchanged(t *testing.T) {
 	refused := ds.Session{UserID: id.New(), DeviceID: id.New(), Scope: auth.ScopeEnrolled,
 		Bot: &auth.BotSessionBinding{InstallationID: id.New(), State: store.BotInstallationReady}}
 	wantCode(t, resyncPlaceholder(h, refused, g.id), "E_NOT_FOUND", http.StatusNotFound)
-	// …and a Bot leaf holder resyncs with no ACL check.
+	// …and a Bot leaf holder resyncs while the ACL admits it, like everybody.
 	bot := botSession(g, 0)
-	h.acl.forbid(bot.UserID)
 	wantCode(t, resyncPlaceholder(h, bot, g.id), "E_COMMIT_INVALID", http.StatusUnprocessableEntity)
+	h.acl.forbid(bot.UserID)
+	wantCode(t, resyncPlaceholder(h, bot, g.id), "E_NOT_FOUND", http.StatusNotFound)
 }

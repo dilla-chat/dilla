@@ -1,0 +1,22 @@
+# protocol/02 invariant 4: nobody was online until the KeyPackage of an outstanding Add had ended. The
+# external commit of the first member to come back ends the epoch.
+instance dilla
+client alice
+client bob
+client carol
+group chat kind=text target=e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2 community=none creator=alice
+join bob chat via=welcome
+admit chat carol
+expect_425 send alice chat while the Add is outstanding
+sync alice
+sync bob
+advance_clock 60d
+sync alice
+sync bob
+advance_clock 35d
+sync alice
+expect_reject E_COMMIT_INVALID commit alice
+resync alice chat
+sync bob
+send alice chat after
+expect_decrypts bob chat after

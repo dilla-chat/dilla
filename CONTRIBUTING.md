@@ -174,22 +174,30 @@ It wraps `go mod download` in every Go job (`server-release.yml` included) and t
 desktop build (a retry notarizes again, so only the Apple service errors qualify). Evidence uploads run only when the
 evidence exists.
 
-`ci-rerun-starved.yml` re-runs the failed jobs of a `server` or `desktop-gpui` run once. It acts only on attempt 1 of a run
-that concluded `failure`, when at least one job never got a runner and no job really failed. A run with a real failure
-is never re-run. A starved "desktop sign" run is not re-run but dispatched afresh, once
-([RELEASING.md](RELEASING.md#when-a-desktop-run-fails)). A job that never got a runner fails the workflow's required
-check, so when the job starves in the re-run too, the check stays red until you re-run the job by hand.
+`ci-rerun-starved.yml` re-runs the starved jobs of a `server` or `desktop-gpui` run, again after each attempt that starves,
+up to attempt 40 and within 24 hours of the run's creation (once for a fork's pull request). It acts only on a run that concluded `failure`, when at least
+one job never got a runner and no job really failed. A run with a real failure is never re-run, nor is one that a newer
+commit or run has replaced, nor one whose branch is gone. A starved "desktop sign" run is not re-run but dispatched
+afresh, at most 20 times for a tag ([RELEASING.md](RELEASING.md#when-a-desktop-run-fails)). A job that never got a runner fails the workflow's required
+check, so the check is red between two attempts, and stays red after the last one until you re-run the job by hand.
 
 ### Dependency updates
 
 Dependabot (`.github/dependabot.yml`) checks daily and opens at most one grouped pull request per ecosystem: Cargo, Go
 modules, npm (the root's two packages, plus `experiments/gpui-pixel-proof`) and GitHub Actions. Major versions come in
-a separate group per ecosystem, so a breaking major never holds back the minor and patch updates. Actions stay pinned as
-`uses: owner/repo@<sha> # vX`, and Dependabot rewrites both.
+a separate group per ecosystem, so a breaking major never holds back the minor and patch updates.
+
+Every action in `.github` is pinned as `uses: owner/repo@<commit> # vX`: the full 40-digit commit, with its version behind
+it. Dependabot rewrites both. `npm run check:ci` fails on a tag, a short commit or a missing version, and when one action
+has two commits, so an update by hand changes every place at once (`grep -rn 'owner/repo' .github`). No script holds an
+action's commit, so an update changes workflow files only. One exception: a new major of `upload-artifact` or
+`download-artifact` also needs `ARTIFACT_MAJORS` in `scripts/check-ci-workflow.mjs`, after a look at whether the two still
+fit each other. The check cannot tell whether a commit really is the version named behind it. When you review an update,
+compare the two: `gh api repos/<owner>/<repo>/commits/<tag> --jq .sha`.
 
 Dependabot does not touch `rust-toolchain.toml`. `rust-toolchain-bump.yml` reads the latest stable Rust daily and, when it
-is newer than `channel`, opens one pull request, "deps: Rust toolchain <ver>", from `deps/rust-toolchain`. A pull request
-opened with `GITHUB_TOKEN` starts no CI, so close and reopen it to run CI before merging.
+is newer than `channel`, keeps one issue open, "deps: Rust toolchain <ver>", which says what to change. It opens no pull
+request: `GITHUB_TOKEN` may create no branch in this repository. It closes the issue once `main` has the new version.
 
 The vendored forks in `core/vendor` (and the crates `[patch.crates-io]` replaces) are in the `ignore` list of the Cargo entry
 and move by hand: check them against upstream once a month. Each patch and its reason is in `core/vendor/README.md`.

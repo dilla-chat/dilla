@@ -80,6 +80,26 @@ func ControlHandler(h *Host) http.Handler {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
+	// An account with no password, as a sign-up by OIDC leaves one: the password credential goes,
+	// the sessions and the factors stay.
+	mux.HandleFunc("POST /debug/clear-password", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Username string `json:"username"`
+		}
+		if !decode(w, r, &body) {
+			return
+		}
+		err := h.ClearPassword(r.Context(), body.Username)
+		if errors.Is(err, store.ErrNotFound) {
+			http.Error(w, "no such user", http.StatusNotFound)
+			return
+		}
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("POST /debug/kick", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Actor     string `json:"actor"`
@@ -230,7 +250,7 @@ func ControlHandler(h *Host) http.Handler {
 			http.Error(w, "device: "+err.Error(), http.StatusBadRequest)
 			return
 		}
-		if err := h.MarkRevoked(r.Context(), device); err != nil {
+		if err := h.markRevoked(r.Context(), device); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -250,6 +270,29 @@ func ControlHandler(h *Host) http.Handler {
 			return
 		}
 		if err := h.MarkBot(r.Context(), device); errors.Is(err, store.ErrNotFound) {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		} else if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	// POST /debug/new-identity {"device": hex} gives the device's account the identity its credential names
+	// (Host.TakeNewIdentity).
+	mux.HandleFunc("POST /debug/new-identity", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Device string `json:"device"`
+		}
+		if !decode(w, r, &body) {
+			return
+		}
+		device, err := id.Parse(body.Device)
+		if err != nil {
+			http.Error(w, "device: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		if err := h.TakeNewIdentity(r.Context(), device); errors.Is(err, store.ErrNotFound) {
 			http.Error(w, err.Error(), http.StatusNotFound)
 			return
 		} else if err != nil {

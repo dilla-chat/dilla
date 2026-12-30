@@ -56,12 +56,12 @@ func TestARestartImportsTheStateBlobLazilyAndNeverRebuildsFromTheTree(t *testing
 	if got := h.wasmCalls("public_group_import_state"); got != 0 {
 		t.Fatalf("a restart imported %d groups eagerly, want 0 — the import is lazy", got)
 	}
-	// Info is pure SQL: it must not touch the guest at all.
+	// Info answers from SQL; it reads the tree once, for when the leaves end.
 	if _, err := h.ds.Info(context.Background(), reg.GroupID, session); err != nil {
 		t.Fatalf("Info after restart: %v", err)
 	}
-	if got := h.wasmCalls("public_group_import_state"); got != 0 {
-		t.Fatalf("Info imported %d groups; it reads SQL, which is the record", got)
+	if got := h.wasmCalls("public_group_import_state"); got != 1 {
+		t.Fatalf("Info imported %d groups, want 1", got)
 	}
 
 	if _, err := h.ds.Tree(context.Background(), reg.GroupID, session); err != nil {

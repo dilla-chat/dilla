@@ -296,6 +296,30 @@ func TestAServerWideFailureEndsThePassAtTheFirstGroup(t *testing.T) {
 	}
 }
 
+// silentNative is a helper that no longer answers.
+type silentNative struct {
+	*multiNative
+	cause error
+}
+
+func (n silentNative) Groups(context.Context) ([]native.GroupInfo, error) { return nil, n.cause }
+
+// The pass asks the helper for its groups before anything one group could fail alone at. A helper that stopped answering
+// ends it there: what follows the pass in a text poll does not run, and only the Bot's health probe tells dillad.
+func TestASilentHelperEndsThePassAtItsFirstQuestion(t *testing.T) {
+	for _, cause := range []error{helper.ErrOutcomeUnknown, helper.ErrClosed, os.ErrDeadlineExceeded, errors.New("helper refused")} {
+		r, n, s, _, _, _ := twoGroupFixture(t)
+		r.native = silentNative{n, cause}
+		_, err := r.reconcileOnce(context.Background(), s)
+		if !errors.Is(err, cause) || IsolatedGroupFailures(err) != nil {
+			t.Fatalf("error %v, want the pass ended by %v", err, cause)
+		}
+		if len(s.synced) != 0 {
+			t.Fatalf("groups requested %v after the helper fell silent", s.synced)
+		}
+	}
+}
+
 // Behaviour 9. The sync loop's guard asks client.IsDeferred alone: it covers every rate refusal, so the
 // RateLimitError operand that stood beside it is gone. TestADeferralARateRefusalOrACancelEndsThePassAtTheFirstGroup
 // shows the loop still ending on a 429.

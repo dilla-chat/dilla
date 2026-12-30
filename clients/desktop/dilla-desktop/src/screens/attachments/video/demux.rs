@@ -197,7 +197,7 @@ const MIN_SAMPLE_BYTES: usize = 4;
 /// The MP4's box tree is well formed and the sample counts it declares (`stsz`, `trun`) fit its size, checked before
 /// `re_mp4` reads it (security review of Package 12):
 /// - every box lies inside its parent's body; only the file's own last top-level box may be cut short (a truncated
-///   download, which `re_mp4` reads to its end), never a nested one, so nothing passes here that `re_mp4` then reads
+///   download, whose cut box `re_mp4` leaves out), never a nested one, so nothing passes here that `re_mp4` then reads
 ///   past its parent;
 /// - no box is smaller than its header;
 /// - one running sum of every `stsz` and every `trun` count in the whole file stays under [`MAX_SAMPLES`] and under the

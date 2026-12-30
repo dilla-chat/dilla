@@ -54,7 +54,7 @@ func TestConcurrentTakesNeverServeOneKeyPackageTwice(t *testing.T) {
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
-					kp, err := repo.TakeKeyPackage(ctx, device.ID, 1_700_000_001)
+					kp, err := repo.TakeKeyPackage(ctx, device.ID, 1_700_000_001, 1_700_000_001)
 					if err != nil {
 						return // a take that found nothing is not a double-serve
 					}
@@ -117,20 +117,20 @@ func TestDeleteKeyPackageRemovesExactlyTheNamedPackage(t *testing.T) {
 				t.Fatalf("device 1 has %d ordinary packages, want its own 1 untouched", n)
 			}
 			// Device 0's take now falls back to its last-resort package; deleting that leaves nothing.
-			if kp, err := repo.TakeKeyPackage(ctx, devices[0], now); err != nil || kp.LastResort != 1 {
+			if kp, err := repo.TakeKeyPackage(ctx, devices[0], now, now); err != nil || kp.LastResort != 1 {
 				t.Fatalf("take after deleting the ordinary package = %+v, %v; want the last-resort one", kp, err)
 			}
 			if err := repo.DeleteKeyPackage(ctx, devices[0], ref(9)); err != nil {
 				t.Fatalf("DeleteKeyPackage (last resort): %v", err)
 			}
-			if _, err := repo.TakeKeyPackage(ctx, devices[0], now); err == nil {
+			if _, err := repo.TakeKeyPackage(ctx, devices[0], now, now); err == nil {
 				t.Fatal("device 0's directory must be empty after both deletes")
 			}
 			// Deleting what is not there is not an error.
 			if err := repo.DeleteKeyPackage(ctx, devices[0], ref(9)); err != nil {
 				t.Fatalf("a second delete of the same package: %v", err)
 			}
-			if kp, err := repo.TakeKeyPackage(ctx, devices[1], now); err != nil || !bytes.Equal(kp.KPRef, ref(1)) {
+			if kp, err := repo.TakeKeyPackage(ctx, devices[1], now, now); err != nil || !bytes.Equal(kp.KPRef, ref(1)) {
 				t.Fatalf("device 1's take = %+v, %v; want its own ordinary package", kp, err)
 			}
 		})
@@ -202,7 +202,7 @@ func TestANewLastResortKeyPackageReplacesTheOldOne(t *testing.T) {
 				t.Fatalf("%d ordinary rows, want the 2 that were published", got)
 			}
 			for i := range 2 {
-				kp, err := repo.TakeKeyPackage(ctx, device.ID, 1_700_000_001)
+				kp, err := repo.TakeKeyPackage(ctx, device.ID, 1_700_000_001, 1_700_000_001)
 				if err != nil {
 					t.Fatalf("take %d: %v", i, err)
 				}
@@ -213,7 +213,7 @@ func TestANewLastResortKeyPackageReplacesTheOldOne(t *testing.T) {
 
 			// And the last-resort row that survived is the NEWEST one, not the first: a device
 			// that rotates its fallback package must be addressable through the new one.
-			kp, err := repo.TakeKeyPackage(ctx, device.ID, 1_700_000_001)
+			kp, err := repo.TakeKeyPackage(ctx, device.ID, 1_700_000_001, 1_700_000_001)
 			if err != nil {
 				t.Fatalf("take after exhaustion: %v", err)
 			}

@@ -8,10 +8,10 @@ package ds_test
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"testing"
 
 	"github.com/dilla-chat/dilla/internal/ds"
+	"github.com/dilla-chat/dilla/internal/ds/dstest"
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/mlswasi"
 	"github.com/dilla-chat/dilla/internal/store"
@@ -28,16 +28,16 @@ type fixtureAccount struct {
 // enrolFixtureMember makes the fixture member at leaf an account of this instance of the given users.kind: its user
 // with an SSK, its device registered under the key its leaf carries and holding that leaf's credential, and a signed
 // device list that names it.
-func (h *dsHarness) enrolFixtureMember(t *testing.T, groupID id.ID, leaf uint32, kind uint8, sskSeed byte) fixtureAccount {
+func (h *dsHarness) enrolFixtureMember(t *testing.T, groupID id.ID, leaf uint32, kind uint8) fixtureAccount {
 	t.Helper()
 	ctx := context.Background()
 	identity, device, user := h.memberIdentity(t, groupID, leaf)
 	key := h.memberLeafKey(t, groupID, leaf)
-	ssk := testSSK(sskSeed)
+	keys := dstest.FixtureIdentity(device)
 	now := h.clk.Now().Unix()
 	if err := h.repo.CreateUser(ctx, store.UserRow{
 		ID: user, Username: "u" + user.String(), Display: "u" + user.String()[:8], Kind: kind,
-		UMKPub: bytes.Repeat([]byte{1}, 32), SSKPub: ssk.Public().(ed25519.PublicKey), SigUMKSSK: bytes.Repeat([]byte{3}, 64), Created: now,
+		UMKPub: keys.UMKPub, SSKPub: keys.SSKPub, SigUMKSSK: keys.SigUMKSSK, Created: now,
 	}); err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
@@ -46,7 +46,7 @@ func (h *dsHarness) enrolFixtureMember(t *testing.T, groupID id.ID, leaf uint32,
 	}); err != nil {
 		t.Fatalf("CreateDevice: %v", err)
 	}
-	h.publishDeviceList(t, user, signedDeviceList(t, ssk, user, []listEntry{{DeviceID: device[:], DSKPub: key, AddedAt: 1}}))
+	h.publishDeviceList(t, user, signedDeviceList(t, keys.SSK, user, []listEntry{{DeviceID: device[:], DSKPub: key, AddedAt: 1}}))
 	return fixtureAccount{identity: identity, key: key, device: device, user: user}
 }
 
@@ -56,7 +56,7 @@ func (h *dsHarness) enrolFixtureMember(t *testing.T, groupID id.ID, leaf uint32,
 func (h *dsHarness) managedBotAt(t *testing.T, groupID id.ID, leaf uint32) fixtureAccount {
 	t.Helper()
 	ctx := context.Background()
-	bot := h.enrolFixtureMember(t, groupID, leaf, 1, 0x62)
+	bot := h.enrolFixtureMember(t, groupID, leaf, 1)
 	now := h.clk.Now().Unix()
 	community := id.New()
 	if err := h.repo.CreateCommunity(ctx, store.CommunityRow{
@@ -96,7 +96,7 @@ func TestAHealCannotJoinABotToATextGroup(t *testing.T) {
 	reg, _ := h.mustRegister(t)
 	ctx := context.Background()
 	bot := h.managedBotAt(t, reg.GroupID, 1)
-	human := h.enrolFixtureMember(t, reg.GroupID, 2, 0, 0x63)
+	human := h.enrolFixtureMember(t, reg.GroupID, 2, 0)
 	if human.user == bot.user {
 		t.Fatal("the fixture's leaves 1 and 2 are one user's: the control needs a person who is not the Bot")
 	}

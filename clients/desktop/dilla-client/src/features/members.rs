@@ -8,7 +8,7 @@
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::client::{Client, Inner};
 use crate::features::roles::{call, perm, rank, viewer_channel_bits};
@@ -22,6 +22,15 @@ use crate::state::{AppState, ChannelId, CommunityId, UserId};
 use crate::sync::api::ApiError;
 use crate::sync::route::AreaFrames;
 use crate::sync::value::{Rows, at_least, bin16, u53};
+
+/// What came of a whole read of a server's presence ([`Members::load_presence`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PresenceRead {
+    /// It is what the app shows, with the changes that came while it was out.
+    Applied,
+    /// A read asked for after it was here first. It changed nothing.
+    Superseded,
+}
 
 /// The members area's handle for members: cheap to clone, no I/O on construction.
 #[derive(Clone)]
@@ -39,6 +48,12 @@ impl Client {
 }
 
 impl Members {
+    /// The handle over `inner` alone.
+    #[cfg(test)]
+    pub(crate) fn of(inner: Arc<Inner>) -> Self {
+        Self { inner }
+    }
+
     /// Runs `job` (built from this handle) on the client's runtime; see [`crate::features::moderation::Moderation::run`].
     pub fn run<T: Send + 'static, F, J: FnOnce(Members) -> F>(
         &self,
@@ -51,7 +66,7 @@ impl Members {
     }
 
     /// Reads the presence snapshot of `community` (the pane says loading until it lands).
-    pub async fn load_presence(&self, community: CommunityId) -> Result<(), ApiError> {
+    pub async fn load_presence(&self, community: CommunityId) -> Result<PresenceRead, ApiError> {
         load_presence(&self.inner, community).await
     }
 
@@ -61,13 +76,15 @@ impl Members {
     }
 
     /// Everything the members pane and the settings sections of `community` read: the presence, and the caller's access
-    /// with the roles and the overwrites.
+    /// with the roles and the overwrites. A read of any of them that failed is the answer; the others are published.
     pub async fn open(&self, community: CommunityId) -> Result<(), ApiError> {
         let (presence, access) = tokio::join!(
             load_presence(&self.inner, community),
             crate::features::roles::load_access(&self.inner, community)
         );
-        presence.and(access.map(|_| ()))
+        let overwrites =
+            access.and_then(|read| read.map_or(Ok(()), |(_, _, overwrites)| overwrites));
+        presence.map(|_| ()).and(overwrites)
     }
 }
 
@@ -75,8 +92,9 @@ impl Members {
     /// Tells the instance the person is here (op 57 `presence.activity`, gateway.ts `sendPresenceActivity`): the
     /// instance shows an account idle once none of its devices reported input for 10 minutes (gateway presence.go), so
     /// a client that never reports shows its own person idle while they use it. Sent only while connected; the caller
-    /// throttles ([`ActivityThrottle`]). Whether the frame went out.
+    /// throttles ([`ActivityThrottle`]). The upkeep of the store hears it too. Whether the frame went out.
     pub fn presence_activity(&self) -> bool {
+        self.inner.upkeep().in_use();
         if self.inner.snapshot().connection.status != crate::state::ConnectionStatus::Online {
             return false;
         }
@@ -97,25 +115,25 @@ impl Members {
 /// account: its own presence choice, the one the user panel shows (`ProfileState::presence_choice`), so the panel and
 /// the list never disagree, even before the instance's next presence frame: do not disturb and idle as chosen,
 /// invisible as others see it (offline), and online as online unless the instance says idle (no input for 10 minutes,
-/// gateway presence.go's auto-idle). With no choice read yet, the snapshot.
+/// gateway presence.go's auto-idle). With no choice read yet, the snapshot. `None`: not known.
 pub fn shown_presence(
     state: &crate::state::AppState,
     community: CommunityId,
     user: UserId,
-) -> Presence {
+) -> Option<Presence> {
     use crate::state::profile::PresenceChoice;
-    let snapshot = state.people.presence_of(community, user);
+    let snapshot = state.presence_of(community, user);
     if state.account.user_id != Some(user) {
         return snapshot;
     }
-    match state.profile.presence_choice {
-        None => snapshot,
+    Some(match state.profile.presence_choice {
+        None => return snapshot,
         Some(PresenceChoice::Invisible) => Presence::Offline,
         Some(PresenceChoice::Dnd) => Presence::Dnd,
         Some(PresenceChoice::Idle) => Presence::Idle,
-        Some(PresenceChoice::Online) if snapshot == Presence::Idle => Presence::Idle,
+        Some(PresenceChoice::Online) if snapshot == Some(Presence::Idle) => Presence::Idle,
         Some(PresenceChoice::Online) => Presence::Online,
-    }
+    })
 }
 
 /// App.tsx's activity sampling: one report per 5 s of input at most (gateway.ts keeps the same 5 s).
@@ -162,22 +180,22 @@ mod activity_tests {
         // The panel says online (the choice); the instance's snapshot says idle only after 10 minutes without input.
         snapshot(&mut s, Presence::Online);
         s.profile.presence_choice = Some(PresenceChoice::Online);
-        assert_eq!(shown_presence(&s, c, me), Presence::Online);
+        assert_eq!(shown_presence(&s, c, me), Some(Presence::Online));
         snapshot(&mut s, Presence::Idle);
-        assert_eq!(shown_presence(&s, c, me), Presence::Idle, "auto-idle");
+        assert_eq!(shown_presence(&s, c, me), Some(Presence::Idle), "auto-idle");
         // A choice made here shows at once, before the instance's next presence frame.
         snapshot(&mut s, Presence::Online);
         s.profile.presence_choice = Some(PresenceChoice::Dnd);
-        assert_eq!(shown_presence(&s, c, me), Presence::Dnd);
+        assert_eq!(shown_presence(&s, c, me), Some(Presence::Dnd));
         s.profile.presence_choice = Some(PresenceChoice::Idle);
-        assert_eq!(shown_presence(&s, c, me), Presence::Idle);
+        assert_eq!(shown_presence(&s, c, me), Some(Presence::Idle));
         s.profile.presence_choice = Some(PresenceChoice::Invisible);
-        assert_eq!(shown_presence(&s, c, me), Presence::Offline);
+        assert_eq!(shown_presence(&s, c, me), Some(Presence::Offline));
         // No choice read yet: the snapshot. Anyone else: always the snapshot.
         s.profile.presence_choice = None;
-        assert_eq!(shown_presence(&s, c, me), Presence::Online);
+        assert_eq!(shown_presence(&s, c, me), Some(Presence::Online));
         s.profile.presence_choice = Some(PresenceChoice::Dnd);
-        assert_eq!(shown_presence(&s, c, ada), Presence::Idle);
+        assert_eq!(shown_presence(&s, c, ada), Some(Presence::Idle));
     }
 
     #[test]
@@ -214,14 +232,12 @@ impl AreaFrames for Members {
             crate::features::profile::refresh_presence_choice(inner);
         }
         let mut unread = Vec::new();
+        // Held until the change is published: a read that lands meanwhile is published before it or knows of it.
+        let mut book = inner.presence_reads().lock();
+        book.changed(user, status);
         for c in &s.communities {
-            if !s
-                .members
-                .get(&c.id)
-                .is_some_and(|m| m.iter().any(|m| m.user_id == user))
-            {
-                continue;
-            }
+            // Kept of whoever it is: somebody who joined a moment ago is not in the member list yet, and only who is in
+            // it is shown.
             if s.people.presence.contains_key(&c.id) {
                 let community = c.id;
                 inner.publish(move |s| {
@@ -229,10 +245,14 @@ impl AreaFrames for Members {
                         map.insert(user, status);
                     }
                 });
-            } else {
+                continue;
+            }
+            let members = s.members.get(&c.id);
+            if members.is_some_and(|m| m.iter().any(|m| m.user_id == user)) {
                 unread.push(c.id);
             }
         }
+        drop(book);
         for community in unread {
             let inner2 = Arc::clone(inner);
             drop(inner.spawn(async move {
@@ -243,8 +263,129 @@ impl AreaFrames for Members {
     }
 }
 
-/// routes.ts `getPresenceSnapshot`: `[[user_id, status]]`, published whole.
-pub(crate) async fn load_presence(inner: &Inner, community: CommunityId) -> Result<(), ApiError> {
+/// The whole presence reads that are out, and what changed since they were asked for. The instance tells a change once,
+/// so an answer older than one must not undo it.
+#[derive(Default)]
+pub(crate) struct PresenceReads(Mutex<PresenceBook>);
+
+/// Every read, change and ready has its number, in the order this device saw them.
+#[derive(Default)]
+struct PresenceBook {
+    now: u64,
+    /// How many reads are out.
+    out: usize,
+    /// The last ready. A read asked for before it may miss what changed while the connection was down.
+    ready: u64,
+    /// How many readies there were, as [`crate::state::ConnectionState::readies`] counts them.
+    readies: u64,
+    /// The last change of each person while a read was out.
+    changes: HashMap<UserId, (u64, Presence)>,
+    /// The newest read shown of each server.
+    shown: HashMap<CommunityId, u64>,
+}
+
+impl PresenceBook {
+    fn next(&mut self) -> u64 {
+        self.now += 1;
+        self.now
+    }
+
+    fn changed(&mut self, user: UserId, status: Presence) {
+        if self.out > 0 {
+            let now = self.next();
+            self.changes.insert(user, (now, status));
+        }
+    }
+}
+
+impl PresenceReads {
+    fn lock(&self) -> MutexGuard<'_, PresenceBook> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A ready, in its place among the changes.
+    pub(crate) fn ready(&self) {
+        let mut book = self.lock();
+        book.ready = book.next();
+        book.readies += 1;
+    }
+
+    fn ask(&self) -> PresenceAsked<'_> {
+        let mut book = self.lock();
+        book.out += 1;
+        PresenceAsked {
+            reads: self,
+            at: book.next(),
+        }
+    }
+}
+
+/// One read that is out, until this drops.
+struct PresenceAsked<'a> {
+    reads: &'a PresenceReads,
+    at: u64,
+}
+
+impl Drop for PresenceAsked<'_> {
+    fn drop(&mut self) {
+        let mut book = self.reads.lock();
+        book.out -= 1;
+        if book.out == 0 {
+            book.changes.clear();
+        }
+    }
+}
+
+/// routes.ts `getPresenceSnapshot`: `[[user_id, status]]`, published whole with the changes that came while it was out.
+/// Asked again when a ready came meanwhile.
+pub(crate) async fn load_presence(
+    inner: &Inner,
+    community: CommunityId,
+) -> Result<PresenceRead, ApiError> {
+    loop {
+        let asked = inner.presence_reads().ask();
+        let read = read_presence(inner, community).await?;
+        if let Some(done) = show_presence(inner, community, asked.at, read) {
+            return Ok(done);
+        }
+    }
+}
+
+/// Shows `read`, asked for at `at`, unless a newer one is shown. `None`: a ready came since.
+fn show_presence(
+    inner: &Inner,
+    community: CommunityId,
+    at: u64,
+    mut read: HashMap<UserId, Presence>,
+) -> Option<PresenceRead> {
+    // Held until it is published, as a change is.
+    let mut book = inner.presence_reads().lock();
+    if at < book.ready {
+        return None;
+    }
+    let shown = book.shown.entry(community).or_default();
+    if at < *shown {
+        return Some(PresenceRead::Superseded);
+    }
+    *shown = at;
+    let changes: Vec<_> = book.changes.iter().filter(|(_, (n, _))| *n > at).collect();
+    let changes: Vec<_> = changes.into_iter().map(|(u, (_, p))| (*u, *p)).collect();
+    let ready = book.readies;
+    inner.publish(move |s| {
+        if !s.communities.iter().any(|c| c.id == community) {
+            return;
+        }
+        read.extend(changes);
+        s.people.presence.insert(community, read);
+        s.people.presence_ready.insert(community, ready);
+    });
+    Some(PresenceRead::Applied)
+}
+
+async fn read_presence(
+    inner: &Inner,
+    community: CommunityId,
+) -> Result<HashMap<UserId, Presence>, ApiError> {
     let c = community.hex();
     let raw = call::<r::GetPresenceSnapshot>(inner, &[&c], None, None).await?;
     let bad = |e: crate::sync::value::DecodeError| ApiError::local(0, "E_DECODE", e.0);
@@ -255,12 +396,7 @@ pub(crate) async fn load_presence(inner: &Inner, community: CommunityId) -> Resu
             .ok_or_else(|| ApiError::local(0, "E_DECODE", "presence status"))?;
         map.insert(UserId(bin16(&a[0]).map_err(bad)?), status);
     }
-    inner.publish(move |s| {
-        if s.communities.iter().any(|c| c.id == community) {
-            s.people.presence.insert(community, map);
-        }
-    });
-    Ok(())
+    Ok(map)
 }
 
 /// The worker's `reloadMembers`: the member list of `community` read again, every page, and the role counts with it.
@@ -278,7 +414,7 @@ pub(crate) async fn reload_members(inner: &Inner, community: CommunityId) -> Res
                 .roles
                 .insert(community, crate::features::roles::with_counts(rows, &all));
         }
-        s.members.insert(community, all);
+        s.set_members(community, all);
     });
     Ok(())
 }
@@ -337,6 +473,8 @@ pub enum GroupKind {
     Online,
     Bots,
     Offline,
+    /// Whose presence is not known, while the others' is: said of nobody, so without a title.
+    Unknown,
 }
 
 /// members-model.ts `MemberGroup`.
@@ -387,6 +525,7 @@ pub fn member_groups(
     hoisted.sort_by_key(|r| std::cmp::Reverse(r.position));
     let mut buckets: HashMap<[u8; 16], Vec<MemberRow>> = HashMap::new();
     let (mut plain, mut bots, mut offline) = (Vec::new(), Vec::new(), Vec::new());
+    let mut unknown = Vec::new();
     for m in members {
         let best = m
             .role_ids
@@ -409,11 +548,12 @@ pub fn member_groups(
             tags,
             color: colour_of(m, roles),
         };
-        let is_offline = presence
-            .is_some_and(|p| p.get(&m.user_id).copied().unwrap_or_default() == Presence::Offline);
+        let of_them = presence.map(|p| p.get(&m.user_id));
         if m.kind == 1 {
             bots.push(row);
-        } else if is_offline {
+        } else if of_them == Some(None) {
+            unknown.push(row);
+        } else if of_them == Some(Some(&Presence::Offline)) {
             offline.push(row);
         } else if let Some(best) = best {
             buckets.entry(best.id).or_default().push(row);
@@ -450,6 +590,11 @@ pub fn member_groups(
             kind: GroupKind::Offline,
             role: None,
             members: sort(offline),
+        });
+        groups.push(MemberGroup {
+            kind: GroupKind::Unknown,
+            role: None,
+            members: sort(unknown),
         });
     }
     groups

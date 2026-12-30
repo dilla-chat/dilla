@@ -18,6 +18,9 @@ import (
 	"github.com/dilla-chat/dilla/internal/testkit"
 )
 
+// TestMain removes what the harnesses shared once the package's tests are done.
+func TestMain(m *testing.M) { testkit.Main(m) }
+
 // recordingTB is a testing.TB whose Skip and Skipf record instead of stopping the goroutine, so
 // a test can assert that Start skipped and why. Every other method is the embedded TB's.
 type recordingTB struct {
@@ -109,7 +112,7 @@ func TestAMissingBinaryFailsWhereTheHarnessIsRequired(t *testing.T) {
 // database with a snapshot.
 func TestEveryChaosScenarioRunsGreen(t *testing.T) {
 
-	// The fifteen are named, not globbed: `testkit/scenarios/` already holds
+	// The fourteen are named, not globbed: `testkit/scenarios/` already holds
 	// commit-conflict.scn, external-join.scn and two-client-text.scn from week 1, so a glob
 	// returns eighteen and the count assertion fails before a single scenario runs.
 	names := []string{
@@ -125,12 +128,13 @@ func TestEveryChaosScenarioRunsGreen(t *testing.T) {
 		"restore_heal_from_tail.scn",
 		"restore_force_recreate.scn",
 		"inactivity_remove_90d.scn",
-		"join_storm_256_batched.scn",
+		// join_storm_256_batched.scn, the fifteenth, takes minutes and runs once, in
+		// TestAThousandDeviceJoinStormCompletesInExactlyFourCommits.
 		"resume_always_refused.scn",
 		"retention_prune_then_resync.scn",
 	}
-	if len(names) != 15 {
-		t.Fatalf("the list names %d scenarios, want the 15 of interfaces.md §7.4", len(names))
+	if len(names) != 14 {
+		t.Fatalf("the list names %d scenarios, want the 15 of interfaces.md §7.4 but the join storm", len(names))
 	}
 	for _, name := range names {
 		path := filepath.Join("..", "..", "testkit", "scenarios", name)
@@ -212,6 +216,9 @@ func TestAThousandDeviceJoinStormCompletesInExactlyFourCommits(t *testing.T) {
 	result := h.Run(t, filepath.Join("..", "..", "testkit", "scenarios", "join_storm_256_batched.scn"))
 	if result.Err != nil {
 		t.Fatalf("scenario: %v\nstdout:\n%s\nstderr:\n%s", result.Err, result.Stdout, result.Stderr)
+	}
+	if result.Steps == 0 {
+		t.Fatal("the scenario ran no steps")
 	}
 	commits := h.CommitCount()
 	if commits != 4 {

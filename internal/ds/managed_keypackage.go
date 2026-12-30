@@ -175,6 +175,9 @@ func (d *DS) PublishBotKeyPackages(ctx context.Context, s Session, installation,
 		now := d.now()
 		ordinaryNew := 0
 		for _, row := range rows {
+			// A Bot publishes a prepared set until it is accepted or has expired (internal/bot/service,
+			// ensureKeyPackages), so an old one is accepted as far as there is room. The Bot is not told
+			// of it and makes a new one.
 			if row.Expires <= now {
 				return errCommitInvalid("key_package", "the package expired while publication was waiting for its device lock")
 			}
@@ -187,12 +190,8 @@ func (d *DS) PublishBotKeyPackages(ctx context.Context, s Session, installation,
 				return err
 			}
 		}
-		held, err := tx.CountKeyPackages(ctx, s.DeviceID, now)
-		if err != nil {
+		if err := d.checkDirectoryRoom(ctx, tx, s.DeviceID, ordinaryNew); err != nil {
 			return err
-		}
-		if held+int64(ordinaryNew) > int64(d.maxKeyPackagesPerDevice()) {
-			return errKeyPackageDirectoryFull(held, ordinaryNew, d.maxKeyPackagesPerDevice())
 		}
 		if err := tx.PutKeyPackages(ctx, s.DeviceID, rows); err != nil {
 			return err
@@ -352,14 +351,14 @@ func (d *DS) ManagedBotKeyPackageInventory(ctx context.Context, s Session, insta
 		if now < 0 || instance.Generation > math.MaxInt64 {
 			return errForbidden("the directory snapshot cannot be represented by the wire format")
 		}
-		count, err := tx.CountKeyPackages(ctx, s.DeviceID, now)
+		count, err := tx.CountKeyPackages(ctx, s.DeviceID, store.KeyPackageStocked(now))
 		if err != nil {
 			return err
 		}
 		if count < 0 {
 			return errForbidden("the directory count cannot be represented by the wire format")
 		}
-		fallback, err := tx.HasCurrentLastResortKeyPackage(ctx, s.DeviceID, now)
+		fallback, err := tx.HasCurrentLastResortKeyPackage(ctx, s.DeviceID, store.KeyPackageStocked(now))
 		if err != nil {
 			return err
 		}

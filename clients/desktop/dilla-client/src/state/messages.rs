@@ -84,6 +84,10 @@ pub enum Provenance {
 /// The reason the core gives a history gap row (protocol/06 § History bundle): fingerprinted rows of the instance that
 /// the shared bundle did not carry, shown as one row at the gap's newest seq.
 pub const HISTORY_GAP: &str = "E_HISTORY_GAP";
+/// The reason of the row that stands for shared messages of a sender whose signed device list this device could not read
+/// yet, or whose changed key the person has not confirmed. The list is asked for again; the messages show, or become a gap, once
+/// it is there and stands.
+pub const HISTORY_UNCHECKED: &str = "E_HISTORY_UNCHECKED";
 /// The reason of a deleted row whose removal this device could not check: it is hidden, and nothing of it was wiped.
 pub const REMOVAL_UNVERIFIED: &str = "E_REMOVAL_UNVERIFIED";
 
@@ -102,7 +106,7 @@ pub enum SharedImport {
 /// `TimelineItem`.
 #[derive(Clone, PartialEq, Eq)]
 pub struct TimelineItem {
-    /// `o<msg id hex>` for an outbox row and an own stored row with a known message id; `s<seq>` otherwise.
+    /// `o<msg id hex>` for an outbox row and an own stored row with a known message id; [`stored_key`] otherwise.
     pub key: String,
     pub state: TimelineItemState,
     /// The raw code for `CannotRead` and `Failed`, [`REMOVAL_UNVERIFIED`] or empty for `Deleted`, else empty.
@@ -142,9 +146,16 @@ impl TimelineItem {
         self.own || (self.sender_user.is_some() && self.sender_user == viewer)
     }
 
-    /// A history gap row: earlier messages the instance fingerprinted that the shared bundle did not carry.
+    /// A row that stands for earlier messages which do not show, and is nobody's message: the instance fingerprinted them and
+    /// the shared bundle did not carry them, or they wait to be checked ([`Self::is_unchecked_history`]).
     pub fn is_history_gap(&self) -> bool {
-        self.state == TimelineItemState::CannotRead && self.reason == HISTORY_GAP
+        self.state == TimelineItemState::CannotRead
+            && [HISTORY_GAP, HISTORY_UNCHECKED].contains(&self.reason.as_str())
+    }
+
+    /// The [`Self::is_history_gap`] row of messages that wait for their sender's device list.
+    pub fn is_unchecked_history(&self) -> bool {
+        self.is_history_gap() && self.reason == HISTORY_UNCHECKED
     }
 
     /// A message removed by someone this device could not check.
@@ -553,6 +564,12 @@ pub(crate) fn build_timeline(
     timeline
 }
 
+/// The key of the stored message `seq` of `channel`: what the app keeps of a message (an open menu or editor, a revealed
+/// spoiler) it finds by the key alone, so no two conversations share one.
+pub fn stored_key(channel: ChannelId, seq: u64) -> String {
+    format!("s{}-{seq}", channel.hex())
+}
+
 /// The items of `rows` (the log's, or a thread's) and of the outbox's posts, each with the changes that wait for it.
 pub(crate) fn build_rows(
     channel_id: ChannelId,
@@ -577,7 +594,7 @@ pub(crate) fn build_rows(
         items.push(TimelineItem {
             key: match row.msg_id {
                 Some(id) if own => format!("o{}", hex(&id)),
-                _ => format!("s{}", row.seq),
+                _ => stored_key(channel_id, row.seq),
             },
             state: match row.status {
                 0 => TimelineItemState::Ok,
@@ -859,7 +876,7 @@ mod tests {
         assert_eq!(t.items[0].shared_by(), Some(UserId([7; 16])));
         assert!(t.items[1].is_history_gap());
         assert_eq!(t.items[1].shared_by(), None);
-        assert_eq!(t.items[1].key, "s5");
+        assert_eq!(t.items[1].key, stored_key(ChannelId([9; 16]), 5));
         assert!(t.items[1].body.is_empty());
     }
 
@@ -991,6 +1008,7 @@ mod tests {
                 image: false,
                 phase: crate::state::attachments::TrayPhase::Ready,
                 reason: String::new(),
+                cleaning: None,
             }],
         );
         state.bot.polls.insert(
@@ -1208,7 +1226,7 @@ mod tests {
             facts,
             [(false, true), (false, false), (false, false), (true, true)]
         );
-        assert_eq!(t.items[0].key, "s1");
+        assert_eq!(t.items[0].key, stored_key(ChannelId([9; 16]), 1));
         // Nobody signed in: an unknown sender is not them.
         assert!(!t.items[2].mine(None));
     }
@@ -1242,7 +1260,7 @@ mod tests {
         assert_eq!(both.bodies(), ["hi", "mine"]);
         assert_eq!(both.items[1].key, pending.items[1].key);
         assert_eq!(both.items[1].seq, Some(2));
-        assert_eq!(both.items[0].key, "s1");
+        assert_eq!(both.items[0].key, stored_key(ch, 1));
     }
 }
 
@@ -1284,6 +1302,21 @@ pub struct MessagesState {
     /// read, with why (channel.ts `openChannelFlow` rejects the open with the same error). The timeline itself is
     /// absent: what the store holds is never shown while a removal may be missing from it.
     pub unavailable: HashMap<ChannelId, TimelineUnavailable>,
+    /// The conversations this device waits to be let back into: it reads nothing new there and sends nothing until
+    /// another member's device has committed.
+    pub waiting: HashSet<ChannelId>,
+    /// The messages this device sends that no outbox holds yet, in the order they were sent
+    /// ([`crate::features::sending`]).
+    pub sending: Vec<Sending>,
+}
+
+/// A message on its way to the outbox.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sending {
+    pub(crate) id: u64,
+    pub channel: ChannelId,
+    /// Its row: pending, and with no message id yet.
+    pub item: TimelineItem,
 }
 
 /// Why a channel's timeline cannot be shown (Task 2). Never carries message content.

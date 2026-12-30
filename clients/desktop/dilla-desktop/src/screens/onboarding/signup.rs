@@ -2,8 +2,9 @@
 //! account makes the keys), 3 the recovery key (I saved it, once ticked, creates the account on the instance), then the
 //! second factor's choice and code (Task 26's factor views, on the running client) and 6 done ([`super::done`]). The
 //! account is created only after the key is confirmed, so leaving at any step before that leaves no account; a shown key
-//! is never offered again (Back from the key step and a refused creation discard it, and the next Create account makes a
-//! new one).
+//! is never offered again (Back from the key step discards it, and the next Create account makes a new one). Once the
+//! request was sent, the saved key stays the right one: after a refusal Create account sends the kept keys again, and
+//! only "Start over" makes new ones, after a question when an account may have the old ones.
 //!
 //! The protocol is `dilla_client::features::signup`; each step runs on a thread of its own with a small runtime, so the
 //! window never waits on the network.
@@ -28,13 +29,13 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use dilla_client::features::signup::{
-    self as su, InstanceInfo, RecoveryKey, RegistrationMode, Resumed, Signup, SignupError,
+    self as su, Held, InstanceInfo, RecoveryKey, RegistrationMode, Resumed, Signup, SignupError,
     Submitted,
 };
 use dilla_client::instances::Instances;
-use dilla_client::seams::{InstanceConfig, Keychain};
+use dilla_client::seams::{InstanceConfig, InstanceId, Keychain};
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Subscription,
     Window, div,
 };
@@ -43,6 +44,7 @@ use zeroize::Zeroizing;
 
 use dilla_desktop_ui::IconName;
 use dilla_desktop_ui::components::banner::{Banner, BannerTone};
+use dilla_desktop_ui::components::confirm_dialog::{ConfirmDialog, Tone, notice};
 use dilla_desktop_ui::components::onboarding::recovery_key::COLUMNS;
 use dilla_desktop_ui::components::onboarding::{
     KeyAck, KeyAction, KeyGroups, NavLink, OnboardingField, OnboardingFrame, PrimaryAction,
@@ -89,8 +91,15 @@ use crate::screens::instances::copy::{
 struct BannerState {
     tone: BannerTone,
     text: SharedString,
-    /// The E_NETWORK row: the account may exist, so only Reload (resume) goes on.
+    /// "Try again" in the banner: the only way on while the account may exist (`stalled`).
     reload: bool,
+}
+
+/// What the person pressed that forgets the keys: it goes on once they said so.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Leaving {
+    StartOver,
+    SignIn,
 }
 
 #[derive(Default)]
@@ -117,10 +126,20 @@ type Printing =
 
 pub struct SignupView {
     root: Option<PathBuf>,
+    /// The instance that this window holds.
+    own: Option<InstanceId>,
     keychain: Arc<dyn Keychain>,
     step: Step,
     busy: bool,
     stalled: bool,
+    /// The keys on this device, as the last step left them.
+    held: Held,
+    /// The instance said that it does not know the kept keys.
+    not_known: bool,
+    /// "Start over?" is asked before this goes on.
+    leaving: Option<Leaving>,
+    /// The account is there under a name that the person may not expect: said before the client starts.
+    made: Option<SignedUp>,
     banner: Option<BannerState>,
     errors: FieldErrors,
     invite: Entity<InputState>,
@@ -148,6 +167,15 @@ pub fn server_of(invite: &str) -> Option<url::Url> {
         return None;
     }
     url::Url::parse(&url.origin().ascii_serialization()).ok()
+}
+
+/// `server`'s host as the person knows it, with its port when it has one of its own.
+fn host_of(server: &url::Url) -> String {
+    let host = server.host_str().unwrap_or_default();
+    match server.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    }
 }
 
 /// refusalView's row for `e`: the step to show, the field error, the banner.
@@ -204,15 +232,23 @@ fn refusal_view(
                 false,
             ),
         ),
-        SignupError::Stalled | SignupError::Network => (
-            None,
-            FieldErrors::default(),
-            banner(
-                BannerTone::Danger,
-                t("onboarding.error.network").to_owned(),
-                true,
-            ),
-        ),
+        SignupError::Stalled | SignupError::OtherInstance | SignupError::Network => {
+            let text = match e {
+                SignupError::Stalled => t("onboarding.error.unsure").to_owned(),
+                SignupError::OtherInstance => t("onboarding.error.otherInstance").to_owned(),
+                _ => tf("onboarding.error.network", &[("instance", instance)]),
+            };
+            let banner = banner(BannerTone::Danger, text, true);
+            (None, FieldErrors::default(), banner)
+        }
+        SignupError::InUse | SignupError::Keychain => {
+            let text = match e {
+                SignupError::InUse => "onboarding.error.inUse",
+                _ => "onboarding.error.keychain",
+            };
+            let banner = banner(BannerTone::Danger, t(text).to_owned(), true);
+            (None, FieldErrors::default(), banner)
+        }
         other => (
             None,
             FieldErrors::default(),
@@ -226,9 +262,11 @@ fn refusal_view(
 }
 
 impl SignupView {
-    /// `invite`: an invite handed in (Task 27's `Launch.invite`, the GPUI form of `/welcome?invite=`), shown in step 1.
+    /// `own`: the instance that the window holds. `invite`: an invite handed in (Task 27's `Launch.invite`, the GPUI form
+    /// of `/welcome?invite=`), shown in step 1.
     pub fn new(
         root: Option<PathBuf>,
+        own: Option<InstanceId>,
         keychain: Arc<dyn Keychain>,
         invite: Option<String>,
         window: &mut Window,
@@ -279,10 +317,15 @@ impl SignupView {
         invite_field.update(cx, |s, cx| s.focus(window, cx));
         Self {
             root,
+            own,
             keychain,
             step: Step::Connect,
             busy: false,
             stalled: false,
+            held: Held::Nothing,
+            not_known: false,
+            leaving: None,
+            made: None,
             banner: None,
             errors: FieldErrors::default(),
             invite: invite_field,
@@ -351,10 +394,13 @@ impl SignupView {
         self.go(step, window, cx);
     }
 
+    /// The instance's own name, or its host before it has answered.
     fn instance_name(&self) -> String {
-        self.instance
-            .as_ref()
-            .map_or_else(String::new, |i| i.name.clone())
+        match (&self.instance, &self.confirming) {
+            (Some(instance), _) => instance.name.clone(),
+            (None, Some(link)) => host_of(&link.instance),
+            (None, None) => String::new(),
+        }
     }
 
     fn blocked(&self) -> bool {
@@ -384,14 +430,16 @@ impl SignupView {
                     .build()
                     .map_err(|_| SignupError::Other("E_RUNTIME".into()))
                     .and_then(|rt| step(&mut flow, &rt));
-                let _ = tx.send((flow, result));
+                let held = flow.held().ok();
+                let _ = tx.send((flow, held, result));
             })
             .expect("a thread starts");
         cx.spawn_in(window, async move |this, cx| {
-            if let Ok((flow, result)) = rx.await {
+            if let Ok((flow, held, result)) = rx.await {
                 let _ = this.update_in(cx, |this, window, cx| {
                     this.busy = false;
                     this.flow = Some(flow);
+                    this.held = held.unwrap_or(this.held);
                     then(this, result, window, cx);
                     cx.notify();
                 });
@@ -401,13 +449,36 @@ impl SignupView {
     }
 
     fn apply_refusal(&mut self, e: &SignupError, window: &mut Window, cx: &mut Context<Self>) {
-        let (step, errors, banner) = refusal_view(e, &self.instance_name());
-        if matches!(e, SignupError::Stalled) {
+        let (mut step, errors, mut banner) = refusal_view(e, &self.instance_name());
+        let unfinished = self.held == Held::Unfinished;
+        let named = matches!(
+            e,
+            SignupError::OtherInstance
+                | SignupError::RateLimited { .. }
+                | SignupError::InUse
+                | SignupError::Keychain
+        );
+        if unfinished && !named {
+            // The account is there, whatever went wrong now.
+            step = None;
+            banner = Some(BannerState {
+                tone: BannerTone::Danger,
+                text: t("onboarding.error.unfinished").into(),
+                reload: true,
+            });
+        }
+        // Not at the invite: there the person can still go to another instance.
+        if (unfinished || matches!(e, SignupError::Stalled | SignupError::OtherInstance))
+            && matches!(self.step, Step::Identity | Step::Keys)
+        {
             self.stalled = true;
+        }
+        if let Some(banner) = banner.as_mut().filter(|_| self.stalled) {
+            banner.reload = true;
         }
         self.banner = banner;
         self.errors = errors;
-        if let Some(step) = step {
+        if let Some(step) = step.filter(|_| !self.stalled) {
             self.go(step, window, cx);
         }
         self.focus_first_error(window, cx);
@@ -444,6 +515,10 @@ impl SignupView {
     /// Enter outside a field. In a field the field's own Enter (`PressEnter`) submits, and the frame's binding sees the
     /// same keystroke: it is ignored there, so one Enter never takes two steps (step 1 then straight past "Connect").
     fn submit_from_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.leaving.is_some() || self.made.is_some() {
+            // The key is for the dialog's button.
+            return cx.propagate();
+        }
         let in_field = [&self.invite, &self.username, &self.password]
             .iter()
             .any(|f| f.focus_handle(cx).contains_focused(window, cx));
@@ -471,7 +546,7 @@ impl SignupView {
             if flow.config().server == server {
                 return Ok(flow);
             }
-            // Another instance: keys left pending there are reset by its next begin.
+            // Another instance: keys left pending there wait for their own next sign-up.
             self.instance = None;
         }
         let root = self
@@ -483,7 +558,10 @@ impl SignupView {
             Some(cfg) => cfg.clone(),
             None => instances.add(server)?,
         };
-        Signup::new(cfg, self.keychain.clone())
+        let own = self.own == Some(cfg.id);
+        let mut flow = Signup::new(cfg, self.keychain.clone())?;
+        flow.window_holds_it(own);
+        Ok(flow)
     }
 
     /// Step 1's Continue: the link is checked (`parse_invite_link`, policy.ts `canonicalInstance`) and nothing is stored
@@ -527,34 +605,39 @@ impl SignupView {
             return self.go(Step::Connect, window, cx);
         };
         let (server, code) = (link.instance, link.code);
+        // Keys that a refused sign-up here left are kept for the next try (another invite), not taken for forgotten ones.
+        let kept = self.held == Held::Keys
+            && (self.flow.as_ref()).is_some_and(|f| f.config().server == server);
         let flow = match self.flow_for(server) {
             Ok(flow) => flow,
             Err(e) => return self.apply_refusal(&e, window, cx),
         };
         self.run(
             flow,
-            |f, rt| {
+            move |f, rt| {
                 rt.block_on(async {
+                    if kept {
+                        return Ok((None, f.instance().await?));
+                    }
                     let resumed = f.resume().await?;
-                    let info = f.instance().await?;
-                    Ok((resumed, info))
+                    Ok((Some(resumed), f.instance().await?))
                 })
             },
             move |this, result, window, cx| match result {
-                Ok((Resumed::Done(submitted), info)) => {
+                Ok((Some(Resumed::Done(submitted)), info)) => {
                     // A sign-up finished earlier on this device (its answer lost, the app closed): go on to the client.
                     this.instance = Some(info);
                     this.finish(submitted, cx);
                 }
-                Ok((Resumed::Revoked, info)) => {
+                Ok((Some(Resumed::NotKnown), info)) => {
                     this.instance = Some(info);
-                    this.banner = Some(BannerState {
-                        tone: BannerTone::Danger,
-                        text: tf("onboarding.error.other", &[("code", "E_SESSION_REVOKED")]).into(),
-                        reload: false,
-                    });
+                    this.keys_kept(true, window, cx);
                 }
-                Ok((Resumed::Fresh, info)) => {
+                Ok((None, info)) => {
+                    this.instance = Some(info);
+                    this.keys_kept(false, window, cx);
+                }
+                Ok((Some(Resumed::Fresh), info)) => {
                     let closed = info.registration_mode == RegistrationMode::Closed;
                     let required = info.registration_mode == RegistrationMode::InviteOnly;
                     this.instance = Some(info);
@@ -591,6 +674,10 @@ impl SignupView {
             cx.notify();
             return;
         }
+        if self.held != Held::Nothing {
+            // The key was shown and saved: it goes on with that one.
+            return self.create(window, cx);
+        }
         let Some(flow) = self.flow.take() else {
             return self.go(Step::Connect, window, cx);
         };
@@ -611,9 +698,13 @@ impl SignupView {
     }
 
     fn keys_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.acknowledged || self.key.is_none() {
-            return;
+        if self.acknowledged && self.key.is_some() {
+            self.create(window, cx);
         }
+    }
+
+    /// Creates the account with the keys that this device holds. They stay after a refusal.
+    fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.banner = None;
         let code = su::extract_invite_code(&self.invite.read(cx).value());
         let username = self.username.read(cx).value().to_string();
@@ -626,14 +717,7 @@ impl SignupView {
             flow,
             move |f, rt| {
                 let password = password_signup.then_some(password.as_str());
-                let done = rt.block_on(f.submit(&code, &username, password));
-                if let Err(e) = &done
-                    && !matches!(e, SignupError::Stalled)
-                {
-                    // Any other refusal created nothing: this attempt's key is discarded.
-                    let _ = f.reset();
-                }
-                done
+                rt.block_on(f.submit(&code, &username, password))
             },
             |this, result, window, cx| match result {
                 Ok(submitted) => {
@@ -643,6 +727,7 @@ impl SignupView {
                 }
                 Err(SignupError::Stalled) => this.apply_refusal(&SignupError::Stalled, window, cx),
                 Err(e) => {
+                    this.not_known = false;
                     let (step, ..) = refusal_view(&e, &this.instance_name());
                     if step.is_none() {
                         this.go(Step::Identity, window, cx);
@@ -655,10 +740,19 @@ impl SignupView {
         );
     }
 
-    /// Reload, after a stalled creation: `resume` finishes the account (signup.ts `resume`), never a second POST.
+    /// "Try again", after a stalled creation: `resume` finds out whether the account was made and finishes it (signup.ts
+    /// `resume`); it sends no second request. Before the account step the link is gone through again, which does that too.
     fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
+        }
+        if matches!(self.step, Step::Connect | Step::Confirm) {
+            self.banner = None;
+            return self.connect_confirmed(window, cx);
+        }
+        if !self.stalled {
+            // Nothing went out: the step's own action again, with the keys that are kept.
+            return self.submit(window, cx);
         }
         let Some(flow) = self.flow.take() else { return };
         self.run(
@@ -676,14 +770,80 @@ impl SignupView {
                     this.banner = None;
                     this.go(Step::Identity, window, cx);
                 }
-                Ok(Resumed::Revoked) => {
-                    this.apply_refusal(&SignupError::Other("E_SESSION_REVOKED".into()), window, cx)
-                }
+                Ok(Resumed::NotKnown) => this.keys_kept(true, window, cx),
                 Err(e) => this.apply_refusal(&e, window, cx),
             },
             window,
             cx,
         );
+    }
+
+    /// The account step again, and its Create account sends the kept keys. `not_known`: the instance said that it does not
+    /// know them.
+    fn keys_kept(&mut self, not_known: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.stalled = false;
+        self.not_known = not_known;
+        self.banner = None;
+        self.go(Step::Identity, window, cx);
+    }
+
+    /// Whether "Start over" is offered: a saved recovery key is waiting here for its account.
+    /// At the invite only for the instance that its link names: the keys are for that one.
+    fn can_start_over(&self, cx: &App) -> bool {
+        match self.step {
+            Step::Connect => {
+                let named =
+                    su::parse_invite_link(&self.invite.read(cx).value(), cfg!(debug_assertions));
+                matches!(self.held, Held::Unsure | Held::Unfinished)
+                    && (self.flow.as_ref().zip(named.ok()))
+                        .is_some_and(|(flow, link)| flow.config().server == link.instance)
+            }
+            Step::Identity => self.held != Held::Nothing,
+            Step::Keys => self.stalled,
+            Step::Confirm | Step::Closed => false,
+        }
+    }
+
+    /// Forgets the keys and goes on with `leaving`; asks first when an account may have them.
+    fn leave(&mut self, leaving: Leaving, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let forgotten = self.flow.as_mut().map_or(Ok(()), Signup::reset);
+        match forgotten {
+            Err(SignupError::Stalled) => {
+                self.leaving = Some(leaving);
+                cx.notify();
+            }
+            Err(e) => self.apply_refusal(&e, window, cx),
+            Ok(()) => self.left(leaving, window, cx),
+        }
+    }
+
+    /// "Start over": the person's answer to the question.
+    fn start_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(leaving) = self.leaving.take() else {
+            return;
+        };
+        match self.flow.as_mut().map_or(Ok(()), Signup::start_over) {
+            Ok(()) => self.left(leaving, window, cx),
+            Err(e) => self.apply_refusal(&e, window, cx),
+        }
+    }
+
+    /// The keys are gone.
+    fn left(&mut self, leaving: Leaving, window: &mut Window, cx: &mut Context<Self>) {
+        (self.held, self.not_known, self.stalled) = (Held::Nothing, false, false);
+        self.banner = None;
+        match leaving {
+            Leaving::SignIn => {
+                self.clear_password(window, cx);
+                self.key = None;
+                cx.emit(WantsSignIn);
+            }
+            Leaving::StartOver if self.step == Step::Keys => self.go(Step::Identity, window, cx),
+            Leaving::StartOver => cx.notify(),
+        }
     }
 
     fn finish(&mut self, submitted: Submitted, cx: &mut Context<Self>) {
@@ -692,13 +852,24 @@ impl SignupView {
         if let Some(flow) = self.flow.take() {
             let cfg = flow.config().clone();
             drop(flow);
-            cx.emit(SignedUp { cfg, submitted });
+            let done = SignedUp { cfg, submitted };
+            if done.submitted.sent_again {
+                self.made = Some(done);
+                cx.notify();
+            } else {
+                cx.emit(done);
+            }
         }
     }
 
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.blocked() {
             return;
+        }
+        if self.step == Step::Keys {
+            // The shown key is never offered again.
+            self.clear_password(window, cx);
+            return self.leave(Leaving::StartOver, window, cx);
         }
         self.banner = None;
         self.clear_password(window, cx);
@@ -708,15 +879,7 @@ impl SignupView {
                 self.confirming = None;
                 self.go(Step::Connect, window, cx);
             }
-            Step::Keys => {
-                // The shown key is never offered again.
-                if let Some(mut flow) = self.flow.take() {
-                    let _ = flow.reset();
-                    self.flow = Some(flow);
-                }
-                self.go(Step::Identity, window, cx);
-            }
-            Step::Connect | Step::Closed => {}
+            Step::Keys | Step::Connect | Step::Closed => {}
         }
     }
 
@@ -726,19 +889,8 @@ impl SignupView {
     }
 
     fn sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.blocked() {
-            return;
-        }
-        self.clear_password(window, cx);
-        if self.step == Step::Keys
-            && let Some(mut flow) = self.flow.take()
-        {
-            // A sign-in starts only from a device that holds no pending keys.
-            let _ = flow.reset();
-            self.flow = Some(flow);
-        }
-        self.key = None;
-        cx.emit(WantsSignIn);
+        // A sign-in starts only from a device that holds no pending keys.
+        self.leave(Leaving::SignIn, window, cx);
     }
 
     fn toggle_ack(&mut self, cx: &mut Context<Self>) {
@@ -873,8 +1025,28 @@ impl Render for SignupView {
                 &[("n", &n.to_string()), ("total", &TOTAL.to_string())],
             )
         };
-        let banner = self.banner.clone().map(|b| {
-            let mut el = Banner::new("onboarding-banner", b.tone, b.text);
+        let kept = || {
+            let text = if self.not_known {
+                tf("onboarding.kept.notKnown", &[("instance", &name)])
+            } else {
+                t("onboarding.kept.refused").to_owned()
+            };
+            BannerState {
+                tone: BannerTone::Info,
+                text: text.into(),
+                reload: false,
+            }
+        };
+        let can_start_over = self.can_start_over(cx);
+        let kept = (self.step == Step::Identity && can_start_over).then(kept);
+        let banner = self.banner.clone().or(kept).map(|b| {
+            let mut el = Banner::new("onboarding-banner", b.tone, b.text).wrapped();
+            if can_start_over {
+                el = el.secondary_action(
+                    t("onboarding.startOver.confirm"),
+                    cx.listener(|this, _, window, cx| this.leave(Leaving::StartOver, window, cx)),
+                );
+            }
             if b.reload {
                 el = el.action(
                     t("onboarding.error.reload"),
@@ -923,16 +1095,7 @@ impl Render for SignupView {
                 let (host, instance) = self
                     .confirming
                     .as_ref()
-                    .map(|l| {
-                        (
-                            l.instance.host_str().unwrap_or_default().to_owned()
-                                + &l.instance
-                                    .port()
-                                    .map(|p| format!(":{p}"))
-                                    .unwrap_or_default(),
-                            l.instance.to_string(),
-                        )
-                    })
+                    .map(|l| (host_of(&l.instance), l.instance.to_string()))
                     .unwrap_or_default();
                 let mut f =
                     OnboardingFrame::new("onboarding", CONFIRM_TITLE.replace("{host}", &host))
@@ -1131,6 +1294,46 @@ impl Render for SignupView {
                 f.primary(primary).nav(back, sign_in).into_any_element()
             }
         };
+        // What the app knows, then what is lost.
+        let known = match self.held {
+            Held::Unfinished => "onboarding.startOver.unfinished",
+            _ => "onboarding.startOver.unsure",
+        };
+        // The one the keys are for: at the invite the link may name another.
+        let keys_for =
+            (self.flow.as_ref()).map_or_else(String::new, |f| host_of(&f.config().server));
+        let known = tf(known, &[("instance", &keys_for)]);
+        let (title, loss) = match self.leaving {
+            Some(Leaving::SignIn) => (
+                "onboarding.startOver.signInTitle",
+                "onboarding.startOver.signInLoss",
+            ),
+            _ => ("onboarding.startOver.title", "onboarding.startOver.loss"),
+        };
+        let made = self.made.as_ref().map(|done| {
+            let body = if self.instance.as_ref().is_none_or(|i| i.password_signup) {
+                "onboarding.made.body"
+            } else {
+                "onboarding.made.bodyNoPassword"
+            };
+            let this = cx.weak_entity();
+            notice(
+                "onboarding-made",
+                tf(
+                    "onboarding.made.title",
+                    &[("name", &done.submitted.username)],
+                ),
+                &tf(body, &[("instance", &name)]),
+                t("onboarding.next"),
+            )
+            .on_close(move |_, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(done) = this.made.take() {
+                        cx.emit(done);
+                    }
+                });
+            })
+        });
         tracked(
             "onboarding",
             div()
@@ -1143,8 +1346,37 @@ impl Render for SignupView {
                 )
                 .on_action(cx.listener(|this, _: &Back, window, cx| this.back(window, cx)))
                 .size_full()
+                .relative()
                 .bg(color::BG)
-                .child(frame_el),
+                .child(frame_el)
+                .child(
+                    ConfirmDialog::new(
+                        "onboarding-start-over",
+                        t(title),
+                        format!("{known} {}", t(loss)),
+                        t("onboarding.startOver.confirm"),
+                        t("onboarding.startOver.confirm"),
+                        t("onboarding.startOver.keep"),
+                    )
+                    .tone(Tone::Danger)
+                    .open(self.leaving.is_some())
+                    .on_confirm({
+                        let this = cx.weak_entity();
+                        move |window, cx| {
+                            let _ = this.update(cx, |this, cx| this.start_over(window, cx));
+                        }
+                    })
+                    .on_close({
+                        let this = cx.weak_entity();
+                        move |_, cx| {
+                            let _ = this.update(cx, |this, cx| {
+                                this.leaving = None;
+                                cx.notify();
+                            });
+                        }
+                    }),
+                )
+                .children(made),
         )
     }
 }
@@ -1152,6 +1384,7 @@ impl Render for SignupView {
 #[cfg(test)]
 mod tests {
     use dilla_client::keychain::MemoryKeychain;
+    use dilla_client::testing::scratch::ScratchDir;
     use gpui::{TestAppContext, VisualTestContext};
 
     use super::*;
@@ -1173,8 +1406,14 @@ mod tests {
         let seen = handed.clone();
         let (host, vcx) = cx.add_window_view(|window, cx| {
             let view = cx.new(|cx| {
-                let mut v =
-                    SignupView::new(None, Arc::new(MemoryKeychain::new()), None, window, cx);
+                let mut v = SignupView::new(
+                    None,
+                    None,
+                    Arc::new(MemoryKeychain::new()),
+                    None,
+                    window,
+                    cx,
+                );
                 v.instance = Some(InstanceInfo {
                     id: [1; 16],
                     name: "home".into(),
@@ -1343,6 +1582,266 @@ mod tests {
         );
         assert_eq!(server_of("AB12"), None);
         assert_eq!(server_of("javascript:alert(1)"), None);
+    }
+
+    /// While it is not known whether the account was made, every answer leaves the way on: the key stays in sight, and
+    /// the banner has "Try again". At the invite nothing is held up.
+    #[gpui::test]
+    fn an_account_that_may_exist_can_always_be_asked_for_again(cx: &mut TestAppContext) {
+        let (view, vcx, _) = key_step(cx, || Ok(Printed::Sent));
+        let refuse = |vcx: &mut VisualTestContext, e: SignupError| {
+            view.update_in(vcx, |v, window, cx| v.apply_refusal(&e, window, cx));
+            view.read_with(vcx, |v, _| {
+                let banner = v.banner.as_ref().expect("a banner");
+                (v.step, v.key.is_some(), banner.reload, banner.text.clone())
+            })
+        };
+        refuse(vcx, SignupError::OtherInstance);
+        view.update(vcx, |v, _| {
+            assert!(v.stalled, "another instance holds it up too");
+            v.stalled = false;
+        });
+        let unsure = SharedString::from(t("onboarding.error.unsure"));
+        assert_eq!(
+            refuse(vcx, SignupError::Stalled),
+            (Step::Keys, true, true, unsure.clone())
+        );
+        let wait = SignupError::RateLimited {
+            retry_after_ms: Some(5000),
+        };
+        let store = SignupError::Store("x".into());
+        for later in [wait, store, SignupError::OtherInstance] {
+            let (step, key, again, _) = refuse(vcx, later);
+            assert_eq!((step, key, again), (Step::Keys, true, true));
+        }
+
+        view.update(vcx, |v, _| {
+            v.step = Step::Connect;
+            v.stalled = false;
+        });
+        assert_eq!(refuse(vcx, SignupError::Stalled).3, unsure);
+        view.read_with(vcx, |v, _| assert!(!v.blocked()));
+    }
+
+    /// Step 2 of a sign-up that has `kept` on this device, at an address where nothing answers. Answers whether the
+    /// sign-in was asked for too.
+    fn kept_keys(
+        cx: &mut TestAppContext,
+        kept: Held,
+    ) -> (
+        Entity<SignupView>,
+        &mut VisualTestContext,
+        ScratchDir,
+        Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        let (view, vcx, _) = key_step(cx, || Ok(Printed::Sent));
+        let dir = ScratchDir::in_temp("dilla-kept-keys");
+        // A port that was free a moment ago: refused at once.
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = port.local_addr().unwrap();
+        drop(port);
+        let server = url::Url::parse(&format!("http://{at}/")).unwrap();
+        let signing_in = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = signing_in.clone();
+        view.update_in(vcx, |v, window, cx| {
+            v.root = Some(dir.to_path_buf());
+            let mut flow = v.flow_for(server).unwrap();
+            flow.hold_for_test([1; 16], kept);
+            v.held = kept;
+            v.flow = Some(flow);
+            v.keys_kept(kept == Held::Unsure, window, cx);
+            v.username
+                .update(cx, |s, cx| s.set_value("ada", window, cx));
+            v.password
+                .update(cx, |s, cx| s.set_value("a long password", window, cx));
+            cx.subscribe(&cx.entity(), move |_, _, _: &WantsSignIn, _| {
+                seen.store(true, std::sync::atomic::Ordering::Relaxed);
+            })
+            .detach();
+        });
+        vcx.run_until_parked();
+        (view, vcx, dir, signing_in)
+    }
+
+    fn held(view: &Entity<SignupView>, vcx: &mut VisualTestContext) -> Held {
+        view.update(vcx, |v, _| v.flow.as_mut().unwrap().held().unwrap())
+    }
+
+    /// Runs the step under way until its answer is in.
+    fn answered(view: &Entity<SignupView>, vcx: &mut VisualTestContext) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while view.read_with(vcx, |v, _| v.busy) {
+            assert!(std::time::Instant::now() < deadline, "an answer");
+            std::thread::yield_now();
+            vcx.run_until_parked();
+        }
+    }
+
+    /// Keys that an account has or may have go only after the question, whichever way the person leaves; "Keep trying"
+    /// keeps them.
+    #[gpui::test]
+    fn starting_over_asks_first(cx: &mut TestAppContext) {
+        use std::sync::atomic::Ordering::Relaxed;
+        for kept in [Held::Unsure, Held::Unfinished] {
+            let (view, vcx, _dir, signing_in) = kept_keys(cx, kept);
+            for leave in ["onboarding-banner-secondary", "onboarding-signin"] {
+                click(vcx, leave);
+                view.read_with(vcx, |v, _| assert!(v.leaving.is_some(), "{leave}"));
+                // The dialog's main button, which has the focus.
+                vcx.simulate_keystrokes("escape");
+                vcx.run_until_parked();
+                view.read_with(vcx, |v, _| assert_eq!(v.leaving, None));
+                assert_eq!(held(&view, vcx), kept, "{leave}");
+            }
+            assert!(!signing_in.load(Relaxed));
+
+            click(vcx, "onboarding-banner-secondary");
+            view.update_in(vcx, |v, window, cx| v.start_over(window, cx));
+            vcx.run_until_parked();
+            assert_eq!(held(&view, vcx), Held::Nothing);
+            view.read_with(vcx, |v, cx| {
+                assert_eq!((v.step, v.can_start_over(cx)), (Step::Identity, false));
+            });
+        }
+    }
+
+    /// The person who confirms on the way to the sign-in gets there. Keys that no account has are not asked about.
+    #[gpui::test]
+    fn signing_in_instead_forgets_the_keys(cx: &mut TestAppContext) {
+        use std::sync::atomic::Ordering::Relaxed;
+        for kept in [Held::Unsure, Held::Unfinished, Held::Keys] {
+            let (view, vcx, _dir, signing_in) = kept_keys(cx, kept);
+            click(vcx, "onboarding-signin");
+            assert_eq!(signing_in.load(Relaxed), kept == Held::Keys);
+            if kept != Held::Keys {
+                view.update_in(vcx, |v, window, cx| v.start_over(window, cx));
+                vcx.run_until_parked();
+            }
+            assert!(signing_in.load(Relaxed));
+            assert_eq!(held(&view, vcx), Held::Nothing);
+        }
+    }
+
+    /// Create account goes on with the kept keys, which stay in doubt when no answer comes. Without them it would ask the
+    /// instance for new ones first.
+    #[gpui::test]
+    fn create_account_sends_the_kept_keys(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (view, vcx, _dir, _) = kept_keys(cx, Held::Unsure);
+        view.update_in(vcx, |v, window, cx| v.submit(window, cx));
+        answered(&view, vcx);
+        assert_eq!(held(&view, vcx), Held::Unsure);
+        view.read_with(vcx, |v, cx| {
+            let banner = v.banner.as_ref().expect("a banner");
+            assert_eq!(banner.text, t("onboarding.error.unsure"));
+            assert!(v.stalled && banner.reload && v.can_start_over(cx));
+        });
+    }
+
+    /// An instance that cannot be reached before anything went out leaves nothing in doubt: the banner says who did not
+    /// answer, and "Try again" tries with the same keys.
+    #[gpui::test]
+    fn an_instance_out_of_reach_leaves_the_saved_key(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (view, vcx, _dir, _) = kept_keys(cx, Held::Keys);
+        for again in [false, true] {
+            view.update_in(vcx, |v, window, cx| match again {
+                false => v.submit(window, cx),
+                true => v.reload(window, cx),
+            });
+            answered(&view, vcx);
+            assert_eq!(held(&view, vcx), Held::Keys);
+            view.read_with(vcx, |v, _| {
+                let banner = v.banner.as_ref().expect("a banner");
+                let network = tf("onboarding.error.network", &[("instance", "home")]);
+                assert_eq!(banner.text, network);
+                assert!(!v.stalled && banner.reload);
+            });
+        }
+    }
+
+    /// An account that was made is never said to be unknown, whatever stopped its last step, and the only ways on are
+    /// "Try again" and, after the question, "Start over".
+    #[gpui::test]
+    fn an_account_that_was_made_is_said_to_be_made(cx: &mut TestAppContext) {
+        let (view, vcx, _dir, _) = kept_keys(cx, Held::Unfinished);
+        for e in [
+            SignupError::Stalled,
+            SignupError::Closed,
+            SignupError::Store("x".into()),
+        ] {
+            view.update_in(vcx, |v, window, cx| v.apply_refusal(&e, window, cx));
+            view.read_with(vcx, |v, cx| {
+                let banner = v.banner.as_ref().expect("a banner");
+                assert_eq!(banner.text, t("onboarding.error.unfinished"), "{e}");
+                assert!(v.stalled && banner.reload && v.can_start_over(cx));
+                assert_eq!(v.step, Step::Identity);
+            });
+        }
+        // Why "Start over" did not work is said.
+        for (e, text) in [
+            (SignupError::InUse, "onboarding.error.inUse"),
+            (SignupError::Keychain, "onboarding.error.keychain"),
+        ] {
+            view.update_in(vcx, |v, window, cx| v.apply_refusal(&e, window, cx));
+            view.read_with(vcx, |v, cx| {
+                assert_eq!(v.banner.as_ref().expect("a banner").text, t(text));
+                assert!(v.can_start_over(cx));
+            });
+        }
+    }
+
+    /// At the invite the keys are given up only for the instance that the link names.
+    #[gpui::test]
+    fn starting_over_at_the_invite_is_for_the_instance_in_the_link(cx: &mut TestAppContext) {
+        let (view, vcx, _dir, _) = kept_keys(cx, Held::Unfinished);
+        let offered = |vcx: &mut VisualTestContext, link: String| {
+            view.update_in(vcx, |v, window, cx| {
+                v.step = Step::Connect;
+                v.invite.update(cx, |s, cx| s.set_value(link, window, cx));
+                v.can_start_over(cx)
+            })
+        };
+        let own = view.read_with(vcx, |v, _| v.flow.as_ref().unwrap().config().server.clone());
+        assert!(offered(vcx, format!("{own}i/AB12")));
+        assert!(!offered(vcx, "https://dilla.test/i/AB12".into()));
+        assert!(!offered(vcx, String::new()));
+    }
+
+    /// After more than one request the person reads the name that the account has before the app goes on; after one it goes
+    /// on at once.
+    #[gpui::test]
+    fn an_account_of_an_earlier_try_is_named(cx: &mut TestAppContext) {
+        for sent_again in [true, false] {
+            let (view, vcx, _dir, _) = kept_keys(cx, Held::Unsure);
+            let went_on = Arc::new(std::sync::Mutex::new(None));
+            let seen = went_on.clone();
+            view.update(vcx, |v, cx| {
+                cx.subscribe(&cx.entity(), move |_, _, done: &SignedUp, _| {
+                    *seen.lock().unwrap() = Some(done.submitted.username.clone());
+                })
+                .detach();
+                let submitted = Submitted {
+                    username: "first".into(),
+                    pending_join: None,
+                    sent_again,
+                };
+                v.finish(submitted, cx);
+            });
+            vcx.run_until_parked();
+            if sent_again {
+                assert_eq!(*went_on.lock().unwrap(), None);
+                // Down and up: a button acts when the key is let go.
+                let keystroke = gpui::Keystroke::parse("enter").unwrap();
+                vcx.simulate_event(gpui::KeyDownEvent {
+                    keystroke: keystroke.clone(),
+                    is_held: false,
+                    prefer_character_input: false,
+                });
+                vcx.simulate_event(gpui::KeyUpEvent { keystroke });
+            }
+            assert_eq!(went_on.lock().unwrap().as_deref(), Some("first"));
+        }
     }
 
     #[test]

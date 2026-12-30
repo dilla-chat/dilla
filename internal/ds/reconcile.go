@@ -2,6 +2,7 @@ package ds
 
 import (
 	"context"
+	"slices"
 
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/store"
@@ -28,8 +29,8 @@ const reconcilePage = 64
 // An epoch-unknown group is skipped too: it heals first.
 //
 // THE BARRED DEVICES (R-2 of the DS re-review). In every open text and call group (DMs included), a
-// live leaf whose DEVICE is quarantined or revoked is owed an instance Remove whatever the ACL says
-// of its user, and this pass is the durable source of it. Pairing and interaction groups carry no
+// live leaf whose DEVICE is quarantined or revoked, or whose account is deleted, is owed an instance
+// Remove whatever the ACL says of its user, and this pass is the durable source of it. Pairing and interaction groups carry no
 // external sender (protocol/01 § External senders), so their members reject an instance Remove and
 // the guest refuses to issue one: they are not asked (M-1 of the integration re-review), and their
 // own members remove a revoked device (01, member Removes: a device revocation). A fork quorum
@@ -37,6 +38,9 @@ const reconcilePage = 64
 // from calls, and the user-level ACL still admits its user); and a heal can drop a restored
 // Remove whose re-issue failed, or orphan it in a crash before the carry. One query per group
 // (ListBarredMembers), and the Remove is bound to the device and deduped like every other.
+//
+// THE UNLISTED DEVICES. A live leaf whose device its person's newest list does not name as it is, is owed one
+// too (unlisted.go), at most maxEndedRemovals of them in one commit.
 func (d *DS) reconcileLeaves(ctx context.Context) (int, error) {
 	d.reconcileMu.Lock()
 	after := d.reconcileAfter
@@ -50,13 +54,29 @@ func (d *DS) reconcileLeaves(ctx context.Context) (int, error) {
 	if len(groups) == reconcilePage {
 		next = groups[len(groups)-1].GroupID
 	}
+	if _, err := d.listsJudgedSince(ctx); err != nil { // the first reconcile sets it
+		return 0, err
+	}
 	proposed := 0
+	lists := userLists{}
+	// Those whose lists were read longest ago come first: unlistedReads may not reach all of a page.
+	slices.SortStableFunc(groups, func(a, b store.GroupRow) int {
+		return d.listsRead.fullAt(a.GroupID).Compare(d.listsRead.fullAt(b.GroupID))
+	})
 	for _, g := range groups {
 		if g.EpochUnknown {
 			continue
 		}
+		// Without the group's lock: reading a large group's lists takes a while.
+		var unlisted []store.MemberRow
+		if len(lists) < unlistedReads {
+			if unlisted, err = d.unlistedLeaves(ctx, g, lists); err != nil {
+				d.log().Error("reading the device lists of a group's members failed",
+					"group", g.GroupID.String()[:8], "err", err)
+			}
+		}
 		unlock := d.lock(g.GroupID)
-		n, err := d.reconcileGroupLocked(ctx, g.GroupID, isGovernedGroupKind(g.Kind))
+		n, err := d.reconcileGroupLocked(ctx, g.GroupID, isGovernedGroupKind(g.Kind), unlisted)
 		unlock()
 		proposed += n
 		if err != nil {
@@ -90,10 +110,10 @@ func (d *DS) leafHoldersEligible(ctx context.Context, groupID id.ID, members []s
 // reconcileGroupLocked is reconcileLeaves for one group, with its lock held. With acl set (a text,
 // call or assets group) it first voids the outstanding Adds no commit could carry (VoidIneligibleAdds), so
 // the Removes it issues land in a group that can commit them, proposes a Remove for every leaf
-// whose user the ACL no longer admits, and one for every leaf whose device is quarantined or
-// revoked. Without acl (a pairing or interaction group, which carries no external sender) it
+// whose user the ACL no longer admits, one for every leaf whose device is quarantined or
+// revoked, and one for each of unlisted. Without acl (a pairing or interaction group, which carries no external sender) it
 // proposes nothing. It elects one committer for the whole batch.
-func (d *DS) reconcileGroupLocked(ctx context.Context, groupID id.ID, acl bool) (int, error) {
+func (d *DS) reconcileGroupLocked(ctx context.Context, groupID id.ID, acl bool, unlisted []store.MemberRow) (int, error) {
 	if !acl {
 		return 0, nil
 	}
@@ -112,7 +132,12 @@ func (d *DS) reconcileGroupLocked(ctx context.Context, groupID id.ID, acl bool) 
 	if err != nil {
 		return 0, err // cannot answer: remove nobody
 	}
-	targets = append(targets, owed...)
+	// Those over the bound follow once a commit has taken these.
+	unlisted, err = d.stillUnlisted(ctx, unlisted[:min(len(unlisted), maxEndedRemovals)])
+	if err != nil {
+		return 0, err
+	}
+	targets = slices.Concat(targets, owed, unlisted)
 	if len(targets) == 0 {
 		return 0, nil
 	}

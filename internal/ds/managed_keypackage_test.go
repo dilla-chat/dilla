@@ -391,7 +391,7 @@ func runManagedKeyPackageFlow(t *testing.T, repo store.Repository, delivery *ds.
 	}
 	rows := make([]store.KeyPackageRow, len(synthetic))
 	for i, ref := range synthetic {
-		rows[i] = store.KeyPackageRow{DeviceID: device, KPRef: ref, Blob: []byte{1}, Expires: clk.Now().Add(time.Hour).Unix(), Created: clk.Now().Unix()}
+		rows[i] = store.KeyPackageRow{DeviceID: device, KPRef: ref, Blob: []byte{1}, Expires: clk.Now().Add(30 * day).Unix(), Created: clk.Now().Unix()}
 	}
 	if err := repo.Tx(ctx, func(tx store.Repository) error { return tx.PutKeyPackages(ctx, device, rows) }); err != nil {
 		t.Fatal(err)
@@ -703,7 +703,9 @@ func (r *keyPackageHookRepo) LockKeyPackageDevice(ctx context.Context, device id
 	return nil
 }
 
-func newManagedPostgresDS(t *testing.T, dsn string) (store.Repository, store.Repository, *sql.DB, *ds.DS, *mlswasi.Runtime, *clock.Fake) {
+// openMigratedPostgres creates a migrated database of the test's own on the server dsn names, and
+// answers its repository and its URL. The database is dropped when the test ends.
+func openMigratedPostgres(t *testing.T, dsn string) (store.Repository, string) {
 	t.Helper()
 	u, err := url.Parse(dsn)
 	if err != nil {
@@ -738,6 +740,12 @@ func newManagedPostgresDS(t *testing.T, dsn string) (store.Repository, store.Rep
 	}
 	repo := postgres.New(db)
 	t.Cleanup(func() { _ = repo.Close() })
+	return repo, u.String()
+}
+
+func newManagedPostgresDS(t *testing.T, dsn string) (store.Repository, store.Repository, *sql.DB, *ds.DS, *mlswasi.Runtime, *clock.Fake) {
+	t.Helper()
+	repo, dbURL := openMigratedPostgres(t, dsn)
 	// The SQLite leg's clock (nativeBotFixtureNow): the guest validates the native Bot fixture's
 	// KeyPackage lifetimes against it, so it must be a fixed instant inside them, not the wall
 	// clock, under which they expire on a fixed date.
@@ -754,7 +762,7 @@ func newManagedPostgresDS(t *testing.T, dsn string) (store.Repository, store.Rep
 	if err := repo.CreateInstance(context.Background(), store.InstanceRow{InstanceID: keys.InstanceID, ExternalSenderKeyID: keys.ExternalSenderKeyID, KeyHistory: []byte{0x80}, FrankingKeyID: keys.FrankingKeyID, Generation: 1, PolicyVersion: 1, Created: clk.Now().Unix()}); err != nil {
 		t.Fatal(err)
 	}
-	secondDB, err := postgres.Open(u.String(), 4, time.Minute)
+	secondDB, err := postgres.Open(dbURL, 4, time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -868,6 +876,23 @@ func (f nativeBotKeyPackageFixture) rows(t *testing.T) (id.ID, id.ID, []byte, []
 	copy(user[:], userBytes)
 	copy(device[:], deviceBytes)
 	return device, user, f.decode(t, f.CredentialHex), f.Batches
+}
+
+// wireList is the list as it is published. The fixture holds the core's stored form of it, a
+// 4-element array whose second element is that blob.
+func (f nativeBotKeyPackageFixture) wireList(t *testing.T) []byte {
+	t.Helper()
+	var record struct {
+		_        struct{} `cbor:",toarray"`
+		V        uint64
+		List     []byte
+		SigSSK   []byte
+		PrevHash []byte
+	}
+	if err := cborx.Unmarshal(f.decode(t, f.SignedDeviceList), &record); err != nil {
+		t.Fatalf("decode the native fixture's list: %v", err)
+	}
+	return record.List
 }
 
 func (p nativeBotKeyPackage) blob(t *testing.T) []byte {

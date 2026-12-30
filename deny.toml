@@ -78,10 +78,6 @@ allow-wildcard-paths = true
 # transport stacks (clients/desktop) account for most of them and sit off the MLS path in dilla-core.
 
 [[bans.skip]]
-crate = "rand_chacha@0.3.1"
-reason = "testkit uses 0.3 for deterministic fixtures; upstream OpenMLS and rand 0.10 use 0.10. Collapses when the fixtures can migrate without changing vectors."
-
-[[bans.skip]]
 crate = "rand_chacha@0.9.0"
 reason = "rand_chacha 0.9.0 comes from rand, rav1e; the rest of the graph uses 0.10.0. Collapses when those upgrade."
 
@@ -211,15 +207,19 @@ reason = "base64 0.22.1 comes from gpui-pre-reqwest, pbjson, reqwest, usvg; the 
 
 [[bans.skip]]
 crate = "itertools@0.11.0"
-reason = "itertools 0.11.0 comes from rust-i18n-support; the rest of the graph uses 0.15.0. Collapses when those upgrade."
+reason = "itertools 0.11.0 comes from rust-i18n-support; deep-filter-rt uses 0.16.0. Collapses when those upgrade."
 
 [[bans.skip]]
 crate = "itertools@0.13.0"
-reason = "itertools 0.13.0 comes from bindgen, criterion, criterion-plot, gpui-base, gpui-component; the rest of the graph uses 0.15.0. Collapses when those upgrade."
+reason = "itertools 0.13.0 comes from bindgen, criterion, criterion-plot, gpui-base, gpui-component; deep-filter-rt uses 0.16.0. Collapses when those upgrade."
 
 [[bans.skip]]
 crate = "itertools@0.14.0"
-reason = "itertools 0.14.0 comes from gpui-pre, gpui-pre-macos, gpui-pre-wgpu, gpui-pre-windows, pbjson-build and others; the rest of the graph uses 0.15.0. Collapses when those upgrade."
+reason = "itertools 0.14.0 comes from gpui-pre, gpui-pre-macos, gpui-pre-wgpu, gpui-pre-windows, pbjson-build and others; deep-filter-rt uses 0.16.0. Collapses when those upgrade."
+
+[[bans.skip]]
+crate = "itertools@0.15.0"
+reason = "itertools 0.15.0 comes from prost-build, prost-derive, tract-data; deep-filter-rt uses 0.16.0. Collapses when those upgrade."
 
 [[bans.skip]]
 crate = "bit-set@0.10.0"
@@ -246,12 +246,12 @@ crate = "skrifa@0.40.0"
 reason = "skrifa 0.40.0 comes from cosmic-text; the rest of the graph uses 0.44.0. Collapses when those upgrade."
 
 [[bans.skip]]
-crate = "zbus@5.19.0"
-reason = "zbus 5.19.0 comes from accesskit_unix, ashpd, atspi-common, atspi-proxies, oo7 and others; the rest of the graph uses 6.2.1. Collapses when those upgrade."
+crate = "zbus@5.19.2"
+reason = "zbus 5.19.2 comes from accesskit_unix, ashpd, atspi-common, atspi-proxies, oo7 and others; the rest of the graph uses 6.11.0. Collapses when those upgrade."
 
 [[bans.skip]]
-crate = "zbus_macros@5.19.0"
-reason = "zbus_macros 5.19.0 comes from oo7, zbus; the rest of the graph uses 6.2.1. Collapses when those upgrade."
+crate = "zbus_macros@5.19.2"
+reason = "zbus_macros 5.19.2 comes from oo7, zbus; the rest of the graph uses 6.11.0. Collapses when those upgrade."
 
 [[bans.skip]]
 crate = "aes@0.8.4"
@@ -311,7 +311,7 @@ reason = "gpui-pre, livekit-datatrack, rav1e, num-bigint-dig and tungstenite 0.2
 
 [[bans.skip]]
 crate = "rand_core@0.6.4"
-reason = "rand 0.8 and testkit's rand_chacha 0.3 (deterministic fixtures); the OpenMLS provider uses rand_core 0.10. Collapses with the fixture RNG migration."
+reason = "rand 0.8 of phf_generator and zed-scap (the desktop UI stack); the OpenMLS provider uses rand_core 0.10. Collapses when those move."
 
 [[bans.skip]]
 crate = "rand_core@0.9.5"

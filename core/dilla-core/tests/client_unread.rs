@@ -286,6 +286,8 @@ type Mention = (
     u64,
     u64,
     String,
+    u64,
+    (u64, u64),
 );
 
 fn mentions(me: &Core, cursor: Option<&Mention>, limit: u32) -> Vec<Mention> {
@@ -295,7 +297,7 @@ fn mentions(me: &Core, cursor: Option<&Mention>, limit: u32) -> Vec<Mention> {
         let n = d.array_len()?;
         let mut rows = Vec::with_capacity(n);
         for _ in 0..n {
-            d.array(8)?;
+            d.array(11)?;
             rows.push((
                 d.bytes_exact::<16>()?,
                 d.uint()?,
@@ -305,6 +307,8 @@ fn mentions(me: &Core, cursor: Option<&Mention>, limit: u32) -> Vec<Mention> {
                 d.uint()?,
                 d.uint()?,
                 d.text()?.to_owned(),
+                d.uint()?,
+                (d.uint()?, d.uint()?),
             ));
         }
         Ok(rows)
@@ -534,4 +538,100 @@ fn a_reply_to_me_released_from_pending_history_is_a_mention() {
     );
     assert_eq!(me.row_at(&GROUP, rseq).status, 0);
     assert_eq!(mine(&me).mentions, 1, "a released reply to me is a mention");
+}
+
+/// A row says why it is there, the first reason that is so, and what the files of a message without a text are.
+#[test]
+fn a_mention_says_why_and_what_it_holds() {
+    let (_i, mut relay, mut me, mut peer) = start();
+    me.core
+        .authority_set(&GROUP, &[], &peer.user, &[])
+        .expect("the peer may broadcast");
+    let (_msg, mseq) = me.send(&mut relay, &GROUP, "mine", NOW);
+    let mine_id = me.row_at(&GROUP, mseq).msg_id;
+    me.sync(&relay);
+    let (png, gif, mp4) = ("image/png", "image/gif", "video/mp4");
+    let (svg, heic) = ("image/svg+xml", "image/heic");
+    let poll = format!("<@everyone> raid?\n[dilla-poll:v1:{}]", "ab".repeat(16));
+    let cases = [
+        (me_token(), None, vec![png], (0, (0, 0))),
+        (me_token(), mine_id, vec![], (0, (0, 0))),
+        ("re".to_owned(), mine_id, vec![], (1, (0, 0))),
+        ("<@everyone> re".to_owned(), mine_id, vec![], (1, (0, 0))),
+        ("<@here> look".to_owned(), None, vec![], (2, (0, 0))),
+        (String::new(), mine_id, vec![png, gif], (1, (1, 2))),
+        (String::new(), mine_id, vec![gif], (1, (2, 1))),
+        (String::new(), mine_id, vec![mp4], (1, (3, 1))),
+        (String::new(), mine_id, vec![png, mp4], (1, (3, 2))),
+        // The chat shows a file card for these.
+        (String::new(), mine_id, vec![svg], (1, (3, 1))),
+        (String::new(), mine_id, vec![png, heic], (1, (3, 2))),
+        (poll, None, vec![], (2, (4, 1))),
+    ];
+    for (n, (body, reply_to, files, _)) in cases.iter().enumerate() {
+        let mut env = fold_envelope([0x60 + n as u8; 16], Message, *reply_to, body);
+        env.attachments = files.iter().map(|mime| attachment(mime)).collect();
+        peer.send_envelope(&mut relay, &env);
+    }
+    me.sync(&relay);
+    // A member's post with the marker line is a text; the Bot's is a poll.
+    assert_eq!(mentions(&me, None, 1)[0].9, (0, 0));
+    me.probe
+        .lock()
+        .expect("lock")
+        .execute(
+            "UPDATE app_messages SET sender_kind = 1 WHERE seq = (SELECT MAX(seq) FROM app_messages)",
+            [],
+        )
+        .expect("the Bot's row");
+    let mut got: Vec<_> = mentions(&me, None, 50).iter().map(|m| (m.8, m.9)).collect();
+    got.reverse();
+    let want: Vec<_> = cases.iter().map(|c| c.3).collect();
+    assert_eq!(got, want);
+}
+
+/// A role of mine counts where the sender may name it. Beside `@everyone` it is the reason only while the sender may not
+/// write to everyone; a row with no reason left (its role is no longer mine) says so.
+#[test]
+fn a_role_is_the_reason_where_everyone_is_not() {
+    const ROLE: [u8; 16] = [0x3c; 16];
+    let (_i, mut relay, mut me, mut peer) = start();
+    let peer_user = peer.user;
+    me.core.own_roles_set(&COMMUNITY, &ROLE).expect("my role");
+    me.core
+        .authority_set(&GROUP, &[], &[], &ROLE)
+        .expect("anyone may name the role, the peer not everyone");
+    let role = format!("<@{}>", "3c".repeat(16));
+    let both = format!("<@everyone> {role}");
+    post_in(&mut peer, &mut relay, 0x71, Message, None, None, &role);
+    post_in(&mut peer, &mut relay, 0x72, Message, None, None, &both);
+    me.sync(&relay);
+    let why = |me: &Core| {
+        let mut why: Vec<_> = mentions(me, None, 50).iter().map(|m| m.8).collect();
+        why.reverse();
+        why
+    };
+    assert_eq!(why(&me), [0, 0]);
+    me.core
+        .authority_set(&GROUP, &[], &peer_user, &ROLE)
+        .expect("the peer may write to everyone");
+    assert_eq!(why(&me), [0, 2]);
+    me.core
+        .own_roles_set(&COMMUNITY, &[])
+        .expect("no role any more");
+    assert_eq!(why(&me), [3, 2]);
+}
+
+fn attachment(mime: &str) -> dilla_core::envelope::Attachment {
+    dilla_core::envelope::Attachment {
+        blob_id: [0x43; 32],
+        key: [0x44; 32],
+        nonce: [0x45; 12],
+        size: 1234,
+        mime: mime.into(),
+        w: None,
+        h: None,
+        thumb: None,
+        name: String::new(),
+    }
 }

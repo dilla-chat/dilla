@@ -16,7 +16,7 @@ pub mod roles;
 pub mod self_roles;
 
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use dilla_client::Client;
@@ -62,6 +62,7 @@ use dilla_desktop_ui::components::members::{
     CardAction, GroupKind, ListGroup, ListMember, MemberList, ProfileCard, space,
 };
 use dilla_desktop_ui::components::select::Select;
+use dilla_desktop_ui::components::settings::states::CouldNotLoad;
 use dilla_desktop_ui::components::text_field::TextField;
 use dilla_desktop_ui::components::toast::{show_error_toast_in, show_toast_in};
 use dilla_desktop_ui::text::{line, line_height};
@@ -138,9 +139,18 @@ pub struct MembersUi {
     pub role: Option<[u8; 16]>,
     /// What this view asked the client to read already (a section reads once per community).
     asked: HashSet<(&'static str, CommunityId)>,
-    /// A failed ban-list read's code, per community (BansSection.tsx `loadError`). Its `asked` entry stays until the
-    /// retry clears both, so the section does not read again on every draw.
-    bans_error: std::collections::HashMap<CommunityId, String>,
+    /// A failed read's code, by what was read and its community (BansSection.tsx `loadError`). Its `asked` entry stays, so
+    /// the views do not read again on every draw, until the retry, the next ready or (for "people") a role change; for
+    /// "people" a timer asks too.
+    failed: HashMap<(&'static str, CommunityId), String>,
+    /// How often the connection had been ready when [`sync`] last looked.
+    readies: u64,
+    /// The servers whose presence [`sync`] last saw.
+    present: HashSet<CommunityId>,
+    /// The newest read of each community's people.
+    people_reads: HashMap<CommunityId, PeopleRead>,
+    /// How many reads of people this window has asked.
+    people_serial: u64,
     /// The DeleteRole confirmation: the role and its name, and the request in flight.
     role_delete: Option<(CommunityId, RoleId, String)>,
     role_delete_busy: bool,
@@ -194,6 +204,7 @@ pub fn release(client: &Rc<Client>, cx: &mut App) {
             u.busy = false;
             u.assign = None;
             u.role_delete = None;
+            u.stop_people();
         }
     });
 }
@@ -212,10 +223,40 @@ pub fn sync(w: WindowId, ctx: &SlotCx, cx: &mut App) {
         .collect();
     let u = ui(w, cx);
     u.ctx = Some(ctx.clone());
+    // A read that failed because the connection dropped is asked again on the new one, without a press. So are the
+    // people: who came and went meanwhile was told to nobody.
+    let readies = ctx.state.connection.readies;
+    if std::mem::replace(&mut u.readies, readies) != readies {
+        let people = u.asked.iter().filter(|(what, _)| *what == "people");
+        let again: Vec<_> = u.failed.keys().chain(people).copied().collect();
+        for (what, community) in again {
+            u.forget_read(what, community);
+        }
+    }
+    // A presence that was there and is gone went with a leave, which no draw need have shown: joined again, it is asked
+    // again. Once, since it is no longer among those seen.
+    let present: HashSet<_> = ctx.state.people.presence.keys().copied().collect();
+    let gone = std::mem::replace(&mut u.present, present);
+    for community in gone.difference(&u.present.clone()) {
+        u.forget_read("people", *community);
+    }
+    // Of a server that was left nothing is held.
+    let listed = |id: &CommunityId| signatures.iter().any(|(c, _)| c == id);
+    let left: Vec<_> = u
+        .access_seen
+        .keys()
+        .copied()
+        .filter(|c| !listed(c))
+        .collect();
+    for community in left {
+        u.access_seen.remove(&community);
+        u.forget_read("people", community);
+        u.people_reads.remove(&community);
+    }
     for (community, sig) in signatures {
         let before = u.access_seen.insert(community, sig);
         if before.is_some_and(|b| b != sig) {
-            u.asked.remove(&("people", community));
+            u.forget_read("people", community);
         }
     }
 }
@@ -275,6 +316,39 @@ pub fn ensure_access(
     ensure_loaded(w, "people", community, client, cx);
 }
 
+/// [`ensure_access`] for as few servers as `people` are in together: whoever is in a server this window has asked for
+/// already needs no other, so a further draw asks nothing.
+pub fn ensure_people(
+    w: WindowId,
+    mut people: HashSet<UserId>,
+    state: &AppState,
+    client: Option<&Rc<Client>>,
+    cx: &mut App,
+) {
+    let of = |c: &CommunityId| {
+        state
+            .members
+            .get(c)
+            .into_iter()
+            .flatten()
+            .map(|m| m.user_id)
+    };
+    for (_, c) in ui(w, cx).asked.iter().filter(|(what, _)| *what == "people") {
+        of(c).for_each(|user| _ = people.remove(&user));
+    }
+    while !people.is_empty() {
+        let found = |c: &CommunityId| of(c).filter(|user| people.contains(user)).count();
+        // The first of those that have the most.
+        let servers = state.communities.iter().rev().map(|c| (found(&c.id), c.id));
+        let Some((1.., most)) = servers.max_by_key(|(n, _)| *n) else {
+            // The rest are in none.
+            return;
+        };
+        of(&most).for_each(|user| _ = people.remove(&user));
+        ensure_access(w, most, client, cx);
+    }
+}
+
 fn ensure_loaded(
     w: WindowId,
     what: &'static str,
@@ -282,8 +356,18 @@ fn ensure_loaded(
     client: Option<&Rc<Client>>,
     cx: &mut App,
 ) {
+    #[cfg(any(test, feature = "automation"))]
+    if what == "people" && cx.has_global::<FailingReads>() {
+        if ui(w, cx).asked.insert((what, community)) {
+            cx.global_mut::<FailingReads>().0 += 1;
+            let failed = ApiError::local(0, "offline", "");
+            read(w, what, community, Box::pin(async { Err(failed) }), cx);
+        }
+        return;
+    }
     let Some(client) = client else { return };
-    if !ui(w, cx).asked.insert((what, community)) {
+    let u = ui(w, cx);
+    if !u.asked.insert((what, community)) {
         return;
     }
     let job = match what {
@@ -291,8 +375,7 @@ fn ensure_loaded(
             let j = client
                 .moderation()
                 .run(move |m| async move { m.load_bans(community).await.map(|_| ()) });
-            Box::pin(j)
-                as std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), ApiError>>>>
+            Box::pin(j) as Read
         }
         "self" => Box::pin(
             client
@@ -305,40 +388,238 @@ fn ensure_loaded(
                 .run(move |m| async move { m.open(community).await }),
         ),
     };
+    read(w, what, community, job, cx);
+}
+
+/// A read under way.
+type Read = std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), ApiError>>>>;
+
+/// When a read was asked: how often the connection had been ready, and which read of the community's people it is.
+#[derive(Clone, Copy)]
+struct Asked {
+    readies: u64,
+    serial: u64,
+}
+
+/// The newest read of a community's people.
+#[derive(Default)]
+struct PeopleRead {
+    /// Which of the window's reads it is ([`MembersUi::people_serial`]): an older one's answer, or its timer, does
+    /// nothing any more.
+    serial: u64,
+    under_way: bool,
+    /// How often reading has failed in a row.
+    tries: u32,
+}
+
+/// Waits for `job` and keeps what came of it.
+fn read(w: WindowId, what: &'static str, community: CommunityId, job: Read, cx: &mut App) {
+    let u = ui(w, cx);
+    let mut asked = Asked {
+        readies: u.readies,
+        serial: 0,
+    };
+    if what == "people" {
+        u.people_serial += 1;
+        asked.serial = u.people_serial;
+        let read = u.people_reads.entry(community).or_default();
+        read.serial = asked.serial;
+        read.under_way = true;
+    }
     cx.spawn(async move |cx| {
-        if let Err(e) = job.await {
-            cx.update(|cx| {
-                if read_failed(ui(w, cx), what, community, e.code) {
-                    cx.refresh_windows();
-                }
-            });
-        }
+        let failed = job.await.err();
+        cx.update(|cx| read_ended(w, what, community, asked, failed, cx));
     })
     .detach();
 }
 
-/// A section's read failed. A failed ban-list read is said in the Bans section (BansSection.tsx `loadError`): it keeps its
-/// `asked` entry, so the section does not read again on every draw, and records the code until [`retry_bans`]. Any other
-/// read is asked again on the next draw. Answers whether the view must be drawn again to show the failure.
-fn read_failed(
-    u: &mut MembersUi,
-    what: &'static str,
-    community: CommunityId,
-    code: String,
-) -> bool {
-    if what == "bans" {
-        u.bans_error.insert(community, code);
-        true
-    } else {
-        u.asked.remove(&(what, community));
-        false
+/// Test hook: the servers whose people window `w` has asked for.
+#[cfg(test)]
+pub(crate) fn asked_for_tests(
+    w: WindowId,
+    cx: &mut App,
+) -> std::collections::BTreeSet<CommunityId> {
+    let asked = ui(w, cx).asked.iter();
+    asked
+        .filter(|(what, _)| *what == "people")
+        .map(|(_, c)| *c)
+        .collect()
+}
+
+/// Every read of a community's people fails, and how often one was asked: for tests and pictures.
+#[cfg(any(test, feature = "automation"))]
+#[derive(Default)]
+pub struct FailingReads(pub u32);
+
+#[cfg(any(test, feature = "automation"))]
+impl gpui::Global for FailingReads {}
+
+/// How long after the `tries`th failure in a row the people are asked for again.
+fn wait_after(tries: u32) -> std::time::Duration {
+    std::time::Duration::from_secs((5 << tries.saturating_sub(1).min(4)).min(60))
+}
+
+/// Asks for `community`'s people again after a failure, unless a read is under way. The failure is said until a read
+/// succeeds.
+fn retry_people(w: WindowId, community: CommunityId, cx: &mut App) {
+    let u = ui(w, cx);
+    if u.people_under_way(community) {
+        return;
+    }
+    u.asked.remove(&("people", community));
+    let client = u.ctx.as_ref().and_then(|ctx| ctx.client.clone());
+    ensure_loaded(w, "people", community, client.as_ref(), cx);
+    let u = ui(w, cx);
+    if !u.people_under_way(community) {
+        // Nobody to ask: the next draw that has a client does.
+        u.forget_read("people", community);
+        cx.refresh_windows();
     }
 }
 
-/// The Bans section's retry: forgets the failure and the read, so the next draw reads the ban list once more.
-fn retry_bans(u: &mut MembersUi, community: CommunityId) {
-    u.bans_error.remove(&community);
-    u.asked.remove(&("bans", community));
+/// The read of `what` came to its end. The people's failure is said in the list, and a timer asks again.
+fn read_ended(
+    w: WindowId,
+    what: &'static str,
+    community: CommunityId,
+    asked: Asked,
+    failed: Option<ApiError>,
+    cx: &mut App,
+) {
+    let u = ui(w, cx);
+    let mut tries = 0;
+    if what == "people" {
+        let read = u.people_reads.get_mut(&community);
+        let Some(read) = read.filter(|r| r.serial == asked.serial) else {
+            // A newer one was asked, and its answer counts; or the server was left.
+            return;
+        };
+        read.under_way = false;
+        read.tries = if failed.is_some() { read.tries + 1 } else { 0 };
+        tries = read.tries;
+    }
+    let Some(e) = failed else {
+        if u.failed.remove(&(what, community)).is_some() {
+            cx.refresh_windows();
+        }
+        return;
+    };
+    u.read_failed(what, community, e.code, asked.readies);
+    cx.refresh_windows();
+    if what != "people" {
+        return;
+    }
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(wait_after(tries)).await;
+        cx.update(|cx| {
+            // "Try again", a new ready or a role change may have asked meanwhile, or the server was left: this failure is
+            // over then.
+            let u = crate::per_window::get::<MembersUi>(w, cx);
+            let still = u.is_some_and(|u| {
+                let read = u.people_reads.get(&community);
+                read.is_some_and(|r| r.serial == asked.serial)
+                    && u.failed.contains_key(&(what, community))
+            });
+            if still {
+                retry_people(w, community, cx);
+            }
+        });
+    })
+    .detach();
+}
+
+/// Why the read of `what` ("people", "self", "bans") for `community` failed, until it is asked again: its code.
+fn failure(
+    w: WindowId,
+    what: &'static str,
+    community: CommunityId,
+    cx: &mut App,
+) -> Option<String> {
+    ui(w, cx).failed.get(&(what, community)).cloned()
+}
+
+/// "Try again": the next draw reads `what` once more. The people are asked for here, unless a read is under way.
+fn retry(w: WindowId, what: &'static str, community: CommunityId, cx: &mut App) {
+    if what == "people" {
+        retry_people(w, community, cx);
+        return;
+    }
+    ui(w, cx).forget_read(what, community);
+    cx.refresh_windows();
+}
+
+/// Whether the members views of `community` have nothing to show because their read failed. The members themselves come
+/// with the structure, whose read has its own retry: while they are on their way nothing has failed.
+fn people_failed(w: WindowId, state: &AppState, community: CommunityId, cx: &mut App) -> bool {
+    state.members.contains_key(&community) && failure(w, "people", community, cx).is_some()
+}
+
+/// "Could not load members." with Try again.
+fn members_not_loaded(id: &'static str, w: WindowId, community: CommunityId) -> CouldNotLoad {
+    CouldNotLoad::new(
+        id,
+        t("settingsRedesign.state.couldNotLoad.members"),
+        t("settingsRedesign.state.retry"),
+        move |_w, cx| retry(w, "people", community, cx),
+    )
+}
+
+/// "Could not load the roles" with Try again, while the read of `what` that a roles page waits for has failed.
+fn roles_not_loaded(
+    id: &'static str,
+    w: WindowId,
+    what: &'static str,
+    community: CommunityId,
+    cx: &mut App,
+) -> Option<CouldNotLoad> {
+    let code = failure(w, what, community, cx)?;
+    Some(CouldNotLoad::new(
+        id,
+        tf("roles.error.load", &[("code", &code)]),
+        t("settingsRedesign.state.retry"),
+        move |_w, cx| retry(w, what, community, cx),
+    ))
+}
+
+impl MembersUi {
+    /// The read of `what` failed with `code`; it was asked when the connection had been ready `readies` times. A read from
+    /// before the newest ready failed with the old connection: the next draw asks again, as [`sync`] does for the others.
+    fn read_failed(
+        &mut self,
+        what: &'static str,
+        community: CommunityId,
+        code: String,
+        readies: u64,
+    ) {
+        if self.readies == readies {
+            self.failed.insert((what, community), code);
+        } else {
+            self.forget_read(what, community);
+        }
+    }
+
+    /// The next draw reads `what` again, whatever came of the last read.
+    fn forget_read(&mut self, what: &'static str, community: CommunityId) {
+        self.failed.remove(&(what, community));
+        self.asked.remove(&(what, community));
+        if what == "people"
+            && let Some(read) = self.people_reads.get_mut(&community)
+        {
+            read.tries = 0;
+        }
+    }
+
+    /// Nothing of a community's people is waited for or asked again.
+    fn stop_people(&mut self) {
+        self.people_reads.clear();
+        self.asked.retain(|(what, _)| *what != "people");
+        self.failed.retain(|(what, _), _| *what != "people");
+    }
+
+    fn people_under_way(&self, community: CommunityId) -> bool {
+        let read = self.people_reads.get(&community);
+        read.is_some_and(|r| r.under_way)
+    }
 }
 
 /// Tests (feature `test-hooks`): how many member menus of window `w` hold where they opened (one while a menu is open,
@@ -348,12 +629,19 @@ pub fn menu_openers_for_tests(w: WindowId, cx: &mut App) -> usize {
     ui(w, cx).menu_opened.len()
 }
 
-/// Tests (feature `test-hooks`): the ban-list read of `community` in window `w` failed with `code`.
+/// Tests (feature `test-hooks`): the read of `what` ("people", "self", "bans") of `community` in window `w` failed with
+/// `code`.
 #[cfg(feature = "test-hooks")]
-pub fn fail_bans_for_tests(w: WindowId, community: CommunityId, code: &str, cx: &mut App) {
+pub fn fail_read_for_tests(
+    w: WindowId,
+    what: &'static str,
+    community: CommunityId,
+    code: &str,
+    cx: &mut App,
+) {
     let u = ui(w, cx);
-    u.asked.insert(("bans", community));
-    read_failed(u, "bans", community, code.to_owned());
+    u.asked.insert((what, community));
+    u.read_failed(what, community, code.to_owned(), u.readies);
     cx.refresh_windows();
 }
 
@@ -437,17 +725,19 @@ fn groups(
         }
         None => members,
     };
-    let presence = state.people.presence.get(&community);
+    let presence = state.presence_in(community);
     let roles = state.roles.roles_of(community);
     let owner = state.communities.iter().find(|c| c.id == community)?.owner;
     let me = state.account.user_id;
+    // While nobody's is known the list says that it is loading; of one person nothing is said.
+    let there = |id| shown_presence(state, community, id);
     let status = |id: UserId| -> SharedString {
         let m = members.iter().find(|m| m.user_id == id);
         let custom = m
             .filter(|_| Some(id) != me)
             .map_or("", |m| m.status_msg.as_str());
         if custom.is_empty() {
-            presence_word(shown_presence(state, community, id)).into()
+            there(id).map_or_else(SharedString::default, |p| presence_word(p).into())
         } else {
             custom.to_owned().into()
         }
@@ -462,6 +752,7 @@ fn groups(
                             Kind::Online => "online",
                             Kind::Bots => "bots",
                             Kind::Offline => "offline",
+                            Kind::Unknown => "unknown",
                             Kind::Role => "role",
                         }
                         .into()
@@ -473,9 +764,13 @@ fn groups(
                     Kind::Online => GroupKind::Online,
                     Kind::Bots => GroupKind::Bots,
                     Kind::Offline => GroupKind::Offline,
+                    Kind::Unknown => GroupKind::Unknown,
                 },
                 title: g.role.as_ref().map_or_else(
                     || {
+                        if g.kind == Kind::Unknown {
+                            return SharedString::default();
+                        }
                         t(match g.kind {
                             Kind::Offline => "layout.members.offline",
                             Kind::Bots => "layout.members.bots",
@@ -500,7 +795,7 @@ fn groups(
                             is_bot,
                             status: status(row.user_id),
                             color: row.color,
-                            presence: presence_of(shown_presence(state, community, row.user_id)),
+                            presence: there(row.user_id).map(presence_of),
                             picture: picture_of(row.user_id, is_bot),
                         }
                     })
@@ -514,7 +809,6 @@ fn groups(
 /// `channel_list::row_probe` does).
 #[cfg(feature = "automation")]
 fn probe_id(id: &str) -> &'static str {
-    use std::collections::HashMap;
     use std::sync::Mutex;
     // App-wide by design (final review sweep): interned automation ids (element names, never a client handle).
     static IDS: Mutex<Option<HashMap<String, &'static str>>> = Mutex::new(None);
@@ -556,12 +850,16 @@ fn list_with_overlays(
     let groups = groups(&state, community, channel, &mut |u, bot| {
         crate::screens::avatars::person_picture(w, u, bot, FetchPriority::Visible, cx)
     });
-    let loading = groups.is_none() || !state.people.presence.contains_key(&community);
+    let loading = groups.is_none() || state.presence_in(community).is_none();
+    let failed = (loading && people_failed(w, &state, community, cx))
+        .then(|| members_not_loaded("members-list-error", w, community).stacked())
+        .map(IntoElement::into_any_element);
     let open_id = ui(w, cx).card.map(|(u, _)| SharedString::from(u.hex()));
     let open_row = ui(w, cx).open_row.clone();
     let opening = ctx.clone();
     let mut list = MemberList::new("members-list", groups.unwrap_or_default())
         .loading(loading, t("members.loading"))
+        .instead(failed)
         .empty_label(t("members.empty"))
         .bot_label(t("layout.profile.bot"))
         .open_id(open_id)
@@ -1178,10 +1476,10 @@ pub fn profile_card(
         dilla_client::features::members::holds_mute_over(state, community, user),
     );
     let presence = shown_presence(state, community, user);
-    let sub = if card.status.is_empty() {
-        format!("@{} · {}", card.username, presence_word(presence))
-    } else {
-        format!("@{} · {}", card.username, card.status)
+    let sub = match presence {
+        _ if !card.status.is_empty() => format!("@{} · {}", card.username, card.status),
+        Some(p) => format!("@{} · {}", card.username, presence_word(p)),
+        None => format!("@{}", card.username),
     };
     let actions: Vec<CardAction> = card
         .actions
@@ -2028,15 +2326,8 @@ pub(crate) fn moderation_log_section(
             ],
         );
         root = root.child(div().flex().flex_col().child(note(meta)).child(note(
-            crate::screens::messages::mentions::hide_spoilers_plain(
-                &row.excerpt,
-                // Cut to 120 characters, then to 512 bytes at a character boundary.
-                dilla_client::features::notify::was_cut(
-                    &row.excerpt,
-                    dilla_client::features::notify::CORE_EXCERPT_CHARS,
-                ) || row.excerpt.len()
-                    >= dilla_client::features::moderation::REMOVAL_EXCERPT_MAX_BYTES - 3,
-            ),
+            // A Bot up to 0.6.0 may hold one an older app sent, cut from the message as it was written.
+            crate::screens::messages::mentions::hide_after_mark(&row.excerpt),
         )));
     }
     if let Some(cursor) = log.more() {
@@ -2711,28 +3002,327 @@ mod tests {
         }
     }
 
-    /// BansSection.tsx `loadError`: a failed ban-list read keeps its `asked` entry (no read on every draw) and records its
-    /// code; the retry clears both. Any other section's failed read is simply asked again.
+    /// BansSection.tsx `loadError`: a failed read keeps its `asked` entry, so no draw asks again, and records its code; the
+    /// retry clears both.
     #[test]
-    fn a_failed_ban_read_waits_for_the_retry() {
+    fn a_failed_read_waits_for_the_retry() {
         let c = CommunityId([7; 16]);
-        let mut u = MembersUi::default();
-        u.asked.insert(("bans", c));
-        u.asked.insert(("people", c));
-        assert!(read_failed(&mut u, "bans", c, "E_FORBIDDEN".to_owned()));
-        assert!(
-            u.asked.contains(&("bans", c)),
-            "the read is not asked again"
-        );
-        assert_eq!(
-            u.bans_error.get(&c).map(String::as_str),
-            Some("E_FORBIDDEN")
-        );
-        assert!(!read_failed(&mut u, "people", c, "E_NET".to_owned()));
-        assert!(!u.asked.contains(&("people", c)), "read on the next draw");
-        assert_eq!(u.bans_error.len(), 1, "only the ban read records a failure");
-        retry_bans(&mut u, c);
-        assert!(u.bans_error.is_empty() && !u.asked.contains(&("bans", c)));
+        for what in ["people", "self", "bans"] {
+            let mut u = MembersUi::default();
+            assert!(u.asked.insert((what, c)), "the first draw asks");
+            u.read_failed(what, c, "E_FORBIDDEN".to_owned(), 0);
+            for _ in 0..3 {
+                assert!(!u.asked.insert((what, c)), "{what}: a draw asks nothing");
+            }
+            assert_eq!(u.failed.get(&(what, c)).unwrap(), "E_FORBIDDEN");
+            u.forget_read(what, c);
+            assert!(u.failed.is_empty());
+            assert!(u.asked.insert((what, c)), "{what}: the retry asks again");
+        }
+    }
+
+    /// The reads of a window whose slot context [`sync`] gets, failed: which are to be asked again.
+    fn asks_again(cx: &mut gpui::VisualTestContext, c: CommunityId) -> Vec<&'static str> {
+        cx.update(|window, cx| {
+            let u = ui(window.window_handle().window_id(), cx);
+            let all = ["people", "self", "bans"].into_iter();
+            all.filter(|what| !u.asked.contains(&(*what, c)) && !u.failed.contains_key(&(*what, c)))
+                .collect()
+        })
+    }
+
+    fn sync_state(cx: &mut gpui::VisualTestContext, state: &AppState) {
+        let ctx = SlotCx {
+            state: std::sync::Arc::new(state.clone()),
+            ..SlotCx::default()
+        };
+        cx.update(|window, cx| sync(window.window_handle().window_id(), &ctx, cx));
+    }
+
+    fn fail_all(cx: &mut gpui::VisualTestContext, c: CommunityId, asked_at: u64) {
+        cx.update(|window, cx| {
+            let u = ui(window.window_handle().window_id(), cx);
+            for what in ["people", "self", "bans"] {
+                u.asked.insert((what, c));
+                u.read_failed(what, c, "E_NETWORK".to_owned(), asked_at);
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn a_new_ready_forgets_failed_reads(cx: &mut gpui::TestAppContext) {
+        let c = CommunityId([7; 16]);
+        let cx = cx.add_empty_window();
+        let mut state = AppState::default();
+        state.connection.readies = 1;
+        sync_state(cx, &state);
+        fail_all(cx, c, 1);
+        sync_state(cx, &state);
+        assert!(asks_again(cx, c).is_empty(), "the same connection");
+        state.connection.readies = 2;
+        sync_state(cx, &state);
+        assert_eq!(asks_again(cx, c), ["people", "self", "bans"]);
+        // One asked on the old connection whose failure comes after the new ready.
+        fail_all(cx, c, 1);
+        assert_eq!(asks_again(cx, c), ["people", "self", "bans"]);
+    }
+
+    /// Who came and went while the connection was gone was told to nobody: a read that went well is asked again too.
+    #[gpui::test]
+    fn a_new_ready_reads_the_people_again(cx: &mut gpui::TestAppContext) {
+        let c = CommunityId([7; 16]);
+        let cx = cx.add_empty_window();
+        let mut state = AppState::default();
+        state.connection.readies = 1;
+        sync_state(cx, &state);
+        cx.update(|window, cx| {
+            let u = ui(window.window_handle().window_id(), cx);
+            u.asked.extend([("people", c), ("bans", c)]);
+        });
+        sync_state(cx, &state);
+        assert_eq!(asks_again(cx, c), ["self"], "the same connection");
+        state.connection.readies = 2;
+        sync_state(cx, &state);
+        assert_eq!(asks_again(cx, c), ["people", "self"]);
+    }
+
+    /// Left and joined again between two draws: the client let the presence go, and only that says so here.
+    #[gpui::test]
+    fn a_presence_that_is_gone_is_read_again_once(cx: &mut gpui::TestAppContext) {
+        let c = CommunityId([7; 16]);
+        let cx = cx.add_empty_window();
+        let mut state = AppState::default();
+        state.communities.push(dilla_client::state::Community {
+            id: c,
+            name: String::new(),
+            owner: UserId([1; 16]),
+            policy_version: 0,
+        });
+        let ask = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                let u = ui(window.window_handle().window_id(), cx);
+                u.asked.insert(("people", c));
+            });
+        };
+        let again = |cx: &mut gpui::VisualTestContext| asks_again(cx, c).contains(&"people");
+        sync_state(cx, &state);
+        ask(cx);
+        sync_state(cx, &state);
+        assert!(!again(cx), "not there yet");
+        state.people.presence.insert(c, Default::default());
+        sync_state(cx, &state);
+        assert!(!again(cx), "there");
+        state.people.presence.clear();
+        sync_state(cx, &state);
+        assert!(again(cx), "gone");
+        ask(cx);
+        sync_state(cx, &state);
+        assert!(!again(cx), "once");
+    }
+
+    /// A read that fails is asked again by a timer, never by a draw.
+    #[gpui::test]
+    fn a_failed_read_waits_before_the_next(cx: &mut gpui::TestAppContext) {
+        use std::time::Duration;
+        let c = CommunityId([7; 16]);
+        let w = WindowId::from(1u64);
+        cx.update(|cx| cx.set_global(FailingReads::default()));
+        let asked = |cx: &mut gpui::TestAppContext| {
+            // As many draws as may be.
+            for _ in 0..100 {
+                cx.update(|cx| ensure_loaded(w, "people", c, None, cx));
+            }
+            cx.run_until_parked();
+            cx.update(|cx| cx.global::<FailingReads>().0)
+        };
+        let mut n = 1;
+        assert_eq!(asked(cx), n);
+        for wait in [5u64, 10, 20, 40, 60, 60] {
+            cx.executor()
+                .advance_clock(Duration::from_millis(wait * 1000 - 30));
+            assert_eq!(asked(cx), n, "before {wait} s");
+            cx.executor().advance_clock(Duration::from_millis(30));
+            n += 1;
+            assert_eq!(asked(cx), n, "after {wait} s");
+        }
+        // "Try again" asks at once, and the timer it overtook does not ask too.
+        // A second press while that read is under way asks nothing.
+        cx.update(|cx| {
+            retry_people(w, c, cx);
+            assert!(ui(w, cx).people_under_way(c));
+            retry_people(w, c, cx);
+        });
+        n += 1;
+        assert_eq!(asked(cx), n);
+        cx.update(|cx| assert!(!ui(w, cx).people_under_way(c)));
+        cx.executor().advance_clock(Duration::from_secs(59));
+        assert_eq!(asked(cx), n);
+        cx.update(|cx| assert!(failure(w, "people", c, cx).is_some()));
+        // A new connection and a change of the server ask at once, and the waits start from the first again. The long
+        // wait from before runs out meanwhile and asks nothing.
+        for (readies, owner) in [(0u64, 1u8), (1, 1), (1, 2)] {
+            let mut state = AppState::default();
+            state.connection.readies = readies;
+            state
+                .communities
+                .push(dilla_client::state::channels::Community {
+                    id: c,
+                    owner: UserId([owner; 16]),
+                    name: String::new(),
+                    policy_version: 0,
+                });
+            let ctx = SlotCx {
+                state: std::sync::Arc::new(state),
+                ..SlotCx::default()
+            };
+            cx.update(|cx| sync(w, &ctx, cx));
+            if (readies, owner) == (0, 1) {
+                assert_eq!(asked(cx), n, "nothing changed");
+                continue;
+            }
+            n += 1;
+            assert_eq!(asked(cx), n);
+            cx.executor().advance_clock(Duration::from_millis(4970));
+            assert_eq!(asked(cx), n);
+            cx.executor().advance_clock(Duration::from_millis(30));
+            n += 1;
+            assert_eq!(asked(cx), n);
+        }
+        // A server that was left is not asked for any more.
+        let ctx = SlotCx::default();
+        cx.update(|cx| sync(w, &ctx, cx));
+        cx.executor().advance_clock(Duration::from_secs(120));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert_eq!(cx.global::<FailingReads>().0, n);
+            assert!(failure(w, "people", c, cx).is_none());
+        });
+    }
+
+    /// The second read succeeds: the failure is over, and nothing is asked again. Let go of, or with
+    /// the server left, the window waits for nothing.
+    #[gpui::test]
+    fn a_read_that_succeeds_ends_the_asking(cx: &mut gpui::TestAppContext) {
+        use std::time::Duration;
+        let c = CommunityId([7; 16]);
+        let w = WindowId::from(1u64);
+        let asked = |cx: &mut gpui::TestAppContext| {
+            cx.run_until_parked();
+            cx.update(|cx| cx.global::<FailingReads>().0)
+        };
+        cx.update(|cx| {
+            cx.set_global(FailingReads::default());
+            ensure_loaded(w, "people", c, None, cx);
+        });
+        assert_eq!(asked(cx), 1);
+        cx.executor().advance_clock(Duration::from_secs(5));
+        assert_eq!(asked(cx), 2);
+        cx.update(|cx| {
+            assert!(failure(w, "people", c, cx).is_some());
+            read(w, "people", c, Box::pin(async { Ok(()) }), cx);
+        });
+        cx.run_until_parked();
+        cx.update(|cx| assert!(failure(w, "people", c, cx).is_none()));
+        cx.executor().advance_clock(Duration::from_secs(120));
+        assert_eq!(asked(cx), 2);
+        cx.update(|cx| {
+            // Pressed and drawn twice, while the read is under way: one read.
+            for _ in 0..2 {
+                retry(w, "people", c, cx);
+                ensure_loaded(w, "people", c, None, cx);
+            }
+        });
+        assert_eq!(asked(cx), 3);
+        cx.update(|cx| ui(w, cx).stop_people());
+        cx.executor().advance_clock(Duration::from_secs(120));
+        assert_eq!(asked(cx), 3);
+        // A server that is left while its read fails is not asked for any more, on the same connection.
+        let mut state = AppState::default();
+        state.communities.push(dilla_client::state::Community {
+            id: c,
+            name: String::new(),
+            owner: UserId([1; 16]),
+            policy_version: 0,
+        });
+        let of = |state: AppState| SlotCx {
+            state: std::sync::Arc::new(state),
+            ..SlotCx::default()
+        };
+        cx.update(|cx| {
+            sync(w, &of(state), cx);
+            ensure_loaded(w, "people", c, None, cx);
+        });
+        assert_eq!(asked(cx), 4);
+        cx.update(|cx| {
+            sync(w, &of(AppState::default()), cx);
+            assert!(failure(w, "people", c, cx).is_none());
+        });
+        cx.executor().advance_clock(Duration::from_secs(120));
+        assert_eq!(asked(cx), 4);
+    }
+
+    /// Somebody who has just joined, whom the read has not named yet: at the end, under no heading, without a mark and
+    /// without a word, and not among the offline.
+    #[test]
+    fn who_is_not_known_is_not_called_offline() {
+        let c = CommunityId([7; 16]);
+        let (new, off) = (UserId([8; 16]), UserId([9; 16]));
+        let mut state = AppState::default();
+        state.communities.push(dilla_client::state::Community {
+            id: c,
+            name: String::new(),
+            owner: ada().user_id,
+            policy_version: 0,
+        });
+        let named = |user_id| Member { user_id, ..ada() };
+        let all = vec![named(new), ada(), named(off)];
+        state.members.insert(c, all);
+        let there = [(ada().user_id, Wire::Online), (off, Wire::Offline)];
+        state.people.presence.insert(c, there.into());
+        let shown = |state: &AppState| -> Vec<_> {
+            let all = groups(state, c, None, &mut |_, _| None).unwrap();
+            all.into_iter()
+                .filter(|g| !g.members.is_empty())
+                .map(|g| {
+                    let m = &g.members[0];
+                    let said = (m.presence, m.status.to_string());
+                    (g.kind, g.title.to_string(), g.members.len(), said)
+                })
+                .collect()
+        };
+        let before = shown(&state);
+        let kinds: Vec<_> = before.iter().map(|g| (g.0, g.2)).collect();
+        let (online, offline) = ((GroupKind::Online, 1), (GroupKind::Offline, 1));
+        assert_eq!(kinds, [online, offline, (GroupKind::Unknown, 1)]);
+        assert_eq!(before[2].1, "");
+        assert_eq!(before[2].3, (None, String::new()));
+        let there = state.people.presence.get_mut(&c).unwrap();
+        there.insert(new, Wire::Offline);
+        let kinds: Vec<_> = shown(&state).iter().map(|g| (g.0, g.2)).collect();
+        assert_eq!(kinds, [online, (GroupKind::Offline, 2)]);
+    }
+
+    #[gpui::test]
+    fn a_role_change_forgets_a_failed_read(cx: &mut gpui::TestAppContext) {
+        let c = CommunityId([7; 16]);
+        let cx = cx.add_empty_window();
+        let mut state = AppState::default();
+        state.communities.push(dilla_client::state::Community {
+            id: c,
+            name: "crew".into(),
+            owner: ada().user_id,
+            policy_version: 0,
+        });
+        state.members.insert(c, vec![ada()]);
+        sync_state(cx, &state);
+        fail_all(cx, c, 0);
+        sync_state(cx, &state);
+        assert!(asks_again(cx, c).is_empty());
+        let mut changed = ada();
+        changed.role_ids = vec![[3; 16]];
+        state.members.insert(c, vec![changed]);
+        sync_state(cx, &state);
+        assert_eq!(asks_again(cx, c), ["people"]);
     }
 
     /// The Bans section drawn in a window: `community`'s state, in a column `width` wide.
@@ -2825,7 +3415,7 @@ mod tests {
         vcx.update(|_, cx| {
             let u = ui(w, cx);
             u.asked.insert(("bans", c));
-            read_failed(u, "bans", c, "E_FORBIDDEN".to_owned());
+            u.read_failed("bans", c, "E_FORBIDDEN".to_owned(), 0);
         });
         vcx.update(|window, _| window.refresh());
         vcx.run_until_parked();
@@ -2847,7 +3437,7 @@ mod tests {
         vcx.run_until_parked();
         vcx.update(|_, cx| {
             let u = ui(w, cx);
-            assert!(u.bans_error.is_empty(), "the failure is forgotten");
+            assert!(u.failed.is_empty(), "the failure is forgotten");
             assert!(!u.asked.contains(&("bans", c)), "the list is read again");
         });
         vcx.update(|window, _| window.refresh());

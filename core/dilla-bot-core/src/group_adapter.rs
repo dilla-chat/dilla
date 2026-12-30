@@ -73,8 +73,7 @@ pub(crate) fn dispatch(
         15 => proposed_adds(core, bind, payload),
         16 => trust_add(core, bind, payload),
         17 => pending_leaves(core, bind, payload),
-        18 => events_read(core, bind, payload),
-        19 => events_ack(core, bind, payload),
+        // 18 and 19 were a queue of messages for a reader that is gone. The numbers stay taken.
         20 => intent_result(core, bind, payload),
         _ => Err(DispatchError::Invalid),
     }
@@ -523,7 +522,7 @@ fn log_private_core_refusal(kind: &'static str, code: &'static str) {
     {
         return;
     }
-    if kind == "trust_sender_refusal" {
+    if ["trust_sender_refusal", "pending_leaves_skipped"].contains(&kind) {
         eprintln!(
             "dilla_bot_helper {}={}",
             kind,
@@ -586,7 +585,14 @@ fn pending_leaves(
         Ok(())
     })
     .map_err(|_| DispatchError::Invalid)?;
-    let rows = core.pending_leaves().map_err(map_client)?;
+    // A group that does not load is passed over, so that the leaves in the others are judged: nothing is sent into it.
+    let page = core
+        .pending_leaves_page(None, usize::MAX)
+        .map_err(map_client)?;
+    if let Some(code) = page.skipped {
+        log_private_core_refusal("pending_leaves_skipped", code);
+    }
+    let rows = page.leaves;
     let filtered = decode_strict(&rows, |d| {
         let n = d.array_len()?;
         let mut out = Vec::new();
@@ -610,37 +616,6 @@ fn pending_leaves(
         e.array(5).bytes(&g).uint(l).bytes(&u).uint(v).text(&s);
     }
     Ok(Zeroizing::new(body(e.into_vec())))
-}
-fn events_read(
-    core: &mut ClientCore,
-    bind: Binding,
-    payload: &[u8],
-) -> Result<Zeroizing<Vec<u8>>, DispatchError> {
-    let (after, limit) = decode_strict(payload, |d| {
-        d.array(3)?;
-        let _ = d.uint()?;
-        Ok((d.uint()?, d.uint()?))
-    })
-    .map_err(|_| DispatchError::Invalid)?;
-    validate_bot(core, bind)?;
-    Ok(Zeroizing::new(body(
-        core.bot_events_read(after, limit).map_err(map_client)?,
-    )))
-}
-fn events_ack(
-    core: &mut ClientCore,
-    bind: Binding,
-    payload: &[u8],
-) -> Result<Zeroizing<Vec<u8>>, DispatchError> {
-    let through = decode_strict(payload, |d| {
-        d.array(2)?;
-        let _ = d.uint()?;
-        d.uint()
-    })
-    .map_err(|_| DispatchError::Invalid)?;
-    validate_bot(core, bind)?;
-    core.bot_events_ack(through).map_err(map_client)?;
-    Ok(empty())
 }
 fn intent_result(
     core: &ClientCore,
@@ -712,6 +687,31 @@ mod tests {
         core.bot_bootstrap_complete(&USER, "adapter bot", 1_800_000_000)
             .expect("complete bot");
         core
+    }
+
+    /// The numbers of the message queue's two suboperations stay taken and answer as any number the helper never had, with
+    /// the payloads they took. The one after them keeps its number.
+    #[test]
+    fn suboperations_18_and_19_are_unknown() {
+        let mut core = bot();
+        let mut ask = |fields: &[u64], id: Option<[u8; 16]>| {
+            let mut request = Encoder::new();
+            request.array(fields.len() + usize::from(id.is_some()));
+            for field in fields {
+                request.uint(*field);
+            }
+            if let Some(id) = id {
+                request.bytes(&id);
+            }
+            dispatch(&mut core, BINDING, &request.into_vec())
+        };
+        for gone in [&[18, 0, 100][..], &[19, 0], &[21]] {
+            assert!(
+                matches!(ask(gone, None), Err(DispatchError::Invalid)),
+                "{gone:?}"
+            );
+        }
+        assert!(ask(&[20], Some([9; 16])).is_ok());
     }
 
     #[test]

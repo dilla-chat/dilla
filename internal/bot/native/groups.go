@@ -11,10 +11,7 @@ import (
 	"github.com/dilla-chat/dilla/internal/id"
 )
 
-const (
-	maxGroupBody = 32 << 20
-	maxEventBody = 1_047_900
-)
+const maxGroupBody = 32 << 20
 
 type GroupInfo struct {
 	ID                                    id.ID
@@ -101,28 +98,6 @@ type GroupIntentResult struct {
 	State  uint64
 	Result []byte
 }
-type GroupEvent struct {
-	DeliveryID                        uint64
-	Group, Community, Channel         id.ID
-	SourceSequence, Epoch, ReceivedAt uint64
-	SenderUser, SenderDevice          id.ID
-	SenderKind, SenderTier            uint64
-	SenderLeaf                        uint32
-	Message                           id.ID
-	EnvelopeType                      uint64
-	Body                              *string
-	ReplyTo, Thread                   *id.ID
-}
-type GroupEventPage struct {
-	Events          []GroupEvent
-	Next, HighWater uint64
-}
-
-// String redacts plaintext event bodies from ordinary fmt diagnostics.
-func (GroupEvent) String() string       { return "GroupEvent{body:[redacted]}" }
-func (GroupEvent) GoString() string     { return "native.GroupEvent{body:[redacted]}" }
-func (GroupEventPage) String() string   { return "GroupEventPage{events:[redacted]}" }
-func (GroupEventPage) GoString() string { return "native.GroupEventPage{events:[redacted]}" }
 
 func groupInputBody(b []byte, maximum int) error {
 	if len(b) == 0 || len(b) > maximum || cborx.CheckDeterministic(b) != nil {
@@ -993,141 +968,6 @@ func (c *Client) PendingLeaves(ctx context.Context) ([]GroupPendingLeaf, error) 
 		return nil, e
 	}
 	return resultAs[[]GroupPendingLeaf](v)
-}
-func decodeGroupEvents(b []byte, binding Binding, after uint64) (any, error) {
-	if len(b) > maxEventBody {
-		return nil, errors.New("event page exceeds core limit")
-	}
-	a, e := groupBodyArray(b)
-	if e != nil || len(a) != 3 {
-		return nil, errors.New("event page shape")
-	}
-	rows, ok := a[0].([]any)
-	if !ok || len(rows) > 100 {
-		return nil, errors.New("event rows")
-	}
-	out := GroupEventPage{Events: make([]GroupEvent, 0, len(rows))}
-	last := after
-	for _, x := range rows {
-		r, ok := x.([]any)
-		if !ok || len(r) != 17 {
-			return nil, errors.New("event row shape")
-		}
-		var v GroupEvent
-		if v.DeliveryID, e = groupUint(r[0]); e != nil || v.DeliveryID <= last {
-			return nil, errors.New("event delivery order")
-		}
-		last = v.DeliveryID
-		if v.Group, e = groupID(r[1]); e != nil {
-			return nil, e
-		}
-		if v.Community, e = groupID(r[2]); e != nil || v.Community != binding.Community {
-			return nil, errors.New("event community")
-		}
-		if v.Channel, e = groupID(r[3]); e != nil {
-			return nil, e
-		}
-		if v.SourceSequence, e = groupUint(r[4]); e != nil || v.SourceSequence == 0 {
-			return nil, errors.New("event source sequence")
-		}
-		if v.Epoch, e = groupUint(r[5]); e != nil {
-			return nil, e
-		}
-		if v.ReceivedAt, e = groupUint(r[6]); e != nil {
-			return nil, e
-		}
-		if v.SenderUser, e = groupID(r[7]); e != nil {
-			return nil, e
-		}
-		if v.SenderDevice, e = groupID(r[8]); e != nil {
-			return nil, e
-		}
-		if v.SenderKind, e = groupUint(r[9]); e != nil || v.SenderKind > 1 {
-			return nil, errors.New("event sender kind")
-		}
-		if v.SenderTier, e = groupUint(r[10]); e != nil || v.SenderTier > 1 {
-			return nil, errors.New("event sender tier")
-		}
-		leaf, e := groupUint(r[11])
-		if e != nil || leaf > math.MaxUint32 {
-			return nil, errors.New("event sender leaf")
-		}
-		v.SenderLeaf = uint32(leaf)
-		if v.Message, e = groupID(r[12]); e != nil {
-			return nil, e
-		}
-		if v.EnvelopeType, e = groupUint(r[13]); e != nil || v.EnvelopeType > 6 {
-			return nil, errors.New("event envelope type")
-		}
-		if r[14] != nil {
-			// protocol/04 § Envelope limits: 16 000 bytes from a Bot, 4 000 from anyone else.
-			limit := 4000
-			if v.SenderKind == 1 {
-				limit = 16000
-			}
-			s, ok := r[14].(string)
-			if !ok || !utf8.ValidString(s) || len(s) > limit {
-				return nil, errors.New("event body")
-			}
-			v.Body = &s
-		}
-		if v.ReplyTo, e = nullableGroupID(r[15]); e != nil {
-			return nil, e
-		}
-		if v.Thread, e = nullableGroupID(r[16]); e != nil {
-			return nil, e
-		}
-		out.Events = append(out.Events, v)
-	}
-	if out.Next, e = groupUint(a[1]); e != nil {
-		return nil, e
-	}
-	if out.HighWater, e = groupUint(a[2]); e != nil || out.Next < after {
-		return nil, errors.New("event cursors")
-	}
-	// The core reports a high water never below its durable ack (dilla-core bot_events.rs event_high_water), so
-	// next <= high_water is an invariant here, and the cross-language vectors in protocol/vectors/bot.json pin it.
-	if out.Next > out.HighWater {
-		return nil, errEventCursorAboveHighWater
-	}
-	if len(out.Events) > 0 && out.Next < last {
-		return nil, errors.New("event cursor behind page")
-	}
-	return out, nil
-}
-
-var errEventCursorAboveHighWater = errors.New("event cursors: next above high water")
-
-// ReadGroupEvents is not a mutation: the core read's only write is the idempotent redaction of rows that fail their
-// rechecks, so a page Go refuses leaves no unknown outcome. That poll fails with a fixed detail token
-// (DecodeDetail) and the helper stays up; before v0.1.0-bot2.3 every refused page closed it.
-func (c *Client) ReadGroupEvents(ctx context.Context, after, limit uint64) (GroupEventPage, error) {
-	if after > math.MaxInt64 || limit < 1 || limit > 100 {
-		return GroupEventPage{}, errors.New("invalid event page request")
-	}
-	decode := groupWrapped(func(b []byte) (any, error) { return decodeGroupEvents(b, c.binding, after) })
-	v, e := c.groupCall(ctx, []any{uint64(18), after, limit}, false, func(a []any) (any, error) {
-		v, e := decode(a)
-		if e != nil {
-			detail := EventsPageInvalid
-			if errors.Is(e, errEventCursorAboveHighWater) {
-				detail = EventsCursorAboveHighWater
-			}
-			return nil, NewDetailError(detail, e)
-		}
-		return v, nil
-	})
-	if e != nil {
-		return GroupEventPage{}, e
-	}
-	return resultAs[GroupEventPage](v)
-}
-func (c *Client) AcknowledgeGroupEvents(ctx context.Context, through uint64) error {
-	if through > math.MaxInt64 {
-		return errors.New("invalid event acknowledgement")
-	}
-	_, e := c.groupCall(ctx, []any{uint64(19), through}, true, voidResult)
-	return e
 }
 func (c *Client) GroupIntentResult(ctx context.Context, operation id.ID) (*GroupIntentResult, error) {
 	if operation.IsZero() {

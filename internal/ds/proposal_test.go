@@ -574,7 +574,7 @@ func TestProposeAddRefusesADeviceAbsentFromItsUsersSignedDeviceList(t *testing.T
 	if err != nil {
 		t.Fatalf("GetDevice: %v", err)
 	}
-	blob := signedDeviceList(t, testSSK(0x6b), dev.UserID, []listEntry{
+	blob := signedDeviceList(t, fixtureSSK(laptop), dev.UserID, []listEntry{
 		{DeviceID: laptop[:], DSKPub: dev.DSKPub, AddedAt: 2},
 	})
 	if err := h.repo.PutDeviceList(ctx, store.DeviceListRow{
@@ -598,8 +598,7 @@ func TestProposeAddRefusesADeviceAbsentFromItsUsersSignedDeviceList(t *testing.T
 func (h *dsHarness) registeredDeviceFor(t *testing.T, kp keyPackageSetEntry, user id.ID, dsk []byte) {
 	t.Helper()
 	now := h.clk.Now().Unix()
-	ssk := testSSK(0x6b)
-	h.userWithSSK(t, user, ssk)
+	ssk := h.fixtureUser(t, user, kp.device)
 	if err := h.repo.CreateDevice(context.Background(), store.DeviceRow{
 		ID: kp.device, UserID: user, DSKPub: dsk,
 		Tier: 0, SignerTier: 0, CredentialBlob: []byte{0xf6}, LastSeen: now, Created: now,
@@ -628,7 +627,7 @@ func (h *dsHarness) putDirectoryPackage(t *testing.T, device id.ID, blob []byte,
 // The follow-up to hardening C: the instance's own Add takes a package from the directory, and a
 // package that is not bound to its device — one stored before the binding existed — is skipped
 // before it is spent and deleted, and the device's next package is proposed. The device here is
-// honest; the package served first (it expires first) was built by another device of another user
+// honest; the package served first (it expires last) was built by another device of another user
 // under another key.
 func TestProposeAddSkipsAndDeletesADirectoryPackageNotBoundToItsDevice(t *testing.T) {
 	h := newDSHarness(t)
@@ -637,8 +636,8 @@ func TestProposeAddSkipsAndDeletesADirectoryPackageNotBoundToItsDevice(t *testin
 	honest := h.nextKeyPackageDevice(t)
 	stranger := h.nextKeyPackageDevice(t)
 	h.registeredDeviceFor(t, honest, honest.user, honest.dsk)
-	h.putDirectoryPackage(t, honest.device, stranger.blob, 0, 10*24*time.Hour)
-	h.putDirectoryPackage(t, honest.device, honest.blob, 0, 80*24*time.Hour)
+	h.putDirectoryPackage(t, honest.device, stranger.blob, 0, 80*24*time.Hour)
+	h.putDirectoryPackage(t, honest.device, honest.blob, 0, 10*24*time.Hour)
 
 	if err := h.ds.ProposeAdd(ctx, reg.GroupID, honest.device, id.New()); err != nil {
 		t.Fatalf("ProposeAdd: %v", err)
@@ -774,7 +773,7 @@ func TestProposeAddBatchSkipsAnUnusableKeyPackageAndKeepsGoing(t *testing.T) {
 	// bad is eligible in every respect the drain checks — a live device of an admitted user with
 	// an available KeyPackage — but its KeyPackage does not validate, so the guest refuses the Add.
 	bad := h.eligibleDeviceWithKeyPackage(t)
-	if _, err := h.repo.TakeKeyPackage(ctx, bad, h.clk.Now().Unix()); err != nil {
+	if _, err := h.repo.TakeKeyPackage(ctx, bad, h.clk.Now().Unix(), h.clk.Now().Unix()); err != nil {
 		t.Fatalf("TakeKeyPackage: %v", err)
 	}
 	junk := id.New()
@@ -1000,7 +999,7 @@ func TestAnOutstandingAddForADeviceDroppedFromItsSignedListIsVoided(t *testing.T
 		t.Fatalf("GetDevice: %v", err)
 	}
 	other := id.New()
-	blob := signedDeviceList(t, testSSK(0x6b), bobRow.UserID, []listEntry{
+	blob := signedDeviceList(t, fixtureSSK(bob), bobRow.UserID, []listEntry{
 		{DeviceID: other[:], DSKPub: bytes.Repeat([]byte{9}, 32), AddedAt: 2},
 	})
 	if err := h.repo.PutDeviceList(ctx, store.DeviceListRow{
@@ -1139,8 +1138,7 @@ func (h *dsHarness) deviceWithKeyPackageListed(t *testing.T, listed bool) id.ID 
 	now := h.clk.Now().Unix()
 	kp := h.nextKeyPackageDevice(t)
 	user := kp.user
-	ssk := testSSK(0x6b)
-	h.userWithSSK(t, user, ssk)
+	ssk := h.fixtureUser(t, user, kp.device)
 	device := kp.device
 	dsk := kp.dsk
 	if err := h.repo.CreateDevice(ctx, store.DeviceRow{

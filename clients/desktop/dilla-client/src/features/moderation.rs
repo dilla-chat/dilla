@@ -9,11 +9,10 @@
 //!
 //! A removal's proof is signed and its evidence sealed by the same core and Bot transport the web client uses
 //! (`ClientCore::prepare_manual_removal_evidence`, the core's durable outbox, and the sealed app operation 161): no
-//! crypto of the desktop's own. The reason and the excerpt are plaintext: this module holds them in [`Zeroizing`]
-//! buffers and wipes the copies it reads back from the core. Past `sealed_evidence` the sealed transport copies them
-//! (into its `BotArg`s, `SealedCommand`, `Submit` and the CBOR request); those copies are wiped as they go (`BotArg`'s
-//! drop, `Value::encode_wiped`), not held here. The message's text the excerpt comes from also stays, unwiped, in the
-//! timeline's rows for the session, as the web's does.
+//! crypto of the desktop's own. The evidence is the reason: none of the message's words are taken, kept or sent. The
+//! reason is plaintext: this module holds it in [`Zeroizing`] buffers and wipes the copies it reads back from the core.
+//! Past `sealed_evidence` the sealed transport copies it (into its `BotArg`s, `SealedCommand`, `Submit` and the CBOR
+//! request); those copies are wiped as they go (`BotArg`'s drop, `Value::encode_wiped`), not held here.
 //!
 //! The view offers an action only where `features::members::menu_for` says the caller may take it, but that gate is
 //! advisory: the instance decides each request again. A 403 means the access the view held is stale, so the access
@@ -676,7 +675,6 @@ impl Moderation {
                     &request_id(),
                     1,
                     "test",
-                    "",
                     now,
                     now + PROOF_LIFETIME_S,
                     now,
@@ -711,10 +709,6 @@ impl SessionWarnings {
 
 /// The removal reason's budget in UTF-8 bytes (controller.ts `moderateRemoveMessage`, the dialog's Remove gate).
 pub const REMOVAL_REASON_MAX_BYTES: usize = 1024;
-/// The excerpt's budget in UTF-8 bytes (controller.ts).
-pub const REMOVAL_EXCERPT_MAX_BYTES: usize = 512;
-/// The excerpt the dialog takes from the message: its first 120 characters (Conversation.tsx `excerpt(.., 120)`).
-pub const REMOVAL_EXCERPT_CHARS: usize = 120;
 /// How long a proof lives ([`dilla_core::client::REMOVAL_PROOF_LIFETIME_SECS`]).
 const PROOF_LIFETIME_S: u64 = dilla_core::client::REMOVAL_PROOF_LIFETIME_SECS;
 /// How long after an action the Bot takes its evidence (internal/bot/moderation/evidence_access.go
@@ -865,7 +859,7 @@ impl RemovalOutcome {
 /// How the last removals this session settled ended, by proof id. The core lets a settled row go, and the resume after
 /// a ready often settles an unconfirmed removal before the person presses "Check or retry removal": the dialog's proof
 /// is answered from here then. In memory only, dropped with the client (a sign-out); the dialog does not outlive it
-/// either. Ids and verdicts, never a reason or an excerpt.
+/// either. Ids and verdicts, never a reason.
 #[derive(Default)]
 pub(crate) struct SettledRemovals(Mutex<VecDeque<(RemovalOutcome, Option<LogPlace>)>>);
 
@@ -938,7 +932,6 @@ async fn on_core<T: Send + 'static>(
 
 fn wipe(row: &mut ManualRemovalEvidence) {
     row.reason.zeroize();
-    row.excerpt.zeroize();
     row.signed_body.zeroize();
 }
 
@@ -962,7 +955,7 @@ async fn removal_row(
     .await
 }
 
-/// Drops the accepted removals so old that the Bot no longer takes their evidence, with the reason and the excerpt, as
+/// Drops the accepted removals so old that the Bot no longer takes their evidence, with the reason, as
 /// `retire_stale_manual_warnings` does for warnings. A row does not keep when it was accepted: at most 30 seconds after
 /// it was made.
 async fn retire_stale_removals(inner: &Inner) {
@@ -1069,16 +1062,16 @@ impl From<Evidence> for Filed {
 }
 
 /// controller.ts `sealedEvidence`: the evidence as the sealed app operation 161 (v1 61, revision 0) to the community's
-/// Bot. Accepted only on the Bot's own success; a refusal of the Bot's (1 invalid, 2 forbidden) is rejected; a Bot that
-/// did not take it (offline, no catalog yet) leaves it pending; no answer leaves it unknown. The operations handle is
-/// made for this one request and dropped, so it keeps no copy of the plaintext for a resend.
+/// Bot. Its excerpt is always empty (protocol/10, operation 61): the Bot is told why, never what the message said.
+/// Accepted only on the Bot's own success; a refusal of the Bot's (1 invalid, 2 forbidden) is rejected; a Bot that did
+/// not take it (offline, no catalog yet) leaves it pending; no answer leaves it unknown. The operations handle is made
+/// for this one request and dropped, so it keeps no copy of the plaintext for a resend.
 async fn sealed_evidence(
     inner: &Arc<Inner>,
     community: CommunityId,
     request_id: [u8; 16],
     action: [u8; 16],
     reason: &str,
-    excerpt: &str,
 ) -> Filed {
     let ops = BotOperations::new(community, default_transport(inner));
     let answer = ops
@@ -1088,7 +1081,7 @@ async fn sealed_evidence(
             args: vec![
                 BotArg::Text(hex(&action)),
                 BotArg::Text(reason.to_owned()),
-                BotArg::Text(excerpt.to_owned()),
+                BotArg::Text(String::new()),
             ],
             revision: Some(0),
             request_id: Some(request_id),
@@ -1118,13 +1111,12 @@ async fn upload_evidence(
     community: CommunityId,
     case: Case,
     reason: &str,
-    excerpt: &str,
 ) -> Filed {
     let reserved = on_core(inner, move |c| case.reserve(c).map_err(core_err)).await;
     let Ok((request, _expires)) = reserved else {
         return Evidence::Unknown.into();
     };
-    let filed = sealed_evidence(inner, community, request, case.action(), reason, excerpt).await;
+    let filed = sealed_evidence(inner, community, request, case.action(), reason).await;
     if filed.evidence == Evidence::Accepted {
         evidence_stored(inner, case, request).await;
     }
@@ -1180,7 +1172,7 @@ async fn file_warning(
     let takes = || sealed.view(community).is_some_and(|b| b.takes_cases());
     let read = read || takes() || sealed.refresh(community).await.is_ok();
     let filed = if takes() {
-        upload_evidence(inner, community, case, reason, "").await
+        upload_evidence(inner, community, case, reason).await
     } else if read {
         Evidence::NoBot.into()
     } else {
@@ -1360,9 +1352,9 @@ fn refused_here(why: Refusal) -> RemovalOutcome {
 
 impl Moderation {
     /// controller.ts `moderateRemoveMessage`: removes another person's message `msg` (stored at `seq`) of the community
-    /// channel `channel` for everyone, with `reason` and the message's `excerpt` as its evidence.
+    /// channel `channel` for everyone, with `reason` as its evidence.
     ///
-    /// Checked first, as the worker checks: the bounds of the reason and excerpt, the channel's active community text
+    /// Checked first, as the worker checks: the bounds of the reason, the channel's active community text
     /// group, the stored row (still readable, still `msg`), and the reader's `manage_messages` in this channel through
     /// the one resolver (rights not read yet are E_NOT_READY). A message that is gone and a missing right are answered
     /// as the instance's refusal is, with nothing sent. Before those: a removal of this message already waiting in the
@@ -1376,21 +1368,16 @@ impl Moderation {
         msg: MessageId,
         seq: u64,
         reason: &str,
-        excerpt: &str,
     ) -> Result<RemovalOutcome, ApiError> {
         let reason = Zeroizing::new(reason.to_owned());
-        let excerpt = Zeroizing::new(excerpt.to_owned());
         if seq == 0 {
             return Err(refusal("E_BAD_INPUT", "invalid target sequence"));
         }
-        if reason.is_empty()
-            || reason.len() > REMOVAL_REASON_MAX_BYTES
-            || reason.trim().is_empty()
-            || excerpt.len() > REMOVAL_EXCERPT_MAX_BYTES
+        if reason.is_empty() || reason.len() > REMOVAL_REASON_MAX_BYTES || reason.trim().is_empty()
         {
             return Err(refusal(
                 "E_BAD_INPUT",
-                "moderation reason or excerpt is outside its allowed bounds",
+                "moderation reason is outside its allowed bounds",
             ));
         }
         let snapshot = self.inner.snapshot();
@@ -1443,7 +1430,7 @@ impl Moderation {
         }
         let (proof, evidence_request) = (request_id(), request_id());
         let sign = async |now: u64| {
-            let (reason, excerpt) = (reason.clone(), excerpt.clone());
+            let reason = reason.clone();
             on_core(&self.inner, move |c| {
                 c.prepare_manual_removal_evidence(
                     &proof,
@@ -1454,7 +1441,6 @@ impl Moderation {
                     &msg.0,
                     seq,
                     &reason,
-                    &excerpt,
                     now,
                     now + PROOF_LIFETIME_S,
                     now,
@@ -1495,7 +1481,7 @@ impl Moderation {
             ));
         }
         let case = Case::Removal(proof);
-        let filed = upload_evidence(&self.inner, community, case, &reason, &excerpt).await;
+        let filed = upload_evidence(&self.inner, community, case, &reason).await;
         Ok(RemovalOutcome::new(
             Removal::Accepted,
             proof,
@@ -1585,13 +1571,10 @@ impl Moderation {
         }
         let community = CommunityId(row.community_id);
         let evidence_request = row.evidence_request_id;
-        let (reason, excerpt) = (
-            Zeroizing::new(std::mem::take(&mut row.reason)),
-            Zeroizing::new(std::mem::take(&mut row.excerpt)),
-        );
+        let reason = Zeroizing::new(std::mem::take(&mut row.reason));
         wipe(&mut row);
         let case = Case::Removal(proof);
-        let filed = upload_evidence(&self.inner, community, case, &reason, &excerpt).await;
+        let filed = upload_evidence(&self.inner, community, case, &reason).await;
         Ok(RemovalOutcome::new(
             Removal::Accepted,
             proof,
@@ -1602,15 +1585,14 @@ impl Moderation {
 
     /// manual-removal.ts `sendManualRemovalEvidence`: the dialog's "Retry evidence" for an accepted removal. A fresh
     /// request id (an earlier reservation's expiry is fixed); the Bot keys the evidence by the proof's id and takes the
-    /// same reason and excerpt again, so a late duplicate is safe. It refuses the same proof with others, so what the
-    /// core holds for the proof is what is sent: `reason` and `excerpt` are for one it holds no more. Answers the
+    /// same reason again, so a late duplicate is safe. It refuses the same proof with another, so what the core holds for
+    /// the proof is what is sent: `reason` is for one it holds no more. Answers the
     /// request id and the outcome.
     pub async fn send_removal_evidence(
         &self,
         community: CommunityId,
         proof: [u8; 16],
         reason: &str,
-        excerpt: &str,
     ) -> ([u8; 16], Evidence) {
         // The resume after a ready may have filed it while the dialog still said pending. The core's row is gone then,
         // and the dialog's own reason could be another than the filed one, which the Bot refuses for good.
@@ -1624,22 +1606,15 @@ impl Moderation {
         }
         let request = crate::features::bot_admin::new_request_id();
         let held = removal_row(&self.inner, move |r| r.proof_request_id == proof).await;
-        let (reason, excerpt) = match held {
+        let reason = match held {
             Ok(Some(mut row)) => {
-                let filed = (
-                    Zeroizing::new(std::mem::take(&mut row.reason)),
-                    Zeroizing::new(std::mem::take(&mut row.excerpt)),
-                );
+                let filed = Zeroizing::new(std::mem::take(&mut row.reason));
                 wipe(&mut row);
                 filed
             }
-            _ => (
-                Zeroizing::new(reason.to_owned()),
-                Zeroizing::new(excerpt.to_owned()),
-            ),
+            _ => Zeroizing::new(reason.to_owned()),
         };
-        let filed =
-            sealed_evidence(&self.inner, community, request, proof, &reason, &excerpt).await;
+        let filed = sealed_evidence(&self.inner, community, request, proof, &reason).await;
         if filed.evidence == Evidence::Accepted {
             evidence_stored(&self.inner, Case::Removal(proof), request).await;
         }
@@ -1704,15 +1679,12 @@ pub(crate) async fn resume_removal_evidence(inner: Arc<Inner>) {
             wipe(&mut row);
             continue;
         }
-        let (reason, excerpt) = (
-            Zeroizing::new(std::mem::take(&mut row.reason)),
-            Zeroizing::new(std::mem::take(&mut row.excerpt)),
-        );
+        let reason = Zeroizing::new(std::mem::take(&mut row.reason));
         wipe(&mut row);
         let community = CommunityId(community);
         catalog_once(&inner, &mut catalogs, community).await;
         let case = Case::Removal(proof);
-        let _ = upload_evidence(&inner, community, case, &reason, &excerpt).await;
+        let _ = upload_evidence(&inner, community, case, &reason).await;
     }
 }
 
@@ -1884,7 +1856,7 @@ mod removal_refusal_tests {
         let moderation = Moderation::of(&inner);
         let removing = tokio::spawn(async move {
             moderation
-                .remove_message(ChannelId(SEED_CHANNEL), MessageId(root), 1, "spam", "")
+                .remove_message(ChannelId(SEED_CHANNEL), MessageId(root), 1, "spam")
                 .await
         });
         script.request(0).await;
@@ -2025,7 +1997,6 @@ mod removal_refusal_tests {
                 &msg,
                 seq,
                 "spam",
-                "",
                 then,
                 then + PROOF_LIFETIME_S,
                 then,
@@ -2094,7 +2065,7 @@ mod removal_refusal_tests {
             let moderation = Moderation::of(&inner);
             let removing = tokio::spawn(async move {
                 moderation
-                    .remove_message(ChannelId(SEED_CHANNEL), MessageId(root), 1, "spam", "")
+                    .remove_message(ChannelId(SEED_CHANNEL), MessageId(root), 1, "spam")
                     .await
             });
             let (id, _) = script.request(0).await;
@@ -2118,7 +2089,7 @@ mod removal_refusal_tests {
             let moderation = Moderation::of(&inner);
             let removing = tokio::spawn(async move {
                 moderation
-                    .remove_message(ChannelId(SEED_CHANNEL), MessageId(root), 1, "spam", "")
+                    .remove_message(ChannelId(SEED_CHANNEL), MessageId(root), 1, "spam")
                     .await
             });
             if posted {
@@ -2256,7 +2227,7 @@ mod removal_refusal_tests {
         let moderation = Moderation::of(&inner);
         let again = tokio::spawn(async move {
             moderation
-                .remove_message(ChannelId(SEED_CHANNEL), MessageId(root), 1, "spam", "")
+                .remove_message(ChannelId(SEED_CHANNEL), MessageId(root), 1, "spam")
                 .await
         });
         let (outcome, posts) = answering(again, &script, &inner, (200, "")).await;
@@ -2277,7 +2248,7 @@ mod removal_refusal_tests {
             let moderation = Moderation::of(inner);
             tokio::spawn(async move {
                 moderation
-                    .remove_message(ChannelId(SEED_CHANNEL), MessageId(root), 1, "spam", "")
+                    .remove_message(ChannelId(SEED_CHANNEL), MessageId(root), 1, "spam")
                     .await
             })
         };
@@ -2321,7 +2292,7 @@ mod removal_refusal_tests {
         // A fresh removal is a new proof.
         let again = tokio::spawn(async move {
             moderation
-                .remove_message(ChannelId(SEED_CHANNEL), MessageId(root), 1, "spam", "")
+                .remove_message(ChannelId(SEED_CHANNEL), MessageId(root), 1, "spam")
                 .await
         });
         let (id, _) = script.request(written).await;
@@ -2373,7 +2344,7 @@ mod removal_refusal_tests {
         let moderation = Moderation::of(&inner);
         let again = tokio::spawn(async move {
             moderation
-                .remove_message(ChannelId(SEED_CHANNEL), MessageId(gone), 1, "spam", "")
+                .remove_message(ChannelId(SEED_CHANNEL), MessageId(gone), 1, "spam")
                 .await
         });
         let (outcome, _) = answering(again, &script, &inner, (200, "")).await;
@@ -2410,7 +2381,7 @@ mod removal_refusal_tests {
             ([79; 16], 1, Removal::Rejected(Refusal::Gone)),
         ] {
             let outcome = moderation
-                .remove_message(ChannelId(SEED_CHANNEL), MessageId(msg), seq, "spam", "")
+                .remove_message(ChannelId(SEED_CHANNEL), MessageId(msg), seq, "spam")
                 .await
                 .unwrap();
             assert_eq!(outcome.removal, expected);
@@ -2433,7 +2404,7 @@ mod removal_refusal_tests {
         let moderation = Moderation::of(&inner);
         let again = tokio::spawn(async move {
             moderation
-                .remove_message(ChannelId(SEED_CHANNEL), MessageId(stored), 1, "spam", "")
+                .remove_message(ChannelId(SEED_CHANNEL), MessageId(stored), 1, "spam")
                 .await
         });
         let (outcome, posts) = answering(again, &script, &inner, (404, "E_NOT_FOUND")).await;
@@ -2456,7 +2427,7 @@ mod removal_refusal_tests {
         evidence_stored(&inner, Case::Removal(proof), [4; 16]).await;
         evidence_stored(&inner, Case::Removal(proof), [4; 16]).await;
         let outcome = Moderation::of(&inner)
-            .remove_message(ChannelId(SEED_CHANNEL), MessageId(gone), 1, "spam", "")
+            .remove_message(ChannelId(SEED_CHANNEL), MessageId(gone), 1, "spam")
             .await
             .unwrap();
         assert_eq!(outcome.removal, Removal::Accepted);
@@ -2564,7 +2535,7 @@ mod removal_refusal_tests {
             let (script, inner, root, _keep) = scripted(state);
             let msg = MessageId(other.unwrap_or(root));
             let outcome = Moderation::of(&inner)
-                .remove_message(ChannelId(SEED_CHANNEL), msg, 1, "spam", "")
+                .remove_message(ChannelId(SEED_CHANNEL), msg, 1, "spam")
                 .await
                 .unwrap_or_else(|e| panic!("{why:?}: {e}"));
             assert_eq!(outcome.removal, Removal::Rejected(why));
@@ -2869,7 +2840,7 @@ mod tests {
         ));
         let auth = crate::auth::AuthToken::new("token");
         let http = crate::http::ReqwestHttp::new(
-            url::Url::parse("http://127.0.0.1:9").unwrap(),
+            url::Url::parse(crate::http::UNREACHABLE).unwrap(),
             auth.clone(),
         )
         .unwrap();

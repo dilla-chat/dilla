@@ -19,6 +19,8 @@ use dilla_client::features::voice::MediaLink;
 use dilla_client::features::voice_moderation::moderated;
 use dilla_client::state::voice::{flags, moderation};
 use dilla_client::state::{AppState, ChannelId, CommunityId, DeviceId, UserId};
+use dilla_client::sync::GroupRow;
+use dilla_client::sync::trust::faults::{fail_device_list_reads, fail_device_list_reads_with};
 use world::{Host, MediaPeer, Person, hex};
 
 const WAIT: Duration = Duration::from_secs(45);
@@ -33,7 +35,9 @@ async fn until(client: &Client, what: &str, pred: impl Fn(&AppState) -> bool) ->
             return s;
         }
         let left = deadline.saturating_duration_since(Instant::now());
-        assert!(!left.is_zero(), "{what}: never; voice {:?}", s.voice);
+        if left.is_zero() {
+            world::never(client, what);
+        }
         let _ = tokio::time::timeout(left.min(Duration::from_millis(500)), rx.changed()).await;
     }
 }
@@ -314,6 +318,117 @@ async fn voice_roster_follows_join_and_leave() {
         .unwrap();
     until(&b, "the call is gone for bob", |s| {
         s.voice.participants(w.voice).is_empty()
+    })
+    .await;
+}
+
+/// A join right after the leave of the same call is a join, also while the state still shows the call that was left: it
+/// follows a moment later, and its publisher is busy here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_join_right_after_a_leave_joins() {
+    let w = world("voice-rejoin").await;
+    let a = client(&w.alice).await;
+    listed(&a, w.voice).await;
+    let voice = a.voice();
+    voice.join(w.voice).await.unwrap().expect("she joins");
+    until(&a, "she is in the call", |s| s.voice.in_call()).await;
+
+    let busy = a.hold_publisher();
+    voice.leave().await.unwrap().expect("she leaves");
+    assert!(a.state().borrow().voice.in_call(), "not shown yet");
+    voice.join(w.voice).await.unwrap().expect("she joins again");
+    assert!(voice.media().borrow().is_some(), "she is in the call again");
+    // In it already: nothing changes.
+    let link = voice.media().borrow().clone();
+    voice.join(w.voice).await.unwrap().expect("she is in it");
+    let same = voice.media().borrow().clone();
+    assert!(Arc::ptr_eq(&link.unwrap(), &same.unwrap()));
+    let _ = busy.send(());
+    a.stop();
+}
+
+/// The same with another member in the call whose signed device list this device was still reading when it left: that
+/// read has no leaf to judge any more, and it does not keep the join after it from reading the list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_join_after_a_leave_reads_the_list_the_leave_interrupted() {
+    let w = world("voice-rejoin-list").await;
+    let unread = fail_device_list_reads(w.alice.device_id, w.bob.user_id);
+    unread.hold_trust_reads();
+    let (a, b) = (client(&w.alice).await, client(&w.bob).await);
+    listed(&a, w.voice).await;
+    listed(&b, w.voice).await;
+    let voice = a.voice();
+    voice.join(w.voice).await.unwrap().expect("she joins");
+    b.voice()
+        .join(w.voice)
+        .await
+        .unwrap()
+        .expect("bob joins her");
+    assert!(unread.trust_read_waiting(WAIT).await, "she reads his list");
+    voice.leave().await.unwrap().expect("she leaves");
+    // The read is answered now, for a call she is not in. The next pass waits until she holds the call's group again: one
+    // that finds it gone would clean up after the read.
+    let (hold, ()) = tokio::join!(a.hold_trust_passes(), async { unread.lift() });
+    let joining = voice.join(w.voice);
+    call_group_held(&a).await;
+    drop(hold);
+    joining.await.unwrap().expect("she joins again");
+    in_call_with(&a, &w.bob).await;
+    a.stop();
+    b.stop();
+}
+
+/// A member's signed list that cannot be read: the join is refused and this device gets no key of the call. Once the list
+/// reads again a join is a join, also right after the failed read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_join_is_refused_while_a_members_list_cannot_be_read() {
+    let w = world("voice-unread-list").await;
+    let unread =
+        fail_device_list_reads_with(w.alice.device_id, w.bob.user_id, 503, "E_UNAVAILABLE");
+    let (a, b) = (client(&w.alice).await, client(&w.bob).await);
+    listed(&a, w.voice).await;
+    listed(&b, w.voice).await;
+    b.voice().join(w.voice).await.unwrap().expect("bob joins");
+    let voice = a.voice();
+    for _ in 0..2 {
+        let refused = voice.join(w.voice).await.unwrap();
+        assert!(
+            matches!(&refused, Err(ClientError::Sync(c)) if c == "E_DEVICE_LIST_STALE"),
+            "{refused:?}"
+        );
+        assert!(voice.media().borrow().is_none(), "no key of the call");
+    }
+    assert!(unread.trust_failures() > 0, "the list was asked for");
+    unread.lift();
+    voice.join(w.voice).await.unwrap().expect("she joins");
+    in_call_with(&a, &w.bob).await;
+    a.stop();
+    b.stop();
+}
+
+/// Waits until `c` holds the group of a call it is joining.
+async fn call_group_held(c: &Client) {
+    let core = c.core_handle();
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let rows = core.lock().unwrap().groups().unwrap();
+        let rows = GroupRow::decode_all(&rows).unwrap();
+        if rows.iter().any(|g| g.kind == 1 && g.state == 1) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "no call group is joined");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// Waits until `c`'s call has `other`'s device in it, by the call's own keys.
+async fn in_call_with(c: &Client, other: &Person) {
+    until(c, "the other is in the call", |s| {
+        let mut roster = s.voice.call.roster.iter();
+        s.voice.call.phase == CallPhase::In && roster.any(|r| r.1.0 == other.device_id)
     })
     .await;
 }
@@ -682,7 +797,7 @@ async fn a_known_contacts_new_device_joining_keeps_the_call() {
     })
     .await;
     // Bob's new device: signed in and started, its own list published; alice has not read it.
-    let (d, data) = th::second_device(&host, &mut bob, tag).await;
+    let d = th::second_device(&host, &mut bob, tag).await;
     d.voice().start();
     room_named(&d, community, "room").await;
     d.voice()
@@ -709,7 +824,6 @@ async fn a_known_contacts_new_device_joining_keeps_the_call() {
     assert_eq!(s.voice.call.phase, CallPhase::In, "ring {:?}", s.ring);
     assert_eq!(s.voice.call.error, None);
     drop((a, b, d));
-    let _ = std::fs::remove_dir_all(data);
 }
 
 /// Alice's call routes, with one step in: her call's start waits until the test lets it go, and says when it got there
@@ -873,7 +987,10 @@ async fn a_leave_while_joining_answers_after_the_joins_teardown() {
         "nobody is in the call: {:?}",
         read.call_id
     );
-    assert_eq!(a.state().borrow().voice.call.phase, CallPhase::Idle);
+    until(&a, "alice is out", |s| {
+        s.voice.call.phase == CallPhase::Idle
+    })
+    .await;
     drop(a);
     drop(host);
 }

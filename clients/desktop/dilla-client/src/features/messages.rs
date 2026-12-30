@@ -161,12 +161,22 @@ pub struct Messages {
     inner: Arc<Inner>,
 }
 
+impl Messages {
+    pub(crate) fn of(inner: &Arc<Inner>) -> Self {
+        Self {
+            inner: inner.clone(),
+        }
+    }
+
+    pub(super) fn inner(&self) -> &Arc<Inner> {
+        &self.inner
+    }
+}
+
 impl Client {
     /// The [`Messages`] handle.
     pub fn messages(&self) -> Messages {
-        Messages {
-            inner: self.inner().clone(),
-        }
+        Messages::of(self.inner())
     }
 }
 
@@ -295,6 +305,7 @@ impl Messages {
         inner: &Arc<Inner>,
         channel: ChannelId,
     ) -> Result<[u8; 16], ClientError> {
+        let kept = inner.engine().lists_kept();
         let Some(known) = inner.snapshot().channel(channel).cloned() else {
             return crate::features::dms::open_group(inner, channel).await;
         };
@@ -307,6 +318,7 @@ impl Messages {
                 Some(known.community_id.0),
                 channel.0,
                 known.text_group_id.map(|g| g.0),
+                kept,
             )
             .await?)
     }
@@ -463,7 +475,9 @@ impl Messages {
         if !on && sent.is_none() {
             return;
         }
-        if snapshot.connection.status != ConnectionStatus::Online {
+        // A server is told of nobody typing on the word of a kept list.
+        let kept = !snapshot.communities_loaded && snapshot.channel(channel).is_some();
+        if snapshot.connection.status != ConnectionStatus::Online || kept {
             return;
         }
         let now = now_ms();
@@ -547,6 +561,7 @@ impl AreaFrames for Messages {
         }
         let expires = now_ms() + TYPING_WINDOW_MS;
         let name = name_of(&snap, channel, user);
+        let sweeper = inner.clone();
         inner.publish(move |s| {
             let rows = s.messages.typing.entry(channel).or_default();
             rows.retain(|r| r.user != user && r.expires_at_ms > now_ms());
@@ -556,52 +571,36 @@ impl AreaFrames for Messages {
                     name,
                     expires_at_ms: expires,
                 });
+                // One sweep per channel, however many frames arrive. Started with the row in the state, so it finds it
+                // however late this change is applied.
+                if s.messages.typing_sweeping.insert(channel) {
+                    drop(sweeper.spawn(sweep_typing(sweeper.clone(), channel)));
+                }
             }
         });
-        if on == 1 && !inner.snapshot().messages.typing_sweeping.contains(&channel) {
-            // One sweep per channel, however many frames arrive: it sleeps to the nearest expiry, drops what lapsed and
-            // looks again, until no row is left.
-            inner.publish(move |s| {
-                s.messages.typing_sweeping.insert(channel);
+    }
+}
+
+/// Drops what lapsed of `channel`'s typing rows, sleeps to the nearest expiry and looks again, until no row is left. The
+/// last look and the end of the sweep are one change: a row that comes after it starts a sweep of its own.
+async fn sweep_typing(inner: Arc<Inner>, channel: ChannelId) -> Result<(), ClientError> {
+    loop {
+        let (tx, rx) = oneshot::channel();
+        inner.publish(move |s| {
+            let nearest = s.messages.typing.get_mut(&channel).and_then(|rows| {
+                rows.retain(|r| r.expires_at_ms > now_ms());
+                rows.iter().map(|r| r.expires_at_ms).min()
             });
-            let swept = inner.clone();
-            drop(inner.spawn(async move {
-                loop {
-                    let now = now_ms();
-                    let nearest = swept
-                        .snapshot()
-                        .messages
-                        .typing
-                        .get(&channel)
-                        .and_then(|rows| rows.iter().map(|r| r.expires_at_ms).min());
-                    let Some(nearest) = nearest else {
-                        // Nothing to wait for (the first publish may not have landed yet): look once more shortly.
-                        tokio::time::sleep(Duration::from_millis(100)).await;
-                        if swept
-                            .snapshot()
-                            .messages
-                            .typing
-                            .get(&channel)
-                            .is_none_or(Vec::is_empty)
-                        {
-                            break;
-                        }
-                        continue;
-                    };
-                    let wait = nearest.saturating_sub(now) + 50;
-                    tokio::time::sleep(Duration::from_millis(wait.max(50))).await;
-                    swept.publish(move |s| {
-                        if let Some(rows) = s.messages.typing.get_mut(&channel) {
-                            rows.retain(|r| r.expires_at_ms > now_ms());
-                        }
-                    });
-                }
-                swept.publish(move |s| {
-                    s.messages.typing_sweeping.remove(&channel);
-                });
-                Ok::<(), ClientError>(())
-            }));
-        }
+            if nearest.is_none() {
+                s.messages.typing_sweeping.remove(&channel);
+            }
+            let _ = tx.send(nearest);
+        });
+        let Some(nearest) = rx.await.map_err(|_| ClientError::Stopped)? else {
+            return Ok(());
+        };
+        let wait = nearest.saturating_sub(now_ms()) + 50;
+        tokio::time::sleep(Duration::from_millis(wait)).await;
     }
 }
 
@@ -639,6 +638,57 @@ mod tests {
             DeletePath::Fold,
             "another member"
         );
+    }
+
+    /// A typing row goes at its expiry also when the model was busy as the signal came (its loop took the row a while
+    /// later): with nobody left to clear it, it would stay until that person's next signal.
+    #[tokio::test(start_paused = true)]
+    async fn a_typing_row_that_landed_late_still_goes() {
+        use crate::client::tests::{
+            SEED_CHANNEL, offline_inner, seeded_community_store, seeded_state,
+        };
+        let (store, _) = seeded_community_store();
+        let channel = ChannelId(SEED_CHANNEL);
+        let mut state = seeded_state();
+        state.connection.status = ConnectionStatus::Online;
+        state.timelines.insert(
+            channel,
+            crate::state::Timeline {
+                channel_id: channel,
+                group: crate::state::ChannelGroupState::Active,
+                items: Vec::new(),
+                has_earlier: false,
+            },
+        );
+        let (inner, mut published, _dir) = offline_inner(store, state.clone());
+        let frame = Frame {
+            op: Op::TYPING,
+            n: 0,
+            group_id: None,
+            payload: vec![
+                Value::Bytes(channel.0.to_vec()),
+                Value::Bytes(vec![7; 16]),
+                Value::Bytes(vec![1; 16]),
+                Value::Uint(1),
+                Value::Uint(0),
+            ],
+        };
+        Messages::on_frame(&inner, &frame);
+        // The runtime's clock is paused: these waits take no time of the test's.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        published.apply(&mut state);
+        let rows = &state.messages.typing[&channel];
+        assert_eq!(rows.len(), 1, "shown, late");
+        // The sweep reads its expiry, then the row lapses.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        published.apply(&mut state);
+        let rows = state.messages.typing.get_mut(&channel).unwrap();
+        assert_eq!(rows.len(), 1, "within its window");
+        rows[0].expires_at_ms = 0;
+        tokio::time::sleep(Duration::from_millis(2 * TYPING_WINDOW_MS)).await;
+        published.apply(&mut state);
+        assert_eq!(state.messages.typing[&channel], [], "gone at its expiry");
+        assert!(state.messages.typing_sweeping.is_empty(), "the sweep ended");
     }
 
     /// Moderation Task 5 fix round 2, R2: a DM is in no server's channel list, and its typing line still names the person,

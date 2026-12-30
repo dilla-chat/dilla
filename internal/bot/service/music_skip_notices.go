@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -263,6 +264,13 @@ func (n *MusicSkipNotices) Configure(h MusicAnnouncements, logger *slog.Logger) 
 		if receipt.OperationID != in.OperationID || receipt.AttemptID != in.AttemptID || receipt.GroupID != in.GroupID || receipt.CommunityID != h.CommunityID {
 			return client.ErrProtocol
 		}
+		if receipt.Outcome == protocol.ReceiptClosedNotAccepted && n.registrationCurrent(job) {
+			// The Bot was not at its group's epoch, or not in it for a moment. The retry sends the successor.
+			next := *in
+			next.PredecessorAttemptID, next.AttemptID = &in.AttemptID, musicSkipSuccessorID(in.OperationID, in.AttemptID)
+			job.Input = &next
+			return errMusicNoticeClosed
+		}
 		if receipt.Outcome != protocol.ReceiptAccepted {
 			return ErrSendTerminal
 		}
@@ -478,6 +486,7 @@ func (n *MusicSkipNotices) run(ctx context.Context) {
 		now := n.clock()
 		n.mu.Lock()
 		var job *musicNoticeJob
+		dropped := 0
 		delay := musicNoticeGap
 		for i := 0; i < len(n.jobs); i++ {
 			candidate := n.jobs[i]
@@ -499,6 +508,7 @@ func (n *MusicSkipNotices) run(ctx context.Context) {
 					if candidate.Input == nil {
 						n.jobs = append(n.jobs[:i], n.jobs[i+1:]...)
 						i--
+						dropped++
 					} else {
 						candidate.ready = now.Add(musicNoticeGap)
 					}
@@ -515,6 +525,7 @@ func (n *MusicSkipNotices) run(ctx context.Context) {
 			n.jobs = append(n.jobs[:i], n.jobs[i+1:]...)
 			i--
 			if candidate.Input == nil && now.Sub(n.last[candidate.Voice]) < musicNoticeGap {
+				dropped++
 				continue
 			}
 			job = candidate
@@ -522,6 +533,9 @@ func (n *MusicSkipNotices) run(ctx context.Context) {
 			break
 		}
 		n.mu.Unlock()
+		if dropped > 0 {
+			n.logger.InfoContext(ctx, "bot music skip notice dropped", "reason", "too_soon", "notices", dropped)
+		}
 		if job == nil {
 			timer := time.NewTimer(delay)
 			select {
@@ -553,7 +567,7 @@ func (n *MusicSkipNotices) run(ctx context.Context) {
 			if !terminal && job.Attempts >= musicNoticeMaxAttempts {
 				disposition = "retry_exhausted"
 			}
-			if (job.Input != nil || ctx.Err() != nil) && !terminal && job.Attempts < musicNoticeMaxAttempts {
+			if (job.Input != nil || notInYet(err) || ctx.Err() != nil) && !terminal && job.Attempts < musicNoticeMaxAttempts {
 				disposition = "retry"
 				job.ready = n.clock().Add(musicNoticeGap)
 				n.mu.Lock()
@@ -595,6 +609,30 @@ func musicSkipNoticeIDs(community, voice id.ID, items []string) (operation, atte
 	next := sha256.Sum256(append([]byte("dilla music skip notice attempt v1\x00"), operation[:]...))
 	copy(attempt[:], next[:len(attempt)])
 	return operation, attempt
+}
+
+// errMusicNoticeClosed is an attempt that was closed and has a successor.
+var errMusicNoticeClosed = errors.New("bot music skip notice attempt closed")
+
+// musicSkipSuccessorID is the attempt after a closed one. It follows from that one, so a restart goes on with
+// the same chain.
+func musicSkipSuccessorID(operation, closed id.ID) id.ID {
+	digest := sha256.Sum256(slices.Concat([]byte("dilla music skip notice successor v1\x00"), operation[:], closed[:]))
+	return id.ID(digest[:id.Size])
+}
+
+// musicSkipAttemptOf reports whether in names the first attempt of its operation, or one of its successors.
+func musicSkipAttemptOf(in SendInput, first id.ID) bool {
+	if in.PredecessorAttemptID == nil {
+		return in.AttemptID == first
+	}
+	for range musicNoticeMaxAttempts {
+		if first == *in.PredecessorAttemptID {
+			return in.AttemptID == musicSkipSuccessorID(in.OperationID, first)
+		}
+		first = musicSkipSuccessorID(in.OperationID, first)
+	}
+	return false
 }
 
 type musicNoticeRecord struct {
@@ -761,7 +799,7 @@ func (n *MusicSkipNotices) restore(ctx context.Context, community id.ID) error {
 			return errors.New("invalid music notice journal")
 		}
 		operation, attempt := musicSkipNoticeIDs(community, record.Voice, record.Items)
-		if operation != record.Input.OperationID || attempt != record.Input.AttemptID {
+		if operation != record.Input.OperationID || !musicSkipAttemptOf(record.Input, attempt) {
 			return errors.New("music notice journal identity mismatch")
 		}
 		in := record.Input

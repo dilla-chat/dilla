@@ -1552,13 +1552,22 @@ impl Body {
             group = group.card(rows);
         }
         let mut block = div().w_full().min_w_0().child(group);
-        // Not read yet: a skeleton where the rows will be.
+        // Not read yet: a skeleton where the rows will be, or that they could not be read.
         if gifs.is_none() {
-            block = block.child(div().mt(settings::NOTE_TO_CARD).child(Skeleton::new(
-                "gifs-loading",
-                2,
-                t("settingsRedesign.state.loading.gifs"),
-            )));
+            let instead = match self.gif_load_error {
+                None => Skeleton::new("gifs-loading", 2, t("settingsRedesign.state.loading.gifs"))
+                    .into_any_element(),
+                Some(_) => CouldNotLoad::new(
+                    "gifs-error",
+                    t("settingsRedesign.state.couldNotLoad.gifs"),
+                    t("settingsRedesign.state.retry"),
+                    act(cx, |this, window, cx| {
+                        this.load_for(ServerSection::Emoji, window, cx)
+                    }),
+                )
+                .into_any_element(),
+            };
+            block = block.child(div().mt(settings::NOTE_TO_CARD).child(instead));
         }
         // The automation build records the group's bounds (the narrow-body test).
         #[cfg(feature = "automation")]

@@ -12,15 +12,13 @@ use dilla_client::features::factors::StepUpMethod;
 use dilla_parity::Driver;
 use zeroize::Zeroizing;
 
+use dilla_client::testing::scratch::ScratchDir;
 use support::world;
 
 const WAIT: Duration = Duration::from_secs(60);
 
-fn scratch_dir(tag: &str) -> std::path::PathBuf {
-    let dir = dilla_parity::target_dir().join(format!("t26-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn scratch_dir(tag: &str) -> ScratchDir {
+    ScratchDir::in_target(&format!("t26-{tag}"))
 }
 
 /// The login step, as a person types it: the server, then Tab to the username and the password, then Enter.
@@ -73,7 +71,8 @@ fn password_then_factor_then_recovery_key_backup_code_waits() {
     });
 
     // The second device: login, code, key, done.
-    let mut app = Driver::launch(&scratch_dir("second"));
+    let root = scratch_dir("second");
+    let mut app = Driver::launch(&root);
     log_in(&mut app, &host.public, "ada");
     app.wait_for("signin-code", WAIT);
     let code = ada.next_code(&host);
@@ -95,7 +94,8 @@ fn password_then_factor_then_recovery_key_backup_code_waits() {
     drop(app);
 
     // The third device: login, a backup code held, then the key.
-    let mut app = Driver::launch(&scratch_dir("third"));
+    let root = scratch_dir("third");
+    let mut app = Driver::launch(&root);
     log_in(&mut app, &host.public, "ada");
     app.wait_for("signin-use-backup", WAIT);
     app.click("signin-use-backup");
@@ -130,7 +130,8 @@ fn keyboard_factors_focus_order() {
     let invite = host.invites.last().unwrap().clone();
     let mut ada = rt.block_on(world::sign_up(&host, &invite, "ada", "Ada", "t26-keys"));
     world::clear_session(&ada);
-    let mut app = Driver::launch(&scratch_dir("keys"));
+    let root = scratch_dir("keys");
+    let mut app = Driver::launch(&root);
     // A device with no account opens on the sign-up (Task 25); its link leads to the sign-in.
     app.wait_for("onboarding-signin", WAIT);
     app.click("onboarding-signin");
@@ -256,7 +257,6 @@ fn signup_factor_step_takes_typed_digits_and_says_a_wrong_code() {
     }
     assert_eq!(app.focused().as_deref(), Some("factor-totp-code"));
     drop(app);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Integration 3, step 0 item 1 (ForgetBrowser after a shell existed): the shell ran with the client (the voice,
@@ -485,6 +485,76 @@ fn signing_out_this_device_wipes_its_store_after_the_shell(cx: &mut gpui::TestAp
     assert!(ada.kc.get(&account).unwrap().is_none(), "its key is gone");
 }
 
+/// The instance refuses a device that signs itself out as it refuses a removed one. The person did it here, so the window
+/// goes to the sign-in, and never shows the signed-out screen on its way.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_sign_out_made_here_never_shows_the_removed_screen(cx: &mut gpui::TestAppContext) {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let tag = "qf-sign-out";
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let host = world::start_host(tag, "127.0.0.1:0", None);
+    let invite = host.invites.last().unwrap().clone();
+    let ada = rt.block_on(world::sign_up(&host, &invite, "ada", "Ada", tag));
+    world::community(&host, &ada, "Sign out", &[]);
+    world::clear_session(&ada);
+    let root = ada.cfg.data_dir.ancestors().nth(2).unwrap().to_path_buf();
+    cx.executor().allow_parking();
+    cx.update(dilla_desktop::install);
+    let mut launch = dilla_desktop::app::Launch::live(Some(root), ada.kc.clone());
+    launch.shipping = false;
+    let (app, vcx) =
+        cx.add_window_view(move |window, cx| dilla_desktop::app::AppView::new(launch, window, cx));
+    let shown = Rc::new(RefCell::new(Vec::new()));
+    let seen = shown.clone();
+    vcx.update(|_, cx| {
+        let note = move |app: gpui::Entity<dilla_desktop::app::AppView>, cx: &mut gpui::App| {
+            seen.borrow_mut().push(app.read(cx).screen_name());
+        };
+        cx.observe(&app, note).detach();
+    });
+    let until = |vcx: &mut gpui::VisualTestContext,
+                 what: &str,
+                 done: &mut dyn FnMut(&mut gpui::VisualTestContext) -> bool| {
+        let deadline = std::time::Instant::now() + WAIT;
+        while !done(vcx) {
+            assert!(std::time::Instant::now() < deadline, "timed out: {what}");
+            vcx.run_until_parked();
+            vcx.executor().advance_clock(Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let mut devices = None;
+    until(vcx, "the shell, online", &mut |vcx| {
+        let shell = app.read_with(vcx, |a, _| a.shell());
+        let client = shell.and_then(|s| s.read_with(vcx, |s, _| s.client().cloned()));
+        devices = client.and_then(|c| {
+            let online = c.state().borrow().connection.status
+                == dilla_client::state::ConnectionStatus::Online;
+            online.then(|| c.devices())
+        });
+        devices.is_some() && app.read_with(vcx, |a, _| a.screen_name()) == "shell"
+    });
+    let key = Zeroizing::new(ada.recovery_key.clone());
+    let answer = devices.take().unwrap().sign_out_and_remove(key);
+    until(vcx, "the sign-in", &mut |vcx| {
+        app.read_with(vcx, |a, _| a.shows_sign_in()) && !ada.cfg.data_dir.exists()
+    });
+    rt.block_on(answer).unwrap().expect("signed out");
+    // Longer than a refusal takes to be confirmed.
+    let settled = std::time::Instant::now() + Duration::from_secs(5);
+    until(vcx, "nothing more", &mut |_| {
+        std::time::Instant::now() > settled
+    });
+    assert!(!shown.borrow().contains(&"fatal"), "{:?}", shown.borrow());
+    assert!(app.read_with(vcx, |a, _| a.shows_sign_in()));
+}
+
 /// Re-review round 2, C: a Sign out whose old client a leftover holder keeps waits for it; the window closes and the
 /// instance opens again from the manager. The reopened window does not start the instance on the old store (its
 /// auto-start is refused, saying why), and nothing of the store goes while the old client lives. Once the holder lets
@@ -647,7 +717,7 @@ fn cleo_left_at_the_choice(
 ) -> (
     world::Host,
     [u8; 16],
-    std::path::PathBuf,
+    ScratchDir,
     std::sync::Arc<dilla_client::keychain::MemoryKeychain>,
 ) {
     use dilla_client::features::signup::Signup;
@@ -785,7 +855,7 @@ fn signup_factor_code_backup_code_wrong_code_settings(cx: &mut gpui::TestAppCont
     }));
     cx.executor().allow_parking();
     cx.update(dilla_desktop::install);
-    let mut launch = dilla_desktop::app::Launch::live(Some(root.clone()), kc.clone());
+    let mut launch = dilla_desktop::app::Launch::live(Some(root.to_path_buf()), kc.clone());
     launch.shipping = false;
     launch.resume = false;
     launch.handoff = Some(client.clone());
@@ -922,7 +992,7 @@ fn signup_factor_code_backup_code_wrong_code_settings(cx: &mut gpui::TestAppCont
             .unwrap();
         (r, c)
     };
-    let (r3, c3) = new_device("t28-signup-factor-third");
+    let (_r3, c3) = new_device("t28-signup-factor-third");
     rt.block_on(async {
         let mut flow = SignIn::new(
             c3,
@@ -940,7 +1010,7 @@ fn signup_factor_code_backup_code_wrong_code_settings(cx: &mut gpui::TestAppCont
     let left = rt.block_on(client.factors().refresh()).unwrap().unwrap();
     assert_eq!(left.backup_codes_left, 9);
     // A wrong code on a fourth: refused at the login.
-    let (r4, c4) = new_device("t28-signup-factor-fourth");
+    let (_r4, c4) = new_device("t28-signup-factor-fourth");
     rt.block_on(async {
         let mut flow = SignIn::new(
             c4,
@@ -964,9 +1034,6 @@ fn signup_factor_code_backup_code_wrong_code_settings(cx: &mut gpui::TestAppCont
         );
     });
     drop(app);
-    for r in [root, r3, r4] {
-        let _ = std::fs::remove_dir_all(&r);
-    }
 }
 
 /// e2e/web/required-factor.spec.ts, "a sign-up left at the factor choice meets the forced screen on reopening": Cleo's
@@ -1003,7 +1070,6 @@ fn abandoned_factor_choice_meets_forced_screen(cx: &mut gpui::TestAppContext) {
     );
     assert!(app.read_with(vcx, |a, _| a.shell().is_none()));
     drop(app);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// e2e/web/required-factor.spec.ts, "a sign-up left at the factor choice joins the invited server after the forced
@@ -1112,5 +1178,4 @@ fn forced_setup_joins(cx: &mut gpui::TestAppContext, tag: &str, slow: bool) {
     });
     drop(client);
     drop(app);
-    let _ = std::fs::remove_dir_all(&root);
 }

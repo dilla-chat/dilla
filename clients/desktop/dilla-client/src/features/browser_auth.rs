@@ -64,6 +64,30 @@ impl std::fmt::Debug for CeremonyResult {
     }
 }
 
+/// Why the browser made or gave no passkey, of the kinds the page knows (webauthn.ts `PasskeyErrorKind`) and the app has a
+/// sentence for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PasskeyProblem {
+    /// The person closed the browser's dialog, or it ran out.
+    Cancelled,
+    /// The browser takes no passkey for the instance's name at this address.
+    WrongAddress,
+    /// The passkey is on the account already.
+    Exists,
+}
+
+impl PasskeyProblem {
+    /// The page's word for it, whole and exact. Anything else, an older instance's sentence too, is none of them.
+    fn from_wire(error: &str) -> Option<Self> {
+        Some(match error.strip_prefix("passkey:")? {
+            "cancelled" => Self::Cancelled,
+            "wrongAddress" => Self::WrongAddress,
+            "exists" => Self::Exists,
+            _ => return None,
+        })
+    }
+}
+
 /// Why a ceremony ended without a result (web `PasskeyError` kinds through `desktopAuthKind`).
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum BrowserAuthError {
@@ -82,6 +106,9 @@ pub enum BrowserAuthError {
     /// The page reported a failure (its own text, at most 128 characters): cancelled, or the passkey failed.
     #[error("{0}")]
     Failed(String),
+    /// The page reported a failure of a known kind.
+    #[error("the passkey was not used or added ({0:?})")]
+    Passkey(PasskeyProblem),
     /// Two minutes passed without a result.
     #[error("the browser sign-in timed out")]
     TimedOut,
@@ -404,6 +431,9 @@ fn completion(kind: CeremonyKind, raw: &str) -> Result<CeremonyResult, BrowserAu
         .as_object()
         .ok_or(BrowserAuthError::Invalid("browser reply"))?;
     if let Some(error) = object.get("error") {
+        if let Some(problem) = error.as_str().and_then(PasskeyProblem::from_wire) {
+            return Err(BrowserAuthError::Passkey(problem));
+        }
         return Err(BrowserAuthError::Failed(match error.as_str() {
             Some(e) if e.chars().count() <= 128 => e.to_owned(),
             _ => "Browser sign-in failed".to_owned(),
@@ -516,6 +546,33 @@ mod tests {
             .unwrap_err(),
             BrowserAuthError::Failed("Browser sign-in failed".into())
         );
+    }
+
+    #[test]
+    fn a_known_reason_is_kept_and_any_other_is_not() {
+        let ended = |error: &str| {
+            let raw = serde_json::json!({ "error": error }).to_string();
+            completion(CeremonyKind::Create, &raw).unwrap_err()
+        };
+        for (error, problem) in [
+            ("passkey:cancelled", PasskeyProblem::Cancelled),
+            ("passkey:wrongAddress", PasskeyProblem::WrongAddress),
+            ("passkey:exists", PasskeyProblem::Exists),
+        ] {
+            assert_eq!(ended(error), BrowserAuthError::Passkey(problem));
+        }
+        for error in [
+            "Passkey ceremony was cancelled or failed. Try again in Dilla.",
+            "passkey:other",
+            "passkey:lost",
+            "passkey:exists ",
+            "passkey:exists. Call this number",
+            "PASSKEY:exists",
+            "exists",
+            "",
+        ] {
+            assert_eq!(ended(error), BrowserAuthError::Failed(error.into()));
+        }
     }
 
     /// A tiny HTTP server answering each request with the next scripted (status, body); it records each request's path

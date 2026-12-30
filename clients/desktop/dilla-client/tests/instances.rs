@@ -10,17 +10,15 @@ use dilla_client::instances::{InstanceError, Instances, MAX_INSTANCES, delete_in
 use dilla_client::keychain::MemoryKeychain;
 use dilla_client::seams::{InstanceId, Keychain};
 use dilla_client::store::{StoreError, open_store, store_keychain_account};
+use dilla_client::testing::scratch::ScratchDir;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
-fn root() -> PathBuf {
-    let p = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "instances-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let _ = std::fs::remove_dir_all(&p);
-    p
+fn root() -> ScratchDir {
+    ScratchDir::under(
+        Path::new(env!("CARGO_TARGET_TMPDIR")),
+        &format!("instances-{}", NEXT.fetch_add(1, Ordering::Relaxed)),
+    )
 }
 
 fn url(s: &str) -> url::Url {
@@ -45,8 +43,8 @@ fn the_data_dir_override_picks_the_root_and_profiles_do_not_share_keys() {
     let os = Some(PathBuf::from("/home/u/.local/share"));
     let other = root();
     assert_eq!(
-        root_from(Some(other.clone().into_os_string()), os.clone()).unwrap(),
-        other
+        root_from(Some(other.to_path_buf().into_os_string()), os.clone()).unwrap(),
+        *other
     );
     assert_eq!(
         root_from(None, os.clone()).unwrap(),
@@ -71,6 +69,21 @@ fn the_data_dir_override_picks_the_root_and_profiles_do_not_share_keys() {
         keychain_account(a.install_id(), id),
         keychain_account(b.install_id(), id)
     );
+}
+
+/// A first start: the data root is not there yet, and is made for its owner alone.
+#[test]
+fn a_first_start_makes_the_data_root_for_its_owner() {
+    let base = root();
+    let new = base.join("data").join("dilla");
+    Instances::load(&new).unwrap();
+    assert!(new.join("instances.json").exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&new).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
 }
 
 /// `instance identity includes scheme, port and the entire canonical URL` (policy.test.ts).
@@ -263,7 +276,7 @@ fn concurrent_additions_are_all_kept() {
     Instances::load(&root).unwrap();
     let threads: Vec<_> = (0..8)
         .map(|n| {
-            let root = root.clone();
+            let root = root.to_path_buf();
             std::thread::spawn(move || {
                 let mut instances = Instances::load(&root).unwrap();
                 instances
@@ -286,7 +299,7 @@ fn concurrent_first_loads_agree_on_the_install_id() {
     let root = root();
     let threads: Vec<_> = (0..6)
         .map(|_| {
-            let root = root.clone();
+            let root = root.to_path_buf();
             std::thread::spawn(move || Instances::load(&root).unwrap().install_id().to_owned())
         })
         .collect();
@@ -376,26 +389,11 @@ fn delete_instance_key_needs_a_listed_instance_and_tolerates_a_missing_key() {
 /// A keychain that cannot delete refuses the removal, and nothing is erased.
 #[test]
 fn a_keychain_that_cannot_delete_refuses_the_removal() {
-    struct Stuck(MemoryKeychain);
-    impl Keychain for Stuck {
-        fn get(
-            &self,
-            a: &str,
-        ) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>, dilla_client::seams::KeychainError>
-        {
-            self.0.get(a)
-        }
-        fn set(&self, a: &str, s: &[u8]) -> Result<(), dilla_client::seams::KeychainError> {
-            self.0.set(a, s)
-        }
-        fn delete(&self, _: &str) -> Result<(), dilla_client::seams::KeychainError> {
-            Err(dilla_client::seams::KeychainError::Unavailable)
-        }
-    }
     let root = root();
     let mut instances = Instances::load(&root).unwrap();
     let cfg = instances.add(url("https://one.example/")).unwrap();
-    let kc = Stuck(MemoryKeychain::new());
+    let kc = MemoryKeychain::new();
+    kc.refuse_deletes(true);
     drop(open_store(&cfg, &kc).unwrap());
     assert!(matches!(
         instances.remove_erasing(cfg.id, &cfg.server, &kc),
@@ -403,6 +401,30 @@ fn a_keychain_that_cannot_delete_refuses_the_removal() {
     ));
     assert!(cfg.data_dir.exists());
     assert_eq!(instances.list().len(), 1);
+}
+
+/// Forget this device takes the key first. A keychain that refuses is an error with nothing gone, and forgetting works once
+/// it lets go.
+#[test]
+fn a_forgotten_device_leaves_no_key_behind() {
+    use dilla_client::features::factors::forget_device;
+    let root = root();
+    let mut instances = Instances::load(&root).unwrap();
+    let cfg = instances.add(url("https://one.example/")).unwrap();
+    let kc = MemoryKeychain::new();
+    drop(open_store(&cfg, &kc).unwrap());
+    kc.refuse_deletes(true);
+    assert!(forget_device(&root, &cfg, &kc).is_err());
+    drop(open_store(&cfg, &kc).expect("the store is whole"));
+    instances.refresh().unwrap();
+    assert_eq!(instances.list().len(), 1);
+
+    kc.refuse_deletes(false);
+    forget_device(&root, &cfg, &kc).unwrap();
+    assert!(kc.accounts().is_empty());
+    assert!(!cfg.data_dir.exists());
+    instances.refresh().unwrap();
+    assert!(instances.list().is_empty());
 }
 
 /// An id removed elsewhere and reused for another server is never erased by a removal meant for the old one: the
@@ -427,7 +449,7 @@ fn a_reused_id_is_never_erased_by_a_stale_removal() {
         Err(InstanceError::Changed)
     ));
     assert!(matches!(
-        mine.erase_key(old.id, &old.server, &kc, true),
+        mine.erase_key(old.id, &old.server, Some(&kc), true),
         Err(InstanceError::Changed)
     ));
     assert!(matches!(

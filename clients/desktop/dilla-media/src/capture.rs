@@ -499,6 +499,12 @@ impl Mic {
         self.request_switch(device, mode)?.wait()
     }
 
+    /// Tells the worker to close its stream and end, and does not wait for it: for a call that is over, whoever else still
+    /// holds the microphone. A switch asked for after it is refused ([`MediaError::Closed`]).
+    pub fn stop(&self) {
+        let _ = self.ctl.send(Msg::Stop);
+    }
+
     /// Queues a switch with the worker now, without waiting for it: switches apply in the order they were requested
     /// (final fix wave C2), however late their callers wait. [`SwitchReply::wait`] blocks until it is done.
     pub fn request_switch(
@@ -530,7 +536,7 @@ impl SwitchReply {
 
 impl Drop for Mic {
     fn drop(&mut self) {
-        let _ = self.ctl.send(Msg::Stop);
+        self.stop();
         if let Some(w) = self.worker.take() {
             let _ = w.join();
         }

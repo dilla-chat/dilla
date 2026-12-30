@@ -388,10 +388,6 @@ func (c *deviceListCountingCalls) OwnDeviceList(context.Context, id.ID) ([]byte,
 	c.listReads.Add(1)
 	return nil, errors.New("a device-list read during the call join")
 }
-func (c *deviceListCountingCalls) DeviceListHistory(context.Context, id.ID, uint64) ([][]any, error) {
-	c.listReads.Add(1)
-	return nil, errors.New("a device-list read during the call join")
-}
 
 func joinTrustRig(users ...id.ID) (*deviceListCountingCalls, *joinTrustCore, *joinTrustFake) {
 	calls := &deviceListCountingCalls{musicJoinCallsFake: musicJoinCallsFake{channel: id.New(), group: id.New()}}

@@ -1,4 +1,4 @@
-#![allow(unsafe_code)] // geteuid is the Linux ownership check for protected state files.
+#![allow(unsafe_code)] // geteuid (the ownership check for protected state files) and fstatvfs (the room on their disk).
 
 use rusqlite::{Connection, OpenFlags, params};
 use std::{
@@ -40,7 +40,7 @@ pub enum StoreError {
 pub struct Store {
     pub(crate) conn: dilla_core::mls::ConnHandle,
     // Retain the verified private directory handle for the store lifetime.
-    _dir: File,
+    dir: File,
     _lock: File,
 }
 
@@ -87,9 +87,23 @@ impl Store {
         ensure_command_tables(&conn)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
-            _dir: dir_fd,
+            dir: dir_fd,
             _lock: lock,
         })
+    }
+
+    /// How many bytes the disk of the store has left for this process. 0 when the system does not say; a file system that
+    /// counts no blocks at all has no limit to respect.
+    pub(crate) fn free_space(&self) -> u64 {
+        use std::os::fd::AsRawFd;
+        let mut disk: libc::statvfs64 = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstatvfs64(self.dir.as_raw_fd(), &mut disk) } != 0 {
+            return 0;
+        }
+        if disk.f_blocks == 0 {
+            return u64::MAX;
+        }
+        disk.f_bavail.saturating_mul(disk.f_frsize)
     }
 
     pub(crate) fn bind(&self) -> ([u8; 16], [u8; 16], [u8; 16]) {

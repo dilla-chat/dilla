@@ -531,6 +531,14 @@ func (r *Repo) GetDeviceList(ctx context.Context, userID id.ID) (store.DeviceLis
 	}, nil
 }
 
+func (r *Repo) DeviceListHistorySize(ctx context.Context, userID id.ID) (store.DeviceListHistorySize, error) {
+	row, err := r.r.DeviceListHistorySize(ctx, sqlitedb.DeviceListHistorySizeParams{UserID: userID})
+	if err != nil {
+		return store.DeviceListHistorySize{}, wrap(err)
+	}
+	return store.DeviceListHistorySize{Versions: row.Versions, Bytes: row.Bytes}, nil
+}
+
 func (r *Repo) ListDeviceListsAfter(ctx context.Context, userID id.ID, after uint64, limit int32) ([]store.DeviceListRow, error) {
 	if limit <= 0 || after > math.MaxInt64 {
 		return []store.DeviceListRow{}, nil
@@ -706,6 +714,11 @@ func (r *Repo) DeleteSessionsByUser(ctx context.Context, userID id.ID) (int64, e
 func (r *Repo) CountSessionsByDevice(ctx context.Context, deviceID id.ID) (int64, error) {
 	n, err := r.r.CountSessionsByDevice(ctx, sqlitedb.CountSessionsByDeviceParams{DeviceID: deviceID})
 	return n, wrap(err)
+}
+
+func (r *Repo) DeviceHasSession(ctx context.Context, deviceID id.ID, scope uint8, now int64) (bool, error) {
+	has, err := r.r.DeviceHasSession(ctx, sqlitedb.DeviceHasSessionParams{DeviceID: deviceID, Scope: int64(scope), Expires: now, IdleExpires: now})
+	return has, wrap(err)
 }
 
 func (r *Repo) DeleteOldestSessionForDevice(ctx context.Context, deviceID id.ID) error {
@@ -1764,7 +1777,8 @@ func (r *Repo) ListMembers(ctx context.Context, groupID id.ID) ([]store.MemberRo
 	return memberRows(rows), nil
 }
 
-// ListBarredMembers is the group's live leaves whose device is quarantined or revoked.
+// ListBarredMembers is the group's live leaves whose device is quarantined or revoked, or whose account is
+// deleted.
 func (r *Repo) ListBarredMembers(ctx context.Context, groupID id.ID) ([]store.MemberRow, error) {
 	rows, err := r.r.ListBarredMembers(ctx, sqlitedb.ListBarredMembersParams{GroupID: groupID})
 	if err != nil {
@@ -1859,13 +1873,13 @@ func holdsLastResort(kps []store.KeyPackageRow) bool {
 // TakeKeyPackage consumes one ordinary KeyPackage, and falls back to the
 // device's last-resort package WITHOUT consuming it: a last-resort package is
 // reusable by construction, and consuming it would leave the device unaddable.
-func (r *Repo) TakeKeyPackage(ctx context.Context, deviceID id.ID, now int64) (store.KeyPackageRow, error) {
+func (r *Repo) TakeKeyPackage(ctx context.Context, deviceID id.ID, now, outlives int64) (store.KeyPackageRow, error) {
 	kp, err := r.w.TakeKeyPackage(ctx, sqlitedb.TakeKeyPackageParams{
-		Now: sql.NullInt64{Int64: now, Valid: true}, DeviceID: deviceID,
+		Now: sql.NullInt64{Int64: now, Valid: true}, DeviceID: deviceID, Outlives: outlives,
 	})
 	if errors.Is(err, sql.ErrNoRows) {
 		kp, err = r.r.GetLastResortKeyPackage(ctx, sqlitedb.GetLastResortKeyPackageParams{
-			DeviceID: deviceID, Expires: now,
+			DeviceID: deviceID, Expires: outlives,
 		})
 	}
 	if err != nil {
@@ -1884,15 +1898,15 @@ func (r *Repo) TakeKeyPackage(ctx context.Context, deviceID id.ID, now int64) (s
 
 // CountKeyPackages counts the ORDINARY packages still available: the last-resort
 // one is never the answer to "is this device running low".
-func (r *Repo) CountKeyPackages(ctx context.Context, deviceID id.ID, now int64) (int64, error) {
-	n, err := r.r.CountKeyPackages(ctx, sqlitedb.CountKeyPackagesParams{DeviceID: deviceID, Expires: now})
+func (r *Repo) CountKeyPackages(ctx context.Context, deviceID id.ID, outlives int64) (int64, error) {
+	n, err := r.r.CountKeyPackages(ctx, sqlitedb.CountKeyPackagesParams{DeviceID: deviceID, Expires: outlives})
 	return n, wrap(err)
 }
 
 // HasCurrentLastResortKeyPackage reports whether a live reusable fallback exists without
 // consuming it. It is used by the managed directory inventory snapshot.
-func (r *Repo) HasCurrentLastResortKeyPackage(ctx context.Context, deviceID id.ID, now int64) (bool, error) {
-	_, err := r.r.GetLastResortKeyPackage(ctx, sqlitedb.GetLastResortKeyPackageParams{DeviceID: deviceID, Expires: now})
+func (r *Repo) HasCurrentLastResortKeyPackage(ctx context.Context, deviceID id.ID, outlives int64) (bool, error) {
+	_, err := r.r.GetLastResortKeyPackage(ctx, sqlitedb.GetLastResortKeyPackageParams{DeviceID: deviceID, Expires: outlives})
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -1900,6 +1914,10 @@ func (r *Repo) HasCurrentLastResortKeyPackage(ctx context.Context, deviceID id.I
 		return false, wrap(err)
 	}
 	return true, nil
+}
+
+func (r *Repo) ReturnKeyPackage(ctx context.Context, deviceID id.ID, kpRef []byte) error {
+	return wrap(r.w.ReturnKeyPackage(ctx, sqlitedb.ReturnKeyPackageParams{DeviceID: deviceID, KpRef: kpRef}))
 }
 
 func (r *Repo) DeleteKeyPackage(ctx context.Context, deviceID id.ID, kpRef []byte) error {

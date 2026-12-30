@@ -24,6 +24,11 @@ VALUES ($1, $2, $3, $4, $5, $6);
 -- name: GetDeviceList :one
 SELECT * FROM device_lists WHERE user_id = $1 ORDER BY version DESC LIMIT 1;
 
+-- name: DeviceListHistorySize :one
+-- What a client reads when it walks the whole history: how many lists, and their bytes.
+SELECT COUNT(*) AS versions, CAST(COALESCE(SUM(LENGTH(blob)), 0) AS BIGINT) AS bytes
+FROM device_lists WHERE user_id = $1;
+
 -- name: ListDeviceListsAfter :many
 -- dilla-web-2a (L-SQL-21, L-HTTP-56): the history a client walks from the version it holds.
 SELECT * FROM device_lists

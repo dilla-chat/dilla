@@ -169,18 +169,24 @@ impl CallCore for Core {
 type Held = Arc<Mutex<Vec<(u64, u64, Vec<u8>)>>>;
 
 /// The sync engine's catch-up over the model: the core applies every commit the instance holds from its cursor on.
-/// While `reachable` is false the catch-up's read fails and nothing is applied.
+/// While `reachable` is false the catch-up's read fails and nothing is applied; while `hangs` is true it never ends.
 struct CatchUp {
     core: Arc<Mutex<Core>>,
     held: Held,
     reachable: AtomicBool,
+    hangs: AtomicBool,
     runs: AtomicUsize,
+    /// How often another catch-up was asked for that nobody waits for.
+    later: AtomicUsize,
 }
 
 #[async_trait::async_trait]
 impl CallCatchUp for CatchUp {
     async fn catch_up(&self, _group: &[u8; 16]) -> CatchUpEnd {
         self.runs.fetch_add(1, Ordering::SeqCst);
+        if self.hangs.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
         if !self.reachable.load(Ordering::SeqCst) {
             return CatchUpEnd::Failed;
         }
@@ -189,6 +195,10 @@ impl CallCatchUp for CatchUp {
             core.apply(row);
         }
         CatchUpEnd::Read
+    }
+
+    fn catch_up_later(&self, _group: &[u8; 16]) {
+        self.later.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -235,7 +245,9 @@ fn world() -> World {
         core: core.clone(),
         held: held.clone(),
         reachable: AtomicBool::new(true),
+        hangs: AtomicBool::new(false),
         runs: AtomicUsize::new(0),
+        later: AtomicUsize::new(0),
     });
     World {
         script,
@@ -452,11 +464,42 @@ async fn an_unsettled_rotation_stays_pending_for_the_next_catch_up() {
     assert!(e.to_string().contains("E_OUTCOME_UNKNOWN"), "{e}");
     assert_eq!(w.log(), ["rotate"]);
     assert!(w.state().1, "still pending");
+    assert_eq!(
+        w.sync.later.load(Ordering::SeqCst),
+        0,
+        "the engine tries a catch-up that failed again by itself"
+    );
 
     w.sync.reachable.store(true, Ordering::SeqCst);
     w.sync.catch_up(&GROUP).await;
     assert_eq!(w.log(), ["rotate", "adopt"]);
     assert_eq!(w.state(), (2, false, commit));
+}
+
+/// A catch-up cut off at its bound has not failed, so the engine does not know to try it again: it is asked for another.
+/// Without it the device stays at the old epoch and the call is silent until its next commit.
+#[tokio::test(start_paused = true)]
+async fn a_catch_up_cut_off_at_its_bound_is_asked_for_again() {
+    let w = world();
+    w.sync.hangs.store(true, Ordering::SeqCst);
+    let rotation = w.spawn_rotate();
+    w.script.request(0).await;
+    let commit = w.commit_of(0);
+    w.held.lock().unwrap().push((7, 1, commit));
+    lose_the_answer(&w.socket);
+    w.socket.on_ready("restarted".into());
+    let (id2, _) = w.script.request(1).await;
+    w.socket
+        .on_response(&response(id2, 409, &refusal("E_COMMIT_CONFLICT", None)));
+    let (id3, _) = w.script.request(2).await;
+    w.socket.on_response(&response(
+        id3,
+        200,
+        &handshake_page(&w.held.lock().unwrap()),
+    ));
+    assert_eq!(rotation.await.unwrap().unwrap(), 7);
+    assert_eq!(w.sync.runs.load(Ordering::SeqCst), 1);
+    assert_eq!(w.sync.later.load(Ordering::SeqCst), 1);
 }
 
 /// The first read fails, the catch-up adopts the commit, and the read tried again after it names this commit as the

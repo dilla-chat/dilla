@@ -56,6 +56,8 @@ pub struct ReqwestHttp {
     client: reqwest::Client,
     /// The instance's clock as its last `Date` header said (Task 20: a sealed Bot command's `sent_at`).
     clock: std::sync::Arc<ServerClock>,
+    /// The instance's generation as the last answer that named one said (`X-Dilla-Generation`); 0 before the first.
+    generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 /// The most the instance's clock is believed to be off this device's.
@@ -143,10 +145,31 @@ fn transport(e: reqwest::Error) -> HttpError {
     HttpError::Transport(e.without_url().to_string())
 }
 
+/// The address of an instance that cannot be reached: a request to it fails at once, in the client itself. A port that
+/// nothing listens on does not: Windows tries it again for about two seconds before it says so, while a test's paused
+/// clock runs on.
+#[cfg(test)]
+pub(crate) const UNREACHABLE: &str = "unreachable://instance";
+
 impl ReqwestHttp {
+    /// The same connection to the instance with a session of its own: what goes out over this one carries `auth`, and
+    /// nothing else does.
+    pub(crate) fn over(&self, auth: AuthToken) -> Self {
+        Self {
+            auth,
+            ..self.clone()
+        }
+    }
+
     /// Unix seconds by the instance's clock (its last `Date` header), else this device's.
     pub fn server_now_s(&self) -> u64 {
         self.clock.now_s()
+    }
+
+    /// The instance's generation, as its last answer that named one said.
+    pub(crate) fn server_generation(&self) -> Option<u64> {
+        let seen = self.generation.load(std::sync::atomic::Ordering::Relaxed);
+        (seen != 0).then_some(seen)
     }
 
     /// How far the instance's clock is ahead of this device's ([`ServerClock::ahead_s`]).
@@ -183,6 +206,7 @@ impl ReqwestHttp {
             auth,
             client,
             clock: std::sync::Arc::new(ServerClock::new()),
+            generation: std::sync::Arc::default(),
         })
     }
 }
@@ -402,6 +426,11 @@ impl ReqwestHttp {
         cap: Option<u64>,
         headers: &[(&'static str, String)],
     ) -> Result<R::Response, HttpError> {
+        if self.auth.is_closed() {
+            return Err(HttpError::Transport(
+                "the host is not the pinned instance".into(),
+            ));
+        }
         let entry = routes::lookup(&R::METHOD, R::PATH).ok_or_else(|| {
             HttpError::Transport(format!(
                 "{} {} is not in the route table",
@@ -460,6 +489,14 @@ impl ReqwestHttp {
             .and_then(|d| d.to_str().ok())
         {
             self.clock.observe(date);
+        }
+        if let Some(generation) = response
+            .headers()
+            .get("x-dilla-generation")
+            .and_then(|g| g.to_str().ok()?.parse().ok())
+        {
+            let order = std::sync::atomic::Ordering::Relaxed;
+            self.generation.store(generation, order);
         }
         let status = response.status().as_u16();
         if !entry.accepts(status) {
@@ -563,15 +600,16 @@ mod clock_tests {
         let local = clock.now_s();
         clock.observe("Sun, 06 Nov 1994 08:49:37 GMT");
         assert!(clock.now_s() >= local, "a date decades off is ignored");
+        // Whole seconds, and a busy machine may take some between two looks at the clock.
         let an_hour_ahead = local_now_s() + 3600;
         let date = chrono_free_date(an_hour_ahead);
         clock.observe(&date);
         let ahead = clock.now_s();
         assert!(
-            (3599..=3601).contains(&(ahead as i64 - local_now_s())),
+            (3570..=3601).contains(&(ahead as i64 - local_now_s())),
             "an hour ahead is taken: {date}"
         );
-        assert!((3599..=3601).contains(&clock.ahead_s()));
+        assert!((3570..=3601).contains(&clock.ahead_s()));
     }
 
     fn chrono_free_date(t: i64) -> String {

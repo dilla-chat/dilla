@@ -1,0 +1,21 @@
+# protocol/02 invariant 4: an Add that has gone out stays committable for its whole epoch, whatever happens to
+# its device or account. The Go test runs this once for every way in which carol can lose her place, which is
+# what mark_revoked does here: alice, who read carol's Add, commits it, and carol's Remove holds the group
+# until alice commits that too.
+instance dilla
+client alice
+client bob
+client carol
+channel c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7 visibility=private mode=e2ee community=c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8 members=alice,bob
+group chat kind=text target=c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7 community=c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8 creator=alice
+join bob chat via=welcome
+channel c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7 community=c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8 members=carol
+admit chat carol
+expect_425 send alice chat while the Add is outstanding
+sync alice
+mark_revoked carol
+commit alice
+expect_425 send alice chat while carol holds a leaf
+commit alice
+send alice chat after carol
+expect_decrypts bob chat after carol

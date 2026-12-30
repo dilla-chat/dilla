@@ -25,7 +25,9 @@ use dilla_client::features::attachments::{
 };
 use dilla_client::features::gifs::{GifItem, GifVariant};
 use dilla_client::state::{ChannelId, CommunityId};
-use gpui::{App, AppContext as _, FocusHandle, Global, Image, ImageFormat, Window, WindowId};
+use gpui::{
+    App, AppContext as _, FocusHandle, Global, Image, ImageFormat, SharedString, Window, WindowId,
+};
 
 use super::media::{self, MediaDecoder, MediaError, Playback};
 use super::video::{self, VideoPlayback};
@@ -620,6 +622,9 @@ pub struct AttachmentsUi {
     /// Each client's tray of each channel, by `(Client::serial, channel)`.
     pub trays: HashMap<(u64, ChannelId), Tray>,
     pub tray_previews: HashMap<(u64, ChannelId, String), TrayPreview>,
+    /// The files, by their tray ids, that each window has said were not cleaned, of a client's tray of a channel: each is
+    /// news once.
+    not_cleaned: HashMap<(WindowId, u64, ChannelId), HashSet<String>>,
     pub images: HashMap<ImageKey, Slot>,
     /// The landed thumbnails of `images`, least recently used first; at most [`THUMBS_KEPT`] and [`THUMB_BYTES_KEPT`]. A
     /// whole picture is not listed: it goes when its last holder lets go ([`let_go_whole`]), never by this bound.
@@ -897,6 +902,7 @@ pub fn window_closed(window: WindowId, cx: &mut App) {
     }
     let u = ui(cx);
     u.targets.remove(&window);
+    u.not_cleaned.retain(|(w, _, _), _| *w != window);
     if u.lightbox.as_ref().is_some_and(|l| l.owner == window) {
         u.lightbox = None;
         let_go_lightbox(cx);
@@ -931,6 +937,7 @@ impl MediaKey {
 /// Drops the images, cards, saves and players the client `owner` (its [`Client::serial`]) opened.
 pub fn forget_owner(owner: u64, cx: &mut App) {
     let u = ui(cx);
+    u.not_cleaned.retain(|(_, c, _), _| *c != owner);
     let gone: Vec<MediaKey> = u
         .media_owners
         .keys()
@@ -1280,6 +1287,32 @@ pub fn discard(client: &Client, channel: ChannelId, id: String, cx: &mut App) {
         .remove(&(owner_of(client), channel, id.clone()));
     client.attachments().discard(&tray, id);
     cx.refresh_windows();
+}
+
+/// Reads out `said` of the `files` (their tray ids) of `owner`'s tray of `channel` that were not cleaned, when one of them
+/// is new. The tray asks once it reads no file any more, so files picked together are told together.
+pub fn say_not_cleaned(
+    (owner, channel): (u64, ChannelId),
+    files: Vec<String>,
+    said: Option<SharedString>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let key = (window.window_handle().window_id(), owner, channel);
+    let told = &mut ui(cx).not_cleaned;
+    let Some(said) = said else {
+        told.remove(&key);
+        return;
+    };
+    let told = told.entry(key).or_default();
+    let known = told.len();
+    told.extend(files);
+    if told.len() > known {
+        // After the frame that shows it.
+        window.defer(cx, move |window, cx| {
+            dilla_desktop_ui::a11y::announce_once_polite(said, window, cx);
+        });
+    }
 }
 
 /// Whether `client`'s tray of `channel` holds a file.
@@ -2786,7 +2819,15 @@ mod tests {
             u.media_owners.insert(MediaKey::Image(key(2, theirs)), 11);
             u.cards.insert(card(1, mine), CardStatus::Loading);
             u.cards.insert(card(2, theirs), CardStatus::Loading);
+            let (w1, w2) = (WindowId::from(1), WindowId::from(2));
+            for told in [(w1, 1, mine), (w1, 2, theirs), (w2, 2, theirs)] {
+                u.not_cleaned.insert(told, HashSet::new());
+            }
             forget_owner(1, cx);
+            assert_eq!(ui(cx).not_cleaned.len(), 2, "a signed-out client's");
+            window_closed(w1, cx);
+            let left: Vec<_> = ui(cx).not_cleaned.keys().copied().collect();
+            assert_eq!(left, [(w2, 2, theirs)], "a closed window's");
             let u = ui(cx);
             assert!(
                 !u.images.contains_key(&key(1, mine)) && u.images.contains_key(&key(2, theirs))

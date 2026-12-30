@@ -111,7 +111,7 @@ func TestMLSMessagesAndCursorsConformance(t *testing.T) {
 				}
 			})
 
-			t.Run("ListBarredMembers is the live leaves of quarantined or revoked devices", func(t *testing.T) {
+			t.Run("ListBarredMembers is the live leaves of quarantined or revoked devices and deleted accounts", func(t *testing.T) {
 				g := seedGroup(ctx, t, repo, 1_000)
 				user := seedUser(ctx, t, repo).ID
 				fine, quarantined, revoked, gone := seedDevice(ctx, t, repo, user), seedDevice(ctx, t, repo, user),
@@ -124,10 +124,19 @@ func TestMLSMessagesAndCursorsConformance(t *testing.T) {
 						t.Fatalf("RevokeDevice: %v", err)
 					}
 				}
+				deleted := seedUser(ctx, t, repo).ID
+				left := seedDevice(ctx, t, repo, deleted)
+				if err := repo.TombstoneUser(ctx, deleted, 2_000); err != nil {
+					t.Fatalf("TombstoneUser: %v", err)
+				}
 				removed := uint64(2)
 				rows := []store.MemberRow{}
-				for leaf, d := range []id.ID{fine, quarantined, revoked, gone} {
-					m := store.MemberRow{GroupID: g.GroupID, LeafIndex: uint32(leaf), UserID: user, DeviceID: d,
+				for leaf, d := range []id.ID{fine, quarantined, revoked, gone, left} {
+					owner := user
+					if d == left {
+						owner = deleted
+					}
+					m := store.MemberRow{GroupID: g.GroupID, LeafIndex: uint32(leaf), UserID: owner, DeviceID: d,
 						SignatureKey: make([]byte, 32), AddedEpoch: 1}
 					if d == gone {
 						m.RemovedEpoch = &removed
@@ -138,9 +147,10 @@ func TestMLSMessagesAndCursorsConformance(t *testing.T) {
 					t.Fatalf("ReplaceMembers: %v", err)
 				}
 				barred, err := repo.ListBarredMembers(ctx, g.GroupID)
-				if err != nil || len(barred) != 2 || barred[0].DeviceID != quarantined || barred[0].LeafIndex != 1 ||
-					barred[1].DeviceID != revoked || barred[1].LeafIndex != 2 {
-					t.Fatalf("ListBarredMembers = %+v, %v; want the quarantined leaf 1 and the revoked leaf 2", barred, err)
+				if err != nil || len(barred) != 3 || barred[0].DeviceID != quarantined || barred[0].LeafIndex != 1 ||
+					barred[1].DeviceID != revoked || barred[1].LeafIndex != 2 ||
+					barred[2].DeviceID != left || barred[2].LeafIndex != 4 {
+					t.Fatalf("ListBarredMembers = %+v, %v; want the quarantined leaf 1, the revoked leaf 2 and the deleted account's leaf 4", barred, err)
 				}
 			})
 

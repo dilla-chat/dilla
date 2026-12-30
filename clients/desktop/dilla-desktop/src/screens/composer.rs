@@ -10,10 +10,10 @@
 //! read-only line (`.d-composer__notice`, 12.5px `--fg-2`); over it, the mention list; below it, the counter near the
 //! 4000-byte budget.
 //!
-//! What the composer keeps: a draft per channel in the instance's prefs (`drafts.<channel>`), written as the text changes
-//! and read back when the channel is shown again; the typing signal (an "on" while text is being written, an "off" when it
-//! is sent or emptied); the mention list (arrows, Tab and Enter choose, Escape closes); Up in an empty field edits the
-//! newest own message.
+//! What the composer keeps: a draft per channel in the instance's encrypted store ([`dilla_client::features::drafts`]),
+//! written as the text changes and read back when the channel is shown again; the typing signal (an "on" while text is
+//! being written, an "off" when it is sent or emptied); the mention list (arrows, Tab and Enter choose, Escape closes);
+//! Up in an empty field edits the newest own message.
 
 use std::time::Duration;
 
@@ -32,6 +32,7 @@ use dilla_desktop_ui::text::{line, line_height, paragraph};
 use dilla_desktop_ui::tokens::{color, font, radius, text};
 use dilla_desktop_ui::{Icon, IconName};
 
+use crate::screens::dms::conversation::WAITING;
 use crate::screens::messages::composing::{self, Blocked, MAX_LEN};
 use crate::screens::messages::css::len;
 use crate::screens::messages::mentions::{
@@ -85,7 +86,7 @@ const SYMBOL_FALLBACK: &str = "DejaVu Sans";
 const FIELD_PAD: f32 = 5.0;
 const FIELD_MAX: f32 = 220.0;
 
-/// How long a change waits before the draft is written to the prefs.
+/// How long a change waits before the draft is kept.
 const DRAFT_DELAY: Duration = Duration::from_millis(400);
 
 /// The rows the field grows to before it scrolls.
@@ -95,10 +96,12 @@ fn max_rows() -> usize {
 
 /// Emitted when the person sends the draft: its text, as it is posted (mentions encoded, a leading `//` folded), and the
 /// attachments taken from the channel's tray (Task 12's `take_for_send`; empty when there are none).
-pub struct Sent(
-    pub String,
-    pub Vec<dilla_client::features::attachments::Descriptor>,
-);
+pub struct Sent {
+    pub posted: String,
+    pub files: Vec<dilla_client::features::attachments::Descriptor>,
+    /// What stood in the field, which the person gets back if the post is refused.
+    pub typed: String,
+}
 
 pub struct Composer {
     pub input: Entity<TextareaState>,
@@ -127,6 +130,8 @@ pub struct Composer {
     tick: Option<Task<()>>,
     /// The draft's links that get a link preview card, asked for 600 ms after typing stops (or at once on a paste).
     previews: DraftPreviews,
+    /// The composer's inner width as last laid out: the draft's link cards are wrapped for it.
+    column: Option<gpui::Pixels>,
     /// Whether the typing sweep was drawn when the field last drew, and the timer that ends its fade-out.
     sweep_on: bool,
     sweep_out: Option<Task<()>>,
@@ -554,6 +559,30 @@ impl MentionPicker {
     }
 }
 
+/// A line of no height across the composer that tells it its inner width when that is not `known`.
+fn column_probe(composer: gpui::WeakEntity<Composer>, known: Option<gpui::Pixels>) -> gpui::Div {
+    div().w_full().relative().child(
+        gpui::canvas(
+            move |bounds, _, cx| {
+                // Down to a whole pixel: these bounds are snapped to the device's grid, and a line that only just fits
+                // the rounded-up width would end in "…".
+                let width = bounds.size.width.floor();
+                if known != Some(width) {
+                    cx.defer(move |cx| {
+                        let _ = composer.update(cx, |this, cx| {
+                            this.column = Some(width);
+                            cx.notify();
+                        });
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full(),
+    )
+}
+
 /// Sets `input`'s text and, when asked, the caret (in characters).
 fn set_input_text(
     input: &Entity<TextareaState>,
@@ -593,8 +622,22 @@ fn chars_of_byte(s: &str, byte: usize) -> usize {
     s[..byte.min(s.len())].chars().count()
 }
 
+/// The channel's composer of a window, for [`keep_typed`].
+struct ChannelField(WeakEntity<Composer>);
+
+/// `window` closes, or the app quits: what was typed in the channel's field in the last [`DRAFT_DELAY`] is its draft now.
+/// A thread's field writes its draft with every change (`threads::view`, `on_input_event`).
+pub fn keep_typed(window: gpui::WindowId, cx: &mut gpui::App) {
+    let field = crate::per_window::get::<ChannelField>(window, cx).map(|f| f.0.clone());
+    if let Some(composer) = field.and_then(|f| f.upgrade()) {
+        composer.update(cx, |composer, cx| composer.flush_draft(cx));
+    }
+}
+
 impl Composer {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let field = ChannelField(cx.weak_entity());
+        crate::per_window::set(window.window_handle().window_id(), Some(field), cx);
         let input = cx.new(|cx| TextareaState::new(window, cx).submit_on_enter(true));
         let sub = cx.subscribe_in(&input, window, Self::on_input_event);
         Self {
@@ -612,6 +655,7 @@ impl Composer {
             save: None,
             tick: None,
             previews: DraftPreviews::default(),
+            column: None,
             sweep_on: false,
             sweep_out: None,
             window: window.window_handle(),
@@ -668,16 +712,46 @@ impl Composer {
             return;
         };
         let value = self.input.read(cx).value();
-        let prefs = client.prefs();
-        let key = composing::draft_key(channel);
-        let _ = if value.is_empty() {
-            prefs.remove(&key)
-        } else {
-            prefs.set(&key, &value.to_string())
-        };
+        client.drafts().set_channel(channel, &value);
     }
 
-    /// The channel changed: its draft goes to the prefs, the next one is read back into the field.
+    /// Writes the draft now instead of [`DRAFT_DELAY`] after the last key: the client is about to be let go, which drops
+    /// what is not written ([`Composer::let_go`]).
+    pub fn flush_draft(&mut self, cx: &gpui::App) {
+        if self.save.take().is_some() {
+            self.write_draft(cx);
+        }
+    }
+
+    /// Posts to this channel that were refused before the outbox had them: what was typed comes back into the field, before
+    /// what is there now. Whichever field shows the channel next takes it, also one of a window opened since.
+    fn take_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(client), Some(channel)) = (self.slots.client.clone(), self.loaded) else {
+            return;
+        };
+        let field = self.input.read(cx).focus_handle(cx);
+        let wid = window.window_handle().window_id();
+        // A command being filled in is text again, behind what comes back.
+        let there = || {
+            crate::screens::commands::chips::draft(&self.slots, &field, wid, cx)
+                .unwrap_or_else(|| self.input.read(cx).value().to_string())
+        };
+        if let Some(whole) = client.messages().take_back(channel, there) {
+            self.save = None;
+            self.put_text(&whole, window, cx);
+        }
+    }
+
+    /// `text` as if it had been typed: the command picker reads it anew.
+    fn put_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_text(text, None, window, cx);
+        let field = self.input.read(cx).focus_handle(cx);
+        let wid = window.window_handle().window_id();
+        crate::screens::commands::set_composer(wid, &field, cx);
+        crate::screens::commands::draft_changed(wid, text, cx);
+    }
+
+    /// The channel changed: its draft is kept, the next one is read back into the field.
     fn switch_channel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let next = self.slots.channel;
         if self.loaded == next {
@@ -701,7 +775,7 @@ impl Composer {
         let draft = match (&self.slots.client, next) {
             (Some(client), Some(channel)) => loaded_draft(
                 crate::screens::commands::with_memory(client, |m| m.take_reopen(here(channel))),
-                || client.prefs().get::<String>(&composing::draft_key(channel)),
+                || client.drafts().channel(channel),
             ),
             _ => String::new(),
         };
@@ -733,10 +807,7 @@ impl Composer {
             })
         });
         if let Some(text) = text {
-            self.set_text(&text, None, window, cx);
-            let field = self.input.read(cx).focus_handle(cx);
-            crate::screens::commands::set_composer(wid, &field, cx);
-            crate::screens::commands::draft_changed(wid, &text, cx);
+            self.put_text(&text, window, cx);
         }
     }
 
@@ -830,6 +901,19 @@ impl Composer {
         cx.notify();
     }
 
+    /// The x of a draft card: the card goes and the removal is read out. When the keyboard was in that card, it
+    /// moves to the next card's x, or to the field.
+    fn drop_preview(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let had_focus = self.previews.card_focused(url, window);
+        let next = self.previews.drop_card(url);
+        dilla_desktop_ui::a11y::announce(t("previews.dismissed"), window, cx);
+        if had_focus {
+            next.unwrap_or_else(|| self.input.read(cx).focus_handle(cx))
+                .focus(window, cx);
+        }
+        cx.notify();
+    }
+
     /// The mention list's lines for the field now: empty when it is closed.
     fn open_options(&self, cx: &gpui::App) -> Vec<MentionOption> {
         if self.blocked().is_some() {
@@ -861,6 +945,15 @@ impl Composer {
             self.slots.channel?,
             self.slots.clock.now(),
         )
+    }
+
+    /// Files are posted only once the instance has confirmed the lists: until then Send is off with a file in the tray, and
+    /// text and files stay where they are.
+    fn files_wait(&self) -> bool {
+        let state = &self.slots.state;
+        self.slots
+            .channel
+            .is_some_and(|c| state.waits_for_the_lists(c))
     }
 
     /// Shell.tsx's advisory read of the viewer's own timeout, when the composer comes to a community (the instance
@@ -908,6 +1001,7 @@ impl Composer {
         );
         let chipped = chips.is_some();
         let raw = chips.unwrap_or_else(|| self.input.read(cx).value().to_string());
+        let typed = raw.clone();
         if self.blocked().is_some() {
             return;
         }
@@ -919,6 +1013,9 @@ impl Composer {
             _ => false,
         };
         if raw.trim().is_empty() && !files {
+            return;
+        }
+        if files && self.files_wait() {
             return;
         }
         // Task 20: a draft is the bot area's to decide first: posted (`//x` as `/x`, a built-in's text), answered
@@ -938,6 +1035,7 @@ impl Composer {
                 crate::screens::commands::SendDecision::Post(text) => text,
                 crate::screens::commands::SendDecision::Handled => {
                     self.clear_sent(window, cx);
+                    self.write_draft(cx);
                     cx.notify();
                     return;
                 }
@@ -983,11 +1081,16 @@ impl Composer {
         previews::stash_sent(window.window_handle().window_id(), ready);
         self.previews.clear();
         self.clear_sent(window, cx);
-        cx.emit(Sent(posted, attachments));
+        cx.emit(Sent {
+            posted,
+            files: attachments,
+            typed,
+        });
         cx.notify();
     }
 
-    /// The draft went (posted, or answered privately): the field empties, typing stops and the stored draft goes.
+    /// The draft went (posted, or answered privately): the field empties and typing stops. A post's stored draft goes with
+    /// the write that keeps the post (`Messages::hold`), so that the disk always has one of the two.
     fn clear_sent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.input.update(cx, |s, cx| s.set_value("", window, cx));
         self.mentions.dismissed = None;
@@ -996,7 +1099,6 @@ impl Composer {
             client.messages().typing(channel, false);
         }
         self.save = None;
-        self.write_draft(cx);
     }
 
     /// The keys the textarea would take itself, offered to the mention list and the edit shortcut first.
@@ -1119,9 +1221,9 @@ fn here(channel: ChannelId) -> dilla_client::state::bot::Conversation {
 }
 
 /// The draft a composer loads for a channel (Task 30, CommandHost.tsx:123-129: an active row restores its text): the
-/// draft of an uncertain command to reopen wins over the stored `drafts.<channel>`.
-fn loaded_draft(reopen: Option<String>, stored: impl FnOnce() -> Option<String>) -> String {
-    reopen.or_else(stored).unwrap_or_default()
+/// draft of an uncertain command to reopen wins over the one that is kept.
+fn loaded_draft(reopen: Option<String>, stored: impl FnOnce() -> String) -> String {
+    reopen.unwrap_or_else(stored)
 }
 
 fn composer_label(target: &str) -> String {
@@ -1358,6 +1460,36 @@ fn paused_line(blocked: Blocked, name: &str, clock: crate::screens::shell::Clock
     }
 }
 
+/// A stored post of the account of `state`, sent from this device at `ts`.
+#[cfg(test)]
+pub(crate) fn own_post(
+    state: &dilla_client::state::AppState,
+    ts: u64,
+) -> dilla_client::state::TimelineItem {
+    dilla_client::state::TimelineItem {
+        provenance: Default::default(),
+        previews: Vec::new(),
+        key: "s1".into(),
+        state: dilla_client::state::TimelineItemState::Ok,
+        reason: String::new(),
+        sender_user: state.account.user_id,
+        sender_device: None,
+        own: true,
+        bot: false,
+        ts,
+        body: "x".into(),
+        msg_id: Some(dilla_client::state::MessageId([1; 16])),
+        seq: Some(1),
+        edited: false,
+        reply: None,
+        reactions: Vec::new(),
+        pinned: false,
+        attachments: Vec::new(),
+        mention: false,
+        actions: Vec::new(),
+    }
+}
+
 /// Whether "send ↵" is the lit one (Composer.tsx `empty`: `value.trim() === ''` dims it). The picked command's chips hand the
 /// composer an empty draft (CommandPicker.tsx `PickerFrame.draft`: `'' with chips: send dims as in the prototype`), so with
 /// chips the button is dim whatever the fields hold; Enter runs the command. A tray with a card lets a blank draft send
@@ -1382,6 +1514,7 @@ impl Render for Composer {
         dilla_desktop_ui::ledge::begin(window, cx);
         self.switch_channel(window, cx);
         self.reopen(window, cx);
+        self.take_back(window, cx);
         // ComposerArea.tsx: a reply started (the toolbar's Reply) puts the keyboard in the field.
         let reply = crate::screens::threads::replying_of(&self.slots, cx)
             .filter(|r| Some(r.channel) == self.slots.channel)
@@ -1403,14 +1536,11 @@ impl Render for Composer {
             let me = cx.weak_entity();
             let enabled =
                 previews::source_for(self.slots.client.as_ref()).is_some_and(|s| s.enabled());
-            self.previews.cards(enabled, &|url| {
+            self.previews.cards(enabled, self.column, &|url| {
                 let me = me.clone();
                 std::rc::Rc::new(
-                    move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut gpui::App| {
-                        let _ = me.update(cx, |this, cx| {
-                            this.previews.drop_card(&url);
-                            cx.notify();
-                        });
+                    move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut gpui::App| {
+                        let _ = me.update(cx, |this, cx| this.drop_preview(&url, window, cx));
                     },
                 )
             })
@@ -1456,8 +1586,28 @@ impl Render for Composer {
         let active = self.mentions.shown(options.len());
         // The field is as high as the draft's lines (20px each), up to the cap; soft-wrapped lines are not counted.
         let rows = value.split('\n').count().clamp(1, max_rows());
-        let placeholder = format!("Message {}", self.target);
-        let sendable = send_is_lit(&value, chips.is_some(), tray.is_some(), blocked.is_some());
+        let unconfirmed = crate::screens::diagnostics::banner::sending_waits(&ctx, window, cx)
+            .filter(|_| blocked.is_none());
+        let mut said_in_field = false;
+        let (placeholder, label) = if blocked == Some(Blocked::Trust(WAITING)) {
+            // Nothing can be written here until this device is let back in: the empty field says so itself.
+            said_in_field = empty && chips.is_none();
+            let why = t(WAITING);
+            let label = tf("shell.composer.unavailable", &[("why", why)]);
+            (why.to_owned(), label)
+        } else if let Some(node) = unconfirmed {
+            (
+                tf("nav.link.unconfirmedField", &[("node", &node)]),
+                tf("nav.link.unconfirmedFieldLabel", &[("node", &node)]),
+            )
+        } else {
+            (
+                format!("Message {}", self.target),
+                composer_label(&self.target),
+            )
+        };
+        let off = blocked.is_some() || (tray.is_some() && self.files_wait());
+        let sendable = send_is_lit(&value, chips.is_some(), tray.is_some(), off);
         let field = div()
             .debug_selector(|| "composer-field".to_owned())
             .relative()
@@ -1485,7 +1635,7 @@ impl Render for Composer {
                             // The textarea's own size sets 14px text; the field's 13px on its lines are set on it, which
                             // wins.
                             Textarea::new(&self.input)
-                                .aria_label(composer_label(&self.target))
+                                .aria_label(label)
                                 .appearance(false)
                                 .disabled(blocked.is_some())
                                 .text_size(text::INPUT)
@@ -1633,7 +1783,9 @@ impl Render for Composer {
             _ => None,
         };
         let name = self.channel().map(|c| c.name.clone()).unwrap_or_default();
-        let reason = blocked.map(|b| paused_line(b, &name, ctx.clock));
+        let reason = blocked
+            .filter(|_| !said_in_field)
+            .map(|b| paused_line(b, &name, ctx.clock));
         // The budget used is worked out when the text changes (compared in place, no copy), not on every draw.
         if self.used_for != value {
             self.used = if value.contains('@') {
@@ -1711,11 +1863,18 @@ impl Render for Composer {
                     cx.stop_propagation();
                 }
             }))
+            .debug_selector(|| "composer-area".to_owned())
             .relative()
             .w_full()
             .bg(color::BG)
             .px(len(AREA_PAD_X))
             .pb(len(14.))
+            // Notices stand above this box.
+            .child(dilla_desktop_ui::components::toast::notice_column(
+                gpui::Focusable::focus_handle(self, cx),
+            ))
+            // Measures the column: a card's lines are cut when it is built, so its width is needed a frame early.
+            .child(column_probe(cx.weak_entity(), self.column))
             // ComposerArea.tsx `top`: the command's bar, then the reply bar and the tray.
             .children(chips_bar)
             .children(reply_bar)
@@ -1976,6 +2135,7 @@ mod tests {
                 image: false,
                 phase: TrayPhase::Ready,
                 reason: String::new(),
+                cleaning: None,
             }],
         );
         let (composer, vcx) = cx.add_window_view(Composer::new);
@@ -2000,33 +2160,152 @@ mod tests {
         );
     }
 
-    /// A stored post of the account of `state`, sent from this device at `ts`.
-    fn own_post(
-        state: &dilla_client::state::AppState,
-        ts: u64,
-    ) -> dilla_client::state::TimelineItem {
-        dilla_client::state::TimelineItem {
-            provenance: Default::default(),
-            previews: Vec::new(),
-            key: "s1".into(),
-            state: dilla_client::state::TimelineItemState::Ok,
+    /// B6: pictures that were not cleaned are told once, politely, when no file is being read any more, and block nothing:
+    /// the tray's files light the send button as any other. A file taken away is no news; one added later is.
+    #[gpui::test]
+    fn a_file_that_was_not_cleaned_is_told_once_and_blocks_nothing(cx: &mut gpui::TestAppContext) {
+        use dilla_client::state::AppState;
+        use dilla_client::state::attachments::{Cleaning, TrayItem, TrayPhase};
+        use dilla_desktop_ui::a11y::{
+            announcement_seq, last_announcement, last_announcement_assertive,
+        };
+        cx.update(crate::install);
+        let a = ChannelId([1; 16]);
+        let with = |read: &[&str], reading: &[&str]| {
+            let mut state = AppState::default();
+            let file = |name: &&str, phase| TrayItem {
+                id: (*name).into(),
+                name: (*name).into(),
+                size: 2048,
+                mime: "application/octet-stream".into(),
+                image: false,
+                phase,
+                reason: String::new(),
+                cleaning: (phase == TrayPhase::Ready)
+                    .then_some(Cleaning::NotCleaned { picture: false }),
+            };
+            let read = read.iter().map(|n| file(n, TrayPhase::Ready));
+            let reading = reading.iter().map(|n| file(n, TrayPhase::Reading));
+            state
+                .attachments
+                .trays
+                .insert(a, read.chain(reading).collect());
+            SlotCx {
+                channel: Some(a),
+                state: std::sync::Arc::new(state),
+                ..SlotCx::default()
+            }
+        };
+        let (composer, vcx) = cx.add_window_view(Composer::new);
+        let mut heard = |read: &[&str], reading: &[&str]| {
+            composer.update(vcx, |c, cx| {
+                c.set_slots(with(read, reading));
+                cx.notify();
+            });
+            for _ in 0..3 {
+                vcx.update(|window, cx| window.draw(cx).clear(cx));
+                vcx.run_until_parked();
+            }
+            vcx.update(|window, cx| {
+                (
+                    announcement_seq(window, cx),
+                    last_announcement(window, cx).unwrap_or_default(),
+                    last_announcement_assertive(window, cx),
+                )
+            })
+        };
+        let none = heard(&["route.pdf"], &[]);
+        assert_eq!(none.0, None, "a document says nothing");
+        assert_eq!(heard(&["a.heic"], &["b.mov"]).0, None, "one is being read");
+        let both = heard(&["a.heic", "b.mov"], &[]);
+        let line = "2 of these files: a.heic and b.mov.";
+        assert!(both.1.contains(line), "{both:?}");
+        assert_eq!(both.2, Some(false), "it interrupts nobody");
+        assert_eq!(heard(&["a.heic", "b.mov"], &[]).0, both.0, "once");
+        assert_eq!(heard(&["b.mov"], &[]).0, both.0, "one was taken away");
+        let more = heard(&["b.mov", "c.heic"], &[]);
+        assert_eq!(more.0, both.0.map(|n| n + 1), "one was added");
+        assert!(send_is_lit("", false, true, false));
+    }
+
+    /// Ten cards in a low window scroll, and the line under them is cut: the box is still in it.
+    #[gpui::test]
+    fn ten_cards_leave_the_box_in_a_low_window(cx: &mut gpui::TestAppContext) {
+        use dilla_client::state::AppState;
+        use dilla_client::state::attachments::{Cleaning, TrayItem, TrayPhase};
+        cx.update(crate::install);
+        let a = ChannelId([1; 16]);
+        let mut state = AppState::default();
+        let files = (0..10).map(|n| TrayItem {
+            id: n.to_string(),
+            name: format!("{n}{}.mov", "long ".repeat(50)),
+            size: 1,
+            mime: "video/quicktime".into(),
+            image: false,
+            phase: TrayPhase::Ready,
             reason: String::new(),
-            sender_user: state.account.user_id,
-            sender_device: None,
-            own: true,
-            bot: false,
-            ts,
-            body: "x".into(),
-            msg_id: Some(dilla_client::state::MessageId([1; 16])),
-            seq: Some(1),
-            edited: false,
-            reply: None,
-            reactions: Vec::new(),
-            pinned: false,
-            attachments: Vec::new(),
-            mention: false,
-            actions: Vec::new(),
+            cleaning: Some(Cleaning::NotCleaned { picture: true }),
+        });
+        state.attachments.trays.insert(a, files.collect());
+        let (composer, vcx) = cx.add_window_view(Composer::new);
+        let low = gpui::size(480.0, 500.0).map(gpui::px);
+        vcx.simulate_resize(low);
+        composer.update(vcx, |c, cx| {
+            c.set_slots(SlotCx {
+                channel: Some(a),
+                state: std::sync::Arc::new(state),
+                ..SlotCx::default()
+            });
+            cx.notify();
+        });
+        for _ in 0..2 {
+            vcx.update(|window, cx| window.draw(cx).clear(cx));
+            vcx.run_until_parked();
         }
+        let tray = vcx.debug_bounds("composer-tray").expect("the tray");
+        let boxed = vcx.debug_bounds("composer-box").expect("the box");
+        assert!(tray.size.height <= low.height * 0.6, "{tray:?}");
+        assert!(boxed.bottom() <= low.height, "{boxed:?}");
+    }
+
+    /// Files wait for the instance to confirm the lists, except in a direct message: until then Send is off with one in the
+    /// tray, and a plain text goes as ever.
+    #[gpui::test]
+    fn send_is_off_with_files_until_the_lists_are_confirmed(cx: &mut gpui::TestAppContext) {
+        use dilla_client::state::{AppState, Community, UserId};
+        cx.update(crate::install);
+        let a = ChannelId([1; 16]);
+        let mut state = AppState::default();
+        state.communities.push(Community {
+            id: dilla_client::state::CommunityId([1; 16]),
+            name: "Allotment".into(),
+            owner: UserId([2; 16]),
+            policy_version: 1,
+        });
+        let (composer, vcx) = cx.add_window_view(Composer::new);
+        let waits = |vcx: &mut gpui::VisualTestContext, state: &AppState| {
+            let slots = SlotCx {
+                channel: Some(a),
+                state: std::sync::Arc::new(state.clone()),
+                ..SlotCx::default()
+            };
+            composer.update(vcx, |c, _| {
+                c.set_slots(slots);
+                c.files_wait()
+            })
+        };
+        assert!(waits(vcx, &state));
+        let mut dm = state.clone();
+        dm.dms.list = Some(vec![dilla_client::state::dms::DmSummary {
+            id: a,
+            kind: 0,
+            members: Vec::new(),
+            name: "Bo".into(),
+            group: dilla_client::state::ChannelGroupState::Active,
+        }]);
+        assert!(!waits(vcx, &dm), "a direct message");
+        state.communities_loaded = true;
+        assert!(!waits(vcx, &state));
     }
 
     /// The log of `channel` holding `item` alone.
@@ -2064,6 +2343,7 @@ mod tests {
                 image: false,
                 phase: TrayPhase::Ready,
                 reason: String::new(),
+                cleaning: None,
             }],
         );
         let (composer, vcx) = cx.add_window_view(Composer::new);
@@ -2219,7 +2499,7 @@ mod tests {
             });
             assert!(c.nav("up", window, cx), "Up is taken");
         });
-        let open = ui.read_with(vcx, |u, _| u.editing.as_ref().map(|e| e.key.clone()));
+        let open = ui.read_with(vcx, |u, _| u.editing.keys().next().cloned());
         assert_eq!(open.as_deref(), Some("s1"));
     }
 
@@ -2405,7 +2685,7 @@ mod tests {
 
     /// Task 30 (CommandHost.tsx:123-129, :293-296): an uncertain command's draft comes back into the composer of its
     /// conversation on the next draw, once; and when the composer next loads a conversation the person left, the draft
-    /// the command memory keeps for it wins over the stored `drafts.<channel>`.
+    /// the command memory keeps for it wins over the one that is kept.
     #[gpui::test]
     fn an_uncertain_command_reopens_its_draft(cx: &mut gpui::TestAppContext) {
         use dilla_client::features::bot::memory::CommandMemory;
@@ -2485,13 +2765,13 @@ mod tests {
         };
         let mut memory = CommandMemory::default();
         memory.uncertain(at_b, "/topic text:z", [1; 16], "topic\0text=z");
-        let stored = || Some("old".to_owned());
+        let stored = || "old".to_owned();
         assert_eq!(
             loaded_draft(memory.take_reopen(at_b), stored),
             "/topic text:z"
         );
         assert_eq!(loaded_draft(memory.take_reopen(at_b), stored), "old");
-        assert_eq!(loaded_draft(None, || None), "");
+        assert_eq!(loaded_draft(None, String::new), "");
     }
 
     /// Task 2c: a DM with a member whose identity changed (the core's gate holds `E_UMK_CHANGED`): the composer is paused

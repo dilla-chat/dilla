@@ -1,7 +1,7 @@
 //go:build linux
 
-// Command dillabot reconciles managed bot identity, authorized MLS groups,
-// paused music queue metadata, and durable group-event moderation handling.
+// Command dillabot reconciles managed bot identity, authorized MLS groups, and
+// paused music queue metadata.
 package main
 
 import (
@@ -566,7 +566,11 @@ func reconcile(ctx context.Context, cfg config, api *client.Client, runtime *cli
 				startOptions := helper.Options{Executable: cfg.HelperExecutable, StateDir: filepath.Join(cfg.StateDir, installation.ID.String()), Logger: logger.With("installation_id", installation.ID.String())}
 				binding := native.Binding{Instance: cfg.InstanceID, Community: installation.CommunityID, Installation: installation.ID}
 				beginPassHelper(&gateways.starts, installation.ID, key, func(startCtx context.Context, key []byte) (*native.Client, error) {
-					return native.Start(startCtx, startOptions, binding, key)
+					started, err := native.Start(startCtx, startOptions, binding, key)
+					if err == nil {
+						logStoredText(logger, installation.ID, started)
+					}
+					return started, err
 				})
 				logger.Info("bot native helper starting", "installation_id", installation.ID.String())
 				pending = true
@@ -764,11 +768,8 @@ func reconcile(ctx context.Context, cfg config, api *client.Client, runtime *cli
 									}
 								}
 							}
-							eventPoller, interactionErr := service.NewGroupEventPoller(nativeClient)
-							if musicDeferred != nil {
-								// Keep the prior music handlers until their dependencies can be rebuilt.
-								interactionErr = errors.Join(interactionErr, musicDeferred)
-							}
+							// Keep the prior music handlers until their dependencies can be rebuilt.
+							interactionErr := musicDeferred
 							var scheduler *announcements.Scheduler
 							var utilities *utilityRuntime
 							var scheduleErr error
@@ -874,7 +875,7 @@ func reconcile(ctx context.Context, cfg config, api *client.Client, runtime *cli
 														newTextPoller(membership, result.Session,
 															func(pollCtx context.Context) error {
 																return gateways.SubscribeNativeGroups(pollCtx, installation.ID, nativeClient)
-															}, eventPoller, gateways.followMembership(installation.ID))))
+															}, gateways.followMembership(installation.ID))))
 													gateways.SetMaintenance(installation.ID, backgroundMaintenance{
 														current: boundHelperCurrent(musicRegistry, installation.ID, installation.CommunityID, nativeClient),
 														usable:  nativeClient.Usable,
@@ -884,7 +885,7 @@ func reconcile(ctx context.Context, cfg config, api *client.Client, runtime *cli
 															if utilities != nil {
 																utilityTask = utilities.maintain
 															}
-															return runBackgroundMaintenance(maintenanceCtx, scheduler.RunDue, utilityTask)
+															return installationMaintenance(scheduler.RunDue, utilityTask, coordinator, result.Session)(maintenanceCtx)
 														},
 													})
 												}

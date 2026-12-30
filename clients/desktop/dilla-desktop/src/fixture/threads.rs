@@ -8,6 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use dilla_client::features::notify::{EXCERPT_CHARS, excerpt};
 use dilla_client::features::threads::THREAD_PAGE;
 use dilla_client::state::threads::{ThreadData, ThreadListEntry, ThreadSummary};
 use dilla_client::state::{AppState, DividerKey, TimelineItemState};
@@ -100,7 +101,7 @@ pub(super) fn apply(world: &WorldSpec, _viewer: &str, state: &mut AppState) {
                 count,
                 last_ts: i64::try_from(last_ts).unwrap_or(i64::MAX),
                 excerpt: if root.state == TimelineItemState::Ok {
-                    root.body.clone()
+                    excerpt(&root.body, EXCERPT_CHARS)
                 } else {
                     String::new()
                 },

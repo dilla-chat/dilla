@@ -203,6 +203,12 @@ func TestListDeviceListsAfterPagesTheHistoryInOrder(t *testing.T) {
 				return out
 			}
 
+			for u, want := range map[id.ID]store.DeviceListHistorySize{user: {Versions: 5, Bytes: 5}, other: {Versions: 2, Bytes: 2}, id.New(): {}} {
+				if size, err := repo.DeviceListHistorySize(ctx, u); err != nil || size != want {
+					t.Fatalf("DeviceListHistorySize = %+v, %v; want %+v", size, err, want)
+				}
+			}
+
 			got, err := repo.ListDeviceListsAfter(ctx, user, 2, 64)
 			if err != nil || !slices.Equal(versions(got), []uint64{3, 4, 5}) {
 				t.Fatalf("after 2 = %v, %v; want [3 4 5]", versions(got), err)

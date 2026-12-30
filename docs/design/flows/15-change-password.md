@@ -9,13 +9,16 @@
 | change dialog | `settings.password.titleChange`, `settings.password.bodyChange`, three fields: `settings.password.old`, `settings.password.new` (with `settings.password.newHint`), `settings.password.confirm`; the confirm button reads `settings.password.confirmChange` |
 | set dialog, the account holds no second factor | `settings.password.titleSet`, `settings.password.bodySet`, two fields: new and confirm; the confirm button reads `settings.password.confirmSet` |
 | set password pressed | a fresh session is minted first (the instance wants one under five minutes old), then, if the account holds a second factor, the step-up dialog of flow 10 (a passkey, or a code when it has no passkey); its token is spent by the set |
+| "set password" pressed, and the account has a password by now (set on another device) | no dialog opens; the Sign-in section shows `settings.password.error.already` and the row says that a password is set |
 | a fresh session is refused | `settings.password.error.other` with the code, in the Sign-in section |
 | a field is empty or short | `settings.password.error.oldRequired` on the current password, `settings.password.error.short` on the new one; nothing is sent, focus goes to that field |
 | the two new passwords differ | `settings.password.error.mismatch` on the confirm field; nothing is sent |
 | sending | the confirm button reads `settings.password.busy`; the current password field is emptied the moment it is sent |
 | the current password is wrong (403) | `settings.password.error.wrong` as an alert; the current password field is empty and has focus |
 | too many tries (429) | `factor.error.tooMany` with the seconds the instance names; the person decides when to try again |
-| a first password on a session that went stale while the dialog was open (403 on a set) | the dialog closes and the Sign-in section shows `settings.password.error.stale`; the next press of "set password" mints a fresh session |
+| a first password is refused (403 on a set) | the dialog closes and the app reads what the instance holds. No password: the session went stale while the dialog was open, and the Sign-in section shows `settings.password.error.stale`. A password that was set elsewhere meanwhile: `settings.password.error.already`. The read fails: `settings.password.error.unsure`. After each of them the next press of "set password" mints a fresh session |
+| no answer came to a first password | the dialog closes and the app reads what the instance holds. A password: `settings.password.added`. None: `settings.password.error.noAnswer`. The read fails: `settings.password.error.unsure`, all in the Sign-in section |
+| no answer came to a change | the dialog stays open with `settings.password.error.unsure` |
 | the step-up token ran out (403 `E_STEP_UP`) | back to the step-up dialog of flow 10 with `factorSettings.stepUp.expired` |
 | the instance is out of reach | `factor.error.network` |
 | any other refusal | `settings.password.error.other` with the code |
@@ -70,6 +73,9 @@ Polite, through the Settings announcer: `settings.password.changed` after a chan
 `settings.password.error.mismatch='The two passwords do not match.'`
 `settings.password.error.wrong='That password did not work.'`
 `settings.password.error.stale='That took too long. Try again.'`
+`settings.password.error.already='Your account has a password already. No new one was set.'`
+`settings.password.error.noAnswer='No answer came, and no password is set. Try again.'`
+`settings.password.error.unsure='Dilla could not find out whether the password was set. Try again.'`
 `settings.password.error.other='That did not work ({code}). Try again.'`
 `settings.password.changed='Password changed.'`
 `settings.password.added='Password set.'`

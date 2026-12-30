@@ -20,6 +20,7 @@ import (
 	"github.com/dilla-chat/dilla/internal/auth"
 	"github.com/dilla-chat/dilla/internal/cborx"
 	"github.com/dilla-chat/dilla/internal/ds"
+	"github.com/dilla-chat/dilla/internal/ds/dstest"
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/store"
 	"github.com/dilla-chat/dilla/internal/store/postgres"
@@ -379,18 +380,18 @@ func seedBotRegistrant(t *testing.T, h *groupsAPI) botRegistrant {
 	verifiedCredential := append([]byte(nil), groupState.Members[0].CredentialIdentity...)
 	_ = publicGroup.Close(ctx)
 	guest.Release()
-	ssk := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x74}, 32))
+	keys := dstest.FixtureIdentity(f.deviceID)
 	entries := []apiListEntry{{DeviceID: f.deviceID[:], DSKPub: f.dsk, AddedAt: 1}}
 	unsigned, err := cborx.Marshal(apiListUnsigned{V: 1, UserID: f.userID[:], Version: 1, PrevHash: make([]byte, 32), Entries: entries})
 	if err != nil {
 		t.Fatal(err)
 	}
-	sig := ed25519.Sign(ssk, append([]byte("dilla devices v1"), unsigned...))
+	sig := ed25519.Sign(keys.SSK, append([]byte("dilla devices v1"), unsigned...))
 	signed, err := cborx.Marshal(apiListSigned{V: 1, UserID: f.userID[:], Version: 1, PrevHash: make([]byte, 32), Entries: entries, SigSSK: sig})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := h.deps.Repo.CreateUser(ctx, store.UserRow{ID: f.userID, Username: "bot" + f.userID.String()[:8], Display: "Bot", Kind: 1, UMKPub: make([]byte, 32), SSKPub: ssk.Public().(ed25519.PublicKey), SigUMKSSK: make([]byte, 64), Created: now}); err != nil {
+	if err := h.deps.Repo.CreateUser(ctx, store.UserRow{ID: f.userID, Username: "bot" + f.userID.String()[:8], Display: "Bot", Kind: 1, UMKPub: keys.UMKPub, SSKPub: keys.SSKPub, SigUMKSSK: keys.SigUMKSSK, Created: now}); err != nil {
 		t.Fatal(err)
 	}
 	verified := now

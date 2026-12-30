@@ -370,7 +370,7 @@ impl Render for Members {
                         is_bot: false,
                         status: "".into(),
                         color: None,
-                        presence: Presence::Online,
+                        presence: Some(Presence::Online),
                         picture: None,
                     }],
                 }],

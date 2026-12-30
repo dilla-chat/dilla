@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"reflect"
+	"sync"
 	"testing"
 
 	"github.com/dilla-chat/dilla/internal/bot/client"
@@ -23,12 +24,15 @@ func sendBinding() native.Binding {
 }
 
 type sendNativeFake struct {
+	mu                         sync.Mutex // for the calls of two sends at once
 	binding                    native.Binding
 	group                      native.GroupInfo
 	inspectErr                 error
 	prepared                   native.PreparedSend
 	prepareCalls, confirmCalls int
 	confirmed                  [][]byte
+	waiting                    []native.WaitingSend
+	waitingErr                 error
 }
 
 func (f *sendNativeFake) Binding() native.Binding { return f.binding }
@@ -36,6 +40,8 @@ func (f *sendNativeFake) InspectGroup(context.Context, id.ID) (native.GroupInfo,
 	return f.group, f.inspectErr
 }
 func (f *sendNativeFake) PrepareSend(context.Context, id.ID, id.ID, id.ID, []byte, uint64, uint64) (native.PreparedSend, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.prepareCalls++
 	if f.inspectErr != nil {
 		return native.PreparedSend{}, errors.New("generic send prepare cannot encrypt kind 3")
@@ -43,9 +49,21 @@ func (f *sendNativeFake) PrepareSend(context.Context, id.ID, id.ID, id.ID, []byt
 	return f.prepared, nil
 }
 func (f *sendNativeFake) ConfirmSendReceipt(_ context.Context, _ id.ID, b []byte) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.confirmCalls++
 	f.confirmed = append(f.confirmed, append([]byte(nil), b...))
 	return nil
+}
+
+func (f *sendNativeFake) WaitingSends(_ context.Context, group *id.ID) ([]native.WaitingSend, error) {
+	var waiting []native.WaitingSend
+	for _, w := range f.waiting {
+		if group == nil || *group == w.Group {
+			waiting = append(waiting, w)
+		}
+	}
+	return waiting, f.waitingErr
 }
 
 type sendAuthorityFake struct{ discovery client.Discovery }
@@ -55,6 +73,7 @@ func (f sendAuthorityFake) DiscoverObserved(context.Context) (client.Discovery, 
 }
 
 type sendSessionFake struct {
+	mu                       sync.Mutex // as in sendNativeFake
 	receipts                 map[id.ID]protocol.SendReceipt
 	postReceipt              *protocol.SendReceipt
 	postErr                  error
@@ -66,6 +85,8 @@ type sendSessionFake struct {
 }
 
 func (f *sendSessionFake) BotMessageReceipt(_ context.Context, _, operation, attempt, group id.ID) (protocol.SendReceipt, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.lookups++
 	if r, ok := f.receipts[attempt]; ok {
 		return r, nil
@@ -73,6 +94,8 @@ func (f *sendSessionFake) BotMessageReceipt(_ context.Context, _, operation, att
 	return protocol.SendReceipt{}, client.ErrBotSendReceiptNotFound
 }
 func (f *sendSessionFake) PostBotMessage(_ context.Context, _, _ id.ID, upload client.BotMessageUpload) (protocol.SendReceipt, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.posts++
 	f.uploads = append(f.uploads, upload)
 	if f.postReceipt != nil {
@@ -81,6 +104,8 @@ func (f *sendSessionFake) PostBotMessage(_ context.Context, _, _ id.ID, upload c
 	return protocol.SendReceipt{}, f.postErr
 }
 func (f *sendSessionFake) ResolveBotMessage(_ context.Context, _, _ id.ID, resolution client.BotMessageResolution) (protocol.SendReceipt, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.resolves++
 	f.resolutions = append(f.resolutions, resolution)
 	if f.resolveErr != nil {
@@ -103,6 +128,7 @@ func sendReceipt(op, attempt, group id.ID, generation, epoch uint64, outcome pro
 	return r
 }
 
+// sendFixture makes a send of its own for each test: sendsHeld is the process's, and holds a put-off send for 30 seconds.
 func sendFixture() (*SendCoordinator, *sendNativeFake, *sendSessionFake, SendInput) {
 	b := sendBinding()
 	group := sendID(4)
@@ -111,7 +137,7 @@ func sendFixture() (*SendCoordinator, *sendNativeFake, *sendSessionFake, SendInp
 	s := &sendSessionFake{receipts: map[id.ID]protocol.SendReceipt{}}
 	a := sendAuthorityFake{discovery: client.Discovery{InstanceID: b.Instance, Generation: 12}}
 	c, _ := newSendCoordinator(n, a)
-	return c, n, s, SendInput{OperationID: sendID(6), AttemptID: sendID(7), GroupID: group, RequestBody: []byte{0x84, 0, 0xf6, 0x60, 0x80}, OriginalNow: 100, ExpectedGeneration: 12}
+	return c, n, s, SendInput{OperationID: id.New(), AttemptID: id.New(), GroupID: group, RequestBody: []byte{0x84, 0, 0xf6, 0x60, 0x80}, OriginalNow: 100, ExpectedGeneration: 12}
 }
 
 func TestSendRecoversLostAcceptedResponseAndRestartDoesNotPostAgain(t *testing.T) {

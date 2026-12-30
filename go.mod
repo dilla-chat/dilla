@@ -11,7 +11,7 @@ require (
 	github.com/go-logr/logr v1.4.4
 	github.com/go-webauthn/webauthn v0.18.2
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
-	github.com/jackc/pgx/v5 v5.13.0
+	github.com/jackc/pgx/v5 v5.14.0
 	github.com/libdns/libdns v1.1.1
 	github.com/livekit/livekit-server v1.14.1
 	// B13: the protocol / server-sdk-go pair is chosen, not tidied.
@@ -28,8 +28,8 @@ require (
 	github.com/pion/logging v0.2.4
 	github.com/pion/rtp v1.10.6
 	github.com/pion/stun/v4 v4.0.1
-	github.com/pion/transport/v5 v5.1.6
-	github.com/pion/turn/v5 v5.1.4
+	github.com/pion/transport/v5 v5.1.7
+	github.com/pion/turn/v5 v5.1.5
 	github.com/pion/webrtc/v4 v4.2.26
 	github.com/pires/go-proxyproto v0.16.0
 	github.com/pquerna/otp v1.5.0

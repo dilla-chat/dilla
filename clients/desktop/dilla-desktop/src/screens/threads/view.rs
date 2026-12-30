@@ -217,7 +217,7 @@ pub fn react_row(
     }
 }
 
-/// The thread pane's Edit on `item`: the messages area's editor opens on it (one editor per window), in its place.
+/// The thread pane's Edit on `item`: the messages area's editor opens on it, in its place.
 pub fn edit_row(
     ctx: &crate::slots::SlotCx,
     item: &TimelineItem,
@@ -264,7 +264,7 @@ pub struct PaneView {
     window: gpui::WindowId,
     input: Entity<TextareaState>,
     close_focus: FocusHandle,
-    /// A send is in flight: the field is empty but the draft stays in the prefs until the send succeeds.
+    /// A send is in flight: the field is empty but the draft is kept until the send succeeds.
     in_flight: bool,
     /// The root whose draft the field currently holds.
     shown: Option<MessageId>,
@@ -646,7 +646,8 @@ impl PaneView {
             })
             .unwrap_or_default();
         // The rows with text to select: what the rows draw (`row_text`), less the one whose editor stands in its body.
-        let editing = ui.and_then(|ui| ui.read(cx).editing.as_ref().map(|e| e.key.clone()));
+        let editing =
+            |key: &str, cx: &gpui::App| ui.is_some_and(|ui| ui.read(cx).editing.contains_key(key));
         let mut select = Vec::new();
         // One handle per `#channel` link of each readable row, made on first use and kept while the row is in the pane.
         let mut pills = std::collections::HashMap::new();
@@ -661,7 +662,7 @@ impl PaneView {
             let revealed = revealed_of(Some(thread), &i.key, cx);
             let (kind, body, links, spoilers) =
                 row_text_spoilers(i, ctx, Some(thread), &SpoilerMode::Reveal(&revealed));
-            if editing.as_deref() != Some(i.key.as_str()) && copyable(kind, &body) {
+            if !editing(&i.key, cx) && copyable(kind, &body) {
                 select.push(i.key.clone());
             }
             if !links.is_empty() {
@@ -746,12 +747,12 @@ impl PaneView {
         let pane_width = crate::screens::threads::pane_width(window, cx);
         // Task 11: a row with text to select draws the selection behind its body, records where its glyphs are and takes
         // the press that starts a selection (in the pane's own `Pane::Thread`, never the log's).
-        let editing_here = ui.as_ref().is_some_and(|ui| {
-            ui.read(cx)
-                .editing
-                .as_ref()
-                .is_some_and(|e| e.key == item.key)
-        });
+        if let Some(ui) = &ui {
+            ui.update(cx, |u, cx| u.settle_edit(ctx, item, window, cx));
+        }
+        let editing_here = ui
+            .as_ref()
+            .is_some_and(|ui| ui.read(cx).editing.contains_key(&item.key));
         let selectable = rows.select.contains(&item.key);
         let pillar = (!links.is_empty() || !spoilers.is_empty()) && !editing_here;
         let underlay = match (&ui, thread, ctx.channel) {
@@ -851,16 +852,13 @@ impl PaneView {
         }
         // Task 28 item 12: the message being edited shows the messages area's editor in its body's place.
         let editing = ui.as_ref().and_then(|ui| {
-            ui.read(cx)
-                .editing
-                .as_ref()
-                .filter(|e| e.key == item.key)
-                .map(|e| (e.input.clone(), e.used(cx)))
+            let e = ui.read(cx).editing.get(&item.key)?;
+            Some((e.open(cx), ui))
         });
-        if let (Some((input, used)), Some(ui)) = (editing, &ui) {
+        if let Some((open, ui)) = editing {
             let width = dilla_desktop_ui::components::threads::thread_row::body_width(pane_width);
             row = row.replace_body(crate::screens::messages::editor::editor(
-                &input, used, ui, width, window, cx,
+                &item.key, &open, ui, width, window, cx,
             ));
         }
         // The row is a focusable article (the pane's one roving stop) with a context menu; the log's own surface must
@@ -1904,6 +1902,19 @@ impl Render for PaneView {
             ),
             _ => t("thread.composer").to_owned(),
         };
+        let here = crate::slots::SlotCx {
+            channel: Some(open.channel),
+            ..ctx.clone()
+        };
+        let waits = crate::screens::diagnostics::banner::sending_waits(&here, window, cx)
+            .filter(|_| !blocked);
+        let (placeholder, label) = match &waits {
+            Some(node) => (
+                tf("nav.link.unconfirmedField", &[("node", node)]),
+                tf("nav.link.unconfirmedFieldLabel", &[("node", node)]),
+            ),
+            None => (placeholder, t("thread.composer").to_owned()),
+        };
         // The trust gate's paused line under the box, as under the channel's composer.
         let paused = match block {
             Some(ThreadBlock::Composer(Blocked::Trust(key))) => Some(t(key)),
@@ -1946,7 +1957,7 @@ impl Render for PaneView {
                             // The textarea's own size sets 14px text; the field's 13px on its lines are set on it, which
                             // wins.
                             Textarea::new(&self.input)
-                                .aria_label(crate::strings::t("thread.composer"))
+                                .aria_label(label)
                                 .appearance(false)
                                 .disabled(blocked)
                                 .text_size(text::INPUT)
@@ -2408,7 +2419,7 @@ fn list_row(
     let excerpt = if missing {
         t("thread.rootMissing").to_owned()
     } else {
-        super::cut_reply_quote(&ctx.state, ctx.channel, ctx.community, &entry.excerpt)
+        super::excerpt_line(&ctx.state, ctx.channel, ctx.community, &entry.excerpt)
     };
     let author = ctx
         .state

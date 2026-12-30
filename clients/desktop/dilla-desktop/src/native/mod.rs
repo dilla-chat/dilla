@@ -51,6 +51,8 @@ mod pipe_windows;
 pub mod popup_menu;
 pub mod ptt_key_up;
 pub mod quit;
+#[cfg(target_os = "linux")]
+pub mod signals;
 pub mod single_instance;
 pub mod tray;
 pub mod window_buttons;
@@ -507,8 +509,9 @@ impl NativeShell {
         Self::of(cx).quit_prompt = Some(Rc::from(prompt));
     }
 
-    /// Asks every guard now, in the order they were added.
+    /// Asks every guard now, in the order they were added, once the stores had their time to take what is typed.
     pub fn collect_guards(reason: QuitReason, cx: &App) -> QuitRequest {
+        crate::windows::write_drafts(cx);
         let guards = cx.try_global::<Self>().map_or_else(Vec::new, |s| {
             s.quit_guards
                 .iter()
@@ -559,13 +562,14 @@ impl NativeShell {
         cx.try_global::<Self>().and_then(|s| s.quit_reason)
     }
 
-    /// Quits without asking: from here no link opens and no quit is asked again; every instance is released (its call
-    /// left, its client stopped) and the platform quits.
+    /// Quits without asking: from here no link opens and no quit is asked again; the calls are left, what is typed is kept,
+    /// every instance is released (its client stopped) and the platform quits.
     pub fn quit_now(cx: &mut App) {
         let shell = Self::of(cx);
         shell.asking_quit = false;
         shell.quitting = true;
         shell.queued_links.clear();
+        crate::windows::keep_drafts(cx);
         crate::windows::release_all(cx);
         cx.quit();
     }

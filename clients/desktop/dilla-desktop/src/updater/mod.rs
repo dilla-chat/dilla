@@ -191,6 +191,11 @@ pub fn checks_feed(installed: &Installed) -> bool {
     !matches!(installed, Installed::Store | Installed::MovedToStore)
 }
 
+/// Whether the Store page exists yet: until the listing is public nothing offers to open it.
+pub fn store_listed() -> bool {
+    crate::native::packaging::identity().listed
+}
+
 /// Opens the Store page of the Dilla product.
 pub fn open_store_page(cx: &mut App) {
     cx.open_url(&crate::native::packaging::identity().store_page());
@@ -357,7 +362,9 @@ fn apply(staged: &Path, update: &Update) {
     };
     if result.is_err() {
         log::error!("dilla-desktop: the update could not be applied");
-        platform::relaunch_current();
+        if let Err(e) = platform::relaunch_current() {
+            not_started_again(&e);
+        }
     }
 }
 
@@ -510,7 +517,7 @@ fn store_row(listed: bool) -> TrayItem {
 /// the listing is public ([`store_row`]).
 pub fn rows(phase: &Phase, installed: &Installed) -> Vec<TrayItem> {
     match installed {
-        Installed::Store => return vec![store_row(crate::native::packaging::identity().listed)],
+        Installed::Store => return vec![store_row(store_listed())],
         Installed::MovedToStore => {
             return vec![TrayItem::action(
                 t("desktop.update.moved.row"),
@@ -564,6 +571,16 @@ fn now_ms() -> u64 {
     u64::try_from(Timestamp::now().as_millisecond()).unwrap_or(0)
 }
 
+/// Whether this app has an updater: a fixture has none.
+pub fn in_place(cx: &App) -> bool {
+    cx.has_global::<Updater>()
+}
+
+/// Whether a check or its download runs. [`phase`] alone does not say it: a ready update stays [`Phase::Ready`].
+pub fn is_running(cx: &App) -> bool {
+    cx.try_global::<Updater>().is_some_and(|u| u.running)
+}
+
 /// What the updater is doing now (read-only; [`Phase::Idle`] before the updater is installed).
 pub fn phase(cx: &App) -> Phase {
     cx.try_global::<Updater>()
@@ -594,6 +611,34 @@ pub fn restart_to_update(cx: &mut App) {
     NativeShell::request_quit_for(QuitReason::UpdateRestart, cx);
 }
 
+/// Quits and starts this copy again: a start reads anew where the data folder is. When the new one cannot be started,
+/// this one stays.
+pub fn start_again(cx: &mut App) -> std::io::Result<()> {
+    let started = platform::relaunch_current().and_then(|mut child| {
+        // On macOS the child is `open`, which ends once the app was started, or refused.
+        if cfg!(target_os = "macos") && !child.wait()?.success() {
+            return Err(std::io::ErrorKind::Other.into());
+        }
+        Ok(())
+    });
+    quit_for(started, cx)
+}
+
+fn quit_for(started: std::io::Result<()>, cx: &mut App) -> std::io::Result<()> {
+    match &started {
+        Ok(()) => NativeShell::quit_now(cx),
+        Err(e) => not_started_again(e),
+    }
+    started
+}
+
+fn not_started_again(e: &std::io::Error) {
+    log::warn!(
+        "dilla-desktop: the app could not be started again ({:?})",
+        e.kind()
+    );
+}
+
 /// Opens the release page of the version an update was found for.
 pub fn open_release_page(tag: &str, cx: &mut App) {
     cx.open_url(&format!("{}/tag/{tag}", feed::RELEASES));
@@ -620,8 +665,24 @@ pub fn install_for_test(installed: Installed, phase: Phase, cx: &mut App) {
 #[cfg(feature = "test-hooks")]
 #[doc(hidden)]
 pub fn set_phase_for_test(phase: Phase, checked_ms: Option<u64>, cx: &mut App) {
-    cx.global_mut::<Updater>().checked_ms = checked_ms;
+    let u = cx.global_mut::<Updater>();
+    u.checked_ms = checked_ms;
+    u.running = matches!(phase, Phase::Checking | Phase::Downloading);
     set_phase(phase, cx);
+}
+
+/// A test's check ends with nothing newer.
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub fn end_check_for_test(cx: &mut App) {
+    on_event(Event::UpToDate, cx);
+}
+
+/// Whether the check in progress is one the person is told the end of in a notification.
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub fn check_is_manual_for_test(cx: &App) -> bool {
+    cx.global::<Updater>().manual
 }
 
 fn set_phase(phase: Phase, cx: &mut App) {
@@ -778,7 +839,13 @@ fn on_event(event: Event, cx: &mut App) {
                 cx.global_mut::<Updater>().checked_ms = Some(now_ms());
                 set_phase(Phase::Idle, cx);
                 if manual {
-                    notify(t("desktop.update.upToDate"), "", cx);
+                    // Nothing newer, but a server refuses this version: it is not up to date.
+                    let refused = crate::screens::diagnostics::banner::refused(cx);
+                    let title = match refused {
+                        true => "update.requiredUnavailable",
+                        false => "desktop.update.upToDate",
+                    };
+                    notify(t(title), "", cx);
                 }
             }
             // A staged update (or an available one) stays offered.
@@ -839,6 +906,18 @@ mod tests {
                 other => panic!("{other:?}"),
             })
             .collect()
+    }
+
+    /// The app goes only when the new one was started.
+    #[gpui::test]
+    fn the_app_stays_when_it_cannot_be_started_again(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let refused = Err(std::io::ErrorKind::NotFound.into());
+            assert!(quit_for(refused, cx).is_err());
+            assert!(!NativeShell::is_quitting(cx));
+            assert!(quit_for(Ok(()), cx).is_ok());
+            assert!(NativeShell::is_quitting(cx));
+        });
     }
 
     #[test]

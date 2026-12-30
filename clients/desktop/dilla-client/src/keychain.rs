@@ -5,6 +5,7 @@
 //! dialog ([`Keychain::get_quietly`]), and never a write.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use zeroize::{Zeroize, Zeroizing};
@@ -168,11 +169,17 @@ impl Keychain for QuietKeychain {
 #[derive(Default)]
 pub struct MemoryKeychain {
     entries: Mutex<BTreeMap<String, Zeroizing<Vec<u8>>>>,
+    refuses_deletes: AtomicBool,
 }
 
 impl MemoryKeychain {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// While `on`, nothing can be deleted, as in a keychain that is locked or gone.
+    pub fn refuse_deletes(&self, on: bool) {
+        self.refuses_deletes.store(on, Ordering::SeqCst);
     }
 
     /// The accounts that hold a secret, in order.
@@ -206,6 +213,9 @@ impl Keychain for MemoryKeychain {
     }
 
     fn delete(&self, account: &str) -> Result<(), KeychainError> {
+        if self.refuses_deletes.load(Ordering::SeqCst) {
+            return Err(KeychainError::Unavailable);
+        }
         self.lock().remove(account);
         Ok(())
     }

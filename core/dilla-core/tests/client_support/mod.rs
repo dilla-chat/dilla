@@ -9,7 +9,7 @@
 #![allow(dead_code)]
 
 use dilla_core::cbor::{Encoder, decode_strict};
-use dilla_core::client::{ClientCore, ClientError};
+use dilla_core::client::{ClientCore, ClientError, RemovalFeedEntry};
 use dilla_core::envelope::{Attachment, Envelope, EnvelopeType};
 use dilla_core::identity::{
     CredentialIdentity, DeviceEntry, DeviceList, DeviceListUnsigned, Kind, SignerTier, SskSigner,
@@ -241,8 +241,57 @@ pub fn assert_mls_columns(core: &ClientCore, probe: &ConnHandle, step: &str) {
 }
 
 impl Core {
+    /// Every column of every table of the store that holds `text`. The search index stores a word without the letters it
+    /// begins with in common with the word before.
+    pub fn places(&self, text: &str) -> Vec<String> {
+        let c = self.probe.lock().expect("lock");
+        let columns: Vec<(String, String)> = c
+            .prepare(
+                "SELECT m.name,p.name FROM sqlite_master m JOIN pragma_table_info(m.name) p WHERE m.type='table'",
+            )
+            .and_then(|mut q| q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
+            .expect("columns");
+        let holds = |(table, column): &(String, String)| {
+            let sql = format!(
+                "SELECT EXISTS(SELECT 1 FROM \"{table}\" WHERE instr(CAST(\"{column}\" AS BLOB),CAST(?1 AS BLOB))>0)"
+            );
+            c.query_row(&sql, [text], |r| r.get::<_, bool>(0))
+                .expect(&sql)
+        };
+        let found = columns.iter().filter(|at| holds(at));
+        found.map(|(t, c)| format!("{t}.{c}")).collect()
+    }
+
     pub fn check_columns(&self, step: &str) {
         assert_mls_columns(&self.core, &self.probe, step);
+    }
+}
+
+pub fn has_text(bytes: &[u8], text: &str) -> bool {
+    bytes.windows(text.len()).any(|w| w == text.as_bytes())
+}
+
+/// A moderator's removal of the message at `target`, signed by `actor`, as the removal feed serves it.
+pub fn signed_removal(
+    actor: &mut Core,
+    group: &[u8; 16],
+    revision: u64,
+    target: u64,
+) -> RemovalFeedEntry {
+    let signed = actor
+        .core
+        .sign_removal(&[revision as u8 + 90; 16], group, target, NOW + 29, NOW)
+        .expect("sign proof");
+    let (proof, signature) = decode_strict(&signed, |d| {
+        d.array(2)?;
+        Ok((d.bytes()?.to_vec(), d.bytes_exact::<64>()?))
+    })
+    .expect("signed removal shape");
+    RemovalFeedEntry {
+        revision,
+        proof,
+        signature,
+        accepted_at: NOW + 1,
     }
 }
 
@@ -850,7 +899,11 @@ pub struct Core {
 
 /// A `ClientCore` over a fresh in-memory database, signed up with a fabricated user id: phase 2.
 pub fn ready_core(user: u8, username: &str) -> Core {
-    let conn = memory();
+    ready_core_on(memory(), user, username)
+}
+
+/// [`ready_core`] over the empty database `conn`.
+pub fn ready_core_on(conn: ConnHandle, user: u8, username: &str) -> Core {
     let probe = Arc::clone(&conn);
     let mut core = ClientCore::open(conn).expect("open");
     core.signup_begin(&INSTANCE).expect("signup_begin");
@@ -1048,6 +1101,22 @@ impl Core {
         (msg_id, seq_of_answer(&answer))
     }
 
+    /// An outbox entry whose answer never came: the instance stored `envelope`, this device does not know it.
+    pub fn sent_without_an_answer(&self, group_id: &[u8; 16], envelope: &Envelope) {
+        self.probe
+            .lock()
+            .expect("lock")
+            .execute(
+                "INSERT INTO app_outbox(msg_id,group_id,envelope,created,state) VALUES(?1,?2,?3,1,2)",
+                rusqlite::params![
+                    envelope.msg_id.as_bytes().as_slice(),
+                    group_id.as_slice(),
+                    envelope.encode().expect("encode")
+                ],
+            )
+            .expect("an outbox row");
+    }
+
     /// encrypt → POST …/message → confirm for a prepared row. Returns its seq.
     pub fn encrypt_and_confirm(
         &mut self,
@@ -1128,9 +1197,14 @@ impl Core {
 /// Alice creates and registers GROUP (relay seq 1 is the first row), Bob joins it by external
 /// commit (seq 1, epoch 1), Alice applies the join. Both are active at epoch 1, next_seq 2.
 pub fn alice_and_bob() -> (Instance, Relay, Core, Core) {
+    alice_on_and_bob(memory())
+}
+
+/// [`alice_and_bob`] with Alice's store in the empty database `conn`.
+pub fn alice_on_and_bob(conn: ConnHandle) -> (Instance, Relay, Core, Core) {
     let instance = Instance::generate();
     let mut relay = Relay::new(GROUP);
-    let mut a = ready_core(0xa1, "alice");
+    let mut a = ready_core_on(conn, 0xa1, "alice");
     let mut b = ready_core(0xb2, "bob");
     a.create_and_register(&mut relay, &instance);
     b.join_external(&mut relay);
@@ -2311,7 +2385,25 @@ impl RawPeer {
         .expect("200 body")
     }
 
-    /// One self-update commit (it carries no proposal here), posted and merged. Answers its seq.
+    /// The instance's Remove of `device`, committed, posted and merged by this member. Answers the commit's seq.
+    pub fn remove(&mut self, relay: &mut Relay, instance: &Instance, device: [u8; 16]) -> u64 {
+        instance.propose_remove(relay, device);
+        let blob = &relay.handshakes.last().expect("the proposal").blob;
+        let message = protocol_in(blob).expect("a protocol message");
+        let group = self.group.as_mut().expect("joined");
+        match group
+            .process_message(&self.provider, message)
+            .expect("process the proposal")
+        {
+            DillaProcessed::Proposal(proposal) => group
+                .store_pending_proposal(&self.provider, *proposal)
+                .expect("store"),
+            other => panic!("expected a proposal, got {other:?}"),
+        }
+        self.self_update(relay)
+    }
+
+    /// One self-update commit, with the proposals this member has stored, posted and merged. Answers its seq.
     pub fn self_update(&mut self, relay: &mut Relay) -> u64 {
         let group = self.group.as_mut().expect("joined");
         let epoch = group.epoch();

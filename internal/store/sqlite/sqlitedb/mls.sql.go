@@ -591,8 +591,9 @@ func (q *Queries) ListAllProposals(ctx context.Context, arg ListAllProposalsPara
 
 const listBarredMembers = `-- name: ListBarredMembers :many
 SELECT m.group_id, m.leaf_index, m.user_id, m.device_id, m.signature_key, m.added_epoch, m.removed_epoch FROM mls_members m JOIN devices d ON d.id = m.device_id
+  JOIN users u ON u.id = d.user_id
 WHERE m.group_id = ? AND m.removed_epoch IS NULL
-  AND (d.quarantined_at IS NOT NULL OR d.revoked_at IS NOT NULL)
+  AND (d.quarantined_at IS NOT NULL OR d.revoked_at IS NOT NULL OR u.deleted_at IS NOT NULL)
 ORDER BY m.leaf_index
 `
 
@@ -1500,6 +1501,20 @@ func (q *Queries) RaiseHandshakesPrunedThrough(ctx context.Context, arg RaiseHan
 	return err
 }
 
+const returnKeyPackage = `-- name: ReturnKeyPackage :exec
+UPDATE key_packages SET consumed_at = NULL WHERE device_id = ? AND kp_ref = ?
+`
+
+type ReturnKeyPackageParams struct {
+	DeviceID id.ID
+	KpRef    []byte
+}
+
+func (q *Queries) ReturnKeyPackage(ctx context.Context, arg ReturnKeyPackageParams) error {
+	_, err := q.db.ExecContext(ctx, returnKeyPackage, arg.DeviceID, arg.KpRef)
+	return err
+}
+
 const setGroupHealing = `-- name: SetGroupHealing :exec
 UPDATE mls_groups SET epoch_unknown = ?, heal_deadline = ? WHERE group_id = ?
 `
@@ -1520,18 +1535,19 @@ UPDATE key_packages SET consumed_at = ?1
 WHERE key_packages.device_id = ?2 AND key_packages.kp_ref = (
   SELECT kp.kp_ref FROM key_packages kp
   WHERE kp.device_id = ?2 AND kp.consumed_at IS NULL AND kp.last_resort = 0
-        AND kp.expires > ?1
-  ORDER BY kp.expires, kp.kp_ref LIMIT 1)
+        AND kp.expires > ?3
+  ORDER BY kp.expires DESC, kp.kp_ref LIMIT 1)
 RETURNING device_id, kp_ref, blob, last_resort, expires, created, consumed_at
 `
 
 type TakeKeyPackageParams struct {
 	Now      sql.NullInt64
 	DeviceID id.ID
+	Outlives int64
 }
 
 func (q *Queries) TakeKeyPackage(ctx context.Context, arg TakeKeyPackageParams) (KeyPackages, error) {
-	row := q.db.QueryRowContext(ctx, takeKeyPackage, arg.Now, arg.DeviceID)
+	row := q.db.QueryRowContext(ctx, takeKeyPackage, arg.Now, arg.DeviceID, arg.Outlives)
 	var i KeyPackages
 	err := row.Scan(
 		&i.DeviceID,

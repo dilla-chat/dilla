@@ -18,6 +18,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use crate::account::Upkeep;
 use crate::auth::AuthToken;
 use crate::features::Area;
+use crate::features::signup::ACCOUNT_SENT_KEY;
 use crate::gateway::frames::Frame;
 use crate::gateway::{GatewayOptions, Refusal, WsGateway};
 use crate::http::ReqwestHttp;
@@ -34,13 +35,13 @@ use crate::state::messages::{build_timeline, decode_outbox, decode_timeline};
 use crate::state::removed::{REMOVALS_MAX, SelfRemoved, notices};
 use crate::state::unread::{build_badges, decode_activity};
 use crate::state::{
-    AccountPhase, AppState, Channel, ChannelId, CommunityId, ConnectionStatus, DeviceId,
-    DividerKey, GroupId, MessageId, TIMELINE_PAGE, UserId,
+    AccountFailure, AccountPhase, AppState, Channel, ChannelId, CommunityId, ConnectionStatus,
+    DeviceId, DividerKey, GroupId, MessageId, TIMELINE_PAGE, UserId,
 };
 use crate::store::{StoreError, open_store};
-use crate::sync::api::{Api, CoreHandle, Identity, SessionError, try_core, with_core};
+use crate::sync::api::{Api, CoreHandle, Identity, SHORT_WAIT, SessionError, try_core, with_core};
 use crate::sync::removals::FeedFailure;
-use crate::sync::requests::SocketRequests;
+use crate::sync::requests::{SocketRequests, spread};
 use crate::sync::{
     ConnectionEvent, Engine, ExpectedGroup, GroupRow, Membership, RemovalsOwed, SyncHooks,
 };
@@ -56,6 +57,9 @@ pub enum ClientError {
     /// The instance no longer accepts this device: sign in again.
     #[error("the session was revoked")]
     Revoked,
+    /// The instance was restored from a backup and does not know this device ([`AccountFailure::ServerRestored`]).
+    #[error("the server was restored from a backup and does not know this device")]
+    ServerRestored,
     /// The account owes a second factor.
     #[error("the account owes a second factor")]
     FactorRequired,
@@ -84,6 +88,7 @@ impl ClientError {
             Self::Sync(_) => "sync",
             Self::Network(_) => "network",
             Self::Revoked => "revoked",
+            Self::ServerRestored => "server_restored",
             Self::Stopped => "stopped",
             Self::Store(_) => "store",
             Self::NoIdentity => "no_identity",
@@ -135,7 +140,11 @@ pub fn waited<T>(start: impl FnOnce() -> T) -> T {
 
 /// `f`, inside [`crate::sync::requests::DIALOG_WAIT`]'s scope when it is spawned inside [`waited`]. Read on the spawning
 /// thread, so it is called where the spawn is made.
+///
+/// `f` lies on the heap from here on. Every layer around a command ([`guarded`], the task) would hold the whole of it on
+/// the stack once more: opening a channel took 1.5 of a thread's 2 MiB that way, before any of its own work.
 fn dialog_scoped<F: std::future::Future>(f: F) -> impl std::future::Future<Output = F::Output> {
+    let f = Box::pin(f);
     let waited = WAITING.with(std::cell::Cell::get);
     async move {
         if waited {
@@ -201,15 +210,20 @@ enum Update {
     FactorCompleted,
     /// The instance's answer to the factor read [`Client::factor_completed`] starts: whether a factor is still owed.
     FactorChecked(bool),
+    /// The lists as the last start read them, to name things until this one has read its own ([`crate::kept`]).
+    Kept(Box<crate::kept::Lists>),
+    /// A structure read under way found these channels in a server's list ([`RemovalGate::listed`]).
+    Listed(u64, Vec<ChannelId>),
     /// A job of the engine or an action panicked without poisoning the core: the client fails, as for a poisoned core.
     Panicked,
-    /// The removal feeds of ready `generation` were read; the answers are the groups whose feed is still unread.
+    /// The reads of the removal feeds of ready `generation` have ended; the answers are the groups whose feed is still
+    /// unread (the open channel's was told of at once, [`Update::RemovalsUnread`]).
     RemovalsRead {
         generation: u64,
         answers: FeedAnswers,
     },
-    /// A group's removal feed was read to its end ([`SyncHooks::removals_read`]).
-    /// With whether the read took the group's owed mark off ([`SyncHooks::removals_read`]).
+    /// A group's removal feed was read to its end, and whether that let the group go: it was held or waited until now
+    /// ([`SyncHooks::removals_read`]).
     RemovalsCleared([u8; 16], bool),
     /// A group's removal feed could not be read on an apply, and why ([`SyncHooks::removals_unread`]): held back, and
     /// retried unless it failed for good.
@@ -223,9 +237,28 @@ enum Update {
     Unlisted,
     /// A session established again over HTTP met an instance that fails the signer pin ([`Api::on_pin_refused`]).
     SignerPinRefused,
+    /// The instance refused this device as an HTTP call established its session again ([`Api::on_device_refused`]).
+    DeviceRefused,
     /// Feature `testing` ([`Client::hold_publisher`]): the publisher waits here until the sender answers or drops.
     #[cfg(feature = "testing")]
     Hold(oneshot::Receiver<()>),
+}
+
+impl Update {
+    /// Whether what an earlier update of the same turn would show may be over with this one: newer lists, or the end of
+    /// the account here.
+    fn outranks(&self) -> bool {
+        matches!(
+            self,
+            Update::Loaded(..)
+                | Update::Unlisted
+                | Update::SignerPinRefused
+                | Update::FactorRequired
+                | Update::Renewed(..)
+                | Update::Panicked
+                | Update::Connection(ConnectionEvent::Refused(..))
+        )
+    }
 }
 
 /// The client's Api (`Client::start` builds it here, and so do the client's own tests, re-review N3): every refused call
@@ -260,6 +293,10 @@ fn client_api(
     ));
     // Final review I1: an HTTP signer-pin refusal fails the account closed.
     api.on_pin_refused(pin_refusal_hook(updates.clone()));
+    let refused_device = updates.clone();
+    api.on_device_refused(Arc::new(move || {
+        let _ = refused_device.send(Update::DeviceRefused);
+    }));
     api
 }
 
@@ -286,13 +323,19 @@ struct Loaded {
 }
 
 /// Sets `private` on the loaded channels: from this read where it succeeded, else what `before` held for the channel.
-fn carry_private(before: &[Channel], loaded: &mut Loaded) {
+/// Answers the channels for which neither says anything ([`AppState::private_unread`]).
+fn carry_private(before: &AppState, loaded: &mut Loaded) -> HashSet<ChannelId> {
+    let mut unread = HashSet::new();
     for c in &mut loaded.channels {
-        c.private = match loaded.private.get(&c.community_id) {
-            Some(hidden) => hidden.contains(&c.id),
-            None => before.iter().any(|b| b.id == c.id && b.private),
+        let known = before.channels.iter().find(|b| b.id == c.id);
+        let known = known.filter(|b| !before.private_unread.contains(&b.id));
+        c.private = match (loaded.private.get(&c.community_id), known) {
+            (Some(hidden), _) => hidden.contains(&c.id),
+            (None, Some(b)) => b.private,
+            (None, None) => !unread.insert(c.id),
         };
     }
+    unread
 }
 
 /// The engine's hooks: each only queues an update for the publisher, or hands an area its frame.
@@ -432,17 +475,20 @@ impl SyncHooks for Hooks {
             crate::features::bot::on_connection(&inner, &event);
             // controller.ts: every ready reads the account's presence choice (the user panel's status).
             if matches!(event, ConnectionEvent::Ready(_)) {
+                inner.presence_reads.ready();
                 crate::features::profile::refresh_presence_choice(&inner);
-                // The soundboard: every community's assets group and reference list are reconciled again.
-                crate::features::soundboard::on_ready(&inner);
-                // Wire 9: the own picture's record resent where owed, restored when none is held; lists read again.
-                crate::features::avatars::runtime::on_ready(&inner);
-                // Part C wave 4: the history requests raised while this device was away.
-                crate::features::history::share::on_ready(&inner);
-                // And the shared histories whose import may pass now.
-                crate::features::history::receive::on_ready(&inner);
-                // Deleted messages whose files the server still holds.
-                crate::features::purge::on_ready(&inner);
+                inner.once_lists_are_read(|inner| {
+                    // The soundboard: every community's assets group and reference list are reconciled again.
+                    crate::features::soundboard::on_ready(inner);
+                    // Wire 9: the own picture's record resent where owed, restored when none is held; lists read again.
+                    crate::features::avatars::runtime::on_ready(inner);
+                    // Part C wave 4: the history requests raised while this device was away.
+                    crate::features::history::share::on_ready(inner);
+                    // And the shared histories whose import may pass now.
+                    crate::features::history::receive::on_ready(inner);
+                    // Deleted messages whose files the server still holds.
+                    crate::features::purge::on_ready(inner);
+                });
             }
         }
         let _ = self.tx.send(Update::Connection(event));
@@ -518,8 +564,8 @@ impl SyncHooks for Hooks {
     fn failed(&self) {
         let _ = self.tx.send(Update::Panicked);
     }
-    fn removals_read(&self, group: [u8; 16], mark: bool) {
-        let _ = self.tx.send(Update::RemovalsCleared(group, mark));
+    fn removals_read(&self, group: [u8; 16], let_go: bool) {
+        let _ = self.tx.send(Update::RemovalsCleared(group, let_go));
     }
     fn removals_unread(&self, group: [u8; 16], why: FeedFailure) {
         let _ = self.tx.send(Update::RemovalsUnread(group, why));
@@ -626,6 +672,8 @@ pub(crate) struct Inner {
     sync_applier: crate::features::sync::Applier,
     /// Part C wave 4: the history requests this device is answering (`features::history::share`).
     sharer: Arc<crate::features::history::share::Sharer>,
+    /// The whole presence reads that are out, against the changes that come meanwhile (`features::members`).
+    presence_reads: crate::features::members::PresenceReads,
     /// Part C wave 4: the history shared with this device, received and imported (`features::history::receive`).
     receiver: Arc<crate::features::history::receive::Receiver>,
     /// The soundboard's runtime: the play gate, the clip store, the catalogs' lifecycle (`features::soundboard`).
@@ -642,6 +690,10 @@ pub(crate) struct Inner {
     /// The channels whose pins were asked while their group could not be read (`features::messages::load_pins`): read
     /// again on a release; and each pins dialog's generation, so a read for a closed dialog publishes nothing.
     pins_waiting: Arc<Mutex<crate::features::messages::PinReads>>,
+    /// What the person wrote and has not sent.
+    drafts: crate::features::drafts::Kept,
+    /// The texts of refused messages that the person got back ([`crate::features::sending`]).
+    pub(crate) returned: crate::features::sending::Returned,
     /// The newest message search, so that an older one stops (`features::search`).
     searches: Arc<crate::features::search::Newest>,
     /// The runs that take deleted messages' files off the server (`features::purge`).
@@ -696,6 +748,9 @@ pub struct Client {
     instance: InstanceConfig,
     /// This client's number in the process (from 1, never reused).
     serial: u64,
+    /// The test's folder its data directory is in. Declared last: it goes when everything above is let go.
+    #[cfg(feature = "testing-host")]
+    scratch: Option<Arc<crate::testing::scratch::ScratchDir>>,
 }
 
 /// The last [`Client::serial`] handed out.
@@ -713,9 +768,10 @@ impl Client {
     /// `spawn_blocking` caller).
     ///
     /// It fails with [`ClientError::Store`] (the store did not open), [`ClientError::NoIdentity`] (no finished
-    /// sign-up or sign-in), [`ClientError::Revoked`] (the instance refused the device's challenge),
-    /// [`ClientError::Network`] (the instance could not be reached), [`ClientError::Sync`] (any other refusal, with
-    /// its code) or [`ClientError::Runtime`] (the runtime or its thread failed). A start that fails shuts the runtime
+    /// sign-up or sign-in), [`ClientError::Revoked`] (the instance refused the device's key twice, [`REVOKE_CONFIRM`]
+    /// apart, or its verified list leaves the device out), [`ClientError::Network`] (the instance could not be
+    /// reached), [`ClientError::Sync`] (any other refusal, with its code; a 401 or a fault of the host was asked again
+    /// first) or [`ClientError::Runtime`] (the runtime or its thread failed). A start that fails shuts the runtime
     /// it built down in the background, so failing does not panic there either. What happens after a successful start
     /// is reported in [`Client::state`], never as an error here: the gateway connecting, an owed second factor
     /// ([`AccountPhase::FactorSetup`]), a refused version, a revocation.
@@ -770,6 +826,17 @@ impl Client {
                 log::warn!("avatars: the picture cache did not open; pictures are kept in memory");
                 crate::features::avatars::cache::ImageCache::memory()
             });
+        // The lists the last start read; without them this one shows names when it has read its own.
+        let kept = crate::store::open_side_connection(&cfg, kc.as_ref())
+            .ok()
+            .and_then(|conn| crate::kept::Kept::open(conn).ok())
+            .map(Arc::new);
+        if kept.is_none() {
+            log::warn!("client: the store of the kept lists did not open");
+        }
+        // What the person wrote and has not sent is in it too. A start that cannot read it says so, and drops nothing.
+        let prefs = Prefs::instance(&cfg.data_dir);
+        let drafts = crate::features::drafts::Kept::open(&cfg, kc.as_ref(), &prefs)?;
         // The block list (device-local) is read with the identity, so the first snapshot already holds it: no ring or
         // notification of a blocked person can come before it.
         // A list that cannot be read is flagged, never taken for an empty one (final wave, T9).
@@ -807,39 +874,7 @@ impl Client {
         // On a thread of its own, outside any runtime context the caller may be in (see `start`).
         let instance = std::thread::scope(|s| {
             s.spawn(|| {
-                runtime.block_on(async {
-                    api.ensure_session(now_s()).await.map_err(|e| match e {
-                        SessionError::NoIdentity => ClientError::NoIdentity,
-                        SessionError::Revoked | SessionError::Scope => ClientError::Revoked,
-                        SessionError::Api(a) if a.status == 0 => ClientError::Network(a.detail),
-                        SessionError::Api(a) => ClientError::Sync(a.code),
-                        SessionError::Core(c) => ClientError::Sync(c),
-                    })?;
-                    let instance = api
-                        .get_instance()
-                        .await
-                        .map_err(|e| ClientError::Network(e.to_string()))?;
-                    // controller.ts `enterReady` (b) and (c), (d): the instance's signer key against the pin, then a
-                    // list this device has not published yet (a sign-in whose publish failed after the core wrote the
-                    // enrolment), then an enrolled session in place of the pending one it may still hold.
-                    check_instance_signer_pin(&core, &instance).await?;
-                    if !identity.list_published {
-                        publish_own_list(&api, &core, &user_id, &device_id).await?;
-                    }
-                    // controller.ts `enterReady`'s factor gate: an account that owes a second factor stops at
-                    // factor setup, with no gateway (the instance refuses it until a factor is added).
-                    let owed = factors_owed(&api).await.map_err(|e| match e.status {
-                        0 => ClientError::Network(e.detail),
-                        _ => ClientError::Sync(e.code),
-                    })?;
-                    // controller.ts `keyPackagesOwed`: a device's first batch goes up before it is ready (before any
-                    // join), past the factor gate (an owed factor refuses it). The instance's own count decides, so a
-                    // device that already has its batch publishes nothing; a refusal is left to the ready's refill.
-                    if !owed {
-                        let _ = crate::account::top_up_key_packages(&core, &api).await;
-                    }
-                    Ok::<_, ClientError>((instance, owed))
-                })
+                runtime.block_on(async { start_session(&api, &core, &user_id, &device_id).await })
             })
             .join()
         })
@@ -852,6 +887,7 @@ impl Client {
             inner: area_inner.clone(),
         });
         let engine = Engine::new(core.clone(), api.clone(), hooks, instance);
+        engine.expect_page();
         let upkeep = Upkeep::new(
             core.clone(),
             api.clone(),
@@ -872,6 +908,7 @@ impl Client {
                 device_id: Some(DeviceId(device_id)),
                 username: identity.username.clone(),
                 sync: crate::state::account::SyncState::default(),
+                failure: None,
             },
             blocked,
             blocked_unreadable,
@@ -901,12 +938,14 @@ impl Client {
             updates: updates.clone(),
             state: state_rx,
             runtime: runtime.handle().clone(),
-            prefs: Prefs::instance(&cfg.data_dir),
+            prefs,
+            drafts,
             upkeep: upkeep.clone(),
             self_removed: self_removed.clone(),
             blobs: Arc::default(),
             sync_applier: crate::features::sync::Applier::default(),
             sharer: Arc::default(),
+            presence_reads: Default::default(),
             receiver: Arc::default(),
             soundboard: Arc::new(crate::features::soundboard::Runtime::new(clip_store)),
             pictures: Arc::new(picture_cache),
@@ -914,6 +953,7 @@ impl Client {
             emoji: Arc::default(),
             previews: Arc::default(),
             pins_waiting: Arc::default(),
+            returned: Default::default(),
             searches: Arc::default(),
             purges: crate::features::purge::Runs::default(),
             settled_removals: Default::default(),
@@ -959,7 +999,10 @@ impl Client {
             held: None,
             settling: None,
             pages: HashMap::new(),
+            read_all: false,
+            outranked: false,
             not_member: HashSet::new(),
+            waiting: HashSet::new(),
             first_list_resyncs: HashMap::new(),
             late_rejoined: HashSet::new(),
             privacy_due: None,
@@ -971,11 +1014,19 @@ impl Client {
             upkeep,
             inner: area_inner,
             removals_due: false,
+            read_since: HashMap::new(),
             structure: ReadOrder::default(),
             structure_retry: StructureRetry::default(),
             removals,
             taps,
+            kept: kept.clone(),
+            kept_writes: 0,
         };
+        // Only now: the device's session stands, at the instance it is pinned to. Before anything connects.
+        if !owed && let Some(lists) = kept.and_then(|k| k.lists()) {
+            link.socket.keep_to_names();
+            let _ = publisher.updates.send(Update::Kept(Box::new(lists)));
+        }
         runtime.spawn(watch_poison(
             publisher.core.clone(),
             publisher.updates.clone(),
@@ -1028,6 +1079,8 @@ impl Client {
             inner,
             instance: cfg,
             serial: SERIALS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1,
+            #[cfg(feature = "testing-host")]
+            scratch: None,
         })
     }
 
@@ -1062,6 +1115,11 @@ impl Client {
     /// This instance's non-secret preferences (`<data_dir>/prefs.json`).
     pub fn prefs(&self) -> Prefs {
         self.inner.prefs.clone()
+    }
+
+    /// What the person wrote here and has not sent.
+    pub fn drafts(&self) -> crate::features::drafts::Drafts {
+        self.inner.drafts().clone()
     }
 
     /// What the area handles (`crate::features`) are built from.
@@ -1111,6 +1169,28 @@ impl Client {
         self.inner.engine.fold_refusals()
     }
 
+    /// Feature `testing`: the client fails as after a job that panicked ([`AccountPhase::Failed`]).
+    #[cfg(feature = "testing")]
+    pub fn fail_for_test(&self) {
+        let _ = self.inner.updates.send(Update::Panicked);
+    }
+
+    /// Feature `testing`: the account comes to owe a second factor, as after a refusal that says so.
+    #[cfg(feature = "testing")]
+    pub fn owe_factor_for_test(&self) {
+        let _ = self.inner.updates.send(Update::FactorRequired);
+    }
+
+    /// Feature `testing`: this device was signed out here, and the instance's answer was lost.
+    #[cfg(feature = "testing")]
+    pub fn sign_out_unanswered_for_test(&self) {
+        let patch = |s: &mut AppState| {
+            s.profile.signing_out = true;
+            crate::features::devices::sign_out_unanswered(s);
+        };
+        let _ = self.inner.updates.send(Update::Apply(Box::new(patch)));
+    }
+
     /// Feature `testing`: replaces who is told each answered socket request's route pattern (the diagnostics' recorder
     /// by default).
     #[cfg(feature = "testing")]
@@ -1137,17 +1217,12 @@ impl Client {
         text: String,
         previews: Vec<crate::features::preview::LinkPreview>,
     ) -> oneshot::Receiver<Result<MessageId, ClientError>> {
-        let inner = self.inner.clone();
-        let Some(rt) = &self.runtime else {
+        if self.runtime.is_none() {
             let (tx, rx) = oneshot::channel();
             let _ = tx.send(Err(ClientError::Stopped));
             return rx;
-        };
-        spawn_send_on(rt.handle(), self.inner.updates.clone(), async move {
-            let g = inner.open(channel).await?;
-            let msg = inner.engine.send_text(g, text, previews).await?;
-            Ok(MessageId(msg))
-        })
+        }
+        self.inner.send_text(channel, text, previews)
     }
 
     /// Opens `channel`'s text group (join or register), so its timeline is kept.
@@ -1352,6 +1427,13 @@ impl Client {
         tx
     }
 
+    /// Feature `testing-host`: keeps the test's folder this client's data directory is in until the client is dropped, so
+    /// that no pref written later makes a removed folder again.
+    #[cfg(feature = "testing-host")]
+    pub fn hold_scratch(&mut self, dir: Arc<crate::testing::scratch::ScratchDir>) {
+        self.scratch = Some(dir);
+    }
+
     /// Feature `testing`: this client's core, for a test that records or reads what the UI does not reach yet.
     #[cfg(feature = "testing")]
     pub fn core_handle(&self) -> crate::sync::api::CoreHandle {
@@ -1381,7 +1463,10 @@ impl Client {
     /// Task 26 (Forget this device): a probe that says when this client's store is closed, i.e. its core and its SQLite
     /// connection were dropped (every job, every area handle and the runtime let go of them). A wipe waits for it.
     pub fn store_probe(&self) -> StoreProbe {
-        StoreProbe(Arc::downgrade(self.inner.engine.core()))
+        StoreProbe(
+            Arc::downgrade(self.inner.engine.core()),
+            self.inner.drafts.open.clone(),
+        )
     }
 
     /// Task 26 (Forget this device): stops the upkeep, the engine and the gateway now, through a shared handle (views
@@ -1393,15 +1478,11 @@ impl Client {
         self.inner.engine.stop();
         self.inner.link.disconnect();
         self.inner.link.socket.close();
+        self.inner.drafts().flush();
     }
 
     fn shutdown(&mut self) {
-        self.inner.upkeep.stop();
-        // Task 20: the Bot area's reply secrets and held runs go with the client.
-        crate::features::bot::stopped(&self.inner);
-        self.inner.engine.stop();
-        self.inner.link.disconnect();
-        self.inner.link.socket.close();
+        self.halt();
         if let Some(rt) = self.runtime.take() {
             rt.shutdown_background();
         }
@@ -1410,12 +1491,15 @@ impl Client {
 
 /// [`Client::store_probe`]: holds the store only weakly.
 #[derive(Clone)]
-pub struct StoreProbe(std::sync::Weak<std::sync::Mutex<dilla_core::client::ClientCore>>);
+pub struct StoreProbe(
+    std::sync::Weak<std::sync::Mutex<dilla_core::client::ClientCore>>,
+    std::sync::Weak<()>,
+);
 
 impl StoreProbe {
-    /// The core and its connection are gone: nothing can write the store any more.
+    /// The core and its connection are gone, and the drafts' own: nothing can write the store any more.
     pub fn is_closed(&self) -> bool {
-        self.0.strong_count() == 0
+        self.0.strong_count() == 0 && self.1.strong_count() == 0
     }
 }
 
@@ -1537,6 +1621,12 @@ impl Inner {
         rx.await.unwrap_or(Err(ClientError::Stopped))
     }
 
+    /// Whether the engine stopped, for what may outlive this client.
+    pub(crate) fn ended(&self) -> Arc<dyn Fn() -> bool + Send + Sync> {
+        let engine = Arc::downgrade(&self.engine);
+        Arc::new(move || engine.upgrade().is_none_or(|e| e.stopped()))
+    }
+
     /// [`Inner::spawn`] for a send: `f` queues it and answers, and the answer comes once it is shown
     /// ([`spawn_send_on`]).
     pub(crate) fn spawn_send<T: Send + 'static>(
@@ -1554,6 +1644,20 @@ impl Inner {
     /// The gateway's request transport (op 59/60) for areas that request over the socket.
     pub(crate) fn socket_requests(&self) -> Arc<SocketRequests> {
         self.link.socket.clone()
+    }
+
+    /// The gateway is made again, so that the socket speaks for the session held now ([`Link::restart`]); answers once it
+    /// is ready. [`ClientError::Network`] when it is not within `patience`.
+    pub(crate) async fn reconnect_on_session(&self, patience: Duration) -> Result<(), ClientError> {
+        let mut states = self.states();
+        let before = states.borrow_and_update().connection.readies;
+        self.link.restart();
+        let ready = states.wait_for(|s| s.connection.readies > before);
+        match tokio::time::timeout(patience, ready).await {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(_)) => Err(ClientError::Stopped),
+            Err(_) => Err(ClientError::Network("no ready in time".into())),
+        }
     }
 
     /// A receiver of every published snapshot (coalesced), for an area's own loop.
@@ -1638,6 +1742,10 @@ impl Inner {
         Some((row, access))
     }
 
+    pub(crate) fn presence_reads(&self) -> &crate::features::members::PresenceReads {
+        &self.presence_reads
+    }
+
     pub(crate) fn sharer(&self) -> &Arc<crate::features::history::share::Sharer> {
         &self.sharer
     }
@@ -1666,6 +1774,10 @@ impl Inner {
         &self.prefs
     }
 
+    pub(crate) fn drafts(&self) -> &crate::features::drafts::Drafts {
+        &self.drafts.drafts
+    }
+
     pub(crate) fn previews(&self) -> &Arc<crate::features::preview::Runtime> {
         &self.previews
     }
@@ -1689,6 +1801,27 @@ impl Inner {
     /// The instance's host name (a link to it is never previewed), lower-case; empty when its URL has none.
     pub(crate) fn instance_host(&self) -> &str {
         self.link.server.host_str().unwrap_or("")
+    }
+
+    /// Work that a ready starts by itself: `f` now, or once this start has read the lists while the ones shown only name
+    /// things ([`SocketRequests::keep_to_names`]). Refused, it would be lost until the next ready. A later ready's work
+    /// takes the place of the one that still waits: `F`, the closure of one call, tells which is the same work.
+    fn once_lists_are_read<F: FnOnce(&Arc<Self>) + Send + 'static>(self: &Arc<Self>, f: F) {
+        let socket = self.socket_requests();
+        let work = std::any::TypeId::of::<F>();
+        let turn = socket.turn(work);
+        if !socket.only_names() {
+            return f(self);
+        }
+        let inner = Arc::downgrade(self);
+        self.runtime.spawn(async move {
+            socket.confirmed().await;
+            if let Some(inner) = inner.upgrade()
+                && socket.last_turn(work, turn)
+            {
+                f(&inner);
+            }
+        });
     }
 
     /// The client's runtime, for work that answers on a channel of its own.
@@ -1753,20 +1886,45 @@ impl Inner {
         &self.sync_applier
     }
 
+    fn send_text(
+        self: &Arc<Self>,
+        channel: ChannelId,
+        text: String,
+        previews: Vec<crate::features::preview::LinkPreview>,
+    ) -> oneshot::Receiver<Result<MessageId, ClientError>> {
+        let inner = self.clone();
+        // Taken now, not when the task first runs: messages are queued in the order they were written, however long each
+        // one's channel takes to open. The opens themselves stand side by side.
+        let mut turn = self.engine.send_place(channel.0);
+        self.spawn_send(async move {
+            let g = inner.open(channel).await?;
+            if let Some(turn) = &mut turn {
+                turn.turn().await;
+            }
+            let msg = inner.engine.send_text(g, text, previews).await?;
+            Ok(MessageId(msg))
+        })
+    }
+
     /// The channel's text group, opened.
     pub(crate) async fn open(&self, channel: ChannelId) -> Result<[u8; 16], ClientError> {
+        let mut kept = self.engine.lists_kept();
         let known = self.state.borrow().channel(channel).cloned();
         let known = match known {
             Some(c) => c,
             None => {
                 // Not listed yet (created a moment ago): read the structure once.
                 // Only the channel is wanted: no community's privacy is read.
-                let loaded = load_structure(&self.api, Some(&HashSet::new())).await?;
-                loaded
-                    .channels
-                    .into_iter()
-                    .find(|c| c.id == channel)
-                    .ok_or(ClientError::UnknownChannel)?
+                let loaded =
+                    load_structure(&self.api, Some(&HashSet::new()), &Early::default()).await?;
+                let made = loaded.channels.into_iter().find(|c| c.id == channel);
+                let made = made.ok_or(ClientError::UnknownChannel)?;
+                // The instance named it just now. This start's lists may have been read before it was made: they are
+                // waited for, and do not judge it.
+                if std::mem::take(&mut kept) {
+                    self.engine.lists_are_in().await?;
+                }
+                made
             }
         };
         if !known.is_text() {
@@ -1778,6 +1936,7 @@ impl Inner {
                 Some(known.community_id.0),
                 channel.0,
                 known.text_group_id.map(|g| g.0),
+                kept,
             )
             .await?;
         let _ = self.updates.send(Update::Group(g));
@@ -1890,6 +2049,7 @@ pub mod read_faults {
         ChannelRefresh,
         ThreadRead,
         CatchUp,
+        Resync,
         Drain,
     }
 
@@ -1963,6 +2123,12 @@ pub mod read_faults {
         Hold::new((Point::CatchUp, device, [0; 16]), 0)
     }
 
+    /// Every rejoin of a group by `device`'s engine (what a ready starts when its list says the device is out) waits
+    /// before it reports or asks anything, until the hold is dropped.
+    pub fn hold_resync(device: [u8; 16]) -> Hold {
+        Hold::new((Point::Resync, device, [0; 16]), 0)
+    }
+
     /// Every drain of `group` by `device`'s engine waits once it picked a queued row and before it seals it, until the
     /// hold is dropped.
     pub fn hold_drain(device: [u8; 16], group: [u8; 16]) -> Hold {
@@ -1994,14 +2160,23 @@ pub mod read_faults {
         pass((Point::Drain, device, group), 1).await;
     }
 
+    /// The group `client` holds for `channel`, unless it is gone.
+    pub async fn group_of(
+        client: &super::Client,
+        channel: crate::state::ChannelId,
+    ) -> Option<[u8; 16]> {
+        let rows = client.inner.engine.groups().await;
+        crate::state::channels::channel_group(channel, &rows)
+            .filter(|g| g.state != 4)
+            .map(|g| g.group_id)
+    }
+
     /// Whether `client`'s engine still waits for `channel`'s backlog (the last ready's catch-up of its group); a
     /// channel whose group it does not hold answers no.
     pub async fn backlog_pending(client: &super::Client, channel: crate::state::ChannelId) -> bool {
-        let engine = &client.inner.engine;
-        let rows = engine.groups().await;
-        crate::state::channels::channel_group(channel, &rows)
-            .filter(|g| g.state != 4)
-            .is_some_and(|g| engine.backlog_pending(g.group_id))
+        group_of(client, channel)
+            .await
+            .is_some_and(|g| client.inner.engine.backlog_pending(g))
     }
 
     /// `client`'s removal feeds have waited `by` longer for each device list they wait for. Answers whether any does.
@@ -2018,36 +2193,72 @@ pub mod read_faults {
         pass((Point::CatchUp, device, [0; 16]), 1).await;
     }
 
-    /// How many catch-ups still fail, by device and group ([`fail_next_catch_up`]).
-    type Failing = HashMap<([u8; 16], [u8; 16]), u32>;
-    static FAILING: Mutex<Option<Failing>> = Mutex::new(None);
+    pub(crate) async fn resync(device: [u8; 16]) {
+        pass((Point::Resync, device, [0; 16]), 1).await;
+    }
 
-    /// The next `n` catch-ups of `group` by `device`'s engine fail before they read anything, as a 503 `E_UNAVAILABLE`
-    /// answer to their first page would (the ready's catch-up of a locked channel that failed, history.md § 4).
-    pub fn fail_next_catch_up(device: [u8; 16], group: [u8; 16], n: u32) {
+    /// How often a fault still strikes, by device and group.
+    type Left = Mutex<Option<HashMap<([u8; 16], [u8; 16]), u32>>>;
+    static FAILING: Left = Mutex::new(None);
+    static LOST: Left = Mutex::new(None);
+    static REFUSED: Left = Mutex::new(None);
+
+    fn arm(fault: &Left, device: [u8; 16], group: [u8; 16], n: u32) {
         if n == 0 {
             return;
         }
-        FAILING
+        fault
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get_or_insert_with(HashMap::new)
             .insert((device, group), n);
     }
 
-    /// Whether this catch-up of `group` by `device` is to fail ([`fail_next_catch_up`]); takes one off the count.
-    pub(crate) fn catch_up_fails(device: [u8; 16], group: [u8; 16]) -> bool {
-        let mut failing = FAILING
+    /// Whether `fault` strikes now; takes one off its count.
+    fn strikes(fault: &Left, device: [u8; 16], group: [u8; 16]) -> bool {
+        let mut fault = fault
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(left) = failing.as_mut().and_then(|m| m.get_mut(&(device, group))) else {
+        let Some(left) = fault.as_mut().and_then(|m| m.get_mut(&(device, group))) else {
             return false;
         };
         *left -= 1;
         if *left == 0 {
-            failing.as_mut().map(|m| m.remove(&(device, group)));
+            fault.as_mut().map(|m| m.remove(&(device, group)));
         }
         true
+    }
+
+    /// The next `n` catch-ups of `group` by `device`'s engine fail before they read anything, as a 503 `E_UNAVAILABLE`
+    /// answer to their first page would (the ready's catch-up of a locked channel that failed, history.md § 4).
+    pub fn fail_next_catch_up(device: [u8; 16], group: [u8; 16], n: u32) {
+        arm(&FAILING, device, group, n);
+    }
+
+    /// Whether this catch-up of `group` by `device` is to fail ([`fail_next_catch_up`]).
+    pub(crate) fn catch_up_fails(device: [u8; 16], group: [u8; 16]) -> bool {
+        strikes(&FAILING, device, group)
+    }
+
+    /// The next `n` external joins of `group` by `device`'s engine are refused by its core, with `E_CORE_MLS`.
+    pub fn refuse_next_join(device: [u8; 16], group: [u8; 16], n: u32) {
+        arm(&REFUSED, device, group, n);
+    }
+
+    /// Whether this external join of `group` by `device` is to be refused ([`refuse_next_join`]).
+    pub(crate) fn join_refused(device: [u8; 16], group: [u8; 16]) -> bool {
+        strikes(&REFUSED, device, group)
+    }
+
+    /// The next message or handshake frame of `group` never reaches `device`'s engine: the one after it comes with a gap
+    /// before it.
+    pub fn lose_next_frame(device: [u8; 16], group: [u8; 16]) {
+        arm(&LOST, device, group, 1);
+    }
+
+    /// Whether this frame of `group` to `device` is to be lost ([`lose_next_frame`]).
+    pub(crate) fn frame_lost(device: [u8; 16], group: [u8; 16]) -> bool {
+        strikes(&LOST, device, group)
     }
 }
 
@@ -2105,15 +2316,42 @@ struct StructureRetry {
 async fn load_structure(
     api: &Api,
     privacy: Option<&HashSet<CommunityId>>,
+    early: &Early,
 ) -> Result<Loaded, StructureError> {
     STRUCTURE_REFUSALS
-        .scope(Default::default(), read_structure(api, privacy))
+        .scope(Default::default(), read_structure(api, privacy, early))
         .await
+}
+
+/// Who hears of the channels of a structure read as each server's come, before the read is over ([`Update::Listed`]).
+#[derive(Default)]
+struct Early {
+    /// The readies when the read began.
+    readies: u64,
+    inner: Option<Weak<Inner>>,
+    updates: Option<mpsc::UnboundedSender<Update>>,
+}
+
+impl Early {
+    /// The server a person looks at now.
+    fn open(&self) -> Option<CommunityId> {
+        let inner = self.inner.as_ref()?.upgrade()?;
+        let channel = ChannelId(inner.engine().open_channel_now()?);
+        inner.snapshot().channel(channel).map(|c| c.community_id)
+    }
+
+    fn listed(&self, channels: &[Channel]) {
+        if let Some(updates) = &self.updates {
+            let channels = channels.iter().map(|c| c.id).collect();
+            let _ = updates.send(Update::Listed(self.readies, channels));
+        }
+    }
 }
 
 async fn read_structure(
     api: &Api,
     privacy: Option<&HashSet<CommunityId>>,
+    early: &Early,
 ) -> Result<Loaded, StructureError> {
     let net = |e: crate::sync::api::ApiError| StructureError {
         status: e.status,
@@ -2132,7 +2370,21 @@ async fn read_structure(
     let mut private = HashMap::new();
     let mut unread = HashSet::new();
     let mut failure = None;
+    // Every server's channels first, that of the open page before the others: they are what a page waits for.
+    let mut left: Vec<CommunityId> = communities.iter().map(|c| c.id).collect();
+    let mut lists = HashMap::new();
+    while !left.is_empty() {
+        let open = early.open();
+        let next = left.iter().position(|c| Some(*c) == open).unwrap_or(0);
+        let c = left.remove(next);
+        let raw = api.list_channels(&c.0).await.map_err(net)?;
+        let mut list = decode_channels(c, &raw).map_err(|e| decode(&e))?;
+        list.sort_by_key(|ch| ch.position);
+        early.listed(&list);
+        lists.insert(c, list);
+    }
     for c in &communities {
+        channels.extend(lists.remove(&c.id).unwrap_or_default());
         if privacy.is_none_or(|due| due.contains(&c.id)) {
             match crate::features::roles::read_private(api, &c.id.0).await {
                 Ok(hidden) => {
@@ -2149,10 +2401,6 @@ async fn read_structure(
                 }
             }
         }
-        let raw = api.list_channels(&c.id.0).await.map_err(net)?;
-        let mut list = decode_channels(c.id, &raw).map_err(|e| decode(&e))?;
-        list.sort_by_key(|ch| ch.position);
-        channels.extend(list);
         let mut all = Vec::new();
         for page in api.list_members(&c.id.0).await.map_err(net)? {
             all.extend(decode_members(&page).map_err(|e| decode(&e))?);
@@ -2214,7 +2462,8 @@ fn spawn_send_on<T: Send + 'static>(
 ) -> oneshot::Receiver<Result<T, ClientError>> {
     let (tx, rx) = oneshot::channel();
     let f = dialog_scoped(f);
-    rt.spawn(send_task(updates, tx, f));
+    let held = crate::features::sending::starting();
+    rt.spawn(send_task(updates, tx, held, f));
     rx
 }
 
@@ -2222,6 +2471,7 @@ fn spawn_send_on<T: Send + 'static>(
 async fn send_task<T>(
     updates: mpsc::UnboundedSender<Update>,
     tx: oneshot::Sender<Result<T, ClientError>>,
+    held: Option<crate::features::sending::Held>,
     f: impl std::future::Future<Output = Result<T, ClientError>>,
 ) {
     let answer = guarded(f, &updates).await;
@@ -2230,13 +2480,25 @@ async fn send_task<T>(
         tx: Some(tx),
         answer: Some(answer),
     };
-    if queued {
+    if let Some(held) = &held {
+        if queued {
+            held.queued();
+        } else {
+            // Before its row goes: a field that draws then takes the text back.
+            held.refused();
+        }
+    }
+    let unshow = move |s: &mut AppState| {
+        if let Some(held) = held {
+            held.unshow(s);
+        }
+    };
+    if !queued {
+        let _ = updates.send(Update::Apply(Box::new(unshow)));
+    } else {
         let (done, published) = oneshot::channel();
         if updates
-            .send(Update::ApplyPublished(
-                Box::new(|_: &mut AppState| {}),
-                done,
-            ))
+            .send(Update::ApplyPublished(Box::new(unshow), done))
             .is_ok()
         {
             let _ = published.await;
@@ -2310,8 +2572,9 @@ pub(crate) async fn check_instance_signer_pin(
 /// controller.ts `mintTicket`: before every gateway connection attempt (the reconnects included) the instance's signer
 /// key is read over the session again and held to the pin, as at the start ([`check_instance_signer_pin`]). An instance
 /// that cannot be read now (unreachable, a 5xx) is tried again after the backoff; a read refused 401 (the device revoked)
-/// ends the gateway as revoked, so the renewal and sign-out path runs; a document that does not decode, a
-/// changed key or another instance stops the gateway, closed (`failInstanceSignerPin`).
+/// ends the gateway as revoked, so the renewal and sign-out path runs; a changed key or another instance stops the
+/// gateway, closed (`failInstanceSignerPin`). A document that does not decode (a login page in front of the instance) names
+/// no other instance: it is tried again too, and no socket is opened until the check has passed.
 fn pin_check(api: Arc<Api>, core: CoreHandle) -> crate::gateway::PreConnect {
     Arc::new(move || {
         let (api, core) = (api.clone(), core.clone());
@@ -2321,7 +2584,12 @@ fn pin_check(api: Arc<Api>, core: CoreHandle) -> crate::gateway::PreConnect {
                 Ok(instance) => Some(check_instance_signer_pin(&core, instance).await),
                 Err(_) => None,
             };
-            pin_verdict(read.as_ref().map(|_| ()), pinned)
+            let verdict = pin_verdict(read.as_ref().map(|_| ()), pinned);
+            if verdict == crate::gateway::PreConnectVerdict::Refuse {
+                // At once: the publisher hears of it later, and requests are on their way meanwhile.
+                api.close();
+            }
+            verdict
         })
     })
 }
@@ -2333,9 +2601,8 @@ pub(crate) fn pin_verdict(
 ) -> crate::gateway::PreConnectVerdict {
     use crate::gateway::PreConnectVerdict as V;
     match (read, pinned) {
-        (Err(e), _) if e.code == "E_DECODE" => V::Refuse,
-        // An authenticated read refused 401 after `http_call`'s own re-establish: the device is revoked
-        // (controller.ts: a refused `establish` enters Revoked).
+        // An authenticated read refused 401 after `http_call`'s own re-establish: the renewal finds out whether the
+        // device is revoked (controller.ts: a refused `establish` enters Revoked).
         (Err(e), _) if e.status == 401 => V::Revoked,
         (Err(_), _) => V::Retry,
         (Ok(()), Some(Ok(()))) => V::Go,
@@ -2375,16 +2642,149 @@ fn list_body_version(body: &[u8]) -> Option<u64> {
     crate::sync::value::uint(&crate::sync::value::arr(&v, 4).ok()?[0]).ok()
 }
 
+/// Why a step of a start ended.
+enum StepFailed {
+    /// 401 with this code, though the device holds a session. The device's own key decides what that means: the start asks
+    /// for a session again ([`settle_session`]).
+    Unauthenticated(String),
+    Error(ClientError),
+}
+
+impl From<ClientError> for StepFailed {
+    fn from(e: ClientError) -> Self {
+        Self::Error(e)
+    }
+}
+
+impl From<SessionError> for StepFailed {
+    fn from(e: SessionError) -> Self {
+        Self::Error(match e {
+            SessionError::NoIdentity => ClientError::NoIdentity,
+            SessionError::Revoked | SessionError::Scope => ClientError::Revoked,
+            SessionError::Api(a) if a.status == 0 => ClientError::Network(a.detail),
+            SessionError::Api(a) => ClientError::Sync(a.code),
+            // The code the start's own pin check answers ([`check_instance_signer_pin`]).
+            SessionError::OtherHost => ClientError::Sync(AccountFailure::OtherHost.code().into()),
+            SessionError::Restored => ClientError::ServerRestored,
+            SessionError::Core(c) => ClientError::Sync(c),
+        })
+    }
+}
+
+impl From<crate::sync::api::ApiError> for StepFailed {
+    fn from(e: crate::sync::api::ApiError) -> Self {
+        match e.status {
+            401 => Self::Unauthenticated(e.code),
+            0 => Self::Error(ClientError::Network(e.detail)),
+            _ => Self::Error(ClientError::Sync(e.code)),
+        }
+    }
+}
+
+/// How often a start asks again after an answer that is no verdict: its caller waits for it.
+const START_RETRIES: u32 = 2;
+
+/// [`settle_session`]'s waits for a start: a 401 that says nothing about the device, a 429 and a fault of the host are
+/// asked again [`START_RETRIES`] times. Everything else ends the start at once: an instance that cannot be reached, and one
+/// that asks for more time than [`SHORT_WAIT`], since its caller waits with it.
+fn start_retry(n: u32, e: &SessionError) -> Option<Duration> {
+    let passing =
+        matches!(e, SessionError::Api(a) if matches!(a.status, 401 | 429) || a.status >= 500);
+    (passing && n <= START_RETRIES && asked_wait(e) <= SHORT_WAIT).then(|| renewal_backoff(n))
+}
+
+/// What [`Client::start`] asks the instance before the client runs: a session, then [`start_steps`]. A step refused 401
+/// starts over with a new session, which finds out whether the device was removed. If it was not, the refusal is a fault,
+/// and one that stays ends the start with its code.
+async fn start_session(
+    api: &Api,
+    core: &CoreHandle,
+    user: &[u8; 16],
+    device: &[u8; 16],
+) -> Result<(crate::sync::api::InstanceInfo, bool), ClientError> {
+    let mut refused = 0u32;
+    loop {
+        let steps = async {
+            let session = || async {
+                match refused {
+                    0 => api.ensure_session(now_s()).await,
+                    // The stored session is the one that was refused.
+                    _ => api.establish().await,
+                }
+            };
+            settle_session(session, || api.removal_stands(), start_retry).await?;
+            start_steps(api, core, user, device).await
+        };
+        match steps.await {
+            Ok(started) => return Ok(started),
+            Err(StepFailed::Error(e)) => return Err(e),
+            Err(StepFailed::Unauthenticated(code)) if refused == START_RETRIES => {
+                return Err(ClientError::Sync(code));
+            }
+            Err(StepFailed::Unauthenticated(_)) => {
+                // The first time at once: a removed device waits for its confirmation already.
+                if refused > 0 {
+                    tokio::time::sleep(spread(renewal_backoff(refused))).await;
+                }
+                refused += 1;
+            }
+        }
+    }
+}
+
+/// What a start asks over its session: the instance document, and whether the account owes a second factor.
+async fn start_steps(
+    api: &Api,
+    core: &CoreHandle,
+    user: &[u8; 16],
+    device: &[u8; 16],
+) -> Result<(crate::sync::api::InstanceInfo, bool), StepFailed> {
+    let instance = api.get_instance().await.map_err(|e| match e.status {
+        401 => StepFailed::from(e),
+        _ => StepFailed::Error(ClientError::Network(e.to_string())),
+    })?;
+    // controller.ts `enterReady` (b) and (c), (d): the instance's signer key against the pin, then a list this device has
+    // not published yet (a sign-in whose publish failed after the core wrote the enrolment), then an enrolled session in
+    // place of the pending one it may still hold.
+    check_instance_signer_pin(core, &instance).await?;
+    if !list_published(core).await {
+        publish_own_list(api, core, user, device).await?;
+    }
+    // The account is finished: no sign-up may take it for one of its own any more, also when its list is open again.
+    with_core(core, |c| c.setting_delete(ACCOUNT_SENT_KEY))
+        .await
+        .map_err(|e| ClientError::Sync(e.code.to_string()))?;
+    // controller.ts `enterReady`'s factor gate: an account that owes a second factor stops at factor setup, with no
+    // gateway (the instance refuses it until a factor is added).
+    let owed = factors_owed(api).await?;
+    // controller.ts `keyPackagesOwed`: a device's first batch goes up before it is ready (before any join), past the
+    // factor gate (an owed factor refuses it). The instance's own count decides, so a device that already has its batch
+    // publishes nothing; a refusal is left to the ready's refill.
+    if !owed {
+        let _ = crate::account::top_up_key_packages(core, api).await;
+    }
+    Ok((instance, owed))
+}
+
+/// Whether the store marks this device's list as published.
+async fn list_published(core: &CoreHandle) -> bool {
+    with_core(core, |c| c.identity())
+        .await
+        .ok()
+        .and_then(|raw| Identity::decode(&raw))
+        .is_some_and(|i| i.list_published)
+}
+
 /// signup.ts `publishDeviceList` for a store whose own list is not published yet, then session.ts `establish` for the
 /// enrolled session the list makes possible. A 409 whose served list is at least the candidate's version is adopted
 /// (verified by the core, a page at a time); one that leaves this device out (`E_DEVICE_UNLISTED`) is a revocation, as
-/// at the web's ready. An older or missing one is a list race. A 401 is a revoked row.
+/// at the web's ready. An older or missing one is a list race. A 401 is no verdict here ([`StepFailed::Unauthenticated`]).
 async fn publish_own_list(
     api: &Api,
     core: &CoreHandle,
     user: &[u8; 16],
     device: &[u8; 16],
-) -> Result<(), ClientError> {
+) -> Result<(), StepFailed> {
     let body = with_core(core, |c| c.device_list_body())
         .await
         .map_err(|e| ClientError::Sync(e.code.to_string()))?;
@@ -2392,40 +2792,24 @@ async fn publish_own_list(
     match api.put_device_list(user, body).await {
         Ok(()) => {}
         Err(e) if e.status == 409 => {
-            let served = api
-                .get_device_list(user)
-                .await
-                .map_err(crate::features::profile::refusal)?;
+            let served = api.get_device_list(user).await?;
             if list_conflict(served.map(|s| s.version), candidate) == ListConflict::Race {
-                return Err(ClientError::Sync("E_LIST_RACE".into()));
+                return Err(ClientError::Sync("E_LIST_RACE".into()).into());
             }
             // controller.ts `enterReady`: a served list that leaves this enrolled device out (`E_DEVICE_UNLISTED` at
             // phase 2) is a revocation, as a refused session is.
             if !crate::features::devices::adopt_served_list(api, core, user, device).await? {
-                return Err(ClientError::Revoked);
+                return Err(ClientError::Revoked.into());
             }
         }
-        Err(e) if e.status == 401 => return Err(ClientError::Revoked),
-        Err(e) if e.status == 0 => return Err(ClientError::Network(e.detail)),
-        Err(e) => return Err(ClientError::Sync(e.code)),
+        Err(e) => return Err(e.into()),
     }
-    let published = with_core(core, |c| c.identity())
-        .await
-        .ok()
-        .and_then(|raw| Identity::decode(&raw))
-        .is_some_and(|i| i.list_published);
-    if !published {
+    if !list_published(core).await {
         with_core(core, |c| c.device_list_published())
             .await
             .map_err(|e| ClientError::Sync(e.code.to_string()))?;
     }
-    api.establish().await.map_err(|e| match e {
-        SessionError::NoIdentity => ClientError::NoIdentity,
-        SessionError::Revoked | SessionError::Scope => ClientError::Revoked,
-        SessionError::Api(a) if a.status == 0 => ClientError::Network(a.detail),
-        SessionError::Api(a) => ClientError::Sync(a.code),
-        SessionError::Core(c) => ClientError::Sync(c),
-    })
+    Ok(settle_session(|| api.establish(), || api.removal_stands(), start_retry).await?)
 }
 
 /// routes.ts `getFactors`' `owed` (`GET /v1/auth/factors`, element 0): whether the account owes a second factor.
@@ -2442,12 +2826,10 @@ async fn factors_owed(api: &Api) -> Result<bool, crate::sync::api::ApiError> {
 /// What a refused session (gateway 4004, 4003, upgrade 401) leads to.
 #[derive(Debug, PartialEq, Eq)]
 enum OnRefused {
-    /// Start a renewal.
-    Renew,
+    /// Start a renewal after this wait.
+    Renew(Duration),
     /// A renewal is already out: its verdict decides (a gateway the app reconnected on the old token was refused).
     Wait,
-    /// This ready's one renewal was spent and the new session was refused too.
-    SignOut,
 }
 
 /// What a finished renewal leads to.
@@ -2458,16 +2840,27 @@ enum AfterRenewal {
     /// The app took the connection down meanwhile: its own reconnect uses the new session.
     Stay,
     SignOut,
+    /// The store has no identity: the client fails ([`AccountFailure::Broken`]).
+    Fail,
+    /// The client fails closed ([`AccountFailure::OtherHost`]).
+    OtherHost,
+    /// The client ends as for a removal, with its own cause ([`AccountFailure::ServerRestored`]).
+    Restored,
     /// The account owes a second factor: factor setup, with no gateway.
     FactorSetup,
 }
 
-/// The renewals of refused sessions: one per ready, one at a time.
+/// The renewals of refused sessions, one at a time. A session the instance issues and then refuses again is no verdict
+/// about the device (its own answer to the device key is, [`settle_session`]): it is renewed again, after a longer wait each time.
 #[derive(Debug, Default)]
 struct RenewGate {
     in_flight: bool,
-    /// A renewal ran since the last ready.
-    spent: bool,
+    /// The renewals since a ready that lasted.
+    count: u32,
+    /// When the last renewal asked, or is going to.
+    started: Option<tokio::time::Instant>,
+    /// A ready came since then.
+    ready: bool,
     /// A gateway reached ready while the renewal was out (the app reconnected meanwhile, on a session the HTTP
     /// layer's own re-authentication had already renewed): that gateway is working, and the renewal must not restart it.
     ready_meanwhile: bool,
@@ -2476,15 +2869,25 @@ struct RenewGate {
 impl RenewGate {
     fn refused(&mut self) -> OnRefused {
         if self.in_flight {
-            OnRefused::Wait
-        } else if self.spent {
-            OnRefused::SignOut
-        } else {
-            self.in_flight = true;
-            self.spent = true;
-            self.ready_meanwhile = false;
-            OnRefused::Renew
+            return OnRefused::Wait;
         }
+        // Not at the ready itself: an instance that ends every connection right after its ready would then be asked for a
+        // session again and again without a wait.
+        if self.ready && self.started.is_none_or(|at| at.elapsed() >= RENEWAL_PACE) {
+            self.count = 0;
+        }
+        let wait = match self.count {
+            0 => Duration::ZERO,
+            n => spread(renewal_backoff(n)),
+        };
+        *self = Self {
+            in_flight: true,
+            count: self.count.saturating_add(1),
+            started: Some(tokio::time::Instant::now() + wait),
+            ready: false,
+            ready_meanwhile: false,
+        };
+        OnRefused::Renew(wait)
     }
 
     fn done(&mut self, outcome: Renewal, app_offline: bool) -> AfterRenewal {
@@ -2492,6 +2895,9 @@ impl RenewGate {
         let ready_meanwhile = std::mem::take(&mut self.ready_meanwhile);
         match outcome {
             Renewal::SignedOut => AfterRenewal::SignOut,
+            Renewal::NoIdentity => AfterRenewal::Fail,
+            Renewal::OtherHost => AfterRenewal::OtherHost,
+            Renewal::Restored => AfterRenewal::Restored,
             Renewal::FactorOwed => AfterRenewal::FactorSetup,
             Renewal::Renewed if app_offline || ready_meanwhile => AfterRenewal::Stay,
             Renewal::Renewed => AfterRenewal::Restart,
@@ -2499,7 +2905,7 @@ impl RenewGate {
     }
 
     fn ready(&mut self) {
-        self.spent = false;
+        self.ready = true;
         if self.in_flight {
             self.ready_meanwhile = true;
         }
@@ -2519,7 +2925,14 @@ fn phase_on_ready(current: AccountPhase) -> AccountPhase {
 #[derive(Debug, PartialEq, Eq)]
 enum Renewal {
     Renewed,
+    /// The instance refused this device twice, [`REVOKE_CONFIRM`] apart, and it was a removal ([`Api::removal_stands`]).
     SignedOut,
+    /// The store holds no identity to establish a session with.
+    NoIdentity,
+    /// The host is not the pinned instance.
+    OtherHost,
+    /// The instance was restored from a backup and does not know this device.
+    Restored,
     /// Renewed, and the account owes a second factor (the factor read after the renewal).
     FactorOwed,
 }
@@ -2561,30 +2974,130 @@ async fn find_loaded(
     }
 }
 
+/// How far apart the instance must refuse this device's session twice before the device counts as removed ([`settle_session`]).
+pub const REVOKE_CONFIRM: Duration = Duration::from_secs(3);
+
+/// How long after a renewal a ready counts as one that lasts, and starts the waits between renewals over ([`RenewGate`]).
+const RENEWAL_PACE: Duration = Duration::from_secs(30);
+
+/// How long a refusal waits for the second one that makes it a removal: two that lie further apart are two faults.
+const REFUSAL_COUNTS: Duration = Duration::from_secs(60);
+
+/// When the instance first refused this device. By two clocks: the runtime's stands still while the computer sleeps, and
+/// the computer's can be set.
+#[derive(Clone, Copy)]
+struct RefusedAt {
+    ran: tokio::time::Instant,
+    clock: std::time::SystemTime,
+}
+
+impl RefusedAt {
+    fn now() -> Self {
+        Self {
+            ran: tokio::time::Instant::now(),
+            clock: std::time::SystemTime::now(),
+        }
+    }
+
+    fn counts(self) -> bool {
+        still_counts(self.ran.elapsed(), self.clock.elapsed().unwrap_or_default())
+    }
+}
+
+/// Whether a refusal so long ago, by each clock, still waits for its second one.
+fn still_counts(ran: Duration, clock: Duration) -> bool {
+    ran.max(clock) <= REFUSAL_COUNTS
+}
+
+/// The longest an instance's own "ask again in" (a 429's, a 503's) is followed.
+const LONGEST_ASKED: Duration = Duration::from_secs(300);
+
+/// How long the instance asked to be left alone, at most [`LONGEST_ASKED`].
+fn asked_wait(e: &SessionError) -> Duration {
+    match e {
+        SessionError::Api(answer) => answer.asked_wait().min(LONGEST_ASKED),
+        _ => Duration::ZERO,
+    }
+}
+
 /// The wait before the `n`th retry of a re-establishment that did not reach a verdict: 1 s doubling to 30 s.
 fn renewal_backoff(n: u32) -> Duration {
     Duration::from_secs((1u64 << n.saturating_sub(1).min(5)).min(30))
 }
 
-/// Establishes a session until the instance gives a verdict: success renews, a refusal of the device (revoked, wrong
-/// scope, no identity) signs out, and anything else (the instance unreachable, a 5xx, a store hiccup) is retried after
-/// `backoff(n)`.
-async fn renew<F, Fut>(mut establish: F, backoff: impl Fn(u32) -> Duration) -> Renewal
+/// Asks for a session until there is a verdict about this device. The one rule for a removal, at a start ([`start_session`])
+/// and in a running client ([`renew`]): the instance refuses the device's key (or issues a session of a scope it cannot
+/// use) and refuses it again [`REVOKE_CONFIRM`] to [`REFUSAL_COUNTS`] later, and `stands` finds that it is a removal ([`Api::removal_stands`]).
+/// Only then is the answer [`SessionError::Revoked`] or [`SessionError::Scope`]: a host that has just started, or an old
+/// one whose database is busy, can refuse a device once that was never removed.
+///
+/// Anything else (the instance unreachable, a 5xx, a proxy's answer, a store hiccup) is asked again after `retry` of how
+/// many there were, no sooner than the instance asked for, and is the answer when `retry` gives no wait. An answer of
+/// another kind to the device's key starts the confirmation over. No answer at all does not, nor does a 429, or a bad
+/// network and whoever else uses up the instance's allowance for this device would put a removal off. No identity in the
+/// store, another host and a restored one end it at once.
+async fn settle_session<F, Fut, S, Stands>(
+    mut establish: F,
+    mut stands: S,
+    retry: impl Fn(u32, &SessionError) -> Option<Duration>,
+) -> Result<(), SessionError>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<(), SessionError>>,
+    S: FnMut() -> Stands,
+    Stands: std::future::Future<Output = Result<(), SessionError>>,
 {
     let mut retries = 0u32;
+    let mut refused: Option<RefusedAt> = None;
     loop {
-        match establish().await {
+        let Err(mut e) = establish().await else {
+            return Ok(());
+        };
+        if matches!(e, SessionError::Revoked | SessionError::Scope) {
+            if !refused.is_some_and(RefusedAt::counts) {
+                refused = Some(RefusedAt::now());
+                tokio::time::sleep(spread(REVOKE_CONFIRM)).await;
+                continue;
+            }
+            match stands().await {
+                Ok(()) => return Err(e),
+                Err(unsure) => e = unsure,
+            }
+        } else if matches!(&e, SessionError::Api(answer) if !matches!(answer.status, 0 | 429)) {
+            refused = None;
+        }
+        if !matches!(e, SessionError::Api(_) | SessionError::Core(_)) {
+            return Err(e);
+        }
+        retries += 1;
+        match retry(retries, &e) {
+            Some(wait) => tokio::time::sleep(spread(wait.max(asked_wait(&e)))).await,
+            None => return Err(e),
+        }
+    }
+}
+
+/// [`settle_session`] for a running client, which asks for as long as it takes, `backoff(n)` apart.
+async fn renew<F, Fut, S, Stands>(
+    mut establish: F,
+    mut stands: S,
+    backoff: impl Fn(u32) -> Duration,
+) -> Renewal
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<(), SessionError>>,
+    S: FnMut() -> Stands,
+    Stands: std::future::Future<Output = Result<(), SessionError>>,
+{
+    loop {
+        match settle_session(&mut establish, &mut stands, |n, _| Some(backoff(n))).await {
             Ok(()) => return Renewal::Renewed,
-            Err(SessionError::Revoked | SessionError::Scope | SessionError::NoIdentity) => {
-                return Renewal::SignedOut;
-            }
-            Err(SessionError::Api(_) | SessionError::Core(_)) => {
-                retries += 1;
-                tokio::time::sleep(backoff(retries)).await;
-            }
+            Err(SessionError::NoIdentity) => return Renewal::NoIdentity,
+            Err(SessionError::OtherHost) => return Renewal::OtherHost,
+            Err(SessionError::Restored) => return Renewal::Restored,
+            Err(SessionError::Revoked | SessionError::Scope) => return Renewal::SignedOut,
+            // Never the answer while every retry has a wait, and no verdict if it were.
+            Err(SessionError::Api(_) | SessionError::Core(_)) => {}
         }
     }
 }
@@ -2620,7 +3133,14 @@ struct Publisher {
     /// The open conversations and their pages (controller.ts `open`, `OpenChannel.limit`): a channel not listed reads one
     /// page.
     pages: HashMap<ChannelId, OpenPage>,
+    /// This turn read every listed channel ([`Self::on_loaded`]): what it was asked to read again before is read.
+    read_all: bool,
+    /// Behind the update in hand the turn has another list, or the end of the account ([`Update::outranks`]): no page is
+    /// shown before that is taken.
+    outranked: bool,
     not_member: HashSet<GroupId>,
+    /// The groups this device waits to be let back into ([`Membership::Waiting`]).
+    waiting: HashSet<GroupId>,
     /// The communities whose roles and overwrites the next structure read fetches (the lock in the channel list): `None`
     /// is every community (the first read, a ready, a refresh), `Some` the ones an op 54 named since the last read and
     /// those whose read failed for now or did not land. Every other community keeps its flags ([`carry_private`]), so a
@@ -2645,7 +3165,7 @@ struct Publisher {
     self_removed: Arc<Mutex<SelfRemoved>>,
     /// The last removal notice's id.
     removal_seq: u64,
-    /// The renewals of refused sessions (one per ready, one at a time).
+    /// The renewals of refused sessions (one at a time).
     renew: RenewGate,
     /// The account's upkeep, started on every ready.
     upkeep: Arc<Upkeep>,
@@ -2653,6 +3173,11 @@ struct Publisher {
     inner: Arc<OnceLock<Weak<Inner>>>,
     /// A ready came since the last structure load: the next one reads the removal feeds first.
     removals_due: bool,
+    /// The ready ([`crate::state::ConnectionState::readies`]) after which each channel's timeline was last read.
+    read_since: HashMap<ChannelId, u64>,
+    /// The lists kept for the next start, and how often they were given to it. None: it did not open.
+    kept: Option<Arc<crate::kept::Kept>>,
+    kept_writes: u64,
     /// Which structure read's answer may still land (an older one finishing late is dropped).
     structure: ReadOrder,
     /// The retry of a failed structure read.
@@ -2710,27 +3235,32 @@ fn gate(g: &Mutex<RemovalGate>) -> std::sync::MutexGuard<'_, RemovalGate> {
 pub(crate) enum StoredAccess {
     /// Read and show them.
     Read,
-    /// A ready's read of every removal feed is in flight: what is shown stays, nothing new is read or shown.
+    /// The group's removal feed was not read since the last ready: what is shown stays, nothing new is read or shown.
     Wait,
     /// Show nothing of them: what is shown is taken down.
     Held,
 }
 
-/// The privacy rule for every reader of stored messages: no stored message of a community text group (kind 0 with a
-/// community) is shown before that group's removal feed has been read, nor while the account is out of its server.
+/// The privacy rule for every reader of stored messages, and its only place: no stored message of a community text group
+/// (kind 0 with a community) is read or shown before that group's own removal feed was read to its end by a read that
+/// started after the last ready, nor while the account is out of its server.
 /// - Held (taken down): a gone row (state 4); a group the gate holds (its feed read failed, or the engine marked it
 ///   owed: it turned active or left gone, [`RemovalsOwed`], and its feed has not been read since); a community group
 ///   whose server `state` does not list, or whose channel it does not list there with this group (left, kicked,
 ///   banned, a channel no longer visible).
-/// - Wait: a ready's read of every feed is in flight; a community group also until the first one has ended (the start,
-///   offline).
-/// - Read otherwise. The row's state decides nothing else: a group needing a resync (state 3) keeps the history its
-///   read feed covers.
+/// - Wait: a community group whose feed was not read since the last ready, or before the first one (the start, offline);
+///   while the lists are an earlier start's, one whose channel this start has not found in its server's list
+///   ([`RemovalGate::listed`]). The feed alone does not tell: the instance answers it to a device whose account is out of
+///   the server until a member has committed its removal from the group.
+/// - Read otherwise: other groups are not waited for, and a direct message has no feed. The row's state decides nothing
+///   else: a group needing a resync (state 3) keeps the history its read feed covers.
 fn stored_access(row: &GroupRow, gate: &RemovalGate, state: &AppState) -> StoredAccess {
     let community = row.kind == 0 && row.community_id.is_some();
     if row.state == 4 || gate.holds(&row.group_id) || (community && !listed(row, state)) {
         StoredAccess::Held
-    } else if gate.pending.is_some() || (community && !gate.opened) {
+    } else if community
+        && !(gate.lists(&row.target_id) && gate.owed.read_since_ready(&row.group_id))
+    {
         StoredAccess::Wait
     } else {
         StoredAccess::Read
@@ -2817,8 +3347,8 @@ pub(crate) fn take_down_stored(s: &mut AppState, channel: ChannelId) {
     }
 }
 
-/// What keeps a timeline unread until its removal feed is: a ready's read in flight (every timeline), and each group
-/// whose read failed or could not run (its timeline), retried with the key-package backoff.
+/// What keeps a timeline unread until its removal feed is: the engine's word that the feed was not read since the last
+/// ready ([`RemovalsOwed`]), and each group whose read failed or could not run, retried with the key-package backoff.
 #[derive(Debug, Default)]
 struct RemovalGate {
     /// The newest ready whose feeds are being read (a token: an older ready's answer does not clear a newer one).
@@ -2837,16 +3367,39 @@ struct RemovalGate {
     /// The tick each group was last reported unread by an apply ([`RemovalGate::unread`]): a retry that started before
     /// it does not release the group, whatever it read.
     unread_at: HashMap<[u8; 16], u64>,
-    /// The engine's marks: a community group turned active whose feed has not been read since is held, whatever the
-    /// gate's own sets hold (the mark is set in the core call that turns it active, before any message could hold it).
+    /// The engine's word on the feeds: which were read since the last ready, and its marks: a community group turned
+    /// active whose feed has not been read since is held, whatever the gate's own sets hold (the mark is set in the core
+    /// call that turns it active, before any message could hold it).
     owed: RemovalsOwed,
-    /// A ready's read of every removal feed has ended once: until it has (the start, offline), no community group's
-    /// stored messages are shown, whatever the store holds.
-    opened: bool,
+    /// While the lists shown are an earlier start's ([`crate::kept`]): the channels this start's own read has found so
+    /// far. They name things and never permit anything, so no other channel's messages are shown. `None`: the lists are
+    /// this start's own.
+    listed: Option<HashSet<ChannelId>>,
     /// Counts what may have released a group (a ready's read, a clearing, a retry, a channel newly listed): a reader
     /// that skipped a group while it waited, or while its channel was not listed, reads again when it moves
     /// ([`Inner::removals_released`]).
     released: u64,
+}
+
+/// Reads the feeds of a ready, that of the channel `open` first, and tells the publisher when all have answered. If the
+/// groups cannot be read from the store, that is tried again ([`removals_when_readable`]).
+async fn read_removals(
+    inner: Arc<Inner>,
+    updates: mpsc::UnboundedSender<Update>,
+    open: Option<[u8; 16]>,
+    generation: u64,
+    started: u64,
+) {
+    let unread = crate::sync::removals::recover_moderation_removals(&inner, open).await;
+    let inner = Arc::downgrade(&inner);
+    let Some(unread) = unread else {
+        log::warn!("client: the groups of a ready's removal feeds were not read");
+        return removals_when_readable(inner, updates, generation, started).await;
+    };
+    let _ = updates.send(Update::RemovalsRead {
+        generation,
+        answers: (started, unread),
+    });
 }
 
 /// The feeds of a ready whose groups could not be read from the store: they are read again after the backoff of
@@ -2865,7 +3418,8 @@ async fn removals_when_readable(
         let Some(inner) = inner.upgrade().filter(|i| !i.engine().stopped()) else {
             return;
         };
-        if let Some(unread) = crate::sync::removals::recover_moderation_removals(&inner).await {
+        if let Some(unread) = crate::sync::removals::recover_moderation_removals(&inner, None).await
+        {
             let _ = updates.send(Update::RemovalsRead {
                 generation,
                 answers: (started, unread),
@@ -2907,7 +3461,6 @@ impl RemovalGate {
         let newest = self.pending == Some(generation);
         if newest {
             self.pending = None;
-            self.opened = true;
         }
         if newest || self.dropped(&held) {
             self.released += 1;
@@ -2953,17 +3506,22 @@ impl RemovalGate {
         }
     }
 
-    /// `group`'s feed was read, its mark untouched ([`RemovalGate::cleared_by_read`]).
+    /// `group`'s feed was read, and nothing had held it back ([`RemovalGate::cleared_by_read`]).
     #[cfg(test)]
     fn cleared(&mut self, group: &[u8; 16]) {
-        self.cleared_by_read(group, false);
+        self.cleared_by_read(group, false, false);
     }
 
-    /// [`RemovalGate::cleared`] from the engine's report ([`Update::RemovalsCleared`]): a release only if the gate held
-    /// the group, or the read took its owed mark off (`mark`). Every applied message of a community group reads its feed,
-    /// so a clearing of a group nothing held is the common case and releases nothing.
-    fn cleared_by_read(&mut self, group: &[u8; 16], mark: bool) {
-        if mark || self.unread.contains(group) || self.failed.contains_key(group) {
+    /// The engine's report that `group`'s feed was read ([`Update::RemovalsCleared`]): a release only if the gate held
+    /// the group, or the read let it go (`let_go`). Every applied message of a community group reads its feed, so a
+    /// clearing of a group nothing held is the common case and releases nothing.
+    ///
+    /// While a ready's reads are out, only a channel somebody looks at (`open`) counts at once: the end of those reads
+    /// is a release for all the others ([`RemovalGate::read`]), and what reads again on a release does so once, not for
+    /// each group.
+    fn cleared_by_read(&mut self, group: &[u8; 16], let_go: bool, open: bool) {
+        let held = self.unread.contains(group) || self.failed.contains_key(group);
+        if (let_go || held) && (open || self.pending.is_none()) {
             self.released += 1;
         }
         self.clock += 1;
@@ -2976,6 +3534,21 @@ impl RemovalGate {
         }
     }
 
+    /// This start's own read found `channels`; whether they waited for that.
+    fn list(&mut self, channels: &[ChannelId]) -> bool {
+        let Some(listed) = &mut self.listed else {
+            return false;
+        };
+        listed.extend(channels);
+        self.released += 1;
+        true
+    }
+
+    fn lists(&self, channel: &[u8; 16]) -> bool {
+        let listed = self.listed.as_ref();
+        listed.is_none_or(|listed| listed.contains(&ChannelId(*channel)))
+    }
+
     /// The gate over the engine's marks ([`RemovalsOwed`]).
     fn with_owed(owed: RemovalsOwed) -> Self {
         Self {
@@ -2984,10 +3557,10 @@ impl RemovalGate {
         }
     }
 
-    /// Whether `group`'s timeline may be read now.
+    /// Whether the feeds let `group`'s timeline be read now ([`stored_access`]).
     #[cfg(test)]
     fn readable(&self, group: &[u8; 16]) -> bool {
-        self.pending.is_none() && !self.holds(group)
+        self.owed.read_since_ready(group) && !self.holds(group)
     }
 
     /// Whether `group` is held whatever else holds: its feed read failed or is owed, or it turned active (or left
@@ -3039,20 +3612,24 @@ impl Publisher {
             let mut groups: HashSet<[u8; 16]> = HashSet::new();
             let mut structure = false;
             let mut panicked = false;
-            let mut reread_all = false;
+            let mut mentions_changed = false;
             // Channels whose page changed (a "load earlier", a grown page opened again at one page): their timelines are
             // read again (read only: no read marker moves for it).
             let mut reread: HashSet<[u8; 16]> = HashSet::new();
             // The "load earlier" presses and the settled applies, answered once their snapshot is published.
             let mut earlier: Vec<oneshot::Sender<Result<(), ClientError>>> = Vec::new();
             let released = gate(&self.removals).released;
-            for update in batch {
+            let last = batch.iter().rposition(Update::outranks);
+            for (n, update) in batch.into_iter().enumerate() {
+                self.outranked = last.is_some_and(|last| n < last);
                 match update {
                     Update::Group(g) => {
                         // A listed search hit is a copy of a stored message, which may be another one now, or none.
                         if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
                             crate::features::search::stored_changed(&inner, &self.state);
                         }
+                        // So is a row of Activity: its author may have deleted it.
+                        mentions_changed |= self.activity_lists(g);
                         groups.insert(g);
                     }
                     Update::Membership(g, status) => {
@@ -3064,9 +3641,18 @@ impl Publisher {
                     Update::Renewed(outcome) => {
                         let offline = self.link.app_offline.load(Ordering::Acquire);
                         match self.renew.done(outcome, offline) {
+                            // The account ended while the renewal was out: nothing connects it again.
+                            _ if self.ended() => {}
                             AfterRenewal::Restart => self.link.restart(),
                             AfterRenewal::Stay => {}
                             AfterRenewal::SignOut => self.sign_out(),
+                            AfterRenewal::Fail => panicked = true,
+                            AfterRenewal::OtherHost => self.signer_pin_refused(),
+                            // The join kept from a sign-up stays: nobody removed this device.
+                            AfterRenewal::Restored => {
+                                self.end_session();
+                                self.fail_closed(AccountFailure::ServerRestored);
+                            }
                             AfterRenewal::FactorSetup => self.factor_required(),
                         }
                     }
@@ -3088,15 +3674,26 @@ impl Publisher {
                         }
                     }
                     Update::ListWritten(c) => self.list_written(c),
+                    Update::Kept(lists) => self.show_kept(*lists).await,
+                    Update::Listed(readies, channels) => {
+                        let (pages, focused) = self.on_listed(readies, &channels).await;
+                        reread.extend(pages);
+                        groups.extend(focused);
+                    }
                     Update::Loaded(seq, loaded) => {
                         if self.on_structure_read(seq, *loaded).await {
                             structure = true;
+                        }
+                        if std::mem::take(&mut self.read_all) {
+                            reread.retain(|c| self.state.channel(ChannelId(*c)).is_none());
                         }
                     }
                     Update::Focus(channel) => {
                         self.focus_taken += 1;
                         let moved = self.focus != channel;
                         self.focus = channel;
+                        // At once: a ready's work may be under way.
+                        self.engine.looks_at(channel.map(|c| c.0));
                         if moved {
                             // The divider and the hold are for the channel they were made in.
                             self.state
@@ -3194,18 +3791,30 @@ impl Publisher {
                     Update::FactorChecked(owed) => self.factor_completed(owed),
                     Update::Panicked => panicked = true,
                     Update::Unlisted => self.sign_out(),
+                    // The gateway says it everywhere else; an account that owes a factor has none.
+                    Update::DeviceRefused => {
+                        if self.state.account.phase == AccountPhase::FactorSetup {
+                            self.renew_session();
+                        }
+                    }
                     Update::SignerPinRefused => self.signer_pin_refused(),
                     Update::RemovalsRead {
                         generation,
                         answers,
                     } => {
-                        // The newest ready's read: every channel the gate held back is read now (its structure
-                        // load may have failed, and nothing else would read them).
-                        reread_all |= gate(&self.removals).read(generation, answers);
+                        // Those read were reported one by one. The others may show a reason now, or show no more.
+                        groups.extend(answers.1.keys());
+                        gate(&self.removals).read(generation, answers);
                         self.retry_removals();
                     }
-                    Update::RemovalsCleared(g, mark) => {
-                        gate(&self.removals).cleared_by_read(&g, mark);
+                    Update::RemovalsCleared(g, let_go) => {
+                        let open = self.open_channels().any(|c| {
+                            let channel = self.state.channel(c);
+                            channel.is_some_and(|c| c.text_group_id == Some(GroupId(g)))
+                        });
+                        gate(&self.removals).cleared_by_read(&g, let_go, open);
+                        // Activity kept this channel's rows while it waited: they are read again now.
+                        mentions_changed |= let_go && self.activity_lists(g);
                         groups.insert(g);
                     }
                     Update::RemovalsUnread(g, why) => {
@@ -3247,35 +3856,57 @@ impl Publisher {
             if structure {
                 self.load_structure();
             }
-            // The gate may have released a group: the mentions inbox, which skips a held or waiting group's rows, is
+            // The gate may have released a group: the mentions inbox, which reads nothing of a held or waiting group, is
             // read again (the threads area's loop sees the move in its signature), and so are a search's hits.
-            if gate(&self.removals).released != released
+            let released = gate(&self.removals).released != released;
+            if (released || mentions_changed)
                 && let Some(inner) = self.inner.get().and_then(Weak::upgrade)
             {
-                crate::features::history::share::on_released(&inner);
-                crate::features::messages::on_released(&inner);
-                crate::features::search::stored_changed(&inner, &self.state);
+                if released {
+                    crate::features::history::share::on_released(&inner);
+                    crate::features::messages::on_released(&inner);
+                    crate::features::search::stored_changed(&inner, &self.state);
+                }
                 tokio::spawn(async move {
                     let _ = crate::features::mentions::reload(&inner).await;
                 });
-            }
-            if reread_all {
-                let all: HashSet<[u8; 16]> = self
-                    .engine
-                    .groups()
-                    .await
-                    .iter()
-                    .map(|r| r.group_id)
-                    .collect();
-                groups.extend(all);
             }
             if !groups.is_empty() || !reread.is_empty() {
                 self.refresh_groups(&groups, &reread).await;
             }
             self.publish();
+            self.note_page();
             for done in earlier {
                 let _ = done.send(Ok(()));
             }
+        }
+    }
+
+    /// Whether Activity lists a message of the group `g`.
+    fn activity_lists(&self, g: [u8; 16]) -> bool {
+        let of = |r: &crate::state::unread::MentionRow| {
+            let channel = self.state.channel(r.channel);
+            r.channel.0 == g || channel.is_some_and(|c| c.text_group_id == Some(GroupId(g)))
+        };
+        self.state.mentions.rows.iter().any(of)
+    }
+
+    /// The channels a person looks at: the focused one first, then every open page.
+    fn open_channels(&self) -> impl Iterator<Item = ChannelId> {
+        self.focus.into_iter().chain(self.pages.keys().copied())
+    }
+
+    /// Tells the engine that a page a person has open was published as its feed allows since this ready, so that the
+    /// work nobody waits for may begin ([`Engine::page_shown`]).
+    fn note_page(&self) {
+        self.engine
+            .looks_at(self.open_channels().next().map(|c| c.0));
+        let readies = self.state.connection.readies;
+        let shown = |c: ChannelId| {
+            self.read_since.get(&c) == Some(&readies) && self.state.timelines.contains_key(&c)
+        };
+        if self.open_channels().any(shown) {
+            self.engine.page_shown(readies);
         }
     }
 
@@ -3285,6 +3916,23 @@ impl Publisher {
         let mut taps = lock_taps(&self.taps);
         taps.retain(|t| t.send(snapshot.clone()).is_ok());
         self.tx.send_replace(snapshot);
+    }
+
+    /// Whether the account ended for good in this client: the device was removed, or the client failed.
+    fn ended(&self) -> bool {
+        matches!(
+            self.state.account.phase,
+            AccountPhase::Revoked | AccountPhase::Failed
+        )
+    }
+
+    /// The instance takes this device no more: nothing asks it anything, and what only this session could use goes.
+    fn end_session(&mut self) {
+        self.upkeep.stop();
+        // Task 20: a revoked device forgets every Bot reply secret and held run (TS `enterRevoked`).
+        crate::features::bot::revoked(&self.engine);
+        self.api.forget_session();
+        self.link.disconnect();
     }
 
     /// The device is revoked: final for this client (a later ready never says otherwise, see [`phase_on_ready`]).
@@ -3297,14 +3945,41 @@ impl Publisher {
             })
             .await;
         });
-        self.upkeep.stop();
-        // Task 20: a revoked device forgets every Bot reply secret and held run (TS `enterRevoked`).
-        crate::features::bot::revoked(&self.engine);
-        self.link.disconnect();
+        self.end_session();
         self.state.connection.status = ConnectionStatus::Offline;
         self.state.account.phase = AccountPhase::Revoked;
+        self.state.account.failure = None;
+        // The person signed this device out here, and only the answer to it was lost.
+        self.state.profile.signed_out |= self.state.profile.sign_out_unanswered;
         // controller.ts 4343: the notices go with the session.
         self.state.removal_notices.clear();
+    }
+
+    /// The instance refused the session: another is asked for, unless one is already ([`RenewGate`]).
+    fn renew_session(&mut self) {
+        match self.renew.refused() {
+            OnRefused::Renew(wait) => {
+                self.state.connection.status = ConnectionStatus::Connecting;
+                let (api, updates) = (self.api.clone(), self.updates.clone());
+                tokio::spawn(async move {
+                    tokio::time::sleep(wait).await;
+                    let outcome =
+                        match renew(|| api.establish(), || api.removal_stands(), renewal_backoff)
+                            .await
+                        {
+                            // The new session is fine, but the account owes a factor: the gateway would refuse it.
+                            Renewal::Renewed if factors_owed(&api).await.unwrap_or(false) => {
+                                Renewal::FactorOwed
+                            }
+                            other => other,
+                        };
+                    let _ = updates.send(Update::Renewed(outcome));
+                });
+            }
+            OnRefused::Wait => {
+                self.state.connection.status = ConnectionStatus::Connecting;
+            }
+        }
     }
 
     /// Answers whether the structure is to be read again.
@@ -3312,8 +3987,16 @@ impl Publisher {
         match event {
             ConnectionEvent::Ready(info) => {
                 self.renew.ready();
+                if self.state.profile.sign_out_unanswered {
+                    self.sign_out_failed();
+                }
                 self.state.connection.status = ConnectionStatus::Online;
                 self.state.connection.generation = Some(info.generation);
+                // Kept past this run: a refusal under another generation is no removal ([`Api::removal_stands`]).
+                let (core, generation) = (self.core.clone(), info.generation);
+                tokio::spawn(async move {
+                    let _ = try_core(&core, move |c| c.instance_generation_put(generation)).await;
+                });
                 self.state.connection.wire_version = Some(info.wire);
                 self.state.connection.readies += 1;
                 self.state.account.phase = phase_on_ready(self.state.account.phase);
@@ -3330,6 +4013,11 @@ impl Publisher {
                 }
                 self.after_ready(&info);
                 self.removals_due = true;
+                // What was listed before this ready proves nothing after it, nor does a read that is still out.
+                let kept = gate(&self.removals).listed.as_mut().map(HashSet::clear);
+                if kept.is_some() {
+                    self.structure.written();
+                }
                 // The failures before this ready do not slow the read it starts, and their waits end unheard.
                 self.structure_retry.delay_ms = 0;
                 self.structure_retry.partial = 0;
@@ -3343,8 +4031,8 @@ impl Publisher {
                 true
             }
             ConnectionEvent::Down => {
-                // A failed account's gateway was stopped for good (the late Down of that stop): it stays offline.
-                self.state.connection.status = if self.state.account.phase == AccountPhase::Failed {
+                // An ended account's gateway was stopped for good (the late Down of that stop): it stays offline.
+                self.state.connection.status = if self.ended() {
                     ConnectionStatus::Offline
                 } else {
                     ConnectionStatus::Connecting
@@ -3354,38 +4042,23 @@ impl Publisher {
             }
             // controller.ts `onRevokedSocket`: every refused session (4004 from the session sweep, which also closes a
             // session past its expiry; 4003; an upgrade 401) is established again from the device key, and the gateway
-            // started on the new session. Only an establishment the instance refuses (the device's challenge is not
-            // answered, or the scope is wrong) signs out; a network failure or a 5xx is tried again after a backoff,
-            // connecting meanwhile. One renewal per ready: a second refusal before the next ready signs out. While a
-            // renewal is out, a refusal (a gateway the app reconnected on the old token) waits for its verdict.
+            // started on the new session. Only an establishment the instance refuses (the device's proof is not accepted,
+            // or the scope is wrong), and refuses again a moment later, signs out ([`settle_session`]); a network failure or a 5xx
+            // is tried again after a backoff. It says "connecting" meanwhile. A refusal of the new session renews again
+            // ([`RenewGate`]). While a renewal is out, a refusal (a gateway the app reconnected on the old token) waits for
+            // its verdict.
             ConnectionEvent::Refused(Refusal::Revoked, _) => {
-                match self.renew.refused() {
-                    OnRefused::Renew => {
-                        self.state.connection.status = ConnectionStatus::Connecting;
-                        let (api, updates) = (self.api.clone(), self.updates.clone());
-                        tokio::spawn(async move {
-                            let outcome = match renew(|| api.establish(), renewal_backoff).await {
-                                // The new session is fine, but the account owes a factor: the gateway would refuse it.
-                                Renewal::Renewed if factors_owed(&api).await.unwrap_or(false) => {
-                                    Renewal::FactorOwed
-                                }
-                                other => other,
-                            };
-                            let _ = updates.send(Update::Renewed(outcome));
-                        });
-                    }
-                    OnRefused::Wait => {
-                        self.state.connection.status = ConnectionStatus::Connecting;
-                    }
-                    OnRefused::SignOut => self.sign_out(),
+                // A late refusal of a gateway that is already gone.
+                if self.ended() {
+                    return false;
                 }
+                self.renew_session();
                 false
             }
             // controller.ts `failInstanceSignerPin`: the instance's signer key is no longer the pinned one (or another
-            // instance answers). The gateway stopped; the client fails closed, and a restart's start refuses it too.
+            // instance answers). The client fails closed, and a restart's start refuses it too.
             ConnectionEvent::Refused(Refusal::InstanceSignerChanged, _) => {
-                self.state.connection.status = ConnectionStatus::Offline;
-                self.state.account.phase = AccountPhase::Failed;
+                self.signer_pin_refused();
                 false
             }
             ConnectionEvent::Refused(Refusal::SecondFactorRequired, _) => {
@@ -3430,21 +4103,23 @@ impl Publisher {
         };
         let remaining = u32::try_from(info.keypackages_remaining).unwrap_or(u32::MAX);
         crate::account::refill_key_packages(&inner, remaining);
-        // controller.ts `retryPendingRolePanelActions`: every stored role panel action of this device, sent again.
-        crate::features::role_panels::on_ready(&inner);
-        // controller.ts `onReady`: a moderated removal the core still holds is settled and its evidence sent
-        // (`resumeManualRemovalEvidence`); nothing waits for it.
-        let resume = inner.clone();
-        drop(inner.spawn(async move {
-            crate::features::moderation::resume_removal_evidence(resume).await;
-            Ok(())
-        }));
-        // The same for the warnings whose case the Bot is still owed (`resumeManualWarningEvidence`).
-        let resume = inner.clone();
-        drop(inner.spawn(async move {
-            crate::features::moderation::resume_warning_evidence(resume).await;
-            Ok(())
-        }));
+        inner.once_lists_are_read(|inner| {
+            // controller.ts `retryPendingRolePanelActions`: every stored role panel action of this device, sent again.
+            crate::features::role_panels::on_ready(inner);
+            // controller.ts `onReady`: a moderated removal the core still holds is settled and its evidence sent
+            // (`resumeManualRemovalEvidence`); nothing waits for it.
+            let resume = inner.clone();
+            drop(inner.spawn(async move {
+                crate::features::moderation::resume_removal_evidence(resume).await;
+                Ok(())
+            }));
+            // The same for the warnings whose case the Bot is still owed (`resumeManualWarningEvidence`).
+            let resume = inner.clone();
+            drop(inner.spawn(async move {
+                crate::features::moderation::resume_warning_evidence(resume).await;
+                Ok(())
+            }));
+        });
         let backups = inner.clone();
         let updates = self.updates.clone();
         drop(inner.spawn(async move {
@@ -3460,17 +4135,30 @@ impl Publisher {
         }));
     }
 
-    /// controller.ts `failInstanceSignerPin` on the HTTP path (final review I1): a session established again over HTTP met
-    /// an instance whose signer key is no longer the pinned one (or another instance). As for the gateway's own
-    /// pre-connect refusal: the gateway stops, the upkeep with it, and the account fails closed (a revoked one stays
-    /// revoked).
+    /// controller.ts `failInstanceSignerPin`: a session established again over HTTP (final review I1), or the gateway's
+    /// own check before it connects, met an instance whose signer key is no longer the pinned one (or another instance).
+    /// The gateway stops, the upkeep with it, and the account fails closed (a revoked one stays revoked).
     fn signer_pin_refused(&mut self) {
-        self.upkeep.stop();
-        self.link.disconnect();
+        self.api.close();
+        self.end_session();
+        self.fail_closed(AccountFailure::OtherHost);
+    }
+
+    /// The host is not the one this device pinned, or does not know the device any more: the account fails closed (an
+    /// ended one keeps its first cause).
+    fn fail_closed(&mut self, cause: AccountFailure) {
         self.state.connection.status = ConnectionStatus::Offline;
-        if self.state.account.phase != AccountPhase::Revoked {
+        if !self.ended() {
             self.state.account.phase = AccountPhase::Failed;
+            self.state.account.failure = Some(cause);
+            self.sign_out_failed();
         }
+    }
+
+    /// The sign-out under way here, if there is one, did not remove this device.
+    fn sign_out_failed(&mut self) {
+        self.state.profile.signing_out = false;
+        self.state.profile.sign_out_unanswered = false;
     }
 
     /// controller.ts `onFactorRequired`: the account owes a second factor (a refusal named `E_FACTOR_REQUIRED`, the
@@ -3478,10 +4166,7 @@ impl Publisher {
     /// gateway stopped, since the instance refuses it until a factor is added (a refused gateway left running would be
     /// taken for a revoked session and sign the device out).
     fn factor_required(&mut self) {
-        if matches!(
-            self.state.account.phase,
-            AccountPhase::Revoked | AccountPhase::Failed
-        ) {
+        if self.ended() {
             return;
         }
         self.state.account.phase = AccountPhase::FactorSetup;
@@ -3520,55 +4205,48 @@ impl Publisher {
         }
     }
 
-    /// Reads the structure off the publisher's loop; the result comes back as `Loaded`, whose handling reads every
-    /// channel's timeline. After a ready, every community group's removal feed is read first
-    /// ([`crate::sync::removals::recover_moderation_removals`]): a removal made while this device was away is a
-    /// tombstone before any timeline shows the message.
+    /// Reads the structure off the publisher's loop; the result comes back as `Loaded`, whose handling reads the timeline
+    /// of every channel that may show one. After a ready, every community group's removal feed is read beside it, the
+    /// open channel's first ([`crate::sync::removals::recover_moderation_removals`]), and each group's timeline is read
+    /// after its own ([`stored_access`]): a removal made while this device was away is a tombstone before any timeline
+    /// shows the message.
     fn load_structure(&mut self) {
         let api = self.api.clone();
         let updates = self.updates.clone();
         let removals = std::mem::take(&mut self.removals_due)
             .then(|| self.inner.get().and_then(Weak::upgrade))
             .flatten();
-        // Until the feeds are read, no timeline is read (a trust refresh or a catch-up of this ready may report a
-        // group changed first): the store may still hold a message removed while this device was away.
-        let generation = removals.as_ref().map(|_| gate(&self.removals).start());
+        if let Some(inner) = removals {
+            let (generation, started) = gate(&self.removals).start();
+            let open = self.open_channels().next().map(|c| c.0);
+            tokio::spawn(read_removals(
+                inner,
+                updates.clone(),
+                open,
+                generation,
+                started,
+            ));
+        }
         let seq = self.structure.start();
         // The privacy this read fetches: every community's, or the ones named since the last read (then none are owed).
         let due = self.privacy_due.replace(HashSet::new());
+        let early = Early {
+            readies: self.state.connection.readies,
+            inner: self.inner.get().cloned(),
+            updates: Some(updates.clone()),
+        };
         #[cfg(feature = "testing")]
         let device = self.own_device;
         tokio::spawn(async move {
-            if let (Some(inner), Some((generation, started))) = (removals, generation) {
-                let unread = crate::sync::removals::recover_moderation_removals(&inner).await;
-                let inner = Arc::downgrade(&inner);
-                match unread {
-                    Some(unread) => {
-                        let _ = updates.send(Update::RemovalsRead {
-                            generation,
-                            answers: (started, unread),
-                        });
-                    }
-                    None => {
-                        log::warn!("client: the groups of a ready's removal feeds were not read");
-                        tokio::spawn(removals_when_readable(
-                            inner,
-                            updates.clone(),
-                            generation,
-                            started,
-                        ));
-                    }
-                }
-            }
             #[cfg(feature = "testing")]
             structure_faults::held(device).await;
             #[cfg(feature = "testing")]
             let read = match structure_faults::failure(device) {
                 Some(error) => Err(error),
-                None => load_structure(&api, due.as_ref()).await,
+                None => load_structure(&api, due.as_ref(), &early).await,
             };
             #[cfg(not(feature = "testing"))]
-            let read = load_structure(&api, due.as_ref()).await;
+            let read = load_structure(&api, due.as_ref(), &early).await;
             match read {
                 Ok(loaded) => {
                     let _ = updates.send(Update::Loaded(seq, Box::new(loaded)));
@@ -3608,11 +4286,18 @@ impl Publisher {
     async fn on_membership(&mut self, g: GroupId, status: Membership) {
         self.resyncing.remove(&g);
         self.not_member.remove(&g);
+        // A try that runs decides nothing yet: the device still waits.
+        if status != Membership::Resyncing {
+            self.waiting.remove(&g);
+        }
         match status {
             Membership::Resyncing => {
                 self.resyncing.insert(g);
             }
-            Membership::NotMember => {
+            Membership::NotMember | Membership::Waiting => {
+                if status == Membership::Waiting {
+                    self.waiting.insert(g);
+                }
                 self.not_member.insert(g);
                 self.not_member_after_list(g).await;
             }
@@ -3795,8 +4480,56 @@ impl Publisher {
         }
     }
 
+    /// Shows the lists as the last start read them. They name things and decide nothing: `communities_loaded` stays
+    /// false, nothing is compared with them to tell of a removal or of a server joined again ([`Publisher::listed`]), no
+    /// group is expected by them, nobody can act on them ([`SocketRequests::keep_to_names`]), and no stored message of a
+    /// server is shown by them ([`RemovalGate::listed`]).
+    async fn show_kept(&mut self, lists: crate::kept::Lists) {
+        if self.state.communities_loaded {
+            return;
+        }
+        gate(&self.removals).listed = Some(HashSet::new());
+        self.state.communities = lists.communities;
+        self.state.channels = lists.channels;
+        self.state.members = lists.members;
+        self.state.private_unread = lists.private_unread;
+        self.engine.let_direct_all().await;
+        let all = self.state.channels.iter().map(|c| c.id.0).collect();
+        self.refresh_channels(&all).await;
+    }
+
+    /// A read begun at the `readies`th ready found `channels` in their server's list: the pages to read again, and the
+    /// group of the channel somebody looks at, which is read as one that changed. One begun before the last ready says
+    /// nothing any more: the account may have been removed while the connection was down.
+    async fn on_listed(
+        &mut self,
+        readies: u64,
+        channels: &[ChannelId],
+    ) -> (Vec<[u8; 16]>, Option<[u8; 16]>) {
+        let now = readies == self.state.connection.readies;
+        if !now || !gate(&self.removals).list(channels) {
+            return (Vec::new(), None);
+        }
+        let mut focused = None;
+        if let Some(focus) = self.focus.filter(|f| channels.contains(f)) {
+            let rows = self.engine.groups().await;
+            focused = channel_group(focus, &rows).map(|g| g.group_id);
+        }
+        (channels.iter().map(|c| c.0).collect(), focused)
+    }
+
+    /// Keeps the lists shown for the next start, whole, in place of the last ones.
+    fn keep_lists(&mut self) {
+        let Some(kept) = self.kept.clone() else {
+            return;
+        };
+        self.kept_writes += 1;
+        let (n, row) = (self.kept_writes, crate::kept::Kept::row(&self.state));
+        tokio::task::spawn_blocking(move || kept.put(n, &row));
+    }
+
     async fn on_loaded(&mut self, mut loaded: Loaded) {
-        carry_private(&self.state.channels, &mut loaded);
+        let private_unread = carry_private(&self.state, &mut loaded);
         let policy = self.engine.instance().policy_version;
         let expected = loaded
             .channels
@@ -3942,13 +4675,34 @@ impl Publisher {
             }
         }
         self.state.communities = loaded.communities;
+        self.state.people.keep_presence_of(&self.state.communities);
         self.state.communities_loaded = true;
         self.state.channels = loaded.channels;
-        self.state.members = loaded.members;
+        self.state
+            .members
+            .retain(|c, _| loaded.members.contains_key(c));
+        for (community, members) in loaded.members {
+            self.state.set_members(community, members);
+        }
+        self.state.private_unread = private_unread;
         self.engine.set_expected(expected);
+        self.keep_lists();
+        let kept = gate(&self.removals).listed.is_some();
+        if kept {
+            // Shown before they permit anything, and before the timelines are read.
+            self.refresh_channels(&HashSet::new()).await;
+            self.publish();
+            // Only now: until then a reader would ask the lists shown before, the kept ones.
+            gate(&self.removals).listed = None;
+            let listed = listed_now.iter().map(|c| c.0).collect();
+            self.engine.lists_read(&listed).await;
+            // Whoever was held because the lists only named things asks again.
+            gate(&self.removals).released += 1;
+        }
         // Every channel's group state and timeline, and the badges.
         let all: HashSet<[u8; 16]> = self.state.channels.iter().map(|c| c.id.0).collect();
         self.refresh_channels(&all).await;
+        self.read_all = true;
         if let Some(focus) = focus_listed {
             let rows = self.engine.groups().await;
             if let Some(g) = channel_group(focus, &rows) {
@@ -4000,10 +4754,20 @@ impl Publisher {
             }
         }
         channels.extend(pages);
+        // Whether somebody can still be asked for their list is known by every group: a line that says "yet" may be a gap
+        // since any of them changed.
+        channels.extend(self.open_channels().map(|c| c.0).filter(|c| {
+            let shown = self.state.timelines.get(&ChannelId(*c));
+            shown.is_some_and(|t| t.items.iter().any(|i| i.is_unchecked_history()))
+        }));
         self.refresh_channels(&channels).await;
     }
 
+    /// The channels a person looks at come first, and are shown before the others are read: a start reads every channel.
     async fn refresh_channels(&mut self, channels: &HashSet<[u8; 16]>) {
+        let open: HashSet<[u8; 16]> = self.open_channels().map(|c| c.0).collect();
+        let (first, others): (Vec<&[u8; 16]>, Vec<&[u8; 16]>) =
+            channels.iter().partition(|c| open.contains(*c));
         let rows = self.engine.groups().await;
         let (not_member, resyncing) = (self.not_member.clone(), self.resyncing.clone());
         for ch in &mut self.state.channels {
@@ -4011,7 +4775,24 @@ impl Publisher {
                 resyncing.contains(g)
             });
         }
-        for channel in channels {
+        self.state.messages.waiting = rows
+            .iter()
+            .filter(|r| r.kind == 0 && r.state != 4 && self.waiting.contains(&GroupId(r.group_id)))
+            .map(|r| ChannelId(r.target_id))
+            .collect();
+        let shown_at = first.len();
+        for (n, channel) in first.into_iter().chain(others).enumerate() {
+            if n > 0 && n == shown_at && !self.outranked {
+                // A channel focused at launch: what came in for it is shown with its divider, never without. The marker
+                // stays held until [`Self::refresh_groups`] settles it.
+                if let Some(focus) = self.settling {
+                    self.capture_divider(focus).await;
+                }
+                // As at the end: what is no longer to be read is taken down, with no wait left before it is shown.
+                let rows = self.engine.groups().await;
+                self.take_down_held(channels, &rows);
+                self.publish();
+            }
             let id = ChannelId(*channel);
             let group_state = self.state.channel(id).map(|c| c.group).unwrap_or_default();
             // No group, or a gone one: nothing of the store is shown.
@@ -4050,6 +4831,7 @@ impl Publisher {
             let timeline = self.read_timeline(id, group_state, &group).await;
             if let Some(t) = timeline {
                 self.state.timelines.insert(id, t);
+                self.read_since.insert(id, self.state.connection.readies);
             }
             // Part C wave 4: a DM's history opt-ins (its group has no community), read with its timeline, so the
             // DM's switch follows a type 8 sent from any of this account's devices.
@@ -4275,8 +5057,8 @@ impl Publisher {
             .map_err(|e| ClientError::Sync(e.code.to_owned()))
     }
 
-    /// The core is poisoned, or a job panicked: stop syncing for good (no job uses it again), drop the gateway, and say
-    /// so.
+    /// The core is poisoned, a job panicked, or the store lost its identity: stop syncing for good (no job uses it again),
+    /// drop the gateway, and say so.
     fn fail(&mut self) {
         self.upkeep.stop();
         self.engine.stop();
@@ -4284,6 +5066,9 @@ impl Publisher {
         self.link.socket.close();
         self.state.connection.status = ConnectionStatus::Offline;
         self.state.account.phase = AccountPhase::Failed;
+        self.state.account.failure = Some(AccountFailure::Broken);
+        // A sign-out under way ends with the client, and nothing is left to take its mark back.
+        self.sign_out_failed();
     }
 }
 
@@ -4324,6 +5109,7 @@ mod error_code_tests {
             ClientError::Store(_) => "store",
             ClientError::NoIdentity => "no_identity",
             ClientError::Revoked => "revoked",
+            ClientError::ServerRestored => "server_restored",
             ClientError::FactorRequired => "factor_required",
             ClientError::Network(_) => "network",
             ClientError::Sync(_) => "sync",
@@ -4340,6 +5126,7 @@ mod error_code_tests {
             ClientError::Store(secret.into()),
             ClientError::NoIdentity,
             ClientError::Revoked,
+            ClientError::ServerRestored,
             ClientError::FactorRequired,
             ClientError::Network(secret.into()),
             ClientError::Sync(secret.into()),

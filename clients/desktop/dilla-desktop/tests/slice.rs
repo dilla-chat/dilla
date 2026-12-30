@@ -11,11 +11,11 @@
 
 mod support;
 
-use std::path::PathBuf;
 use std::time::Duration;
 
 use dilla_parity::Driver;
 
+use dilla_client::testing::scratch::ScratchDir;
 use support::world;
 
 /// Saves the app's frame as `<target>/slice-screens/<name>.png`.
@@ -122,12 +122,8 @@ fn slice_sign_in_read_send() {
     keep(&mut app, "6-sent");
     drop(app);
     bob_client.stop();
-    let _ = std::fs::remove_dir_all(&root);
 }
 
-fn scratch_dir(tag: &str) -> PathBuf {
-    let dir = world::repo_root().join(format!("target/{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn scratch_dir(tag: &str) -> ScratchDir {
+    ScratchDir::in_target(tag)
 }

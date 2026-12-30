@@ -170,8 +170,10 @@ Stated plainly in the product's documentation and onboarding:
     receive time match the instance's fingerprint row, and the sender device is in its user's
     signed device list. The row binds the user: a signed list alone would not, since a user may
     name any device id in their own list. A withheld or
-    dropped message shows as a gap. A message deleted before the share also shows as a gap, as
-    does a DM opt-in (type 8): the instance keeps their fingerprints but no sharer sends them. An
+    dropped message shows as a gap. A message deleted before the share also shows as a gap,
+    unless the newcomer's device heard of the deletion itself. So does an edit whose message is not
+    shared (its text stays with the sharer), and a DM opt-in (type 8): the instance keeps their
+    fingerprints but no sharer sends them. An
     earlier newcomer's history envelope does not: the fingerprint route leaves out class-2 rows, so
     it never reads as a gap.
   - **The instance and a sharer together can forge a shared message.** A fake entry needs a
@@ -201,7 +203,11 @@ Stated plainly in the product's documentation and onboarding:
 - **The community Bot (Bot v2).** A command is sealed to a key only the Bot holds (`10` § Sealed request), so the
   instance relays it and cannot read it, and the Bot's keys and a command's plain text never enter `dillad`'s
   memory. The Bot runs on the instance's host, though: an operator with root there can read the Bot's state
-  directory and memory, so against adversary 1 the Bot is trust in the operator, as the host is. What `dillad`
+  directory and memory, so against adversary 1 the Bot is trust in the operator, as the host is. The state directory
+  holds no text of channel messages; the running Bot's memory holds each while it is opened, and its keys open those
+  that come. It does hold what members give the Bot to keep (for example polls, reminders, announcements, welcome texts,
+  the music queue, and the moderation log with its reasons), and a post of the Bot's own until the Bot knows whether the
+  server took it. What `dillad`
   sees of the Bot:
   - the catalog: command names, descriptions, argument shapes, who may use each command, and the Bot's command key;
   - for each command, that a device of a member sent a sealed request of some size to the Bot at some time, and
@@ -271,6 +277,8 @@ Stated plainly in the product's documentation and onboarding:
     or a sender. Deleting a message, or a moderator's removal, travels as a deletion entry and wins over any restored copy.
     A removal whose signer the device could not verify does not: it hides the message on that device only, so an instance
     that forges removals puts no deletion into the archive (`10-community-bot.md` § Role delegation and human moderation API).
+    Chunks that clients before the rule for edits (`06-backup-archive.md` § Archive, "Chunks") wrote may hold an edit of a
+    removed message; only the account's own devices can open them.
   - A hostile instance learns the size bucket of each chunk (64 KiB to 4 MiB), how many chunks a device has, and when they
     were uploaded. A device uploads when 1 MiB of new entries waits, or at its daily slot: a fixed second of the UTC day
     it derives from its device id, at the first slot at least 24 hours after the first new entry since its previous

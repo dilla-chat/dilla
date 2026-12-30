@@ -1,12 +1,13 @@
 //! The delivery service's view of a group: the public tree, the epoch, the extensions and the leaf
 //! credentials. It holds no group secret and cannot decrypt.
 
+use super::judge::{KnownKeys, add_is_usable, key_package_serves_dilla};
 use super::{PublicStore, PublicStoreError};
 use crate::error::ProtocolError;
 use crate::identity::CredentialIdentity;
 use crate::mls::{
-    DILLA_BINDING, DillaBinding, commit_extensions_unchanged, instance_sender_index,
-    leaf_credentials_unchanged, proposal_credential_verdict, proposal_extensions_unchanged,
+    DillaBinding, commit_extensions_unchanged, instance_sender_index, leaf_credentials_unchanged,
+    proposal_credential_verdict, proposal_extensions_unchanged,
 };
 // None of these four is re-exported by `openmls::prelude` in 0.9.0 (the same finding as
 // `mls::group`: the prelude re-exports `hash_ref::KeyPackageRef` but not `ProposalRef`,
@@ -14,8 +15,9 @@ use crate::mls::{
 use openmls::ciphersuite::hash_ref::ProposalRef;
 use openmls::messages::group_info::{GroupInfo, VerifiableGroupInfo};
 use openmls::prelude::*;
-use openmls::treesync::RatchetTree;
+use openmls::treesync::{LeafNodeSource, RatchetTree};
 use openmls_traits::signatures::Signer;
+use std::sync::Mutex;
 use tls_codec::{Deserialize as _, Serialize as _};
 
 #[derive(Debug, thiserror::Error)]
@@ -34,7 +36,7 @@ pub enum PublicGroupError {
     StateMissing,
 }
 
-fn openmls<E: core::fmt::Debug>(e: E) -> PublicGroupError {
+pub(super) fn openmls<E: core::fmt::Debug>(e: E) -> PublicGroupError {
     PublicGroupError::OpenMls(format!("{e:?}"))
 }
 
@@ -43,6 +45,8 @@ pub struct MemberInfo {
     pub leaf_index: u32,
     pub signature_key: [u8; 32],
     pub identity: CredentialIdentity,
+    /// When the leaf's lifetime ends, in Unix seconds; a leaf that a commit wrote has none.
+    pub not_after: Option<u64>,
 }
 
 /// One entry of the group context's `external_senders` extension (RFC 9420 §12.1.8.1), as the
@@ -75,8 +79,9 @@ pub enum PublicProcessed {
 }
 
 pub struct DillaPublicGroup {
-    group: PublicGroup,
-    store: PublicStore,
+    pub(super) group: PublicGroup,
+    pub(super) store: PublicStore,
+    pub(super) known: Mutex<KnownKeys>,
     binding: PublicGroupBinding,
 }
 
@@ -186,6 +191,7 @@ impl DillaPublicGroup {
             Self {
                 group,
                 store,
+                known: Mutex::default(),
                 binding,
             },
             info,
@@ -209,6 +215,7 @@ impl DillaPublicGroup {
         Ok(Self {
             group,
             store,
+            known: Mutex::default(),
             binding,
         })
     }
@@ -262,6 +269,7 @@ impl DillaPublicGroup {
         crypto: &impl OpenMlsCrypto,
         message: ProtocolMessage,
     ) -> Result<ProcessedMessage, PublicGroupError> {
+        let received = reframe_mls_message(&message)?;
         let processed = self
             .group
             .process_message(crypto, message)
@@ -270,6 +278,9 @@ impl DillaPublicGroup {
             ProcessedMessageContent::StagedCommitMessage(staged) => {
                 leaf_credentials_unchanged(&self.group, processed.sender(), staged)?;
                 commit_extensions_unchanged(staged)?;
+                if !self.commit_keys_are_usable(crypto, &received, staged)? {
+                    return Err(ProtocolError::Credential.into());
+                }
             }
             ProcessedMessageContent::ProposalMessage(proposal) => {
                 proposal_credential_verdict(&self.group, proposal)?;
@@ -478,9 +489,17 @@ impl DillaPublicGroup {
                     leaf_index: m.index.u32(),
                     signature_key,
                     identity,
+                    not_after: self.leaf_not_after(m.index),
                 })
             })
             .collect()
+    }
+
+    fn leaf_not_after(&self, index: LeafNodeIndex) -> Option<u64> {
+        match self.group.leaf(index)?.leaf_node_source() {
+            LeafNodeSource::KeyPackage(lifetime) => Some(lifetime.not_after()),
+            _ => None,
+        }
     }
 
     pub fn leaf(&self, index: LeafNodeIndex) -> Option<&LeafNode> {
@@ -613,8 +632,9 @@ fn credential_identity_bytes(kp: &KeyPackage) -> Result<Vec<u8>, PublicGroupErro
     Ok(basic.identity().to_vec())
 }
 
-/// `KeyPackageIn::validate` plus dilla's own checks: the leaf must advertise 0xF001, and the
-/// credential identity must decode. Both are invariant 6's "before proposing" gate.
+/// `KeyPackageIn::validate` plus dilla's own checks: the package and its leaf must serve a dilla
+/// group, both HPKE keys must be usable and the credential identity must decode. All are invariant 6's
+/// "before proposing" gate; what depends on the group is `judge_queue`'s.
 pub fn validate_key_package(
     crypto: &impl OpenMlsCrypto,
     kp: KeyPackageIn,
@@ -623,8 +643,13 @@ pub fn validate_key_package(
         .validate(crypto, ProtocolVersion::Mls10)
         .map_err(openmls)?;
     let leaf = validated.leaf_node();
-    if !leaf.capabilities().extensions().contains(&DILLA_BINDING) {
+    if !key_package_serves_dilla(&validated) {
         return Err(ProtocolError::Binding.into());
+    }
+    if !add_is_usable(crypto, &validated) {
+        return Err(PublicGroupError::OpenMls(
+            "an HPKE key of the KeyPackage cannot be used".to_owned(),
+        ));
     }
     let basic = BasicCredential::try_from(leaf.credential().clone()).map_err(openmls)?;
     CredentialIdentity::decode(basic.identity())?;

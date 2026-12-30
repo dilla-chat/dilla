@@ -1,0 +1,35 @@
+# protocol/02 invariant 7: the device whose leaf ends first is asked to commit before the others. A commit that
+# carries a Remove writes the committer's leaf anew, without a lifetime. alice commits carol's Remove, so hers
+# has none; bob came in by a KeyPackage, so his ends 90 days after he made it. After 60 days bob is asked for
+# dave's Remove although alice, online too, has the lower leaf. That renews his, so the next one is alice's.
+instance dilla
+client alice
+client bob
+client carol
+client dave
+client erin
+group chat kind=text target=d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9 community=none creator=alice
+join bob chat via=welcome
+join carol chat via=welcome
+join dave chat via=welcome
+join erin chat via=welcome
+kick alice carol
+expect_425 send alice chat while the Remove is outstanding
+commit alice
+go_offline dave
+go_offline erin
+advance_clock 60d
+sync alice
+sync bob
+kick alice dave
+expect_425 send alice chat while the Remove is outstanding
+sync bob
+expect_frame mls.commit_needed epoch=5
+commit bob
+kick alice erin
+expect_425 send bob chat while the Remove is outstanding
+sync alice
+expect_frame mls.commit_needed epoch=6
+commit alice
+send alice chat done
+expect_decrypts bob chat done

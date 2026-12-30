@@ -1420,6 +1420,65 @@ mod card {
         assert!(open(cx), "a click on the row opens the card");
     }
 
+    /// The middle of the Try again button, as the accessibility tree has it.
+    fn retry_button(cx: &mut VisualTestContext) -> Option<gpui::Point<gpui::Pixels>> {
+        cx.update(|window, cx| {
+            window.activate_a11y_for_test();
+            window.draw(cx).clear(cx);
+        });
+        cx.update(|window, _| {
+            let scale = f64::from(window.scale_factor());
+            let label = dilla_desktop::strings::t("settingsRedesign.state.retry");
+            let tree = window.a11y_tree_update().expect("accessibility is on");
+            let (_, node) = tree.nodes.iter().find(|(_, n)| {
+                n.role() == gpui::accesskit::Role::Button && n.label() == Some(label)
+            })?;
+            let at = node.bounds()?;
+            let middle = |a: f64, b: f64| px(((a + b) / 2. / scale) as f32);
+            Some(point(middle(at.x0, at.x1), middle(at.y0, at.y1)))
+        })
+    }
+
+    /// The list beside a channel: a read that failed is said there, with a retry; a list that is there stays.
+    #[gpui::test]
+    fn members_that_cannot_be_read_say_so(cx: &mut TestAppContext) {
+        let mut unread = (*state()).clone();
+        // What is held is from before the last ready.
+        unread.connection.readies += 1;
+        let (cx, w, _, _) = host_with(cx, Arc::new(unread));
+        let fail = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| members::fail_read_for_tests(w, "people", C, "E_NETWORK", cx));
+            cx.run_until_parked();
+        };
+        let card = "settings-card-members-list-error-card";
+        let shown = |cx: &mut VisualTestContext| cx.debug_bounds(card).is_some();
+        assert!(!shown(cx), "it loads");
+        fail(cx);
+        let said = cx.debug_bounds(card).expect("it says so");
+        let pane = cx.debug_bounds("test-elsewhere").unwrap().right();
+        assert!(
+            said.left() >= pane && said.size.width <= px(240.),
+            "in the pane"
+        );
+        let button = retry_button(cx).expect("a retry");
+        assert!(said.contains(&button));
+        click(cx, button);
+        assert!(!shown(cx), "asked again");
+        fail(cx);
+        cx.update(|_, cx| {
+            let ctx = SlotCx {
+                state: state(),
+                community: Some(C),
+                ..SlotCx::default()
+            };
+            members::sync(w, &ctx, cx);
+            cx.refresh_windows();
+        });
+        cx.run_until_parked();
+        assert!(!shown(cx));
+        open_ada(cx);
+    }
+
     #[gpui::test]
     fn a_press_outside_closes_the_member_card(cx: &mut TestAppContext) {
         let (cx, _, _, _) = host(cx);

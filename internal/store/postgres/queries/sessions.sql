@@ -26,6 +26,10 @@ DELETE FROM sessions WHERE user_id = $1;
 -- name: CountSessionsByDevice :one
 SELECT count(*) FROM sessions WHERE device_id = $1;
 
+-- name: DeviceHasSession :one
+-- Whether the device holds a session of the scope that is still good.
+SELECT EXISTS (SELECT 1 FROM sessions WHERE device_id = $1 AND scope = $2 AND expires > $3 AND idle_expires > $4);
+
 -- name: DeleteOldestSessionForDevice :exec
 DELETE FROM sessions WHERE token_hash = (
   SELECT s.token_hash FROM sessions s WHERE s.device_id = $1 ORDER BY s.created LIMIT 1

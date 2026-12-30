@@ -17,7 +17,7 @@ use dilla_core::ids::{CommunityId, InstanceId, MsgId, UserId};
 use dilla_core::mls::{
     CIPHERSUITE, DILLA_BINDING, DillaBinding, DillaGroup, FIXTURE_LIFETIME_SECS, GroupKind,
     MAX_ADDS_PER_COMMIT, PADDING_SIZE, build_fixture_key_package, external_senders,
-    fixture_lifetime, group_context_extensions, leaf_capabilities, past_epoch_policy,
+    fixture_lifetime, group_context_extensions,
 };
 use dilla_core::public_group::{DillaPublicGroup, external_propose_remove};
 use openmls::prelude::*;
@@ -482,6 +482,8 @@ pub fn gen_key_packages(spec: &KeyPackageSetSpec) -> Result<KeyPackageSetManifes
 /// none). `self-update` and `gce-swap` are honest one-leaf text groups that each also carry one
 /// commit by the creator at the creation epoch, with the GroupInfo after it: an honest self-update,
 /// and a GroupContextExtensions commit that swaps `external_senders` to the creator's own key.
+/// `three-members` holds the creator and two other accounts' devices, for a heal's reseed. The
+/// `context-*` groups are one-leaf text groups whose suite or context extensions are not dilla's.
 ///
 /// Everything is written as hex inside one JSON file, so the fixture travels in a text diff.
 pub struct RegistrationSpec {
@@ -690,6 +692,52 @@ pub fn gen_registration_groups(
             proposals_hex: Default::default(),
         });
     }
+    // `three-members`: the creator and two members of their own accounts, one device each, so every leaf
+    // is under its own account's identity keys. It is what a heal's reseed adopts, never a registration.
+    let group_id = {
+        let mut id = [0x67; 16];
+        id[15] = 0xfc;
+        GroupId::from_slice(&id)
+    };
+    let mut group = DillaGroup::create_fixture(
+        creator.provider(),
+        creator.signer(),
+        creator.credential(),
+        group_id.clone(),
+        binding.clone(),
+        Some(external_senders(
+            SignaturePublicKey::from(instance.signer().public()),
+            &binding.instance_id,
+        )),
+    )?;
+    let mut packages = Vec::with_capacity(2);
+    for (name, user, offset) in [("second", 0x6c, 9_000_000), ("third", 0x6d, 9_000_001)] {
+        let member = TestClient::new(
+            name,
+            UserId::from_bytes([user; 16]),
+            Tier::Native,
+            Kind::User,
+            spec.seed.wrapping_add(offset),
+        )?;
+        let kp =
+            build_fixture_key_package(member.provider(), member.signer(), member.credential())?;
+        packages.push(kp.key_package().clone());
+    }
+    group.add_members(creator.provider(), creator.signer(), &packages)?;
+    group.merge_pending_commit(creator.provider())?;
+    groups.push(RegistrationGroup {
+        name: "three-members".to_owned(),
+        group_id_hex: hex(group_id.as_slice()),
+        binding_hex: hex(&binding.encode()),
+        group_info_hex: hex(&serialize(
+            &group.export_group_info(creator.provider(), creator.signer())?,
+        )?),
+        ratchet_tree_hex: hex(&serialize(&group.export_ratchet_tree())?),
+        leaves: group.member_count(),
+        commit_hex: None,
+        commit_group_info_hex: None,
+        proposals_hex: Default::default(),
+    });
     // Two one-leaf `pairing` groups for DS-MEMBERSHIP-01, by the same creator on their own target:
     // `pairing`, as an honest client creates one (no external sender - `create_config` refuses one
     // for this kind), and `pairing-sender`, the same shape with the instance's external sender in
@@ -719,27 +767,7 @@ pub fn gen_registration_groups(
                 pairing.to_extension(),
             ])
             .map_err(|e| TestkitError::Scenario(format!("{e:?}")))?;
-            let config = MlsGroupCreateConfig::builder()
-                .ciphersuite(CIPHERSUITE)
-                .use_ratchet_tree_extension(false)
-                .padding_size(PADDING_SIZE)
-                .wire_format_policy(PURE_PLAINTEXT_WIRE_FORMAT_POLICY)
-                .set_past_epoch_deletion_policy(past_epoch_policy(GroupKind::Pairing))
-                .with_group_context_extensions(extensions)
-                .capabilities(leaf_capabilities())
-                // What `DillaGroup::create_fixture` gives every other fixture group's creator.
-                .lifetime(fixture_lifetime())
-                .build();
-            MlsGroup::new_with_group_id(
-                creator.provider(),
-                creator.signer(),
-                &config,
-                group_id.clone(),
-                creator.credential(),
-            )
-            .map_err(|e| TestkitError::Scenario(format!("{e:?}")))?;
-            DillaGroup::load(creator.provider(), &group_id)?
-                .ok_or_else(|| TestkitError::Scenario("the created group is not stored".into()))?
+            create_with_context(&creator, &group_id, CIPHERSUITE, extensions)?
         } else {
             DillaGroup::create_fixture(
                 creator.provider(),
@@ -759,6 +787,89 @@ pub fn gen_registration_groups(
             binding_hex: hex(&pairing.encode()),
             group_info_hex: hex(&group_info),
             ratchet_tree_hex: hex(&serialize(&tree)?),
+            leaves: group.member_count(),
+            commit_hex: None,
+            commit_group_info_hex: None,
+            proposals_hex: Default::default(),
+        });
+    }
+    // One-leaf text groups whose context is not the one `group_context_extensions` writes.
+    let other = ExtensionType::Unknown(0xf0f0);
+    let required = |types: &[ExtensionType]| {
+        Extension::RequiredCapabilities(RequiredCapabilitiesExtension::new(
+            types,
+            &[],
+            &[CredentialType::Basic],
+        ))
+    };
+    let senders = Extension::ExternalSenders(external_senders(
+        SignaturePublicKey::from(instance.signer().public()),
+        &binding.instance_id,
+    ));
+    let chacha = Ciphersuite::MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519;
+    for (last, name, suite, extensions) in [
+        (
+            0xf0,
+            "context-extra-extension",
+            CIPHERSUITE,
+            vec![
+                required(&[DILLA_BINDING]),
+                senders.clone(),
+                binding.to_extension(),
+                Extension::Unknown(0xf0f0, UnknownExtension(vec![1])),
+            ],
+        ),
+        (
+            0xf1,
+            "context-requires-more",
+            CIPHERSUITE,
+            vec![
+                required(&[DILLA_BINDING, other]),
+                senders.clone(),
+                binding.to_extension(),
+            ],
+        ),
+        (
+            0xf2,
+            "context-requires-nothing",
+            CIPHERSUITE,
+            vec![senders.clone(), binding.to_extension()],
+        ),
+        (
+            0xf3,
+            "context-other-order",
+            CIPHERSUITE,
+            vec![
+                binding.to_extension(),
+                senders.clone(),
+                required(&[DILLA_BINDING]),
+            ],
+        ),
+        (
+            0xf4,
+            "context-other-suite",
+            chacha,
+            vec![
+                required(&[DILLA_BINDING]),
+                senders.clone(),
+                binding.to_extension(),
+            ],
+        ),
+    ] {
+        let mut id = [0x67; 16];
+        id[15] = last;
+        let group_id = GroupId::from_slice(&id);
+        let extensions = Extensions::try_from(extensions)
+            .map_err(|e| TestkitError::Scenario(format!("{e:?}")))?;
+        let group = create_with_context(&creator, &group_id, suite, extensions)?;
+        groups.push(RegistrationGroup {
+            name: name.to_owned(),
+            group_id_hex: hex(group_id.as_slice()),
+            binding_hex: hex(&binding.encode()),
+            group_info_hex: hex(&serialize(
+                &group.export_group_info(creator.provider(), creator.signer())?,
+            )?),
+            ratchet_tree_hex: hex(&serialize(&group.export_ratchet_tree())?),
             leaves: group.member_count(),
             commit_hex: None,
             commit_group_info_hex: None,
@@ -888,10 +999,51 @@ pub fn gen_registration_groups(
     Ok(manifest)
 }
 
+/// A one-leaf group with the context extensions as given, through OpenMLS's own builder.
+/// `DillaGroup::create` writes them itself.
+fn create_with_context(
+    creator: &TestClient,
+    group_id: &GroupId,
+    suite: Ciphersuite,
+    extensions: Extensions<GroupContext>,
+) -> Result<DillaGroup, TestkitError> {
+    let config = MlsGroupCreateConfig::builder()
+        .ciphersuite(suite)
+        .use_ratchet_tree_extension(false)
+        .padding_size(PADDING_SIZE)
+        .wire_format_policy(PURE_PLAINTEXT_WIRE_FORMAT_POLICY)
+        .with_group_context_extensions(extensions)
+        .capabilities(Capabilities::new(
+            None,
+            Some(&[CIPHERSUITE, suite]),
+            Some(&[
+                DILLA_BINDING,
+                ExtensionType::LastResort,
+                ExtensionType::Unknown(0xf0f0),
+            ]),
+            None,
+            Some(&[CredentialType::Basic]),
+        ))
+        // What `DillaGroup::create_fixture` gives every other fixture group's creator.
+        .lifetime(fixture_lifetime())
+        .build();
+    MlsGroup::new_with_group_id(
+        creator.provider(),
+        creator.signer(),
+        &config,
+        group_id.clone(),
+        creator.credential(),
+    )
+    .map_err(|e| TestkitError::Scenario(format!("{e:?}")))?;
+    DillaGroup::load(creator.provider(), group_id)?
+        .ok_or_else(|| TestkitError::Scenario("the created group is not stored".into()))
+}
+
 /// The member proposals of `assets-one-leaf-0`, each by the creator's leaf at the creation epoch and
 /// each made on its own copy of the group's state, so every one is a proposal against the registered
 /// epoch: an `add` of another device's KeyPackage, a `gce` that rewrites the extensions unchanged, an
-/// external `psk`, a `reinit`, and a `remove` of the creator's own leaf (the one a member may send).
+/// external `psk`, a `reinit`, an `update` and a `remove` of the creator's own leaf (the one
+/// a member may send).
 fn assets_member_proposals(
     creator: &TestClient,
     group_id: &GroupId,
@@ -908,7 +1060,7 @@ fn assets_member_proposals(
     )?;
     let kp = build_fixture_key_package(other.provider(), other.signer(), other.credential())?;
     let mut out = std::collections::BTreeMap::new();
-    for name in ["add", "gce", "psk", "reinit", "remove"] {
+    for name in ["add", "gce", "psk", "reinit", "remove", "update"] {
         let mut raw = MlsGroup::load(creator.provider().storage(), group_id)
             .map_err(|e| scenario(format!("{e:?}")))?
             .ok_or_else(|| scenario("the created group is not stored".into()))?;
@@ -951,6 +1103,15 @@ fn assets_member_proposals(
                         raw.extensions().clone(),
                     ),
                     creator.signer(),
+                )
+                .map_err(|e| scenario(format!("{e:?}")))?
+                .0
+            }
+            "update" => {
+                raw.propose_self_update(
+                    creator.provider(),
+                    creator.signer(),
+                    LeafNodeParameters::default(),
                 )
                 .map_err(|e| scenario(format!("{e:?}")))?
                 .0

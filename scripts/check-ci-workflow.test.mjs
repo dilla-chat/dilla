@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 const TEST_ROOT = mkdtempSync(join(tmpdir(), 'dilla-ci-run-'));
 process.on('exit', () => rmSync(TEST_ROOT, { recursive: true, force: true }));
 import { areasFor, BOT_AREA, BOT_SHARDS, FORCES, gateExpression, gpuiLinuxShards, JOB_GATES, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
-import { audioFigureProblems, BOT_HELPER_BUILD, botShardProblems, GO_POSTGRES_DSN, desktopAutomationSuiteProblems, checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_ASK_FEED, GPUI_SIGN_WATCHDOG, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, DESKTOP_PUBLISH_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, GPUI_SIGN_JOBS, GPUI_SIGN_NEEDS, GPUI_SIGN_ENVIRONMENTS, GPUI_SIGN_FIRST_ATTEMPT_JOBS, GPUI_SIGN_RERUN_JOBS, GPUI_SIGN_PUBLISH_IF, GPUI_SIGN_PUBLISH_RECHECK, GPUI_SIGN_PUBLISH_RECHECK_ENV, GPUI_SIGN_GATE_OUTPUTS, GPUI_SIGN_PUBLISH_JOB_KEYS, GPUI_SIGN_PUBLISH_STEP_KEYS, GPUI_SIGN_RUNS_ON, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_RENDER_FONTS, GPUI_RENDER_FONT_LEFT_OUT, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkReleaseWorkflow, checkMobileWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, OK_NEEDS_RULE, OK_NEEDS_STEP, GPUI_SHARE_FPS_END, GPUI_SHARE_FPS_LINES, GPUI_SHARE_FPS_60, GPUI_SHARE_FPS_30, GPUI_SHARE_FPS_COMMENT, GPUI_NIGHTLY_REPORT_IF, GPUI_NIGHTLY_REPORT_STEP } from './check-ci-workflow.mjs';
+import { checkMobileWorkflow, audioFigureProblems, BOT_HELPER_BUILD, botShardProblems, GO_POSTGRES_DSN, desktopAutomationSuiteProblems, checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_ASK_FEED, GPUI_SIGN_WATCHDOG, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, DESKTOP_PUBLISH_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, GPUI_SIGN_JOBS, GPUI_SIGN_NEEDS, GPUI_SIGN_ENVIRONMENTS, GPUI_SIGN_FIRST_ATTEMPT_JOBS, GPUI_SIGN_RERUN_JOBS, GPUI_SIGN_PUBLISH_IF, GPUI_SIGN_PUBLISH_RECHECK, GPUI_SIGN_PUBLISH_RECHECK_ENV, GPUI_SIGN_GATE_OUTPUTS, GPUI_SIGN_PUBLISH_JOB_KEYS, GPUI_SIGN_PUBLISH_STEP_KEYS, GPUI_SIGN_RUNS_ON, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_RENDER_FONTS, GPUI_RENDER_FONT_LEFT_OUT, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkActionPins, unpinned, ARTIFACT_MAJORS, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, OK_NEEDS_RULE, OK_NEEDS_STEP, GPUI_SHARE_FPS_END, GPUI_SHARE_FPS_LINES, GPUI_SHARE_FPS_60, GPUI_SHARE_FPS_30, GPUI_SHARE_FPS_COMMENT, GPUI_NIGHTLY_REPORT_IF, GPUI_NIGHTLY_REPORT_STEP } from './check-ci-workflow.mjs';
 import { SIGN_BUILD_JOBS, SIGN_CANCEL_STEP, SIGN_STARVED_MARKER, SIGN_WATCHDOG_JOB } from './ci-rerun-starved.mjs';
 import { conclusionOf, PASSING_RESULTS, resultsOfNeeds } from './ci-nightly-issue.mjs';
 import { POSTGRES_ENV, SETS as GO_SHARD_SETS } from './go-shard.mjs';
@@ -27,6 +27,17 @@ const checkWorkflow = (root) => checkServerWorkflow(root);
 const fileOfJob = () => 'server.yml';
 
 const REAL_RELEASE = readFileSync(join(REPO_ROOT, '.github', 'workflows', 'server-release.yml'), 'utf8');
+
+// An action as the workflows write it today, read from them, so an update of an action needs no edit in this file.
+const REAL_WORKFLOWS = [REAL_SERVER, ...readdirSync(join(REPO_ROOT, '.github', 'workflows')).map((file) => readFileSync(join(REPO_ROOT, '.github', 'workflows', file), 'utf8'))].join('\n');
+/** `actions/checkout@<40 hex> # v7`, as a workflow's `uses:` holds it. */
+const use = (action) => {
+  const found = new RegExp(`uses: (${action}@[0-9a-f]{40} # v[\\d.]+)$`, 'm').exec(REAL_WORKFLOWS);
+  assert.ok(found, `no workflow uses ${action}`);
+  return found[1];
+};
+/** The same without the version: `actions/checkout@<40 hex>`. */
+const pin = (action) => use(action).split(' ')[0];
 
 test('CI refuses installing a browser: no test launches one', () => {
   for (const run of ['npx playwright install --with-deps chromium', 'npx playwright@1.66.1 install firefox', 'node node_modules/playwright/cli.js install chromium']) {
@@ -134,18 +145,135 @@ test('the release workflow builds no web client', () => {
 
 test('the CI checker rejects a third-party action even when pinned', () => {
   const problems = checkWorkflow(fixture(GOOD.replace(
-    'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7',
+    use('actions/checkout'),
     'taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # v2',
   )));
   assert.ok(problems.some((problem) => problem.includes('GitHub-owned action')), problems.join('\n'));
 });
 
 test('the CI checker rejects a movable GitHub action tag', () => {
-  const problems = checkWorkflow(fixture(GOOD.replace(
-    'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7',
-    'actions/checkout@v7',
-  )));
-  assert.ok(problems.some((problem) => problem.includes('40-hex commit')), problems.join('\n'));
+  const problems = pinProblems({ 'server.yml': (t) => t.replace(use('actions/checkout'), 'actions/checkout@v7') });
+  assertReported(problems, 'actions/checkout@v7 must be pinned to a full 40-digit commit');
+});
+
+/** The problems checkActionPins finds in the real workflows with `edits` ({ file: text => text }) applied. */
+const pinProblems = (edits) => checkActionPins(workflowsRoot(edits));
+/** Edits that write `to` for every real use of `action`, in every workflow that has one. */
+const everyWorkflow = (action, to) => Object.fromEntries(readdirSync(join(REPO_ROOT, '.github', 'workflows'))
+  .map((file) => [file, new RegExp(`${action}@[0-9a-f]{40} # v[\\d.]+$`, 'gm')])
+  .filter(([file, re]) => re.test(readFileSync(join(REPO_ROOT, '.github', 'workflows', file), 'utf8')))
+  .map(([file, re]) => [file, (text) => text.replace(re, to)]));
+/** Every check the command line runs, on the real tree with the workflows of `edits` changed: its exit code and its problems. */
+function cliProblems(edits) {
+  const run = spawnSync('node', [SCRIPT_PATH, releaseRoot(Object.fromEntries(Object.entries(edits).map(([file, edit]) => [`.github/workflows/${file}`, edit])))], { encoding: 'utf8' });
+  return run.stderr.trim().split('\n').filter(Boolean);
+}
+
+test('an update of an action in all its places passes every check: no check holds a commit', () => {
+  assert.deepEqual(checkActionPins(REPO_ROOT), []);
+  // releaseRoot holds the workflows and not the rest of the tree, so compare with what the unedited workflows report there.
+  const before = cliProblems({});
+  const actions = [...new Set([...REAL_WORKFLOWS.matchAll(/uses: ([\w./-]+)@/g)].map((m) => m[1]))];
+  assert.ok(actions.includes('actions/checkout') && actions.includes(SCCACHE_ACTION));
+  // The whole version stays the same major for the artifact pair (ARTIFACT_MAJORS); every other action moves a major too.
+  const edits = {};
+  for (const action of actions) {
+    const version = action in ARTIFACT_MAJORS ? `v${ARTIFACT_MAJORS[action]}.8.9` : 'v99.8.9';
+    // One repository's actions (actions/cache and actions/cache/restore) move to one commit.
+    const commit = createHash('sha1').update(action.split('/').slice(0, 2).join('/')).digest('hex');
+    for (const [file, edit] of Object.entries(everyWorkflow(action, `${action}@${commit} # ${version}`))) {
+      const first = edits[file] ?? ((text) => text);
+      edits[file] = (text) => edit(first(text));
+    }
+  }
+  assert.deepEqual(cliProblems(edits), before);
+});
+
+test('an update of an action in one of its places only is reported, with both files and what to do', () => {
+  const other = `actions/setup-node@${'a'.repeat(40)} # v7`;
+  const problems = pinProblems({ 'store-submit.yml': (t) => t.replace(use('actions/setup-node'), other) });
+  assert.equal(problems.length, 1, problems.join('\n'));
+  assert.match(problems[0], /^actions\/setup-node is pinned to 2 commits: /);
+  assert.match(problems[0], new RegExp(`${'a'.repeat(40)} \\(store-submit\\.yml:\\d+\\)`));
+  assert.match(problems[0], new RegExp(`${pin('actions/setup-node').split('@')[1]} \\([^)]*server\\.yml:\\d+`));
+  assert.match(problems[0], /one action has one commit everywhere: write the newer commit and its version in every place, in the same change/);
+  // One repository is one action: its sub-actions move together.
+  assertReported(pinProblems({ 'desktop-gpui.yml': (t) => t.replace(pin('actions/cache/restore'), `actions/cache/restore@${'a'.repeat(40)}`) }), 'actions/cache is pinned to 2 commits');
+});
+
+test('a tag, a branch, a short commit or no version at all is reported, in every workflow', () => {
+  for (const file of readdirSync(join(REPO_ROOT, '.github', 'workflows'))) {
+    const text = readFileSync(join(REPO_ROOT, '.github', 'workflows', file), 'utf8');
+    if (!text.includes(use('actions/checkout'))) continue;
+    for (const ref of ['v7', 'main', pin('actions/checkout').split('@')[1].slice(0, 12), `${'A'.repeat(40)}`, `${'a'.repeat(41)}`]) {
+      assertReported(pinProblems({ [file]: (t) => t.replace(use('actions/checkout'), `actions/checkout@${ref} # v7`) }), `actions/checkout@${ref} must be pinned to a full 40-digit commit`, file);
+    }
+    for (const comment of ['', ' # 7', ' # latest', ' # v', ' # v7 or so', '  #v7']) {
+      assertReported(pinProblems({ [file]: (t) => t.replace(use('actions/checkout'), `${pin('actions/checkout')}${comment}`) }), `actions/checkout must name its version behind the commit`, `${file}${comment}`);
+    }
+  }
+});
+
+test('the pin rule reads composite actions and .yaml files, exempts local actions, and reports a uses: it cannot read', () => {
+  const composite = (uses) => `name: x\nruns:\n  using: composite\n  steps:\n    - uses: ${uses}\n`;
+  const withFile = (path, text) => {
+    const root = workflowsRoot();
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+    return checkActionPins(root);
+  };
+  assertReported(withFile('.github/actions/x/action.yml', composite('actions/checkout@v7')), 'actions/x/action.yml:5: actions/checkout@v7 must be pinned');
+  assertReported(withFile('.github/workflows/x.yaml', 'jobs:\n  x:\n    uses: o/r/.github/workflows/w.yml@main\n'), 'x.yaml:3: o/r/.github/workflows/w.yml@main must be pinned');
+  // A local action is a file of the same commit: there is nothing to pin.
+  assert.deepEqual(withFile('.github/actions/x/action.yml', composite('./.github/actions/y')), []);
+  // An action no other file uses is held to the same rule, whoever owns it.
+  assertReported(withFile('.github/actions/x/action.yml', composite('docker://alpine:3')), 'docker://alpine:3 must be pinned');
+  // Spellings the line reader does not see are refused, not skipped.
+  for (const step of ['- { uses: actions/checkout@v7 }', '- "uses": actions/checkout@v7', '- uses : actions/checkout@v7', '- uses: >-\n        actions/checkout@v7']) {
+    const problems = withFile('.github/workflows/x.yml', `jobs:\n  x:\n    steps:\n      ${step}\n`);
+    assert.ok(problems.some((p) => p.startsWith('x.yml')), `${step}: ${problems.join('\n')}`);
+  }
+  assertReported(withFile('.github/workflows/x.yml', 'a: b: c\n'), 'x.yml: invalid YAML');
+  // What the parser gives back more often than it is written: an aliased step.
+  assertReported(withFile('.github/workflows/x.yml', `jobs:\n  x:\n    steps: &s\n      - uses: ${use('actions/checkout')}\n  y:\n    steps: *s\n`), 'x.yml: a "uses:" is repeated by a YAML alias');
+});
+
+test('the pin rule takes an action from the YAML, not from a text that only looks like one', () => {
+  const block = (style, uses) => `jobs:\n  x:\n    steps:\n      - run: ${style}\n          cat > w.yml <<'E'\n          - uses: ${uses}\n          uses: ${uses}\n          E\n        env:\n          NOTE: "uses: ${uses}"\n      # - uses: ${uses}\n`;
+  const x = (text) => {
+    const root = workflowsRoot();
+    writeFileSync(join(root, '.github', 'workflows', 'x.yml'), text);
+    return checkActionPins(root);
+  };
+  for (const style of ['|', '|-', '>', '>-']) {
+    for (const uses of ['actions/checkout@v7', `actions/checkout@${'a'.repeat(40)} # v7`]) assert.deepEqual(x(block(style, uses)), [], `${style} ${uses}`);
+  }
+  // The step behind such a text is read, on its own line.
+  assertReported(x(`${block('|', 'actions/checkout@v6')}      - uses: actions/checkout@v7\n`), 'x.yml:12: actions/checkout@v7 must be pinned');
+  // A text does not hide the same action written in a way the check cannot read.
+  assertReported(x(`${block('|', 'actions/checkout@v7')}      - { uses: actions/checkout@v7 }\n`), 'x.yml:12: "uses: actions/checkout@v7" is written in a way this check cannot read');
+});
+
+test('unpinned takes out the commit and its version, and nothing else', () => {
+  const sha = 'a'.repeat(40);
+  assert.equal(unpinned(`- uses: actions/checkout@${sha} # v7.0.1\n  with:`), '- uses: actions/checkout@<commit>\n  with:');
+  assert.equal(unpinned(JSON.stringify({ uses: `actions/checkout@${sha}`, run: 'x' })), '{"uses":"actions/checkout@<commit>","run":"x"}');
+  for (const text of ['uses: actions/checkout@v7', `uses: actions/checkout@${'a'.repeat(39)}`, `uses: actions/checkout@${'a'.repeat(41)}`, `run: git checkout ${sha}`, `sha256: ${sha}`]) assert.equal(unpinned(text), text);
+  assert.notEqual(unpinned(`uses: actions/checkout@${sha} # v7 || x`), 'uses: actions/checkout@<commit>');
+});
+
+test('a pinned step changed in any other way than its commit is still reported', () => {
+  const node = `      - uses: ${use('actions/setup-node')}\n        with:\n          node-version-file: .nvmrc\n`;
+  for (const [from, to] of [[use('actions/setup-node'), `actions/setup-go@${'a'.repeat(40)} # v7`], [use('actions/setup-node'), 'actions/setup-node@v7'], ['.nvmrc', '.nvmrc-x']]) {
+    assertReported(gpuiProblems((t) => t.replaceAll(node, node.replace(from, to))), 'the node step must be exactly (job gpui)', to);
+  }
+  const checkout = `      - uses: ${use('actions/checkout')}\n        with:\n          fetch-depth: 0\n`;
+  assertReported(gpuiProblems((t) => mustChange(t, checkout, checkout.replace('fetch-depth: 0', 'fetch-depth: 1'))), 'the changes job must be exactly');
+  assertReported(gpuiProblems((t) => mustChange(t, checkout, checkout.replace('actions/checkout@', 'actions/checkout-x@'))), 'the changes job must be exactly');
+  const watcher = /  ci-watchdog:\n[\s\S]*?(?=\n  [a-z-]+:\n)/.exec(REAL_CI)[0];
+  assert.ok(watcher.includes(use('actions/checkout')));
+  assertReported(checkWorkflow(fixture(GOOD.replace(watcher, watcher.replace(use('actions/checkout'), use('actions/setup-node'))))), 'unsafe watchdog');
+  assertReported(gpuiSignProblems(inJob('starved-watchdog', pin('actions/checkout'), 'actions/checkout@v7')), 'job "starved-watchdog" must be exactly');
 });
 
 test('the CI checker rejects a flow-style action step', () => {
@@ -200,7 +328,7 @@ jobs:
           npm run vectors
           git diff --exit-code -- protocol/vectors
           test -z "$(git status --porcelain -- protocol/vectors)"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: ${use('actions/cache')}
         if: needs.changes.outputs.text != 'false'
         with:
           path: \${{ runner.temp }}/ucd
@@ -221,7 +349,7 @@ jobs:
           cargo test --workspace --exclude dilla-desktop --exclude dilla-media --exclude dilla-desktop-ui --exclude dilla-parity --exclude dilla-client --all-features --locked
       - run: cargo build -p dilla-testkit --release --locked
       - run: bash scripts/check-glibc-max.sh 2.39 target/release/dilla-bot-core target/release/dilla-testkit
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      - uses: ${use('actions/upload-artifact')}
         with:
           name: dilla-testkit
           path: target/release/dilla-testkit
@@ -230,7 +358,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - run: cargo build -p dilla-core-wasi --target wasm32-wasip1 --release --locked
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      - uses: ${use('actions/upload-artifact')}
         with:
           name: dilla-core-wasi
           path: target/wasm32-wasip1/release/dilla_core_wasi.wasm
@@ -252,7 +380,7 @@ jobs:
     timeout-minutes: 30
     needs: [rust-wasi]
 ${goShardMatrix('go')}    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+      - uses: ${use('actions/download-artifact')}
         with:
           name: dilla-core-wasi
           path: internal/mlswasi/testdata
@@ -265,7 +393,7 @@ ${goShardMatrix('go')}    steps:
     timeout-minutes: 20
     needs: [rust-wasi]
     steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+      - uses: ${use('actions/download-artifact')}
         with:
           name: dilla-core-wasi
           path: internal/mlswasi/testdata
@@ -295,7 +423,7 @@ ${goShardMatrix('go')}    steps:
     timeout-minutes: 50
     needs: [rust-wasi]
 ${goShardMatrix('go-ds')}    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+      - uses: ${use('actions/download-artifact')}
         with:
           name: dilla-core-wasi
           path: internal/mlswasi/testdata
@@ -307,7 +435,7 @@ ${goShardMatrix('go-ds')}    steps:
     timeout-minutes: 50
     needs: [rust-wasi]
 ${goShardMatrix('go-api')}    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+      - uses: ${use('actions/download-artifact')}
         with:
           name: dilla-core-wasi
           path: internal/mlswasi/testdata
@@ -319,11 +447,11 @@ ${goShardMatrix('go-api')}    steps:
     timeout-minutes: 35
     needs: [rust-wasi, rust-native]
 ${goShardMatrix('go-harness')}    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+      - uses: ${use('actions/download-artifact')}
         with:
           name: dilla-core-wasi
           path: internal/mlswasi/testdata
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+      - uses: ${use('actions/download-artifact')}
         with:
           name: dilla-testkit
           path: artifacts
@@ -380,7 +508,7 @@ ${goShardMatrix('go-postgres')}    services:
           test "$(go version -m dist/dillad-linux-amd64 dist/dillad-linux-arm64 | grep -c 'build[[:space:]]CGO_ENABLED=0')" -eq 2
           if go version -m dist/dillad-linux-amd64 dist/dillad-linux-arm64 | grep -q dilla_unsafe_test; then echo "a dillad was built with the dilla_unsafe_test tag"; exit 1; fi
           if go version -m dist/dillad-linux-amd64 dist/dillad-linux-arm64 | grep -q dilla_testhost; then echo "a dillad was built with the dilla_testhost tag"; exit 1; fi
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      - uses: ${use('actions/upload-artifact')}
         with:
           name: dillad-binaries
           path: dist/
@@ -402,7 +530,7 @@ const CHANGES_JOB = `  changes:
       lock: \${{ steps.areas.outputs.lock }}
       code: \${{ steps.areas.outputs.code }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: ${use('actions/checkout')}
         with:
           fetch-depth: 0
       - id: areas
@@ -692,10 +820,6 @@ test('a docs job that stopped running the checker\'s own tests is reported', () 
   assert.ok(problems.some((p) => p.includes('"docs"') && p.includes('test:ci-check')), problems.join('\n'));
 });
 
-// Fix round 1, finding 3 (important): gap-31 §4 item 2 / NV-14 resolved the pairing as
-// `upload-artifact@v7` with `download-artifact@v8` — pairing v7 with v4 (facts/plan-B.md's now-stale
-// deviation B15 text) is the untested combination B15 existed to prevent. The checker owns the
-// cross-plan ordering rule already, so it must own this half of the hand-off too.
 test('a go-harness job without needs: rust-native is reported', () => {
   const problems = checkWorkflow(fixture(editJob('go-harness', b => b.replace('needs: [changes, rust-wasi, rust-native]', 'needs: [changes, rust-wasi]'))));
   assert.ok(problems.some((p) => p.includes('needs: rust-native')), problems.join('\n'));
@@ -1039,11 +1163,16 @@ for (const [job, needle] of [
   });
 }
 
-test('a go job with download-artifact@v4 instead of v8 is reported', () => {
-  const problems = checkWorkflow(
-    fixture(GOOD.replaceAll('actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8', 'actions/download-artifact@v4')),
-  );
-  assert.ok(problems.some((p) => p.includes('download-artifact@v4')), problems.join('\n'));
+// gap-31 §4 item 2 / NV-14: upload-artifact v7 with download-artifact v8 is the pair that was tried.
+test('another major of one artifact action is reported until ARTIFACT_MAJORS says the pair was looked at', () => {
+  const download = Number(ARTIFACT_MAJORS['actions/download-artifact']);
+  const problems = pinProblems(everyWorkflow('actions/download-artifact', `actions/download-artifact@${'d'.repeat(40)} # v${download + 1}.0.0`));
+  assertReported(problems, `actions/download-artifact is at v${download + 1}`);
+  assertReported(problems, 'ARTIFACT_MAJORS');
+  // A minor or patch update of the same major is no new pair.
+  assert.deepEqual(pinProblems(everyWorkflow('actions/download-artifact', `actions/download-artifact@${'d'.repeat(40)} # v${download}.9.1`)), []);
+  // A job that downloads by a tag is reported by its own workflow's check too.
+  assertReported(checkWorkflow(fixture(GOOD.replaceAll(use('actions/download-artifact'), 'actions/download-artifact@v4'))), 'job "go" is missing: actions/download-artifact@<commit>');
 });
 
 // Ruling L: the Go half of the tree is gated by this checker too, so a workflow that simply never
@@ -1138,7 +1267,7 @@ test('the real workflow has no image job', () => {
 // The rule that covers a job added tomorrow: no job is named in REQUIRED_STEPS, yet its upload-artifact
 // step is still held to the fail-closed setting.
 test('an upload-artifact step in any job without if-no-files-found: error is reported', () => {
-  const extra = '\n  extra:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7\n        with:\n          name: x\n          path: y\n      - run: echo after\n';
+  const extra = '\n  extra:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ' + use('actions/upload-artifact') + '\n        with:\n          name: x\n          path: y\n      - run: echo after\n';
   const problems = checkWorkflow(fixture(GOOD + extra));
   assert.deepEqual(
     problems.map((p) => p.replace(/^server\.yml:\d+: /, '')).filter((p) => !p.includes('JOB_GATES') && !p.includes('"server-ok"') && !p.includes('completion barrier') && !p.includes('does not belong')),
@@ -1272,6 +1401,8 @@ function releaseFixture(release) {
   mkdirSync(join(dir, '.github', 'workflows'), { recursive: true });
   writeFileSync(join(dir, '.github', 'workflows', 'server.yml'), REAL_SERVER);
   writeFileSync(join(dir, '.github', 'workflows', 'server-release.yml'), release);
+  // The attestation action is pinned as in desktop-release.yml.
+  writeFileSync(join(dir, '.github', 'workflows', 'desktop-release.yml'), readFileSync(join(REPO_ROOT, '.github', 'workflows', 'desktop-release.yml')));
   return dir;
 }
 
@@ -1326,7 +1457,7 @@ test('an environment, a secret, a status if: or a checkout ref in release.yml is
   assertReported(releaseProblems((t) => t.replace('          GH_TOKEN: ${{ github.token }}\n          TAG: ${{ needs.tag.outputs.tag }}\n', '          GH_TOKEN: ${{ github.token }}\n          TAG: ${{ needs.tag.outputs.tag }}\n          K: ${{ secrets.SOME_KEY }}\n')), 'reads no secret');
   assertReported(releaseProblems((t) => t.replace('  release:\n    runs-on: ubuntu-latest\n', "  release:\n    if: ${{ !cancelled() }}\n    runs-on: ubuntu-latest\n")), 'status check');
   assertReported(releaseProblems((t) => t.replace('  release:\n    runs-on: ubuntu-latest\n', '  release:\n    if: success() || failure()\n    runs-on: ubuntu-latest\n')), 'status check');
-  assertReported(releaseProblems((t) => t.replace('  rust-wasi:\n    runs-on: ubuntu-latest\n    needs: [tag]\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n', '  rust-wasi:\n    runs-on: ubuntu-latest\n    needs: [tag]\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n        with:\n          ref: main\n')), 'checks out ref main');
+  assertReported(releaseProblems((t) => t.replace('  rust-wasi:\n    runs-on: ubuntu-latest\n    needs: [tag]\n    steps:\n      - uses: ' + use('actions/checkout') + '\n', '  rust-wasi:\n    runs-on: ubuntu-latest\n    needs: [tag]\n    steps:\n      - uses: ' + use('actions/checkout') + '\n        with:\n          ref: main\n')), 'checks out ref main');
 });
 
 test('release.yml generates the byte-identity section and fails closed without it', () => {
@@ -1389,7 +1520,7 @@ test('a dispatch input expanded inside a script is reported', () => {
 });
 
 test('an action at a version the CI workflows do not use is reported', () => {
-  assertReported(releaseProblems((t) => t.replace('  rust-wasi:\n    runs-on: ubuntu-latest\n    needs: [tag]\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7', '  rust-wasi:\n    runs-on: ubuntu-latest\n    needs: [tag]\n    steps:\n      - uses: actions/checkout@main')), 'actions/checkout@main');
+  assertReported(releaseProblems((t) => t.replace('  rust-wasi:\n    runs-on: ubuntu-latest\n    needs: [tag]\n    steps:\n      - uses: ' + use('actions/checkout'), '  rust-wasi:\n    runs-on: ubuntu-latest\n    needs: [tag]\n    steps:\n      - uses: actions/checkout@main')), 'actions/checkout@main');
 });
 
 test('a tag job that no longer checks the ref is reported', () => {
@@ -1437,7 +1568,7 @@ for (const action of ['actions/cache', 'actions/cache/restore']) {
   test(`a release build that restores ${action} is rejected as a build cache`, () => {
     const problems = releaseProblems((t) => t.replace(
       '      - run: rustup show active-toolchain',
-      `      - uses: ${action}@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n      - run: rustup show active-toolchain`,
+      `      - uses: ${use(action)}\n      - run: rustup show active-toolchain`,
     ));
     assertReported(problems, 'a build cache in the release workflow');
   });
@@ -1452,11 +1583,8 @@ test('a third-party action pinned by SHA is still rejected in release', () => {
 });
 
 test('a movable GitHub action tag is rejected in release', () => {
-  const problems = releaseProblems((t) => t.replace(
-    'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7',
-    'actions/checkout@v7',
-  ));
-  assertReported(problems, '40-hex commit SHA');
+  const problems = pinProblems({ 'server-release.yml': (t) => t.replace(use('actions/checkout'), 'actions/checkout@v7') });
+  assertReported(problems, 'actions/checkout@v7 must be pinned to a full 40-digit commit');
 });
 
 test('a flow-style action step is rejected in release', () => {
@@ -1513,20 +1641,51 @@ test('server-release.yml must start no other workflow', () => {
 });
 
 // The release split (Task 9 review minor): nothing in server-release.yml can start a workflow by other means either: no
-// actions: write at the workflow or any job (nor write-all), and no action but the pinned checkout, artifact and setup ones.
-test('server-release.yml holds no actions: write and uses only the pinned checkout, artifact and setup actions', () => {
+// actions: write at the workflow or any job (nor write-all), and no action but the pinned checkout, artifact and setup ones,
+// and in the release job the attestation's.
+test('server-release.yml holds no actions: write and uses only the pinned checkout, artifact, setup and attestation actions', () => {
   assert.deepEqual(checkReleaseWorkflow(REPO_ROOT), []);
   assertReported(releaseProblems((t) => t.replace('permissions:\n  contents: read\nenv:', 'permissions:\n  contents: read\n  actions: write\nenv:')), 'server-release.yml: the workflow asks for actions: write');
   assertReported(releaseProblems((t) => t.replace('      contents: read\n      actions: read\n', '      contents: read\n      actions: write\n')), 'server-release.yml: job "tag" asks for actions: write');
   assertReported(releaseProblems((t) => t.replace('    permissions:\n      contents: read\n      actions: read\n', '    permissions: write-all\n')), 'server-release.yml: job "tag" asks for actions: write');
   assertReported(releaseProblems((t) => t.replace('permissions:\n  contents: read\nenv:', 'permissions: write-all\nenv:')), 'server-release.yml: the workflow asks for actions: write');
-  const checkout = '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n';
+  const checkout = '      - uses: ' + use('actions/checkout') + '\n';
   assert.ok(REAL_RELEASE.includes(checkout));
-  for (const action of ['actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea', 'actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8', 'actions/cache-x@55cc8345863c7cc4c66a329aec7e433d2d1c52a9']) {
+  for (const action of ['actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea', pin('actions/attest-build-provenance'), 'actions/cache-x@55cc8345863c7cc4c66a329aec7e433d2d1c52a9']) {
     assertReported(releaseProblems((t) => t.replace(checkout, `${checkout}      - uses: ${action}\n`)), `job "tag" uses ${action}; server-release.yml uses only`);
   }
   // A setup action, an artifact action or the checkout by tag rather than a commit is not the pinned one.
   assertReported(releaseProblems((t) => t.replace(checkout, `${checkout}      - uses: actions/setup-python@v6\n`)), 'job "tag" uses actions/setup-python@v6; server-release.yml uses only');
+});
+
+// Provenance: the release job attests every file it publishes, before it publishes them (a release is immutable), with the
+// retry and the pin of desktop-release.yml. It alone may sign, and holds nothing else beside contents: write.
+test('the server release attests every asset before it publishes them', () => {
+  const release = (edit) => releaseProblems((t) => { const at = t.indexOf('\n  release:\n'); return t.slice(0, at) + edit(t.slice(at)); });
+  const attests = 'job "release" attests exactly the 10 assets';
+  assertReported(release((t) => t.replace('            release/install.sh\n', '')), attests);
+  assertReported(release((t) => t.replace('            release/SHA256SUMS\n', '            release/SHA256SUMS\n            release/*\n')), attests);
+  const [first, retry] = ["      - name: Build-provenance attestations over all assets\n", "      - name: Build-provenance attestations over all assets (retry)\n"].map((name) => REAL_RELEASE.indexOf(name));
+  const create = REAL_RELEASE.indexOf('      - name: Create the GitHub release\n');
+  assert.ok(first > 0 && retry > first && create > retry);
+  assertReported(releaseProblems((t) => t.slice(0, retry) + t.slice(create)), attests);
+  assertReported(releaseProblems((t) => t.slice(0, first) + t.slice(create)), attests);
+  // After the release is published nothing may fail any more: the attestations stand between SHA256SUMS and the release.
+  assertReported(releaseProblems((t) => `${t.slice(0, first)}${t.slice(create).trimEnd()}\n${t.slice(first, create)}`), 'attests the assets after "Assets and SHA256SUMS" and before "Create the GitHub release"');
+  const failed = "        if: steps.attest.outcome == 'failure'\n";
+  assertReported(release((t) => t.replace(`${failed}        uses: `, '        uses: ')), "the attestation retry runs only if: steps.attest.outcome == 'failure'");
+  assertReported(release((t) => t.replace(`${failed}        run: sleep 120`, '        run: sleep 120')), 'the step after the first attestation waits');
+  assertReported(release((t) => t.replace('        continue-on-error: true\n', '')), 'continue-on-error: true');
+  assertReported(release((t) => t.replace('        id: attest\n', '        id: other\n')), 'forbidden "continue-on-error"');
+  // The pin is desktop-release.yml's.
+  assertReported(release((t) => t.replaceAll(pin('actions/attest-build-provenance'), 'actions/attest-build-provenance@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')), 'is not the pin desktop-release.yml uses');
+  // The permissions, exactly, and on this job alone.
+  for (const line of ['      id-token: write\n', '      attestations: write\n']) {
+    assertReported(release((t) => t.replace(line, '')), 'job "release" permissions must be exactly');
+    assertReported(releaseProblems((t) => t.replace('  rust-wasi:\n    runs-on: ubuntu-latest\n', `  rust-wasi:\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n${line}`)), 'job "rust-wasi" asks for');
+    assertReported(releaseProblems((t) => t.replace('permissions:\n  contents: read\nenv:', `permissions:\n  contents: read\n${line.slice(4)}env:`)), 'the workflow asks for');
+  }
+  assertReported(release((t) => t.replace('      attestations: write\n', '      attestations: write\n      packages: write\n')), 'job "release" permissions must be exactly');
 });
 
 test('a build cache in the release workflow is reported', () => {
@@ -1730,7 +1889,7 @@ test('a failure-evidence upload without a hashFiles guard is reported', () => {
   assert.deepEqual(checkWorkflow(REPO_ROOT), []);
   assert.equal([...REAL_SERVER.matchAll(/if: failure\(\)[^\n]*hashFiles\([^\n]*/g)].length, 0, 'server.yml uploads no failure evidence');
   // A failure-evidence upload added to a server job is held to the guard.
-  const upload = (guard) => `      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7\n        if: ${guard}\n        with:\n          name: evidence\n          path: target/evidence\n          if-no-files-found: error\n`;
+  const upload = (guard) => `      - uses: ${use('actions/upload-artifact')}\n        if: ${guard}\n        with:\n          name: evidence\n          path: target/evidence\n          if-no-files-found: error\n`;
   const guarded = GOOD.replace(NPM_TEST, () => NPM_TEST + upload("failure() && hashFiles('target/evidence/**') != ''"));
   assert.deepEqual(checkWorkflow(fixture(guarded)), []);
   const bare = GOOD.replace(NPM_TEST, () => NPM_TEST + upload('failure()'));
@@ -1813,6 +1972,13 @@ test('the re-run-starved workflow is reported when it is missing', () => {
 test('each pinned property of the re-run-starved workflow is enforced', () => {
   const mutations = {
     'another trigger': [edit((doc) => { doc.on.pull_request = {}; }), 'must trigger only on workflow_run'],
+    'the asked run no longer an input': [edit((doc) => { delete doc.on.workflow_dispatch; }), 'must trigger only on workflow_run'],
+    'another input': [edit((doc) => { doc.on.workflow_dispatch.inputs.count = { type: 'string' }; }), 'must trigger only on workflow_run'],
+    'a person may ask': [edit((doc) => { doc.jobs.rerun.if = doc.jobs.rerun.if.replace(" && github.actor == 'github-actions[bot]'", ''); }), 'must be exactly'],
+    'asked on another branch': [edit((doc) => { doc.jobs.rerun.if = doc.jobs.rerun.if.replace(" && github.ref == 'refs/heads/main'", ''); }), 'must be exactly'],
+    'ASKED_RUN_ID removed': [edit((doc) => { delete step(doc, 'rerun', 'node scripts').env.ASKED_RUN_ID; }), 'ASKED_RUN_ID'],
+    'the input inline': [edit((doc) => { step(doc, 'rerun', 'node scripts').run = 'node scripts/ci-rerun-starved.mjs ${{ inputs.run_id }}'; }), 'interpolated inline'],
+    'the event name from elsewhere': [edit((doc) => { step(doc, 'rerun', 'node scripts').env.GITHUB_EVENT_NAME = 'workflow_dispatch'; }), 'must pass exactly'],
     'another upstream workflow': [edit((doc) => { doc.on.workflow_run.workflows = ['desktop-release']; }), 'must trigger only on workflow_run'],
     'only one CI workflow': [edit((doc) => { doc.on.workflow_run.workflows = ['server']; }), 'must trigger only on workflow_run of "server" and "desktop-gpui"'],
     'the deleted desktop workflow': [edit((doc) => { doc.on.workflow_run.workflows = ['server', 'desktop', 'desktop-gpui']; }), 'must trigger only on workflow_run of "server" and "desktop-gpui"'],
@@ -1823,6 +1989,8 @@ test('each pinned property of the re-run-starved workflow is enforced', () => {
     'job write-all': [edit((doc) => { doc.jobs.rerun.permissions = 'write-all'; }), 'only actions: write and contents: read'],
     'attempt guard removed': [edit((doc) => { doc.jobs.rerun.if = "github.event.workflow_run.conclusion != 'success'"; }), 'run_attempt == 1'],
     'conclusion guard loosened': [edit((doc) => { doc.jobs.rerun.if = "github.event.workflow_run.run_attempt == 1 && github.event.workflow_run.conclusion != 'success'"; }), 'must be exactly'],
+    'attempt 1 only again': [edit((doc) => { doc.jobs.rerun.if = `github.event.workflow_run.run_attempt == 1 && (${doc.jobs.rerun.if})`; }), 'must be exactly'],
+    'a later attempt of a sign run let through': [edit((doc) => { doc.jobs.rerun.if = doc.jobs.rerun.if.replace("github.event.workflow_run.run_attempt == 1 || github.event.workflow.path != '.github/workflows/desktop-sign.yml'", 'true'); }), 'must be exactly'],
     'if with an or': [edit((doc) => { doc.jobs.rerun.if += ' || always()'; }), 'must be exactly'],
     'a cancelled CI run let through': [edit((doc) => { doc.jobs.rerun.if = doc.jobs.rerun.if.replace(" && github.event.workflow.path == '.github/workflows/desktop-sign.yml'", ''); }), 'must be exactly'],
     "the sign run known by its title": [edit((doc) => { doc.jobs.rerun.if = doc.jobs.rerun.if.replace("github.event.workflow.path == '.github/workflows/desktop-sign.yml'", "github.event.workflow_run.name == 'desktop sign'"); }), 'must be exactly'],
@@ -2341,7 +2509,9 @@ test('the desktop-gpui workflow as committed has no problems', () => {
 });
 
 test('the desktop-gpui token test, test-host build and --ignored runs are each pinned', () => {
-  for (const [name, step] of Object.entries(GPUI_PINNED_STEPS)) {
+  for (const [name, held] of Object.entries(GPUI_PINNED_STEPS)) {
+    // The checker holds a step without its commit; the workflow has one.
+    const step = held.replace(/([\w./-]+)@<commit>/g, (_, action) => use(action));
     const problems = gpuiProblems((text) => { assert.ok(text.includes(indent(step)), name); return text.replace(indent(step), ''); });
     assert.ok(problems.some((p) => p.includes(`the ${name} step`)), `${name}: ${problems.join('|')}`);
   }
@@ -2735,6 +2905,13 @@ test('desktop-gpui nightly-report is pinned: main nightly tier, !cancelled(), ne
   assert.ok(needs.some((p) => p.includes('must need every other job')), needs.join('\n'));
   const wide = gpuiProblems((text) => text.replace('      issues: write\n', '      issues: write\n      pull-requests: write\n'));
   assert.ok(wide.some((p) => p.includes('nothing broader')), wide.join('\n'));
+  // It reads its own run's jobs, to tell a nightly that is only starved from one that failed; it can re-run nothing.
+  const rerun = gpuiProblems(inJob('nightly-report', '      actions: read\n', '      actions: write\n'));
+  assert.ok(rerun.some((p) => p.includes('nothing broader')), rerun.join('\n'));
+  const blind = gpuiProblems(inJob('nightly-report', '      actions: read\n', ''));
+  assert.ok(blind.some((p) => p.includes('nothing broader')), blind.join('\n'));
+  const lone = gpuiProblems(inJob('nightly-report', '            scripts/ci-rerun-starved.mjs\n', ''));
+  assert.ok(lone.some((p) => p.includes('nightly-report must check out exactly')), lone.join('\n'));
   const none = gpuiProblems((text) => text.replace('      issues: write\n', ''));
   assert.ok(none.some((p) => p.includes('nothing broader')), none.join('\n'));
   // The report reads the needs as the ok jobs do: the whole context, in one quoted argument. A list the shell splits
@@ -2846,7 +3023,7 @@ test('the desktop-gpui macOS UI check (Layer 3) fails the job, and its cleanup a
 // desktop-sign.yml is main's workflow_run file, but build-mac checks out the gated tag: the mount helper comes from main
 // (a sparse checkout under .ci-main), so a tag cut before the helper existed (alpha.31, cc7f67070) still signs.
 test("the signed release mounts the DMG with main's helper, checked out beside the gated tree", () => {
-  const helper = "      - name: The DMG mount helper, from main\n        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n        with:\n          ref: ${{ github.sha }}\n          path: .ci-main\n          sparse-checkout: scripts/ci-hdiutil.sh\n          sparse-checkout-cone-mode: false\n          persist-credentials: false\n";
+  const helper = "      - name: The DMG mount helper, from main\n        uses: " + use('actions/checkout') + "\n        with:\n          ref: ${{ github.sha }}\n          path: .ci-main\n          sparse-checkout: scripts/ci-hdiutil.sh\n          sparse-checkout-cone-mode: false\n          persist-credentials: false\n";
   assert.ok(REAL_GPUI_SIGN.includes(helper), 'the helper checkout as committed');
   const want = 'must check out main\'s scripts/ci-hdiutil.sh (GPUI_SIGN_HELPER_CHECKOUT) once, before the step that mounts the DMG';
   // Gone; the tag's own copy used instead; moved after the mount.
@@ -3079,7 +3256,7 @@ test('the GPUI release workflow reads no secret and enters no environment', () =
 });
 
 test('the GPUI release build is clean: no cache, --locked, default features only', () => {
-  assertReported(gpuiReleaseProblems((t) => t.replace('      - run: rustup show active-toolchain\n', '      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        with:\n          path: target\n          key: k\n      - run: rustup show active-toolchain\n')), 'restores or saves a cache');
+  assertReported(gpuiReleaseProblems((t) => t.replace('      - run: rustup show active-toolchain\n', '      - uses: ' + use('actions/cache/restore') + '\n        with:\n          path: target\n          key: k\n      - run: rustup show active-toolchain\n')), 'restores or saves a cache');
   assertReported(gpuiReleaseProblems((t) => t.replace('          node-version-file: .nvmrc\n      # LiveKit', '          node-version-file: .nvmrc\n          cache: npm\n      # LiveKit')), "turns on actions/setup-node's cache");
   assertReported(gpuiReleaseProblems((t) => t.replace('run: cargo build --release --locked -p dilla-desktop', 'run: cargo build --release -p dilla-desktop')), 'cargo build --release --locked -p dilla-desktop');
   assertReported(gpuiReleaseProblems((t) => t.replace('run: cargo build --release --locked -p dilla-desktop', 'run: cargo build --release --locked -p dilla-desktop --features automation')), 'default features only');
@@ -3156,7 +3333,7 @@ test('the GPUI release tag gate, permissions and triggers are enforced', () => {
   assertReported(gpuiReleaseProblems((t) => t.replace('      contents: read\n      actions: write\n      issues: read\n', '      contents: read\n      actions: write\n      issues: write\n')), 'job "tag" permissions');
   assertReported(gpuiReleaseProblems((t) => t.replace('          RELEASE_TAG: ${{ steps.tag.outputs.tag }}\n', '')), 'RELEASE_TAG');
   assertReported(gpuiReleaseProblems((t) => t.replace('          INPUT_TAG: ${{ inputs.tag }}\n', '').replace('tag="${INPUT_TAG:-$GITHUB_REF_NAME}"', 'tag="${{ inputs.tag }}"')), 'workflow_dispatch input is expanded outside an env');
-  assertReported(gpuiReleaseProblems((t) => t.replace('uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8', 'uses: actions/attest-build-provenance@v4')), 'must use a 40-hex commit SHA');
+  assertReported(pinProblems({ 'desktop-release.yml': (t) => t.replace(pin('actions/attest-build-provenance'), 'actions/attest-build-provenance@v4') }), 'desktop-release.yml');
   assertReported(gpuiReleaseProblems((t) => t.replace('          persist-credentials: false\n      - name: The checkout is the tagged commit', '          persist-credentials: false\n          ref: main\n      - name: The checkout is the tagged commit')), 'checks out ref main');
 });
 
@@ -3441,15 +3618,15 @@ test('the GPUI sign workflow runs once, builds the gated commit cleanly and chec
     assertReported(gpuiSignProblems(inJob(name, '      - name: First attempt only\n        run: test "$GITHUB_RUN_ATTEMPT" = 1\n', '')), `job "${name}" must start with the step`);
   }
   assertReported(gpuiSignProblems(inJob('build-mac', '          ref: ${{ needs.gate.outputs.sha }}\n', '          ref: ${{ github.event.workflow_run.head_branch }}\n')), 'job "build-mac" must check out ref');
-  assertReported(gpuiSignProblems(inJob('sign', '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n        with:\n', '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n        with:\n          ref: ${{ needs.gate.outputs.sha }}\n')), "it runs main's code only");
+  assertReported(gpuiSignProblems(inJob('sign', '      - uses: ' + use('actions/checkout') + '\n        with:\n', '      - uses: ' + use('actions/checkout') + '\n        with:\n          ref: ${{ needs.gate.outputs.sha }}\n')), "it runs main's code only");
   assertReported(gpuiSignProblems(inJob('build-win', 'run: cargo build --release --locked -p dilla-desktop', 'run: cargo build --release -p dilla-desktop')), 'build-win runs exactly one');
   assertReported(gpuiSignProblems(inJob('build-mac', '          DILLA_BUILD_SHA: ${{ needs.gate.outputs.sha }}\n', '')), 'build-mac runs exactly one');
-  assertReported(gpuiSignProblems(inJob('build-mac', '      - run: rustup show active-toolchain\n', '      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        with:\n          path: target\n          key: k\n      - run: rustup show active-toolchain\n')), 'restores or saves a cache');
+  assertReported(gpuiSignProblems(inJob('build-mac', '      - run: rustup show active-toolchain\n', '      - uses: ' + use('actions/cache/restore') + '\n        with:\n          path: target\n          key: k\n      - run: rustup show active-toolchain\n')), 'restores or saves a cache');
   assertReported(gpuiSignProblems(inJob('build-win', '          package-manager-cache: false\n', '')), 'package-manager-cache: false');
   assertReported(gpuiSignProblems(inJob('sign', '          name: desktop-gpui-win-x64\n          path: assets\n          digest-mismatch: error\n', '          name: desktop-gpui-win-x64\n          path: assets\n')), 'without digest-mismatch: error');
   assertReported(gpuiSignProblems(inJob('gate', '    permissions:\n      contents: write\n', '    permissions:\n      contents: write\n      packages: write\n')), 'job "gate" permissions');
   assertReported(gpuiSignProblems(inJob('sign', '    permissions:\n      contents: read\n', '    permissions:\n      contents: write\n')), 'job "sign" permissions');
-  assertReported(gpuiSignProblems(inJob('build-mac', '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7', '      - uses: actions/checkout@v7')), 'must use a 40-hex commit SHA');
+  assertReported(pinProblems({ 'desktop-sign.yml': inJob('build-mac', '      - uses: ' + use('actions/checkout'), '      - uses: actions/checkout@v7') }), 'actions/checkout@v7 must be pinned');
 });
 
 test('every pinned step of the GPUI sign workflow is enforced', () => {
@@ -3544,7 +3721,7 @@ test('a failed store-submit leaves the desktop sign run green, so releases-feed 
   // (The small evaluator reads no number literals: the attempt is compared as a string.)
   for (const job of Object.values(rerunIf)) {
     if (typeof job.if !== 'string') continue;
-    const expr = job.if.replace('run_attempt == 1', "run_attempt == '1'");
+    const expr = job.if.replaceAll('run_attempt == 1', "run_attempt == '1'");
     assert.equal(evalExpression(expr, ctx(['store-submit'])), false, 'ci-rerun-starved ignores a Store failure');
     assert.equal(evalExpression(expr, ctx(['publish'])), true, 'and still reacts to a failed publish');
   }
@@ -3562,12 +3739,26 @@ test('starved_watchdog_is_pinned_whole_and_nothing_waits_for_it', () => {
   assert.deepEqual(checkDesktopGpuiSignWorkflow(REPO_ROOT), []);
   const jobs = yaml.load(REAL_GPUI_SIGN).jobs;
   const job = jobs['starved-watchdog'];
-  assert.deepEqual(job, GPUI_SIGN_WATCHDOG);
+  assert.equal(unpinned(JSON.stringify(job)), JSON.stringify(GPUI_SIGN_WATCHDOG));
   assert.deepEqual(job.permissions, { actions: 'write', contents: 'read' });
   assert.ok(!('environment' in job) && !/secrets/.test(JSON.stringify(job)));
   for (const [name, other] of Object.entries(jobs)) assert.ok(![other.needs ?? []].flat().includes('starved-watchdog'), name);
-  // The marker is an own step before the cancel, and the cancel is last.
-  assert.deepEqual(job.steps.slice(-2).map((step) => step.name), [SIGN_STARVED_MARKER, SIGN_CANCEL_STEP]);
+  // The marker is an own step, and the cancel is last: nothing after it is sure to run.
+  assert.deepEqual(job.steps.slice(-3).map((step) => step.name), [SIGN_STARVED_MARKER, 'Ask for the answer', SIGN_CANCEL_STEP]);
+  // Only a run the automation dispatched asks (the end of any other raises a workflow_run by itself), and a refused ask
+  // never keeps the run from being cancelled.
+  const ask = job.steps.at(-2);
+  assert.equal(ask.if, "steps.watch.outputs.starved == 'true' && github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]'");
+  const dir = mkdtempSync(join(tmpdir(), 'dilla-ask-'));
+  try {
+    writeFileSync(join(dir, 'gh'), '#!/bin/sh\nprintf \'%s\\n\' "$@" > "$ARGS_FILE"\nexit 1\n', { mode: 0o755 });
+    const ran = spawnSync('bash', ['--noprofile', '--norc', '-e', '-c', ask.run], { encoding: 'utf8', env: { PATH: `${dir}:${process.env.PATH}`, ARGS_FILE: join(dir, 'args'), GITHUB_REPOSITORY: 'o/r', GITHUB_RUN_ID: '42' } });
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.match(ran.stdout, /^::warning/);
+    assert.deepEqual(readFileSync(join(dir, 'args'), 'utf8').trim().split('\n'), ['api', '--silent', '-X', 'POST', 'repos/o/r/actions/workflows/ci-rerun-starved.yml/dispatches', '-f', 'ref=main', '-f', 'inputs[run_id]=42']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
   // ci-rerun-starved.mjs reads the jobs by name: they run under their own keys, with no display name over them.
   assert.deepEqual([SIGN_WATCHDOG_JOB, SIGN_BUILD_JOBS], ['starved-watchdog', ['build-mac', 'build-win']]);
   for (const name of [SIGN_WATCHDOG_JOB, ...SIGN_BUILD_JOBS]) assert.ok(jobs[name] && !('name' in jobs[name]), name);
@@ -3593,6 +3784,10 @@ test('starved_watchdog_is_pinned_whole_and_nothing_waits_for_it', () => {
     [`      - name: ${SIGN_STARVED_MARKER}\n        if: steps.watch.outputs.starved == 'true'\n`, `      - name: ${SIGN_STARVED_MARKER}\n`],
     ["      - name: Cancel this run\n        if: steps.watch.outputs.starved == 'true'\n", '      - name: Cancel this run\n        if: always()\n'],
     ['sign-cancel\n', 'sign-cancel || true\n'],
+    [" && github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]'", ''],
+    ['ci-rerun-starved.yml/dispatches', 'desktop-sign.yml/dispatches'],
+    ['-f ref=main', '-f ref=other'],
+    ['inputs[run_id]=$GITHUB_RUN_ID', 'inputs[run_id]=1'],
   ]) assertReported(watch(from, to), whole);
   // No job may wait for it.
   assertReported(gpuiSignProblems(inJob('publish', '    needs: [gate, attach]\n', '    needs: [gate, attach, starved-watchdog]\n')), 'job "publish" must need exactly gate, attach');
@@ -3656,16 +3851,26 @@ test('a_sign_run_the_automation_dispatched_asks_for_the_releases_feed_itself', (
 });
 
 test('the re-run-starved workflow lets a cancelled desktop sign run through, and no other cancelled run', () => {
-  const rule = yaml.load(readFileSync(join(REPO_ROOT, RERUN), 'utf8')).jobs.rerun.if.replace('run_attempt == 1', "run_attempt == '1'");
+  const rule = yaml.load(readFileSync(join(REPO_ROOT, RERUN), 'utf8')).jobs.rerun.if.replaceAll('run_attempt == 1', "run_attempt == '1'");
   const passes = (conclusion, path, attempt = '1') => evalExpression(rule, { github: { event: { workflow: { path }, workflow_run: { conclusion, run_attempt: attempt } } } });
   const [sign, server, gpui] = ['desktop-sign', 'server', 'desktop-gpui'].map((name) => `.github/workflows/${name}.yml`);
   for (const path of [sign, server, gpui]) {
     assert.equal(passes('failure', path), true, path);
     assert.equal(passes('success', path), false, path);
-    assert.equal(passes('failure', path, '2'), false, path);
   }
+  // A CI run that starves again is answered again (the script holds the limits); a sign run on its first attempt only.
+  for (const attempt of ['2', '11']) assert.deepEqual([sign, server, gpui].map((path) => passes('failure', path, attempt)), [false, true, true], attempt);
   assert.deepEqual([sign, server, gpui].map((path) => passes('cancelled', path)), [true, false, false]);
-  assert.equal(passes('cancelled', sign, '2'), false);
+  assert.deepEqual([sign, server, gpui].map((path) => passes('cancelled', path, '2')), [false, false, false]);
+});
+
+test('the re-run-starved workflow is started by hand only by the automation, on main', () => {
+  const rule = yaml.load(readFileSync(join(REPO_ROOT, RERUN), 'utf8')).jobs.rerun.if.replaceAll('run_attempt == 1', "run_attempt == '1'");
+  const passes = (github) => evalExpression(rule, { github: { event_name: 'workflow_dispatch', ref: 'refs/heads/main', actor: 'github-actions[bot]', event: {}, ...github } });
+  assert.equal(passes({}), true);
+  assert.equal(passes({ actor: 'someone' }), false);
+  assert.equal(passes({ ref: 'refs/heads/feature' }), false);
+  assert.equal(passes({ event_name: 'workflow_run' }), false);
 });
 
 test('the MSIX is never a release asset, in SHA256SUMS or in the feed', () => {
@@ -3889,14 +4094,14 @@ test('publish_rechecks_the_draft_after_the_wait_and_publishes_last', () => {
   // Nothing else runs after the go: a step slipped in before the re-check is refused.
   assertReported(gpuiSignProblems((t) => t.replace(recheckText, `      - run: gh release upload "$TAG" late.bin --clobber\n${recheckText}`)), 'job "publish" runs exactly');
   assertReported(gpuiSignProblems(inJob('publish', '          name: desktop-gpui-signed-feed\n          path: signed\n', '          name: desktop-gpui-linux-verified\n          path: signed\n')), 'job "publish" runs exactly');
-  const checkoutText = '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n        with:\n          persist-credentials: false\n';
+  const checkoutText = '      - uses: ' + use('actions/checkout') + '\n        with:\n          persist-credentials: false\n';
   // The tag's own files never run after the go.
   assertReported(gpuiSignProblems(inJob('publish', checkoutText, checkoutText.replace('        with:\n', '        with:\n          ref: ${{ needs.gate.outputs.sha }}\n'))), "it runs main's code only");
 });
 
 // The security review of the rewrite: an expression, a secret or the triggering run that the readers above did not see.
 test('the triggering run is refused outside an expression too, and so is the whole event', () => {
-  const RERUN_IF = "    if: github.event.workflow_run.run_attempt == 1";
+  const RERUN_IF = "    if: (github.event.workflow_run.conclusion == 'failure'";
   for (const member of ['head_sha', 'head_branch', 'head_repository', 'head_commit', 'pull_requests']) {
     for (const spelled of [`github.event.workflow_run.${member}`, `GITHUB.EVENT.WORKFLOW_RUN.${member.toUpperCase()}`, `github.event.workflow_run['${member}']`, `github['event']['workflow_run']['${member}']`]) {
       // A bare `if:` needs no ${{ }}, and a script line is not an expression at all.
@@ -4393,7 +4598,7 @@ test('publish_is_pinned_whole_and_attach_and_publish_run_on_ubuntu', () => {
     assertReported(gpuiSignProblems(inJob('publish', recheckHead, recheckHead + extra)), stepKey);
     assertReported(gpuiSignProblems((t) => t.replace(UNDRAFT_STEP, UNDRAFT_STEP.replace('        env:\n', `${extra}        env:\n`))), stepKey);
   }
-  const checkoutHead = '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n';
+  const checkoutHead = '      - uses: ' + use('actions/checkout') + '\n';
   assertReported(gpuiSignProblems(inJob('publish', checkoutHead, `${checkoutHead}        timeout-minutes: 1\n`)), stepKey);
 });
 
@@ -4901,7 +5106,7 @@ test('a Rust job whose cargo steps run after a failure installs and starts sccac
   assert.ok(!sccacheProblems({}).some((p) => p.startsWith('server.yml')));
 });
 
-test('the sccache exemptions are narrow: another always() step, another SHA and another action are still reported', () => {
+test('the sccache exemptions are narrow: another always() step, another commit and another action are still reported', () => {
   const stats = '      - name: sccache statistics\n        if: always()\n        run: sccache --show-stats\n';
   const real = (file) => readFileSync(join(REPO_ROOT, '.github', 'workflows', file), 'utf8');
   const problemsOf = (text) => checkServerWorkflow(fixture(text));
@@ -4910,10 +5115,11 @@ test('the sccache exemptions are narrow: another always() step, another SHA and 
   assert.ok(!problemsOf(REAL_CI).some((p) => p.includes('if: always()')));
   assert.ok(problemsOf(REAL_CI.replace(stats, stats.replace('sccache --show-stats', 'sccache --show-stats && true'))).some((p) => p.includes('forbidden "if: always()"')));
   assert.ok(problemsOf(REAL_CI.replace(stats, '      - name: x\n        if: always()\n        run: echo done\n')).some((p) => p.includes('forbidden "if: always()"')));
-  // The action is accepted at its one commit only.
-  const sha = SCCACHE_ACTION.split('@')[1];
-  assert.ok(problemsOf(REAL_CI.replace(`sccache-action@${sha}`, `sccache-action@${'0'.repeat(40)}`)).some((p) => p.includes('is not a GitHub-owned action')));
-  assert.ok(problemsOf(REAL_CI.replace(`mozilla-actions/sccache-action@${sha}`, `mozilla-actions/other@${sha}`)).some((p) => p.includes('is not a GitHub-owned action')));
+  // The action is accepted by its whole name only, and one job cannot use another commit of it than the rest.
+  for (const other of ['mozilla-actions/other', 'mozilla-actions/sccache-action-x', 'x/mozilla-actions/sccache-action']) {
+    assert.ok(problemsOf(REAL_CI.replace(`${SCCACHE_ACTION}@`, `${other}@`)).some((p) => p.includes(`${other}@`) && p.includes('is not a GitHub-owned action')), other);
+  }
+  assertReported(pinProblems({ 'server.yml': (t) => t.replace(pin(SCCACHE_ACTION), `${SCCACHE_ACTION}@${'0'.repeat(40)}`) }), `${SCCACHE_ACTION} is pinned to 2 commits`);
 });
 
 test('desktop-gpui bounds and retries the Linux dependency install (ci-speed Task 7)', () => {
@@ -5086,7 +5292,7 @@ test('store-auth-check.yml: a dispatch in desktop-release with contents: read an
   assertReported(auth(sub('          MS_STORE_CLIENT_SECRET: ${{ secrets.MS_STORE_CLIENT_SECRET }}\n', '          MS_STORE_CLIENT_SECRET: ${{ secrets.MS_STORE_CLIENT_SECRET }}\n          GH_TOKEN: ${{ github.token }}\n')), 'the third step, "Check Store auth"');
   assertReported(auth(sub('      - name: Check Store auth\n', '      - run: env\n      - name: Check Store auth\n')), 'exactly three steps');
   assertReported(auth(sub('jobs:\n', 'jobs:\n  other:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n')), 'must have exactly one job, check');
-  assertReported(auth(sub('actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1', 'actions/setup-node@v7')), 'must use a 40-hex commit SHA');
+  assertReported(pinProblems({ 'store-auth-check.yml': sub(pin('actions/setup-node'), 'actions/setup-node@v7') }), 'actions/setup-node@v7 must be pinned');
   // It is one of the jobs that may enter desktop-release, and the CLI runs both checks.
   assert.ok(DESKTOP_RELEASE_JOBS.includes('store-auth-check.yml:check'));
   assert.match(readFileSync(SCRIPT_PATH, 'utf8'), /\.\.\.checkStoreAuthCheckWorkflow\(root\), \.\.\.checkStoreSubmitWorkflow\(root\), \.\.\.checkStoreCredentialsReach\(root\)/);
@@ -5127,7 +5333,7 @@ test('store-submit.yml: a tag dispatch in desktop-release that submits the attes
   assertReported(submit(sub("          STORE_LISTED: 'true'\n", '')), 'the last step, "Submit to the Microsoft Store"');
   assertReported(submit(sub('        run: node scripts/msstore-submit.mjs --msix', '        run: env; node scripts/msstore-submit.mjs --msix')), 'the last step, "Submit to the Microsoft Store"');
   assertReported(submit(sub('          GH_TOKEN: ${{ github.token }}\n          RUN_ID:', '          GH_TOKEN: ${{ github.token }}\n          MS_STORE_TENANT_ID: ${{ vars.MS_STORE_TENANT_ID }}\n          RUN_ID:')), 'MS_STORE_* appears only in');
-  assertReported(submit(sub('actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333', 'actions/download-artifact@v8')), 'must use a 40-hex commit SHA');
+  assertReported(pinProblems({ 'store-submit.yml': sub(pin('actions/download-artifact'), 'actions/download-artifact@v8') }), 'actions/download-artifact@v8 must be pinned');
   assert.deepEqual(STORE_SUBMIT_HAND_ENV, { STORE_LISTED: 'true', MS_STORE_TENANT_ID: '${{ vars.MS_STORE_TENANT_ID }}', MS_STORE_CLIENT_ID: '${{ vars.MS_STORE_CLIENT_ID }}', MS_STORE_PRODUCT_ID: '${{ vars.MS_STORE_PRODUCT_ID }}', MS_STORE_SELLER_ID: '${{ vars.MS_STORE_SELLER_ID }}', MS_STORE_CLIENT_SECRET: '${{ secrets.MS_STORE_CLIENT_SECRET }}' });
   // It may enter desktop-release, and the CLI runs the check.
   assert.ok(DESKTOP_RELEASE_JOBS.includes('store-submit.yml:submit'));
@@ -5136,7 +5342,7 @@ test('store-submit.yml: a tag dispatch in desktop-release that submits the attes
 
 test('Store credentials: id-token only in the listed jobs, the secret only in one step, the names and the audience pinned', () => {
   assert.deepEqual(checkStoreCredentialsReach(REPO_ROOT), []);
-  assert.deepEqual(ID_TOKEN_JOBS, ['desktop-release.yml:build-linux', 'desktop-sign.yml:build-mac', 'desktop-sign.yml:build-win', 'desktop-sign.yml:store-submit', 'store-auth-check.yml:check', 'store-submit.yml:submit']);
+  assert.deepEqual(ID_TOKEN_JOBS, ['desktop-release.yml:build-linux', 'server-release.yml:release', 'desktop-sign.yml:build-mac', 'desktop-sign.yml:build-win', 'desktop-sign.yml:store-submit', 'store-auth-check.yml:check', 'store-submit.yml:submit']);
   assert.deepEqual(STORE_SECRET_STEPS, { 'store-auth-check.yml:check': 'Check Store auth', 'desktop-sign.yml:store-submit': 'Submit to the Microsoft Store', 'store-submit.yml:submit': 'Submit to the Microsoft Store' });
   // Task 5 carry: the two Store jobs REQUIRE id-token: write (ID_TOKEN_REQUIRED_JOBS), not merely may hold it.
   assert.deepEqual(ID_TOKEN_REQUIRED_JOBS, ['desktop-sign.yml:store-submit', 'store-auth-check.yml:check', 'store-submit.yml:submit']);

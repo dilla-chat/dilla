@@ -19,7 +19,8 @@
 #
 # The dispatch (alpha.33 Task 2): when a sign job never gets a runner (GitHub cancels a hosted job it cannot place,
 # "The job was not acquired by Runner of type hosted"), ci-rerun-starved.yml dispatches one fresh run of this workflow
-# on main with the tag and the release run as inputs; a person can dispatch the same (RELEASING.md). The inputs are the
+# on main with the tag and the release run as inputs, and again when that run starves (its starved-watchdog asks), at most
+# 20 times for a tag and within 24 hours of the green release run; a person can dispatch the same (RELEASING.md). The inputs are the
 # same untrusted hints as the workflow_run's: they reach only the run name and the gate's HINT_TAG and HINT_RUN, and
 # the gate refuses a run that is not on main (scripts/check-ci-workflow.mjs pins both).
 #
@@ -52,7 +53,8 @@
 #              and the win-x64 setup: the Inno Setup installer (unsigned, D10), or once listed the bridge
 #              (scripts/desktop-gpui-win-bridge.mjs)
 #   starved-watchdog  keyless, beside the two builds: when GitHub never gave one of them a runner it cancels this run at
-#              once, so ci-rerun-starved.yml dispatches a fresh one without waiting for the other build. Once both have
+#              once, so ci-rerun-starved.yml dispatches a fresh one without waiting for the other build. In a run that
+#              ci-rerun-starved dispatched it starts that workflow first, with this run's id. Once both have
 #              a runner (normally within a minute) it ends. No job needs it, and its own failure never fails the run
 #   sign       desktop-release: the signed feed over all eight assets (scripts/desktop-gpui-feed.mjs; with windowsStore,
 #              the Store page, once build-win's Store gate says listed), and for a
@@ -146,7 +148,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: .nvmrc
           package-manager-cache: false
@@ -190,7 +192,7 @@ jobs:
           persist-credentials: false
       - name: The checkout is the gated commit
         run: test "$(git rev-parse HEAD)" = "$SHA"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: .nvmrc
           package-manager-cache: false
@@ -320,7 +322,7 @@ jobs:
       - name: The checkout is the gated commit
         shell: bash
         run: test "$(git rev-parse HEAD)" = "$SHA"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: .nvmrc
           package-manager-cache: false
@@ -474,6 +476,15 @@ jobs:
       - name: A build job never got a runner
         if: steps.watch.outputs.starved == 'true'
         run: echo "This run ends here; ci-rerun-starved dispatches a fresh one."
+      # No workflow_run follows the end of a run the automation dispatched, so this one asks for its answer itself, before
+      # the cancel, after which no step is sure to run. ci-rerun-starved waits for this run's end and holds every limit.
+      - name: Ask for the answer
+        if: steps.watch.outputs.starved == 'true' && github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]'
+        run: |
+          gh api --silent -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/ci-rerun-starved.yml/dispatches" -f ref=main -f "inputs[run_id]=$GITHUB_RUN_ID" ||
+            echo "::warning title=Starved sign run::ci-rerun-starved was not started, so no fresh desktop sign run follows. Dispatch one by hand (RELEASING.md)"
+        env:
+          GH_TOKEN: ${{ github.token }}
       - name: Cancel this run
         if: steps.watch.outputs.starved == 'true'
         run: python3 scripts/ci-watchdog.py sign-cancel
@@ -497,7 +508,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: .nvmrc
           package-manager-cache: false
@@ -596,7 +607,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: .nvmrc
           package-manager-cache: false
@@ -699,7 +710,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: .nvmrc
           package-manager-cache: false
@@ -802,7 +813,7 @@ jobs:
             scripts/store-identity.mjs
             clients/desktop/packaging/windows/store-identity.json
           sparse-checkout-cone-mode: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         if: steps.listed.outputs.submit == 'true'
         with:
           node-version-file: .nvmrc
@@ -857,7 +868,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: .nvmrc
           package-manager-cache: false

@@ -34,6 +34,8 @@ pub enum GroupKind {
     Online,
     Offline,
     Bots,
+    /// Whose presence is not known: drawn without a heading.
+    Unknown,
 }
 
 /// One row (MemberList.tsx `MemberListMember`).
@@ -48,7 +50,8 @@ pub struct ListMember {
     pub status: SharedString,
     /// The top coloured role's 0xRRGGBB, when it has one.
     pub color: Option<u32>,
-    pub presence: Presence,
+    /// `None`: not known, and no dot is drawn.
+    pub presence: Option<Presence>,
     /// The member's profile picture, once decoded (a Bot has none).
     pub picture: Option<AvatarPicture>,
 }
@@ -143,6 +146,7 @@ pub struct MemberList {
     groups: Vec<ListGroup>,
     loading: bool,
     loading_label: SharedString,
+    instead: Option<AnyElement>,
     empty_label: SharedString,
     bot_label: SharedString,
     open_id: Option<SharedString>,
@@ -163,6 +167,7 @@ impl MemberList {
             groups,
             loading: false,
             loading_label: SharedString::default(),
+            instead: None,
             empty_label: SharedString::default(),
             bot_label: "bot".into(),
             open_id: None,
@@ -196,6 +201,12 @@ impl MemberList {
     pub fn loading(mut self, loading: bool, label: impl Into<SharedString>) -> Self {
         self.loading = loading;
         self.loading_label = label.into();
+        self
+    }
+
+    /// What stands where the members would, under the head: that they could not be read.
+    pub fn instead(mut self, of_the_list: Option<AnyElement>) -> Self {
+        self.instead = of_the_list;
         self
     }
 
@@ -536,7 +547,9 @@ impl RenderOnce for MemberList {
             .filter(|g| !g.members.is_empty())
             .collect();
         let mut body = div().id("members-body").p(px(8.)).flex().flex_col();
-        if self.loading {
+        if let Some(instead) = self.instead {
+            body = body.child(instead);
+        } else if self.loading {
             body = body.child(note(self.loading_label));
         } else if shown.is_empty() {
             body = body.child(note(self.empty_label));
@@ -588,6 +601,10 @@ impl RenderOnce for MemberList {
                             open_row: self.open_row.clone(),
                         },
                     ));
+                }
+                if g.kind == GroupKind::Unknown {
+                    body = body.child(div().mt(px(10.)).flex().flex_col().children(rows));
+                    continue;
                 }
                 body = body.child(
                     div()

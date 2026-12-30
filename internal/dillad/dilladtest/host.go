@@ -63,6 +63,9 @@ const (
 type HostOptions struct {
 	// DataDir holds the SQLite file, the wazero cache and the snapshots; use t.TempDir().
 	DataDir string
+	// WasmCacheDir is where the compiled wasi core is kept, in place of DataDir. Hosts may share one, also at the
+	// same time: wazero writes an entry under a name of its own and renames it. Ignored when Wasm is set.
+	WasmCacheDir string
 	// CorePath is the wasm32-wasip1 build of dilla-core-wasi. Ignored when Wasm is set.
 	CorePath string
 	// Wasm is a runtime the caller owns and keeps across hosts; nil means NewHost compiles one
@@ -84,6 +87,9 @@ type HostOptions struct {
 	// routes. The default keeps AllowEveryone and ChannelModes, which the Plan 1 scenarios need
 	// because their groups are bound to targets they invent.
 	ProductionACL bool
+	// MarkRevoked is what `mark_revoked` does to the device; nil means Host.MarkRevoked. A test that runs
+	// one scenario over every way in which a device loses its place sets it.
+	MarkRevoked func(ctx context.Context, h *Host, device id.ID) error
 	// SFU starts an in-process LiveKit beside the instance (testSFUConfig) and hands it to
 	// dillad.Options.SFU, so the call routes mint real tokens and /rtc is proxied. SFUPort and
 	// SFUUDPPort are its signalling and media ports; 0 means 7880 and 7882.
@@ -302,8 +308,12 @@ func NewHost(ctx context.Context, o HostOptions) (*Host, error) {
 		if err != nil {
 			return nil, fmt.Errorf("dilladtest: read the wasi core %q: %w", o.CorePath, err)
 		}
+		cacheDir := o.WasmCacheDir
+		if cacheDir == "" {
+			cacheDir = filepath.Join(o.DataDir, "wazero-cache")
+		}
 		h.wasm, err = mlswasi.New(ctx, module, mlswasi.Options{
-			CacheDir: filepath.Join(o.DataDir, "wazero-cache"),
+			CacheDir: cacheDir,
 			Now:      clk.Now,
 		})
 		if err != nil {
@@ -734,6 +744,14 @@ func (h *Host) PutChannel(ctx context.Context, target id.ID, visibility, mode ui
 	})
 }
 
+// markRevoked is the control listener's mark-revoked: HostOptions.MarkRevoked, or MarkRevoked.
+func (h *Host) markRevoked(ctx context.Context, device id.ID) error {
+	if h.o.MarkRevoked != nil {
+		return h.o.MarkRevoked(ctx, h, device)
+	}
+	return h.MarkRevoked(ctx, device)
+}
+
 // MarkRevoked sets the device row's revoked_at and nothing else. A real revocation
 // (auth.Sessions.RevokeDevice) also deletes the device's sessions in the same transaction; this
 // leaves them, which is the window a request authenticated just before the revocation reaches the
@@ -771,6 +789,86 @@ func (h *Host) MarkBot(ctx context.Context, device id.ID) error {
 	}
 	if n, err := res.RowsAffected(); err != nil || n != 1 {
 		return fmt.Errorf("dilladtest: mark %s a bot: %d rows, %w", device, n, err)
+	}
+	return nil
+}
+
+// ListOtherwise gives device's row another tier than its person's list names, which makes it a device that the
+// list does not name, and writes nothing else. No route does this: the lists are the clients' to sign.
+func (h *Host) ListOtherwise(ctx context.Context, device id.ID) error {
+	write, err := sqlite.OpenWrite(h.cfg.DB.Path)
+	if err != nil {
+		return fmt.Errorf("dilladtest: %w", err)
+	}
+	defer func() { _ = write.Close() }()
+	if _, err := write.ExecContext(ctx, `UPDATE devices SET tier = 1 - tier WHERE id = ?`, device); err != nil {
+		return fmt.Errorf("dilladtest: list %s otherwise: %w", device, err)
+	}
+	return nil
+}
+
+// TakeNewIdentity gives device's account the identity that the device's credential names, its master key and the
+// signature on its signing key, and writes nothing else. No route does this: an account keeps the identity it signed
+// up with, and the instance takes a device only under it. It is how a test shows an app a person whose identity
+// changed.
+func (h *Host) TakeNewIdentity(ctx context.Context, device id.ID) error {
+	write, err := sqlite.OpenWrite(h.cfg.DB.Path)
+	if err != nil {
+		return fmt.Errorf("dilladtest: %w", err)
+	}
+	defer func() { _ = write.Close() }()
+	// protocol/03 section Credential: umk_pub is the 32 bytes at 5 and sig_umk_ssk the 64 at 110, counted from 1.
+	res, err := write.ExecContext(ctx, `UPDATE users SET umk_pub = substr(d.credential_blob, 5, 32),
+		sig_umk_ssk = substr(d.credential_blob, 110, 64) FROM devices d WHERE d.id = ? AND users.id = d.user_id`, device)
+	if err != nil {
+		return fmt.Errorf("dilladtest: the identity of %s: %w", device, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("dilladtest: the identity of %s: %w", device, err)
+	}
+	if n != 1 {
+		return fmt.Errorf("dilladtest: the identity of %s: %w", device, store.ErrNotFound)
+	}
+	return nil
+}
+
+// RecordLeafCredential writes the credential that device's KeyPackages carry on its row, where a Bot's
+// enrolment puts it and where a commit compares a Bot's leaf with it. A seeded device has a placeholder there.
+func (h *Host) RecordLeafCredential(ctx context.Context, device id.ID) error {
+	repo := h.Server().Repo()
+	now := h.clk.Now().Unix()
+	row, err := repo.TakeKeyPackage(ctx, device, now, now)
+	if err != nil {
+		return fmt.Errorf("dilladtest: a KeyPackage of %s: %w", device, err)
+	}
+	guest, err := h.wasm.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer guest.Release()
+	kp, err := guest.ValidateKeyPackage(ctx, row.Blob)
+	if err != nil {
+		return fmt.Errorf("dilladtest: a KeyPackage of %s: %w", device, err)
+	}
+	return repo.UpdateDeviceCredential(ctx, device, kp.Credential)
+}
+
+// ClearPassword deletes the password credential of the account called username and writes nothing
+// else. The store has no such write (dillad never takes a password away), so this opens its own
+// write connection to the host's database, as MarkBot does.
+func (h *Host) ClearPassword(ctx context.Context, username string) error {
+	u, err := h.Server().Repo().GetUserByUsername(ctx, username)
+	if err != nil {
+		return fmt.Errorf("dilladtest: clear a password: %w", err)
+	}
+	write, err := sqlite.OpenWrite(h.cfg.DB.Path)
+	if err != nil {
+		return fmt.Errorf("dilladtest: %w", err)
+	}
+	defer func() { _ = write.Close() }()
+	if _, err := write.ExecContext(ctx, `DELETE FROM password_credentials WHERE user_id = ?`, u.ID); err != nil {
+		return fmt.Errorf("dilladtest: clear a password: %w", err)
 	}
 	return nil
 }

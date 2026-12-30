@@ -397,41 +397,24 @@ func waitRosterWithout(t *testing.T, d *webDriver, channel id.ID, gone string, k
 	}
 }
 
-// Task 4 fix round N1 (for task 10's forged-list case): forge_device gives the peer a device whose signed-list entry
-// does not match its leaf. The instance admits its call_join; a validating client (the peer's trust core, after the
-// signed-list refresh a browser runs) sees the leaf fail and blocks the call group.
-func TestWebDriverForgedDeviceIsAdmittedButFailsTheSignedListCheck(t *testing.T) {
+// forge_device gives the peer a device its signed list names under another tier than its credential's. A validating
+// client refuses such a leaf (E_TIER_MISMATCH), so the instance does not take the device: it never gets an enrolled
+// session, and the peer's call group stays as it was.
+func TestWebDriverADeviceListedUnderAnotherTierIsNotTaken(t *testing.T) {
 	h := testkit.Start(t, testkit.Options{DataDir: t.TempDir(), ProductionACL: true})
 	t.Cleanup(h.Stop)
 	peer := startWebDriver(t, h, h.BaseURL(), "peer", 0xca11e)
-	sp := peer.ok("setup", map[string]any{"community": "forged voice", "channel": "general",
+	sp := peer.ok("setup", map[string]any{"community": "tiers in voice", "channel": "general",
 		"password": "correct horse battery staple", "voice": true})
 	voice := mustID(t, sp["voice_channel_id"])
 	peerDev := sp["device_id"].(string)
 	peer.ok("call_join", map[string]any{"actor": "peer", "channel": voice.String()})
+	if a := peer.call("forge_device", nil); a["ok"] == true || !strings.Contains(fmt.Sprint(a["error"]), "E_INVALID_REQUEST") {
+		t.Fatalf("forge_device answered %v, want the instance's refusal", a)
+	}
+	waitCallMembers(t, peer, "peer", voice, peerDev)
 	if c := peer.ok("call_check", map[string]any{"actor": "peer", "channel": voice.String()}); c["code"] != nil {
 		t.Fatalf("call_check of the peer's own call group answered %v, want no block", c)
-	}
-	forged := peer.ok("forge_device", nil)
-	forgedDev := forged["device_id"].(string)
-	if dev, err := h.Repo().GetDevice(context.Background(), mustID(t, forgedDev)); err != nil || dev.RevokedAt != nil {
-		t.Fatalf("the forged device row = %+v, %v; want a live device of the peer", dev, err)
-	}
-	if j := peer.ok("call_join", map[string]any{"actor": "second", "channel": voice.String()}); j["leaf"] != float64(1) {
-		t.Fatalf("the forged device's call_join answered %v, want leaf 1 (the instance admits it)", j)
-	}
-	waitCallMembers(t, peer, "peer", voice, peerDev, forgedDev)
-	c := peer.ok("call_check", map[string]any{"actor": "peer", "channel": voice.String()})
-	if c["code"] != "E_TIER_MISMATCH" {
-		t.Fatalf("call_check after the forged join answered %v, want the call group blocked with E_TIER_MISMATCH", c)
-	}
-	failed := false
-	for _, l := range c["leaves"].([]any) {
-		leaf := l.(map[string]any)
-		failed = failed || (leaf["leaf"] == float64(1) && leaf["outcome"] == "E_TIER_MISMATCH")
-	}
-	if !failed {
-		t.Fatalf("call_check answered %v; want the forged leaf 1 refreshed to E_TIER_MISMATCH", c)
 	}
 }
 

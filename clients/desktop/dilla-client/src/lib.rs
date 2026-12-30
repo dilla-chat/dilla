@@ -13,6 +13,7 @@ pub mod features;
 pub mod gateway;
 pub mod http;
 pub mod instances;
+mod kept;
 pub mod keychain;
 pub mod prefs;
 mod read_order;
@@ -24,6 +25,6 @@ pub mod sync;
 #[cfg(feature = "testing")]
 pub mod testing;
 
-pub use client::{Client, ClientError, waited};
+pub use client::{Client, ClientError, StoreProbe, waited};
 pub use features::Area;
 pub use prefs::{Prefs, PrefsError};

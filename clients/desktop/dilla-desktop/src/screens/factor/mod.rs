@@ -92,7 +92,7 @@ pub async fn sign_out(client: &Rc<Client>) -> Result<(), String> {
 }
 
 /// Task 26 (ForgetBrowser), the local half, with the last handle of the client (every view that held it dropped):
-/// the client stops, the wipe waits until the store is closed, then the data dir and its key go. Off the UI thread.
+/// the client stops, the wipe waits until the store is closed, then its key and the data dir go. Off the UI thread.
 /// On an error the store is left as it was and the caller starts the client again (a retry signs out again, where a
 /// 401 counts as done).
 pub async fn close_and_wipe(
@@ -101,6 +101,7 @@ pub async fn close_and_wipe(
     root: Option<std::path::PathBuf>,
     keychain: std::sync::Arc<dyn dilla_client::seams::Keychain>,
 ) -> Result<(), String> {
+    use dilla_client::features::factors::ForgetError;
     let failed = || crate::strings::tf("factor.error.other", &[("code", "E_FORGET_STORE")]);
     let Some(root) = root else {
         return Err(failed());
@@ -121,6 +122,7 @@ pub async fn close_and_wipe(
         .map_err(|_| failed())?;
     match rx.await {
         Ok(Ok(())) => Ok(()),
+        Ok(Err(ForgetError::Keychain)) => Err(crate::strings::t("boot.error.keychain").to_owned()),
         _ => Err(failed()),
     }
 }

@@ -8,7 +8,6 @@
 //! "Nothing more" is never waited out: each such test has the feed publish a later release (a sentinel) and waits for
 //! its post. The Bot posts in the order dillad queues, so once the sentinel shows, a post queued before it would have.
 
-use std::path::PathBuf;
 use std::time::Duration;
 
 use dilla_client::Client;
@@ -624,7 +623,7 @@ async fn a_16000_byte_post_is_shown_and_a_members_4001_is_not() {
     })
     .await;
 
-    let (a2, root2) = second_device(&w.host, &mut w.alice, &w.tag).await;
+    let a2 = second_device(&w.host, &mut w.alice, &w.tag).await;
     opened(&a2, channel).await;
     let (_carol, c) = newcomer(&w).await;
     opened(&c, channel).await;
@@ -692,7 +691,6 @@ async fn a_16000_byte_post_is_shown_and_a_members_4001_is_not() {
         "the 4 001 bytes never show"
     );
     drop(a2);
-    let _ = std::fs::remove_dir_all::<PathBuf>(root2);
 }
 
 /// Task 12 (alpha.30): Bob, a member since the community began, signs in on a fresh install after #releases posted
@@ -721,7 +719,7 @@ async fn a_returning_member_on_a_new_device_gets_the_long_release_notes() {
     let posted = post_titled(&w.a, channel, "dilla 1.2.0").await;
     assert!(posted.body.len() > 4_000, "{} bytes", posted.body.len());
 
-    let (b, root) = second_device(&w.host, &mut w.bob, &w.tag).await;
+    let b = second_device(&w.host, &mut w.bob, &w.tag).await;
     opened(&b, channel).await;
     let post = post_titled(&b, channel, "dilla 1.2.0").await;
     assert_eq!(post.body, posted.body, "the whole post");
@@ -732,7 +730,6 @@ async fn a_returning_member_on_a_new_device_gets_the_long_release_notes() {
     );
     b.halt();
     drop(b);
-    let _ = std::fs::remove_dir_all::<PathBuf>(root);
 }
 
 /// The owner's #releases looked empty until an unrelated commit (fix/releases-bot-channel-sync): a member device's read

@@ -960,7 +960,7 @@ async fn reminders_sync_across_devices_and_stay_due_after_a_bot_restart() {
         "{answer:?}"
     );
 
-    let (a2, root2) = second_device(&host, &mut pa, "t28-remind2").await;
+    let a2 = second_device(&host, &mut pa, "t28-remind2").await;
     wait_for_catalog(&a2, c, Duration::from_secs(90)).await;
     let listed = a2.utilities().refresh_reminders(community).await.unwrap();
     assert!(
@@ -1041,7 +1041,6 @@ async fn reminders_sync_across_devices_and_stay_due_after_a_bot_restart() {
     a.stop();
     a2.stop();
     drop(host);
-    let _ = std::fs::remove_dir_all(root2);
 }
 
 /// Whether `user` holds `role` in `community`, as `client` lists the members.

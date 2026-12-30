@@ -6,10 +6,12 @@ use std::rc::Rc;
 
 use dilla_client::state::Channel;
 use gpui::{
-    App, ClickEvent, IntoElement, ParentElement, Pixels, SharedString, Styled, Window, div,
+    App, ClickEvent, InteractiveElement as _, IntoElement, ParentElement, Pixels, SharedString,
+    Styled, Window, div,
 };
 
 use dilla_desktop_ui::components::shell::BarButton;
+use dilla_desktop_ui::components::state_dot::{StateDot, StateDotSize, StateDotTone};
 use dilla_desktop_ui::components::tooltip::WithTooltip;
 use dilla_desktop_ui::text::line;
 use dilla_desktop_ui::tokens::{color, font, layout, text};
@@ -39,6 +41,8 @@ pub enum AsideKind {
 pub struct HeaderModel<'a> {
     pub channel: Option<&'a Channel>,
     pub members: usize,
+    /// Not known whether the channel is private: a dashed circle in place of the `#`, and the words after the name.
+    pub privacy_unknown: bool,
     /// The aside that is open (`None`: none).
     pub aside: Option<AsideKind>,
     /// A DM's header (Ruling Z): the at-sign, the name and this topic (Shell.tsx `dmTopic`, `None` when the other
@@ -109,12 +113,14 @@ pub fn render(model: &HeaderModel<'_>, on_toggle: &OnToggle) -> gpui::AnyElement
         return dm_bar(name, topic).into_any_element();
     }
     let bar = div()
+        .debug_selector(|| "channel-header".to_owned())
         .flex_none()
         .relative()
         .h(layout::CHANNEL_HEADER_H)
         .bg(color::BG)
         .border_b_1()
         .border_color(color::HAIRLINE)
+        .child(dilla_desktop_ui::components::toast::notice_ceiling())
         .flex()
         .items_center()
         .pl(Pixels::from(css::LEFT))
@@ -127,11 +133,16 @@ pub fn render(model: &HeaderModel<'_>, on_toggle: &OnToggle) -> gpui::AnyElement
                 .flex()
                 .items_center()
                 .gap(Pixels::from(css::TITLE_GAP))
-                .child(
+                .child(if model.privacy_unknown {
+                    StateDot::new("header-privacy-unknown", StateDotTone::Pending)
+                        .size(StateDotSize::Glyph)
+                        .into_any_element()
+                } else {
                     Icon::new(IconName::Hash)
                         .size(Pixels::from(css::GLYPH))
-                        .color(color::FG_3),
-                )
+                        .color(color::FG_3)
+                        .into_any_element()
+                })
                 // The conversation's `<h1>`: its name.
                 .child(
                     dilla_desktop_ui::a11y::heading(
@@ -148,7 +159,16 @@ pub fn render(model: &HeaderModel<'_>, on_toggle: &OnToggle) -> gpui::AnyElement
                     )
                     .flex()
                     .min_w_0(),
-                ),
+                )
+                .children(model.privacy_unknown.then(|| {
+                    let words = t("chperm.privacyUnknownHeader");
+                    let lh = dilla_desktop_ui::text::root_line_height(text::XS);
+                    let drawn = line(words, text::XS, lh, color::FG_2).ellipsis();
+                    dilla_desktop_ui::a11y::paragraph(words, drawn)
+                        .debug_selector(|| "header-privacy-unknown-words".to_owned())
+                        .flex()
+                        .min_w_0()
+                })),
         )
         .child(
             div()
@@ -170,12 +190,14 @@ pub fn render(model: &HeaderModel<'_>, on_toggle: &OnToggle) -> gpui::AnyElement
 /// its row's menu.
 fn dm_bar(name: String, topic: Option<String>) -> impl IntoElement {
     let bar = div()
+        .debug_selector(|| "channel-header".to_owned())
         .flex_none()
         .relative()
         .h(layout::CHANNEL_HEADER_H)
         .bg(color::BG)
         .border_b_1()
         .border_color(color::HAIRLINE)
+        .child(dilla_desktop_ui::components::toast::notice_ceiling())
         .flex()
         .items_center()
         .pl(Pixels::from(css::LEFT))

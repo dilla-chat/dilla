@@ -685,6 +685,20 @@ fn member_groups_by_highest_hoisted_role_then_the_rest_bots_and_offline() {
             (GroupKind::Bots, vec![BOT]),
         ]
     );
+    // Somebody the presence does not name is not called offline: they stand last. A Bot stays with the Bots.
+    let mut some = presence.clone();
+    some.retain(|u, _| ![CAL, OWNER, BOT].contains(&u.0[0]));
+    let (owner, me) = (UserId(hid(OWNER)), UserId(hid(ME)));
+    let groups_of = |p| member_groups(&w.members, &w.roles, owner, Some(me), Some(p));
+    assert_eq!(
+        ids(&groups_of(&some)),
+        vec![
+            (GroupKind::Role, vec![BOB]),
+            (GroupKind::Role, vec![ME]),
+            (GroupKind::Bots, vec![BOT]),
+            (GroupKind::Unknown, vec![CAL, OWNER]),
+        ]
+    );
     let rest = groups.iter().find(|g| g.kind == GroupKind::Online).unwrap();
     assert_eq!(
         rest.members
@@ -2256,12 +2270,13 @@ mod live {
         // A connected device that sent no input is idle on the current wire (internal/gateway: only real input counts),
         // so ada is either; she is not offline.
         wait_for(&owner, Duration::from_secs(30), "ada connected", |s| {
-            s.people.presence_of(c, ada_id) != Presence::Offline
+            s.presence_of(c, ada_id)
+                .is_some_and(|p| p != Presence::Offline)
         })
         .await;
         drop(ada);
         wait_for(&owner, Duration::from_secs(60), "ada offline", |s| {
-            s.people.presence_of(c, ada_id) == Presence::Offline
+            s.presence_of(c, ada_id) == Some(Presence::Offline)
         })
         .await;
     }
@@ -2321,7 +2336,7 @@ mod removal {
     use dilla_client::features::roles::{perm, viewer_channel_bits};
     use dilla_client::state::bot_admin::{MODERATION_EVIDENCE, ModerationCase};
     use dilla_client::state::{
-        AppState, ChannelId, CommunityId, MessageId, TimelineItemState, UserId,
+        AppState, ChannelId, CommunityId, MessageId, TimelineItem, TimelineItemState, UserId,
     };
     use dilla_client::testing::host::bot::{cap, enable_bot, wait_for_catalog};
     use dilla_client::testing::host::{
@@ -2374,19 +2389,21 @@ mod removal {
 
     /// The stored message's `(msg, seq)` once `client` holds it readable.
     async fn stored(client: &Client, ch: ChannelId) -> (MessageId, u64) {
+        stored_after(client, ch, 0).await
+    }
+
+    /// The first such message past sequence number `after`.
+    async fn stored_after(client: &Client, ch: ChannelId, after: u64) -> (MessageId, u64) {
+        let new = |i: &&TimelineItem| {
+            i.body == BODY && i.seq > Some(after) && i.state == TimelineItemState::Ok
+        };
         let s = wait_for(client, Duration::from_secs(30), "the message stored", |s| {
-            s.timelines.get(&ch).is_some_and(|t| {
-                t.items
-                    .iter()
-                    .any(|i| i.body == BODY && i.seq.is_some() && i.state == TimelineItemState::Ok)
-            })
+            s.timelines
+                .get(&ch)
+                .is_some_and(|t| t.items.iter().any(|i| new(&i)))
         })
         .await;
-        let i = s.timelines[&ch]
-            .items
-            .iter()
-            .find(|i| i.body == BODY)
-            .unwrap();
+        let i = s.timelines[&ch].items.iter().find(new).unwrap();
         (i.msg_id.unwrap(), i.seq.unwrap())
     }
 
@@ -2584,7 +2601,7 @@ mod removal {
         bits_until(&a, c, ch, |b| b & MANAGE != 0).await;
         let mut removed = a
             .moderation()
-            .remove_message(ch, msg, seq, REASON, BODY)
+            .remove_message(ch, msg, seq, REASON)
             .await
             .expect("an answer");
         still_reads(&b, ch, "after the first try").await;
@@ -2599,7 +2616,7 @@ mod removal {
             tokio::time::sleep(Duration::from_secs(2)).await;
             removed = a
                 .moderation()
-                .remove_message(ch, msg, seq, REASON, BODY)
+                .remove_message(ch, msg, seq, REASON)
                 .await
                 .expect("an answer");
         }
@@ -2621,16 +2638,30 @@ mod removal {
         for client in [&a, &b] {
             client.open_channel(ch).await.unwrap().unwrap();
         }
-        b.send_text(ch, BODY.into()).await.unwrap().expect("queued");
-        let (msg, seq) = stored(&a, ch).await;
         bits_until(&a, c, ch, |b| b & MANAGE != 0).await;
         let mo = a.moderation();
-        mo.set_server_ahead_s(3600);
-        for expected in [Removal::Rejected(Refusal::Other), Removal::Accepted] {
-            let outcome = mo.remove_message(ch, msg, seq, REASON, BODY).await;
-            assert_eq!(outcome.expect("an answer").removal, expected);
+        let mut after = 0;
+        // The answer to any other request tells the time as well. When one comes before the removal is signed, the first
+        // try lands, and the test takes a new message.
+        for _ in 0..8 {
+            b.send_text(ch, BODY.into()).await.unwrap().expect("queued");
+            let (msg, seq) = stored_after(&a, ch, after).await;
+            after = seq;
+            let remove = async || {
+                let outcome = mo.remove_message(ch, msg, seq, REASON).await;
+                outcome.expect("an answer").removal
+            };
+            mo.set_server_ahead_s(3600);
+            let first = remove().await;
+            if first == Removal::Accepted {
+                continue;
+            }
+            assert_eq!(first, Removal::Rejected(Refusal::Other));
+            assert_eq!(remove().await, Removal::Accepted);
+            removed_for(&b, ch, seq, "bea").await;
+            return;
         }
-        removed_for(&b, ch, seq, "bea").await;
+        panic!("no first try was refused");
     }
 
     /// The other way: what Ada's device knows of the instance's time is from before it was added. It asks for the time once
@@ -2650,7 +2681,7 @@ mod removal {
         bits_until(&a, c, ch, |b| b & MANAGE != 0).await;
         let mo = a.moderation();
         mo.set_server_ahead_s(-3600);
-        let outcome = mo.remove_message(ch, msg, seq, REASON, BODY).await;
+        let outcome = mo.remove_message(ch, msg, seq, REASON).await;
         assert_eq!(outcome.expect("an answer").removal, Removal::Accepted);
         removed_for(&b, ch, seq, "bea").await;
     }
@@ -2674,7 +2705,7 @@ mod removal {
         for client in [&a, &b] {
             client.open_channel(ch).await.unwrap().unwrap();
         }
-        let (second, root) = second_device(&host, &mut ada, tag).await;
+        let second = second_device(&host, &mut ada, tag).await;
         general(&second, c).await;
         second.open_channel(ch).await.unwrap().unwrap();
         let s = wait_for(
@@ -2699,7 +2730,7 @@ mod removal {
         second.moderation().pin_server_ahead_s(HALF as i64);
         let removed = second
             .moderation()
-            .remove_message(ch, msg, seq, REASON, BODY)
+            .remove_message(ch, msg, seq, REASON)
             .await
             .expect("an answer");
         assert_eq!(removed.removal, Removal::Accepted, "{removed:?}");
@@ -2724,7 +2755,6 @@ mod removal {
         let row = s.timelines[&ch].items.iter().find(|i| i.seq == Some(seq));
         let unverified = row.expect("the removed row").is_unverified_removal();
         second.stop();
-        let _ = std::fs::remove_dir_all(root);
         unverified
     }
 
@@ -2758,7 +2788,7 @@ mod removal {
     /// e2e/web/moderation-removal-recovery.spec.ts with e2e/web/moderation-evidence.spec.ts's read-back: Cato's message is
     /// removed by Bea (manage_messages by a role) with a reason; Dara (no right) is not offered it and is refused before
     /// any request; Ada, Cato and Dara see the tombstone with no plaintext left; the Bot stored the evidence, which the
-    /// owner (view_audit_log) reads back with its reason and excerpt, and which Bea, Cato and Dara may not read.
+    /// owner (view_audit_log) reads back with its reason and no text of the message, and which Bea, Cato and Dara may not read.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     #[ignore = "needs dillad with its Bot: target/dilla-testhost, target/dillabot, dilla-bot-core and the wasi core"]
     async fn a_moderator_removes_a_message_with_evidence_the_owner_reads() {
@@ -2792,7 +2822,7 @@ mod removal {
         assert!(!may_remove_for_everyone(false, true, Some(dara_bits)));
         let refused = dara
             .moderation()
-            .remove_message(ch, msg, seq, REASON, BODY)
+            .remove_message(ch, msg, seq, REASON)
             .await
             .expect("an answer");
         let not_allowed = Removal::Rejected(Refusal::NotAllowed);
@@ -2809,14 +2839,14 @@ mod removal {
         // A blank reason is refused before anything is signed.
         let blank = bea
             .moderation()
-            .remove_message(ch, msg, seq, "  ", BODY)
+            .remove_message(ch, msg, seq, "  ")
             .await
             .unwrap_err();
         assert_eq!(blank.code, "E_BAD_INPUT");
 
         let outcome = bea
             .moderation()
-            .remove_message(ch, msg, seq, REASON, BODY)
+            .remove_message(ch, msg, seq, REASON)
             .await
             .expect("the removal");
         assert_eq!(outcome.removal, Removal::Accepted, "{outcome:?}");
@@ -2835,7 +2865,7 @@ mod removal {
         // Asked again for the message it took away, she hears that verdict; nothing new is signed.
         let again = bea
             .moderation()
-            .remove_message(ch, msg, seq, REASON, BODY)
+            .remove_message(ch, msg, seq, REASON)
             .await
             .expect("an answer");
         assert_eq!(again.removal, Removal::Accepted, "{again:?}");
@@ -2856,7 +2886,7 @@ mod removal {
                 rows[0].reason.as_str(),
                 rows[0].excerpt.as_str()
             ),
-            ("remove", REASON, BODY)
+            ("remove", REASON, "")
         );
         for (client, who) in [(&bea, "bea"), (&cato, "cato"), (&dara, "dara")] {
             assert!(
@@ -2893,7 +2923,7 @@ mod removal {
 
         let outcome = bea
             .moderation()
-            .remove_message(ch, msg, seq, REASON, BODY)
+            .remove_message(ch, msg, seq, REASON)
             .await
             .expect("the removal");
         assert_eq!(outcome.removal, Removal::Accepted, "{outcome:?}");
@@ -2932,7 +2962,7 @@ mod removal {
                 rows[0].reason.as_str(),
                 rows[0].excerpt.as_str()
             ),
-            ("remove", REASON, BODY)
+            ("remove", REASON, "")
         );
         // And the person who checks now hears that it is done.
         wait_settled(&bea, outcome.proof_request_id).await;
@@ -3007,7 +3037,7 @@ mod removal {
             evidence_of(&cato, c).await.is_err(),
             "the warned member may not read the log"
         );
-        let (second, root) = second_device(&host, &mut ps[1], "m7-warn").await;
+        let second = second_device(&host, &mut ps[1], "m7-warn").await;
         wait_for_catalog(&second, c.0, Duration::from_secs(90)).await;
         assert_eq!(warnings_of(&second, c, 1).await, rows);
 
@@ -3042,7 +3072,6 @@ mod removal {
         reasons.sort();
         assert_eq!(reasons, [WARNED_LATER, WARNED]);
         drop(host);
-        let _ = std::fs::remove_dir_all(root);
     }
 
     /// A removal whose moderator is no longer in the server, read by a device that comes afterwards. Such a device has
@@ -3051,7 +3080,6 @@ mod removal {
     /// CORE-C1: that device cannot check the removal, so it hides the removal's message and nothing else: it reads the
     /// channel, sends to it, and neither sees nor finds what was removed.
     mod departed {
-        use std::path::PathBuf;
         use std::sync::Arc;
 
         use dilla_client::instances::Instances;
@@ -3065,8 +3093,9 @@ mod removal {
             fail_device_list_reads, fail_device_list_reads_with,
         };
         use dilla_client::testing::host::PASSWORD;
+        use dilla_client::testing::scratch::ScratchDir;
 
-        use super::super::world::{Socket, hex, repo_root, stop};
+        use super::super::world::{Socket, hex, stop};
         use super::*;
 
         /// What becomes of the moderator after the removal.
@@ -3100,12 +3129,8 @@ mod removal {
         }
 
         /// `person` signs in on another device, as [`second_device`]: not started, so that the test can start it twice.
-        async fn sign_in(host: &Host, person: &mut Person, tag: &str) -> (Device, PathBuf) {
-            let root = repo_root().join(format!(
-                "target/testing-client-{tag}-later-{}",
-                std::process::id()
-            ));
-            let _ = std::fs::remove_dir_all(&root);
+        async fn sign_in(host: &Host, person: &mut Person, tag: &str) -> (Device, ScratchDir) {
+            let root = ScratchDir::in_target(&format!("testing-client-{tag}-later"));
             let cfg = Instances::load(&root)
                 .unwrap()
                 .add(person.cfg.server.clone())
@@ -3220,7 +3245,7 @@ mod removal {
             let (msg, seq) = stored(&m, ch).await;
             bits_until(&m, c, ch, |b| b & MANAGE != 0).await;
             let moderation = m.moderation();
-            let removed = moderation.remove_message(ch, msg, seq, REASON, BODY).await;
+            let removed = moderation.remove_message(ch, msg, seq, REASON).await;
             let removed = removed.expect("an answer");
             assert_eq!(removed.removal, Removal::Accepted, "{removed:?}");
             removed_for(&a, ch, seq, "ada").await;
@@ -3229,7 +3254,7 @@ mod removal {
 
             departs(&host, &a, (&ada, &cato), c, ch, then).await;
 
-            let (device, root) = if later == Later::SecondDevice {
+            let (device, _root) = if later == Later::SecondDevice {
                 let (device, root) = sign_in(&host, &mut bea, tag).await;
                 (device, Some(root))
             } else {
@@ -3265,9 +3290,6 @@ mod removal {
             body_nowhere(&s, "the later device");
             found_nowhere(&n).await;
             stop(n).await;
-            if let Some(root) = root {
-                let _ = std::fs::remove_dir_all(root);
-            }
             assert!(
                 wrong.is_empty(),
                 "the later device's channel is closed (it has the moderator's key: {knows}):\n{}",
@@ -3395,7 +3417,7 @@ mod removal {
             let (msg, seq) = stored(&m, ch).await;
             bits_until(&m, c, ch, |b| b & MANAGE != 0).await;
             let moderation = m.moderation();
-            let removed = moderation.remove_message(ch, msg, seq, REASON, BODY).await;
+            let removed = moderation.remove_message(ch, msg, seq, REASON).await;
             let removed = removed.expect("an answer");
             assert_eq!(removed.removal, Removal::Accepted, "{removed:?}");
             removed_for(&a, ch, seq, "ada").await;
@@ -3576,10 +3598,7 @@ mod removal {
                 assert_eq!(stored(&a, ch).await, (msg, seq));
                 stop(b).await;
                 bits_until(&a, c, ch, |b| b & MANAGE != 0).await;
-                let removed = a
-                    .moderation()
-                    .remove_message(ch, msg, seq, REASON, BODY)
-                    .await;
+                let removed = a.moderation().remove_message(ch, msg, seq, REASON).await;
                 assert_eq!(removed.expect("an answer").removal, Removal::Accepted);
                 waits_ten_minutes(&bea, ada.user_id, c, (ch, seq), answered).await;
                 stop(a).await;
@@ -3614,9 +3633,9 @@ mod removal {
             }
             let remove = async |n: usize| {
                 b.disconnect();
-                let (msg, seq, body) = &notes[n];
+                let (msg, seq, _) = &notes[n];
                 let mo = a.moderation();
-                let removed = mo.remove_message(ch, *msg, *seq, REASON, body).await;
+                let removed = mo.remove_message(ch, *msg, *seq, REASON).await;
                 let removed = removed.expect("an answer");
                 assert_eq!(removed.removal, Removal::Accepted, "{n}");
             };
