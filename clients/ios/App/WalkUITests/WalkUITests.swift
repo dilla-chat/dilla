@@ -14,18 +14,18 @@ import XCTest
   /// the one that takes the letters is never "hittable".
   private func tap(_ element: XCUIElement) {
     XCTAssertTrue(element.waitForExistence(timeout: time), "\(element) is not on the page, which shows: \(app.staticTexts.allElementsBoundByIndex.map(\.label))")
-    func covered() -> Bool {
-      let keyboard = app.keyboards.firstMatch
-      return keyboard.exists && element.frame.midY > keyboard.frame.minY
+    // By the top of its keys: the keyboard's own frame may take in more than them.
+    func keysTop() -> CGFloat? { app.keyboards.firstMatch.keys.allElementsBoundByIndex.map(\.frame.minY).min() }
+    // Under the keyboard: the page lets it go when it is pulled down into it, as a person would.
+    if keysTop().map({ element.frame.maxY > $0 }) ?? false {
+      app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.98)))
     }
-    for _ in 0..<4 where covered() { app.swipeUp() }
+    XCTAssertFalse(keysTop().map { element.frame.maxY > $0 } ?? false, "\(element) is under the keyboard")
     element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
   }
 
   private func type(_ text: String, into field: XCUIElement) {
     tap(field)
-    // A tap while the page still comes in is lost: tap until there is a keyboard.
-    for _ in 0..<5 where !app.keyboards.firstMatch.waitForExistence(timeout: 1) { tap(field) }
     app.typeText(text) // to what has the keyboard: a field drawn by itself may stand over the one that takes the letters
   }
 
@@ -38,6 +38,9 @@ import XCTest
     type("ada", into: app.textFields["Username"])
     // The keyboard's own "continue" key takes the button's name: send from the field.
     type("correct-horse-battery\n", into: app.secureTextFields["Password"])
+    // The system offers to keep the password, in a window of its own over the next page: not now.
+    let notNow = app.buttons["Not Now"]
+    if notNow.waitForExistence(timeout: 5) { notNow.tap() }
 
     type("902715", into: app.textFields["Six-digit code"])
     tap(app.buttons["Verify"])
