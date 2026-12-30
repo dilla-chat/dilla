@@ -195,6 +195,11 @@
       "party": "party",
       "eyes": "eyes"
     },
+    "sizes": {
+      "used": "412 MB",
+      "backupUsed": "1.2 GB",
+      "backupOf": "5 GB"
+    },
     "secrets": {
       "password": "correct-horse-battery",
       "signInCode": "902715",

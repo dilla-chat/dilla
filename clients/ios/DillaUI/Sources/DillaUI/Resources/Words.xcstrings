@@ -4357,6 +4357,28 @@
         }
       }
     },
+    "devices.renameLabel": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Device name"
+          }
+        }
+      }
+    },
+    "devices.renameServerReads": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The server can read this, like your display name."
+          }
+        }
+      }
+    },
     "devices.signOutBody": {
       "extractionState": "manual",
       "localizations": {
@@ -5061,6 +5083,17 @@
         }
       }
     },
+    "factorSettings.only": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This is your only second factor. Add another one before you remove it."
+          }
+        }
+      }
+    },
     "factorSettings.passkeys.add": {
       "extractionState": "manual",
       "localizations": {
@@ -5068,6 +5101,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Add passkey"
+          }
+        }
+      }
+    },
+    "factorSettings.removeBody": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You can no longer sign in on a new device with it. Devices that are already set up keep working."
           }
         }
       }
@@ -5083,6 +5127,17 @@
         }
       }
     },
+    "factorSettings.removeTitle.totp": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove the authenticator app?"
+          }
+        }
+      }
+    },
     "factorSettings.stepUp.body": {
       "extractionState": "manual",
       "localizations": {
@@ -5090,6 +5145,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Type your password to change how you sign in."
+          }
+        }
+      }
+    },
+    "factorSettings.stepUp.expired": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "That took too long. Confirm it is you again."
           }
         }
       }
@@ -7811,6 +7877,17 @@
         }
       }
     },
+    "m_settings.n_of_total_left": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld of %2$lld left"
+          }
+        }
+      }
+    },
     "m_sign_in.any_change_here_first_asks": {
       "extractionState": "manual",
       "localizations": {
@@ -9230,6 +9307,17 @@
         }
       }
     },
+    "settings.password.error.wrong": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "That password did not work."
+          }
+        }
+      }
+    },
     "settings.sound.ring": {
       "extractionState": "manual",
       "localizations": {
@@ -9534,6 +9622,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Blocked people"
+          }
+        }
+      }
+    },
+    "settingsRedesign.row.saved": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved"
           }
         }
       }
@@ -10843,6 +10942,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Slow mode is on. You can send again in %1$@."
+          }
+        }
+      }
+    },
+    "soundboard.remove.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove %1$@?"
           }
         }
       }

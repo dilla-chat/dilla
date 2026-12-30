@@ -1145,6 +1145,12 @@ public enum Words {
   /// Rename
   public static func devicesRename() -> String { Self.text("devices.rename") }
 
+  /// Device name
+  public static func devicesRenameLabel() -> String { Self.text("devices.renameLabel") }
+
+  /// The server can read this, like your display name.
+  public static func devicesRenameServerReads() -> String { Self.text("devices.renameServerReads") }
+
   /// This device is removed from your account and its data here is cleared. You can sign in again later with your password and recovery key. Enter the key to confirm.
   public static func devicesSignOutBody() -> String { Self.text("devices.signOutBody") }
 
@@ -1319,14 +1325,26 @@ public enum Words {
   /// {count} of 10 left
   public static func factorSettingsCodesOther(count: Int) -> String { Self.text("factorSettings.codes.other", count) }
 
+  /// This is your only second factor. Add another one before you remove it.
+  public static func factorSettingsOnly() -> String { Self.text("factorSettings.only") }
+
   /// Add passkey
   public static func factorSettingsPasskeysAdd() -> String { Self.text("factorSettings.passkeys.add") }
+
+  /// You can no longer sign in on a new device with it. Devices that are already set up keep working.
+  public static func factorSettingsRemoveBody() -> String { Self.text("factorSettings.removeBody") }
 
   /// Removing…
   public static func factorSettingsRemoveBusy() -> String { Self.text("factorSettings.removeBusy") }
 
+  /// Remove the authenticator app?
+  public static func factorSettingsRemoveTitleTotp() -> String { Self.text("factorSettings.removeTitle.totp") }
+
   /// Type your password to change how you sign in.
   public static func factorSettingsStepUpBody() -> String { Self.text("factorSettings.stepUp.body") }
+
+  /// That took too long. Confirm it is you again.
+  public static func factorSettingsStepUpExpired() -> String { Self.text("factorSettings.stepUp.expired") }
 
   /// Confirm it is you
   public static func factorSettingsStepUpTitle() -> String { Self.text("factorSettings.stepUp.title") }
@@ -2033,6 +2051,9 @@ public enum Words {
   /// Compare a number with the person, face to face or in another way you trust.
   public static func mSafetyNumbersCompareANumberWithThe() -> String { Self.text("m_safety_numbers.compare_a_number_with_the") }
 
+  /// {n} of {total} left
+  public static func mSettingsNOfTotalLeft(n: Int, total: Int) -> String { Self.text("m_settings.n_of_total_left", n, total) }
+
   /// Any change here first asks you to confirm it is you.
   public static func mSignInAnyChangeHereFirstAsks() -> String { Self.text("m_sign_in.any_change_here_first_asks") }
 
@@ -2420,6 +2441,9 @@ public enum Words {
   /// Voice
   public static func settingsNavVoice() -> String { Self.text("settings.nav.voice") }
 
+  /// That password did not work.
+  public static func settingsPasswordErrorWrong() -> String { Self.text("settings.password.error.wrong") }
+
   /// Ring for calls
   public static func settingsSoundRing() -> String { Self.text("settings.sound.ring") }
 
@@ -2497,6 +2521,9 @@ public enum Words {
 
   /// Blocked people
   public static func settingsRedesignPrivacyGroupBlocked() -> String { Self.text("settingsRedesign.privacy.group.blocked") }
+
+  /// Saved
+  public static func settingsRedesignRowSaved() -> String { Self.text("settingsRedesign.row.saved") }
 
   /// Compare
   public static func settingsRedesignSafetyCompare() -> String { Self.text("settingsRedesign.safety.compare") }
@@ -2836,6 +2863,9 @@ public enum Words {
 
   /// Slow mode is on. You can send again in {time}.
   public static func slowWait(time: String) -> String { Self.text("slow.wait", time) }
+
+  /// Remove {name}?
+  public static func soundboardRemoveTitle(name: String) -> String { Self.text("soundboard.remove.title", name) }
 
   /// History backup
   public static func syncArchive() -> String { Self.text("sync.archive") }

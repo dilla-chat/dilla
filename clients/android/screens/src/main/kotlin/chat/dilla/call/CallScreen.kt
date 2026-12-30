@@ -192,7 +192,8 @@ private fun CallDock(dock: DockState, ending: Boolean, micMissing: Boolean, send
                 Mic.Muted -> Triple(Words.voiceRoomUnmute(), Words.voiceRoomUnmute(), DiscLook.Off)
                 else -> Triple(Words.voiceRoomMicOff(), Words.voiceRoomMicOff(), DiscLook.Off)
             }
-            WideButton(if (dock.mic == Mic.On) Icons.microphone else Icons.microphoneOff, micWord, micName, micLook, Modifier.weight(1f)) {
+            // Without a microphone it is no button: it says what the banner says.
+            WideButton(if (dock.mic == Mic.On) Icons.microphone else Icons.microphoneOff, micWord, if (micMissing) Words.voiceMicMissing() else micName, micLook, Modifier.weight(1f), enabled = !micMissing) {
                 onDock(when (dock.mic) { Mic.On -> DockAction.Mute; Mic.Muted -> DockAction.Unmute; else -> DockAction.WhyMicOff })
             }
             val (word, icon) = outputOf(dock.output)
@@ -204,7 +205,8 @@ private fun CallDock(dock: DockState, ending: Boolean, micMissing: Boolean, send
         }
     } else Row(box) {
         val each = Modifier.weight(1f)
-        MicButton(dock.mic, onDock, each)
+        if (micMissing) DockButton(Icons.microphoneOff, Words.voiceRoomMicOff(), {}, each, DiscLook.Off, name = Words.voiceMicMissing(), enabled = false)
+        else MicButton(dock.mic, onDock, each)
         OutputButton(dock.output, onDock, each)
         DockButton(Icons.messages, Words.dmCallMessage(), { send(CallAction.Message) }, each)
         DockButton(Icons.callEnd, Words.dmCallEnd(), onEnd, each, DiscLook.Leave, enabled = !ending)

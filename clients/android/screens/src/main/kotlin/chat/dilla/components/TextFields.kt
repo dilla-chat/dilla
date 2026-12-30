@@ -213,7 +213,8 @@ internal fun SearchField(label: String, query: String, onQuery: (String) -> Unit
 }
 
 /** What the keyboard is for. The password manager and the keyboard's suggestions go by it. */
-enum class FieldKind { Address, Invite, Username, NewUsername, Password, NewPassword, Key, BackupCode }
+/** [Text]: a name or a line of one's own; [LongText]: a few lines, as a bio. */
+enum class FieldKind { Address, Invite, Username, NewUsername, Password, NewPassword, Key, BackupCode, Text, LongText }
 /** What is read from paper: in capitals, and in groups. */
 private val FieldKind.isKey get() = this == FieldKind.Key || this == FieldKind.BackupCode
 private val FieldKind.isPassword get() = this == FieldKind.Password || this == FieldKind.NewPassword
@@ -243,7 +244,7 @@ fun LabelledField(
     val type = if (kind == FieldKind.Key) Type.field.copy(tracking = Type.key.tracking) else Type.field
     Field(
         if (kind.isPassword) text else plain(text), onText, modifier.fillMaxWidth(), busy, kind.isSecret, type, error, spoken, state = null, content, keyboard, onDone,
-        if (kind.isPassword) PasswordVisualTransformation() else VisualTransformation.None, onLeft, showsStart = kind == FieldKind.Invite, clean = { typed -> if (kind.isKey) typed.keyLetters() else if (kind.isPassword) typed else plain(typed) },
+        if (kind.isPassword) PasswordVisualTransformation() else VisualTransformation.None, onLeft, showsStart = kind == FieldKind.Invite, lines = if (kind == FieldKind.LongText) LONG_LINES else 1, clean = { typed -> if (kind.isKey) typed.keyLetters() else if (kind.isPassword) typed else plain(typed) },
     ) { isFocused, inner ->
         // The label lies inside the field, so that a reader says both at one stop and a tap on it opens the keyboard.
         Column {
@@ -261,6 +262,8 @@ fun LabelledField(
 
 @Composable
 private fun Count(count: FieldCount) = DillaText(count.text, Type.`interface`, Modifier.unspoken(), if (count.done) Colors.liveText else Dilla.colors.textQuiet)
+
+private const val LONG_LINES = 4
 
 /** Of a typed or pasted key: its letters and digits, and what people put between its groups. No key holds anything else. */
 private fun String.keyLetters() = map { if (it.isWhitespace()) ' ' else it }.filter { it in '0'..'9' || it in 'A'..'Z' || it in 'a'..'z' || it == ' ' || it == '-' }.joinToString("")

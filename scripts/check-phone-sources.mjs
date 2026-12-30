@@ -263,7 +263,7 @@ const TELLS = 'a player or a loader that tells the phone what it plays, or keeps
 /** What puts the app on the lock screen or into a notification. Calls come to both with M4, with the boards' words only: the name, never a picture or a message. */
 const LOCK_SCREEN = {
   kt: /\b(?:setShowWhenLocked|setTurnScreenOn|requestDismissKeyguard|FLAG_SHOW_WHEN_LOCKED|FLAG_TURN_SCREEN_ON|FLAG_DISMISS_KEYGUARD|setFullScreenIntent|NotificationCompat|NotificationManager(?:Compat)?|CallStyle|ConnectionService|TelecomManager|PhoneAccount\w*|startForeground|RemoteViews|setLockscreenVisibility|VISIBILITY_PUBLIC)\b|\bNotification\.Builder\b|\bandroidx\.core\.telecom\b/g,
-  swift: /\bUNUserNotificationCenter\b|\bUNMutableNotificationContent\b|\bCX[A-Z][a-z]\w*|\bPKPushRegistry\w*|\bActivityKit\b|\bregisterForRemoteNotifications\b/g,
+  swift: /\bUNUserNotificationCenter\b|\bUNMutableNotificationContent\b|\bUNNotificationServiceExtension\b|\bCX[A-Z][a-z]\w*|\bPKPushRegistry\w*|\bActivityKit\b|\bregisterForRemoteNotifications\b/g,
 };
 const LOCKED = 'the lock screen or a notification: calls come to them with M4, with the name only, never a picture or a message';
 /** The same as a dependency. */
@@ -272,7 +272,7 @@ const ARTIFACTS = /\bmedia3-(?:session|ui)\b|\bandroidx\.media:media\b|\bcom\.fa
 const GOES_ON = {
   plist: /<key>\s*UIBackgroundModes\s*<\/key>\s*<array>(?:(?!<\/array>)[^])*?<string>\s*audio\s*<\/string>/g,
   yml: /\b(?:INFOPLIST_KEY_)?UIBackgroundModes\b["']?\s*:\s*(?:["']?audio\b|\[[^\]]*\baudio\b|(?:\s*-\s*["']?\w[\w-]*["']?[ \t]*\n)*\s*-\s*["']?audio\b)/g,
-  xml: /\bforegroundServiceType\s*=\s*"[^"]*\bmediaPlayback\b|\bsupportsPictureInPicture\s*=\s*"true"|\b(?:showWhenLocked|turnScreenOn|showOnLockScreen)\s*=\s*"true"/g,
+  xml: /\bforegroundServiceType\s*=\s*"[^"]*\bmediaPlayback\b|\bsupportsPictureInPicture\s*=\s*"true"|\b(?:showWhenLocked|turnScreenOn|showOnLockScreen|showForAllUsers)\s*=\s*"true"/g,
 };
 /** What a setting of an app holds that it may not: [{ line, what }]. `name`: of its file. */
 export function checkSettings(source, name) {

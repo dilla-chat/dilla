@@ -223,6 +223,12 @@ object Cast {
         const val eyes = "eyes"
     }
 
+    object Sizes {
+        const val used = "412 MB"
+        const val backupUsed = "1.2 GB"
+        const val backupOf = "5 GB"
+    }
+
     object Secrets {
         const val password = "correct-horse-battery"
         const val signInCode = "902715"

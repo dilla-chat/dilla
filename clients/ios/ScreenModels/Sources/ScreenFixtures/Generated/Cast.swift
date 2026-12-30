@@ -232,6 +232,12 @@ public enum Cast {
     public static let eyes = "eyes"
   }
 
+  public enum Sizes {
+    public static let used = "412 MB"
+    public static let backupUsed = "1.2 GB"
+    public static let backupOf = "5 GB"
+  }
+
   public enum Secrets {
     public static let password = "correct-horse-battery"
     public static let signInCode = "902715"

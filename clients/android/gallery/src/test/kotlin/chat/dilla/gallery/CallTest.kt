@@ -148,9 +148,8 @@ class CallTest : OnPhone(call) {
     /** A microphone the phone does not have is not a blocked one: it says so with the voice room's words, and offers no settings. */
     @Test fun aMissingMicrophoneIsNotABlockedOne() = call(callWithMira.copy(phase = CallPhase.Live("00:05", speaking = false), dock = callWithMira.dock.copy(mic = Mic.Off), micMissing = true)) {
         assertTrue("${speech()}", says("No microphone found. You can listen.") && !says("blocked") && speech().none { it == "Settings" } && says("Mira · hears nothing from you"))
-        stop("Mic off").press()
-        compose.waitForIdle()
-        assertEquals(emptyList<Any>(), asked)
+        // The dock's microphone is no button then: it says what the banner says.
+        assertTrue("${speech()}", speech().none { it == "Mic off" } && stops().any { it.speech().firstOrNull() == "No microphone found. You can listen." && SemanticsProperties.Disabled in it.config })
     }
 }
 

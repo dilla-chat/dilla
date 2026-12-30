@@ -417,6 +417,8 @@
         <item quantity="other">%1$,d devices</item>
     </plurals>
     <string name="devices_rename">Rename</string>
+    <string name="devices_renameLabel">Device name</string>
+    <string name="devices_renameServerReads">The server can read this, like your display name.</string>
     <string name="devices_signOutBody">This device is removed from your account and its data here is cleared. You can sign in again later with your password and recovery key. Enter the key to confirm.</string>
     <string name="diagnostics_instance">Instance</string>
     <string name="dm_call_back_to_the_conversation">Back to the conversation</string>
@@ -484,9 +486,13 @@
     <string name="factor_passkey_working">Waiting for your passkey…</string>
     <string name="factorSettings_codes">Backup codes</string>
     <string name="factorSettings_codes_other">%1$,d of 10 left</string>
+    <string name="factorSettings_only">This is your only second factor. Add another one before you remove it.</string>
     <string name="factorSettings_passkeys_add">Add passkey</string>
+    <string name="factorSettings_removeBody">You can no longer sign in on a new device with it. Devices that are already set up keep working.</string>
     <string name="factorSettings_removeBusy">Removing…</string>
+    <string name="factorSettings_removeTitle_totp">Remove the authenticator app?</string>
     <string name="factorSettings_stepUp_body">Type your password to change how you sign in.</string>
+    <string name="factorSettings_stepUp_expired">That took too long. Confirm it is you again.</string>
     <string name="factorSettings_stepUp_title">Confirm it is you</string>
     <string name="factorSettings_title">Sign-in</string>
     <string name="factorSettings_totp_add">Add authenticator app</string>
@@ -737,6 +743,7 @@
     <string name="m_privacy_preview_links_i_write">Preview links I write</string>
     <string name="m_profile_change_picture">Change picture</string>
     <string name="m_safety_numbers_compare_a_number_with_the">Compare a number with the person, face to face or in another way you trust.</string>
+    <string name="m_settings_n_of_total_left">%1$,d of %2$,d left</string>
     <string name="m_sign_in_any_change_here_first_asks">Any change here first asks you to confirm it is you.</string>
     <string name="m_sign_in_change">Change</string>
     <string name="m_storage_by_instance">By instance</string>
@@ -866,6 +873,7 @@
     <string name="settings_nav_diagnostics">Diagnostics</string>
     <string name="settings_nav_privacy">Privacy</string>
     <string name="settings_nav_voice">Voice</string>
+    <string name="settings_password_error_wrong">That password did not work.</string>
     <string name="settings_sound_ring">Ring for calls</string>
     <string name="settings_sound_voice">Call sounds</string>
     <string name="settings_title">Settings</string>
@@ -895,6 +903,7 @@
     <string name="settingsRedesign_nav_safetyNumbers">Safety numbers</string>
     <string name="settingsRedesign_nav_voiceAudio">Voice &amp; audio</string>
     <string name="settingsRedesign_privacy_group_blocked">Blocked people</string>
+    <string name="settingsRedesign_row_saved">Saved</string>
     <string name="settingsRedesign_safety_compare">Compare</string>
     <plurals name="settingsRedesign_safety_count_other">
         <item quantity="one">%1$,d person</item>
@@ -1017,6 +1026,7 @@
     <string name="signin_totp_title">Enter your code</string>
     <string name="slow_badge">slow mode</string>
     <string name="slow_wait">Slow mode is on. You can send again in %1$s.</string>
+    <string name="soundboard_remove_title">Remove %1$s?</string>
     <string name="sync_archive">History backup</string>
     <string name="sync_archiveUsage">%1$s of %2$s used</string>
     <string name="thread_composer">Reply in thread</string>

@@ -380,30 +380,11 @@ private fun ColumnScope.KeyForm(state: AddDeviceState.EnterKey, send: (AddDevice
         KeyProblem.TooManyDevices, KeyProblem.ConnectionDropped -> false
         is KeyProblem.TooManyTries -> state.problem.seconds == null
     }
-    val wrongGroups = (state.problem as? KeyProblem.WrongKey)?.wrongGroups.orEmpty()
-    val look = when (wrongGroups.size) { 0 -> null; 1 -> Words.b1LookAtGroup("${wrongGroups.single()}"); else -> Words.b1LookAtGroups(wrongGroups.joinToString()) }
-    val wrong = when (state.problem) {
-        is KeyProblem.WrongKey -> Words.signinErrorWrongKey()
-        KeyProblem.DamagedData -> Words.s46B1TheRecoveryDataStoredFor()
-        KeyProblem.TooShort -> Words.signinErrorKeyLength()
-        KeyProblem.BackupCodeTyped -> Words.signInKeyIsBackupCode()
-        KeyProblem.TooManyDevices, KeyProblem.ConnectionDropped, is KeyProblem.TooManyTries -> null
-        null -> Words.signinErrorKeyLength().takeIf { key.length > KEY_LENGTH }
-    }
     Gap(Sizes.formButtonTop)
-    val count = Words.signinKeyHint(key.length)
-    LabelledField(
-        Words.onboardingKeysLabel(), state.key.text, { send(AddDeviceAction.Edit(Secret(it))) }, FieldKind.Key, busy = state.adding,
-        // Red says that the field is wrong, and for damaged data the words say that the key is right.
-        error = wrong.takeIf { state.problem != KeyProblem.DamagedData },
-        spoken = "${Words.onboardingKeysLabel()} · $count", onDone = { if (canAdd) send(AddDeviceAction.Add) }, onLeft = { send(AddDeviceAction.KeyLeft) },
-        count = FieldCount(count, done = isWhole),
+    KeyEntry(
+        state.key.text, state.problem, state.adding, state.helpers.takeIf { !tooMany }, { send(AddDeviceAction.Edit(it)) }, { send(AddDeviceAction.KeyLeft) },
+        { send(AddDeviceAction.Use(it)) }, { if (canAdd) send(AddDeviceAction.Add) },
     )
-    // The key is right, and there is nothing to fill in.
-    if (!tooMany) Helpers(state, send)
-    Gap(Sizes.pickRowGap)
-    KeyGroups(key, wrongGroups, isTyping = !isWhole && !state.adding && state.problem == null)
-    if (wrong != null) FieldError(wrong, Modifier.padding(top = Sizes.fieldErrorGap), look) else if (state.problem == null && !state.adding) Hint(Words.b1ItIsThe52Characters(), Modifier.padding(top = Sizes.pickRowGap))
     if (state.problem == KeyProblem.ConnectionDropped) Dropped { send(AddDeviceAction.Add) }
     if (state.problem is KeyProblem.TooManyTries) TooMany(state.problem.seconds)
     if (tooMany) {
@@ -418,13 +399,51 @@ private fun ColumnScope.KeyForm(state: AddDeviceState.EnterKey, send: (AddDevice
     if (tooMany) TextButton(Words.a2BackToInstances(), { send(AddDeviceAction.BackToInstances) }, Modifier.fillMaxWidth().padding(top = Sizes.rowPreviewGap), quiet = true)
 }
 
+/**
+ * The recovery key as it is typed or filled by a helper: the field with its count, the [helpers] (none where there is nothing to fill in), the 13 groups to
+ * compare with the paper, and what is wrong or a quiet hint. Adding this phone, signing out and removing a device ask for it alike.
+ */
+@Composable
+internal fun ColumnScope.KeyEntry(
+    text: String, problem: KeyProblem?, busy: Boolean, helpers: Set<KeyHelper>?, onEdit: (Secret) -> Unit, onLeft: () -> Unit, onHelper: (KeyHelper) -> Unit, onDone: () -> Unit,
+) {
+    // Typed or pasted with spaces, dashes or small letters, it is the same key.
+    val key = text.filter { it in '0'..'9' || it in 'A'..'Z' || it in 'a'..'z' }.uppercase()
+    val isWhole = key.length == KEY_LENGTH
+    val wrongGroups = (problem as? KeyProblem.WrongKey)?.wrongGroups.orEmpty()
+    val look = when (wrongGroups.size) { 0 -> null; 1 -> Words.b1LookAtGroup("${wrongGroups.single()}"); else -> Words.b1LookAtGroups(wrongGroups.joinToString()) }
+    val wrong = when (problem) {
+        is KeyProblem.WrongKey -> Words.signinErrorWrongKey()
+        KeyProblem.DamagedData -> Words.s46B1TheRecoveryDataStoredFor()
+        KeyProblem.TooShort -> Words.signinErrorKeyLength()
+        KeyProblem.BackupCodeTyped -> Words.signInKeyIsBackupCode()
+        KeyProblem.TooManyDevices, KeyProblem.ConnectionDropped, is KeyProblem.TooManyTries -> null
+        null -> Words.signinErrorKeyLength().takeIf { key.length > KEY_LENGTH }
+    }
+    val count = Words.signinKeyHint(key.length)
+    LabelledField(
+        Words.onboardingKeysLabel(), text, { onEdit(Secret(it)) }, FieldKind.Key, busy = busy,
+        // Red says that the field is wrong, and for damaged data the words say that the key is right.
+        error = wrong.takeIf { problem != KeyProblem.DamagedData },
+        spoken = "${Words.onboardingKeysLabel()} · $count", onDone = onDone, onLeft = onLeft,
+        count = FieldCount(count, done = isWhole),
+    )
+    if (helpers != null) Helpers(helpers, busy, onHelper)
+    Gap(Sizes.pickRowGap)
+    KeyGroups(key, wrongGroups, isTyping = !isWhole && !busy && problem == null)
+    if (wrong != null) FieldError(wrong, Modifier.padding(top = Sizes.fieldErrorGap), look) else if (problem == null && !busy) Hint(Words.b1ItIsThe52Characters(), Modifier.padding(top = Sizes.pickRowGap))
+}
+
+/** Whether [text] holds a whole key. */
+internal fun isWholeKey(text: String) = text.count { it in '0'..'9' || it in 'A'..'Z' || it in 'a'..'z' } == KEY_LENGTH
+
 /** Each fills the field in its own way. With large text they stand under each other. */
 @Composable
-private fun Helpers(state: AddDeviceState.EnterKey, send: (AddDeviceAction) -> Unit) {
-    val shown = KeyHelper.entries.filter { it in state.helpers }
+private fun Helpers(helpers: Set<KeyHelper>, busy: Boolean, onHelper: (KeyHelper) -> Unit) {
+    val shown = KeyHelper.entries.filter { it in helpers }
     val button: @Composable (KeyHelper, Modifier) -> Unit = { helper, modifier ->
         val name = when (helper) { KeyHelper.Paste -> Words.a1StartPaste(); KeyHelper.ScanText -> Words.b1ScanText(); KeyHelper.Passwords -> Words.b1Passwords() }
-        SmallButton(name, { send(AddDeviceAction.Use(helper)) }, modifier, enabled = !state.adding)
+        SmallButton(name, { onHelper(helper) }, modifier, enabled = !busy)
     }
     val space = Arrangement.spacedBy(Sizes.buttonGap)
     if (Dilla.look.stacks) Column(Modifier.padding(top = Sizes.buttonBelow), space) { for (helper in shown) button(helper, Modifier.fillMaxWidth()) }
