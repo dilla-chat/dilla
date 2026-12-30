@@ -74,6 +74,15 @@ public final class StandIn: Engine, @unchecked Sendable {
     set { world.lock.withLock { world.owesPasskey = newValue } }
   }
 
+  /// The page's address the flow answers, in place of the instance's own. For tests.
+  public var passkeyPageAddress: String? {
+    get { world.lock.withLock { world.passkeyPageAddress } }
+    set { world.lock.withLock { world.passkeyPageAddress = newValue } }
+  }
+
+  /// The ceremony was cancelled. For tests.
+  public var passkeyCancelled: Bool { world.lock.withLock { world.passkeyCancelled } }
+
   /// What the instance's passkey page answers: what is still owed, or a refusal. For tests; until then the wait goes on.
   public func answerPasskey(_ owed: Owed?, refused: EngineError? = nil) {
     world.lock.withLock {
@@ -119,8 +128,10 @@ public final class StandIn: Engine, @unchecked Sendable {
     }
 
     func passkeyPage() throws -> String {
-      engine.world.lock.withLock { (engine.world.passkey, engine.world.passkeyCancelled) = (nil, false) }
-      return StandIn.whole + "/desktop-auth/" + String(repeating: "A", count: 43)
+      engine.world.lock.withLock {
+        (engine.world.passkey, engine.world.passkeyCancelled) = (nil, false)
+        return engine.world.passkeyPageAddress ?? StandIn.whole + "/desktop-auth/" + String(repeating: "A", count: 43)
+      }
     }
 
     func passkeyResult() throws -> Owed {
@@ -183,6 +194,7 @@ public final class StandIn: Engine, @unchecked Sendable {
     /// The page's answer, until a wait takes it.
     var passkey: Result<Owed, EngineError>?
     var passkeyCancelled = false
+    var passkeyPageAddress: String?
 
     init(answerAfter: Duration?, now: @escaping @Sendable () -> Date) {
       (self.answerAfter, self.now) = (answerAfter, now)
