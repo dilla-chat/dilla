@@ -1,0 +1,173 @@
+# The phone engine's surface (v0), frozen 30 December 2026
+
+What Kotlin and Swift call. The crate is `clients/phone-engine` (UniFFI 0.33.0 over `dilla-client`); the generated Kotlin package is
+`chat.dilla.engine`, the Swift module `PhoneEngine`. Anything not written here is not in v0. A change of this file after it is frozen
+comes with a note at its end, and both phones are told.
+
+## Rules for every call
+
+- **Everything is synchronous and may block.** Call it from a thread or a coroutine of the app's own (Android `Dispatchers.IO`, a Swift
+  `Task.detached` or a serial queue), never from the main thread. Each call has its own time limit inside the engine and then fails
+  with `E_TIMEOUT`.
+- **State is pulled, never pushed.** One loop per running client calls `nextChange(waitMs)`; when it answers a number, the view-models
+  ask again for what they show (`home()`, `dms()`, `conversation(...)`). Those three are cheap: a copy of the engine's last state,
+  shaped for the screens, with no network.
+- **Ids are lower-case hex strings** of 32 characters (16 bytes). A malformed id is `E_BAD_ID`.
+- **Errors carry a code and nothing else** (`EngineError.Refused(code, seconds)`). `seconds` is only there for `E_RATE_LIMITED`: how
+  long until the next try. No text of the instance, no secret, no message text is ever in an error. The codes are the desktop's
+  (`ClientError::code`, `SignInError::code`) plus the engine's own, listed at the end.
+- **Secrets** (password, codes, recovery key, keystore values) cross as `String` or `ByteArray`/`Data` and are wiped on the Rust side
+  after use. The phone should not keep them either.
+- Times are milliseconds since 1970 (UTC). Days are worked out in Rust for the offset the phone gives, so both phones agree.
+
+## The keystore, written by each phone
+
+```
+interface KeyStore {                                  // Android: Keystore-wrapped files; iPhone: Keychain
+  fun get(account: String): ByteArray?              // throws KeyStoreError.Unavailable
+  fun set(account: String, secret: ByteArray)
+  fun delete(account: String)                       // a missing entry is no error
+}
+```
+
+The engine calls it from its own threads, at any time while a client runs.
+
+## Top level
+
+| Call | Answers | Notes |
+|---|---|---|
+| `setRoots(roots: List<ByteArray>)` | – | **Android only**: the system's trusted certificates, each one DER. Call once at app start, before `Engine.open`'s first sign-in or start. Each call replaces the last. Without it, a TLS connection fails with `E_TLS_NO_ROOTS`. The iPhone does not call it. |
+| `canonicalAddress(text: String, allowLoopback: Boolean): String` | the instance's address as the engine keeps it | `E_ADDRESS` with no other detail. `allowLoopback` only in test builds. |
+
+## `Engine` (one per app)
+
+| Call | Answers |
+|---|---|
+| `Engine.open(root: String, keys: KeyStore, allowLoopback: Boolean)` | the engine over the app's folder `root` (Android `noBackupFilesDir/dilla`, iPhone Application Support `dilla`, excluded from backup) |
+| `instances(): List<InstanceRow>` | the instances on this phone, in the order they were added |
+| `signIn(address: String): SignInFlow` | starts adding this phone to an account at `address` (adds the instance if it is new) |
+| `start(instanceId: String): PhoneClient` | starts the client of that instance; fails at once if another one runs (`E_RUNNING`) |
+
+`InstanceRow { id: String, address: String, host: String }`
+
+Whether an instance has an account on this phone is known only by starting it: a client whose `status().phase` is `NoAccount`
+has none (an earlier sign-in did not finish), and Start offers to sign in there again.
+
+## `SignInFlow` (the signin family: SignInState, CodeState, AddDeviceState)
+
+| Call | Answers | Errors the screens show |
+|---|---|---|
+| `instanceId(): String`, `address(): String` | | |
+| `login(username: String, password: String): Owed` | `Owed.Nothing`, `Owed.Code`, `Owed.Passkey` | `E_UNAUTHENTICATED` wrong name or password, `E_RATE_LIMITED` (with `seconds`), `E_NETWORK`, `E_TIMEOUT` |
+| `code(code: String)` | – | `E_UNAUTHENTICATED` wrong code, `E_NO_ASSERTION` (log in again), `E_RATE_LIMITED`, `E_NETWORK`, `E_TIMEOUT` |
+| `addDevice(recoveryKey: String): Enrolled` | `Enrolled.Ready` or `Enrolled.FinishAtStart(code)`: both go on to `Engine.start` | `E_KEY_LENGTH`, `E_RECOVERY_KEY` (wrong key), `E_FORBIDDEN` (too many devices), `E_SIGNIN_EXPIRED` (log in again), `E_NETWORK`, `E_TIMEOUT`, `E_STORE` |
+| `addDeviceWithBackupCode(backupCode: String, recoveryKey: String): Enrolled` | as `addDevice`, for a backup code in place of the authenticator's | as `addDevice`, and `E_UNAUTHENTICATED` for the backup code |
+| `close()` | – | ends the flow; nothing of it is kept but the instance in the list |
+
+`Owed.Passkey` is not offered by v0: the page says the account needs a passkey, which this version cannot use yet.
+The recovery key is passed as typed: the engine takes out spaces and dashes and checks its length and checksum.
+**After a lost answer** (`E_NETWORK` or `E_TIMEOUT` on `addDevice`) the phone may already be a device of the account. The
+view-model then starts the client (`Engine.start`): if its phase becomes `Ready`, the phone was added.
+
+## `PhoneClient` (one running account)
+
+| Call | Answers |
+|---|---|
+| `nextChange(waitMs: Long): Long?` | a number when something changed since the last answer, `null` after `waitMs` without a change |
+| `status(): StatusView` | |
+| `home(): HomeView` | |
+| `dms(): DmsView` | |
+| `open(conversationId: String)` | opens a channel or a DM for reading: its timeline is kept and the "new messages" line is placed. Answers when the group is joined, or fails (`E_NOT_MEMBER`, `E_TIMEOUT`, …). Opening another closes the last. |
+| `close(conversationId: String)` | the page is left |
+| `conversation(conversationId: String, utcOffsetMinutes: Int): ConversationView?` | `null` while the engine has no page of it |
+| `loadEarlier(conversationId: String)` | 100 older messages, or fails; `hasEarlier` says whether there are more on this phone |
+| `markRead(conversationId: String)` | |
+| `send(conversationId: String, text: String, replyTo: String?): String` | the new message's id, once it is in the outbox: from then on its row has that `id`, and sending, sent and failed are the row's `state`. While the send waits for the group (a first message in a channel opens it), a row of its own stands at the end, `state = Sending`, `id = null`; it gives way to the outbox's row. A refusal before the outbox (`E_TOO_LONG`, `E_SLOWMODE`, `E_NOT_MEMBER`, …) is an error, and `takeBack` gives the text again. |
+| `takeBack(conversationId: String): String?` | the text of a message the engine gave back, once |
+| `react(conversationId: String, messageId: String, emoji: String, on: Boolean)` | point 5; may be left out of v0's screens |
+| `reconnect()` | after the app comes back to the foreground or the network returns |
+| `stop()` | ends the client; returns when no file of its store is open any more (at most 5 s, then `E_STILL_OPEN`). The object is dead after it. |
+
+### Records
+
+```
+StatusView {
+  phase: Phase                      // Loading, Ready, NoAccount, Revoked, Failed, TooOld, InstanceTooOld, FactorSetup
+  failure: String?                  // the code, when phase is Failed or Revoked
+  connection: Connection            // Offline, Connecting, Online
+  userId: String?, username: String
+}
+
+HomeView {
+  loaded: Boolean                   // the list of servers was read at least once: no number before that
+  servers: List<ServerView>         // in the server's order
+  dmBadge: Badge                    // the DMs tab's count
+}
+ServerView { id, name, badge: Badge, channels: List<ChannelView> }
+ChannelView {
+  id, name, kind: ChannelKind       // Text, Voice, Category, Other: v0 opens only Text
+  parentId: String?                 // its category
+  position: Int, isPrivate: Boolean, badge: Badge
+}
+Badge { unread: Int, mentions: Int }
+
+DmsView {
+  loaded: Boolean
+  rows: List<DmRowView>             // newest first; without conversations with one person who is blocked
+}
+DmRowView {
+  id, isGroup: Boolean, title: String     // the other person's name, or the group's name or its people
+  people: List<PersonView>                 // without this person
+  last: LastLine?                          // the newest message, as one line
+  badge: Badge
+}
+LastLine { authorIsMe: Boolean, author: String, text: String, atMs: Long, kind: LineKind }   // Text, Picture, File, Other, Deleted, CannotRead
+PersonView { id, name, handle, isBot: Boolean }
+
+ConversationView {
+  id, isDm: Boolean, title: String
+  serverId: String?, serverName: String?
+  people: List<PersonView>          // a DM's people without this person; empty for a channel
+  group: GroupState                 // Ready, Joining, NotMember, Unsupported, Failed
+  hasEarlier: Boolean               // there are older messages on this phone or the server
+  rows: List<RowView>               // oldest first
+  newFromKey: String?               // the "new messages" line stands before this row, as it stood when the page opened
+}
+RowView =
+  | Day(key: String, dayStartMs: Long)          // a day begins, in the phone's offset
+  | Message(MessageView)
+MessageView {
+  key: String                       // stays the same from the outbox to sent; a row that waits for the group has a key of its own
+  id: String?                       // null only for a row that waits for the group
+  seq: Long?
+  author: PersonView?               // null for one whose author is not known yet
+  own: Boolean                      // this person, on any device
+  fromThisPhone: Boolean            // written on this phone and still on its way or failed
+  atMs: Long
+  text: String
+  state: MessageState               // Sent, Sending, Failed, CannotRead, Deleted
+  failure: String?                  // the code, for Failed
+  edited: Boolean
+  startsGroup: Boolean              // another author, another day, after the line of new messages, more than 7 minutes later, or an answer
+  reply: ReplyView?
+  reactions: List<ReactionView>
+  mentionsMe: Boolean
+  hasFiles: Boolean                 // v0 does not show files; the row says that something is attached
+}
+ReplyView { id: String, state: ReplyState, author: PersonView?, excerpt: String }   // ReplyState: There, Deleted, Missing
+ReactionView { emoji: String, count: Int, mine: Boolean }
+```
+
+## The engine's own codes
+
+| Code | When |
+|---|---|
+| `E_BAD_ID` | an id that is not 32 hex digits |
+| `E_NO_INSTANCE` | no instance with that id |
+| `E_RUNNING` | `start` while another client runs |
+| `E_STOPPED` | a call after `stop` |
+| `E_TIMEOUT` | the engine's own time limit for the call |
+| `E_STILL_OPEN` | `stop` found the store open after 5 s |
+| `E_ADDRESS` | an address the engine does not take |
+| `E_TLS_NO_ROOTS` | Android: a connection before `setRoots` |
+| `E_KEYSTORE` | the phone's keystore failed |
