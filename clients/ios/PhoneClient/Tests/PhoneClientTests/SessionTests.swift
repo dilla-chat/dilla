@@ -24,6 +24,11 @@ import Testing
 
   func signedIn(_ keys: KeysInMemory, engine: StandIn) async throws -> Session {
     let session = session(engine)
+    try await signIn(session)
+    return session
+  }
+
+  func signIn(_ session: Session) async throws {
     await session.open()
     #expect(session.place == .start)
     session.start.send(.editAddress(StandIn.address))
@@ -44,7 +49,6 @@ import Testing
     try await until("added") { session.place == .added }
     session.added.send(.openDilla)
     try await until("Home with the server") { session.place == .home && session.home.state.server != nil }
-    return session
   }
 
   @Test func aPhoneIsAddedSendsAndReceivesAndStaysSignedIn() async throws {
@@ -107,6 +111,52 @@ import Testing
     #expect(reads() == 2, "read again")
     await session.refresh()
     #expect(reads() == 2, "the same newest is read once")
+  }
+
+  /// The history restore fills Home's card: how far it is while it runs, the finished card for a moment, and its gaps until closed, once.
+  @Test func theRestoreShowsOnHomeAsTheDesignHasIt() async throws {
+    let keys = KeysInMemory(), engine = StandIn(keys: keys, answerAfter: nil)
+    let session = Session(engine: engine, deviceName: "iPhone", days: days, doneShownFor: .zero)
+    try await signIn(session)
+    engine.restore = RestoreView(phase: .restoring, done: 2, total: 5, gaps: 0)
+    await session.refresh()
+    #expect(session.home.state.restored == ScreenModels.Progress(done: 2, total: 5) && !session.home.state.hasGaps)
+    engine.restore = RestoreView(phase: .done, done: 0, total: 0, gaps: 0)
+    await session.refresh()
+    #expect(session.home.state.restored == ScreenModels.Progress(done: 5, total: 5), "all of it, for a moment")
+    try await until("the card goes") { session.home.state.restored == nil }
+
+    engine.restore = RestoreView(phase: .done, done: 0, total: 0, gaps: 2)
+    await session.refresh()
+    #expect(session.home.state.hasGaps && session.home.state.restored == nil)
+    session.home.send(.closeHistory)
+    #expect(!session.home.state.hasGaps)
+    await session.refresh()
+    #expect(!session.home.state.hasGaps, "said once")
+
+    engine.restore = RestoreView(phase: .none, done: 0, total: 0, gaps: 0)
+    await session.refresh()
+    #expect(session.home.state.restored == nil && !session.home.state.hasGaps)
+  }
+
+  /// A DM's time says "Yesterday" once the day has turned, without a change from the engine.
+  @Test func theDMListIsReadAgainWhenTheDayTurns() async throws {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = try #require(TimeZone(identifier: "UTC"))
+    let clock = Clock(Date(timeIntervalSince1970: 1_798_502_340)) // Monday 28 December 2026, 23:59 UTC
+    let days = Days(today: "Today", yesterday: "Yesterday", calendar: calendar, now: { clock.now })
+    #expect(days.untilTomorrow == .seconds(60))
+    let keys = KeysInMemory(), engine = StandIn(keys: keys, answerAfter: nil, now: { clock.now })
+    let session = Session(engine: engine, deviceName: "iPhone", days: days)
+    try await signIn(session)
+    engine.lastDay = .today
+    await session.refresh()
+    func time() -> String? { if case .ready(let rows) = session.messages.state.rows { rows.first?.time } else { nil } }
+    #expect(time() != "Yesterday")
+    clock.now += 120
+    engine.lastDay = .yesterday
+    await session.dayTurned()
+    #expect(time() == "Yesterday")
   }
 
   /// Words the engine refuses come back to the field, also when the engine kept none of them.
@@ -182,6 +232,17 @@ import Testing
 }
 
 private struct Missing: Error {}
+
+/// A time that the test moves.
+private final class Clock: @unchecked Sendable {
+  private let lock = NSLock()
+  private var value: Date
+  init(_ value: Date) { self.value = value }
+  var now: Date {
+    get { lock.withLock { value } }
+    set { lock.withLock { value = newValue } }
+  }
+}
 
 /// Goes on once, for whichever comes first: a change, or the end.
 private final class Once: @unchecked Sendable {

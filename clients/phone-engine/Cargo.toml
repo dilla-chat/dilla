@@ -50,6 +50,13 @@ codegen-units = 1
 inherits = "release"
 opt-level = "s"
 
+# The iPhone's library (build-ios.sh): the static library alone, with whole-program LTO. Built with `cargo rustc --crate-type
+# staticlib`, since LTO does not apply where the crate types include lib or cdylib. Panics stay unwinding, so a panic remains an
+# error the app can show. The Swift glue still comes from a `phone` build.
+[profile.phone-lto]
+inherits = "phone"
+lto = "fat"
+
 # The root Cargo.toml's patches, for the crates this workspace reaches; the reasons are there.
 [patch.crates-io]
 libsqlite3-sys = { path = "../../core/vendor/libsqlite3-sys" }

@@ -5,7 +5,7 @@
 #                                                             aarch64-apple-ios-sim (the simulator), as built: the app's
 #                                                             release build strips what it links
 #   $PHONE_ENGINE_OUT/PhoneEngine/Sources/PhoneEngine/        the Swift glue, generated from the library
-# Release code built for size (the profile `phone` of Cargo.toml), iOS 18.
+# Release code built for size with LTO (the profile `phone-lto` of Cargo.toml), iOS 18.
 # Usage: build-ios.sh [device|simulator]...    (no argument: both)
 # The xcframework holds the slices of this run only: the glue checks nothing at load (uniffi.toml), so a slice of older
 # code behind newer glue would go unseen.
@@ -35,14 +35,21 @@ slices=$out/slices
 rm -rf -- "$slices"
 for target in "${targets[@]}"; do
   # The cc crate (SQLite, aws-lc) takes the deployment target from here; the generator below is built for the Mac apart.
-  IPHONEOS_DEPLOYMENT_TARGET=18.0 nice -n 19 cargo build --manifest-path "$here/Cargo.toml" --locked --profile phone \
-    --lib --target "$target"
-  built=$CARGO_TARGET_DIR/$target/phone/libphone_engine.a
+  # The static library alone, with the profile phone-lto: where the crate types include lib or cdylib (Cargo.toml), LTO
+  # does not apply, and the app linked one object per crate with every Rust symbol exported.
+  IPHONEOS_DEPLOYMENT_TARGET=18.0 nice -n 19 cargo rustc --manifest-path "$here/Cargo.toml" --locked --profile phone-lto \
+    --lib --target "$target" --crate-type staticlib
   mkdir -p "$slices/$target"
   # As built, not stripped: strip rewrites the archive's objects, and the app's link then fails on aws-lc's assembly ("address
   # not in any section"). The app's own release build strips the linked binary.
-  cp "$built" "$slices/$target/libphone_engine.a"
+  cp "$CARGO_TARGET_DIR/$target/phone-lto/libphone_engine.a" "$slices/$target/libphone_engine.a"
 done
+
+# The glue is generated from a library built without LTO (profile phone, all crate types), whose UniFFI metadata stands as
+# written; it is the same for every target, so the first one's is read.
+IPHONEOS_DEPLOYMENT_TARGET=18.0 nice -n 19 cargo build --manifest-path "$here/Cargo.toml" --locked --profile phone \
+  --lib --target "${targets[0]}"
+built=$CARGO_TARGET_DIR/${targets[0]}/phone/libphone_engine.a
 
 # The glue comes from the library's own metadata (the unstripped one), the same for every target. The generator runs on this computer.
 nice -n 19 cargo build --manifest-path "$here/Cargo.toml" --locked --release -p phone-engine-bindgen
