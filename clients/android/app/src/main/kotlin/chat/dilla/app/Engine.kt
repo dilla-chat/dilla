@@ -2,7 +2,7 @@ package chat.dilla.app
 
 /**
  * The engine as clients/phone-engine/SURFACE.md (frozen 30 December 2026) has it, call for call and record for record. The generated binding
- * (`chat.dilla.engine`, T3) is adapted to these interfaces in one file, so that the view-models and their tests do not need the library.
+ * (`chat.dilla.engine`) is adapted to these interfaces in Adapter.kt, so that the view-models and their tests do not need the library.
  * Everything here is synchronous and may block: it is called on a background thread only. Errors are [EngineException], with the code only.
  */
 
@@ -28,7 +28,8 @@ interface SignInFlow {
     fun code(code: String)
     fun addDevice(recoveryKey: String): Enrolled
     fun addDeviceWithBackupCode(backupCode: String, recoveryKey: String): Enrolled
-    fun close()
+    /** Ends the flow; nothing of it is kept but the instance in the list. */
+    fun end()
 }
 
 /** One running account. Dead after [stop]. */
@@ -80,7 +81,7 @@ data class DmsView(val loaded: Boolean, val rows: List<DmRowView>)
 data class DmRowView(val id: String, val isGroup: Boolean, val title: String, val people: List<PersonView>, val last: LastLine?, val badge: Badge) {
     override fun toString() = "DmRowView(id=$id, $isGroup, ${title.length}, $people, $last, $badge)"
 }
-enum class LineKind { Text, Picture, File, Other, Deleted, CannotRead }
+enum class LineKind { Text, Picture, File, Other, Deleted, CannotRead, Blocked }
 data class LastLine(val authorIsMe: Boolean, val author: String, val text: String, val atMs: Long, val kind: LineKind) {
     override fun toString() = "LastLine($authorIsMe, ${author.length}, ${text.length}, $kind)"
 }
@@ -96,24 +97,30 @@ data class ConversationView(
 sealed interface RowView {
     data class Day(val key: String, val dayStartMs: Long) : RowView
     data class Message(val message: MessageView) : RowView
+    /** Earlier messages that were not shared with this device, or ([unchecked]) that could not be checked yet: one line, no message. */
+    data class HistoryGap(val key: String, val unchecked: Boolean) : RowView
+}
+/** Where a message came from: live, this account's archive, or history another member shared ([by], where it is known). */
+sealed interface Origin {
+    data object Live : Origin
+    data object Archive : Origin
+    data class Shared(val by: PersonView?) : Origin
 }
 enum class MessageState { Sent, Sending, Failed, CannotRead, Deleted }
 data class MessageView(
     val key: String, val id: String?, val seq: Long?, val author: PersonView?, val own: Boolean, val fromThisPhone: Boolean, val atMs: Long, val text: String,
     val state: MessageState, val failure: String?, val edited: Boolean, val startsGroup: Boolean, val reply: ReplyView?, val reactions: List<ReactionView>,
-    val mentionsMe: Boolean, val hasFiles: Boolean,
+    val mentionsMe: Boolean, val hasFiles: Boolean, val origin: Origin = Origin.Live,
+    /** Removed, and this device could not check who removed it. */
+    val removalUnchecked: Boolean = false,
+    /** From somebody this person blocked: one line until it is shown. */
+    val blocked: Boolean = false,
 ) {
-    override fun toString() = "MessageView(key=$key, $author, $own, ${text.length}, $state, $failure, $edited, $startsGroup, $reply, $reactions)"
+    override fun toString() = "MessageView(key=$key, $author, $own, ${text.length}, $state, $failure, $edited, $startsGroup, $reply, $reactions, $origin, $removalUnchecked, $blocked)"
 }
 enum class ReplyState { There, Deleted, Missing }
-data class ReplyView(val id: String, val state: ReplyState, val author: PersonView?, val excerpt: String) { override fun toString() = "ReplyView(id=$id, $state, $author, ${excerpt.length})" }
-data class ReactionView(val emoji: String, val count: Int, val mine: Boolean)
-
-/** No engine library yet (T3): no instance, and a sign-in that reaches nothing. */
-object EmptyEngine : Engine, EngineLibrary {
-    override fun setRoots(roots: List<ByteArray>) = Unit
-    override fun canonicalAddress(text: String, allowLoopback: Boolean): String = throw EngineException("E_ADDRESS")
-    override fun instances() = emptyList<InstanceRowView>()
-    override fun signIn(address: String): SignInFlow = throw EngineException("E_NETWORK")
-    override fun start(instanceId: String): PhoneClient = throw EngineException("E_NO_INSTANCE")
+/** [blocked]: a quote of somebody this person blocked, of whose words nothing shows. */
+data class ReplyView(val id: String, val state: ReplyState, val author: PersonView?, val excerpt: String, val blocked: Boolean = false) {
+    override fun toString() = "ReplyView(id=$id, $state, $author, ${excerpt.length}, $blocked)"
 }
+data class ReactionView(val emoji: String, val count: Int, val mine: Boolean)

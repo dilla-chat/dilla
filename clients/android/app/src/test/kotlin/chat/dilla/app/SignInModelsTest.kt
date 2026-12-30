@@ -42,6 +42,7 @@ class SignInModelsTest {
         runCurrent()
         assertEquals(listOf("signIn https://chat.example.org"), engine.calls)
         assertEquals(Page.SignIn(flow, address), nav.top)
+        assertEquals(listOf("chat.example.org", "127.0.0.1:18443", "chat.example.org"), listOf("https://chat.example.org/", "http://127.0.0.1:18443", "chat.example.org").map(::shownHost))
     }
 
     @Test fun startConnectsToTheAddressOrSaysItCouldNot() = runTest {
@@ -51,7 +52,7 @@ class SignInModelsTest {
         assertTrue(start.state.value.checking)
         runCurrent()
         assertFalse(start.state.value.checking)
-        assertEquals("signIn chat.example.org", engine.calls.single())
+        assertEquals("a host alone is asked for over HTTPS", "signIn https://chat.example.org", engine.calls.single())
         assertTrue(nav.top is Page.SignIn)
         nav.back()
         engine.signInFails = "E_ADDRESS"
@@ -59,6 +60,11 @@ class SignInModelsTest {
         runCurrent()
         assertEquals(StartProblem.CouldNotConnect, start.state.value.problem)
         assertEquals(Page.Start, nav.top)
+        engine.signInFails = null
+        start.send(StartAction.EditAddress("http://127.0.0.1:18443"))
+        start.send(StartAction.Connect)
+        runCurrent()
+        assertEquals("a whole address goes as it is", "signIn http://127.0.0.1:18443", engine.calls.last())
     }
 
     @Test fun signInGoesOnByWhatIsOwedAndKeepsNoPassword() = runTest {
@@ -103,7 +109,7 @@ class SignInModelsTest {
         nav.go(Page.SignIn(flow, address))
         SignInModel(flow, address, nav, backgroundScope, io()).send(SignInAction.Back)
         runCurrent()
-        assertEquals(listOf("close"), flow.got)
+        assertEquals(listOf("end"), flow.got)
         assertEquals(Page.Start, nav.top)
     }
 
@@ -174,7 +180,7 @@ class SignInModelsTest {
         assertEquals(listOf(Page.Home), nav.stack.value)
         assertEquals(engine.instance, memory.instance)
         waitFor { runCatching { session.client() }.isSuccess }
-        assertEquals(listOf("add ABCD EFGH", "close"), flow.got)
+        assertEquals(listOf("add ABCD EFGH", "end"), flow.got)
     }
 
     @Test fun theKeysRefusalsAreSaid() = runTest {
@@ -215,7 +221,7 @@ class SignInModelsTest {
         runCurrent()
         assertEquals(listOf(Page.Home), nav.stack.value)
         assertEquals(engine.instance, memory.instance)
-        assertEquals(listOf("add ABCD", "close"), flow.got)
+        assertEquals(listOf("add ABCD", "end"), flow.got)
     }
 
     @Test fun aLostAnswerThatArrivedLeadsHomeAtOnce() = runTest {

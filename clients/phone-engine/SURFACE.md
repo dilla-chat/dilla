@@ -212,3 +212,5 @@ ReactionView { emoji: String, count: Int, mine: Boolean }
   waits for it; it is capped at 60 s and throws `E_STOPPED` after `stop`. `Engine.start` has the 30 s limit too. Every code is `E_*`.
 - 30 December: `ReplyView.blocked`. A quote of somebody this person blocked carries no excerpt, and reads "Blocked message" (the
   desktop gets the same rule in alpha.53).
+- 30 December, the screens: **nothing marked blocked shows its author's name**: a blocked message's row ("Blocked message — show", as
+  the desktop), a blocked quote, and a blocked last line in the DM list. The name stays in the records for the "show" press.

@@ -1,6 +1,7 @@
 package chat.dilla.app
 
 import android.app.Application
+import android.content.pm.ApplicationInfo
 import android.content.Context
 import android.os.Bundle
 import android.text.format.DateFormat
@@ -51,9 +52,12 @@ import chat.dilla.screens.R as ScreensR
 /** What lives as long as the process: the engine, its keys and the pages. The engine's folder and the keys are in noBackupFilesDir. */
 class DillaApp : Application() {
     val keys: KeyStore by lazy { SealedKeys(noBackupFilesDir.resolve("keys"), KeystoreSealer()) }
-    /** The engine's module comes with T3; until then nothing is there to sign in to. The roots go first, before any sign-in or start. */
-    private val library: EngineLibrary by lazy { EmptyEngine.also { it.setRoots(systemRoots()) } }
-    val engine: Engine by lazy { library.let { EmptyEngine } }
+    /** The roots go first, before the engine opens and before any sign-in or start. */
+    private val library: EngineLibrary by lazy { EngineCalls.also { it.setRoots(systemRoots()) } }
+    /** Over noBackupFilesDir/dilla. The loopback only where the app can be debugged: the walk's test host is there. */
+    val engine: Engine by lazy {
+        library.let { openEngine(noBackupFilesDir.resolve("dilla").path, keys, allowLoopback = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) }
+    }
     val session: Session by lazy { Session(engine, library, ::systemRoots, Preferences(this)) }
     val nav: Navigator by lazy { Navigator(if (session.instance != null) Page.Home else Page.Start) }
     val texts: Texts by lazy { PhoneTexts(this) }

@@ -22,6 +22,7 @@ import chat.dilla.model.Mark
 import chat.dilla.model.MessageBody
 import chat.dilla.model.MessageMark
 import chat.dilla.model.ReplyLine
+import chat.dilla.model.Span
 import chat.dilla.model.Written
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -153,6 +154,8 @@ class ListModelsTest {
             DmRowView("d2", false, "Cleo", listOf(person("p2", "Cleo")), LastLine(false, "Cleo", "", 6, LineKind.Picture), Badge(2, 0)),
             DmRowView("d3", true, "Ben, Cleo", listOf(person("p1", "Ben"), person("p2", "Cleo")), LastLine(false, "Cleo", "hi", 7, LineKind.Text), Badge(0, 0)),
             DmRowView("d4", false, "Dan", listOf(person("p3", "Dan")), null, Badge(0, 0)),
+            DmRowView("d5", false, "Eve", listOf(person("p4", "Eve")), LastLine(false, "Eve", "", 8, LineKind.Blocked), Badge(0, 0)),
+            DmRowView("d6", true, "Eve, Ben", listOf(person("p4", "Eve")), LastLine(false, "Eve", "", 9, LineKind.Blocked), Badge(0, 0)),
         ))
         val dms = DmsModel(engine, session, FakeTexts, nav, backgroundScope, io())
         runCurrent()
@@ -161,6 +164,8 @@ class ListModelsTest {
         assertEquals(DmPreview.FromThem(Excerpt.Holds(Enclosed.Picture)), rows[1].preview)
         assertEquals("Cleo", (rows[2].preview as DmPreview.FromMember).name)
         assertEquals(DmPreview.NoMessages, rows[3].preview)
+        assertEquals("of a blocked person nothing is shown", DmPreview.FromThem(Excerpt.Blocked), rows[4].preview)
+        assertEquals("not even the name, in a group", DmPreview.FromThem(Excerpt.Blocked), rows[5].preview)
         assertEquals(Mark.New(2), rows[1].mark)
         assertEquals("t5", rows[0].time)
         assertEquals("BO", rows[0].people.single().initials)
@@ -205,6 +210,44 @@ class ListModelsTest {
         assertEquals("close c1", client.calls.last())
     }
 
+    @Test fun whereMessagesCameFromIsShown() = runTest {
+        val ben = person("p1", "Ben")
+        fun from(key: String, origin: Origin) = RowView.Message(message(key).copy(origin = origin))
+        client.conversations["c1"] = ConversationView(
+            "c1", false, "general", "s1", "Dilla", emptyList(), GroupState.Ready, false,
+            listOf(RowView.HistoryGap("g1", unchecked = false), from("m1", Origin.Shared(ben)), from("m2", Origin.Shared(ben)), RowView.HistoryGap("g2", unchecked = true),
+                from("m3", Origin.Archive), from("m4", Origin.Live)),
+            null,
+        )
+        val model = ConversationModel(engine, session, "c1", FakeTexts, nav, backgroundScope, io())
+        runCurrent()
+        val kinds = (model.state.value.content as Content.Rows).rows.map { row ->
+            when (row) {
+                is ConversationRow.Gap -> "gap ${row.why}"
+                is ConversationRow.SharedBy -> "shared by ${row.name}"
+                is ConversationRow.Message -> row.message.id + row.message.marks.joinToString("") { " $it" }
+                else -> "other"
+            }
+        }
+        assertEquals(listOf("gap NotShared", "shared by Ben", "m1 SharedBy(3)", "m2 SharedBy(3)", "gap Unchecked", "m3 FromArchive", "m4"), kinds)
+    }
+
+    @Test fun aBlockedPersonsMessageShowsNothingOfItsText() = runTest {
+        client.conversations["c1"] = ConversationView("c1", false, "general", "s1", "Dilla", emptyList(), GroupState.Ready, false,
+            listOf(
+                RowView.Message(message("m1").copy(blocked = true)), RowView.Message(message("m2", state = MessageState.Deleted).copy(removalUnchecked = true)),
+                RowView.Message(message("m3", reply = ReplyView("m1", ReplyState.There, person("p1", "Ben"), "", blocked = true))),
+            ), null)
+        val model = ConversationModel(engine, session, "c1", FakeTexts, nav, backgroundScope, io())
+        runCurrent()
+        val rows = (model.state.value.content as Content.Rows).rows.filterIsInstance<ConversationRow.Message>().map { it.message }
+        assertEquals(MessageBody.Blocked(shown = null), rows[0].body)
+        assertEquals(MessageBody.Deleted(isChecked = false), rows[1].body)
+        assertTrue("nothing of a blocked person's words can be copied", rows[0].actions.isEmpty())
+        assertEquals("a blocked row carries no name", "", rows[0].author.name)
+        assertEquals("nor a quote of a blocked person", ReplyLine.To("", Excerpt.Blocked), rows[2].replyTo)
+    }
+
     @Test fun whatIsRefusedComesBackToTheField() = runTest {
         client.conversations["d1"] = ConversationView("d1", true, "Ben", null, null, listOf(person("p1", "Ben")), GroupState.Ready, false, emptyList(), null)
         val model = ConversationModel(engine, session, "d1", FakeTexts, nav, backgroundScope, io())
@@ -244,5 +287,23 @@ class ListModelsTest {
         model.send(ConversationAction.AtNewest(false))
         runCurrent()
         assertEquals(listOf("open c1", "loadEarlier c1", "loadEarlier c1", "markRead c1"), client.calls)
+    }
+
+    @Test fun aMessagesSpoilerStaysHidden() = runTest {
+        client.conversations["c1"] = ConversationView("c1", false, "general", "s1", "Dilla", emptyList(), GroupState.Ready, false,
+            listOf(RowView.Message(message("m1").copy(text = "it was ||the butler||"))), null)
+        val model = ConversationModel(engine, session, "c1", FakeTexts, nav, backgroundScope, io())
+        runCurrent()
+        val body = (model.state.value.content as Content.Rows).rows.filterIsInstance<ConversationRow.Message>().single().message.body
+        assertEquals(MessageBody.Text(listOf(Span.Plain("it was "), Span.Spoiler("the butler"))), body)
+    }
+
+    @Test fun spoilersAreHiddenAsTheDesktopMarksThem() {
+        assertEquals(listOf(Span.Plain("a "), Span.Spoiler("secret"), Span.Plain(" b")), spansOf("a ||secret|| b"))
+        assertEquals(listOf(Span.Spoiler("x"), Span.Spoiler("y")), spansOf("||x||||y||"))
+        assertEquals("empty, or across a line, or escaped: no spoiler", listOf(Span.Plain("||||")), spansOf("||||"))
+        assertEquals(listOf(Span.Plain("||a\nb||")), spansOf("||a\nb||"))
+        assertEquals(listOf(Span.Plain("\\||not||")), spansOf("\\||not||"))
+        assertEquals(listOf(Span.Plain("")), spansOf(""))
     }
 }
