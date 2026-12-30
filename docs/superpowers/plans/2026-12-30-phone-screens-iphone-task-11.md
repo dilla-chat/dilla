@@ -152,7 +152,7 @@ By the names in `dilla-client` on main.
 
 ### Rules
 - **The small picture is a watched share**: it draws only through `SharePicture` and holds the cover (part c). It is the app's own, inside the app: no picture-in-picture of the system.
-- **A share is watched only while its picture is drawn.** On a page without the small picture (a channel, a conversation, settings) it leaves the watched set the engine counts, and it comes back as the person returns to Home or the room. `WatchCover(watched = …)` tells the set of drawn frames as it changes; from the stage to the small picture the same share is never let go in between.
+- **A share is watched only while its picture is drawn.** On a page without the small picture (a channel, a conversation, settings) it leaves the watched set the engine counts, and it comes back as the person returns to Home or the room. `WatchCover(watched = …)` tells the set of drawn frames as it changes; from the stage to the small picture the same share is never let go in between. **In the background nothing is watched:** at ON_STOP (in a pocket, behind another app) the set is told empty, so nothing streams, and at ON_START the drawn set is told again. The cover stays on across that, as that is when the system takes its picture. iPhone: the same at did-enter-background and will-enter-foreground.
 - The walks: 5 keeps the call while the person goes from the room to Home, to a channel and back by the bar; Leave ends it. 7 keeps the share through the turn of the phone, and going small keeps watching.
 
 ### What the view-model owes these screens

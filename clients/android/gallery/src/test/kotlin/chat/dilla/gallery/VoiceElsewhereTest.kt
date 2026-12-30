@@ -154,6 +154,25 @@ class VoiceElsewhereTest : OnPhone(voice) {
         }
     }
 
+    /** In the background nothing is watched, and nothing streams in a pocket; the cover stays, as the system takes its picture then. Opened again, it is watched again. */
+    @Test fun nothingIsWatchedInTheBackground() {
+        val sets = mutableListOf<Set<chat.dilla.model.ShareFrame>>()
+        val covers = mutableListOf<Boolean>()
+        show({
+            androidx.compose.runtime.CompositionLocalProvider(chat.dilla.design.LocalWatchCover provides androidx.compose.runtime.remember { chat.dilla.design.WatchCover(watched = { sets += it }, cover = { covers += it }) }) { HomeScreen(homeWithSmall) {} }
+        }) {
+            assertEquals(listOf(setOf(samsScreen.picture)), sets)
+            leave(isBack = false)
+            compose.waitForIdle()
+            assertEquals("stopped", setOf<chat.dilla.model.ShareFrame>(), sets.last())
+            assertEquals("the cover stays", listOf(true), covers)
+            comeBack()
+            compose.waitForIdle()
+            assertEquals("started again", setOf(samsScreen.picture), sets.last())
+            assertEquals(listOf(true), covers)
+        }
+    }
+
     private companion object {
         const val RETURN = "Voice connected in Lounge. Return to the call"
         const val PILL = "Lounge, call. Leave is in the call."

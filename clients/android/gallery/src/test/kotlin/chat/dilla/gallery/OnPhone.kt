@@ -99,6 +99,8 @@ abstract class OnPhone(private val family: Built) {
 
     /** The app is left, or the screen locked, and then opened again. */
     protected fun leave(isBack: Boolean = true) { launched.moveToState(Lifecycle.State.CREATED); if (isBack) launched.moveToState(Lifecycle.State.RESUMED) }
+    /** Opened again after [leave] without coming back. */
+    protected fun comeBack() = launched.moveToState(Lifecycle.State.RESUMED)
     /** The phone is turned: the page goes, and the app is not left. */
     protected fun turn() { launched.recreate() }
     private lateinit var launched: ActivityScenario<ComponentActivity>

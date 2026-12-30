@@ -8,6 +8,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import chat.dilla.model.ShareFrame
 
 /**
@@ -16,23 +19,31 @@ import chat.dilla.model.ShareFrame
  *
  * [watched]: the shares whose picture is drawn now, told as that changes. A share is watched only while its picture is drawn: on a page without it, it leaves
  * the set the engine counts, and it comes back as the person returns. From the stage to the small picture the one goes as the other comes: what goes is let go
- * only once nothing has come back.
+ * only once nothing has come back. In the background nothing is watched, and nothing streams in a pocket; the cover stays on, as that is when the system takes
+ * its picture. Opened again, what is drawn is watched again.
  */
 class WatchCover(private val watched: (Set<ShareFrame>) -> Unit = {}, private val cover: (Boolean) -> Unit) {
     private val drawn = mutableMapOf<ShareFrame, Int>()
     private var told = emptySet<ShareFrame>()
     private var isOn = false
+    private var isAway = false
     private val main = Handler(Looper.getMainLooper())
     private val lift = Runnable { tell() }
     private fun tell() {
-        val now = drawn.keys.toSet()
+        val now = if (isAway) emptySet() else drawn.keys.toSet()
         if (now != told) { told = now; watched(now) }
-        if (now.isEmpty() && isOn) { isOn = false; cover(false) }
+        if (drawn.isEmpty() && isOn) { isOn = false; cover(false) }
+    }
+    /** The app is in the background ([away]), or in sight again. */
+    internal fun away(away: Boolean) {
+        if (away == isAway) return
+        isAway = away
+        tell()
     }
     internal fun enter(frame: ShareFrame) {
         drawn[frame] = (drawn[frame] ?: 0) + 1
         if (!isOn) { isOn = true; cover(true) }
-        if (frame !in told) { told = told + frame; watched(told) }
+        if (!isAway && frame !in told) { told = told + frame; watched(told) }
     }
     internal fun leave(frame: ShareFrame) {
         val left = (drawn[frame] ?: 1) - 1
@@ -57,9 +68,15 @@ fun SharePicture(frame: ShareFrame, modifier: Modifier = Modifier, whole: Boolea
 @Composable
 private fun WatchedShare(frame: ShareFrame) {
     val cover = LocalWatchCover.current
-    DisposableEffect(cover, frame) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(cover, frame, lifecycle) {
         cover.enter(frame)
-        onDispose { cover.leave(frame) }
+        // Stopped is in a pocket or behind another app: nothing streams there. Started is in sight again.
+        val seen = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) cover.away(true) else if (event == Lifecycle.Event.ON_START) cover.away(false)
+        }
+        lifecycle.addObserver(seen)
+        onDispose { lifecycle.removeObserver(seen); cover.leave(frame) }
     }
 }
 
