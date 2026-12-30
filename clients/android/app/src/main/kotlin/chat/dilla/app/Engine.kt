@@ -28,6 +28,12 @@ interface SignInFlow {
     fun code(code: String)
     fun addDevice(recoveryKey: String): Enrolled
     fun addDeviceWithBackupCode(backupCode: String, recoveryKey: String): Enrolled
+    /** The instance's own page for a passkey, which the app opens in a Custom Tab over Sign In. */
+    fun passkeyPage(): String
+    /** Blocks until the page has a passkey (at most two minutes), then signs in with it. */
+    fun passkeyResult(): Owed
+    /** Ends the passkey's wait at once: its passkeyResult answers E_PASSKEY_CANCELLED. */
+    fun cancelPasskey()
     /** Ends the flow; nothing of it is kept but the instance in the list. */
     fun end()
 }

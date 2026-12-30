@@ -33,6 +33,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
@@ -101,7 +102,11 @@ private fun englishResources(): Resources {
 /** How high the fonts are of themselves, in parts of their size. */
 private const val MONO_HEIGHT = 1.32f
 private const val SERIF_HEIGHT = 1.36f
+/** Roboto's own height, of its size: what the phone's face draws for a line without any room added. */
+private const val SYSTEM_HEIGHT = 1.17f
 private val HIGHER_THAN_ITS_FONT = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None)
+private fun fontHeight(family: TypeFamily) = when (family) { TypeFamily.SerifItalic -> SERIF_HEIGHT; TypeFamily.System -> SYSTEM_HEIGHT; TypeFamily.Mono -> MONO_HEIGHT }
+
 /** Without this, Compose gives the first and the last line the height of the font, and only those between them their own. */
 private val LOWER_THAN_ITS_FONT = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.Both, LineHeightStyle.Mode.Tight)
 
@@ -118,12 +123,13 @@ fun TypeToken.style(color: Color = Color.Unspecified, align: TextAlign = TextAli
             // In em: Compose turns a line in sp into pixels by the ratio of two sp values, which Android's own curve for large text bends.
             lineHeight = (scaled.line / scaled.size).em,
             // As the design's browser draws it: the text in the middle of its line, the first and the last included.
-            lineHeightStyle = if (scaled.line < scaled.size * (if (serif) SERIF_HEIGHT else MONO_HEIGHT)) LOWER_THAN_ITS_FONT else HIGHER_THAN_ITS_FONT,
+            lineHeightStyle = if (scaled.line < scaled.size * fontHeight(family)) LOWER_THAN_ITS_FONT else HIGHER_THAN_ITS_FONT,
             // The words are English, but what people write runs as its first letter does.
             textDirection = TextDirection.Content,
             letterSpacing = tracking.em,
             fontWeight = FontWeight(weight),
-            fontFamily = if (serif) Fonts.serifItalic else Fonts.mono,
+            // People's words in the phone's own face (round 5), Dilla's in JetBrains Mono.
+            fontFamily = when (family) { TypeFamily.SerifItalic -> Fonts.serifItalic; TypeFamily.System -> FontFamily.Default; TypeFamily.Mono -> Fonts.mono },
             fontStyle = if (serif) FontStyle.Italic else FontStyle.Normal,
             textAlign = align,
         )

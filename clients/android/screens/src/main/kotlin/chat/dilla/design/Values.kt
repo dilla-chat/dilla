@@ -5,7 +5,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
-enum class TypeFamily { Mono, SerifItalic }
+/** System: Roboto, the phone's own face, for what people write. */
+enum class TypeFamily { Mono, SerifItalic, System }
+
+/** A style's size and line at the smallest text size (0.85) and at the large one (1.3), where the design draws them. */
+data class TypeSteps(val smallestSize: Float, val smallestLine: Float, val largeSize: Float, val largeLine: Float)
 
 /** A text style: sizes and lines in sp at the normal text size, tracking in em. */
 data class TypeToken(
@@ -17,6 +21,7 @@ data class TypeToken(
     val largestLine: Float,
     val family: TypeFamily,
     val capitals: Boolean,
+    val steps: TypeSteps? = null,
 )
 
 data class MotionToken(val ms: Int, val reducedMs: Int)
@@ -833,6 +838,174 @@ object Sizes {
     val leaveSoftEdgeOpacity: Int = 50
     /** Read from K-4-sheets. On a lower one a small sheet may be as high as a full one, so that its last answers are in sight. */
     val lowPhone: Dp = 700.dp
+    /** Read from R5-V-spacing. The side padding of a conversation and of the DM list. */
+    val listSide: Dp = 16.dp
+    /** Read from R5-V-spacing. The avatar in a conversation’s rail: round, its top the top of the name’s line. Not on your own messages. */
+    val railAvatar: Dp = 32.dp
+    /** Read from R5-V-spacing. rail-avatar at the smallest text (iPhone xSmall, Android 0.85). */
+    val railAvatarSmallest: Dp = 28.dp
+    /** Read from R5-V-spacing. rail-avatar at the large text (iPhone xxxLarge, Android 1.3). Between the three a phone goes in a straight line with its text size. */
+    val railAvatarLarge: Dp = 40.dp
+    /** Read from R5-V-spacing. From the rail’s avatar to the text: the body hangs rail-indent from the list’s edge. */
+    val railGap: Dp = 10.dp
+    /** Read from R5-V-spacing. rail-gap at the smallest text (iPhone xSmall, Android 0.85). */
+    val railGapSmallest: Dp = 8.dp
+    /** Read from R5-V-spacing. rail-gap at the large text (iPhone xxxLarge, Android 1.3). Between the three a phone goes in a straight line with its text size. */
+    val railGapLarge: Dp = 12.dp
+    /** Read from R5-V-spacing. Where the name and the body begin, from the list’s edge (list-side + rail-avatar + rail-gap). */
+    val railIndent: Dp = 58.dp
+    /** Read from R5-V-spacing. rail-indent at the smallest text (iPhone xSmall, Android 0.85). */
+    val railIndentSmallest: Dp = 52.dp
+    /** Read from R5-V-spacing. rail-indent at the large text (iPhone xxxLarge, Android 1.3). Between the three a phone goes in a straight line with its text size. */
+    val railIndentLarge: Dp = 68.dp
+    /** Read from R5-V-spacing. From the name to the time, on one baseline. */
+    val messageNameTime: Dp = 8.dp
+    /** Read from R5-V-spacing. message-name-time at the smallest text (iPhone xSmall, Android 0.85). */
+    val messageNameTimeSmallest: Dp = 8.dp
+    /** Read from R5-V-spacing. message-name-time at the large text (iPhone xxxLarge, Android 1.3). Between the three a phone goes in a straight line with its text size. */
+    val messageNameTimeLarge: Dp = 10.dp
+    /** Read from R5-V-spacing. From the name’s line to the first line of the body. A reply quote stands under the name, before the body. */
+    val messageNameBody: Dp = 2.dp
+    /** Read from R5-V-spacing. message-name-body at the smallest text (iPhone xSmall, Android 0.85). */
+    val messageNameBodySmallest: Dp = 1.dp
+    /** Read from R5-V-spacing. message-name-body at the large text (iPhone xxxLarge, Android 1.3). Between the three a phone goes in a straight line with its text size. */
+    val messageNameBodyLarge: Dp = 3.dp
+    /** Read from R5-V-spacing. Between two messages of one group, which have no name and no avatar: a quarter of the body’s line. */
+    val messageWithinGroup: Dp = 6.dp
+    /** Read from R5-V-spacing. message-within-group at the smallest text (iPhone xSmall, Android 0.85). */
+    val messageWithinGroupSmallest: Dp = 4.dp
+    /** Read from R5-V-spacing. message-within-group at the large text (iPhone xxxLarge, Android 1.3). Between the three a phone goes in a straight line with its text size. */
+    val messageWithinGroupLarge: Dp = 8.dp
+    /** Read from R5-V-spacing. Above every group, every day line and “NEW MESSAGES”: one line of the body, measured from the box of the last line of text to the box of the next. A group: the engine’s startsGroup (the desktop’s rule; the board says the same person, under 5 minutes, nothing between, a reply starts one). */
+    val messageBetweenGroups: Dp = 22.dp
+    /** Read from R5-V-spacing. message-between-groups at the smallest text (iPhone xSmall, Android 0.85). */
+    val messageBetweenGroupsSmallest: Dp = 18.dp
+    /** Read from R5-V-spacing. message-between-groups at the large text (iPhone xxxLarge, Android 1.3). Between the three a phone goes in a straight line with its text size. */
+    val messageBetweenGroupsLarge: Dp = 30.dp
+    /** Read from R5-V-spacing. From the header’s line to the first day line or group: the list’s top inset, which scrolls away with the messages. */
+    val messageListTop: Dp = 22.dp
+    /** Read from R5-V-spacing. message-list-top at the smallest text (iPhone xSmall, Android 0.85). */
+    val messageListTopSmallest: Dp = 18.dp
+    /** Read from R5-V-spacing. message-list-top at the large text (iPhone xxxLarge, Android 1.3). Between the three a phone goes in a straight line with its text size. */
+    val messageListTopLarge: Dp = 30.dp
+    /** Read from R5-V-spacing. Under the last message, above the field. */
+    val messageListBottom: Dp = 10.dp
+    /** Read from R5-V-spacing. Above a reply quote. */
+    val quoteAbove: Dp = 3.dp
+    /** Read from R5-V-spacing. quote-above at the smallest text (iPhone xSmall, Android 0.85). */
+    val quoteAboveSmallest: Dp = 2.dp
+    /** Read from R5-V-spacing. quote-above at the large text (iPhone xxxLarge, Android 1.3). Between the three a phone goes in a straight line with its text size. */
+    val quoteAboveLarge: Dp = 4.dp
+    /** Read from R5-V-spacing. Under a reply quote. */
+    val quoteBelow: Dp = 4.dp
+    /** Read from R5-V-spacing. quote-below at the smallest text (iPhone xSmall, Android 0.85). */
+    val quoteBelowSmallest: Dp = 3.dp
+    /** Read from R5-V-spacing. quote-below at the large text (iPhone xxxLarge, Android 1.3). Between the three a phone goes in a straight line with its text size. */
+    val quoteBelowLarge: Dp = 6.dp
+    /** Read from R5-V-spacing. The bar of a reply quote, in the control edge. */
+    val quoteBar: Dp = 2.dp
+    /** Read from R5-V-spacing. From a reply quote’s bar to its text. */
+    val quoteBarGap: Dp = 8.dp
+    /** Read from R5-V-spacing. Above “Shared by {name}” (under the group, no longer after the time), and above a note. */
+    val sharedByAbove: Dp = 4.dp
+    /** Read from R5-V-spacing. shared-by-above at the smallest text (iPhone xSmall, Android 0.85). */
+    val sharedByAboveSmallest: Dp = 3.dp
+    /** Read from R5-V-spacing. shared-by-above at the large text (iPhone xxxLarge, Android 1.3). Between the three a phone goes in a straight line with its text size. */
+    val sharedByAboveLarge: Dp = 6.dp
+    /** Read from R5-V-spacing. Above reactions, a thread chip or a picture, in the body’s column. */
+    val messageExtrasAbove: Dp = 8.dp
+    /** Read from R5-V-spacing. The tint of a message that mentions you, above and under it. */
+    val mentionTintPadding: Dp = 6.dp
+    /** Read from R5-V-spacing. The bar of a message that mentions you, at the list’s edge. */
+    val mentionBar: Dp = 3.dp
+    /** Read from R5-V-spacing. The place of your own sign “›” (Type.ownSign) in the rail, centred where the avatar would stand, in the name’s line. */
+    val ownSignWidth: Dp = 32.dp
+    /** Read from R5-V-spacing. own-sign-width at the smallest text (iPhone xSmall, Android 0.85). */
+    val ownSignWidthSmallest: Dp = 28.dp
+    /** Read from R5-V-spacing. own-sign-width at the large text (iPhone xxxLarge, Android 1.3). Between the three a phone goes in a straight line with its text size. */
+    val ownSignWidthLarge: Dp = 40.dp
+    /** Read from R5-V-spacing. Its height. */
+    val ownSignHeight: Dp = 22.dp
+    /** Read from R5-V-spacing. own-sign-height at the smallest text (iPhone xSmall, Android 0.85). */
+    val ownSignHeightSmallest: Dp = 18.dp
+    /** Read from R5-V-spacing. own-sign-height at the large text (iPhone xxxLarge, Android 1.3). Between the three a phone goes in a straight line with its text size. */
+    val ownSignHeightLarge: Dp = 28.dp
+    /** Read from R5-V-spacing. Above a code block. */
+    val codeBlockAbove: Dp = 8.dp
+    /** Read from R5-V-spacing. code-block-above at the smallest text (iPhone xSmall, Android 0.85). */
+    val codeBlockAboveSmallest: Dp = 6.dp
+    /** Read from R5-V-spacing. code-block-above at the large text (iPhone xxxLarge, Android 1.3). Between the three a phone goes in a straight line with its text size. */
+    val codeBlockAboveLarge: Dp = 10.dp
+    /** Read from R5-V-spacing. Inside a code block, at the top, under its top row. */
+    val codeBlockPaddingTop: Dp = 10.dp
+    /** Read from R5-V-spacing. code-block-padding-top at the smallest text (iPhone xSmall, Android 0.85). */
+    val codeBlockPaddingTopSmallest: Dp = 8.dp
+    /** Read from R5-V-spacing. code-block-padding-top at the large text (iPhone xxxLarge, Android 1.3). Between the three a phone goes in a straight line with its text size. */
+    val codeBlockPaddingTopLarge: Dp = 12.dp
+    /** Read from R5-V-spacing. Inside a code block, at each side; the code scrolls sideways within it. */
+    val codeBlockPaddingSide: Dp = 12.dp
+    /** Read from R5-V-spacing. A code block’s corner. Its ground is surface, its border 1 in hairline-2. */
+    val codeBlockRadius: Dp = 6.dp
+    /** Read from R5-V-spacing. A code block’s top row: its language at the left (Type.codeLanguage), “copy” at the right (Type.codeCopy). Spoken first: “Code, {language}, {n} lines” (d2_code.code_language_n_lines) or “Code, {n} lines”; the button says “Copy the code”. */
+    val codeBlockHead: Dp = 36.dp
+    /** Read from R5-V-spacing. code-block-head at the smallest text (iPhone xSmall, Android 0.85). */
+    val codeBlockHeadSmallest: Dp = 32.dp
+    /** Read from R5-V-spacing. code-block-head at the large text (iPhone xxxLarge, Android 1.3). Between the three a phone goes in a straight line with its text size. */
+    val codeBlockHeadLarge: Dp = 44.dp
+    /** Read from R5-V-spacing. The touch target of “copy”. */
+    val codeCopyTarget: Dp = 44.dp
+    /** Read from R5-V-spacing. Lines do not wrap: the code block’s right edge fades over this much. */
+    val codeFade: Dp = 28.dp
+    /** Read from R5-V-spacing. Inline code, at each side. */
+    val inlineCodePadding: Dp = 4.dp
+    /** Read from R5-V-spacing. Inline code’s corner. */
+    val inlineCodeRadius: Dp = 3.dp
+    /** Read from R5-V-spacing. A link’s underline. */
+    val linkUnderline: Dp = 1.dp
+    /** Read from R5-V-spacing. Its distance under the baseline. */
+    val linkUnderlineOffset: Dp = 2.dp
+    /** Read from R5-V-spacing. The message field’s least height. Border 1; 2 with increased contrast. */
+    val messageFieldHeight: Dp = 48.dp
+    /** Read from R5-V-spacing. message-field-height at the smallest text (iPhone xSmall, Android 0.85). */
+    val messageFieldHeightSmallest: Dp = 44.dp
+    /** Read from R5-V-spacing. message-field-height at the large text (iPhone xxxLarge, Android 1.3). Between the three a phone goes in a straight line with its text size. */
+    val messageFieldHeightLarge: Dp = 56.dp
+    /** Read from R5-V-spacing. A conversation header’s least height. */
+    val conversationHeaderHeight: Dp = 52.dp
+    /** Read from R5-V-spacing. conversation-header-height at the smallest text (iPhone xSmall, Android 0.85). */
+    val conversationHeaderHeightSmallest: Dp = 48.dp
+    /** Read from R5-V-spacing. conversation-header-height at the large text (iPhone xxxLarge, Android 1.3). Between the three a phone goes in a straight line with its text size. */
+    val conversationHeaderHeightLarge: Dp = 64.dp
+    /** Read from R5-V-spacing. A row of the DM list, its least height. */
+    val dmRowHeight: Dp = 72.dp
+    /** Read from R5-V-spacing. dm-row-height at the smallest text (iPhone xSmall, Android 0.85). */
+    val dmRowHeightSmallest: Dp = 60.dp
+    /** Read from R5-V-spacing. dm-row-height at the large text (iPhone xxxLarge, Android 1.3). Between the three a phone goes in a straight line with its text size. */
+    val dmRowHeightLarge: Dp = 96.dp
+    /** Read from R5-V-spacing. Its avatar. From the avatar to the text 12. */
+    val dmRowAvatar: Dp = 44.dp
+    /** Read from R5-V-spacing. dm-row-avatar at the smallest text (iPhone xSmall, Android 0.85). */
+    val dmRowAvatarSmallest: Dp = 40.dp
+    /** Read from R5-V-spacing. dm-row-avatar at the large text (iPhone xxxLarge, Android 1.3). Between the three a phone goes in a straight line with its text size. */
+    val dmRowAvatarLarge: Dp = 52.dp
+    /** Read from R5-V-spacing. From the name’s line to the preview. */
+    val dmRowNamePreview: Dp = 4.dp
+    /** Read from R5-V-spacing. dm-row-name-preview at the smallest text (iPhone xSmall, Android 0.85). */
+    val dmRowNamePreviewSmallest: Dp = 2.dp
+    /** Read from R5-V-spacing. dm-row-name-preview at the large text (iPhone xxxLarge, Android 1.3). Between the three a phone goes in a straight line with its text size. */
+    val dmRowNamePreviewLarge: Dp = 6.dp
+    /** Read from R5-V-spacing. An unread count’s height; its least width the same, with round ends. */
+    val unreadCountHeight: Dp = 20.dp
+    /** Read from R5-V-spacing. unread-count-height at the smallest text (iPhone xSmall, Android 0.85). */
+    val unreadCountHeightSmallest: Dp = 18.dp
+    /** Read from R5-V-spacing. unread-count-height at the large text (iPhone xxxLarge, Android 1.3). Between the three a phone goes in a straight line with its text size. */
+    val unreadCountHeightLarge: Dp = 26.dp
+    /** In characters. Read from R5-V-spacing. An address in a message is shown without “https://” and “www.”, at most this many characters: its first 39 and “…” (link-kept-characters). The host is never cut: a longer host is shown whole. Copying and opening use the whole address. A link with words of its own shows the words, then its host in brackets (Type.linkHost). */
+    val linkShownCharacters: Int = 40
+    /** In characters. Read from R5-V-spacing. The characters an address keeps before “…”. */
+    val linkKeptCharacters: Int = 39
+    /** In %. Read from R5-V-spacing. From the first accessibility size (iPhone AX1; Android a text size above 130 %), the avatar moves into the name’s line and the body takes the whole width. Lines stay 1.3 times the size. */
+    val railFoldsAbove: Int = 130
 }
 
 /** The text styles at the normal text size, and the largest each grows to. */
@@ -854,6 +1027,56 @@ object Type {
     val tabLabel: TypeToken = TypeToken(size = 11f, line = 14f, weight = 400, tracking = 0f, largestSize = 15f, largestLine = 18f, family = TypeFamily.Mono, capitals = false)
     val dockLabel: TypeToken = TypeToken(size = 12f, line = 16f, weight = 400, tracking = 0f, largestSize = 16f, largestLine = 20f, family = TypeFamily.Mono, capitals = false)
     val mark: TypeToken = TypeToken(size = 11f, line = 14f, weight = 700, tracking = 0.06f, largestSize = 16f, largestLine = 20f, family = TypeFamily.Mono, capitals = true)
+    /** A message’s words. text-2; text-1 with increased contrast. Read from R5-V-type. */
+    val messageBody: TypeToken = TypeToken(size = 16f, line = 21f, weight = 400, tracking = 0f, largestSize = 32f, largestLine = 41.6f, family = TypeFamily.System, capitals = false, steps = TypeSteps(smallestSize = 13.2f, smallestLine = 17.2f, largeSize = 21.6f, largeLine = 28.6f))
+    /** What is typed in the field. text-2; its placeholder text-4. Read from R5-V-type. */
+    val messageField: TypeToken = TypeToken(size = 16f, line = 21f, weight = 400, tracking = 0f, largestSize = 32f, largestLine = 41.6f, family = TypeFamily.System, capitals = false, steps = TypeSteps(smallestSize = 13.2f, smallestLine = 17.2f, largeSize = 21.6f, largeLine = 28.6f))
+    /** The quoted text of a reply quote, one line. text-3. Read from R5-V-type. */
+    val quoteText: TypeToken = TypeToken(size = 14f, line = 18f, weight = 400, tracking = 0f, largestSize = 28f, largestLine = 36.4f, family = TypeFamily.System, capitals = false, steps = TypeSteps(smallestSize = 11.2f, smallestLine = 14.4f, largeSize = 19.6f, largeLine = 25.2f))
+    /** A preview in the DM list and on Home. text-2 unread, text-4 read. Read from R5-V-type. */
+    val preview: TypeToken = TypeToken(size = 14f, line = 18f, weight = 400, tracking = 0f, largestSize = 28f, largestLine = 36.4f, family = TypeFamily.System, capitals = false, steps = TypeSteps(smallestSize = 11.2f, smallestLine = 14.4f, largeSize = 19.6f, largeLine = 25.2f))
+    /** The author’s name in a conversation. text-1. Read from R5-V-type. */
+    val authorName: TypeToken = TypeToken(size = 15f, line = 20f, weight = 700, tracking = 0f, largestSize = 30f, largestLine = 39f, family = TypeFamily.Mono, capitals = false, steps = TypeSteps(smallestSize = 12.2f, smallestLine = 16.4f, largeSize = 20.6f, largeLine = 25.5f))
+    /** Your own name, the word “You” (the desktop’s workspace.group.you, as the You tab says it; the board’s d2_own.you), on your own messages, in place of your name and of “· you” after the time. Accent as text (ic-accent with increased contrast). Read from R5-V-type. */
+    val ownName: TypeToken = TypeToken(size = 15f, line = 20f, weight = 700, tracking = 0f, largestSize = 30f, largestLine = 39f, family = TypeFamily.Mono, capitals = false, steps = TypeSteps(smallestSize = 12.2f, smallestLine = 16.4f, largeSize = 20.6f, largeLine = 25.5f))
+    /** The sign “›” in the rail of your own messages, half as large again as the name: centred where the avatar would stand, in the name’s line (own-sign-width × own-sign-height). Accent as text. Not spoken. Read from R5-V-type. */
+    val ownSign: TypeToken = TypeToken(size = 22f, line = 29f, weight = 700, tracking = 0f, largestSize = 44f, largestLine = 57.2f, family = TypeFamily.Mono, capitals = false, steps = TypeSteps(smallestSize = 18.3f, smallestLine = 24.3f, largeSize = 29.3f, largeLine = 39.3f))
+    /** A name in the DM list with something unread. text-1. Read from R5-V-type. */
+    val dmName: TypeToken = TypeToken(size = 15f, line = 20f, weight = 700, tracking = 0f, largestSize = 30f, largestLine = 39f, family = TypeFamily.Mono, capitals = false, steps = TypeSteps(smallestSize = 12.2f, smallestLine = 16.2f, largeSize = 20.6f, largeLine = 27.6f))
+    /** A name in the DM list with nothing unread. text-3. Read from R5-V-type. */
+    val dmNameRead: TypeToken = TypeToken(size = 15f, line = 20f, weight = 600, tracking = 0f, largestSize = 30f, largestLine = 39f, family = TypeFamily.Mono, capitals = false, steps = TypeSteps(smallestSize = 12.2f, smallestLine = 16.2f, largeSize = 20.6f, largeLine = 27.6f))
+    /** A message’s time; “edited”. text-4. On the name’s baseline, message-name-time after it. Read from R5-V-type. */
+    val time: TypeToken = TypeToken(size = 12f, line = 16f, weight = 400, tracking = 0f, largestSize = 24f, largestLine = 31.2f, family = TypeFamily.Mono, capitals = false, steps = TypeSteps(smallestSize = 11f, smallestLine = 14f, largeSize = 18f, largeLine = 23f))
+    /** The quoted name in a reply quote; a name before a preview. As the text beside it. Read from R5-V-type. */
+    val quoteName: TypeToken = TypeToken(size = 12f, line = 16f, weight = 600, tracking = 0f, largestSize = 24f, largestLine = 31.2f, family = TypeFamily.Mono, capitals = false, steps = TypeSteps(smallestSize = 11.1f, smallestLine = 15.1f, largeSize = 17.5f, largeLine = 23.5f))
+    /** “Shared by {name}”, under the group; notes under a message; “message deleted” (italic). text-4. Read from R5-V-type. */
+    val note: TypeToken = TypeToken(size = 12f, line = 16f, weight = 400, tracking = 0f, largestSize = 24f, largestLine = 31.2f, family = TypeFamily.Mono, capitals = false, steps = TypeSteps(smallestSize = 11f, smallestLine = 15f, largeSize = 18f, largeLine = 22f))
+    /** A day line, in capitals, letters 0.1 em apart. text-4. Read from R5-V-type. */
+    val dayLine: TypeToken = TypeToken(size = 11f, line = 14f, weight = 400, tracking = 0.1f, largestSize = 22f, largestLine = 28.6f, family = TypeFamily.Mono, capitals = true, steps = TypeSteps(smallestSize = 11f, smallestLine = 14f, largeSize = 17f, largeLine = 22f))
+    /** “NEW MESSAGES”, in capitals, letters 0.1 em apart. Accent. Read from R5-V-type. */
+    val newMessagesLine: TypeToken = TypeToken(size = 11f, line = 14f, weight = 700, tracking = 0.1f, largestSize = 22f, largestLine = 28.6f, family = TypeFamily.Mono, capitals = true, steps = TypeSteps(smallestSize = 11f, smallestLine = 14f, largeSize = 17f, largeLine = 22f))
+    /** An unread count, in a round-ended pill unread-count-height high. Ink on accent. Read from R5-V-type. */
+    val unreadCount: TypeToken = TypeToken(size = 12f, line = 20f, weight = 700, tracking = 0f, largestSize = 24f, largestLine = 31.2f, family = TypeFamily.Mono, capitals = false, steps = TypeSteps(smallestSize = 11f, smallestLine = 18f, largeSize = 18f, largeLine = 26f))
+    /** A conversation header’s title. text-1. Read from R5-V-type. */
+    val headerTitle: TypeToken = TypeToken(size = 16f, line = 21f, weight = 700, tracking = 0f, largestSize = 32f, largestLine = 41.6f, family = TypeFamily.Mono, capitals = false, steps = TypeSteps(smallestSize = 13f, smallestLine = 17f, largeSize = 22f, largeLine = 29f))
+    /** The line under a header’s title. text-4. Read from R5-V-type. */
+    val headerLine: TypeToken = TypeToken(size = 12f, line = 16f, weight = 400, tracking = 0f, largestSize = 24f, largestLine = 31.2f, family = TypeFamily.Mono, capitals = false, steps = TypeSteps(smallestSize = 11f, smallestLine = 14f, largeSize = 17f, largeLine = 22f))
+    /** The code of a code block: no wrapping, no syntax colours, scrolled sideways; text-2, text-1 with increased contrast. Read from R5-V-type. */
+    val code: TypeToken = TypeToken(size = 12f, line = 17f, weight = 400, tracking = 0f, largestSize = 24f, largestLine = 31.2f, family = TypeFamily.Mono, capitals = false, steps = TypeSteps(smallestSize = 11.1f, smallestLine = 15.2f, largeSize = 17.5f, largeLine = 23.3f))
+    /** A code block’s language, at the left of its top row. text-4. Read from R5-V-type. */
+    val codeLanguage: TypeToken = TypeToken(size = 12f, line = 16f, weight = 400, tracking = 0f, largestSize = 24f, largestLine = 31.2f, family = TypeFamily.Mono, capitals = false, steps = TypeSteps(smallestSize = 11f, smallestLine = 14f, largeSize = 18f, largeLine = 23f))
+    /** “copy” (the desktop’s messages.menu.copy; the board’s d2_code.copy), at the right of a code block’s top row, 44 to the touch; it copies the code alone. After it “copied” (d2_change_row.copied) for 2 s. Accent as text. Read from R5-V-type. */
+    val codeCopy: TypeToken = TypeToken(size = 12f, line = 16f, weight = 600, tracking = 0f, largestSize = 24f, largestLine = 31.2f, family = TypeFamily.Mono, capitals = false, steps = TypeSteps(smallestSize = 11f, smallestLine = 14f, largeSize = 18f, largeLine = 23f))
+    /** Inline code: text-1 on raised (surface-high), inline-code-padding at each side, corner inline-code-radius; it wraps like a word. Read from R5-V-type. */
+    val inlineCode: TypeToken = TypeToken(size = 14f, line = 18f, weight = 400, tracking = 0f, largestSize = 28f, largestLine = 36.4f, family = TypeFamily.Mono, capitals = false, steps = TypeSteps(smallestSize = 11.2f, smallestLine = 14.4f, largeSize = 19.6f, largeLine = 24.3f))
+    /** A link: accent as text, underlined (link-underline, link-underline-offset under the baseline). See link-shown-characters for how an address is shortened. Read from R5-V-type. */
+    val link: TypeToken = TypeToken(size = 16f, line = 21f, weight = 400, tracking = 0f, largestSize = 32f, largestLine = 41.6f, family = TypeFamily.System, capitals = false, steps = TypeSteps(smallestSize = 13.2f, smallestLine = 17.2f, largeSize = 21.6f, largeLine = 28.6f))
+    /** The host in brackets after a link’s own words, as “(git.midgard.example)”: it shows where a worded link goes. text-4. Read from R5-V-type. */
+    val linkHost: TypeToken = TypeToken(size = 12f, line = 16f, weight = 400, tracking = 0f, largestSize = 24f, largestLine = 31.2f, family = TypeFamily.Mono, capitals = false, steps = TypeSteps(smallestSize = 11.1f, smallestLine = 15.1f, largeSize = 17.5f, largeLine = 23.5f))
+    /** Dilla’s own sentences: banners, cards, the four states of a conversation that does not show its messages. text-3; scaled by the system as before. Read from R5-V-type. */
+    val dillaSentence: TypeToken = TypeToken(size = 14f, line = 21f, weight = 400, tracking = 0f, largestSize = 28f, largestLine = 36.4f, family = TypeFamily.Mono, capitals = false, steps = TypeSteps(smallestSize = 12f, smallestLine = 16f, largeSize = 18f, largeLine = 23f))
+    /** The title of such a banner or card. text-1. Read from R5-V-type. */
+    val dillaTitle: TypeToken = TypeToken(size = 18f, line = 24f, weight = 700, tracking = 0f, largestSize = 36f, largestLine = 46.8f, family = TypeFamily.Mono, capitals = false, steps = TypeSteps(smallestSize = 15f, smallestLine = 20f, largeSize = 23f, largeLine = 30f))
 }
 
 /** Times in milliseconds, the second with reduced motion, and the one curve. */

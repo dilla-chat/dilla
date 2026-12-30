@@ -76,7 +76,12 @@ class Session(
             if (running == null) {
                 // Read anew at every start: an update of the phone can change them.
                 runCatching { library.setRoots(roots()) }
-                remembered.instance?.let { id -> runCatching { run(engine.start(id), id) } }
+                remembered.instance?.let { id ->
+                    runCatching { run(engine.start(id), id) }.onFailure { failure ->
+                        // A device the instance removed, or an instance that is not there (any more): Start, with the engine's code.
+                        if (failure.code in GONE) { leftWith = failure.code; remembered.instance = null }
+                    }
+                }
             }
             version.update { it + 1 }
         }
@@ -86,6 +91,9 @@ class Session(
      * The app is not seen any more. With [changingConfigurations] it is the same activity made anew (the phone turned, the text grew): the
      * client goes on, and the store and the connection stay open.
      */
+    /** Stops the client now, and answers once its store is closed: before a sign-in again on its instance. Blocks; never on the main thread. */
+    fun stopNow() { calls.submit(Callable { end() }).get(20, TimeUnit.SECONDS) }
+
     fun stop(changingConfigurations: Boolean = false) {
         if (changingConfigurations) return
         front.value = false
@@ -102,8 +110,13 @@ class Session(
         }
     }
 
-    /** The account is not on this phone any more: Start comes, and nothing is opened at the next start. */
-    fun forget() {
+    /** Why the account went, where the engine says (the code of an erase not finished yet): Start says it once. */
+    @Volatile private var leftWith: String? = null
+    fun takeLeftWith(): String? = leftWith.also { leftWith = null }
+
+    /** The account is not on this phone any more ([why]: the engine's code, if any): Start comes, and nothing is opened at the next start. */
+    fun forget(why: String? = null) {
+        leftWith = why
         remembered.instance = null
         calls.execute { end(); version.update { it + 1 } }
     }
@@ -153,3 +166,6 @@ class Session(
 
 /** How long a finished restore stays said ("the view-model takes it away after five seconds", HomeState). */
 private const val RESTORED_SHOWN_MS = 5_000L
+
+/** What a start answers for an instance whose account is not on this phone any more. */
+private val GONE = setOf("E_REVOKED", "E_NO_INSTANCE")

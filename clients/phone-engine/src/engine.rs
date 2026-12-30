@@ -168,12 +168,12 @@ impl Engine {
                 flow: Mutex::new(Some(flow)),
                 slot: self.slot.clone(),
                 token,
+                enrolled: std::sync::atomic::AtomicBool::new(false),
                 waits,
             })),
             Err(e) => {
                 Slot::to(&mut entries, cfg.id, token, Held::Stopping(None));
-                self.slot
-                    .settle(&mut entries, cfg.id, Some(token), &|| false)?;
+                self.slot.settle(&mut entries, cfg.id, Some(token))?;
                 Err(e)
             }
         }
@@ -215,10 +215,27 @@ pub struct SignInFlow {
     /// The instance's owner; this flow is the entry of `token` there until it ends.
     slot: Arc<Slot>,
     token: u64,
+    /// An enrolment may have been written by this flow (a device added, or an add whose answer was lost): only then does
+    /// its end give the folder a new nonce.
+    enrolled: std::sync::atomic::AtomicBool,
     waits: tokio::runtime::Runtime,
 }
 
 impl SignInFlow {
+    /// Notes whether an add of this device may have written an enrolment: it did when it answered, and may have when its
+    /// answer was lost.
+    fn added(&self, done: Result<Enrolled, EngineError>) -> Result<Enrolled, EngineError> {
+        let written = match &done {
+            Ok(_) => true,
+            Err(EngineError::Refused { code, .. }) => code == "E_NETWORK" || code == "E_TIMEOUT",
+        };
+        if written {
+            self.enrolled
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        done
+    }
+
     /// Runs one step of the sign-in within the engine's limit.
     fn step<T>(
         &self,
@@ -380,7 +397,8 @@ impl SignInFlow {
 
     pub fn add_device(&self, recovery_key: String) -> Result<Enrolled, EngineError> {
         let key = zeroize::Zeroizing::new(recovery_key);
-        self.step(async |f| f.add_device(&key).await).map(enrolled)
+        let done = self.step(async |f| f.add_device(&key).await).map(enrolled);
+        self.added(done)
     }
 
     pub fn add_device_with_backup_code(
@@ -392,8 +410,10 @@ impl SignInFlow {
             zeroize::Zeroizing::new(backup_code),
             zeroize::Zeroizing::new(recovery_key),
         );
-        self.step(async |f| f.add_device_with_backup(&code, &key).await)
-            .map(enrolled)
+        let done = self
+            .step(async |f| f.add_device_with_backup(&code, &key).await)
+            .map(enrolled);
+        self.added(done)
     }
 
     /// Ends the flow; nothing of it is kept but the instance in the list. Not `close`: that is the name of every Kotlin
@@ -408,11 +428,18 @@ impl SignInFlow {
             // The flow's store closes as it drops; then the instance is free.
             drop(flow);
             let mut entries = self.slot.entries();
+            // An enrolment of its own, when one was written: a new nonce, under the hold still kept, so no marker of an
+            // earlier enrolment of this folder can ever match it. The old nonce is deleted before the new one is written,
+            // so a write that fails leaves none (a later marker makes one), never the earlier enrolment's. A flow that
+            // wrote nothing leaves the nonce of the enrolment there as it is.
+            if self.enrolled.load(std::sync::atomic::Ordering::Acquire) {
+                let _ = crate::slot::new_enrolment(&self.cfg);
+            }
             Slot::to(&mut entries, self.cfg.id, self.token, Held::Stopping(None));
             // A sign-in's store is closed as its flow drops: this settle cannot wait for it, and owes no erase.
             let _ = self
                 .slot
-                .settle(&mut entries, self.cfg.id, Some(self.token), &|| false);
+                .settle(&mut entries, self.cfg.id, Some(self.token));
         }
     }
 }

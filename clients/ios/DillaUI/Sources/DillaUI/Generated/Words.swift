@@ -530,6 +530,12 @@ public enum Words {
   /// A new server is made in the desktop app.
   public static func a4NewServerInTheDesktopApp() -> String { Self.text("a4.new_server_in_the_desktop_app") }
 
+  /// No history backup was found.
+  public static func a4RestoreNoHistoryBackupWasFound() -> String { Self.text("a4_restore.no_history_backup_was_found") }
+
+  /// This phone has your messages from now on. Older ones come only from your own history backup: turn on Sync in Devices & sync on a device that still has them.
+  public static func a4RestoreThisPhoneHasYourMessages() -> String { Self.text("a4_restore.this_phone_has_your_messages") }
+
   /// Continue
   public static func a5Continue() -> String { Self.text("a5.continue") }
 
@@ -950,8 +956,32 @@ public enum Words {
   /// This is where the channel begins.
   public static func d1ThisIsWhereTheChannel() -> String { Self.text("d1.this_is_where_the_channel") }
 
+  /// The messages could not be loaded.
+  public static func d1NotLoadedTheMessagesCouldNotBe() -> String { Self.text("d1_not_loaded.the_messages_could_not_be") }
+
+  /// You can write now; it is sent later.
+  public static func d1NotLoadedYouCanWriteNowIt() -> String { Self.text("d1_not_loaded.you_can_write_now_it") }
+
+  /// Dilla checks what {instance} sends before it shows any of it. What came for #{channel} did not pass, so nothing is shown.
+  public static func d1NotPassedDillaChecksWhatInstance(instance: String, channel: String) -> String { Self.text("d1_not_passed.dilla_checks_what_instance", instance, channel) }
+
+  /// If it stays like this when you open the channel again, tell the host.
+  public static func d1NotPassedIfItStaysLikeThis() -> String { Self.text("d1_not_passed.if_it_stays_like_this") }
+
+  /// These messages did not pass Dilla’s check.
+  public static func d1NotPassedTheseMessagesDidNotPass() -> String { Self.text("d1_not_passed.these_messages_did_not_pass") }
+
   /// Older messages could not be loaded.
   public static func d1OlderMessagesOlderMessagesCouldNotBe() -> String { Self.text("d1_older_messages.older_messages_could_not_be") }
+
+  /// {instance} refused this channel’s messages.
+  public static func d1RefusedInstanceRefusedTheMessages(instance: String) -> String { Self.text("d1_refused.instance_refused_the_messages", instance) }
+
+  /// Trying again does not change that. A moderator of {server} can check whether this account may read #{channel}.
+  public static func d1RefusedTryingAgainDoesNotChange(server: String, channel: String) -> String { Self.text("d1_refused.trying_again_does_not_change", server, channel) }
+
+  /// Messages show when it is back in.
+  public static func d1WaitingMessagesShowWhenItIs() -> String { Self.text("d1_waiting.messages_show_when_it_is") }
 
   /// Add reaction
   public static func d2AddReaction() -> String { Self.text("d2.add_reaction") }
@@ -1012,6 +1042,21 @@ public enum Words {
 
   /// The message has changed since you wrote this.
   public static func d2ChangeRowTheMessageHasChangedSince() -> String { Self.text("d2_change_row.the_message_has_changed_since") }
+
+  /// Code, {language}, {n} lines · for one: Code, {language}, {n} line
+  public static func d2CodeCodeLanguageNLines(language: String, n: Int) -> String { Self.text("d2_code.code_language_n_lines", language, n) }
+
+  /// Code, {n} lines · for one: Code, {n} line
+  public static func d2CodeCodeNLines(n: Int) -> String { Self.text("d2_code.code_n_lines", n) }
+
+  /// copy
+  public static func d2CodeCopy() -> String { Self.text("d2_code.copy") }
+
+  /// Copy the code
+  public static func d2CodeCopyTheCode() -> String { Self.text("d2_code.copy_the_code") }
+
+  /// You
+  public static func d2OwnYou() -> String { Self.text("d2_own.you") }
 
   /// +{n}
   public static func d4N(n: Int) -> String { Self.text("d4.n", n) }

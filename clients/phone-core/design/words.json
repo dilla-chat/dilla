@@ -598,6 +598,8 @@
     "4_8.n_failed": { "text": "{n} failed", "where": "States-48-1" }
   },
   "change": {
+    "d2_code.code_language_n_lines": { "one": "Code, {language}, {n} line", "why": "The board gives only the plural; one line is said in the singular." },
+    "d2_code.code_n_lines": { "one": "Code, {n} line", "why": "The board gives only the plural; one line is said in the singular." },
     "c3_remove_instance.gone_from_this_phone": { "text": "Gone from this phone", "why": "the small label draws the capitals" },
     "c3_remove_instance.if_you_add_it_again": { "text": "If you add it again", "why": "the small label draws the capitals" },
     "d2_change_row.n_changes_not_saved": { "one": "{n} change not saved", "why": "counts" },

@@ -56,8 +56,10 @@ class DillaApp : Application() {
     /** The roots go first, before the engine opens and before any sign-in or start. */
     private val library: EngineLibrary by lazy { EngineCalls.also { it.setRoots(systemRoots()) } }
     /** Over noBackupFilesDir/dilla. The loopback only where the app can be debugged: the walk's test host is there. */
+    /** A build that can be debugged: only there the engine and the passkey page take a loopback address (the walk's test host). */
+    val debuggable: Boolean get() = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
     val engine: Engine by lazy {
-        library.let { openEngine(noBackupFilesDir.resolve("dilla").path, keys, allowLoopback = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) }
+        library.let { openEngine(noBackupFilesDir.resolve("dilla").path, keys, allowLoopback = debuggable) }
     }
     val session: Session by lazy { Session(engine, library, ::systemRoots, Preferences(this)) }
     val nav: Navigator by lazy { Navigator(if (session.instance != null) Page.Home else Page.Start) }
@@ -132,7 +134,8 @@ private fun App(app: DillaApp, activity: ComponentActivity) {
             // In the background no page of the client is there, and no model with it: they come anew, and ask anew, when the app is seen again.
             // A sign-in's pages keep what was typed, as a person may go to a password manager and back.
             val seen by app.session.seen.collectAsState()
-            if (seen || !page.needsClient) key(page) { PageOf(page, app) }
+            val tab = remember(activity) { PasskeyTab(activity) }
+            if (seen || !page.needsClient) key(page) { PageOf(page, app, tab) }
         }
     }
 }
@@ -147,7 +150,7 @@ private fun <M : Model<*, *>> model(make: (CoroutineScope) -> M): M {
 }
 
 @Composable
-private fun PageOf(page: Page, app: DillaApp) {
+private fun PageOf(page: Page, app: DillaApp, tab: PasskeyTab) {
     val io = Dispatchers.IO
     val engine = app.engine
     val session = app.session
@@ -155,10 +158,15 @@ private fun PageOf(page: Page, app: DillaApp) {
     val texts = app.texts
     when (page) {
         Page.Start -> { val m = model { StartModel(engine, session, nav, it, io) }; val s by m.state.collectAsState(); StartScreen(s, m::send) }
-        is Page.SignIn -> { val m = model { SignInModel(page.flow, page.address, nav, it, io) }; val s by m.state.collectAsState(); SignInScreen(s, m::send) }
+        is Page.SignIn -> {
+            val m = model { SignInModel(page.flow, page.address, nav, it, io, allowLoopback = app.debuggable) }
+            DisposableEffect(m) { val following = tab.follow(m); onDispose { following.cancel() } }
+            val s by m.state.collectAsState()
+            SignInScreen(s, m::send)
+        }
         is Page.Code -> { val m = model { CodeModel(page.flow, page.address, page.handle, page.wrongBackupCode, nav, it, io) }; val s by m.state.collectAsState(); CodeScreen(s, m::send) }
         is Page.AddDevice -> {
-            val m = model { AddDeviceModel(page.flow, page.address, page.handle, page.backupCode, session, nav, it, io) }
+            val m = model { AddDeviceModel(page.flow, page.address, page.handle, page.backupCode, session, nav, it, io, engine::signIn) }
             val s by m.state.collectAsState()
             AddDeviceScreen(s, m::send)
         }

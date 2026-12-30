@@ -45,13 +45,15 @@ data class StartState(
     val checkedHost: String? = null,
     val unfinished: Unfinished? = null,
     val inviteHost: Host? = null,
+    /** The account of this phone was taken off it, and its erase did not finish yet: the engine's code. Said once, until the person goes on. No board draws it yet. */
+    val failed: String? = null,
 ) {
     /**
      * The invite leads to where an account may be already, so it is not used: a second key would take the place of the first. [StartAction.Connect] is
      * ignored then. An address leads to signing in, and an invite to another instance to an account there: both stay open.
      */
     val isRefused: Boolean get() = unfinished is Unfinished.Unknown && inviteHost == unfinished.instance
-    override fun toString() = printed(invite, address, instances, checking, problem, checkedHost, unfinished, inviteHost)
+    override fun toString() = printed(invite, address, instances, checking, problem, checkedHost, unfinished, inviteHost, failed)
 }
 sealed interface Unfinished {
     /** A recovery key was shown, and for certain no account came of it. */

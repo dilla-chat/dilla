@@ -12,7 +12,8 @@ const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const CANVAS = join(ROOT, 'docs', 'design', 'mobile-handoff', 'return-2026-12-25', 'canvas');
 /** The third answers are a design of their own, with one board to a file. */
 const CANVAS_3 = join(ROOT, 'docs', 'design', 'mobile-handoff', 'return-2026-12-29-3', 'canvas');
-const board = (name) => readFileSync(join(name.startsWith('Open3-') ? CANVAS_3 : CANVAS, `${name}.dc.html`), 'utf8');
+const CANVAS_5 = join(ROOT, 'docs', 'design', 'mobile-handoff', 'return-2026-12-30-5', 'canvas');
+const board = (name) => readFileSync(join(name.startsWith('Open3-') ? CANVAS_3 : name.startsWith('R5-') ? CANVAS_5 : CANVAS, `${name}.dc.html`), 'utf8');
 const DRAWN = JSON.parse(readFileSync(join(ROOT, 'scripts', 'testdata', 'phone-drawn-texts.json'), 'utf8'));
 const sources = await readSources();
 const files = await generate(sources);
@@ -362,6 +363,10 @@ test('every artboard and every drawn state of the index is in the list', () => {
   const third = artboards().filter((name) => name.startsWith('Open3-'));
   assert.equal(third.length, 17);
   for (const name of third) wanted.push([name, name, tidy([...elements(parse(name), 'title')][0].raw)]);
+  // Nor do the fifth: each board, its tables among them, is an entry of its own, under its file's name.
+  const fifth = readdirSync(CANVAS_5).filter((name) => name.endsWith('.dc.html')).map((name) => name.slice(0, -'.dc.html'.length));
+  assert.equal(fifth.length, 37);
+  for (const name of fifth) wanted.push([name, name, null]);
   // And two kinds that the index does not have: the sections of the component sheets, and what no artboard draws. The next tests hold them.
   const more = list.filter(({ id, ours }) => ours || /^K-[1-5]-\w+:part=/.test(id)).map(({ id }) => id);
   assert.deepEqual(list.map(({ id }) => id).sort(), [...wanted.map(([id]) => id), ...more].sort());
@@ -520,10 +525,11 @@ test('what is not built says why', () => {
     assert.deepEqual(looks, [], id);
     if (kind !== 'table') assert.ok(why?.length > 20, `${id}: no reason`);
     // One drawing is an alternative the values decided against; every other one is a row of the return's own list.
-    if (kind === 'later' && id !== 'Channel:messageType=proportional') assert.ok(why.includes(': ') && tidy(said).includes(why.split(': ')[0]), `${id}: “${why}” names no row of HO-6`);
+    // The fifth's light boards are a proposal that was ruled out (31 December), not a row of HO-6.
+    if (kind === 'later' && id !== 'Channel:messageType=proportional' && !id.startsWith('R5-')) assert.ok(why.includes(': ') && tidy(said).includes(why.split(': ')[0]), `${id}: “${why}” names no row of HO-6`);
   }
   // What was drawn last waits only as long as its part of the app is not there.
-  for (const { id, kind } of list) if (kind === 'next') assert.match(id, /^Open2?-[123]\.\d+$/);
+  for (const { id, kind } of list) if (kind === 'next') assert.match(id, /^(Open2?-[123]\.\d+|R5-.+)$/);
   for (const kind of ['system', 'next']) assert.throws(() => buildCatalogue([{ ...list.find((entry) => entry.kind === kind), why: undefined }]), /why/);
 });
 
@@ -607,11 +613,11 @@ test('every drawing of the artboards is an icon, and an icon is paths only', () 
   const known = new Map(buildIcons(sources.icons).map((icon) => [icon.shapes.map(shapePath).join(' '), icon.name]));
   const drawn = new Map();
   for (const name of artboards()) for (const svg of elements(parse(name), 'svg')) drawn.set(svg.kids.filter((kid) => typeof kid !== 'string').map((kid) => shapePath(shapeOf(kid))).join(' '), name);
-  assert.equal(drawn.size, 58);
+  assert.equal(drawn.size, 60);
   for (const [path, name] of drawn) assert.ok(known.has(path), `${name}: a drawing without a name: ${path}`);
   // The board of the app icon has the mark as text. Ours is the desktop's: its letter and its caret, of one colour each.
   assert.deepEqual([...known.values()].filter((name) => !new Set([...drawn.keys()].map((path) => known.get(path))).has(name)), ['pause', 'brand-letter', 'brand-caret']);
-  assert.equal(known.size, 61);
+  assert.equal(known.size, 63);
   for (const [path, content] of files) {
     if (path.includes('/drawable/')) assert.match(content, /^<\?xml[^]*<vector [^]*<path\s[^]*<\/vector>\n$/, path);
     if (path.endsWith('.svg')) assert.doesNotMatch(content, /<(circle|rect)/, path);
@@ -676,7 +682,7 @@ test('the generated files keep their line endings on Windows', () => {
 
 // ---- Every text of the artboards has a source. A plain parser reads the files; nothing in them is run.
 
-const artboards = () => [CANVAS, CANVAS_3].flatMap((canvas) => readdirSync(canvas)).filter((name) => name.endsWith('.dc.html') && !/^((HO|W|T|V)-|Open3?-T\.)/.test(name)).map((name) => name.slice(0, -'.dc.html'.length)).sort();
+const artboards = () => [CANVAS, CANVAS_3, CANVAS_5].flatMap((canvas) => readdirSync(canvas)).filter((name) => name.endsWith('.dc.html') && !/^((HO|W|T|V)-|Open3?-T\.|R5-[TV]-)/.test(name)).map((name) => name.slice(0, -'.dc.html'.length)).sort();
 const VOID = new Set(['meta', 'link', 'br', 'input', 'path', 'circle', 'rect']);
 const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', nbsp: ' ' };
 const decode = (text) => text.replace(/&(?:#(\d+)|(\w+));/g, (whole, code, name) => {

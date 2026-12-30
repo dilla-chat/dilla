@@ -179,6 +179,8 @@
     <string name="a4_instance_name">%1$s · @%2$s</string>
     <string name="a4_join_one_with_an_invite">Join one with an invite someone sent you.</string>
     <string name="a4_new_server_in_the_desktop_app">A new server is made in the desktop app.</string>
+    <string name="a4_restore_no_history_backup_was_found">No history backup was found.</string>
+    <string name="a4_restore_this_phone_has_your_messages">This phone has your messages from now on. Older ones come only from your own history backup: turn on Sync in Devices &amp; sync on a device that still has them.</string>
     <string name="a5_continue">Continue</string>
     <string name="a5_not_now">Not now</string>
     <string name="a5_microphone_dilla_uses_the_microphone_only">Dilla uses the microphone only while you are in a voice channel or a call, and never while you are muted. You can join and listen without it.</string>
@@ -338,7 +340,15 @@
     <string name="d1_messages_show_as_soon_as">Messages show as soon as Dilla has checked them with the server. You can write now; it is sent later.</string>
     <string name="d1_messages_show_once_checked">Messages show as soon as Dilla has checked them with the server.</string>
     <string name="d1_this_is_where_the_channel">This is where the channel begins.</string>
+    <string name="d1_not_loaded_the_messages_could_not_be">The messages could not be loaded.</string>
+    <string name="d1_not_loaded_you_can_write_now_it">You can write now; it is sent later.</string>
+    <string name="d1_not_passed_dilla_checks_what_instance">Dilla checks what %1$s sends before it shows any of it. What came for #%2$s did not pass, so nothing is shown.</string>
+    <string name="d1_not_passed_if_it_stays_like_this">If it stays like this when you open the channel again, tell the host.</string>
+    <string name="d1_not_passed_these_messages_did_not_pass">These messages did not pass Dilla’s check.</string>
     <string name="d1_older_messages_older_messages_could_not_be">Older messages could not be loaded.</string>
+    <string name="d1_refused_instance_refused_the_messages">%1$s refused this channel’s messages.</string>
+    <string name="d1_refused_trying_again_does_not_change">Trying again does not change that. A moderator of %1$s can check whether this account may read #%2$s.</string>
+    <string name="d1_waiting_messages_show_when_it_is">Messages show when it is back in.</string>
     <string name="d2_add_reaction">Add reaction</string>
     <string name="d2_blocked_message">Blocked message</string>
     <string name="d2_hidden_text">Hidden text</string>
@@ -362,6 +372,17 @@
     <string name="d2_change_row_remove_reaction_emoji">Remove reaction %1$s</string>
     <string name="d2_change_row_retry_change">Retry %1$s</string>
     <string name="d2_change_row_the_message_has_changed_since">The message has changed since you wrote this.</string>
+    <plurals name="d2_code_code_language_n_lines">
+        <item quantity="one">Code, %1$s, %2$,d line</item>
+        <item quantity="other">Code, %1$s, %2$,d lines</item>
+    </plurals>
+    <plurals name="d2_code_code_n_lines">
+        <item quantity="one">Code, %1$,d line</item>
+        <item quantity="other">Code, %1$,d lines</item>
+    </plurals>
+    <string name="d2_code_copy">copy</string>
+    <string name="d2_code_copy_the_code">Copy the code</string>
+    <string name="d2_own_you">You</string>
     <string name="d4_n">+%1$,d</string>
     <string name="d4_n_more">%1$,d more</string>
     <string name="d4_who_reacted">Who reacted</string>

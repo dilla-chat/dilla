@@ -310,3 +310,22 @@ what counts there.)
   are gone. Until then the instance is not in `instances()` and is never started or signed into: the phone shows Start, and
   `status().failure` says why. A start refused as revoked, also one that timed out, is marked the same way. Whether a
   removal came is read after the store has closed. A crash between the marker and the erase is finished at the next open.
+- 30 December, the review of the erase as a whole (notes/reviews/phone-erase-review.md): the erase rests on what is known,
+  not on the marker. A settle takes the removal its caller saw before the wait, tries the marker (a failed write, a full
+  disk, is ignored), and once the store has closed erases under the hold whenever an erase is owed, then removes the
+  marker. A marker that cannot be read is owed and blocks: the instance stays unlisted, never started or signed into, and
+  nothing is erased until it reads. The enrolment's nonce names its folder, goes first in an erase, and is new at every
+  enrolment (each sign-in flow's end).
+- 30 December, two more on the erase: the removal is read again once the store has closed, so one heard during the close is
+  not missed, and `status()` reports the erase done only when it happened (or a listing did it), never on an entry that went
+  without one. An erase owed in memory whose marker could not be written keeps the instance unlisted; every settle tries the
+  marker again, and `instances()` and `Engine.open` retry the erase.
+- 30 December, the erase's whole family closed with one structure: each slot entry owns a sticky removal flag, shared with
+  its client, set the moment it sees `Revoked` (a status read, a stop, a drop, a start refused) and never cleared until the
+  erase is done. Every settle reads it once the store has closed; on a close that times out it is kept (and the marker
+  written, best effort). A client whose entry went without an erase erases its own enrolment (its nonce) under a hold of
+  its own. The samples and closures it replaces are gone.
+- 30 December: a client's own erase (its entry gone without one) counts as done only when the instance is erased, or a
+  newer enrolment's nonce was read as such with no erase owed; a missing or unreadable nonce, or a marker that stays, is
+  not done (`failure` `E_STORE`, tried again). A sign-in flow gives the folder a new nonce only when it added this device
+  (or its add lost the answer).
