@@ -509,6 +509,10 @@ private fun Messages(state: ConversationState, once: Once<ConversationRow>, hold
     when (val content = state.content) {
         is Content.Loading -> CentredPage { if (content.slow) Waiting(Words.s41CheckingWithTheServer(), Words.s41ThisIsTakingLongerThan()) else OlderLine() }
         Content.WaitsForConnection -> CentredPage { EmptyPage(icon = null, Words.shellLogWaiting(), if (state.field is FieldState.Closed) Words.d1MessagesShowOnceChecked() else Words.d1MessagesShowAsSoonAs()) }
+        // No board draws it yet (v0's ruling, both phones): the error banner over an empty page, and Try again where trying again can help.
+        is Content.Failed -> Column(Modifier.fillMaxSize().padding(Sizes.marginRow)) {
+            BannerBlock(BannerKind.Error, Words.shellBannerUnreachable(), button = if (content.canRetry) Words.j1TryAgain() else null) { send(ConversationAction.OpenAgain) }
+        }
         is Content.WaitsForUpdate -> CentredPage { EmptyPage(icon = null, Words.s43WaitingForAnUpdate(), if (content.old == Outdated.App) Words.s43YourDirectMessagesStayReadable() else Words.s43MessagesShowOnceInstanceIs(isolated(content.instance))) }
         is Content.Rows ->
             if (content.rows.isEmpty() && content.joinedLater) CentredPage { EmptyPage(icon = null, Words.shellLogEmptyMade(), Words.d1MessagesSentBeforeThisDevice()) }

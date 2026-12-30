@@ -58,11 +58,17 @@ class FakeClient : PhoneClient {
     override fun nextChange(waitMs: Long): Long? { alive(); Thread.sleep(waitMs); alive(); return if (changed) 1L.also { changed = false } else null }
     override fun status() = status.also { alive() }
     override fun home() = homeView.also { alive() }
-    override fun dms() = dmsView.also { alive() }
+    var dmsOffset: Int? = null
+    override fun dms(utcOffsetMinutes: Int) = dmsView.also { alive(); dmsOffset = utcOffsetMinutes }
     override fun open(conversationId: String) { calls += "open $conversationId" }
     override fun close(conversationId: String) { calls += "close $conversationId" }
     override fun conversation(conversationId: String, utcOffsetMinutes: Int) = conversations[conversationId]
-    override fun loadEarlier(conversationId: String) { calls += "loadEarlier $conversationId"; earlierFails?.let { throw EngineException(it) } }
+    override fun loadEarlier(conversationId: String) {
+        calls += "loadEarlier $conversationId"
+        // As the engine: the page's earlier says how it went.
+        conversations[conversationId]?.let { conversations[conversationId] = it.copy(earlier = if (earlierFails == null) Earlier.Idle else Earlier.Failed) }
+        earlierFails?.let { throw EngineException(it) }
+    }
     override fun markRead(conversationId: String) { calls += "markRead $conversationId" }
     override fun send(conversationId: String, text: String, replyTo: String?): String {
         sendFails?.let { takenBack = text; throw EngineException(it) }
@@ -80,6 +86,7 @@ class Memory(override var instance: String? = null) : Remembered
 object FakeTexts : Texts {
     override val utcOffsetMinutes = 60
     override fun time(atMs: Long) = "t$atMs"
+    override fun lastAt(atMs: Long, day: DayHint) = "$day $atMs"
     override fun day(dayStartMs: Long) = "d$dayStartMs"
 }
 

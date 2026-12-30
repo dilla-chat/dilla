@@ -5,6 +5,7 @@ import chat.dilla.conversation.ConversationAction
 import chat.dilla.conversation.ConversationRow
 import chat.dilla.conversation.Older
 import chat.dilla.conversation.Place
+import chat.dilla.conversation.WhyFailed
 import chat.dilla.home.DmPreview
 import chat.dilla.home.DmsAction
 import chat.dilla.home.HomeAction
@@ -27,6 +28,7 @@ import chat.dilla.model.Written
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -92,7 +94,7 @@ class ListModelsTest {
         val before = session.changes.value
         client.changed = true
         waitFor { session.changes.value > before }
-        runCurrent()
+        settle()
         assertEquals("Dilla", home.state.value.server?.name)
         assertEquals(ConnectionLine.Offline, home.state.value.connection)
     }
@@ -117,7 +119,7 @@ class ListModelsTest {
         val changes = session.changes.value
         client.changed = true
         waitFor { session.changes.value > changes }
-        runCurrent()
+        settle()
         assertEquals(listOf(Page.Start), nav.stack.value)
         assertEquals("nothing more is shown", before, dms.state.value)
         assertNull(session.instance)
@@ -125,7 +127,7 @@ class ListModelsTest {
 
     @Test fun aSignedOutPhoneShowsNoConversation() = runTest {
         client.status = client.status.copy(phase = Phase.NoAccount)
-        client.conversations["c1"] = ConversationView("c1", false, "general", "s1", "Dilla", emptyList(), GroupState.Ready, false, listOf(RowView.Message(message("m1"))), null)
+        client.conversations["c1"] = ConversationView("c1", false, "general", "s1", "Dilla", emptyList(), PageState.Ready, Earlier.NoMore, true, listOf(RowView.Message(message("m1"))), null)
         nav.go(Page.Conversation("c1"))
         val model = ConversationModel(session, "c1", FakeTexts, nav, backgroundScope, io())
         runCurrent()
@@ -150,7 +152,7 @@ class ListModelsTest {
 
     @Test fun dmsSayWhoWroteLastAndWhat() = runTest {
         client.dmsView = DmsView(loaded = true, listOf(
-            DmRowView("d1", false, "Ben Okafor", listOf(person("p1", "Ben Okafor")), LastLine(true, "Ada", "see you", 5, LineKind.Text), Badge(0, 0)),
+            DmRowView("d1", false, "Ben Okafor", listOf(person("p1", "Ben Okafor")), LastLine(true, "Ada", "see you", 5, LineKind.Text, DayHint.Older), Badge(0, 0)),
             DmRowView("d2", false, "Cleo", listOf(person("p2", "Cleo")), LastLine(false, "Cleo", "", 6, LineKind.Picture), Badge(2, 0)),
             DmRowView("d3", true, "Ben, Cleo", listOf(person("p1", "Ben"), person("p2", "Cleo")), LastLine(false, "Cleo", "hi", 7, LineKind.Text), Badge(0, 0)),
             DmRowView("d4", false, "Dan", listOf(person("p3", "Dan")), null, Badge(0, 0)),
@@ -167,18 +169,19 @@ class ListModelsTest {
         assertEquals("of a blocked person nothing is shown", DmPreview.FromThem(Excerpt.Blocked), rows[4].preview)
         assertEquals("not even the name, in a group", DmPreview.FromThem(Excerpt.Blocked), rows[5].preview)
         assertEquals(Mark.New(2), rows[1].mark)
-        assertEquals("t5", rows[0].time)
+        assertEquals("a week-old message is said by its date, as the engine says which day it was", "Older 5", rows[0].time)
+        assertEquals("the phone's offset goes to the engine", 60, client.dmsOffset)
         assertEquals("BO", rows[0].people.single().initials)
         dms.send(DmsAction.Open(rows[1].id))
         assertEquals(Page.Conversation("d2"), nav.top)
     }
 
     private fun message(key: String, own: Boolean = false, state: MessageState = MessageState.Sent, reply: ReplyView? = null, edited: Boolean = false) =
-        MessageView(key, key, 1, person(if (own) "me" else "p1", if (own) "Ada" else "Ben"), own, own, 100, "text $key", state, null, edited, startsGroup = true, reply, emptyList(), false, false)
+        MessageView(key, key, 1, person(if (own) "me" else "p1", if (own) "Ada" else "Ben"), own, own, 100, "text $key", listOf(TextSpan.Plain("text $key")), state, null, edited, startsGroup = true, reply, emptyList(), false, false)
 
     @Test fun aConversationHasItsDaysItsNewLineAndItsMarks() = runTest {
         client.conversations["c1"] = ConversationView(
-            "c1", isDm = false, "general", "s1", "Dilla", emptyList(), GroupState.Ready, hasEarlier = true,
+            "c1", isDm = false, "general", "s1", "Dilla", emptyList(), PageState.Ready, Earlier.Idle, joinedLater = true,
             listOf(
                 RowView.Day("day1", 1000), RowView.Message(message("m1")), RowView.Day("day2", 2000), RowView.Message(message("m2", reply = ReplyView("m1", ReplyState.There, person("p1", "Ben"), "text m1"))),
                 RowView.Message(message("m3", own = true, state = MessageState.Sending)), RowView.Message(message("m4", own = true, state = MessageState.Failed, edited = true)),
@@ -214,7 +217,7 @@ class ListModelsTest {
         val ben = person("p1", "Ben")
         fun from(key: String, origin: Origin) = RowView.Message(message(key).copy(origin = origin))
         client.conversations["c1"] = ConversationView(
-            "c1", false, "general", "s1", "Dilla", emptyList(), GroupState.Ready, false,
+            "c1", false, "general", "s1", "Dilla", emptyList(), PageState.Ready, Earlier.NoMore, true,
             listOf(RowView.HistoryGap("g1", unchecked = false), from("m1", Origin.Shared(ben)), from("m2", Origin.Shared(ben)), RowView.HistoryGap("g2", unchecked = true),
                 from("m3", Origin.Archive), from("m4", Origin.Live)),
             null,
@@ -233,7 +236,7 @@ class ListModelsTest {
     }
 
     @Test fun aBlockedPersonsMessageShowsNothingOfItsText() = runTest {
-        client.conversations["c1"] = ConversationView("c1", false, "general", "s1", "Dilla", emptyList(), GroupState.Ready, false,
+        client.conversations["c1"] = ConversationView("c1", false, "general", "s1", "Dilla", emptyList(), PageState.Ready, Earlier.NoMore, true,
             listOf(
                 RowView.Message(message("m1").copy(blocked = true)), RowView.Message(message("m2", state = MessageState.Deleted).copy(removalUnchecked = true)),
                 RowView.Message(message("m3", reply = ReplyView("m1", ReplyState.There, person("p1", "Ben"), "", blocked = true))),
@@ -249,7 +252,7 @@ class ListModelsTest {
     }
 
     @Test fun whatIsRefusedComesBackToTheField() = runTest {
-        client.conversations["d1"] = ConversationView("d1", true, "Ben", null, null, listOf(person("p1", "Ben")), GroupState.Ready, false, emptyList(), null)
+        client.conversations["d1"] = ConversationView("d1", true, "Ben", null, null, listOf(person("p1", "Ben")), PageState.Ready, Earlier.NoMore, true, emptyList(), null)
         val model = ConversationModel(session, "d1", FakeTexts, nav, backgroundScope, io())
         runCurrent()
         assertTrue(model.state.value.place is Place.Dm)
@@ -264,25 +267,35 @@ class ListModelsTest {
     }
 
     @Test fun aGroupThatDoesNotLetInClosesTheField() = runTest {
-        client.conversations["c1"] = ConversationView("c1", false, "general", "s1", "Dilla", emptyList(), GroupState.NotMember, false, emptyList(), null)
+        client.conversations["c1"] = ConversationView("c1", false, "general", "s1", "Dilla", emptyList(), PageState.NotAMember(rejoin = false), Earlier.NoMore, true, emptyList(), null)
         val model = ConversationModel(session, "c1", FakeTexts, nav, backgroundScope, io())
         runCurrent()
         assertEquals(FieldState.Closed(FieldClosed.WaitsToBeLetIn), model.state.value.field)
     }
 
-    @Test fun olderPagesAndReadingGoToTheEngine() = runTest {
-        client.conversations["c1"] = ConversationView("c1", false, "general", "s1", "Dilla", emptyList(), GroupState.Ready, true, emptyList(), null)
+    /** Until the session has told the pages of one more change, and the test's coroutines have read it. */
+    private fun TestScope.aChange() { val before = session.changes.value; client.changed = true; waitFor { session.changes.value > before }; settle() }
+    /** The session's thread hands the change to the test's dispatcher: a moment for it to arrive, then its reading runs. */
+    private fun TestScope.settle() = repeat(20) { Thread.sleep(5); runCurrent() }
+
+    @Test fun olderPagesAreTheEnginesAndReadingGoesToIt() = runTest {
+        client.conversations["c1"] = ConversationView("c1", false, "general", "s1", "Dilla", emptyList(), PageState.Ready, Earlier.Idle, true, emptyList(), null)
         val model = ConversationModel(session, "c1", FakeTexts, nav, backgroundScope, io())
         runCurrent()
+        assertEquals(Older.Offered, (model.state.value.content as Content.Rows).older)
         client.earlierFails = "E_TIMEOUT"
         model.send(ConversationAction.LoadOlder)
-        assertEquals(Older.Loading, (model.state.value.content as Content.Rows).older)
         runCurrent()
+        aChange()
         assertEquals(Older.Failed, (model.state.value.content as Content.Rows).older)
         client.earlierFails = null
         model.send(ConversationAction.LoadOlder)
         runCurrent()
+        aChange()
         assertEquals(Older.Offered, (model.state.value.content as Content.Rows).older)
+        client.conversations["c1"] = client.conversations.getValue("c1").copy(earlier = Earlier.NoMore)
+        aChange()
+        assertEquals(Older.None, (model.state.value.content as Content.Rows).older)
         model.send(ConversationAction.AtNewest(true))
         model.send(ConversationAction.AtNewest(false))
         runCurrent()
@@ -290,21 +303,54 @@ class ListModelsTest {
     }
 
     @Test fun aMessagesSpoilerStaysHidden() = runTest {
-        client.conversations["c1"] = ConversationView("c1", false, "general", "s1", "Dilla", emptyList(), GroupState.Ready, false,
-            listOf(RowView.Message(message("m1").copy(text = "it was ||the butler||"))), null)
+        client.conversations["c1"] = ConversationView("c1", false, "general", "s1", "Dilla", emptyList(), PageState.Ready, Earlier.NoMore, true,
+            listOf(RowView.Message(message("m1").copy(text = "it was ||the butler||", spans = listOf(TextSpan.Plain("it was "), TextSpan.Spoiler("the butler"))))), null)
         val model = ConversationModel(session, "c1", FakeTexts, nav, backgroundScope, io())
         runCurrent()
         val body = (model.state.value.content as Content.Rows).rows.filterIsInstance<ConversationRow.Message>().single().message.body
-        assertEquals(MessageBody.Text(listOf(Span.Plain("it was "), Span.Spoiler("the butler"))), body)
+        assertEquals("the engine's spans are drawn, not the text", MessageBody.Text(listOf(Span.Plain("it was "), Span.Spoiler("the butler"))), body)
     }
 
-    @Test fun spoilersAreHiddenAsTheDesktopMarksThem() {
-        assertEquals(listOf(Span.Plain("a "), Span.Spoiler("secret"), Span.Plain(" b")), spansOf("a ||secret|| b"))
-        assertEquals(listOf(Span.Spoiler("x"), Span.Spoiler("y")), spansOf("||x||||y||"))
-        assertEquals("empty, or across a line, or escaped: no spoiler", listOf(Span.Plain("||||")), spansOf("||||"))
-        assertEquals(listOf(Span.Plain("||a\nb||")), spansOf("||a\nb||"))
-        assertEquals(listOf(Span.Plain("\\||not||")), spansOf("\\||not||"))
-        assertEquals(listOf(Span.Plain("")), spansOf(""))
+    @Test fun aPageThatFailedSaysSoAndOffersToTryAgain() = runTest {
+        client.conversations["c1"] = ConversationView("c1", false, "general", "s1", "Dilla", emptyList(), PageState.Failed(FailReason.Open, "E_NETWORK", canRetry = true), Earlier.Idle, true, emptyList(), null)
+        val model = ConversationModel(session, "c1", FakeTexts, nav, backgroundScope, io())
+        runCurrent()
+        assertEquals("a failure, not \"nothing here yet\"", Content.Failed(WhyFailed.Open("E_NETWORK"), canRetry = true), model.state.value.content)
+        model.send(ConversationAction.OpenAgain)
+        runCurrent()
+        assertEquals(listOf("open c1", "open c1"), client.calls)
+        for ((reason, why) in listOf(FailReason.FeedRefused to WhyFailed.FeedRefused, FailReason.FeedInvalid to WhyFailed.FeedInvalid)) {
+            client.conversations["c1"] = client.conversations.getValue("c1").copy(state = PageState.Failed(reason, "E_X", canRetry = false))
+            aChange()
+            assertEquals(Content.Failed(why, canRetry = false), model.state.value.content)
+        }
+    }
+
+    @Test fun aGroupThatJoinsWaitsAndSaysSoAfterAWhile() = runTest {
+        var now = 0L
+        client.conversations["c1"] = ConversationView("c1", false, "general", "s1", "Dilla", emptyList(), PageState.Joining, Earlier.Idle, true, emptyList(), null)
+        val model = ConversationModel(session, "c1", FakeTexts, nav, backgroundScope, io(), clock = { now })
+        runCurrent()
+        assertEquals(Content.Loading(slow = false), model.state.value.content)
+        now = 6_000
+        advanceTimeBy(6_000)
+        runCurrent()
+        assertEquals(Content.Loading(slow = true), model.state.value.content)
+        // With rows it shows them while it joins; an unsupported channel asks for the update.
+        client.conversations["c1"] = client.conversations.getValue("c1").copy(rows = listOf(RowView.Message(message("m1"))))
+        aChange()
+        assertTrue(model.state.value.content is Content.Rows)
+        client.conversations["c1"] = client.conversations.getValue("c1").copy(state = PageState.Unsupported)
+        aChange()
+        assertTrue(model.state.value.content is Content.WaitsForUpdate)
+        assertEquals(FieldState.Closed(FieldClosed.WaitsForUpdate), model.state.value.field)
+    }
+
+    @Test fun anEmptyPageSaysWhetherThisDeviceJoinedLater() = runTest {
+        client.conversations["c1"] = ConversationView("c1", false, "general", "s1", "Dilla", emptyList(), PageState.Ready, Earlier.NoMore, joinedLater = false, emptyList(), null)
+        val model = ConversationModel(session, "c1", FakeTexts, nav, backgroundScope, io())
+        runCurrent()
+        assertEquals(false, (model.state.value.content as Content.Rows).joinedLater)
     }
 
     @Test fun aPageReadsNoListOfInstancesWithEachChange() = runTest {
@@ -312,7 +358,7 @@ class ListModelsTest {
         HomeModel(session, nav, backgroundScope, io())
         runCurrent()
         val read = engine.instancesRead
-        repeat(3) { val before = session.changes.value; client.changed = true; waitFor { session.changes.value > before }; runCurrent() }
+        repeat(3) { val before = session.changes.value; client.changed = true; waitFor { session.changes.value > before }; settle() }
         assertEquals(read, engine.instancesRead)
     }
 }

@@ -96,15 +96,16 @@ fun TagView(tag: Tag, modifier: Modifier = Modifier, silent: Boolean = false) {
     }
 }
 
-/** What is selected: an edge at its left, and with more contrast a line around it. */
+/** What is selected: an edge at its left in [color], and with more contrast a line around it, in the card's edge (the board gives the line no colour of its own; both phones). */
 @Composable
 internal fun Modifier.selectedEdge(color: Color): Modifier {
     val (edge, outline) = Dilla.lengths.run { selectedEdge to selectedOutline }
+    val line = Dilla.colors.cardEdge
     return drawWithContent {
         drawContent()
         drawRect(color, size = Size(edge.toPx(), size.height))
         val width = outline.toPx()
-        if (width > 0f) drawRect(color, Offset(width / 2, width / 2), Size(size.width - width, size.height - width), style = Stroke(width))
+        if (width > 0f) drawRect(line, Offset(width / 2, width / 2), Size(size.width - width, size.height - width), style = Stroke(width))
     }
 }
 
