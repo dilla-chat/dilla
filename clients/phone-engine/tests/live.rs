@@ -52,7 +52,7 @@ fn messages(view: &ConversationView) -> Vec<&MessageView> {
         .iter()
         .filter_map(|r| match r {
             RowView::Message { message } => Some(message),
-            RowView::Day { .. } => None,
+            _ => None,
         })
         .collect()
 }
@@ -94,7 +94,7 @@ async fn a_phone_is_added_with_the_recovery_key_reads_writes_and_stays_signed_in
         flow.code(code).unwrap();
         assert_eq!(flow.add_device(ada_key).unwrap(), Enrolled::Ready);
         let instance = flow.instance_id();
-        flow.close();
+        flow.end();
         let phone = engine.start(instance.clone()).unwrap();
         (engine, instance, phone)
     })

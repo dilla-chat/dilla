@@ -220,8 +220,9 @@ impl SignInFlow {
             .map(enrolled)
     }
 
-    /// Ends the flow; nothing of it is kept but the instance in the list.
-    pub fn close(&self) {
+    /// Ends the flow; nothing of it is kept but the instance in the list. Not `close`: that is the name of every Kotlin
+    /// object's own end (`AutoCloseable`), which frees the object.
+    pub fn end(&self) {
         lock(&self.flow).take();
     }
 }

@@ -66,7 +66,7 @@ const areaNames = (files) => Object.entries(areasFor(files)).filter(([name, on])
 
 test('a phone file runs the mobile area alone', () => {
   for (const file of [
-    'clients/ios/x.swift', 'clients/android/x.kt', 'clients/phone-core/design/words.json',
+    'clients/ios/x.swift', 'clients/android/x.kt', 'clients/phone-core/design/words.json', 'clients/phone-engine/src/views.rs',
     'scripts/gen-phone-design.mjs', 'scripts/check-phone-sources.test.mjs', 'scripts/phone-shots.mjs',
     'scripts/testdata/phone-drawn-texts.json',
   ]) {

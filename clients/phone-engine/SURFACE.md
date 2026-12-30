@@ -37,7 +37,7 @@ The engine calls it from its own threads, at any time while a client runs.
 | Call | Answers | Notes |
 |---|---|---|
 | `setRoots(roots: List<ByteArray>)` | – | **Android only**: the system's trusted certificates, each one DER. Call once at app start, before `Engine.open`'s first sign-in or start. Each call replaces the last. Without it, a TLS connection fails with `E_TLS_NO_ROOTS`. The iPhone does not call it. |
-| `canonicalAddress(text: String, allowLoopback: Boolean): String` | the instance's address as the engine keeps it | `E_ADDRESS` with no other detail. `allowLoopback` only in test builds. |
+| `canonicalAddress(text: String, allowLoopback: Boolean): String` | the instance's address as the engine keeps it | The desktop's rule: a whole `https://` address, no credentials, query or fragment. A host typed alone is `E_ADDRESS`; the app puts `https://` before it first. `allowLoopback` (plain `http` to this computer) only in test builds. |
 
 ## `Engine` (one per app)
 
@@ -62,7 +62,7 @@ has none (an earlier sign-in did not finish), and Start offers to sign in there 
 | `code(code: String)` | – | `E_UNAUTHENTICATED` wrong code, `E_NO_ASSERTION` (log in again), `E_RATE_LIMITED`, `E_NETWORK`, `E_TIMEOUT` |
 | `addDevice(recoveryKey: String): Enrolled` | `Enrolled.Ready` or `Enrolled.FinishAtStart(code)`: both go on to `Engine.start` | `E_KEY_LENGTH`, `E_RECOVERY_KEY` (wrong key), `E_FORBIDDEN` (too many devices), `E_SIGNIN_EXPIRED` (log in again), `E_NETWORK`, `E_TIMEOUT`, `E_STORE` |
 | `addDeviceWithBackupCode(backupCode: String, recoveryKey: String): Enrolled` | as `addDevice`, for a backup code in place of the authenticator's | as `addDevice`, and `E_UNAUTHENTICATED` for the backup code |
-| `close()` | – | ends the flow; nothing of it is kept but the instance in the list |
+| `end()` | – | ends the flow; nothing of it is kept but the instance in the list |
 
 `Owed.Passkey` is not offered by v0: the page says the account needs a passkey, which this version cannot use yet.
 The recovery key is passed as typed: the engine takes out spaces and dashes and checks its length and checksum.
@@ -178,3 +178,5 @@ ReactionView { emoji: String, count: Int, mine: Boolean }
   a keystore throws `KeyStoreException.Unavailable()`. Swift: `EngineError.Refused(code:seconds:)` and `KeyStoreError.Unavailable`, as the Rust names are.
   Nothing else changed. Generate with `phone-engine-bindgen generate --library <the built library> --language kotlin|swift --out-dir <dir>`
   from `clients/phone-engine`: its `uniffi.toml` gives the package `chat.dilla.engine` and the module `PhoneEngine`.
+- 30 December: **`SignInFlow.close()` is `end()`**: every Kotlin object has a `close()` of its own (`AutoCloseable`, it frees the
+  object), and the two would not compile side by side. Kotlin's own `close()` stays, and ends the flow too.
