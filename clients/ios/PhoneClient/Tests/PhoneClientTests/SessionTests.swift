@@ -115,6 +115,26 @@ import Testing
     #expect(session.place == .signIn)
   }
 
+  /// Only the instance's own page opens: https, the instance's host, a path under /desktop-auth/. Anything else is refused and
+  /// cancelled, and no sheet opens.
+  @Test func aPassKeyPageElsewhereIsNeverOpened() async throws {
+    for page in ["https://elsewhere.example/desktop-auth/" + String(repeating: "A", count: 43),
+                 "http://" + StandIn.address + "/desktop-auth/" + String(repeating: "A", count: 43),
+                 StandIn.whole + "/login?next=desktop-auth/",
+                 StandIn.whole + "/desktop-auth/../login",
+                 "https://" + StandIn.address + ".elsewhere.example/desktop-auth/x"] {
+      let engine = StandIn(keys: KeysInMemory())
+      engine.passkeyPageAddress = page
+      let session = session(engine)
+      try await toSignIn(session)
+      session.signIn.send(.usePasskey)
+      try await until("refused: \(page)") { session.signIn.state.problem == .connectionDropped }
+      #expect(session.passkeyPage == nil, "\(page)")
+      #expect(engine.passkeyCancelled, "the ceremony is ended: \(page)")
+      #expect(session.signIn.state.passkey == .offered && !session.signIn.state.busy)
+    }
+  }
+
   @Test func aPhoneIsAddedSendsAndReceivesAndStaysSignedIn() async throws {
     let keys = KeysInMemory(), engine = StandIn(keys: keys)
     let session = try await signedIn(keys, engine: engine)

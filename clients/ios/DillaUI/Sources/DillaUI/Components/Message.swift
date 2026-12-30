@@ -61,7 +61,8 @@ struct MessageView: View {
         }
         if message.startsGroup { MessageHead(message: message).padding(.bottom, Sizes.messagePaddingBottom) }
         if message.isUnknown {
-          QuietText(text: Words.g1SomethingThisAppCannotShow())
+          // As wide as the row, as the words of a message are: else the column is only as wide as this, and stands in the middle.
+          QuietText(text: Words.g1SomethingThisAppCannotShow()).frame(maxWidth: .infinity, alignment: .leading)
         } else if let spans = message.body.spans, !spans.isEmpty {
           MessageText(spans: spans, opened: message.opened.hidden, ink: message.isOnItsWay ? look.colors.textQuiet : nil, onAction: onAction).frame(maxWidth: .infinity, alignment: .leading)
         }
