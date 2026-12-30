@@ -70,6 +70,9 @@ private class Preferences(context: Context) : Remembered {
     override var instance: String?
         get() = preferences.getString("instance", null)
         set(value) { preferences.edit().putString("instance", value).apply() }
+    override var gapsTold: String?
+        get() = preferences.getString("gapsTold", null)
+        set(value) { preferences.edit().putString("gapsTold", value).apply() }
 }
 
 /** Times as the phone writes them; days as the design words them. */

@@ -9,7 +9,7 @@ class AdapterTest {
 
     @Test fun everyPhaseAndConnectionIsTheOneOfItsName() {
         for (phase in chat.dilla.engine.Phase.entries) for (connection in chat.dilla.engine.Connection.entries) {
-            val status = chat.dilla.engine.StatusView(phase, "E_X", connection, "u1", "ada").mine()
+            val status = chat.dilla.engine.StatusView(phase, "E_X", connection, "u1", "ada", chat.dilla.engine.RestoreView(chat.dilla.engine.RestorePhase.NONE, 0u, 0u, 0u)).mine()
             same(phase, status.phase)
             same(connection, status.connection)
             assertEquals(listOf("E_X", "u1", "ada"), listOf(status.failure, status.userId, status.username))
@@ -72,6 +72,14 @@ class AdapterTest {
             .mine().rows.filterIsInstance<RowView.Message>().single().message.origin
         assertEquals(listOf(Origin.Live, Origin.Archive, Origin.Shared(null)), listOf(of(chat.dilla.engine.Origin.Live), of(chat.dilla.engine.Origin.Archive), of(chat.dilla.engine.Origin.Shared(null))))
         assertEquals(Origin.Shared(PersonView("p1", "Ben", "ben", false)), of(chat.dilla.engine.Origin.Shared(ben)))
+    }
+
+    @Test fun theRestoreOfTheHistory() {
+        for (phase in chat.dilla.engine.RestorePhase.entries) {
+            val restore = chat.dilla.engine.StatusView(chat.dilla.engine.Phase.READY, null, chat.dilla.engine.Connection.ONLINE, null, "ada", chat.dilla.engine.RestoreView(phase, 3u, 10u, 2u)).mine().restore
+            same(phase, restore.phase)
+            assertEquals(listOf(3, 10, 2), listOf(restore.done, restore.total, restore.gaps))
+        }
     }
 
     @Test fun aRefusalKeepsItsCodeAndSeconds() {

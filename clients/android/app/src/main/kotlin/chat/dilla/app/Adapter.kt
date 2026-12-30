@@ -95,6 +95,14 @@ internal fun chat.dilla.engine.StatusView.mine() = StatusView(
         chat.dilla.engine.Connection.ONLINE -> Connection.Online
     },
     userId, username,
+    RestoreView(
+        when (restore.phase) {
+            chat.dilla.engine.RestorePhase.NONE -> RestorePhase.None
+            chat.dilla.engine.RestorePhase.RESTORING -> RestorePhase.Restoring
+            chat.dilla.engine.RestorePhase.DONE -> RestorePhase.Done
+        },
+        restore.done.toInt(), restore.total.toInt(), restore.gaps.toInt(),
+    ),
 )
 
 private fun chat.dilla.engine.Badge.mine() = Badge(unread.toInt(), mentions.toInt())

@@ -61,7 +61,8 @@ class FakeClient : PhoneClient {
     override fun status() = status.also { alive(); statusReads.incrementAndGet() }
     override fun home() = homeView.also { alive() }
     var dmsOffset: Int? = null
-    override fun dms(utcOffsetMinutes: Int) = dmsView.also { alive(); dmsOffset = utcOffsetMinutes }
+    @Volatile var dmsReads = 0
+    override fun dms(utcOffsetMinutes: Int) = dmsView.also { alive(); dmsOffset = utcOffsetMinutes; dmsReads += 1 }
     override fun open(conversationId: String) { calls += "open $conversationId" }
     override fun close(conversationId: String) { calls += "close $conversationId" }
     override fun conversation(conversationId: String, utcOffsetMinutes: Int) = conversations[conversationId]
@@ -83,7 +84,7 @@ class FakeClient : PhoneClient {
     override fun stop() { calls += "stop"; stopped = true }
 }
 
-class Memory(override var instance: String? = null) : Remembered
+class Memory(override var instance: String? = null, override var gapsTold: String? = null) : Remembered
 
 object FakeTexts : Texts {
     override val utcOffsetMinutes = 60
