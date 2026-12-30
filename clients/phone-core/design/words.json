@@ -401,6 +401,7 @@
     "room.voice_connected_ms": { "text": "Voice connected · {n} ms", "where": "VoiceRoom" },
     "call.header_pill": { "text": "{name}, call. Leave is in the call.", "where": "States-J-6" },
     "m_settings.n_of_total_left": { "text": "{n} of {total} left", "where": "States-M-1" },
+    "m_settings.connected_ms": { "text": "connected · {n} ms", "where": "States-M-4" },
     "g5.this_search_text_is_too": { "text": "This search text is too long. Use fewer words.", "where": "States-G-3" },
     "g5.the_newest_n_are_shown": { "text": "The newest {n} messages are shown.", "where": "States-G-3" },
     "a1_start.your_people": { "text": "Your people.", "where": "Start" },
@@ -695,6 +696,7 @@
   },
   "neverOne": {
     "m_settings.n_of_total_left": "the count of a whole reads the same at 1: “1 of 10 left”",
+    "m_settings.connected_ms": "milliseconds read the same at 1: “1 ms”",
     "room.weak_ms": "milliseconds read the same at 1: “1 ms”",
     "room.voice_connected_ms": "milliseconds read the same at 1: “1 ms”",
     "f_threads_button.threads_n_with_new": "One thread with new replies reads the same: “Threads, 1 with new replies”.",

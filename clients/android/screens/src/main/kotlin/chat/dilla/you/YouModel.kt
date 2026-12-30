@@ -15,7 +15,8 @@ import chat.dilla.signin.KeyProblem
 data class YouState(
     val me: Person,
     val instance: String,
-    val codesLeft: Int,
+    /** Null until the factors have come: then nothing is said of the codes. */
+    val codesLeft: Int?,
     val codesOf: Int,
     val devices: Int,
     val notify: NotifySummary?,
@@ -57,7 +58,7 @@ sealed interface ProfileAction {
  * How the person signs in. [password]: the account has one. [codesLeft] of [codesOf] backup codes. Every change first asks the person to confirm it is them
  * ([SignInSheet.Confirm]); removing a second factor asks first what is lost ([SignInSheet.RemoveFactor]).
  */
-data class SignInSettingsState(val password: Boolean, val factors: List<Factor>, val codesLeft: Int, val codesOf: Int, val sheet: SignInSheet? = null)
+data class SignInSettingsState(val password: Boolean, val factors: List<Factor>, val codesLeft: Int?, val codesOf: Int, val sheet: SignInSheet? = null)
 
 /** [name]: what a passkey is called; an authenticator app has a word of ours. */
 data class Factor(val id: String, val isPasskey: Boolean, val name: String?) { override fun toString() = printed(isPasskey, name, id = id) }
@@ -122,4 +123,85 @@ sealed interface KeyAskAction {
     data object KeyLeft : KeyAskAction
     data class Use(val helper: KeyHelper) : KeyAskAction
     data object Go : KeyAskAction
+}
+
+// The app's settings (part b). Choices save at once; nothing here turns itself on.
+
+data class VoiceSettingsState(val noiseSuppression: Boolean, val callSounds: Boolean, val ring: Boolean)
+enum class VoiceSetting { NoiseSuppression, CallSounds, Ring }
+sealed interface VoiceSettingsAction {
+    data object Back : VoiceSettingsAction
+    data class Turn(val setting: VoiceSetting, val on: Boolean) : VoiceSettingsAction
+}
+
+enum class Animations { System, Reduce, Full }
+data class AppearanceState(val animations: Animations)
+sealed interface AppearanceAction {
+    data object Back : AppearanceAction
+    data class Choose(val animations: Animations) : AppearanceAction
+}
+
+/** [previews]: link previews of what the person writes; off until they turn it on, as the page from the link sees this phone. */
+data class PrivacyState(val blocked: List<Person>, val previews: Boolean)
+sealed interface PrivacyAction {
+    data object Back : PrivacyAction
+    data class Unblock(val id: chat.dilla.model.RemoteId) : PrivacyAction
+    data class Previews(val on: Boolean) : PrivacyAction
+}
+
+data class PersonTrust(val person: Person, val trust: chat.dilla.model.Trust)
+data class SafetyNumbersState(val people: List<PersonTrust>)
+sealed interface SafetyNumbersAction {
+    data object Back : SafetyNumbersAction
+    data class Compare(val id: chat.dilla.model.RemoteId) : SafetyNumbersAction
+}
+
+/** [contact]: the host's address, null where the host has given none. */
+data class AboutState(val version: String, val instance: String, val connected: Boolean, val contact: String?) {
+    override fun toString() = printed(version, instance, connected, contact)
+}
+sealed interface AboutAction {
+    data object Back : AboutAction
+    data object Licences : AboutAction
+    data object ContactHost : AboutAction
+    data object Diagnostics : AboutAction
+}
+
+/** What Dilla keeps on this phone, as sizes ("412 MB"): [total], by instance, and what can be freed. [askOld]: the question before old messages go. */
+data class StorageState(val total: String, val instances: List<Used>, val pictures: String, val oldMessages: String, val backup: BackupUse?, val askOld: Boolean = false) {
+    override fun toString() = printed(total, instances, pictures, oldMessages, backup, askOld)
+}
+data class Used(val name: String, val size: String) { override fun toString() = printed(name, size) }
+sealed interface StorageAction {
+    data object Back : StorageAction
+    data object FreePictures : StorageAction
+    /** Asks first: they may not come back. */
+    data object FreeOld : StorageAction
+    data object FreeOldForGood : StorageAction
+    data object CloseSheet : StorageAction
+    data object Backup : StorageAction
+}
+
+/** What the host may be sent, and nothing about anybody: no handle, no server, no device. [delay] in milliseconds. [node]: the instance's node, as it names itself. */
+data class DiagnosticsState(val connected: Boolean, val delay: Int?, val node: String?, val inVoice: Boolean, val errors: List<LastError>) {
+    override fun toString() = printed(connected, delay, node, inVoice, errors)
+}
+data class LastError(val code: String, val time: String) { override fun toString() = printed(code, time) }
+sealed interface DiagnosticsAction {
+    data object Back : DiagnosticsAction
+    data object Copy : DiagnosticsAction
+}
+
+/** [lockScreenCalls]: Android only, and only where the system asks the person to allow calls over the lock screen. */
+data class NotificationSettingsState(val doNotDisturb: Boolean, val blockedBySystem: Boolean, val servers: List<NotifyGroup>, val direct: chat.dilla.model.NotifyChoice, val lockScreenCalls: LockScreenCalls?)
+data class NotifyGroup(val id: chat.dilla.model.RemoteId, val server: String, val choice: chat.dilla.model.NotifyChoice, val everyone: Boolean) { override fun toString() = printed(server, choice, everyone, id = id) }
+enum class LockScreenCalls { Allowed, Off }
+sealed interface NotificationSettingsAction {
+    data object Back : NotificationSettingsAction
+    data object TurnOffDoNotDisturb : NotificationSettingsAction
+    data object SystemSettings : NotificationSettingsAction
+    data object LockScreenSettings : NotificationSettingsAction
+    data class Server(val id: chat.dilla.model.RemoteId, val choice: chat.dilla.model.NotifyChoice) : NotificationSettingsAction
+    data class Everyone(val id: chat.dilla.model.RemoteId, val on: Boolean) : NotificationSettingsAction
+    data class Direct(val choice: chat.dilla.model.NotifyChoice) : NotificationSettingsAction
 }

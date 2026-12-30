@@ -2051,6 +2051,9 @@ public enum Words {
   /// Compare a number with the person, face to face or in another way you trust.
   public static func mSafetyNumbersCompareANumberWithThe() -> String { Self.text("m_safety_numbers.compare_a_number_with_the") }
 
+  /// connected · {n} ms
+  public static func mSettingsConnectedMs(n: Int) -> String { Self.text("m_settings.connected_ms", n) }
+
   /// {n} of {total} left
   public static func mSettingsNOfTotalLeft(n: Int, total: Int) -> String { Self.text("m_settings.n_of_total_left", n, total) }
 

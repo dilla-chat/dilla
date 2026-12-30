@@ -7877,6 +7877,17 @@
         }
       }
     },
+    "m_settings.connected_ms": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "connected · %1$lld ms"
+          }
+        }
+      }
+    },
     "m_settings.n_of_total_left": {
       "extractionState": "manual",
       "localizations": {

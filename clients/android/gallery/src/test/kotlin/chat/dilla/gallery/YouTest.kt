@@ -70,7 +70,11 @@ class YouTest : OnPhone(you) {
     @Test fun removingADeviceAsksForTheKeyFirst() {
         show({ DevicesScreen(devices) { asked += it } }) {
             assertTrue("${speech()}", says("Removing a device signs it out everywhere and needs your recovery key."))
-            stops().first { it.speech().firstOrNull() == "Ada’s MacBook" }.press()
+            // The device reads as a row, and Remove is a button of its own after it.
+            val all = stops()
+            val row = all.indexOfFirst { it.speech().joinToString(" · ") == "Ada’s MacBook · active now" }
+            assertTrue("${speech()}", row >= 0 && all[row + 1].speech() == listOf("Remove"))
+            all[row + 1].press()
             assertEquals(listOf<Any>(DevicesAction.Remove(macBook.id)), asked)
         }
         asked.clear()
@@ -106,7 +110,10 @@ class YouTest : OnPhone(you) {
         asked.clear()
         show({ SignInSettingsScreen(signInSettings) { asked += it } }) {
             assertTrue("${speech()}", says("Any change here first asks you to confirm it is you."))
-            stops().first { "Authenticator app" in it.speech().joinToString() }.press()
+            val all = stops()
+            val row = all.indexOfFirst { it.speech().joinToString(" · ") == "Authenticator app" }
+            assertTrue("${speech()}", row >= 0 && all[row + 1].speech() == listOf("Remove"))
+            all[row + 1].press()
             assertEquals(listOf<Any>(SignInAction.Remove(app.id)), asked)
         }
     }
@@ -129,4 +136,11 @@ class YouTest : OnPhone(you) {
         compose.waitForIdle()
         assertTrue("${speech()}", says("Off"))
     }
+
+    /** Before the factors have come, nothing is said of how many codes are left: no "0 of 10". */
+    @Test fun noCountBeforeItCame() {
+        show({ YouScreen(youTab.copy(codesLeft = null)) {} }) { assertTrue("${speech()}", speech().any { it == "Sign-in" } && !says("codes left")) }
+        show({ SignInSettingsScreen(signInSettings.copy(codesLeft = null)) {} }) { assertTrue("${speech()}", speech().any { it == "Backup codes" } && !says(" left")) }
+    }
 }
+

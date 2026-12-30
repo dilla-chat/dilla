@@ -83,6 +83,43 @@ private fun SettingsPage(title: String, onBack: () -> Unit, bottom: (@Composable
 @Composable
 private fun Note(text: String) = DillaText(text, Type.`interface`, Modifier.padding(horizontal = Sizes.marginRow, vertical = Sizes.rowGap), Dilla.colors.textQuiet)
 
+/**
+ * A row that is read as one, with a button of its own at its end (under it with the largest letters): Remove, Rename, Unblock, Compare. [second]: a line
+ * under the name, in [secondColor]. [lead]: a sign or a face before it.
+ */
+@Composable
+internal fun ButtonRow(
+    title: String, second: String?, button: String?, secondColor: androidx.compose.ui.graphics.Color? = null, lead: (@Composable () -> Unit)? = null, buttonDanger: Boolean = false,
+    value: String? = null, onButton: () -> Unit,
+) {
+    val large = Dilla.look.stacks
+    // What it is and its [value] are one stop; the button is the next.
+    val texts: @Composable (Modifier) -> Unit = { modifier ->
+        Row(modifier.semantics(mergeDescendants = true) {}, Arrangement.spacedBy(Sizes.rowGap), Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), Arrangement.spacedBy(Sizes.textGapSmall)) {
+                DillaText(title, Type.row, color = Colors.text, shorten = Shortening.Name)
+                if (second != null) DillaText(second, Type.`interface`, color = secondColor ?: Dilla.colors.textQuiet)
+            }
+            if (value != null) DillaText(value, Type.`interface`, color = Dilla.colors.textQuiet)
+        }
+    }
+    val press: @Composable () -> Unit = { if (button != null) WordButton(button, onButton, color = if (buttonDanger) Colors.danger else Dilla.colors.accentSign) }
+    if (large) Column(Modifier.fillMaxWidth().lineBelow(Dilla.colors.hairline).padding(horizontal = Sizes.marginRow, vertical = Sizes.rowGap)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(Sizes.rowGap), verticalAlignment = Alignment.CenterVertically) { lead?.invoke(); texts(Modifier.weight(1f)) }
+        press()
+    } else Row(
+        Modifier.fillMaxWidth().heightIn(min = if (second == null) Sizes.settingsRow else Sizes.settingsRowTwoLines).lineBelow(Dilla.colors.hairline).padding(horizontal = Sizes.marginRow),
+        Arrangement.spacedBy(Sizes.rowGap), Alignment.CenterVertically,
+    ) {
+        lead?.invoke()
+        texts(Modifier.weight(1f))
+        press()
+    }
+}
+
+@Composable
+private fun DeviceSign() = Sign(Icons.devicePhone, Sizes.rowSign, Dilla.colors.decoration)
+
 // You
 
 @Composable
@@ -91,7 +128,7 @@ fun YouScreen(state: YouState, send: (YouAction) -> Unit) = Column(Modifier.fill
         Me(state, send)
         GroupLabel(Words.settingsRedesignNavGroupAccount())
         SettingsRow(Words.profileTitle(), { send(YouAction.Open(YouPage.Profile)) })
-        SettingsRow(Words.factorSettingsTitle(), { send(YouAction.Open(YouPage.SignIn)) }, hint = Words.mYouNOfTotalCodesLeft(state.codesLeft, state.codesOf))
+        SettingsRow(Words.factorSettingsTitle(), { send(YouAction.Open(YouPage.SignIn)) }, hint = state.codesLeft?.let { Words.mYouNOfTotalCodesLeft(it, state.codesOf) })
         SettingsRow(Words.settingsRedesignNavDevicesSync(), { send(YouAction.Open(YouPage.Devices)) }, hint = Words.devicesCapOther(state.devices))
         GroupLabel(Words.settingsRedesignNavGroupApp())
         SettingsRow(Words.notifyTitle(), { send(YouAction.Open(YouPage.Notifications)) }, hint = state.notify?.let { when (it) { NotifySummary.DirectAndCalls -> Words.mYouDirectMessagesCalls() } })
@@ -173,17 +210,14 @@ fun SignInSettingsScreen(state: SignInSettingsState, send: (SignInAction) -> Uni
         GroupLabel(Words.onboardingIdentityPassword())
         SettingsRow(Words.onboardingIdentityPassword(), { send(SignInAction.ChangePassword) }, hint = Words.mSignInChange())
         GroupLabel(Words.settingsRedesignSigninGroupFactors())
-        for (factor in state.factors) {
-            val remove = Words.c3Remove()
-            SettingsRow(
-                if (factor.isPasskey) factor.name ?: Words.factorChoosePasskey() else Words.factorChooseApp(), { send(SignInAction.Remove(factor.id)) },
-                hint = if (factor.isPasskey) "${Words.factorChoosePasskey()} · $remove" else remove,
-            )
-        }
+        // Each reads as a row, and Remove is a button of its own: it asks first.
+        for (factor in state.factors) ButtonRow(
+            if (factor.isPasskey) factor.name ?: Words.factorChoosePasskey() else Words.factorChooseApp(), Words.factorChoosePasskey().takeIf { factor.isPasskey }, Words.c3Remove(),
+        ) { send(SignInAction.Remove(factor.id)) }
         AddRow(Words.factorSettingsTotpAdd()) { send(SignInAction.AddApp) }
         AddRow(Words.factorSettingsPasskeysAdd()) { send(SignInAction.AddPasskey) }
         GroupLabel(Words.factorSettingsCodes())
-        SettingsRow(Words.factorSettingsCodes(), { send(SignInAction.BackupCodes) }, hint = Words.mSettingsNOfTotalLeft(state.codesLeft, state.codesOf))
+        SettingsRow(Words.factorSettingsCodes(), { send(SignInAction.BackupCodes) }, hint = state.codesLeft?.let { Words.mSettingsNOfTotalLeft(it, state.codesOf) })
         Note(Words.mSignInAnyChangeHereFirstAsks())
     }
 }
@@ -243,10 +277,10 @@ private fun ConfirmSheet(state: ConfirmState, send: (SignInAction) -> Unit, clos
 fun DevicesScreen(state: DevicesState, send: (DevicesAction) -> Unit) = SheetOver(state.sheet?.let { sheet -> { DevicesSheetView(sheet, send) } }) {
     SettingsPage(Words.settingsRedesignNavDevicesSync(), { send(DevicesAction.Back) }) {
         GroupLabel(Words.settingsRedesignDevicesGroupThis())
-        SettingsRow(state.own.name, { send(DevicesAction.RenameOwn) }, second = state.own.seen.word(), hint = Words.devicesRename())
+        ButtonRow(state.own.name, state.own.seen.word(), Words.devicesRename(), lead = { DeviceSign() }) { send(DevicesAction.RenameOwn) }
         GroupLabel(Words.settingsRedesignDevicesGroupOther())
-        // Each only opens the page that asks for the recovery key: nothing is removed by a tap.
-        for (device in state.others) SettingsRow(device.name, { send(DevicesAction.Remove(device.id)) }, second = device.seen.word(), hint = Words.c3Remove())
+        // Each reads as a row; its Remove only opens the page that asks for the recovery key: nothing is removed by a tap.
+        for (device in state.others) ButtonRow(device.name, device.seen.word(), Words.c3Remove(), lead = { DeviceSign() }) { send(DevicesAction.Remove(device.id)) }
         Note(Words.settingsRedesignDevicesOtherNote())
         GroupLabel(Words.settingsRedesignSyncLabel())
         SwitchRow(Words.settingsRedesignSyncLabel(), state.sync, { send(DevicesAction.Sync(it)) }, second = Words.mDevicesReadMarksBlocksAndSettings())

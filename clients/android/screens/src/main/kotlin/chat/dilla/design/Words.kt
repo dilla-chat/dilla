@@ -3448,6 +3448,11 @@ object Words {
     fun mSafetyNumbersCompareANumberWithThe(): String =
         stringResource(R.string.m_safety_numbers_compare_a_number_with_the)
 
+    /** connected · {n} ms */
+    @Composable
+    fun mSettingsConnectedMs(n: Int): String =
+        stringResource(R.string.m_settings_connected_ms, n)
+
     /** {n} of {total} left */
     @Composable
     fun mSettingsNOfTotalLeft(n: Int, total: Int): String =
