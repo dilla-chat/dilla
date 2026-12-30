@@ -32,6 +32,7 @@ use dilla_desktop_ui::text::{line, line_height, paragraph};
 use dilla_desktop_ui::tokens::{color, font, radius, text};
 use dilla_desktop_ui::{Icon, IconName};
 
+use crate::screens::dms::conversation::WAITING;
 use crate::screens::messages::composing::{self, Blocked, MAX_LEN};
 use crate::screens::messages::css::len;
 use crate::screens::messages::mentions::{
@@ -946,6 +947,15 @@ impl Composer {
         )
     }
 
+    /// Files are posted only once the instance has confirmed the lists: until then Send is off with a file in the tray, and
+    /// text and files stay where they are.
+    fn files_wait(&self) -> bool {
+        let state = &self.slots.state;
+        self.slots
+            .channel
+            .is_some_and(|c| state.waits_for_the_lists(c))
+    }
+
     /// Shell.tsx's advisory read of the viewer's own timeout, when the composer comes to a community (the instance
     /// enforces it; a failed read blocks nothing). The answer lands in `people.timeouts`, which [`Self::blocked`] reads.
     fn read_own_timeout(&self, cx: &mut Context<Self>) {
@@ -1003,6 +1013,9 @@ impl Composer {
             _ => false,
         };
         if raw.trim().is_empty() && !files {
+            return;
+        }
+        if files && self.files_wait() {
             return;
         }
         // Task 20: a draft is the bot area's to decide first: posted (`//x` as `/x`, a built-in's text), answered
@@ -1447,6 +1460,36 @@ fn paused_line(blocked: Blocked, name: &str, clock: crate::screens::shell::Clock
     }
 }
 
+/// A stored post of the account of `state`, sent from this device at `ts`.
+#[cfg(test)]
+pub(crate) fn own_post(
+    state: &dilla_client::state::AppState,
+    ts: u64,
+) -> dilla_client::state::TimelineItem {
+    dilla_client::state::TimelineItem {
+        provenance: Default::default(),
+        previews: Vec::new(),
+        key: "s1".into(),
+        state: dilla_client::state::TimelineItemState::Ok,
+        reason: String::new(),
+        sender_user: state.account.user_id,
+        sender_device: None,
+        own: true,
+        bot: false,
+        ts,
+        body: "x".into(),
+        msg_id: Some(dilla_client::state::MessageId([1; 16])),
+        seq: Some(1),
+        edited: false,
+        reply: None,
+        reactions: Vec::new(),
+        pinned: false,
+        attachments: Vec::new(),
+        mention: false,
+        actions: Vec::new(),
+    }
+}
+
 /// Whether "send ↵" is the lit one (Composer.tsx `empty`: `value.trim() === ''` dims it). The picked command's chips hand the
 /// composer an empty draft (CommandPicker.tsx `PickerFrame.draft`: `'' with chips: send dims as in the prototype`), so with
 /// chips the button is dim whatever the fields hold; Enter runs the command. A tray with a card lets a blank draft send
@@ -1543,8 +1586,28 @@ impl Render for Composer {
         let active = self.mentions.shown(options.len());
         // The field is as high as the draft's lines (20px each), up to the cap; soft-wrapped lines are not counted.
         let rows = value.split('\n').count().clamp(1, max_rows());
-        let placeholder = format!("Message {}", self.target);
-        let sendable = send_is_lit(&value, chips.is_some(), tray.is_some(), blocked.is_some());
+        let unconfirmed = crate::screens::diagnostics::banner::sending_waits(&ctx, window, cx)
+            .filter(|_| blocked.is_none());
+        let mut said_in_field = false;
+        let (placeholder, label) = if blocked == Some(Blocked::Trust(WAITING)) {
+            // Nothing can be written here until this device is let back in: the empty field says so itself.
+            said_in_field = empty && chips.is_none();
+            let why = t(WAITING);
+            let label = tf("shell.composer.unavailable", &[("why", why)]);
+            (why.to_owned(), label)
+        } else if let Some(node) = unconfirmed {
+            (
+                tf("nav.link.unconfirmedField", &[("node", &node)]),
+                tf("nav.link.unconfirmedFieldLabel", &[("node", &node)]),
+            )
+        } else {
+            (
+                format!("Message {}", self.target),
+                composer_label(&self.target),
+            )
+        };
+        let off = blocked.is_some() || (tray.is_some() && self.files_wait());
+        let sendable = send_is_lit(&value, chips.is_some(), tray.is_some(), off);
         let field = div()
             .debug_selector(|| "composer-field".to_owned())
             .relative()
@@ -1572,7 +1635,7 @@ impl Render for Composer {
                             // The textarea's own size sets 14px text; the field's 13px on its lines are set on it, which
                             // wins.
                             Textarea::new(&self.input)
-                                .aria_label(composer_label(&self.target))
+                                .aria_label(label)
                                 .appearance(false)
                                 .disabled(blocked.is_some())
                                 .text_size(text::INPUT)
@@ -1720,7 +1783,9 @@ impl Render for Composer {
             _ => None,
         };
         let name = self.channel().map(|c| c.name.clone()).unwrap_or_default();
-        let reason = blocked.map(|b| paused_line(b, &name, ctx.clock));
+        let reason = blocked
+            .filter(|_| !said_in_field)
+            .map(|b| paused_line(b, &name, ctx.clock));
         // The budget used is worked out when the text changes (compared in place, no copy), not on every draw.
         if self.used_for != value {
             self.used = if value.contains('@') {
@@ -2070,6 +2135,7 @@ mod tests {
                 image: false,
                 phase: TrayPhase::Ready,
                 reason: String::new(),
+                cleaning: None,
             }],
         );
         let (composer, vcx) = cx.add_window_view(Composer::new);
@@ -2094,33 +2160,152 @@ mod tests {
         );
     }
 
-    /// A stored post of the account of `state`, sent from this device at `ts`.
-    fn own_post(
-        state: &dilla_client::state::AppState,
-        ts: u64,
-    ) -> dilla_client::state::TimelineItem {
-        dilla_client::state::TimelineItem {
-            provenance: Default::default(),
-            previews: Vec::new(),
-            key: "s1".into(),
-            state: dilla_client::state::TimelineItemState::Ok,
+    /// B6: pictures that were not cleaned are told once, politely, when no file is being read any more, and block nothing:
+    /// the tray's files light the send button as any other. A file taken away is no news; one added later is.
+    #[gpui::test]
+    fn a_file_that_was_not_cleaned_is_told_once_and_blocks_nothing(cx: &mut gpui::TestAppContext) {
+        use dilla_client::state::AppState;
+        use dilla_client::state::attachments::{Cleaning, TrayItem, TrayPhase};
+        use dilla_desktop_ui::a11y::{
+            announcement_seq, last_announcement, last_announcement_assertive,
+        };
+        cx.update(crate::install);
+        let a = ChannelId([1; 16]);
+        let with = |read: &[&str], reading: &[&str]| {
+            let mut state = AppState::default();
+            let file = |name: &&str, phase| TrayItem {
+                id: (*name).into(),
+                name: (*name).into(),
+                size: 2048,
+                mime: "application/octet-stream".into(),
+                image: false,
+                phase,
+                reason: String::new(),
+                cleaning: (phase == TrayPhase::Ready)
+                    .then_some(Cleaning::NotCleaned { picture: false }),
+            };
+            let read = read.iter().map(|n| file(n, TrayPhase::Ready));
+            let reading = reading.iter().map(|n| file(n, TrayPhase::Reading));
+            state
+                .attachments
+                .trays
+                .insert(a, read.chain(reading).collect());
+            SlotCx {
+                channel: Some(a),
+                state: std::sync::Arc::new(state),
+                ..SlotCx::default()
+            }
+        };
+        let (composer, vcx) = cx.add_window_view(Composer::new);
+        let mut heard = |read: &[&str], reading: &[&str]| {
+            composer.update(vcx, |c, cx| {
+                c.set_slots(with(read, reading));
+                cx.notify();
+            });
+            for _ in 0..3 {
+                vcx.update(|window, cx| window.draw(cx).clear(cx));
+                vcx.run_until_parked();
+            }
+            vcx.update(|window, cx| {
+                (
+                    announcement_seq(window, cx),
+                    last_announcement(window, cx).unwrap_or_default(),
+                    last_announcement_assertive(window, cx),
+                )
+            })
+        };
+        let none = heard(&["route.pdf"], &[]);
+        assert_eq!(none.0, None, "a document says nothing");
+        assert_eq!(heard(&["a.heic"], &["b.mov"]).0, None, "one is being read");
+        let both = heard(&["a.heic", "b.mov"], &[]);
+        let line = "2 of these files: a.heic and b.mov.";
+        assert!(both.1.contains(line), "{both:?}");
+        assert_eq!(both.2, Some(false), "it interrupts nobody");
+        assert_eq!(heard(&["a.heic", "b.mov"], &[]).0, both.0, "once");
+        assert_eq!(heard(&["b.mov"], &[]).0, both.0, "one was taken away");
+        let more = heard(&["b.mov", "c.heic"], &[]);
+        assert_eq!(more.0, both.0.map(|n| n + 1), "one was added");
+        assert!(send_is_lit("", false, true, false));
+    }
+
+    /// Ten cards in a low window scroll, and the line under them is cut: the box is still in it.
+    #[gpui::test]
+    fn ten_cards_leave_the_box_in_a_low_window(cx: &mut gpui::TestAppContext) {
+        use dilla_client::state::AppState;
+        use dilla_client::state::attachments::{Cleaning, TrayItem, TrayPhase};
+        cx.update(crate::install);
+        let a = ChannelId([1; 16]);
+        let mut state = AppState::default();
+        let files = (0..10).map(|n| TrayItem {
+            id: n.to_string(),
+            name: format!("{n}{}.mov", "long ".repeat(50)),
+            size: 1,
+            mime: "video/quicktime".into(),
+            image: false,
+            phase: TrayPhase::Ready,
             reason: String::new(),
-            sender_user: state.account.user_id,
-            sender_device: None,
-            own: true,
-            bot: false,
-            ts,
-            body: "x".into(),
-            msg_id: Some(dilla_client::state::MessageId([1; 16])),
-            seq: Some(1),
-            edited: false,
-            reply: None,
-            reactions: Vec::new(),
-            pinned: false,
-            attachments: Vec::new(),
-            mention: false,
-            actions: Vec::new(),
+            cleaning: Some(Cleaning::NotCleaned { picture: true }),
+        });
+        state.attachments.trays.insert(a, files.collect());
+        let (composer, vcx) = cx.add_window_view(Composer::new);
+        let low = gpui::size(480.0, 500.0).map(gpui::px);
+        vcx.simulate_resize(low);
+        composer.update(vcx, |c, cx| {
+            c.set_slots(SlotCx {
+                channel: Some(a),
+                state: std::sync::Arc::new(state),
+                ..SlotCx::default()
+            });
+            cx.notify();
+        });
+        for _ in 0..2 {
+            vcx.update(|window, cx| window.draw(cx).clear(cx));
+            vcx.run_until_parked();
         }
+        let tray = vcx.debug_bounds("composer-tray").expect("the tray");
+        let boxed = vcx.debug_bounds("composer-box").expect("the box");
+        assert!(tray.size.height <= low.height * 0.6, "{tray:?}");
+        assert!(boxed.bottom() <= low.height, "{boxed:?}");
+    }
+
+    /// Files wait for the instance to confirm the lists, except in a direct message: until then Send is off with one in the
+    /// tray, and a plain text goes as ever.
+    #[gpui::test]
+    fn send_is_off_with_files_until_the_lists_are_confirmed(cx: &mut gpui::TestAppContext) {
+        use dilla_client::state::{AppState, Community, UserId};
+        cx.update(crate::install);
+        let a = ChannelId([1; 16]);
+        let mut state = AppState::default();
+        state.communities.push(Community {
+            id: dilla_client::state::CommunityId([1; 16]),
+            name: "Allotment".into(),
+            owner: UserId([2; 16]),
+            policy_version: 1,
+        });
+        let (composer, vcx) = cx.add_window_view(Composer::new);
+        let waits = |vcx: &mut gpui::VisualTestContext, state: &AppState| {
+            let slots = SlotCx {
+                channel: Some(a),
+                state: std::sync::Arc::new(state.clone()),
+                ..SlotCx::default()
+            };
+            composer.update(vcx, |c, _| {
+                c.set_slots(slots);
+                c.files_wait()
+            })
+        };
+        assert!(waits(vcx, &state));
+        let mut dm = state.clone();
+        dm.dms.list = Some(vec![dilla_client::state::dms::DmSummary {
+            id: a,
+            kind: 0,
+            members: Vec::new(),
+            name: "Bo".into(),
+            group: dilla_client::state::ChannelGroupState::Active,
+        }]);
+        assert!(!waits(vcx, &dm), "a direct message");
+        state.communities_loaded = true;
+        assert!(!waits(vcx, &state));
     }
 
     /// The log of `channel` holding `item` alone.
@@ -2158,6 +2343,7 @@ mod tests {
                 image: false,
                 phase: TrayPhase::Ready,
                 reason: String::new(),
+                cleaning: None,
             }],
         );
         let (composer, vcx) = cx.add_window_view(Composer::new);
@@ -2313,7 +2499,7 @@ mod tests {
             });
             assert!(c.nav("up", window, cx), "Up is taken");
         });
-        let open = ui.read_with(vcx, |u, _| u.editing.as_ref().map(|e| e.key.clone()));
+        let open = ui.read_with(vcx, |u, _| u.editing.keys().next().cloned());
         assert_eq!(open.as_deref(), Some("s1"));
     }
 

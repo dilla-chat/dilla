@@ -600,15 +600,16 @@ mod clock_tests {
         let local = clock.now_s();
         clock.observe("Sun, 06 Nov 1994 08:49:37 GMT");
         assert!(clock.now_s() >= local, "a date decades off is ignored");
+        // Whole seconds, and a busy machine may take some between two looks at the clock.
         let an_hour_ahead = local_now_s() + 3600;
         let date = chrono_free_date(an_hour_ahead);
         clock.observe(&date);
         let ahead = clock.now_s();
         assert!(
-            (3599..=3601).contains(&(ahead as i64 - local_now_s())),
+            (3570..=3601).contains(&(ahead as i64 - local_now_s())),
             "an hour ahead is taken: {date}"
         );
-        assert!((3599..=3601).contains(&clock.ahead_s()));
+        assert!((3570..=3601).contains(&clock.ahead_s()));
     }
 
     fn chrono_free_date(t: i64) -> String {

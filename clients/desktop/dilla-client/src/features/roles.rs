@@ -1596,6 +1596,7 @@ pub(crate) fn mark_private(s: &mut crate::state::AppState, community: CommunityI
         .filter(|c| c.community_id == community)
     {
         c.private = hidden.contains(&c.id);
+        s.private_unread.remove(&c.id);
     }
 }
 

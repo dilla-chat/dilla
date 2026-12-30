@@ -15,6 +15,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
+use dilla_client::features::notify::{EXCERPT_CHARS, excerpt};
 use dilla_client::state::MessageId;
 use dilla_client::state::Provenance;
 use dilla_client::state::messages::HISTORY_GAP;
@@ -361,6 +362,7 @@ pub fn build_state(
     devices::apply_audio(&fixture.name, &mut state);
     diagnostics::apply(world, viewer, &mut state);
     diagnostics::apply_removed(fixture, ids, &mut state);
+    diagnostics::apply_unconfirmed(fixture, &mut state);
     dms::apply(world, viewer, shift, ids, &mut state);
     emoji::apply(fixture, ids, &mut state);
     dms::apply_trust(
@@ -452,7 +454,7 @@ fn items_of(
                     msg_id: ids.message(&original.key),
                     state: 0,
                     sender_user: Some(ids.user(&original.sender)),
-                    excerpt: original.body.clone(),
+                    excerpt: excerpt(&original.body, EXCERPT_CHARS),
                     seq: None,
                 })
             });

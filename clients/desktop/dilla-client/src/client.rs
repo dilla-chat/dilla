@@ -140,7 +140,11 @@ pub fn waited<T>(start: impl FnOnce() -> T) -> T {
 
 /// `f`, inside [`crate::sync::requests::DIALOG_WAIT`]'s scope when it is spawned inside [`waited`]. Read on the spawning
 /// thread, so it is called where the spawn is made.
+///
+/// `f` lies on the heap from here on. Every layer around a command ([`guarded`], the task) would hold the whole of it on
+/// the stack once more: opening a channel took 1.5 of a thread's 2 MiB that way, before any of its own work.
 fn dialog_scoped<F: std::future::Future>(f: F) -> impl std::future::Future<Output = F::Output> {
+    let f = Box::pin(f);
     let waited = WAITING.with(std::cell::Cell::get);
     async move {
         if waited {
@@ -206,15 +210,20 @@ enum Update {
     FactorCompleted,
     /// The instance's answer to the factor read [`Client::factor_completed`] starts: whether a factor is still owed.
     FactorChecked(bool),
+    /// The lists as the last start read them, to name things until this one has read its own ([`crate::kept`]).
+    Kept(Box<crate::kept::Lists>),
+    /// A structure read under way found these channels in a server's list ([`RemovalGate::listed`]).
+    Listed(u64, Vec<ChannelId>),
     /// A job of the engine or an action panicked without poisoning the core: the client fails, as for a poisoned core.
     Panicked,
-    /// The removal feeds of ready `generation` were read; the answers are the groups whose feed is still unread.
+    /// The reads of the removal feeds of ready `generation` have ended; the answers are the groups whose feed is still
+    /// unread (the open channel's was told of at once, [`Update::RemovalsUnread`]).
     RemovalsRead {
         generation: u64,
         answers: FeedAnswers,
     },
-    /// A group's removal feed was read to its end ([`SyncHooks::removals_read`]).
-    /// With whether the read took the group's owed mark off ([`SyncHooks::removals_read`]).
+    /// A group's removal feed was read to its end, and whether that let the group go: it was held or waited until now
+    /// ([`SyncHooks::removals_read`]).
     RemovalsCleared([u8; 16], bool),
     /// A group's removal feed could not be read on an apply, and why ([`SyncHooks::removals_unread`]): held back, and
     /// retried unless it failed for good.
@@ -233,6 +242,23 @@ enum Update {
     /// Feature `testing` ([`Client::hold_publisher`]): the publisher waits here until the sender answers or drops.
     #[cfg(feature = "testing")]
     Hold(oneshot::Receiver<()>),
+}
+
+impl Update {
+    /// Whether what an earlier update of the same turn would show may be over with this one: newer lists, or the end of
+    /// the account here.
+    fn outranks(&self) -> bool {
+        matches!(
+            self,
+            Update::Loaded(..)
+                | Update::Unlisted
+                | Update::SignerPinRefused
+                | Update::FactorRequired
+                | Update::Renewed(..)
+                | Update::Panicked
+                | Update::Connection(ConnectionEvent::Refused(..))
+        )
+    }
 }
 
 /// The client's Api (`Client::start` builds it here, and so do the client's own tests, re-review N3): every refused call
@@ -297,13 +323,19 @@ struct Loaded {
 }
 
 /// Sets `private` on the loaded channels: from this read where it succeeded, else what `before` held for the channel.
-fn carry_private(before: &[Channel], loaded: &mut Loaded) {
+/// Answers the channels for which neither says anything ([`AppState::private_unread`]).
+fn carry_private(before: &AppState, loaded: &mut Loaded) -> HashSet<ChannelId> {
+    let mut unread = HashSet::new();
     for c in &mut loaded.channels {
-        c.private = match loaded.private.get(&c.community_id) {
-            Some(hidden) => hidden.contains(&c.id),
-            None => before.iter().any(|b| b.id == c.id && b.private),
+        let known = before.channels.iter().find(|b| b.id == c.id);
+        let known = known.filter(|b| !before.private_unread.contains(&b.id));
+        c.private = match (loaded.private.get(&c.community_id), known) {
+            (Some(hidden), _) => hidden.contains(&c.id),
+            (None, Some(b)) => b.private,
+            (None, None) => !unread.insert(c.id),
         };
     }
+    unread
 }
 
 /// The engine's hooks: each only queues an update for the publisher, or hands an area its frame.
@@ -443,17 +475,20 @@ impl SyncHooks for Hooks {
             crate::features::bot::on_connection(&inner, &event);
             // controller.ts: every ready reads the account's presence choice (the user panel's status).
             if matches!(event, ConnectionEvent::Ready(_)) {
+                inner.presence_reads.ready();
                 crate::features::profile::refresh_presence_choice(&inner);
-                // The soundboard: every community's assets group and reference list are reconciled again.
-                crate::features::soundboard::on_ready(&inner);
-                // Wire 9: the own picture's record resent where owed, restored when none is held; lists read again.
-                crate::features::avatars::runtime::on_ready(&inner);
-                // Part C wave 4: the history requests raised while this device was away.
-                crate::features::history::share::on_ready(&inner);
-                // And the shared histories whose import may pass now.
-                crate::features::history::receive::on_ready(&inner);
-                // Deleted messages whose files the server still holds.
-                crate::features::purge::on_ready(&inner);
+                inner.once_lists_are_read(|inner| {
+                    // The soundboard: every community's assets group and reference list are reconciled again.
+                    crate::features::soundboard::on_ready(inner);
+                    // Wire 9: the own picture's record resent where owed, restored when none is held; lists read again.
+                    crate::features::avatars::runtime::on_ready(inner);
+                    // Part C wave 4: the history requests raised while this device was away.
+                    crate::features::history::share::on_ready(inner);
+                    // And the shared histories whose import may pass now.
+                    crate::features::history::receive::on_ready(inner);
+                    // Deleted messages whose files the server still holds.
+                    crate::features::purge::on_ready(inner);
+                });
             }
         }
         let _ = self.tx.send(Update::Connection(event));
@@ -529,8 +564,8 @@ impl SyncHooks for Hooks {
     fn failed(&self) {
         let _ = self.tx.send(Update::Panicked);
     }
-    fn removals_read(&self, group: [u8; 16], mark: bool) {
-        let _ = self.tx.send(Update::RemovalsCleared(group, mark));
+    fn removals_read(&self, group: [u8; 16], let_go: bool) {
+        let _ = self.tx.send(Update::RemovalsCleared(group, let_go));
     }
     fn removals_unread(&self, group: [u8; 16], why: FeedFailure) {
         let _ = self.tx.send(Update::RemovalsUnread(group, why));
@@ -637,6 +672,8 @@ pub(crate) struct Inner {
     sync_applier: crate::features::sync::Applier,
     /// Part C wave 4: the history requests this device is answering (`features::history::share`).
     sharer: Arc<crate::features::history::share::Sharer>,
+    /// The whole presence reads that are out, against the changes that come meanwhile (`features::members`).
+    presence_reads: crate::features::members::PresenceReads,
     /// Part C wave 4: the history shared with this device, received and imported (`features::history::receive`).
     receiver: Arc<crate::features::history::receive::Receiver>,
     /// The soundboard's runtime: the play gate, the clip store, the catalogs' lifecycle (`features::soundboard`).
@@ -789,6 +826,14 @@ impl Client {
                 log::warn!("avatars: the picture cache did not open; pictures are kept in memory");
                 crate::features::avatars::cache::ImageCache::memory()
             });
+        // The lists the last start read; without them this one shows names when it has read its own.
+        let kept = crate::store::open_side_connection(&cfg, kc.as_ref())
+            .ok()
+            .and_then(|conn| crate::kept::Kept::open(conn).ok())
+            .map(Arc::new);
+        if kept.is_none() {
+            log::warn!("client: the store of the kept lists did not open");
+        }
         // What the person wrote and has not sent is in it too. A start that cannot read it says so, and drops nothing.
         let prefs = Prefs::instance(&cfg.data_dir);
         let drafts = crate::features::drafts::Kept::open(&cfg, kc.as_ref(), &prefs)?;
@@ -842,6 +887,7 @@ impl Client {
             inner: area_inner.clone(),
         });
         let engine = Engine::new(core.clone(), api.clone(), hooks, instance);
+        engine.expect_page();
         let upkeep = Upkeep::new(
             core.clone(),
             api.clone(),
@@ -899,6 +945,7 @@ impl Client {
             blobs: Arc::default(),
             sync_applier: crate::features::sync::Applier::default(),
             sharer: Arc::default(),
+            presence_reads: Default::default(),
             receiver: Arc::default(),
             soundboard: Arc::new(crate::features::soundboard::Runtime::new(clip_store)),
             pictures: Arc::new(picture_cache),
@@ -952,7 +999,10 @@ impl Client {
             held: None,
             settling: None,
             pages: HashMap::new(),
+            read_all: false,
+            outranked: false,
             not_member: HashSet::new(),
+            waiting: HashSet::new(),
             first_list_resyncs: HashMap::new(),
             late_rejoined: HashSet::new(),
             privacy_due: None,
@@ -964,11 +1014,19 @@ impl Client {
             upkeep,
             inner: area_inner,
             removals_due: false,
+            read_since: HashMap::new(),
             structure: ReadOrder::default(),
             structure_retry: StructureRetry::default(),
             removals,
             taps,
+            kept: kept.clone(),
+            kept_writes: 0,
         };
+        // Only now: the device's session stands, at the instance it is pinned to. Before anything connects.
+        if !owed && let Some(lists) = kept.and_then(|k| k.lists()) {
+            link.socket.keep_to_names();
+            let _ = publisher.updates.send(Update::Kept(Box::new(lists)));
+        }
         runtime.spawn(watch_poison(
             publisher.core.clone(),
             publisher.updates.clone(),
@@ -1159,17 +1217,12 @@ impl Client {
         text: String,
         previews: Vec<crate::features::preview::LinkPreview>,
     ) -> oneshot::Receiver<Result<MessageId, ClientError>> {
-        let inner = self.inner.clone();
-        let Some(rt) = &self.runtime else {
+        if self.runtime.is_none() {
             let (tx, rx) = oneshot::channel();
             let _ = tx.send(Err(ClientError::Stopped));
             return rx;
-        };
-        spawn_send_on(rt.handle(), self.inner.updates.clone(), async move {
-            let g = inner.open(channel).await?;
-            let msg = inner.engine.send_text(g, text, previews).await?;
-            Ok(MessageId(msg))
-        })
+        }
+        self.inner.send_text(channel, text, previews)
     }
 
     /// Opens `channel`'s text group (join or register), so its timeline is kept.
@@ -1689,6 +1742,10 @@ impl Inner {
         Some((row, access))
     }
 
+    pub(crate) fn presence_reads(&self) -> &crate::features::members::PresenceReads {
+        &self.presence_reads
+    }
+
     pub(crate) fn sharer(&self) -> &Arc<crate::features::history::share::Sharer> {
         &self.sharer
     }
@@ -1744,6 +1801,27 @@ impl Inner {
     /// The instance's host name (a link to it is never previewed), lower-case; empty when its URL has none.
     pub(crate) fn instance_host(&self) -> &str {
         self.link.server.host_str().unwrap_or("")
+    }
+
+    /// Work that a ready starts by itself: `f` now, or once this start has read the lists while the ones shown only name
+    /// things ([`SocketRequests::keep_to_names`]). Refused, it would be lost until the next ready. A later ready's work
+    /// takes the place of the one that still waits: `F`, the closure of one call, tells which is the same work.
+    fn once_lists_are_read<F: FnOnce(&Arc<Self>) + Send + 'static>(self: &Arc<Self>, f: F) {
+        let socket = self.socket_requests();
+        let work = std::any::TypeId::of::<F>();
+        let turn = socket.turn(work);
+        if !socket.only_names() {
+            return f(self);
+        }
+        let inner = Arc::downgrade(self);
+        self.runtime.spawn(async move {
+            socket.confirmed().await;
+            if let Some(inner) = inner.upgrade()
+                && socket.last_turn(work, turn)
+            {
+                f(&inner);
+            }
+        });
     }
 
     /// The client's runtime, for work that answers on a channel of its own.
@@ -1808,20 +1886,45 @@ impl Inner {
         &self.sync_applier
     }
 
+    fn send_text(
+        self: &Arc<Self>,
+        channel: ChannelId,
+        text: String,
+        previews: Vec<crate::features::preview::LinkPreview>,
+    ) -> oneshot::Receiver<Result<MessageId, ClientError>> {
+        let inner = self.clone();
+        // Taken now, not when the task first runs: messages are queued in the order they were written, however long each
+        // one's channel takes to open. The opens themselves stand side by side.
+        let mut turn = self.engine.send_place(channel.0);
+        self.spawn_send(async move {
+            let g = inner.open(channel).await?;
+            if let Some(turn) = &mut turn {
+                turn.turn().await;
+            }
+            let msg = inner.engine.send_text(g, text, previews).await?;
+            Ok(MessageId(msg))
+        })
+    }
+
     /// The channel's text group, opened.
     pub(crate) async fn open(&self, channel: ChannelId) -> Result<[u8; 16], ClientError> {
+        let mut kept = self.engine.lists_kept();
         let known = self.state.borrow().channel(channel).cloned();
         let known = match known {
             Some(c) => c,
             None => {
                 // Not listed yet (created a moment ago): read the structure once.
                 // Only the channel is wanted: no community's privacy is read.
-                let loaded = load_structure(&self.api, Some(&HashSet::new())).await?;
-                loaded
-                    .channels
-                    .into_iter()
-                    .find(|c| c.id == channel)
-                    .ok_or(ClientError::UnknownChannel)?
+                let loaded =
+                    load_structure(&self.api, Some(&HashSet::new()), &Early::default()).await?;
+                let made = loaded.channels.into_iter().find(|c| c.id == channel);
+                let made = made.ok_or(ClientError::UnknownChannel)?;
+                // The instance named it just now. This start's lists may have been read before it was made: they are
+                // waited for, and do not judge it.
+                if std::mem::take(&mut kept) {
+                    self.engine.lists_are_in().await?;
+                }
+                made
             }
         };
         if !known.is_text() {
@@ -1833,6 +1936,7 @@ impl Inner {
                 Some(known.community_id.0),
                 channel.0,
                 known.text_group_id.map(|g| g.0),
+                kept,
             )
             .await?;
         let _ = self.updates.send(Update::Group(g));
@@ -2097,6 +2201,7 @@ pub mod read_faults {
     type Left = Mutex<Option<HashMap<([u8; 16], [u8; 16]), u32>>>;
     static FAILING: Left = Mutex::new(None);
     static LOST: Left = Mutex::new(None);
+    static REFUSED: Left = Mutex::new(None);
 
     fn arm(fault: &Left, device: [u8; 16], group: [u8; 16], n: u32) {
         if n == 0 {
@@ -2133,6 +2238,16 @@ pub mod read_faults {
     /// Whether this catch-up of `group` by `device` is to fail ([`fail_next_catch_up`]).
     pub(crate) fn catch_up_fails(device: [u8; 16], group: [u8; 16]) -> bool {
         strikes(&FAILING, device, group)
+    }
+
+    /// The next `n` external joins of `group` by `device`'s engine are refused by its core, with `E_CORE_MLS`.
+    pub fn refuse_next_join(device: [u8; 16], group: [u8; 16], n: u32) {
+        arm(&REFUSED, device, group, n);
+    }
+
+    /// Whether this external join of `group` by `device` is to be refused ([`refuse_next_join`]).
+    pub(crate) fn join_refused(device: [u8; 16], group: [u8; 16]) -> bool {
+        strikes(&REFUSED, device, group)
     }
 
     /// The next message or handshake frame of `group` never reaches `device`'s engine: the one after it comes with a gap
@@ -2201,15 +2316,42 @@ struct StructureRetry {
 async fn load_structure(
     api: &Api,
     privacy: Option<&HashSet<CommunityId>>,
+    early: &Early,
 ) -> Result<Loaded, StructureError> {
     STRUCTURE_REFUSALS
-        .scope(Default::default(), read_structure(api, privacy))
+        .scope(Default::default(), read_structure(api, privacy, early))
         .await
+}
+
+/// Who hears of the channels of a structure read as each server's come, before the read is over ([`Update::Listed`]).
+#[derive(Default)]
+struct Early {
+    /// The readies when the read began.
+    readies: u64,
+    inner: Option<Weak<Inner>>,
+    updates: Option<mpsc::UnboundedSender<Update>>,
+}
+
+impl Early {
+    /// The server a person looks at now.
+    fn open(&self) -> Option<CommunityId> {
+        let inner = self.inner.as_ref()?.upgrade()?;
+        let channel = ChannelId(inner.engine().open_channel_now()?);
+        inner.snapshot().channel(channel).map(|c| c.community_id)
+    }
+
+    fn listed(&self, channels: &[Channel]) {
+        if let Some(updates) = &self.updates {
+            let channels = channels.iter().map(|c| c.id).collect();
+            let _ = updates.send(Update::Listed(self.readies, channels));
+        }
+    }
 }
 
 async fn read_structure(
     api: &Api,
     privacy: Option<&HashSet<CommunityId>>,
+    early: &Early,
 ) -> Result<Loaded, StructureError> {
     let net = |e: crate::sync::api::ApiError| StructureError {
         status: e.status,
@@ -2228,7 +2370,21 @@ async fn read_structure(
     let mut private = HashMap::new();
     let mut unread = HashSet::new();
     let mut failure = None;
+    // Every server's channels first, that of the open page before the others: they are what a page waits for.
+    let mut left: Vec<CommunityId> = communities.iter().map(|c| c.id).collect();
+    let mut lists = HashMap::new();
+    while !left.is_empty() {
+        let open = early.open();
+        let next = left.iter().position(|c| Some(*c) == open).unwrap_or(0);
+        let c = left.remove(next);
+        let raw = api.list_channels(&c.0).await.map_err(net)?;
+        let mut list = decode_channels(c, &raw).map_err(|e| decode(&e))?;
+        list.sort_by_key(|ch| ch.position);
+        early.listed(&list);
+        lists.insert(c, list);
+    }
     for c in &communities {
+        channels.extend(lists.remove(&c.id).unwrap_or_default());
         if privacy.is_none_or(|due| due.contains(&c.id)) {
             match crate::features::roles::read_private(api, &c.id.0).await {
                 Ok(hidden) => {
@@ -2245,10 +2401,6 @@ async fn read_structure(
                 }
             }
         }
-        let raw = api.list_channels(&c.id.0).await.map_err(net)?;
-        let mut list = decode_channels(c.id, &raw).map_err(|e| decode(&e))?;
-        list.sort_by_key(|ch| ch.position);
-        channels.extend(list);
         let mut all = Vec::new();
         for page in api.list_members(&c.id.0).await.map_err(net)? {
             all.extend(decode_members(&page).map_err(|e| decode(&e))?);
@@ -2981,7 +3133,14 @@ struct Publisher {
     /// The open conversations and their pages (controller.ts `open`, `OpenChannel.limit`): a channel not listed reads one
     /// page.
     pages: HashMap<ChannelId, OpenPage>,
+    /// This turn read every listed channel ([`Self::on_loaded`]): what it was asked to read again before is read.
+    read_all: bool,
+    /// Behind the update in hand the turn has another list, or the end of the account ([`Update::outranks`]): no page is
+    /// shown before that is taken.
+    outranked: bool,
     not_member: HashSet<GroupId>,
+    /// The groups this device waits to be let back into ([`Membership::Waiting`]).
+    waiting: HashSet<GroupId>,
     /// The communities whose roles and overwrites the next structure read fetches (the lock in the channel list): `None`
     /// is every community (the first read, a ready, a refresh), `Some` the ones an op 54 named since the last read and
     /// those whose read failed for now or did not land. Every other community keeps its flags ([`carry_private`]), so a
@@ -3014,6 +3173,11 @@ struct Publisher {
     inner: Arc<OnceLock<Weak<Inner>>>,
     /// A ready came since the last structure load: the next one reads the removal feeds first.
     removals_due: bool,
+    /// The ready ([`crate::state::ConnectionState::readies`]) after which each channel's timeline was last read.
+    read_since: HashMap<ChannelId, u64>,
+    /// The lists kept for the next start, and how often they were given to it. None: it did not open.
+    kept: Option<Arc<crate::kept::Kept>>,
+    kept_writes: u64,
     /// Which structure read's answer may still land (an older one finishing late is dropped).
     structure: ReadOrder,
     /// The retry of a failed structure read.
@@ -3071,27 +3235,32 @@ fn gate(g: &Mutex<RemovalGate>) -> std::sync::MutexGuard<'_, RemovalGate> {
 pub(crate) enum StoredAccess {
     /// Read and show them.
     Read,
-    /// A ready's read of every removal feed is in flight: what is shown stays, nothing new is read or shown.
+    /// The group's removal feed was not read since the last ready: what is shown stays, nothing new is read or shown.
     Wait,
     /// Show nothing of them: what is shown is taken down.
     Held,
 }
 
-/// The privacy rule for every reader of stored messages: no stored message of a community text group (kind 0 with a
-/// community) is shown before that group's removal feed has been read, nor while the account is out of its server.
+/// The privacy rule for every reader of stored messages, and its only place: no stored message of a community text group
+/// (kind 0 with a community) is read or shown before that group's own removal feed was read to its end by a read that
+/// started after the last ready, nor while the account is out of its server.
 /// - Held (taken down): a gone row (state 4); a group the gate holds (its feed read failed, or the engine marked it
 ///   owed: it turned active or left gone, [`RemovalsOwed`], and its feed has not been read since); a community group
 ///   whose server `state` does not list, or whose channel it does not list there with this group (left, kicked,
 ///   banned, a channel no longer visible).
-/// - Wait: a ready's read of every feed is in flight; a community group also until the first one has ended (the start,
-///   offline).
-/// - Read otherwise. The row's state decides nothing else: a group needing a resync (state 3) keeps the history its
-///   read feed covers.
+/// - Wait: a community group whose feed was not read since the last ready, or before the first one (the start, offline);
+///   while the lists are an earlier start's, one whose channel this start has not found in its server's list
+///   ([`RemovalGate::listed`]). The feed alone does not tell: the instance answers it to a device whose account is out of
+///   the server until a member has committed its removal from the group.
+/// - Read otherwise: other groups are not waited for, and a direct message has no feed. The row's state decides nothing
+///   else: a group needing a resync (state 3) keeps the history its read feed covers.
 fn stored_access(row: &GroupRow, gate: &RemovalGate, state: &AppState) -> StoredAccess {
     let community = row.kind == 0 && row.community_id.is_some();
     if row.state == 4 || gate.holds(&row.group_id) || (community && !listed(row, state)) {
         StoredAccess::Held
-    } else if gate.pending.is_some() || (community && !gate.opened) {
+    } else if community
+        && !(gate.lists(&row.target_id) && gate.owed.read_since_ready(&row.group_id))
+    {
         StoredAccess::Wait
     } else {
         StoredAccess::Read
@@ -3178,8 +3347,8 @@ pub(crate) fn take_down_stored(s: &mut AppState, channel: ChannelId) {
     }
 }
 
-/// What keeps a timeline unread until its removal feed is: a ready's read in flight (every timeline), and each group
-/// whose read failed or could not run (its timeline), retried with the key-package backoff.
+/// What keeps a timeline unread until its removal feed is: the engine's word that the feed was not read since the last
+/// ready ([`RemovalsOwed`]), and each group whose read failed or could not run, retried with the key-package backoff.
 #[derive(Debug, Default)]
 struct RemovalGate {
     /// The newest ready whose feeds are being read (a token: an older ready's answer does not clear a newer one).
@@ -3198,16 +3367,39 @@ struct RemovalGate {
     /// The tick each group was last reported unread by an apply ([`RemovalGate::unread`]): a retry that started before
     /// it does not release the group, whatever it read.
     unread_at: HashMap<[u8; 16], u64>,
-    /// The engine's marks: a community group turned active whose feed has not been read since is held, whatever the
-    /// gate's own sets hold (the mark is set in the core call that turns it active, before any message could hold it).
+    /// The engine's word on the feeds: which were read since the last ready, and its marks: a community group turned
+    /// active whose feed has not been read since is held, whatever the gate's own sets hold (the mark is set in the core
+    /// call that turns it active, before any message could hold it).
     owed: RemovalsOwed,
-    /// A ready's read of every removal feed has ended once: until it has (the start, offline), no community group's
-    /// stored messages are shown, whatever the store holds.
-    opened: bool,
+    /// While the lists shown are an earlier start's ([`crate::kept`]): the channels this start's own read has found so
+    /// far. They name things and never permit anything, so no other channel's messages are shown. `None`: the lists are
+    /// this start's own.
+    listed: Option<HashSet<ChannelId>>,
     /// Counts what may have released a group (a ready's read, a clearing, a retry, a channel newly listed): a reader
     /// that skipped a group while it waited, or while its channel was not listed, reads again when it moves
     /// ([`Inner::removals_released`]).
     released: u64,
+}
+
+/// Reads the feeds of a ready, that of the channel `open` first, and tells the publisher when all have answered. If the
+/// groups cannot be read from the store, that is tried again ([`removals_when_readable`]).
+async fn read_removals(
+    inner: Arc<Inner>,
+    updates: mpsc::UnboundedSender<Update>,
+    open: Option<[u8; 16]>,
+    generation: u64,
+    started: u64,
+) {
+    let unread = crate::sync::removals::recover_moderation_removals(&inner, open).await;
+    let inner = Arc::downgrade(&inner);
+    let Some(unread) = unread else {
+        log::warn!("client: the groups of a ready's removal feeds were not read");
+        return removals_when_readable(inner, updates, generation, started).await;
+    };
+    let _ = updates.send(Update::RemovalsRead {
+        generation,
+        answers: (started, unread),
+    });
 }
 
 /// The feeds of a ready whose groups could not be read from the store: they are read again after the backoff of
@@ -3226,7 +3418,8 @@ async fn removals_when_readable(
         let Some(inner) = inner.upgrade().filter(|i| !i.engine().stopped()) else {
             return;
         };
-        if let Some(unread) = crate::sync::removals::recover_moderation_removals(&inner).await {
+        if let Some(unread) = crate::sync::removals::recover_moderation_removals(&inner, None).await
+        {
             let _ = updates.send(Update::RemovalsRead {
                 generation,
                 answers: (started, unread),
@@ -3268,7 +3461,6 @@ impl RemovalGate {
         let newest = self.pending == Some(generation);
         if newest {
             self.pending = None;
-            self.opened = true;
         }
         if newest || self.dropped(&held) {
             self.released += 1;
@@ -3314,17 +3506,22 @@ impl RemovalGate {
         }
     }
 
-    /// `group`'s feed was read, its mark untouched ([`RemovalGate::cleared_by_read`]).
+    /// `group`'s feed was read, and nothing had held it back ([`RemovalGate::cleared_by_read`]).
     #[cfg(test)]
     fn cleared(&mut self, group: &[u8; 16]) {
-        self.cleared_by_read(group, false);
+        self.cleared_by_read(group, false, false);
     }
 
-    /// [`RemovalGate::cleared`] from the engine's report ([`Update::RemovalsCleared`]): a release only if the gate held
-    /// the group, or the read took its owed mark off (`mark`). Every applied message of a community group reads its feed,
-    /// so a clearing of a group nothing held is the common case and releases nothing.
-    fn cleared_by_read(&mut self, group: &[u8; 16], mark: bool) {
-        if mark || self.unread.contains(group) || self.failed.contains_key(group) {
+    /// The engine's report that `group`'s feed was read ([`Update::RemovalsCleared`]): a release only if the gate held
+    /// the group, or the read let it go (`let_go`). Every applied message of a community group reads its feed, so a
+    /// clearing of a group nothing held is the common case and releases nothing.
+    ///
+    /// While a ready's reads are out, only a channel somebody looks at (`open`) counts at once: the end of those reads
+    /// is a release for all the others ([`RemovalGate::read`]), and what reads again on a release does so once, not for
+    /// each group.
+    fn cleared_by_read(&mut self, group: &[u8; 16], let_go: bool, open: bool) {
+        let held = self.unread.contains(group) || self.failed.contains_key(group);
+        if (let_go || held) && (open || self.pending.is_none()) {
             self.released += 1;
         }
         self.clock += 1;
@@ -3337,6 +3534,21 @@ impl RemovalGate {
         }
     }
 
+    /// This start's own read found `channels`; whether they waited for that.
+    fn list(&mut self, channels: &[ChannelId]) -> bool {
+        let Some(listed) = &mut self.listed else {
+            return false;
+        };
+        listed.extend(channels);
+        self.released += 1;
+        true
+    }
+
+    fn lists(&self, channel: &[u8; 16]) -> bool {
+        let listed = self.listed.as_ref();
+        listed.is_none_or(|listed| listed.contains(&ChannelId(*channel)))
+    }
+
     /// The gate over the engine's marks ([`RemovalsOwed`]).
     fn with_owed(owed: RemovalsOwed) -> Self {
         Self {
@@ -3345,10 +3557,10 @@ impl RemovalGate {
         }
     }
 
-    /// Whether `group`'s timeline may be read now.
+    /// Whether the feeds let `group`'s timeline be read now ([`stored_access`]).
     #[cfg(test)]
     fn readable(&self, group: &[u8; 16]) -> bool {
-        self.pending.is_none() && !self.holds(group)
+        self.owed.read_since_ready(group) && !self.holds(group)
     }
 
     /// Whether `group` is held whatever else holds: its feed read failed or is owed, or it turned active (or left
@@ -3400,20 +3612,24 @@ impl Publisher {
             let mut groups: HashSet<[u8; 16]> = HashSet::new();
             let mut structure = false;
             let mut panicked = false;
-            let mut reread_all = false;
+            let mut mentions_changed = false;
             // Channels whose page changed (a "load earlier", a grown page opened again at one page): their timelines are
             // read again (read only: no read marker moves for it).
             let mut reread: HashSet<[u8; 16]> = HashSet::new();
             // The "load earlier" presses and the settled applies, answered once their snapshot is published.
             let mut earlier: Vec<oneshot::Sender<Result<(), ClientError>>> = Vec::new();
             let released = gate(&self.removals).released;
-            for update in batch {
+            let last = batch.iter().rposition(Update::outranks);
+            for (n, update) in batch.into_iter().enumerate() {
+                self.outranked = last.is_some_and(|last| n < last);
                 match update {
                     Update::Group(g) => {
                         // A listed search hit is a copy of a stored message, which may be another one now, or none.
                         if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
                             crate::features::search::stored_changed(&inner, &self.state);
                         }
+                        // So is a row of Activity: its author may have deleted it.
+                        mentions_changed |= self.activity_lists(g);
                         groups.insert(g);
                     }
                     Update::Membership(g, status) => {
@@ -3458,15 +3674,26 @@ impl Publisher {
                         }
                     }
                     Update::ListWritten(c) => self.list_written(c),
+                    Update::Kept(lists) => self.show_kept(*lists).await,
+                    Update::Listed(readies, channels) => {
+                        let (pages, focused) = self.on_listed(readies, &channels).await;
+                        reread.extend(pages);
+                        groups.extend(focused);
+                    }
                     Update::Loaded(seq, loaded) => {
                         if self.on_structure_read(seq, *loaded).await {
                             structure = true;
+                        }
+                        if std::mem::take(&mut self.read_all) {
+                            reread.retain(|c| self.state.channel(ChannelId(*c)).is_none());
                         }
                     }
                     Update::Focus(channel) => {
                         self.focus_taken += 1;
                         let moved = self.focus != channel;
                         self.focus = channel;
+                        // At once: a ready's work may be under way.
+                        self.engine.looks_at(channel.map(|c| c.0));
                         if moved {
                             // The divider and the hold are for the channel they were made in.
                             self.state
@@ -3575,13 +3802,19 @@ impl Publisher {
                         generation,
                         answers,
                     } => {
-                        // The newest ready's read: every channel the gate held back is read now (its structure
-                        // load may have failed, and nothing else would read them).
-                        reread_all |= gate(&self.removals).read(generation, answers);
+                        // Those read were reported one by one. The others may show a reason now, or show no more.
+                        groups.extend(answers.1.keys());
+                        gate(&self.removals).read(generation, answers);
                         self.retry_removals();
                     }
-                    Update::RemovalsCleared(g, mark) => {
-                        gate(&self.removals).cleared_by_read(&g, mark);
+                    Update::RemovalsCleared(g, let_go) => {
+                        let open = self.open_channels().any(|c| {
+                            let channel = self.state.channel(c);
+                            channel.is_some_and(|c| c.text_group_id == Some(GroupId(g)))
+                        });
+                        gate(&self.removals).cleared_by_read(&g, let_go, open);
+                        // Activity kept this channel's rows while it waited: they are read again now.
+                        mentions_changed |= let_go && self.activity_lists(g);
                         groups.insert(g);
                     }
                     Update::RemovalsUnread(g, why) => {
@@ -3623,35 +3856,57 @@ impl Publisher {
             if structure {
                 self.load_structure();
             }
-            // The gate may have released a group: the mentions inbox, which skips a held or waiting group's rows, is
+            // The gate may have released a group: the mentions inbox, which reads nothing of a held or waiting group, is
             // read again (the threads area's loop sees the move in its signature), and so are a search's hits.
-            if gate(&self.removals).released != released
+            let released = gate(&self.removals).released != released;
+            if (released || mentions_changed)
                 && let Some(inner) = self.inner.get().and_then(Weak::upgrade)
             {
-                crate::features::history::share::on_released(&inner);
-                crate::features::messages::on_released(&inner);
-                crate::features::search::stored_changed(&inner, &self.state);
+                if released {
+                    crate::features::history::share::on_released(&inner);
+                    crate::features::messages::on_released(&inner);
+                    crate::features::search::stored_changed(&inner, &self.state);
+                }
                 tokio::spawn(async move {
                     let _ = crate::features::mentions::reload(&inner).await;
                 });
-            }
-            if reread_all {
-                let all: HashSet<[u8; 16]> = self
-                    .engine
-                    .groups()
-                    .await
-                    .iter()
-                    .map(|r| r.group_id)
-                    .collect();
-                groups.extend(all);
             }
             if !groups.is_empty() || !reread.is_empty() {
                 self.refresh_groups(&groups, &reread).await;
             }
             self.publish();
+            self.note_page();
             for done in earlier {
                 let _ = done.send(Ok(()));
             }
+        }
+    }
+
+    /// Whether Activity lists a message of the group `g`.
+    fn activity_lists(&self, g: [u8; 16]) -> bool {
+        let of = |r: &crate::state::unread::MentionRow| {
+            let channel = self.state.channel(r.channel);
+            r.channel.0 == g || channel.is_some_and(|c| c.text_group_id == Some(GroupId(g)))
+        };
+        self.state.mentions.rows.iter().any(of)
+    }
+
+    /// The channels a person looks at: the focused one first, then every open page.
+    fn open_channels(&self) -> impl Iterator<Item = ChannelId> {
+        self.focus.into_iter().chain(self.pages.keys().copied())
+    }
+
+    /// Tells the engine that a page a person has open was published as its feed allows since this ready, so that the
+    /// work nobody waits for may begin ([`Engine::page_shown`]).
+    fn note_page(&self) {
+        self.engine
+            .looks_at(self.open_channels().next().map(|c| c.0));
+        let readies = self.state.connection.readies;
+        let shown = |c: ChannelId| {
+            self.read_since.get(&c) == Some(&readies) && self.state.timelines.contains_key(&c)
+        };
+        if self.open_channels().any(shown) {
+            self.engine.page_shown(readies);
         }
     }
 
@@ -3758,6 +4013,11 @@ impl Publisher {
                 }
                 self.after_ready(&info);
                 self.removals_due = true;
+                // What was listed before this ready proves nothing after it, nor does a read that is still out.
+                let kept = gate(&self.removals).listed.as_mut().map(HashSet::clear);
+                if kept.is_some() {
+                    self.structure.written();
+                }
                 // The failures before this ready do not slow the read it starts, and their waits end unheard.
                 self.structure_retry.delay_ms = 0;
                 self.structure_retry.partial = 0;
@@ -3843,21 +4103,23 @@ impl Publisher {
         };
         let remaining = u32::try_from(info.keypackages_remaining).unwrap_or(u32::MAX);
         crate::account::refill_key_packages(&inner, remaining);
-        // controller.ts `retryPendingRolePanelActions`: every stored role panel action of this device, sent again.
-        crate::features::role_panels::on_ready(&inner);
-        // controller.ts `onReady`: a moderated removal the core still holds is settled and its evidence sent
-        // (`resumeManualRemovalEvidence`); nothing waits for it.
-        let resume = inner.clone();
-        drop(inner.spawn(async move {
-            crate::features::moderation::resume_removal_evidence(resume).await;
-            Ok(())
-        }));
-        // The same for the warnings whose case the Bot is still owed (`resumeManualWarningEvidence`).
-        let resume = inner.clone();
-        drop(inner.spawn(async move {
-            crate::features::moderation::resume_warning_evidence(resume).await;
-            Ok(())
-        }));
+        inner.once_lists_are_read(|inner| {
+            // controller.ts `retryPendingRolePanelActions`: every stored role panel action of this device, sent again.
+            crate::features::role_panels::on_ready(inner);
+            // controller.ts `onReady`: a moderated removal the core still holds is settled and its evidence sent
+            // (`resumeManualRemovalEvidence`); nothing waits for it.
+            let resume = inner.clone();
+            drop(inner.spawn(async move {
+                crate::features::moderation::resume_removal_evidence(resume).await;
+                Ok(())
+            }));
+            // The same for the warnings whose case the Bot is still owed (`resumeManualWarningEvidence`).
+            let resume = inner.clone();
+            drop(inner.spawn(async move {
+                crate::features::moderation::resume_warning_evidence(resume).await;
+                Ok(())
+            }));
+        });
         let backups = inner.clone();
         let updates = self.updates.clone();
         drop(inner.spawn(async move {
@@ -3943,55 +4205,48 @@ impl Publisher {
         }
     }
 
-    /// Reads the structure off the publisher's loop; the result comes back as `Loaded`, whose handling reads every
-    /// channel's timeline. After a ready, every community group's removal feed is read first
-    /// ([`crate::sync::removals::recover_moderation_removals`]): a removal made while this device was away is a
-    /// tombstone before any timeline shows the message.
+    /// Reads the structure off the publisher's loop; the result comes back as `Loaded`, whose handling reads the timeline
+    /// of every channel that may show one. After a ready, every community group's removal feed is read beside it, the
+    /// open channel's first ([`crate::sync::removals::recover_moderation_removals`]), and each group's timeline is read
+    /// after its own ([`stored_access`]): a removal made while this device was away is a tombstone before any timeline
+    /// shows the message.
     fn load_structure(&mut self) {
         let api = self.api.clone();
         let updates = self.updates.clone();
         let removals = std::mem::take(&mut self.removals_due)
             .then(|| self.inner.get().and_then(Weak::upgrade))
             .flatten();
-        // Until the feeds are read, no timeline is read (a trust refresh or a catch-up of this ready may report a
-        // group changed first): the store may still hold a message removed while this device was away.
-        let generation = removals.as_ref().map(|_| gate(&self.removals).start());
+        if let Some(inner) = removals {
+            let (generation, started) = gate(&self.removals).start();
+            let open = self.open_channels().next().map(|c| c.0);
+            tokio::spawn(read_removals(
+                inner,
+                updates.clone(),
+                open,
+                generation,
+                started,
+            ));
+        }
         let seq = self.structure.start();
         // The privacy this read fetches: every community's, or the ones named since the last read (then none are owed).
         let due = self.privacy_due.replace(HashSet::new());
+        let early = Early {
+            readies: self.state.connection.readies,
+            inner: self.inner.get().cloned(),
+            updates: Some(updates.clone()),
+        };
         #[cfg(feature = "testing")]
         let device = self.own_device;
         tokio::spawn(async move {
-            if let (Some(inner), Some((generation, started))) = (removals, generation) {
-                let unread = crate::sync::removals::recover_moderation_removals(&inner).await;
-                let inner = Arc::downgrade(&inner);
-                match unread {
-                    Some(unread) => {
-                        let _ = updates.send(Update::RemovalsRead {
-                            generation,
-                            answers: (started, unread),
-                        });
-                    }
-                    None => {
-                        log::warn!("client: the groups of a ready's removal feeds were not read");
-                        tokio::spawn(removals_when_readable(
-                            inner,
-                            updates.clone(),
-                            generation,
-                            started,
-                        ));
-                    }
-                }
-            }
             #[cfg(feature = "testing")]
             structure_faults::held(device).await;
             #[cfg(feature = "testing")]
             let read = match structure_faults::failure(device) {
                 Some(error) => Err(error),
-                None => load_structure(&api, due.as_ref()).await,
+                None => load_structure(&api, due.as_ref(), &early).await,
             };
             #[cfg(not(feature = "testing"))]
-            let read = load_structure(&api, due.as_ref()).await;
+            let read = load_structure(&api, due.as_ref(), &early).await;
             match read {
                 Ok(loaded) => {
                     let _ = updates.send(Update::Loaded(seq, Box::new(loaded)));
@@ -4031,11 +4286,18 @@ impl Publisher {
     async fn on_membership(&mut self, g: GroupId, status: Membership) {
         self.resyncing.remove(&g);
         self.not_member.remove(&g);
+        // A try that runs decides nothing yet: the device still waits.
+        if status != Membership::Resyncing {
+            self.waiting.remove(&g);
+        }
         match status {
             Membership::Resyncing => {
                 self.resyncing.insert(g);
             }
-            Membership::NotMember => {
+            Membership::NotMember | Membership::Waiting => {
+                if status == Membership::Waiting {
+                    self.waiting.insert(g);
+                }
                 self.not_member.insert(g);
                 self.not_member_after_list(g).await;
             }
@@ -4218,8 +4480,56 @@ impl Publisher {
         }
     }
 
+    /// Shows the lists as the last start read them. They name things and decide nothing: `communities_loaded` stays
+    /// false, nothing is compared with them to tell of a removal or of a server joined again ([`Publisher::listed`]), no
+    /// group is expected by them, nobody can act on them ([`SocketRequests::keep_to_names`]), and no stored message of a
+    /// server is shown by them ([`RemovalGate::listed`]).
+    async fn show_kept(&mut self, lists: crate::kept::Lists) {
+        if self.state.communities_loaded {
+            return;
+        }
+        gate(&self.removals).listed = Some(HashSet::new());
+        self.state.communities = lists.communities;
+        self.state.channels = lists.channels;
+        self.state.members = lists.members;
+        self.state.private_unread = lists.private_unread;
+        self.engine.let_direct_all().await;
+        let all = self.state.channels.iter().map(|c| c.id.0).collect();
+        self.refresh_channels(&all).await;
+    }
+
+    /// A read begun at the `readies`th ready found `channels` in their server's list: the pages to read again, and the
+    /// group of the channel somebody looks at, which is read as one that changed. One begun before the last ready says
+    /// nothing any more: the account may have been removed while the connection was down.
+    async fn on_listed(
+        &mut self,
+        readies: u64,
+        channels: &[ChannelId],
+    ) -> (Vec<[u8; 16]>, Option<[u8; 16]>) {
+        let now = readies == self.state.connection.readies;
+        if !now || !gate(&self.removals).list(channels) {
+            return (Vec::new(), None);
+        }
+        let mut focused = None;
+        if let Some(focus) = self.focus.filter(|f| channels.contains(f)) {
+            let rows = self.engine.groups().await;
+            focused = channel_group(focus, &rows).map(|g| g.group_id);
+        }
+        (channels.iter().map(|c| c.0).collect(), focused)
+    }
+
+    /// Keeps the lists shown for the next start, whole, in place of the last ones.
+    fn keep_lists(&mut self) {
+        let Some(kept) = self.kept.clone() else {
+            return;
+        };
+        self.kept_writes += 1;
+        let (n, row) = (self.kept_writes, crate::kept::Kept::row(&self.state));
+        tokio::task::spawn_blocking(move || kept.put(n, &row));
+    }
+
     async fn on_loaded(&mut self, mut loaded: Loaded) {
-        carry_private(&self.state.channels, &mut loaded);
+        let private_unread = carry_private(&self.state, &mut loaded);
         let policy = self.engine.instance().policy_version;
         let expected = loaded
             .channels
@@ -4365,13 +4675,34 @@ impl Publisher {
             }
         }
         self.state.communities = loaded.communities;
+        self.state.people.keep_presence_of(&self.state.communities);
         self.state.communities_loaded = true;
         self.state.channels = loaded.channels;
-        self.state.members = loaded.members;
+        self.state
+            .members
+            .retain(|c, _| loaded.members.contains_key(c));
+        for (community, members) in loaded.members {
+            self.state.set_members(community, members);
+        }
+        self.state.private_unread = private_unread;
         self.engine.set_expected(expected);
+        self.keep_lists();
+        let kept = gate(&self.removals).listed.is_some();
+        if kept {
+            // Shown before they permit anything, and before the timelines are read.
+            self.refresh_channels(&HashSet::new()).await;
+            self.publish();
+            // Only now: until then a reader would ask the lists shown before, the kept ones.
+            gate(&self.removals).listed = None;
+            let listed = listed_now.iter().map(|c| c.0).collect();
+            self.engine.lists_read(&listed).await;
+            // Whoever was held because the lists only named things asks again.
+            gate(&self.removals).released += 1;
+        }
         // Every channel's group state and timeline, and the badges.
         let all: HashSet<[u8; 16]> = self.state.channels.iter().map(|c| c.id.0).collect();
         self.refresh_channels(&all).await;
+        self.read_all = true;
         if let Some(focus) = focus_listed {
             let rows = self.engine.groups().await;
             if let Some(g) = channel_group(focus, &rows) {
@@ -4423,10 +4754,20 @@ impl Publisher {
             }
         }
         channels.extend(pages);
+        // Whether somebody can still be asked for their list is known by every group: a line that says "yet" may be a gap
+        // since any of them changed.
+        channels.extend(self.open_channels().map(|c| c.0).filter(|c| {
+            let shown = self.state.timelines.get(&ChannelId(*c));
+            shown.is_some_and(|t| t.items.iter().any(|i| i.is_unchecked_history()))
+        }));
         self.refresh_channels(&channels).await;
     }
 
+    /// The channels a person looks at come first, and are shown before the others are read: a start reads every channel.
     async fn refresh_channels(&mut self, channels: &HashSet<[u8; 16]>) {
+        let open: HashSet<[u8; 16]> = self.open_channels().map(|c| c.0).collect();
+        let (first, others): (Vec<&[u8; 16]>, Vec<&[u8; 16]>) =
+            channels.iter().partition(|c| open.contains(*c));
         let rows = self.engine.groups().await;
         let (not_member, resyncing) = (self.not_member.clone(), self.resyncing.clone());
         for ch in &mut self.state.channels {
@@ -4434,7 +4775,24 @@ impl Publisher {
                 resyncing.contains(g)
             });
         }
-        for channel in channels {
+        self.state.messages.waiting = rows
+            .iter()
+            .filter(|r| r.kind == 0 && r.state != 4 && self.waiting.contains(&GroupId(r.group_id)))
+            .map(|r| ChannelId(r.target_id))
+            .collect();
+        let shown_at = first.len();
+        for (n, channel) in first.into_iter().chain(others).enumerate() {
+            if n > 0 && n == shown_at && !self.outranked {
+                // A channel focused at launch: what came in for it is shown with its divider, never without. The marker
+                // stays held until [`Self::refresh_groups`] settles it.
+                if let Some(focus) = self.settling {
+                    self.capture_divider(focus).await;
+                }
+                // As at the end: what is no longer to be read is taken down, with no wait left before it is shown.
+                let rows = self.engine.groups().await;
+                self.take_down_held(channels, &rows);
+                self.publish();
+            }
             let id = ChannelId(*channel);
             let group_state = self.state.channel(id).map(|c| c.group).unwrap_or_default();
             // No group, or a gone one: nothing of the store is shown.
@@ -4473,6 +4831,7 @@ impl Publisher {
             let timeline = self.read_timeline(id, group_state, &group).await;
             if let Some(t) = timeline {
                 self.state.timelines.insert(id, t);
+                self.read_since.insert(id, self.state.connection.readies);
             }
             // Part C wave 4: a DM's history opt-ins (its group has no community), read with its timeline, so the
             // DM's switch follows a type 8 sent from any of this account's devices.

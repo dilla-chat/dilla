@@ -26,6 +26,8 @@ pub enum StateDotSize {
     Sm,
     /// 10px.
     Md,
+    /// 12px: in place of a 14px icon, whose own strokes end 1px inside it.
+    Glyph,
 }
 
 /// How a tone draws: a fill, or a ring (solid or dashed) of `--fg-3` (`StateDot.css`).
@@ -72,6 +74,7 @@ impl RenderOnce for StateDot {
         let side = match self.size {
             StateDotSize::Sm => 8.0,
             StateDotSize::Md => 10.0,
+            StateDotSize::Glyph => 12.0,
         };
         let dot = div()
             .id(self.id)

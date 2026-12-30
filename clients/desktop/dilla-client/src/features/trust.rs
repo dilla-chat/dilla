@@ -29,7 +29,9 @@ use crate::state::trust::{OwnTrust, SendBlock, TrustBlock, TrustState, TrustSumm
 use crate::state::{AppState, Channel, ChannelGroupState, ChannelId, TIMELINE_PAGE, UserId, hex};
 use crate::sync::GroupRow;
 use crate::sync::api::try_core;
-use crate::sync::trust::{Annotations, annotations_of, decode_pending_leaves, decode_trust_state};
+use crate::sync::trust::{
+    Annotations, MAX_REPLY_ROWS, annotations_of, decode_pending_leaves, decode_trust_state,
+};
 
 /// The dms area's handle for trust: cheap to clone, no I/O on construction.
 #[derive(Clone)]
@@ -476,10 +478,14 @@ pub(crate) async fn publish_trust(inner: &Arc<Inner>) -> Result<(), ClientError>
         .collect();
     let core = inner.engine().core().clone();
     let read = try_core(&core, move |c| {
-        let records = c
-            .trust_state()
-            .map_err(|_| ())
-            .and_then(|raw| decode_trust_state(&raw).map_err(|_| ()));
+        let pages = c.trust_state_pages(MAX_REPLY_ROWS).map_err(|_| ());
+        let records = pages.and_then(|pages| {
+            let mut records = Vec::new();
+            for page in pages {
+                records.extend(decode_trust_state(&page).map_err(|_| ())?);
+            }
+            Ok(records)
+        });
         let leaves = c
             .pending_leaves()
             .map_err(|_| ())
@@ -821,5 +827,45 @@ mod tests {
             Some(vec!["the root message"]),
             "read again once the feed is in"
         );
+    }
+
+    /// Above 4,096 people nobody read as verified, and every changed key went unsaid: the core refused the whole trust
+    /// state. Now each person is published, the last one with their changed key.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_trust_of_more_than_4096_people_is_published() {
+        use crate::client::tests::{offline_inner, seeded_community_store};
+        let (store, _) = seeded_community_store();
+        let changed = [0xfe; 16];
+        {
+            let mut db = store.lock().unwrap();
+            let tx = db.transaction().unwrap();
+            let pin = "INSERT INTO app_trust_pins(user_id,umk_pub,first_seen,verified,changed_umk) \
+                       VALUES(?1,?2,1,?3,?4)";
+            for n in 0..4096u32 {
+                let mut user = [0x11; 16];
+                user[12..].copy_from_slice(&n.to_be_bytes());
+                let row = rusqlite::params![&user[..], &[1u8; 32][..], 1, None::<Vec<u8>>];
+                tx.execute(pin, row).unwrap();
+            }
+            let row = rusqlite::params![&changed[..], &[1u8; 32][..], 0, &[2u8; 32][..]];
+            tx.execute(pin, row).unwrap();
+            tx.commit().unwrap();
+        }
+        let mut shown = AppState::default();
+        let (inner, mut published, _dir) = offline_inner(store, shown.clone());
+        publish_trust(&inner).await.unwrap();
+        published.apply(&mut shown);
+        assert!(shown.trust.loaded && !shown.trust.failed);
+        let ours = |c: &&TrustSummary| c.user_id.0[0] == 0x11 || c.user_id.0 == changed;
+        let people: Vec<&TrustSummary> = shown.trust.contacts.iter().filter(ours).collect();
+        assert_eq!(people.len(), 4097);
+        assert_eq!(people.iter().filter(|c| c.verified).count(), 4096);
+        let new = people.last().unwrap();
+        assert_eq!(new.changed_umk, Some(hex(&[2; 32])));
+        // What a call and a direct message ask of the same state.
+        let raw = crate::sync::api::with_core(inner.engine().core(), |c| c.trust_state());
+        let raw = raw.await.unwrap();
+        let named = crate::features::ring::decode_changed(&raw).unwrap();
+        assert_eq!(named, [UserId(changed)]);
     }
 }

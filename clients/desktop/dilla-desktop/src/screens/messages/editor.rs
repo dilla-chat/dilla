@@ -61,10 +61,19 @@ pub fn lines_of(value: &str, width: f32) -> usize {
         .max(1)
 }
 
-/// The editor of `editing`, `width` wide, as an element of height [`height`].
+/// An open editor, as it is drawn.
+pub struct Open {
+    pub input: gpui::Entity<TextareaState>,
+    /// [`super::ui::Editing::used`].
+    pub used: usize,
+    /// The message was deleted: the foot says so in place of the hint, and Save is off.
+    pub gone: bool,
+}
+
+/// The editor of the row `key`, `width` wide, as an element of height [`height`].
 pub fn editor(
-    input: &gpui::Entity<TextareaState>,
-    used: usize,
+    key: &str,
+    Open { input, used, gone }: &Open,
     ui: &gpui::Entity<MessageUi>,
     width: f32,
     window: &mut Window,
@@ -72,9 +81,9 @@ pub fn editor(
 ) -> AnyElement {
     let value = input.read(cx).value();
     let lines = lines_of(&value, width);
-    let used = used as i64;
+    let used = *used as i64;
     let remaining = EDIT_MAX as i64 - used;
-    let refused = value.trim().is_empty() || remaining < 0;
+    let refused = *gone || value.trim().is_empty() || remaining < 0;
     // `--hairline-2`; focused, the accent edge and a 3px `--accent-soft` ring (`.d-message-editor__input:focus`).
     let focused = input.read(cx).focus_handle(cx).is_focused(window);
     let field = div()
@@ -124,13 +133,18 @@ pub fn editor(
                     field_height(lines) - 2.0 * PAD_Y - 2.0 + 2.0 * super::TEXTAREA_PAD_Y
                 )),
         ));
+    let edit_id = |what| gpui::SharedString::from(format!("message-edit-{what}-{key}"));
     let mut foot = div()
         .flex()
         .items_center()
         .gap(len(8.))
         .h(px(FOOT))
         .child(line(
-            t("shell.edit.hint"),
+            t(if *gone {
+                "shell.message.deleted"
+            } else {
+                "shell.edit.hint"
+            }),
             text::META,
             dilla_desktop_ui::text::root_line_height(text::META),
             color::FG_3,
@@ -153,26 +167,28 @@ pub fn editor(
             tone,
         ));
     }
-    let cancel = ui.clone();
-    let save = ui.clone();
+    let (cancel, cancelled) = (ui.clone(), key.to_owned());
+    let (save, saved) = (ui.clone(), key.to_owned());
     foot = foot.child(
         div()
             .flex()
             .gap(len(8.))
             .ml_auto()
             .child(
-                Button::new("message-edit-cancel", t("shell.edit.cancel"))
+                Button::new(edit_id("cancel"), t("shell.edit.cancel"))
                     .variant(ButtonVariant::Ghost)
-                    .on_click(move |_, _, cx| cancel.update(cx, |ui, cx| ui.cancel_edit(cx))),
+                    .on_click(move |_, _, cx| {
+                        cancel.update(cx, |ui, cx| ui.cancel_edit(&cancelled, cx))
+                    }),
             )
             .child(
-                Button::new("message-edit-save", t("shell.edit.save"))
+                Button::new(edit_id("save"), t("shell.edit.save"))
                     .variant(ButtonVariant::Accent)
                     .disabled(refused)
-                    .on_click(move |_, _, cx| save.update(cx, |ui, cx| ui.save_edit(cx))),
+                    .on_click(move |_, _, cx| save.update(cx, |ui, cx| ui.save_edit(&saved, cx))),
             ),
     );
-    let escape = ui.clone();
+    let (escape, escaped) = (ui.clone(), key.to_owned());
     crate::tracked_box(
         "message-editor",
         div()
@@ -181,7 +197,7 @@ pub fn editor(
             .on_key_down(move |event, _, cx| {
                 if event.keystroke.key == "escape" {
                     cx.stop_propagation();
-                    escape.update(cx, |ui, cx| ui.cancel_edit(cx));
+                    escape.update(cx, |ui, cx| ui.cancel_edit(&escaped, cx));
                 }
             })
             .w(px(width))

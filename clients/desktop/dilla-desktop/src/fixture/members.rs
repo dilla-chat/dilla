@@ -96,5 +96,8 @@ pub(super) fn apply(
             .collect();
         all.push((*community, presence));
     }
+    let ready = state.connection.readies;
+    let read = all.iter().map(|(community, _)| (*community, ready));
+    state.people.presence_ready.extend(read);
     state.people.presence.extend(all);
 }

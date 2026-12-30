@@ -177,6 +177,8 @@ fn main() {
             async {}
         })
         .detach();
+        #[cfg(target_os = "linux")]
+        native::signals::install(cx);
         // Each instance window opens in Task 8's start shape (`open_main_window_with` on a shipping launch) and
         // takes the authentication and workspace shapes from there; one window and one client per instance (27).
         let launch = Launch::os();
@@ -216,8 +218,10 @@ fn main() {
             }
         }
         if !opened {
-            windows::open_manager(cx, &launch, args.allow_loopback)
-                .expect("the manager window opens");
+            match windows::open_manager(cx, &launch, args.allow_loopback) {
+                Err(windows::OpenError::StartsAgain) => return,
+                manager => manager.expect("the manager window opens"),
+            };
         }
         cx.activate(true);
     });

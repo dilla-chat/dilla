@@ -36,7 +36,7 @@ use crate::client::{Client, Inner};
 use crate::gateway::frames::Value;
 use crate::read_order::ReadOrder;
 use crate::state::soundboard::{Catalog, PlayNotice, Playing, SoundEntry};
-use crate::state::{CommunityId, DeviceId, UserId, hex};
+use crate::state::{CommunityId, DeviceId, ListedServer, UserId, hex};
 use crate::sync::Source;
 use crate::sync::api::{ApiError, try_core};
 use crate::sync::assets::{Upload, decode_uploads, upload_of};
@@ -1210,7 +1210,9 @@ async fn add_flow(
 ) -> Result<AssetId, AddError> {
     let c = community.0;
     // The assets group first: the add goes into it, and a device that never joined joins now.
-    if let Err(e) = inner.engine().ensure_assets_group(c).await {
+    let server = inner.snapshot().listed_server(community);
+    let server = server.ok_or(AddError::Other)?;
+    if let Err(e) = inner.engine().ensure_assets_group(server).await {
         log::info!("soundboard: the assets group is not held: {}", e.code());
     }
     // A clip that is not canonical never becomes a reference.
@@ -1575,7 +1577,8 @@ pub(crate) fn on_community_changed(inner: &Arc<Inner>, community: Option<Communi
 }
 
 /// The assets group's lifecycle, the reference list and the catalog of `community` (spec § 3, Reconciliation).
-pub(crate) async fn reconcile(inner: &Arc<Inner>, community: CommunityId) {
+pub(crate) async fn reconcile(inner: &Arc<Inner>, server: ListedServer) {
+    let community = server.id();
     let c = community.0;
     let was_active = {
         let groups = inner.engine().groups().await;
@@ -1583,7 +1586,7 @@ pub(crate) async fn reconcile(inner: &Arc<Inner>, community: CommunityId) {
             .iter()
             .any(|g| g.kind == 4 && g.target_id == c && g.state == 2)
     };
-    match inner.engine().ensure_assets_group(c).await {
+    match inner.engine().ensure_assets_group(server).await {
         Ok(_) => {
             let mut st = lock(&inner.soundboard().st);
             st.join_retry.remove(&community);
@@ -2212,17 +2215,13 @@ async fn step(inner: &Arc<Inner>) {
         }
     }
     // Reconcile what needs it.
-    let todo: Vec<CommunityId> = {
+    let todo: Vec<ListedServer> = {
         let mut st = lock(&rt.st);
-        let todo: Vec<CommunityId> = s
-            .communities
-            .iter()
-            .map(|c| c.id)
-            .filter(|c| !st.reconciled.contains(c) && !st.reconciling.contains(c))
-            .collect();
+        let mut todo = s.listed_servers();
+        todo.retain(|c| !st.reconciled.contains(&c.id()) && !st.reconciling.contains(&c.id()));
         for c in &todo {
-            st.reconciling.insert(*c);
-            st.reconciled.insert(*c);
+            st.reconciling.insert(c.id());
+            st.reconciled.insert(c.id());
         }
         todo
     };
@@ -2230,7 +2229,7 @@ async fn step(inner: &Arc<Inner>) {
         let me = inner.clone();
         drop(inner.spawn(async move {
             reconcile(&me, c).await;
-            lock(&me.soundboard().st).reconciling.remove(&c);
+            lock(&me.soundboard().st).reconciling.remove(&c.id());
             Ok(())
         }));
     }

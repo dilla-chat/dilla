@@ -225,6 +225,30 @@ async fn removal_while_offline_is_a_tombstone_after_restart() {
     assert!(tombstoned(&s, channel, seq));
 }
 
+/// The feed's answer takes three seconds, or breaks on the way: until it is read to its end, the channel shows nothing,
+/// and the removed message is in no snapshot, before or after.
+#[cfg(feature = "testing")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_slow_or_broken_feed_answer_never_publishes_the_body() {
+    for (tag, code) in [("rm-slow", None), ("rm-broken", Some("E_NETWORK"))] {
+        let (_host, bob, channel, seq) = removed_while_bob_is_away(tag).await;
+        let group = bob_group(&bob, channel);
+        let late = Duration::from_secs(3);
+        dilla_client::sync::removals::faults::delay_next_feed_page(group, late, code);
+        let started = std::time::Instant::now();
+        let (b, mut snapshots) = start_observed(&bob).await;
+        let within = Duration::from_secs(40);
+        let (s, _) = every_snapshot_until(&mut snapshots, within, "the channel's timeline", |s| {
+            s.timelines.contains_key(&channel)
+        })
+        .await;
+        assert!(started.elapsed() >= late, "{tag}: it waited for its feed");
+        assert!(tombstoned(&s, channel, seq), "{tag}");
+        stop(b).await;
+    }
+}
+
 /// Review fix (round 1): the first read of the feed after the restart fails. The channel's timeline is not published
 /// (it shows as loading) in any snapshot until the read is retried (5 s, the key-package backoff), and then it shows the
 /// tombstone; the plaintext appears in no snapshot at all.

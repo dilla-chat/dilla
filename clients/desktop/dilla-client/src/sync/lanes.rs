@@ -1,4 +1,4 @@
-//! group-queue.ts `SerialQueues`: one FIFO lane per key (`g:<group>`, the welcome lane `w`, `c:<channel>`), so every
+//! group-queue.ts `SerialQueues`: one FIFO lane per key (`g:<group>`, the welcome lane `w`, `c:<channel>`, `s:<channel>`), so every
 //! apply, catch-up, commit and send of a group runs one at a time and in the order it was asked for; `coalesce` drops a
 //! job whose tag already waits (not yet started) in its lane. A job's place is taken when it is asked for (as TS chains
 //! onto the lane's tail synchronously), not when its task first runs.
@@ -33,7 +33,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// Dropped with the turn, however the job ended, it hands the lane to the next job in order. That includes a job dropped
 /// after the turn was given to it and before it ran again: nobody else knows of that turn, and the lane would stay busy
 /// for good. Dropped before, it is passed over by the job that hands the lane on.
-struct Place<L: Deref<Target = Lanes>> {
+pub(crate) struct Place<L: Deref<Target = Lanes>> {
     lanes: L,
     key: String,
     tag: Option<&'static str>,
@@ -43,7 +43,7 @@ struct Place<L: Deref<Target = Lanes>> {
 
 impl<L: Deref<Target = Lanes>> Place<L> {
     /// Waits for the turn. Its tag is free from then on: the job starts.
-    async fn turn(&mut self) {
+    pub(crate) async fn turn(&mut self) {
         if let Some(rx) = &mut self.waits {
             let _ = rx.await;
             self.waits = None;
@@ -125,6 +125,12 @@ impl Lanes {
             tag,
             waits,
         })
+    }
+
+    /// Takes a place on `key` now, for a job that prepares before its turn and beside the others. Nobody behind it has a
+    /// turn before it is dropped.
+    pub(crate) fn place(self: &Arc<Self>, key: &str) -> Option<Place<Arc<Self>>> {
+        Self::queue(Arc::clone(self), key, None)
     }
 
     /// How many jobs are queued or running on `key` (a test waits for a job to take its place).

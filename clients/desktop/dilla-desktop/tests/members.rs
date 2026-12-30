@@ -1443,7 +1443,8 @@ mod card {
     #[gpui::test]
     fn members_that_cannot_be_read_say_so(cx: &mut TestAppContext) {
         let mut unread = (*state()).clone();
-        unread.people.presence.clear();
+        // What is held is from before the last ready.
+        unread.connection.readies += 1;
         let (cx, w, _, _) = host_with(cx, Arc::new(unread));
         let fail = |cx: &mut VisualTestContext| {
             cx.update(|_, cx| members::fail_read_for_tests(w, "people", C, "E_NETWORK", cx));

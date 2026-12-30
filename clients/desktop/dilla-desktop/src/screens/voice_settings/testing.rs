@@ -1,7 +1,7 @@
 //! A fake audio host for the Voice section's tests (and the parity world): microphones and speakers that need no sound
 //! card. A test feeds the microphone with [`FakeHost::push`], pulls what the speaker plays with [`FakeHost::pull`], pulls a
 //! device out with [`FakeHost::unplug`] and counts what is open ([`FakeHost::inputs_open`], [`FakeHost::outputs_open`]),
-//! so it can see every device released. Compiled for tests and the `automation` feature only.
+//! so it can see every device released. Compiled for tests and the `test-hooks` feature (so for `automation` too) only.
 
 use std::sync::{Arc, Mutex};
 

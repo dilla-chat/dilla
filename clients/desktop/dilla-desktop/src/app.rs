@@ -14,7 +14,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use dilla_client::features::drafts::Drafts;
-use dilla_client::instances::Instances;
+use dilla_client::instances::{InstanceError, Instances, missing_folder};
 use dilla_client::keychain::OsKeychain;
 use dilla_client::seams::{InstanceConfig, InstanceId, Keychain};
 use dilla_client::{Client, ClientError};
@@ -47,6 +47,10 @@ use crate::tracked;
 pub struct Launch {
     /// The data root (`<OS data dir>/Dilla Preview`); `None` when the OS has none.
     pub root: Option<PathBuf>,
+    /// The root's folder was not there at the start (`instances::missing_folder`): once it is, the app starts again.
+    pub folder_missing: bool,
+    /// Starts the app again (`updater::start_again`).
+    pub start_again: fn(&mut gpui::App) -> std::io::Result<()>,
     pub keychain: Arc<dyn Keychain>,
     /// Start the first listed instance's client at launch (a device already signed in).
     pub resume: bool,
@@ -87,6 +91,8 @@ impl Launch {
     /// A data root and a keychain of the caller's.
     pub fn live(root: Option<PathBuf>, keychain: Arc<dyn Keychain>) -> Self {
         Self {
+            folder_missing: root.as_deref().and_then(missing_folder).is_some(),
+            start_again: crate::updater::start_again,
             root,
             keychain,
             resume: true,
@@ -107,6 +113,8 @@ impl Launch {
     pub fn empty() -> Self {
         Self {
             root: None,
+            folder_missing: false,
+            start_again: crate::updater::start_again,
             keychain: Arc::new(dilla_client::keychain::MemoryKeychain::new()),
             resume: false,
             instance: None,
@@ -140,6 +148,11 @@ enum Wipe {
     Forget,
     /// The device signed itself out and removed itself (the server half is done).
     SignedOut,
+}
+
+/// What is said when an instance's local data could not go.
+fn store_not_forgotten() -> String {
+    crate::strings::tf("factor.error.other", &[("code", "E_FORGET_STORE")])
 }
 
 /// What the window shows. // ROUTE: a screen of another area is a variant here.
@@ -274,6 +287,8 @@ pub struct AppView {
     root_renders: u64,
     /// Task 26: why the last Forget did not finish, for the forced screen the client comes back to.
     forget_note: Option<String>,
+    /// The failure splash's: why its Forget or Reset (or a Sign out's wipe) did not go through.
+    boot_note: Option<String>,
     /// Package 10d: the failure splash's reset confirmation is open.
     boot_confirming: bool,
     /// The messages an ended client still had to send, with its instance: a new client of it can send them again.
@@ -373,6 +388,7 @@ impl AppView {
             #[cfg(any(test, feature = "test-hooks"))]
             root_renders: 0,
             forget_note: None,
+            boot_note: None,
             boot_confirming: false,
             unsent_messages: None,
             unsent: None,
@@ -1297,6 +1313,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         self.boot_confirming = false;
+        self.boot_note = self.forget_note.take();
         // Forget this device deletes what is not sent, so it is offered where that is.
         let forgets = matches!(
             boot::classify(&error),
@@ -1598,7 +1615,7 @@ impl AppView {
                 (None, Some(shared)) => Err(shared),
                 (None, None) => unreachable!("the handle is owned or still held"),
             };
-            let store = || crate::strings::tf("factor.error.other", &[("code", "E_FORGET_STORE")]);
+            let store = store_not_forgotten;
             // The pending wipe's end, and whether it may still delete: on the App, whether or not the window lives.
             let may_delete = |cx: &gpui::AsyncWindowContext, generation: u64| {
                 gpui::AsyncApp::update(cx, |cx| crate::windows::wipe_may_delete(cx, id, generation))
@@ -1621,7 +1638,8 @@ impl AppView {
                         Ok(()) => this.show_sign_in(None, window, cx),
                         // Never a halted client: it starts again on the forced screen, which says why and can retry
                         // (the sessions are gone, so the retry's sign-out is a 401, which counts as done). A device
-                        // that removed itself starts on the sign-in, which says the device is gone.
+                        // that removed itself starts on the sign-in, which says the device is gone. A wipe that took the
+                        // key and not the folder starts on the lost key's splash, whose reset ends it without the key.
                         Err(message) => {
                             this.forget_note = Some(message);
                             this.start_client(cfg, window, cx);
@@ -1664,8 +1682,8 @@ impl AppView {
                     };
                     wipe_end(cx);
                     let _ = this.update_in(cx, |this, window, cx| {
-                        if result.is_ok() && this.shows_sign_in_screen() {
-                            this.show_sign_in(None, window, cx);
+                        if this.shows_sign_in_screen() {
+                            this.show_sign_in(result.err(), window, cx);
                         }
                     });
                 }
@@ -1689,10 +1707,10 @@ impl AppView {
 
     /// Package 10d (Boot.tsx `forgetBrowser`, `resetDevice`): a device the instance no longer accepts, or whose store's key
     /// is gone, forgets the instance here after its confirmation. No client runs (its start failed, or it ended and its
-    /// store is closed: waited for here), so the data dir, the list entry and the key go at once
+    /// store is closed: waited for here), so the key, the data dir and the list entry go at once
     /// (`factors::forget_device`, the forced screen's Forget without its sign-out: the account's device list is not
-    /// touched). Then the sign-in, where the instance is added again; a refused wipe is
-    /// the failure splash with its code.
+    /// touched). Then the sign-in, where the instance is added again; after a refused
+    /// wipe the splash comes back and says why, and its button tries again.
     fn reset_device(&mut self, cfg: InstanceConfig, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.launch.root.clone() else {
             return;
@@ -1703,6 +1721,12 @@ impl AppView {
         let before = std::mem::replace(&mut self.screen, Screen::Resetting);
         cx.notify();
         let id = cfg.id;
+        let back = move |this: &mut Self, note, window: &mut Window, cx: &mut Context<Self>| {
+            if let Screen::Fatal(error, cfg) = before {
+                this.forget_note = note;
+                this.show_failure(error, cfg, window, cx);
+            }
+        };
         crate::windows::wipe_begin(cx, id);
         let probe = crate::windows::open_store_of(cx, id);
         cx.spawn_in(window, async move |this, cx| {
@@ -1714,11 +1738,7 @@ impl AppView {
                     .is_none()
             {
                 gpui::AsyncApp::update(cx, |cx| crate::windows::wipe_end(cx, id));
-                let _ = this.update_in(cx, |this, window, cx| {
-                    if let Screen::Fatal(error, cfg) = before {
-                        this.show_failure(error, cfg, window, cx);
-                    }
-                });
+                let _ = this.update_in(cx, |this, window, cx| back(this, None, window, cx));
                 return;
             }
             let result = cx
@@ -1739,10 +1759,11 @@ impl AppView {
                     this.unsent_messages = None;
                     this.show_sign_in(None, window, cx);
                 }
-                Err(e) => {
-                    this.screen = Screen::Fatal(ClientError::Store(e.to_string()), cfg);
-                    cx.notify();
+                Err(InstanceError::Keychain) => {
+                    let kept = crate::strings::t("boot.error.keychain").to_owned();
+                    back(this, Some(kept), window, cx);
                 }
+                Err(_) => back(this, Some(store_not_forgotten()), window, cx),
             });
         })
         .detach();
@@ -1760,6 +1781,12 @@ impl AppView {
             });
         })
         .detach();
+    }
+
+    /// Tests: why the failure splash's Forget or Reset did not go through.
+    #[cfg(feature = "test-hooks")]
+    pub fn boot_note(&self) -> Option<&str> {
+        self.boot_note.as_deref()
     }
 
     /// Tests: the unsent text the failure splash offers to copy.
@@ -1890,6 +1917,12 @@ impl AppView {
         }
     }
 
+    /// Automation: the data root this window works on.
+    #[cfg(feature = "test-hooks")]
+    pub fn data_root(&self) -> Option<&std::path::Path> {
+        self.launch.root.as_deref()
+    }
+
     /// Automation: the open settings host, and how many settings hosts are stacked (one at most).
     #[cfg(feature = "test-hooks")]
     pub fn settings_host(&self) -> Option<(Entity<UserSettingsHost>, usize)> {
@@ -1933,8 +1966,7 @@ impl AppView {
     /// The start of instance `id` was refused while a Sign out's wipe of it is pending: the sign-in says why, and its
     /// note goes once the wipe ended (from whichever window it ran in, or none).
     fn wait_for_wipe(&mut self, id: InstanceId, window: &mut Window, cx: &mut Context<Self>) {
-        let store = crate::strings::tf("factor.error.other", &[("code", "E_FORGET_STORE")]);
-        self.show_sign_in(Some(store), window, cx);
+        self.show_sign_in(Some(store_not_forgotten()), window, cx);
         cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -2548,6 +2580,7 @@ impl AppView {
                                 this.reset_device(reset_cfg.clone(), window, cx);
                             });
                         }),
+                        note: self.boot_note.clone(),
                         copy,
                     },
                     cx,
@@ -2567,6 +2600,7 @@ impl AppView {
                         on_sign_in: noop.clone(),
                         on_confirming: Rc::new(|_, _, _| {}),
                         on_reset: noop,
+                        note: None,
                         copy: None,
                     },
                     cx,

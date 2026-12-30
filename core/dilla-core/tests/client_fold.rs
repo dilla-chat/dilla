@@ -883,6 +883,45 @@ fn the_excerpt_is_the_first_120_scalar_values_with_line_breaks_as_spaces() {
     );
 }
 
+/// A spoiler's text is in no excerpt, wherever the cut or a line break falls: a spoiler pairs up on its own line, which
+/// an excerpt, being one line, cannot tell any more.
+#[test]
+fn an_excerpt_holds_no_spoilers_text() {
+    let (_i, mut relay, mut me, mut peer) = fold_start();
+    let me_token = format!("<@{}>", "a1".repeat(16));
+    for (n, spoiler) in [
+        format!("{}||secret|| c", "x".repeat(70)),
+        "a || b\n||secret|| c".to_owned(),
+        "||secret|| ||secret||".to_owned(),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let n = n as u8 * 0x10;
+        let (target, answer) = ([0x11 + n; 16], [0x12 + n; 16]);
+        let body = format!("{me_token} {spoiler}");
+        let seq = post(&mut peer, &mut relay, target[0], Message, None, &body);
+        post(
+            &mut peer,
+            &mut relay,
+            answer[0],
+            Message,
+            Some(target),
+            "re",
+        );
+        post(&mut peer, &mut relay, 0xa1 + n, Pin, Some(target), "");
+        me.sync(&relay);
+        let reply = row_at(&me, seq + 1).reply.expect("a reply").excerpt;
+        assert!(!reply.contains("sec"), "{reply:?}");
+        assert_eq!(pins(&me)[0].excerpt, reply);
+        let inbox = me.core.mentions(0, &[0; 16], 0, 50).expect("mentions");
+        assert!(!inbox.windows(3).any(|w| w == b"sec"), "the inbox");
+        let hits = me.core.search(2, None, None, "secret", None, 50);
+        let hits = hits.expect("a search");
+        assert!(!hits.windows(3).any(|w| w == b"sec"), "a hit's snippet");
+    }
+}
+
 /// L-CORE-33 step 1: a fold whose target is not held is kept and hidden. A type 0 sequenced after
 /// it with the id it names is a repeat of an original this device never held, never its target
 /// (protocol/04 § Semantics, Target; lead "fold spoofing").

@@ -782,6 +782,7 @@ impl ClientCore {
                 for table in [
                     "app_handshake_tail",
                     "app_quarantine",
+                    "app_unjudged_groups",
                     "app_trust_audit",
                     "app_pending_history",
                     "app_awaiting_kind",

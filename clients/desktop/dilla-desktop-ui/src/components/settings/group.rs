@@ -293,6 +293,7 @@ pub struct SettingsGroup {
 }
 
 impl SettingsGroup {
+    /// With an empty `heading` the cards stand alone.
     pub fn new(id: impl Into<ElementId>, heading: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
@@ -336,6 +337,7 @@ impl SettingsGroup {
 
 impl RenderOnce for SettingsGroup {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let titled = !self.heading.is_empty();
         let ink = heading_ink(self.danger);
         let title = heading(
             3,
@@ -377,9 +379,13 @@ impl RenderOnce for SettingsGroup {
             .flex()
             .flex_col()
             .w_full()
-            .child(head);
+            .children(titled.then_some(head));
         // Heading to card 8; heading to note 6, note to card 10.
-        let mut gap = settings::HEADING_GAP;
+        let mut gap = if titled {
+            settings::HEADING_GAP
+        } else {
+            px(0.0)
+        };
         if let Some(note) = self.note {
             group = group.child(
                 div()

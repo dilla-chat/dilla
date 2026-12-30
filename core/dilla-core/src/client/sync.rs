@@ -347,7 +347,7 @@ impl ClientCore {
             let page_len = pending.len();
             let recovered = self.retry_reload(id, |this| {
                 let group = this.take_group(id)?.ok_or_else(absent)?;
-                let result = this.write(|_, u| {
+                let result = this.write_beside_groups(|u| {
                     let mut recovered = 0u32;
                     for (seq, envelope_bytes, leaf, credential, epoch, recv_ts, uploader, franking, user, device) in &pending {
                         let envelope = match Envelope::decode(envelope_bytes) { Ok(v) => v, Err(_) => continue };
@@ -920,6 +920,7 @@ impl ClientCore {
                                         let current_devices = super::trust::member_devices(&group);
                                         let merged = group.epoch();
                                         u.with_conn(|c| super::history::record_leaves(c,id,merged,Some(&old_devices),&current_devices))?;
+                                        u.with_conn(|c| super::assets::snapshot::note_own_commit(c,id,merged,&old_devices,&current_devices))?;
                                         u.with_conn(|c| super::trust::audit_tree(c,&group,id,&own.user_id,&own.device_id,Some((&own.user_id,&own.device_id)),Some(&old_leaves)))?;
                                         let held = checked("epoch", group.epoch())?;
                                         u.with_conn(|c| { c.execute("DELETE FROM app_proposals WHERE group_id=?1", [id.as_slice()])?; raise_floor(c, id, held)?; set_mls(c, id, held, false) })?;

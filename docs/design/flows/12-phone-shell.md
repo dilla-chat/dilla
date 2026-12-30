@@ -66,10 +66,11 @@ Struck keys were shown only by the browser client. They were removed with it (co
 - `nav.call.open='open the call in {where}'`
 - `nav.link.offline='Offline. Reconnecting…'`
 - `nav.link.connecting='Connecting to {node}…'`
+- `nav.link.unconfirmed='Showing the last known servers and channels. {node} has not confirmed them.'`, `nav.link.unconfirmedRead='You can read; sending waits.'`, `nav.link.unconfirmedField='Sending waits until {node} answers.'`, `nav.link.unconfirmedFieldLabel='Message field. Sending waits until {node} answers.'` (Claude Design 2026-12-29, A1; the state is in flow 13)
 - `nav.mentions='Mentions'`, `nav.mentionsCount='Mentions, {n} unread'` (Batch 4, the mentions inbox's tab and its unread count)
 - `activity.title='Activity'`
 - `activity.empty='Nothing new. Mentions and direct messages show up here.'`
-- `activity.mention='mentioned you: {text}'`, `activity.mentionEmpty='mentioned you'`, `activity.where='{server} · #{channel}'`, `activity.newCount='{n} new'`, `activity.mentionOne='1 mention'`, `activity.mentionMany='{n} mentions'`
+- `activity.mention='mentioned you: {text}'`, `activity.mentionEmpty='mentioned you'`, `activity.reply='replied to you: {text}'`, `activity.replyEmpty='replied to you'`, `activity.everyone='mentioned everyone: {text}'`, `activity.everyoneEmpty='mentioned everyone'`, `activity.wrote='wrote to you: {text}'`, `activity.wroteEmpty='wrote to you'`, `activity.picture='a picture'`, `activity.pictures='{n} pictures'`, `activity.file='a file'`, `activity.files='{n} files'`, `activity.poll='a poll'`, `activity.where='{server} · #{channel}'`, `activity.newCount='{n} new'`, `activity.mentionOne='1 mention'`, `activity.mentionMany='{n} mentions'`
 - `activity.dm='Direct message'`
 - `activity.emptyTitle='Nothing new'`
 - `activity.more='Show older mentions'`, `activity.unread='unread'` (Batch 4: the mentions list's older-page button and the unread mark)

@@ -177,6 +177,32 @@ fn members_grouped_by_role_with_counts(cx: &mut TestAppContext) {
         &tree,
         &tf("settingsRedesign.members.intro", &[("server", "Midgard")])
     ));
+    assert!(vcx.debug_bounds(UNKNOWN).is_none());
+}
+
+/// The card of those whose presence is not known.
+const UNKNOWN: &str = "settings-card-members-group-unknown-card-0";
+
+/// Somebody whose presence is not known is no longer among the offline: their row stands last, under no heading.
+#[gpui::test]
+fn who_is_not_known_stands_under_no_heading(cx: &mut TestAppContext) {
+    let mut state = midgard();
+    let there = state.people.presence.get_mut(&COMMUNITY).unwrap();
+    there.remove(&LOKI);
+    let vcx = open(cx, ServerSection::Members, state);
+    let tree = tree_now(vcx);
+    assert!(says(&tree, "Loki"));
+    assert!(!says(&tree, t("presence.offline")));
+    let one = |role| {
+        tf(
+            "settingsRedesign.members.group",
+            &[("role", role), ("n", "1")],
+        )
+    };
+    assert!(!says(&tree, &one(t("layout.members.offline"))));
+    let heading = "settings-heading-members-group-unknown";
+    assert!(vcx.debug_bounds(heading).is_none());
+    assert!(vcx.debug_bounds(UNKNOWN).is_some());
 }
 
 /// Tab reaches "Actions for Sven"; Enter opens the menu, Down goes to Kick and Enter opens the kick confirm. A right

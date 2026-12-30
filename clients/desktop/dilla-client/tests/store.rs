@@ -77,6 +77,146 @@ impl Keychain for ReadOnlyKeychain {
     }
 }
 
+/// A data folder behind a link, or under one (`/home` is a link to `/var/home` on some systems): the store opens no link,
+/// so the root is the folder the link leads to. A link below it is still refused.
+#[cfg(unix)]
+#[test]
+fn a_data_folder_behind_a_link_works_and_a_link_below_it_does_not() {
+    use dilla_client::instances::real_root;
+    use dilla_client::store::open_side_connection;
+    let base = root();
+    let disk = base.join("disk");
+    std::fs::create_dir(&disk).unwrap();
+    std::os::unix::fs::symlink(&disk, base.join("home")).unwrap();
+    // The folders below the link are not there yet on a first start.
+    let linked = base.join("home").join("share").join("Dilla Preview");
+    let real = real_root(linked.clone());
+
+    let kc = MemoryKeychain::new();
+    let mut instances = Instances::load(&real).unwrap();
+    let cfg = instances.add(server()).unwrap();
+    drop(open_store(&cfg, &kc).expect("a sign-up's first open"));
+    assert_eq!(
+        real,
+        disk.canonicalize()
+            .unwrap()
+            .join("share")
+            .join("Dilla Preview")
+    );
+    assert_eq!(real_root(real.clone()), real);
+    let id = instances.install_id().to_owned();
+    let account = acct(&instances, 0);
+
+    // The next start.
+    let instances = Instances::load(&real_root(linked)).unwrap();
+    assert_eq!(instances.install_id(), id);
+    assert_eq!(acct(&instances, 0), account);
+    drop(open_store(&cfg, &kc).expect("the next open"));
+    drop(open_side_connection(&cfg, &kc).expect("the soundboard's"));
+    assert_eq!(kc.accounts(), [account]);
+
+    let moved = disk.join("elsewhere.db");
+    std::fs::rename(cfg.data_dir.join(DB_FILE), &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, cfg.data_dir.join(DB_FILE)).unwrap();
+    assert!(matches!(open_store(&cfg, &kc), Err(StoreError::Database)));
+}
+
+/// A data folder behind a link that leads nowhere is told with the folder it leads to, wherever the link is on its path.
+/// A folder never made, and one that is there, are not missing. Nothing is written while it is.
+#[cfg(unix)]
+#[test]
+fn a_data_folder_behind_a_link_that_leads_nowhere_is_missing() {
+    use dilla_client::instances::{MissingFolder, missing_folder, real_root};
+    use std::os::unix::fs::symlink;
+    let base = root();
+    let gone = base.join("drive").join("dilla");
+    symlink(&gone, base.join("itself")).unwrap();
+    symlink("drive/dilla", base.join("relative")).unwrap();
+    symlink(base.join("itself"), base.join("chained")).unwrap();
+    let missing = |folder: &Path, replaceable| {
+        let folder = folder.to_path_buf();
+        Some(MissingFolder {
+            folder,
+            replaceable,
+        })
+    };
+    for (root, folder, replaceable) in [
+        (base.join("itself"), gone.clone(), true),
+        (base.join("relative"), gone.clone(), true),
+        (base.join("chained"), gone.clone(), true),
+        (base.join("itself").join("a/b"), gone.join("a/b"), false),
+    ] {
+        assert_eq!(missing_folder(&root), missing(&folder, replaceable));
+        let before = files_in(&base);
+        assert_eq!(real_root(root.clone()), root);
+        assert!(Instances::load(&root).is_err());
+        assert_eq!(files_in(&base), before);
+    }
+    assert_eq!(missing_folder(&base.join("new").join("a")), None);
+    std::fs::create_dir_all(&gone).unwrap();
+    assert_eq!(missing_folder(&base.join("itself")), None);
+    assert_eq!(missing_folder(&base.join("chained")), None);
+}
+
+/// A new profile in the place of a link that leads nowhere: the link is kept beside it, each time under a name of its
+/// own, and leads to the old folder as before. With the folder there, nothing is moved.
+#[cfg(unix)]
+#[test]
+fn a_fresh_start_keeps_the_link() {
+    use dilla_client::instances::start_fresh;
+    use std::os::unix::fs::symlink;
+    let base = root();
+    let (root, gone) = (base.join("Dilla"), base.join("gone"));
+    for kept in ["Dilla (link)", "Dilla (link 2)"] {
+        symlink(&gone, &root).unwrap();
+        start_fresh(&root).unwrap();
+        assert_eq!(std::fs::read_link(base.join(kept)).unwrap(), gone);
+        assert!(Instances::load(&root).unwrap().list().is_empty());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+    std::fs::create_dir(&gone).unwrap();
+    symlink(&gone, &root).unwrap();
+    start_fresh(&root).unwrap();
+    assert_eq!(std::fs::read_link(&root).unwrap(), gone);
+}
+
+/// A person who had the folder elsewhere and put a link in its place, or the other way round: the generation's record
+/// names another folder, so the store is taken for a copy, and it opens with what it holds.
+#[cfg(unix)]
+#[test]
+fn a_data_folder_moved_behind_a_link_opens_with_what_it_holds() {
+    use dilla_client::instances::real_root;
+    let base = root();
+    let (here, there) = (base.join("here"), base.join("there"));
+    let kc = MemoryKeychain::new();
+    let mut instances = Instances::load(&real_root(here.clone())).unwrap();
+    let cfg = instances.add(server()).unwrap();
+    let mut core = open_store(&cfg, &kc).unwrap();
+    core.setting_put("greeting", "still here").unwrap();
+    drop(core);
+    std::fs::rename(&here, &there).unwrap();
+    std::os::unix::fs::symlink(&there, &here).unwrap();
+    let mut instances = Instances::load(&real_root(here)).unwrap();
+    let core = open_store(&instances.list()[0], &kc).expect("it opens");
+    assert!(settings_contain(&core, "still here"));
+    drop(core);
+    // The key is kept under the account it had before the move too: a copy and a move look the same.
+    let account = acct(&instances, 0);
+    assert_eq!(kc.accounts().len(), 2);
+    let gone = instances.remove_erasing(InstanceId(0), &server(), &kc);
+    assert!(gone.expect("it is forgotten").is_some());
+    let left = kc.accounts();
+    assert!(left.len() == 1 && !left.contains(&account), "{left:?}");
+    assert_eq!(
+        files_in(&there.join("instances").join("0")),
+        Vec::<String>::new()
+    );
+    assert!(
+        instances.list().is_empty(),
+        "and the list behind the link says so"
+    );
+}
+
 #[test]
 fn first_open_creates_key_and_reopens() {
     let root = root();

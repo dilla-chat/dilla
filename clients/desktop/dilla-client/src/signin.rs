@@ -22,6 +22,7 @@ use crate::auth::AuthToken;
 use crate::gateway::frames::Value;
 use crate::http::ReqwestHttp;
 use crate::http::routes::{self as r, NoBody, Raw};
+use crate::instances::InstanceError;
 use crate::seams::{Http, HttpError, InstanceConfig, Keychain};
 use crate::store::{StoreError, open_store};
 
@@ -86,6 +87,10 @@ pub enum SignInError {
     /// The local store failed.
     #[error("the local store failed: {0}")]
     Store(String),
+    /// The keychain would not delete the key of the store that this sign-in made and has to delete, after what is inside,
+    /// or (`None`) before the next try, which deletes it first.
+    #[error("the platform keychain could not delete the store's key")]
+    KeyKept(Option<Box<SignInError>>),
     /// Anything else, with its code: a stable one ([`SignInError::code`] passes nothing else on), never a text.
     #[error("signing in did not work ({0})")]
     Other(String),
@@ -164,7 +169,7 @@ impl SignInError {
             Self::Evicted => "E_SIGNIN_EVICTED".into(),
             Self::TooMany(_) => "E_RATE_LIMITED".into(),
             Self::Network(_) => "E_NETWORK".into(),
-            Self::Store(_) => "E_STORE".into(),
+            Self::Store(_) | Self::KeyKept(_) => "E_STORE".into(),
             Self::Other(code) => crate::features::diagnostics::stable_code(code).to_owned(),
         }
     }
@@ -282,6 +287,8 @@ pub struct SignIn {
     auth: AuthToken,
     http: ReqwestHttp,
     core: Option<Arc<Mutex<ClientCore>>>,
+    /// [`SignIn::wipe`] was refused: the store is still there, and goes before anything else is done with it.
+    wipe_owed: bool,
     assertion: Option<Assertion>,
     username: String,
     /// The password login said the account holds a passkey (wave B task 3).
@@ -375,6 +382,7 @@ impl SignIn {
             auth,
             http,
             core: None,
+            wipe_owed: false,
             assertion: None,
             username: String::new(),
             holds_passkey: false,
@@ -658,6 +666,9 @@ impl SignIn {
     /// ran ([`Enrolled::Ready`]), or the core wrote the enrolment and a later step failed ([`Enrolled::FinishAtStart`]),
     /// which `Client::start` finishes (or refuses, closed, on a changed instance signer key).
     pub async fn add_device(&mut self, recovery_key: &str) -> Result<Enrolled, SignInError> {
+        if self.wipe_owed {
+            self.wipe()?;
+        }
         let key = normalise_recovery_key(recovery_key);
         if key.chars().count() != 52 {
             return Err(SignInError::KeyLength);
@@ -695,8 +706,10 @@ impl SignIn {
             }
             AfterComplete::Wipe(e) => {
                 self.auth.clear();
-                self.wipe()?;
-                Err(e)
+                match self.wipe() {
+                    Err(SignInError::KeyKept(_)) => Err(SignInError::KeyKept(Some(Box::new(e)))),
+                    wiped => wiped.and(Err(e)),
+                }
             }
             AfterComplete::Fail(e) => {
                 if !matches!(e, SignInError::WrongKey) {
@@ -920,8 +933,13 @@ impl SignIn {
     fn wipe(&mut self) -> Result<(), SignInError> {
         // The last handle of the core: dropping it closes the store before its files go.
         self.core = None;
+        self.wipe_owed = true;
         match crate::instances::erase_store(self.kc.as_ref(), &self.cfg) {
-            Ok(true) => Ok(()),
+            Ok(true) => {
+                self.wipe_owed = false;
+                Ok(())
+            }
+            Err(InstanceError::Keychain) => Err(SignInError::KeyKept(None)),
             Ok(false) => Err(SignInError::Store("the data folder could not go".into())),
             Err(e) => Err(SignInError::Store(e.to_string())),
         }
@@ -1014,6 +1032,37 @@ fn decode_signed_lists(raw: &[u8]) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A keychain that refuses to delete the key of a store that has to go: it is said, and the next try deletes the store
+    /// before it does anything else.
+    #[tokio::test]
+    async fn a_refused_wipe_is_said_and_done_at_the_next_try() {
+        let root = crate::testing::scratch::ScratchDir::in_temp("refused-wipe");
+        let mut list = crate::instances::Instances::load(&root).unwrap();
+        let cfg = list
+            .add(url::Url::parse("https://one.dilla.test/").unwrap())
+            .unwrap();
+        let kc = Arc::new(crate::keychain::MemoryKeychain::new());
+        let mut signin = SignIn::new(cfg.clone(), kc.clone()).unwrap();
+        signin.core().unwrap();
+        kc.refuse_deletes(true);
+        assert!(matches!(signin.wipe(), Err(SignInError::KeyKept(None))));
+        let refused = signin.add_device("no key").await;
+        assert!(
+            matches!(refused, Err(SignInError::KeyKept(None))),
+            "{refused:?}"
+        );
+        assert!(cfg.data_dir.exists());
+
+        kc.refuse_deletes(false);
+        let account = kc.accounts().remove(0);
+        let old = kc.get(&account).unwrap();
+        let next = signin.add_device("no key").await;
+        assert!(matches!(next, Err(SignInError::KeyLength)), "{next:?}");
+        assert!(!cfg.data_dir.exists());
+        signin.core().unwrap();
+        assert_ne!(kc.get(&account).unwrap(), old, "a new store's key");
+    }
 
     /// Task 28 item 22: a 429's delay reaches the sign-in's "too many attempts" (the screen says how long to wait).
     #[test]
@@ -1119,6 +1168,7 @@ mod tests {
             SignInError::TooMany(None),
             SignInError::Network(text()),
             SignInError::Store(text()),
+            SignInError::KeyKept(None),
             SignInError::Other(text()),
             SignInError::Other("HTTP 502".into()),
             SignInError::Other("E_DECODE backup".into()),

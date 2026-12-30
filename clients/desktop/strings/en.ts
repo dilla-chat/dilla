@@ -194,6 +194,8 @@ export const en = {
   'boot.error.status': 'dilla could not start',
   'boot.error.detail': 'Error {code}. Reload the page to try again.',
   'boot.error.action': 'Reload',
+  // Desktop only: a Forget, a Reset or a sign-in's clean-up that the keychain refused. “Your instances” is the window's name.
+  'boot.error.keychain': 'The system keychain would not delete the key, so nothing was deleted on this device. Unlock the keychain and try again. If it is gone for good, remove the instance in “Your instances”.',
   // The desktop's fatal boot splash reads this key (clients/desktop boot.rs secondary_key); strings.rs is generated from here.
   'mobile.switchInstance': 'Switch instance',
   'dialog.close': 'Close',
@@ -264,7 +266,7 @@ export const en = {
   'onboarding.error.unsure': 'Dilla could not find out whether your account was made. Keep your recovery key and try again. If the instance is gone for good, start over.',
   'onboarding.error.otherInstance': 'There is another Dilla instance at this address now. The account you started cannot be finished here. If the change is permanent, start over.',
   'onboarding.error.inUse': 'This instance has a window of its own. Go on in that window instead.',
-  'onboarding.error.keychain': 'The system keychain would not delete the keys, so nothing was deleted. Start over again.',
+  'onboarding.error.keychain': 'The system keychain would not delete the keys, so nothing was deleted. Unlock the keychain and start over again. If it is gone for good, remove the instance in “Your instances”.',
   'onboarding.error.unfinished': 'Your account was made, but this device has not finished it yet. Keep your recovery key and try again. If the instance is gone for good, start over.',
   'onboarding.kept.notKnown': '{instance} says that it does not know your account. Enter a username and a password again. The recovery key you were shown stays the same. If you did not save it, start over.',
   'onboarding.kept.refused': 'The recovery key you were shown stays the same for the next try. If you did not save it, start over.',
@@ -360,7 +362,7 @@ export const en = {
     'Your message was not sent, because this device cannot show this channel’s messages. Sending it again will not help.',
   'shell.banner.unreachable': 'Couldn’t reach the server. Try again.',
   'shell.banner.unavailable': 'The server can’t do this right now. Try again in a moment.',
-  // Quiet failures Task 9 (new copy, for Jonas's approval): behind the reason a message was not sent.
+  // Quiet failures Task 9: behind the reason a message was not sent (flow 04).
   'shell.send.textBack': 'Your text is back in the message field of {place}.',
   'shell.send.placeGone': '{place} is gone. Copy your text to keep it.',
   'shell.send.filesGone': 'The files were not kept. Add them again.',
@@ -601,6 +603,23 @@ export const en = {
   'shell.thread.empty': 'No threads yet',
   'shell.tray.tooMany': 'A message carries at most 10 files.',
   'shell.tray.notReady': 'Waiting for uploads to finish',
+  // Claude Design 2026-12-29, B6: on the card of the one file; with several, once under the cards.
+  'shell.tray.notCleaned': 'Dilla could not take the place, camera and date out of this file. They may still be in it.',
+  'shell.tray.notCleanedMany': 'Dilla could not take the place, camera and date out of {n} of these files: {names}. They may still be in them.',
+  // Claude Design 2026-12-29, A3: while this device waits to be let back into a conversation, at the end of its log and
+  // in its message field; .unavailable is the field's name for a screen reader.
+  'conversation.waitingRejoin.title': 'This device is waiting to be let back into this conversation.',
+  'conversation.waitingRejoin.body': 'Until then it cannot read new messages or send any. It happens by itself once another device in the conversation is online, which can take seconds or days. Messages sent meanwhile may not be readable here.',
+  'conversation.waitingRejoin.field': 'You can write here again once this device is let back in.',
+  'shell.composer.unavailable': 'Message field, unavailable. {why}',
+  // Claude Design 2026-12-29, A5: the page shown when the link to the data folder leads nowhere.
+  'startup.dataFolderMissing.title': 'Dilla cannot find your data folder',
+  'startup.dataFolderMissing.where': 'Your profile is kept in a folder that is not there right now:',
+  'startup.dataFolderMissing.help': 'If it is on a drive that is unplugged or locked, connect it and try again. Dilla has not deleted or changed anything.',
+  'startup.dataFolderMissing.retry': 'Try again',
+  'startup.dataFolderMissing.freshHelp': 'Or start with a new, empty profile on this computer. That does not bring back the one in the folder above.',
+  'startup.dataFolderMissing.fresh': 'Start fresh…',
+  'startup.dataFolderMissing.freshLabel': 'Start fresh, opens sign-in with a new, empty profile',
   'shell.attachment.open': 'open {name}',
   'shell.attachment.save': 'save {name}',
   'shell.attachment.opening': 'opening…',

@@ -47,10 +47,10 @@ use crate::http::routes::{self as r, NoBody, Raw};
 use crate::state::dms::{OptIn, decode_opt_ins};
 use crate::state::messages::{OutboxRow, decode_outbox};
 use crate::state::{ChannelId, UserId, hex};
+use crate::sync::GroupRow;
 use crate::sync::api::{Identity, with_core};
 use crate::sync::requests::random_idem;
 use crate::sync::value::{Rows, at_least, bin16, uint};
-use crate::sync::{GroupRow, Source};
 
 /// The most groups of one channel a bundle names (the core's own bound).
 const MAX_CHANNEL_GROUPS: usize = 64;
@@ -335,6 +335,9 @@ pub(crate) struct Sharer {
     /// feed retry: [`Outcome::RemovalsUnread`]), by request: answered again, every check run anew, when the gate
     /// releases a group ([`on_released`]). At most [`PARKED_MAX`].
     parked: Mutex<HashMap<[u8; 16], Wanted>>,
+    /// The newest request of each channel that came while the lists are the last start's ([`on_wanted`]). At most
+    /// [`PARKED_MAX`].
+    early: Mutex<HashMap<[u8; 16], Wanted>>,
     /// This device's own claims, by request: the claim's expiry (unix seconds by the instance's clock), recorded from
     /// the instance's `200` to this device's claim and nothing else. A request parked after its claim
     /// ([`still_readable`]) is answered again under it ([`claim_once`]): the instance refuses a second claim while this
@@ -374,6 +377,28 @@ impl Sharer {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&request);
+    }
+
+    /// Keeps `w` until this start's lists are read, in place of an older one of its channel. Whether it is the first: then
+    /// somebody has to wait for the lists.
+    fn keep_early(&self, w: Wanted) -> bool {
+        let mut early = self
+            .early
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let first = early.is_empty();
+        if early.len() < PARKED_MAX || early.contains_key(&w.channel_id) {
+            early.insert(w.channel_id, w);
+        }
+        first
+    }
+
+    fn take_early(&self) -> Vec<Wanted> {
+        let mut early = self
+            .early
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::mem::take(&mut *early).into_values().collect()
     }
 
     /// Keeps `w` to answer again once its group may be read (`park`), or forgets it (any other outcome).
@@ -570,21 +595,49 @@ fn record(inner: &Inner, outcome: Outcome) {
 }
 
 /// op 22: one request, answered on its own task.
+/// While the lists are the last start's it waits for this start's, with the newest of the other channels. One left out
+/// is asked for with every open request by the ready's own work, which waits too ([`on_ready`]). The instance names 100 of
+/// them at most: one beyond waits for the next ready, or for another device.
 pub(crate) fn on_wanted(inner: &Arc<Inner>, wanted: HistoryWantedFrame) {
     let inner2 = inner.clone();
+    if inner.socket_requests().only_names() {
+        if inner.sharer().keep_early(wanted.into()) {
+            drop(inner.spawn(async move {
+                inner2.socket_requests().confirmed().await;
+                for wanted in inner2.sharer().take_early() {
+                    answer(&inner2, wanted).await;
+                }
+                Ok::<(), crate::ClientError>(())
+            }));
+        }
+        return;
+    }
     drop(inner.spawn(async move {
         answer(&inner2, wanted.into()).await;
         Ok::<(), crate::ClientError>(())
     }));
 }
 
+/// How long to wait before the open requests are read again when the instance failed to answer.
+const READ_AGAIN: [std::time::Duration; 2] = [
+    std::time::Duration::from_secs(5),
+    std::time::Duration::from_secs(30),
+];
+
 /// After a ready: the open requests this device may answer, one at a time.
 pub(crate) fn on_ready(inner: &Arc<Inner>) {
     let inner2 = inner.clone();
     drop(inner.spawn(async move {
-        let raw = match socket(&inner2, "GET", "/v1/history/requests".to_owned(), None).await {
-            Some((200, raw)) => raw,
-            _ => return Ok(()),
+        let mut again = READ_AGAIN.iter();
+        let raw = loop {
+            match socket(&inner2, "GET", "/v1/history/requests".to_owned(), None).await {
+                Some((200, raw)) => break raw,
+                None | Some((500.., _)) => match again.next() {
+                    Some(wait) => tokio::time::sleep(*wait).await,
+                    None => return Ok(()),
+                },
+                _ => return Ok(()),
+            }
         };
         for wanted in decode_requests(&raw) {
             answer(&inner2, wanted).await;
@@ -619,6 +672,9 @@ async fn answer(inner: &Arc<Inner>, wanted: Wanted) {
     if !sharer.begin(wanted.request_id) {
         return;
     }
+    // Whether this account may share is asked of this start's own lists, and no claim leaves before them: the request
+    // waits for them, as one refused now would be forgotten until the next ready.
+    inner.socket_requests().confirmed().await;
     let outcome = share(inner, &sharer, &wanted).await;
     sharer.settle(wanted, outcome);
     sharer.end(wanted.request_id);
@@ -925,7 +981,7 @@ async fn reached(engine: &Arc<crate::sync::Engine>, g: [u8; 16], epoch: u64) -> 
     if at(engine.row(g).await) {
         return true;
     }
-    engine.clone().catch_up_now(g, Source::CatchUp).await;
+    engine.catch_up(g).await;
     at(engine.row(g).await)
 }
 
@@ -1973,6 +2029,89 @@ mod tests {
         );
     }
 
+    /// A request that comes while the lists are the last start's is not refused and forgotten: it waits for this start's.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_request_waits_for_this_starts_own_lists() {
+        use crate::client::tests::{
+            SEED_CHANNEL, offline_inner_closed, seeded_community_store, seeded_state,
+        };
+        let (store, _) = seeded_community_store();
+        let (inner, _published, _dir) = offline_inner_closed(store, seeded_state());
+        inner.socket_requests().keep_to_names();
+        let wanted = Wanted {
+            request_id: [0x23; 16],
+            channel_id: SEED_CHANNEL,
+            joiner_user: JOINER,
+            joiner_device: DEVICE,
+            join_epoch: 1,
+            depth_wire: Some(1),
+        };
+        let mut answered = Box::pin(answer(&inner, wanted));
+        let soon = std::time::Duration::from_millis(300);
+        assert!(tokio::time::timeout(soon, &mut answered).await.is_err());
+        assert!(inner.sharer().parked().is_empty(), "no check was run");
+        inner.socket_requests().lists_confirmed();
+        let long = std::time::Duration::from_secs(10);
+        tokio::time::timeout(long, answered)
+            .await
+            .expect("answered");
+        assert_eq!(inner.sharer().parked().len(), 1, "every check was run");
+    }
+
+    /// The open requests are read again when the instance failed to answer: nothing asks for them before the next ready.
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_read_of_the_open_requests_is_tried_again() {
+        use crate::client::tests::{offline_inner, seeded_community_store, seeded_state};
+        use crate::sync::requests::RequestSink;
+        use crate::sync::requests::script::{Script, response};
+        let (store, _) = seeded_community_store();
+        let (inner, _published, _dir) = offline_inner(store, seeded_state());
+        let script = Arc::new(Script::default());
+        let socket = inner.socket_requests();
+        socket.attach_sink(Some(script.clone() as Arc<dyn RequestSink>));
+        socket.on_ready("one".into());
+        on_ready(&inner);
+        let (id, _) = script.request(0).await;
+        socket.on_response(&response(id, 503, b""));
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        assert!(script.written() > 1, "asked again");
+        assert_eq!(script.route(1), "/v1/history/requests");
+    }
+
+    /// Of the requests that come while the lists are the last start's, the newest of each channel waits, for 64 channels at
+    /// most: an instance that never answers for the lists cannot fill the memory with them.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_requests_that_wait_for_the_lists_have_a_limit() {
+        use crate::client::tests::{
+            SEED_CHANNEL, offline_inner_closed, seeded_community_store, seeded_state,
+        };
+        let (store, _) = seeded_community_store();
+        let (inner, mut published, _dir) = offline_inner_closed(store, seeded_state());
+        inner.socket_requests().keep_to_names();
+        let wanted = |n: u8, channel_id: [u8; 16]| HistoryWantedFrame {
+            request_id: [n; 16],
+            channel_id,
+            joiner_user: JOINER,
+            joiner_device: DEVICE,
+            join_epoch: 1,
+        };
+        for n in 1..=5 {
+            on_wanted(&inner, wanted(n, SEED_CHANNEL));
+        }
+        for n in 100..200 {
+            on_wanted(&inner, wanted(n, [n; 16]));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(inner.sharer().busy.lock().unwrap().is_empty());
+        inner.socket_requests().lists_confirmed();
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        let mut state = seeded_state();
+        published.apply(&mut state);
+        let shares = &state.diagnostics.history_shares;
+        assert_eq!(shares.get("NO_GROUP"), Some(&63), "{shares:?}");
+        assert_eq!(inner.sharer().parked(), vec![[5; 16]], "the newest");
+    }
+
     /// Re-review of 2af19c486: a parked request forgets the depth its listing named, so its replay reads the channel's
     /// policy anew (a moderator may have narrowed it meanwhile).
     #[test]
@@ -2116,13 +2255,12 @@ mod tests {
         let (inner, fake, now, _dir) = claim_client(|now| vec![(200, now + 600)]);
         let sharer = inner.sharer().clone();
         let w = PARKED_REQUEST;
-        // This device's own claim, parked with one second left.
-        sharer.claimed_now(w.request_id, now + 1);
+        // This device's own claim, parked with a few seconds left: the clock is in whole seconds, and one may turn at any
+        // moment.
+        let ends = now + 3;
+        sharer.claimed_now(w.request_id, ends);
         sharer.settle(w, Outcome::RemovalsUnread);
-        assert_eq!(
-            sharer.own_claim(w.request_id, now),
-            OwnClaim::Lapsing(now + 1)
-        );
+        assert_eq!(sharer.own_claim(w.request_id, now), OwnClaim::Lapsing(ends));
         assert_eq!(
             sharer.live_claim(w.request_id, now),
             None,
@@ -2130,7 +2268,7 @@ mod tests {
         );
         assert_eq!(
             sharer.claims(),
-            vec![(w.request_id, now + 1)],
+            vec![(w.request_id, ends)],
             "kept while live"
         );
         let replay = {
@@ -2138,10 +2276,15 @@ mod tests {
             tokio::spawn(async move { claim_once(&inner, &sharer, w.request_id).await })
         };
         tokio::time::sleep(Duration::from_millis(700)).await;
-        assert_eq!(claims_sent(&fake), 0, "no claim while its own is live");
+        // The clock is read after the count: a claim sent since then is not held against it.
+        let sent = claims_sent(&fake);
+        assert!(
+            sent == 0 || inner.api().server_now_s() > ends,
+            "no claim while its own is live"
+        );
         assert_eq!(replay.await.unwrap(), Ok(now + 600));
         assert!(
-            inner.api().server_now_s() > now + 1,
+            inner.api().server_now_s() > ends,
             "claimed again only once it lapsed"
         );
         assert_eq!(claims_sent(&fake), 1, "claimed again");

@@ -10,6 +10,7 @@ use crate::a11y::{Accessible, Role};
 use super::avatar::{Avatar, AvatarPicture, AvatarSize, Presence};
 use super::badge::{Badge, BadgeKind, capped};
 use super::button::ClickHandler;
+use super::state_dot::{StateDot, StateDotSize, StateDotTone};
 use crate::icon::Icon;
 use crate::icon_names::IconName;
 use crate::metrics::LABEL_TRACKING;
@@ -62,6 +63,7 @@ pub struct Row {
     private: bool,
     /// The lock's accessible name ("private"); the ui crate has no strings, so the caller passes it in.
     private_label: Option<SharedString>,
+    privacy_unknown: bool,
     /// Short notes after the name, in order ("Bot", "slow mode"; ChannelRow.tsx `badges`).
     badges: Vec<SharedString>,
     person: Option<Person>,
@@ -84,6 +86,7 @@ impl Row {
             muted: false,
             private: false,
             private_label: None,
+            privacy_unknown: false,
             badges: Vec::new(),
             person: None,
             voice_count: 0,
@@ -141,6 +144,13 @@ impl Row {
     pub fn private_named(mut self, label: impl Into<SharedString>) -> Self {
         self.private = true;
         self.private_label = Some(label.into());
+        self
+    }
+
+    /// Not known whether the row is private: a dashed circle in place of the `#`, or after the name of a row whose glyph
+    /// says more than that. The caller names it for a screen reader.
+    pub fn privacy_unknown(mut self, unknown: bool) -> Self {
+        self.privacy_unknown = unknown;
         self
     }
 
@@ -216,11 +226,22 @@ impl RenderOnce for Row {
         } else {
             color::FG_4
         };
+        let id = self.id.clone();
+        let unknown = self.privacy_unknown.then(|| {
+            StateDot::new((id.clone(), "privacy-unknown"), StateDotTone::Pending)
+                .size(StateDotSize::Glyph)
+        });
+        let in_place = self.kind == RowKind::Text;
+        let (first, after) = if in_place {
+            (unknown, None)
+        } else {
+            (None, unknown)
+        };
         let glyph = match glyph_of(self.kind) {
+            _ if first.is_some() => div().children(first),
             Some(icon) => div().child(Icon::new(icon).size(px(14.0)).color(glyph_colour)),
             None => div().size(px(8.0)).rounded(radius::PILL).bg(glyph_colour),
         };
-        let id = self.id.clone();
         let mut row = div()
             .id(self.id)
             .relative()
@@ -273,6 +294,7 @@ impl RenderOnce for Row {
         for badge in self.badges {
             row = row.child(row_badge(badge));
         }
+        row = row.children(after);
         if self.private {
             let lock = Icon::new(IconName::Lock).size(px(12.0)).color(color::FG_3);
             row = match self.private_label {

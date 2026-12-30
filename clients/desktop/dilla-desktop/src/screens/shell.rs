@@ -362,7 +362,8 @@ impl ShellView {
 
     /// Tests (the automation command `attach <name> <bytes>`): a file of `bytes` bytes joins the open channel's tray as the
     /// pick of a person would in a window with no client: a file over the cap (attachments `ATTACHMENT_CAP`) is refused in the
-    /// tray (its card says "Over 25 MB") and raises the toast, as `attachments::ui::attach` does with a client.
+    /// tray (its card says "Over 25 MB") and raises the toast, as `attachments::ui::attach` does with a client. There is
+    /// nothing in it to clean: a picture of a kind the app draws comes as cleaned, any other file as not.
     #[cfg(feature = "test-hooks")]
     pub fn simulate_attach(
         &mut self,
@@ -371,7 +372,8 @@ impl ShellView {
         bytes: u64,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        use dilla_client::state::attachments::{TrayItem, TrayPhase};
+        use dilla_client::features::attachments::{RENDERABLE_IMAGE, mime_of};
+        use dilla_client::state::attachments::{Cleaning, TrayItem, TrayPhase};
         let channel = self
             .channel
             .ok_or_else(|| "no channel is open".to_owned())?;
@@ -384,7 +386,7 @@ impl ShellView {
             id,
             name: name.to_owned(),
             size: bytes,
-            mime: "application/octet-stream".to_owned(),
+            mime: mime_of(name).to_owned(),
             image: false,
             phase: if over {
                 TrayPhase::Failed
@@ -396,6 +398,10 @@ impl ShellView {
             } else {
                 String::new()
             },
+            cleaning: (!over).then(|| match RENDERABLE_IMAGE.contains(&mime_of(name)) {
+                true => Cleaning::Cleaned,
+                false => Cleaning::NotCleaned { picture: false },
+            }),
         });
         self.set_state(Arc::new(state), cx);
         if crate::screens::attachments::raises_over_cap_toast(&[bytes], in_tray) {
@@ -1845,6 +1851,11 @@ impl ShellView {
         };
         let list = if self.home_shown() {
             // Home: the DM list in place of a server's channels (13).
+            if state.connection.status == ConnectionStatus::Online {
+                let w = window.window_handle().window_id();
+                let people = dms::home::peers(&state).collect();
+                crate::screens::members::ensure_people(w, people, &state, self.client.as_ref(), cx);
+            }
             dms::home::sidebar(
                 &ctx,
                 self.channel,
@@ -2054,6 +2065,8 @@ impl ShellView {
         // place, or no channel, shows none.
         let takeover = channel.and_then(|c| slots::main_takeover(c, window, cx));
         if takeover.is_some() || channel.is_none() {
+            // The log unmounts: it mounts anew (and enters again) when its conversation is back.
+            crate::screens::messages::ui::ui(window, cx).update(cx, |u, _| u.unmount_log());
             crate::screens::bot_admin::player::cards_off_screen(
                 window.window_handle().window_id(),
                 cx,
@@ -2065,12 +2078,7 @@ impl ShellView {
             );
         }
         let log = match channel {
-            Some(_) if takeover.is_some() => {
-                // The web unmounts the log under a stage: it mounts anew (and enters again) when the stage goes.
-                let ui = crate::screens::messages::ui::ui(window, cx);
-                ui.update(cx, |u, _| u.unmount_log());
-                div().into_any_element()
-            }
+            Some(_) if takeover.is_some() => div().into_any_element(),
             Some(c) => {
                 let weak = shell.clone();
                 let scroll = self.log.clone();
@@ -2212,6 +2220,8 @@ impl ShellView {
                     &header::HeaderModel {
                         channel,
                         members,
+                        privacy_unknown: channel
+                            .is_some_and(|c| state.private_unread.contains(&c.id)),
                         // Members is pressed while the members area's pane is open (Task 14's `is_open`).
                         aside: self.aside.or_else(|| {
                             (aside.is_some()
@@ -3756,7 +3766,9 @@ mod tests {
             sender: dilla_client::state::UserId([7; 16]),
             ts: 3,
             unread: true,
+            why: Default::default(),
             excerpt: "hi".into(),
+            holds: None,
         }
     }
 
@@ -4439,6 +4451,473 @@ mod tests {
             crate::slots::aside(&route, window, cx).is_some()
         });
         assert!(drawn, "the member list is still drawn");
+    }
+
+    /// `#general` and `#random` with one own message each, the first in both; `#empty` with none.
+    fn first_messages() -> Arc<AppState> {
+        use dilla_client::state::messages::stored_key;
+        use dilla_client::state::{MessageId, Timeline, TimelineItem, TimelineItemState};
+        let mut s = (*world()).clone();
+        s.channels.push(channel(4, "empty", 2));
+        s.account.user_id = Some(UserId([7; 16]));
+        for n in [2, 3, 4] {
+            let id = ChannelId([n; 16]);
+            let item = TimelineItem {
+                provenance: Default::default(),
+                previews: Vec::new(),
+                key: stored_key(id, 1),
+                state: TimelineItemState::Ok,
+                reason: String::new(),
+                sender_user: s.account.user_id,
+                sender_device: None,
+                own: false,
+                bot: false,
+                ts: 1,
+                body: "a ||word|| here".into(),
+                msg_id: Some(MessageId([n; 16])),
+                seq: Some(1),
+                edited: false,
+                reply: None,
+                reactions: Vec::new(),
+                pinned: false,
+                attachments: Vec::new(),
+                mention: false,
+                actions: Vec::new(),
+            };
+            s.timelines.insert(
+                id,
+                Timeline {
+                    channel_id: id,
+                    group: ChannelGroupState::Active,
+                    items: if n == 4 { Vec::new() } else { vec![item] },
+                    has_earlier: false,
+                },
+            );
+        }
+        Arc::new(s)
+    }
+
+    /// The shell on [`first_messages`], drawn with `#general` open, and the window's message state.
+    fn first_messages_shell(
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        Entity<ShellView>,
+        Entity<crate::screens::messages::ui::MessageUi>,
+        &mut gpui::VisualTestContext,
+    ) {
+        cx.update(crate::install);
+        let state = first_messages();
+        let (shell, vcx) = cx.add_window_view(move |window, cx| {
+            ShellView::new(
+                state,
+                None,
+                None,
+                Clock::Fixed { now: 0, utc: true },
+                window,
+                cx,
+            )
+        });
+        go(&shell, vcx, 2);
+        let ui = vcx
+            .update(|window, cx| crate::screens::messages::ui::handle(window, cx))
+            .expect("the messages area");
+        (shell, ui, vcx)
+    }
+
+    /// Opens channel `n` and draws it.
+    fn go(shell: &Entity<ShellView>, vcx: &mut gpui::VisualTestContext, n: u8) {
+        shell.update(vcx, |s, cx| s.select(ChannelId([n; 16]), cx));
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        vcx.run_until_parked();
+    }
+
+    /// The key of the one message of channel `n`.
+    fn first_key(n: u8) -> String {
+        dilla_client::state::messages::stored_key(ChannelId([n; 16]), 1)
+    }
+
+    /// The menus of a message (the row's, and the "more" of its toolbar) close with its conversation.
+    #[gpui::test]
+    fn a_messages_menus_close_with_its_conversation(cx: &mut gpui::TestAppContext) {
+        use crate::screens::messages::{row_menu, selection::Pane};
+        let (shell, ui, vcx) = first_messages_shell(cx);
+        vcx.update(|_, cx| {
+            row_menu::open(&ui, Pane::Log, &first_key(2), Point::default(), false, cx)
+        });
+        vcx.run_until_parked();
+        assert!(ui.read_with(vcx, |u, _| u.row_menu.is_some()), "it is open");
+        go(&shell, vcx, 3);
+        assert!(ui.read_with(vcx, |u, _| u.row_menu.is_none()), "the row's");
+        go(&shell, vcx, 2);
+        ui.update(vcx, |u, cx| u.set_menu(Some(first_key(2)), cx));
+        go(&shell, vcx, 3);
+        assert_eq!(ui.read_with(vcx, |u, _| u.menu.clone()), None, "the bar's");
+    }
+
+    /// The reaction grid of a message closes with its conversation.
+    #[gpui::test]
+    fn a_messages_reaction_grid_closes_with_its_conversation(cx: &mut gpui::TestAppContext) {
+        use crate::screens::reactions::picker::{self, Target};
+        let (shell, _, vcx) = first_messages_shell(cx);
+        let target = |n| Target::Message { key: first_key(n) };
+        let ctx = shell.read_with(vcx, |s, _| s.slot_cx());
+        vcx.update(|window, cx| picker::open(target(2), &ctx, None, None, window, cx));
+        vcx.run_until_parked();
+        assert!(vcx.update(|window, cx| picker::is_open(&target(2), window, cx)));
+        go(&shell, vcx, 3);
+        for n in [2, 3] {
+            assert!(!vcx.update(|window, cx| picker::is_open(&target(n), window, cx)));
+        }
+    }
+
+    /// An open editor stays with its message: another conversation does not draw it, and what was typed is there on return.
+    #[gpui::test]
+    fn an_open_editor_stays_with_its_message(cx: &mut gpui::TestAppContext) {
+        let (shell, ui, vcx) = first_messages_shell(cx);
+        let ctx = shell.read_with(vcx, |s, _| s.slot_cx());
+        let item = ctx.state.timelines[&ChannelId([2; 16])].items[0].clone();
+        ui.update_in(vcx, |u, window, cx| {
+            u.begin_edit(&ctx, &item, window, cx);
+            let input = u
+                .editing
+                .get(&first_key(2))
+                .expect("the editor")
+                .input
+                .clone();
+            input.update(cx, |s, cx| s.set_value("typed", window, cx));
+        });
+        go(&shell, vcx, 2);
+        assert!(vcx.debug_bounds("message-editor").is_some(), "it is drawn");
+        go(&shell, vcx, 3);
+        assert!(
+            vcx.debug_bounds("message-editor").is_none(),
+            "not on another"
+        );
+        go(&shell, vcx, 2);
+        assert!(vcx.debug_bounds("message-editor").is_some(), "it is back");
+        ui.read_with(vcx, |u, cx| {
+            let e = u.editing.get(&first_key(2)).expect("the editor");
+            assert_eq!(e.input.read(cx).value().as_ref(), "typed");
+            assert_eq!(
+                (e.channel, e.msg),
+                (ChannelId([2; 16]), item.msg_id.unwrap())
+            );
+        });
+    }
+
+    /// Each message's edit is its own: one begun elsewhere leaves it open with what was typed, and so does Edit again on
+    /// the message itself. An editor nothing was changed in closes.
+    #[gpui::test]
+    fn an_edit_begun_elsewhere_leaves_the_first(cx: &mut gpui::TestAppContext) {
+        let (shell, ui, vcx) = first_messages_shell(cx);
+        let edit = |vcx: &mut gpui::VisualTestContext, n: u8| {
+            go(&shell, vcx, n);
+            let ctx = shell.read_with(vcx, |s, _| s.slot_cx());
+            let item = ctx.state.timelines[&ChannelId([n; 16])].items[0].clone();
+            ui.update_in(vcx, |u, window, cx| u.begin_edit(&ctx, &item, window, cx));
+        };
+        let open = |vcx: &mut gpui::VisualTestContext| {
+            ui.read_with(vcx, |u, cx| {
+                let text = |e: &crate::screens::messages::ui::Editing| {
+                    e.input.read(cx).value().to_string()
+                };
+                let all = u.editing.iter().map(|(key, e)| (key.clone(), text(e)));
+                all.collect::<Vec<_>>()
+            })
+        };
+        edit(vcx, 2);
+        ui.update_in(vcx, |u, window, cx| {
+            let input = u.editing[&first_key(2)].input.clone();
+            input.update(cx, |s, cx| s.set_value("typed", window, cx));
+        });
+        edit(vcx, 3);
+        let first = (first_key(2), "typed".to_owned());
+        let untouched = (first_key(3), "a ||word|| here".to_owned());
+        assert_eq!(open(vcx), [first.clone(), untouched]);
+        edit(vcx, 2);
+        assert_eq!(open(vcx), [first]);
+        assert!(vcx.debug_bounds("message-editor").is_some());
+        // Its message is deleted: the words stay, and there is nothing to save them to.
+        assert!(ui.read_with(vcx, |u, cx| u.can_save(&first_key(2), cx)));
+        shell.update(vcx, |s, cx| {
+            let mut state = (*s.state).clone();
+            let log = state.timelines.get_mut(&ChannelId([2; 16])).unwrap();
+            log.items[0].state = dilla_client::state::TimelineItemState::Deleted;
+            s.set_state(Arc::new(state), cx);
+        });
+        go(&shell, vcx, 2);
+        assert!(vcx.debug_bounds("message-editor").is_some());
+        assert!(!ui.read_with(vcx, |u, cx| u.can_save(&first_key(2), cx)));
+        ui.update(vcx, |u, cx| u.cancel_edit(&first_key(2), cx));
+        assert_eq!(open(vcx), []);
+    }
+
+    /// A message's menu is closed when its conversation comes back after a view without one.
+    #[gpui::test]
+    fn a_menu_does_not_come_back_with_its_conversation(cx: &mut gpui::TestAppContext) {
+        use crate::screens::messages::{row_menu, selection::Pane};
+        let (shell, ui, vcx) = first_messages_shell(cx);
+        vcx.update(|_, cx| {
+            row_menu::open(&ui, Pane::Log, &first_key(2), Point::default(), false, cx)
+        });
+        vcx.run_until_parked();
+        shell.update(vcx, |s, cx| s.navigate(Route::Dms, cx));
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        go(&shell, vcx, 2);
+        assert!(ui.read_with(vcx, |u, _| u.row_menu.is_none()));
+    }
+
+    /// Unpin by keyboard, and the pin goes: the focus is on no other pin's button, and Enter moves it to none.
+    #[gpui::test]
+    fn the_pins_buttons_are_their_pins(cx: &mut gpui::TestAppContext) {
+        use dilla_client::state::MessageId;
+        use dilla_client::state::messages::PinnedItem;
+        let (shell, ui, vcx) = first_messages_shell(cx);
+        let channel = ChannelId([2; 16]);
+        let pin = |n: u8| PinnedItem {
+            msg_id: MessageId([n; 16]),
+            seq: u64::from(n),
+            excerpt: "a word".into(),
+            sender_user: None,
+            ts: 1,
+            pinned_by: UserId([7; 16]),
+            pinned_seq: u64::from(n),
+            thread_root: None,
+        };
+        let pinned = |vcx: &mut gpui::VisualTestContext, pins: Vec<PinnedItem>| {
+            shell.update(vcx, |s, cx| {
+                let mut state = (*s.state).clone();
+                state.messages.pins.insert(channel, pins);
+                s.set_state(Arc::new(state), cx);
+            });
+            vcx.run_until_parked();
+            vcx.update(|window, cx| window.draw(cx).clear(cx));
+            vcx.run_until_parked();
+        };
+        ui.update(vcx, |u, cx| u.open_pins(channel, cx));
+        pinned(vcx, vec![pin(1), pin(2)]);
+        // The first pin's Jump, then its Unpin.
+        vcx.simulate_keystrokes("tab tab");
+        let focused = |vcx: &mut gpui::VisualTestContext| {
+            vcx.update(|w, cx| w.focused(cx).map(|h| h.downgrade()))
+        };
+        let unpin = focused(vcx).expect("the first pin's Unpin");
+        pinned(vcx, vec![pin(2)]);
+        assert!(unpin.upgrade().is_none(), "it went with its pin");
+        vcx.simulate_keystrokes("enter");
+        assert!(focused(vcx).is_some(), "the dialog has the keyboard");
+        assert!(
+            ui.read_with(vcx, |u, _| u.pins == Some(channel)),
+            "the dialog stays"
+        );
+    }
+
+    /// While this device waits to be let back into a conversation, the end of its log says so and the empty field says
+    /// why nothing can be written; another conversation says neither.
+    #[gpui::test]
+    fn a_conversation_waited_for_says_so(cx: &mut gpui::TestAppContext) {
+        let (shell, _, vcx) = first_messages_shell(cx);
+        let names = |vcx: &mut gpui::VisualTestContext| {
+            vcx.update(|window, _| {
+                window.activate_a11y_for_test();
+                window.refresh();
+            });
+            vcx.run_until_parked();
+            let tree = vcx.update(|window, _| window.a11y_tree_update());
+            let nodes = tree.expect("a tree").nodes.into_iter();
+            nodes
+                .filter_map(|(_, n)| n.label().map(str::to_owned))
+                .collect::<Vec<_>>()
+        };
+        let (title, body, why) = (
+            t("conversation.waitingRejoin.title"),
+            t("conversation.waitingRejoin.body"),
+            t("conversation.waitingRejoin.field"),
+        );
+        let said = [
+            format!("{title} {body}"),
+            tf("shell.composer.unavailable", &[("why", why)]),
+        ];
+        assert!(!names(vcx).iter().any(|n| said.contains(n)));
+        shell.update(vcx, |s, cx| {
+            let mut state = (*s.state).clone();
+            state.messages.waiting.insert(ChannelId([2; 16]));
+            s.set_state(Arc::new(state), cx);
+        });
+        let shown = names(vcx);
+        assert!(said.iter().all(|s| shown.contains(s)), "{shown:?}");
+        assert!(vcx.debug_bounds("log-waiting").is_some());
+        // The empty field says it itself; with a draft in it, the line under it does.
+        assert!(vcx.debug_bounds("composer-paused").is_none());
+        let input = shell.read_with(vcx, |s, cx| s.composer.read(cx).input.clone());
+        input.update_in(vcx, |i, window, cx| i.set_value("a draft", window, cx));
+        names(vcx);
+        assert!(vcx.debug_bounds("composer-paused").is_some());
+        go(&shell, vcx, 3);
+        assert!(!names(vcx).iter().any(|n| said.contains(n)));
+        assert!(vcx.debug_bounds("log-waiting").is_none());
+    }
+
+    /// The lists are not confirmed: the field says that sending waits. When this device waits to be let back in too, the
+    /// field says that instead, and Enter sends nothing: what is typed stays.
+    #[gpui::test]
+    fn waiting_to_be_let_in_is_said_before_unconfirmed_lists(cx: &mut gpui::TestAppContext) {
+        let (shell, _, vcx) = first_messages_shell(cx);
+        let id = ChannelId([2; 16]);
+        let label = |vcx: &mut gpui::VisualTestContext| {
+            vcx.update(|window, _| {
+                window.activate_a11y_for_test();
+                window.refresh();
+            });
+            vcx.run_until_parked();
+            let tree = vcx.update(|window, _| window.a11y_tree_update());
+            let nodes = tree.expect("a tree").nodes.into_iter();
+            nodes
+                .filter_map(|(_, n)| n.label().map(str::to_owned))
+                .collect::<Vec<_>>()
+        };
+        let set = |vcx: &mut gpui::VisualTestContext, change: &dyn Fn(&mut AppState)| {
+            shell.update(vcx, |s, cx| {
+                let mut state = (*s.state).clone();
+                change(&mut state);
+                s.set_state(Arc::new(state), cx);
+            });
+            label(vcx)
+        };
+        let node = t("shell.status.unknown");
+        let unconfirmed = tf("nav.link.unconfirmedFieldLabel", &[("node", node)]);
+        let read = t("nav.link.unconfirmedRead");
+        let has = |shown: &[String], what: &str| shown.iter().any(|n| n.contains(what));
+        set(vcx, &|s| {
+            s.account.phase = dilla_client::state::AccountPhase::Ready;
+            s.connection.status = dilla_client::state::ConnectionStatus::Online;
+            s.communities_loaded = false;
+        });
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_secs(11));
+        vcx.run_until_parked();
+        let shown = label(vcx);
+        assert!(has(&shown, &unconfirmed) && has(&shown, read), "{shown:?}");
+
+        let why = t("conversation.waitingRejoin.field");
+        let waits = tf("shell.composer.unavailable", &[("why", why)]);
+        let shown = set(vcx, &|s| {
+            s.messages.waiting.insert(id);
+        });
+        assert!(shown.contains(&waits), "{shown:?}");
+        assert!(
+            !has(&shown, &unconfirmed) && !has(&shown, read),
+            "{shown:?}"
+        );
+        let composer = shell.read_with(vcx, |s, _| s.composer.clone());
+        let input = composer.read_with(vcx, |c, _| c.input.clone());
+        input.update_in(vcx, |i, window, cx| {
+            i.set_value("a draft", window, cx);
+            window.focus(&i.focus_handle(cx), cx);
+        });
+        vcx.simulate_keystrokes("enter");
+        assert_eq!(
+            shell.read_with(vcx, |s, cx| s.composer_value(cx)),
+            "a draft"
+        );
+    }
+
+    /// The log of a conversation is taken down and comes back with an older message before the one that was there: the
+    /// editor and the revealed spoiler are still that message's, and the older one has neither.
+    #[gpui::test]
+    fn what_was_opened_is_still_its_messages_when_the_log_comes_back(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::screens::messages::spoilers::Revealed;
+        use dilla_client::state::{MessageId, messages::stored_key};
+        let (shell, ui, vcx) = first_messages_shell(cx);
+        let id = ChannelId([2; 16]);
+        let ctx = shell.read_with(vcx, |s, _| s.slot_cx());
+        let mut log = ctx.state.timelines[&id].clone();
+        let item = log.items[0].clone();
+        ui.update_in(vcx, |u, window, cx| {
+            u.begin_edit(&ctx, &item, window, cx);
+            let input = u.editing[&item.key].input.clone();
+            input.update(cx, |s, cx| s.set_value("typed", window, cx));
+        });
+        vcx.update(|_, cx| cx.default_global::<Revealed>().reveal(&item.key, 0));
+        let show = |vcx: &mut gpui::VisualTestContext, log| {
+            shell.update(vcx, |s, cx| {
+                let mut state = (*s.state).clone();
+                match log {
+                    Some(log) => state.timelines.insert(id, log),
+                    None => state.timelines.remove(&id),
+                };
+                s.set_state(Arc::new(state), cx);
+            });
+            vcx.run_until_parked();
+            vcx.update(|window, cx| window.draw(cx).clear(cx));
+            vcx.run_until_parked();
+        };
+        show(vcx, None);
+        assert!(vcx.debug_bounds("message-editor").is_none());
+        let mut older = item.clone();
+        older.key = stored_key(id, 0);
+        older.seq = Some(0);
+        older.msg_id = Some(MessageId([9; 16]));
+        log.items.insert(0, older.clone());
+        show(vcx, Some(log));
+        assert!(vcx.debug_bounds("message-editor").is_some());
+        ui.read_with(vcx, |u, cx| {
+            assert_eq!(u.editing.len(), 1);
+            let e = &u.editing[&item.key];
+            assert_eq!(e.input.read(cx).value().as_ref(), "typed");
+            assert_eq!(Some(e.msg), item.msg_id);
+            assert!(u.can_save(&item.key, cx));
+        });
+        vcx.update(|_, cx| {
+            let shown = |key: &str| crate::screens::timeline::log_revealed(key, cx).len();
+            assert_eq!((shown(&item.key), shown(&older.key)), (1, 0));
+        });
+    }
+
+    /// A revealed spoiler is its own message's.
+    #[gpui::test]
+    fn a_revealed_spoiler_is_its_own_messages(cx: &mut gpui::TestAppContext) {
+        let (_, _, vcx) = first_messages_shell(cx);
+        vcx.update(|_, cx| {
+            cx.default_global::<crate::screens::messages::spoilers::Revealed>()
+                .reveal(&first_key(2), 0);
+            let shown = |n| crate::screens::timeline::log_revealed(&first_key(n), cx).len();
+            assert_eq!((shown(2), shown(3)), (1, 0));
+        });
+    }
+
+    /// The keyboard stays in the shell when a message's menu closes with its conversation: the focus is in the next one's
+    /// log, also when that has no message.
+    #[gpui::test]
+    fn the_focus_goes_to_the_next_log_when_a_menu_closes(cx: &mut gpui::TestAppContext) {
+        use crate::screens::messages::{row_menu, selection::Pane};
+        for next in [3, 4] {
+            let (shell, ui, vcx) = first_messages_shell(cx);
+            vcx.update(|_, cx| {
+                row_menu::open(&ui, Pane::Log, &first_key(2), Point::default(), true, cx)
+            });
+            vcx.run_until_parked();
+            vcx.update(|window, cx| window.draw(cx).clear(cx));
+            vcx.run_until_parked();
+            let menu = vcx
+                .update(|window, cx| window.focused(cx))
+                .expect("the menu");
+            go(&shell, vcx, next);
+            let log = ui
+                .read_with(vcx, |u, _| u.log_focus.clone())
+                .expect("the log");
+            vcx.update(|window, cx| {
+                assert_ne!(window.focused(cx), Some(menu));
+                assert!(log.contains_focused(window, cx), "channel {next}");
+            });
+            vcx.simulate_keystrokes("alt-up");
+            let channel = shell.read_with(vcx, |s, _| s.channel);
+            assert_eq!(channel, Some(ChannelId([next - 1; 16])), "the shell's keys");
+        }
     }
 
     /// The docs-shot run (polish 1 Task 16): the composer said "Message #Lounge" under #general's header. A channel picked

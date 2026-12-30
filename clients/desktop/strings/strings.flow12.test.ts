@@ -16,7 +16,7 @@ describe('flow 12 (v0.1.0-web3.7, phone shell)', () => {
     'you.offline', 'you.device', 'you.deviceUnknown', 'you.settings'];
   it('strings: every flow-12 copy key equals en.ts byte for byte, but the phone shell\'s own are gone, and every new key is in the flow', () => {
     const table = en as Readonly<Record<string, string>>;
-    assert.strictEqual(pairs.length, 38); // Task 11 (Q3): the prototype's Activity and You copy; batch 4 adds the mentions tab and its unread copy
+    assert.strictEqual(pairs.length, 53); // A1 of 2026-12-29: the four nav.link.unconfirmed keys; Task 11 (Q3): the prototype's Activity and You copy; batch 4 adds the mentions tab and its unread copy; alpha.52 says why a row is there and what it holds
     for (const [key, value] of pairs) assert.strictEqual(table[key], phoneOnly.includes(key) ? undefined : value, key);
     for (const [key, value] of pairs) {
       for (const f of FORBIDDEN as { word: string; re: RegExp }[]) assert.strictEqual(f.re.test(value), false, `${key}: ${f.word}`);

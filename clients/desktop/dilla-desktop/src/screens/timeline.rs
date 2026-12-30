@@ -1089,7 +1089,7 @@ fn spoken_item_of(
 ) -> String {
     // The history gap marker is one sentence: it has no author, time or body.
     if item.is_history_gap() {
-        return t("history.gap").to_owned();
+        return gap_sentence(item).to_owned();
     }
     let name = author(state, members, item);
     let zone = |secs: i64| zone_of(clock, secs);
@@ -1359,6 +1359,54 @@ fn empty_note_lines(key: &str, width: f32) -> (Vec<Line>, f32) {
     (lines, height)
 }
 
+/// The end of the log while this device waits to be let back into the conversation (Claude Design 2026-12-29, A3).
+struct WaitingNote {
+    title: Vec<Line>,
+    body: Vec<Line>,
+    height: f32,
+}
+
+fn waiting_note(width: f32) -> WaitingNote {
+    let part = |key: &str, size, ink| {
+        let lh = dilla_desktop_ui::text::root_line_height(size);
+        let lines = paragraph(t(key), size, lh, ink, width - 2.0 * WELCOME_X);
+        let height = lines.len() as f32 * lh;
+        (lines, height)
+    };
+    let (title, title_height) = part("conversation.waitingRejoin.title", text::UI, color::FG);
+    let (body, body_height) = part("conversation.waitingRejoin.body", text::SM, color::FG_2);
+    WaitingNote {
+        title,
+        body,
+        height: 2.0 * EMPTY_NOTE_BOTTOM + title_height + body_height,
+    }
+}
+
+/// `note` at `top`, read out politely, whole, as it appears.
+fn draw_waiting(note: WaitingNote, top: f32, width: f32) -> AnyElement {
+    let said = format!(
+        "{} {}",
+        t("conversation.waitingRejoin.title"),
+        t("conversation.waitingRejoin.body")
+    );
+    div()
+        .absolute()
+        .left(px(WELCOME_X))
+        .top(px(top.round()))
+        .w(px((width - 2.0 * WELCOME_X).max(1.0)))
+        .h(px(note.height))
+        .py(px(EMPTY_NOTE_BOTTOM))
+        .flex()
+        .flex_col()
+        .id("log-waiting")
+        .debug_selector(|| "log-waiting".to_owned())
+        .a11y(Role::Status, said)
+        .live(dilla_desktop_ui::a11y::Live::Polite)
+        .children(note.title)
+        .children(note.body)
+        .into_any_element()
+}
+
 fn welcome_height(title: usize, body: usize, d: Density) -> f32 {
     WELCOME_TOP
         + WELCOME_TILE
@@ -1524,6 +1572,15 @@ pub(crate) fn shared_mark(
         .and_then(|by| named_user(state, members, by))
         .unwrap_or_else(|| t("admin.member.former").to_owned());
     Some(tf("history.sharedBy", &[("name", &name)]))
+}
+
+/// What the history gap marker says: the messages were not shared, or their sender could not be checked yet.
+fn gap_sentence(item: &TimelineItem) -> &'static str {
+    if item.is_unchecked_history() {
+        t("history.unchecked")
+    } else {
+        t("history.gap")
+    }
 }
 
 /// Whether `item` is a row another member shared: any provenance-2 row but the gap marker. A row whose store recorded no
@@ -1799,7 +1856,7 @@ fn draw_row(
         // T15: one line, "Blocked message — show", where the body would start; a press (or Enter) shows this row only.
         // The history gap marker is the same one line, in the muted token, with its own sentence.
         let sentence = if gap {
-            t("history.gap")
+            gap_sentence(item)
         } else {
             t("block.collapsed")
         };
@@ -2030,7 +2087,7 @@ fn draw_row(
     // MessageRow.tsx's `<article>`: one node per message, named by its author, time and text. Its id is the message's
     // key, so a row keeps its node while earlier messages load above it.
     let spoken = if gap {
-        t("history.gap").to_owned()
+        gap_sentence(item).to_owned()
     } else if collapsed {
         t("block.collapsed").to_owned()
     } else {
@@ -2394,7 +2451,7 @@ pub fn render(
             move |u, _| {
                 // The client comes from the slot's ctx, read before it is cleared: the closure holds no Rc.
                 let client = u.ctx.take().and_then(|ctx| ctx.client);
-                u.editing = None;
+                u.editing.clear();
                 if let (Some(channel), Some(client)) = (u.pins.take(), client) {
                     client.messages().close_pins(channel);
                 }
@@ -2425,7 +2482,6 @@ pub fn render(
     let live = ctx.client.is_some();
     let items: Vec<&TimelineItem> = state.log_items(channel.id).collect();
     let body_width = width - CONTENT_X - ROW_RIGHT;
-    let editing_key = ui.read(cx).editing.as_ref().map(|e| e.key.clone());
     // Task 20's private results: the rows only this device shows, after the conversation's last message. They are rows
     // of the log too (MessageLog.tsx `d-message-log__rows`), so with one shown the last message is no longer the log's
     // last child and keeps its attachments slot.
@@ -2437,8 +2493,18 @@ pub fn render(
     motion::set_scope(cx, window_id, LOG_SCOPE);
     if ui.read(cx).log.remounts((channel.id, ready)) {
         motion::remount_log(cx, window_id, LOG_SCOPE);
-        // A shown blocked message stays shown until its view closes (T15).
-        ui.update(cx, |u, _| u.revealed.clear());
+        ui.update(cx, |u, _| {
+            // A shown blocked message stays shown until its view closes (T15).
+            u.revealed.clear();
+            // A menu is of one message and closes with its conversation.
+            (u.menu, u.row_menu) = (None, None);
+            u.mounting = true;
+        });
+        // For the frame that mounts the log: [`MessageUi::keep_focus`].
+        let mounted = ui.clone();
+        window.defer(cx, move |_, cx| {
+            mounted.update(cx, |u, _| u.mounting = false)
+        });
     }
     let privates = crate::screens::commands::private_results(ctx, width, window, cx);
     // The marker the view opened with (captured before the channel was read): where the "new messages" divider sits.
@@ -2495,29 +2561,16 @@ pub fn render(
         let (extras, extras_height) = slots::message_extras(item, ctx, last, window, cx);
         let (before, before_height) = slots::message_before_head(item, ctx, window, cx)
             .map_or((None, 0.0), |b| (Some(b.element), b.height));
-        let editing = editing_key.as_deref() == Some(item.key.as_str());
-        let laid = if editing {
-            let current = ui
-                .read(cx)
-                .editing
-                .as_ref()
-                .map(|ed| (ed.input.clone(), ed.used(cx)));
-            match current {
-                Some((input, used)) => {
-                    let lines = editor::lines_of(&input.read(cx).value(), body_width);
-                    let el = editor::editor(&input, used, &ui, body_width, window, cx);
-                    Plan::Editor(Laid {
-                        height: editor::height(lines),
-                        elements: vec![el],
-                        map: Default::default(),
-                    })
-                }
-                None => Plan::Editor(Laid {
-                    height: 0.0,
-                    elements: Vec::new(),
-                    map: Default::default(),
-                }),
-            }
+        ui.update(cx, |u, cx| u.settle_edit(ctx, item, window, cx));
+        let open = ui.read(cx).editing.get(&item.key).map(|e| e.open(cx));
+        let laid = if let Some(open) = open {
+            let lines = editor::lines_of(&open.input.read(cx).value(), body_width);
+            let el = editor::editor(&item.key, &open, &ui, body_width, window, cx);
+            Plan::Editor(Laid {
+                height: editor::height(lines),
+                elements: vec![el],
+                map: Default::default(),
+            })
         } else {
             // A plain row's parts and height come from the window's row memo: an unchanged row parses nothing.
             let emoji = emoji_images::resolver(window_id, state, channel.community_id, cx);
@@ -2573,6 +2626,12 @@ pub fn render(
         // A log not read yet is one muted line, not a welcome.
         LogHead::Loading => 0.0,
     };
+    let waiting = state
+        .messages
+        .waiting
+        .contains(&channel.id)
+        .then(|| waiting_note(width));
+    let waiting_height = waiting.as_ref().map_or(0.0, |n| n.height);
     // Conversation.tsx:394-395: the note under the welcome when the loaded log is empty; while the log loads, its one
     // muted line in the note's style (loading, or waiting for the connection).
     let note = match head {
@@ -2583,8 +2642,10 @@ pub fn render(
             shown.len() + privates.len(),
             state.timelines.contains_key(&channel.id),
         ),
+        // The end of the log says why nothing is read.
+        LogHead::Loading if waiting.is_some() => None,
         LogHead::Loading => Some(loading_key(
-            state.connection.status,
+            state.link(),
             state.messages.unavailable.get(&channel.id),
         )),
         LogHead::Earlier => None,
@@ -2594,7 +2655,7 @@ pub fn render(
     let shapes: Vec<RowShape> = shown.iter().map(Shown::shape).collect();
     let (_, rows_end) = row_tops(0.0, &shapes, density);
     let privates_height: f32 = privates.iter().map(|(_, h)| *h).sum();
-    let content = LOG_TOP + head_height + LOG_BOTTOM + rows_end + privates_height;
+    let content = LOG_TOP + head_height + LOG_BOTTOM + rows_end + privates_height + waiting_height;
     // Chromium's scroll range is whole pixels: the content's height rounds, and at the end that rounding sits below the
     // last row. A log shorter than its viewport keeps to the viewport's bottom (`margin-top: auto`).
     let viewport = f32::from(scroll.bounds().size.height);
@@ -2926,11 +2987,15 @@ pub fn render(
         placer.out.push(block.into_any_element());
         private_top += h;
     }
+    if let Some(note) = waiting {
+        placer.out.push(draw_waiting(note, private_top, width));
+    }
     let pager = scroll.clone();
     let focus = ui.update(cx, |u, cx| {
         if u.log_focus.is_none() {
             let made = cx.focus_handle();
             u.latch_on_focus_in(&made, |u| &mut u.log_keyboard_focus, window, cx);
+            u.keep_focus(window, cx);
             u.log_focus = Some(made);
         }
         u.log_focus.clone().expect("made above")
@@ -2943,7 +3008,7 @@ pub fn render(
     } else {
         format!("#{}", channel.name)
     };
-    let unavailable = state.messages.unavailable.contains_key(&channel.id);
+    let unavailable = state.messages.unavailable.contains_key(&channel.id) || waiting_height > 0.0;
     let earlier = ui.read(cx).loading_earlier == Some(channel.id);
     let busy = log_busy(head, unavailable, earlier);
     let log = div().id("message-log").a11y(
@@ -3515,6 +3580,9 @@ mod tests {
         assert!(say(&shared_row(7, 10, Some(3))).contains("(Shared by Mira)"));
         assert!(!say(&item(7, 10)).contains("Shared by"));
         assert_eq!(say(&gap_row(10)), t("history.gap"));
+        let mut unchecked = gap_row(10);
+        unchecked.reason = dilla_client::state::messages::HISTORY_UNCHECKED.to_owned();
+        assert_eq!(say(&unchecked), "Some messages could not be checked yet.");
     }
 
     /// The gap row sits between the ranges, where the core put it, as one short line: it never groups with a row

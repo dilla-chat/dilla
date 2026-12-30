@@ -103,6 +103,23 @@ fn native_attachments_gif_tall() {
     .unwrap_or_else(|e| panic!("attachments/gif-tall differs from its golden shot: {e}"));
 }
 
+/// B6 (Claude Design, 2026-12-29): one picture that was not cleaned says so on its card; of ten files, each such picture or
+/// video has a mark, and one sentence under the cards names them.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_attachments_not_cleaned() {
+    for name in ["not-cleaned-one", "not-cleaned-ten"] {
+        dilla_parity::screen::assert_native_screen_of_fixture(
+            &fixture(name),
+            &format!("attachments-{name}"),
+        )
+        .unwrap_or_else(|e| panic!("attachments/{name} differs from its golden shot: {e}"));
+    }
+}
+
 /// Task 17 (Jonas 2026-11-30): a tall GIF's tile is round at all four corners. Just outside the border's arc, the
 /// bottom corners show the timeline as the top corners do, not the picture (it was laid out below the tile and cut
 /// square by the tile's rectangular clip). The goldens cannot see it: a leaked corner is a few dozen device pixels.

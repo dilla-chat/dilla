@@ -247,6 +247,7 @@ All are polite, through the announcer inside settings while the workspace is ope
 - `chperm.create.roles='Roles that can see it'`
 - `chperm.create.noRoles='There are no roles below yours to add. You can add people later in the channel’s permissions.'`
 - `chperm.privateTag='private'`
+- `chperm.privacyUnknown='not confirmed yet whether private'` (the channel row, for a screen reader, after the name), `chperm.privacyUnknownHeader='not confirmed yet whether this channel is private'` (the channel header, after the name): a dashed circle stands where the `#` or the lock would, as long as the app does not know (Claude Design 2026-12-29, A2)
 - `chperm.lostAccess='{name} is no longer available to you.'` ({name} is `#name` for a text channel, the bare name for a voice channel)
 - `chperm.create.tooMany='A private channel can be opened to at most 98 roles. Untick some and try again.'`
 - `chperm.cannotSend='You cannot send messages in #{name}.'`

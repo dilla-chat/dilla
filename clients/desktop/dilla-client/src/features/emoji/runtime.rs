@@ -835,7 +835,9 @@ impl Ports for InnerPorts {
     ) -> Result<([u8; 16], [u8; 32], Vec<u8>), String> {
         let c = community.0;
         // The assets group first: the add goes into it, and a device that never joined joins now.
-        if let Err(e) = self.0.engine().ensure_assets_group(c).await {
+        let server = self.0.snapshot().listed_server(community);
+        let server = server.ok_or("E_NETWORK")?;
+        if let Err(e) = self.0.engine().ensure_assets_group(server).await {
             log::info!("emoji: the assets group is not held: {}", e.code());
         }
         let raw = core(&self.0, move |core| {

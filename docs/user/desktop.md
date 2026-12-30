@@ -221,6 +221,20 @@ copy of the app on another instance, beside the first), and a debug build accept
 the link the instance shows under Server settings → Invites (`https://<instance>/i/<code>`) as well as a
 `dilla://invite/<host>/<code>` link.
 
+**The data folder on another drive.** On Linux and macOS you can move Dilla's data folder to another drive and leave a
+link in its place. It is `~/.local/share/Dilla Preview` on Linux and `~/Library/Application Support/Dilla Preview` on
+macOS. While the drive is not there, Dilla says which folder is missing; connect it and press **Try again**.
+
+**Start fresh…** makes a new, empty profile instead. Your old profile stays on the drive, and the link to it is kept
+beside the new folder as `Dilla Preview (link)`, or `Dilla Preview (link 2)` if that name was taken. To go back to the
+old profile:
+
+1. Quit Dilla from the tray or the app menu (closing the window is not enough), and connect the drive.
+2. Rename the new folder `Dilla Preview`, for example to `Dilla Preview (new)`.
+3. Rename `Dilla Preview (link)` to `Dilla Preview`, and start Dilla.
+
+The two profiles stay apart: what you did in the new one is not in the old one.
+
 **A second profile (a testing aid).** To run two separate clients on one machine (two accounts talking to each
 other, or CI), start the second with `DILLA_DATA_DIR` set to an absolute folder of its own:
 
@@ -246,6 +260,9 @@ yours has Sync on. Keep another signed-in device and the recovery key at hand.
 - One window and one client per instance. Opening an instance from "Dilla - your instances" closes that window (the
   instance's window replaces it); "Your instances…" in the tray or the app menu brings it back. Closing a window keeps its client running until you remove the instance or
   quit the app; opening the instance again shows a new window on the running client.
+- Removing an instance (or forgetting this device) deletes its key from the system keychain first, then its data. If the
+  keychain refuses, nothing is deleted and Dilla says so. If the keychain is gone for good, "Your instances" offers
+  **Remove anyway**: the data goes, and only the key stays in the keychain, where it no longer opens anything.
 - One app for all instances (per profile): starting Dilla again brings the running app forward, and a `dilla://invite/<host>/<code>`
   link opens that instance's join step (an instance you have not added yet is asked about first).
 - Quitting during a call, or with files waiting to be sent or text typed in the last moment, asks first ("Quit

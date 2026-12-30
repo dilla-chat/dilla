@@ -2,7 +2,7 @@
 
 use super::error::E_CORE_INPUT;
 use super::search_refill::has_index;
-use super::{ClientCore, ClientError};
+use super::{ClientCore, ClientError, SNIPPET_CHARS, excerpt};
 use crate::cbor::Encoder;
 use crate::mls::StorageError;
 use rusqlite::{OptionalExtension, params, params_from_iter, types::Value};
@@ -475,7 +475,7 @@ fn encode_page(next: Option<Place>, found: &[Match]) -> Vec<u8> {
     };
     e.array(found.len());
     for hit in found {
-        let snippet: String = hit.body.chars().take(160).collect();
+        let snippet = excerpt(&hit.body, SNIPPET_CHARS);
         e.array(6)
             .bytes(&hit.group)
             .uint(hit.seq)

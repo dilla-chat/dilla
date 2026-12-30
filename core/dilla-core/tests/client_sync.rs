@@ -972,6 +972,66 @@ fn the_echo_of_an_own_commit_before_its_confirm_merges_it_and_confirm_is_a_no_op
     assert_eq!(b.timeline(&GROUP).pop().map(|r| r.status), Some(0));
 }
 
+/// A commit landed and its answer was lost. The device that keeps it staged takes it from the log, also after a restart,
+/// and reads what is sent in the new epoch: whether the commit has a path (Adds of a device whose leaf is still the one
+/// it came in with, a Remove) or not. Once it is dropped, a commit with a path cannot be read by the device that made it.
+#[test]
+fn a_commit_whose_answer_was_lost_is_taken_from_the_log() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Commit {
+        AddsWithPath,
+        AddsAlone,
+        Remove,
+    }
+    for commit in [Commit::AddsWithPath, Commit::AddsAlone, Commit::Remove] {
+        for kept in [true, false] {
+            let (instance, mut relay, a, b) = alice_and_bob_trusted();
+            // Alice created the group; Bob's leaf is from the commit he joined by.
+            let (mut me, mut other) = match commit {
+                Commit::AddsAlone => (b, a),
+                _ => (a, b),
+            };
+            other.sync(&relay);
+            let mut carol = ready_core(0xc3, "carol");
+            let kp = carol.first_key_package();
+            instance.propose_add(&mut relay, &kp);
+            for x in [&mut me, &mut other] {
+                x.sync(&relay);
+                ingest_add_candidate(x, &relay, &carol);
+            }
+            if commit == Commit::Remove {
+                me.commit(&mut relay);
+                other.sync(&relay);
+                instance.propose_remove(&mut relay, carol.device);
+                me.sync(&relay);
+            }
+            let body = me
+                .core
+                .commit_build(&GROUP, &relay.proposals_body())
+                .expect("commit_build");
+            relay.commit(&body).expect("it lands");
+            if !kept {
+                me.core.commit_abort(&GROUP).expect("abort");
+            }
+            let mut me = me.reopen();
+            let applied = me.sync(&relay);
+            if !kept && commit != Commit::AddsAlone {
+                assert_eq!(applied.state, 3, "{commit:?}: out until a resync");
+                continue;
+            }
+            assert_eq!(
+                (applied.state, applied.epoch),
+                (2, relay.epoch()),
+                "{commit:?}"
+            );
+            assert_eq!(me.group(&GROUP).map(|g| g.pending_commit), Some(0));
+            other.sync(&relay);
+            let (_, seq) = other.send(&mut relay, &GROUP, "in the new epoch", NOW + 1);
+            assert_eq!(me.sync(&relay).new_seqs, vec![seq], "{commit:?}");
+        }
+    }
+}
+
 #[test]
 fn the_loser_of_a_commit_race_aborts_applies_the_winner_and_commits_again() {
     let (instance, mut relay, mut a, mut b) = alice_and_bob_trusted();

@@ -882,7 +882,7 @@ fn a_chip_in_the_thread_pane_toggles_the_reaction() {
         .unwrap()
         .clone();
     // The app reads the stored reply under its sequence number (Bea's own copy still carries its outbox key).
-    let key = format!("s{}", reply.seq.unwrap());
+    let key = dilla_client::state::messages::stored_key(general, reply.seq.unwrap());
     let msg = reply.msg_id;
     // Bea reacts to her own reply; the app's pane shows the chip.
     rt.block_on(member.reactions().react(general, msg.unwrap(), "👍", true))

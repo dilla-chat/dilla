@@ -1,6 +1,6 @@
 [package]
 name = "dilla-desktop"
-version = "0.2.0-alpha.51"
+version = "0.2.0-alpha.52"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -92,6 +92,9 @@ gpui-linux = { package = "gpui-pre-linux", version = "=0.3.12", default-features
 # over in. Both already in the lock (ashpd through gpui-pre-linux, rustix through several crates).
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "print", "global_shortcuts"] }
 rustix = { version = "1", features = ["fs"] }
+# SIGTERM, SIGINT and SIGHUP quit the app as its own Quit does (src/native/signals.rs). Only the feature is added here; what
+# it needs is already in the lock.
+tokio = { version = "1", features = ["signal"] }
 # System-wide shortcuts (src/native/global_keys, #161, D4, D8): X11's observer reads XInput2 raw key events on its own
 # connection, through the XKB layout group in use (polish 2 §4; gpui-pre-linux enables x11rb's xkb already); the Wayland
 # portal's session runs on its own thread with futures-lite's block_on (ashpd's async-io). Both in the lock already

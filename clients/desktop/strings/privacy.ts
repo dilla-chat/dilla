@@ -43,6 +43,7 @@ export const privacy = {
   'privacy.removed': 'You can send in this conversation after this member leaves. Their changed identity is still unverified elsewhere.',
   'privacy.ownChanged': 'A device using your account under a different identity is in some of your conversations. Sending is paused there. Open Devices and remove any device you don’t recognise.',
   'privacy.ownUnlisted': 'A device that is not on your device list is using your account in some conversations. Sending is paused there. Remove it in Devices.',
+  'privacy.notLoaded': 'This conversation could not be opened on this device, so nothing can be sent here right now.',
   'privacy.ownAction': 'Open devices',
   'privacy.loading': 'Working out the number…',
   'privacy.loadFailed': 'The number could not be worked out. Close this and try again.',

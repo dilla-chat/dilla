@@ -389,26 +389,11 @@ fn delete_instance_key_needs_a_listed_instance_and_tolerates_a_missing_key() {
 /// A keychain that cannot delete refuses the removal, and nothing is erased.
 #[test]
 fn a_keychain_that_cannot_delete_refuses_the_removal() {
-    struct Stuck(MemoryKeychain);
-    impl Keychain for Stuck {
-        fn get(
-            &self,
-            a: &str,
-        ) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>, dilla_client::seams::KeychainError>
-        {
-            self.0.get(a)
-        }
-        fn set(&self, a: &str, s: &[u8]) -> Result<(), dilla_client::seams::KeychainError> {
-            self.0.set(a, s)
-        }
-        fn delete(&self, _: &str) -> Result<(), dilla_client::seams::KeychainError> {
-            Err(dilla_client::seams::KeychainError::Unavailable)
-        }
-    }
     let root = root();
     let mut instances = Instances::load(&root).unwrap();
     let cfg = instances.add(url("https://one.example/")).unwrap();
-    let kc = Stuck(MemoryKeychain::new());
+    let kc = MemoryKeychain::new();
+    kc.refuse_deletes(true);
     drop(open_store(&cfg, &kc).unwrap());
     assert!(matches!(
         instances.remove_erasing(cfg.id, &cfg.server, &kc),
@@ -416,6 +401,30 @@ fn a_keychain_that_cannot_delete_refuses_the_removal() {
     ));
     assert!(cfg.data_dir.exists());
     assert_eq!(instances.list().len(), 1);
+}
+
+/// Forget this device takes the key first. A keychain that refuses is an error with nothing gone, and forgetting works once
+/// it lets go.
+#[test]
+fn a_forgotten_device_leaves_no_key_behind() {
+    use dilla_client::features::factors::forget_device;
+    let root = root();
+    let mut instances = Instances::load(&root).unwrap();
+    let cfg = instances.add(url("https://one.example/")).unwrap();
+    let kc = MemoryKeychain::new();
+    drop(open_store(&cfg, &kc).unwrap());
+    kc.refuse_deletes(true);
+    assert!(forget_device(&root, &cfg, &kc).is_err());
+    drop(open_store(&cfg, &kc).expect("the store is whole"));
+    instances.refresh().unwrap();
+    assert_eq!(instances.list().len(), 1);
+
+    kc.refuse_deletes(false);
+    forget_device(&root, &cfg, &kc).unwrap();
+    assert!(kc.accounts().is_empty());
+    assert!(!cfg.data_dir.exists());
+    instances.refresh().unwrap();
+    assert!(instances.list().is_empty());
 }
 
 /// An id removed elsewhere and reused for another server is never erased by a removal meant for the old one: the
@@ -440,7 +449,7 @@ fn a_reused_id_is_never_erased_by_a_stale_removal() {
         Err(InstanceError::Changed)
     ));
     assert!(matches!(
-        mine.erase_key(old.id, &old.server, &kc, true),
+        mine.erase_key(old.id, &old.server, Some(&kc), true),
         Err(InstanceError::Changed)
     ));
     assert!(matches!(

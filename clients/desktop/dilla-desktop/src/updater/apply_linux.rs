@@ -9,7 +9,7 @@
 #![cfg_attr(any(target_os = "macos", target_os = "windows"), allow(dead_code))]
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command};
 
 use super::{Error, Installed, RELAUNCHED};
 
@@ -77,11 +77,9 @@ pub fn replace(staged: &Path, target: &Path) -> Result<(), Error> {
 }
 
 /// Starts this copy again (an update that could not be applied: the app comes back as it was).
-pub fn relaunch_current() {
-    let program = appimage().or_else(|| std::env::current_exe().ok());
-    if let Some(program) = program {
-        let _ = Command::new(program).arg(RELAUNCHED).spawn();
-    }
+pub fn relaunch_current() -> std::io::Result<Child> {
+    let program = appimage().map_or_else(std::env::current_exe, Ok)?;
+    Command::new(program).arg(RELAUNCHED).spawn()
 }
 
 #[cfg(test)]

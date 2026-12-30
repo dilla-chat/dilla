@@ -465,3 +465,105 @@ async fn the_first_503_is_returned_once_asked_for_and_never_after_a_rewrite() {
         }
     }
 }
+
+/// While the lists shown are an earlier start's, a request that acts on what they name never reaches the socket. Which
+/// ones may go all the same is a list of its own: a new route is held until somebody decides otherwise.
+#[tokio::test]
+async fn kept_lists_permit_only_what_does_not_act_on_them() {
+    use crate::http::routes::TABLE;
+    let socket = SocketRequests::new();
+    socket.keep_to_names();
+    let free = |m: &str, path: &str| socket.permits(m, path).is_ok();
+    let changes = TABLE.iter().filter(|e| e.method != http::Method::GET);
+    let mut allowed: Vec<&str> = changes
+        .filter(|e| free(e.method.as_str(), e.path))
+        .map(|e| e.name)
+        .collect();
+    allowed.sort_unstable();
+    assert_eq!(
+        allowed,
+        [
+            "change_password",
+            "confirm_avatar",
+            "create_community",
+            "decline_call",
+            "delete_archive_chunk",
+            "delete_avatar",
+            "delete_device",
+            "delete_sessions",
+            "delete_welcome",
+            "end_call_if_alone",
+            "join_community",
+            "negotiate_session",
+            "passkey_login_begin",
+            "passkey_login_finish",
+            "passkey_register_begin",
+            "passkey_register_finish",
+            "password_login",
+            "patch_device",
+            "patch_me",
+            "post_account",
+            "post_call_rtt",
+            "post_call_stats",
+            "post_challenge",
+            "post_commit",
+            "post_cursor",
+            "post_group_heal",
+            "post_key_packages",
+            "post_proposal",
+            "post_resync",
+            "post_session",
+            "post_ticket",
+            "put_archive_chunk",
+            "put_archive_manifest",
+            "put_avatar",
+            "put_backup",
+            "put_device_list",
+            "put_section",
+            "recovery_verify",
+            "regenerate_backup_codes",
+            "remove_factor",
+            "send_presence_activity",
+            "set_presence_choice",
+            "share_call",
+            "step_up",
+            "step_up_passkey_begin",
+            "step_up_passkey_finish",
+            "totp_confirm",
+            "totp_enroll",
+            "totp_verify",
+            "unshare_call",
+        ]
+    );
+    let id = GROUP;
+    for (method, path) in [
+        ("POST", format!("/v1/channels/{id}/calls")),
+        ("POST", format!("/v1/communities/{id}/invites")),
+        ("PATCH", format!("/v1/communities/{id}")),
+        ("DELETE", format!("/v1/communities/{id}?x=join")),
+        ("DELETE", format!("/v1/communities/{id}/members/{id}")),
+        ("PUT", format!("/v1/communities/{id}/bans/{id}")),
+        ("POST", format!("/v1/groups/{id}/moderation/removals")),
+        ("POST", "/v1/dms".to_owned()),
+        ("POST", "/v2/accounts".to_owned()),
+        ("POST", format!("/v1/groups/{id}/message")),
+        ("POST", "/v1/groups".to_owned()),
+        ("POST", format!("/v1/users/{id}/new")),
+    ] {
+        assert!(!free(method, &path), "{method} {path}");
+        let idem = Some(vec![1; 16]);
+        let held = socket.request(method, path, Vec::new().into(), idem).await;
+        assert!(held.unwrap_err().is(0, "E_NETWORK"));
+    }
+    assert!(free("GET", &format!("/v1/communities/{id}/channels")));
+    let registers = |community: Value| {
+        let binding = vec![Value::Uint(1), Value::Bytes(vec![1; 16]), community];
+        let binding = Value::Array(binding).encode();
+        Value::Array(vec![Value::Bytes(vec![2; 16]), Value::Bytes(binding)]).encode()
+    };
+    assert!(!of_no_server(&registers(Value::Bytes(vec![3; 16]))));
+    assert!(of_no_server(&registers(Value::Null)), "a direct message");
+    assert!(!of_no_server(b"\x80") && !of_no_server(b""));
+    socket.lists_confirmed();
+    assert!(free("POST", &format!("/v1/channels/{id}/calls")));
+}

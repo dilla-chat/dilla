@@ -362,7 +362,9 @@ fn apply(staged: &Path, update: &Update) {
     };
     if result.is_err() {
         log::error!("dilla-desktop: the update could not be applied");
-        platform::relaunch_current();
+        if let Err(e) = platform::relaunch_current() {
+            not_started_again(&e);
+        }
     }
 }
 
@@ -607,6 +609,34 @@ pub fn observe<T: 'static>(
 /// "Restart to update": the quit the update applies at.
 pub fn restart_to_update(cx: &mut App) {
     NativeShell::request_quit_for(QuitReason::UpdateRestart, cx);
+}
+
+/// Quits and starts this copy again: a start reads anew where the data folder is. When the new one cannot be started,
+/// this one stays.
+pub fn start_again(cx: &mut App) -> std::io::Result<()> {
+    let started = platform::relaunch_current().and_then(|mut child| {
+        // On macOS the child is `open`, which ends once the app was started, or refused.
+        if cfg!(target_os = "macos") && !child.wait()?.success() {
+            return Err(std::io::ErrorKind::Other.into());
+        }
+        Ok(())
+    });
+    quit_for(started, cx)
+}
+
+fn quit_for(started: std::io::Result<()>, cx: &mut App) -> std::io::Result<()> {
+    match &started {
+        Ok(()) => NativeShell::quit_now(cx),
+        Err(e) => not_started_again(e),
+    }
+    started
+}
+
+fn not_started_again(e: &std::io::Error) {
+    log::warn!(
+        "dilla-desktop: the app could not be started again ({:?})",
+        e.kind()
+    );
 }
 
 /// Opens the release page of the version an update was found for.
@@ -876,6 +906,18 @@ mod tests {
                 other => panic!("{other:?}"),
             })
             .collect()
+    }
+
+    /// The app goes only when the new one was started.
+    #[gpui::test]
+    fn the_app_stays_when_it_cannot_be_started_again(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let refused = Err(std::io::ErrorKind::NotFound.into());
+            assert!(quit_for(refused, cx).is_err());
+            assert!(!NativeShell::is_quitting(cx));
+            assert!(quit_for(Ok(()), cx).is_ok());
+            assert!(NativeShell::is_quitting(cx));
+        });
     }
 
     #[test]

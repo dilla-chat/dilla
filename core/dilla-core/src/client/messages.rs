@@ -5,7 +5,9 @@ use super::error::{
 };
 use super::fold::{self, FoldTrigger};
 use super::groups::{STATE_ACTIVE, STATE_GONE, checked, group_row};
-use super::{ClientCore, ClientError, Own, account_record, wire};
+use super::{
+    ClientCore, ClientError, EXCERPT_CHARS, Own, account_record, excerpt, final_poll_marker, wire,
+};
 use crate::cbor::{Encoder, decode_strict};
 use crate::envelope::{Envelope, EnvelopeType, sender_allows};
 use crate::error::ProtocolError;
@@ -1116,7 +1118,12 @@ impl ClientCore {
     /// to me) from other, unblocked users in joined or resyncing groups, newest first by
     /// `(recv_ts, group_id, seq)`, strictly below the cursor (`before_ts` 0 starts from the
     /// newest). CBOR `[[group_id, seq, msg_id, thread_root|null, sender_user, recv_ts, unread,
-    /// excerpt]…]`; `unread` is against the row's own marker, its thread's or its group's.
+    /// excerpt, why, holds, count]…]`; `unread` is against the row's own marker, its thread's or its
+    /// group's. `why`: 0 it names me or a role of mine, 1 it replies to me, 2 it is for
+    /// everyone and its sender may write to everyone; the first that is so, a role last. 3 none
+    /// of them is so any more (an edit, a role I lost). `holds` names a message that is no text, with an empty
+    /// excerpt: 1 `count` pictures, 2 as many GIFs, 3 as many files, 4 a poll of the Bot; 0
+    /// otherwise.
     pub fn mentions(
         &self,
         before_ts: u64,
@@ -1138,6 +1145,8 @@ impl ClientCore {
             i64,
             i64,
             String,
+            u64,
+            (u64, usize),
         );
         let rows: Vec<MentionRow> = self.read(|c| {
             let mut stmt = c.prepare(&mentions_sql())?;
@@ -1150,25 +1159,43 @@ impl ClientCore {
                     limit
                 ],
                 |r| {
-                    Ok((
-                        r.get(0)?,
+                    let (group, body): ([u8; 16], String) = (r.get(0)?, r.get(7)?);
+                    let reply_to: Option<[u8; 16]> = r.get(8)?;
+                    let envelope: Option<Vec<u8>> = r.get(9)?;
+                    let bot = r.get::<_, Option<u8>>(10)? == Some(Kind::Bot as u8);
+                    let holds = if body.trim().is_empty() {
+                        files_of(envelope.as_deref())
+                    } else if bot && final_poll_marker(&body).is_some() {
+                        (4, 1)
+                    } else {
+                        (0, 0)
+                    };
+                    let row = (
+                        group,
                         r.get(1)?,
                         r.get(2)?,
                         r.get(3)?,
-                        r.get(4)?,
+                        r.get::<_, Vec<u8>>(4)?,
                         r.get(5)?,
                         r.get(6)?,
-                        r.get(7)?,
-                    ))
+                        body,
+                    );
+                    Ok((row, reply_to, holds))
                 },
             )?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(Into::into)
+            .map(|found| {
+                let (row, reply_to, holds) = found?;
+                let why =
+                    why_mentioned(c, &row.0, &row.4, &row.7, reply_to.as_ref(), &own.user_id)?;
+                let (group, seq, msg, root, sender, ts, unread, body) = row;
+                Ok((group, seq, msg, root, sender, ts, unread, body, why, holds))
+            })
+            .collect()
         })?;
         let mut e = Encoder::new();
         e.array(rows.len());
-        for (group, seq, msg, root, sender, ts, unread, body) in rows {
-            e.array(8).bytes(&group).uint(seq as u64).bytes(&msg);
+        for (group, seq, msg, root, sender, ts, unread, body, why, (holds, count)) in rows {
+            e.array(11).bytes(&group).uint(seq as u64).bytes(&msg);
             match root {
                 Some(r) => e.bytes(&r),
                 None => e.null(),
@@ -1176,7 +1203,14 @@ impl ClientCore {
             e.bytes(&sender)
                 .uint(ts as u64)
                 .uint(unread as u64)
-                .text(&fold::excerpt(&body));
+                .text(&if holds == 0 {
+                    excerpt(&body, EXCERPT_CHARS)
+                } else {
+                    String::new()
+                })
+                .uint(why)
+                .uint(holds)
+                .uint(count as u64);
         }
         Ok(e.into_vec())
     }
@@ -1229,6 +1263,62 @@ pub(super) fn replies_to_me(
             .is_some_and(|t| t.sender_user.as_ref() == Some(own)),
     )
 }
+
+/// Why a flagged message from `sender` counts as a mention of `own`, as [`ClientCore::mentions`] says it.
+fn why_mentioned(
+    c: &rusqlite::Connection,
+    group: &[u8; 16],
+    sender: &[u8],
+    body: &str,
+    reply_to: Option<&[u8; 16]>,
+    own: &[u8; 16],
+) -> Result<u64, StorageError> {
+    let has = |n: &[u8]| body.as_bytes().windows(n.len()).any(|w| w == n);
+    if has(&mention_needle(own)) {
+        return Ok(0);
+    }
+    if replies_to_me(c, group, reply_to, own)? {
+        return Ok(1);
+    }
+    let broadcast = match sender.try_into() {
+        Ok(sender) => broadcast_ok(c, group, sender)?,
+        Err(_) => false,
+    };
+    if broadcast && (has(b"<@everyone>") || has(b"<@here>")) {
+        return Ok(2);
+    }
+    let (roles, mentionable) = (own_roles_of(c, group)?, mentionable_of(c, group)?);
+    Ok(
+        if mentions_me_gated(body, own, &roles, &mentionable, broadcast) {
+            0
+        } else {
+            3
+        },
+    )
+}
+
+/// The types of a picture the chat draws (the browser client's thumb.ts); any other file is a card there.
+pub const RENDERABLE_IMAGE: [&str; 4] = ["image/png", "image/jpeg", "image/webp", "image/gif"];
+
+/// What the files of a stored envelope are and how many, as [`ClientCore::mentions`] says it. Pictures and other files
+/// together are files.
+fn files_of(envelope: Option<&[u8]>) -> (u64, usize) {
+    let files = envelope
+        .and_then(|bytes| Envelope::decode(bytes).ok())
+        .map_or_else(Vec::new, |e| e.attachments);
+    let all = |mimes: &[&str]| files.iter().all(|f| mimes.contains(&f.mime.as_str()));
+    let holds = if files.is_empty() {
+        0
+    } else if all(&["image/gif"]) {
+        2
+    } else if all(&RENDERABLE_IMAGE) {
+        1
+    } else {
+        3
+    };
+    (holds, files.len())
+}
+
 /// `before_seq` as SQLite's bound (a value above its signed range is later than every stored
 /// sequence, so 0: from the newest), after the page size's range check (1..=200).
 fn page_bound(before_seq: u64, limit: u32) -> Result<i64, ClientError> {
@@ -1337,7 +1427,7 @@ fn view_of(
                     excerpt: target
                         .as_ref()
                         .filter(|t| t.status == STATUS_OK)
-                        .map_or_else(String::new, |t| fold::excerpt(&t.shown_body)),
+                        .map_or_else(String::new, |t| excerpt(&t.shown_body, EXCERPT_CHARS)),
                     state: target
                         .as_ref()
                         .map_or(1, |t| if t.status == STATUS_OK { 0 } else { 2 }),
@@ -2239,6 +2329,7 @@ impl ClientCore {
                 format!("group state {}", row.state),
             ));
         }
+        self.audit_before_send(id);
         // A changed-key or failed leaf still in the group blocks queuing (and again at encryption).
         if let Some(code) = self.send_block_code(id)? {
             return Err(ClientError::new(code, ""));
@@ -2822,7 +2913,9 @@ impl ClientCore {
     /// (`app_history_gaps`) whose `hi` falls inside the page comes as one more row in the same
     /// shape, at `seq = hi`, outside `limit`: status 1, reason `E_HISTORY_GAP`, no sender user, a
     /// zero sender device, no msg id or type, an empty body, provenance 2 and no sharer
-    /// (`history::gap_views`). A client that knows no gap shows it as an unreadable row.
+    /// (`history::gap_views`). A run of shared rows that wait for their sender's signed list comes the same way, with the
+    /// reason `E_HISTORY_UNCHECKED` while that sender has a leaf in an active group, else as a gap. A client that knows
+    /// neither shows an unreadable row.
     pub fn timeline(
         &self,
         id: &[u8; 16],
@@ -2832,6 +2925,8 @@ impl ClientCore {
         let own = self.own()?;
         let before = page_bound(before_seq, limit)?;
         self.read(|c| group_row(c, id))?.ok_or_else(not_found)?;
+        let waiting = self.read(|c| super::history::waiting_senders(c, id))?;
+        let here = self.with_a_leaf(&waiting)?;
         let rows = self.read_one(|c| {
             let mut views = timeline_views(
                 c,
@@ -2847,7 +2942,7 @@ impl ClientCore {
             } else {
                 0
             };
-            let gaps = super::history::gap_views(c, id, floor, before)?;
+            let gaps = super::history::gap_views(c, id, floor, before, &here)?;
             if !gaps.is_empty() {
                 views.extend(gaps);
                 views.sort_by_key(|v| std::cmp::Reverse(v.seq));
@@ -2903,7 +2998,7 @@ impl ClientCore {
 
     /// web3.7: the group's threads, `[[root_msg_id, root_seq, count, last_ts, excerpt]]`, at most
     /// 50, the latest reply first (`THREADS_SQL`). Fix round 1 (M1): a thread is listed under its
-    /// held root only, so `root_seq` is always set; `excerpt` is `fold::excerpt` of the root's shown
+    /// held root only, so `root_seq` is always set; `excerpt` is `excerpt` of the root's shown
     /// body, `''` for a deleted root.
     pub fn threads(&self, id: &[u8; 16]) -> Result<Vec<u8>, ClientError> {
         self.own()?;
@@ -2931,7 +3026,7 @@ impl ClientCore {
                         count: count as u64,
                         last_ts: last_ts as u64,
                         excerpt: if status == STATUS_OK {
-                            fold::excerpt(&body)
+                            excerpt(&body, EXCERPT_CHARS)
                         } else {
                             String::new()
                         },
@@ -2972,7 +3067,7 @@ impl ClientCore {
                             pinned_seq: seq as u64,
                             by_user,
                             author: t.sender_user,
-                            excerpt: fold::excerpt(&t.shown_body),
+                            excerpt: excerpt(&t.shown_body, EXCERPT_CHARS),
                             target_ts: ts as u64,
                             thread_root: shown_thread_root(c, id, t.seq)?,
                         });
@@ -3274,8 +3369,9 @@ pub(super) fn mentions_sql() -> String {
                  x.seq > COALESCE(CASE WHEN x.root IS NOT NULL THEN (SELECT t.last_read_seq \
                     FROM app_thread_read_state t WHERE t.group_id = x.group_id AND t.root = x.root) \
                     ELSE (SELECT r.last_read_seq FROM app_read_state r WHERE r.group_id = x.group_id) END, 0), \
-                 COALESCE(x.edit_body, x.body) \
+                 COALESCE(x.edit_body, x.body), x.reply_to, x.envelope, x.sender_kind \
                  FROM (SELECT m.group_id, m.seq, m.msg_id, m.sender_user, m.recv_ts, m.edit_body, m.body, \
+                    m.reply_to, m.envelope, m.sender_kind, \
                     CASE WHEN m.thread_id IS NOT NULL AND {HELD_ROOT} THEN m.thread_id END AS root \
                     FROM app_messages m INDEXED BY app_messages_mentions_by_ts JOIN app_groups g ON g.group_id = m.group_id \
                     WHERE g.state IN (2, 3) AND m.status = 0 AND m.type = 0 AND m.mention = 1 \

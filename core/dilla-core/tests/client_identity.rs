@@ -899,6 +899,7 @@ fn open_creates_app_schema_v13_and_reopens_idempotently() {
             "app_thread_read_state",
             "app_trust_audit",
             "app_trust_pins",
+            "app_unjudged_groups",
         ]
     );
     let schema: Vec<u8> = guard

@@ -1,6 +1,7 @@
 //! The messages facet of a fixture: `AppState::messages`, from the messages' `pinned` flag, the stored positions a
 //! live client would hold, and who is typing (Task 34). Owned by Task 9; no other file maps it.
 
+use dilla_client::features::notify::{EXCERPT_CHARS, excerpt};
 use dilla_client::state::messages::{PinnedItem, Typer};
 use dilla_client::state::{AppState, ChannelId, DividerKey, UserId};
 use dilla_client::testing::spec::WorldSpec;
@@ -30,7 +31,7 @@ pub(super) fn apply(world: &WorldSpec, viewer: &str, ids: Ids<'_>, now: u64, sta
                     msg_id,
                     seq: item.seq.unwrap_or(0),
                     sender_user: item.sender_user,
-                    excerpt: item.body.clone(),
+                    excerpt: excerpt(&item.body, EXCERPT_CHARS),
                     pinned_by: item.sender_user.unwrap_or(UserId([0; 16])),
                     pinned_seq: item.seq.unwrap_or(0),
                     ts: item.ts,

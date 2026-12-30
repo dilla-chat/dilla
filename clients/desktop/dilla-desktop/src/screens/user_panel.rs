@@ -132,7 +132,7 @@ pub fn shown_choice(
     };
     let shown = dilla_client::features::members::shown_presence(state, community, me);
     match (choice, shown) {
-        (PresenceChoice::Online, Wire::Idle) => PresenceChoice::Idle,
+        (PresenceChoice::Online, Some(Wire::Idle)) => PresenceChoice::Idle,
         _ => choice,
     }
 }
@@ -462,7 +462,11 @@ mod tests {
         assert_eq!(shown_choice(&s, Some(c)), PresenceChoice::Online);
         snapshot(&mut s, Wire::Idle);
         assert_eq!(shown_choice(&s, Some(c)), PresenceChoice::Idle);
-        assert_eq!(shown_presence(&s, c, me), Wire::Idle, "the Members row");
+        assert_eq!(
+            shown_presence(&s, c, me),
+            Some(Wire::Idle),
+            "the Members row"
+        );
         assert_eq!(dot_of(shown_choice(&s, Some(c))), Presence::Idle);
         assert_eq!(
             status_line(shown_choice(&s, Some(c)), "", None),

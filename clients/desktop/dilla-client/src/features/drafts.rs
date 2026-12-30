@@ -246,11 +246,29 @@ impl Drafts {
         self.flush_by(Instant::now() + FLUSH)
     }
 
+    /// [`Drafts::flush`] for all the app's stores at the same time, with one wait for them together. Whether every one has
+    /// all now ([`Drafts::kept`] says which).
+    pub fn flush_all(all: &[Self]) -> bool {
+        Self::flush_all_by(all, Instant::now() + FLUSH)
+    }
+
+    /// Whether the store has all that was typed, without a wait.
+    pub fn kept(&self) -> bool {
+        let state = self.0.state();
+        state.tried >= state.changes && state.unwritten.is_empty()
+    }
+
     /// The app quits: all its stores write at the same time, and have until `by`, together and for good. Whether every one
     /// has all now.
     pub fn flush_last(all: &[Self], by: Instant) -> bool {
         for drafts in all {
             drafts.0.state().ends = Some(by);
+        }
+        Self::flush_all_by(all, by)
+    }
+
+    fn flush_all_by(all: &[Self], by: Instant) -> bool {
+        for drafts in all {
             drafts.ask();
         }
         // Each has its time, also after one that did not make it.
@@ -813,6 +831,39 @@ mod tests {
         for other in &held {
             other.execute_batch("COMMIT").unwrap();
         }
+    }
+
+    /// The question before a quit costs one wait too, and is not the quit: a text typed after it is kept.
+    #[test]
+    fn before_a_quit_all_stores_share_one_wait() {
+        let stores: Vec<_> = (0..4).map(|_| Store::new()).collect();
+        let kept: Vec<_> = stores.iter().map(Store::open).collect();
+        let held: Vec<_> = stores[..3].iter().map(Store::conn).collect();
+        for other in &held {
+            other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        }
+        let drafts: Vec<_> = kept.iter().map(|k| k.drafts.clone()).collect();
+        for d in &drafts {
+            d.set_channel(A, "typed");
+        }
+        let start = Instant::now();
+        assert!(!Drafts::flush_all(&drafts));
+        assert_eq!(
+            drafts.iter().map(Drafts::kept).collect::<Vec<_>>(),
+            [false, false, false, true]
+        );
+        let took = start.elapsed();
+        // One after the other they take 5 s: the first its whole wait, the next until their own writes give up.
+        assert!(
+            took >= FLUSH && took < FLUSH + Duration::from_millis(1500),
+            "{took:?}"
+        );
+        for other in &held {
+            other.execute_batch("COMMIT").unwrap();
+        }
+        drafts[0].set_channel(A, "typed on");
+        assert!(Drafts::flush_all(&drafts));
+        assert!(drafts.iter().all(Drafts::kept));
     }
 
     /// A write that fails is tried again, and is not said to be kept until it went through.

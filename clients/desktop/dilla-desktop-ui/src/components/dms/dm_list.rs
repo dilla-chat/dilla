@@ -39,7 +39,7 @@ type Click = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 pub struct DmList {
     title: SharedString,
     stats: Vec<SharedString>,
-    live: bool,
+    live: Option<bool>,
     empty: SharedString,
     new_label: SharedString,
     items: Vec<DmItem>,
@@ -66,7 +66,7 @@ impl DmList {
         Self {
             title: title.into(),
             stats,
-            live: true,
+            live: Some(true),
             empty: empty.into(),
             new_label: new_label.into(),
             items,
@@ -78,8 +78,9 @@ impl DmList {
         }
     }
 
-    /// Whether anyone is online: the stats line's dot is the live green, else `--fg-4`.
-    pub fn live(mut self, live: bool) -> Self {
+    /// Whether anyone is online: the stats line's dot is the live green, else `--fg-4`. `None`: not known, and the stats
+    /// come without that part and without the dot.
+    pub fn live(mut self, live: Option<bool>) -> Self {
         self.live = live;
         self
     }
@@ -181,17 +182,20 @@ impl RenderOnce for DmList {
             .px(px(14.0))
             .pb(px(10.0));
         for (i, s) in self.stats.into_iter().enumerate() {
-            if i == 0 {
+            if let (0, Some(live)) = (i, self.live) {
                 stats = stats.child(
                     div()
                         .flex()
                         .items_center()
                         .gap(px(5.0))
-                        .child(div().size(px(6.0)).rounded_full().bg(stat_dot(self.live)))
+                        .child(div().size(px(6.0)).rounded_full().bg(stat_dot(live)))
                         .child(meta(s)),
                 );
             } else {
-                stats = stats.child(meta("·".into())).child(meta(s));
+                if i > 0 {
+                    stats = stats.child(meta("·".into()));
+                }
+                stats = stats.child(meta(s));
             }
         }
         // ChannelList.tsx: with no DMs the list's body is `.d-channel-list__empty` alone (no section label), `1rem

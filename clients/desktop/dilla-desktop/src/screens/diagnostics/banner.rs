@@ -15,14 +15,17 @@
 //! The first two follow the app's updater: the reason stays, and what the updater does comes after it ([`update_view`]). It
 //! checks once by itself when a refusal shows, since what an older check found may be too old for this server as well.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 use dilla_client::state::{AccountPhase, AppState, ConnectionStatus};
 use gpui::{AnyElement, App, Global, IntoElement, Subscription, Window, WindowId};
 
+use dilla_desktop_ui::a11y::announce_once_polite;
 use dilla_desktop_ui::components::banner::{Banner, BannerTone};
 use dilla_desktop_ui::components::link_banner::{LinkBanner, LinkStatus};
 
+use crate::screens::messages::composing;
 use crate::screens::user_settings::about::updates_sentence;
 use crate::slots::SlotCx;
 use crate::strings::{t, tf};
@@ -199,6 +202,113 @@ fn update_banner(
     }
 }
 
+/// How long the lists may stay unconfirmed before the app says so: most starts have read them long before. The automation
+/// build says it at once, as its frames do not wait.
+#[cfg(any(test, not(feature = "automation")))]
+const UNCONFIRMED_AFTER: Duration = Duration::from_secs(10);
+#[cfg(all(feature = "automation", not(test)))]
+const UNCONFIRMED_AFTER: Duration = Duration::ZERO;
+
+/// How far a window is with saying that its lists are not confirmed.
+#[derive(Clone, Copy, PartialEq)]
+enum Said {
+    /// [`UNCONFIRMED_AFTER`] has not passed.
+    NotYet,
+    /// The next frame says it, and reads it out.
+    Due,
+    Yes,
+}
+
+/// The windows that show the lists of the last start, with the server that has not confirmed them.
+#[derive(Default)]
+struct Unconfirmed(HashMap<WindowId, (String, Said)>);
+
+impl Global for Unconfirmed {}
+
+/// The second line of the link banner. Each sentence stands only where it is true: with messages on the screen, where
+/// this account may write by what is known of it, and never in a direct message, which waits for no server's lists.
+fn second_line(ctx: &SlotCx, node: &str) -> String {
+    let mut words = tf("nav.link.unconfirmed", &[("node", node)]);
+    let state = &ctx.state;
+    let read = |c| {
+        let shown = state.timelines.get(&c).is_some_and(|t| !t.items.is_empty());
+        shown
+            && state.waits_for_the_lists(c)
+            && composing::blocked_in(state, c, ctx.clock.now()).is_none()
+    };
+    if ctx.channel.is_some_and(read) {
+        words.push(' ');
+        words.push_str(t("nav.link.unconfirmedRead"));
+    }
+    words
+}
+
+/// Follows how long `ctx` shows lists that `node` has not confirmed: the second line, once that has lasted
+/// [`UNCONFIRMED_AFTER`]. It is read out once, as it appears.
+fn unconfirmed_line(
+    ctx: &SlotCx,
+    node: Option<&str>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<String> {
+    let id = window.window_handle().window_id();
+    let open: HashSet<WindowId> = cx.windows().iter().map(|w| w.window_id()).collect();
+    let all = &mut cx.default_global::<Unconfirmed>().0;
+    all.retain(|w, _| *w == id || open.contains(w));
+    let Some(node) = node.filter(|_| ctx.state.lists_unconfirmed()) else {
+        all.remove(&id);
+        return None;
+    };
+    let known = all.get(&id).filter(|(of, _)| of == node).map(|(_, s)| *s);
+    let said = known.unwrap_or(if UNCONFIRMED_AFTER.is_zero() {
+        Said::Due
+    } else {
+        Said::NotYet
+    });
+    if known.is_none() {
+        all.insert(id, (node.to_owned(), said));
+    }
+    match said {
+        Said::NotYet if known.is_none() => {
+            let node = node.to_owned();
+            let timer = cx.background_executor().timer(UNCONFIRMED_AFTER);
+            window
+                .spawn(cx, async move |cx| {
+                    timer.await;
+                    let _ = cx.update(|window, cx| {
+                        let all = &mut cx.default_global::<Unconfirmed>().0;
+                        if let Some((of, said @ Said::NotYet)) = all.get_mut(&id)
+                            && *of == node
+                        {
+                            *said = Said::Due;
+                            window.refresh();
+                        }
+                    });
+                })
+                .detach();
+            None
+        }
+        Said::NotYet => None,
+        Said::Due => {
+            let words = second_line(ctx, node);
+            all.insert(id, (node.to_owned(), Said::Yes));
+            announce_once_polite(words.clone(), window, cx);
+            Some(words)
+        }
+        Said::Yes => Some(second_line(ctx, node)),
+    }
+}
+
+/// The server whose answer sending in `ctx`'s channel waits for, once the link banner says so ([`unconfirmed_line`]).
+pub fn sending_waits(ctx: &SlotCx, window: &Window, cx: &App) -> Option<String> {
+    if !ctx.state.waits_for_the_lists(ctx.channel?) {
+        return None;
+    }
+    let all = &cx.try_global::<Unconfirmed>()?.0;
+    let (node, said) = all.get(&window.window_handle().window_id())?;
+    (*said != Said::NotYet).then(|| node.clone())
+}
+
 /// What the banner slot shows for a state.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BannerPlan {
@@ -233,7 +343,7 @@ pub fn plan(state: &AppState) -> Option<BannerPlan> {
             instance: false,
         } => Some(BannerPlan::ClientTooOld),
         AccountPhase::Ready => {
-            let status = match state.connection.status {
+            let status = match state.link() {
                 ConnectionStatus::Online => return None,
                 ConnectionStatus::Offline => LinkStatus::Offline,
                 ConnectionStatus::Connecting => LinkStatus::Connecting,
@@ -256,6 +366,11 @@ pub fn banners(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Vec<AnyElemen
     let plan = plan(&ctx.state);
     let refused = plan.as_ref().is_some_and(BannerPlan::needs_update);
     let asked = note_refusal(window.window_handle().window_id(), refused, cx);
+    let node = match &plan {
+        Some(BannerPlan::Link { node, .. }) => Some(node.as_str()),
+        _ => None,
+    };
+    let second = unconfirmed_line(ctx, node, window, cx);
     let Some(plan) = plan else {
         return Vec::new();
     };
@@ -267,7 +382,8 @@ pub fn banners(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Vec<AnyElemen
                 status,
                 t("nav.link.offline"),
                 tf("nav.link.connecting", &[("node", &node)]),
-            ),
+            )
+            .second(second),
         )
         .into_any_element(),
         BannerPlan::UpdateRequired => tracked_box(
@@ -324,6 +440,25 @@ mod tests {
     fn online_shows_nothing() {
         let s = state(AccountPhase::Ready, ConnectionStatus::Online);
         assert_eq!(plan(&s), None);
+    }
+
+    /// The lists shown are the last start's and the instance does not answer for the current ones: not online.
+    #[test]
+    fn kept_lists_are_not_shown_as_online() {
+        let mut s = state(AccountPhase::Ready, ConnectionStatus::Online);
+        s.communities.push(dilla_client::state::Community {
+            id: dilla_client::state::CommunityId([1; 16]),
+            name: "Allotment".into(),
+            owner: dilla_client::state::UserId([2; 16]),
+            policy_version: 1,
+        });
+        let shown = |s: &AppState| match plan(s) {
+            Some(BannerPlan::Link { status, .. }) => Some(status),
+            _ => None,
+        };
+        assert_eq!(shown(&s), Some(LinkStatus::Connecting));
+        s.communities_loaded = true;
+        assert_eq!(shown(&s), None);
     }
 
     #[test]
@@ -586,6 +721,114 @@ mod tests {
     }
 
     const UPDATE: Option<&str> = Some("update.requiredAction");
+
+    /// The lists of the last start are called unconfirmed after ten seconds, not before, and read out once. What may be
+    /// read and that sending waits is said only of a server's channel whose messages are shown.
+    #[gpui::test]
+    fn lists_that_stay_unconfirmed_are_said_to_be(cx: &mut TestAppContext) {
+        use crate::screens::composer::own_post as post;
+        use dilla_client::state::dms::DmSummary;
+        use dilla_client::state::{ChannelGroupState, ChannelId, Community, CommunityId, UserId};
+        use dilla_desktop_ui::a11y::{announcement_seq, last_announcement};
+        let (shell, vcx) = window_in(AccountPhase::Ready, cx);
+        let channel = ChannelId([3; 16]);
+        let set = |vcx: &mut VisualTestContext, change: &dyn Fn(&mut AppState)| {
+            shell.update(vcx, |s, cx| {
+                change(Arc::make_mut(&mut s.0));
+                cx.notify();
+            });
+            vcx.run_until_parked();
+        };
+        let wait = |vcx: &mut VisualTestContext, secs| {
+            vcx.executor().advance_clock(Duration::from_secs(secs));
+            vcx.run_until_parked();
+        };
+        let waits = |vcx: &mut VisualTestContext, channel| {
+            let state = shell.read_with(vcx, |s, _| s.0.clone());
+            let ctx = SlotCx {
+                state,
+                channel,
+                ..SlotCx::default()
+            };
+            vcx.update(|window, cx| (sending_waits(&ctx, window, cx), second_line(&ctx, "home")))
+        };
+        set(vcx, &|s| {
+            s.connection.status = ConnectionStatus::Online;
+            s.diagnostics.instance_name = Some("home".into());
+            s.communities.push(Community {
+                id: CommunityId([1; 16]),
+                name: "Allotment".into(),
+                owner: UserId([2; 16]),
+                policy_version: 1,
+            });
+            s.channels.push(dilla_client::state::Channel {
+                id: channel,
+                community_id: CommunityId([1; 16]),
+                kind: 0,
+                mode: 0,
+                name: "general".into(),
+                topic: String::new(),
+                parent_id: None,
+                position: 0,
+                slowmode: 0,
+                text_group_id: None,
+                group: ChannelGroupState::Active,
+                private: false,
+            });
+        });
+        wait(vcx, 9);
+        assert_eq!(drawn(vcx).0, "");
+        assert_eq!(waits(vcx, Some(channel)).0, None);
+        wait(vcx, 2);
+        let line =
+            "Showing the last known servers and channels. home has not confirmed them.".to_owned();
+        assert_eq!(drawn(vcx).0, line);
+        let heard = |vcx: &mut VisualTestContext| {
+            vcx.update(|window, cx| (last_announcement(window, cx), announcement_seq(window, cx)))
+        };
+        let once = heard(vcx);
+        assert_eq!(once.0.as_deref(), Some(line.as_str()));
+        set(vcx, &|_| ());
+        assert_eq!(heard(vcx), once, "not again");
+        // The field of a server's channel. The sentence only with messages on the screen, and where one may write.
+        assert_eq!(waits(vcx, None).0, None);
+        assert_eq!(
+            waits(vcx, Some(channel)),
+            (Some("home".into()), line.clone())
+        );
+        let shown = |s: &mut AppState, items| {
+            let shown = dilla_client::state::Timeline {
+                channel_id: channel,
+                group: ChannelGroupState::Active,
+                items,
+                has_earlier: false,
+            };
+            s.timelines.insert(channel, shown);
+        };
+        set(vcx, &|s| shown(s, Vec::new()));
+        assert_eq!(waits(vcx, Some(channel)).1, line, "nothing to read");
+        set(vcx, &|s| shown(s, vec![post(s, 1)]));
+        let both = format!("{line} You can read; sending waits.");
+        assert_eq!(waits(vcx, Some(channel)).1, both);
+        set(vcx, &|s| s.channels[0].mode = 1);
+        assert_eq!(waits(vcx, Some(channel)).1, line, "only to read");
+        set(vcx, &|s| s.channels[0].mode = 0);
+        assert_eq!(waits(vcx, Some(channel)).1, both);
+        // A direct message is sent meanwhile.
+        set(vcx, &|s| {
+            s.dms.list = Some(vec![DmSummary {
+                id: channel,
+                kind: 0,
+                members: Vec::new(),
+                name: "Bo".into(),
+                group: ChannelGroupState::Active,
+            }]);
+        });
+        assert_eq!(waits(vcx, Some(channel)), (None, line));
+        set(vcx, &|s| s.communities_loaded = true);
+        assert_eq!(drawn(vcx).0, "");
+        assert_eq!(waits(vcx, Some(channel)).0, None);
+    }
 
     /// The app looked an hour ago and found nothing. That is no answer to a server that wants a newer version now.
     #[gpui::test]

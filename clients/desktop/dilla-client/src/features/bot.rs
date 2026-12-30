@@ -1921,9 +1921,9 @@ pub(crate) fn on_connection_of(
             let inner = weak.upgrade()?;
             let s = inner.snapshot();
             Some(
-                s.communities
+                s.listed_servers()
                     .iter()
-                    .map(|c| (c.id, s.members.contains_key(&c.id)))
+                    .map(|c| (c.id(), s.members.contains_key(&c.id())))
                     .collect::<Vec<_>>(),
             )
         };

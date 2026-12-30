@@ -61,13 +61,43 @@ fn pending_leaves_are_core_owned_and_bounded() {
     );
 }
 
+/// 241 people in 17 channels are 4,097 leaves: one more than was answered once, when nobody's list was read any more. Takes four
+/// minutes; `client_trust_pass.rs` tests the pages with few leaves.
 #[test]
-fn pending_leaf_group_ids_are_bounded_before_loading_group_state() {
-    let (_, _, alice, _) = alice_and_bob();
+#[ignore = "takes four minutes"]
+fn every_leaf_of_a_large_account_is_listed() {
+    let instance = Instance::generate();
+    let mut alice = ready_core(0xa1, "alice");
+    let mut others: Vec<RawPeer> = (1..=241)
+        .filter(|n| *n != 0xa1)
+        .map(|n| RawPeer::new(n, n))
+        .collect();
+    let mut founder = others.pop().unwrap();
+    let packages: Vec<Vec<u8>> = others.iter().map(RawPeer::key_package).collect();
+    let packages: Vec<&[u8]> = packages.iter().map(Vec::as_slice).collect();
+    for n in 1..=17 {
+        let mut relay = Relay::new([n; 16]);
+        founder.create_as(&mut relay, &instance, &text_binding([0x20 + n; 16]));
+        founder.add(&mut relay, &packages);
+        alice.join_external_in(&mut relay, Some(&COMMUNITY), &[0x20 + n; 16]);
+    }
+    let rows = pending(&alice.core.pending_leaves().expect("every leaf"));
+    assert_eq!(rows.len(), 4097);
+    let places: std::collections::BTreeSet<_> = rows.iter().map(|r| (r.0, r.1)).collect();
+    assert_eq!(places.len(), 4097);
+}
+
+/// Review of 219a63245, M3: one group that does not load, or more than 4,096 groups, ended the pass before the first person.
+/// The pass's pages go past them and say so; an ingest judges the leaves of the others. Who asks for all leaves gets
+/// no part.
+#[test]
+fn groups_that_do_not_load_keep_nobody_from_being_judged() {
+    let (_, relay, mut alice, bob) = alice_and_bob();
     {
         let db = alice.probe.lock().unwrap();
         for n in 0..4097u32 {
-            let mut group = [0x91u8; 16];
+            // Before and after GROUP.
+            let mut group = [if n % 2 == 0 { 0x01u8 } else { 0xf1 }; 16];
             group[12..].copy_from_slice(&n.to_be_bytes());
             db.execute(
                 "INSERT INTO app_groups(group_id,kind,target_id,state) VALUES(?1,0,?2,2)",
@@ -76,7 +106,17 @@ fn pending_leaf_group_ids_are_bounded_before_loading_group_state() {
             .unwrap();
         }
     }
-    assert_eq!(code(alice.core.pending_leaves()), "E_CORE_LIMIT");
+    assert_eq!(code(alice.core.pending_leaves()), "E_CORE_NOT_FOUND");
+    let page = alice.core.pending_leaves_page(None, 4096).expect("a page");
+    assert_eq!(page.skipped, Some("E_CORE_NOT_FOUND"));
+    let rows = pending(&page.leaves);
+    assert!(
+        rows.iter()
+            .any(|r| r.0 == GROUP && r.2 == bob.user && r.1 == relay.leaf_of(bob.device))
+    );
+    assert_eq!(contact_rows(&alice), 0, "only the own pin");
+    ingest_core_list(&mut alice, &relay, &bob);
+    assert_eq!(contact_rows(&alice), 1, "Bob's list is in");
 }
 
 #[test]

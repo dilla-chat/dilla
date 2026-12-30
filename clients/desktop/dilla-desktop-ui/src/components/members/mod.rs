@@ -34,6 +34,8 @@ pub enum GroupKind {
     Online,
     Offline,
     Bots,
+    /// Whose presence is not known: drawn without a heading.
+    Unknown,
 }
 
 /// One row (MemberList.tsx `MemberListMember`).
@@ -48,7 +50,8 @@ pub struct ListMember {
     pub status: SharedString,
     /// The top coloured role's 0xRRGGBB, when it has one.
     pub color: Option<u32>,
-    pub presence: Presence,
+    /// `None`: not known, and no dot is drawn.
+    pub presence: Option<Presence>,
     /// The member's profile picture, once decoded (a Bot has none).
     pub picture: Option<AvatarPicture>,
 }
@@ -598,6 +601,10 @@ impl RenderOnce for MemberList {
                             open_row: self.open_row.clone(),
                         },
                     ));
+                }
+                if g.kind == GroupKind::Unknown {
+                    body = body.child(div().mt(px(10.)).flex().flex_col().children(rows));
+                    continue;
                 }
                 body = body.child(
                     div()

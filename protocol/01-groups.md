@@ -330,12 +330,18 @@ they already hold that history, so nothing new leaks to them, and they never sho
 
 ## Cadence
 
-- **Update cadence (post-compromise security):** a device renews its leaf with the
-  UpdatePath of a commit it makes. No client sends an `Update` proposal, and the DS queues none.
-  It takes a commit that carries another member's `Update`, because a client cannot leave it out. In
-  `call` groups a device rotates its leaf at least every 60 minutes, by an empty commit; this is a client obligation the DS does not check. The web client rotates its call leaf
-  every 60 minutes after it joined, and again 60 minutes after each of its own commits. The DS never commits: it elects one
-  committer per round for its own proposals (02, invariant 7).
+- **Update cadence (post-compromise security):** a device renews its leaf with the UpdatePath of a
+  commit it makes. No client sends an `Update` proposal, and the DS queues none. It takes a commit
+  that carries another member's `Update`, because a client cannot leave it out. A device's leaf in a
+  `text` group gets a new key when the device itself commits, or rejoins by external commit; until
+  then it keeps the key it joined with. A commit that proposes only Adds needs no path: the
+  committer includes one while its leaf is still the one from its KeyPackage, or from creating the
+  group. A device that does not know whether its commit was accepted keeps it staged until it has
+  read the log to the end: a commit with a path can be applied by its own sender only from there.
+  In `call` groups a device rotates its leaf at least every 60 minutes, by an empty commit; this is
+  a client obligation the DS does not check. The web client rotates its call leaf every 60 minutes
+  after it joined, and again 60 minutes after each of its own commits. The DS never commits: it
+  elects one committer per round for its own proposals (02, invariant 7).
 - **Inactivity:** a device that has not connected for **90 days** is removed from every group by a
   DS `Remove` proposal (founder decision 2026-09-23). It rejoins by external commit; a device of
   the Bot, in a `text` group, comes back by an Add instead (`10` § Bot channels).

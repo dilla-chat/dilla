@@ -231,13 +231,6 @@ pub(super) fn target_of(
     }
 }
 
-pub(super) fn excerpt(body: &str) -> String {
-    body.chars()
-        .take(120)
-        .map(|ch| if ch == '\n' || ch == '\r' { ' ' } else { ch })
-        .collect()
-}
-
 pub(super) enum FoldScope {
     Full,
     Edit,

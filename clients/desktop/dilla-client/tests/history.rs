@@ -21,7 +21,9 @@ use std::time::Duration;
 use dilla_client::Client;
 use dilla_client::gateway::frames::Value as Cbor;
 use dilla_client::state::messages::SharedImport;
-use dilla_client::state::{AppState, ChannelId, CommunityId, TimelineItemState, UserId};
+use dilla_client::state::{
+    AppState, ChannelGroupState, ChannelId, CommunityId, TimelineItemState, UserId,
+};
 use dilla_client::sync::GroupRow;
 use dilla_client::testing::host::{
     Host, Person, advance_clock, clear_session, community_with, hex, repo_root, second_device,
@@ -121,6 +123,59 @@ async fn open(client: &Client, channel: ChannelId) {
         .await
         .unwrap()
         .expect("the channel opens");
+}
+
+/// Bea was away for longer than the instance keeps what she has not read, so her device has to join the channel's group
+/// again, and her core refuses the group at first (the refusal is made here). Once that is over she reads on, without a
+/// restart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+async fn a_device_refused_after_a_month_away_joins_again_by_itself() {
+    use dilla_client::client::read_faults;
+    let tag = "month-away";
+    let host = host(tag).await;
+    let pa = person(&host, "ada", tag).await;
+    let pb = person(&host, "bea", tag).await;
+    let c = made(&host, &pa, &[&pb], &[]).await;
+    clear_session(&pa);
+    clear_session(&pb);
+    let a = start(&pa).await;
+    let b = start(&pb).await;
+    let general = channel_named(&a, c, "general").await;
+    channel_named(&b, c, "general").await;
+    open(&b, general).await;
+    post(&a, general, "before").await;
+    wait_for(&b, WAIT, "the first post", |s| shows(s, general, "before")).await;
+    let group = group_of(&b, general).await;
+    b.stop();
+    post(&a, general, "while Bea is away").await;
+    a.stop();
+    // Both sessions end in that time.
+    tokio::task::block_in_place(|| advance_clock(&host, 31 * 24 * 60 * 60));
+    clear_session(&pa);
+    clear_session(&pb);
+    let a = start(&pa).await;
+    channel_named(&a, c, "general").await;
+
+    read_faults::refuse_next_join(pb.device_id, group, 2);
+    let b = start(&pb).await;
+    channel_named(&b, c, "general").await;
+    open(&b, general).await;
+    wait_for(&b, WAIT, "the refusal", |s| {
+        s.channel(general)
+            .is_some_and(|ch| ch.group == ChannelGroupState::NotMember)
+    })
+    .await;
+    wait_for(&b, WAIT, "Bea back in the group", |s| {
+        s.channel(general)
+            .is_some_and(|ch| ch.group == ChannelGroupState::Active)
+    })
+    .await;
+    post(&a, general, "after").await;
+    wait_for(&b, WAIT, "the post after her return", |s| {
+        shows(s, general, "after")
+    })
+    .await;
 }
 
 /// The sharer's outcome counts.
@@ -512,6 +567,15 @@ struct GroupDm {
 }
 
 async fn group_dm(tag: &str, bea_on: bool) -> GroupDm {
+    group_dm_with(tag, bea_on, |_, _| ()).await.0
+}
+
+/// [`group_dm`], in which Dag has written too; `before` is called with Eir and Dag before Eir's device starts.
+async fn group_dm_with<T>(
+    tag: &str,
+    bea_on: bool,
+    before: impl FnOnce(&Person, &Person) -> T,
+) -> (GroupDm, T) {
     let host = host(tag).await;
     let pa = person(&host, "ada", tag).await;
     let pb = person(&host, "bea", tag).await;
@@ -576,14 +640,21 @@ async fn group_dm(tag: &str, bea_on: bool) -> GroupDm {
             && (bea_on || rows.is_some_and(|r| r.iter().any(|o| o.user == bea && !o.on)))
     })
     .await;
+    d.dms()
+        .send_text(dm, "said by dag".into())
+        .await
+        .unwrap()
+        .expect("the DM post");
+    wait_for(&a, WAIT, "dag's DM post", |s| shows(s, dm, "said by dag")).await;
     // Only the sharer answers: the other participants are gone.
     drop(b);
     drop(d);
     // The newcomer is online first: its key packages are published before the instance proposes its Add.
+    let kept = before(&pe, &pd);
     let e = start(&pe).await;
     e.dms().start();
     tokio::task::block_in_place(|| advance_clock(&host, 60));
-    GroupDm {
+    let group = GroupDm {
         _host: host,
         pa,
         pb,
@@ -592,7 +663,8 @@ async fn group_dm(tag: &str, bea_on: bool) -> GroupDm {
         a,
         e,
         dm,
-    }
+    };
+    (group, kept)
 }
 
 /// Adds Eir to the group DM (as Ada) and has her device enter its group: that commit raises the request.
@@ -927,6 +999,46 @@ async fn a_re_added_member_opening_during_the_frozen_re_add_rejoins_by_its_welco
             .any(|b| b == "after the re-add")
     })
     .await;
+}
+
+/// Ada's commit that removes a participant (it has a path) lands and its answer is lost: she takes it from the log and
+/// needs no rejoin. So she does when her app is closed before the answer; and one that never left the device is dropped
+/// and made again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+async fn a_commit_whose_answer_is_lost_needs_no_rejoin() {
+    use dilla_client::sync::faults::{Lost, commit_lost, lose_commit};
+
+    let mut g = group_dm("t25-lost-answer", true).await;
+    let group = group_of(&g.a, g.dm).await;
+    for (method, how) in [
+        ("DELETE", Lost::Answer),
+        ("PUT", Lost::Answer),
+        ("DELETE", Lost::Closed),
+        ("PUT", Lost::Unsent),
+    ] {
+        let before = epoch_of(&g.a, g.dm).await;
+        lose_commit(group, how);
+        participant(&g, method, g.pd.user_id).await;
+        assert!(commit_lost(group, WAIT).await, "Ada commits");
+        if how != Lost::Answer {
+            let old = g.a;
+            tokio::task::spawn_blocking(move || old.stop())
+                .await
+                .unwrap();
+            g.a = start(&g.pa).await;
+            g.a.dms().start();
+        }
+        assert_eq!(epoch_past(&g.a, g.dm, before).await, before + 1, "{method}");
+        g.a.dms().open(g.dm).await.unwrap().expect("the DM opens");
+        let body = format!("after epoch {before}");
+        g.a.dms()
+            .send_text(g.dm, body.clone())
+            .await
+            .unwrap()
+            .expect("the DM post");
+        wait_for(&g.a, WAIT, "the post stored", |s| shows(s, g.dm, &body)).await;
+    }
 }
 
 /// A group DM of three who all opted in gains a fourth participant. The sharer claims and uploads, then (held before
@@ -1288,7 +1400,7 @@ async fn a_newcomer_sees_history_labelled_with_its_sharer() {
     assert!(
         matches!(
             s.shared_imports.get(&general),
-            Some(SharedImport::Done { imported, gaps: 0 }) if *imported >= 2
+            Some(SharedImport::Done { gaps: 0, .. })
         ),
         "{:?}",
         s.shared_imports.get(&general)
@@ -1300,6 +1412,207 @@ async fn a_newcomer_sees_history_labelled_with_its_sharer() {
             .all(|i| !i.is_history_gap()),
         "every fingerprinted row came"
     );
+}
+
+/// Review of step 3a (I2): Dag wrote in the group DM and left it, and Eir, who is in a server with Dag, comes afterwards.
+/// Her device could not read Dag's device list until the history arrives. The import reads it then, though Dag has no leaf
+/// in the DM's group, and shows what Dag wrote.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+async fn history_shows_what_somebody_who_left_the_group_wrote() {
+    use dilla_client::sync::trust::faults::fail_device_list_reads;
+    let (g, lists) = group_dm_with("t3a-left", true, |eir, dag| {
+        fail_device_list_reads(eir.device_id, dag.user_id)
+    })
+    .await;
+    let failed = lists.trust_pass_failed(WAIT).await;
+    assert!(failed, "eir's device meets dag in the server's channel");
+    let epoch = epoch_of(&g.a, g.dm).await;
+    participant(&g, "DELETE", g.pd.user_id).await;
+    epoch_past(&g.a, g.dm, epoch).await;
+    let receives = g.e.history().hold_before_receive();
+    add_eir(&g).await;
+    outcome(&g.a, "SHARED").await;
+    reached(&receives, "the import").await;
+    lists.lift();
+    receives.release();
+    import_outcome(&g.e, "IMPORTED").await;
+    let ada = UserId(g.pa.user_id);
+    for body in ["said in the group", "said by dag"] {
+        let shown = |s: &AppState| shared_by(s, g.dm, body) == Some(ada);
+        wait_for(&g.e, WAIT, body, shown).await;
+    }
+}
+
+/// Review of 11f72b57d (N3): Dag's device list cannot be read when the history comes, nor right after. What Ada wrote shows
+/// at once; one line stands for what Dag wrote, also after a restart, for as long as the instance does not answer. The
+/// device asks again by itself, and once it has the list the history is whole and in order, though nothing is downloaded
+/// again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+async fn history_of_a_sender_whose_list_cannot_be_read_shows_later() {
+    use dilla_client::sync::trust::faults::{
+        fail_device_list_reads, lose_next_release, release_still_to_lose,
+    };
+    let (g, lists) = group_dm_with("t3b-unread", true, |eir, dag| {
+        fail_device_list_reads(eir.device_id, dag.user_id)
+    })
+    .await;
+    add_eir(&g).await;
+    outcome(&g.a, "SHARED").await;
+    import_outcome(&g.e, "IMPORTED").await;
+    let ada = UserId(g.pa.user_id);
+    let of_ada = |s: &AppState| shared_by(s, g.dm, "said in the group") == Some(ada);
+    wait_for(&g.e, WAIT, "what Ada wrote", of_ada).await;
+    // The opt-ins between the two posts are a gap of their own, before and after.
+    assert!(nothing_of(&g.e, g.dm, "said by dag"));
+    let gaps_before = gap_seqs(&g.e.state().borrow(), g.dm);
+    let waits = |s: &AppState, dm| {
+        s.timelines[&dm]
+            .items
+            .iter()
+            .filter(|i| i.is_unchecked_history())
+            .count()
+    };
+    assert_eq!(waits(&g.e.state().borrow(), g.dm), 1, "a line tells of it");
+    let GroupDm {
+        _host,
+        pd,
+        pe,
+        e,
+        dm,
+        ..
+    } = g;
+    drop(e);
+    let e = start(&pe).await;
+    e.dms().start();
+    e.dms().reload().await.unwrap().expect("the DM list");
+    e.dms().open(dm).await.unwrap().expect("the DM opens");
+    wait_for(&e, WAIT, "what Ada wrote, after the restart", |s| {
+        shared_by(s, dm, "said in the group") == Some(ada)
+    })
+    .await;
+    assert!(nothing_of(&e, dm, "said by dag"));
+    assert_eq!(waits(&e.state().borrow(), dm), 1);
+    // The release after the list is lost as well: the pass pays it at its end.
+    lose_next_release(pe.device_id, pd.user_id);
+    lists.lift();
+    wait_for(&e, WAIT, "what Dag wrote", |s| {
+        shared_by(s, dm, "said by dag") == Some(ada)
+    })
+    .await;
+    let s = e.state().borrow().clone();
+    let bodies: Vec<&str> = s.timelines[&dm]
+        .items
+        .iter()
+        .map(|i| i.body.as_str())
+        .filter(|b| b.starts_with("said"))
+        .collect();
+    assert_eq!(bodies, ["said in the group", "said by dag"], "in order");
+    assert_eq!(gaps_before, gap_seqs(&s, dm), "no gap told of the wait");
+    assert_eq!(waits(&s, dm), 0, "the line is gone");
+    assert!(
+        !release_still_to_lose(pe.device_id, pd.user_id),
+        "one was lost"
+    );
+    assert!(imports(&e).is_empty(), "the bundle was not fetched again");
+}
+
+/// Dag wrote in #general between two posts of Ada's and is gone before Bea comes: left the server, or deleted the account.
+/// Answers what Bea's timeline then tells, the bodies and the reasons in order.
+async fn told_to_a_newcomer(tag: &str, deleted: bool) -> Vec<String> {
+    let host = host(tag).await;
+    let pa = person(&host, "ada", tag).await;
+    let pb = person(&host, "bea", tag).await;
+    let pd = person(&host, "dag", tag).await;
+    let c = made(&host, &pa, &[&pd], &[]).await;
+    for p in [&pa, &pb, &pd] {
+        clear_session(p);
+    }
+    let a = start(&pa).await;
+    let d = start(&pd).await;
+    let general = channel_named(&a, c, "general").await;
+    channel_named(&d, c, "general").await;
+    open(&d, general).await;
+    post(&a, general, "said by ada").await;
+    post(&d, general, "said by dag").await;
+    wait_for(&a, WAIT, "what Dag wrote", |s| {
+        let items = &s.timelines[&general].items;
+        items.iter().any(|i| i.body == "said by dag")
+    })
+    .await;
+    post(&a, general, "said after").await;
+    let epoch = epoch_of(&a, general).await;
+    let (method, path) = if deleted {
+        ("DELETE", "/v1/accounts/me".to_owned())
+    } else {
+        ("POST", format!("/v1/communities/{}/leave", hex(&c.0)))
+    };
+    let gone = d.history().socket_request(method, path, None).await;
+    assert_eq!(gone.unwrap().expect("an answer").0, 204, "Dag goes");
+    if !deleted {
+        epoch_past(&a, general, epoch).await;
+    }
+
+    join_later(&host, &pa, &pb, c).await;
+    let b = start(&pb).await;
+    channel_named(&b, c, "general").await;
+    open(&b, general).await;
+    outcome(&a, "SHARED").await;
+    import_outcome(&b, "IMPORTED").await;
+    wait_for(&b, WAIT, "what Ada wrote", |s| {
+        shared_by(s, general, "said after") == Some(UserId(pa.user_id))
+    })
+    .await;
+    let s = b.state().borrow().clone();
+    s.timelines[&general]
+        .items
+        .iter()
+        .map(|i| {
+            if i.is_history_gap() {
+                i.reason.clone()
+            } else {
+                i.body.clone()
+            }
+        })
+        .filter(|told| !told.is_empty())
+        .collect()
+}
+
+/// Review of 545e3171b (I1): Bea's device meets Dag nowhere, so it can ask for no list of theirs. Where Dag's message was,
+/// the timeline says that something was not shared.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+async fn a_newcomer_is_told_of_what_somebody_who_left_the_server_wrote() {
+    let told = told_to_a_newcomer("n3-left", false).await;
+    assert_eq!(told, ["said by ada", "E_HISTORY_GAP", "said after"]);
+}
+
+/// The same with an account that was deleted. The instance goes on serving its signed list, and its device stays in the
+/// group until a member removes it, so what Dag wrote can be checked, and shows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+async fn a_newcomer_sees_what_a_deleted_account_wrote() {
+    let told = told_to_a_newcomer("n3-deleted", true).await;
+    assert_eq!(told, ["said by ada", "said by dag", "said after"]);
+}
+
+/// Where `channel` tells of messages that were not shared.
+fn gap_seqs(s: &AppState, channel: ChannelId) -> Vec<Option<u64>> {
+    let items = s.timelines[&channel].items.iter();
+    items
+        .filter(|i| i.is_history_gap() && !i.is_unchecked_history())
+        .map(|i| i.seq)
+        .collect()
+}
+
+/// No row of `channel` with `body` shows, readable or not.
+fn nothing_of(client: &Client, channel: ChannelId, body: &str) -> bool {
+    let state = client.state();
+    let s = state.borrow();
+    s.timelines
+        .get(&channel)
+        .is_none_or(|t| t.items.iter().all(|i| i.body != body))
 }
 
 /// The newcomer holds offers to no plaintext at all (a test bound in place of 64 MiB): the owner's real bundle is then

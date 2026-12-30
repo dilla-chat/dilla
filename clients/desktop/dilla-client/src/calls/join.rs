@@ -118,6 +118,13 @@ pub struct JoinRefused {
     pub reported: Option<UserId>,
 }
 
+impl JoinRefused {
+    /// Nothing was asked of the instance, and nothing joined.
+    pub(crate) fn before_it_began(code: &str) -> Self {
+        refused(code, None)
+    }
+}
+
 /// The changed contact a core refusal names: `E_UMK_CHANGED` with exactly 32 lower-case hex digits as its detail
 /// (core-port.ts `CHANGED_USER`).
 pub fn reported_user(e: &CoreRefusal) -> Option<UserId> {

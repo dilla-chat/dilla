@@ -13,6 +13,7 @@ pub mod features;
 pub mod gateway;
 pub mod http;
 pub mod instances;
+mod kept;
 pub mod keychain;
 pub mod prefs;
 mod read_order;

@@ -199,6 +199,15 @@ fn refusal(e: &SignInError, command: Command, instance: &str) -> Refusal {
             BannerTone::Warn,
             t("onboarding.error.rateLimitedNoWait").to_owned(),
         ),
+        SignInError::KeyKept(after) => {
+            let kept = t("boot.error.keychain");
+            let after = after.as_ref().map(|e| refusal(e, command, instance).banner);
+            let text = match after.flatten() {
+                Some((_, why)) => format!("{why} {kept}"),
+                None => kept.to_owned(),
+            };
+            banner(BannerTone::Danger, text)
+        }
         SignInError::Network(_) => banner(BannerTone::Danger, t("signin.error.network").to_owned()),
         SignInError::Browser(b) => banner(
             BannerTone::Danger,
@@ -1629,6 +1638,8 @@ mod tests {
             SignInError::TooMany(Some(1500)),
             SignInError::Network(own()),
             SignInError::Store(own()),
+            SignInError::KeyKept(None),
+            SignInError::KeyKept(Some(Box::new(SignInError::Evicted))),
             SignInError::Other(own()),
         ];
         for e in &all {

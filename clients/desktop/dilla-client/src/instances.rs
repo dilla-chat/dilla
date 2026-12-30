@@ -36,7 +36,67 @@ pub const DATA_DIR_ENV: &str = "DILLA_DATA_DIR";
 /// names every keychain entry, so two roots never share a key), the stores, the single-instance lock and the handover
 /// socket.
 pub fn default_root() -> Result<PathBuf, StoreError> {
-    root_from(std::env::var_os(DATA_DIR_ENV), dirs::data_dir())
+    root_from(std::env::var_os(DATA_DIR_ENV), dirs::data_dir()).map(real_root)
+}
+
+/// The folder that `root` leads to, made with its missing parents. The store refuses every link on the way to its file
+/// ([`crate::store`]), and the root may well be behind one: `/home` is a link to `/var/home` on some systems, and a person
+/// may have moved the folder to another disk. A folder that cannot be made or resolved stays as it is; whoever uses it
+/// says what is wrong.
+///
+/// Not on Windows: SQLite looks for links only on Unix, and a resolved path has a form of its own there (`\\?\`).
+pub fn real_root(root: PathBuf) -> PathBuf {
+    #[cfg(unix)]
+    if create_private_dir_all(&root).is_ok()
+        && let Ok(real) = root.canonicalize()
+    {
+        return real;
+    }
+    root
+}
+
+/// A data root that is, or is behind, a link to a folder that is not there: on a drive that is not connected, say.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MissingFolder {
+    /// The folder the root leads to.
+    pub folder: PathBuf,
+    /// Whether the root itself is that link, so that [`start_fresh`] can make a new folder in its place.
+    pub replaceable: bool,
+}
+
+/// [`MissingFolder`] of `root`; `None` when its folder is there, or was never made (a first start has no link).
+pub fn missing_folder(root: &Path) -> Option<MissingFolder> {
+    let above: Vec<&Path> = root.ancestors().collect();
+    let link = above.into_iter().rev().find(|p| {
+        p.is_symlink()
+            && p.metadata()
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    })?;
+    let target = link.parent()?.join(fs::read_link(link).ok()?);
+    // The link may lead to another one that leads nowhere.
+    let mut folder = missing_folder(&target).map_or(target, |further| further.folder);
+    folder.extend(root.strip_prefix(link).ok()?);
+    Some(MissingFolder {
+        folder,
+        replaceable: link == root,
+    })
+}
+
+/// Makes way for a new, empty data folder at `root`, a link that leads nowhere: the link is kept beside it as
+/// `<name> (link)`, and what it leads to is not touched. Nothing happens when the folder is there again.
+pub fn start_fresh(root: &Path) -> std::io::Result<()> {
+    if !missing_folder(root).is_some_and(|m| m.replaceable) {
+        return Ok(());
+    }
+    let name = root.file_name().unwrap_or_default().to_string_lossy();
+    let free = (1..)
+        .map(|n| match n {
+            1 => root.with_file_name(format!("{name} (link)")),
+            n => root.with_file_name(format!("{name} (link {n})")),
+        })
+        .find(|p| p.symlink_metadata().is_err())
+        .expect("a free name");
+    fs::rename(root, free)
 }
 
 /// [`default_root`] from the override's value and the OS data dir: an absolute, non-empty override is the root as it
@@ -200,7 +260,7 @@ impl Instances {
         kc: &dyn Keychain,
     ) -> Result<Option<InstanceConfig>, InstanceError> {
         let _open = self.hold(id)?;
-        if self.erase_key(id, expected, kc, false)?.is_none() {
+        if self.erase_key(id, expected, Some(kc), false)?.is_none() {
             return Ok(None);
         }
         self.remove_verified(id, expected, false)
@@ -208,14 +268,15 @@ impl Instances {
 
     /// The first half of a removal: checks that `id` is still listed for `expected`, then deletes its database key from
     /// the keychain (a crypto-erase, [`delete_instance_key`]). Nothing else is touched, so a keychain that refuses
-    /// leaves the instance whole. The list lock is not held while the keychain answers. With `hold` the instance is
+    /// leaves the instance whole. `kc` is `None` when the person gives the key up (a keychain that is gone for good): then
+    /// only the check is done, and the key stays. The list lock is not held while the keychain answers. With `hold` the instance is
     /// held meanwhile (refused with [`InstanceError::InUse`] when a window has it); pass `false` when the caller
     /// already holds it. `Ok(None)`: it is no longer listed.
     pub fn erase_key(
         &mut self,
         id: InstanceId,
         expected: &url::Url,
-        kc: &dyn Keychain,
+        kc: Option<&dyn Keychain>,
         hold: bool,
     ) -> Result<Option<InstanceConfig>, InstanceError> {
         let _open = if hold { Some(self.hold(id)?) } else { None };
@@ -228,7 +289,9 @@ impl Instances {
                 Some(c) => c.clone(),
             }
         };
-        delete_instance_key(kc, &cfg)?;
+        if let Some(kc) = kc {
+            delete_instance_key(kc, &cfg)?;
+        }
         Ok(Some(cfg))
     }
 
@@ -390,8 +453,9 @@ impl InstanceGuard {
 ///
 /// The one place the manager reaches the keychain account of a key it removes.
 pub fn delete_instance_key(kc: &dyn Keychain, cfg: &InstanceConfig) -> Result<(), InstanceError> {
-    // The account that holds the key now: its generation suffix read as an open reads it (Task 2).
-    let account = crate::store::store_keychain_account(cfg)?;
+    // The account that holds the key now: its generation suffix read as an open reads it (Task 2). A key that cannot be
+    // named stays, as one that the keychain keeps.
+    let account = crate::store::store_keychain_account(cfg).map_err(|_| InstanceError::Keychain)?;
     kc.delete(&account).map_err(|_| InstanceError::Keychain)
 }
 

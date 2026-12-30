@@ -336,10 +336,12 @@ pub struct Copy {
     pub on_copy: Press,
 }
 
-/// The splash: the brand, the status and detail, and the actions there are. It fills its parent.
+/// The splash: the brand, the status and detail, what the last try of its action ended with (`note`), and the actions
+/// there are. It fills its parent.
 pub fn splash(
     boot: &Boot,
     on_action: Option<Press>,
+    note: Option<String>,
     copy: Option<Copy>,
     on_secondary: Option<Press>,
     cx: &App,
@@ -365,7 +367,7 @@ pub fn splash(
                     color::FG,
                 )),
         )
-        .children(boot.detail().map(|detail| {
+        .children([boot.detail(), note].into_iter().flatten().map(|detail| {
             // `max-width: 46ch` at the detail's size, centred.
             let width = DETAIL_COLUMNS * f32::from(text::SM) * MONO_ADVANCE;
             div().flex().flex_col().items_center().children(
@@ -428,7 +430,7 @@ pub fn splash(
 
 /// "Starting dilla".
 pub fn loading(cx: &App) -> AnyElement {
-    splash(&Boot::Loading, None, None, None, cx)
+    splash(&Boot::Loading, None, None, None, None, cx)
 }
 
 /// What the failure splash's buttons do: the action (Try again, or open the reset's confirmation), the secondary (back
@@ -440,6 +442,8 @@ pub struct FailureActions {
     pub on_confirming: Toggle,
     /// The confirmed Forget or Reset.
     pub on_reset: Press,
+    /// Why a Forget or a Reset did not go through.
+    pub note: Option<String>,
     /// Copies the drafts a Forget would delete, if there are any.
     pub copy: Option<Copy>,
 }
@@ -461,17 +465,18 @@ pub fn fatal(
         on_sign_in,
         on_confirming,
         on_reset,
+        note,
         copy,
     } = actions;
     let Some((title, body, confirm)) = boot.confirm_keys() else {
-        return splash(&boot, Some(on_retry), copy, Some(on_sign_in), cx);
+        return splash(&boot, Some(on_retry), note, copy, Some(on_sign_in), cx);
     };
     let open = on_confirming.clone();
     let ask: Press = Rc::new(move |window, cx| open(true, window, cx));
     // A restored server may know this device again: trying comes first, the wipe second.
     let page = match boot {
-        Boot::HostRestored { .. } => splash(&boot, Some(on_retry), copy, Some(ask), cx),
-        _ => splash(&boot, Some(ask), copy, None, cx),
+        Boot::HostRestored { .. } => splash(&boot, Some(on_retry), note, copy, Some(ask), cx),
+        _ => splash(&boot, Some(ask), note, copy, None, cx),
     };
     let close = on_confirming;
     let dialog = Dialog::new("boot-confirm", t(title), t("dialog.close"))
@@ -506,7 +511,7 @@ pub fn fatal(
 
 /// "Clearing this browser's data", while a Forget or a Reset wipes the instance's data.
 pub fn resetting(cx: &App) -> AnyElement {
-    splash(&Boot::Resetting, None, None, None, cx)
+    splash(&Boot::Resetting, None, None, None, None, cx)
 }
 
 /// The wordmark, page size: the 20px tile, DILLA and the caret (`BrandMark`, `size="page"`).

@@ -1,5 +1,7 @@
 //! The client's own decisions: how a refused session is renewed, where `start` may be called, and a poisoned core.
 
+use crate::features::members::PresenceRead;
+use crate::state::members::Presence;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -34,20 +36,33 @@ fn a_structure_read_that_could_not_read_privacy_keeps_the_lock() {
     let before = vec![was, also];
     let mut loaded = Loaded {
         communities: Vec::new(),
-        channels: vec![channel(10, a), channel(11, a), channel(20, b)],
+        channels: vec![
+            channel(10, a),
+            channel(11, a),
+            channel(20, b),
+            channel(21, b),
+        ],
         members: HashMap::new(),
         // Community `a` was read: only 11 is private now. Community `b`'s read failed.
         private: HashMap::from([(a, HashSet::from([ChannelId([11; 16])]))]),
         unread: HashSet::new(),
         due: None,
     };
-    carry_private(&before, &mut loaded);
+    let mut before = AppState {
+        channels: before,
+        ..AppState::default()
+    };
+    let unread = carry_private(&before, &mut loaded);
     let flags: Vec<bool> = loaded.channels.iter().map(|c| c.private).collect();
     assert_eq!(
         flags,
-        vec![false, true, true],
+        vec![false, true, true, false],
         "a read replaces the flag; a failed read keeps it"
     );
+    assert_eq!(unread, HashSet::from([ChannelId([21; 16])]), "never seen");
+    before.channels = loaded.channels.clone();
+    before.private_unread = unread.clone();
+    assert_eq!(carry_private(&before, &mut loaded), unread, "still not");
 }
 
 #[test]
@@ -399,7 +414,9 @@ fn publisher_on_canned(refuse: bool) -> (Publisher, Arc<Api>) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_structure_read_marks_the_channel_everyone_may_not_view_private() {
     let (mut p, api) = publisher_on_canned(false);
-    let loaded = load_structure(&api, None).await.expect("the structure");
+    let loaded = load_structure(&api, None, &Early::default())
+        .await
+        .expect("the structure");
     p.on_loaded(loaded).await;
     let flags = |name: &str| {
         p.state
@@ -443,7 +460,9 @@ async fn a_refused_privacy_read_keeps_the_old_flag() {
         before(VAULT, "vault", true),
         before(GENERAL, "general", false),
     ];
-    let loaded = load_structure(&api, None).await.expect("the structure");
+    let loaded = load_structure(&api, None, &Early::default())
+        .await
+        .expect("the structure");
     assert!(
         loaded.private.is_empty(),
         "the refused reads leave the community out"
@@ -465,7 +484,7 @@ async fn a_refused_privacy_read_keeps_the_old_flag() {
 async fn read_once(p: &mut Publisher) -> bool {
     let seq = p.structure.start();
     let due = p.privacy_due.replace(HashSet::new());
-    let loaded = load_structure(&p.api, due.as_ref())
+    let loaded = load_structure(&p.api, due.as_ref(), &Early::default())
         .await
         .expect("the structure");
     p.on_structure_read(seq, loaded).await
@@ -588,11 +607,15 @@ async fn a_whole_read_beside_an_owed_community_does_not_start_the_partial_count_
         p.note_structure(Some(CommunityId(COMMUNITY)));
         let first = p.structure.start();
         let due = p.privacy_due.replace(HashSet::new());
-        let partial = load_structure(&p.api, due.as_ref()).await.unwrap();
+        let partial = load_structure(&p.api, due.as_ref(), &Early::default())
+            .await
+            .unwrap();
         p.note_structure(Some(CommunityId(OTHER)));
         let second = p.structure.start();
         let due = p.privacy_due.replace(HashSet::new());
-        let whole = load_structure(&p.api, due.as_ref()).await.unwrap();
+        let whole = load_structure(&p.api, due.as_ref(), &Early::default())
+            .await
+            .unwrap();
         assert!(!p.on_structure_read(first, partial).await);
         assert!(!p.on_structure_read(second, whole).await);
         assert_eq!(p.privacy_due, Some(HashSet::from([CommunityId(COMMUNITY)])));
@@ -749,7 +772,7 @@ async fn a_structure_read_fetches_privacy_only_for_the_communities_named() {
         let api = api.clone();
         let due = due.cloned();
         async move {
-            load_structure(&api, due.as_ref())
+            load_structure(&api, due.as_ref(), &Early::default())
                 .await
                 .expect("the structure")
                 .private
@@ -1116,7 +1139,10 @@ fn publisher_at(
         held: None,
         settling: None,
         pages: HashMap::new(),
+        read_all: false,
+        outranked: false,
         not_member: HashSet::new(),
+        waiting: HashSet::new(),
         first_list_resyncs: HashMap::new(),
         late_rejoined: HashSet::new(),
         privacy_due: None,
@@ -1128,8 +1154,11 @@ fn publisher_at(
         upkeep,
         inner: Arc::default(),
         removals_due: false,
+        read_since: HashMap::new(),
         structure: ReadOrder::default(),
         structure_retry: StructureRetry::default(),
+        kept: None,
+        kept_writes: 0,
         removals: Arc::new(Mutex::new(RemovalGate::with_owed(engine.removals_owed()))),
         taps: Taps::default(),
     };
@@ -2873,19 +2902,29 @@ fn refused(g: [u8; 16]) -> HashMap<[u8; 16], FeedFailure> {
     )])
 }
 
+/// A gate over feeds that count as read since the last ready: what else holds a group is what the test is about.
+fn gate_after_the_reads() -> RemovalGate {
+    let gate = RemovalGate::default();
+    gate.owed.read_all_for_test();
+    gate
+}
+
 /// Review fix (round 1): a ready's removal read carries its generation, so an older ready's answer cannot clear a newer
 /// one's gate; groups whose read failed stay unreadable and are retried with the key-package backoff until cleared.
 #[test]
 fn removal_gate_tokens_and_unread_groups() {
     let (g1, g2) = ([1u8; 16], [2u8; 16]);
-    let mut gate = RemovalGate::default();
+    let mut gate = gate_after_the_reads();
     let (one, at_one) = gate.start();
     let (two, at_two) = gate.start();
     assert!(
         !gate.read(one, (at_one, HashMap::new())),
         "an older ready's answer"
     );
-    assert!(!gate.readable(&g1), "the newer ready's read is still out");
+    assert!(
+        gate.pending.is_some(),
+        "the newer ready's read is still out"
+    );
     assert!(gate.read(two, (at_two, transient(&[g2]))));
     assert!(gate.readable(&g1));
     assert!(!gate.readable(&g2), "its read failed");
@@ -2907,7 +2946,7 @@ fn removal_gate_tokens_and_unread_groups() {
 #[tokio::test(start_paused = true)]
 async fn a_refused_feed_is_terminal_and_never_retried() {
     let (g1, g2) = ([1u8; 16], [2u8; 16]);
-    let mut gate = RemovalGate::default();
+    let mut gate = gate_after_the_reads();
     let (generation, at) = gate.start();
     let mut answers = refused(g1);
     answers.extend(transient(&[g2]));
@@ -2941,7 +2980,7 @@ async fn a_refused_feed_is_terminal_and_never_retried() {
 #[test]
 fn a_clearing_after_a_read_started_wins_over_its_answer() {
     let g = [3u8; 16];
-    let mut gate = RemovalGate::default();
+    let mut gate = gate_after_the_reads();
     let (generation, started) = gate.start();
     gate.cleared(&g);
     assert!(gate.read(generation, (started, refused(g))));
@@ -2961,7 +3000,7 @@ fn a_clearing_after_a_read_started_wins_over_its_answer() {
 #[test]
 fn an_apply_unread_feed_holds_the_group_until_a_read() {
     let g = [5u8; 16];
-    let mut gate = RemovalGate::default();
+    let mut gate = gate_after_the_reads();
     gate.unread(g, crate::sync::removals::not_read_yet());
     assert!(!gate.readable(&g), "held back");
     let (_, _, groups) = gate.next_retry().expect("a retry is armed");
@@ -2975,7 +3014,7 @@ fn an_apply_unread_feed_holds_the_group_until_a_read() {
 #[test]
 fn a_retry_that_started_before_an_apply_unread_does_not_release_it() {
     let (g, h) = ([6u8; 16], [7u8; 16]);
-    let mut gate = RemovalGate::default();
+    let mut gate = gate_after_the_reads();
     gate.unread(g, crate::sync::removals::not_read_yet());
     gate.unread(h, crate::sync::removals::not_read_yet());
     let (_, started, groups) = gate.next_retry().expect("a retry is armed");
@@ -2996,7 +3035,7 @@ fn a_retry_that_started_before_an_apply_unread_does_not_release_it() {
 #[test]
 fn a_hold_after_a_retry_started_is_not_released_by_it() {
     let (g, h) = ([8u8; 16], [9u8; 16]);
-    let mut gate = RemovalGate::default();
+    let mut gate = gate_after_the_reads();
     gate.hold(h);
     let (_, started, groups) = gate.next_retry().expect("a retry is armed");
     gate.hold(g);
@@ -3057,7 +3096,7 @@ fn a_gone_row_does_not_keep_the_backoff_at_5_min_for_another_group() {
             })
             .collect()
     };
-    let mut gate = RemovalGate::default();
+    let mut gate = gate_after_the_reads();
     gate.hold(gone);
     let (wait, at, groups) = gate.next_retry().expect("retried");
     assert_eq!(wait, Duration::from_secs(5));
@@ -3103,6 +3142,7 @@ fn a_group_turned_active_is_unreadable_before_any_hold_reaches_the_gate() {
     set_state(4);
     let owed = crate::sync::RemovalsOwed::default();
     let gate = RemovalGate::with_owed(owed.clone());
+    owed.read_all_for_test();
     assert!(gate.readable(&g));
     // The Welcome's transition of a gone row (`UPDATE app_groups SET state=2`), inside the wrapped core call.
     let ((), turned) = owed.activating(&mut core, |_| Vec::new(), |_| set_state(2));
@@ -3116,7 +3156,7 @@ fn a_group_turned_active_is_unreadable_before_any_hold_reaches_the_gate() {
 fn a_non_active_group_stays_gated_until_a_read() {
     let g = [4u8; 16];
     let not_active = HashMap::from([(g, FeedFailure::Transient("E_GROUP_NOT_ACTIVE".into()))]);
-    let mut gate = RemovalGate::default();
+    let mut gate = gate_after_the_reads();
     let (generation, started) = gate.start();
     assert!(gate.read(generation, (started, not_active.clone())));
     assert!(!gate.readable(&g));
@@ -3457,6 +3497,7 @@ async fn a_renames_answer_comes_with_the_renamed_channel_published() {
         blobs: Arc::default(),
         sync_applier: crate::features::sync::Applier::default(),
         sharer: Arc::default(),
+        presence_reads: Default::default(),
         receiver: Arc::default(),
         soundboard: Arc::new(crate::features::soundboard::Runtime::new(
             crate::features::soundboard::clips::ClipStore::memory(),
@@ -3593,6 +3634,7 @@ fn offline_client_tapped(
             blobs: Arc::default(),
             sync_applier: crate::features::sync::Applier::default(),
             sharer: Arc::default(),
+            presence_reads: Default::default(),
             receiver: Arc::default(),
             soundboard: Arc::new(crate::features::soundboard::Runtime::new(
                 crate::features::soundboard::clips::ClipStore::memory(),
@@ -3745,6 +3787,34 @@ async fn a_ready_reads_every_held_afk_list_again() {
     );
 }
 
+/// A server that is not listed any more takes its presence with it: joined again, nobody is counted by the old one.
+#[tokio::test]
+async fn a_server_left_takes_its_presence_with_it() {
+    use crate::state::members::Presence;
+    let (mut p, _rx, _g, midgard, loaded) = first_list_publisher();
+    lands(&mut p, loaded).await;
+    let held = HashMap::from([(UserId([1; 16]), Presence::Online)]);
+    p.state.people.presence.insert(midgard, held);
+    p.state.people.presence_ready.insert(midgard, 1);
+    let (_, _, _, _, listed) = first_list_publisher();
+    lands(&mut p, listed).await;
+    assert!(
+        p.state.people.presence.contains_key(&midgard),
+        "still listed"
+    );
+    let none = Loaded {
+        communities: Vec::new(),
+        channels: Vec::new(),
+        members: HashMap::new(),
+        private: HashMap::new(),
+        unread: HashSet::new(),
+        due: Some(HashSet::new()),
+    };
+    lands(&mut p, none).await;
+    assert!(p.state.people.presence.is_empty());
+    assert!(p.state.people.presence_ready.is_empty());
+}
+
 /// A ready within the back-off of a failed AFK read does not drop that list's refresh: it is read once the back-off is
 /// over, with no view asking (PR #303 review).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3779,13 +3849,24 @@ async fn afk_answer(
     n: usize,
     status: u16,
 ) {
+    afk_answer_with(script, socket, n, status, 0).await;
+}
+
+/// [`afk_answer`], the list saying why this device was cut (`reason`; 0: it was not).
+async fn afk_answer_with(
+    script: &crate::sync::requests::script::Script,
+    socket: &Arc<crate::sync::requests::SocketRequests>,
+    n: usize,
+    status: u16,
+    reason: u64,
+) {
     use crate::gateway::frames::Value;
     let (id, _) = script.request(n).await;
     let body = Value::Array(vec![
         Value::Null,
         Value::Uint(60),
         Value::Array(vec![]),
-        Value::Uint(0),
+        Value::Uint(reason),
         Value::Array(vec![]),
     ])
     .encode();
@@ -3855,6 +3936,243 @@ async fn a_member_read_without_the_overwrites_has_failed() {
     }
 }
 
+/// Whole reads of a server's presence, held back by the test. Three people are in it: `[1; 16]`, `[2; 16]` and `[3; 16]`.
+struct HeldPresence {
+    inner: Arc<Inner>,
+    published: Published,
+    _dir: tempfile::TempDir,
+    script: Arc<crate::sync::requests::script::Script>,
+    state: AppState,
+}
+
+impl HeldPresence {
+    /// The app shows `[2; 16]` as offline and the others as online.
+    fn new() -> Self {
+        let mut state = seeded_state();
+        let member = |n: u8| crate::state::members::Member {
+            user_id: UserId([n; 16]),
+            username: String::new(),
+            display: String::new(),
+            kind: 0,
+            role_ids: Vec::new(),
+            status_msg: String::new(),
+            bio: String::new(),
+        };
+        let community = CommunityId(SEED_COMMUNITY);
+        state
+            .members
+            .insert(community, vec![member(1), member(2), member(3)]);
+        let shown = [
+            (1, Presence::Online),
+            (2, Presence::Offline),
+            (3, Presence::Online),
+        ];
+        let shown = shown.map(|(n, p)| (UserId([n; 16]), p)).into();
+        state.people.presence.insert(community, shown);
+        let store = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
+        let (inner, published, _dir) = offline_inner(store, state.clone());
+        let script = Arc::new(crate::sync::requests::script::Script::default());
+        let socket = inner.api().socket();
+        socket.attach_sink(Some(script.clone()));
+        socket.on_ready("one".into());
+        Self {
+            inner,
+            published,
+            _dir,
+            script,
+            state,
+        }
+    }
+
+    /// Asks for the presence of everybody: the read, and the number of its request.
+    async fn ask(
+        &self,
+    ) -> (
+        tokio::task::JoinHandle<Result<PresenceRead, crate::sync::api::ApiError>>,
+        usize,
+    ) {
+        let members = crate::features::members::Members::of(self.inner.clone());
+        let n = self.script.written();
+        let read = async move { members.load_presence(CommunityId(SEED_COMMUNITY)).await };
+        let read = tokio::spawn(read);
+        self.script.request(n).await;
+        assert!(self.script.route(n).ends_with("/presence"));
+        (read, n)
+    }
+
+    /// The instance answers request `n` with the statuses of the three.
+    async fn answer(&self, n: usize, statuses: [u64; 3]) {
+        use crate::gateway::frames::Value;
+        let (id, _) = self.script.request(n).await;
+        let row = |(i, s): (usize, u64)| {
+            Value::Array(vec![Value::Bytes(vec![i as u8 + 1; 16]), Value::Uint(s)])
+        };
+        let rows = statuses.into_iter().enumerate().map(row).collect();
+        let rows = Value::Array(rows).encode();
+        let answer = crate::sync::requests::script::response(id, 200, &rows);
+        self.inner.api().socket().on_response(&answer);
+    }
+
+    /// The instance says that the status of `[user; 16]` changed.
+    fn change(&self, user: u8, status: u64) {
+        use crate::gateway::frames::Value;
+        use crate::sync::route::AreaFrames;
+        let frame = Frame {
+            op: crate::gateway::frames::Op::PRESENCE,
+            n: 0,
+            group_id: None,
+            payload: vec![Value::Bytes(vec![user; 16]), Value::Uint(status)],
+        };
+        crate::features::members::Members::on_frame(&self.inner, &frame);
+    }
+
+    /// The connection is ready anew.
+    fn ready(&mut self) {
+        let hooks = Hooks {
+            tx: self.inner.updates.clone(),
+            inner: Arc::new(OnceLock::from(Arc::downgrade(&self.inner))),
+        };
+        hooks.connection(ConnectionEvent::Ready(Box::new(bare_ready())));
+        self.state.connection.readies += 1;
+    }
+
+    /// What the app shows of the three. `None`: that it does not know.
+    fn shown(&mut self) -> Option<[Presence; 3]> {
+        self.published.apply(&mut self.state);
+        let of = |n| {
+            let state = &self.state;
+            state.presence_of(CommunityId(SEED_COMMUNITY), UserId([n; 16]))
+        };
+        Some([of(1)?, of(2)?, of(3)?])
+    }
+}
+
+/// A whole read of the presence that comes late takes nobody back to what they were: who left or made themselves
+/// invisible meanwhile stays offline, and who came stays.
+#[tokio::test]
+async fn a_late_presence_read_undoes_no_change() {
+    let mut reads = HeldPresence::new();
+    let (read, n) = reads.ask().await;
+    reads.change(1, 0);
+    reads.change(2, 1);
+    reads.answer(n, [1, 0, 2]).await;
+    assert_eq!(read.await.unwrap().unwrap(), PresenceRead::Applied);
+    let (left, came, other) = (Presence::Offline, Presence::Online, Presence::Idle);
+    assert_eq!(reads.shown(), Some([left, came, other]));
+    // A change from before a read does not stand against it.
+    let (read, n) = reads.ask().await;
+    reads.answer(n, [2, 2, 2]).await;
+    assert_eq!(read.await.unwrap().unwrap(), PresenceRead::Applied);
+    assert_eq!(reads.shown(), Some([Presence::Idle; 3]));
+}
+
+/// Of two reads, the one asked for last counts, in whichever order they come; the other one says that it changed nothing.
+#[tokio::test]
+async fn an_older_presence_read_does_not_replace_a_newer_one() {
+    let mut reads = HeldPresence::new();
+    let (older, first) = reads.ask().await;
+    // The newer read knows of it already.
+    reads.change(2, 0);
+    let (newer, second) = reads.ask().await;
+    reads.answer(second, [1, 1, 1]).await;
+    assert_eq!(newer.await.unwrap().unwrap(), PresenceRead::Applied);
+    reads.change(1, 0);
+    reads.answer(first, [1, 0, 0]).await;
+    assert_eq!(older.await.unwrap().unwrap(), PresenceRead::Superseded);
+    let here = Presence::Online;
+    assert_eq!(reads.shown(), Some([Presence::Offline, here, here]));
+}
+
+/// The changes made while the connection was down are never told. A read that was out then may be from before them: it is
+/// asked for again, and only the new answer counts.
+#[tokio::test]
+async fn a_presence_read_from_before_a_ready_is_asked_for_again() {
+    let mut reads = HeldPresence::new();
+    let (read, n) = reads.ask().await;
+    assert!(reads.shown().is_some());
+    reads.ready();
+    assert_eq!(reads.shown(), None, "what is held is from before it");
+    reads.answer(n, [1, 1, 1]).await;
+    let again = async {
+        let mut n = n + 1;
+        loop {
+            reads.script.request(n).await;
+            if reads.script.route(n).ends_with("/presence") {
+                break n;
+            }
+            n += 1;
+        }
+    }
+    .await;
+    reads.answer(again, [0, 2, 0]).await;
+    assert_eq!(read.await.unwrap().unwrap(), PresenceRead::Applied);
+    let gone = Presence::Offline;
+    assert_eq!(reads.shown(), Some([gone, Presence::Idle, gone]));
+    // And each ready after it.
+    reads.ready();
+    reads.change(1, 1);
+    assert_eq!(reads.shown(), None);
+}
+
+/// A change is told once. Somebody who joined a moment ago may not be in this device's member list yet: what is told of
+/// them stands all the same, with a read out and without one.
+#[tokio::test]
+async fn a_presence_change_of_somebody_not_listed_yet_is_kept() {
+    for out in [true, false] {
+        let mut reads = HeldPresence::new();
+        let listed = reads.state.members.get_mut(&CommunityId(SEED_COMMUNITY));
+        listed.expect("members").truncate(2);
+        let store = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
+        (reads.inner, reads.published, reads._dir) = offline_inner(store, reads.state.clone());
+        let socket = reads.inner.api().socket();
+        socket.attach_sink(Some(reads.script.clone()));
+        socket.on_ready("one".into());
+        let read = match out {
+            true => Some(reads.ask().await),
+            false => None,
+        };
+        reads.change(3, 2);
+        if let Some((read, n)) = read {
+            reads.answer(n, [1, 1, 0]).await;
+            assert_eq!(read.await.unwrap().unwrap(), PresenceRead::Applied);
+        }
+        let shown = reads.shown().expect("known");
+        assert_eq!(shown[2], Presence::Idle, "a read out: {out}");
+    }
+}
+
+/// Somebody who is no longer in the member list takes their presence with them: let in again, they are not shown by the
+/// old one. A change that came before the list named them stays.
+#[tokio::test]
+async fn a_member_who_went_takes_their_presence_with_them() {
+    let (mut p, _rx, _g, midgard, loaded) = first_list_publisher();
+    let member = |n: u8| crate::state::members::Member {
+        user_id: UserId([n; 16]),
+        username: String::new(),
+        display: String::new(),
+        kind: 0,
+        role_ids: Vec::new(),
+        status_msg: String::new(),
+        bio: String::new(),
+    };
+    let with = |mut loaded: Loaded, people: &[u8]| {
+        let people = people.iter().map(|n| member(*n)).collect();
+        loaded.members.insert(midgard, people);
+        loaded
+    };
+    lands(&mut p, with(loaded, &[1, 2])).await;
+    // `[3; 16]` is not listed yet.
+    let held = [1, 2, 3].map(|n| (UserId([n; 16]), Presence::Online));
+    p.state.people.presence.insert(midgard, held.into());
+    let shown =
+        |p: &Publisher| [1, 2, 3].map(|n| p.state.presence_of(midgard, UserId([n; 16])).is_some());
+    for people in [&[1][..], &[1, 2, 3]] {
+        let (_, _, _, _, again) = first_list_publisher();
+        lands(&mut p, with(again, people)).await;
+        assert_eq!(shown(&p), [true, false, true], "{people:?}");
+    }
+}
+
 /// An op 54 during an in-flight read reads once more after it lands: exactly two GetAfk frames, however many op 54s came.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_op_54_during_an_afk_read_reads_again_once() {
@@ -3871,6 +4189,38 @@ async fn an_op_54_during_an_afk_read_reads_again_once() {
     afk_answer(&script, &socket, 1, 200).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(script.written(), 2, "one more read, not two");
+}
+
+/// A call's end reads the AFK list anew: the answer to a read asked before it says nothing about the cut, whichever
+/// comes first, and an op 54 meanwhile is still read once more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_afk_read_after_a_call_is_not_an_older_one() {
+    for older_first in [true, false] {
+        let (inner, script, socket, mut published, _dir) = afk_client();
+        let c = crate::state::CommunityId([5; 16]);
+        let older = crate::features::ring::read_afk(&inner, c, false);
+        script.request(0).await;
+        let mut anew = crate::features::ring::read_afk_anew(&inner, c);
+        script.request(1).await;
+        assert!(anew.try_recv().is_err(), "it waits for its own answer");
+        drop(crate::features::ring::read_afk(&inner, c, true));
+        if older_first {
+            afk_answer(&script, &socket, 0, 200).await;
+            let _ = older.await;
+            afk_answer_with(&script, &socket, 1, 200, 5).await;
+            let _ = anew.await;
+        } else {
+            afk_answer_with(&script, &socket, 1, 200, 5).await;
+            let _ = anew.await;
+            afk_answer(&script, &socket, 0, 200).await;
+            let _ = older.await;
+        }
+        let mut state = seeded_state();
+        published.apply(&mut state);
+        let held = state.ring.afk.get(&c).expect("the read landed");
+        assert_eq!((held.pending_reason, held.seq), (5, 1));
+        script.request(2).await;
+    }
 }
 
 /// An op 54 during the back-off after a failed read is read once the back-off is over, by one sleeper however many came.
@@ -4747,6 +5097,29 @@ async fn a_not_member_reported_after_the_first_list_rejoins_its_server_once() {
     assert!(gate(&p.removals).unread.is_empty(), "once");
 }
 
+/// The conversations this device waits to be let back into are in the state: through the tries that run meanwhile, until
+/// it is a member or the last refusal said otherwise.
+#[tokio::test]
+async fn a_conversation_waits_until_the_device_is_let_back_in() {
+    let (mut p, _rx, g, _midgard, loaded) = first_list_publisher();
+    lands(&mut p, loaded).await;
+    let general = ChannelId([8; 16]);
+    for (told, waits) in [
+        (Membership::NotMember, false),
+        (Membership::Waiting, true),
+        (Membership::Resyncing, true),
+        (Membership::Waiting, true),
+        (Membership::Member, false),
+        (Membership::Waiting, true),
+        (Membership::NotMember, false),
+    ] {
+        p.on_membership(g, told).await;
+        p.refresh_channels(&HashSet::new()).await;
+        let waiting = &p.state.messages.waiting;
+        assert_eq!(waiting.contains(&general), waits, "{told:?}");
+    }
+}
+
 /// The window is the ready's resyncs still out at the first list: a not-member reported later in the session (a resync
 /// that failed for another reason, a revoked private channel) is never a rejoin.
 #[tokio::test]
@@ -5072,6 +5445,7 @@ pub(crate) fn offline_inner_closed(
         blobs: Arc::default(),
         sync_applier: crate::features::sync::Applier::default(),
         sharer: Arc::default(),
+        presence_reads: Default::default(),
         receiver: Arc::default(),
         soundboard: Arc::new(crate::features::soundboard::Runtime::new(
             crate::features::soundboard::clips::ClipStore::memory(),
@@ -5165,12 +5539,23 @@ fn the_stored_messages_rule() {
         StoredAccess::Read,
         "a DM has no feed"
     );
-    let (generation, started) = gate.start();
+    let before = gate.owed.read_started();
+    gate.owed.ready();
+    gate.start();
     assert_eq!(
         stored_access(&row(None, 2), &gate, &listed),
-        StoredAccess::Wait
+        StoredAccess::Read,
+        "a DM waits for nobody's feed"
     );
-    assert!(gate.read(generation, (started, HashMap::new())));
+    gate.owed.read(&g, before);
+    gate.owed.read(&[1; 16], gate.owed.read_started());
+    assert_eq!(
+        stored_access(&row(community, 2), &gate, &listed),
+        StoredAccess::Wait,
+        "neither an answer from before the ready nor another group's counts"
+    );
+    gate.owed.read(&g, gate.owed.read_started());
+    assert!(gate.pending.is_some(), "the other feeds are still out");
     for state in [0, 1, 2, 3] {
         assert_eq!(
             stored_access(&row(community, state), &gate, &listed),
@@ -5243,6 +5628,7 @@ fn a_gone_row_staged_joining_is_held_before_any_hold_reaches_the_gate() {
     let mut gate = RemovalGate::with_owed(owed.clone());
     let (generation, started) = gate.start();
     gate.read(generation, (started, HashMap::new()));
+    owed.read_all_for_test();
     let listed = seeded_state();
     let ((), turned) = owed.activating(&mut core, |_| vec![SEED_GROUP], |_| set_state(1));
     assert_eq!(turned, vec![SEED_GROUP]);
@@ -5295,14 +5681,21 @@ async fn a_ready_that_cannot_read_the_groups_keeps_the_gate_closed() {
 
 /// A ready's read of every removal feed ended with nothing unread ([`Update::RemovalsRead`]): the gate opens.
 pub(crate) fn open_removals(inner: &Inner) {
-    let mut g = gate(&inner.removals);
+    open_gate(&inner.removals);
+}
+
+fn open_gate(removals: &Mutex<RemovalGate>) {
+    let mut g = gate(removals);
     let (generation, started) = g.start();
+    g.owed.read_all_for_test();
     g.read(generation, (started, HashMap::new()));
 }
 
 /// A ready's read of every removal feed starts (a reconnect): every group waits until [`open_removals`].
 pub(crate) fn await_removals(inner: &Inner) {
-    gate(&inner.removals).start();
+    let mut g = gate(&inner.removals);
+    g.owed.ready();
+    g.start();
 }
 
 /// The snapshots `inner` reads.
@@ -5317,11 +5710,7 @@ async fn a_channel_needing_a_resync_keeps_its_timeline() {
     let (store, _) = seeded_community_store();
     let (mut p, _rx, _state, _core, _engine) = offline_publisher_on(store.clone());
     p.state = seeded_state();
-    {
-        let mut g = gate(&p.removals);
-        let (generation, started) = g.start();
-        g.read(generation, (started, HashMap::new()));
-    }
+    open_gate(&p.removals);
     store
         .lock()
         .unwrap()
@@ -5382,7 +5771,9 @@ pub(crate) fn show_stored(s: &mut AppState, c: ChannelId, root: MessageId) {
         sender: UserId([1; 16]),
         ts: 0,
         unread: true,
+        why: Default::default(),
         excerpt: "a mention".into(),
+        holds: None,
     });
     s.search.hits.push(SearchHit {
         channel: c,
@@ -5461,20 +5852,28 @@ fn only_a_real_release_moves_the_gate() {
     assert!(gate.read(generation, (started, HashMap::new())));
     assert_ne!(gate.released, at, "the first read ends the wait");
     let at = gate.released;
-    gate.cleared_by_read(&g, false);
+    gate.cleared_by_read(&g, false, false);
     assert_eq!(
         gate.released, at,
         "a readable group's read releases nothing"
     );
-    gate.cleared_by_read(&g, true);
+    gate.cleared_by_read(&g, true, false);
     assert_ne!(
         gate.released, at,
         "a read that took the owed mark off releases"
     );
     gate.hold(g);
     let at = gate.released;
-    gate.cleared_by_read(&g, false);
+    gate.cleared_by_read(&g, false, false);
     assert_ne!(gate.released, at, "a held group's read releases");
+    // While a ready's reads are out, only an open channel's group counts at once.
+    let (generation, started) = gate.start();
+    let at = gate.released;
+    gate.cleared_by_read(&g, true, false);
+    assert_eq!(gate.released, at, "the end of the reads tells of this one");
+    gate.cleared_by_read(&g, true, true);
+    assert_ne!(gate.released, at, "somebody looks at it");
+    gate.read(generation, (started, HashMap::new()));
     // A ready's read: the newest ends the wait; an older one releases only what it lets go.
     let (old, old_started) = gate.start();
     let (newest, started) = gate.start();
@@ -5615,11 +6014,7 @@ async fn a_structure_read_without_a_server_or_channel_takes_down_what_it_showed(
         // The group is held (a store without it would be taken down as gone): the read gate is open.
         let (store, _) = seeded_community_store();
         let (mut p, _rx, _state_rx, _core, _engine) = offline_publisher_on(store);
-        {
-            let mut g = gate(&p.removals);
-            let (generation, started) = g.start();
-            g.read(generation, (started, HashMap::new()));
-        }
+        open_gate(&p.removals);
         p.state = seeded_state();
         show_stored(&mut p.state, channel, root);
         open_thread_of(&mut p.state, channel, root);
@@ -5670,6 +6065,7 @@ fn inner_of(
         blobs: Arc::default(),
         sync_applier: crate::features::sync::Applier::default(),
         sharer: Arc::default(),
+        presence_reads: Default::default(),
         receiver: Arc::default(),
         soundboard: Arc::new(crate::features::soundboard::Runtime::new(
             crate::features::soundboard::clips::ClipStore::memory(),
@@ -5706,11 +6102,7 @@ async fn mentions_of_a_server_listed_later_appear_without_a_release() {
         )
         .unwrap();
     let (mut p, rx, mut state_rx, _core, _engine) = offline_publisher_on(store);
-    {
-        let mut g = gate(&p.removals);
-        let (generation, started) = g.start();
-        g.read(generation, (started, HashMap::new()));
-    }
+    open_gate(&p.removals);
     let mut unlisted = seeded_state();
     unlisted.communities.clear();
     unlisted.channels.clear();
@@ -5784,11 +6176,7 @@ async fn a_group_held_during_the_refresh_reads_is_taken_down_before_the_publish(
     let root = MessageId([3; 16]);
     let (store, _) = seeded_community_store();
     let (mut p, _rx, _state_rx, _core, engine) = offline_publisher_on(store);
-    {
-        let mut g = gate(&p.removals);
-        let (generation, started) = g.start();
-        g.read(generation, (started, HashMap::new()));
-    }
+    open_gate(&p.removals);
     p.state = seeded_state();
     show_stored(&mut p.state, channel, root);
     open_thread_of(&mut p.state, channel, root);
@@ -5815,4 +6203,825 @@ fn the_structure_retry_backs_off_from_1_s_to_30_s() {
         seen,
         [1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000, 30_000]
     );
+}
+
+/// Review of 3a3fd18fd (M2): whether what waits for somebody's list can still come is known by every group, so an open
+/// channel whose line says "yet" is read again when another group changes. One that nobody looks at is not.
+#[tokio::test]
+async fn a_line_that_says_yet_is_read_again_when_another_group_changes() {
+    for open in [true, false] {
+        let (store, _) = seeded_community_store();
+        let (mut p, _rx, _state, _core, engine) = offline_publisher_on(store);
+        open_gate(&p.removals);
+        p.state = seeded_state();
+        let channel = ChannelId(SEED_CHANNEL);
+        p.refresh_channels(&HashSet::from([SEED_CHANNEL])).await;
+        let shown = p.state.timelines.get_mut(&channel).expect("its timeline");
+        let mut line = shown.items[0].clone();
+        line.state = crate::state::TimelineItemState::CannotRead;
+        line.reason = crate::state::messages::HISTORY_UNCHECKED.into();
+        assert!(line.is_unchecked_history());
+        shown.items.push(line);
+        if open {
+            let page = OpenPage {
+                holders: 1,
+                limit: TIMELINE_PAGE,
+            };
+            p.pages.insert(channel, page);
+        }
+        p.refresh_groups(&HashSet::from([[0x77; 16]]), &HashSet::new())
+            .await;
+        let items = &p.state.timelines[&channel].items;
+        assert_eq!(items.iter().any(|i| i.is_unchecked_history()), !open);
+        engine.stop();
+    }
+}
+
+/// A read of every channel shows the page a person has open before it reads the others, with nothing of a channel that
+/// waits for its feed. With no page open nothing is shown in between.
+#[tokio::test]
+async fn an_open_page_is_shown_before_the_other_channels_are_read() {
+    for open in [true, false] {
+        let (store, _) = seeded_community_store();
+        for n in 1..=6u8 {
+            let (group, channel) = ([n; 16], [0x40 + n; 16]);
+            let row = rusqlite::params![&group[..], &channel[..], &SEED_COMMUNITY[..]];
+            let add = "INSERT INTO app_groups (group_id, kind, target_id, community_id, state, \
+                       next_seq) VALUES (?1, 0, ?2, ?3, 2, 1)";
+            store.lock().unwrap().execute(add, row).unwrap();
+        }
+        let (mut p, _rx, _state, _core, engine) = offline_publisher_on(store);
+        open_gate(&p.removals);
+        p.state = seeded_state();
+        for n in 1..=6 {
+            let mut c = p.state.channels[0].clone();
+            c.id = ChannelId([0x40 + n; 16]);
+            c.text_group_id = Some(GroupId([n; 16]));
+            p.state.channels.push(c);
+        }
+        let all: HashSet<_> = p.state.channels.iter().map(|c| c.id.0).collect();
+        let (page, held) = (ChannelId(SEED_CHANNEL), ChannelId([0x41; 16]));
+        p.refresh_channels(&HashSet::from([held.0])).await;
+        assert!(p.state.timelines.contains_key(&held));
+        gate(&p.removals).unread([1; 16], crate::sync::removals::not_read_yet());
+        if open {
+            let (holders, limit) = (1, TIMELINE_PAGE);
+            p.pages.insert(page, OpenPage { holders, limit });
+        }
+        let (tx, mut shown) = mpsc::unbounded_channel();
+        lock_taps(&p.taps).push(tx);
+        p.refresh_channels(&all).await;
+        assert_eq!(p.state.timelines.len(), 6, "all but the one held");
+        let first = shown.try_recv().ok();
+        assert_eq!(first.is_some(), open);
+        if let Some(first) = first {
+            let shown: Vec<_> = first.timelines.keys().copied().collect();
+            assert_eq!(shown, [page]);
+        }
+        assert!(shown.try_recv().is_err(), "once");
+        engine.stop();
+    }
+}
+
+/// A channel focused at launch, whose new messages came in as it was read, is shown with its divider also where the page is
+/// shown before the other channels are read.
+#[tokio::test]
+async fn an_open_page_shown_first_has_its_divider() {
+    let (store, root) = seeded_community_store();
+    {
+        let db = store.lock().unwrap();
+        let by = "UPDATE app_messages SET sender_user = ?1 WHERE msg_id = ?2";
+        let changed = db.execute(by, rusqlite::params![&[0x77u8; 16][..], &root[..]]);
+        assert_eq!(changed.unwrap(), 1, "somebody else's message");
+        let add = "INSERT INTO app_groups (group_id, kind, target_id, community_id, state, \
+                   next_seq) VALUES (?1, 0, ?2, ?3, 2, 1)";
+        let row = rusqlite::params![&[1u8; 16][..], &[0x41u8; 16][..], &SEED_COMMUNITY[..]];
+        db.execute(add, row).unwrap();
+    }
+    let (mut p, _rx, _state, _core, engine) = offline_publisher_on(store);
+    open_gate(&p.removals);
+    p.state = seeded_state();
+    let mut c = p.state.channels[0].clone();
+    (c.id, c.text_group_id) = (ChannelId([0x41; 16]), Some(GroupId([1; 16])));
+    p.state.channels.push(c);
+    let page = ChannelId(SEED_CHANNEL);
+    (p.focus, p.settling) = (Some(page), Some(page));
+    let (tx, mut shown) = mpsc::unbounded_channel();
+    lock_taps(&p.taps).push(tx);
+    let all: HashSet<_> = p.state.channels.iter().map(|c| c.id.0).collect();
+    p.refresh_channels(&all).await;
+    let first = shown.try_recv().expect("the page is shown first");
+    assert!(first.timelines.contains_key(&page));
+    let key = DividerKey {
+        channel: page,
+        thread: None,
+    };
+    assert_eq!(first.dividers.get(&key), Some(&0));
+    assert_eq!(p.settling, Some(page), "its marker is still held");
+    engine.stop();
+}
+
+/// A server's channels found in its list and the whole lists after them, in one turn: the channels are read once.
+/// Counted by what is shown: each read of a page that is open and of another channel shows the page in between.
+#[tokio::test]
+async fn channels_found_and_then_loaded_are_read_once() {
+    let (store, _) = seeded_community_store();
+    let other = [0x41; 16];
+    let row = rusqlite::params![&[1u8; 16][..], &other[..], &SEED_COMMUNITY[..]];
+    let add = "INSERT INTO app_groups (group_id, kind, target_id, community_id, state, next_seq) \
+               VALUES (?1, 0, ?2, ?3, 2, 1)";
+    store.lock().unwrap().execute(add, row).unwrap();
+    let (mut p, rx, _state, _core, engine) = offline_publisher_on(store);
+    open_gate(&p.removals);
+    let mut s = seeded_state();
+    let mut c = s.channels[0].clone();
+    (c.id, c.text_group_id) = (ChannelId(other), Some(GroupId([1; 16])));
+    s.channels.push(c);
+    p.show_kept(crate::kept::Lists {
+        communities: s.communities.clone(),
+        channels: s.channels.clone(),
+        ..Default::default()
+    })
+    .await;
+    let page = ChannelId(SEED_CHANNEL);
+    let (holders, limit) = (1, TIMELINE_PAGE);
+    p.pages.insert(page, OpenPage { holders, limit });
+    let (tx, mut shown) = mpsc::unbounded_channel();
+    lock_taps(&p.taps).push(tx);
+    let loaded = Loaded {
+        channels: s.channels.clone(),
+        ..seeded_loaded(true, true)
+    };
+    let seq = p.structure.start();
+    let updates = p.updates.clone();
+    let found = Update::Listed(0, s.channels.iter().map(|c| c.id).collect());
+    assert!(updates.send(found).is_ok());
+    assert!(updates.send(Update::Loaded(seq, Box::new(loaded))).is_ok());
+    let running = tokio::spawn(p.run(rx));
+    let mut pages = Vec::new();
+    while let Ok(Some(s)) = tokio::time::timeout(Duration::from_secs(2), shown.recv()).await {
+        pages.push(s.timelines.len());
+    }
+    assert_eq!(pages, [0, 1, 2], "the lists, the page, the rest");
+    running.abort();
+    engine.stop();
+}
+
+/// What is queued behind the lists and takes the page away does so before anybody sees it: a read of the page's feed that
+/// failed (reported by the engine), newer lists without the channel, the end of the account, a gateway's refusal.
+#[tokio::test]
+async fn what_waits_behind_the_lists_keeps_the_page_from_being_shown() {
+    // A feed of its own: the injected failure is by group.
+    let (group, page) = ([0x9d; 16], ChannelId([0x9e; 16]));
+    for behind in [
+        "nothing",
+        "failed feed",
+        "newer lists",
+        "account's end",
+        "signer refused",
+        "second factor",
+        "version refused",
+    ] {
+        let (store, _) = seeded_community_store();
+        let row = rusqlite::params![&group[..], &page.0[..], &SEED_COMMUNITY[..]];
+        let add = "INSERT INTO app_groups (group_id, kind, target_id, community_id, state, \
+                   next_seq) VALUES (?1, 0, ?2, ?3, 2, 1)";
+        store.lock().unwrap().execute(add, row).unwrap();
+        let (mut p, rx, _state, _core, engine) = offline_publisher_on(store);
+        open_gate(&p.removals);
+        let mut channels = seeded_state().channels;
+        let mut c = channels[0].clone();
+        (c.id, c.text_group_id) = (page, Some(GroupId(group)));
+        channels.push(c);
+        let (holders, limit) = (1, TIMELINE_PAGE);
+        p.pages.insert(page, OpenPage { holders, limit });
+        let (tx, mut shown) = mpsc::unbounded_channel();
+        lock_taps(&p.taps).push(tx);
+        let updates = p.updates.clone();
+        let lists = |seq, channels| {
+            let loaded = seeded_loaded(true, true);
+            Update::Loaded(seq, Box::new(Loaded { channels, ..loaded }))
+        };
+        let seq = p.structure.start();
+        assert!(updates.send(lists(seq, channels)).is_ok());
+        match behind {
+            "failed feed" => {
+                crate::sync::removals::faults::fail_next_feed_reads(group, 1_000);
+                engine.request_removal_read(group);
+                for _ in 0..500 {
+                    if rx.len() > 1 {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                assert_eq!(rx.len(), 2, "the lists, then the failure");
+            }
+            "newer lists" => {
+                let newer = lists(p.structure.start(), seeded_state().channels);
+                assert!(updates.send(newer).is_ok());
+            }
+            "account's end" => assert!(updates.send(Update::Unlisted).is_ok()),
+            "nothing" => {}
+            by_gateway => {
+                let refusal = match by_gateway {
+                    "signer refused" => Refusal::InstanceSignerChanged,
+                    "second factor" => Refusal::SecondFactorRequired,
+                    _ => Refusal::UpgradeRequired,
+                };
+                let refused = ConnectionEvent::Refused(refusal, 4000);
+                assert!(updates.send(Update::Connection(refused)).is_ok());
+            }
+        }
+        let running = tokio::spawn(p.run(rx));
+        let (mut seen, mut turns) = (false, 0);
+        while let Ok(Some(s)) = tokio::time::timeout(Duration::from_secs(1), shown.recv()).await {
+            turns += 1;
+            seen |= s.account.phase == AccountPhase::Ready && s.timelines.contains_key(&page);
+        }
+        assert!(turns > 0);
+        assert_eq!(seen, behind == "nothing", "{behind}");
+        running.abort();
+        engine.stop();
+    }
+}
+
+/// The first lists a start reads are compared with the kept ones only to take down what is gone. Who was removed, and
+/// which server was joined again, is told exactly as without a kept list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn kept_lists_change_no_answer_about_removals_and_rejoins() {
+    let channel = ChannelId(SEED_CHANNEL);
+    for listed in [true, false] {
+        for not_member in [true, false] {
+            let mut answers = Vec::new();
+            for kept in [true, false] {
+                let (store, _) = seeded_community_store();
+                let (mut p, _rx, _state_rx, _core, engine) = offline_publisher_on(store);
+                if kept {
+                    p.link.socket.keep_to_names();
+                    let s = seeded_state();
+                    let lists = crate::kept::Lists {
+                        communities: s.communities,
+                        channels: s.channels,
+                        ..Default::default()
+                    };
+                    p.show_kept(lists).await;
+                    assert!(!p.state.communities_loaded && p.state.channel(channel).is_some());
+                    assert!(p.listed.is_none() && p.state.timelines.is_empty());
+                }
+                if not_member {
+                    let groups = engine.groups().await;
+                    p.not_member
+                        .extend(groups.iter().map(|g| GroupId(g.group_id)));
+                }
+                p.on_loaded(seeded_loaded(listed, listed)).await;
+                assert!(p.state.communities_loaded);
+                assert_eq!(p.state.channel(channel).is_some(), listed);
+                answers.push((
+                    p.state.removal_notices.len(),
+                    p.not_member.len(),
+                    p.late_rejoined.clone(),
+                    p.first_list_resyncs.clone(),
+                ));
+            }
+            assert_eq!(answers[0], answers[1], "{listed} {not_member}");
+        }
+    }
+}
+
+/// Kept lists show no message, though the group's feed was read: the instance answers it to a device whose account was
+/// removed from the server until a member commits that. This start's own list has to name the channel first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn kept_lists_show_no_message_until_the_channel_is_listed() {
+    let channel = ChannelId(SEED_CHANNEL);
+    let (store, _) = seeded_community_store();
+    let (mut p, _rx, _state_rx, _core, _engine) = offline_publisher_on(store);
+    p.link.socket.keep_to_names();
+    let s = seeded_state();
+    let lists = crate::kept::Lists {
+        communities: s.communities,
+        channels: s.channels,
+        ..Default::default()
+    };
+    p.show_kept(lists).await;
+    let all = HashSet::from([channel.0]);
+    gate(&p.removals).owed.read_all_for_test();
+    p.refresh_channels(&all).await;
+    assert!(p.state.timelines.is_empty(), "read, but not listed");
+    assert!(gate(&p.removals).list(&[ChannelId([0xee; 16])]));
+    p.refresh_channels(&all).await;
+    assert!(p.state.timelines.is_empty(), "another channel is listed");
+    gate(&p.removals).list(&[channel]);
+    p.refresh_channels(&all).await;
+    assert!(p.state.timelines.contains_key(&channel), "before the rest");
+    assert!(!p.state.communities_loaded);
+    p.on_loaded(seeded_loaded(true, true)).await;
+    assert!(gate(&p.removals).listed.is_none());
+    assert!(!gate(&p.removals).list(&[channel]), "the lists are its own");
+}
+
+/// What was listed before a ready proves nothing after it: the account may have been removed while the connection was
+/// down, and the feed is still answered then. Neither does a read that was out meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ready_ends_what_was_listed_before_it() {
+    let channel = ChannelId(SEED_CHANNEL);
+    let (store, _) = seeded_community_store();
+    let (mut p, _rx, _state_rx, _core, _engine) = offline_publisher_on(store);
+    p.link.socket.keep_to_names();
+    let s = seeded_state();
+    let lists = crate::kept::Lists {
+        communities: s.communities,
+        channels: s.channels,
+        ..Default::default()
+    };
+    p.show_kept(lists).await;
+    p.focus = Some(channel);
+    let ready = || ConnectionEvent::Ready(Box::new(bare_ready()));
+    assert!(p.on_connection(ready()));
+    let first = p.structure.start();
+    let (pages, focused) = p.on_listed(1, &[channel]).await;
+    assert_eq!((pages, focused), (vec![channel.0], Some(SEED_GROUP)));
+    assert!(gate(&p.removals).lists(&channel.0));
+    assert!(p.on_connection(ready()));
+    assert!(!gate(&p.removals).lists(&channel.0), "asked again");
+    assert_eq!(p.on_listed(1, &[channel]).await, (Vec::new(), None));
+    assert!(!gate(&p.removals).lists(&channel.0), "an older read");
+    p.on_structure_read(first, seeded_loaded(true, true)).await;
+    assert!(!p.state.communities_loaded, "nor a whole one");
+    let now = p.structure.start();
+    let before = gate(&p.removals).released;
+    p.on_structure_read(now, seeded_loaded(true, true)).await;
+    assert!(p.state.communities_loaded);
+    assert!(gate(&p.removals).released > before, "who waited asks again");
+}
+
+/// Whoever acts in "the servers" by itself gets none from a kept list, and the app does not say that it is online.
+#[test]
+fn a_kept_list_hands_out_no_server_to_act_in() {
+    let mut s = seeded_state();
+    s.connection.status = ConnectionStatus::Online;
+    let c = CommunityId(SEED_COMMUNITY);
+    assert!(s.listed_servers().is_empty() && s.listed_server(c).is_none());
+    assert_eq!(s.link(), ConnectionStatus::Connecting);
+    s.communities_loaded = true;
+    assert_eq!(s.listed_servers(), [s.listed_server(c).unwrap()]);
+    assert_eq!(s.link(), ConnectionStatus::Online);
+}
+
+/// What a ready starts by itself is not refused by the kept lists and lost: it waits for this start's own.
+#[test]
+fn a_readys_own_work_waits_for_the_lists() {
+    let (client, _dir) = offline_client();
+    let socket = client.inner.socket_requests();
+    let (tx, ran) = std::sync::mpsc::channel();
+    let start = |what: &'static str| {
+        let tx = tx.clone();
+        client
+            .inner
+            .once_lists_are_read(move |_| tx.send(what).unwrap());
+    };
+    start("at once");
+    assert_eq!(ran.try_recv(), Ok("at once"));
+    socket.keep_to_names();
+    start("later");
+    assert!(ran.recv_timeout(Duration::from_millis(200)).is_err());
+    socket.lists_confirmed();
+    assert_eq!(ran.recv_timeout(Duration::from_secs(10)), Ok("later"));
+    // The connection dropped twice meanwhile: the work of the last ready is enough.
+    socket.keep_to_names();
+    for what in ["first", "second", "third"] {
+        start(what);
+    }
+    socket.lists_confirmed();
+    assert_eq!(ran.recv_timeout(Duration::from_secs(10)), Ok("third"));
+    assert!(
+        ran.recv_timeout(Duration::from_millis(300)).is_err(),
+        "once"
+    );
+}
+
+/// The routes that a client asked for, none of them answered.
+struct Routes(Mutex<Vec<String>>);
+
+impl crate::sync::requests::RequestSink for Routes {
+    fn send_now(&self, frame: Vec<u8>) -> Result<(), crate::seams::GatewayError> {
+        let f = crate::gateway::frames::decode(&frame).expect("a request frame");
+        let route = f.payload[2].as_text().expect("a route").to_owned();
+        self.0.lock().unwrap().push(route);
+        Ok(())
+    }
+}
+
+impl Routes {
+    /// Whether anything of `channel` was asked for, or is within 2 s.
+    fn of(&self, channel: [u8; 16]) -> bool {
+        let hex: String = channel.iter().map(|b| format!("{b:02x}")).collect();
+        let until = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            if self.0.lock().unwrap().iter().any(|r| r.contains(&hex)) {
+                return true;
+            }
+            if std::time::Instant::now() > until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// A connected client that shows the last start's lists.
+fn client_of_kept_lists() -> (Client, tempfile::TempDir, Arc<Routes>) {
+    let (client, dir) = offline_client();
+    let sink = Arc::new(Routes(Mutex::default()));
+    let socket = client.inner.socket_requests();
+    socket.attach_sink(Some(sink.clone()));
+    socket.on_ready("one".into());
+    // The app has one socket; this client's engine has one of its own.
+    socket.keep_to_names();
+    client.inner.api.socket().keep_to_names();
+    (client, dir, sink)
+}
+
+fn call_of(client: &Client, channel: [u8; 16], server: bool) -> crate::calls::CallJoin {
+    let join = client.calls().join(crate::calls::CallTarget {
+        channel,
+        community: server.then_some(SEED_COMMUNITY),
+        vdec: String::new(),
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    join
+}
+
+/// This start's lists name the channels `listed`.
+fn lists_come(client: &Client, listed: &[[u8; 16]]) {
+    let listed = listed.iter().copied().collect();
+    let runtime = client.runtime.as_ref().unwrap();
+    runtime.block_on(client.inner.engine.lists_read(&listed));
+    client.inner.socket_requests().lists_confirmed();
+}
+
+/// Why `join` was refused; it must be over by now.
+fn refused_with(client: &Client, join: crate::calls::CallJoin) -> String {
+    let outcome = async { tokio::time::timeout(Duration::from_secs(2), join.outcome()).await };
+    let outcome = client.runtime.as_ref().unwrap().block_on(outcome);
+    let outcome = outcome.expect("it does not wait").unwrap();
+    outcome.expect_err("not joined").code
+}
+
+/// A call of a server's channel is not joined on the word of a kept list: nothing is asked for it before this start has
+/// read the lists. A direct message's call waits for nobody.
+#[test]
+fn a_kept_list_lets_nobody_join_a_call() {
+    let (client, _dir, asked) = client_of_kept_lists();
+    let _direct = call_of(&client, [0x31; 16], false);
+    assert!(asked.of([0x31; 16]));
+    let _server = call_of(&client, SEED_CHANNEL, true);
+    assert!(!asked.of(SEED_CHANNEL));
+    lists_come(&client, &[SEED_CHANNEL]);
+    assert!(asked.of(SEED_CHANNEL));
+}
+
+/// Nor is it joined after them, when they do not name the channel any more.
+#[test]
+fn the_call_of_a_channel_that_is_gone_is_not_joined() {
+    let (client, _dir, asked) = client_of_kept_lists();
+    let gone = call_of(&client, [0x33; 16], true);
+    lists_come(&client, &[SEED_CHANNEL]);
+    assert!(!asked.of([0x33; 16]));
+    assert_eq!(refused_with(&client, gone), "E_NOT_FOUND");
+}
+
+/// Whoever leaves while the lists are out does not wait, nor what stands behind that join.
+#[test]
+fn a_call_left_while_the_lists_are_out_ends_at_once() {
+    let (client, _dir, _asked) = client_of_kept_lists();
+    let left = call_of(&client, SEED_CHANNEL, true);
+    left.cancel();
+    assert_eq!(refused_with(&client, left), "E_NO_CALL");
+}
+
+/// What a person writes while the lists are out is posted in the order it was written, although every message waits for
+/// them by itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_waited_for_the_lists_is_posted_in_order() {
+    let (store, root) = seeded_community_store();
+    let (inner, mut published, _dir) = offline_inner(store.clone(), seeded_state());
+    // A send answers once its row is shown.
+    tokio::spawn(async move { while published.0.recv().await.is_some() {} });
+    let threads = crate::features::threads::Threads::of(&inner);
+    let socket = inner.api().socket().clone();
+    socket.attach_sink(Some(Arc::new(Numbering {
+        socket: socket.clone(),
+        // The seeded store holds two messages.
+        last: AtomicU64::new(2),
+    })));
+    socket.on_ready("one".into());
+    let state = |n: u8| {
+        let set = "UPDATE app_groups SET state=?1";
+        assert_eq!(store.lock().unwrap().execute(set, [n]).unwrap(), 1);
+    };
+    for round in 0..5 {
+        socket.keep_to_names();
+        state(4); // Not held, so that every open waits.
+        let written: Vec<_> = (0..10).map(|n| format!("{round}.{n}")).collect();
+        // Every other one replies to a message.
+        let send = |(n, text): (usize, &String)| {
+            let (channel, text) = (ChannelId(SEED_CHANNEL), text.clone());
+            match n % 2 {
+                0 => inner.send_text(channel, text, Vec::new()),
+                _ => threads.reply(channel, MessageId(root), text),
+            }
+        };
+        let sent: Vec<_> = written.iter().enumerate().map(send).collect();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        state(2);
+        let listed = HashSet::from([SEED_CHANNEL]);
+        inner.engine.lists_read(&listed).await;
+        for sent in sent {
+            sent.await.unwrap().expect("queued");
+        }
+        let posted = || {
+            let store = store.lock().unwrap();
+            let of_round = "SELECT body FROM app_messages WHERE body LIKE ?1 ORDER BY seq";
+            let mut rows = store.prepare(of_round).unwrap();
+            let bodies = rows.query_map([format!("{round}.%")], |r| r.get(0));
+            bodies.unwrap().map(Result::unwrap).collect::<Vec<String>>()
+        };
+        for _ in 0..100 {
+            if posted().len() == written.len() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(posted(), written);
+    }
+}
+
+/// A file added in a server's channel while the lists are out waits for them. It does not fail.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_waits_for_the_lists() {
+    use crate::state::attachments::TrayPhase;
+    let (store, _) = seeded_community_store();
+    let (inner, _published, _dir) = offline_inner(store, seeded_state());
+    let socket = inner.socket_requests();
+    socket.keep_to_names();
+    let files = crate::features::attachments::Attachments::of(inner);
+    let tray = files.tray(ChannelId(SEED_CHANNEL));
+    let file =
+        crate::features::attachments::NewFile::from_bytes("a.txt", "text/plain", b"a".to_vec());
+    files.attach(&tray, vec![file]).unwrap();
+    let phase = || tray.entries()[0].phase;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(phase(), TrayPhase::Reading);
+    // No instance is there: the upload that starts now fails.
+    socket.lists_confirmed();
+    for _ in 0..100 {
+        if phase() == TrayPhase::Failed {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("{:?}", phase());
+}
+
+/// A picture that waited for the lists is cleaned as any other before it goes, and until then nothing is said of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_picture_that_waited_for_the_lists_is_cleaned() {
+    use crate::features::attachments::{Attachments, NewFile};
+    use crate::state::attachments::{Cleaning, TrayPhase};
+    let photo: &[u8] = include_bytes!("../../tests/fixtures/with-a-place/photo.jpg");
+    let (store, _) = seeded_community_store();
+    let (inner, _published, _dir) = offline_inner(store, seeded_state());
+    let socket = inner.socket_requests();
+    socket.keep_to_names();
+    let files = Attachments::of(inner);
+    let tray = files.tray(ChannelId(SEED_CHANNEL));
+    let file = NewFile::from_bytes("photo.jpg", "image/jpeg", photo.to_vec());
+    files.attach(&tray, vec![file]).unwrap();
+    let item = || tray.entries().remove(0);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!((item().phase, item().cleaning), (TrayPhase::Reading, None));
+    // No instance is there: the upload that starts now fails, once the file is as it would go.
+    socket.lists_confirmed();
+    for _ in 0..100 {
+        if item().phase == TrayPhase::Failed {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(item().cleaning, Some(Cleaning::Cleaned));
+    assert!(item().size < photo.len() as u64);
+}
+
+/// Text written in a channel that this device cannot read yet comes back to the field when the lists do not come, before
+/// what was typed since, and is kept meanwhile.
+#[tokio::test(start_paused = true)]
+async fn a_text_that_waited_in_vain_for_the_lists_comes_back() {
+    let (store, _) = seeded_community_store();
+    let (inner, mut published, _dir) = offline_inner(store.clone(), seeded_state());
+    // A send answers once its row is taken away.
+    tokio::spawn(async move { while published.0.recv().await.is_some() {} });
+    let gone = "UPDATE app_groups SET state=4";
+    assert_eq!(store.lock().unwrap().execute(gone, []).unwrap(), 1);
+    inner.api().socket().keep_to_names();
+    let channel = ChannelId(SEED_CHANNEL);
+    let messages = crate::features::messages::Messages::of(&inner);
+    let sent = ["first", "second"].map(|typed| {
+        let held = messages.hold(&crate::features::sending::Post {
+            channel,
+            typed,
+            body: typed,
+            files: &[],
+            reply: None,
+        });
+        held.run(|| inner.send_text(channel, typed.into(), Vec::new()))
+    });
+    inner.drafts().set_channel(channel, "since");
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(messages.take_back(channel, || "since".into()), None);
+    assert_eq!(
+        inner.drafts().all().len(),
+        3,
+        "both are kept, and the draft"
+    );
+    for sent in sent {
+        sent.await.unwrap().expect_err("the lists did not come");
+    }
+    let field = messages.take_back(channel, || "since".into());
+    assert_eq!(field.as_deref(), Some("first\n\nsecond\n\nsince"));
+    assert_eq!(inner.drafts().all().len(), 1);
+}
+
+/// An edit made while the lists are out is posted between what was written before it and after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_edit_made_while_the_lists_are_out_keeps_its_place() {
+    let (store, root) = seeded_community_store();
+    let (inner, mut published, _dir) = offline_inner(store.clone(), seeded_state());
+    tokio::spawn(async move { while published.0.recv().await.is_some() {} });
+    let socket = inner.api().socket().clone();
+    let sink = Arc::new(Numbering {
+        socket: socket.clone(),
+        last: AtomicU64::new(2),
+    });
+    socket.attach_sink(Some(sink.clone()));
+    socket.on_ready("one".into());
+    socket.keep_to_names();
+    let channel = ChannelId(SEED_CHANNEL);
+    let text = |text: &str| inner.send_text(channel, text.into(), Vec::new());
+    text("before").await.unwrap().expect("queued");
+    let messages = crate::features::messages::Messages::of(&inner);
+    let edited = messages.edit(channel, MessageId(root), "as edited".into());
+    edited.await.unwrap().expect("queued");
+    text("later").await.unwrap().expect("queued");
+    assert_eq!(sink.last.load(Ordering::Acquire), 2, "all three wait");
+    let listed = HashSet::from([SEED_CHANNEL]);
+    inner.engine.lists_read(&listed).await;
+    let shown = || {
+        let store = store.lock().unwrap();
+        let sql = "SELECT seq,body FROM app_messages WHERE body IN ('before','as edited','later') ORDER BY seq";
+        let mut rows = store.prepare(sql).unwrap();
+        let rows = rows.query_map([], |r| Ok((r.get(0)?, r.get(1)?)));
+        rows.unwrap()
+            .map(Result::unwrap)
+            .collect::<Vec<(i64, String)>>()
+    };
+    for _ in 0..100 {
+        if shown().last().is_some_and(|r| r.0 == 5) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let row = |seq, body: &str| (seq, body.to_owned());
+    let whole = [row(3, "before"), row(4, "as edited"), row(5, "later")];
+    assert_eq!(shown(), whole);
+}
+
+/// An instance whose feeds and pages are empty. It numbers the messages as they are posted, and answers nothing else.
+struct Numbering {
+    socket: Arc<SocketRequests>,
+    last: AtomicU64,
+}
+
+impl crate::sync::requests::RequestSink for Numbering {
+    fn send_now(&self, frame: Vec<u8>) -> Result<(), crate::seams::GatewayError> {
+        use crate::gateway::frames::{self, Value};
+        let f = frames::decode(&frame).expect("a request frame");
+        let id = f.payload[0].as_uint().expect("an id");
+        let route = f.payload[2].as_text().expect("a route");
+        let none = Value::Array(Vec::new());
+        let body = if let Some((_, query)) = route.split_once("/moderation/removals?after=") {
+            let after = query.split('&').next().unwrap().parse().unwrap();
+            Value::Array(vec![none, Value::Uint(after)])
+        } else if route.contains("/messages?") || route.contains("/handshakes?") {
+            none
+        } else if route.ends_with("/message") {
+            let seq = self.last.fetch_add(1, Ordering::AcqRel) + 1;
+            let hash = Value::Bytes(vec![seq as u8; 32]);
+            Value::Array(vec![
+                Value::Uint(seq),
+                hash,
+                Value::Uint(1_800_000_000 + seq),
+            ])
+        } else {
+            return Ok(());
+        };
+        let reply = crate::sync::requests::script::response(id, 200, &body.encode());
+        let socket = self.socket.clone();
+        tokio::spawn(async move { socket.on_response(&reply) });
+        Ok(())
+    }
+}
+
+/// A channel made while the lists are out, which the open found by a read of its own, is not told as gone because the
+/// lists of this start were read before it was made. It waits for them as any other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_channel_made_while_the_lists_are_out_is_not_gone() {
+    let store = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
+    let (inner, _published, _dir) = offline_inner(store, AppState::default());
+    let socket = inner.api().socket().clone();
+    socket.attach_sink(Some(Arc::new(Canned {
+        socket: socket.clone(),
+        private_status: Mutex::new(BTreeMap::from([(COMMUNITY, 200)])),
+        private_reads: Mutex::default(),
+        structure_reads: Mutex::default(),
+    })));
+    socket.on_ready("one".into());
+    socket.keep_to_names();
+    let opener = inner.clone();
+    let open = tokio::spawn(async move { opener.open(ChannelId(GENERAL)).await });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!open.is_finished(), "it waits");
+    inner.engine.lists_read(&HashSet::from([VAULT])).await;
+    let opened = tokio::time::timeout(Duration::from_secs(20), open).await;
+    // The store has no identity, so making the channel's group ends there: past the lists.
+    let refused = opened.expect("the wait is over").unwrap().unwrap_err();
+    assert_eq!(refused.code(), "E_CORE_NO_IDENTITY");
+}
+
+/// A call that no lists ever come for ends as if the instance could not be reached.
+#[test]
+fn a_call_does_not_wait_for_the_lists_for_ever() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .unwrap();
+    let (client, _dir) = offline_client_on(rt);
+    client.inner.api.socket().keep_to_names();
+    let join = client.calls().join(crate::calls::CallTarget {
+        channel: SEED_CHANNEL,
+        community: Some(SEED_COMMUNITY),
+        vdec: String::new(),
+    });
+    let patience = crate::sync::requests::ATTEMPT_TIMEOUT * 3 / 2;
+    let outcome = async { tokio::time::timeout(patience, join.outcome()).await };
+    let outcome = client.runtime.as_ref().unwrap().block_on(outcome);
+    let outcome = outcome.expect("it ends").unwrap();
+    assert_eq!(outcome.expect_err("not joined").code, "E_NETWORK");
+}
+
+/// Activity is read again when the messages of a group it lists changed (their author may have deleted one), and when
+/// that group's feed was read; not for any other group.
+#[test]
+fn a_change_in_a_group_that_activity_lists_reads_it_again() {
+    let (store, _) = seeded_community_store();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let handle = rt.handle().clone();
+    let (client, _dir, mut asked) = offline_client_tapped(rt, store.clone());
+    for (update, reads) in [
+        (Update::Group(SEED_GROUP), true),
+        (Update::RemovalsCleared(SEED_GROUP, true), true),
+        (Update::Group([0xee; 16]), false),
+        (Update::RemovalsCleared([0xee; 16], true), false),
+    ] {
+        let _entered = handle.enter();
+        let (mut p, rx, _state_rx, _core, _engine) = offline_publisher_on(store.clone());
+        let _ = p.inner.set(Arc::downgrade(&client.inner));
+        p.state = seeded_state();
+        // Reads are out: a feed that lets go of a channel nobody looks at is no release by itself.
+        gate(&p.removals).pending = Some(1);
+        p.state.mentions.rows = vec![crate::state::unread::MentionRow {
+            channel: ChannelId(SEED_CHANNEL),
+            community: None,
+            seq: 1,
+            msg_id: MessageId([1; 16]),
+            thread_root: None,
+            sender: UserId([5; 16]),
+            ts: 1,
+            unread: true,
+            excerpt: "deleted since".into(),
+            why: Default::default(),
+            holds: None,
+        }];
+        while asked.try_recv().is_ok() {}
+        let updates = p.updates.clone();
+        let running = handle.spawn(p.run(rx));
+        updates.send(update).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let mut read = false;
+        while let Ok(update) = asked.try_recv() {
+            read |= matches!(update, Update::ApplyPublished(..));
+        }
+        assert_eq!(read, reads);
+        running.abort();
+    }
 }

@@ -273,12 +273,14 @@ pub fn handle(event: Event, cx: &mut App) {
                 return;
             }
             let held = ptt_system_wide(cx);
+            let before = registration(VoiceAction::PushToTalk, cx);
             let s = cx.default_global::<GlobalKeys>();
             s.registrations = registrations;
             log_outcome(&s.registrations);
             sync_suspended(cx);
-            // Review I2: push to talk stopped working outside the window (the observer ended): nothing may stay held.
-            if held && !ptt_system_wide(cx) {
+            // Review I2: push to talk stopped working outside the window (the observer ended), or has another trigger now:
+            // nothing may stay held.
+            if held && registration(VoiceAction::PushToTalk, cx) != before {
                 crate::screens::voice::release_all_ptt(cx);
             }
             cx.refresh_windows();
@@ -1911,6 +1913,24 @@ mod tests {
             set_enabled(false, cx);
             crate::screens::voice::keys::set_key(VoiceAction::Deafen, None, cx).unwrap();
         });
+    }
+
+    /// The trigger is changed in the system's settings while push to talk is held: the old one's release may never come.
+    /// An answer that leaves it as it is does not end the hold.
+    #[gpui::test]
+    fn a_trigger_changed_while_held_lets_go(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::install);
+        let trigger = |t: &str| Registration::Assigned { trigger: t.into() };
+        fake(trigger("F13"), Ok(()), cx);
+        let w = open_window(true, cx);
+        cx.update(|cx| set_enabled(true, cx));
+        cx.update(|cx| handle(Event::Key(VoiceAction::PushToTalk, Edge::Pressed), cx));
+        for (now, held) in [("F13", true), ("F14", false)] {
+            let all = VoiceAction::ALL.map(|a| (a, trigger(now))).to_vec();
+            cx.update(|cx| handle(Event::Registered(generation(cx), all), cx));
+            assert_eq!(ptt(w, cx), held, "{now}");
+        }
+        cx.update(|cx| set_enabled(false, cx));
     }
 
     /// Review I2: push to talk never stays held when system-wide shortcuts stop working: the observer ending on its own

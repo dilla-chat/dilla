@@ -32,6 +32,21 @@ pub(super) fn apply(_world: &WorldSpec, _viewer: &str, state: &mut AppState) {
     state.diagnostics.devices = Some(DEVICES);
 }
 
+/// `shell/not-confirmed` and `shell/privacy-unknown`: the lists are the last start's, and in the second it is not known
+/// whether #loot is private.
+pub(super) fn apply_unconfirmed(fixture: &ScreenFixture, state: &mut AppState) {
+    let unknown = fixture.name == "shell/privacy-unknown";
+    if !unknown && fixture.name != "shell/not-confirmed" {
+        return;
+    }
+    state.communities_loaded = false;
+    let loot = state
+        .channels
+        .iter()
+        .filter(|c| unknown && c.name == "loot");
+    state.private_unread = loot.map(|c| c.id).collect();
+}
+
 /// The removal notices of `shell/removed`, oldest first; every other fixture has none.
 pub(super) fn apply_removed(fixture: &ScreenFixture, ids: super::Ids<'_>, state: &mut AppState) {
     if fixture.name != "shell/removed" {
