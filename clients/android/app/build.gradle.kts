@@ -15,15 +15,30 @@ android {
         applicationId = "chat.dilla"
         minSdk = 28
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.0.0-v0"
+        // A release names its own (.github/workflows/android-release.yml: the tag's version, and X*10^7 + Y*10^5 + Z*10^3 + N).
+        versionCode = providers.gradleProperty("dillaVersionCode").map(String::toInt).getOrElse(1)
+        versionName = providers.gradleProperty("dillaVersionName").getOrElse("0.0.0-v0")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // The ABIs the engine is built for (build-android.sh): the libraries JNA brings for others would let a phone install
+        // an app whose engine it cannot load.
+        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
     lint.checkReleaseBuilds = false
+    buildTypes {
+        // Not debuggable, so the app takes no loopback address (MainActivity: FLAG_DEBUGGABLE). Not shrunk in v0: the
+        // UniFFI glue reaches the engine through JNA, which finds its classes and methods by reflection, and R8 would need
+        // keep rules for both. Signed by android-release.yml, never here.
+        getByName("release") {
+            isDebuggable = false
+            isMinifyEnabled = false
+            isShrinkResources = false
+            signingConfig = null
+        }
+    }
 }
 kotlin {
     compilerOptions {

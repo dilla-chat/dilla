@@ -598,6 +598,43 @@ Everything the release downloads is pinned in the repository:
 package reports `ELF files outside of a valid path ('opt/')` for the same layout, and warns about libraries the app
 loads at run time (Vulkan, Wayland, X11). Those are accepted; anything else is a bug.
 
+## Android
+
+The Android app is released as a **pre-release** on GitHub: `dilla-android-<v>.apk` (for 64-bit phones and the
+emulator, arm64-v8a and x86_64) and `SHA256SUMS`. The tag is `android-v<X.Y.Z>-alpha.<N>`; the notes are
+`docs/releases/android/<version>.md`. No other release reads these tags: the releases feed skips them, and a pre-release
+is never the latest.
+
+"android release" (`android-release.yml`) builds the phone engine (`clients/phone-engine/build-android.sh`) and the
+release APK (Gradle `:app:assembleRelease`, unsigned, with the verification metadata in force), signs it with APK
+Signature Scheme v2 and v3, and refuses it unless it is signed by exactly one signer whose certificate has the SHA-256
+fingerprint pinned in the workflow (and in `scripts/check-ci-workflow.mjs`):
+`E8:5F:D2:36:A2:3D:93:7F:77:48:16:46:7A:A3:D2:49:FE:18:CD:8B:3E:B0:C7:E5:B7:B8:D6:F7:92:D6:47:34`. An update must be
+signed by the same key, or Android refuses to install it over the app: the key cannot change without every user
+reinstalling.
+
+The key is three secrets of the environment `android-release` (deployments from main and from tags `android-v*` only):
+`ANDROID_KEYSTORE_B64` (the PKCS12 keystore, base64), `ANDROID_KEYSTORE_PASSWORD` (the store's and the key's) and
+`ANDROID_KEY_ALIAS`. Only the signing step names them: it decodes the keystore into a 0600 file in `$RUNNER_TEMP` for
+apksigner and removes it when the step ends. The job that publishes holds no secret.
+
+The release build is not debuggable (the workflow checks the manifest), so the app takes no loopback address, and it is
+not shrunk (R8 would need keep rules for JNA and the UniFFI glue). Its `versionName` is the version and its
+`versionCode` is X*10^7 + Y*10^5 + Z*10^3 + N, so every release installs over the one before.
+
+### Cut an Android release
+
+1. In the pull request that ships it, write `docs/releases/android/<version>.md` with its `Wire:` line.
+2. Merge it, then tag the merge commit on main and push the tag:
+   `git tag android-v<version> <commit> && git push origin android-v<version>`. The workflow refuses a tag whose commit
+   is not on main, a version that is not `X.Y.Z-alpha.N`, and a version without its notes.
+3. The environment's protection rules apply to the run; then "publish" creates the pre-release with both files at once.
+   Check that the release lists them, and that `apksigner verify --print-certs` on the downloaded APK names the
+   fingerprint above.
+
+A dry run builds and signs without publishing: run "android release" from main by hand (workflow_dispatch) with the
+version to build as. Its signed APK stays a workflow artifact for 7 days.
+
 ## Release the server and the desktop together
 
 A release that changes what the server and the app must agree on (a new wire version, or server behaviour the new app

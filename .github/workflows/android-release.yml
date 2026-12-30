@@ -1,0 +1,176 @@
+name: android release
+# The Android app's pre-release: a tag android-v<X.Y.Z>-alpha.<N> on a commit of main builds the phone engine for phones
+# (arm64-v8a) and the emulator (x86_64), the release APK with every Gradle download checked (verification metadata,
+# strict), signs it with the release key (APK Signature Scheme v2 and v3), refuses it unless the certificate is the
+# pinned one, and publishes it as a GitHub pre-release with SHA256SUMS and the notes of docs/releases/android/<version>.md.
+# A dispatch on main is the dry run: the same build, signing and checks, and nothing published.
+#
+# The key is a secret of the environment android-release (deployments from main and from tags android-v* only). Only the
+# sign job enters it, and only its signing step names the secrets: the keystore is decoded there into a 0600 file in
+# $RUNNER_TEMP, read by apksigner alone, and removed when the step ends, however it ends. Nothing prints it or uploads it.
+# The publish job holds no secret and is the only one with contents: write. A release build starts clean: no cache.
+on:
+  push:
+    tags: ['android-v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'The version to build as, X.Y.Z-alpha.N (a dry run: nothing is published)'
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  sign:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    environment: android-release
+    permissions:
+      contents: read
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '4'
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target-phone
+      PHONE_ENGINE_OUT: ${{ github.workspace }}/target-phone/android
+      # The certificate the release key signs with (SHA-256 of its DER). An APK under any other is refused.
+      ANDROID_CERT_SHA256: e85fd236a23d937f774816467aa3d249fe18cd8b3eb0c7e5b7b8d6f792d64734
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # The tag (or the dry run's input) is X.Y.Z-alpha.N, and the commit is on main. The version code grows with each:
+      # X*10^7 + Y*10^5 + Z*10^3 + N.
+      - name: The version, and a commit of main
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            tag="$GITHUB_REF_NAME"
+            version="${tag#android-v}"
+            [ "$tag" = "android-v$version" ] || { echo "::error::$tag is not android-v<version>"; exit 1; }
+          else
+            test "$GITHUB_REF" = refs/heads/main
+            version="$INPUT_VERSION"
+            tag="android-v$version"
+          fi
+          re='^(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)-alpha\.([1-9][0-9]{0,2})$'
+          [[ "$version" =~ $re ]] || { echo "::error::$version is not X.Y.Z-alpha.N"; exit 1; }
+          code=$(( BASH_REMATCH[1] * 10000000 + BASH_REMATCH[2] * 100000 + BASH_REMATCH[3] * 1000 + BASH_REMATCH[4] ))
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::$GITHUB_SHA is not on main"; exit 1; }
+          test -f "docs/releases/android/$version.md" || { echo "::error::no docs/releases/android/$version.md"; exit 1; }
+          { echo "tag=$tag"; echo "version=$version"; echo "code=$code"; } >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      # As the android job of mobile.yml: the platform, the build tools AGP 8.13 uses (zipalign and apksigner among
+      # them) and the NDK build-android.sh links with.
+      - name: The SDK parts the build names
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-36' 'build-tools;35.0.0' 'ndk;28.2.13676358'
+      - run: rustup target add aarch64-linux-android x86_64-linux-android
+      - run: bash clients/phone-engine/build-android.sh arm64 x86_64
+      # Unsigned: the key signs below. The release build is not debuggable, so the app refuses a loopback address.
+      - name: The release APK, unsigned
+        working-directory: clients/android
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          CODE: ${{ steps.version.outputs.code }}
+        run: ./gradlew --no-daemon --dependency-verification strict -PdillaVersionName="$VERSION" -PdillaVersionCode="$CODE" :app:assembleRelease
+      - name: The APK is not debuggable
+        run: |
+          set -euo pipefail
+          apk=clients/android/app/build/outputs/apk/release/app-release-unsigned.apk
+          manifest=$("$ANDROID_HOME/build-tools/35.0.0/aapt2" dump xmltree --file AndroidManifest.xml "$apk")
+          if grep -q 'android:debuggable' <<<"$manifest"; then echo "::error::the release APK is debuggable"; exit 1; fi
+      - name: Sign the APK (the only step with the release key)
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          ks="$RUNNER_TEMP/release.p12"
+          trap 'rm -f "$ks"' EXIT
+          umask 077
+          mkdir -p "$RUNNER_TEMP/out"
+          "$bt/zipalign" -P 16 -f 4 clients/android/app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/aligned.apk"
+          printf '%s' "$ANDROID_KEYSTORE_B64" | base64 -d > "$ks"
+          chmod 600 "$ks"
+          "$bt/apksigner" sign --ks "$ks" --ks-type PKCS12 --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEYSTORE_PASSWORD \
+            --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true \
+            --out "$RUNNER_TEMP/out/dilla-android-$VERSION.apk" "$RUNNER_TEMP/aligned.apk"
+      # Keyless: the signatures verify, v2 and v3, by exactly one signer whose certificate is the pinned one. The app's
+      # minSdk is 28, where v3 alone is read: --min-sdk-version 24 makes apksigner check the v2 signature too.
+      - name: The APK is signed by the release certificate
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          apk="$RUNNER_TEMP/out/dilla-android-$VERSION.apk"
+          "$bt/zipalign" -c -P 16 4 "$apk"
+          "$bt/apksigner" verify --verbose --print-certs --min-sdk-version 24 "$apk" > "$RUNNER_TEMP/verify.txt"
+          grep -qx 'Verified using v2 scheme (APK Signature Scheme v2): true' "$RUNNER_TEMP/verify.txt"
+          grep -qx 'Verified using v3 scheme (APK Signature Scheme v3): true' "$RUNNER_TEMP/verify.txt"
+          grep -qx 'Number of signers: 1' "$RUNNER_TEMP/verify.txt"
+          got=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$RUNNER_TEMP/verify.txt")
+          echo "certificate SHA-256: $got"
+          if [ "$got" != "$ANDROID_CERT_SHA256" ]; then echo "::error::the APK is not signed by the release certificate"; exit 1; fi
+      - name: SHA256SUMS
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          cd "$RUNNER_TEMP/out"
+          sha256sum "dilla-android-$VERSION.apk" > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: android-release
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
+          retention-days: 7
+
+  # A tag only: the dry run publishes nothing. No environment and no secret; the token writes the release alone.
+  publish:
+    needs: [sign]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Fetch the signed APK
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: android-release
+          path: ${{ runner.temp }}/out
+          digest-mismatch: error
+      - name: The APK is the one its SHA256SUMS names
+        run: cd "$RUNNER_TEMP/out" && sha256sum -c SHA256SUMS
+      # One command with every asset: a failed upload never publishes a part. A pre-release, and never the latest.
+      - name: Publish the pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.sign.outputs.tag }}
+          VERSION: ${{ needs.sign.outputs.version }}
+        run: >-
+          gh release create "$TAG" --verify-tag --prerelease --latest=false --title "$TAG"
+          --notes-file "docs/releases/android/$VERSION.md"
+          "$RUNNER_TEMP/out/dilla-android-$VERSION.apk" "$RUNNER_TEMP/out/SHA256SUMS"
