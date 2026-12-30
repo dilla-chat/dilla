@@ -313,6 +313,12 @@ test('nothing of the app is on the lock screen or in a notification before M4', 
   assert.deepEqual(checkSettings('<activity android:showWhenLocked="false" />', 'AndroidManifest.xml'), []);
   assert.deepEqual(checkSettings('<activity android:showOnLockScreen="true" />', 'AndroidManifest.xml').length, 1);
   assert.deepEqual(checkSettings('<activity android:showForAllUsers="true" />', 'AndroidManifest.xml').length, 1);
+  // An activity that others may start stays out of tasks that other apps may join.
+  assert.deepEqual(checkSettings('<application>\n<activity android:name=".Main" android:exported="true" android:launchMode="singleTask">', 'AndroidManifest.xml'), [{ line: 2, what: checkSettings('<activity android:exported="true">', 'AndroidManifest.xml')[0].what }]);
+  assert.deepEqual(checkSettings('<application android:taskAffinity="">\n<activity android:exported="true">', 'AndroidManifest.xml'), []);
+  assert.deepEqual(checkSettings('<application>\n<activity android:taskAffinity="" android:exported="true">', 'AndroidManifest.xml'), []);
+  assert.deepEqual(checkSettings('<application>\n<activity android:exported="false">', 'AndroidManifest.xml'), []);
+  assert.deepEqual(checkSettings('<application>\n<!-- <activity android:exported="true"> -->', 'AndroidManifest.xml'), []);
   assert.ok(check('class Service: UNNotificationServiceExtension {}', 'swift', { rules: 'code' }).some(({ what }) => what.startsWith('the lock screen or a notification')));
   assert.deepEqual(check('val CXY = 1', 'swift', { rules: 'code' }), []);
   assert.deepEqual(check('val notified = false', 'kt', { rules: 'code' }), []);

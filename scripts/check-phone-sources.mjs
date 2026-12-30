@@ -278,6 +278,15 @@ const GOES_ON = {
   yml: /\b(?:INFOPLIST_KEY_)?UIBackgroundModes\b["']?\s*:\s*(?:["']?audio\b|\[[^\]]*\baudio\b|(?:\s*-\s*["']?\w[\w-]*["']?[ \t]*\n)*\s*-\s*["']?audio\b)/g,
   xml: /\bforegroundServiceType\s*=\s*"[^"]*\bmediaPlayback\b|\bsupportsPictureInPicture\s*=\s*"true"|\b(?:showWhenLocked|turnScreenOn|showOnLockScreen|showForAllUsers)\s*=\s*"true"/g,
 };
+/**
+ * An activity that other apps may start, in a task that other apps may join: one of them could put its own page in the app's task and be taken
+ * for it (task hijacking). The application, or each such activity, has an empty taskAffinity.
+ */
+const HIJACKED = 'an activity that others may start, in a task that another app may join: give it, or the application, taskAffinity=""';
+function joinable(code) {
+  if (/<application\b[^>]*\btaskAffinity\s*=\s*""/.test(code)) return [];
+  return [...code.matchAll(/<activity\b[^>]*>/g)].filter(([tag]) => /\bexported\s*=\s*"true"/.test(tag) && !/\btaskAffinity\s*=\s*""/.test(tag)).map((m) => m.index);
+}
 /** What a setting of an app holds that it may not: [{ line, what }]. `name`: of its file. */
 export function checkSettings(source, name) {
   const kind = /\.(kts|gradle|swift|toml|plist|yml|xml)$/.exec(name)?.[1];
@@ -287,7 +296,8 @@ export function checkSettings(source, name) {
     : ['toml', 'yml'].includes(kind) ? source.replace(/("[^"\n]*"|'[^'\n]*')|(?<!\S)#[^\n]*/g, (all, text) => text ?? blank(all))
       : source.replace(/("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|\/\/[^\n]*|\/\*[^]*?\*\//g, (all, text) => text ?? blank(all));
   const at = (index, what) => ({ line: source.slice(0, index).split('\n').length, what });
-  if (GOES_ON[kind]) return [...code.matchAll(GOES_ON[kind])].map((m) => at(m.index, 'a sound that goes on in the background'));
+  const hijacked = kind === 'xml' ? joinable(code).map((index) => at(index, HIJACKED)) : [];
+  if (GOES_ON[kind]) return [...[...code.matchAll(GOES_ON[kind])].map((m) => at(m.index, 'a sound that goes on in the background')), ...hijacked];
   return [...code.matchAll(ARTIFACTS)].map((m) => at(m.index, TELLS));
 }
 /** Before a string that is a name for the code, not a text. */

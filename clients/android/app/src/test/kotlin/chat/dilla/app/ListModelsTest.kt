@@ -104,6 +104,35 @@ class ListModelsTest {
         assertNull(session.instance)
     }
 
+    @Test fun aRevocationWhileTheMessagesAreOpenLeadsToStartAndShowsNothing() = runTest {
+        client.dmsView = DmsView(loaded = true, listOf(DmRowView("d1", false, "Ben", listOf(person("p1", "Ben")), null, Badge(0, 0))))
+        nav.reset(Page.Dms)
+        val dms = DmsModel(engine, session, FakeTexts, nav, backgroundScope, io())
+        runCurrent()
+        assertTrue(dms.state.value.rows is Loadable.Ready)
+        val before = dms.state.value
+        client.status = client.status.copy(phase = Phase.Revoked)
+        client.dmsView = DmsView(loaded = true, emptyList())
+        val changes = session.changes.value
+        client.changed = true
+        waitFor { session.changes.value > changes }
+        runCurrent()
+        assertEquals(listOf(Page.Start), nav.stack.value)
+        assertEquals("nothing more is shown", before, dms.state.value)
+        assertNull(session.instance)
+    }
+
+    @Test fun aSignedOutPhoneShowsNoConversation() = runTest {
+        client.status = client.status.copy(phase = Phase.NoAccount)
+        client.conversations["c1"] = ConversationView("c1", false, "general", "s1", "Dilla", emptyList(), GroupState.Ready, false, listOf(RowView.Message(message("m1"))), null)
+        nav.go(Page.Conversation("c1"))
+        val model = ConversationModel(engine, session, "c1", FakeTexts, nav, backgroundScope, io())
+        runCurrent()
+        assertEquals(listOf(Page.Start), nav.stack.value)
+        assertEquals(Content.Loading(slow = false), model.state.value.content)
+        assertNull(session.instance)
+    }
+
     @Test fun homeOpensATextChannelAndTheMessagesTab() = runTest {
         client.homeView = HomeView(loaded = true, listOf(dilla), Badge(0, 0))
         val home = HomeModel(engine, session, nav, backgroundScope, io())

@@ -54,11 +54,23 @@ interface Texts {
     fun day(dayStartMs: Long): String
 }
 
-/** A page that shows the client's state, read at once and anew with every change of the [session]. */
-abstract class Watching<S, A>(first: S, protected val session: Session, scope: CoroutineScope, io: CoroutineDispatcher) : Model<S, A>(first, scope, io) {
-    protected abstract fun read()
+/**
+ * A page that shows the client's state, read at once and anew with every change of the [session]. Each reading asks the client's status first: an
+ * account that is not on this phone any more (revoked, or signed out) is forgotten and Start comes, and the page publishes nothing of that reading.
+ */
+abstract class Watching<S, A, T>(first: S, protected val session: Session, protected val nav: Navigator, scope: CoroutineScope, io: CoroutineDispatcher) :
+    Model<S, A>(first, scope, io) {
+    /** What the page shows, from the client; on [io]. */
+    protected abstract fun fetch(status: StatusView): T
+    protected abstract fun publish(seen: T)
+    protected fun read() = ask({ session.client().status().let { status -> if (status.phase.isGone) null else fetch(status) } }) { result ->
+        result.onSuccess { seen -> if (seen == null) { session.forget(); nav.reset(Page.Start) } else publish(seen) }
+    }
     protected fun watch() { scope.launch { session.changes.collect { read() } } }
 }
+
+/** The account is not on this phone any more. */
+internal val Phase.isGone: Boolean get() = this == Phase.Revoked || this == Phase.NoAccount
 
 private val nowhere = checkNotNull(Host.of("unknown.invalid"))
 internal fun hostOf(host: String?): Host = host?.let(Host::of) ?: nowhere
@@ -73,19 +85,15 @@ private fun Session.host(engine: Engine): Host = hostOf(engine.instances().first
  * Home: one server and its channels, the first of them until another is chosen. Before the list was read there is no number; nothing invented stands
  * in for what is not known. An account that is not on this phone any more leads back to Start.
  */
-class HomeModel(private val engine: Engine, session: Session, private val nav: Navigator, scope: CoroutineScope, io: CoroutineDispatcher) :
-    Watching<HomeState, HomeAction>(HomeState(null, null, HomeRows.Loading, null, noMarks, null), session, scope, io) {
+class HomeModel(private val engine: Engine, session: Session, nav: Navigator, scope: CoroutineScope, io: CoroutineDispatcher) :
+    Watching<HomeState, HomeAction, Triple<Host, StatusView, HomeView>>(HomeState(null, null, HomeRows.Loading, null, noMarks, null), session, nav, scope, io) {
     private var server: String? = null
     private var folded = emptySet<String>()
     private var last: Triple<Host, StatusView, HomeView>? = null
     init { watch() }
 
-    override fun read() = ask({ Triple(session.host(engine), session.client().status(), session.client().home()) }) { result ->
-        result.onSuccess { seen ->
-            last = seen
-            if (seen.second.phase == Phase.NoAccount || seen.second.phase == Phase.Revoked) { session.forget(); nav.reset(Page.Start) } else show()
-        }
-    }
+    override fun fetch(status: StatusView) = Triple(session.host(engine), status, session.client().home())
+    override fun publish(seen: Triple<Host, StatusView, HomeView>) { last = seen; show() }
 
     private fun show() {
         val (host, status, home) = last ?: return
@@ -139,12 +147,11 @@ internal fun homeState(host: Host, status: StatusView, home: HomeView, chosen: S
 }
 
 /** The direct messages, the newest first. Writing to somebody new comes later. */
-class DmsModel(private val engine: Engine, session: Session, private val texts: Texts, private val nav: Navigator, scope: CoroutineScope, io: CoroutineDispatcher) :
-    Watching<DmsState, DmsAction>(DmsState(Loadable.Loading, online = 0, connection = null, callBar = null, noMarks), session, scope, io) {
+class DmsModel(private val engine: Engine, session: Session, private val texts: Texts, nav: Navigator, scope: CoroutineScope, io: CoroutineDispatcher) :
+    Watching<DmsState, DmsAction, DmsState>(DmsState(Loadable.Loading, online = 0, connection = null, callBar = null, noMarks), session, nav, scope, io) {
     init { watch() }
-    override fun read() = ask({ Triple(session.host(engine), session.client().dms(), session.client().home()) }) { result ->
-        result.onSuccess { (host, dms, home) -> now.value = dmsState(host, dms, home, texts) }
-    }
+    override fun fetch(status: StatusView) = dmsState(session.host(engine), session.client().dms(), session.client().home(), texts)
+    override fun publish(seen: DmsState) { now.value = seen }
     override fun send(action: DmsAction) {
         when (action) {
             is DmsAction.Open -> nav.go(Page.Conversation(action.id.id))
@@ -184,9 +191,9 @@ internal fun dmsState(host: Host, dms: DmsView, home: HomeView, texts: Texts): D
  * words back to the field. Typing, news, pins, threads, edits, files and mentions come later.
  */
 class ConversationModel(
-    private val engine: Engine, session: Session, private val id: String, private val texts: Texts, private val nav: Navigator, scope: CoroutineScope, io: CoroutineDispatcher,
-) : Watching<ConversationState, ConversationAction>(
-    ConversationState(RemoteId(nowhere, id), Place.Channel("", "", null), Content.Loading(slow = false), FieldState.Open("", FieldPlace.Channel(""))), session, scope, io,
+    private val engine: Engine, session: Session, private val id: String, private val texts: Texts, nav: Navigator, scope: CoroutineScope, io: CoroutineDispatcher,
+) : Watching<ConversationState, ConversationAction, Pair<Host, ConversationView?>>(
+    ConversationState(RemoteId(nowhere, id), Place.Channel("", "", null), Content.Loading(slow = false), FieldState.Open("", FieldPlace.Channel(""))), session, nav, scope, io,
 ) {
     private var older: Older? = null
     private var returned = emptyList<Returned>()
@@ -196,7 +203,8 @@ class ConversationModel(
         watch()
     }
 
-    override fun read() = ask({ session.host(engine) to session.client().conversation(id, texts.utcOffsetMinutes) }) { result -> result.onSuccess { last = it; show() } }
+    override fun fetch(status: StatusView) = session.host(engine) to session.client().conversation(id, texts.utcOffsetMinutes)
+    override fun publish(seen: Pair<Host, ConversationView?>) { last = seen; show() }
     private fun show() { last?.let { (host, view) -> now.value = conversationState(host, id, view, older, returned, texts) } }
 
     override fun leave() { CoroutineScope(io).launch { runCatching { session.client().close(id) } } }
