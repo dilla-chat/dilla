@@ -231,14 +231,14 @@ fun RoomScreen(state: RoomState, send: (RoomAction) -> Unit) = SheetOver(state.s
     val stage = state.stage as? Stage.Watching
     val shown = stage?.shown
     // On its side the picture fills the phone, while nothing stops the call: a pause or a lost connection is said by the room, upright or not.
-    val isStopped = !state.connected || state.banner.let { it is RoomBanner.PausedSafetyNumber || it == RoomBanner.PausedUncheckedDevice || it == RoomBanner.OnHoldForPhoneCall || it == RoomBanner.Rejoining }
+    val isStopped = !state.connected || state.paused || state.banner == RoomBanner.Rejoining
     if (stage != null && shown != null && state.end == null && !isStopped && isSideways()) {
         WideStage(stage, shown, state, send)
         return@SheetOver
     }
     Column(Modifier.fillMaxSize().background(Colors.ground).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
         val banner = state.banner
-        val isPaused = banner is RoomBanner.PausedSafetyNumber || banner == RoomBanner.PausedUncheckedDevice || banner == RoomBanner.OnHoldForPhoneCall
+        val isPaused = state.paused
         val (line, tone) = when {
             state.end != null || !state.connected -> Words.voiceRoomNotConnected() to Tone.Quiet
             isPaused -> Words.voiceDockPausedLabel() to Tone.Quiet

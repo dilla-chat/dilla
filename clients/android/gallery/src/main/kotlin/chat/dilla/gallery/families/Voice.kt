@@ -6,8 +6,8 @@ import chat.dilla.model.DockState
 import chat.dilla.model.Mic
 import chat.dilla.model.Output
 import chat.dilla.model.OutputKind
-import chat.dilla.model.PictureRef
 import chat.dilla.model.Presence
+import chat.dilla.model.ShareFrame
 import chat.dilla.model.StageAction
 import chat.dilla.model.StageTileState
 import chat.dilla.model.TilePhase
@@ -33,9 +33,9 @@ private val ada = VoicePerson(Cast.ada.person(), isYou = true)
 private val lounge = idOf("lounge")
 
 /** A shared screen and a camera, as the boards draw them. */
-internal val samsScreen = StageTileState("sam", Cast.sam.name, PictureRef("stage"), isCamera = false, Cast.Technical.quality, lowered = false, watchers = 3, TilePhase.Live, hasSound = true)
-internal val linsScreen = samsScreen.copy(id = "lin", by = Cast.lin.name, picture = PictureRef("lin"), watchers = 0)
-internal val mirasCamera = StageTileState("mira", Cast.mira.name, PictureRef("camera"), isCamera = true, CAMERA, lowered = false, watchers = 2, TilePhase.Live, hasSound = false)
+internal val samsScreen = StageTileState("sam", Cast.sam.name, ShareFrame("stage"), isCamera = false, Cast.Technical.quality, lowered = false, watchers = 3, TilePhase.Live, hasSound = true)
+internal val linsScreen = samsScreen.copy(id = "lin", by = Cast.lin.name, picture = ShareFrame("lin"), watchers = 0)
+internal val mirasCamera = StageTileState("mira", Cast.mira.name, ShareFrame("camera"), isCamera = true, CAMERA, lowered = false, watchers = 2, TilePhase.Live, hasSound = false)
 private const val CAMERA = "720p30"
 /** Watching Sam's screen, upright. */
 internal val watching = Stage.Watching(listOf(samsScreen), samsScreen.id, volume = 80)
@@ -168,7 +168,9 @@ private const val WEAK = 180
 private val ofFour get() = room(mira, VoicePerson(Cast.sam.person()), bjorn, ada)
 private fun ofFourWatching(stage: Stage.Watching) = room(mira, samLive, bjorn, ada).copy(stage = stage)
 private val watchingFour get() = ofFourWatching(watching)
-private fun RoomState.with(banner: RoomBanner) = copy(banner = banner)
+/** As the view-model gives it: a banner of a pause comes with the pause. */
+private fun RoomState.with(banner: RoomBanner) = copy(banner = banner, paused = paused || banner.pauses)
+private val RoomBanner.pauses get() = this is RoomBanner.PausedSafetyNumber || this == RoomBanner.PausedUncheckedDevice || this == RoomBanner.OnHoldForPhoneCall
 private val moved get() = RoomState(idOf("afk"), Cast.Rooms.afk, Cast.midgard.name, listOf(VoicePerson(Cast.kari.person(), idle = true), ada), ping = PING, connected = true, dock = dock, banner = RoomBanner.Moved(Cast.Rooms.lounge))
 
 /** Voice channels and watching. */

@@ -295,3 +295,11 @@ test('a preview and a test tag are allowed', () => {
   assert.equal(check('Text("Save", Modifier.testTag("send"))', 'kt').length, 1);
   assert.equal(check('#Preview { print(a) }', 'swift').length, 1);
 });
+
+test("a window's flags have one owner", () => {
+  for (const source of ['window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)', 'activity?.window?.clearFlags(FLAG_SECURE)', 'window.setFlags(a, b)']) {
+    assert.deepEqual(check(source, 'kt', { rules: 'code' }).map(({ what }) => what.split(':')[0]), ["a window's flags set by hand"], source);
+    assert.deepEqual(check(source, 'kt', { rules: 'code', ownsSecure: true }), [], source);
+  }
+  assert.deepEqual(check('val covered = flags and FLAG_SECURE != 0', 'kt', { rules: 'code' }), []);
+});

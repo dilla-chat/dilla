@@ -163,6 +163,7 @@ import chat.dilla.model.Presence
 import chat.dilla.model.Reaction
 import chat.dilla.model.ReplyLine
 import chat.dilla.model.Returned
+import chat.dilla.model.ShareFrame
 import chat.dilla.model.Span
 import chat.dilla.model.StageAction
 import chat.dilla.model.StageTileState
@@ -294,7 +295,7 @@ internal fun TypedField(name: String, start: FieldState.Open) {
     MessageField(state, model::send)
 }
 
-private fun stage(by: String = Cast.sam.name) = StageTileState("sam", by, PictureRef("stage"), isCamera = false, Cast.Technical.quality, lowered = false, watchers = 3, TilePhase.Live, hasSound = true)
+private fun stage(by: String = Cast.sam.name) = StageTileState("sam", by, ShareFrame("stage"), isCamera = false, Cast.Technical.quality, lowered = false, watchers = 3, TilePhase.Live, hasSound = true)
 
 internal val components = Built(
     fixtures = listOf(

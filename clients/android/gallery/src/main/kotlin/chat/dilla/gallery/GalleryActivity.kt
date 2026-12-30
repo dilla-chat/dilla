@@ -7,7 +7,6 @@ import android.os.Build
 import android.os.Bundle
 import android.view.SurfaceControl
 import android.view.View
-import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -65,6 +64,7 @@ import chat.dilla.design.LocalSecretPages
 import chat.dilla.design.LocalWatchCover
 import chat.dilla.design.LookSettings
 import chat.dilla.design.SecretPages
+import chat.dilla.design.SecureWindow
 import chat.dilla.design.Sizes
 import chat.dilla.design.Type
 import chat.dilla.design.WatchCover
@@ -150,7 +150,7 @@ internal fun Gallery(request: Request, files: File, models: Models, fixtures: Li
     SideEffect { activity?.requestedOrientation = if (sideways) ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
 
     val secrets = remember(activity, request) {
-        SecretPages { secret -> if (secret && !request.pictures) activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE) else activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+        SecretPages { secret -> activity?.window?.let { SecureWindow.of(it).hold(SecureWindow.Reason.SecretPage, secret && !request.pictures) } }
     }
     val watched = remember(activity) { WatchCover { on -> activity?.let { recentsCover(it)(on) } } }
     DillaTheme(look, PlaceholderPictures) { CompositionLocalProvider(LocalSecretPages provides secrets, LocalWatchCover provides watched) {

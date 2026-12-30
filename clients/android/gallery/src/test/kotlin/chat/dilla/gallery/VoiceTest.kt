@@ -146,7 +146,7 @@ class VoiceTest : OnPhone(voice) {
             RoomBanner.OnHoldForPhoneCall to listOf("On hold during your phone call · Nothing you say is sent and nothing is played here until it ends.", "Lounge · Call paused"),
         )
         assertEquals(14, banners.size)
-        for ((banner, words) in banners) room(roomOfFive.copy(banner = banner)) {
+        for ((banner, words) in banners) room(roomOfFive.copy(banner = banner, paused = banner.pauses)) {
             for (word in words) assertTrue("$banner: $word in ${speech()}", says(word))
             val leave = stops().single { it.speech().firstOrNull() == "Leave" }
             assertTrue("$banner keeps Leave", leave.boundsInRoot.height > 0)
@@ -233,7 +233,7 @@ class VoiceTest : OnPhone(voice) {
             compose.waitForIdle()
             assertEquals("nobody is told to have joined or left after a rejoin", "", heard())
         }
-        val paused = roomOfFive.copy(banner = RoomBanner.OnHoldForPhoneCall)
+        val paused = roomOfFive.copy(banner = RoomBanner.OnHoldForPhoneCall, paused = true)
         room(paused) {
             compose.runOnIdle { shownRoom = paused.copy(people = paused.people.filterNot { it.person.name == "Sam" }) }
             compose.waitForIdle()
@@ -249,6 +249,7 @@ class VoiceTest : OnPhone(voice) {
         }
     }
 
+    private val RoomBanner.pauses get() = this is RoomBanner.PausedSafetyNumber || this == RoomBanner.PausedUncheckedDevice || this == RoomBanner.OnHoldForPhoneCall
     private fun watchingRoom(stage: chat.dilla.voice.Stage.Watching = watching) = roomOfFive.copy(stage = stage)
 
     /** Nothing is watched until a tap: a share that starts is only offered. */
@@ -345,13 +346,13 @@ class VoiceTest : OnPhone(voice) {
         }
         shownRoom = watchingRoom(watching.copy(tiles = listOf(samsScreen, linsScreen, mirasCamera)))
         show({ chat.dilla.design.DillaTheme(chat.dilla.design.LookSettings(1f, contrast = false, reducedMotion = false), recorder) { RoomScreen(shownRoom) { asked += it } } }) {
-            assertEquals(setOf(samsScreen.picture.id), drawn.toSet())
+            assertEquals(setOf("stage"), drawn.toSet())
             assertTrue("${speech()}", says("Lin · screen · tap to watch") && says("Mira · camera · tap to watch"))
         }
     }
     /** One's own press is told also while the call is paused; a microphone that goes away is never told as muted. */
     @Test fun theOwnPressIsToldAndALostMicrophoneIsNot() {
-        val paused = roomOfFive.copy(banner = RoomBanner.OnHoldForPhoneCall)
+        val paused = roomOfFive.copy(banner = RoomBanner.OnHoldForPhoneCall, paused = true)
         room(paused) {
             compose.runOnIdle { shownRoom = paused.copy(dock = paused.dock.copy(mic = Mic.Muted)) }
             compose.waitForIdle()
@@ -393,16 +394,68 @@ class VoiceTest : OnPhone(voice) {
     /** Watching on its side, a pause or a lost connection is not hidden behind the picture: the room says it, with its button. */
     @Test fun aPauseIsShownWhileWatchingSideways() {
         for ((state, words) in listOf(
-            watchingRoom().copy(banner = RoomBanner.PausedSafetyNumber("Mira")) to listOf("Mira’s safety number changed, so this call is paused for you: nothing you say is sent and nothing is played. Compare safety numbers in Privacy to continue, or wait until Mira leaves.", "Compare", "Lounge · Call paused"),
-            watchingRoom().copy(banner = RoomBanner.PausedUncheckedDevice) to listOf("A device in this call could not be checked yet, so this call is paused for you: nothing you say is sent and nothing is played. It continues once the check is done.", "Lounge · Call paused"),
-            watchingRoom(watching.copy(controls = false)).copy(banner = RoomBanner.PausedUncheckedDevice) to listOf("Lounge · Call paused"),
+            watchingRoom().copy(banner = RoomBanner.PausedSafetyNumber("Mira"), paused = true) to listOf("Mira’s safety number changed, so this call is paused for you: nothing you say is sent and nothing is played. Compare safety numbers in Privacy to continue, or wait until Mira leaves.", "Compare", "Lounge · Call paused"),
+            watchingRoom().copy(banner = RoomBanner.PausedUncheckedDevice, paused = true) to listOf("A device in this call could not be checked yet, so this call is paused for you: nothing you say is sent and nothing is played. It continues once the check is done.", "Lounge · Call paused"),
+            watchingRoom(watching.copy(controls = false)).copy(banner = RoomBanner.PausedUncheckedDevice, paused = true) to listOf("Lounge · Call paused"),
             watchingRoom().copy(connected = false) to listOf("Lounge · Not connected"),
         )) room(state, width = 915, height = 412) {
             for (word in words) assertTrue("${state.banner}: $word in ${speech()}", says(word))
         }
-        room(watchingRoom().copy(banner = RoomBanner.PausedSafetyNumber("Mira")), width = 915, height = 412) {
+        room(watchingRoom().copy(banner = RoomBanner.PausedSafetyNumber("Mira"), paused = true), width = 915, height = 412) {
             button("Compare").performClick()
             assertEquals(listOf<Any>(RoomAction.Compare), asked)
+        }
+    }
+
+    /** Before Android 13 a secret page and a watched share both keep the window from captures: the one going never lifts it under the other. */
+    @Test fun aSecretPageAndAShareShareTheCover() {
+        var page by mutableStateOf("stage")
+        show({
+            val activity = checkNotNull(androidx.activity.compose.LocalActivity.current)
+            androidx.compose.runtime.CompositionLocalProvider(
+                chat.dilla.design.LocalSecretPages provides androidx.compose.runtime.remember { chat.dilla.design.SecretPages { chat.dilla.design.SecureWindow.of(activity.window).hold(chat.dilla.design.SecureWindow.Reason.SecretPage, it) } },
+                chat.dilla.design.LocalWatchCover provides androidx.compose.runtime.remember { chat.dilla.design.WatchCover(chat.dilla.design.recentsCover(activity, sdk = 32)) },
+            ) {
+                when (page) {
+                    "stage" -> chat.dilla.components.StageTile(samsScreen, controls = true, {})
+                    "secret" -> chat.dilla.design.SecretPage()
+                    "both" -> { chat.dilla.design.SecretPage(); chat.dilla.components.FloatingPicture(samsScreen, {}, {}) }
+                }
+            }
+        }) {
+            val activity = compose.runOnUiThread { var c: android.content.Context = content.context; while (c !is android.app.Activity && c is android.content.ContextWrapper) c = c.baseContext; c as android.app.Activity }
+            fun secure() = compose.runOnUiThread { activity.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE != 0 }
+            assertTrue("watching", secure())
+            compose.runOnIdle { page = "secret" }
+            compose.waitForIdle()
+            assertTrue("from the stage to a secret page", secure())
+            compose.runOnIdle { page = "both" }
+            compose.waitForIdle()
+            compose.runOnIdle { page = "secret" }
+            compose.waitForIdle()
+            assertTrue("the small picture goes over an open secret page", secure())
+            compose.runOnIdle { page = "none" }
+            compose.waitForIdle()
+            assertTrue("nothing left", !secure())
+        }
+    }
+
+    /** A share's frame is a type of its own: nothing hands it to the ordinary picture source, so only the one that holds the cover draws it. */
+    @Test fun aSharesFrameIsNoOrdinaryPicture() {
+        val field = chat.dilla.model.StageTileState::class.java.getDeclaredField("picture").type
+        assertTrue("$field", field != chat.dilla.model.PictureRef::class.java)
+        val open = field.methods.filter { it.returnType == chat.dilla.model.PictureRef::class.java && '$' !in it.name }
+        assertTrue("$open", open.isEmpty())
+    }
+    /** Whether the call is paused is the room's own, not what the banner happens to be: another banner does not hide it, upright or on its side. */
+    @Test fun aPauseIsTheRoomsNotTheBanners() {
+        val paused = roomOfFive.copy(paused = true, banner = RoomBanner.Weak(240))
+        room(paused) { assertTrue("${speech()}", says("Lounge · Call paused")) }
+        room(watchingRoom().copy(paused = true, banner = RoomBanner.SharingRuns("Sam", "1080p60", 3)), width = 915, height = 412) { assertTrue("${speech()}", says("Lounge · Call paused")) }
+        room(paused) {
+            compose.runOnIdle { shownRoom = paused.copy(dock = paused.dock.copy(mic = Mic.Muted)) }
+            compose.waitForIdle()
+            assertEquals("Microphone muted.", heard())
         }
     }
 }

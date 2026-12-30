@@ -56,8 +56,13 @@ data class RoomState(
     /** The call is over for this phone: the room gives way to why, and the dock goes. */
     val end: RoomEnd? = null,
     val stage: Stage = Stage.None,
+    /**
+     * Nothing is sent or played for this phone (a changed safety number, an unchecked device, a phone call). The room's own, not its banner's: another banner may
+     * stand while it lasts, and the header and the wide view still say it.
+     */
+    val paused: Boolean = false,
 ) {
-    override fun toString() = printed(room, server, people, ping, connected, dock, sheet, banner, end, stage, id = id)
+    override fun toString() = printed(room, server, people, ping, connected, dock, sheet, banner, end, stage, paused, id = id)
 }
 
 /**

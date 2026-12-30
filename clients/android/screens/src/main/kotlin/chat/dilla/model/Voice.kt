@@ -13,11 +13,20 @@ data class DockState(val mic: Mic, val deafened: Boolean, val output: OutputKind
 
 enum class DockAction { Mute, Unmute, WhyMicOff, Deafen, Undeafen, ChooseOutput, Leave }
 
+/**
+ * A frame of a share or a camera, from the engine. Not a [PictureRef]: nothing hands it to the ordinary picture source, so only `SharePicture`, which holds the cover,
+ * draws it. It is never saved.
+ */
+data class ShareFrame(private val id: String) {
+    internal val picture get() = PictureRef(id)
+    override fun toString() = printed(id = id)
+}
+
 /** A shared screen or a camera on the stage. */
 data class StageTileState(
     val id: String,
     val by: String,
-    val picture: PictureRef,
+    val picture: ShareFrame,
     val isCamera: Boolean,
     val quality: String,
     val lowered: Boolean,

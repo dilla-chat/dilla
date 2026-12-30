@@ -4,12 +4,11 @@ import android.app.Activity
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.view.WindowManager
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
-import chat.dilla.model.PictureRef
+import chat.dilla.model.ShareFrame
 
 /**
  * Who shows the screens gives one of these in [LocalWatchCover]. [cover] is told true as a share begins to be watched and false once nothing is. The system's
@@ -34,9 +33,9 @@ val LocalWatchCover = staticCompositionLocalOf<WatchCover> { error("no WatchCove
  * A frame of a share or a camera, from the engine: the only way one is drawn, so none is drawn without the cover. It is never saved, and the app takes no picture of it.
  */
 @Composable
-fun SharePicture(picture: PictureRef, modifier: Modifier = Modifier, whole: Boolean = false) {
+fun SharePicture(frame: ShareFrame, modifier: Modifier = Modifier, whole: Boolean = false) {
     WatchedShare()
-    Dilla.pictures.Picture(picture, modifier, whole)
+    Dilla.pictures.Picture(frame.picture, modifier, whole)
 }
 
 /** Something is watched here. */
@@ -54,6 +53,5 @@ private fun WatchedShare() {
  */
 fun recentsCover(activity: Activity, sdk: Int = Build.VERSION.SDK_INT): (Boolean) -> Unit = { on ->
     if (sdk >= Build.VERSION_CODES.TIRAMISU) activity.setRecentsScreenshotEnabled(!on)
-    else if (on) activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-    else activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    else SecureWindow.of(activity.window).hold(SecureWindow.Reason.WatchedShare, on)
 }

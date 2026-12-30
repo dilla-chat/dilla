@@ -522,7 +522,7 @@ class ComponentTest : OnStage() {
     }
 
     @Test fun aCameraIsNoScreenAndNothingIsLiveBeforeItIs() {
-        val tile = StageTileState("t", "Sam", PictureRef("t"), isCamera = false, "1080p60", lowered = false, watchers = 0, TilePhase.Live, hasSound = false)
+        val tile = StageTileState("t", "Sam", chat.dilla.model.ShareFrame("t"), isCamera = false, "1080p60", lowered = false, watchers = 0, TilePhase.Live, hasSound = false)
         show { Column { for (state in listOf(tile, tile.copy(isCamera = true), tile.copy(phase = TilePhase.Starting), tile.copy(isCamera = true, phase = TilePhase.Paused))) FloatingPicture(state, {}, {}) } }
         assertEquals(listOf("Sam’s screen, live. Back to the room", "Sam’s camera, live. Back to the room", "Sam · screen · Starting…", "Sam · camera · Picture paused"), said().filter { it.startsWith("Sam") })
     }
