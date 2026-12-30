@@ -53,5 +53,5 @@ private fun WatchedShare() {
  */
 fun recentsCover(activity: Activity, sdk: Int = Build.VERSION.SDK_INT): (Boolean) -> Unit = { on ->
     if (sdk >= Build.VERSION_CODES.TIRAMISU) activity.setRecentsScreenshotEnabled(!on)
-    else SecureWindow.of(activity.window).hold(SecureWindow.Reason.WatchedShare, on)
+    else SecureWindow.hold(activity.window, SecureWindow.Reason.WatchedShare, on)
 }

@@ -150,7 +150,7 @@ internal fun Gallery(request: Request, files: File, models: Models, fixtures: Li
     SideEffect { activity?.requestedOrientation = if (sideways) ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
 
     val secrets = remember(activity, request) {
-        SecretPages { secret -> activity?.window?.let { SecureWindow.of(it).hold(SecureWindow.Reason.SecretPage, secret && !request.pictures) } }
+        SecretPages { secret -> activity?.window?.let { SecureWindow.hold(it, SecureWindow.Reason.SecretPage, secret && !request.pictures) } }
     }
     val watched = remember(activity) { WatchCover { on -> activity?.let { recentsCover(it)(on) } } }
     DillaTheme(look, PlaceholderPictures) { CompositionLocalProvider(LocalSecretPages provides secrets, LocalWatchCover provides watched) {

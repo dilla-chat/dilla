@@ -296,10 +296,10 @@ test('a preview and a test tag are allowed', () => {
   assert.equal(check('#Preview { print(a) }', 'swift').length, 1);
 });
 
-test("a window's flags have one owner", () => {
-  for (const source of ['window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)', 'activity?.window?.clearFlags(FLAG_SECURE)', 'window.setFlags(a, b)']) {
-    assert.deepEqual(check(source, 'kt', { rules: 'code' }).map(({ what }) => what.split(':')[0]), ["a window's flags set by hand"], source);
+test("a window's cover has one owner", () => {
+  for (const source of ['window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)', 'DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)', 'surfaceView.setSecure(true)', 'activity.setRecentsScreenshotEnabled(false)']) {
+    assert.ok(check(source, 'kt', { rules: 'code' }).some(({ what }) => what.startsWith("the window's cover by hand")), source);
     assert.deepEqual(check(source, 'kt', { rules: 'code', ownsSecure: true }), [], source);
   }
-  assert.deepEqual(check('val covered = flags and FLAG_SECURE != 0', 'kt', { rules: 'code' }), []);
+  for (const source of ['intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)', 'intent.setFlags(0)']) assert.deepEqual(check(source, 'kt', { rules: 'code' }), [], source);
 });

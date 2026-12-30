@@ -413,7 +413,7 @@ class VoiceTest : OnPhone(voice) {
         show({
             val activity = checkNotNull(androidx.activity.compose.LocalActivity.current)
             androidx.compose.runtime.CompositionLocalProvider(
-                chat.dilla.design.LocalSecretPages provides androidx.compose.runtime.remember { chat.dilla.design.SecretPages { chat.dilla.design.SecureWindow.of(activity.window).hold(chat.dilla.design.SecureWindow.Reason.SecretPage, it) } },
+                chat.dilla.design.LocalSecretPages provides androidx.compose.runtime.remember { chat.dilla.design.SecretPages { chat.dilla.design.SecureWindow.hold(activity.window, chat.dilla.design.SecureWindow.Reason.SecretPage, it) } },
                 chat.dilla.design.LocalWatchCover provides androidx.compose.runtime.remember { chat.dilla.design.WatchCover(chat.dilla.design.recentsCover(activity, sdk = 32)) },
             ) {
                 when (page) {
@@ -457,6 +457,17 @@ class VoiceTest : OnPhone(voice) {
             compose.waitForIdle()
             assertEquals("Microphone muted.", heard())
         }
+    }
+
+    /** The owner of the flag keeps no window alive: a window that is let go is collected, with its entry. */
+    @Test fun aWindowLetGoIsCollected() = show({}) {
+        val gone = compose.runOnUiThread {
+            val window = Class.forName("com.android.internal.policy.PhoneWindow").getConstructor(android.content.Context::class.java).newInstance(content.context) as android.view.Window
+            chat.dilla.design.SecureWindow.hold(window, chat.dilla.design.SecureWindow.Reason.SecretPage, true)
+            java.lang.ref.WeakReference(window)
+        }
+        repeat(20) { if (gone.get() != null) { System.gc(); Thread.sleep(20) } }
+        assertTrue("the window is still held", gone.get() == null)
     }
 }
 
