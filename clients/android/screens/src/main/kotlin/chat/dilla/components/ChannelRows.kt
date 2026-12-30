@@ -30,6 +30,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -118,17 +120,21 @@ fun ChannelRow(row: HomeRow.Channel, onOpen: () -> Unit, onActions: () -> Unit, 
 fun VoiceRow(row: HomeRow.Voice, current: Boolean, onOpen: () -> Unit, onActions: () -> Unit, modifier: Modifier = Modifier) {
     val people = if (current) row.people else emptyList()
     val count = row.count
+    // The person is in this call: the row stands out, and says so.
+    val isIn = people.any { it.isYou }
+    val accent = Colors.accent
+    val inCall = if (isIn) Modifier.background(Colors.surfaceHigh).drawBehind { drawRect(accent, size = Size(Sizes.activeEdge.toPx(), size.height)) } else Modifier
     val name = (listOf(Words.s413NameVoiceChannelNIn(row.name, count)) + people.map { it.spoken() }).joinToString(" · ")
     val openSheet = Words.s413ChannelActions()
     val color = if (people.isEmpty()) Dilla.colors.textQuiet else Colors.live
     RowBody(
-        modifier.combinedClickable(null, Touch.raised(Sizes.radiusRow), role = Role.Button, onLongClickLabel = openSheet, onLongClick = onActions, onClick = onOpen).semantics {
+        modifier.then(inCall).combinedClickable(null, Touch.raised(Sizes.radiusRow), role = Role.Button, onLongClickLabel = openSheet, onLongClick = onActions, onClick = onOpen).semantics {
             spokenName = name
             customActions = listOf(CustomAccessibilityAction(openSheet) { onActions(); true })
         },
         sign = { Sign(if (row.isAfk) Icons.moonAfk else Icons.voice, if (Dilla.look.stacks) Sizes.callEndIcon else Sizes.rowIcon, color) },
         name = { DillaText(row.name, Type.row, Modifier.weight(1f).unspoken(), if (people.isEmpty()) Colors.textStrong else Colors.text, TextAlign.Left, Shortening.Name, maxLines = 1) },
-        beside = if (count == 0) null else ({ DillaText(Words.layoutSidebarInVoice(count), Type.`interface`, Modifier.unspoken(), if (people.isEmpty()) Dilla.colors.textQuiet else Colors.liveText) }),
+        beside = if (count == 0) null else ({ DillaText(if (isIn) Words.j3HomeDuringNInVoiceYou(count) else Words.layoutSidebarInVoice(count), Type.`interface`, Modifier.unspoken(), if (people.isEmpty()) Dilla.colors.textQuiet else Colors.liveText) }),
         below = null,
         under = if (people.isEmpty()) null else ({ for (person in people) VoicePersonRow(person) }),
     )

@@ -13,6 +13,7 @@ import chat.dilla.model.OwnTrust
 import chat.dilla.model.Person
 import chat.dilla.model.Progress
 import chat.dilla.model.RemoteId
+import chat.dilla.model.StageTileState
 import chat.dilla.model.printed
 
 /**
@@ -33,10 +34,14 @@ data class HomeState(
     val lostChannel: String? = null,
     /** Something about the person's own account that pauses sending; it stands until the device is removed. */
     val ownTrust: OwnTrust? = null,
+    /** The voice channel whose call was lost while the person was elsewhere: it says so, with the way back. */
+    val callLost: String? = null,
+    /** What the person watches, small, while elsewhere: from the engine's frames only, as on the stage. */
+    val small: StageTileState? = null,
     val servers: ServersState? = null,
     val sheet: HomeSheet? = null,
 ) {
-    override fun toString() = printed(server, connection, rows, callBar, tabs, notice, restored, hasGaps, removedFrom, lostChannel, ownTrust, servers, sheet)
+    override fun toString() = printed(server, connection, rows, callBar, tabs, notice, restored, hasGaps, removedFrom, lostChannel, ownTrust, callLost, small, servers, sheet)
 }
 
 /** [id]: which server, as two can have the same name. [mentionsElsewhere]: in the other servers of this phone. [writesAs]: the handle, for five seconds after the person came here from another instance. */
@@ -185,6 +190,12 @@ sealed interface TabsAction {
 sealed interface HomeAction {
     /** The person's devices, to remove one. */
     data object OpenDevices : HomeAction
+    /** Back into the call that was lost. */
+    data object Rejoin : HomeAction
+    /** To the room with what is watched, large again. */
+    data object OpenStage : HomeAction
+    /** Not to watch any more; the call goes on. */
+    data object StopWatching : HomeAction
     data class OpenChannel(val id: RemoteId) : HomeAction
     data class OpenVoice(val id: RemoteId) : HomeAction
     data class ToggleCategory(val id: RemoteId) : HomeAction

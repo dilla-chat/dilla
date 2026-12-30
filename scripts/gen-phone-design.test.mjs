@@ -413,7 +413,7 @@ test('what no artboard draws is marked as ours, and says from what it is made', 
 });
 
 test('an order that is a choice of ours says so', () => {
-  assert.deepEqual(list.filter((entry) => 'order' in entry).map(({ id }) => id), ['Main', 'K-1-navigation:part=servers', 'K-2-rows:part=fields', 'K-3-messages:part=cards', 'K-5-calls', 'Servers', 'C-5.1', 'Channel:call=none', '41-1.1', 'D-3.1']);
+  assert.deepEqual(list.filter((entry) => 'order' in entry).map(({ id }) => id), ['Main', 'K-1-navigation:part=servers', 'K-2-rows:part=fields', 'K-3-messages:part=cards', 'K-5-calls', 'Servers', 'C-5.1', 'Channel:call=none', '41-1.1', 'D-3.1', 'HomePip', 'J-6.2']);
   for (const { id, order } of list) if (order) assert.ok(order.length > 40, id);
   assert.throws(() => buildCatalogue([{ ...list[0], order: ' ' }]), /order/);
   assert.throws(() => buildCatalogue([{ ...list[0], spoken: undefined, further: undefined, actions: undefined, order: 'as T-413 has it' }]), /order/);
@@ -547,7 +547,7 @@ test('every family has a large-text look, a small one and a reading order', () =
   const joining = list.filter((entry) => built(entry) && ['join', 'home'].includes(entry.family)).map(({ id }) => id);
   assert.deepEqual(contrast, [...sheets, ...joining, 'Channel:call=none', 'Channel:call=voice', 'Channel:messageType=mono', '414-1.2']);
   // Both phones are held to the orders of the families that are built. What one of them says otherwise in joining is one of these.
-  assert.deepEqual(list.filter((entry) => built(entry) && ['signin', 'components', 'join', 'home', 'conversation', 'people'].includes(entry.family) && !entry.spoken).map(({ id }) => id), []);
+  assert.deepEqual(list.filter((entry) => built(entry) && ['signin', 'components', 'join', 'home', 'conversation', 'people', 'voice'].includes(entry.family) && !entry.spoken).map(({ id }) => id), []);
   const other = list.filter(({ family }) => family === 'join').flatMap(({ spoken }) => spoken.filter((stop) => typeof stop !== 'string'));
   assert.deepEqual([...new Set(other.map(({ ios }) => ios))].map((ios) => ios.replace(/ · (On|Off)$/, '')).filter((ios, at, all) => all.indexOf(ios) === at).sort(), ['History restored · 30 %', 'I agree to both', 'I saved my backup codes somewhere safe', 'I saved my recovery key somewhere safe', 'Passkey · Face ID, Touch ID or a security key. Opens chat.midgard.example in a sign-in sheet, then brings you back here.']);
   // What is said is a word of the phones or a text of the cast, part by part.

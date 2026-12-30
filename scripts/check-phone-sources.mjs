@@ -336,7 +336,7 @@ export function check(source, language, { rules = 'views', palette = false, keys
   for (const m of code.matchAll(NETWORK[language])) add(m.index, 'the network: the shell calls nothing');
   for (const m of code.matchAll(KEEPS_OR_TELLS[language])) add(m.index, TELLS);
   // Two owners of one flag lift it under each other: a secret page would be left open to captures when a share is left.
-  if (language === 'kt' && !ownsSecure) for (const m of code.matchAll(/\b(?:FLAG_SECURE|securePolicy|SecureFlagPolicy|setSecure|setRecentsScreenshotEnabled)\b/g)) add(m.index, "the window's cover by hand: FLAG_SECURE and the recents picture go through SecureWindow, its one owner");
+  if (language === 'kt' && !ownsSecure) for (const m of code.matchAll(/\b(?:FLAG_SECURE|securePolicy|SecureFlagPolicy|setSecure|setRecentsScreenshotEnabled)\b|\b(?:(?:add|set|clear)Flags\s*\([^)]*|attributes\b[^\n]*)(?<![\w.])(?:0x0*2000|8192)(?![\w.])/gi)) add(m.index, "the window's cover by hand: FLAG_SECURE and the recents picture go through SecureWindow, its one owner");
   return [...found.values()].sort((a, b) => a.line - b.line);
 }
 

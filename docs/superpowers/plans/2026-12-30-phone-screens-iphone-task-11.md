@@ -129,3 +129,43 @@ By the names in `dilla-client` on main.
 | The picture | the call's media frames | |
 | A share without sound | `VoiceNotice::ShareWithoutSound` | |
 | The stream's volume | kept by the desktop's own screens | the phone keeps it itself |
+
+## (d) The call elsewhere in the app, walks 5 and 7
+
+`HomeVoice`, `ChannelVoice`, `HomePip`, `J-6.2` and `J-6.3`; walk 5 (a voice channel opened, joined, text read elsewhere, back, left) and walk 7 (a share watched upright, the phone turned, left running small). `J-6.1` (the lock screen) is the iPhone's own system page and waits for its builders.
+
+### Types
+- `HomeState.callBar?` (task 6's `CallBar`), `callLost: String?` (the voice channel whose call was lost while the person was elsewhere), `small: StageTileState?` (what is watched, small). `HomeAction.Rejoin`, `OpenStage`, `StopWatching`, and `OnCall(Open | Mute | Unmute | Leave)`.
+- `ConversationState.callBar?`, `ConversationAction.OnCall(…)` as before.
+
+### What it looks like
+- **Home in a call** (`HomeVoice`): the channel the person is in stands out (the raised ground and a line of the accent at its start) and says "4 in voice · you"; the person is among those listed, "you"; the server's count of those in voice counts them. Above the tabs the call's bar: "Voice connected", "Lounge · Midgard Crew", Mute and Leave voice.
+- **A channel in a call** (`ChannelVoice`): the bar above the field; with little room, task 6's one line under the header.
+- **While writing** (`J-6.2`): with the keyboard up the bar goes into the header: a pill with the signal and where ("Lounge"), which leads back to the call, and the microphone (Mute or Unmute). They take the place of the header's own buttons (Call, info, threads); Leave waits for the keyboard to go. Without the keyboard it is the bar again. **Where little is left above the keyboard** (task 9's short window, under 500 points), the header may go, and the call stays task 6's one line at the top, as before.
+- **A lost call** (`J-6.3`): in the bar's place a warning, "You are no longer in Lounge: the connection was lost.", with Rejoin. Rejoin brings the bar back as the call comes; the person is not listed in the channel until then.
+- **The share, small** (`HomePip`): task 6's floating picture, over the list at the bottom end, above the call's bar, never over the bar or the tabs: the list ends with room enough that its last rows can be brought out from under it. As wide as the board has it where there is room, else at most half the list's width and a third of its height. A tap leads back to the room with it on the stage; the cross stops watching, and the call goes on.
+
+### What a reader has
+- Home: the rows, then the small picture ("Sam’s screen, live. Back to the room", then "Stop watching. The call goes on"), then the bar ("Voice connected in Lounge. Return to the call", Mute, Leave voice), then the tabs. Lost: the warning, then Rejoin.
+- While writing: Back, the person or channel, the pill ("Voice connected in Lounge. Return to the call"), Mute or Unmute, the messages, the field.
+- Muted reads muted everywhere: the bar's and the header's button say "Unmute" and send Unmute.
+
+### Rules
+- **The small picture is a watched share**: it draws only through `SharePicture` and holds the cover (part c). It is the app's own, inside the app: no picture-in-picture of the system.
+- The walks: 5 keeps the call while the person goes from the room to Home, to a channel and back by the bar; Leave ends it. 7 keeps the share through the turn of the phone, and going small keeps watching.
+
+### What the view-model owes these screens
+- The bar's state as the call's (connected, muted, rejoining); `callLost` when the call drops while the person is not in the room, cleared by Rejoin or by leaving the server.
+- `small` while the person watches and has left the room by "Make it small" or the way back; cleared by Stop watching or by the share ending.
+
+### What the engine gives today, and what is open
+By the names in `dilla-client` on main.
+
+| The page shows | The engine has it | Until then |
+|---|---|---|
+| The call's bar, where and its state | `OwnCall::phase`, the call's channel; `VoiceState::self_mute` | |
+| Mute, Unmute, Leave from the bar | `Voice::set_muted`, `Voice::leave()` | |
+| Who is in a voice channel, the person among them | `VoiceState::calls` by channel, `VoiceParticipant { own }` | |
+| The call lost while elsewhere | the call's phase going from in the call to none without a leave | the phone keeps `callLost` itself |
+| Rejoin | `Voice::join(channel)` | |
+| The share, small | the same frames as the stage, `VoiceState::watching` | |

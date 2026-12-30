@@ -2,6 +2,8 @@ package chat.dilla.home
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -30,6 +32,8 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import chat.dilla.components.BannerBlock
 import chat.dilla.components.CallBarView
 import chat.dilla.components.CategoryRow
@@ -37,6 +41,7 @@ import chat.dilla.components.CentredPage
 import chat.dilla.components.ChannelRow
 import chat.dilla.components.ConnectionLineView
 import chat.dilla.components.DillaButton
+import chat.dilla.components.FloatingPicture
 import chat.dilla.components.HomeHeader
 import chat.dilla.components.LoadingRows
 import chat.dilla.components.Restoring
@@ -60,6 +65,7 @@ import chat.dilla.design.Words
 import chat.dilla.design.isolated
 import chat.dilla.model.BannerKind
 import chat.dilla.model.OwnTrust
+import chat.dilla.model.StageTileState
 
 /** The channels of one server, under its header the list of the others, and over it all the sheets. */
 @Composable
@@ -97,10 +103,16 @@ private fun ColumnScope.Channels(state: HomeState, send: (HomeAction) -> Unit) {
             HomeRows.Failed -> Unit
             is HomeRows.NoServer -> NoServer { send(HomeAction.JoinServer) }
             // Another server begins at its top, and not where the last one was left.
-            is HomeRows.Ready -> key(state.server?.id) { Rows(rows.rows, isCurrent = state.connection == null, send) }
+            is HomeRows.Ready -> key(state.server?.id) { Rows(rows.rows, isCurrent = state.connection == null, send, below = if (state.small != null) Sizes.floatingPictureHeight + Sizes.floatingPictureMargin * 2 else 0.dp) }
         }
+        // What is watched, small, over the list: never over the call's bar or the tabs, which come after this box.
+        if (state.small != null) SmallPicture(state.small, send)
     }
     if (state.callBar != null) CallBarView(state.callBar, { send(HomeAction.OnCall(it)) })
+    else if (state.callLost != null) BannerBlock(
+        BannerKind.Warning, Words.j3YouAreNoLongerIn(isolated(state.callLost)), Modifier.padding(start = Sizes.marginBanner, end = Sizes.marginBanner, bottom = Sizes.bannerMarginTop),
+        button = Words.j3Rejoin(), onButton = { send(HomeAction.Rejoin) },
+    )
     TabBar(TabsState(HomeTab.Home, state.tabs)) { send(HomeAction.Tab(it)) }
 }
 
@@ -121,10 +133,11 @@ private fun HomeNotice.words(): String = when (this) {
 }
 
 @Composable
-private fun Rows(rows: List<HomeRow>, isCurrent: Boolean, send: (HomeAction) -> Unit) {
+private fun Rows(rows: List<HomeRow>, isCurrent: Boolean, send: (HomeAction) -> Unit, below: Dp = 0.dp) {
     val once = remember(rows) { rows.once { it.id.key } }
     // With large text the rows go from edge to edge, and lines part them.
-    val sides = if (Dilla.look.stacks) PaddingValues() else PaddingValues(Sizes.listPadding)
+    // The last rows can be brought out from under the small picture.
+    val sides = if (Dilla.look.stacks) PaddingValues(bottom = below) else PaddingValues(start = Sizes.listPadding, top = Sizes.listPadding, end = Sizes.listPadding, bottom = Sizes.listPadding + below)
     LazyColumn(Modifier.fillMaxSize().listOfItems(once.rows.size), contentPadding = sides) {
         rows(once) { at, row ->
             val item = Modifier.itemOfList(at)
@@ -148,4 +161,12 @@ internal fun Modifier.atMostHalf(): Modifier = layout { measurable, room ->
     layout(inside.width, inside.height) { inside.place(0, 0) }
 }
 private const val HALF = 2
+
+/** As wide as the board has it where there is room; smaller where the list is low or narrow. */
+@Composable
+private fun BoxScope.SmallPicture(small: StageTileState, send: (HomeAction) -> Unit) = BoxWithConstraints(Modifier.matchParentSize().padding(Sizes.floatingPictureMargin)) {
+    // At most half as wide as the list, and a third as high: a row is always whole above it somewhere as the list is scrolled.
+    val width = minOf(Sizes.floatingPictureWidth, maxWidth / 2, maxHeight / 3 * (Sizes.floatingPictureWidth / Sizes.floatingPictureHeight))
+    FloatingPicture(small, { send(HomeAction.OpenStage) }, { send(HomeAction.StopWatching) }, Modifier.align(Alignment.BottomEnd), width)
+}
 

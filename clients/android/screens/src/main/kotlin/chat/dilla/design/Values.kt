@@ -129,6 +129,8 @@ object Colors {
     val knob: Color = Color(0xFFF2F4F7)
     /** Read from States-G-3. */
     val tintFound: Color = Color(0x385AA8E6)
+    /** Read from States-J-6. */
+    val tintLive: Color = Color(0x1F7CFF8E)
     /** Read from States-D-5. */
     val viewer: Color = Color(0xFF000000)
     /** Read from T-414. */
@@ -449,6 +451,14 @@ object Sizes {
     val buttonBelow: Dp = 8.dp
     /** Read from K-2-rows. */
     val chip: Dp = 32.dp
+    /** Read from States-J-6. */
+    val headerCallPadding: Dp = 10.dp
+    /** Read from States-J-6. */
+    val headerCallGap: Dp = 6.dp
+    /** Read from States-J-6. */
+    val radiusHeaderCall: Dp = 16.dp
+    /** Read from States-J-6. */
+    val headerCallName: Dp = 120.dp
     /** Read from K-2-rows. */
     val chipPadding: Dp = 10.dp
     /** Read from K-2-rows. */

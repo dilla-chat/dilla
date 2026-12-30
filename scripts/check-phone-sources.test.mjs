@@ -297,9 +297,9 @@ test('a preview and a test tag are allowed', () => {
 });
 
 test("a window's cover has one owner", () => {
-  for (const source of ['window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)', 'DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)', 'surfaceView.setSecure(true)', 'activity.setRecentsScreenshotEnabled(false)']) {
+  for (const source of ['window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)', 'DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)', 'surfaceView.setSecure(true)', 'activity.setRecentsScreenshotEnabled(false)', 'window.addFlags(0x2000)', 'window.setFlags(8192, 8192)', 'window.clearFlags(0X2000)', 'window.attributes = window.attributes.apply { flags = flags or 8192 }']) {
     assert.ok(check(source, 'kt', { rules: 'code' }).some(({ what }) => what.startsWith("the window's cover by hand")), source);
     assert.deepEqual(check(source, 'kt', { rules: 'code', ownsSecure: true }), [], source);
   }
-  for (const source of ['intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)', 'intent.setFlags(0)']) assert.deepEqual(check(source, 'kt', { rules: 'code' }), [], source);
+  for (const source of ['intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)', 'intent.setFlags(0)', 'val size = 8192', 'window.addFlags(0x20000)']) assert.deepEqual(check(source, 'kt', { rules: 'code' }), [], source);
 });

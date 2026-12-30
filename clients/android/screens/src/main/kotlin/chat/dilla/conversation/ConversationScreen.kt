@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -64,6 +65,7 @@ import chat.dilla.components.EmojiPicker
 import chat.dilla.components.EmptyPage
 import chat.dilla.components.FieldItself
 import chat.dilla.components.HeaderAction
+import chat.dilla.components.HeaderCall
 import chat.dilla.components.Heard
 import chat.dilla.components.LocalCopied
 import chat.dilla.components.MessageSheet
@@ -99,6 +101,7 @@ import chat.dilla.design.plain
 import chat.dilla.design.safeName
 import chat.dilla.design.style
 import chat.dilla.model.BannerKind
+import chat.dilla.model.CallBar
 import chat.dilla.model.Editing
 import chat.dilla.model.Excerpt
 import chat.dilla.model.FieldAction
@@ -180,6 +183,8 @@ private fun Conversation(given: ConversationState, writesNext: Boolean, onWrites
     Column(Modifier.fillMaxSize().background(Colors.ground).windowInsetsPadding(WindowInsets.safeDrawing)) {
         if (state.connection != null) ConnectionLineView(state.connection)
         val isShort = isShort()
+        // With the keyboard up the call goes into the header; where little is left, the header may go too, and the call is its one line.
+        val writes = WindowInsets.ime.getBottom(LocalDensity.current) > 0 && !isShort
         val hold = remember { Hold() }
         MissedUnder(given, hold)
         val onField = { action: FieldAction ->
@@ -198,13 +203,14 @@ private fun Conversation(given: ConversationState, writesNext: Boolean, onWrites
         Shared(
             Modifier.weight(1f),
             // A window that is low by itself has both in one line.
-            header = { Header(state, isShort && !isLowWindow(), send) },
+            header = { Header(state, isShort && !isLowWindow(), send, callIn = state.callBar.takeIf { writes }) },
             banner = { AboveMessages(state, hold.leadsToRemoved, send) },
             messages = { Messages(state, once, hold, send) },
             lines = if (once.rows.isEmpty()) null else ({ NewestLines(once.rows) }),
             typing = { TypingPart(state.seenTyping, hold) },
-            call = { if (state.callBar != null) CallBarView(state.callBar, { send(ConversationAction.OnCall(it)) }) },
-            callLine = { if (state.callBar != null) CallLine(state.callBar) },
+            // While the person writes the call goes into the header.
+            call = { if (state.callBar != null && !writes) CallBarView(state.callBar, { send(ConversationAction.OnCall(it)) }) },
+            callLine = { if (state.callBar != null && !writes) CallLine(state.callBar) },
             suggestions = { if (suggestions.isNotEmpty()) Suggestions(suggestions, writing?.mark(), Modifier.padding(start = Sizes.composerPadding, end = Sizes.composerPadding, bottom = Sizes.composerGap)) { writing?.pick(it) } },
             above = { AboveField(state.field, onField, Modifier.verticalScroll(rememberScrollState()), isShort) },
             field = { FieldItself(state.field, writing, onField, isShort, isWhySaid = state.content is Content.WaitsForUpdate) },
@@ -449,26 +455,29 @@ private fun AboveMessages(state: ConversationState, leadsToRemoved: Boolean, sen
 private enum class NewsOfPage { Stop, Removed, Blocked, Away }
 
 @Composable
-private fun Header(state: ConversationState, isShort: Boolean, send: (ConversationAction) -> Unit) {
+private fun Header(state: ConversationState, isShort: Boolean, send: (ConversationAction) -> Unit, callIn: CallBar? = null) {
     val back = { send(ConversationAction.Back) }
+    val call: (@Composable () -> Unit)? = callIn?.let { bar -> { HeaderCall(bar) { send(ConversationAction.OnCall(it)) } } }
+    // Beside the call there is room for nothing else.
+    fun List<HeaderAction>.besideCall() = if (call == null) this else emptyList()
     when (val place = state.place) {
         is Place.Channel -> PhoneHeader(
             place.name, back, sign = "# ", about = if (isShort) null else listOfNotNull(isolated(place.server), place.members?.let { Words.settingsRedesignMembersCountOther(it) }).joinToString(" · "), backName = Words.dAChannelBackToServer(place.server),
-            actions = listOf(
+            call = call, actions = listOf(
                 HeaderAction(if (place.newThreads > 0) Words.fThreadsButtonThreadsNWithNew(place.newThreads) else Words.layoutHeaderThreads(), Icons.threads, isMarked = place.newThreads > 0) { send(ConversationAction.OpenThreads) },
                 HeaderAction(Words.dAChannelChannelInfoAndMembers(), Icons.info) { send(ConversationAction.OpenInfo) },
-            ),
+            ).besideCall(),
         )
         // Of somebody who has left nobody knows how they are, and nobody can call them.
         is Place.Dm -> "@${isolated(place.person.handle)}".let { handle -> if ((state.field as? FieldState.Closed)?.reason is FieldClosed.HasLeft) PhoneHeader(
             place.person.name, back, about = if (isShort) null else handle, handle = handle.takeIf { !isShort }, person = place.person.copy(presence = Presence.Unknown), backName = Words.dEABackToMessages(), actions = callAndInfo(place.person.name, send).drop(1),
-        ) else PhoneHeader(place.person.name, back, about = place.about.takeIf { !isShort }, handle = handle.takeIf { !isShort }, person = place.person, backName = Words.dEABackToMessages(), actions = callAndInfo(place.person.name, send)) }
+        ) else PhoneHeader(place.person.name, back, about = place.about.takeIf { !isShort }, handle = handle.takeIf { !isShort }, person = place.person, backName = Words.dEABackToMessages(), actions = callAndInfo(place.person.name, send).besideCall(), call = call) }
         // The way back leads to the message that started it, and so does what says where one is.
         is Place.Thread -> PhoneHeader(
             Words.threadTitle(), back, about = if (isShort) null else "# ${isolated(place.channel)} · ${isolated(place.server)}", saidAbout = "${isolated(place.channel)} · ${isolated(place.server)}",
-            backName = Words.dAChannelBackToServer("#${isolated(place.channel)}"), onTitle = back,
+            backName = Words.dAChannelBackToServer("#${isolated(place.channel)}"), onTitle = back, call = call,
         )
-        is Place.Group -> PhoneHeader(place.title, back, about = if (isShort) null else Words.settingsRedesignSafetyCountOther(place.people), backName = Words.dEABackToMessages(), actions = callAndInfo(place.title, send))
+        is Place.Group -> PhoneHeader(place.title, back, about = if (isShort) null else Words.settingsRedesignSafetyCountOther(place.people), backName = Words.dEABackToMessages(), actions = callAndInfo(place.title, send).besideCall(), call = call)
     }
 }
 

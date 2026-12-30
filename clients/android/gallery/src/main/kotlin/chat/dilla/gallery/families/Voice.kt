@@ -1,8 +1,32 @@
 package chat.dilla.gallery
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import chat.dilla.conversation.Content
+import chat.dilla.conversation.ConversationAction
+import chat.dilla.conversation.ConversationRow
+import chat.dilla.conversation.ConversationScreen
+import chat.dilla.conversation.ConversationState
+import chat.dilla.conversation.Place
+import chat.dilla.gallery.Shown
+import chat.dilla.gallery.Walk
+import chat.dilla.home.HomeAction
+import chat.dilla.home.HomeRow
+import chat.dilla.home.HomeRows
+import chat.dilla.home.HomeScreen
+import chat.dilla.home.HomeState
 import chat.dilla.home.VoicePerson
+import chat.dilla.model.CallBar
+import chat.dilla.model.CallBarAction
+import chat.dilla.model.CallBarState
+import chat.dilla.model.CallPlace
 import chat.dilla.model.DockAction
 import chat.dilla.model.DockState
+import chat.dilla.model.FieldPlace
+import chat.dilla.model.FieldState
 import chat.dilla.model.Mic
 import chat.dilla.model.Output
 import chat.dilla.model.OutputKind
@@ -173,8 +197,85 @@ private fun RoomState.with(banner: RoomBanner) = copy(banner = banner, paused = 
 private val RoomBanner.pauses get() = this is RoomBanner.PausedSafetyNumber || this == RoomBanner.PausedUncheckedDevice || this == RoomBanner.OnHoldForPhoneCall
 private val moved get() = RoomState(idOf("afk"), Cast.Rooms.afk, Cast.midgard.name, listOf(VoicePerson(Cast.kari.person(), idle = true), ada), ping = PING, connected = true, dock = dock, banner = RoomBanner.Moved(Cast.Rooms.lounge))
 
-/** Voice channels and watching. */
+/** Home while in Lounge: the person among those there, and the call's bar. */
+private val loungeBar = CallBar(CallPlace.Room(Cast.Rooms.lounge, Cast.midgard.name), time = null, CallBarState.Connected)
+private fun HomeState.inLounge() = copy(rows = (rows as HomeRows.Ready).let { ready -> HomeRows.Ready(ready.rows.map { if (it is HomeRow.Voice && it.name == Cast.Rooms.lounge) it.copy(people = it.people + ada, count = it.count + 1) else it }) }, callBar = loungeBar, server = server?.let { head -> head.copy(inVoice = head.inVoice + 1) })
+internal val homeInVoice = main.inLounge()
+internal val homeWithSmall = homeInVoice.copy(small = samsScreen)
+/** The call was lost while the person read elsewhere: Lounge without them, and the way back. */
+internal val callLost = main.copy(callLost = Cast.Rooms.lounge)
+private fun inVoice(state: HomeState, action: HomeAction): HomeState = when (action) {
+    HomeAction.StopWatching -> state.copy(small = null)
+    HomeAction.Rejoin -> state.copy(callLost = null).inLounge()
+    HomeAction.OnCall(CallBarAction.Mute) -> state.copy(callBar = state.callBar?.copy(state = CallBarState.Muted))
+    HomeAction.OnCall(CallBarAction.Unmute) -> state.copy(callBar = state.callBar?.copy(state = CallBarState.Connected))
+    else -> afterOn(state, action)
+}
+private fun writing(state: ConversationState, action: ConversationAction): ConversationState = when (action) {
+    ConversationAction.OnCall(CallBarAction.Mute) -> state.copy(callBar = state.callBar?.copy(state = CallBarState.Muted))
+    ConversationAction.OnCall(CallBarAction.Unmute) -> state.copy(callBar = state.callBar?.copy(state = CallBarState.Connected))
+    else -> state
+}
+private fun home(id: String, state: HomeState) = fixture(id, state, next = ::inVoice) { shown, send -> HomeScreen(shown, send) }
+internal val channelInVoice = channel.copy(callBar = loungeBar)
+/** A DM with Mira while in Lounge, writing. */
+internal val writingInVoice = channel.copy(
+    id = Cast.mira.person().id, place = Place.Dm(Cast.mira.person(), "@${Cast.mira.handle} · online"), typing = null,
+    content = Content.Rows(listOf(ConversationRow.Day("today", "Today")) + listOf(
+        Written.message("outbox", Cast.mira.person(), "20:12", Written.text(Cast.Messages.outbox)),
+        Written.message("map", Cast.mira.person(), "20:12", Written.text(Cast.Messages.sendTheMap), startsGroup = false),
+    ).map { ConversationRow.Message(it) }),
+    field = FieldState.Open(Cast.Messages.foundIt.take(FOUND_IT), FieldPlace.Person(Cast.mira.name)), callBar = loungeBar,
+)
+private const val FOUND_IT = 13
+private fun conversation(id: String, state: ConversationState) = fixture(id, state, next = ::writing) { shown, send -> ConversationScreen(shown) { _, action -> send(action) } }
+
+/** Path 5: a voice channel opened from Home, joined, read text elsewhere, come back to, and left. */
+@Composable
+private fun VoiceWalk() {
+    var step by rememberSaveable { mutableStateOf(VoiceStep.Home) }
+    var isIn by rememberSaveable { mutableStateOf(false) }
+    fun onBar(action: CallBarAction) { if (action == CallBarAction.Open) step = VoiceStep.Room else if (action == CallBarAction.Leave) isIn = false }
+    when (step) {
+        VoiceStep.Home -> Shown("home", main, ::inVoice) { state, send ->
+            HomeScreen(if (isIn) state.inLounge() else state) { action ->
+                send(action)
+                when (action) {
+                    is HomeAction.OpenVoice -> step = if (isIn) VoiceStep.Room else VoiceStep.Preview
+                    is HomeAction.OpenChannel -> step = VoiceStep.Channel
+                    is HomeAction.OnCall -> onBar(action.action)
+                    else -> Unit
+                }
+            }
+        }
+        VoiceStep.Preview -> Shown<VoicePreviewState, PreviewAction>("preview", preview, ::afterOn) { state, send ->
+            VoicePreviewScreen(state) { send(it); if (it == PreviewAction.Join) { isIn = true; step = VoiceStep.Room } else if (it == PreviewAction.Back) step = VoiceStep.Home }
+        }
+        VoiceStep.Room -> Shown<RoomState, RoomAction>("room", room(mira, samLive, bjorn, ada), ::afterOn) { state, send ->
+            RoomScreen(state) { send(it); if (it == RoomAction.Back) step = VoiceStep.Home else if (it == RoomAction.Dock(DockAction.Leave)) { isIn = false; step = VoiceStep.Home } }
+        }
+        VoiceStep.Channel -> Shown("channel", channel, ::writing) { state, send ->
+            ConversationScreen(if (isIn) state.copy(callBar = loungeBar) else state) { _, action ->
+                send(action)
+                if (action == ConversationAction.Back) step = VoiceStep.Home else if (action is ConversationAction.OnCall) onBar(action.action)
+            }
+        }
+    }
+}
+private enum class VoiceStep { Home, Preview, Room, Channel }
+
+/** Path 7: a share watched upright, the phone turned, and left running small. */
+@Composable
+private fun WatchWalk() {
+    var isSmall by rememberSaveable { mutableStateOf(false) }
+    if (isSmall) Shown("home", homeWithSmall, ::inVoice) { state, send -> HomeScreen(state) { send(it); if (it == HomeAction.OpenStage) isSmall = false } }
+    else Shown<RoomState, RoomAction>("room", watchingFour, ::afterOn) { state, send -> RoomScreen(state) { send(it); if (it == RoomAction.OnStage(StageAction.MakeSmall)) isSmall = true } }
+}
+
 internal val voice = Built(
-    fixtures = built,
-    later = Catalogue.of(Family.Voice).map { it.id }.toSet() - built.map { it.id }.toSet(),
+    fixtures = built + listOf(
+        home("HomeVoice", homeInVoice), home("HomePip", homeWithSmall), home("J-6.3", main.copy(callLost = Cast.Rooms.lounge)),
+        conversation("ChannelVoice", channelInVoice), conversation("J-6.2", writingInVoice),
+    ),
+    walks = listOf(Walk(5) { VoiceWalk() }, Walk(7) { WatchWalk() }),
 )
