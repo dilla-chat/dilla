@@ -65,9 +65,12 @@ data class InstanceRowView(val id: String, val address: String, val host: String
 
 enum class Phase { Loading, Ready, NoAccount, Revoked, Failed, TooOld, InstanceTooOld, FactorSetup }
 enum class Connection { Offline, Connecting, Online }
-data class StatusView(val phase: Phase, val failure: String?, val connection: Connection, val userId: String?, val username: String) {
-    override fun toString() = "StatusView($phase, $failure, $connection, ${username.length})"
+data class StatusView(val phase: Phase, val failure: String?, val connection: Connection, val userId: String?, val username: String, val restore: RestoreView = RestoreView()) {
+    override fun toString() = "StatusView($phase, $failure, $connection, ${username.length}, $restore)"
 }
+/** The history restored from the account's archive after a sign-in: [done] of [total] parts, [gaps] of them could not be restored. */
+data class RestoreView(val phase: RestorePhase = RestorePhase.None, val done: Int = 0, val total: Int = 0, val gaps: Int = 0)
+enum class RestorePhase { None, Restoring, Done }
 
 data class Badge(val unread: Int, val mentions: Int)
 data class HomeView(val loaded: Boolean, val servers: List<ServerView>, val dmBadge: Badge)

@@ -3,14 +3,19 @@ package chat.dilla.app
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
+import chat.dilla.model.Progress
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
-/** Which instance the app opens: an id, no secret. */
+/** Which instance the app opens: an id, no secret. [gapsTold]: the instance whose history's gaps the person has closed. */
 interface Remembered {
     var instance: String?
+    var gapsTold: String?
 }
+
+/** The restored history as Home says it (WayIn's card): [progress] while it comes and for a while after, [hasGaps] until closed. [endsIn]: when the finished progress goes. */
+data class History(val progress: Progress?, val hasGaps: Boolean, val endsIn: Long?)
 
 /**
  * The client of one account, while the app is seen and only then: [start] when it comes to the front, [stop] when it goes, so that no file of the
@@ -31,9 +36,34 @@ class Session(
     val changes: StateFlow<Long> = version
     val seen: StateFlow<Boolean> = front
     @Volatile private var running: PhoneClient? = null
+    /** The time, for how long a finished restore stays said; a test sets its own. */
+    var clock: () -> Long = System::currentTimeMillis
     /** The host of the instance that runs, read from the list once when it starts: the pages name it in every id, and read no list for it. */
     @Volatile var host: String? = null
         private set
+
+    private var sawRestoring = false
+    private var doneAt: Long? = null
+
+    /**
+     * What the pages say of [restore]: how much is back while it comes, and all of it for five seconds once it is done (only where it was seen
+     * coming: a finished restore of an earlier day is no news). Gaps are said until the person closes them, once for each instance.
+     */
+    @Synchronized fun history(restore: RestoreView): History {
+        val now = clock()
+        return when (restore.phase) {
+            RestorePhase.None -> History(null, hasGaps = false, endsIn = null)
+            RestorePhase.Restoring -> { sawRestoring = true; History(Progress(restore.done, restore.total), hasGaps = false, endsIn = null) }
+            RestorePhase.Done -> {
+                if (sawRestoring && doneAt == null) doneAt = now
+                val left = doneAt?.let { RESTORED_SHOWN_MS - (now - it) }?.takeIf { it > 0 }
+                History(left?.let { Progress(restore.total, restore.total) }, hasGaps = restore.gaps > 0 && remembered.gapsTold != instance, endsIn = left)
+            }
+        }
+    }
+
+    /** That some of the history could not be restored has been read: it is not said again for this instance. */
+    fun closeHistory() { remembered.gapsTold = instance }
 
     /** The client that runs; E_STOPPED while none does. */
     fun client(): PhoneClient = running ?: throw EngineException("E_STOPPED")
@@ -120,3 +150,6 @@ class Session(
         runCatching { client.stop() }
     }
 }
+
+/** How long a finished restore stays said ("the view-model takes it away after five seconds", HomeState). */
+private const val RESTORED_SHOWN_MS = 5_000L

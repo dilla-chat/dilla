@@ -13,9 +13,12 @@ use phone_engine::{
     PhoneClient, RowView,
 };
 
-/// The phone's key store, in memory.
+/// The phone's key store, in memory; deletes fail while the flag is set.
 #[derive(Default)]
-struct Keys(Mutex<HashMap<String, Vec<u8>>>);
+struct Keys(
+    Mutex<HashMap<String, Vec<u8>>>,
+    std::sync::atomic::AtomicBool,
+);
 
 impl KeyStore for Keys {
     fn get(&self, account: String) -> Result<Option<Vec<u8>>, KeyStoreError> {
@@ -26,6 +29,9 @@ impl KeyStore for Keys {
         Ok(())
     }
     fn delete(&self, account: String) -> Result<(), KeyStoreError> {
+        if self.1.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(KeyStoreError::Unavailable);
+        }
         self.0.lock().unwrap().remove(&account);
         Ok(())
     }
@@ -252,6 +258,349 @@ async fn a_phone_is_added_with_the_recovery_key_reads_writes_and_stays_signed_in
     .await
     .unwrap();
     drop(keys);
+    remove_tempdir(&root);
+}
+
+/// Every file under `dir`, at any depth.
+fn files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for e in entries.flatten() {
+            let path = e.path();
+            if path.is_dir() {
+                out.extend(files(&path));
+            } else {
+                out.push(path);
+            }
+        }
+    }
+    out
+}
+
+/// A phone is lost more often than a desktop: once its device is removed, the engine erases the instance's store and key
+/// before it reports `Revoked`, and the next start of the app opens at Start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dilla-testhost and the WASI core: see the top of this file"]
+async fn a_revoked_phone_keeps_no_store_and_no_key_and_opens_at_start() {
+    revoked("phone-engine-revoked", How::Plain).await;
+}
+
+/// An erase the keystore refuses is not hidden: it is said, the instance stays held and unlisted (fail closed), it is
+/// never started, and the next listing finishes it once the keystore answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dilla-testhost and the WASI core: see the top of this file"]
+async fn a_failed_erase_is_said_kept_owed_and_finished_later() {
+    revoked("phone-engine-keyfail", How::FailingKeystore).await;
+}
+
+/// The app ends between learning of the removal and the erase: the next open of the engine finishes the erase.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dilla-testhost and the WASI core: see the top of this file"]
+async fn an_erase_cut_off_by_a_crash_is_finished_at_the_next_open() {
+    revoked("phone-engine-crash", How::Crash).await;
+}
+
+/// The same while the stopped client still drains, its store open: nothing is erased under it, nothing opens it again
+/// meanwhile, and the erase is done once it has closed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dilla-testhost and the WASI core: see the top of this file"]
+async fn an_erase_waits_for_a_draining_store_and_nothing_reopens_it() {
+    revoked("phone-engine-draining", How::Draining).await;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum How {
+    Plain,
+    /// The store reads as open after the client stopped.
+    Draining,
+    /// The keystore refuses deletes.
+    FailingKeystore,
+    /// The app ends after the erase was owed and before it ran.
+    Crash,
+}
+
+/// A phone of Ada's, removed by her desktop, `how`.
+async fn revoked(tag: &str, how: How) {
+    let draining = how == How::Draining;
+    let host = start_host(tag, "127.0.0.1:0", None);
+    let mut ada = sign_up(&host, &host.invites[0], "ada", "Ada", tag).await;
+    let ada_desk = start(&ada).await;
+    let code = ada.next_code(&host);
+    let root = tempdir(tag);
+    let keys = Arc::new(Keys::default());
+    let (public, name, key) = (
+        host.public.clone(),
+        ada.username.clone(),
+        ada.recovery_key.clone(),
+    );
+    let (phone_root, phone_keys) = (root.clone(), keys.clone());
+    let (engine, phone, instance) = tokio::task::spawn_blocking(move || {
+        let engine = Engine::open(phone_root, phone_keys, true).unwrap();
+        let flow = engine.sign_in(public).unwrap();
+        assert_eq!(flow.login(name, PASSWORD.into()).unwrap(), Owed::Code);
+        flow.code(code).unwrap();
+        assert_eq!(flow.add_device(key).unwrap(), Enrolled::Ready);
+        let instance = flow.instance_id();
+        flow.end();
+        let phone = engine.start(instance.clone()).unwrap();
+        until(&phone, "ready", |p| {
+            (p.status().phase == Phase::Ready).then_some(())
+        });
+        (engine, phone, instance)
+    })
+    .await
+    .unwrap();
+    assert!(
+        files(std::path::Path::new(&root))
+            .iter()
+            .any(|f| f.ends_with("store.db")),
+        "the phone has a store"
+    );
+    assert!(!keys.0.lock().unwrap().is_empty(), "and its key");
+
+    phone.hold_store_open(draining);
+    keys.1.store(
+        how == How::FailingKeystore,
+        std::sync::atomic::Ordering::Release,
+    );
+    engine.crash_before_erase(how == How::Crash);
+    // Ada's desktop removes the phone.
+    ada_desk.devices().refresh().await.unwrap().unwrap();
+    let end = Instant::now() + Duration::from_secs(60);
+    let phone_device = loop {
+        let other = ada_desk
+            .state()
+            .borrow()
+            .profile
+            .devices
+            .iter()
+            .find(|d| !d.own && d.listed)
+            .map(|d| d.id);
+        if let Some(id) = other {
+            break id;
+        }
+        assert!(Instant::now() < end, "the desktop never listed the phone");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        ada_desk.devices().refresh().await.unwrap().unwrap();
+    };
+    ada_desk
+        .devices()
+        .revoke(
+            phone_device,
+            Some(zeroize::Zeroizing::new(ada.recovery_key.clone())),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    let (phone_root, phone_keys) = (root.clone(), keys.clone());
+    let address = host.public.clone();
+    tokio::task::spawn_blocking(move || {
+        let end = Instant::now() + Duration::from_secs(60);
+        while phone.status().phase != Phase::Revoked {
+            assert!(Instant::now() < end, "the phone never heard it was removed");
+            // The loop ends with the client: E_STOPPED once the engine erased it.
+            let _ = phone.next_change(500);
+        }
+        let stores = || -> Vec<std::path::PathBuf> {
+            files(std::path::Path::new(&phone_root))
+                .into_iter()
+                .filter(|f| f.to_string_lossy().contains("store.db"))
+                .collect()
+        };
+        if draining {
+            // Nothing is erased under an open store, and nothing opens the instance meanwhile.
+            assert_eq!(phone.status().failure.as_deref(), Some("E_STILL_OPEN"));
+            assert!(!stores().is_empty(), "erased under an open store");
+            assert!(
+                !phone_keys.0.lock().unwrap().is_empty(),
+                "the key went under an open store"
+            );
+            for refused in [
+                engine.start(instance.clone()).map(drop),
+                engine.remove(instance.clone()),
+            ] {
+                assert_eq!(refused.unwrap_err().to_string(), "E_RUNNING");
+            }
+            // Stopped by the phone while it drains: still held. No newer enrolment of the instance can begin, so the
+            // erase owed can only ever take this one.
+            assert_eq!(phone.stop().unwrap_err().to_string(), "E_STILL_OPEN");
+            assert_eq!(
+                engine
+                    .sign_in(address.clone())
+                    .map(drop)
+                    .unwrap_err()
+                    .to_string(),
+                "E_RUNNING"
+            );
+            // The store closes. The hold goes only through the erase: a stop after a removal erases before it lets go.
+            phone.hold_store_open(false);
+            phone.stop().unwrap();
+            assert_eq!(phone.status().phase, Phase::Revoked);
+        }
+        if how == How::FailingKeystore {
+            assert_eq!(phone.status().failure.as_deref(), Some("E_KEYSTORE"));
+            assert!(!stores().is_empty() && !phone_keys.0.lock().unwrap().is_empty());
+            // Fail closed: not listed, and never started.
+            assert!(engine.instances().unwrap().is_empty());
+            assert!(engine.start(instance.clone()).is_err());
+            assert!(!stores().is_empty(), "a refused start took nothing");
+            phone_keys
+                .1
+                .store(false, std::sync::atomic::Ordering::Release);
+            // The next listing finishes the erase.
+            assert!(engine.instances().unwrap().is_empty());
+        }
+        if how == How::Crash {
+            assert!(phone.status().failure.is_some());
+            assert!(!stores().is_empty(), "the crash came before the erase");
+            // Gone without a word: the process ends here.
+            drop(phone);
+            drop(engine);
+            assert!(!stores().is_empty(), "nothing erased since");
+            let again = Engine::open(phone_root.clone(), phone_keys.clone(), true).unwrap();
+            assert!(again.instances().unwrap().is_empty());
+            assert_eq!(
+                stores(),
+                Vec::<std::path::PathBuf>::new(),
+                "the next open erased it"
+            );
+            assert!(phone_keys.0.lock().unwrap().is_empty());
+            return;
+        }
+        // Reported only once nothing is left: no store file, no key, no instance.
+        assert_eq!(
+            stores(),
+            Vec::<std::path::PathBuf>::new(),
+            "no store file stays"
+        );
+        assert!(phone_keys.0.lock().unwrap().is_empty(), "no key stays");
+        assert!(engine.instances().unwrap().is_empty());
+        drop(phone);
+        drop(engine);
+        // The app starts again: Start.
+        let again = Engine::open(phone_root, phone_keys, true).unwrap();
+        assert!(again.instances().unwrap().is_empty());
+    })
+    .await
+    .unwrap();
+    remove_tempdir(&root);
+}
+
+/// An instance removed by hand (Settings): its store and key go, and it is no longer listed. Needs no host.
+#[test]
+fn an_instance_removed_by_hand_leaves_nothing() {
+    let root = tempdir("phone-engine-remove");
+    let keys = Arc::new(Keys::default());
+    let engine = Engine::open(root.clone(), keys.clone(), true).unwrap();
+    // A sign-in that never finished still lists the instance.
+    let flow = engine.sign_in("http://127.0.0.1:9".into()).unwrap();
+    let instance = flow.instance_id();
+    flow.end();
+    assert_eq!(engine.instances().unwrap().len(), 1);
+    assert_eq!(
+        engine.remove("00".repeat(16)).unwrap_err().to_string(),
+        "E_NO_INSTANCE"
+    );
+    engine.remove(instance.clone()).unwrap();
+    assert!(engine.instances().unwrap().is_empty());
+    assert!(keys.0.lock().unwrap().is_empty());
+    assert!(
+        files(std::path::Path::new(&root))
+            .iter()
+            .all(|f| !f.to_string_lossy().contains("store.db"))
+    );
+    remove_tempdir(&root);
+}
+
+/// A sign-in holds its instance while its flow is open: a removal waits for its end. Needs no host.
+#[test]
+fn an_open_sign_in_keeps_its_instance_from_removal() {
+    let root = tempdir("phone-engine-signing");
+    let keys = Arc::new(Keys::default());
+    let engine = Engine::open(root.clone(), keys.clone(), true).unwrap();
+    let flow = engine.sign_in("http://127.0.0.1:9".into()).unwrap();
+    let instance = flow.instance_id();
+    assert_eq!(
+        engine.remove(instance.clone()).unwrap_err().to_string(),
+        "E_RUNNING"
+    );
+    assert_eq!(engine.instances().unwrap().len(), 1);
+    flow.end();
+    engine.remove(instance).unwrap();
+    assert!(engine.instances().unwrap().is_empty());
+    remove_tempdir(&root);
+}
+
+/// A keystore that does not answer until it is let go: a start waits on it.
+struct Stuck {
+    keys: Keys,
+    stuck: Mutex<bool>,
+    let_go: std::sync::Condvar,
+}
+
+impl KeyStore for Stuck {
+    fn get(&self, account: String) -> Result<Option<Vec<u8>>, KeyStoreError> {
+        let mut stuck = self.stuck.lock().unwrap();
+        while *stuck {
+            stuck = self.let_go.wait(stuck).unwrap();
+        }
+        drop(stuck);
+        self.keys.get(account)
+    }
+    fn set(&self, account: String, secret: Vec<u8>) -> Result<(), KeyStoreError> {
+        self.keys.set(account, secret)
+    }
+    fn delete(&self, account: String) -> Result<(), KeyStoreError> {
+        self.keys.delete(account)
+    }
+}
+
+/// A start that timed out still finishes in the background: until its store has closed, its instance is held, and
+/// neither a removal nor another start runs. Needs no host; waits out the engine's 30 s limit once.
+#[test]
+fn a_start_that_timed_out_holds_its_instance_until_its_store_closed() {
+    let root = tempdir("phone-engine-late");
+    let keys = Arc::new(Stuck {
+        keys: Keys::default(),
+        stuck: Mutex::new(false),
+        let_go: std::sync::Condvar::new(),
+    });
+    let engine = Engine::open(root.clone(), keys.clone(), true).unwrap();
+    let flow = engine.sign_in("http://127.0.0.1:9".into()).unwrap();
+    let instance = flow.instance_id();
+    flow.end();
+    *keys.stuck.lock().unwrap() = true;
+    assert_eq!(
+        engine
+            .start(instance.clone())
+            .map(drop)
+            .unwrap_err()
+            .to_string(),
+        "E_TIMEOUT"
+    );
+    for refused in [
+        engine.remove(instance.clone()),
+        engine.start(instance.clone()).map(drop),
+    ] {
+        assert_eq!(refused.unwrap_err().to_string(), "E_RUNNING");
+    }
+    // The late start ends and is stopped where it ends; then the instance is free.
+    *keys.stuck.lock().unwrap() = false;
+    keys.let_go.notify_all();
+    let end = Instant::now() + Duration::from_secs(30);
+    loop {
+        match engine.remove(instance.clone()) {
+            Ok(()) => break,
+            Err(e) => assert_eq!(e.to_string(), "E_RUNNING"),
+        }
+        assert!(
+            Instant::now() < end,
+            "the late start never let its instance go"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(engine.instances().unwrap().is_empty());
     remove_tempdir(&root);
 }
 

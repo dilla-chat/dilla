@@ -2,7 +2,9 @@
 # Builds the phone engine for Android and writes what clients/android's :engine module takes:
 #   $PHONE_ENGINE_OUT/jniLibs/<abi>/libphone_engine.so    arm64-v8a (phones) and x86_64 (the emulator)
 #   $PHONE_ENGINE_OUT/kotlin/chat/dilla/engine/*.kt        the Kotlin glue, generated from the library
-# Release code built for size (the profile `phone` of Cargo.toml), API level 28, with the NDK's clang as in M0's env-android.sh.
+# Release code built for size with LTO (the profile `phone-lto` of Cargo.toml), API level 28, with the NDK's clang as in M0's
+# env-android.sh. The library alone (`cargo rustc --crate-type cdylib`): where the crate types include lib or staticlib
+# (Cargo.toml), rustc applies no LTO. The glue comes from a `phone` build without LTO, whose UniFFI metadata stands as written.
 # Usage: build-android.sh [arm64|x86_64]...    (no argument: both)
 # Needs ANDROID_HOME with NDK 28.2.13676358, and the Rust targets aarch64-linux-android and x86_64-linux-android.
 # PHONE_ENGINE_OUT defaults to ~/.cache/dg/target-phone-app/android, CARGO_TARGET_DIR to ~/.cache/dg/target-phone-app.
@@ -32,15 +34,22 @@ for abi in "${abis[@]}"; do
   var=${target//-/_}
   upper=$(echo "$var" | tr '[:lower:]' '[:upper:]')
   # The cc crate (SQLite, aws-lc) and the linker take the NDK's clang for this target only.
-  env "CC_$var=$clang" "CXX_$var=$clang++" "AR_$var=$bin/llvm-ar" "CXXSTDLIB_$var=c++_static" \
-    "CARGO_TARGET_${upper}_LINKER=$clang" \
-    nice -n 19 cargo build --manifest-path "$here/Cargo.toml" --locked --profile phone --lib --target "$target"
-  built=$CARGO_TARGET_DIR/$target/phone/libphone_engine.so
+  ndk_env=("CC_$var=$clang" "CXX_$var=$clang++" "AR_$var=$bin/llvm-ar" "CXXSTDLIB_$var=c++_static"
+    "CARGO_TARGET_${upper}_LINKER=$clang")
+  env "${ndk_env[@]}" nice -n 19 cargo rustc --manifest-path "$here/Cargo.toml" --locked --profile phone-lto --lib \
+    --target "$target" --crate-type cdylib
   mkdir -p "$out/jniLibs/$dir"
-  "$bin/llvm-strip" --strip-unneeded -o "$out/jniLibs/$dir/libphone_engine.so" "$built"
+  "$bin/llvm-strip" --strip-unneeded -o "$out/jniLibs/$dir/libphone_engine.so" \
+    "$CARGO_TARGET_DIR/$target/phone-lto/libphone_engine.so"
+  if [ -z "${built:-}" ]; then
+    # The glue's library, from the first target: the plain `phone` build, without LTO.
+    env "${ndk_env[@]}" nice -n 19 cargo build --manifest-path "$here/Cargo.toml" --locked --profile phone --lib --target "$target"
+    built=$CARGO_TARGET_DIR/$target/phone/libphone_engine.so
+  fi
 done
 
-# The glue comes from the library's own metadata (the unstripped one), the same for every ABI. The generator runs on this computer.
+# The glue comes from the library's own metadata (the unstripped one, without LTO), the same for every ABI. The generator runs
+# on this computer.
 nice -n 19 cargo build --manifest-path "$here/Cargo.toml" --locked --release -p phone-engine-bindgen
 # One file, written anew each time.
 (cd "$here" && "$CARGO_TARGET_DIR/release/phone-engine-bindgen" generate --library "$built" --language kotlin \

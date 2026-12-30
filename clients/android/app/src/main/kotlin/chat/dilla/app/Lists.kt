@@ -47,8 +47,11 @@ import chat.dilla.model.Span
 import chat.dilla.model.excerpt
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.delay
+import java.time.Instant
+import java.time.ZoneId
 import kotlinx.coroutines.launch
 
 /** Times and days as finished short text, in the phone's own way and offset. */
@@ -94,6 +97,7 @@ class HomeModel(session: Session, nav: Navigator, scope: CoroutineScope, io: Cor
     Watching<HomeState, HomeAction, Triple<Host, StatusView, HomeView>>(HomeState(null, null, HomeRows.Loading, null, noMarks, null), session, nav, scope, io) {
     private var server: String? = null
     private var folded = emptySet<String>()
+    private var expiry: Job? = null
     private var last: Triple<Host, StatusView, HomeView>? = null
     init { watch() }
 
@@ -102,7 +106,11 @@ class HomeModel(session: Session, nav: Navigator, scope: CoroutineScope, io: Cor
 
     private fun show() {
         val (host, status, home) = last ?: return
-        now.value = homeState(host, status, home, server, folded)
+        val history = session.history(status.restore)
+        // A finished restore goes after a while: the page reads again then, once.
+        expiry?.cancel()
+        expiry = history.endsIn?.let { left -> scope.launch { delay(left); read() } }
+        now.value = homeState(host, status, home, server, folded).copy(restored = history.progress, hasGaps = history.hasGaps)
     }
 
     override fun send(action: HomeAction) {
@@ -112,6 +120,7 @@ class HomeModel(session: Session, nav: Navigator, scope: CoroutineScope, io: Cor
             is HomeAction.OpenServer -> { server = action.id.id; show() }
             is HomeAction.MarkRead -> ask({ session.client().markRead(action.id.id) }) {}
             is HomeAction.Tab -> if (action.tab == HomeTab.Messages) nav.reset(Page.Dms)
+            HomeAction.CloseHistory -> { session.closeHistory(); show() }
             else -> Unit
         }
     }
@@ -152,9 +161,15 @@ internal fun homeState(host: Host, status: StatusView, home: HomeView, chosen: S
 }
 
 /** The direct messages, the newest first. Writing to somebody new comes later. */
-class DmsModel(session: Session, private val texts: Texts, nav: Navigator, scope: CoroutineScope, io: CoroutineDispatcher) :
+class DmsModel(
+    session: Session, private val texts: Texts, nav: Navigator, scope: CoroutineScope, io: CoroutineDispatcher, private val clock: () -> Long = System::currentTimeMillis,
+) :
     Watching<DmsState, DmsAction, DmsState>(DmsState(Loadable.Loading, online = 0, connection = null, callBar = null, noMarks), session, nav, scope, io) {
-    init { watch() }
+    init {
+        watch()
+        // A row's time says "Yesterday" or the weekday by the day it is: when the day turns, the list is read again.
+        scope.launch { while (true) { delay(untilTomorrow(clock())); read() } }
+    }
     override fun fetch(status: StatusView) = dmsState(hostOf(session.host), session.client().dms(texts.utcOffsetMinutes), session.client().home(), texts)
     override fun publish(seen: DmsState) { now.value = seen }
     override fun send(action: DmsAction) {
@@ -165,6 +180,12 @@ class DmsModel(session: Session, private val texts: Texts, nav: Navigator, scope
             else -> Unit
         }
     }
+}
+
+/** From [now] to a second after the next midnight, in the phone's own zone. */
+internal fun untilTomorrow(now: Long, zone: ZoneId = ZoneId.systemDefault()): Long {
+    val tomorrow = Instant.ofEpochMilli(now).atZone(zone).toLocalDate().plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+    return tomorrow - now + 1_000
 }
 
 internal fun dmsState(host: Host, dms: DmsView, home: HomeView, texts: Texts): DmsState {

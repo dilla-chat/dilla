@@ -20,6 +20,7 @@ import chat.dilla.model.FieldClosed
 import chat.dilla.model.FieldState
 import chat.dilla.model.Loadable
 import chat.dilla.model.Mark
+import chat.dilla.model.Progress
 import chat.dilla.model.MessageBody
 import chat.dilla.model.MessageMark
 import chat.dilla.model.ReplyLine
@@ -33,6 +34,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -368,5 +370,55 @@ class ListModelsTest {
         val read = engine.instancesRead
         repeat(3) { aChange() }
         assertEquals(read, engine.instancesRead)
+    }
+
+    private fun restoring(phase: RestorePhase, done: Int, total: Int, gaps: Int = 0) { client.status = client.status.copy(restore = RestoreView(phase, done, total, gaps)) }
+
+    @Test fun homeSaysHowMuchOfTheHistoryIsBackAndThenLetsItGo() = runTest {
+        var now = 0L
+        session.clock = { now }
+        client.homeView = HomeView(loaded = true, emptyList(), Badge(0, 0))
+        restoring(RestorePhase.Restoring, 3, 10)
+        val home = HomeModel(session, nav, backgroundScope, io())
+        runCurrent()
+        assertEquals(Progress(3, 10), home.state.value.restored)
+        restoring(RestorePhase.Done, 10, 10)
+        aChange()
+        assertEquals("all of it, for a while", Progress(10, 10), home.state.value.restored)
+        now = 5_000
+        val reads = client.statusReads.get()
+        advanceTimeBy(5_001)
+        aChange()
+        // One reading when the five seconds are over, one for the change: a page that keeps reading would be stopped at the fake's limit.
+        assertTrue("a finished restore keeps the page reading: ${client.statusReads.get() - reads} readings", client.statusReads.get() - reads <= 5)
+        assertNull(home.state.value.restored)
+        assertFalse(home.state.value.hasGaps)
+    }
+
+    @Test fun historyThatCouldNotAllComeBackIsSaidOnceUntilClosed() = runTest {
+        client.homeView = HomeView(loaded = true, emptyList(), Badge(0, 0))
+        restoring(RestorePhase.Done, 8, 10, gaps = 2)
+        val home = HomeModel(session, nav, backgroundScope, io())
+        runCurrent()
+        assertTrue(home.state.value.hasGaps)
+        home.send(HomeAction.CloseHistory)
+        assertFalse(home.state.value.hasGaps)
+        aChange()
+        assertFalse("closed, it stays closed", home.state.value.hasGaps)
+        val again = HomeModel(session, nav, backgroundScope, io())
+        runCurrent()
+        assertFalse("and on the next page too", again.state.value.hasGaps)
+    }
+
+    @Test fun theMessagesAreReadAgainWhenTheDayTurns() = runTest {
+        client.dmsView = DmsView(loaded = true, emptyList())
+        var now = java.time.ZonedDateTime.of(2026, 12, 30, 23, 59, 0, 0, java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val dms = DmsModel(session, FakeTexts, nav, backgroundScope, io(), clock = { now })
+        runCurrent()
+        val reads = client.dmsReads
+        now += 61_000
+        advanceTimeBy(61_000)
+        runCurrent()
+        assertTrue("read again after midnight", client.dmsReads > reads)
     }
 }

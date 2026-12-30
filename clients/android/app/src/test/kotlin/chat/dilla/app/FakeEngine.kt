@@ -58,10 +58,16 @@ class FakeClient : PhoneClient {
     override fun nextChange(waitMs: Long): Long? { alive(); Thread.sleep(waitMs); alive(); return if (changed) 1L.also { changed = false } else null }
     /** How often a page has read the status: each reading of a page begins with it (Watching.read). */
     val statusReads = java.util.concurrent.atomic.AtomicInteger()
-    override fun status() = status.also { alive(); statusReads.incrementAndGet() }
+    /** Past it a page that reads without end is stopped: its reading fails, so a test ends in seconds and can say so. */
+    var statusReadLimit = 200
+    override fun status() = status.also {
+        alive()
+        check(statusReads.incrementAndGet() <= statusReadLimit) { "the page read the status more than $statusReadLimit times" }
+    }
     override fun home() = homeView.also { alive() }
     var dmsOffset: Int? = null
-    override fun dms(utcOffsetMinutes: Int) = dmsView.also { alive(); dmsOffset = utcOffsetMinutes }
+    @Volatile var dmsReads = 0
+    override fun dms(utcOffsetMinutes: Int) = dmsView.also { alive(); dmsOffset = utcOffsetMinutes; dmsReads += 1 }
     override fun open(conversationId: String) { calls += "open $conversationId" }
     override fun close(conversationId: String) { calls += "close $conversationId" }
     override fun conversation(conversationId: String, utcOffsetMinutes: Int) = conversations[conversationId]
@@ -83,7 +89,7 @@ class FakeClient : PhoneClient {
     override fun stop() { calls += "stop"; stopped = true }
 }
 
-class Memory(override var instance: String? = null) : Remembered
+class Memory(override var instance: String? = null, override var gapsTold: String? = null) : Remembered
 
 object FakeTexts : Texts {
     override val utcOffsetMinutes = 60
