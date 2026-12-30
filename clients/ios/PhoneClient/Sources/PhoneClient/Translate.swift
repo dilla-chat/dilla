@@ -31,9 +31,16 @@ public struct Days: Sendable {
 
 /// The engine's records as the screens' states. Nothing here is decided again: the order, the groups and the day lines are the engine's.
 public enum Translate {
+  /// An address as a person reads it: the host, and the port where there is one.
+  public static func shown(_ address: String) -> String {
+    guard let url = URL(string: address), let host = url.host() else { return address }
+    return url.port.map { "\(host):\($0)" } ?? host
+  }
+
   public static func host(_ instance: String) -> ScreenModels.Host {
-    // The engine keeps a canonical address, which is a host. A name that is none still gets an id that matches nothing.
-    ScreenModels.Host.of(instance) ?? ScreenModels.Host.of("unknown.invalid")!
+    // The engine keeps a whole address (https://host[:port]); the screens name the host. A name that is none still gets an id that
+    // matches nothing.
+    ScreenModels.Host.of(shown(instance)) ?? ScreenModels.Host.of("unknown.invalid")!
   }
 
   public static func person(_ view: PersonView, on instance: String) -> Person {
@@ -58,6 +65,7 @@ public enum Translate {
     case .other: MessageBody.text([]).excerpt(holds: .other)
     case .deleted: MessageBody.deleted.excerpt()
     case .cannotRead: MessageBody.unreadable.excerpt()
+    case .blocked: MessageBody.blocked(shown: nil).excerpt()
     }
   }
 
@@ -79,7 +87,8 @@ public enum Translate {
     guard view.loaded else { return DmsState(rows: .loading, online: 0, connection: connection(status)) }
     let rows = view.rows.map { dm in
       let preview: DmPreview = dm.last.flatMap { line in
-        excerpt(line).map { line.authorIsMe ? .fromYou($0) : dm.isGroup ? .fromMember(name: line.author, $0) : .fromThem($0) }
+        // A blocked line names nobody.
+        excerpt(line).map { line.authorIsMe ? .fromYou($0) : dm.isGroup && line.kind != .blocked ? .fromMember(name: line.author, $0) : .fromThem($0) }
       } ?? .noMessages
       return DmRow(id: RemoteId(host(instance), dm.id), people: dm.people.map { person($0, on: instance) }, title: dm.title, preview: preview, time: dm.last.map { days.when($0.atMs) } ?? "", mark: mark(dm.badge))
     }
@@ -90,7 +99,19 @@ public enum Translate {
     switch message.state {
     case .deleted: .deleted
     case .cannotRead: .unreadable
-    case .sent, .sending, .failed: .text([.plain(message.text)])
+    case .sent where message.blocked: .blocked(shown: nil)
+    case .sent, .sending, .failed: .text(spans(message.text))
+    }
+  }
+
+  /// The text as written, with what stands between two `||` hidden until it is touched, as the desktop draws it.
+  public static func spans(_ text: String) -> [Span] {
+    let parts = text.components(separatedBy: "||")
+    // An odd `||` at the end hides nothing: it is written as it is.
+    return parts.enumerated().compactMap { at, part -> Span? in
+      if at % 2 == 1, at < parts.count - 1 { return .spoiler(part) }
+      let written = at % 2 == 1 ? "||" + part : part
+      return written.isEmpty ? nil : .plain(written)
     }
   }
 
@@ -103,7 +124,8 @@ public enum Translate {
     if message.state == .failed { marks.insert(.notSent) }
     let readable = message.state == .sent || message.state == .sending || message.state == .failed
     return MessageRow(
-      id: message.key, author: person(message.author ?? nobody, on: instance), own: message.own, time: days.time(message.atMs), startsGroup: message.startsGroup, body: body(message),
+      // A blocked message names nobody, and stands alone.
+      id: message.key, author: person(message.blocked ? nobody : message.author ?? nobody, on: instance), own: message.own, time: days.time(message.atMs), startsGroup: message.startsGroup, body: body(message),
       reactions: message.reactions.map { Reaction(.sign($0.emoji, name: $0.emoji), count: Int($0.count), yours: $0.mine) }, marks: marks, actions: readable ? [.copyText] : [])
   }
 
@@ -124,6 +146,8 @@ public enum Translate {
       case .message(let message):
         if message.key == view.newFromKey { rows.append(.new) }
         rows.append(.message(Self.message(message, on: instance, days: days)))
+      // The screens have no row for it yet (reported): the messages after it stand as they are.
+      case .historyGap: break
       }
     }
     return .rows(ConversationRows(rows, older: view.hasEarlier ? .offered : .none, startAt: view.newFromKey == nil ? .newest : .new, joinedLater: false))

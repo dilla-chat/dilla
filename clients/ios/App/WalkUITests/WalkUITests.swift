@@ -24,13 +24,21 @@ import XCTest
     element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
   }
 
+  /// The system offers to keep the password, in a window of its own over the next page: not now, and on once it has gone.
+  private func declineToKeepThePassword() {
+    let notNow = app.buttons["Not Now"]
+    guard notNow.waitForExistence(timeout: 5) else { return }
+    notNow.tap()
+    XCTAssertTrue(notNow.waitForNonExistence(timeout: 5), "the offer to keep the password stays")
+  }
+
   private func type(_ text: String, into field: XCUIElement) {
     tap(field)
     app.typeText(text) // to what has the keyboard: a field drawn by itself may stand over the one that takes the letters
   }
 
   func testAPhoneIsAddedWritesGetsAnAnswerAndStaysSignedIn() throws {
-    app.launchArguments = ["-asNew"]
+    app.launchArguments = ["-asNew", "-standIn"]
     app.launch()
     type("chat.midgard.example", into: app.textFields["Instance address"])
     tap(app.buttons["Connect"])
@@ -38,9 +46,7 @@ import XCTest
     type("ada", into: app.textFields["Username"])
     // The keyboard's own "continue" key takes the button's name: send from the field.
     type("correct-horse-battery\n", into: app.secureTextFields["Password"])
-    // The system offers to keep the password, in a window of its own over the next page: not now.
-    let notNow = app.buttons["Not Now"]
-    if notNow.waitForExistence(timeout: 5) { notNow.tap() }
+    declineToKeepThePassword()
 
     type("902715", into: app.textFields["Six-digit code"])
     tap(app.buttons["Verify"])
@@ -60,9 +66,49 @@ import XCTest
     XCTAssertTrue(answer.waitForExistence(timeout: 5), "Mira's answer comes within 5 s")
 
     app.terminate()
-    app.launchArguments = []
+    app.launchArguments = ["-standIn"]
     app.launch()
     XCTAssertTrue(app.staticTexts["Midgard Crew"].waitForExistence(timeout: time), "a new start is still signed in")
+    XCTAssertFalse(app.textFields["Instance address"].exists)
+  }
+
+  /// The same walk on the real engine, against the phones' walk host (clients/phone-engine/WALK.md), as scripts/walk-engine.mjs runs it:
+  /// what a person types is in the file it wrote (`TEST_RUNNER_WALK_SECRETS`), and it answers once the phone's message reaches the other
+  /// side. This test talks to nobody but the app. Without the file, it is skipped.
+  func testOnTheEngineAPhoneIsAddedToAnAccountOnATestHost() throws {
+    guard let path = ProcessInfo.processInfo.environment["WALK_SECRETS"] else { throw XCTSkip("no walk host: run scripts/walk-engine.mjs") }
+    let said = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: path))) as? [String: String] ?? [:]
+    func value(_ key: String) throws -> String { try XCTUnwrap(said[key], "\(key) is not in the walk's file") }
+
+    app.launchArguments = ["-asNew"]
+    app.launch()
+    type(try value("address"), into: app.textFields["Instance address"])
+    tap(app.buttons["Connect"])
+    type(try value("username"), into: app.textFields["Username"])
+    type(try value("password") + "\n", into: app.secureTextFields["Password"])
+    declineToKeepThePassword()
+    type(try value("code"), into: app.textFields["Six-digit code"])
+    tap(app.buttons["Verify"])
+    type(try value("recoveryKey"), into: app.textFields["Recovery key"])
+    tap(app.buttons["Add device"])
+
+    tap(button("Open Dilla"))
+    let server = try value("serverName"), peer = try value("peerName")
+    XCTAssertTrue(app.staticTexts[server].waitForExistence(timeout: 30), "Home shows the server")
+    tap(button("Messages"))
+    XCTAssertTrue(button(peer).waitForExistence(timeout: 60), "the DM is in the list")
+    tap(button(peer))
+    XCTAssertTrue(app.staticTexts["a word to you"].waitForExistence(timeout: 60), "the peer's message is there")
+    let field = app.textViews.matching(NSPredicate(format: "label BEGINSWITH 'Message'")).firstMatch
+    type("on my way", into: field)
+    tap(app.buttons["Send"])
+    // The host answers once the message has reached the other side; on the phone within a minute, as on Android.
+    XCTAssertTrue(app.staticTexts["got it"].waitForExistence(timeout: 60), "the answer comes")
+
+    app.terminate()
+    app.launchArguments = []
+    app.launch()
+    XCTAssertTrue(app.staticTexts[server].waitForExistence(timeout: 30), "a new start is still signed in")
     XCTAssertFalse(app.textFields["Instance address"].exists)
   }
 }

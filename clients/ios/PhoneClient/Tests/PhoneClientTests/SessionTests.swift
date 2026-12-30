@@ -83,6 +83,18 @@ import Testing
     try await until("Home at once") { again.place == .home && again.home.state.server != nil }
   }
 
+  @Test func aPhoneTakenOffTheAccountShowsNothingOfItAndGoesBackToTheStart() async throws {
+    let keys = KeysInMemory(), engine = StandIn(keys: keys)
+    let session = try await signedIn(keys, engine: engine)
+    session.messages.send(.tab(.messages))
+    try await until("the DM") { if case .ready(let dms) = session.messages.state.rows { !dms.isEmpty } else { false } }
+    try #require(engine.client).revoke()
+    try await until("the start") { session.place == .start }
+    #expect(session.home.state.server == nil && session.conversation == nil)
+    if case .ready = session.messages.state.rows { Issue.record("the DMs still show") }
+    try await until("the client stopped") { engine.client == nil }
+  }
+
   @Test func anAddressWithoutAnInstanceIsSaid() async throws {
     let session = session(StandIn(keys: KeysInMemory()))
     await session.open()

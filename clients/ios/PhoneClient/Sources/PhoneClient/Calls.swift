@@ -17,17 +17,20 @@ public final class Calls: Sendable {
 /// seen within the engine's own time; `stop` ends it within one wait, and it never asks a client after that.
 public final class Changes: @unchecked Sendable {
   private let client: any PhoneClient
-  private let wait: Int64
+  private let wait: UInt64
   private let lock = NSLock()
   private var running = false
 
-  public init(_ client: any PhoneClient, waitMs: Int64 = 500) { (self.client, self.wait) = (client, waitMs) }
+  public init(_ client: any PhoneClient, waitMs: UInt64 = 500) { (self.client, self.wait) = (client, waitMs) }
 
   public func start(_ changed: @escaping @MainActor @Sendable () -> Void) {
     guard lock.withLock({ if running { return false }; running = true; return true }) else { return }
     let thread = Thread { [self] in
+      // A wait without a change asks again; a stopped client answers E_STOPPED, and the loop ends there.
       while isRunning {
-        if client.nextChange(waitMs: wait) != nil, isRunning { Task { @MainActor in changed() } }
+        do {
+          if try client.nextChange(waitMs: wait) != nil, isRunning { Task { @MainActor in changed() } }
+        } catch { break }
       }
     }
     thread.name = "chat.dilla.engine.changes"

@@ -7,7 +7,10 @@ import ScreenFixtures
 /// was added in the key store it is given, as the real one keeps its keys there, so a new start finds the account. Mira answers what is
 /// sent to her. For tests, and for the app in the simulator until the real engine is built in.
 public final class StandIn: Engine, @unchecked Sendable {
+  /// What a person types.
   public static let address = Cast.midgard.host
+  /// What the engine keeps.
+  static let whole = "https://" + address
   /// Ids are 32 hex digits, as the engine's.
   static func id(_ n: Int) -> String { String(format: "%032x", n) }
   static let instanceId = id(1), serverId = id(2), general = id(3), loot = id(4), dm = id(5)
@@ -23,23 +26,26 @@ public final class StandIn: Engine, @unchecked Sendable {
   private var running: Client?
 
   /// `answerAfter`: how long Mira takes to answer; nil, she does not.
-  public init(keys: any KeyStore, answerAfter: Duration? = .milliseconds(300), now: @escaping @Sendable () -> Date = { Date() }) {
+  public init(keys: any KeyStore, answerAfter: Duration? = .milliseconds(900), now: @escaping @Sendable () -> Date = { Date() }) {
     (self.keys, world) = (keys, World(answerAfter: answerAfter, now: now))
   }
 
   public func canonicalAddress(text: String, allowLoopback: Bool) throws -> String {
+    // The engine's rule: a whole https:// address; plain http only to this computer, and only where that is allowed.
     let address = text.trimmingCharacters(in: .whitespaces).lowercased()
-    guard !address.isEmpty, !address.contains(" ") else { throw EngineError(EngineError.address) }
-    return address
+    guard let url = URL(string: address), let host = url.host(), !host.isEmpty, url.query == nil, url.fragment == nil, url.user == nil,
+      url.scheme == "https" || (allowLoopback && url.scheme == "http" && (host == "127.0.0.1" || host == "localhost"))
+    else { throw EngineError(EngineError.address) }
+    return "\(url.scheme!)://" + (url.port.map { "\(host):\($0)" } ?? host)
   }
 
   public func instances() throws -> [InstanceRow] {
     let known = try keys.get(account: Self.device) != nil || lock.withLock { added }
-    return known ? [InstanceRow(id: Self.instanceId, address: Self.address, host: Self.address)] : []
+    return known ? [InstanceRow(id: Self.instanceId, address: Self.whole, host: Self.address)] : []
   }
 
   public func signIn(address: String) throws -> any SignInFlow {
-    guard try canonicalAddress(text: address, allowLoopback: false) == Self.address else { throw EngineError(EngineError.network) }
+    guard try canonicalAddress(text: address, allowLoopback: false) == Self.whole else { throw EngineError(EngineError.network) }
     lock.withLock { added = true }
     return Flow(self)
   }
@@ -67,7 +73,7 @@ public final class StandIn: Engine, @unchecked Sendable {
     init(_ engine: StandIn) { self.engine = engine }
 
     func instanceId() -> String { StandIn.instanceId }
-    func address() -> String { StandIn.address }
+    func address() -> String { StandIn.whole }
 
     func login(username: String, password: String) throws -> Owed {
       guard username == Cast.ada.handle, password == Cast.Secrets.password else { throw EngineError(EngineError.unauthenticated) }
@@ -95,7 +101,7 @@ public final class StandIn: Engine, @unchecked Sendable {
       return try addDevice(recoveryKey: recoveryKey)
     }
 
-    func close() {}
+    func end() {}
   }
 
   /// What is said where, shared by the clients of one engine, as a server would.
@@ -104,9 +110,9 @@ public final class StandIn: Engine, @unchecked Sendable {
     let lock = NSCondition()
     let answerAfter: Duration?
     let now: @Sendable () -> Date
-    var version: Int64 = 1
+    var version: UInt64 = 1
     var said: [String: [Said]]
-    var unread: [String: Int32]
+    var unread: [String: UInt32]
     var number = 100
 
     init(answerAfter: Duration?, now: @escaping @Sendable () -> Date) {
@@ -130,7 +136,8 @@ public final class StandIn: Engine, @unchecked Sendable {
     private var world: World { engine.world }
     private let hasAccount: Bool
     private var stopped = false
-    private var seen: Int64 = 0
+    private var revoked = false
+    private var seen: UInt64 = 0
     private var opened: String?
     private var newFrom: [String: String] = [:]
     /// What was asked of it, for tests.
@@ -148,26 +155,32 @@ public final class StandIn: Engine, @unchecked Sendable {
       }
     }
 
-    public func nextChange(waitMs: Int64) -> Int64? {
-      world.lock.withLock {
+    public func nextChange(waitMs: UInt64) throws -> UInt64? {
+      try world.lock.withLock {
         let until = Date(timeIntervalSinceNow: Double(waitMs) / 1000)
         while world.version == seen, !stopped, world.lock.wait(until: until) {}
-        guard world.version != seen, !stopped else { return nil }
+        if stopped { throw EngineError(EngineError.stopped) }
+        guard world.version != seen else { return nil }
         seen = world.version
         return seen
       }
     }
 
+    /// The account took this phone off, as a test asks.
+    public func revoke() {
+      world.lock.withLock { revoked = true; world.changed() }
+    }
+
     public func status() throws -> StatusView {
       try live("status") {
-        StatusView(phase: hasAccount ? .ready : .noAccount, connection: .online, userId: hasAccount ? StandIn.me.id : nil, username: hasAccount ? StandIn.me.handle : "")
+        StatusView(phase: revoked ? .revoked : hasAccount ? .ready : .noAccount, connection: .online, userId: hasAccount ? StandIn.me.id : nil, username: hasAccount ? StandIn.me.handle : "")
       }
     }
 
     public func home() throws -> HomeView {
       try live("home") {
         let channels = [(StandIn.general, Cast.Channels.general), (StandIn.loot, Cast.Channels.loot)].enumerated().map { place, channel in
-          ChannelView(id: channel.0, name: channel.1, position: Int32(place), badge: Badge(unread: world.unread[channel.0] ?? 0))
+          ChannelView(id: channel.0, name: channel.1, position: UInt32(place), badge: Badge(unread: world.unread[channel.0] ?? 0))
         }
         return HomeView(loaded: true, servers: [ServerView(id: StandIn.serverId, name: Cast.midgard.name, channels: channels)], dmBadge: Badge(unread: world.unread[StandIn.dm] ?? 0))
       }

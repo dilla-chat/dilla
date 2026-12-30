@@ -32,6 +32,12 @@ public struct Keychain: KeyStore {
     guard added == errSecSuccess else { throw EngineError(EngineError.keystore) }
   }
 
+  /// Every secret of this service, as a phone that is new has none: for the walk's tests.
+  public func removeAll() throws {
+    let status = SecItemDelete([kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecUseDataProtectionKeychain: true] as CFDictionary)
+    guard status == errSecSuccess || status == errSecItemNotFound else { throw EngineError(EngineError.keystore) }
+  }
+
   public func delete(account name: String) throws {
     let status = SecItemDelete(query(name) as CFDictionary)
     guard status == errSecSuccess || status == errSecItemNotFound else { throw EngineError(EngineError.keystore) }

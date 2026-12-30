@@ -9,6 +9,8 @@ settings:
   base:
     SWIFT_VERSION: "6.0"
     TARGETED_DEVICE_FAMILY: "1"
+    # The engine is built for Apple silicon alone (build-ios.sh): no simulator on an Intel Mac.
+    EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
 packages:
   DillaUI:
     path: ../DillaUI
@@ -16,6 +18,9 @@ packages:
     path: ../ScreenModels
   PhoneClient:
     path: ../PhoneClient
+  # Built by clients/phone-engine/build-ios.sh, outside the repository; generate.sh says where.
+  PhoneEngine:
+    path: ${PHONE_ENGINE_OUT}/PhoneEngine
 targets:
   Dilla:
     type: application
@@ -29,6 +34,7 @@ targets:
         products: [ScreenModels]
       - package: PhoneClient
         products: [PhoneClient, StandInEngine]
+      - package: PhoneEngine
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: chat.dilla.app

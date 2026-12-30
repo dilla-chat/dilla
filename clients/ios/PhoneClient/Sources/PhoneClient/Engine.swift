@@ -68,12 +68,14 @@ public protocol SignInFlow: AnyObject, Sendable {
   /// The key as typed: the engine takes out spaces and dashes.
   func addDevice(recoveryKey: String) throws -> Enrolled
   func addDeviceWithBackupCode(backupCode: String, recoveryKey: String) throws -> Enrolled
-  func close()
+  /// Ends the flow; nothing of it is kept but the instance in the list.
+  func end()
 }
 
 /// One running account.
 public protocol PhoneClient: AnyObject, Sendable {
-  func nextChange(waitMs: Int64) -> Int64?
+  /// At most 60 s; `E_STOPPED` after `stop`, which ends the loop.
+  func nextChange(waitMs: UInt64) throws -> UInt64?
   func status() throws -> StatusView
   func home() throws -> HomeView
   func dms() throws -> DmsView
@@ -105,9 +107,9 @@ public struct StatusView: Equatable, Sendable {
 }
 
 public struct Badge: Equatable, Sendable {
-  public var unread: Int32
-  public var mentions: Int32
-  public init(unread: Int32 = 0, mentions: Int32 = 0) { (self.unread, self.mentions) = (unread, mentions) }
+  public var unread: UInt32
+  public var mentions: UInt32
+  public init(unread: UInt32 = 0, mentions: UInt32 = 0) { (self.unread, self.mentions) = (unread, mentions) }
 }
 
 public enum ChannelKind: Equatable, Sendable { case text, voice, category, other }
@@ -117,10 +119,10 @@ public struct ChannelView: Equatable, Sendable {
   public var name: String
   public var kind: ChannelKind
   public var parentId: String?
-  public var position: Int32
+  public var position: UInt32
   public var isPrivate: Bool
   public var badge: Badge
-  public init(id: String, name: String, kind: ChannelKind = .text, parentId: String? = nil, position: Int32, isPrivate: Bool = false, badge: Badge = Badge()) {
+  public init(id: String, name: String, kind: ChannelKind = .text, parentId: String? = nil, position: UInt32, isPrivate: Bool = false, badge: Badge = Badge()) {
     (self.id, self.name, self.kind, self.parentId, self.position, self.isPrivate, self.badge) = (id, name, kind, parentId, position, isPrivate, badge)
   }
 }
@@ -148,7 +150,15 @@ public struct PersonView: Equatable, Sendable {
   public init(id: String, name: String, handle: String, isBot: Bool = false) { (self.id, self.name, self.handle, self.isBot) = (id, name, handle, isBot) }
 }
 
-public enum LineKind: Equatable, Sendable { case text, picture, file, other, deleted, cannotRead }
+/// `blocked`: the newest message is from somebody this person blocked, and the text is empty.
+public enum LineKind: Equatable, Sendable { case text, picture, file, other, deleted, cannotRead, blocked }
+
+/// Where a message comes from: live, this account's archive, or history another member shared (`by`, where it is known).
+public enum Origin: Equatable, Sendable {
+  case live
+  case archive
+  case shared(by: PersonView?)
+}
 
 public struct LastLine: Equatable, Sendable {
   public var authorIsMe: Bool
@@ -188,20 +198,24 @@ public struct ReplyView: Equatable, Sendable {
   public var state: ReplyState
   public var author: PersonView?
   public var excerpt: String
-  public init(id: String, state: ReplyState, author: PersonView?, excerpt: String) { (self.id, self.state, self.author, self.excerpt) = (id, state, author, excerpt) }
+  /// It quotes somebody this person blocked: the excerpt is empty, and the quote reads "Blocked message" with no name.
+  public var blocked: Bool
+  public init(id: String, state: ReplyState, author: PersonView?, excerpt: String, blocked: Bool = false) {
+    (self.id, self.state, self.author, self.excerpt, self.blocked) = (id, state, author, excerpt, blocked)
+  }
 }
 
 public struct ReactionView: Equatable, Sendable {
   public var emoji: String
-  public var count: Int32
+  public var count: UInt32
   public var mine: Bool
-  public init(emoji: String, count: Int32, mine: Bool) { (self.emoji, self.count, self.mine) = (emoji, count, mine) }
+  public init(emoji: String, count: UInt32, mine: Bool) { (self.emoji, self.count, self.mine) = (emoji, count, mine) }
 }
 
 public struct MessageView: Equatable, Sendable {
   public var key: String
   public var id: String?
-  public var seq: Int64?
+  public var seq: UInt64?
   public var author: PersonView?
   public var own: Bool
   public var fromThisPhone: Bool
@@ -215,18 +229,27 @@ public struct MessageView: Equatable, Sendable {
   public var reactions: [ReactionView]
   public var mentionsMe: Bool
   public var hasFiles: Bool
+  public var origin: Origin
+  /// With `deleted`: this device could not check who removed it.
+  public var removalUnchecked: Bool
+  /// Somebody this person blocked wrote it.
+  public var blocked: Bool
   public init(
-    key: String, id: String?, seq: Int64? = nil, author: PersonView?, own: Bool, fromThisPhone: Bool = false, atMs: Int64, text: String, state: MessageState = .sent, failure: String? = nil,
-    edited: Bool = false, startsGroup: Bool, reply: ReplyView? = nil, reactions: [ReactionView] = [], mentionsMe: Bool = false, hasFiles: Bool = false
+    key: String, id: String?, seq: UInt64? = nil, author: PersonView?, own: Bool, fromThisPhone: Bool = false, atMs: Int64, text: String, state: MessageState = .sent, failure: String? = nil,
+    edited: Bool = false, startsGroup: Bool, reply: ReplyView? = nil, reactions: [ReactionView] = [], mentionsMe: Bool = false, hasFiles: Bool = false,
+    origin: Origin = .live, removalUnchecked: Bool = false, blocked: Bool = false
   ) {
     (self.key, self.id, self.seq, self.author, self.own, self.fromThisPhone, self.atMs, self.text) = (key, id, seq, author, own, fromThisPhone, atMs, text)
     (self.state, self.failure, self.edited, self.startsGroup, self.reply, self.reactions, self.mentionsMe, self.hasFiles) = (state, failure, edited, startsGroup, reply, reactions, mentionsMe, hasFiles)
+    (self.origin, self.removalUnchecked, self.blocked) = (origin, removalUnchecked, blocked)
   }
 }
 
 public enum RowView: Equatable, Sendable {
   case day(key: String, dayStartMs: Int64)
   case message(MessageView)
+  /// Earlier messages that were not shared with this device; or, `unchecked`, some that could not be checked yet.
+  case historyGap(key: String, unchecked: Bool)
 }
 
 public struct ConversationView: Equatable, Sendable {

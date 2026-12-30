@@ -82,6 +82,18 @@ import ScreenModels
     _ = try? await calls.run { try client.stop() }
   }
 
+  /// Back to the start, with nothing of the account left on any page.
+  private func leaveAccount() async {
+    changes?.stop()
+    changes = nil
+    let client = client
+    (self.client, instance, conversation, flow) = (nil, nil, nil, nil)
+    home.state = HomeState(server: nil, rows: .loading)
+    messages.state = DmsState(rows: .loading, online: 0)
+    place = .start
+    if let client { _ = try? await calls.run { try client.stop() } }
+  }
+
   /// Starts the client of an instance, and keeps it if it has an account there. Answers its phase.
   private func run(_ row: InstanceRow) async -> Phase? {
     let engine = engine
@@ -106,7 +118,7 @@ import ScreenModels
     for _ in 0..<50 {
       guard let status = try? await calls.run({ try client.status() }) else { return nil }
       if status.phase != .loading { return status.phase }
-      _ = try? await calls.run { client.nextChange(waitMs: 100) }
+      _ = try? await calls.run { try client.nextChange(waitMs: 100) }
     }
     return .loading
   }
@@ -116,6 +128,8 @@ import ScreenModels
     guard let client, let instance else { return }
     let days = days
     guard let (status, home, dms) = try? await calls.run({ (try client.status(), try client.home(), try client.dms()) }) else { return }
+    // The one check for every page: a phone taken off the account, or signed out, shows nothing of it any more.
+    if status.phase == .revoked || status.phase == .noAccount { return await leaveAccount() }
     var next = Translate.home(home, status: status, instance: instance.host)
     next.sheet = self.home.state.sheet
     self.home.state = next
@@ -137,7 +151,9 @@ import ScreenModels
     switch action {
     case .editAddress(let address): (start.state.address, start.state.problem) = (address, nil)
     case .connect:
-      let (engine, address) = (engine, start.state.address.trimmingCharacters(in: .whitespaces))
+      let typed = start.state.address.trimmingCharacters(in: .whitespaces)
+      // The engine takes a whole address: a host typed alone is one over HTTPS.
+      let (engine, address) = (engine, typed.contains("://") ? typed : "https://" + typed)
       guard !address.isEmpty, !start.state.checking else { return }
       start.state.checking = true
       Task {
@@ -145,7 +161,7 @@ import ScreenModels
           let flow = try await calls.run { try engine.signIn(address: address) }
           self.flow = flow
           start.state.checking = false
-          signIn.state = SignInState(instance: flow.address())
+          signIn.state = SignInState(instance: Translate.shown(flow.address()))
           place = .signIn
         } catch {
           (start.state.checking, start.state.problem) = (false, .couldNotConnect)
@@ -178,7 +194,7 @@ import ScreenModels
           let owed = try await calls.run { try flow.login(username: name, password: password) }
           signIn.state.busy = false
           switch owed {
-          case .code: code.state = CodeState(instance: flow.address(), handle: name); place = .code
+          case .code: code.state = CodeState(instance: Translate.shown(flow.address()), handle: name); place = .code
           case .nothing: toKey(flow)
           case .passkey: signIn.state.passkey = .notPossibleHere
           }
@@ -191,13 +207,13 @@ import ScreenModels
   }
 
   private func leaveFlow() {
-    if let flow { Task { try? await calls.run { flow.close() } } }
+    if let flow { Task { try? await calls.run { flow.end() } } }
     flow = nil
     place = .start
   }
 
   private func toKey(_ flow: any SignInFlow) {
-    addDevice.state = AddDeviceState(instance: flow.address(), handle: signIn.state.name)
+    addDevice.state = AddDeviceState(instance: Translate.shown(flow.address()), handle: signIn.state.name)
     place = .addDevice
   }
 
@@ -280,7 +296,7 @@ import ScreenModels
       if let row = rows.first(where: { $0.id == flow.instanceId() }) { _ = await run(row) }
     }
     addDevice.state.adding = false
-    added.state = AddedState(instance: flow.address(), handle: signIn.state.name, deviceName: deviceName)
+    added.state = AddedState(instance: Translate.shown(flow.address()), handle: signIn.state.name, deviceName: deviceName)
     self.flow = nil
     place = .added
   }
