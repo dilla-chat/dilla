@@ -3,6 +3,7 @@ package chat.dilla.voice
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -38,13 +39,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import chat.dilla.components.Avatar
 import chat.dilla.components.BackButton
@@ -88,6 +94,7 @@ import chat.dilla.design.Icons
 import chat.dilla.design.Shortening
 import chat.dilla.design.Sizes
 import chat.dilla.design.Type
+import chat.dilla.design.WatchedShare
 import chat.dilla.design.Words
 import chat.dilla.design.isolated
 import chat.dilla.design.spokenName
@@ -223,6 +230,8 @@ private enum class Tone { Live, Warn, Quiet }
 fun RoomScreen(state: RoomState, send: (RoomAction) -> Unit) = SheetOver(state.sheet?.takeIf { state.end == null }?.let { sheet -> { RoomSheetView(sheet, state.people, send) } }) {
     val stage = state.stage as? Stage.Watching
     val shown = stage?.shown
+    // While a share is watched the system keeps no picture of it among the recent apps.
+    if (stage != null && state.end == null) WatchedShare()
     // On its side the picture fills the phone.
     if (stage != null && shown != null && state.end == null && isSideways()) {
         WideStage(stage, shown, state, send)
@@ -291,8 +300,10 @@ private fun Sources(stage: Stage.Watching, send: (RoomAction) -> Unit) = Row(Mod
             Modifier.weight(1f).clickable(null, Touch.raised(Sizes.radiusCard), enabled = !onStage, role = Role.Button) { send(RoomAction.Pick(tile.id)) }.semantics(mergeDescendants = true) {},
             Arrangement.spacedBy(Sizes.textGapSmall),
         ) {
-            Box(Modifier.fillMaxWidth().aspectRatio(Sizes.stageWidth / Sizes.stageHeight).border(if (onStage) Sizes.radioRing else 1.dp, if (onStage) Colors.accent else Dilla.colors.controlEdge, RoundedCornerShape(Sizes.radiusButton)).padding(Sizes.statusDotEdge)) {
-                Dilla.pictures.Picture(tile.picture, Modifier.matchParentSize(), whole = false)
+            Box(Modifier.fillMaxWidth().aspectRatio(Sizes.stageWidth / Sizes.stageHeight).border(if (onStage) Sizes.radioRing else 1.dp, if (onStage) Colors.accent else Dilla.colors.controlEdge, RoundedCornerShape(Sizes.radiusButton)).padding(Sizes.statusDotEdge).background(Colors.stageTile), Alignment.Center) {
+                // Only the stage is watched: the others draw no picture, and are in nobody's count until they are on it.
+                if (onStage) Dilla.pictures.Picture(tile.picture, Modifier.matchParentSize(), whole = false)
+                else Sign(if (tile.isCamera) Icons.camera else Icons.shareScreen, Sizes.headerIcon, Dilla.colors.textQuiet)
             }
             DillaText(name, Type.extraSmall.copy(weight = SEMI_BOLD), color = Colors.text, shorten = Shortening.Name, maxLines = 1)
             DillaText(if (onStage) Words.voiceRoomOnTheStage() else Words.voiceRoomTapToWatch(), Type.extraSmall, color = Dilla.colors.textQuiet)
@@ -313,12 +324,21 @@ private fun Strip(people: List<VoicePerson>, send: (RoomAction) -> Unit) {
 /** On its side: the picture, and over it what a tap shows. Hidden, a reader still finds the way to show them. */
 @Composable
 private fun WideStage(stage: Stage.Watching, shown: chat.dilla.model.StageTileState, state: RoomState, send: (RoomAction) -> Unit) = Box(Modifier.fillMaxSize().background(Colors.viewer)) {
-    Box(Modifier.matchParentSize().clipToBounds().clearAndSetSemantics {}) {
+    // Zoomed, a finger moves the picture, no further than its edge; at 1x it stands in the middle.
+    var pan by remember(stage.zoom) { mutableStateOf(Offset.Zero) }
+    var room by remember { mutableStateOf(IntSize.Zero) }
+    val zoom = stage.zoom.toFloat()
+    Box(Modifier.matchParentSize().clipToBounds().clearAndSetSemantics {}.onSizeChanged { room = it }) {
         // Larger as it is drawn, not as it is laid out: nothing of it leaves the phone for a reader.
-        Dilla.pictures.Picture(shown.picture, Modifier.matchParentSize().drawWithContent { scale(stage.zoom.toFloat()) { this@drawWithContent.drawContent() } }, whole = true)
+        Dilla.pictures.Picture(shown.picture, Modifier.matchParentSize().drawWithContent { translate(pan.x, pan.y) { scale(zoom) { this@drawWithContent.drawContent() } } }, whole = true)
     }
     val toggle = Words.voiceRoomShowOrHideTheControls()
-    Box(Modifier.matchParentSize().clickable(null, null, role = Role.Button) { send(RoomAction.OnStage(StageAction.ToggleControls)) }.semantics { spokenName = toggle })
+    Box(Modifier.matchParentSize().pointerInput(zoom) {
+        if (zoom > 1f) detectDragGestures { _, by ->
+            val (most, high) = room.width * (zoom - 1) / 2 to room.height * (zoom - 1) / 2
+            pan = Offset((pan.x + by.x).coerceIn(-most, most), (pan.y + by.y).coerceIn(-high, high))
+        }
+    }.clickable(null, null, role = Role.Button) { send(RoomAction.OnStage(StageAction.ToggleControls)) }.semantics { spokenName = toggle })
     if (!stage.controls) return@Box
     val inset = Modifier.windowInsetsPadding(WindowInsets.safeDrawing).padding(Sizes.stageInset)
     Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().then(inset), Arrangement.spacedBy(Sizes.stageChipGap), Alignment.CenterVertically) {
@@ -357,22 +377,27 @@ private const val ZOOMED = 2
 @Composable
 private fun RoomHeard(people: List<VoicePerson>, mic: Mic, canTell: Boolean, micSays: Boolean) {
     val before = remember { arrayOf<Pair<List<VoicePerson>, Mic>?>(null) }
+    val micBefore = remember { arrayOf(mic) }
     var told by remember { mutableIntStateOf(0) }
     var news by remember { mutableStateOf(emptyList<RoomNews>()) }
     SideEffect {
         val was = before[0]
+        val oldMic = micBefore[0]
+        micBefore[0] = mic
         // Where nothing can be told the list is forgotten: the first one after that is where it begins again.
         before[0] = (people to mic).takeIf { canTell }
-        if (was == null || !canTell) return@SideEffect
-        val (old, oldMic) = was
-        val ids = old.map { it.person.id }.toSet()
-        val newIds = people.map { it.person.id }.toSet()
         val now = buildList {
-            if (people.size <= FEW && old.size <= FEW) {
-                people.filter { !it.isYou && it.person.id !in ids }.forEach { add(RoomNews.Joined(it.person.name)) }
-                old.filter { !it.isYou && it.person.id !in newIds }.forEach { add(RoomNews.Left(it.person.name)) }
+            if (was != null && canTell) {
+                val (old, _) = was
+                val ids = old.map { it.person.id }.toSet()
+                val newIds = people.map { it.person.id }.toSet()
+                if (people.size <= FEW && old.size <= FEW) {
+                    people.filter { !it.isYou && it.person.id !in ids }.forEach { add(RoomNews.Joined(it.person.name)) }
+                    old.filter { !it.isYou && it.person.id !in newIds }.forEach { add(RoomNews.Left(it.person.name)) }
+                }
             }
-            if (micSays && oldMic != mic && (mic == Mic.On || oldMic == Mic.On)) add(RoomNews.Microphone(mic == Mic.On))
+            // The person's own press, also while the call is paused; a microphone that went away or was refused is its banner's.
+            if (micSays && setOf(oldMic, mic) == setOf(Mic.On, Mic.Muted)) add(RoomNews.Microphone(mic == Mic.On))
         }
         if (now.isNotEmpty()) { news = now; told++ }
     }

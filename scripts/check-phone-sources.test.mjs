@@ -230,7 +230,7 @@ test('a network import is refused', () => {
 
 test('what tells the phone which file plays, or keeps it, is refused', () => {
   refused('kt', /tells the phone/, ['val s = MediaSession(context, name)', 'import androidx.media3.session.MediaSessionService', 'class A : MediaLibraryService.MediaLibrarySession.Callback', 'Notification.MediaStyle()', 'val c = SimpleCache(a, b)', 'import coil3.compose.AsyncImage', 'import com.bumptech.glide.Glide', 'import com.squareup.picasso.Picasso', 'val c = CacheDataSource.Factory()', 'context.getSystemService(DownloadManager::class.java)', 'val c = MediaController.Builder(a)',
-    'PlayerNotificationManager.Builder(a, 1, b)', 'import com.facebook.drawee.view.SimpleDraweeView', 'import com.facebook.fresco.vito.Vito', 'import com.facebook.imagepipeline.core.ImagePipeline', 'class A : DownloadService(1)']);
+    'PlayerNotificationManager.Builder(a, 1, b)', 'activity.enterPictureInPictureMode(params)', 'val p = PictureInPictureParams.Builder()', 'import com.facebook.drawee.view.SimpleDraweeView', 'import com.facebook.fresco.vito.Vito', 'import com.facebook.imagepipeline.core.ImagePipeline', 'class A : DownloadService(1)']);
   refused('swift', /tells the phone/, ['let v = AVPlayerViewController()', 'VideoPlayer(player: a)', 'MPNowPlayingInfoCenter.default()', 'MPRemoteCommandCenter.shared()', 'v.updatesNowPlayingInfoCenter = true', 'URLCache.shared', 'AVAssetDownloadTask()', 'import Kingfisher', 'import SDWebImageSwiftUI', 'import NukeUI', 'let p = AVPictureInPictureController(playerLayer: a)', 'v.allowsPictureInPicturePlayback = true', 'v.canStartPictureInPictureAutomaticallyFromInline = true']);
   allowed('kt', ['val media = MediaStep.Stopped', 'import chat.dilla.model.MediaKind', '// MediaSession: never']);
   allowed('swift', ['v.updatesNowPlayingInfoCenter = false', 'v.allowsPictureInPicturePlayback = false', 'let player = AVPlayer(playerItem: a)', '// no VideoPlayer']);
@@ -256,6 +256,8 @@ test('no setting of an app brings such a player or loader, or lets sound go on i
   assert.deepEqual(settings('project.yml', '# UIBackgroundModes: [audio]\nUIBackgroundModes: [fetch]\nname: audio'), []);
   assert.deepEqual(settings('AndroidManifest.xml', '<service\n android:name=".A"\n android:foregroundServiceType="mediaPlayback" />'), [3]);
   assert.deepEqual(settings('AndroidManifest.xml', '<service android:foregroundServiceType="microphone" />'), []);
+  assert.deepEqual(settings('AndroidManifest.xml', '<activity\n android:supportsPictureInPicture="true" />'), [2]);
+  assert.deepEqual(settings('AndroidManifest.xml', '<activity android:supportsPictureInPicture="false" />'), []);
 });
 
 test('the settings of the apps are read from their folders', () => {

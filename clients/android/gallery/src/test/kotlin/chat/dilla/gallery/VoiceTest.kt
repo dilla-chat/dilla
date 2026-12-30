@@ -314,5 +314,54 @@ class VoiceTest : OnPhone(voice) {
         assertEquals("", heard())
         assertTrue("printed without names", "Sam" !in "${watchingRoom()}")
     }
+
+    /** While a share is watched the system keeps no picture of it among the recent apps; after, it does again. */
+    @Test fun aWatchedShareIsCoveredAmongTheRecentApps() {
+        val told = mutableListOf<Boolean>()
+        shownRoom = watchingRoom()
+        show({ androidx.compose.runtime.CompositionLocalProvider(chat.dilla.design.LocalWatchCover provides androidx.compose.runtime.remember { chat.dilla.design.WatchCover { told += it } }) { RoomScreen(shownRoom) {} } }) {
+            assertEquals(listOf(true), told)
+            compose.runOnIdle { shownRoom = roomOfFive }
+            compose.waitForIdle()
+            assertEquals(listOf(true, false), told)
+        }
+    }
+    /** Before Android 13 the window is kept from captures while watching, and only then; from 13 on it is not. */
+    @Test fun theCoverOfOlderPhonesIsOnlyWhileWatching() = show({}) {
+        val activity = compose.runOnUiThread { (content.context as android.content.ContextWrapper).let { var c: android.content.Context = it; while (c !is android.app.Activity && c is android.content.ContextWrapper) c = c.baseContext; c as android.app.Activity } }
+        fun secure() = compose.runOnUiThread { activity.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE != 0 }
+        compose.runOnUiThread { chat.dilla.design.recentsCover(activity, sdk = 32)(true) }
+        assertTrue(secure())
+        compose.runOnUiThread { chat.dilla.design.recentsCover(activity, sdk = 32)(false) }
+        assertTrue(!secure())
+        compose.runOnUiThread { chat.dilla.design.recentsCover(activity, sdk = 36)(true) }
+        assertTrue("not the window: screenshots stay the person's", !secure())
+    }
+    /** Only the stage is watched: beside it, the others show who and what, and no picture of their own. */
+    @Test fun onlyTheStageIsWatched() {
+        val drawn = mutableListOf<String>()
+        val recorder = object : chat.dilla.design.PictureSource {
+            @androidx.compose.runtime.Composable override fun Picture(picture: chat.dilla.model.PictureRef, modifier: androidx.compose.ui.Modifier, whole: Boolean) { androidx.compose.runtime.SideEffect { drawn += picture.id } }
+        }
+        shownRoom = watchingRoom(watching.copy(tiles = listOf(samsScreen, linsScreen, mirasCamera)))
+        show({ chat.dilla.design.DillaTheme(chat.dilla.design.LookSettings(1f, contrast = false, reducedMotion = false), recorder) { RoomScreen(shownRoom) { asked += it } } }) {
+            assertEquals(setOf(samsScreen.picture.id), drawn.toSet())
+            assertTrue("${speech()}", says("Lin · screen · tap to watch") && says("Mira · camera · tap to watch"))
+        }
+    }
+    /** One's own press is told also while the call is paused; a microphone that goes away is never told as muted. */
+    @Test fun theOwnPressIsToldAndALostMicrophoneIsNot() {
+        val paused = roomOfFive.copy(banner = RoomBanner.OnHoldForPhoneCall)
+        room(paused) {
+            compose.runOnIdle { shownRoom = paused.copy(dock = paused.dock.copy(mic = Mic.Muted)) }
+            compose.waitForIdle()
+            assertEquals("Microphone muted.", heard())
+        }
+        room(roomOfFive) {
+            compose.runOnIdle { shownRoom = roomOfFive.copy(dock = roomOfFive.dock.copy(mic = Mic.Off)) }
+            compose.waitForIdle()
+            assertTrue("the dock goes before its banner comes: ${heard()}", "Microphone muted." !in heard())
+        }
+    }
 }
 

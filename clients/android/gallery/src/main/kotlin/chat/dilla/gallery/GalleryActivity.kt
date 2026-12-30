@@ -62,10 +62,13 @@ import chat.dilla.design.Dilla
 import chat.dilla.design.DillaText
 import chat.dilla.design.DillaTheme
 import chat.dilla.design.LocalSecretPages
+import chat.dilla.design.LocalWatchCover
 import chat.dilla.design.LookSettings
 import chat.dilla.design.SecretPages
 import chat.dilla.design.Sizes
 import chat.dilla.design.Type
+import chat.dilla.design.WatchCover
+import chat.dilla.design.recentsCover
 import chat.dilla.design.systemLook
 import java.io.File
 import kotlin.coroutines.resume
@@ -149,7 +152,8 @@ internal fun Gallery(request: Request, files: File, models: Models, fixtures: Li
     val secrets = remember(activity, request) {
         SecretPages { secret -> if (secret && !request.pictures) activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE) else activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
     }
-    DillaTheme(look, PlaceholderPictures) { CompositionLocalProvider(LocalSecretPages provides secrets) {
+    val watched = remember(activity) { WatchCover { on -> activity?.let { recentsCover(it)(on) } } }
+    DillaTheme(look, PlaceholderPictures) { CompositionLocalProvider(LocalSecretPages provides secrets, LocalWatchCover provides watched) {
         Frame(if (sideways) request.frame?.let { DpSize(it.height, it.width) } else request.frame) {
             BackHandler(enabled = models.tapped != null) { models.tapped = null }
             val entry = Catalogue.entries.firstOrNull { it.id == id }

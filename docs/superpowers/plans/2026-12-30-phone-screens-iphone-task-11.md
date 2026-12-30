@@ -63,7 +63,7 @@ By the names in `dilla-client` on main.
 - `RoomAction`: `watch`, `goBack`, `openSettings`, `compare`; `rejoin`, `moveBack`, `close`.
 
 ### What it looks like
-- Each banner with the boards' words and button: Watch for the three of a share; "Back to Lounge" after a move, **only with a room the engine gives** (`moved(back)`; without one there is no button); Settings for a blocked microphone; Compare for a changed number. Weak, rejoining, a blocked microphone and the three pauses are warnings; the rest are news. A moved room is the room one is in now (AFK), with its people.
+- Each banner with the boards' words and button: Watch for the three of a share; "Back to Lounge" after a move, **only with a room the engine gives** (`moved(back)`; without one there is no button, and the engine on main gives none, so there is none yet); Settings for a blocked microphone; Compare for a changed number. Weak, rejoining, a blocked microphone and the three pauses are warnings; the rest are news. A moved room is the room one is in now (AFK), with its people.
 - **The header's line follows the call:** "Voice connected · 24 ms" (or without the number); "Weak connection · 180 ms" in the warning's colour; "Connecting…" while rejoining; **"Call paused" for a joined but paused call** (a changed number, a device not checked yet, or a phone call): nothing is sent or played then; "Not connected" when it is over.
 - **An end has no dock:** the header says "Not connected" without a count; a ring with the hang-up sign, the title and why; Rejoin (lost) or "Move it back to this phone" (taken over) as the main button; Close, or Dismiss after a removal from the server. Nobody of the room is shown, and the dock goes.
 - Leave stays in every banner's state.
@@ -71,7 +71,7 @@ By the names in `dilla-client` on main.
 ### What it says by itself (T-413)
 - "{name} joined." and "{name} left." while five are here at most, before and after; with more, nothing. Several at once in one line.
 - **Nothing is told while the call is not connected, rejoining or paused,** and the first list after that is where it begins again: nobody "joined" after a rejoin.
-- One's own microphone: "Microphone muted." and "Microphone on." as it changes; **a microphone that is lost or refused says only its banner.**
+- One's own microphone: "Microphone muted." and "Microphone on." as the person presses it, also while the call is paused; **a microphone that is lost or refused says only its banner,** also when the dock goes off a drawing before the banner comes (only muted and on are told, never off).
 - **Nothing else of anybody:** not who speaks, nor who is muted or deafened, as the boards say nothing of it. The banners are live regions of their own.
 
 ### What the view-model owes this screen
@@ -104,11 +104,14 @@ By the names in `dilla-client` on main.
 - Upright (`RoomWatch`): the picture across the width (task 6's `StageTile`, controls shown and hidden by a tap); with more than one, the shares and cameras side by side, the one on the stage marked and the others "tap to watch"; under it the stream's volume, or that it has no sound, and "Stop watching"; the people in one row that scrolls, as a list with the largest letters; the dock with Leave.
 - The way back while watching says what it does: "Back to Midgard Crew. The call goes on and the share stays, small"; in the call without a share "Back to Midgard Crew. The call goes on".
 - **On its side** the picture fills the phone. Over it, while shown: "Back to the room, upright", whose share it is, its quality, how many watch, "Stop watching"; below the microphone, who speaks, the stream's volume, zoom (1× or 2×, named "Zoom in" and "Zoom out" for a reader) and "Make it small and keep watching". Hidden, a reader still finds "Show or hide the controls on the picture". The board's chat beside the picture is later. Leave is not drawn there, as on the board: it is in the room upright.
-- Zoom draws the picture larger, and nothing of it leaves the phone for a reader.
+- Zoom draws the picture larger, and nothing of it leaves the phone for a reader. **Zoomed, a finger moves it, no further than its edge;** at 1× it stands in the middle.
 - An upright camera (`L-2.1`) is drawn across the stage as every camera is; on the design list. Who shares a camera has no "CAM" mark in the row of people yet; on the design list too.
 
 ### Rules
 - **Who watches is never told or logged:** only how many, as a number the picture shows; a change of it is not announced.
+- **Only the stage is watched.** The tiles beside it draw no live picture: whose it is, a sign for a screen or a camera, and "tap to watch"; they are not in the set of what is watched, and nobody is counted as watching them.
+- **While a share is watched the system keeps no picture of it among the recent apps.** Android: `setRecentsScreenshotEnabled(false)` from Android 13 (API 33), and below 13 `FLAG_SECURE` as the fallback, both only while watching and lifted after (`WatchCover`, `recentsCover`). iPhone: a cover view on resign-active while watching. **The person's own screenshots are not blocked otherwise:** no FLAG_SECURE for the whole app. A setting to hide the app in the app switcher for messages, off by default, is on the design list.
+- **The small picture stays inside the app.** No picture-in-picture of the system: `enterPictureInPictureMode`, `PictureInPictureParams` and `supportsPictureInPicture` are refused by the check of the sources.
 - **A share's picture comes only from the engine's frames,** through the app's picture source. The app keeps none of it, takes no picture of it, and puts none of it into a notification.
 
 ### What the view-model owes this screen
