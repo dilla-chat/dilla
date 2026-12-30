@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-use dilla_client::instances::{InstanceError, Instances};
+use dilla_client::instances::{InstanceError, InstanceGuard, Instances};
 use dilla_client::seams::InstanceConfig;
 use dilla_client::signin::{self, SignIn, SignInError};
 
@@ -60,16 +60,33 @@ fn signed(e: &SignInError) -> EngineError {
     }
 }
 
-/// Erases instance `cfg` as removing an instance does (`Instances::remove_erasing`): its database key first, so nothing
-/// that stays can be read, then its folder and its entry. For a store nobody has open.
-pub(crate) fn erase(root: &Path, cfg: &InstanceConfig, keys: &Keys) -> Result<(), EngineError> {
-    let mut list = Instances::load(root).map_err(|_| refused("E_STORE"))?;
-    match list.remove_erasing(cfg.id, &cfg.server, keys) {
-        Ok(_) => Ok(()),
-        Err(InstanceError::InUse) => Err(refused("E_RUNNING")),
-        Err(InstanceError::Keychain) => Err(refused("E_KEYSTORE")),
-        Err(InstanceError::Changed | InstanceError::Store(_)) => Err(refused("E_STORE")),
+fn instance_error(e: InstanceError) -> EngineError {
+    match e {
+        InstanceError::InUse => refused("E_RUNNING"),
+        InstanceError::Keychain => refused("E_KEYSTORE"),
+        InstanceError::Changed | InstanceError::Store(_) => refused("E_STORE"),
     }
+}
+
+/// Erases instance `cfg` under the hold its caller has (a client's, from its start): the two halves of
+/// `Instances::remove_erasing` (the database key first, so nothing that stays can be read, then the folder and the entry)
+/// without taking the hold again. The hold is what binds the erase to this enrolment: no other start or sign-in of the
+/// instance can have run while it was held. For a store that has closed.
+pub(crate) fn erase_held(
+    root: &Path,
+    cfg: &InstanceConfig,
+    keys: &Keys,
+) -> Result<(), EngineError> {
+    let mut list = Instances::load(root).map_err(|_| refused("E_STORE"))?;
+    if list
+        .erase_key(cfg.id, &cfg.server, Some(keys), false)
+        .map_err(instance_error)?
+        .is_some()
+    {
+        list.remove_verified(cfg.id, &cfg.server, false)
+            .map_err(instance_error)?;
+    }
+    Ok(())
 }
 
 #[derive(uniffi::Object)]
@@ -79,10 +96,6 @@ pub struct Engine {
     allow_loopback: bool,
     /// The client that runs, if one does: there is one at a time.
     running: Mutex<Weak<PhoneClient>>,
-    /// The store of the last client started: no start or removal while it is open, even after that client's object went.
-    last_store: Mutex<Option<dilla_client::StoreProbe>>,
-    /// Held by every start, removal and erase: no instance is opened while it is erased.
-    gate: Arc<Mutex<()>>,
 }
 
 impl Engine {
@@ -90,18 +103,9 @@ impl Engine {
         Instances::load(&self.root).map_err(|_| refused("E_STORE"))
     }
 
-    /// `E_RUNNING` while a client runs or its store is still open (a stopped client that drains).
-    fn idle(&self) -> Result<(), EngineError> {
-        let running = lock(&self.running).upgrade();
-        let busy = running.is_some_and(|c| !c.store_closed())
-            || lock(&self.last_store)
-                .as_ref()
-                .is_some_and(|p| !p.is_closed());
-        if busy {
-            Err(refused("E_RUNNING"))
-        } else {
-            Ok(())
-        }
+    /// The instance's hold (`Instances::hold`), for a client, a sign-in or nothing else: `E_RUNNING` while another has it.
+    fn hold(&self, cfg: &InstanceConfig) -> Result<InstanceGuard, EngineError> {
+        self.list()?.hold(cfg.id).map_err(instance_error)
     }
 
     fn config(&self, instance_id: &str) -> Result<InstanceConfig, EngineError> {
@@ -130,8 +134,6 @@ impl Engine {
             keys: Arc::new(Keys(keys)),
             allow_loopback,
             running: Mutex::new(Weak::new()),
-            last_store: Mutex::new(None),
-            gate: Arc::new(Mutex::new(())),
         };
         engine.list()?;
         Ok(Arc::new(engine))
@@ -160,10 +162,13 @@ impl Engine {
             Some(found) => found.clone(),
             None => list.add(url).map_err(|_| refused("E_STORE"))?,
         };
+        // Held while the flow lives: its store is open, and no start or removal of the instance runs meanwhile.
+        let hold = self.hold(&cfg)?;
         let flow = SignIn::new(cfg.clone(), self.keys.clone()).map_err(|e| signed(&e))?;
         Ok(Arc::new(SignInFlow {
             cfg,
             flow: Mutex::new(Some(flow)),
+            hold: Mutex::new(Some(hold)),
             waits: runtime()?,
         }))
     }
@@ -171,36 +176,36 @@ impl Engine {
     /// Starts the client of `instance_id`; fails with `E_RUNNING` while another one runs. A device the instance removed
     /// (`E_REVOKED`) is erased before the answer, as a revocation while it runs is.
     pub fn start(&self, instance_id: String) -> Result<Arc<PhoneClient>, EngineError> {
-        // Under the gate: an erase that runs ends first, and the list is read after it.
-        let _gate = lock(&self.gate);
-        self.idle()?;
+        let mut running = lock(&self.running);
+        if running.upgrade().is_some_and(|c| c.is_running()) {
+            return Err(refused("E_RUNNING"));
+        }
         let cfg = self.config(&instance_id)?;
-        match PhoneClient::start(
-            cfg.clone(),
-            self.keys.clone(),
-            self.root.clone(),
-            self.gate.clone(),
-        ) {
+        let hold = self.hold(&cfg)?;
+        // Read again under the hold: a removal that ran just before has taken it from the list.
+        let cfg = self.config(&instance_id)?;
+        match PhoneClient::start(cfg.clone(), self.keys.clone(), self.root.clone(), hold) {
             Ok(client) => {
-                *lock(&self.running) = Arc::downgrade(&client);
-                *lock(&self.last_store) = Some(client.probe());
+                *running = Arc::downgrade(&client);
                 Ok(client)
             }
-            Err(EngineError::Refused { code, .. }) if code == "E_REVOKED" => {
-                erase(&self.root, &cfg, &self.keys)?;
+            Err((EngineError::Refused { code, .. }, Some(hold))) if code == "E_REVOKED" => {
+                erase_held(&self.root, &cfg, &self.keys)?;
+                drop(hold);
                 Err(refused("E_REVOKED"))
             }
-            Err(e) => Err(e),
+            Err((e, _)) => Err(e),
         }
     }
 
     /// Removes the instance by hand (Settings): its store and its key are erased, and it is no longer listed. Not while its
     /// client runs (`E_RUNNING`: `stop` it first).
     pub fn remove(&self, instance_id: String) -> Result<(), EngineError> {
-        let _gate = lock(&self.gate);
         let cfg = self.config(&instance_id)?;
-        self.idle()?;
-        erase(&self.root, &cfg, &self.keys)
+        let mut list = self.list()?;
+        list.remove_erasing(cfg.id, &cfg.server, self.keys.as_ref())
+            .map(drop)
+            .map_err(instance_error)
     }
 }
 
@@ -209,6 +214,8 @@ impl Engine {
 pub struct SignInFlow {
     cfg: InstanceConfig,
     flow: Mutex<Option<SignIn>>,
+    /// The instance's hold, let go after the flow (fields drop in this order).
+    hold: Mutex<Option<InstanceGuard>>,
     waits: tokio::runtime::Runtime,
 }
 
@@ -284,5 +291,6 @@ impl SignInFlow {
     /// object's own end (`AutoCloseable`), which frees the object.
     pub fn end(&self) {
         lock(&self.flow).take();
+        lock(&self.hold).take();
     }
 }

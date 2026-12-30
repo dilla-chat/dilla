@@ -26,7 +26,11 @@ notes at the end.
 
 **Added after the freeze (30 December, the ruling on M4):** `Engine.remove(instanceId)`. **Changed:** a removed device
 (`Revoked`, a deleted account included) is erased by the engine before `Revoked` is reported: its store and its key go, and the
-instance is no longer listed. `Engine.start` that finds the device removed (`E_REVOKED`) erases it the same way.
+instance is no longer listed. `Engine.start` that finds the device removed (`E_REVOKED`) erases it the same way. **Changed:** an instance is held
+(`Instances::hold`) by its running client (until its store has closed after `stop`), by an open `SignInFlow` (until `end()`),
+and by a start that timed out (until its store has closed): meanwhile `start`, `signIn` and `remove` of that instance answer
+`E_RUNNING`. So **`end()` the flow before `start`**, and **`stop` the client before signing in again** on the same instance
+(a `NoAccount` phase, for one).
 
 ## Rules for every call
 
@@ -105,7 +109,7 @@ view-model then starts the client (`Engine.start`): if its phase becomes `Ready`
 | Call | Answers |
 |---|---|
 | `nextChange(waitMs: Long): Long?` | a number when something changed since the last answer, `null` after `waitMs` without a change. `waitMs` is at most 60,000; more waits 60 s. **Throws `E_STOPPED` after `stop`**: the loop ends there. No other call waits for it while it waits. |
-| `status(): StatusView` | **A removed device** (phase `Revoked`; a deleted account is one too): before answering `Revoked` the engine stops the client and erases the instance (key, folder, entry), so a lost phone holds no decrypted history. After that `nextChange` throws `E_STOPPED`, every other call `E_STOPPED`, and `status()` keeps answering `Revoked`; with `failure` set (`E_KEYSTORE`, `E_STILL_OPEN`, `E_STORE`) when the erase did not finish: never under a store that is still open (`E_STILL_OPEN`), and each later `status()` tries again; meanwhile `start` and `remove` of any instance answer `E_RUNNING`. `instances()` no longer lists it: the app opens at Start. `NoAccount` (a sign-in that did not finish) is not erased. |
+| `status(): StatusView` | **A removed device** (phase `Revoked`; a deleted account is one too): before answering `Revoked` the engine stops the client and erases the instance (key, folder, entry), so a lost phone holds no decrypted history. After that `nextChange` throws `E_STOPPED`, every other call `E_STOPPED`, and `status()` keeps answering `Revoked`; with `failure` set (`E_KEYSTORE`, `E_STILL_OPEN`, `E_STORE`) while the erase is not done: never under a store that is still open (`E_STILL_OPEN`), and only under the hold this client took at its start, so it can never take a newer enrolment. Each later `status()` tries again while the hold is kept; after a `stop` let it go, `failure` is `E_STOPPED` and the phone calls `remove`. `instances()` no longer lists it: the app opens at Start. `NoAccount` (a sign-in that did not finish) is not erased. |
 | `home(): HomeView` | |
 | `dms(utcOffsetMinutes: Int): DmsView` | each row's `last.day` is worked out for that offset, from now: read it again when the day turns |
 | `open(conversationId: String)` | opens a channel or a DM for reading: its timeline is kept and the "new messages" line is placed. Answers when the group is joined, or fails (`E_NOT_MEMBER`, `E_TIMEOUT`, …); the page's `state` says the failure too, until the next `open` (Try again). Opening another closes the last. |
@@ -285,3 +289,6 @@ what counts there.)
 - 30 December, the ruling on M4: a phone is lost more often than a desktop, so a removed device keeps nothing. The engine erases
   the instance's store and key (`Instances::remove_erasing`, the desktop's removal) before it reports `Revoked`, and on a
   `start` that is refused as revoked. `Engine.remove` does the same by hand. `NoAccount` stays as it was.
+- 30 December, the erase's races: one mechanism, the instance's hold, for the running client, the sign-in flow and a start that
+  timed out, each until its store has closed. An erase runs only under the client's own hold (the halves of `remove_erasing`
+  without taking it again), which binds it to this enrolment; `remove` is `remove_erasing` itself.

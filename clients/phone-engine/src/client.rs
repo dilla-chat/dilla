@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dilla_client::features::sending::Post;
+use dilla_client::instances::InstanceGuard;
 use dilla_client::seams::InstanceConfig;
 use dilla_client::state::{AppState, ChannelId, MessageId};
 use dilla_client::{Client, ClientError, StoreProbe};
@@ -27,9 +28,11 @@ pub struct PhoneClient {
     /// What the engine knows of the pages beyond the client's state: their last `open` and `load_earlier`.
     pages: Mutex<HashMap<ChannelId, Page>>,
     waits: tokio::runtime::Runtime,
-    /// What erasing a removed device needs: the engine's folder, this instance, the keystore, and the engine's gate
-    /// (held by every erase and every start, so no start opens an instance while it is erased).
-    home: (PathBuf, InstanceConfig, Arc<Keys>, Arc<Mutex<()>>),
+    /// What erasing a removed device needs: the engine's folder, this instance and the keystore.
+    home: (PathBuf, InstanceConfig, Arc<Keys>),
+    /// The instance's hold (`Instances::hold`), from the start until the store has closed: no other start, sign-in or
+    /// removal of the instance runs meanwhile, so an erase under it can only take this enrolment.
+    hold: Mutex<Option<InstanceGuard>>,
     /// Says when no file of the store is open any more, also after the client was taken and while it drains.
     probe: StoreProbe,
     /// The last status, once the device was removed and its store erased (or the erase failed, with its code).
@@ -42,30 +45,59 @@ fn channel(text: &str) -> Result<ChannelId, EngineError> {
     id(text).map(ChannelId)
 }
 
+/// Waits, without a limit, until `probe` says the store closed, then lets the hold go: for a client nobody waits for (a
+/// start that came too late, an object the app let go of before its store closed).
+fn release_when_closed(probe: StoreProbe, hold: InstanceGuard) {
+    let wait = move || {
+        while !probe.is_closed() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        drop(hold);
+    };
+    // Without a thread of its own the hold goes with this one: still never before the store closed.
+    if let Err(e) = std::thread::Builder::new()
+        .name("phone-engine-release".into())
+        .spawn(wait)
+    {
+        drop(e);
+    }
+}
+
+/// A start that did not give a client: its code, and the instance's hold when the start is over (`None` while a start
+/// that timed out still runs: it keeps the hold until its store has closed).
+pub(crate) type Failed = (EngineError, Option<InstanceGuard>);
+
 impl PhoneClient {
     pub(crate) fn start(
         cfg: InstanceConfig,
         keys: Arc<Keys>,
         root: PathBuf,
-        gate: Arc<Mutex<()>>,
-    ) -> Result<Arc<Self>, EngineError> {
-        let home = (root, cfg.clone(), keys.clone(), gate);
-        let waits = runtime()?;
+        hold: InstanceGuard,
+    ) -> Result<Arc<Self>, Failed> {
+        let home = (root, cfg.clone(), keys.clone());
+        let waits = runtime().map_err(|e| (e, None))?;
         // `Client::start` reads the keystore and takes the store's locks: a keystore that never answers must not hold the
-        // engine for good. A start that comes too late is stopped where it ends.
+        // engine for good. A start that comes too late is stopped where it ends, and its hold goes once its store closed.
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::Builder::new()
+        let started = std::thread::Builder::new()
             .name("phone-engine-start".into())
             .spawn(move || {
                 let started = Client::start(cfg, keys);
-                if let Err(std::sync::mpsc::SendError(Ok(late))) = tx.send(started) {
+                // Too late: stopped, and its hold goes once its store has closed. A failed one's goes now.
+                if let Err(std::sync::mpsc::SendError((Ok(late), hold))) = tx.send((started, hold))
+                {
+                    let probe = late.store_probe();
                     late.stop();
+                    release_when_closed(probe, hold);
                 }
-            })
-            .map_err(|_| refused("E_RUNTIME"))?;
-        let client = match rx.recv_timeout(CALL_LIMIT) {
-            Ok(started) => started.map_err(|e| refused(client_code(e.code())))?,
-            Err(_) => return Err(refused("E_TIMEOUT")),
+            });
+        if started.is_err() {
+            return Err((refused("E_RUNTIME"), None));
+        }
+        let (client, hold) = match rx.recv_timeout(CALL_LIMIT) {
+            Ok((Ok(client), hold)) => (client, hold),
+            Ok((Err(e), hold)) => return Err((refused(client_code(e.code())), Some(hold))),
+            Err(_) => return Err((refused("E_TIMEOUT"), None)),
         };
         client.dms().start();
         let probe = client.store_probe();
@@ -77,6 +109,7 @@ impl PhoneClient {
             pages: Mutex::new(HashMap::new()),
             waits,
             home,
+            hold: Mutex::new(Some(hold)),
             probe,
             ended: Mutex::new(None),
             held_open: std::sync::atomic::AtomicBool::new(false),
@@ -120,14 +153,10 @@ impl PhoneClient {
     }
 
     /// No file of the store is open: the client is gone and nothing of it holds the store any more.
-    pub(crate) fn store_closed(&self) -> bool {
+    fn store_closed(&self) -> bool {
         !self.held_open.load(std::sync::atomic::Ordering::Acquire)
             && !self.is_running()
             && self.probe.is_closed()
-    }
-
-    pub(crate) fn probe(&self) -> StoreProbe {
-        self.probe.clone()
     }
 
     /// Waits until [`Self::store_closed`], at most [`STOP_LIMIT`] (`E_STILL_OPEN`).
@@ -150,9 +179,18 @@ impl PhoneClient {
         }
     }
 
+    /// Lets the instance's hold go once the store has closed; `E_STILL_OPEN` (the hold kept) until then.
+    fn release(&self) -> Result<(), EngineError> {
+        self.drained()?;
+        lock(&self.hold).take();
+        Ok(())
+    }
+
     /// The status as the screens read it. A removed device (`Revoked`, which a deleted account is too) is erased first:
-    /// the client stops, then its store and key go, as removing the instance does. Only then is `Revoked` reported;
-    /// with `failure` the code, when the erase did not finish (the next start tries again).
+    /// the client stops, then, once its store has closed and under the hold it took at its start, its key, folder and
+    /// entry go, as removing the instance does. Only then is `Revoked` reported; with `failure` the code while the erase
+    /// is not done (tried again at the next reading while the hold is kept; after a `stop` let it go, `E_STOPPED`, and
+    /// `Engine.remove` erases it).
     fn settled(&self) -> StatusView {
         if let Some(done) = lock(&self.ended).clone() {
             return done;
@@ -165,16 +203,20 @@ impl PhoneClient {
         if let Some(done) = ended.clone() {
             return done;
         }
-        let (root, cfg, keys, gate) = &self.home;
+        let (root, cfg, keys) = &self.home;
         self.shut();
         // Only once nothing holds the store (a client stopped earlier may still drain): never under an open SQLite. And
-        // under the engine's gate, so that no start opens the instance meanwhile.
+        // only under this client's own hold: with it let go, another enrolment may have come.
         let erased = self.drained().and_then(|()| {
-            let _gate = lock(gate);
-            crate::engine::erase(root, cfg, keys)
+            let hold = lock(&self.hold);
+            if hold.is_none() {
+                return Err(refused("E_STOPPED"));
+            }
+            crate::engine::erase_held(root, cfg, keys)
         });
         match erased {
             Ok(()) => {
+                lock(&self.hold).take();
                 *ended = Some(view.clone());
                 view
             }
@@ -363,11 +405,25 @@ impl PhoneClient {
     }
 
     /// Ends the client and returns once no connection to its store is open, at most after five seconds (`E_STILL_OPEN`).
+    /// Ends the client; its hold on the instance goes once its store has closed. A stop that answered `E_STILL_OPEN` may be
+    /// asked again: it waits again, and lets the hold go then.
     pub fn stop(&self) -> Result<(), EngineError> {
-        let client = lock(&self.client)
-            .take()
-            .ok_or_else(|| refused("E_STOPPED"))?;
-        client.stop();
-        self.drained()
+        let client = lock(&self.client).take();
+        match client {
+            Some(client) => client.stop(),
+            None if lock(&self.hold).is_none() => return Err(refused("E_STOPPED")),
+            None => {}
+        }
+        self.release()
+    }
+}
+
+impl Drop for PhoneClient {
+    /// An object the app let go of: its client stops, and its hold goes only once the store has closed.
+    fn drop(&mut self) {
+        self.shut();
+        if let Some(hold) = lock(&self.hold).take() {
+            release_when_closed(self.probe.clone(), hold);
+        }
     }
 }

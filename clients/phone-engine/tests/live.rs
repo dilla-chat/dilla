@@ -356,6 +356,7 @@ async fn revoked(tag: &str, draining: bool) {
         .unwrap();
 
     let (phone_root, phone_keys) = (root.clone(), keys.clone());
+    let address = host.public.clone();
     tokio::task::spawn_blocking(move || {
         let end = Instant::now() + Duration::from_secs(60);
         while phone.status().phase != Phase::Revoked {
@@ -383,6 +384,17 @@ async fn revoked(tag: &str, draining: bool) {
             ] {
                 assert_eq!(refused.unwrap_err().to_string(), "E_RUNNING");
             }
+            // Stopped by the phone while it drains: still held. No newer enrolment of the instance can begin, so the
+            // erase owed can only ever take this one.
+            assert_eq!(phone.stop().unwrap_err().to_string(), "E_STILL_OPEN");
+            assert_eq!(
+                engine
+                    .sign_in(address.clone())
+                    .map(drop)
+                    .unwrap_err()
+                    .to_string(),
+                "E_RUNNING"
+            );
             // The store closes: the next reading erases it.
             phone.hold_store_open(false);
             assert_eq!(phone.status().failure, None);
@@ -429,6 +441,97 @@ fn an_instance_removed_by_hand_leaves_nothing() {
             .iter()
             .all(|f| !f.to_string_lossy().contains("store.db"))
     );
+    remove_tempdir(&root);
+}
+
+/// A sign-in holds its instance while its flow is open: a removal waits for its end. Needs no host.
+#[test]
+fn an_open_sign_in_keeps_its_instance_from_removal() {
+    let root = tempdir("phone-engine-signing");
+    let keys = Arc::new(Keys::default());
+    let engine = Engine::open(root.clone(), keys.clone(), true).unwrap();
+    let flow = engine.sign_in("http://127.0.0.1:9".into()).unwrap();
+    let instance = flow.instance_id();
+    assert_eq!(
+        engine.remove(instance.clone()).unwrap_err().to_string(),
+        "E_RUNNING"
+    );
+    assert_eq!(engine.instances().unwrap().len(), 1);
+    flow.end();
+    engine.remove(instance).unwrap();
+    assert!(engine.instances().unwrap().is_empty());
+    remove_tempdir(&root);
+}
+
+/// A keystore that does not answer until it is let go: a start waits on it.
+struct Stuck {
+    keys: Keys,
+    stuck: Mutex<bool>,
+    let_go: std::sync::Condvar,
+}
+
+impl KeyStore for Stuck {
+    fn get(&self, account: String) -> Result<Option<Vec<u8>>, KeyStoreError> {
+        let mut stuck = self.stuck.lock().unwrap();
+        while *stuck {
+            stuck = self.let_go.wait(stuck).unwrap();
+        }
+        drop(stuck);
+        self.keys.get(account)
+    }
+    fn set(&self, account: String, secret: Vec<u8>) -> Result<(), KeyStoreError> {
+        self.keys.set(account, secret)
+    }
+    fn delete(&self, account: String) -> Result<(), KeyStoreError> {
+        self.keys.delete(account)
+    }
+}
+
+/// A start that timed out still finishes in the background: until its store has closed, its instance is held, and
+/// neither a removal nor another start runs. Needs no host; waits out the engine's 30 s limit once.
+#[test]
+fn a_start_that_timed_out_holds_its_instance_until_its_store_closed() {
+    let root = tempdir("phone-engine-late");
+    let keys = Arc::new(Stuck {
+        keys: Keys::default(),
+        stuck: Mutex::new(false),
+        let_go: std::sync::Condvar::new(),
+    });
+    let engine = Engine::open(root.clone(), keys.clone(), true).unwrap();
+    let flow = engine.sign_in("http://127.0.0.1:9".into()).unwrap();
+    let instance = flow.instance_id();
+    flow.end();
+    *keys.stuck.lock().unwrap() = true;
+    assert_eq!(
+        engine
+            .start(instance.clone())
+            .map(drop)
+            .unwrap_err()
+            .to_string(),
+        "E_TIMEOUT"
+    );
+    for refused in [
+        engine.remove(instance.clone()),
+        engine.start(instance.clone()).map(drop),
+    ] {
+        assert_eq!(refused.unwrap_err().to_string(), "E_RUNNING");
+    }
+    // The late start ends and is stopped where it ends; then the instance is free.
+    *keys.stuck.lock().unwrap() = false;
+    keys.let_go.notify_all();
+    let end = Instant::now() + Duration::from_secs(30);
+    loop {
+        match engine.remove(instance.clone()) {
+            Ok(()) => break,
+            Err(e) => assert_eq!(e.to_string(), "E_RUNNING"),
+        }
+        assert!(
+            Instant::now() < end,
+            "the late start never let its instance go"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(engine.instances().unwrap().is_empty());
     remove_tempdir(&root);
 }
 
