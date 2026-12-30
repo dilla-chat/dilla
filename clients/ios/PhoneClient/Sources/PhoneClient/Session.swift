@@ -45,12 +45,18 @@ import ScreenModels
   /// Where the page goes back to from a conversation.
   @ObservationIgnored private var below = Place.home
   @ObservationIgnored private var returned = 0
+  @ObservationIgnored private let doneShownFor: Duration
+  /// The restore as it was last read, and whether its gaps were closed: they are said once.
+  @ObservationIgnored private var restoring: ScreenModels.Progress?
+  @ObservationIgnored private var gapsClosed = false
+  @ObservationIgnored private var dayTurns: Task<Void, Never>?
   /// Of the conversation that is open: whether its list stands at the newest, and the newest row that was marked read.
   @ObservationIgnored private var atNewest = false
   @ObservationIgnored private var readUpTo: ConversationRow.Key?
 
-  public init(engine: any Engine, deviceName: String, days: Days) {
-    (self.engine, self.deviceName, self.days) = (engine, deviceName, days)
+  /// `doneShownFor`: how long Home shows a finished restore before the card goes.
+  public init(engine: any Engine, deviceName: String, days: Days, doneShownFor: Duration = .seconds(5)) {
+    (self.engine, self.deviceName, self.days, self.doneShownFor) = (engine, deviceName, days, doneShownFor)
     start.handle = { [unowned self] in onStart($0) }
     signIn.handle = { [unowned self] in onSignIn($0) }
     code.handle = { [unowned self] in onCode($0) }
@@ -80,6 +86,8 @@ import ScreenModels
   public func background() async {
     changes?.stop()
     changes = nil
+    dayTurns?.cancel()
+    dayTurns = nil
     guard let client else { return }
     self.client = nil
     _ = try? await calls.run { try client.stop() }
@@ -89,6 +97,8 @@ import ScreenModels
   private func leaveAccount() async {
     changes?.stop()
     changes = nil
+    dayTurns?.cancel()
+    dayTurns = nil
     let client = client
     (self.client, instance, conversation, flow) = (nil, nil, nil, nil)
     home.state = HomeState(server: nil, rows: .loading)
@@ -112,6 +122,15 @@ import ScreenModels
     let changes = Changes(client)
     self.changes = changes
     changes.start { [weak self] in Task { await self?.refresh() } }
+    // A DM's day hint is the engine's, worked out from now: read again when the day turns.
+    dayTurns?.cancel()
+    dayTurns = Task { [weak self] in
+      while let wait = self?.days.untilTomorrow, !Task.isCancelled {
+        try? await Task.sleep(for: wait + .seconds(1))
+        guard !Task.isCancelled else { return }
+        await self?.dayTurned()
+      }
+    }
     await refresh()
     return .ready
   }
@@ -126,6 +145,34 @@ import ScreenModels
     return .loading
   }
 
+  /// Home's restore card: how far while it runs; all of it for a moment once it is done; its gaps, until closed, once.
+  private func restored(_ restore: RestoreView) -> (ScreenModels.Progress?, Bool) {
+    switch restore.phase {
+    case .restoring:
+      restoring = ScreenModels.Progress(done: Int(restore.done), total: Int(restore.total))
+      return (restoring, false)
+    case .done where restore.gaps > 0:
+      restoring = nil
+      return (nil, !gapsClosed)
+    case .done:
+      guard let was = restoring else { return (home.state.restored, false) }
+      restoring = nil
+      let wait = doneShownFor
+      Task { [weak self] in
+        try? await Task.sleep(for: wait)
+        guard let self, self.restoring == nil, self.home.state.restored?.done == was.total else { return }
+        self.home.state.restored = nil
+      }
+      return (ScreenModels.Progress(done: was.total, total: was.total), false)
+    case .none:
+      restoring = nil
+      return (nil, false)
+    }
+  }
+
+  /// The day has turned: what says "today" or "yesterday" is read again.
+  public func dayTurned() async { await refresh() }
+
   /// Asks the client again for all that is shown.
   public func refresh() async {
     guard let client, let instance else { return }
@@ -135,6 +182,7 @@ import ScreenModels
     if status.phase == .revoked || status.phase == .noAccount { return await leaveAccount() }
     var next = Translate.home(home, status: status, instance: instance.host)
     next.sheet = self.home.state.sheet
+    (next.restored, next.hasGaps) = restored(status.restore)
     self.home.state = next
     var list = Translate.dms(dms, status: status, instance: instance.host, days: days)
     list.sheet = messages.state.sheet
@@ -313,6 +361,7 @@ import ScreenModels
     case .openChannel(let id): open(id.id, from: .home)
     case .tab(let tab): if tab == .messages { place = .messages }
     case .closeSheet: home.state.sheet = nil
+    case .closeHistory: (gapsClosed, home.state.hasGaps) = (true, false)
     default: break
     }
   }
