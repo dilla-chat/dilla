@@ -17,6 +17,7 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "0.0.0-v0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -37,6 +38,9 @@ tasks.withType<Test>().configureEach {
     }
 }
 
+// The runner and Espresso ask for older parts than the Compose test library brings; only the newer ones are pinned.
+configurations.matching { it.name.contains("AndroidTest") }.configureEach { resolutionStrategy.force("androidx.test:monitor:1.8.0", "androidx.test.espresso:espresso-idling-resource:3.7.0") }
+
 dependencies {
     implementation(project(":screens"))
     implementation(project(":engine"))
@@ -44,4 +48,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4:1.10.6")
+    androidTestImplementation("androidx.test:runner:1.5.0")
+    androidTestImplementation("androidx.test.ext:junit:1.1.5")
 }
