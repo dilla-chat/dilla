@@ -25,6 +25,11 @@ zeroize = "1"
 [target.'cfg(target_vendor = "apple")'.dependencies]
 libc = "0.2"
 
+# keyring (in dilla-client) reaches apple-native-keyring-store on iOS, which builds there only with `protected`. Nothing of
+# the phones calls it: they keep their secrets through KeyStore (SURFACE.md).
+[target.'cfg(target_os = "ios")'.dependencies]
+apple-native-keyring-store = { version = "=1.0.3", default-features = false, features = ["protected"] }
+
 [dev-dependencies]
 dilla-client = { path = "../desktop/dilla-client", default-features = false, features = ["testing-host"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util", "io-std", "signal"] }
