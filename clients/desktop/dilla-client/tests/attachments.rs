@@ -309,6 +309,7 @@ async fn images_and_files_go_both_ways() {
 /// name and a type that say something else: what the other person opens holds none of it, and is as long as the message
 /// says. A document arrives as it was.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dilla-testhost and the WASI core"]
 async fn pictures_and_films_arrive_without_the_place_they_were_taken() {
     let (_host, pa, pb, c) = two_people("clean").await;
     let (a, b) = (start(&pa).await, start(&pb).await);

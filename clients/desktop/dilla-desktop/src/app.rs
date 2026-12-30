@@ -1638,7 +1638,8 @@ impl AppView {
                         Ok(()) => this.show_sign_in(None, window, cx),
                         // Never a halted client: it starts again on the forced screen, which says why and can retry
                         // (the sessions are gone, so the retry's sign-out is a 401, which counts as done). A device
-                        // that removed itself starts on the sign-in, which says the device is gone.
+                        // that removed itself starts on the sign-in, which says the device is gone. A wipe that took the
+                        // key and not the folder starts on the lost key's splash, whose reset ends it without the key.
                         Err(message) => {
                             this.forget_note = Some(message);
                             this.start_client(cfg, window, cx);
