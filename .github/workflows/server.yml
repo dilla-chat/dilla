@@ -46,6 +46,7 @@ jobs:
       shared: ${{ steps.areas.outputs.shared }}
       desktop: ${{ steps.areas.outputs.desktop }}
       mobile: ${{ steps.areas.outputs.mobile }}
+      phone-engine: ${{ steps.areas.outputs.phone-engine }}
       server-contract: ${{ steps.areas.outputs.server-contract }}
       text: ${{ steps.areas.outputs.text }}
       lock: ${{ steps.areas.outputs.lock }}

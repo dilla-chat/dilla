@@ -26,6 +26,7 @@ jobs:
       shared: ${{ steps.areas.outputs.shared }}
       desktop: ${{ steps.areas.outputs.desktop }}
       mobile: ${{ steps.areas.outputs.mobile }}
+      phone-engine: ${{ steps.areas.outputs.phone-engine }}
       server-contract: ${{ steps.areas.outputs.server-contract }}
       text: ${{ steps.areas.outputs.text }}
       lock: ${{ steps.areas.outputs.lock }}
@@ -59,10 +60,11 @@ jobs:
   # emulator's ABI alone, x86_64, into the folder the :engine module reads; then the unit tests of :screens, :gallery and
   # :app, and the :engine library. Gradle checks every download against gradle/verification-metadata.xml (strict) and the
   # wrapper's distribution against its digest, and fetches no part of the SDK itself (android.builder.sdkDownload=false):
-  # sdkmanager installs the parts the build names. The runner's image has the SDK and its sdkmanager.
+  # sdkmanager installs the parts the build names. The runner's image has the SDK and its sdkmanager. It runs for a phone
+  # change, and for a change to what the engine builds from (the phone-engine area): dilla-client, dilla-core, the toolchain.
   android:
     needs: [changes]
-    if: needs.changes.outputs.mobile != 'false'
+    if: needs.changes.outputs.mobile != 'false' || needs.changes.outputs.phone-engine != 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:

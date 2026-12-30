@@ -525,6 +525,7 @@ const CHANGES_JOB = `  changes:
       shared: \${{ steps.areas.outputs.shared }}
       desktop: \${{ steps.areas.outputs.desktop }}
       mobile: \${{ steps.areas.outputs.mobile }}
+      phone-engine: \${{ steps.areas.outputs.phone-engine }}
       server-contract: \${{ steps.areas.outputs.server-contract }}
       text: \${{ steps.areas.outputs.text }}
       lock: \${{ steps.areas.outputs.lock }}
@@ -2145,8 +2146,10 @@ test('mobile-ok reports on every change, and passes when no phone job had to run
     ['an ok job that needs nothing', '    needs: [changes, design, android]\n', '    needs: []\n', 'job "mobile-ok" must list every other job'],
     ['an ok job that leaves a phone job out', '    needs: [changes, design, android]\n', '    needs: [changes, design]\n', 'job "mobile-ok" must list every other job'],
     ['a phone job without its gate', "    if: needs.changes.outputs.mobile != 'false'\n", '', 'job "design"'],
-    ['the Android job without its gate', "  android:\n    needs: [changes]\n    if: needs.changes.outputs.mobile != 'false'\n", '  android:\n    needs: [changes]\n', 'job "android" must carry the job-level if: needs.changes.outputs.mobile != \'false\''],
-    ['the Android job on another area', "  android:\n    needs: [changes]\n    if: needs.changes.outputs.mobile != 'false'\n", "  android:\n    needs: [changes]\n    if: needs.changes.outputs.desktop != 'false'\n", 'job "android" must carry the job-level if:'],
+    ['the Android job without its gate', " if: needs.changes.outputs.mobile != 'false' || needs.changes.outputs.phone-engine != 'false'\n", '\n', 'job "android" must carry the job-level if: needs.changes.outputs.mobile != \'false\' || needs.changes.outputs.phone-engine != \'false\''],
+    ['the Android job on another area', " if: needs.changes.outputs.mobile != 'false' || needs.changes.outputs.phone-engine != 'false'\n", " if: needs.changes.outputs.desktop != 'false'\n", 'job "android" must carry the job-level if:'],
+    ['the Android job on the phones alone', " if: needs.changes.outputs.mobile != 'false' || needs.changes.outputs.phone-engine != 'false'\n", " if: needs.changes.outputs.mobile != 'false'\n", 'job "android" must carry the job-level if:'],
+    ['the engine\'s inputs missing from the filter', '      phone-engine: ${{ steps.areas.outputs.phone-engine }}\n', '', 'job "changes" is missing: phone-engine:'],
     ['no engine before Gradle', '      - run: bash clients/phone-engine/build-android.sh x86_64\n', '', 'job "android" is missing: - run: bash clients/phone-engine/build-android.sh x86_64'],
     ['the engine for both ABIs, without the Rust target of the phones', '      - run: rustup target add x86_64-linux-android\n', '', 'job "android" is missing: - run: rustup target add x86_64-linux-android'],
     ['no NDK', " 'ndk;28.2.13676358'", '', "job \"android\" is missing: 'ndk;28.2.13676358'"],
