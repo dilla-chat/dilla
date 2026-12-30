@@ -6,7 +6,8 @@ import Testing
 
 @MainActor @Suite struct SessionTests {
   let days = Days(today: "Today", yesterday: "Yesterday")
-  func session(_ engine: StandIn) -> Session { Session(engine: engine, deviceName: "iPhone", days: days) }
+  /// What a session remembers stays in a place of this test's own.
+  func session(_ engine: StandIn) -> Session { Session(engine: engine, deviceName: "iPhone", days: days, remembered: RememberedInMemory()) }
 
   /// Waits for what the session's own tasks bring, without a sleep of a guessed length: it looks again after each turn of the main actor.
   /// Waits for what the session shows to change until it is there, and says so when it has not come by the end.
@@ -116,7 +117,7 @@ import Testing
   /// The history restore fills Home's card: how far it is while it runs, the finished card for a moment, and its gaps until closed, once.
   @Test func theRestoreShowsOnHomeAsTheDesignHasIt() async throws {
     let keys = KeysInMemory(), engine = StandIn(keys: keys, answerAfter: nil)
-    let session = Session(engine: engine, deviceName: "iPhone", days: days, doneShownFor: .zero)
+    let session = Session(engine: engine, deviceName: "iPhone", days: days, doneShownFor: .zero, remembered: RememberedInMemory())
     try await signIn(session)
     engine.restore = RestoreView(phase: .restoring, done: 2, total: 5, gaps: 0)
     await session.refresh()
@@ -139,6 +140,24 @@ import Testing
     #expect(session.home.state.restored == nil && !session.home.state.hasGaps)
   }
 
+  /// Once closed, the gaps card stays closed for that instance, also after a new start; another instance says its own.
+  @Test func closedGapsStayClosedAfterANewStart() async throws {
+    let defaults = RememberedInMemory()
+    let keys = KeysInMemory(), engine = StandIn(keys: keys, answerAfter: nil)
+    engine.restore = RestoreView(phase: .done, gaps: 1)
+    let session = Session(engine: engine, deviceName: "iPhone", days: days, remembered: defaults)
+    try await signIn(session)
+    #expect(session.home.state.hasGaps)
+    session.home.send(.closeHistory)
+    await session.background()
+
+    let again = Session(engine: engine, deviceName: "iPhone", days: days, remembered: defaults)
+    await again.open()
+    try await until("Home") { again.place == .home }
+    #expect(!again.home.state.hasGaps, "closed before")
+    #expect(defaults.keys == ["gapsClosed.\(StandIn.instanceId)"], "the instance alone")
+  }
+
   /// A DM's time says "Yesterday" once the day has turned, without a change from the engine.
   @Test func theDMListIsReadAgainWhenTheDayTurns() async throws {
     var calendar = Calendar(identifier: .gregorian)
@@ -147,7 +166,7 @@ import Testing
     let days = Days(today: "Today", yesterday: "Yesterday", calendar: calendar, now: { clock.now })
     #expect(days.untilTomorrow == .seconds(60))
     let keys = KeysInMemory(), engine = StandIn(keys: keys, answerAfter: nil, now: { clock.now })
-    let session = Session(engine: engine, deviceName: "iPhone", days: days)
+    let session = self.session(engine)
     try await signIn(session)
     engine.lastDay = .today
     await session.refresh()

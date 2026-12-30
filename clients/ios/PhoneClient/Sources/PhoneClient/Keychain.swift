@@ -43,3 +43,12 @@ public struct Keychain: KeyStore {
     guard status == errSecSuccess || status == errSecItemNotFound else { throw EngineError(EngineError.keystore) }
   }
 }
+
+/// What the app remembers from one start to the next that is no secret and nothing of the account's content: the phone's own
+/// defaults, or a test's.
+public protocol Remembers: AnyObject {
+  func bool(forKey key: String) -> Bool
+  func set(_ value: Bool, forKey key: String)
+}
+
+extension UserDefaults: Remembers {}

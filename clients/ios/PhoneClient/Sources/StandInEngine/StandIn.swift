@@ -13,7 +13,9 @@ public final class StandIn: Engine, @unchecked Sendable {
   static let whole = "https://" + address
   /// Ids are 32 hex digits, as the engine's.
   static func id(_ n: Int) -> String { String(format: "%032x", n) }
-  static let instanceId = id(1), serverId = id(2), general = id(3), loot = id(4), dm = id(5)
+  /// The one instance's id, for tests.
+  public static let instanceId = id(1)
+  static let serverId = id(2), general = id(3), loot = id(4), dm = id(5)
   static let me = PersonView(id: id(10), name: Cast.ada.name, handle: Cast.ada.handle)
   static let mira = PersonView(id: id(11), name: Cast.mira.name, handle: Cast.mira.handle)
   /// The key store's entry that says this phone is a device of the account.
@@ -301,4 +303,14 @@ public final class KeysInMemory: KeyStore, @unchecked Sendable {
   public func get(account: String) throws -> Data? { lock.withLock { values[account] } }
   public func set(account: String, secret: Data) throws { lock.withLock { values[account] = secret } }
   public func delete(account: String) throws { lock.withLock { values[account] = nil } }
+}
+
+/// What a session remembers, in memory, for tests.
+public final class RememberedInMemory: Remembers, @unchecked Sendable {
+  private let lock = NSLock()
+  private var values: [String: Bool] = [:]
+  public init() {}
+  public var keys: [String] { lock.withLock { values.keys.sorted() } }
+  public func bool(forKey key: String) -> Bool { lock.withLock { values[key] ?? false } }
+  public func set(_ value: Bool, forKey key: String) { lock.withLock { values[key] = value } }
 }

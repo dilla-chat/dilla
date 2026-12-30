@@ -48,15 +48,21 @@ import ScreenModels
   @ObservationIgnored private let doneShownFor: Duration
   /// The restore as it was last read, and whether its gaps were closed: they are said once.
   @ObservationIgnored private var restoring: ScreenModels.Progress?
-  @ObservationIgnored private var gapsClosed = false
+  @ObservationIgnored private let remembered: any Remembers
+  /// The gaps of this instance's restore were closed: said once, also across starts.
+  private var gapsClosed: Bool {
+    get { instance.map { remembered.bool(forKey: "gapsClosed." + $0.id) } ?? false }
+    set { if let instance { remembered.set(newValue, forKey: "gapsClosed." + instance.id) } }
+  }
   @ObservationIgnored private var dayTurns: Task<Void, Never>?
   /// Of the conversation that is open: whether its list stands at the newest, and the newest row that was marked read.
   @ObservationIgnored private var atNewest = false
   @ObservationIgnored private var readUpTo: ConversationRow.Key?
 
-  /// `doneShownFor`: how long Home shows a finished restore before the card goes.
-  public init(engine: any Engine, deviceName: String, days: Days, doneShownFor: Duration = .seconds(5)) {
-    (self.engine, self.deviceName, self.days, self.doneShownFor) = (engine, deviceName, days, doneShownFor)
+  /// `doneShownFor`: how long Home shows a finished restore before the card goes. `remembered`: what stays from one start to the
+  /// next, by instance and never of the account's content (for now only that its restore's gaps were closed).
+  public init(engine: any Engine, deviceName: String, days: Days, doneShownFor: Duration = .seconds(5), remembered: any Remembers = UserDefaults.standard) {
+    (self.engine, self.deviceName, self.days, self.doneShownFor, self.remembered) = (engine, deviceName, days, doneShownFor, remembered)
     start.handle = { [unowned self] in onStart($0) }
     signIn.handle = { [unowned self] in onSignIn($0) }
     code.handle = { [unowned self] in onCode($0) }
