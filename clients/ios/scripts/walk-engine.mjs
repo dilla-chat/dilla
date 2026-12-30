@@ -56,18 +56,22 @@ try {
   const { code: totp } = await ask('/code');
   writeFileSync(file, JSON.stringify({ ...ada, code: totp, serverName: ids.serverName, channelName: ids.channelName, peerName: ids.peerName }), { mode: 0o600 });
 
-  // The other side writes once the phone is added, and answers once, when the phone's message has reached it.
-  let wrote = false, answered = false;
+  // The other side writes once the phone is added, in the channel and the DM, and answers once in each, when the phone's message has
+  // reached it.
+  let wrote = false;
+  const answered = { channel: false, dm: false };
   const answering = setInterval(async () => {
     if (!wrote && existsSync(file + '.added')) {
       wrote = true;
+      await ask('/send', { where: 'channel', text: 'who is in tonight' });
       await ask('/send', { where: 'dm', text: 'a word to you' });
     }
-    if (!wrote || answered) return;
+    if (!wrote || (answered.channel && answered.dm)) return;
     const { messages } = await ask('/received').catch(() => ({ messages: [] }));
-    if (messages.some((m) => m.where === 'dm' && m.text === 'on my way')) {
-      answered = true;
-      await ask('/send', { where: 'dm', text: 'got it' });
+    for (const [where, heard, answer] of [['channel', 'count me in', 'see you there'], ['dm', 'on my way', 'got it']]) {
+      if (answered[where] || !messages.some((m) => m.where === where && m.text === heard)) continue;
+      answered[where] = true;
+      await ask('/send', { where, text: answer });
     }
   }, 500);
   code = await run([...project, 'test-without-building', only], { ...process.env, TEST_RUNNER_WALK_SECRETS: file });

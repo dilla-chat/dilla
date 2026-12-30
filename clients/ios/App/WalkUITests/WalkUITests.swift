@@ -72,7 +72,7 @@ import XCTest
     XCTAssertFalse(app.textFields["Instance address"].exists)
   }
 
-  /// The same walk on the real engine, against the phones' walk host (clients/phone-engine/WALK.md), as scripts/walk-engine.mjs runs it:
+  /// The same walk on the real engine, the channel first and then the DM, against the phones' walk host (clients/phone-engine/WALK.md), as scripts/walk-engine.mjs runs it:
   /// what a person types is in the file it wrote (`TEST_RUNNER_WALK_SECRETS`); a file beside it says the phone is added, and the other
   /// side writes then, and answers once the phone's message reaches it. This test talks to nobody but the app. Without the file, it is skipped.
   func testOnTheEngineAPhoneIsAddedToAnAccountOnATestHost() throws {
@@ -97,11 +97,21 @@ import XCTest
     XCTAssertTrue(app.staticTexts[server].waitForExistence(timeout: 30), "Home shows the server")
     // The phone is added: the other side writes now, as what came before it is not on this device.
     XCTAssertTrue(FileManager.default.createFile(atPath: path + ".added", contents: nil), "the walk is told the phone is added")
+    let field = app.textViews.matching(NSPredicate(format: "label BEGINSWITH 'Message'")).firstMatch
+
+    // The channel: what the other side wrote, a message, and the answer.
+    tap(button(try value("channelName")))
+    XCTAssertTrue(app.staticTexts["who is in tonight"].waitForExistence(timeout: 60), "the channel's message is there")
+    type("count me in", into: field)
+    tap(app.buttons["Send"])
+    XCTAssertTrue(app.staticTexts["see you there"].waitForExistence(timeout: 60), "the answer comes in the channel")
+    tap(button("Back"))
+
+    // The DM.
     tap(button("Messages"))
     XCTAssertTrue(button(peer).waitForExistence(timeout: 60), "the DM is in the list")
     tap(button(peer))
     XCTAssertTrue(app.staticTexts["a word to you"].waitForExistence(timeout: 60), "the peer's message is there")
-    let field = app.textViews.matching(NSPredicate(format: "label BEGINSWITH 'Message'")).firstMatch
     type("on my way", into: field)
     tap(app.buttons["Send"])
     // The host answers once the message has reached the other side; on the phone within a minute, as on Android.
