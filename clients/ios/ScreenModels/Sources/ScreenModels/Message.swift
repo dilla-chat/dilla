@@ -131,10 +131,10 @@ public enum HiddenDetails: Equatable, Sendable, CaseIterable {
   case kept
   case removed
 
-  /// "The place it was taken … removed" is said only where it is true of every photo and video that will be sent, and there is one.
-  /// One that is too large is not sent, and carries nothing out.
+  /// "The place it was taken … removed" is said only where it is true of every photo and video in the tray, and there is one. One that
+  /// is too large is not known to be cleaned, so the tray says nothing then (as on Android; the question is on the design list).
   public static func areRemoved(from files: [FileCard]) -> Bool {
-    let sent = files.compactMap { if case .upload(_, _, _, let step, let details) = $0, details != .notAPhotoOrVideo, !step.isTooLarge { details } else { nil } }
+    let sent = files.compactMap { if case .upload(_, _, _, _, let details) = $0, details != .notAPhotoOrVideo { details } else { nil } }
     return !sent.isEmpty && sent.allSatisfy { $0 == .removed }
   }
 }

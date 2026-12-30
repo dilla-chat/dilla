@@ -177,7 +177,7 @@ struct NotMade: View {
     case .connectionDropped: Dropped(isBusy: busy, tryAgain: tryAgain)
     case .tooManyTries(let seconds): BannerView(kind: .warning, text: seconds.map { Words.onboardingErrorRateLimited(seconds: $0) } ?? Words.onboardingErrorRateLimitedNoWait(), isCountdown: seconds != nil)
     case .detailsRefused: BannerView(kind: .error, text: Words.onboardingErrorDetailsRefused(instance: instance.shown.isolated))
-    case .otherInstance: BannerView(kind: .error, text: mayExist ? Words.a3OtherInstanceForget() : Words.a3OtherInstance())
+    case .otherInstance: BannerView(kind: .error, text: mayExist ? Words.a3OtherInstanceForget() : Words.onboardingErrorOtherInstance())
     case .failed(let code): BannerView(kind: .error, text: didNotWork(code) { mayExist ? Words.settingsErrorOther(code: $0) : Words.onboardingErrorOther(code: $0) })
     }
   }
@@ -220,7 +220,7 @@ struct RecoveryKeyScreen: View {
         TextButton(title: Words.bootRevokedAction(), quiet: true) { send(.forgetDevice) }.frame(maxWidth: .infinity)
       } else if state.failure != nil {
         // No account has these keys, so they go without a question.
-        TextButton(title: Words.a3StartOver(), quiet: true) { send(.startOver) }.disabled(state.busy).frame(maxWidth: .infinity)
+        TextButton(title: Words.onboardingStartOverConfirm(), quiet: true) { send(.startOver) }.disabled(state.busy).frame(maxWidth: .infinity)
       }
     } foot: {
       Kept(text: Words.onboardingKeysAcknowledge(), isKept: state.saved, isOff: state.isAsked) { send(.tick(!state.saved)) }

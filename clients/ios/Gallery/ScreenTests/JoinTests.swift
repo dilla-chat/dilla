@@ -115,7 +115,7 @@ private let small = CGSize(width: 360, height: 640)
       ("chat.midgard.example did not accept these details. Check the username and the password.", false, { $0.failure = .detailsRefused }),
       ("The account could not be created (E_STORE). Try again.", false, { $0.failure = .failed(code: "E_STORE") }),
       ("That didn’t work. Try again.", false, { $0.failure = .failed(code: "E_\u{202E}CLOSED") }),
-      (Words.a3OtherInstance(), false, { $0.failure = .otherInstance }),
+      (Words.onboardingErrorOtherInstance(), false, { $0.failure = .otherInstance }),
       ("The connection dropped. Check it and try again.", true, { $0.failure = .connectionDropped }),
     ]
     for (words, isOff, change) in cases {

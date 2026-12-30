@@ -207,8 +207,8 @@ extension Excerpt {
     case .blocked: Words.d2BlockedMessage()
     case .holds(.pictures(let count)): Words.g1NPictures(n: count)
     case .holds(.gif): Words.shellAttachmentGif()
-    case .holds(.files(let count)): count == 1 ? Words.g1AFile() : Words.s48NFiles(n: count)
-    case .holds(.poll): Words.g1APoll()
+    case .holds(.files(let count)): count == 1 ? Words.activityFile() : Words.s48NFiles(n: count)
+    case .holds(.poll): Words.activityPoll()
     case .holds(.other): Words.g1SomethingThisAppCannotShow()
     }
   }

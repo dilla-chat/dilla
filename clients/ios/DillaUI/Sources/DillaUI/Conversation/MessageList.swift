@@ -286,7 +286,7 @@ struct MessageList: View {
     case .message(let message): MessageView(message: message) { send(.act(id: message.id, $0)) }.background(tinted == message.id ? Colors.tintFound : .clear)
     case .missedCall(let id, let time): MissedCallRow(time: time) { send(.callBack(id: id)) }
     case .beginning: BeginningRow(place: place, isUnwritten: isUnwritten)
-    case .gap(_, let why): QuietLine(text: why == .unchecked ? Words.d2NotChecked() : Words.historyGap())
+    case .gap(_, let why): QuietLine(text: why == .unchecked ? Words.historyUnchecked() : Words.historyGap())
     case .sharedBy(_, let name): QuietLine(text: Words.historySharedBy(name: name.isolated))
     }
   }
