@@ -2,6 +2,7 @@
 //! SURFACE.md. Everything is synchronous and blocks for its answer, each call with its own time limit; state is pulled by
 //! one loop per client (`PhoneClient::next_change`), never pushed; errors carry a code and nothing else.
 
+mod changes;
 mod client;
 mod engine;
 mod views;
@@ -116,4 +117,25 @@ pub fn canonical_address(text: String, allow_loopback: bool) -> Result<String, E
 /// A malformed id is `E_BAD_ID`.
 pub(crate) fn id(text: &str) -> Result<[u8; 16], EngineError> {
     views::id16(text).ok_or_else(|| refused("E_BAD_ID"))
+}
+
+/// A client error as an `E_*` code: the client's own labels (`network`, `stopped`, …) are written `E_NETWORK`, `E_STOPPED`.
+pub(crate) fn client_code(code: &str) -> String {
+    if code.starts_with("E_") {
+        code.to_owned()
+    } else {
+        format!("E_{}", code.to_ascii_uppercase())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::client_code;
+
+    #[test]
+    fn every_code_is_an_e_code() {
+        assert_eq!(client_code("network"), "E_NETWORK");
+        assert_eq!(client_code("unknown_channel"), "E_UNKNOWN_CHANNEL");
+        assert_eq!(client_code("E_TOO_LONG"), "E_TOO_LONG");
+    }
 }

@@ -7,11 +7,12 @@ use dilla_client::features::sending::Post;
 use dilla_client::seams::InstanceConfig;
 use dilla_client::state::{AppState, ChannelId, MessageId};
 use dilla_client::{Client, ClientError};
-use tokio::sync::{oneshot, watch};
+use tokio::sync::oneshot;
 
+use crate::changes::Changes;
 use crate::engine::{lock, runtime};
 use crate::views::{self, ConversationView, DmsView, HomeView, StatusView};
-use crate::{CALL_LIMIT, EngineError, Keys, id, refused};
+use crate::{CALL_LIMIT, EngineError, Keys, client_code, id, refused};
 
 /// How long `stop` waits for the store's files to close.
 const STOP_LIMIT: Duration = Duration::from_secs(5);
@@ -19,11 +20,7 @@ const STOP_LIMIT: Duration = Duration::from_secs(5);
 #[derive(uniffi::Object)]
 pub struct PhoneClient {
     client: Mutex<Option<Client>>,
-    states: Mutex<watch::Receiver<Arc<AppState>>>,
-    /// The last state handed out, for the reads between two changes.
-    last: Mutex<Arc<AppState>>,
-    /// Counts the changes `next_change` answered.
-    changes: Mutex<u64>,
+    changes: Changes,
     open: Mutex<Option<ChannelId>>,
     waits: tokio::runtime::Runtime,
 }
@@ -35,15 +32,27 @@ fn channel(text: &str) -> Result<ChannelId, EngineError> {
 impl PhoneClient {
     pub(crate) fn start(cfg: InstanceConfig, keys: Arc<Keys>) -> Result<Arc<Self>, EngineError> {
         let waits = runtime()?;
-        let client = Client::start(cfg, keys).map_err(|e| refused(e.code()))?;
+        // `Client::start` reads the keystore and takes the store's locks: a keystore that never answers must not hold the
+        // engine for good. A start that comes too late is stopped where it ends.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("phone-engine-start".into())
+            .spawn(move || {
+                let started = Client::start(cfg, keys);
+                if let Err(std::sync::mpsc::SendError(Ok(late))) = tx.send(started) {
+                    late.stop();
+                }
+            })
+            .map_err(|_| refused("E_RUNTIME"))?;
+        let client = match rx.recv_timeout(CALL_LIMIT) {
+            Ok(started) => started.map_err(|e| refused(client_code(e.code())))?,
+            Err(_) => return Err(refused("E_TIMEOUT")),
+        };
         client.dms().start();
-        let states = client.state();
-        let last = states.borrow().clone();
+        let changes = Changes::new(client.state());
         Ok(Arc::new(Self {
             client: Mutex::new(Some(client)),
-            states: Mutex::new(states),
-            last: Mutex::new(last),
-            changes: Mutex::new(0),
+            changes,
             open: Mutex::new(None),
             waits,
         }))
@@ -68,16 +77,14 @@ impl PhoneClient {
             .waits
             .block_on(async { tokio::time::timeout(CALL_LIMIT, answer).await })
         {
-            Ok(Ok(done)) => done.map_err(|e| refused(e.code())),
+            Ok(Ok(done)) => done.map_err(|e| refused(client_code(e.code()))),
             Ok(Err(_)) => Err(refused("E_STOPPED")),
             Err(_) => Err(refused("E_TIMEOUT")),
         }
     }
 
     fn state(&self) -> Arc<AppState> {
-        let fresh = lock(&self.states).borrow().clone();
-        *lock(&self.last) = fresh.clone();
-        fresh
+        self.changes.latest()
     }
 
     fn is_dm(&self, id: ChannelId) -> bool {
@@ -87,21 +94,13 @@ impl PhoneClient {
 
 #[uniffi::export]
 impl PhoneClient {
-    /// A number when something changed since the last answer, `None` after `wait_ms` without a change.
-    pub fn next_change(&self, wait_ms: u64) -> Option<u64> {
-        let mut states = lock(&self.states);
-        let wait = Duration::from_millis(wait_ms);
-        let changed = self
-            .waits
-            .block_on(async { tokio::time::timeout(wait, states.changed()).await });
-        if !matches!(changed, Ok(Ok(()))) {
-            return None;
+    /// A number when something changed since the last answer, `None` after `wait_ms` (at most 60 s) without a change,
+    /// `E_STOPPED` after `stop`. The other calls never wait for it.
+    pub fn next_change(&self, wait_ms: u64) -> Result<Option<u64>, EngineError> {
+        if !self.is_running() {
+            return Err(refused("E_STOPPED"));
         }
-        *lock(&self.last) = states.borrow_and_update().clone();
-        drop(states);
-        let mut n = lock(&self.changes);
-        *n += 1;
-        Some(*n)
+        self.changes.next(&self.waits, wait_ms)
     }
 
     pub fn status(&self) -> StatusView {

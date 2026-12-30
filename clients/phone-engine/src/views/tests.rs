@@ -116,7 +116,7 @@ fn messages(view: &ConversationView) -> Vec<&MessageView> {
         .iter()
         .filter_map(|r| match r {
             RowView::Message { message } => Some(message),
-            RowView::Day { .. } => None,
+            _ => None,
         })
         .collect()
 }
@@ -392,4 +392,147 @@ fn a_store_without_an_account_is_said_as_such() {
     };
     assert_eq!(status(&s).phase, Phase::InstanceTooOld);
     assert_eq!(status(&world(Vec::new())).user_id, Some(ME.hex()));
+}
+
+#[test]
+fn a_row_says_where_it_came_from() {
+    use dilla_client::state::Provenance;
+    use dilla_client::state::messages::{HISTORY_GAP, HISTORY_UNCHECKED, REMOVAL_UNVERIFIED};
+    let mut shared = item(1, ADA, NOON, "from before");
+    shared.provenance = Provenance::Shared { by: Some(BO) };
+    let mut archived = item(2, ADA, NOON + 1, "kept");
+    archived.provenance = Provenance::Archive;
+    let mut gap = item(3, ADA, NOON + 2, "");
+    gap.state = TimelineItemState::CannotRead;
+    gap.reason = HISTORY_GAP.into();
+    gap.provenance = Provenance::Shared { by: Some(BO) };
+    let mut unchecked = item(4, ADA, NOON + 3, "");
+    unchecked.state = TimelineItemState::CannotRead;
+    unchecked.reason = HISTORY_UNCHECKED.into();
+    let mut removed = item(5, ADA, NOON + 4, "");
+    removed.state = TimelineItemState::Deleted;
+    removed.reason = REMOVAL_UNVERIFIED.into();
+    let mut checked = item(6, ADA, NOON + 5, "");
+    checked.state = TimelineItemState::Deleted;
+    let view = conversation(
+        &world(vec![shared, archived, gap, unchecked, removed, checked]),
+        GENERAL,
+        0,
+    )
+    .unwrap();
+    let rows = messages(&view);
+    let bo = rows[0].origin.clone();
+    assert!(
+        matches!(&bo, Origin::Shared { by: Some(p) } if p.name == "bo"),
+        "{bo:?}"
+    );
+    assert_eq!(rows[1].origin, Origin::Archive);
+    // A gap is a line of its own, not a message that cannot be read.
+    let gaps: Vec<_> = view
+        .rows
+        .iter()
+        .filter_map(|r| match r {
+            RowView::HistoryGap { key, unchecked } => Some((key.as_str(), *unchecked)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(gaps, [("m3", false), ("m4", true)]);
+    // One day, one day line: a gap begins no day of its own, but the message after it begins a group.
+    assert_eq!(
+        view.rows
+            .iter()
+            .filter(|r| matches!(r, RowView::Day { .. }))
+            .count(),
+        1
+    );
+    assert!(rows[2].starts_group);
+    let left: Vec<_> = rows
+        .iter()
+        .map(|m| (m.seq.unwrap(), m.removal_unchecked))
+        .collect();
+    assert_eq!(left, [(1, false), (2, false), (5, true), (6, false)]);
+    assert_eq!(rows[0].origin, rows[0].origin);
+    assert_eq!(rows[2].origin, Origin::Live);
+}
+
+#[test]
+fn a_blocked_persons_words_are_folded_and_out_of_the_list() {
+    let mut s = world(vec![
+        item(1, BO, NOON, "loud words"),
+        item(2, ADA, NOON + 1, "fine"),
+    ]);
+    let mut gone = item(3, BO, NOON + 2, "");
+    gone.state = TimelineItemState::Deleted;
+    s.timelines.get_mut(&GENERAL).unwrap().items.push(gone);
+    s.blocked.insert(BO);
+    let view = conversation(&s, GENERAL, 0).unwrap();
+    let folded: Vec<_> = messages(&view)
+        .iter()
+        .map(|m| (m.seq.unwrap(), m.blocked))
+        .collect();
+    // Only a stored message of somebody else that can be shown; the text stays for "show".
+    assert_eq!(folded, [(1, true), (2, false), (3, false)]);
+    // In a group, the newest line of a blocked member says only that.
+    s.dms.list = Some(vec![DmSummary {
+        id: DM_ADA,
+        kind: 1,
+        members: vec![ME, ADA, BO],
+        name: "Ada, bo".into(),
+        group: ChannelGroupState::Active,
+    }]);
+    s.timelines.insert(
+        DM_ADA,
+        Timeline {
+            channel_id: DM_ADA,
+            group: ChannelGroupState::Active,
+            items: vec![item(1, BO, NOON, "loud words")],
+            has_earlier: false,
+        },
+    );
+    let last = dms(&s).rows[0].last.clone().unwrap();
+    assert_eq!((last.kind, last.text.as_str()), (LineKind::Blocked, ""));
+}
+
+#[test]
+fn spoilers_are_hidden_where_a_message_is_told_in_short() {
+    let mut answer = item(2, ADA, NOON + 1, "see?");
+    answer.reply = Some(ReplyRef {
+        msg_id: MessageId([1; 16]),
+        state: 0,
+        sender_user: Some(BO),
+        excerpt: "the end is ||the butler".into(),
+        seq: Some(1),
+    });
+    let mut s = world(vec![
+        item(1, BO, NOON, "the end is ||the butler|| really"),
+        answer,
+    ]);
+    let view = conversation(&s, GENERAL, 0).unwrap();
+    let rows = messages(&view);
+    // The message itself is as written: the screen draws its spoilers.
+    assert_eq!(rows[0].text, "the end is ||the butler|| really");
+    assert_eq!(
+        rows[1].reply.as_ref().unwrap().excerpt,
+        "the end is spoiler"
+    );
+    s.dms.list = Some(vec![DmSummary {
+        id: DM_BO,
+        kind: 0,
+        members: vec![ME, BO],
+        name: "bo".into(),
+        group: ChannelGroupState::Active,
+    }]);
+    s.timelines.insert(
+        DM_BO,
+        Timeline {
+            channel_id: DM_BO,
+            group: ChannelGroupState::Active,
+            items: vec![item(1, BO, NOON, "it was ||him|| all along")],
+            has_earlier: false,
+        },
+    );
+    assert_eq!(
+        dms(&s).rows[0].last.as_ref().unwrap().text,
+        "it was spoiler all along"
+    );
 }

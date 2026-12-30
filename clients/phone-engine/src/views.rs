@@ -2,7 +2,7 @@
 //! no network and no store. Both phones read the same records, so the rules here are written and tested once.
 
 use dilla_client::state::{
-    AppState, Channel, ChannelGroupState, ChannelId, DividerKey, Member, TimelineItem,
+    AppState, Channel, ChannelGroupState, ChannelId, DividerKey, Member, Provenance, TimelineItem,
     TimelineItemState, UserId,
 };
 
@@ -114,6 +114,8 @@ pub enum LineKind {
     Other,
     Deleted,
     CannotRead,
+    /// From somebody this person blocked: `text` is empty, the line says "Blocked message".
+    Blocked,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -199,14 +201,41 @@ pub struct MessageView {
     pub reactions: Vec<ReactionView>,
     pub mentions_me: bool,
     pub has_files: bool,
+    /// Where the message came from: live, this account's archive, or history another member shared.
+    pub origin: Origin,
+    /// Removed, and this device could not check who removed it.
+    pub removal_unchecked: bool,
+    /// From somebody this person blocked: drawn as one line, "Blocked message — show", until it is shown.
+    pub blocked: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum Origin {
+    Live,
+    /// From this account's archive.
+    Archive,
+    /// History another member shared; `by` is who, where it is known.
+    Shared {
+        by: Option<PersonView>,
+    },
 }
 
 // A day line is small beside a message; the lists are short, and a box would be one more allocation per row.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum RowView {
-    Day { key: String, day_start_ms: i64 },
-    Message { message: MessageView },
+    Day {
+        key: String,
+        day_start_ms: i64,
+    },
+    Message {
+        message: MessageView,
+    },
+    /// Earlier messages that were not shared with this device, or (`unchecked`) that could not be checked yet: one line, no message.
+    HistoryGap {
+        key: String,
+        unchecked: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -330,9 +359,42 @@ pub fn person(s: &AppState, user: UserId) -> PersonView {
     }
 }
 
+// ---- What a short form hides
+
+/// The desktop's rule (`timeline::from_blocked`, T15): a stored message of somebody else, whose author this person blocked.
+fn from_blocked(s: &AppState, i: &TimelineItem) -> bool {
+    i.state == TimelineItemState::Ok
+        && !i.own
+        && i.sender_user.is_some_and(|u| s.blocked.contains(&u))
+}
+
+/// The words for what a preview hides: the desktop's `emoji.spoiler` (the phones are in English in v0).
+fn words() -> dilla_client::features::notify::Text {
+    std::sync::Arc::new(|key: &str, _: &[(&str, &str)]| {
+        if key == "emoji.spoiler" {
+            "spoiler".to_owned()
+        } else {
+            key.to_owned()
+        }
+    })
+}
+
+/// A whole message told in one line: its spoilers hidden, as every preview of the desktop's (alpha.52).
+fn told(body: &str) -> String {
+    dilla_client::features::notify::hide_spoilers(body, &words()).into_owned()
+}
+
+/// An excerpt that may end inside a spoiler: everything from its first mark is hidden.
+fn excerpt(text: &str) -> String {
+    dilla_client::features::notify::hide_after_mark(text, &words())
+}
+
 // ---- DMs
 
-fn line_kind(i: &TimelineItem) -> LineKind {
+fn line_kind(s: &AppState, i: &TimelineItem) -> LineKind {
+    if from_blocked(s, i) {
+        return LineKind::Blocked;
+    }
     match i.state {
         TimelineItemState::Deleted => LineKind::Deleted,
         TimelineItemState::CannotRead => LineKind::CannotRead,
@@ -375,9 +437,13 @@ pub fn dms(s: &AppState) -> DmsView {
                 last: last.map(|i| LastLine {
                     author_is_me: i.mine(own),
                     author: i.sender_user.map(|u| person(s, u).name).unwrap_or_default(),
-                    text: i.body.clone(),
+                    text: if from_blocked(s, i) {
+                        String::new()
+                    } else {
+                        told(&i.body)
+                    },
                     at_ms: at,
-                    kind: line_kind(i),
+                    kind: line_kind(s, i),
                 }),
                 badge: badge(s, d.id),
             };
@@ -457,7 +523,17 @@ pub fn conversation(s: &AppState, id: ChannelId, offset_min: i32) -> Option<Conv
         .map(|w| &w.item);
     let mut rows = Vec::new();
     let mut last: Option<(&TimelineItem, i64)> = None;
+    let mut after_gap = false;
     for item in timeline.items.iter().chain(waiting) {
+        // Messages that were not shared, or wait to be checked: one line of its own, and the next message begins a group.
+        if item.is_history_gap() {
+            rows.push(RowView::HistoryGap {
+                key: item.key.clone(),
+                unchecked: item.is_unchecked_history(),
+            });
+            after_gap = true;
+            continue;
+        }
         let at = ms(item.ts);
         let day = day_of(at, offset_min);
         let new_day = last.is_none_or(|(_, d)| d != day);
@@ -470,6 +546,7 @@ pub fn conversation(s: &AppState, id: ChannelId, offset_min: i32) -> Option<Conv
         }
         let after_line = new_from.as_deref() == Some(item.key.as_str());
         let starts_group = new_day
+            || std::mem::take(&mut after_gap)
             || after_line
             || item.reply.is_some()
             || last.is_none_or(|(before, _)| {
@@ -528,7 +605,7 @@ fn message(s: &AppState, i: &TimelineItem, own: Option<UserId>, starts_group: bo
                 _ => ReplyState::Missing,
             },
             author: r.sender_user.map(|u| person(s, u)),
-            excerpt: r.excerpt.clone(),
+            excerpt: excerpt(&r.excerpt),
         }),
         reactions: i
             .reactions
@@ -541,6 +618,15 @@ fn message(s: &AppState, i: &TimelineItem, own: Option<UserId>, starts_group: bo
             .collect(),
         mentions_me: i.mention,
         has_files: !i.attachments.is_empty(),
+        origin: match i.provenance {
+            Provenance::Live => Origin::Live,
+            Provenance::Archive => Origin::Archive,
+            Provenance::Shared { .. } => Origin::Shared {
+                by: i.shared_by().map(|u| person(s, u)),
+            },
+        },
+        removal_unchecked: i.is_unverified_removal(),
+        blocked: from_blocked(s, i),
     }
 }
 
