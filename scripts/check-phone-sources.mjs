@@ -36,6 +36,9 @@ const RULES = [
   ['clients/ios/Gallery/', 'code'],
   ['clients/ios/ScreenModels/Sources/ScreenFixtures/', 'gallery'],
   ['clients/ios/ScreenModels/', 'code'],
+  ['clients/ios/PhoneClient/', 'code'],
+  ['clients/ios/App/WalkUITests/', 'code'],
+  ['clients/ios/App/Dilla/DillaApp.swift', 'code'],
   ['clients/ios/DillaUI/Package.swift', 'code'],
 ];
 export const rulesOf = (path) => RULES.find(([start]) => path.startsWith(start))?.[1] ?? 'views';

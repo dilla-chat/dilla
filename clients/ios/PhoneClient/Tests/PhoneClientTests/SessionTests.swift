@@ -1,0 +1,126 @@
+import Foundation
+import PhoneClient
+import ScreenModels
+import StandInEngine
+import Testing
+
+@MainActor @Suite struct SessionTests {
+  let days = Days(today: "Today", yesterday: "Yesterday")
+  func session(_ engine: StandIn) -> Session { Session(engine: engine, deviceName: "iPhone", days: days) }
+
+  /// Waits for what the session's own tasks bring, without a sleep of a guessed length: it looks again after each turn of the main actor.
+  /// Waits for what the session shows to change until it is there, and says so when it has not come by the end.
+  func until(_ what: String, within seconds: Double = 5, _ isThere: () -> Bool) async throws {
+    let end = DispatchTime.now() + seconds
+    while !isThere() {
+      guard DispatchTime.now() < end else { Issue.record("never: \(what)"); return }
+      await withCheckedContinuation { (go: CheckedContinuation<Void, Never>) in
+        let once = Once(go)
+        withObservationTracking { _ = isThere() } onChange: { once.resume() }
+        DispatchQueue.main.asyncAfter(deadline: end) { once.resume() }
+      }
+    }
+  }
+
+  func signedIn(_ keys: KeysInMemory, engine: StandIn) async throws -> Session {
+    let session = session(engine)
+    await session.open()
+    #expect(session.place == .start)
+    session.start.send(.editAddress(StandIn.address))
+    session.start.send(.connect)
+    try await until("the sign-in") { session.place == .signIn }
+    session.signIn.send(.editName("ada"))
+    session.signIn.send(.editPassword(Secret("not it")))
+    session.signIn.send(.signIn)
+    try await until("a wrong password is said") { session.signIn.state.problem == .wrongPassword }
+    session.signIn.send(.editPassword(Secret("correct-horse-battery")))
+    session.signIn.send(.signIn)
+    try await until("the code") { session.place == .code }
+    session.code.send(.edit(Secret("902715")))
+    session.code.send(.verify)
+    try await until("the recovery key") { session.place == .addDevice }
+    session.addDevice.send(.edit(Secret("0123456789ABCDEFGHJKMNPQRSTVWXYZ0123456789ABCDEFGHJK")))
+    session.addDevice.send(.add)
+    try await until("added") { session.place == .added }
+    session.added.send(.openDilla)
+    try await until("Home with the server") { session.place == .home && session.home.state.server != nil }
+    return session
+  }
+
+  @Test func aPhoneIsAddedSendsAndReceivesAndStaysSignedIn() async throws {
+    let keys = KeysInMemory(), engine = StandIn(keys: keys)
+    let session = try await signedIn(keys, engine: engine)
+    guard case .ready(let rows) = session.home.state.rows else { Issue.record("no rows"); return }
+    #expect(rows.count == 2)
+
+    session.home.send(.tab(.messages))
+    #expect(session.place == .messages)
+    try await until("the DM") { if case .ready(let dms) = session.messages.state.rows { !dms.isEmpty } else { false } }
+    guard case .ready(let dms) = session.messages.state.rows, let mira = dms.first else { return }
+    session.messages.send(.open(id: mira.id))
+    try await until("the conversation") { session.place == .conversation }
+    let page = try #require(session.conversation)
+    page.send(InConversation(page.state.id, .field(.edit(Written("on my way", cursor: 9)))))
+    page.send(InConversation(page.state.id, .field(.send(Written("on my way", cursor: 9)))))
+    func said() -> [String] {
+      guard case .rows(let content) = page.state.content else { return [] }
+      return content.rows.compactMap { row in row.message?.body.spans?.compactMap { if case .plain(let text) = $0 { text } else { nil } }.joined() }
+    }
+    try await until("what was sent") { said().contains("on my way") }
+    if case .open(let field) = page.state.field { #expect(field.text.isEmpty && field.writing == 1, "the field is empty again") }
+    try await until("Mira's answer") { said().count == 3 }
+
+    await session.background()
+    #expect(engine.client == nil, "nothing goes on in the background")
+    await session.foreground()
+    #expect(engine.client != nil)
+    try await until("the page again") { said().count == 3 }
+
+    // A new start: the same keys, no sign-in.
+    await session.background()
+    let again = self.session(StandIn(keys: keys))
+    await again.open()
+    try await until("Home at once") { again.place == .home && again.home.state.server != nil }
+  }
+
+  @Test func anAddressWithoutAnInstanceIsSaid() async throws {
+    let session = session(StandIn(keys: KeysInMemory()))
+    await session.open()
+    session.start.send(.editAddress("nothing.example"))
+    session.start.send(.connect)
+    try await until("refused") { session.start.state.problem == .couldNotConnect && !session.start.state.checking }
+    #expect(session.place == .start)
+  }
+
+  @Test func aWrongKeyIsSaidAndAddsNothing() async throws {
+    let keys = KeysInMemory(), session = session(StandIn(keys: keys))
+    await session.open()
+    session.start.send(.editAddress(StandIn.address))
+    session.start.send(.connect)
+    try await until("the sign-in") { session.place == .signIn }
+    session.signIn.send(.editName("ada"))
+    session.signIn.send(.editPassword(Secret("correct-horse-battery")))
+    session.signIn.send(.signIn)
+    try await until("the code") { session.place == .code }
+    session.code.send(.edit(Secret("000000")))
+    session.code.send(.verify)
+    try await until("a wrong code") { session.code.state.problem == .wrong }
+    session.code.send(.edit(Secret("902715")))
+    session.code.send(.verify)
+    try await until("the key") { session.place == .addDevice }
+    session.addDevice.send(.edit(Secret(String(repeating: "A", count: 52))))
+    #expect(session.addDevice.state.isWhole)
+    session.addDevice.send(.add)
+    try await until("a wrong key") { session.addDevice.state.problem == .wrongKey(wrongGroups: []) }
+    #expect(try keys.get(account: "device") == nil)
+    #expect(session.place == .addDevice)
+  }
+}
+
+/// Goes on once, for whichever comes first: a change, or the end.
+private final class Once: @unchecked Sendable {
+  private let lock = NSLock()
+  private var go: CheckedContinuation<Void, Never>?
+  init(_ go: CheckedContinuation<Void, Never>) { self.go = go }
+  func resume() { lock.withLock { go.take() }?.resume() }
+}

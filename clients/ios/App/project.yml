@@ -1,0 +1,65 @@
+# The app: the screens over the engine. ../scripts/generate.sh makes the project, which is never committed. No team is named here: who
+# signs picks it on the command line (DEVELOPMENT_TEAM, -allowProvisioningUpdates), never in a file of the repository.
+name: Dilla
+options:
+  deploymentTarget:
+    iOS: "18.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    TARGETED_DEVICE_FAMILY: "1"
+packages:
+  DillaUI:
+    path: ../DillaUI
+  ScreenModels:
+    path: ../ScreenModels
+  PhoneClient:
+    path: ../PhoneClient
+targets:
+  Dilla:
+    type: application
+    platform: iOS
+    sources:
+      - Dilla
+      - path: ../Gallery/App/Assets.xcassets # the gallery's icon, not a second copy
+    dependencies:
+      - package: DillaUI
+      - package: ScreenModels
+        products: [ScreenModels]
+      - package: PhoneClient
+        products: [PhoneClient, StandInEngine]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: chat.dilla.app
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+    info:
+      path: Dilla/Info.plist
+      properties:
+        CFBundleDisplayName: Dilla Chat
+        UILaunchScreen: {}
+        UIUserInterfaceStyle: Dark
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+  WalkUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [WalkUITests]
+    dependencies:
+      - target: Dilla
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: chat.dilla.app.walk
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  Dilla:
+    build:
+      targets:
+        Dilla: all
+    test:
+      targets: [WalkUITests]
+    run:
+      config: Debug
+    archive:
+      config: Release

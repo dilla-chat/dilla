@@ -4,3 +4,5 @@ Gallery/Gallery.xcodeproj/
 Gallery/App/Info.plist
 xcuserdata/
 *.xcuserstate
+App/Dilla.xcodeproj/
+App/Dilla/Info.plist
