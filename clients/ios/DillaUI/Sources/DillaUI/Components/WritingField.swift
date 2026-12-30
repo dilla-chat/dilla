@@ -136,7 +136,7 @@ struct WritingField: UIViewRepresentable {
 
   private var font: UIFont {
     let scaled = Type.field.at(look.textFactor)
-    return UIFont(name: Type.field.typeface, size: scaled.size) ?? .systemFont(ofSize: scaled.size)
+    return Type.field.uiFont(scaled.size)
   }
 
   /// The design's line, as every text has it: where lines may be loose and the font needs more, the font's own (see `LineBox`).

@@ -238,7 +238,7 @@ private struct TextInput: UIViewRepresentable {
     if last != look {
       context.coordinator.drawn = look
       let size = token.at(look.textFactor).size
-      var style: [NSAttributedString.Key: Any] = [.font: UIFont(name: token.typeface, size: size) ?? .systemFont(ofSize: size), .foregroundColor: isDrawn ? Colors.text.forTheSystem : .clear]
+      var style: [NSAttributedString.Key: Any] = [.font: token.uiFont(size), .foregroundColor: isDrawn ? Colors.text.forTheSystem : .clear]
       if kind == .key { style[.kern] = Type.key.tracking * size }
       field.defaultTextAttributes = style
       style[.foregroundColor] = look.colors.textQuiet.forTheSystem
