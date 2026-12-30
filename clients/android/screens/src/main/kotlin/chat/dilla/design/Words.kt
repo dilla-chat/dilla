@@ -3838,6 +3838,11 @@ object Words {
     fun privacyFirstSeenLabel(): String =
         stringResource(R.string.privacy_firstSeenLabel)
 
+    /** A device in this conversation failed the identity check. Sending is paused here until it’s removed. */
+    @Composable
+    fun privacyLeafFailed(): String =
+        stringResource(R.string.privacy_leafFailed)
+
     /** Open devices */
     @Composable
     fun privacyOwnAction(): String =

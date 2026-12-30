@@ -431,11 +431,12 @@ fun CompareScreen(state: CompareState, send: (CompareAction) -> Unit) = Column(M
                 for (block in row) DillaText(block, if (Dilla.look.stacks) Type.interfaceLarge.copy(weight = SEMI_BOLD) else Type.key, Modifier.weight(1f), Colors.text, TextAlign.Center, maxLines = 1)
             }
         }
-        DillaButton(Words.privacyCopy(), { send(CompareAction.Copy) }, kind = ButtonKind.Secondary)
+        DillaButton(Words.privacyCopy(), { send(CompareAction.Copy(state.blocks.joinToString(" "))) }, kind = ButtonKind.Secondary)
     }
     Column(Modifier.padding(horizontal = Sizes.marginRow).padding(bottom = Sizes.marginRow), Arrangement.spacedBy(Sizes.chipGap)) {
-        CheckRow(Words.privacyConfirm(), state.ticked, { send(CompareAction.Tick(it)) }, inForm = true)
-        DillaButton(Words.privacyVerify(), { send(CompareAction.Verify) }, enabled = state.ticked)
+        // A tick belongs to the key it was given for, and without twelve blocks there is nothing to tick.
+        CheckRow(Words.privacyConfirm(), state.ticked == state.key, { send(CompareAction.Tick(if (it) state.key else null)) }, inForm = true, enabled = state.blocks.size == CompareState.BLOCKS)
+        DillaButton(Words.privacyVerify(), { send(CompareAction.Verify(state.key)) }, enabled = state.canVerify)
     }
 }
 private const val IN_A_ROW = 4

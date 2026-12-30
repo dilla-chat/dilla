@@ -171,6 +171,7 @@
     "privacy.confirm",
     "privacy.copy",
     "privacy.firstSeenLabel",
+    "privacy.leafFailed",
     "privacy.ownAction",
     "privacy.ownChanged",
     "privacy.ownUnlisted",

@@ -201,7 +201,9 @@ private fun afterOn(state: ConversationState, action: ConversationAction): Conve
 private fun channel(id: String, state: ConversationState) = fixture(id, state, next = ::afterOn) { shown, send -> ConversationScreen(shown) { _, action -> send(action) } }
 
 /** Twelve blocks with Mira, ticked as on the board. */
-internal val compare = CompareState(mira, Cast.safetyNumber, ticked = true)
+internal val compare = CompareState(mira, KEY, Cast.safetyNumber, ticked = KEY)
+/** Of the key, which nobody sees: 64 hexadecimal digits. */
+private const val KEY = "a1"
 private val sealed = message("retry", mira, "19:58", text(Cast.Messages.sealedCommand))
 /** A DM with Mira where sending waits for [stop]. */
 internal fun pausedWithMira(stop: TrustStop, vararg rows: MessageRow) = ConversationState(
@@ -210,7 +212,7 @@ internal fun pausedWithMira(stop: TrustStop, vararg rows: MessageRow) = Conversa
 )
 internal val changed = pausedWithMira(TrustStop.PersonChanged(mira.name), sealed, message("standup", ada, "20:07", text(Cast.Messages.afterStandup)))
 internal val nothingToCompare = pausedWithMira(TrustStop.NothingToCompare, sealed)
-private fun afterOn(state: CompareState, action: CompareAction): CompareState = if (action is CompareAction.Tick) state.copy(ticked = action.on) else state
+private fun afterOn(state: CompareState, action: CompareAction): CompareState = if (action is CompareAction.Tick) state.copy(ticked = action.key) else state
 private fun compare(id: String, state: CompareState) = fixture(id, state, next = ::afterOn) { shown, send -> CompareScreen(shown, send) }
 private fun home(id: String, state: HomeState) = fixture<HomeState, HomeAction>(id, state) { shown, send -> HomeScreen(shown, send) }
 

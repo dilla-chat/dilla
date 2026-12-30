@@ -108,6 +108,7 @@ private fun FieldClosed.words(): String = when (this) {
         TrustStop.UnknownDevice -> Words.privacyOwnUnlisted()
         TrustStop.OtherIdentity -> Words.privacyOwnChanged()
         TrustStop.NothingToCompare -> Words.s46SendingIsPausedHereThere()
+        TrustStop.LeafFailed -> Words.privacyLeafFailed()
     }
     FieldClosed.WaitsForUpdate -> Words.s43WaitingForAnUpdate()
     is FieldClosed.HasLeft -> Words.g3SomeoneLeftNameHasLeftYouCan(isolated(name))

@@ -107,11 +107,12 @@ By the names in `dilla-client` on main.
 `44-4.1` to `44-4.3`, `44-5.1`, `44-5.2`. **A warning is a thing to check, never an accusation** (T-44): the texts are the boards', and no other word is added to them.
 
 ### Types
-- `CompareState(person, blocks, ticked)`: twelve groups of five digits. `CompareAction`: `back`, `copy`, `tick(on)`, `verify`.
+- `CompareState(person, key, blocks, ticked?)`: `blocks` are twelve groups of five digits made of `key`. **A tick belongs to its key:** `ticked` is the key the person ticked for, so a new key, while the page is open, is not ticked. **Mark as verified only with twelve blocks, ticked for that key** (`canVerify`); where the engine gives no blocks (a number that is not 60 digits), nothing can be ticked. `CompareAction`: `back`, `copy(text)`, `tick(key?)`, `verify(key)`.
+- `TrustStop.leafFailed`: a device in the conversation failed the identity check for another reason, or one the app does not know. The field says "A device in this conversation failed the identity check. Sending is paused here until it’s removed." (the desktop's `privacy.leafFailed`); there is no banner and nothing to press, and it is never called a change.
 - The stops of a conversation are task 9's `FieldClosed.paused(TrustStop)`; the page draws their banner from it. `OwnTrust`: `unknownDevice`, `otherIdentity`, in `HomeState.ownTrust` and `DmsState.ownTrust`, with `HomeAction.openDevices` and `DmsAction.openDevices`. `ConversationAction.compare`.
 
 ### What it looks like
-- Compare, a pushed page: "Safety number" with "Mira · @mira"; that Mira sees the same twelve blocks and how to compare them; the blocks in a card, **four in a row at every size of the text**, in the key's letters; "Copy number" (outlined); at the end the tick box "Yes, all 12 blocks match" and "Mark as verified", **off until ticked**. By eye in the first version: no code to scan (7.3), and the board's note about it is not drawn.
+- Compare, a pushed page: "Safety number" with "Mira · @mira"; that Mira sees the same twelve blocks and how to compare them; the blocks in a card, **four in a row at every size of the text**, in the key's letters, and from a text factor of 1.5 in the interface's, a little smaller, so that four stay in a row; "Copy number" (outlined); at the end the tick box "Yes, all 12 blocks match" and "Mark as verified", **off until ticked**. By eye in the first version: no code to scan (7.3), and the board's note about it is not drawn.
 - In a DM whose person's number changed: the warning "Mira’s safety number changed. Compare before sending." with "This is rare. …" and Compare, above the messages (first after an update, before every other news); the field says sending is paused and reading still works.
 - Nothing to compare yet: the warning without a button; the field says there is nothing to do yet.
 - About one's own account: one of two warnings on Home and on Messages, with "Open devices". On Home it comes after an error and before the news that a server or a channel is gone.
@@ -120,8 +121,8 @@ By the names in `dilla-client` on main.
 - Each block is a stop of its own, in the order of reading. The tick box is a checkbox; Mark as verified is a button that says it is off.
 
 ### What the view-model owes this screen
-- `blocks` for exactly the key that is compared; Verify marks that key. After it the field returns, with what was typed still there (task 9's draft).
-- Copy puts the number on the clipboard: it is no secret, and not marked as one.
+- `blocks` for exactly the key that is compared, with that `key`; a new key gives a new state, not ticked. `verify(key)` calls `Trust::verify(user, umk)` with that key, never the newest one. After it the field returns, with what was typed still there (task 9's draft).
+- Copy puts exactly the twelve blocks as drawn on the clipboard, in their order with one space between them, and nothing else (`copy(text)` carries it). It is no secret, and not marked as one.
 - The stops lift by themselves when the engine says so: a device removed, a list that comes.
 
 ### What the engine gives today, and what is open
@@ -129,7 +130,9 @@ By the names in `dilla-client` on main.
 |---|---|---|
 | The twelve blocks | `Trust::safety_number(user, umk)`, `state/trust.rs` `safety_groups` | |
 | Mark as verified | `Trust::verify(user, umk)` | |
-| A person's number changed, with something to compare | `TrustSummary::is_changed`, `comparison_key`; `TrustState::send_blocks` by channel (`SendBlock { code, own }`) | |
+| Whether a conversation may send | `TrustState::gate(channel, audience)`: closed for every conversation with a changed member until the core has first answered (`loaded`), and while it could not read its trust state (`failed`); after that `send_blocks`. **The view-model takes the gate, never `send_blocks` alone** | |
+| A person's number changed, with something to compare | `TrustSummary::is_changed`, `comparison_key`; `SendBlock { code, own }` | |
+| Any other failed check | the other codes of `TrustBlock`, and any unknown one | `leafFailed` |
 | Nothing to compare yet | `TrustSummary::unlisted` | |
 | One's own account | `TrustState::own`: `OwnTrust::Unlisted`, `Changed` | |
 | Scanning a code | not in the first version (7.3) | by eye |

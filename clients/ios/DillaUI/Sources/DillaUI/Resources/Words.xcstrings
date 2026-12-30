@@ -8735,6 +8735,17 @@
         }
       }
     },
+    "privacy.leafFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A device in this conversation failed the identity check. Sending is paused here until it’s removed."
+          }
+        }
+      }
+    },
     "privacy.ownAction": {
       "extractionState": "manual",
       "localizations": {

@@ -2285,6 +2285,9 @@ public enum Words {
   /// First seen here — not verified
   public static func privacyFirstSeenLabel() -> String { Self.text("privacy.firstSeenLabel") }
 
+  /// A device in this conversation failed the identity check. Sending is paused here until it’s removed.
+  public static func privacyLeafFailed() -> String { Self.text("privacy.leafFailed") }
+
   /// Open devices
   public static func privacyOwnAction() -> String { Self.text("privacy.ownAction") }
 

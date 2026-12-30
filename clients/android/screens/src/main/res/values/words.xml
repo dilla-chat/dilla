@@ -821,6 +821,7 @@
     <string name="privacy_confirm">Yes, all 12 blocks match</string>
     <string name="privacy_copy">Copy number</string>
     <string name="privacy_firstSeenLabel">First seen here — not verified</string>
+    <string name="privacy_leafFailed">A device in this conversation failed the identity check. Sending is paused here until it’s removed.</string>
     <string name="privacy_ownAction">Open devices</string>
     <string name="privacy_ownChanged">A device using your account under a different identity is in some of your conversations. Sending is paused there. Open Devices and remove any device you don’t recognise.</string>
     <string name="privacy_ownUnlisted">A device that is not on your device list is using your account in some conversations. Sending is paused there. Remove it in Devices.</string>

@@ -87,6 +87,8 @@ sealed interface TrustStop {
     data object UnknownDevice : TrustStop
     data object OtherIdentity : TrustStop
     data object NothingToCompare : TrustStop
+    /** A device in the conversation failed the identity check for another reason, or for one the app does not know. There is nothing to compare. */
+    data object LeafFailed : TrustStop
 }
 
 /** [done] of [total] parts, which are at least one: from the last one on, everything is there. */

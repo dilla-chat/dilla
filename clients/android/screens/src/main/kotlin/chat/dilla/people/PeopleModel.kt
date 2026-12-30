@@ -190,13 +190,26 @@ sealed interface ReportAction {
     data object Close : ReportAction
 }
 
-/** Comparing safety numbers with [person], by eye: [blocks] are twelve groups of five digits. [ticked]: the person has said that all of them match; only then can it be marked. */
-data class CompareState(val person: Person, val blocks: List<String>, val ticked: Boolean = false) { override fun toString() = printed(person, blocks.size, ticked) }
+/**
+ * Comparing safety numbers with [person], by eye. [key]: the key that [blocks] were made of, twelve groups of five digits; the engine gives none where the number is not
+ * whole, and then nothing can be ticked. [ticked]: the key the person said all blocks match for. A tick belongs to its key: a new key is not ticked.
+ */
+data class CompareState(val person: Person, val key: String, val blocks: List<String>, val ticked: String? = null) {
+    /** Only twelve blocks, ticked for the key they are of. */
+    val canVerify: Boolean get() = blocks.size == BLOCKS && ticked == key
+    override fun toString() = printed(person, blocks.size, ticked == key)
+    companion object {
+        const val BLOCKS = 12
+    }
+}
 
 sealed interface CompareAction {
     data object Back : CompareAction
-    data object Copy : CompareAction
-    data class Tick(val on: Boolean) : CompareAction
-    data object Verify : CompareAction
+    /** [text]: the blocks as they are drawn, with one space between them, and nothing else. */
+    data class Copy(val text: String) : CompareAction { override fun toString() = printed(text) }
+    /** For [key], or no tick. */
+    data class Tick(val key: String?) : CompareAction { override fun toString() = printed(key) }
+    /** Of the key that the blocks were made of: the engine verifies that one, never a newer. */
+    data class Verify(val key: String) : CompareAction { override fun toString() = printed(key) }
 }
 
