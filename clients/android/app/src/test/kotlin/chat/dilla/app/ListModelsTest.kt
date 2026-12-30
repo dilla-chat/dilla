@@ -386,8 +386,11 @@ class ListModelsTest {
         aChange()
         assertEquals("all of it, for a while", Progress(10, 10), home.state.value.restored)
         now = 5_000
+        val reads = client.statusReads.get()
         advanceTimeBy(5_001)
         aChange()
+        // One reading when the five seconds are over, one for the change: a page that keeps reading would be stopped at the fake's limit.
+        assertTrue("a finished restore keeps the page reading: ${client.statusReads.get() - reads} readings", client.statusReads.get() - reads <= 5)
         assertNull(home.state.value.restored)
         assertFalse(home.state.value.hasGaps)
     }

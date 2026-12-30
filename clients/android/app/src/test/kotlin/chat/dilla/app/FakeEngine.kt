@@ -58,7 +58,12 @@ class FakeClient : PhoneClient {
     override fun nextChange(waitMs: Long): Long? { alive(); Thread.sleep(waitMs); alive(); return if (changed) 1L.also { changed = false } else null }
     /** How often a page has read the status: each reading of a page begins with it (Watching.read). */
     val statusReads = java.util.concurrent.atomic.AtomicInteger()
-    override fun status() = status.also { alive(); statusReads.incrementAndGet() }
+    /** Past it a page that reads without end is stopped: its reading fails, so a test ends in seconds and can say so. */
+    var statusReadLimit = 200
+    override fun status() = status.also {
+        alive()
+        check(statusReads.incrementAndGet() <= statusReadLimit) { "the page read the status more than $statusReadLimit times" }
+    }
     override fun home() = homeView.also { alive() }
     var dmsOffset: Int? = null
     @Volatile var dmsReads = 0
