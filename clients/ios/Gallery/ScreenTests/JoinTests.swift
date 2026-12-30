@@ -664,6 +664,18 @@ private let small = CGSize(width: 360, height: 640)
     #expect(model.sent.last == .closeHistory)
   }
 
+  /// Round 5: where no history backup was found, a card says that the phone has the messages from now on, until it is closed.
+  @Test func noBackupIsSaidUntilClosed() async throws {
+    let rows = HomeRows.ready([.channel(ChannelRow(id: "a", name: "general"))])
+    let model = played(HomeState(server: ServerHead(id: "1", name: "Midgard", online: 1, inVoice: 0), rows: rows, noArchive: true)), page = await Hosted(HomeState.screen(model))
+    #expect(page.spoken.contains("No history backup was found.") && page.spoken.contains { $0.hasPrefix("This phone has your messages from now on.") }, "\(page.spoken)")
+    try await page.press("Close")
+    #expect(model.sent.last == .closeHistory)
+    model.state.noArchive = false
+    await page.settle()
+    #expect(!page.spoken.contains("No history backup was found."))
+  }
+
   // MARK: Everything
 
   /// The smallest phone, the largest text and a keyboard; and a phone on its side.
