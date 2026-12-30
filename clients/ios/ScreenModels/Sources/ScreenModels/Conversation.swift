@@ -64,6 +64,9 @@ public enum ConversationContent: Equatable, Sendable {
   case loading(slow: Bool)
   /// Nothing of it is on this phone, and there is no connection.
   case waitsForConnection
+  /// It could not be shown, and nothing of it stands: never empty, never loading. `canTryAgain`: opening it once more may help;
+  /// otherwise only the server's admin can (for v0 one banner says both; a designed state comes later).
+  case failed(canTryAgain: Bool)
   case rows(ConversationRows)
 }
 
@@ -234,6 +237,8 @@ public enum ConversationAction: Equatable, Sendable, Discreet {
   case callBack(id: String)
   /// The oldest rows are near.
   case loadOlder
+  /// Open it once more, after it failed.
+  case tryAgain
   /// Whether the person is at the end, where they see what comes. Told once as the list opens, and at each change. While they are not, no row may
   /// leave at the other end: they may be reading it.
   case atNewest(isThere: Bool)

@@ -45,6 +45,9 @@ import ScreenModels
   /// Where the page goes back to from a conversation.
   @ObservationIgnored private var below = Place.home
   @ObservationIgnored private var returned = 0
+  /// Of the conversation that is open: whether its list stands at the newest, and the newest row that was marked read.
+  @ObservationIgnored private var atNewest = false
+  @ObservationIgnored private var readUpTo: ConversationRow.Key?
 
   public init(engine: any Engine, deviceName: String, days: Days) {
     (self.engine, self.deviceName, self.days) = (engine, deviceName, days)
@@ -127,7 +130,7 @@ import ScreenModels
   public func refresh() async {
     guard let client, let instance else { return }
     let days = days
-    guard let (status, home, dms) = try? await calls.run({ (try client.status(), try client.home(), try client.dms()) }) else { return }
+    guard let (status, home, dms) = try? await calls.run({ (try client.status(), try client.home(), try client.dms(utcOffsetMinutes: days.utcOffsetMinutes)) }) else { return }
     // The one check for every page: a phone taken off the account, or signed out, shows nothing of it any more.
     if status.phase == .revoked || status.phase == .noAccount { return await leaveAccount() }
     var next = Translate.home(home, status: status, instance: instance.host)
@@ -141,7 +144,9 @@ import ScreenModels
       let view = try? await calls.run { try client.conversation(conversationId: id, utcOffsetMinutes: offset) }
       guard conversation === page else { return }
       page.state.content = Translate.content(view ?? nil, instance: instance.host, days: days)
+      page.state.field = Translate.field(view ?? nil, now: page.state.field)
       page.state.connection = Translate.connection(status)
+      await markReadIfNewest(page)
     }
   }
 
@@ -336,12 +341,21 @@ import ScreenModels
       guard let view = view ?? nil else { return }
       let page = Page<ConversationState, InConversation>(ConversationState(
         id: RemoteId(Translate.host(instance.host), view.id), place: Translate.place(view, instance: instance.host), content: Translate.content(view, instance: instance.host, days: days),
-        field: .open(OpenField(place: Translate.fieldPlace(view)))))
+        field: Translate.field(view, now: .open(OpenField(place: Translate.fieldPlace(view))))))
       page.handle = { [weak self, unowned page] in self?.onConversation(page, $0) }
+      (atNewest, readUpTo) = (false, nil)
       conversation = page
       // It is read once its newest message was shown (`atNewest`), not when it opens.
       place = .conversation
     }
+  }
+
+  /// Read once the newest message was shown: when the list stands at its newest, and each time a new one arrives there (SURFACE.md).
+  private func markReadIfNewest(_ page: Page<ConversationState, InConversation>) async {
+    guard atNewest, let client, case .rows(let content) = page.state.content, let newest = content.rows.last(where: { $0.message != nil })?.id, newest != readUpTo else { return }
+    readUpTo = newest
+    let id = page.state.id.id
+    _ = try? await calls.run { try client.markRead(conversationId: id) }
   }
 
   private func onConversation(_ page: Page<ConversationState, InConversation>, _ action: InConversation) {
@@ -353,7 +367,14 @@ import ScreenModels
       conversation = nil
       Task { _ = try? await calls.run { try client.close(conversationId: id) } }
     case .loadOlder: Task { _ = try? await calls.run { try client.loadEarlier(conversationId: id) } }
-    case .atNewest(let isThere): if isThere { Task { _ = try? await calls.run { try client.markRead(conversationId: id) } } }
+    case .atNewest(let isThere):
+      atNewest = isThere
+      Task { await markReadIfNewest(page) }
+    case .tryAgain:
+      Task {
+        _ = try? await calls.run { try client.open(conversationId: id) }
+        await refresh()
+      }
     case .field(let field):
       guard case .open(var open) = page.state.field else { return }
       switch field {

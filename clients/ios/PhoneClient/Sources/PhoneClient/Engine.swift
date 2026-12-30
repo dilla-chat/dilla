@@ -78,7 +78,8 @@ public protocol PhoneClient: AnyObject, Sendable {
   func nextChange(waitMs: UInt64) throws -> UInt64?
   func status() throws -> StatusView
   func home() throws -> HomeView
-  func dms() throws -> DmsView
+  /// Each row's `last.day` is worked out for this offset, from now: read it again when the day turns.
+  func dms(utcOffsetMinutes: Int32) throws -> DmsView
   func open(conversationId: String) throws
   func close(conversationId: String) throws
   func conversation(conversationId: String, utcOffsetMinutes: Int32) throws -> ConversationView?
@@ -166,8 +167,10 @@ public struct LastLine: Equatable, Sendable {
   public var text: String
   public var atMs: Int64
   public var kind: LineKind
-  public init(authorIsMe: Bool, author: String, text: String, atMs: Int64, kind: LineKind = .text) {
-    (self.authorIsMe, self.author, self.text, self.atMs, self.kind) = (authorIsMe, author, text, atMs, kind)
+  /// Which day it was written, against today: the engine's to say, the words the phone's own.
+  public var day: DayHint
+  public init(authorIsMe: Bool, author: String, text: String, atMs: Int64, kind: LineKind = .text, day: DayHint = .today) {
+    (self.authorIsMe, self.author, self.text, self.atMs, self.kind, self.day) = (authorIsMe, author, text, atMs, kind, day)
   }
 }
 
@@ -189,7 +192,26 @@ public struct DmsView: Equatable, Sendable {
   public init(loaded: Bool, rows: [DmRowView]) { (self.loaded, self.rows) = (loaded, rows) }
 }
 
-public enum GroupState: Equatable, Sendable { case ready, joining, notMember, unsupported, failed }
+/// Today (or later, a clock ahead): the time. Yesterday. This week (2 to 6 days): the weekday. Older: the date.
+public enum DayHint: Equatable, Sendable { case today, yesterday, thisWeek, older }
+
+/// The engine's ConversationState (a name the screens have taken): what a page shows besides its rows, the first that holds (SURFACE.md).
+public enum PageState: Equatable, Sendable {
+  case ready
+  /// Loading; rows the store holds may stand, and a send waits for the group.
+  case joining
+  /// The field is closed: this device waits to be let in, or (`rejoin`) let back in. The rows stand.
+  case notAMember(rejoin: Bool)
+  /// A channel this app cannot read: the update.
+  case unsupported
+  /// No rows, never loading. `canRetry`: Try again is `open` once more.
+  case failed(reason: FailReason, code: String, canRetry: Bool)
+}
+public enum FailReason: Equatable, Sendable { case feedRefused, feedInvalid, open }
+/// The older messages: Idle offers them, Loading gets them, Failed got none, NoMore is the beginning.
+public enum Earlier: Equatable, Sendable { case idle, loading, failed, noMore }
+/// A message's text cut at its spoilers, by the engine.
+public enum TextSpan: Equatable, Sendable { case plain(String), spoiler(String) }
 public enum MessageState: Equatable, Sendable { case sent, sending, failed, cannotRead, deleted }
 public enum ReplyState: Equatable, Sendable { case there, deleted, missing }
 
@@ -220,7 +242,10 @@ public struct MessageView: Equatable, Sendable {
   public var own: Bool
   public var fromThisPhone: Bool
   public var atMs: Int64
+  /// As written, spoilers included: for copying.
   public var text: String
+  /// What is drawn: the text cut at its spoilers.
+  public var spans: [TextSpan]
   public var state: MessageState
   public var failure: String?
   public var edited: Bool
@@ -235,11 +260,13 @@ public struct MessageView: Equatable, Sendable {
   /// Somebody this person blocked wrote it.
   public var blocked: Bool
   public init(
-    key: String, id: String?, seq: UInt64? = nil, author: PersonView?, own: Bool, fromThisPhone: Bool = false, atMs: Int64, text: String, state: MessageState = .sent, failure: String? = nil,
+    key: String, id: String?, seq: UInt64? = nil, author: PersonView?, own: Bool, fromThisPhone: Bool = false, atMs: Int64, text: String, spans: [TextSpan]? = nil, state: MessageState = .sent, failure: String? = nil,
     edited: Bool = false, startsGroup: Bool, reply: ReplyView? = nil, reactions: [ReactionView] = [], mentionsMe: Bool = false, hasFiles: Bool = false,
     origin: Origin = .live, removalUnchecked: Bool = false, blocked: Bool = false
   ) {
     (self.key, self.id, self.seq, self.author, self.own, self.fromThisPhone, self.atMs, self.text) = (key, id, seq, author, own, fromThisPhone, atMs, text)
+    // Without spans, the text stands plain (and an empty one has none), as the stand-in has it.
+    self.spans = spans ?? (text.isEmpty ? [] : [.plain(text)])
     (self.state, self.failure, self.edited, self.startsGroup, self.reply, self.reactions, self.mentionsMe, self.hasFiles) = (state, failure, edited, startsGroup, reply, reactions, mentionsMe, hasFiles)
     (self.origin, self.removalUnchecked, self.blocked) = (origin, removalUnchecked, blocked)
   }
@@ -259,12 +286,17 @@ public struct ConversationView: Equatable, Sendable {
   public var serverId: String?
   public var serverName: String?
   public var people: [PersonView]
-  public var group: GroupState
-  public var hasEarlier: Bool
+  public var state: PageState
+  public var earlier: Earlier
+  /// An empty page says that what was sent before this device joined is not shown.
+  public var joinedLater: Bool
   public var rows: [RowView]
   public var newFromKey: String?
-  public init(id: String, isDm: Bool, title: String, serverId: String?, serverName: String?, people: [PersonView], group: GroupState = .ready, hasEarlier: Bool, rows: [RowView], newFromKey: String? = nil) {
+  public init(
+    id: String, isDm: Bool, title: String, serverId: String?, serverName: String?, people: [PersonView], state: PageState = .ready, earlier: Earlier = .noMore,
+    joinedLater: Bool = false, rows: [RowView], newFromKey: String? = nil
+  ) {
     (self.id, self.isDm, self.title, self.serverId, self.serverName, self.people) = (id, isDm, title, serverId, serverName, people)
-    (self.group, self.hasEarlier, self.rows, self.newFromKey) = (group, hasEarlier, rows, newFromKey)
+    (self.state, self.earlier, self.joinedLater, self.rows, self.newFromKey) = (state, earlier, joinedLater, rows, newFromKey)
   }
 }

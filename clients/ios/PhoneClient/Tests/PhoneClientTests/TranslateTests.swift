@@ -14,9 +14,14 @@ import Testing
     .message(MessageView(key: key, id: key, author: mira, own: false, atMs: 0, text: Cast.Messages.thursdayWorks, state: state, startsGroup: startsGroup, reply: reply, origin: origin, removalUnchecked: removalUnchecked))
   }
 
+  func view(_ rows: [RowView] = [], state: PageState = .ready, earlier: Earlier = .noMore, joinedLater: Bool = false) -> ConversationView {
+    ConversationView(id: "3", isDm: false, title: Cast.Channels.general, serverId: "2", serverName: Cast.midgard.name, people: [], state: state, earlier: earlier, joinedLater: joinedLater, rows: rows)
+  }
+
+  func content(_ view: ConversationView) -> ConversationContent { Translate.content(view, instance: Cast.midgard.host, days: days) }
+
   func rows(_ rows: [RowView]) -> [ConversationRow] {
-    let view = ConversationView(id: "3", isDm: false, title: Cast.Channels.general, serverId: "2", serverName: Cast.midgard.name, people: [], hasEarlier: false, rows: rows)
-    guard case .rows(let content) = Translate.content(view, instance: Cast.midgard.host, days: days) else { return [] }
+    guard case .rows(let content) = content(view(rows)) else { return [] }
     return content.rows
   }
 
@@ -58,5 +63,59 @@ import Testing
     #expect(shown.map(\.replyTo) == [
       .to(author: Cast.lin.name, MessageBody.text([.plain(Cast.Messages.raidTonight)]).excerpt()!), .to(author: "", MessageBody.blocked(shown: nil).excerpt()!), .deleted, .missing, nil,
     ])
+  }
+
+  /// A failure has no rows and never waits; Try again only where opening once more may help.
+  @Test func thePageStandsAsTheEngineSays() {
+    let one = [message("a")]
+    #expect(content(view(one, state: .failed(reason: .open, code: "E_TIMEOUT", canRetry: true))) == .failed(canTryAgain: true))
+    #expect(content(view(one, state: .failed(reason: .open, code: "E_FORBIDDEN", canRetry: false))) == .failed(canTryAgain: false))
+    #expect(content(view(one, state: .failed(reason: .feedRefused, code: "", canRetry: false))) == .failed(canTryAgain: false))
+    #expect(content(view(state: .joining)) == .loading(slow: true))
+    #expect(content(view(nil ?? [], state: .ready)) == .rows(ConversationRows([], older: .none, startAt: .newest, joinedLater: false)))
+    for state: PageState in [.joining, .notAMember(rejoin: false), .notAMember(rejoin: true), .unsupported] {
+      guard case .rows(let shown) = content(view(one, state: state)) else { Issue.record("no rows: \(state)"); continue }
+      #expect(shown.rows.map(\.id) == [.message("a")], "the rows stand: \(state)")
+    }
+    let open = FieldState.open(OpenField(place: .channel(Cast.Channels.general)))
+    #expect(Translate.field(view(state: .notAMember(rejoin: true)), now: open) == .closed(.waitsToBeLetIn))
+    #expect(Translate.field(view(state: .unsupported), now: open) == .closed(.waitsForUpdate))
+    #expect(Translate.field(view(state: .ready), now: open) == open)
+    #expect(Translate.field(view(state: .ready), now: .closed(.waitsToBeLetIn)) == open, "let in: the field opens")
+  }
+
+  @Test func theOlderMessagesAndAnEmptyPageAreTheEngines() {
+    let older: [Earlier: ConversationRows.Older] = [.idle: .offered, .loading: .loading, .failed: .failed, .noMore: .none]
+    for (earlier, shown) in older {
+      guard case .rows(let page) = content(view([message("a")], earlier: earlier)) else { Issue.record("no rows"); continue }
+      #expect(page.older == shown, "\(earlier)")
+    }
+    for joinedLater in [false, true] {
+      guard case .rows(let page) = content(view(joinedLater: joinedLater)) else { Issue.record("no rows"); continue }
+      #expect(page.joinedLater == joinedLater)
+    }
+  }
+
+  /// What is hidden is the engine's cut, not the phone's own reading of "||".
+  @Test func aMessageIsDrawnFromTheEnginesSpans() {
+    let text = "a ||b|| c \\|| d"
+    let cut = MessageView(key: "k", id: "k", author: mira, own: false, atMs: 0, text: text, spans: [.plain("a "), .spoiler("b"), .plain(" c \\|| d")], startsGroup: true)
+    #expect(Translate.body(cut) == .text([.plain("a "), .spoiler("b"), .plain(" c \\|| d")]))
+    let plain = MessageView(key: "k", id: "k", author: mira, own: false, atMs: 0, text: "a ||b\nc|| d", spans: [.plain("a ||b\nc|| d")], startsGroup: true)
+    #expect(Translate.body(plain) == .text([.plain("a ||b\nc|| d")]), "across lines nothing is hidden")
+  }
+
+  /// Which day a DM's last line was written is the engine's; the words are the phone's.
+  @Test func aDMsTimeFollowsTheEnginesDay() throws {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = try #require(TimeZone(identifier: "UTC"))
+    calendar.locale = Locale(identifier: "en_US_POSIX")
+    let monday = Date(timeIntervalSince1970: 1_798_416_000) // Monday 28 December 2026, 00:00 UTC
+    let at = Int64(monday.timeIntervalSince1970 * 1000) + 10 * 3_600_000 + 42 * 60_000
+    let days = Days(today: "Today", yesterday: "Yesterday", calendar: calendar, now: { monday })
+    #expect(days.when(at, .yesterday) == "Yesterday")
+    #expect(days.when(at, .thisWeek) == "Mon")
+    #expect(days.when(at, .older) == "Dec 28")
+    #expect(days.when(at, .today) == days.time(at))
   }
 }

@@ -193,7 +193,7 @@ public final class StandIn: Engine, @unchecked Sendable {
       }
     }
 
-    public func dms() throws -> DmsView {
+    public func dms(utcOffsetMinutes: Int32) throws -> DmsView {
       try live("dms") {
         let last = world.said[StandIn.dm]?.last.map { LastLine(authorIsMe: $0.who == StandIn.me, author: $0.who.name, text: $0.text, atMs: $0.atMs) }
         return DmsView(loaded: true, rows: [DmRowView(id: StandIn.dm, title: StandIn.mira.name, people: [StandIn.mira], last: last, badge: Badge(unread: world.unread[StandIn.dm] ?? 0))])
@@ -225,7 +225,7 @@ public final class StandIn: Engine, @unchecked Sendable {
         }
         let title = isDm ? StandIn.mira.name : conversationId == StandIn.general ? Cast.Channels.general : Cast.Channels.loot
         return ConversationView(
-          id: conversationId, isDm: isDm, title: title, serverId: isDm ? nil : StandIn.serverId, serverName: isDm ? nil : Cast.midgard.name, people: isDm ? [StandIn.mira] : [], hasEarlier: false,
+          id: conversationId, isDm: isDm, title: title, serverId: isDm ? nil : StandIn.serverId, serverName: isDm ? nil : Cast.midgard.name, people: isDm ? [StandIn.mira] : [], earlier: .noMore,
           rows: rows, newFromKey: newFrom[conversationId])
       }
     }

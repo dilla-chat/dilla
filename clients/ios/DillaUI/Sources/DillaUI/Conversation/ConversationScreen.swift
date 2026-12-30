@@ -121,6 +121,12 @@ private struct Messages: View {
     case .loading(slow: true): CentredPage { EmptyNote(isWaiting: true, title: Words.s41CheckingWithTheServer(), text: Words.s41ThisIsTakingLongerThan()) }.onAppear { hasWaited = true }
     case .waitsForConnection:
       CentredPage { EmptyNote(title: Words.shellLogWaiting(), text: isOpen ? Words.d1MessagesShowAsSoonAs() : Words.d1MessagesShowOnceChecked()) }.onAppear { hasWaited = true }
+    case .failed(let canTryAgain):
+      VStack(spacing: 0) {
+        BannerView(kind: .error, text: Words.shellBannerUnreachable(), button: canTryAgain ? (Words.j1TryAgain(), { send(.tryAgain) }) : nil)
+          .padding(.top, Sizes.bannerMarginTop).padding(.horizontal, Sizes.marginBanner)
+        Spacer(minLength: 0)
+      }.onAppear { hasWaited = true }
     case .rows:
       CentredPage { EmptyNote(title: Words.shellLogEmptyMade(), text: Words.d1MessagesSentBeforeThisDevice()) }
     }

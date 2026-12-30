@@ -25,8 +25,16 @@ public struct Days: Sendable {
     return date.formatted(Date.FormatStyle(calendar: calendar, timeZone: calendar.timeZone).weekday(.wide).day().month(.wide))
   }
 
-  /// A DM's time: today the time, else its day.
-  public func when(_ ms: Int64) -> String { calendar.isDate(Self.date(ms), inSameDayAs: now()) ? time(ms) : day(ms) }
+  /// A DM's time, by the engine's day: today the time, yesterday the word, this week the weekday ("Mon"), else the date.
+  public func when(_ ms: Int64, _ day: DayHint) -> String {
+    let style = Date.FormatStyle(locale: calendar.locale ?? .current, calendar: calendar, timeZone: calendar.timeZone)
+    return switch day {
+    case .today: time(ms)
+    case .yesterday: yesterday
+    case .thisWeek: Self.date(ms).formatted(style.weekday(.abbreviated))
+    case .older: Self.date(ms).formatted(style.day().month(.abbreviated))
+    }
+  }
 }
 
 /// The engine's records as the screens' states. Nothing here is decided again: the order, the groups and the day lines are the engine's.
@@ -90,7 +98,7 @@ public enum Translate {
         // A blocked line names nobody.
         excerpt(line).map { line.authorIsMe ? .fromYou($0) : dm.isGroup && line.kind != .blocked ? .fromMember(name: line.author, $0) : .fromThem($0) }
       } ?? .noMessages
-      return DmRow(id: RemoteId(host(instance), dm.id), people: dm.people.map { person($0, on: instance) }, title: dm.title, preview: preview, time: dm.last.map { days.when($0.atMs) } ?? "", mark: mark(dm.badge))
+      return DmRow(id: RemoteId(host(instance), dm.id), people: dm.people.map { person($0, on: instance) }, title: dm.title, preview: preview, time: dm.last.map { days.when($0.atMs, $0.day) } ?? "", mark: mark(dm.badge))
     }
     return DmsState(rows: .ready(rows), online: 0, connection: connection(status))
   }
@@ -100,18 +108,7 @@ public enum Translate {
     case .deleted: message.removalUnchecked ? .removedUnchecked : .deleted
     case .cannotRead: .unreadable
     case .sent where message.blocked: .blocked(shown: nil)
-    case .sent, .sending, .failed: .text(spans(message.text))
-    }
-  }
-
-  /// The text as written, with what stands between two `||` hidden until it is touched, as the desktop draws it.
-  public static func spans(_ text: String) -> [Span] {
-    let parts = text.components(separatedBy: "||")
-    // An odd `||` at the end hides nothing: it is written as it is.
-    return parts.enumerated().compactMap { at, part -> Span? in
-      if at % 2 == 1, at < parts.count - 1 { return .spoiler(part) }
-      let written = at % 2 == 1 ? "||" + part : part
-      return written.isEmpty ? nil : .plain(written)
+    case .sent, .sending, .failed: .text(message.spans.map { switch $0 { case .plain(let text): .plain(text); case .spoiler(let text): .spoiler(text) } })
     }
   }
 
@@ -158,8 +155,14 @@ public enum Translate {
 
   public static func fieldPlace(_ view: ConversationView) -> FieldPlace { view.isDm ? .dm(view.title) : .channel(view.title) }
 
+  /// What the page shows, as the engine's state says: a failure has no rows and never waits; joining waits only while nothing stands.
   public static func content(_ view: ConversationView?, instance: String, days: Days) -> ConversationContent {
-    guard let view, view.group == .ready else { return .loading(slow: view?.group == .joining) }
+    guard let view else { return .loading(slow: false) }
+    switch view.state {
+    case .failed(let reason, _, let canRetry): return .failed(canTryAgain: reason == .open && canRetry)
+    case .joining where view.rows.isEmpty: return .loading(slow: true)
+    case .ready, .joining, .notAMember, .unsupported: break
+    }
     var rows: [ConversationRow] = []
     var sharer: Origin = .live
     for row in view.rows {
@@ -174,6 +177,24 @@ public enum Translate {
       case .historyGap(let key, let unchecked): rows.append(.gap(id: key, why: unchecked ? .unchecked : .notShared))
       }
     }
-    return .rows(ConversationRows(rows, older: view.hasEarlier ? .offered : .none, startAt: view.newFromKey == nil ? .newest : .new, joinedLater: false))
+    let older: ConversationRows.Older = switch view.earlier {
+    case .idle: .offered
+    case .loading: .loading
+    case .failed: .failed
+    case .noMore: .none
+    }
+    return .rows(ConversationRows(rows, older: older, startAt: view.newFromKey == nil ? .newest : .new, joinedLater: view.joinedLater))
+  }
+
+  /// The field: closed while this device waits to be let in, or for the update; else the one that is open, or a new one.
+  public static func field(_ view: ConversationView?, now: FieldState) -> FieldState {
+    switch view?.state {
+    case .notAMember: return .closed(.waitsToBeLetIn)
+    case .unsupported: return .closed(.waitsForUpdate)
+    case nil: return now
+    case .ready, .joining, .failed:
+      guard let view, case .closed = now else { return now }
+      return .open(OpenField(place: fieldPlace(view)))
+    }
   }
 }
