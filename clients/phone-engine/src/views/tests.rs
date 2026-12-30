@@ -536,3 +536,35 @@ fn spoilers_are_hidden_where_a_message_is_told_in_short() {
         "it was spoiler all along"
     );
 }
+
+#[test]
+fn a_quote_of_a_blocked_person_says_only_that() {
+    let mut answer = item(2, ADA, NOON + 1, "I agree with bo");
+    answer.reply = Some(ReplyRef {
+        msg_id: MessageId([1; 16]),
+        state: 0,
+        sender_user: Some(BO),
+        excerpt: "loud words".into(),
+        seq: Some(1),
+    });
+    let mut s = world(vec![item(1, BO, NOON, "loud words"), answer]);
+    let quote = |s: &AppState| {
+        messages(&conversation(s, GENERAL, 0).unwrap())[1]
+            .reply
+            .clone()
+            .unwrap()
+    };
+    assert_eq!(
+        (quote(&s).excerpt.as_str(), quote(&s).blocked),
+        ("loud words", false)
+    );
+    s.blocked.insert(BO);
+    let blocked = quote(&s);
+    assert_eq!((blocked.excerpt.as_str(), blocked.blocked), ("", true));
+    // Ada's own words stay: only the quote is hidden.
+    let view = conversation(&s, GENERAL, 0).unwrap();
+    assert_eq!(
+        (messages(&view)[1].text.as_str(), messages(&view)[1].blocked),
+        ("I agree with bo", false)
+    );
+}
