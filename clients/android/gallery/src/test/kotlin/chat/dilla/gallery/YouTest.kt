@@ -73,7 +73,7 @@ class YouTest : OnPhone(you) {
             // The device reads as a row, and Remove is a button of its own after it.
             val all = stops()
             val row = all.indexOfFirst { it.speech().joinToString(" · ") == "Ada’s MacBook · active now" }
-            assertTrue("${speech()}", row >= 0 && all[row + 1].speech() == listOf("Remove"))
+            assertTrue("${speech()}", row >= 0 && all[row + 1].speech() == listOf("Remove · Ada’s MacBook"))
             all[row + 1].press()
             assertEquals(listOf<Any>(DevicesAction.Remove(macBook.id)), asked)
         }
@@ -112,7 +112,7 @@ class YouTest : OnPhone(you) {
             assertTrue("${speech()}", says("Any change here first asks you to confirm it is you."))
             val all = stops()
             val row = all.indexOfFirst { it.speech().joinToString(" · ") == "Authenticator app" }
-            assertTrue("${speech()}", row >= 0 && all[row + 1].speech() == listOf("Remove"))
+            assertTrue("${speech()}", row >= 0 && all[row + 1].speech() == listOf("Remove · Authenticator app"))
             all[row + 1].press()
             assertEquals(listOf<Any>(SignInAction.Remove(app.id)), asked)
         }

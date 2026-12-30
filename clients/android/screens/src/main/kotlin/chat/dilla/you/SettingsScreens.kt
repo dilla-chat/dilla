@@ -155,10 +155,14 @@ fun AboutScreen(state: AboutState, send: (AboutAction) -> Unit) = Page(Words.mYo
 // M-4.1
 
 @Composable
-fun StorageScreen(state: StorageState, send: (StorageAction) -> Unit) = SheetOver(if (!state.askOld) null else ({
-    // They may not come back: so it asks first, and the dangerous answer is the main one only here, after the question.
-    Question(Words.mStorageMessagesOlderThan30Days(), Words.mStorageTheyMayNotComeBack(), SheetAction(Words.mStorageFree(), danger = true) { send(StorageAction.FreeOldForGood) }) { send(StorageAction.CloseSheet) }
-})) {
+fun StorageScreen(state: StorageState, send: (StorageAction) -> Unit) = SheetOver(state.ask?.let { ask -> {
+    // Both ask: nothing tells the phone which files the host still keeps, and old messages come back only from a history backup.
+    val (title, text) = when (ask) {
+        StorageAsk.Pictures -> Words.mStoragePicturesAndFiles() to Words.mSettingsFilesMayNotComeBack()
+        StorageAsk.OldMessages -> Words.mStorageMessagesOlderThan30Days() to oldMessagesLine(state.backupOn)
+    }
+    Question(title, text, SheetAction(Words.mStorageFree(), danger = true) { send(StorageAction.FreeForGood(ask)) }) { send(StorageAction.CloseSheet) }
+} }) {
     Page(Words.mYouStorage(), { send(StorageAction.Back) }) {
         Column(Modifier.padding(Sizes.marginRow).semantics(mergeDescendants = true) {}) {
             DillaText(state.total, Type.large, color = Colors.text)
@@ -167,13 +171,17 @@ fun StorageScreen(state: StorageState, send: (StorageAction) -> Unit) = SheetOve
         GroupLabel(Words.mStorageByInstance())
         for (used in state.instances) ValueRow(used.name, used.size)
         GroupLabel(Words.mStorageCanBeFreed())
-        FreeRow(Words.mStoragePicturesAndFiles(), Words.mStorageTheyAreFetchedAgainWhen(), state.pictures, danger = false) { send(StorageAction.FreePictures) }
-        FreeRow(Words.mStorageMessagesOlderThan30Days(), Words.mStorageTheyMayNotComeBack(), state.oldMessages, danger = true) { send(StorageAction.FreeOld) }
+        FreeRow(Words.mStoragePicturesAndFiles(), Words.mSettingsFilesMayNotComeBack(), state.pictures, danger = false) { send(StorageAction.Free(StorageAsk.Pictures)) }
+        FreeRow(Words.mStorageMessagesOlderThan30Days(), oldMessagesLine(state.backupOn), state.oldMessages, danger = !state.backupOn) { send(StorageAction.Free(StorageAsk.OldMessages)) }
         GroupLabel(Words.mStorageOnTheInstance())
         val backup = state.backup
         SettingsRow(Words.syncArchive(), { send(StorageAction.Backup) }, hint = backup?.let { Words.syncArchiveUsage(it.used, it.of) })
     }
 }
+
+/** Whether old messages come back follows whether the history backup is on. */
+@Composable
+private fun oldMessagesLine(backupOn: Boolean) = if (backupOn) Words.mSettingsBackupHoldsThem() else Words.mSettingsNoBackupHoldsThem()
 
 /** What can be freed: what it is, what follows, its size, and Free, in red where it may not come back. */
 @Composable
@@ -214,12 +222,6 @@ fun NotificationSettingsScreen(state: NotificationSettingsState, send: (Notifica
     }
     GroupLabel(Words.i2OnThisIphone())
     SettingsRow(Words.i2SoundsBadgesAndBanners(), { send(NotificationSettingsAction.SystemSettings) }, hint = Words.i2SystemSettings())
-    // Only where the system asks for it: Android lets a call show over the lock screen only once the person allows it.
-    val lockScreen = state.lockScreenCalls
-    if (lockScreen != null) SettingsRow(
-        Words.androidShowCallsOnTheLock(), { send(NotificationSettingsAction.LockScreenSettings) }, hint = if (lockScreen == LockScreenCalls.Allowed) Words.voiceRoomOn() else Words.voiceRoomOff(),
-        second = Words.androidAndroidLetsDillaShowA(),
-    )
     for (group in state.servers) {
         GroupLabel("${isolated(group.server)} · ${Words.notifyServerHint()}")
         Segments(group.choice) { send(NotificationSettingsAction.Server(group.id, it)) }

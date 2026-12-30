@@ -743,8 +743,11 @@
     <string name="m_privacy_preview_links_i_write">Preview links I write</string>
     <string name="m_profile_change_picture">Change picture</string>
     <string name="m_safety_numbers_compare_a_number_with_the">Compare a number with the person, face to face or in another way you trust.</string>
+    <string name="m_settings_backup_holds_them">Your history backup still holds them.</string>
     <string name="m_settings_connected_ms">connected · %1$,d ms</string>
+    <string name="m_settings_files_may_not_come_back">Files your server still keeps come back when you open them. Older ones may not.</string>
     <string name="m_settings_n_of_total_left">%1$,d of %2$,d left</string>
+    <string name="m_settings_no_backup_holds_them">They will not come back: no history backup holds them.</string>
     <string name="m_sign_in_any_change_here_first_asks">Any change here first asks you to confirm it is you.</string>
     <string name="m_sign_in_change">Change</string>
     <string name="m_storage_by_instance">By instance</string>

@@ -65,9 +65,9 @@ By the names in `dilla-client` on main.
 - `PrivacyState(blocked, previews)`; `PrivacyAction`: `unblock(id)`, `previews(on)`.
 - `SafetyNumbersState(people: [PersonTrust(person, trust)])`; `compare(id)`.
 - `AboutState(version, instance, connected, contact?)`; `licences`, `contactHost`, `diagnostics`.
-- `StorageState(total, instances: [Used(name, size)], pictures, oldMessages, backup?, askOld)`; `freePictures`, `freeOld` (asks), `freeOldForGood`, `closeSheet`, `backup`.
+- `StorageState(total, instances: [Used(name, size)], pictures, oldMessages, backup?, backupOn, ask?)`, `StorageAsk`: `pictures`, `oldMessages`; `free(what)` (asks), `freeForGood(what)`, `closeSheet`, `backup`.
 - `DiagnosticsState(connected, delay?, node?, inVoice, errors: [LastError(code, time)])`; `copy`.
-- `NotificationSettingsState(doNotDisturb, blockedBySystem, servers: [NotifyGroup(id, server, choice, everyone)], direct, lockScreenCalls?)`, `LockScreenCalls`: `allowed`, `off` (Android only); `turnOffDoNotDisturb`, `systemSettings`, `lockScreenSettings`, `server(id, choice)`, `everyone(id, on)`, `direct(choice)`.
+- `NotificationSettingsState(doNotDisturb, blockedBySystem, servers: [NotifyGroup(id, server, choice, everyone)], direct)`; `turnOffDoNotDisturb`, `systemSettings`, `server(id, choice)`, `everyone(id, on)`, `direct(choice)`.
 
 ### What it looks like
 - **Voice & audio:** In a call: Noise suppression, Call sounds ("A sound when someone joins or leaves."), Ring for calls, each a switch that says On or Off; the note that the phone picks the microphone.
@@ -75,17 +75,18 @@ By the names in `dilla-client` on main.
 - **Privacy:** Blocked people, each a row (face, name, @handle) with Unblock after it; the note (Android's words: without the iPhone's sentence about "New message"); Links: **Preview links I write, off until the person turns it on**, with what turning it on does ("… the site sees your IP address …").
 - **Safety numbers:** the note; each person with how it stands ("Safety number changed" in the colour of a warning, "Verified", "Not compared yet", "First seen here — not verified") and Compare after it, **but for the verified**.
 - **About:** Version; Licences; the instance, "connected" or "Not connected"; Contact the host with the address, or "The host has given no contact."; Diagnostics. The iPhone's "Updates come through the App Store." has no Android line yet (on the design list).
-- **Storage:** the total and "used by Dilla on this phone"; by instance; can be freed: Pictures and files ("They are fetched again when you open them.") with Free, which frees at once; **Messages older than 30 days ("They may not come back: only your own backup holds them.") with Free in red, which asks first**: a question with Free (red) and Cancel. On the instance: History backup.
-- **Diagnostics:** State ("connected · 24 ms", "Not connected"), Node, Voice ("idle", "In a call"), the last errors by code and time, and "Copy for the host". **Nobody is named**: no handle, no server, no device, no instance.
-- **Notifications:** do not disturb on: the banner "Do not disturb is on · Nothing notifies and no call rings, on any of your devices." with Turn off. Blocked by the system: its banner with Settings, and "Dilla works without them: …". On this phone: Sounds, badges and banners (System settings). **Android: "Show calls on the lock screen" with its On or Off and what it means, only where the system asks for it** (`lockScreenCalls` not null). Each server: "Midgard Crew · Notify me for" All, Mentions, Nothing side by side (a list at the largest text), and @everyone and @here; Direct messages likewise. The iPhone's line about mentions that may not reach a closed iPhone is the iPhone's only.
+- **Storage:** the total and "used by Dilla on this phone"; by instance; can be freed, **each with Free, and each asks first** (a question with Free in red and Cancel): Pictures and files, with true words, "Files your server still keeps come back when you open them. Older ones may not." (no promise that they are fetched again: nothing on main tells the phone which files the host still keeps); Messages older than 30 days, whose line follows the history backup: "Your history backup still holds them." when it is on, "They will not come back: no history backup holds them." (Free in red) when it is off. On the instance: History backup.
+- **Diagnostics:** State ("connected · 24 ms", "Not connected"), Node, Voice ("idle", "In a call"), the last errors by code and time, and "Copy for the host". **Nobody is named**: no handle, no server, no device, no instance. **"Copy for the host" copies exactly what is shown**, and no instance, device or account identifier besides.
+- **Notifications:** do not disturb on: the banner "Do not disturb is on · Nothing notifies and no call rings, on any of your devices." with Turn off. Blocked by the system: its banner with Settings, and "Dilla works without them: …". On this phone: Sounds, badges and banners (System settings). **Nothing about calls over the lock screen before M4**: Android's "Show calls on the lock screen" row comes with calls. Each server: "Midgard Crew · Notify me for" All, Mentions, Nothing side by side (a list at the largest text), and @everyone and @here; Direct messages likewise. The iPhone's line about mentions that may not reach a closed iPhone is the iPhone's only.
 - **At the largest text** what a row holds goes under its name, at its start (`410-2.1`).
 
 ### What a reader has
 - A switch says On or Off, seen and spoken; the chosen segment is selected.
+- **A row's button is named with its row**: "Unblock · Tor", "Remove · Ada’s MacBook", "Rename · Ada’s phone", "Compare · Mira", "Free · Pictures and files", never a row of "Remove".
 
 ### Rules
-- No switch is on that the person did not turn on, beyond what the instance and the boards set: previews off, the lock-screen row only where asked.
-- Freeing what may not come back asks first.
+- No switch is on that the person did not turn on, beyond what the instance and the boards set: previews off.
+- Freeing anything asks first.
 
 ### What the engine gives today, and what is open
 | The page shows | The engine has it | Until then |

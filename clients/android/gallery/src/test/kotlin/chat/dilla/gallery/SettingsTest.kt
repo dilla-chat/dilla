@@ -8,12 +8,12 @@ import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.test.hasText
 import chat.dilla.model.NotifyChoice
 import chat.dilla.you.DiagnosticsScreen
-import chat.dilla.you.LockScreenCalls
 import chat.dilla.you.NotificationSettingsAction
 import chat.dilla.you.NotificationSettingsScreen
 import chat.dilla.you.PrivacyAction
 import chat.dilla.you.PrivacyScreen
 import chat.dilla.you.StorageAction
+import chat.dilla.you.StorageAsk
 import chat.dilla.you.StorageScreen
 import chat.dilla.you.AboutScreen
 import chat.dilla.you.SafetyNumbersAction
@@ -58,15 +58,8 @@ class SettingsTest : OnPhone(you) {
         assertTrue(all, names.none { it in all })
     }
 
-    /** The row about calls over the lock screen is there only where the system asks for it. */
-    @Test fun theLockScreenRowIsThereOnlyWhenAsked() {
-        show({ NotificationSettingsScreen(notifications) {} }) { assertTrue("${speech()}", !says("Show calls on the lock screen")) }
-        show({ NotificationSettingsScreen(notifications.copy(lockScreenCalls = LockScreenCalls.Off)) { asked += it } }) {
-            assertTrue("${speech()}", speech().any { it.startsWith("Show calls on the lock screen · Android lets Dilla show a ringing call over the lock screen only if you allow it.") && it.endsWith(" · Off") })
-            stops().first { it.speech().joinToString(" · ").startsWith("Show calls on the lock screen") }.press()
-            assertEquals(listOf<Any>(NotificationSettingsAction.LockScreenSettings), asked)
-        }
-    }
+    /** Nothing about calls over the lock screen before M4: the row stays away. */
+    @Test fun theLockScreenRowWaitsForCalls() = open("I-2.1") { assertTrue("${speech()}", !says("lock screen")) }
 
     /** Do not disturb and a refusal of the system say what still works, with the way out; the choices are the person's. */
     @Test fun notificationsSayWhatWorks() {
@@ -85,30 +78,48 @@ class SettingsTest : OnPhone(you) {
     /** Link previews stay off until the person turns them on: the page says what turning them on does. */
     @Test fun previewsStayOffUntilChosen() = show({ PrivacyScreen(privacy) { asked += it } }) {
         assertTrue("${speech()}", says("Preview links I write") && says("Off") && says("Blocked people can’t ring you"))
-        assertTrue("${speech()}", says("Tor · @tor") && speech().count { it == "Unblock" } == 2)
+        assertTrue("${speech()}", says("Tor · @tor") && speech().containsAll(listOf("Unblock · Tor", "Unblock · vex_44")))
         stops().first { it.speech().firstOrNull() == "Preview links I write" }.press()
         assertEquals(listOf<Any>(PrivacyAction.Previews(true)), asked)
     }
 
-    /** Old messages may not come back: freeing them asks first. Pictures are fetched again, and go at once. */
-    @Test fun freeingOldMessagesAsksFirst() {
+    /** Freeing asks first, both: files the server still keeps come back when opened, older ones may not; old messages only from one's own backup. */
+    @Test fun freeingAsksFirst() {
         show({ StorageScreen(storage) { asked += it } }) {
-            assertTrue("${speech()}", says("412 MB · used by Dilla on this phone") && says("chat.midgard.example · 380 MB"))
-            stops().filter { it.speech().firstOrNull() == "Free" }.forEach { it.press() }
-            assertEquals(listOf<Any>(StorageAction.FreePictures, StorageAction.FreeOld), asked)
+            assertTrue("${speech()}", says("412 MB · used by Dilla on this phone") && says("chat.midgard.example · 380 MB") && !says("fetched again"))
+            stop("Free · Pictures and files").press()
+            stop("Free · Messages older than 30 days").press()
+            assertEquals(listOf<Any>(StorageAction.Free(StorageAsk.Pictures), StorageAction.Free(StorageAsk.OldMessages)), asked)
         }
         asked.clear()
-        show({ StorageScreen(storage.copy(askOld = true)) { asked += it } }) {
-            assertTrue("${speech()}", says("They may not come back: only your own backup holds them."))
+        show({ StorageScreen(storage.copy(ask = StorageAsk.Pictures)) { asked += it } }) {
+            assertTrue("${speech()}", says("Files your server still keeps come back when you open them. Older ones may not."))
             button("Free").fetchSemanticsNode().press()
-            assertEquals(listOf<Any>(StorageAction.FreeOldForGood), asked)
+            assertEquals(listOf<Any>(StorageAction.FreeForGood(StorageAsk.Pictures)), asked)
         }
+        asked.clear()
+        show({ StorageScreen(storage.copy(ask = StorageAsk.OldMessages)) { asked += it } }) {
+            assertTrue("${speech()}", says("Your history backup still holds them."))
+            button("Free").fetchSemanticsNode().press()
+            assertEquals(listOf<Any>(StorageAction.FreeForGood(StorageAsk.OldMessages)), asked)
+        }
+    }
+
+    /** Whether old messages come back follows whether the history backup is on. */
+    @Test fun oldMessagesFollowTheBackup() {
+        show({ StorageScreen(storage) {} }) { assertTrue("${speech()}", says("Your history backup still holds them.")) }
+        show({ StorageScreen(storage.copy(backupOn = false)) {} }) { assertTrue("${speech()}", says("They will not come back: no history backup holds them.") && !says("still holds")) }
+    }
+
+    /** Each button says what it is for: its row's name. */
+    @Test fun aButtonIsNamedWithItsRow() = open("M-1.3") {
+        assertTrue("${speech()}", speech().containsAll(listOf("Rename · Ada’s phone", "Remove · Ada’s MacBook", "Remove · Old laptop")))
     }
 
     @Test fun safetyNumbersSayEachState() = show({ SafetyNumbersScreen(safetyNumbers) { asked += it } }) {
         for (row in listOf("Mira · Safety number changed", "Björn · Verified", "Sam · Not compared yet", "Kari · First seen here — not verified")) assertTrue("$row in ${speech()}", says(row))
-        assertEquals("all but the verified one", 4, speech().count { it == "Compare" })
-        stops().first { it.speech().firstOrNull() == "Compare" }.press()
+        assertEquals("all but the verified one", listOf("Compare · Mira", "Compare · Sam", "Compare · Lin", "Compare · Kari"), speech().filter { it.startsWith("Compare · ") && it.count { c -> c == '·' } == 1 && !it.endsWith(".") })
+        stop("Compare · Mira").press()
         assertEquals(listOf<Any>(SafetyNumbersAction.Compare(idOf(Cast.mira.id))), asked)
     }
 

@@ -2051,11 +2051,20 @@ public enum Words {
   /// Compare a number with the person, face to face or in another way you trust.
   public static func mSafetyNumbersCompareANumberWithThe() -> String { Self.text("m_safety_numbers.compare_a_number_with_the") }
 
+  /// Your history backup still holds them.
+  public static func mSettingsBackupHoldsThem() -> String { Self.text("m_settings.backup_holds_them") }
+
   /// connected · {n} ms
   public static func mSettingsConnectedMs(n: Int) -> String { Self.text("m_settings.connected_ms", n) }
 
+  /// Files your server still keeps come back when you open them. Older ones may not.
+  public static func mSettingsFilesMayNotComeBack() -> String { Self.text("m_settings.files_may_not_come_back") }
+
   /// {n} of {total} left
   public static func mSettingsNOfTotalLeft(n: Int, total: Int) -> String { Self.text("m_settings.n_of_total_left", n, total) }
+
+  /// They will not come back: no history backup holds them.
+  public static func mSettingsNoBackupHoldsThem() -> String { Self.text("m_settings.no_backup_holds_them") }
 
   /// Any change here first asks you to confirm it is you.
   public static func mSignInAnyChangeHereFirstAsks() -> String { Self.text("m_sign_in.any_change_here_first_asks") }

@@ -136,15 +136,15 @@ internal val safetyNumbers = SafetyNumbersState(listOf(
     PersonTrust(Cast.lin.person(), Trust.NotCompared), PersonTrust(Cast.kari.person(), Trust.FirstSeen),
 ))
 internal val about = AboutState(Cast.Technical.version, Cast.Hosts.midgard, connected = true, contact = null)
-internal val storage = StorageState(Cast.Sizes.used, listOf(Used(Cast.Hosts.midgard, Cast.Sizes.midgardUsed), Used(Cast.Hosts.bridgeWatch, Cast.Sizes.bridgeWatchUsed)), Cast.Sizes.pictures, Cast.Sizes.oldMessages, BackupUse(Cast.Sizes.backupUsed, Cast.Sizes.backupOf))
+internal val storage = StorageState(Cast.Sizes.used, listOf(Used(Cast.Hosts.midgard, Cast.Sizes.midgardUsed), Used(Cast.Hosts.bridgeWatch, Cast.Sizes.bridgeWatchUsed)), Cast.Sizes.pictures, Cast.Sizes.oldMessages, BackupUse(Cast.Sizes.backupUsed, Cast.Sizes.backupOf), backupOn = true)
 private fun afterOn(state: StorageState, action: StorageAction): StorageState = when (action) {
-    StorageAction.FreeOld -> state.copy(askOld = true)
-    StorageAction.CloseSheet, StorageAction.FreeOldForGood -> state.copy(askOld = false)
+    is StorageAction.Free -> state.copy(ask = action.what)
+    StorageAction.CloseSheet, is StorageAction.FreeForGood -> state.copy(ask = null)
     else -> state
 }
 internal val diagnostics = DiagnosticsState(connected = true, delay = DELAY, node = Cast.Technical.node, inVoice = false, listOf(LastError(Cast.Technical.error, "today 19:58"), LastError(Cast.Technical.otherError, "today 20:12")))
 private const val DELAY = 24
-internal val notifications = NotificationSettingsState(doNotDisturb = true, blockedBySystem = false, listOf(NotifyGroup(Cast.midgard.at, Cast.midgard.name, NotifyChoice.Mentions, everyone = true)), NotifyChoice.All, lockScreenCalls = null)
+internal val notifications = NotificationSettingsState(doNotDisturb = true, blockedBySystem = false, listOf(NotifyGroup(Cast.midgard.at, Cast.midgard.name, NotifyChoice.Mentions, everyone = true)), NotifyChoice.All)
 private fun afterOn(state: NotificationSettingsState, action: NotificationSettingsAction): NotificationSettingsState = when (action) {
     NotificationSettingsAction.TurnOffDoNotDisturb -> state.copy(doNotDisturb = false)
     is NotificationSettingsAction.Server -> state.copy(servers = state.servers.map { if (it.id == action.id) it.copy(choice = action.choice) else it })

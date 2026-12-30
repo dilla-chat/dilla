@@ -103,7 +103,8 @@ internal fun ButtonRow(
             if (value != null) DillaText(value, Type.`interface`, color = Dilla.colors.textQuiet)
         }
     }
-    val press: @Composable () -> Unit = { if (button != null) WordButton(button, onButton, color = if (buttonDanger) Colors.danger else Dilla.colors.accentSign) }
+    // Named with its row ("Remove · Ada’s MacBook"), not a row of "Remove".
+    val press: @Composable () -> Unit = { if (button != null) WordButton(button, onButton, color = if (buttonDanger) Colors.danger else Dilla.colors.accentSign, name = "$button · ${isolated(title)}") }
     if (large) Column(Modifier.fillMaxWidth().lineBelow(Dilla.colors.hairline).padding(horizontal = Sizes.marginRow, vertical = Sizes.rowGap)) {
         Row(horizontalArrangement = Arrangement.spacedBy(Sizes.rowGap), verticalAlignment = Alignment.CenterVertically) { lead?.invoke(); texts(Modifier.weight(1f)) }
         press()

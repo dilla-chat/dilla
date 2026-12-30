@@ -7877,6 +7877,17 @@
         }
       }
     },
+    "m_settings.backup_holds_them": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your history backup still holds them."
+          }
+        }
+      }
+    },
     "m_settings.connected_ms": {
       "extractionState": "manual",
       "localizations": {
@@ -7888,6 +7899,17 @@
         }
       }
     },
+    "m_settings.files_may_not_come_back": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Files your server still keeps come back when you open them. Older ones may not."
+          }
+        }
+      }
+    },
     "m_settings.n_of_total_left": {
       "extractionState": "manual",
       "localizations": {
@@ -7895,6 +7917,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "%1$lld of %2$lld left"
+          }
+        }
+      }
+    },
+    "m_settings.no_backup_holds_them": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "They will not come back: no history backup holds them."
           }
         }
       }

@@ -3448,15 +3448,30 @@ object Words {
     fun mSafetyNumbersCompareANumberWithThe(): String =
         stringResource(R.string.m_safety_numbers_compare_a_number_with_the)
 
+    /** Your history backup still holds them. */
+    @Composable
+    fun mSettingsBackupHoldsThem(): String =
+        stringResource(R.string.m_settings_backup_holds_them)
+
     /** connected · {n} ms */
     @Composable
     fun mSettingsConnectedMs(n: Int): String =
         stringResource(R.string.m_settings_connected_ms, n)
 
+    /** Files your server still keeps come back when you open them. Older ones may not. */
+    @Composable
+    fun mSettingsFilesMayNotComeBack(): String =
+        stringResource(R.string.m_settings_files_may_not_come_back)
+
     /** {n} of {total} left */
     @Composable
     fun mSettingsNOfTotalLeft(n: Int, total: Int): String =
         stringResource(R.string.m_settings_n_of_total_left, n, total)
+
+    /** They will not come back: no history backup holds them. */
+    @Composable
+    fun mSettingsNoBackupHoldsThem(): String =
+        stringResource(R.string.m_settings_no_backup_holds_them)
 
     /** Any change here first asks you to confirm it is you. */
     @Composable

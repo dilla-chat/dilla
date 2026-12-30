@@ -167,17 +167,20 @@ sealed interface AboutAction {
     data object Diagnostics : AboutAction
 }
 
-/** What Dilla keeps on this phone, as sizes ("412 MB"): [total], by instance, and what can be freed. [askOld]: the question before old messages go. */
-data class StorageState(val total: String, val instances: List<Used>, val pictures: String, val oldMessages: String, val backup: BackupUse?, val askOld: Boolean = false) {
-    override fun toString() = printed(total, instances, pictures, oldMessages, backup, askOld)
+/**
+ * What Dilla keeps on this phone, as sizes ("412 MB"): [total], by instance, and what can be freed. [backupOn]: the history backup is on, so old messages come
+ * back from it. [ask]: the question before something goes; both ask, as nothing tells the phone what the host still keeps.
+ */
+data class StorageState(val total: String, val instances: List<Used>, val pictures: String, val oldMessages: String, val backup: BackupUse?, val backupOn: Boolean, val ask: StorageAsk? = null) {
+    override fun toString() = printed(total, instances, pictures, oldMessages, backup, backupOn, ask)
 }
+enum class StorageAsk { Pictures, OldMessages }
 data class Used(val name: String, val size: String) { override fun toString() = printed(name, size) }
 sealed interface StorageAction {
     data object Back : StorageAction
-    data object FreePictures : StorageAction
-    /** Asks first: they may not come back. */
-    data object FreeOld : StorageAction
-    data object FreeOldForGood : StorageAction
+    /** Asks first: what goes may not come back. */
+    data class Free(val what: StorageAsk) : StorageAction
+    data class FreeForGood(val what: StorageAsk) : StorageAction
     data object CloseSheet : StorageAction
     data object Backup : StorageAction
 }
@@ -192,15 +195,13 @@ sealed interface DiagnosticsAction {
     data object Copy : DiagnosticsAction
 }
 
-/** [lockScreenCalls]: Android only, and only where the system asks the person to allow calls over the lock screen. */
-data class NotificationSettingsState(val doNotDisturb: Boolean, val blockedBySystem: Boolean, val servers: List<NotifyGroup>, val direct: chat.dilla.model.NotifyChoice, val lockScreenCalls: LockScreenCalls?)
+/** Calls over the lock screen come with M4: until then nothing here is about them. */
+data class NotificationSettingsState(val doNotDisturb: Boolean, val blockedBySystem: Boolean, val servers: List<NotifyGroup>, val direct: chat.dilla.model.NotifyChoice)
 data class NotifyGroup(val id: chat.dilla.model.RemoteId, val server: String, val choice: chat.dilla.model.NotifyChoice, val everyone: Boolean) { override fun toString() = printed(server, choice, everyone, id = id) }
-enum class LockScreenCalls { Allowed, Off }
 sealed interface NotificationSettingsAction {
     data object Back : NotificationSettingsAction
     data object TurnOffDoNotDisturb : NotificationSettingsAction
     data object SystemSettings : NotificationSettingsAction
-    data object LockScreenSettings : NotificationSettingsAction
     data class Server(val id: chat.dilla.model.RemoteId, val choice: chat.dilla.model.NotifyChoice) : NotificationSettingsAction
     data class Everyone(val id: chat.dilla.model.RemoteId, val on: Boolean) : NotificationSettingsAction
     data class Direct(val choice: chat.dilla.model.NotifyChoice) : NotificationSettingsAction
