@@ -17,8 +17,10 @@ data class CallState(
     val phase: CallPhase,
     val dock: DockState,
     val sheet: CallSheet? = null,
+    /** With the microphone off: the phone has none (true), rather than Dilla may not use it. Then the settings do not help. */
+    val micMissing: Boolean = false,
 ) {
-    override fun toString() = printed(people, title, phase, dock, sheet, id = id)
+    override fun toString() = printed(people, title, phase, dock, sheet, micMissing, id = id)
 }
 
 /** Where the call is. The four ends after [Ringing] are said as the desktop says them; [Ended] after it was answered. */

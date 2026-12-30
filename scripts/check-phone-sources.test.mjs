@@ -305,12 +305,14 @@ test("a window's cover has one owner", () => {
 });
 
 test('nothing of the app is on the lock screen or in a notification before M4', () => {
-  for (const source of ['activity.setShowWhenLocked(true)', 'window.addFlags(FLAG_TURN_SCREEN_ON)', 'NotificationCompat.Builder(context, "calls")', 'Notification.Builder(context, id)', 'builder.setFullScreenIntent(intent, true)', 'NotificationCompat.CallStyle.forIncomingCall(a, b, c)']) {
+  for (const source of ['activity.setShowWhenLocked(true)', 'window.addFlags(FLAG_TURN_SCREEN_ON)', 'NotificationCompat.Builder(context, "calls")', 'Notification.Builder(context, id)', 'builder.setFullScreenIntent(intent, true)', 'NotificationCompat.CallStyle.forIncomingCall(a, b, c)', 'class Calls : ConnectionService()', 'val telecom = getSystemService(TelecomManager::class.java)', 'PhoneAccount.builder(handle, label)', 'import androidx.core.telecom.CallsManager', 'startForeground(1, n)', 'val view = RemoteViews(pkg, layout)', 'channel.setLockscreenVisibility(v)', 'builder.setVisibility(VISIBILITY_PUBLIC)']) {
     assert.ok(check(source, 'kt', { rules: 'code' }).some(({ what }) => what.startsWith('the lock screen or a notification')), source);
   }
-  for (const source of ['let center = UNUserNotificationCenter.current()', 'let provider = CXProvider(configuration: c)']) assert.ok(check(source, 'swift', { rules: 'code' }).some(({ what }) => what.startsWith('the lock screen or a notification')), source);
+  for (const source of ['let center = UNUserNotificationCenter.current()', 'let provider = CXProvider(configuration: c)', 'let config = CXProviderConfiguration()', 'let controller = CXCallController()', 'import ActivityKit', 'UIApplication.shared.registerForRemoteNotifications()', 'let registry = PKPushRegistry(queue: nil)']) assert.ok(check(source, 'swift', { rules: 'code' }).some(({ what }) => what.startsWith('the lock screen or a notification')), source);
   assert.deepEqual(checkSettings('<activity android:showWhenLocked="true" />', 'AndroidManifest.xml').length, 1);
   assert.deepEqual(checkSettings('<activity android:showWhenLocked="false" />', 'AndroidManifest.xml'), []);
+  assert.deepEqual(checkSettings('<activity android:showOnLockScreen="true" />', 'AndroidManifest.xml').length, 1);
+  assert.deepEqual(check('val CXY = 1', 'swift', { rules: 'code' }), []);
   assert.deepEqual(check('val notified = false', 'kt', { rules: 'code' }), []);
 });
 

@@ -60,7 +60,7 @@ internal val duringTheCall = ConversationState(
         Written.message("found", ada, "20:16", Written.text(Cast.Messages.foundIt)),
     ).map { ConversationRow.Message(it) }),
     FieldState.Open("", FieldPlace.Person(Cast.mira.name)),
-    callBar = CallBar(CallPlace.Dm(Cast.mira.name), time = "00:58", CallBarState.Connected),
+    callBar = CallBar(CallPlace.Dm(idOf(Cast.mira.id), Cast.mira.name), time = "00:58", CallBarState.Connected),
 )
 
 /** Path 6, from the moment our screen opens: an answered call with Mira, spoken in, read beside, and ended. */

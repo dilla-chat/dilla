@@ -131,4 +131,26 @@ class CallTest : OnPhone(call) {
         compose.waitForIdle()
         assertTrue("${speech()}", says("Message Mira") && !says("call with Mira"))
     }
+
+    /** A call is known by its conversation, never by a name: another Mira's conversation is not the one in the call, and keeps its way to call. */
+    @Test fun anotherOfTheSameNameIsNotInTheCall() {
+        val otherMira = duringTheCall.place.let { it as chat.dilla.conversation.Place.Dm }.person.copy(id = idOf("mira-2"), handle = "mira.k")
+        val other = duringTheCall.copy(id = otherMira.id, place = chat.dilla.conversation.Place.Dm(otherMira, "@mira.k · online"))
+        show({ chat.dilla.conversation.ConversationScreen(other) { _, _ -> } }) {
+            assertTrue("${speech()}", !says("in a call with you") && speech().any { it == "Call Mira" } && says("Mira · @mira.k · online"))
+        }
+        show({ chat.dilla.conversation.ConversationScreen(duringTheCall) { _, _ -> } }) { assertTrue("${speech()}", says("Mira · in a call with you")) }
+        // A call whose title is not the name shown is found by its conversation all the same.
+        val titled = duringTheCall.copy(callBar = duringTheCall.callBar!!.copy(place = chat.dilla.model.CallPlace.Dm(duringTheCall.id, "Mira K.")))
+        show({ chat.dilla.conversation.ConversationScreen(titled) { _, _ -> } }) { assertTrue("${speech()}", says("Mira · in a call with you")) }
+    }
+
+    /** A microphone the phone does not have is not a blocked one: it says so with the voice room's words, and offers no settings. */
+    @Test fun aMissingMicrophoneIsNotABlockedOne() = call(callWithMira.copy(phase = CallPhase.Live("00:05", speaking = false), dock = callWithMira.dock.copy(mic = Mic.Off), micMissing = true)) {
+        assertTrue("${speech()}", says("No microphone found. You can listen.") && !says("blocked") && speech().none { it == "Settings" } && says("Mira · hears nothing from you"))
+        stop("Mic off").press()
+        compose.waitForIdle()
+        assertEquals(emptyList<Any>(), asked)
+    }
 }
+

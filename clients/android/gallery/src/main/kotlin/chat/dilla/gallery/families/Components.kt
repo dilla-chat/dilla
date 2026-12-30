@@ -331,7 +331,7 @@ internal val components = Built(
         Fixture("K-1-navigation:part=callbar") {
             Board(12.dp) {
                 CallBarView(CallBar(CallPlace.Room(Cast.Rooms.lounge, Cast.midgard.name), time = null, CallBarState.Connected), {})
-                CallBarView(CallBar(CallPlace.Dm(Cast.mira.name), time = "02:14", CallBarState.Muted), {})
+                CallBarView(CallBar(CallPlace.Dm(idOf(Cast.mira.id), Cast.mira.name), time = "02:14", CallBarState.Muted), {})
                 CallBarView(CallBar(CallPlace.Room(Cast.Rooms.lounge, Cast.midgard.name), time = null, CallBarState.Rejoining), {})
             }
         },

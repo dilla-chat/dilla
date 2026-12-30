@@ -528,7 +528,7 @@ class DraftTest : OnPhone(conversation) {
     /** The largest letters on the smallest phone, with a call and files: while a name is being written there is room for the names, and after it all is there again. */
     @Test fun theNamesHaveRoomAndTheRestComesBack() {
         val room = writingAtTheWorst.copy(
-            callBar = CallBar(CallPlace.Dm(Cast.lin.name), "12:04", CallBarState.Connected),
+            callBar = CallBar(CallPlace.Dm(idOf(Cast.lin.id), Cast.lin.name), "12:04", CallBarState.Connected),
             field = (writingAtTheWorst.field as FieldState.Open).copy(text = "$words and shields and the long ladder for us all, @mi"),
         )
         var state by mutableStateOf(room)
@@ -547,7 +547,7 @@ class DraftTest : OnPhone(conversation) {
 
     /** All at once on the smallest phone, beside the keyboard: with the largest letters too the answer, the call, what is written and the button are there. */
     @Test fun nothingThatOneWritesWithIsLostOnASmallPhone() {
-        val full = writingAtTheWorst.copy(callBar = CallBar(CallPlace.Dm(Cast.lin.name), "12:04", CallBarState.Connected), typing = Typing.One("Nameaslongasnamescangetas"))
+        val full = writingAtTheWorst.copy(callBar = CallBar(CallPlace.Dm(idOf(Cast.lin.id), Cast.lin.name), "12:04", CallBarState.Connected), typing = Typing.One("Nameaslongasnamescangetas"))
         for (text in listOf(1f, 2f)) for (typing in listOf(null, full.typing)) show({ ConversationScreen(full.copy(typing = typing)) { _, _ -> } }, 360, 640, text, KEYBOARD) {
             fun there(words: String) = compose.onAllNodes(hasText(words, substring = true) or hasContentDescription(words, substring = true)).fetchSemanticsNodes().filter { it.layoutInfo.isPlaced && it.boundsInRoot.height > 0 }
             assertWhole("the field at $text", field().fetchSemanticsNode())

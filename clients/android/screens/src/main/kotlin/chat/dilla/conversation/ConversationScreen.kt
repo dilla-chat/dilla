@@ -472,8 +472,8 @@ private fun Header(state: ConversationState, isShort: Boolean, send: (Conversati
         // Of somebody who has left nobody knows how they are, and nobody can call them.
         is Place.Dm -> "@${isolated(place.person.handle)}".let { handle -> if ((state.field as? FieldState.Closed)?.reason is FieldClosed.HasLeft) PhoneHeader(
             place.person.name, back, about = if (isShort) null else handle, handle = handle.takeIf { !isShort }, person = place.person.copy(presence = Presence.Unknown), backName = Words.dEABackToMessages(), actions = callAndInfo(place.person.name, send).drop(1),
-        ) else if ((state.callBar?.place as? CallPlace.Dm)?.title == place.person.name) PhoneHeader(
-            // In a call with them: the header says so, and offers no second way to call.
+        ) else if ((state.callBar?.place as? CallPlace.Dm)?.id == state.id) PhoneHeader(
+            // In a call with them: the header says so, and offers no second way to call. Known by the conversation, never by a name, as two may share one.
             place.person.name, back, about = Words.k3DmDuringInACallWithYou().takeIf { !isShort }, handle = handle.takeIf { !isShort }, person = place.person, backName = Words.dEABackToMessages(),
             actions = callAndInfo(place.person.name, send).drop(1).besideCall(), call = call, aboutColor = Colors.liveText,
         ) else PhoneHeader(place.person.name, back, about = place.about.takeIf { !isShort }, handle = handle.takeIf { !isShort }, person = place.person, backName = Words.dEABackToMessages(), actions = callAndInfo(place.person.name, send).besideCall(), call = call) }

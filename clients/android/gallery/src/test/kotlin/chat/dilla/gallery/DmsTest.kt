@@ -122,7 +122,7 @@ class DmsTest : OnPhone(home) {
         assertEquals(listOf(DmsAction.Notify(mira.id, NotifyChoice.Nothing)), sent)
     }
 
-    @Test fun aCallStaysInReach() = dms(dms.copy(callBar = CallBar(CallPlace.Dm("Mira"), "02:14", CallBarState.Connected))) {
+    @Test fun aCallStaysInReach() = dms(dms.copy(callBar = CallBar(CallPlace.Dm(idOf(Cast.mira.id), "Mira"), "02:14", CallBarState.Connected))) {
         assertTrue("${stops().map { it.speech() }}", controls().any { it.speech().any { text -> "call with Mira" in text } })
         controls().first { it.speech().any { text -> "call with Mira" in text } }.press()
         assertTrue("$sent", sent.single() is DmsAction.OnCall)

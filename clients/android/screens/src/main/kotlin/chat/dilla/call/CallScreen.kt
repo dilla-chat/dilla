@@ -93,7 +93,9 @@ fun CallScreen(state: CallState, send: (CallAction) -> Unit) = SheetOver(state.s
         BoxWithConstraints(Modifier.weight(1f)) {
         Column(Modifier.verticalScroll(rememberScrollState()).heightIn(min = maxHeight), Arrangement.SpaceBetween, Alignment.CenterHorizontally) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        if (listening) BannerBlock(
+        // A microphone the phone does not have is said with the voice room's words, without the settings, which do not help there.
+        if (listening && state.micMissing) BannerBlock(BannerKind.News, Words.voiceMicMissing(), Modifier.padding(horizontal = Sizes.marginBanner))
+        else if (listening) BannerBlock(
             BannerKind.Warning, Words.voiceMicDenied(), Modifier.padding(horizontal = Sizes.marginBanner), button = Words.settingsTitle(), onButton = { send(CallAction.OpenSettings) },
         )
         Column(Modifier.padding(horizontal = Sizes.marginRow, vertical = Sizes.callNameGap), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -137,7 +139,7 @@ fun CallScreen(state: CallState, send: (CallAction) -> Unit) = SheetOver(state.s
             if (phase == CallPhase.NoAnswer || phase == CallPhase.Declined || phase == CallPhase.Offline) DillaButton(Words.kCallAgain(), { send(CallAction.CallAgain) }, kind = ButtonKind.Secondary)
             DillaButton(Words.dmCallBackToTheConversation(), { send(CallAction.BackToConversation) })
         } else {
-            CallDock(state.dock, ending, send) { if (!endedOnce[0]) { endedOnce[0] = true; ending = true; send(CallAction.End) } }
+            CallDock(state.dock, ending, state.micMissing, send) { if (!endedOnce[0]) { endedOnce[0] = true; ending = true; send(CallAction.End) } }
         }
     }
 }
@@ -170,13 +172,13 @@ private fun Pill(modifier: Modifier, content: @Composable RowScope.() -> Unit) =
  * rows of two, each with its word beside its sign.
  */
 @Composable
-private fun CallDock(dock: DockState, ending: Boolean, send: (CallAction) -> Unit, onEnd: () -> Unit) {
+private fun CallDock(dock: DockState, ending: Boolean, micMissing: Boolean, send: (CallAction) -> Unit, onEnd: () -> Unit) {
     val line = Dilla.colors.hairline
     val onDock: (DockAction) -> Unit = {
         when (it) {
             DockAction.Mute -> send(CallAction.Mute)
             DockAction.Unmute -> send(CallAction.Unmute)
-            DockAction.WhyMicOff -> send(CallAction.OpenSettings)
+            DockAction.WhyMicOff -> if (!micMissing) send(CallAction.OpenSettings)
             DockAction.ChooseOutput -> send(CallAction.ChooseOutput)
             else -> Unit
         }
