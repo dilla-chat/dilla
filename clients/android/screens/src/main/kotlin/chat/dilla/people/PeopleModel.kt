@@ -1,6 +1,7 @@
 package chat.dilla.people
 
 import chat.dilla.model.Loadable
+import chat.dilla.model.MessageRow
 import chat.dilla.model.NotifyChoice
 import chat.dilla.model.Person
 import chat.dilla.model.RemoteId
@@ -21,6 +22,8 @@ sealed interface GroupTitle {
     data object Online : GroupTitle
     data object Offline : GroupTitle
     data object Bots : GroupTitle
+    /** Of whom the engine does not know how they are. */
+    data object Unknown : GroupTitle
 }
 
 data class Member(val person: Person, val isOwner: Boolean = false, val isYou: Boolean = false)
@@ -136,3 +139,38 @@ sealed interface DmInfoAction {
     data object Block : DmInfoAction
     data object Unblock : DmInfoAction
 }
+
+/**
+ * Reporting one message to the people who run [instance]. [message] is the one that was pressed, as it was then: what moves in the list meanwhile changes nothing.
+ * [channel] and [server] say where it stands. [alsoBlock] is never ticked by the page itself. A person as such cannot be reported, and no reason is asked for.
+ */
+data class ReportState(val message: MessageRow, val channel: String, val server: String, val instance: String, val alsoBlock: Boolean = false, val step: ReportStep = ReportStep.Asking) {
+    override fun toString() = printed(message, channel, server, instance, alsoBlock, step)
+}
+
+sealed interface ReportStep {
+    data object Asking : ReportStep
+    /** On its way: nothing can be sent again. */
+    data object Sending : ReportStep
+    /** [blocked]: the author is blocked now, by this report or before. */
+    data class Sent(val blocked: Boolean) : ReportStep
+    /** The message was deleted meanwhile. [blocked]: the author is blocked already, so it is not offered. */
+    data class Deleted(val blocked: Boolean) : ReportStep
+    /** The instance said no, with [code] from the list of codes the phones show. */
+    data class Refused(val code: String) : ReportStep { override fun toString() = printed(code) }
+    /** Nothing left the phone, and nothing is kept. */
+    data object Offline : ReportStep
+    /** The host does not hold the message any more, which is common in a direct message. [blocked]: as for [Deleted]. */
+    data class TooLate(val blocked: Boolean) : ReportStep
+}
+
+sealed interface ReportAction {
+    data class AlsoBlock(val on: Boolean) : ReportAction
+    /** The message that the sheet shows, by its id: the one that was pressed. */
+    data class Send(val id: String, val alsoBlock: Boolean) : ReportAction
+    /** Back to the question, after a refusal or without a connection. */
+    data object TryAgain : ReportAction
+    data class Block(val id: RemoteId) : ReportAction
+    data object Close : ReportAction
+}
+

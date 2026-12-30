@@ -30,14 +30,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import chat.dilla.components.Avatar
 import chat.dilla.components.BannerBlock
 import chat.dilla.components.BottomSheet
+import chat.dilla.components.ButtonKind
 import chat.dilla.components.CentredPage
+import chat.dilla.components.DillaButton
 import chat.dilla.components.GroupLabel
 import chat.dilla.components.MemberRow
 import chat.dilla.components.PickRow
@@ -53,13 +60,16 @@ import chat.dilla.components.StatusDot
 import chat.dilla.components.SwitchRow
 import chat.dilla.components.Tag
 import chat.dilla.components.TagView
+import chat.dilla.components.TextButton
 import chat.dilla.components.Touch
 import chat.dilla.components.itemOfList
+import chat.dilla.components.lineAbove
 import chat.dilla.components.listOfItems
 import chat.dilla.components.once
 import chat.dilla.components.rows
 import chat.dilla.components.unspoken
 import chat.dilla.components.word
+import chat.dilla.components.words
 import chat.dilla.design.Colors
 import chat.dilla.design.Dilla
 import chat.dilla.design.DillaText
@@ -73,8 +83,11 @@ import chat.dilla.design.isolated
 import chat.dilla.design.spokenName
 import chat.dilla.model.BannerKind
 import chat.dilla.model.Loadable
+import chat.dilla.model.MessageRow
 import chat.dilla.model.NotifyChoice
 import chat.dilla.model.Trust
+import chat.dilla.model.excerpt
+import chat.dilla.model.holds
 import chat.dilla.model.instanceColor
 
 /** Who is in the server of the channel. A tap, or a long press, on somebody opens their profile over the list. */
@@ -112,7 +125,7 @@ private sealed interface Line {
 @Composable
 private fun Members(groups: List<MemberGroup>, send: (MembersAction) -> Unit) {
     val lines = remember(groups) {
-        groups.filter { it.members.isNotEmpty() }.flatMapIndexed { at, group -> listOf(Line.Title(group.title, group.members.size, at)) + group.members.map { Line.Somebody(it) } }
+        groups.filter { it.members.isNotEmpty() }.flatMapIndexed { at, group -> listOfNotNull(Line.Title(group.title, group.members.size, at).takeIf { group.title != GroupTitle.Unknown }) + group.members.map { Line.Somebody(it) } }
             .once { line -> when (line) { is Line.Title -> line.at; is Line.Somebody -> line.member.person.id.key } }
     }
     val people = lines.rows.count { it is Line.Somebody }
@@ -136,6 +149,8 @@ private fun GroupTitle.word(): String = when (this) {
     GroupTitle.Online -> Words.presenceOnline()
     GroupTitle.Offline -> Words.presenceOffline()
     GroupTitle.Bots -> Words.layoutMembersBots()
+    // It has no heading.
+    GroupTitle.Unknown -> ""
 }
 
 @Composable
@@ -302,3 +317,94 @@ private fun NotifyChoice?.word(): String = when (this) {
     NotifyChoice.Mentions -> Words.c2MentionsOnly()
     NotifyChoice.Nothing -> Words.c2Nothing()
 }
+
+/** Over the conversation where a message was held: what is sent and who reads it, then what became of it. */
+@Composable
+fun ReportSheet(state: ReportState, send: (ReportAction) -> Unit) {
+    val message = state.message
+    val name = isolated(message.author.name)
+    val instance = isolated(state.instance)
+    val close = { send(ReportAction.Close) }
+    val block = { send(ReportAction.Block(message.author.id)) }
+    when (val step = state.step) {
+        ReportStep.Asking, ReportStep.Sending -> BottomSheet(SheetSize.Small, Words.dEAReportThisMessage(), close) {
+            Column(Modifier.padding(horizontal = Sizes.sheetRowPadding), Arrangement.spacedBy(Sizes.rowPreviewGap)) {
+                Label(Words.h2H3ReportWhatIsSent())
+                Quoted(message, state.channel)
+                DillaText(Words.h2H3ReportThisOneMessageAsTor(name, isolated(state.channel)), Type.`interface`, color = Dilla.colors.textBody)
+                Label(Words.h2H3ReportWhoReadsIt())
+                DillaText(Words.h2H3ReportThePeopleWhoRunInstance(instance, isolated(state.server), name), Type.`interface`, color = Dilla.colors.textBody)
+                DillaText(Words.h2H3ReportSendingOpensThisOneMessage(), Type.`interface`, color = Dilla.colors.textQuiet)
+            }
+            SwitchRow(Words.h2H3ReportAlsoBlockName(name), state.alsoBlock, { send(ReportAction.AlsoBlock(it)) }, second = Words.h2H3ReportNameSMessagesFoldAway(name), enabled = step == ReportStep.Asking)
+            Column(Modifier.padding(horizontal = Sizes.sheetRowPadding).padding(top = Sizes.rowPreviewGap), Arrangement.spacedBy(Sizes.chipGap)) {
+                if (step == ReportStep.Sending) Sending()
+                else DillaButton(if (state.alsoBlock) Words.h2H3ReportSendReportAndBlockName(name) else Words.h2H3ReportSendReport(), { send(ReportAction.Send(message.id, state.alsoBlock)) })
+                TextButton(Words.adminCancel(), close, Modifier.fillMaxWidth(), quiet = true)
+            }
+        }
+        is ReportStep.Sent -> Result(Words.h2H3ReportReportSent(), Words.h2H3ReportThePeopleWhoRunCan(instance), close) {
+            if (step.blocked) {
+                val blocked = Words.blockBlocked(name)
+                DillaText("$blocked ${Words.h2H3ReportInAVoiceChannelYou(name)}", Type.`interface`, color = Dilla.colors.textBody, marks = { listOf(AnnotatedString.Range(SpanStyle(fontWeight = FontWeight.Bold), 0, blocked.length)) })
+            }
+            DillaButton(Words.shellModerationDone(), close)
+        }
+        is ReportStep.Deleted -> Result(Words.h2H3ReportThisMessageWasDeleted(), Words.h2H3ReportItWasDeletedWhileYou(), close) {
+            if (!step.blocked) DillaButton(Words.dEABlockName(name), block, kind = ButtonKind.Secondary)
+            DillaButton(Words.shellLightboxClose(), close)
+        }
+        is ReportStep.Refused -> Result(Words.h2H3ReportTheReportWasNotAccepted(), Words.h2H3ReportInstanceRefusedItCodeTry(instance, step.code), close) {
+            DillaButton(Words.j1TryAgain(), { send(ReportAction.TryAgain) })
+        }
+        ReportStep.Offline -> Result(Words.h2H3ReportNotSentNoConnection(), Words.h2H3ReportTheReportWasNotSent(), close) {
+            DillaButton(Words.j1TryAgain(), { send(ReportAction.TryAgain) })
+        }
+        is ReportStep.TooLate -> Result(Words.h2TooLateThisMessageCanNoLonger(), Words.h2TooLateInstanceNoLongerHoldsIt(instance), close) {
+            if (!step.blocked) {
+                DillaText(Words.h2TooLateYouCanStillBlockName(name), Type.`interface`, color = Colors.text)
+                DillaButton(Words.dEABlockName(name), block)
+            }
+            TextButton(Words.shellLightboxClose(), close, Modifier.fillMaxWidth(), quiet = true)
+            DillaText(Words.h2TooLateBlockedPeopleCantRingYou(), Type.extraSmall, Modifier.lineAbove(Dilla.colors.hairline).padding(top = Sizes.rowPreviewGap), Dilla.colors.textQuiet)
+        }
+    }
+}
+
+/** What became of a report: a title, what it means, and what can be done now. */
+@Composable
+private fun Result(title: String, text: String, onClose: () -> Unit, after: @Composable () -> Unit) = BottomSheet(SheetSize.Small, title, onClose) {
+    Column(Modifier.padding(horizontal = Sizes.sheetRowPadding), Arrangement.spacedBy(Sizes.rowPreviewGap)) {
+        DillaText(text, Type.`interface`, Modifier.liveText(), Dilla.colors.textBody)
+        after()
+    }
+}
+/** The step that it came to is told, as the sheet changes under the person. */
+private fun Modifier.liveText(): Modifier = semantics { liveRegion = LiveRegionMode.Polite }
+
+@Composable
+private fun Label(text: String) = DillaText(text, Type.micro.copy(weight = Type.body.weight), Modifier.padding(top = Sizes.chipGap).semantics { heading() }, Dilla.colors.textQuiet)
+
+/** The message as it is sent: who, when, where, and its words. */
+@Composable
+private fun Quoted(message: MessageRow, channel: String) = Column(
+    Modifier.fillMaxWidth().border(1.dp, Dilla.colors.controlEdge, RoundedCornerShape(Sizes.radiusButton)).padding(Sizes.fieldPadding).semantics(mergeDescendants = true) {},
+    Arrangement.spacedBy(Sizes.textGapSmall),
+) {
+    Row(horizontalArrangement = Arrangement.spacedBy(Sizes.chipGap), verticalAlignment = Alignment.CenterVertically) {
+        Avatar(message.author, Sizes.avatarMessage)
+        DillaText(message.author.name, Type.interfaceLarge.copy(weight = SEMI_BOLD), Modifier.weight(1f, fill = false), Colors.text, shorten = Shortening.Name, maxLines = 1)
+        DillaText("${message.time} · #${isolated(channel)}", Type.extraSmall, color = Dilla.colors.textQuiet)
+    }
+    message.body.excerpt(message.opened, message.holds)?.let { DillaText(it.words(), Type.interfaceLarge, color = Colors.text) }
+}
+
+@Composable
+private fun Sending() = Row(
+    Modifier.fillMaxWidth().heightIn(min = Sizes.button).border(1.dp, Dilla.colors.controlEdge, RoundedCornerShape(Sizes.radiusButton)).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+    Arrangement.spacedBy(Sizes.buttonGap, Alignment.CenterHorizontally), Alignment.CenterVertically,
+) {
+    Spinner()
+    DillaText(Words.h2H3ReportSending(), Type.row.copy(weight = SEMI_BOLD), color = Colors.textStrong)
+}
+

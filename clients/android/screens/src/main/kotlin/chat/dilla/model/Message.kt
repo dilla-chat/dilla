@@ -143,6 +143,8 @@ sealed interface MessageMark {
     /** Written without a connection. It goes out by itself. */
     data object Waiting : MessageMark
     data object NotSent : MessageMark
+    /** This person reported it. */
+    data object Reported : MessageMark
     /** Restored from the own backup. It is not drawn, and a reader hears it. */
     data object FromArchive : MessageMark
     /** From before this person came: a member has handed it on. */

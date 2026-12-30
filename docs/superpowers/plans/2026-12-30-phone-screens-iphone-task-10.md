@@ -21,6 +21,9 @@ Read the files for tasks 6 to 9 first: all of their rules hold here. This file g
 - `StatusState(chosen, failed)`; `StatusChoice`: `online`, `idle`, `doNotDisturb`, `invisible`. The plan had a status text here; the board has none, so it is not built. **That is open:** others see a status text (the engine's `status_msg`), and nowhere on the phone can one write one's own. On the design list.
 - `DmInfoState(id, person, trust?, status?, muted, notify?, history, blocked)`. The plan had no `notify` and no `status`; the board has both. `notify` null is "default". `HistorySharing`: `off`, `onForYou(waitingFor)`, `onForEveryone`.
 
+### Where somebody stands whose status nobody knows
+At the end of the list, under no heading, without a mark or a word, and not counted as offline: `MemberGroup(unknown, members)`, given last. It has no title row, as the desktop does it.
+
 ### What it looks like
 - The members page: the header "Members" with "# general · Midgard Crew"; the rows of task 6 (`MemberRow`): a crown for the owner, "you", and a bot with its mark and without a status.
 - The profile: a band in the colour of the person's avatar ground, 56 high and from edge to edge of the sheet; the avatar, 64 with a 4 ring in the sheet's colour, 32 over the band. Name, status and handle, the bio (left out where there is none), the roles as chips with a dot, and the three buttons, 56 high and equally wide, Message filled. Then the rows: Safety number with what is known, Report a message… with "You choose one of Björn’s messages.", and Block in red. Muted, Mute reads Unmute.
@@ -55,3 +58,44 @@ By the names in `dilla-client` on main.
 | The history switch, and who has not turned it on | `Dms::set_history_opt_in(channel, on)`; `state/dms.rs` `DmState::opt_ins` by channel | |
 | What is known of a safety number | `state/trust.rs` `TrustSummary { first_seen, verified, changed_umk, … }` by user, `TrustState::contact`, which can give nothing | `trust` null |
 | That a person has left the server | not said by the member list | `relation` is never `left` |
+
+## (b) Reporting and blocking
+
+`ChannelReport:*` (12 states), `H-2.1` to `H-2.3`, `H-3.1` to `H-3.3`, `H-4.1`, `H-4.2`, `ReportLate`. The `H-` boards draw states of `ChannelReport`; both ids show the same.
+
+### Types
+- `ConversationSheet.report(ReportState)`: the sheet lies over the conversation where the message was held, or the viewer's Report opened it. **It stays when its message goes:** it says itself that the message was deleted.
+- `ReportState(message, channel, server, instance, alsoBlock, step)`. `message` is the one that was pressed, as it was then. `alsoBlock` is never ticked by the page.
+- `ReportStep`: `asking`, `sending`, `sent(blocked)`, `deleted(blocked)`, `refused(code)`, `offline`, `tooLate(blocked)`. `blocked`: the author is blocked now; then Block is not offered again.
+- `ReportAction`: `alsoBlock(on)`, `send(id, alsoBlock)` with the pressed message's id, `tryAgain`, `block(person)`, `close`.
+- `MessageMark.reported`: "You reported this message", after the time, as "Blocked message" is.
+- `ConversationState.justBlocked(person, name)`: "Tor is blocked." with Unblock, in the place for news above the messages, after an update and a message one was led to, before "away for 90 days". **It goes after 6 s by itself** (`toastStay`), as a toast does: the page sends `closeBlocked`. `unblock(person)`.
+
+### What it looks like
+- Asking: "Report this message"; "What is sent" with the message as a card (avatar, name, "20:02 · #general", its words), and that nothing else is sent; "Who reads it": the people who run the instance, not the server's moderators, and that the author is not told; the switch "Also block Tor", off; the main button "Send report", or "Send report and block Tor" while the switch is on; Cancel.
+- Sending: in the button's place a box with a spinner and "Sending…", told once. Nothing can be sent twice: two quick taps are one, and while it is on its way there is no button.
+- Sent: "Report sent", that the people of the instance can now read it and that there is no answer in the app; with a block, "**Tor is blocked.** In a voice channel you still hear Tor until you mute Tor for yourself."; Done.
+- Deleted: "This message was deleted", "Block Tor" (outlined, only if not blocked), Close.
+- Refused: "The report was not accepted" with the instance and the code, Try again, which goes back to the question. Offline: "Not sent: no connection", that nothing is kept, Try again.
+- Too late (in a DM, `ReportLate`): "This message can no longer be reported", why, "You can still block Tor." with Block Tor, Close, and below a line: blocked people can't ring you, their messages don't count as unread, they are not told. **The board's sentence about the iPhone and "New message" is the iPhone's only.**
+- A blocked person's message folds to "Blocked message — show" (task 9).
+
+### What a reader has
+- Each sheet's title is its name, with Close. The text of a result is a live region, so the step it came to is told.
+
+### What the view-model owes this screen
+- The message the person pressed, by its id, whatever came or went in the list meanwhile; the report of it, or the step with the reason.
+- `tooLate` where the host no longer holds the message: common in a DM, where it is kept until every device has it, 30 days at most.
+- After Block from the sheet: the sheet closes, the author's messages fold, and `justBlocked` is set. After Unblock: as before, and `justBlocked` goes.
+- A refusal's code only from the phones' list of codes.
+- A report in a DM while the host still holds the message: the place-specific sentences ("nothing else from #general", "Not the moderators of …") have no words for a DM. No board draws it; it is on the design list, and until then a DM gives `tooLate` or nothing.
+
+### What the engine gives today, and what is open
+| The page shows | The engine has it | Until then |
+|---|---|---|
+| Sending a report of one message, and what became of it | not given yet | the sheet can be opened and shows its states from fixtures; Send does nothing that leaves the phone |
+| That the host no longer holds a message | not given yet | no `tooLate` |
+| Block, and that somebody is blocked | `Blocks::block`, `blocks::is_blocked` | |
+| Unblock | `Blocks::unblock` | |
+| "You reported this message" | not given yet | never shown |
+

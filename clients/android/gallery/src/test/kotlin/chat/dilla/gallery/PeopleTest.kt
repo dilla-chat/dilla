@@ -13,7 +13,10 @@ import chat.dilla.model.Trust
 import chat.dilla.people.DmInfoAction
 import chat.dilla.people.DmInfoScreen
 import chat.dilla.people.DmInfoState
+import chat.dilla.people.GroupTitle
 import chat.dilla.people.HistorySharing
+import chat.dilla.people.Member
+import chat.dilla.people.MemberGroup
 import chat.dilla.people.MembersAction
 import chat.dilla.people.MembersScreen
 import chat.dilla.people.MembersState
@@ -46,6 +49,12 @@ class PeopleTest : OnPhone(people) {
     @Test fun everyGroupSaysHowManyAreInIt() = members(members) {
         assertEquals(listOf("Officers · 1", "online · 3", "offline · 2", "bots · 1"), speech().filter { it.matches(Regex(".+ · \\d+")) })
         assertTrue("${speech()}", says("Mira · owner · online · @mira") && says("Ada · online · @ada · you") && says("Rota Bot · bot"))
+    }
+    /** Of whom nobody knows how they are: at the end, under no heading, and not counted as offline. */
+    @Test fun whoIsNotKnownStandsAtTheEndUnderNoHeading() = members(members.copy(groups = Loadable.Ready((members.groups as Loadable.Ready).value + MemberGroup(GroupTitle.Unknown, listOf(Member(Cast.tor.person(Presence.Unknown))))))) {
+        val said = speech().filter { it.isNotBlank() }
+        assertEquals("$said", listOf("Rota Bot · bot", "Tor · @tor"), said.takeLast(2))
+        assertEquals("$said", listOf("Officers · 1", "online · 3", "offline · 2", "bots · 1"), said.filter { it.matches(Regex(".+ · \\d+")) })
     }
     @Test fun aTapOnSomebodyOpensTheirProfile() = members(members) {
         button("Björn").performClick()

@@ -16,6 +16,8 @@ import chat.dilla.model.MessageRow
 import chat.dilla.model.Person
 import chat.dilla.model.RemoteId
 import chat.dilla.model.printed
+import chat.dilla.people.ReportAction
+import chat.dilla.people.ReportState
 
 /** A channel, a conversation with people, or a thread. [id]: which one. With another id the page begins anew, and nothing of the one before stays on it: two can have the same name. */
 data class ConversationState(
@@ -30,6 +32,8 @@ data class ConversationState(
     val sheet: ConversationSheet? = null,
     /** This phone was away for so long that messages may be missing. It stands there once, in the first conversation that is opened, until it is closed. */
     val wasAway: Boolean = false,
+    /** Somebody was blocked just now, from here: it says so for a while, with the way back. */
+    val justBlocked: JustBlocked? = null,
 ) {
     /** Without a connection nobody can be seen typing. */
     val seenTyping: Typing? get() = typing.takeIf { connection == null }
@@ -74,6 +78,9 @@ sealed interface Content {
 enum class Older { None, Offered, Loading, Failed }
 
 enum class Outdated { App, Instance }
+
+/** [name]: of who was blocked. */
+data class JustBlocked(val id: RemoteId, val name: String) { override fun toString() = printed(name, id = id) }
 
 sealed interface StartAt {
     data object Newest : StartAt
@@ -145,6 +152,8 @@ sealed interface ConversationSheet {
     data class Viewer(val id: String, val file: String, val time: String, val save: SaveResult? = null) : ConversationSheet { override fun toString() = printed(time, save, id = id) }
     /** What is pinned here, as the app orders it. */
     data class Pins(val pins: Loadable<List<Pinned>>) : ConversationSheet { override fun toString() = printed(pins) }
+    /** The report of one message, and what became of it. */
+    data class Report(val report: ReportState) : ConversationSheet
     /** Every emoji, for a reaction to the message [id]. */
     data class PickEmoji(val id: String, val state: EmojiPickerState) : ConversationSheet { override fun toString() = printed(state, id = id) }
 }
@@ -167,6 +176,10 @@ sealed interface ConversationAction {
     data class Field(val action: FieldAction) : ConversationAction
     /** That this phone was away has been read. */
     data object CloseAway : ConversationAction
+    data class OnReport(val action: ReportAction) : ConversationAction
+    data class Unblock(val id: RemoteId) : ConversationAction
+    /** That somebody was blocked has been there long enough. */
+    data object CloseBlocked : ConversationAction
     /** What has to be updated, on the page of the instance. */
     data object OpenUpdate : ConversationAction
     data object CloseSheet : ConversationAction

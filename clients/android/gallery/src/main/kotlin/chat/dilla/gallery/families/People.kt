@@ -13,9 +13,26 @@ import chat.dilla.components.GroupLabel
 import chat.dilla.components.PhoneHeader
 import chat.dilla.components.SettingsRow
 import chat.dilla.components.SheetOver
+import chat.dilla.conversation.Content
+import chat.dilla.conversation.ConversationAction
+import chat.dilla.conversation.ConversationRow
+import chat.dilla.conversation.ConversationScreen
+import chat.dilla.conversation.ConversationSheet
+import chat.dilla.conversation.ConversationState
+import chat.dilla.conversation.JustBlocked
+import chat.dilla.conversation.Place
 import chat.dilla.design.Colors
 import chat.dilla.design.Words
+import chat.dilla.gallery.Written.message
+import chat.dilla.gallery.Written.text
+import chat.dilla.model.FieldPlace
+import chat.dilla.model.FieldState
 import chat.dilla.model.Loadable
+import chat.dilla.model.MessageAction
+import chat.dilla.model.MessageActionKind
+import chat.dilla.model.MessageBody
+import chat.dilla.model.MessageMark
+import chat.dilla.model.MessageRow
 import chat.dilla.model.Presence
 import chat.dilla.model.Trust
 import chat.dilla.people.DmInfoAction
@@ -32,6 +49,9 @@ import chat.dilla.people.PeopleSheet
 import chat.dilla.people.ProfileAction
 import chat.dilla.people.ProfileState
 import chat.dilla.people.Relation
+import chat.dilla.people.ReportAction
+import chat.dilla.people.ReportState
+import chat.dilla.people.ReportStep
 import chat.dilla.people.Role
 import chat.dilla.people.StatusAction
 import chat.dilla.people.StatusSheet
@@ -109,6 +129,68 @@ private fun YouUnder() = Column(Modifier.fillMaxSize().background(Colors.ground)
 
 internal val miraInfo = DmInfoState(idOf("dm-mira"), mira, Trust.NotCompared, status = Cast.Profiles.adaStatus, history = HistorySharing.OnForYou(mira.name))
 
+private val tor = Cast.tor.person(Presence.Offline)
+private val today = ConversationRow.Day("today", "Today")
+private val torsActions = listOf(MessageActionKind.React, MessageActionKind.Reply, MessageActionKind.CopyText, MessageActionKind.MarkUnread, MessageActionKind.Report, MessageActionKind.Block)
+private val gold = message("gold", tor, "20:02", text(Cast.Messages.cheapGold), actions = torsActions)
+private val generalHere = Place.Channel(Cast.Channels.general, Cast.midgard.name, members = 5)
+
+/** What the board ChannelReport draws behind its sheets. */
+internal val inChannel = ConversationState(
+    idOf("room-1"), generalHere,
+    Content.Rows(listOf(today) + listOf(message("raid", bjorn, "19:52", text(Cast.Messages.raidTonight)), gold, message("shields", ada, "20:05", text(Cast.Messages.shields)), message("list", mira, "20:11", text(Cast.Messages.packingList))).map { ConversationRow.Message(it) }),
+    FieldState.Open("", FieldPlace.Channel(Cast.Channels.general)),
+)
+/** The same rows, with Tor's message changed. */
+internal fun withTor(change: MessageRow.() -> MessageRow) = (inChannel.content as Content.Rows).let { rows -> rows.copy(rows = rows.rows.map { if (it is ConversationRow.Message && it.message.id == gold.id) ConversationRow.Message(it.message.change()) else it }) }
+/** The code that the board draws. */
+private const val REFUSED = "E-403"
+internal val report = ReportState(gold, Cast.Channels.general, Cast.midgard.name, Cast.Hosts.midgard)
+
+/** A DM with Tor, whose messages the host no longer holds. */
+internal val tooLate = ConversationState(
+    tor.id, Place.Dm(tor, "@${tor.handle} · offline"),
+    Content.Rows(listOf(ConversationRow.Day("yesterday", Cast.days[0])) + listOf(message("last", tor, "23:41", text(Cast.Messages.lastChance), actions = torsActions), message("hello", tor, "23:41", text(Cast.Messages.hello), startsGroup = false, actions = torsActions)).map { ConversationRow.Message(it) }),
+    FieldState.Open("", FieldPlace.Person(tor.name)),
+    sheet = ConversationSheet.Report(ReportState(message("last", tor, "23:41", text(Cast.Messages.lastChance), actions = torsActions), Cast.Channels.general, Cast.midgard.name, Cast.Hosts.midgard, step = ReportStep.TooLate(blocked = false))),
+)
+
+private fun reporting(step: ReportStep = ReportStep.Asking, alsoBlock: Boolean = false, tor: MessageRow.() -> MessageRow = { this }) =
+    inChannel.copy(content = withTor(tor), sheet = ConversationSheet.Report(report.copy(step = step, alsoBlock = alsoBlock)))
+private val reported: MessageRow.() -> MessageRow = { copy(marks = setOf(MessageMark.Reported)) }
+private val folded: MessageRow.() -> MessageRow = { copy(body = MessageBody.Blocked(null), marks = marks + MessageMark.Reported) }
+private val blockedOnly: MessageRow.() -> MessageRow = { copy(body = MessageBody.Blocked(null)) }
+private val justBlocked = inChannel.copy(content = withTor(blockedOnly), justBlocked = JustBlocked(tor.id, tor.name))
+
+/** What the app does with a report and a block, as the board's prototype does. */
+private fun afterOn(state: ConversationState, action: ConversationAction): ConversationState {
+    val asked = (state.sheet as? ConversationSheet.Report)?.report
+    return when (action) {
+        is ConversationAction.OnReport -> when (val it = action.action) {
+            is ReportAction.AlsoBlock -> state.copy(sheet = asked?.let { ConversationSheet.Report(it.copy(alsoBlock = (action.action as ReportAction.AlsoBlock).on)) })
+            is ReportAction.Send -> state.copy(content = withTor(if (it.alsoBlock) folded else reported), sheet = asked?.let { ConversationSheet.Report(it.copy(step = ReportStep.Sent(it.alsoBlock))) })
+            ReportAction.TryAgain -> state.copy(sheet = asked?.let { ConversationSheet.Report(it.copy(step = ReportStep.Asking)) })
+            is ReportAction.Block -> state.copy(content = withTor(blockedOnly), sheet = null, justBlocked = JustBlocked(tor.id, tor.name))
+            ReportAction.Close -> state.copy(sheet = null)
+        }
+        is ConversationAction.Act -> when (val it = action.action) {
+            MessageAction.OpenActions -> state.copy(sheet = ConversationSheet.Actions(action.id, recent))
+            is MessageAction.Do -> when (it.kind) {
+                MessageActionKind.Report -> state.copy(sheet = ConversationSheet.Report(report))
+                MessageActionKind.Block -> state.copy(content = withTor(blockedOnly), sheet = null, justBlocked = JustBlocked(tor.id, tor.name))
+                else -> state.copy(sheet = null)
+            }
+            MessageAction.ShowBlocked -> state.copy(content = withTor { copy(body = MessageBody.Blocked(text(Cast.Messages.cheapGold))) })
+            else -> state
+        }
+        is ConversationAction.Unblock -> state.copy(content = withTor { this }, justBlocked = null)
+        ConversationAction.CloseBlocked -> state.copy(justBlocked = null)
+        ConversationAction.CloseSheet -> state.copy(sheet = null)
+        else -> state
+    }
+}
+private fun channel(id: String, state: ConversationState) = fixture(id, state, next = ::afterOn) { shown, send -> ConversationScreen(shown) { _, action -> send(action) } }
+
 /** People, reporting, blocking and safety numbers. */
 internal val people = Built(
     fixtures = listOf(
@@ -116,10 +198,29 @@ internal val people = Built(
         members("H-1.2", members.copy(sheet = PeopleSheet.Profile(bjornsProfile))),
         status("H-1.3", StatusState(chat.dilla.people.StatusChoice.Online)),
         dmInfo("G-2.1", miraInfo),
+        channel("ChannelReport:start=none", inChannel),
+        channel("ChannelReport:start=actions", inChannel.copy(sheet = ConversationSheet.Actions(report.message.id, recent))),
+        channel("ChannelReport:start=report", reporting()),
+        channel("ChannelReport:start=reportblock", reporting(alsoBlock = true)),
+        channel("ChannelReport:start=sending", reporting(ReportStep.Sending, alsoBlock = true)),
+        channel("ChannelReport:start=sent", reporting(ReportStep.Sent(blocked = false), tor = reported)),
+        channel("ChannelReport:start=sentblocked", reporting(ReportStep.Sent(blocked = true), alsoBlock = true, tor = folded)),
+        channel("ChannelReport:start=gone", reporting(ReportStep.Deleted(blocked = false)) { copy(body = MessageBody.Deleted(), actions = emptyList()) }),
+        channel("ChannelReport:start=refused", reporting(ReportStep.Refused(REFUSED))),
+        channel("ChannelReport:start=offline", reporting(ReportStep.Offline)),
+        channel("ChannelReport:start=blocked", inChannel.copy(content = withTor(blockedOnly))),
+        channel("ChannelReport:start=toast", justBlocked),
+        channel("H-2.1", reporting(alsoBlock = true)),
+        channel("H-2.2", reporting(ReportStep.Sending, alsoBlock = true)),
+        channel("H-2.3", reporting(ReportStep.Sent(blocked = true), alsoBlock = true, tor = folded)),
+        channel("H-3.1", reporting(ReportStep.Deleted(blocked = false)) { copy(body = MessageBody.Deleted(), actions = emptyList()) }),
+        channel("H-3.2", reporting(ReportStep.Refused(REFUSED))),
+        channel("H-3.3", reporting(ReportStep.Offline)),
+        channel("H-4.1", inChannel.copy(content = withTor(blockedOnly))),
+        channel("H-4.2", justBlocked),
+        channel("ReportLate", tooLate),
     ),
     later = setOf(
-        "ChannelReport:start=none", "ChannelReport:start=actions", "ChannelReport:start=report", "ChannelReport:start=reportblock", "ChannelReport:start=sending", "ChannelReport:start=sent",
-        "ChannelReport:start=sentblocked", "ChannelReport:start=gone", "ChannelReport:start=refused", "ChannelReport:start=offline", "ChannelReport:start=blocked", "ChannelReport:start=toast",
-        "ReportLate", "44-4.1", "44-4.2", "44-4.3", "44-5.1", "44-5.2", "H-2.1", "H-2.2", "H-2.3", "H-3.1", "H-3.2", "H-3.3", "H-4.1", "H-4.2",
+        "44-4.1", "44-4.2", "44-4.3", "44-5.1", "44-5.2",
     ),
 )

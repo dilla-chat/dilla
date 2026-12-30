@@ -112,6 +112,7 @@ import chat.dilla.model.Presence
 import chat.dilla.model.RemoteId
 import chat.dilla.model.excerpt
 import chat.dilla.model.holds
+import chat.dilla.people.ReportSheet
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -151,7 +152,7 @@ private const val ANSWERED_WITHIN = 1000L
 private fun ConversationState.message(id: String): MessageRow? = (content as? Content.Rows)?.rows?.firstNotNullOfOrNull { row -> (row as? ConversationRow.Message)?.message?.takeIf { it.id == id && it.body !is MessageBody.Deleted } }
 /** Whether what it is about is still there, and can still be done. */
 private fun ConversationSheet.stands(state: ConversationState): Boolean = when (this) {
-    is ConversationSheet.Pins -> true
+    is ConversationSheet.Pins, is ConversationSheet.Report -> true
     is ConversationSheet.Viewer -> state.message(id)?.let { message -> message.shownLarge.any { it.id == file } } == true
     is ConversationSheet.Actions -> state.message(id)?.actions?.isNotEmpty() == true
     is ConversationSheet.AskDelete -> state.message(id)?.actions?.contains(MessageActionKind.Delete) == true
@@ -242,7 +243,8 @@ private val ConversationSheet.message: String? get() = when (this) {
     is ConversationSheet.WhoReacted -> id
     is ConversationSheet.PickEmoji -> id
     is ConversationSheet.Viewer -> id
-    is ConversationSheet.AskThrowAway, is ConversationSheet.Attach, is ConversationSheet.TooLarge, is ConversationSheet.Pins -> null
+    // A report stays: it says itself that the message was deleted meanwhile.
+    is ConversationSheet.AskThrowAway, is ConversationSheet.Attach, is ConversationSheet.TooLarge, is ConversationSheet.Pins, is ConversationSheet.Report -> null
 }
 
 /** Whether little is left above the keyboard. It changes when that line is crossed, and not with each step of the keyboard. */
@@ -406,26 +408,33 @@ private fun Sheet(sheet: ConversationSheet, state: ConversationState, send: (Con
         }
         is ConversationSheet.Pins -> PinsSheet(state.place, sheet.pins, send)
         is ConversationSheet.PickEmoji -> EmojiPicker(sheet.state, { send(ConversationAction.OfEmoji(it)) }, close)
+        is ConversationSheet.Report -> ReportSheet(sheet.report) { send(ConversationAction.OnReport(it)) }
     }
 }
 
-/** What there is to know of the whole conversation, one at a time: why nothing shows, then why somebody does not find what they were led to. */
+/** What there is to know of the whole conversation, one at a time: why nothing shows, why somebody does not find what they were led to, whom they blocked just now, then that this phone was away. */
 @Composable
 private fun AboveMessages(state: ConversationState, leadsToRemoved: Boolean, send: (ConversationAction) -> Unit) {
     val old = (state.content as? Content.WaitsForUpdate)?.old
-    val which = if (old != null) old else if (leadsToRemoved) NewsOfPage.Removed else if (state.wasAway) NewsOfPage.Away else return
+    val blocked = state.justBlocked
+    val which = if (old != null) old else if (leadsToRemoved) NewsOfPage.Removed else if (blocked != null) NewsOfPage.Blocked else if (state.wasAway) NewsOfPage.Away else return
     val place = Modifier.padding(start = Sizes.marginBanner, top = Sizes.bannerMarginTop, end = Sizes.marginBanner)
     Column(Modifier.verticalScroll(rememberScrollState())) {
         key(which) {
             when (which) {
                 NewsOfPage.Removed -> BannerBlock(BannerKind.News, Words.searchUnavailable(), place, second = Words.i3ItWasDeletedThisIs())
+                NewsOfPage.Blocked -> if (blocked != null) {
+                    BannerBlock(BannerKind.News, Words.blockBlocked(isolated(blocked.name)), place, button = Words.hUnblock(), onButton = { send(ConversationAction.Unblock(blocked.id)) })
+                    // It goes as a toast does.
+                    LaunchedEffect(blocked) { delay(Motion.toastStay.ms.toLong()); send(ConversationAction.CloseBlocked) }
+                }
                 NewsOfPage.Away -> BannerBlock(BannerKind.News, Words.s42ThisPhoneWasAwayFor(), place, second = Words.s42NobodyHasToAddIt(), button = Words.i1Ok(), onButton = { send(ConversationAction.CloseAway) })
                 else -> BannerBlock(BannerKind.Warning, if (old == Outdated.App) Words.shellBannerClientTooOld() else Words.shellBannerInstanceTooOld(), place, button = Words.s43Details(), onButton = { send(ConversationAction.OpenUpdate) })
             }
         }
     }
 }
-private enum class NewsOfPage { Removed, Away }
+private enum class NewsOfPage { Removed, Blocked, Away }
 
 @Composable
 private fun Header(state: ConversationState, isShort: Boolean, send: (ConversationAction) -> Unit) {

@@ -254,7 +254,7 @@ private fun Written(message: MessageRow, spans: List<Span>?, parts: List<Part>?,
         val shared = message.marks.firstNotNullOfOrNull { it as? MessageMark.SharedBy }?.let { Words.historySharedBy(it.name) }
         val before = listOfNotNull(listOfNotNull(message.author.name, Tag.Bot.spoken().takeIf { message.author.isBot }, message.time).joinToString(), Words.voiceRoomYou().takeIf { message.own }, Words.d2BlockedMessage().takeIf { message.body is MessageBody.Blocked })
         val after = listOfNotNull(
-            Words.shellMessageEdited().takeIf { MessageMark.Edited in message.marks }, Words.shellMessagePinned().takeIf { MessageMark.Pinned in message.marks }, Words.archiveLabel().takeIf { MessageMark.FromArchive in message.marks }, shared, answers, state, Words.shellMessageFailed().takeIf { MessageMark.NotSent in message.marks },
+            Words.shellMessageEdited().takeIf { MessageMark.Edited in message.marks }, Words.shellMessagePinned().takeIf { MessageMark.Pinned in message.marks }, Words.archiveLabel().takeIf { MessageMark.FromArchive in message.marks }, shared, Words.h2H3ReportYouReportedThisMessage().takeIf { MessageMark.Reported in message.marks }, answers, state, Words.shellMessageFailed().takeIf { MessageMark.NotSent in message.marks },
         ) + hanging + listOfNotNull(notSaved)
         val isOnItsWay = message.marks.any { it == MessageMark.Sending || it == MessageMark.Waiting || it == MessageMark.NotSent }
         Box(Modifier.padding(top = if (Dilla.look.stacks) Sizes.rowPreviewGap else if (message.startsGroup) Sizes.messagePaddingBottom else 0.dp)) {
@@ -279,6 +279,7 @@ private fun Head(message: MessageRow) {
     val about = listOfNotNull(
         message.time, message.marks.firstNotNullOfOrNull { it as? MessageMark.SharedBy }?.let { Words.historySharedBy(isolated(it.name)) }, Words.voiceRoomYou().takeIf { message.own },
         Words.d2BlockedMessage().takeIf { message.body is MessageBody.Blocked }, Words.shellMessageEdited().takeIf { MessageMark.Edited in message.marks }, Words.shellMessagePinned().takeIf { MessageMark.Pinned in message.marks },
+        Words.h2H3ReportYouReportedThisMessage().takeIf { MessageMark.Reported in message.marks },
     ).joinToString(" · ")
     Row(horizontalArrangement = Arrangement.spacedBy(if (large) Sizes.dmRowGap else Sizes.messageAvatarGap), verticalAlignment = Alignment.CenterVertically) {
         Avatar(message.author, if (large) Sizes.avatarDmRow else Sizes.avatarMessage)
