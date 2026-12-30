@@ -26,6 +26,29 @@ public struct LookSettings: Equatable, Sendable {
   }
 
   public var colors: Palette { Palette(contrast: contrast) }
+  var lengths: Lengths { Lengths(contrast: contrast) }
+}
+
+/// The lengths that change when the phone asks for more contrast. A view takes these from here, and all others from Sizes.
+struct Lengths: Equatable, Sendable {
+  /// Around somebody who speaks.
+  let speakingRing: CGFloat
+  /// The border of a field that is in use, and of the message field in any case.
+  let fieldBorder: CGFloat
+  /// Under a name in a text. Without more contrast there is none.
+  let mentionUnderline: CGFloat
+  /// At the left of a row that is selected.
+  let selectedEdge: CGFloat
+  /// Around a button that is off. Without more contrast it has no border.
+  let offBorder: StrokeStyle?
+
+  init(contrast: Bool) {
+    speakingRing = contrast ? Sizes.icSpeakingRing : Sizes.speakingRing
+    fieldBorder = contrast ? Sizes.icFieldBorder : 1
+    mentionUnderline = contrast ? Sizes.icMentionUnderline : 0
+    selectedEdge = contrast ? Sizes.icSelectedEdge : Sizes.activeEdge
+    offBorder = contrast ? StrokeStyle(lineWidth: Sizes.icOffButtonLine, dash: [Sizes.icOffButtonDash, Sizes.icOffButtonGap]) : nil
+  }
 }
 
 /// The colours that change when the phone asks for more contrast. A view takes these from here, and all others from Colors.
@@ -42,6 +65,8 @@ public struct Palette: Equatable, Sendable {
   public let cardEdge: Color
   /// Lines between rows and bars.
   public let hairline: Color
+  /// A sign that is more than decoration, though it is drawn as faintly: a chevron, the ring of someone idle.
+  public let faintSign: Color
   /// The accent on links, icons and the back arrow. What is filled with the accent keeps Colors.accent.
   public let accentSign: Color
   /// Behind a sheet.
@@ -57,6 +82,7 @@ public struct Palette: Equatable, Sendable {
     controlEdgeRaised = contrast ? Colors.icControlEdge : Colors.controlEdgePhoneRaised
     cardEdge = contrast ? Colors.icControlEdge : Colors.hairline2
     hairline = contrast ? Colors.icHairline : Colors.hairline
+    faintSign = contrast ? Colors.text2 : Colors.edge
     accentSign = contrast ? Colors.icAccent : Colors.accent
     scrim = contrast ? Colors.icScrim : Colors.scrim
     chipOnPicture = contrast ? Colors.icChipOnPicture : Colors.chipOnPicture
@@ -72,4 +98,9 @@ extension MotionToken {
     let seconds = seconds(look)
     return seconds > 0 ? .timingCurve(Motion.curve.x1, Motion.curve.y1, Motion.curve.x2, Motion.curve.y2, duration: seconds) : nil
   }
+}
+
+extension LookSettings {
+  /// From here on a row has no room for anything beside its name, so what stood there goes under it.
+  public var isLarge: Bool { textFactor >= 1.5 }
 }

@@ -1,0 +1,167 @@
+import Foundation
+import ScreenModels
+
+/// How times and days are written: the app gives the words, so that this package has none of its own.
+public struct Days: Sendable {
+  public let today: String
+  public let yesterday: String
+  public let calendar: Calendar
+  public let now: @Sendable () -> Date
+
+  public init(today: String, yesterday: String, calendar: Calendar = .current, now: @escaping @Sendable () -> Date = { Date() }) {
+    (self.today, self.yesterday, self.calendar, self.now) = (today, yesterday, calendar, now)
+  }
+
+  public var utcOffsetMinutes: Int32 { Int32(calendar.timeZone.secondsFromGMT(for: now()) / 60) }
+
+  static func date(_ ms: Int64) -> Date { Date(timeIntervalSince1970: Double(ms) / 1000) }
+
+  public func time(_ ms: Int64) -> String { Self.date(ms).formatted(Date.FormatStyle(date: .omitted, time: .shortened, calendar: calendar, timeZone: calendar.timeZone)) }
+
+  public func day(_ ms: Int64) -> String {
+    let date = Self.date(ms)
+    if calendar.isDate(date, inSameDayAs: now()) { return today }
+    if let before = calendar.date(byAdding: .day, value: -1, to: now()), calendar.isDate(date, inSameDayAs: before) { return yesterday }
+    return date.formatted(Date.FormatStyle(calendar: calendar, timeZone: calendar.timeZone).weekday(.wide).day().month(.wide))
+  }
+
+  /// A DM's time: today the time, else its day.
+  public func when(_ ms: Int64) -> String { calendar.isDate(Self.date(ms), inSameDayAs: now()) ? time(ms) : day(ms) }
+}
+
+/// The engine's records as the screens' states. Nothing here is decided again: the order, the groups and the day lines are the engine's.
+public enum Translate {
+  /// An address as a person reads it: the host, and the port where there is one.
+  public static func shown(_ address: String) -> String {
+    guard let url = URL(string: address), let host = url.host() else { return address }
+    return url.port.map { "\(host):\($0)" } ?? host
+  }
+
+  public static func host(_ instance: String) -> ScreenModels.Host {
+    // The engine keeps a whole address (https://host[:port]); the screens name the host. A name that is none still gets an id that
+    // matches nothing.
+    ScreenModels.Host.of(shown(instance)) ?? ScreenModels.Host.of("unknown.invalid")!
+  }
+
+  public static func person(_ view: PersonView, on instance: String) -> Person {
+    Person(id: RemoteId(host(instance), view.id), name: view.name, handle: view.handle, initials: AvatarRule.initials(of: view.name), isBot: view.isBot)
+  }
+
+  static func mark(_ badge: Badge) -> Mark { badge.mentions > 0 ? .mention(Int(badge.mentions)) : badge.unread > 0 ? .new(Int(badge.unread)) : .none }
+
+  static func connection(_ status: StatusView) -> ConnectionLine? {
+    switch status.connection {
+    case .online: nil
+    case .connecting: .catchingUp
+    case .offline: .offline
+    }
+  }
+
+  static func excerpt(_ line: LastLine) -> Excerpt? {
+    switch line.kind {
+    case .text: MessageBody.text([.plain(line.text)]).excerpt()
+    case .picture: MessageBody.text([]).excerpt(holds: .pictures(1))
+    case .file: MessageBody.text([]).excerpt(holds: .files(1))
+    case .other: MessageBody.text([]).excerpt(holds: .other)
+    case .deleted: MessageBody.deleted.excerpt()
+    case .cannotRead: MessageBody.unreadable.excerpt()
+    case .blocked: MessageBody.blocked(shown: nil).excerpt()
+    }
+  }
+
+  /// v0 shows one server: the first in the server's order.
+  public static func home(_ view: HomeView, status: StatusView, instance: String) -> HomeState {
+    let marks = TabMarks(messages: mark(view.dmBadge))
+    guard view.loaded else { return HomeState(server: nil, connection: connection(status), rows: .loading, tabs: marks) }
+    guard let server = view.servers.first else {
+      return HomeState(server: nil, connection: connection(status), rows: .noServer(instance: host(instance), handle: status.username), tabs: marks)
+    }
+    let rows = server.channels.filter { $0.kind == .text }.sorted { $0.position < $1.position }.map { channel in
+      HomeRow.channel(ChannelRow(id: RemoteId(host(instance), channel.id), name: channel.name, mark: mark(channel.badge), isPrivate: channel.isPrivate))
+    }
+    return HomeState(
+      server: ServerHead(id: RemoteId(host(instance), server.id), name: server.name, online: 0, inVoice: 0), connection: connection(status), rows: .ready(rows), tabs: marks)
+  }
+
+  public static func dms(_ view: DmsView, status: StatusView, instance: String, days: Days) -> DmsState {
+    guard view.loaded else { return DmsState(rows: .loading, online: 0, connection: connection(status)) }
+    let rows = view.rows.map { dm in
+      let preview: DmPreview = dm.last.flatMap { line in
+        // A blocked line names nobody.
+        excerpt(line).map { line.authorIsMe ? .fromYou($0) : dm.isGroup && line.kind != .blocked ? .fromMember(name: line.author, $0) : .fromThem($0) }
+      } ?? .noMessages
+      return DmRow(id: RemoteId(host(instance), dm.id), people: dm.people.map { person($0, on: instance) }, title: dm.title, preview: preview, time: dm.last.map { days.when($0.atMs) } ?? "", mark: mark(dm.badge))
+    }
+    return DmsState(rows: .ready(rows), online: 0, connection: connection(status))
+  }
+
+  public static func body(_ message: MessageView) -> MessageBody {
+    switch message.state {
+    case .deleted: message.removalUnchecked ? .removedUnchecked : .deleted
+    case .cannotRead: .unreadable
+    case .sent where message.blocked: .blocked(shown: nil)
+    case .sent, .sending, .failed: .text(spans(message.text))
+    }
+  }
+
+  /// The text as written, with what stands between two `||` hidden until it is touched, as the desktop draws it.
+  public static func spans(_ text: String) -> [Span] {
+    let parts = text.components(separatedBy: "||")
+    // An odd `||` at the end hides nothing: it is written as it is.
+    return parts.enumerated().compactMap { at, part -> Span? in
+      if at % 2 == 1, at < parts.count - 1 { return .spoiler(part) }
+      let written = at % 2 == 1 ? "||" + part : part
+      return written.isEmpty ? nil : .plain(written)
+    }
+  }
+
+  /// One whose author is not known yet stands as nobody: no name, no letters.
+  static let nobody = PersonView(id: "", name: "", handle: "")
+
+  /// `startsGroup`: it begins a group whatever the engine says, as after a gap.
+  public static func message(_ message: MessageView, on instance: String, days: Days, startsGroup: Bool = false) -> MessageRow {
+    var marks: Set<MessageMark> = message.edited ? [.edited] : []
+    switch message.origin {
+    case .live: break
+    case .archive: marks.insert(.fromArchive)
+    // A sharer the device does not know is not named.
+    case .shared(let by): if let by { marks.insert(.shared(by: by.name)) }
+    }
+    if message.state == .sending { marks.insert(.sending) }
+    if message.state == .failed { marks.insert(.notSent) }
+    let readable = message.state == .sent || message.state == .sending || message.state == .failed
+    return MessageRow(
+      // A blocked message names nobody, and stands alone.
+      id: message.key, author: person(message.blocked ? nobody : message.author ?? nobody, on: instance), own: message.own, time: days.time(message.atMs), startsGroup: startsGroup || message.startsGroup, body: body(message),
+      reactions: message.reactions.map { Reaction(.sign($0.emoji, name: $0.emoji), count: Int($0.count), yours: $0.mine) }, marks: marks, actions: readable ? [.copyText] : [])
+  }
+
+  public static func place(_ view: ConversationView, instance: String) -> ConversationPlace {
+    if view.isDm, view.people.count == 1, let peer = view.people.first { return .dm(person(peer, on: instance), about: "@\(peer.handle)") }
+    if view.isDm { return .group(title: view.title, people: view.people.count + 1) }
+    return .channel(name: view.title, server: view.serverName ?? "", members: nil)
+  }
+
+  public static func fieldPlace(_ view: ConversationView) -> FieldPlace { view.isDm ? .dm(view.title) : .channel(view.title) }
+
+  public static func content(_ view: ConversationView?, instance: String, days: Days) -> ConversationContent {
+    guard let view, view.group == .ready else { return .loading(slow: view?.group == .joining) }
+    var rows: [ConversationRow] = []
+    var afterGap = false
+    var sharer: Origin = .live
+    for row in view.rows {
+      switch row {
+      case .day(let key, let start): rows.append(.day(id: key, day: days.day(start)))
+      case .message(let message):
+        if message.key == view.newFromKey { rows.append(.new) }
+        // Before each run of messages that one member shared.
+        if case .shared(let by?) = message.origin, message.origin != sharer { rows.append(.sharedBy(id: "shared-" + message.key, name: by.name)) }
+        sharer = message.origin
+        rows.append(.message(Self.message(message, on: instance, days: days, startsGroup: afterGap)))
+      case .historyGap(let key, let unchecked): rows.append(.gap(id: key, why: unchecked ? .unchecked : .notShared))
+      }
+      if case .historyGap = row { afterGap = true } else { afterGap = false }
+    }
+    return .rows(ConversationRows(rows, older: view.hasEarlier ? .offered : .none, startAt: view.newFromKey == nil ? .newest : .new, joinedLater: false))
+  }
+}

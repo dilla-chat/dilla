@@ -15,9 +15,12 @@
  *     gallery and its fixtures invent their texts and lengths: there those two rules do not hold. Tests, models and package
  *     files hold no view, or one that is wrong on purpose: there only the last three rules hold.
  *   - What the generator wrote for the views is left out, file by file.
+ *   - No file that a tool makes for one person or one Mac is in git: Xcode's per-user state (it names devices) and what
+ *     generate.sh writes. Ignoring them is not enough, as `git add -f` takes them anyway.
  * It reads the code as text, so it finds what is written plainly, not a value that hides behind a calculation.
  * `node scripts/check-phone-sources.mjs [folder…]`: all rules for these folders; without one, all of the above. Exit 1 on a finding.
  */
+import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -39,6 +42,9 @@ const RULES = [
   ['clients/ios/Gallery/', 'code'],
   ['clients/ios/ScreenModels/Sources/ScreenFixtures/', 'gallery'],
   ['clients/ios/ScreenModels/', 'code'],
+  ['clients/ios/PhoneClient/', 'code'],
+  ['clients/ios/App/WalkUITests/', 'code'],
+  ['clients/ios/App/Dilla/DillaApp.swift', 'code'],
   ['clients/ios/DillaUI/Package.swift', 'code'],
 ];
 export const rulesOf = (path) => RULES.find(([start]) => path.startsWith(start))?.[1] ?? 'views';
@@ -363,6 +369,10 @@ export function check(source, language, { rules = 'views', palette = false, keys
   return [...found.values()].sort((a, b) => a.line - b.line);
 }
 
+/** Of these files in git, those that only a tool makes, for one person or one Mac. */
+const MADE = /(?:^|\/)xcuserdata\/|\.xcuserstate$|^clients\/ios\/Gallery\/Gallery\.xcodeproj\/|^clients\/ios\/Gallery\/App\/Info\.plist$|(?:^|\/)\.swiftpm\//;
+export const madeByATool = (tracked) => tracked.filter((path) => MADE.test(path));
+
 /** The files below a folder whose name fits `which`, without what a build leaves there (build, .build, .gradle). */
 const sourcesOf = (folder, which) => readdirSync(folder, { withFileTypes: true }).flatMap((entry) => {
   const path = join(folder, entry.name);
@@ -391,6 +401,10 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
         console.error(`${relative(process.cwd(), path)}:${line}: ${what}`);
       }
     }
+  }
+  for (const path of madeByATool(execFileSync('git', ['ls-files', '--', 'clients/android', 'clients/ios'], { cwd: ROOT, encoding: 'utf8' }).split('\n'))) {
+    wrong += 1;
+    console.error(`${path}: made by a tool for one person or one Mac, not for git (git rm --cached)`);
   }
   console.log(`checked ${files} phone sources, ${wrong} findings`);
   if (wrong > 0) process.exit(1);

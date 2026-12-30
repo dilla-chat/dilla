@@ -9,7 +9,8 @@ import UIKit
 
 private let plain = LookSettings(textFactor: 1, contrast: false, reducedMotion: false)
 
-@MainActor @Suite struct FoundationTests {
+/// One after the other: two of them look at what `KnownState` showed last.
+@MainActor @Suite(.serialized) struct FoundationTests {
   // MARK: Text
 
   @Test func textGrowsWithTheSystemAndStopsAtTheDesignsLargest() {
@@ -75,11 +76,11 @@ private let plain = LookSettings(textFactor: 1, contrast: false, reducedMotion: 
 
   @Test func contrastSwapsWhatTheDesignSays() {
     let normal = Palette(contrast: false), more = Palette(contrast: true)
-    #expect([normal.textQuiet, normal.textBody, normal.controlEdge, normal.controlEdgeRaised, normal.cardEdge, normal.hairline, normal.accentSign, normal.scrim, normal.chipOnPicture, normal.chipOnPictureEdge]
-      == [Colors.text2, Colors.textBody, Colors.controlEdgePhone, Colors.controlEdgePhoneRaised, Colors.hairline2, Colors.hairline, Colors.accent, Colors.scrim, Colors.chipOnPicture, .clear])
-    #expect([more.textQuiet, more.textBody, more.controlEdge, more.controlEdgeRaised, more.cardEdge, more.hairline, more.accentSign, more.scrim, more.chipOnPicture, more.chipOnPictureEdge]
-      == [Colors.icTextQuiet, Colors.icTextBody, Colors.icControlEdge, Colors.icControlEdge, Colors.icControlEdge, Colors.icHairline, Colors.icAccent, Colors.icScrim, Colors.icChipOnPicture, Colors.icChipOnPictureOutline])
-    #expect(Mirror(reflecting: normal).children.count == 10, "a colour that no line of this test names")
+    #expect([normal.textQuiet, normal.textBody, normal.controlEdge, normal.controlEdgeRaised, normal.cardEdge, normal.hairline, normal.faintSign, normal.accentSign, normal.scrim, normal.chipOnPicture, normal.chipOnPictureEdge]
+      == [Colors.text2, Colors.textBody, Colors.controlEdgePhone, Colors.controlEdgePhoneRaised, Colors.hairline2, Colors.hairline, Colors.edge, Colors.accent, Colors.scrim, Colors.chipOnPicture, .clear])
+    #expect([more.textQuiet, more.textBody, more.controlEdge, more.controlEdgeRaised, more.cardEdge, more.hairline, more.faintSign, more.accentSign, more.scrim, more.chipOnPicture, more.chipOnPictureEdge]
+      == [Colors.icTextQuiet, Colors.icTextBody, Colors.icControlEdge, Colors.icControlEdge, Colors.icControlEdge, Colors.icHairline, Colors.text2, Colors.icAccent, Colors.icScrim, Colors.icChipOnPicture, Colors.icChipOnPictureOutline])
+    #expect(Mirror(reflecting: normal).children.count == 11, "a colour that no line of this test names")
   }
 
   @Test func reducedMotionUsesTheReducedTime() {

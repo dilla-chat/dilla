@@ -1,0 +1,381 @@
+import Foundation
+import Observation
+import ScreenModels
+
+/// One page's model: the state the session gives it, and what it sends back to the session.
+@MainActor @Observable public final class Page<State: Equatable & Sendable, Action: Equatable & Sendable>: ScreenModel {
+  public var state: State
+  @ObservationIgnored var handle: (Action) -> Void = { _ in }
+
+  public init(_ state: State) { self.state = state }
+
+  public func send(_ action: Action) { handle(action) }
+}
+
+/// The app from its start: adding this phone to an account, then Home, the messages and a conversation. It calls the engine, and asks the
+/// running client again for what it shows whenever it says that something changed. Out of sight the client is stopped.
+@MainActor @Observable public final class Session {
+  public enum Place: Equatable, Sendable {
+    /// Before the engine has said whether this phone has an account.
+    case opening
+    case start, signIn, code, addDevice, added
+    case home, messages
+    case conversation
+  }
+
+  public private(set) var place = Place.opening
+  public let start = Page<StartState, StartAction>(StartState())
+  public let signIn = Page<SignInState, SignInAction>(SignInState(instance: ""))
+  public let code = Page<CodeState, CodeAction>(CodeState(instance: "", handle: ""))
+  public let addDevice = Page<AddDeviceState, AddDeviceAction>(AddDeviceState(instance: "", handle: ""))
+  public let added = Page<AddedState, AddedAction>(AddedState(instance: "", handle: "", deviceName: ""))
+  public let home = Page<HomeState, HomeAction>(HomeState(server: nil, rows: .loading))
+  public let messages = Page<DmsState, DmsAction>(DmsState(rows: .loading, online: 0))
+  public private(set) var conversation: Page<ConversationState, InConversation>?
+
+  @ObservationIgnored private let engine: any Engine
+  @ObservationIgnored private let calls = Calls()
+  @ObservationIgnored private let deviceName: String
+  @ObservationIgnored private let days: Days
+  @ObservationIgnored private var flow: (any SignInFlow)?
+  /// The instance whose client runs, or ran before the app left sight.
+  @ObservationIgnored private var instance: InstanceRow?
+  @ObservationIgnored private var client: (any PhoneClient)?
+  @ObservationIgnored private var changes: Changes?
+  /// Where the page goes back to from a conversation.
+  @ObservationIgnored private var below = Place.home
+  @ObservationIgnored private var returned = 0
+
+  public init(engine: any Engine, deviceName: String, days: Days) {
+    (self.engine, self.deviceName, self.days) = (engine, deviceName, days)
+    start.handle = { [unowned self] in onStart($0) }
+    signIn.handle = { [unowned self] in onSignIn($0) }
+    code.handle = { [unowned self] in onCode($0) }
+    addDevice.handle = { [unowned self] in onAddDevice($0) }
+    added.handle = { [unowned self] in if $0 == .openDilla { place = .home } }
+    home.handle = { [unowned self] in onHome($0) }
+    messages.handle = { [unowned self] in onMessages($0) }
+  }
+
+  /// Opens the account this phone has, or the start.
+  public func open() async {
+    let engine = engine
+    let instances = (try? await calls.run { try engine.instances() }) ?? []
+    for instance in instances {
+      if await run(instance) == .ready { place = .home; return }
+    }
+    place = .start
+  }
+
+  /// The app is in sight again: the client of before runs again.
+  public func foreground() async {
+    guard client == nil, let instance else { return }
+    _ = await run(instance)
+  }
+
+  /// The app is out of sight: nothing of the account goes on behind it, and no file of its store stays open.
+  public func background() async {
+    changes?.stop()
+    changes = nil
+    guard let client else { return }
+    self.client = nil
+    _ = try? await calls.run { try client.stop() }
+  }
+
+  /// Back to the start, with nothing of the account left on any page.
+  private func leaveAccount() async {
+    changes?.stop()
+    changes = nil
+    let client = client
+    (self.client, instance, conversation, flow) = (nil, nil, nil, nil)
+    home.state = HomeState(server: nil, rows: .loading)
+    messages.state = DmsState(rows: .loading, online: 0)
+    place = .start
+    if let client { _ = try? await calls.run { try client.stop() } }
+  }
+
+  /// Starts the client of an instance, and keeps it if it has an account there. Answers its phase.
+  private func run(_ row: InstanceRow) async -> Phase? {
+    let engine = engine
+    guard let client = try? await calls.run({ try engine.start(instanceId: row.id) }) else { return nil }
+    let phase = await settled(client)
+    guard phase == .ready || phase == .loading else {
+      _ = try? await calls.run { try client.stop() }
+      return phase
+    }
+    (self.client, instance) = (client, row)
+    // A new client has no page open: the one in sight is opened again.
+    if let id = conversation?.state.id.id { _ = try? await calls.run { try client.open(conversationId: id) } }
+    let changes = Changes(client)
+    self.changes = changes
+    changes.start { [weak self] in Task { await self?.refresh() } }
+    await refresh()
+    return .ready
+  }
+
+  /// The phase once the client has read its store: loading only while it does.
+  private func settled(_ client: any PhoneClient) async -> Phase? {
+    for _ in 0..<50 {
+      guard let status = try? await calls.run({ try client.status() }) else { return nil }
+      if status.phase != .loading { return status.phase }
+      _ = try? await calls.run { try client.nextChange(waitMs: 100) }
+    }
+    return .loading
+  }
+
+  /// Asks the client again for all that is shown.
+  public func refresh() async {
+    guard let client, let instance else { return }
+    let days = days
+    guard let (status, home, dms) = try? await calls.run({ (try client.status(), try client.home(), try client.dms()) }) else { return }
+    // The one check for every page: a phone taken off the account, or signed out, shows nothing of it any more.
+    if status.phase == .revoked || status.phase == .noAccount { return await leaveAccount() }
+    var next = Translate.home(home, status: status, instance: instance.host)
+    next.sheet = self.home.state.sheet
+    self.home.state = next
+    var list = Translate.dms(dms, status: status, instance: instance.host, days: days)
+    list.sheet = messages.state.sheet
+    messages.state = list
+    if let page = conversation {
+      let id = page.state.id.id, offset = days.utcOffsetMinutes
+      let view = try? await calls.run { try client.conversation(conversationId: id, utcOffsetMinutes: offset) }
+      guard conversation === page else { return }
+      page.state.content = Translate.content(view ?? nil, instance: instance.host, days: days)
+      page.state.connection = Translate.connection(status)
+    }
+  }
+
+  // MARK: Adding this phone
+
+  private func onStart(_ action: StartAction) {
+    switch action {
+    case .editAddress(let address): (start.state.address, start.state.problem) = (address, nil)
+    case .connect:
+      let typed = start.state.address.trimmingCharacters(in: .whitespaces)
+      // The engine takes a whole address: a host typed alone is one over HTTPS.
+      let (engine, address) = (engine, typed.contains("://") ? typed : "https://" + typed)
+      guard !address.isEmpty, !start.state.checking else { return }
+      start.state.checking = true
+      Task {
+        do {
+          let flow = try await calls.run { try engine.signIn(address: address) }
+          self.flow = flow
+          start.state.checking = false
+          signIn.state = SignInState(instance: Translate.shown(flow.address()))
+          place = .signIn
+        } catch {
+          (start.state.checking, start.state.problem) = (false, .couldNotConnect)
+        }
+      }
+    default: break
+    }
+  }
+
+  static func problem(_ error: Error) -> SignInProblem {
+    guard let error = error as? EngineError else { return .connectionDropped }
+    switch error.code {
+    case EngineError.unauthenticated: return .wrongPassword
+    case EngineError.rateLimited: return .tooManyTries(seconds: Int(error.seconds ?? 0))
+    default: return .connectionDropped
+    }
+  }
+
+  private func onSignIn(_ action: SignInAction) {
+    switch action {
+    case .editName(let name): (signIn.state.name, signIn.state.problem) = (name, nil)
+    case .editPassword(let password): (signIn.state.password, signIn.state.problem) = (password, nil)
+    case .back, .backToInstances: leaveFlow()
+    case .signIn:
+      guard let flow, !signIn.state.busy else { return }
+      let (name, password) = (signIn.state.name, signIn.state.password.text)
+      signIn.state.busy = true
+      Task {
+        do {
+          let owed = try await calls.run { try flow.login(username: name, password: password) }
+          signIn.state.busy = false
+          switch owed {
+          case .code: code.state = CodeState(instance: Translate.shown(flow.address()), handle: name); place = .code
+          case .nothing: toKey(flow)
+          case .passkey: signIn.state.passkey = .notPossibleHere
+          }
+        } catch {
+          (signIn.state.busy, signIn.state.problem) = (false, Self.problem(error))
+        }
+      }
+    default: break
+    }
+  }
+
+  private func leaveFlow() {
+    if let flow { Task { try? await calls.run { flow.end() } } }
+    flow = nil
+    place = .start
+  }
+
+  private func toKey(_ flow: any SignInFlow) {
+    addDevice.state = AddDeviceState(instance: Translate.shown(flow.address()), handle: signIn.state.name)
+    place = .addDevice
+  }
+
+  private func onCode(_ action: CodeAction) {
+    switch action {
+    case .edit(let typed): (code.state.code, code.state.problem) = (typed, nil)
+    case .back: place = .signIn
+    case .verify:
+      guard let flow, !code.state.busy else { return }
+      let typed = String(code.state.code.text.filter(\.isNumber))
+      code.state.busy = true
+      Task {
+        do {
+          try await calls.run { try flow.code(code: typed) }
+          code.state.busy = false
+          toKey(flow)
+        } catch let error as EngineError where error.code == EngineError.noAssertion {
+          code.state.busy = false
+          place = .signIn
+        } catch let error as EngineError {
+          code.state.busy = false
+          code.state.problem = switch error.code {
+          case EngineError.unauthenticated: .wrong
+          case EngineError.rateLimited: .tooManyTries(seconds: Int(error.seconds ?? 0))
+          default: .connectionDropped
+          }
+        } catch {
+          (code.state.busy, code.state.problem) = (false, .connectionDropped)
+        }
+      }
+    default: break
+    }
+  }
+
+  static func problem(ofKey error: EngineError) -> KeyProblem {
+    switch error.code {
+    case EngineError.keyLength: .tooShort
+    case EngineError.recoveryKey: .wrongKey(wrongGroups: [])
+    case EngineError.forbidden: .tooManyDevices
+    case EngineError.signInExpired: .signInRanOut
+    case EngineError.rateLimited: .tooManyTries(seconds: error.seconds.map(Int.init))
+    default: .connectionDropped
+    }
+  }
+
+  private func onAddDevice(_ action: AddDeviceAction) {
+    switch action {
+    case .edit(let key): addDevice.state = addDevice.state.with(key)
+    case .back: place = .code
+    case .backToInstances, .signInAgain: leaveFlow()
+    case .add:
+      guard let flow, addDevice.state.takes(.add) else { return }
+      let (key, engine) = (addDevice.state.key.text, engine)
+      addDevice.state.adding = true
+      Task {
+        do {
+          _ = try await calls.run { try flow.addDevice(recoveryKey: key) }
+          await added(flow)
+        } catch let error as EngineError where error.mayHaveArrived {
+          // The phone may be a device of the account already: its client says so.
+          let row = InstanceRow(id: flow.instanceId(), address: flow.address(), host: flow.address())
+          let rows = (try? await calls.run { try engine.instances() }) ?? []
+          if await run(rows.first { $0.id == row.id } ?? row) == .ready { await added(flow) } else {
+            (addDevice.state.adding, addDevice.state.problem, addDevice.state.mayHaveArrived) = (false, .connectionDropped, true)
+          }
+        } catch let error as EngineError {
+          (addDevice.state.adding, addDevice.state.problem) = (false, Self.problem(ofKey: error))
+        } catch {
+          (addDevice.state.adding, addDevice.state.problem) = (false, .connectionDropped)
+        }
+      }
+    default: break
+    }
+  }
+
+  private func added(_ flow: any SignInFlow) async {
+    let engine = engine
+    if client == nil {
+      let rows = (try? await calls.run { try engine.instances() }) ?? []
+      if let row = rows.first(where: { $0.id == flow.instanceId() }) { _ = await run(row) }
+    }
+    addDevice.state.adding = false
+    added.state = AddedState(instance: Translate.shown(flow.address()), handle: signIn.state.name, deviceName: deviceName)
+    self.flow = nil
+    place = .added
+  }
+
+  // MARK: Home and the messages
+
+  private func onHome(_ action: HomeAction) {
+    switch action {
+    case .openChannel(let id): open(id.id, from: .home)
+    case .tab(let tab): if tab == .messages { place = .messages }
+    case .closeSheet: home.state.sheet = nil
+    default: break
+    }
+  }
+
+  private func onMessages(_ action: DmsAction) {
+    switch action {
+    case .open(let id): open(id.id, from: .messages)
+    case .tab(let tab): if tab == .home { place = .home }
+    case .closeSheet: messages.state.sheet = nil
+    case .tryAgain: Task { await refresh() }
+    default: break
+    }
+  }
+
+  // MARK: A conversation
+
+  private func open(_ id: String, from: Place) {
+    guard let client, let instance else { return }
+    below = from
+    let (days, offset) = (days, days.utcOffsetMinutes)
+    Task {
+      let view = try? await calls.run { () -> ConversationView? in
+        try client.open(conversationId: id)
+        return try client.conversation(conversationId: id, utcOffsetMinutes: offset)
+      }
+      guard let view = view ?? nil else { return }
+      let page = Page<ConversationState, InConversation>(ConversationState(
+        id: RemoteId(Translate.host(instance.host), view.id), place: Translate.place(view, instance: instance.host), content: Translate.content(view, instance: instance.host, days: days),
+        field: .open(OpenField(place: Translate.fieldPlace(view)))))
+      page.handle = { [weak self, unowned page] in self?.onConversation(page, $0) }
+      conversation = page
+      place = .conversation
+      _ = try? await calls.run { try client.markRead(conversationId: id) }
+    }
+  }
+
+  private func onConversation(_ page: Page<ConversationState, InConversation>, _ action: InConversation) {
+    guard action.id == page.state.id, let client else { return }
+    let id = page.state.id.id
+    switch action.action {
+    case .back:
+      place = below
+      conversation = nil
+      Task { _ = try? await calls.run { try client.close(conversationId: id) } }
+    case .loadOlder: Task { _ = try? await calls.run { try client.loadEarlier(conversationId: id) } }
+    case .atNewest(let isThere): if isThere { Task { _ = try? await calls.run { try client.markRead(conversationId: id) } } }
+    case .field(let field):
+      guard case .open(var open) = page.state.field else { return }
+      switch field {
+      case .edit(let written): open.text = written.text
+      case .send(let written):
+        let text = written.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        // A new number: the field takes the empty text, and the words are the engine's now. What it refuses comes back.
+        (open.text, open.writing) = ("", open.writing + 1)
+        Task {
+          do { _ = try await calls.run { try client.send(conversationId: id, text: text, replyTo: nil) } } catch {
+            let back = (try? await calls.run { try client.takeBack(conversationId: id) }) ?? nil
+            guard let back, conversation === page, case .open(var field) = page.state.field else { return }
+            returned += 1
+            field.returned.append(Returned(returned, back))
+            page.state.field = .open(field)
+          }
+        }
+      default: break
+      }
+      page.state.field = .open(open)
+    default: break
+    }
+  }
+}

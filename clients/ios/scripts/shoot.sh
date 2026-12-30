@@ -1,9 +1,11 @@
 #!/bin/sh
 # Pictures of the gallery on the simulator `dilla-shell`, which is made if there is none.
-#   shoot.sh <family|id|all> [--look normal|large|small|contrast|every]   $SHELL_OUT/shots/ios/<family>/<id>[@<look>].png
+#   shoot.sh <family|id|all> [--look normal|large|small|contrast|every]   $SHELL_OUT/shots/ios/, the names: scripts/phone-shots-list.mjs
+#   shoot.sh foundation [--look …]   the styles, colours and icons
 #   shoot.sh --check-system    the gallery follows the phone's text size and contrast, also while it runs
 #   shoot.sh --prepare         only the simulator
-# In a file's name `_` stands for the `:` and `=` of an id. Needs SHELL_OUT, Node, and a project from generate.sh.
+# A page that is longer than the screen comes in parts: <name>.png, <name>_2.png and so on. An id without a screen is named and gets
+# no picture. Exit: 0 every picture is there and shows a page of its own. Needs SHELL_OUT, Node, and a project from generate.sh.
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 : "${SHELL_OUT:?set SHELL_OUT to the folder for what is built}"
@@ -43,22 +45,35 @@ await() {
 }
 
 count=0
-shoot() { # family id look
-  case $3 in
+ask() { # id look part
+  case $2 in
     normal) asked= ;;
     large) asked='"text":3.1,' ;;
     small) asked='"frame":[360,640],' ;;
     contrast) asked='"contrast":true,' ;;
   esac
   count=$((count + 1)) turn=$$-$(date +%s)-$count
-  printf '{%s"id":"%s","turn":"%s"}' "$asked" "$2" "$turn" >"$desk/asking"
+  printf '{%s"reducedMotion":true,"id":"%s","part":%s,"turn":"%s"}' "$asked" "$1" "$3" "$turn" >"$desk/asking"
   mv "$desk/asking" "$desk/ask"
   await drawn "$turn"
-  [ "$(cat "$desk/drawn")" = "$(printf '%s\n%s' "$2" "$turn")" ] || fail "asked for $2, got $(head -1 "$desk/drawn")"
-  file=$SHELL_OUT/shots/ios/$1/$(printf %s "$2" | tr ':=' '__')
-  [ "$3" = normal ] || file=$file@$3
+  [ "$(cat "$desk/drawn")" = "$(printf '%s\n%s' "$1" "$turn")" ] || fail "asked for $1, got $(head -1 "$desk/drawn")"
+}
+
+shoot() { # id look file
+  file=$SHELL_OUT/shots/ios/$3 part=1
   mkdir -p "$(dirname "$file")"
-  xcrun simctl io "$device" screenshot --type=png "$file.png" >/dev/null 2>&1 || fail "no picture of $2"
+  rm -f "$file" "${file%.png}"_[0-9]*.png
+  while [ "$part" -le 20 ]; do
+    ask "$1" "$2" "$part"
+    more=$(cat "$desk/more")
+    [ "$more" != "not built" ] || { echo "not built: $1" | tee -a "$missing" >&2; return; }
+    picture=$file
+    [ "$part" = 1 ] || picture=${file%.png}_$part.png
+    xcrun simctl io "$device" screenshot --type=png "$picture" >/dev/null 2>&1 || fail "no picture of $1"
+    echo "$picture" >>"$taken"
+    [ "$more" = yes ] || break
+    part=$((part + 1))
+  done
 }
 
 check_system() {
@@ -78,7 +93,7 @@ check_system() {
   echo "systemSettingsAreFollowed: passed ($(cat "$desk/look"))"
 }
 
-[ $# -gt 0 ] || { sed -n '2,6s/^# *//p' "$0" >&2; exit 2; }
+[ $# -gt 0 ] || { sed -n '2,8s/^# *//p' "$0" >&2; exit 2; }
 mkdir -p "$SHELL_OUT/ios"
 prepare
 case $1 in
@@ -89,17 +104,33 @@ esac
 what=$1 look=normal
 [ "${2:-}" != --look ] || look=${3:?which look}
 case $look in normal | large | small | contrast | every) ;; *) fail "no look $look" ;; esac
-list=$(node -e '
-  const [file, what, asked] = process.argv.slice(1);
-  if (what === "foundation") for (const look of asked === "every" ? ["normal", "large", "contrast"] : [asked]) console.log("foundation", what, look);
-  for (const { id, family, kind, platforms, looks } of JSON.parse(require("fs").readFileSync(file, "utf8")))
-    if (["screen", "component"].includes(kind) && platforms.includes("ios") && ["all", family, id].includes(what))
-      for (const look of looks) if (asked === "every" || asked === look) console.log(family, id, look);
-' "$here/../phone-core/design/catalogue.json" "$what" "$look")
-[ -n "$list" ] || fail "nothing on the list is called $what and has the look $look"
+looks=$look
+[ "$look" != every ] || looks="normal large small contrast"
+names=$(cd "$here/../../scripts" && pwd)/phone-shots-list.mjs taken=$SHELL_OUT/ios/taken missing=$SHELL_OUT/ios/missing list=$SHELL_OUT/ios/wanted
+: >"$taken"; : >"$missing"; : >"$list"
+for each in $looks; do
+  if [ "$what" = foundation ]; then
+    [ "$each" = normal ] && name=foundation || name=foundation@$each
+    printf 'foundation\t%s\tfoundation/%s.png\n' "$each" "$name" >>"$list"
+  else
+    node "$names" ios "$what" "$each" 2>/dev/null | awk -F '\t' -v look="$each" '{ print $1 "\t" look "\t" $2 }' >>"$list"
+  fi
+done
+[ -s "$list" ] || fail "nothing on the list is called $what and has the look $look"
 install
 xcrun simctl status_bar "$device" override --time 9:41 --batteryState charged --batteryLevel 100 --wifiBars 3 --cellularBars 4
 start
 await look 'text=.*'
-echo "$list" | while read -r family id each; do shoot "$family" "$id" "$each"; done
-echo "$(echo "$list" | wc -l | tr -d ' ') pictures in $SHELL_OUT/shots/ios"
+while IFS="$(printf '\t')" read -r id each file; do
+  shoot "$id" "$each" "$file" </dev/null
+done <"$list"
+echo "$(wc -l <"$taken" | tr -d ' ') pictures in $SHELL_OUT/shots/ios, $(wc -l <"$missing" | tr -d ' ') missing"
+same=0
+for each in $looks; do
+  # The same page may look the same in two looks, but no two pages in one.
+  case $each in normal) of=$(grep -v @ "$taken" || true) ;; *) of=$(grep "@$each" "$taken" || true) ;; esac
+  # shellcheck disable=SC2086
+  [ -z "$of" ] || (IFS='
+'; node "$names" --same $of) >&2 || same=1
+done
+[ "$same" = 0 ] && [ ! -s "$missing" ]

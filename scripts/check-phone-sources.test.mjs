@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { buildsPalette, keysRows, check, checkSettings, rulesOf } from './check-phone-sources.mjs';
+import { buildsPalette, keysRows, check, checkSettings, madeByATool, rulesOf } from './check-phone-sources.mjs';
 
 const refused = (language, what, sources) => {
   for (const source of sources) {
@@ -294,6 +294,18 @@ test('a preview and a test tag are allowed', () => {
   // A tag does not hide the text beside it, and a preview may not log.
   assert.equal(check('Text("Save", Modifier.testTag("send"))', 'kt').length, 1);
   assert.equal(check('#Preview { print(a) }', 'swift').length, 1);
+});
+
+test('what a tool makes for one person or one Mac is refused in git', () => {
+  const made = [
+    'clients/ios/Gallery/Gallery.xcodeproj/project.xcworkspace/xcuserdata/someone.xcuserdatad/UserInterfaceState.xcuserstate',
+    'clients/ios/DillaUI/.swiftpm/xcode/xcuserdata/someone.xcuserdatad/xcschemes/xcschememanagement.plist',
+    'clients/ios/Gallery/Gallery.xcodeproj/project.pbxproj',
+    'clients/ios/Gallery/App/Info.plist',
+    'clients/ios/Other/State.xcuserstate',
+  ];
+  const kept = ['clients/ios/Gallery/project.yml', 'clients/ios/Gallery/App/GalleryApp.swift', 'clients/ios/DillaUI/Package.swift', 'clients/android/gallery/build.gradle.kts', ''];
+  assert.deepEqual(madeByATool([...made, ...kept]), made);
 });
 
 test("a window's cover has one owner", () => {
