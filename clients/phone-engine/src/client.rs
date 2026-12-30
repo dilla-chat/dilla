@@ -238,10 +238,12 @@ impl PhoneClient {
         if settled || !self.revoked.load(Ordering::Acquire) || self.slot.erased(&self.cfg) {
             return Ok(true);
         }
-        // Removed, and the entry went without an erase: this enrolment's own, under a hold of its own.
-        self.slot.erase_owned(&self.cfg, self.nonce.as_deref())?;
-        Ok(self.slot.erased(&self.cfg)
-            || crate::slot::nonce_differs(&self.cfg, self.nonce.as_deref()))
+        // Removed, and the entry went without an erase: this enrolment's own, under a hold of its own. Done only when
+        // erased, or a newer enrolment was positively read; anything else is not done (said, and tried again).
+        match self.slot.erase_owned(&self.cfg, self.nonce.as_deref())? {
+            crate::slot::Owned::Erased | crate::slot::Owned::NewerEnrolment => Ok(true),
+            crate::slot::Owned::Unknown => Err(refused("E_STORE")),
+        }
     }
 
     /// The status as the screens read it. A removed device (`Revoked`, which a deleted account is too) is erased first:

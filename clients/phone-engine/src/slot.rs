@@ -138,9 +138,38 @@ fn nonce_of(cfg: &InstanceConfig) -> Option<String> {
     (Some(dir.to_owned()) == folder_name(cfg)).then(|| nonce.to_owned())
 }
 
-/// Whether the folder's enrolment is another than `nonce` (a newer one, or none: then this one is gone).
-pub(crate) fn nonce_differs(cfg: &InstanceConfig, nonce: Option<&str>) -> bool {
-    nonce_of(cfg).as_deref() != nonce
+/// What [`Slot::erase_owned`] came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Owned {
+    /// The instance is erased (no marker, not listed for its server).
+    Erased,
+    /// The folder has another enrolment's nonce, read as such, and no erase is owed: the owner's own is gone.
+    NewerEnrolment,
+    /// Not known to be gone: not erased. Tried again, or said as an error.
+    Unknown,
+}
+
+/// The folder's nonce file as read: only a nonce read and naming this folder is one.
+enum Nonce {
+    Read(String),
+    Missing,
+    Unreadable,
+}
+
+fn read_nonce(cfg: &InstanceConfig) -> Nonce {
+    match std::fs::read_to_string(cfg.data_dir.join(ENROLMENT)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Nonce::Missing,
+        Err(_) => Nonce::Unreadable,
+        Ok(raw) => {
+            let mut lines = raw.lines();
+            match (lines.next(), lines.next()) {
+                (Some(n), Some(dir)) if Some(dir.to_owned()) == folder_name(cfg) => {
+                    Nonce::Read(n.trim().to_owned())
+                }
+                _ => Nonce::Unreadable,
+            }
+        }
+    }
 }
 
 /// This folder's enrolment nonce, made now if it has none: what an owner keeps to know its own enrolment later.
@@ -371,29 +400,51 @@ impl Slot {
         Ok(true)
     }
 
-    /// The erase of a removed device whose owner's entry is gone (it went without an erase): under a hold of its own, and
-    /// only when the folder still has `nonce`, the owner's enrolment; a folder without it is erased already or a newer
-    /// enrolment's, and is left. `E_RUNNING` while another owner has the instance.
+    /// The erase of a removed device whose owner's entry is gone (it went without an erase), under a hold of its own:
+    /// - a marker there is finished first ([`finish`], which keeps its own nonce check);
+    /// - the folder's nonce read as the owner's own (`nonce`): the marker (best effort), then the erase;
+    /// - a different nonce positively read, and no erase owed: a newer enrolment, left alone;
+    /// - otherwise (no nonce, an unreadable one, the owner without one, a marker that stays): `Unknown`, not erased.
+    ///
+    /// `E_RUNNING` while another owner has the instance.
     pub(crate) fn erase_owned(
         &self,
         cfg: &InstanceConfig,
         nonce: Option<&str>,
-    ) -> Result<(), EngineError> {
+    ) -> Result<Owned, EngineError> {
         let entries = self.entries();
         if entries.contains_key(&cfg.id) {
             return Err(refused("E_RUNNING"));
         }
+        if self.erased(cfg) {
+            return Ok(Owned::Erased);
+        }
         let list = Instances::load(&self.root).map_err(|_| refused("E_STORE"))?;
-        if list.get(cfg.id).is_none_or(|c| c.server != cfg.server) {
-            return Ok(());
-        }
         let _hold = list.hold(cfg.id).map_err(instance_error)?;
-        if nonce.is_none() || nonce_of(cfg).as_deref() != nonce {
-            return Ok(());
+        if owes(cfg) {
+            finish(&self.root, cfg, &self.keys)?;
+            if self.erased(cfg) {
+                return Ok(Owned::Erased);
+            }
         }
-        let _ = mark(cfg);
-        erase_held(&self.root, cfg, &self.keys)?;
-        unmark(cfg)
+        let listed = Instances::load(&self.root)
+            .map_err(|_| refused("E_STORE"))?
+            .get(cfg.id)
+            .is_some_and(|c| c.server == cfg.server);
+        Ok(match (read_nonce(cfg), nonce) {
+            (Nonce::Read(here), Some(ours)) if listed && here == ours => {
+                let _ = mark(cfg);
+                erase_held(&self.root, cfg, &self.keys)?;
+                unmark(cfg)?;
+                if self.erased(cfg) {
+                    Owned::Erased
+                } else {
+                    Owned::Unknown
+                }
+            }
+            (Nonce::Read(_), Some(_)) if !owes(cfg) => Owned::NewerEnrolment,
+            _ => Owned::Unknown,
+        })
     }
 
     /// The removal flag of this owner's entry, to set when it sees `Revoked`.
@@ -605,13 +656,46 @@ mod tests {
         assert!(listed(&root, &cfg));
         // Another enrolment's folder (a newer nonce) is left alone.
         new_enrolment(&cfg).unwrap();
-        slot.erase_owned(&cfg, nonce.as_deref()).unwrap();
+        assert_eq!(
+            slot.erase_owned(&cfg, nonce.as_deref()).unwrap(),
+            Owned::NewerEnrolment
+        );
         assert!(listed(&root, &cfg) && cfg.data_dir.join("store.db").exists());
         // Its own is erased.
         let ours = nonce_of(&cfg);
-        slot.erase_owned(&cfg, ours.as_deref()).unwrap();
+        assert_eq!(
+            slot.erase_owned(&cfg, ours.as_deref()).unwrap(),
+            Owned::Erased
+        );
         assert!(!listed(&root, &cfg));
         assert!(!cfg.data_dir.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A folder whose nonce is missing or cannot be read is not proof that the owner's enrolment is gone: nothing is
+    /// erased and nothing counts as done.
+    #[test]
+    fn a_missing_or_unreadable_nonce_is_no_proof_of_an_erase() {
+        use std::os::unix::fs::PermissionsExt;
+        let (root, cfg, slot) = one("nononce");
+        let ours = enrolment(&cfg);
+        std::fs::remove_file(cfg.data_dir.join(ENROLMENT)).unwrap();
+        assert_eq!(
+            slot.erase_owned(&cfg, ours.as_deref()).unwrap(),
+            Owned::Unknown
+        );
+        assert!(listed(&root, &cfg) && cfg.data_dir.join("store.db").exists());
+        write_file(&cfg.data_dir.join(ENROLMENT), "x").unwrap();
+        std::fs::set_permissions(
+            cfg.data_dir.join(ENROLMENT),
+            std::fs::Permissions::from_mode(0o000),
+        )
+        .unwrap();
+        assert_eq!(
+            slot.erase_owned(&cfg, ours.as_deref()).unwrap(),
+            Owned::Unknown
+        );
+        assert!(listed(&root, &cfg));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

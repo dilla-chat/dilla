@@ -325,3 +325,7 @@ what counts there.)
   erase is done. Every settle reads it once the store has closed; on a close that times out it is kept (and the marker
   written, best effort). A client whose entry went without an erase erases its own enrolment (its nonce) under a hold of
   its own. The samples and closures it replaces are gone.
+- 30 December: a client's own erase (its entry gone without one) counts as done only when the instance is erased, or a
+  newer enrolment's nonce was read as such with no erase owed; a missing or unreadable nonce, or a marker that stays, is
+  not done (`failure` `E_STORE`, tried again). A sign-in flow gives the folder a new nonce only when it added this device
+  (or its add lost the answer).

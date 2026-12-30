@@ -1028,3 +1028,23 @@ async fn a_passkey_sign_in_opens_the_instances_page_and_a_cancel_ends_it() {
         .unwrap();
     remove_tempdir(&root);
 }
+
+/// A sign-in flow that wrote no enrolment leaves the folder's nonce as it is. Needs no host.
+#[test]
+fn a_sign_in_that_enrols_nothing_gives_no_new_nonce() {
+    let root = tempdir("phone-engine-nononce");
+    let engine = Engine::open(root.clone(), Arc::new(Keys::default()), true).unwrap();
+    let flow = engine.sign_in("http://127.0.0.1:9".into()).unwrap();
+    flow.end();
+    // The instance's folder is there (as an enrolment's would be), and another sign-in comes and goes without adding
+    // this device.
+    std::fs::create_dir_all(std::path::Path::new(&root).join("instances/0")).unwrap();
+    let flow = engine.sign_in("http://127.0.0.1:9".into()).unwrap();
+    flow.end();
+    let nonces: Vec<_> = files(std::path::Path::new(&root))
+        .into_iter()
+        .filter(|f| f.ends_with("phone-enrolment"))
+        .collect();
+    assert_eq!(nonces, Vec::<std::path::PathBuf>::new());
+    remove_tempdir(&root);
+}
