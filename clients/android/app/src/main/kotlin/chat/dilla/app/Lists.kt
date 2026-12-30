@@ -1,0 +1,278 @@
+package chat.dilla.app
+
+import chat.dilla.conversation.Content
+import chat.dilla.conversation.ConversationAction
+import chat.dilla.conversation.ConversationRow
+import chat.dilla.conversation.ConversationState
+import chat.dilla.conversation.Older
+import chat.dilla.conversation.Place
+import chat.dilla.design.initialsOf
+import chat.dilla.home.DmPreview
+import chat.dilla.home.DmRow
+import chat.dilla.home.DmsAction
+import chat.dilla.home.DmsState
+import chat.dilla.home.HomeAction
+import chat.dilla.home.HomeRow
+import chat.dilla.home.HomeRows
+import chat.dilla.home.HomeState
+import chat.dilla.home.HomeTab
+import chat.dilla.home.ServerHead
+import chat.dilla.home.TabMarks
+import chat.dilla.model.ConnectionLine
+import chat.dilla.model.Emoji
+import chat.dilla.model.Enclosed
+import chat.dilla.model.Excerpt
+import chat.dilla.model.FieldAction
+import chat.dilla.model.FieldClosed
+import chat.dilla.model.FieldPlace
+import chat.dilla.model.FieldState
+import chat.dilla.model.Host
+import chat.dilla.model.Loadable
+import chat.dilla.model.Mark
+import chat.dilla.model.MessageActionKind
+import chat.dilla.model.MessageBody
+import chat.dilla.model.MessageMark
+import chat.dilla.model.MessageRow
+import chat.dilla.model.Person
+import chat.dilla.model.Presence
+import chat.dilla.model.Reaction
+import chat.dilla.model.RemoteId
+import chat.dilla.model.ReplyLine
+import chat.dilla.model.Returned
+import chat.dilla.model.Span
+import chat.dilla.model.excerpt
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+/** Times and days as finished short text, in the phone's own way and offset. */
+interface Texts {
+    val utcOffsetMinutes: Int
+    fun time(atMs: Long): String
+    /** "Today", "Yesterday", or the date. */
+    fun day(dayStartMs: Long): String
+}
+
+/** A page that shows the client's state, read at once and anew with every change of the [session]. */
+abstract class Watching<S, A>(first: S, protected val session: Session, scope: CoroutineScope, io: CoroutineDispatcher) : Model<S, A>(first, scope, io) {
+    protected abstract fun read()
+    protected fun watch() { scope.launch { session.changes.collect { read() } } }
+}
+
+private val nowhere = checkNotNull(Host.of("unknown.invalid"))
+internal fun hostOf(host: String?): Host = host?.let(Host::of) ?: nowhere
+internal fun markOf(badge: Badge): Mark = if (badge.mentions > 0) Mark.Mention(badge.mentions) else if (badge.unread > 0) Mark.New(badge.unread) else Mark.None
+private fun excerptOf(text: String): Excerpt = MessageBody.Text(listOf(Span.Plain(text))).excerpt() ?: Excerpt.Hidden
+private val noMarks = TabMarks(Mark.None, Mark.None)
+internal fun personOf(host: Host, person: PersonView) = Person(RemoteId(host, person.id), person.name, person.handle, initialsOf(person.name), null, person.isBot, Presence.Unknown)
+/** The host of the instance that runs, for the screens' ids. */
+private fun Session.host(engine: Engine): Host = hostOf(engine.instances().firstOrNull { it.id == instance }?.host)
+
+/**
+ * Home: one server and its channels, the first of them until another is chosen. Before the list was read there is no number; nothing invented stands
+ * in for what is not known. An account that is not on this phone any more leads back to Start.
+ */
+class HomeModel(private val engine: Engine, session: Session, private val nav: Navigator, scope: CoroutineScope, io: CoroutineDispatcher) :
+    Watching<HomeState, HomeAction>(HomeState(null, null, HomeRows.Loading, null, noMarks, null), session, scope, io) {
+    private var server: String? = null
+    private var folded = emptySet<String>()
+    private var last: Triple<Host, StatusView, HomeView>? = null
+    init { watch() }
+
+    override fun read() = ask({ Triple(session.host(engine), session.client().status(), session.client().home()) }) { result ->
+        result.onSuccess { seen ->
+            last = seen
+            if (seen.second.phase == Phase.NoAccount || seen.second.phase == Phase.Revoked) { session.forget(); nav.reset(Page.Start) } else show()
+        }
+    }
+
+    private fun show() {
+        val (host, status, home) = last ?: return
+        now.value = homeState(host, status, home, server, folded)
+    }
+
+    override fun send(action: HomeAction) {
+        when (action) {
+            is HomeAction.OpenChannel -> nav.go(Page.Conversation(action.id.id))
+            is HomeAction.ToggleCategory -> { folded = if (action.id.id in folded) folded - action.id.id else folded + action.id.id; show() }
+            is HomeAction.OpenServer -> { server = action.id.id; show() }
+            is HomeAction.MarkRead -> ask({ session.client().markRead(action.id.id) }) {}
+            is HomeAction.Tab -> if (action.tab == HomeTab.Messages) nav.reset(Page.Dms)
+            else -> Unit
+        }
+    }
+}
+
+internal fun connectionOf(host: Host, connection: Connection): ConnectionLine? = when (connection) {
+    Connection.Offline -> ConnectionLine.Offline
+    Connection.Connecting -> ConnectionLine.Connecting(host.shown)
+    Connection.Online -> null
+}
+
+/** Without a category first, then each category with its channels, all by their position. A folded category shows those with something unread. */
+internal fun homeState(host: Host, status: StatusView, home: HomeView, chosen: String?, folded: Set<String>): HomeState {
+    val tabs = TabMarks(markOf(home.dmBadge), Mark.None)
+    val connection = connectionOf(host, status.connection)
+    if (!home.loaded) return HomeState(null, connection, HomeRows.Loading, null, tabs, null)
+    val server = home.servers.firstOrNull { it.id == chosen } ?: home.servers.firstOrNull()
+        ?: return HomeState(null, connection, HomeRows.NoServer(host, status.username), null, tabs, null)
+    val elsewhere = home.servers.filter { it !== server }.sumOf { it.badge.mentions }
+    fun row(channel: ChannelView): HomeRow? = when (channel.kind) {
+        ChannelKind.Text -> HomeRow.Channel(RemoteId(host, channel.id), channel.name, null, markOf(channel.badge), isPrivate = channel.isPrivate)
+        ChannelKind.Voice -> HomeRow.Voice(RemoteId(host, channel.id), channel.name, emptyList())
+        else -> null
+    }
+    val byPosition = server.channels.sortedBy { it.position }
+    val categories = byPosition.filter { it.kind == ChannelKind.Category }
+    val rows = buildList {
+        byPosition.filter { it.kind != ChannelKind.Category && (it.parentId == null || categories.none { c -> c.id == it.parentId }) }.mapNotNullTo(this, ::row)
+        for (category in categories) {
+            val inside = byPosition.filter { it.parentId == category.id }.mapNotNull { channel -> row(channel)?.let { channel to it } }
+            val isFolded = category.id in folded
+            val shown = if (isFolded) inside.filter { (channel, _) -> channel.badge.unread > 0 || channel.badge.mentions > 0 } else inside
+            add(HomeRow.Category(RemoteId(host, category.id), category.name, isFolded, shown.size, inside.size))
+            shown.mapTo(this) { it.second }
+        }
+    }
+    return HomeState(ServerHead(RemoteId(host, server.id), server.name, online = 0, inVoice = 0, mentionsElsewhere = elsewhere), connection, HomeRows.Ready(rows), null, tabs, null)
+}
+
+/** The direct messages, the newest first. Writing to somebody new comes later. */
+class DmsModel(private val engine: Engine, session: Session, private val texts: Texts, private val nav: Navigator, scope: CoroutineScope, io: CoroutineDispatcher) :
+    Watching<DmsState, DmsAction>(DmsState(Loadable.Loading, online = 0, connection = null, callBar = null, noMarks), session, scope, io) {
+    init { watch() }
+    override fun read() = ask({ Triple(session.host(engine), session.client().dms(), session.client().home()) }) { result ->
+        result.onSuccess { (host, dms, home) -> now.value = dmsState(host, dms, home, texts) }
+    }
+    override fun send(action: DmsAction) {
+        when (action) {
+            is DmsAction.Open -> nav.go(Page.Conversation(action.id.id))
+            is DmsAction.MarkRead -> ask({ session.client().markRead(action.id.id) }) {}
+            is DmsAction.Tab -> if (action.tab == HomeTab.Home) nav.reset(Page.Home)
+            else -> Unit
+        }
+    }
+}
+
+internal fun dmsState(host: Host, dms: DmsView, home: HomeView, texts: Texts): DmsState {
+    val tabs = TabMarks(markOf(home.dmBadge), Mark.None)
+    if (!dms.loaded) return DmsState(Loadable.Loading, 0, null, null, tabs)
+    val rows = dms.rows.map { row ->
+        val last = row.last
+        val excerpt = when (last?.kind) {
+            null, LineKind.Deleted -> null
+            LineKind.Text -> excerptOf(last.text)
+            LineKind.Picture -> Excerpt.Holds(Enclosed.Picture)
+            LineKind.File -> Excerpt.Holds(Enclosed.File)
+            LineKind.Other -> Excerpt.Holds(Enclosed.Other)
+            LineKind.CannotRead -> Excerpt.Hidden
+        }
+        val preview = when {
+            last == null || excerpt == null -> DmPreview.NoMessages
+            last.authorIsMe -> DmPreview.FromYou(excerpt)
+            row.isGroup -> DmPreview.FromMember(last.author, excerpt)
+            else -> DmPreview.FromThem(excerpt)
+        }
+        DmRow(RemoteId(host, row.id), row.people.map { personOf(host, it) }, row.title, preview, last?.let { texts.time(it.atMs) } ?: "", markOf(row.badge), muted = false, callTime = null)
+    }
+    return DmsState(Loadable.Ready(rows), 0, null, null, tabs)
+}
+
+/**
+ * A conversation: history, older pages, sending, and what comes. A row keeps its key from the outbox to sent. A send that is refused gives its
+ * words back to the field. Typing, news, pins, threads, edits, files and mentions come later.
+ */
+class ConversationModel(
+    private val engine: Engine, session: Session, private val id: String, private val texts: Texts, private val nav: Navigator, scope: CoroutineScope, io: CoroutineDispatcher,
+) : Watching<ConversationState, ConversationAction>(
+    ConversationState(RemoteId(nowhere, id), Place.Channel("", "", null), Content.Loading(slow = false), FieldState.Open("", FieldPlace.Channel(""))), session, scope, io,
+) {
+    private var older: Older? = null
+    private var returned = emptyList<Returned>()
+    private var last: Pair<Host, ConversationView?>? = null
+    init {
+        ask({ session.client().open(id) }) { read() }
+        watch()
+    }
+
+    override fun read() = ask({ session.host(engine) to session.client().conversation(id, texts.utcOffsetMinutes) }) { result -> result.onSuccess { last = it; show() } }
+    private fun show() { last?.let { (host, view) -> now.value = conversationState(host, id, view, older, returned, texts) } }
+
+    override fun leave() { CoroutineScope(io).launch { runCatching { session.client().close(id) } } }
+
+    override fun send(action: ConversationAction) {
+        when (action) {
+            ConversationAction.Back -> nav.back()
+            ConversationAction.LoadOlder -> if (older != Older.Loading) {
+                older = Older.Loading; show()
+                ask({ session.client().loadEarlier(id) }) { result -> older = if (result.isSuccess) null else Older.Failed; show() }
+            }
+            is ConversationAction.AtNewest -> if (action.isThere) ask({ session.client().markRead(id) }) {}
+            is ConversationAction.Field -> (action.action as? FieldAction.Send)?.written?.text?.takeIf { it.isNotBlank() }?.let { text ->
+                ask({ session.client().send(id, text, null) }) { result ->
+                    result.onFailure {
+                        // What could not be sent comes back to the field, which puts it before its own words.
+                        ask({ runCatching { session.client().takeBack(id) }.getOrNull() ?: text }) { back ->
+                            returned = returned + Returned((returned.maxOfOrNull { it.number } ?: 0) + 1, back.getOrDefault(text))
+                            show()
+                        }
+                    }
+                }
+            }
+            else -> Unit
+        }
+    }
+}
+
+internal fun conversationState(host: Host, id: String, view: ConversationView?, older: Older?, returned: List<Returned>, texts: Texts): ConversationState {
+    val field = FieldState.Open("", FieldPlace.Channel(""), returned = returned)
+    if (view == null) return ConversationState(RemoteId(host, id), Place.Channel("", "", null), Content.Loading(slow = false), field)
+    val rows = buildList {
+        for (row in view.rows) when (row) {
+            is RowView.Day -> add(ConversationRow.Day(row.key, texts.day(row.dayStartMs)))
+            is RowView.Message -> {
+                if (row.message.key == view.newFromKey) add(ConversationRow.New)
+                add(ConversationRow.Message(messageRow(host, row.message, texts)))
+            }
+        }
+    }
+    val place = when {
+        view.isDm && view.people.size == 1 -> Place.Dm(personOf(host, view.people.single()), "")
+        view.isDm -> Place.Group(view.title, view.people.size + 1)
+        else -> Place.Channel(view.title, view.serverName ?: "", null)
+    }
+    val fieldPlace = if (view.isDm) FieldPlace.Person(view.title) else FieldPlace.Channel(view.title)
+    val fieldState = when (view.group) {
+        GroupState.NotMember -> FieldState.Closed(FieldClosed.WaitsToBeLetIn)
+        GroupState.Unsupported -> FieldState.Closed(FieldClosed.WaitsForUpdate)
+        else -> field.copy(place = fieldPlace)
+    }
+    val content = if (rows.isEmpty() && view.group == GroupState.Joining) Content.Loading(slow = false)
+    else Content.Rows(rows, older ?: if (view.hasEarlier) Older.Offered else Older.None)
+    return ConversationState(RemoteId(host, view.id), place, content, fieldState)
+}
+
+private fun messageRow(host: Host, message: MessageView, texts: Texts): MessageRow {
+    val author = message.author?.let { personOf(host, it) } ?: Person(RemoteId(host, "unknown"), "", "", "", null, isBot = false, Presence.Unknown)
+    val body = when (message.state) {
+        MessageState.Deleted -> MessageBody.Deleted()
+        MessageState.CannotRead -> MessageBody.Unreadable
+        else -> MessageBody.Text(listOf(Span.Plain(message.text)))
+    }
+    val marks = buildSet {
+        if (message.state == MessageState.Sending) add(MessageMark.Sending)
+        if (message.state == MessageState.Failed) add(MessageMark.NotSent)
+        if (message.edited) add(MessageMark.Edited)
+    }
+    val reply = message.reply?.let { reply ->
+        when (reply.state) {
+            ReplyState.There -> ReplyLine.To(reply.author?.name ?: "", excerptOf(reply.excerpt))
+            ReplyState.Deleted -> ReplyLine.Deleted
+            ReplyState.Missing -> ReplyLine.Missing
+        }
+    }
+    val reactions = message.reactions.map { Reaction(Emoji.Sign(it.emoji, it.emoji), it.count, it.mine) }
+    val actions = if (body is MessageBody.Text) listOf(MessageActionKind.CopyText) else emptyList()
+    return MessageRow(message.key, author, message.own, texts.time(message.atMs), message.startsGroup, body, reply, reactions = reactions, marks = marks, actions = actions)
+}

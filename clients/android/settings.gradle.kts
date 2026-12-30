@@ -8,4 +8,4 @@ dependencyResolutionManagement {
     }
 }
 
-include(":screens", ":gallery")
+include(":screens", ":gallery", ":app")

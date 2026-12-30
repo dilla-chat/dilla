@@ -28,6 +28,10 @@ const SOURCES = ['clients/android/screens/src/main/kotlin', 'clients/ios/DillaUI
 const RULES = [
   ['clients/android/gallery/src/test/', 'code'],
   ['clients/android/gallery/src/main/', 'gallery'],
+  // The app: its models, the engine's adapter and the activity that hosts the screens draw nothing themselves.
+  ['clients/android/app/src/test/', 'code'],
+  ['clients/android/app/src/androidTest/', 'code'],
+  ['clients/android/app/src/main/kotlin/chat/dilla/app/', 'code'],
   [`${SOURCES[0]}/chat/dilla/model/`, 'code'],
   ['clients/ios/Gallery/App/', 'gallery'],
   ['clients/ios/Gallery/', 'code'],
