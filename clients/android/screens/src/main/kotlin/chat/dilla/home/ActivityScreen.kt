@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -34,6 +33,7 @@ import chat.dilla.components.itemOfList
 import chat.dilla.components.listOfItems
 import chat.dilla.components.once
 import chat.dilla.components.rememberStill
+import chat.dilla.components.rows
 import chat.dilla.design.Colors
 import chat.dilla.design.Icons
 import chat.dilla.design.Sizes
@@ -81,8 +81,8 @@ private sealed interface Line {
 @Composable
 private fun Rows(new: List<ActivityRow>, old: List<ActivityRow>, older: Older, send: (ActivityAction) -> Unit) {
     // What is new is not among the earlier ones as well, and counts once.
-    val fresh = new.once { it.id }
-    val earlier = (fresh + old).once { it.id }.drop(fresh.size)
+    val fresh = new.once { it.id.key }.rows
+    val earlier = (fresh + old).once { it.id.key }.rows.drop(fresh.size)
     val lines = buildList {
         if (fresh.isNotEmpty()) add(Line.Label(fresh.size))
         fresh.forEachIndexed { at, row -> add(Line.Row(row, isNew = true, at)) }
@@ -91,9 +91,9 @@ private fun Rows(new: List<ActivityRow>, old: List<ActivityRow>, older: Older, s
         if (older != Older.None) add(Line.More(older == Older.Loading))
     }
     // The label over them stays the first, so what is new is told from the rows.
-    val still = rememberStill(lines) { it.key }
+    val still = rememberStill(lines.once { it.key })
     LazyColumn(Modifier.fillMaxSize().then(still.touch).listOfItems(still.rows.count { it is Line.Row }), still.list) {
-        items(still.rows, key = { it.key }, contentType = { it::class }) { line ->
+        rows(still) { _, line ->
             when (line) {
                 is Line.Label -> GroupLabel(if (line.new == null) Words.g4ActivityEarlier() else Words.g4ActivityNewN(line.new))
                 is Line.Row -> when (val row = line.row) {

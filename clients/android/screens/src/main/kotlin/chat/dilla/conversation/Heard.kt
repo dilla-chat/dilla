@@ -2,13 +2,12 @@ package chat.dilla.conversation
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import chat.dilla.components.Announced
+import chat.dilla.components.Heard
 import chat.dilla.components.name
 import chat.dilla.components.words
 import chat.dilla.components.writtenBy
@@ -22,25 +21,8 @@ import chat.dilla.model.MessageMark
 import chat.dilla.model.MessageRow
 import chat.dilla.model.excerpt
 import chat.dilla.model.holds
-import kotlinx.coroutines.delay
 
-/** What a reader is told once, as it comes. After a while it says nothing more: whoever goes through the page later does not meet it. [id]: another one is said again, also with the same words. */
-@Composable
-internal fun Heard(id: Any?, words: String?) {
-    val last = remember { arrayOf<String?>(null) }
-    var isOver by remember(id) { mutableStateOf(false) }
-    // Where the same words stand there still nothing would change, and nothing be said: they go for a moment.
-    var isAgain by remember(id) { mutableStateOf(words != null && last[0] == words) }
-    LaunchedEffect(id) { if (isAgain) { delay(BETWEEN); isAgain = false }; delay(HEARD); isOver = true }
-    val now = words.takeUnless { isOver || isAgain }
-    SideEffect { last[0] = now }
-    Announced(now)
-}
-private const val BETWEEN = 100L
-/** In milliseconds. */
-private const val HEARD = 5000L
-
-/** The same, once it [isThere] and was not before. [atFirst]: also if it was there from the start. */
+/** What [Heard] tells, once it [isThere] and was not before. [atFirst]: also if it was there from the start. */
 @Composable
 internal fun HeardAsItComes(isThere: Boolean, words: String, atFirst: Boolean = false) {
     var before by remember { mutableStateOf(isThere && !atFirst) }
@@ -89,7 +71,8 @@ internal fun HeardMessages(content: Content) {
     val told = remember(rows) { if (rows != null) hearing.after(rows); hearing.told }
     // As they were when they came: an edit is no other message.
     val excerpts = remember(told) { told.associate { it.id to it.excerpt() } }
-    val gone = remember(told, rows) { rows.orEmpty().asReversed().asSequence().take(told.size + LAST).mapNotNull { (it as? ConversationRow.Message)?.message }.filter { it.excerpt() == null || it.excerpt() == Excerpt.Blocked }.map { it.id }.toSet() }
+    // What was removed, blocked or hidden since then is not said any more.
+    val gone = remember(told, rows) { rows.orEmpty().asReversed().asSequence().take(told.size + LAST).mapNotNull { (it as? ConversationRow.Message)?.message }.filter { it.excerpt().let { now -> now == null || now == Excerpt.Blocked || (now == Excerpt.Hidden && excerpts[it.id] != Excerpt.Hidden) } }.map { it.id }.toSet() }
     val said = told.filter { val excerpt = excerpts[it.id]; excerpt != null && excerpt != Excerpt.Blocked && it.id !in gone }
     val newest = said.firstOrNull()
     Heard(told.firstOrNull()?.id, if (newest == null) null else if (said.size > 1) Words.i1NNewMessages(said.size) else excerpts.getValue(newest.id)?.writtenBy(newest.author.name))

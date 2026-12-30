@@ -248,7 +248,7 @@ private val messages = listOf(
     message("sending", ada, "20:14", text(Cast.Messages.agreed), marks = setOf(MessageMark.Sending), actions = unsent),
     message("bridge", ada, "20:15", text(Cast.Messages.atTheBridge), marks = setOf(MessageMark.Waiting), actions = unsent),
     message("rope", ada, "20:16", text(Cast.Messages.bringTheRope), marks = setOf(MessageMark.NotSent), actions = unsent),
-    message("deleted", mira, "20:17", MessageBody.Deleted, actions = emptyList()),
+    message("deleted", mira, "20:17", MessageBody.Deleted(), actions = emptyList()),
     message("unreadable", mira, "20:18", MessageBody.Unreadable, actions = emptyList()),
     message("blocked", Cast.vex.person(), "20:19", MessageBody.Blocked(shown = null)),
     message("shown", Cast.vex.person(), "20:20", MessageBody.Blocked(text(Cast.Messages.cheapGold))),
@@ -307,10 +307,10 @@ internal val components = Built(
         },
         Fixture("K-1-navigation:part=headers") {
             Board(12.dp) {
-                PhoneHeader(Cast.Channels.general, none, about = "${Cast.midgard.name} · ${Words.settingsRedesignMembersCountOther(5)}", sign = "#", actions = listOf(HeaderAction(Words.layoutHeaderThreads(), Icons.threads, none), HeaderAction(Words.dAChannelChannelInfoAndMembers(), Icons.info, none)))
-                PhoneHeader(Cast.mira.name, none, about = "@${Cast.mira.handle} · ${Words.presenceOnline()}", person = mira, actions = listOf(HeaderAction(Words.callStart(), Icons.call, none), HeaderAction(Words.dEAConversationInfo(), Icons.info, none)))
+                PhoneHeader(Cast.Channels.general, none, about = "${Cast.midgard.name} · ${Words.settingsRedesignMembersCountOther(5)}", sign = "#", actions = listOf(HeaderAction(Words.layoutHeaderThreads(), Icons.threads, onClick = none), HeaderAction(Words.dAChannelChannelInfoAndMembers(), Icons.info, onClick = none)))
+                PhoneHeader(Cast.mira.name, none, about = "@${Cast.mira.handle} · ${Words.presenceOnline()}", person = mira, actions = listOf(HeaderAction(Words.callStart(), Icons.call, onClick = none), HeaderAction(Words.dEAConversationInfo(), Icons.info, onClick = none)))
                 PhoneHeader(Words.notifyTitle(), none)
-                PhoneHeader(Cast.Channels.longName, none, about = Cast.midgard.name, sign = "#", actions = listOf(HeaderAction(Words.layoutHeaderThreads(), Icons.threads, none)))
+                PhoneHeader(Cast.Channels.longName, none, about = Cast.midgard.name, sign = "#", actions = listOf(HeaderAction(Words.layoutHeaderThreads(), Icons.threads, onClick = none)))
             }
         },
         Fixture("K-1-navigation:part=servers") {

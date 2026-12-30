@@ -6,6 +6,8 @@
     "bjorn": { "name": "Björn", "handle": "bjorn" },
     "lin": { "name": "Lin", "handle": "lin" },
     "kari": { "name": "Kari", "handle": "kari" },
+    "kariNordmann": { "name": "Kari Nordmann", "handle": "kari" },
+    "otherKariNordmann": { "name": "Kari Nordmann", "handle": "kari.nordmann" },
     "tor": { "name": "Tor", "handle": "tor" },
     "edda": { "name": "Edda", "handle": "edda" },
     "finn": { "name": "Finn", "handle": "finn" },
@@ -43,7 +45,8 @@
       "market": "market",
       "trades": "trades",
       "maps": "maps",
-      "longName": "screenshots-and-clips-from-saturday"
+      "longName": "screenshots-and-clips-from-saturday",
+      "planningTheRaid": "planning-the-raid"
     },
     "rooms": {
       "lounge": "Lounge",
@@ -131,7 +134,17 @@
       "bringTorches": "bring torches. the bridge is dark this time of year",
       "otherSide": "see you on the other side",
       "takeCare": "take care",
-      "hereItIs": "here it is"
+      "hereItIs": "here it is",
+      "complete": "then we are complete",
+      "asAlways": "I do, as always",
+      "seeThePatchNotes": "ok, see the patch notes",
+      "secondKey": "found the second key",
+      "bringTheTorches": "I bring the torches",
+      "shieldsAndMap": "in. I bring the good shields and the map",
+      "comingOnSaturday": "are you coming on saturday?",
+      "yes": "yes",
+      "invoice": "the invoice is in your mail",
+      "thanks": "thanks, got it"
     },
     "drafts": {
       "shieldsAndRope": "in. I bring the good shields and rope",
@@ -216,6 +229,6 @@
     ],
     "safetyNumber": ["40713", "95518", "02264", "77190", "38452", "61037", "25986", "14703", "80649", "53271", "09935", "66418"],
     "days": ["Thursday 26 November", "Monday 21 December", "Saturday 19 December"],
-    "times": ["Tue", "Mon", "12 Dec", "25 November", "21 December", "Mon 18:02", "Mon 21:41", "today 19:41", "today 19:58", "today 20:12", "today 20:21"]
+    "times": ["Tue", "Mon", "12 Dec", "25 November", "21 December", "Mon 18:02", "Mon 21:41", "today 19:41", "today 19:58", "today 20:12", "today 20:21", "9 Dec"]
   }
 }

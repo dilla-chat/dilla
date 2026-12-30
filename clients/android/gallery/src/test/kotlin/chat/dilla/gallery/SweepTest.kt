@@ -51,8 +51,17 @@ class SweepTest {
             ("DM:start=actions" to "D-4.3") to "one board stands on the other",
             ("41-1.2" to "D-1.2") to "two boards draw the same state",
             ("D-4.1" to "Open2-1.9") to "the later board draws the same sheet as high as its content",
+            ("D-5.3" to "Open2-1.2") to "the later board says how Report looks, and the first has it already",
             ("414-1.1" to "414-1.2") to "the look of the phone is the other, not what is said",
             ("AN1-1.2" to "AN1-1.3") to "how the page goes back is the system's to draw",
+            ("ChannelReport:start=reportblock" to "H-2.1") to "one board stands on the other",
+            ("ChannelReport:start=sending" to "H-2.2") to "one board stands on the other",
+            ("ChannelReport:start=sentblocked" to "H-2.3") to "one board stands on the other",
+            ("ChannelReport:start=gone" to "H-3.1") to "one board stands on the other",
+            ("ChannelReport:start=refused" to "H-3.2") to "one board stands on the other",
+            ("ChannelReport:start=offline" to "H-3.3") to "one board stands on the other",
+            ("ChannelReport:start=blocked" to "H-4.1") to "one board stands on the other",
+            ("ChannelReport:start=toast" to "H-4.2") to "one board stands on the other",
         )
 
         /** Pages with rows as a finger holds them, partly beyond the edge. The same rows stand in their place on other pages, where these checks see them. */
@@ -85,15 +94,21 @@ class SweepTest {
             "E-1.3" to setOf("MI"), "E-2.1" to setOf("MI"), "E-2.2" to setOf("MI"), "E-2.3" to setOf("MI"), "E-3.2" to setOf("MI"), "44-2.1" to setOf("MI"), "48-1.1" to setOf("KA", "MI"), "States-D-3:message=unknown" to setOf("BJ", "LI", "MI"),
             "41-1.1" to setOf("AD", "MI"), "41-2.2" to setOf("AD", "BJ", "MI"), "48-1.2" to setOf("AD", "BJ", "MI"), "410-1.2" to setOf("AD", "BJ", "MI"),
             "414-1.1" to setOf("AD", "BJ", "MI"), "414-1.2" to setOf("AD", "BJ", "MI"), "D-1.1" to setOf("AD", "BJ", "MI"), "D-2.2" to setOf("AD", "BJ", "LI", "MI", "SA"),
-            "D-3.1" to setOf("AD", "BJ", "LI", "MI"), "D-6.1" to setOf("LI", "MI"), "I-3.2" to setOf("BJ", "LI", "MI"), "K-4.2" to setOf("SA"),
+            "D-3.1" to setOf("AD", "BJ", "LI", "MI"), "D-6.1" to setOf("LI", "MI"), "I-3.2" to setOf("BJ", "LI", "MI"), "D-6.2" to setOf("BJ", "AD", "LI", "MI"), "F-1.1" to setOf("MI", "BJ", "LI"), "K-4.2" to setOf("SA"),
             "AN1-1.2" to setOf("AD", "BJ", "MI"), "AN1-1.3" to setOf("AD", "BJ", "MI"), "DM:state=group" to setOf("AD", "LI", "SA"), "States-I-3:where=channel" to setOf("AD", "LI", "MI"),
+            "D-5.3" to setOf("LI"), "44-2.2" to setOf("LI"), "Open2-1.2" to setOf("LI"), "States-D-5:viewer=failed" to setOf("LI"), "States-D-5:media=playing" to setOf("BJ"),
+            "41-3.2" to setOf("BJ", "LI", "MI"), "D-3.2" to setOf("BJ", "LI", "MI"), "States-D-3:message=unchecked" to setOf("AD", "BJ"), "I-3.1" to setOf("BJ", "LI"),
+            "H-1.1" to setOf("MI", "BJ", "SA", "AD", "LI", "KA", "RB"), "H-1.2" to setOf("MI", "BJ", "SA", "AD", "LI", "KA", "RB"), "G-2.1" to setOf("MI"),
+            "ChannelReport:start=none" to setOf("AD", "BJ", "MI", "TO"), "ChannelReport:start=actions" to setOf("AD", "BJ", "MI", "TO"), "ChannelReport:start=report" to setOf("AD", "BJ", "MI", "TO"), "ChannelReport:start=reportblock" to setOf("AD", "BJ", "MI", "TO"), "ChannelReport:start=sending" to setOf("AD", "BJ", "MI", "TO"), "ChannelReport:start=sent" to setOf("AD", "BJ", "MI", "TO"), "ChannelReport:start=sentblocked" to setOf("AD", "BJ", "MI"), "ChannelReport:start=gone" to setOf("AD", "BJ", "MI"), "ChannelReport:start=refused" to setOf("AD", "BJ", "MI", "TO"), "ChannelReport:start=offline" to setOf("AD", "BJ", "MI", "TO"), "ChannelReport:start=blocked" to setOf("AD", "BJ", "MI"), "ChannelReport:start=toast" to setOf("AD", "BJ", "MI"), "H-2.1" to setOf("AD", "BJ", "MI", "TO"), "H-2.2" to setOf("AD", "BJ", "MI", "TO"), "H-2.3" to setOf("AD", "BJ", "MI"), "H-3.1" to setOf("AD", "BJ", "MI"), "H-3.2" to setOf("AD", "BJ", "MI", "TO"), "H-3.3" to setOf("AD", "BJ", "MI", "TO"), "H-4.1" to setOf("AD", "BJ", "MI"), "H-4.2" to setOf("AD", "BJ", "MI"), "ReportLate" to setOf("TO"),
+            "44-4.2" to setOf("AD", "MI"), "44-4.3" to setOf("BJ", "MI", "SA"), "44-5.1" to setOf("BJ", "MI", "SA"), "44-5.2" to setOf("MI"),
             "Open2-1.1" to setOf("AD", "TO", "BJ"), "Open2-1.3" to setOf("MI", "AD", "BJ"), "Open2-1.4" to setOf("MI", "AD", "BJ"), "Open2-1.5" to setOf("MI", "AD", "BJ"), "Open2-1.6" to setOf("MI", "AD", "BJ"), "Open2-1.7" to setOf("MI", "AD", "BJ"), "Open2-1.8" to setOf("MI", "AD", "BJ", "LI", "KA"), "Open2-1.9" to setOf("AD", "BJ"), "Open2-1.10" to setOf("AD"), "Open-1.1" to setOf("AD", "BJ", "MI"), "Open-1.2" to setOf("AD", "BJ", "LI", "MI", "SA"), "Open-1.4" to setOf("MI"), "Open-1.6" to setOf("AD", "BJ", "LI", "MI", "SA"), "Open-1.7" to setOf("AD", "MI"), "Open-1.8" to setOf("LI"), "Open-1.9" to setOf("AD", "BJ", "MI"), "Open-1.10" to setOf("AD", "MI"), "Open-1.11" to setOf("BJ", "LI"), "Open-2.6" to setOf("MI"), "Open-3.1" to setOf("AD", "LI"), "Open-3.3" to setOf("AD"), "Open-3.9" to setOf("MI"), "Open-3.10" to setOf("MI"),
+            "Open3-A1-threads" to setOf("MI", "BJ", "LI"), "Open3-A2-pins-none" to setOf("BJ", "AD"), "Open3-A2-pins-loading" to setOf("BJ", "AD"), "Open3-A2-pins-not-loaded" to setOf("BJ", "AD"), "Open3-A3-thread-no-replies" to setOf("MI"), "Open3-A3-thread-first-missing" to setOf("BJ", "LI"), "Open3-A3-thread-first-removed" to setOf("BJ", "LI"), "Open3-A4-unread-in-thread" to setOf("MI", "BJ", "LI", "SA"), "Open3-A4-unread-at-message" to setOf("BJ", "AD", "MI"), "Open3-A5-removed-in-pins" to setOf("BJ", "AD", "LI", "MI"), "Open3-A5-removed-in-thread" to setOf("MI", "BJ", "SA"), "Open3-A6-header-largest-text" to setOf("LI", "AD"), "Open3-B1-reaction-added-or-removed" to setOf("BJ", "AD", "MI"), "Open3-B2-edit-copy-the-text" to setOf("BJ", "AD", "MI"), "Open3-B2-edit-copied" to setOf("BJ", "AD", "MI"), "Open3-C1-same-name-one" to setOf("KN", "AD"), "Open3-C1-same-name-two" to setOf("KN", "AD"),
             "K-4-sheets:part=half" to setOf("MI", "BJ", "SA", "AD", "LI", "KA", "RB"),
         )
 
         /** Where little of the conversation is left: so many of its newest messages stand there with one line each, and nothing else of it. */
         val HAS_LINES = mapOf(
-            "48-1.1, 360 x 640, text 1.0" to 1, "48-1.1, 360 x 640, text 2.0" to 1, "48-1.1, 412 x 915, text 2.0" to 1, "E-2.1, 360 x 640, text 2.0" to 1, "Open-2.6, 360 x 640, text 2.0" to 1,
+            "48-1.1, 360 x 640, text 1.0" to 1, "48-1.1, 360 x 640, text 2.0" to 1, "48-1.1, 412 x 915, text 2.0" to 1, "E-2.1, 360 x 640, text 2.0" to 1, "Open-2.6, 360 x 640, text 2.0" to 1, "DM:start=photo, 360 x 640, text 2.0" to 2,
         )
         private val MESSAGE = Regex("([^,·]+), \\d\\d:\\d\\d · (you · )?(.*)")
         private fun List<String>.withLines(lines: Int): List<String> {

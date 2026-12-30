@@ -133,6 +133,8 @@ public enum Colors {
   public static let knob: Color = Color(.sRGB, red: 242 / 255, green: 244 / 255, blue: 247 / 255, opacity: 1)
   /// Read from States-G-3.
   public static let tintFound: Color = Color(.sRGB, red: 90 / 255, green: 168 / 255, blue: 230 / 255, opacity: 0.22)
+  /// Read from States-D-5.
+  public static let viewer: Color = Color(.sRGB, red: 0 / 255, green: 0 / 255, blue: 0 / 255, opacity: 1)
   /// Read from T-414.
   public static let icChipOnPicture: Color = Color(.sRGB, red: 0 / 255, green: 0 / 255, blue: 0 / 255, opacity: 1)
   /// Read from T-414.
@@ -533,6 +535,14 @@ public enum Sizes {
   public static let sheetScrollMarkRadius: CGFloat = 2
   /// Read from Open2-1. Not a button.
   public static let peopleLeftRow: CGFloat = 44
+  /// Read from Open3-B1-reaction-added-or-removed.
+  public static let changeSign: CGFloat = 18
+  /// Read from Open3-B1-reaction-added-or-removed.
+  public static let changeSignIcon: CGFloat = 12
+  /// Read from Open3-B2-edit-copy-the-text.
+  public static let copyButtonWidth: CGFloat = 124
+  /// Read from Open3-B2-edit-copied.
+  public static let copiedIcon: CGFloat = 14
   /// Read from Open2-1. So far the changed text is drawn into the row above it.
   public static let changeTextLift: CGFloat = 6
   /// Read from K-4-sheets.
@@ -585,6 +595,12 @@ public enum Sizes {
   public static let shadowFloatingOpacity: Int = 65
   /// Read from V-2-space.
   public static let focusRing: CGFloat = 2
+  /// Read from States-D-5.
+  public static let viewerBar: CGFloat = 52
+  /// Read from States-D-5.
+  public static let viewerButton: CGFloat = 56
+  /// Read from States-D-5. How far a finger pulls the picture down to close it. The board has no number.
+  public static let viewerSwipeAway: CGFloat = 96
   /// Read from K-5-calls.
   public static let dockDiscWidth: CGFloat = 70
   /// Read from K-5-calls.
@@ -717,6 +733,16 @@ public enum Sizes {
   public static let mentionEdge: CGFloat = 3
   /// Read from States-410-1.
   public static let largestHeader: CGFloat = 64
+  /// Read from Open3-C1-same-name-one.
+  public static let largestHeaderOfTwoLines: CGFloat = 92
+  /// Read from Open3-A6-header-largest-text.
+  public static let largestHeaderIcon: CGFloat = 28
+  /// Read from Open3-A4-unread-at-message.
+  public static let headerDot: CGFloat = 8
+  /// Read from Open3-A4-unread-at-message. From the top and the right of the button.
+  public static let headerDotInset: CGFloat = 9
+  /// Read from Open3-A4-unread-at-message.
+  public static let headerDotEdge: CGFloat = 2
   /// Read from States-410-1.
   public static let largestField: CGFloat = 64
   /// Read from States-410-1.

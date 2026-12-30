@@ -127,17 +127,18 @@ private fun Faces(people: List<Person>, inCall: Boolean) {
     }
 }
 
-/** How somebody is, on their picture: none while they are offline. The words stand beside it or are said. */
+/** How somebody is, on their picture: none while they are offline, or nobody knows. The words stand beside it or are said. */
 @Composable
 internal fun StatusDot(presence: Presence, size: Dp, modifier: Modifier = Modifier) {
-    val color = when (presence) { Presence.Online -> Colors.live; Presence.Idle -> Colors.warn; Presence.DoNotDisturb -> Colors.danger; Presence.Offline -> return }
+    val color = when (presence) { Presence.Online -> Colors.live; Presence.Idle -> Colors.warn; Presence.DoNotDisturb -> Colors.danger; Presence.Offline, Presence.Unknown -> return }
     Dot(color, size - Sizes.statusDotEdge * 2, modifier.background(Colors.ground, CircleShape).padding(Sizes.statusDotEdge))
 }
 
 @Composable
-internal fun Presence.word(): String = when (this) {
+internal fun Presence.word(): String? = when (this) {
     Presence.Online -> Words.presenceOnline()
     Presence.Idle -> Words.presenceIdle()
     Presence.DoNotDisturb -> Words.presenceDnd()
     Presence.Offline -> Words.presenceOffline()
+    Presence.Unknown -> null
 }

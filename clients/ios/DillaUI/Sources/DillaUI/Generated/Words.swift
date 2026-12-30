@@ -947,6 +947,9 @@ public enum Words {
   /// Older messages could not be loaded.
   public static func d1OlderMessagesOlderMessagesCouldNotBe() -> String { Self.text("d1_older_messages.older_messages_could_not_be") }
 
+  /// Add reaction
+  public static func d2AddReaction() -> String { Self.text("d2.add_reaction") }
+
   /// Blocked message
   public static func d2BlockedMessage() -> String { Self.text("d2.blocked_message") }
 
@@ -956,14 +959,23 @@ public enum Words {
   /// Hidden text. Tap to show
   public static func d2HiddenTextTapToShow() -> String { Self.text("d2.hidden_text_tap_to_show") }
 
+  /// Some messages could not be checked yet.
+  public static func d2NotChecked() -> String { Self.text("d2.not_checked") }
+
   /// the original message is from someone you blocked
   public static func d2OriginalFromBlocked() -> String { Self.text("d2.original_from_blocked") }
 
   /// Reaction
   public static func d2Reaction() -> String { Self.text("d2.reaction") }
 
+  /// Remove reaction
+  public static func d2RemoveReaction() -> String { Self.text("d2.remove_reaction") }
+
   /// Waiting to send · no connection
   public static func d2WaitingToSendNoConnection() -> String { Self.text("d2.waiting_to_send_no_connection") }
+
+  /// Add reaction {emoji}
+  public static func d2ChangeRowAddReactionEmoji(emoji: String) -> String { Self.text("d2_change_row.add_reaction_emoji", emoji) }
 
   /// {change} · not saved
   public static func d2ChangeRowChangeNotSaved(change: String) -> String { Self.text("d2_change_row.change_not_saved", change) }
@@ -977,6 +989,9 @@ public enum Words {
   /// copy the text
   public static func d2ChangeRowCopyTheText() -> String { Self.text("d2_change_row.copy_the_text") }
 
+  /// Copy the unsaved text
+  public static func d2ChangeRowCopyTheUnsavedText() -> String { Self.text("d2_change_row.copy_the_unsaved_text") }
+
   /// Discard {change}
   public static func d2ChangeRowDiscardChange(change: String) -> String { Self.text("d2_change_row.discard_change", change) }
 
@@ -986,8 +1001,14 @@ public enum Words {
   /// Reaction {emoji}
   public static func d2ChangeRowReactionEmoji(emoji: String) -> String { Self.text("d2_change_row.reaction_emoji", emoji) }
 
+  /// Remove reaction {emoji}
+  public static func d2ChangeRowRemoveReactionEmoji(emoji: String) -> String { Self.text("d2_change_row.remove_reaction_emoji", emoji) }
+
   /// Retry {change}
   public static func d2ChangeRowRetryChange(change: String) -> String { Self.text("d2_change_row.retry_change", change) }
+
+  /// The message has changed since you wrote this.
+  public static func d2ChangeRowTheMessageHasChangedSince() -> String { Self.text("d2_change_row.the_message_has_changed_since") }
 
   /// +{n}
   public static func d4N(n: Int) -> String { Self.text("d4.n", n) }
@@ -1013,14 +1034,29 @@ public enum Words {
   /// Report
   public static func d5Report() -> String { Self.text("d5.report") }
 
+  /// Saved to your photos.
+  public static func d5SavedToYourPhotos() -> String { Self.text("d5.saved_to_your_photos") }
+
   /// Share
   public static func d5Share() -> String { Self.text("d5.share") }
 
   /// {size} · tap to load
   public static func d5SizeTapToLoad(size: String) -> String { Self.text("d5.size_tap_to_load", size) }
 
+  /// This could not be saved.
+  public static func d5ThisCouldNotBeSaved() -> String { Self.text("d5.this_could_not_be_saved") }
+
   /// Getting a preview…
   public static func d6GettingAPreview() -> String { Self.text("d6.getting_a_preview") }
+
+  /// This message cannot be shown here.
+  public static func d6MessageCannotBeShownHere() -> String { Self.text("d6.message_cannot_be_shown_here") }
+
+  /// Loading pinned messages…
+  public static func d7PinsLoadingPinnedMessages() -> String { Self.text("d7_pins.loading_pinned_messages") }
+
+  /// Pinned messages could not be loaded.
+  public static func d7PinsPinnedMessagesCouldNotBe() -> String { Self.text("d7_pins.pinned_messages_could_not_be") }
 
   /// Attach a photo or file
   public static func dAChannelAttachAPhotoOrFile() -> String { Self.text("d_a_channel.attach_a_photo_or_file") }
@@ -1237,6 +1273,15 @@ public enum Words {
 
   /// Adding this device took longer than 5 minutes, so the sign-in ran out. Sign in again.
   public static func enrolExpired() -> String { Self.text("enrol.expired") }
+
+  /// The newest {n} threads are shown.
+  public static func fTheNewestNThreadsAreShown(n: Int) -> String { Self.text("f.the_newest_n_threads_are_shown", n) }
+
+  /// Threads, {n} with new replies
+  public static func fThreadsButtonThreadsNWithNew(n: Int) -> String { Self.text("f_threads_button.threads_n_with_new", n) }
+
+  /// Newest reply
+  public static func fThreadsRowNewestReply() -> String { Self.text("f_threads_row.newest_reply") }
 
   /// Back
   public static func factorBack() -> String { Self.text("factor.back") }
@@ -2048,6 +2093,12 @@ public enum Words {
   /// Storage
   public static func mYouStorage() -> String { Self.text("m_you.storage") }
 
+  /// Pause
+  public static func mediaControlPause() -> String { Self.text("media.control.pause") }
+
+  /// Play
+  public static func mediaControlPlay() -> String { Self.text("media.control.play") }
+
   /// Dilla cannot play this file.
   public static func mediaError() -> String { Self.text("media.error") }
 
@@ -2198,6 +2249,9 @@ public enum Words {
   /// do not disturb
   public static func presenceDnd() -> String { Self.text("presence.dnd") }
 
+  /// Could not change your status. Try again.
+  public static func presenceError() -> String { Self.text("presence.error") }
+
   /// idle
   public static func presenceIdle() -> String { Self.text("presence.idle") }
 
@@ -2230,6 +2284,9 @@ public enum Words {
 
   /// First seen here — not verified
   public static func privacyFirstSeenLabel() -> String { Self.text("privacy.firstSeenLabel") }
+
+  /// A device in this conversation failed the identity check. Sending is paused here until it’s removed.
+  public static func privacyLeafFailed() -> String { Self.text("privacy.leafFailed") }
 
   /// Open devices
   public static func privacyOwnAction() -> String { Self.text("privacy.ownAction") }
@@ -2447,8 +2504,14 @@ public enum Words {
   /// Sync
   public static func settingsRedesignSyncLabel() -> String { Self.text("settingsRedesign.sync.label") }
 
+  /// could not open ({code})
+  public static func shellAttachmentFailed(code: String) -> String { Self.text("shell.attachment.failed", code) }
+
   /// GIF
   public static func shellAttachmentGif() -> String { Self.text("shell.attachment.gif") }
+
+  /// Open {name}
+  public static func shellAttachmentOpen(name: String) -> String { Self.text("shell.attachment.open", name) }
 
   /// too large to open here
   public static func shellAttachmentTooLarge() -> String { Self.text("shell.attachment.tooLarge") }
@@ -2561,6 +2624,9 @@ public enum Words {
   /// message deleted
   public static func shellMessageDeleted() -> String { Self.text("shell.message.deleted") }
 
+  /// message removed. This device could not check who removed it.
+  public static func shellMessageDeletedUnverified() -> String { Self.text("shell.message.deletedUnverified") }
+
   /// discard
   public static func shellMessageDiscard() -> String { Self.text("shell.message.discard") }
 
@@ -2636,6 +2702,9 @@ public enum Words {
   /// You are not in a server yet
   public static func shellNoServerTitle() -> String { Self.text("shell.noServer.title") }
 
+  /// Nothing is pinned here yet.
+  public static func shellPinsEmpty() -> String { Self.text("shell.pins.empty") }
+
   /// Go to message
   public static func shellPinsJump() -> String { Self.text("shell.pins.jump") }
 
@@ -2644,6 +2713,9 @@ public enum Words {
 
   /// Pinned in #{channel}
   public static func shellPinsTitle(channel: String) -> String { Self.text("shell.pins.title", channel) }
+
+  /// Pinned with {name}
+  public static func shellPinsTitleDm(name: String) -> String { Self.text("shell.pins.titleDm", name) }
 
   /// failed ({code})
   public static func shellTrayFailed(code: String) -> String { Self.text("shell.tray.failed", code) }
@@ -2770,6 +2842,12 @@ public enum Words {
 
   /// Reply to a message in a thread and it shows up here.
   public static func threadListEmptyHint() -> String { Self.text("thread.list.emptyHint") }
+
+  /// No replies yet.
+  public static func threadNoReplies() -> String { Self.text("thread.noReplies") }
+
+  /// The message that started this thread cannot be shown here.
+  public static func threadRootMissing() -> String { Self.text("thread.rootMissing") }
 
   /// last {time}
   public static func threadSummaryLast(time: String) -> String { Self.text("thread.summary.last", time) }

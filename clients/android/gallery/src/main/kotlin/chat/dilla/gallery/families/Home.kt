@@ -100,7 +100,7 @@ internal fun afterOn(state: HomeState, action: HomeAction): HomeState = when (ac
     is HomeAction.OpenPins, is HomeAction.CopyLink, HomeAction.CloseSheet -> state.copy(sheet = null)
     is HomeAction.AskRemoveInstance -> state.copy(sheet = HomeSheet.RemoveInstance(action.instance))
     is HomeAction.RemoveInstance -> state.copy(sheet = HomeSheet.RemoveInstance(action.instance, RemoveState.Removing))
-    HomeAction.CloseRemoved -> state.copy(removedFrom = null)
+    HomeAction.CloseRemoved -> state.copy(removedFrom = null, lostChannel = null)
     HomeAction.CloseHistory -> state.copy(hasGaps = false)
     else -> state
 }
@@ -117,6 +117,7 @@ internal val home = Built(
         home("Servers", main.copy(servers = servers)),
         home("41-3.1", catchingUp),
         home("C-2.1", vanaheim.copy(removedFrom = Cast.midgard.name)),
+        home("States-C-2:lost=channel", vanaheim.copy(lostChannel = Cast.Channels.announcements)),
         home("C-2.2", foldedHome) { state, action ->
             if (action == HomeAction.ToggleCategory(raids.id)) state.copy(rows = HomeRows.Ready((folded(state, action).rows as HomeRows.Ready).rows.let { rows -> if (rows.any { it in quiet }) rows - quiet.toSet() else rows.flatMap { if (it.id == planning.id) listOf(it) + quiet else listOf(it) } }))
             else afterOn(state, action)

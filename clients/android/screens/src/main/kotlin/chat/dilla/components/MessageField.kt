@@ -83,10 +83,10 @@ fun MessageField(state: FieldState, onAction: (FieldAction) -> Unit, modifier: M
     }
 }
 
-/** The last line, which is always whole: the field and its two buttons, or the reason why there is none. [isShort]: what the keys do is not said. */
+/** The last line, which is always whole: the field and its two buttons, or the reason why there is none. [isShort]: what the keys do is not said. [isWhySaid]: the page says already what it waits for. */
 @Composable
-internal fun FieldItself(state: FieldState, writing: Writing?, onAction: (FieldAction) -> Unit, isShort: Boolean = false) {
-    if (state is FieldState.Closed) FieldNotice(state.reason.words(), Modifier)
+internal fun FieldItself(state: FieldState, writing: Writing?, onAction: (FieldAction) -> Unit, isShort: Boolean = false, isWhySaid: Boolean = false) {
+    if (state is FieldState.Closed) FieldNotice(if (isWhySaid && state.reason == FieldClosed.WaitsForUpdate) Words.s43YouCanWriteHereAgain() else state.reason.words(), Modifier)
     else if (state is FieldState.Open && writing != null) {
         if (isShort || !hasKeyboard()) FieldRow(state, writing, onAction, isShort)
         // Where a field of many lines has to be lower, the line below it stays whole.
@@ -108,6 +108,7 @@ private fun FieldClosed.words(): String = when (this) {
         TrustStop.UnknownDevice -> Words.privacyOwnUnlisted()
         TrustStop.OtherIdentity -> Words.privacyOwnChanged()
         TrustStop.NothingToCompare -> Words.s46SendingIsPausedHereThere()
+        TrustStop.LeafFailed -> Words.privacyLeafFailed()
     }
     FieldClosed.WaitsForUpdate -> Words.s43WaitingForAnUpdate()
     is FieldClosed.HasLeft -> Words.g3SomeoneLeftNameHasLeftYouCan(isolated(name))
@@ -156,8 +157,9 @@ private fun FieldRow(state: FieldState.Open, writing: Writing, onAction: (FieldA
     val canSend = state.copy(text = writing.typing.value.text).canSend
     val hasKeyboard = hasKeyboard()
     // What stands beside the field stays at its last line.
-    Row(Modifier.fillMaxWidth().padding(start = Sizes.composerPadding - Sizes.composerGap, end = Sizes.composerPadding, bottom = if (hasKeyboard && !isShort) Sizes.rowPreviewGap else Sizes.composerPadding), Arrangement.spacedBy(Sizes.composerGap), Alignment.Bottom) {
-        SignButton(Words.dAChannelAttachAPhotoOrFile(), { onAction(FieldAction.Attach) }, Modifier.height(high)) {
+    Row(Modifier.fillMaxWidth().padding(start = if (state.place == FieldPlace.Thread) Sizes.composerPadding else Sizes.composerPadding - Sizes.composerGap, end = Sizes.composerPadding, bottom = if (hasKeyboard && !isShort) Sizes.rowPreviewGap else Sizes.composerPadding), Arrangement.spacedBy(Sizes.composerGap), Alignment.Bottom) {
+        // An answer in a thread takes no files.
+        if (state.place != FieldPlace.Thread) SignButton(Words.dAChannelAttachAPhotoOrFile(), { onAction(FieldAction.Attach) }, Modifier.height(high)) {
             DillaText("+", Type.heading.copy(weight = Type.body.weight), Modifier.padding(start = Sizes.composerGap).unspoken(), Colors.textStrong)
         }
         val label = when (val place = state.place) {

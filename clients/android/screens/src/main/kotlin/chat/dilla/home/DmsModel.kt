@@ -5,12 +5,13 @@ import chat.dilla.model.CallBarAction
 import chat.dilla.model.ConnectionLine
 import chat.dilla.model.Loadable
 import chat.dilla.model.NotifyChoice
+import chat.dilla.model.OwnTrust
 import chat.dilla.model.Person
 import chat.dilla.model.RemoteId
 import chat.dilla.model.printed
 
 /** The conversations at the instance whose server is open, the latest first. Offline they stay as they were. [online]: how many people of them are there now. */
-data class DmsState(val rows: Loadable<List<DmRow>>, val online: Int, val connection: ConnectionLine?, val callBar: CallBar?, val tabs: TabMarks, val sheet: DmSheet? = null)
+data class DmsState(val rows: Loadable<List<DmRow>>, val online: Int, val connection: ConnectionLine?, val callBar: CallBar?, val tabs: TabMarks, val sheet: DmSheet? = null, val ownTrust: OwnTrust? = null)
 
 /** What a person asked for by holding a conversation. */
 sealed interface DmSheet {
@@ -21,6 +22,7 @@ sealed interface DmSheet {
 }
 
 sealed interface DmsAction {
+    data object OpenDevices : DmsAction
     data class Open(val id: RemoteId) : DmsAction
     /** The sheet of a conversation. */
     data class Actions(val id: RemoteId) : DmsAction

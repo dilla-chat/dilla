@@ -2,7 +2,9 @@
 /**
  * The phones' views hold no word and no value of their own: those come from the design's data (gen-phone-design.mjs).
  * Refuses in .kt and .swift files a text, a colour, a length other than 0 and 1, a text style of the system's, a resource
- * taken by hand (R.string, stringResource), a tap without a role, a log call, and the network.
+ * taken by hand (R.string, stringResource), a tap without a role, a log call, the network, and what tells the phone which file
+ * plays or keeps files by itself (a media session, Now Playing, the disk cache of a loader). For the last it reads the settings of
+ * the apps too: what Gradle and Swift packages bring in, Info.plist and what it is made from, and the manifests.
  *   - Signs without a letter or a digit (‹ · +) are no text: the design draws them, and its data has no word for them.
  *   - A colour or a length that changes when the phone asks for more contrast comes from the look, not from Colors or Sizes.
  *   - The mark of a camera gets two words in one call: “cam”, which is drawn, and “camera”, which is said.
@@ -11,7 +13,7 @@
  *     id, a key, a content type, a semantics key, an animation's label, Font.custom's font, what error() says to a developer.
  *   - Every source under clients/android and clients/ios is read, and a new folder counts as views until RULES says otherwise. The
  *     gallery and its fixtures invent their texts and lengths: there those two rules do not hold. Tests, models and package
- *     files hold no view, or one that is wrong on purpose: there only the last two rules hold.
+ *     files hold no view, or one that is wrong on purpose: there only the last three rules hold.
  *   - What the generator wrote for the views is left out, file by file.
  * It reads the code as text, so it finds what is written plainly, not a value that hides behind a calculation.
  * `node scripts/check-phone-sources.mjs [folder…]`: all rules for these folders; without one, all of the above. Exit 1 on a finding.
@@ -39,6 +41,8 @@ const GENERATED = new Set(['Values', 'Words', 'Icons', 'Fonts'].flatMap((name) =
 /** The files that build the palette: they alone take the colours and lengths that change with contrast from Colors and Sizes. */
 const PALETTES = new Set([`${SOURCES[0]}/chat/dilla/design/Look.kt`, `${SOURCES[1]}/Design/Look.swift`]);
 export const buildsPalette = (path) => PALETTES.has(path);
+/** The one that gives the rows of a list their keys. */
+export const keysRows = (path) => path === `${SOURCES[0]}/chat/dilla/components/Lists.kt`;
 
 /** The code with every comment and every string's text blanked at the same place, and the strings: { at, text } without what they interpolate. */
 function read(source, language) {
@@ -250,6 +254,32 @@ const NETWORK = {
   kt: /\bjavax?\.net\b|\bokhttp3?\b|\bretrofit2?\b|\bio\.ktor\b|\bandroid\.webkit\b|\bHttpURLConnection\b/g,
   swift: /\bimport\s+(?:Network|WebKit|CFNetwork)\b|\bURLSession\w*|\bURLRequest\b|\bNWConnection\b|\bAsyncImage\b/g,
 };
+/** What tells the phone which file plays, or keeps files on its disk by itself: a lock screen would show the name of what somebody sent, and nobody would clear the copy. */
+const KEEPS_OR_TELLS = {
+  kt: /\bMedia(?:Library|Browser)?Session\w*|\bMedia(?:Browser|Controller)\w*|\bMediaStyle\b|\bSimpleCache\b|\bCacheDataSource\b|\bcoil3?\.|\bbumptech\b|\bsquareup\.picasso\b|\bDownloadManager\b|\bDownloadService\b|\bPlayerNotificationManager\b|\bcom\.facebook\.(?:fresco|drawee|imagepipeline)\b/g,
+  swift: /\bAVPlayerViewController\b|\bVideoPlayer\b|\bMPNowPlaying\w*|\bMPRemoteCommand\w*|\bupdatesNowPlayingInfoCenter\s*=\s*true\b|\bURLCache\b|\bAVAssetDownload\w*|\bAVPictureInPicture\w*|\b(?:allowsPictureInPicturePlayback|canStartPictureInPicture\w*)\b(?!\s*=\s*false\b)|\bimport\s+(?:Kingfisher|SDWebImage\w*|Nuke\w*)\b/g,
+};
+const TELLS = 'a player or a loader that tells the phone what it plays, or keeps it on the disk';
+/** The same as a dependency. */
+const ARTIFACTS = /\bmedia3-(?:session|ui)\b|\bandroidx\.media:media\b|\bcom\.facebook\.fresco\b|\bio\.coil-kt\b|\bbumptech\b|\bsquareup\.picasso\b|\b(?:Kingfisher|SDWebImage\w*|Nuke)(?:\.git)?["']/g;
+/** What lets a sound go on once the app is left. A call will need it (M3): then it is allowed for the app by name, and the players still stop. */
+const GOES_ON = {
+  plist: /<key>\s*UIBackgroundModes\s*<\/key>\s*<array>(?:(?!<\/array>)[^])*?<string>\s*audio\s*<\/string>/g,
+  yml: /\b(?:INFOPLIST_KEY_)?UIBackgroundModes\b["']?\s*:\s*(?:["']?audio\b|\[[^\]]*\baudio\b|(?:\s*-\s*["']?\w[\w-]*["']?[ \t]*\n)*\s*-\s*["']?audio\b)/g,
+  xml: /\bforegroundServiceType\s*=\s*"[^"]*\bmediaPlayback\b/g,
+};
+/** What a setting of an app holds that it may not: [{ line, what }]. `name`: of its file. */
+export function checkSettings(source, name) {
+  const kind = /\.(kts|gradle|swift|toml|plist|yml|xml)$/.exec(name)?.[1];
+  const blank = (text) => text.replace(/[^\n]/g, ' ');
+  // A text in quotes stays: an address has two strokes in it as a comment has.
+  const code = ['plist', 'xml'].includes(kind) ? source.replace(/<!--[^]*?-->/g, blank)
+    : ['toml', 'yml'].includes(kind) ? source.replace(/("[^"\n]*"|'[^'\n]*')|(?<!\S)#[^\n]*/g, (all, text) => text ?? blank(all))
+      : source.replace(/("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|\/\/[^\n]*|\/\*[^]*?\*\//g, (all, text) => text ?? blank(all));
+  const at = (index, what) => ({ line: source.slice(0, index).split('\n').length, what });
+  if (GOES_ON[kind]) return [...code.matchAll(GOES_ON[kind])].map((m) => at(m.index, 'a sound that goes on in the background'));
+  return [...code.matchAll(ARTIFACTS)].map((m) => at(m.index, TELLS));
+}
 /** Before a string that is a name for the code, not a text. */
 const NAMES = /(?:\b(?:testTag|layoutId|SemanticsPropertyKey(?:<\w+>)?|ContentType)\(\s*(?:\w+\s*=\s*)?|\b(?:key|contentType|layoutId)\s*=\s*(?:\{\s*)?|\.(?:accessibilityIdentifier|id|named)\(\s*|\.(?:matchedGeometryEffect\(\s*id|coordinateSpace\(\s*name):\s*|\b(?:Font\.custom|UIFont)\(\s*(?:name:\s*)?|(?<![\w.])error\(\s*)$/;
 const ANIMATIONS = /^(?:animate\w*|Animated\w*|Crossfade|\w*Transition)$/;
@@ -266,7 +296,7 @@ function isName(code, at) {
 const unescaped = (text) => text.replace(/\\u\{?([0-9A-Fa-f]{1,8})\}?/g, (whole, code) => (parseInt(code, 16) <= 0x10FFFF ? String.fromCodePoint(parseInt(code, 16)) : whole)).replace(/\\[nrt]/g, '');
 
 /** What a source holds that it may not: [{ line, what }]. */
-export function check(source, language, { rules = 'views', palette = false } = {}) {
+export function check(source, language, { rules = 'views', palette = false, keys = false } = {}) {
   const { code, texts } = read(source, language);
   const found = new Map();
   const line = (at) => source.slice(0, at).split('\n').length;
@@ -291,31 +321,47 @@ export function check(source, language, { rules = 'views', palette = false } = {
     if (language === 'kt') for (const m of code.matchAll(RESOURCES)) add(m.index, 'a resource taken by hand: Words and the values have them all');
     if (views) for (const at of language === 'kt' ? kotlinLengths(code) : swiftLengths(code)) if (inView(at)) add(at, 'a length: lengths come from Sizes and Type');
   }
+  if (views && language === 'kt' && !keys) for (const m of code.matchAll(/\bitems(?:Indexed)?\s*\(/g)) {
+    const given = [...argumentsOf(code, m.index + m[0].length - 1)];
+    if (given.length > 1) add(m.index, 'rows with a key: they come through rows(…) of Lists.kt, as a list ends the app where one key comes twice');
+  }
+  if (views && language === 'kt' && !keys) for (const m of code.matchAll(/\bstill\s*\.\s*once\b/g)) add(m.index, 'rows that hold still: give rows(…) the whole of it, as only that takes away what has gone');
+  // One row, whose key says what it shows, stands in a loop sooner or later. A text without a value in it and a name of the code cannot come from there.
+  if (views && language === 'kt' && !keys) for (const m of code.matchAll(/\bitem\s*\(/g)) {
+    const key = [...argumentsOf(code, m.index + m[0].length - 1)].find(({ label }, at) => label === 'key' || (at === 0 && !label));
+    const given = key && source.slice(key.from, key.to).trim();
+    if (given && !/^(?:"[^"$]*"|[A-Z]\w*(?:\.[A-Z]\w*)*(?:::class)?)$/.test(given)) add(m.index, 'rows with a key: one that comes from what the row shows may come twice, so it goes through rows(…) of Lists.kt');
+  }
   for (const m of code.matchAll(LOGS[language])) add(m.index, 'a log call: the shell logs nothing');
   for (const m of code.matchAll(NETWORK[language])) add(m.index, 'the network: the shell calls nothing');
+  for (const m of code.matchAll(KEEPS_OR_TELLS[language])) add(m.index, TELLS);
   return [...found.values()].sort((a, b) => a.line - b.line);
 }
 
-/** The sources below a folder, without what a build leaves there (build, .build, .gradle). */
-const sourcesOf = (folder) => readdirSync(folder, { withFileTypes: true }).flatMap((entry) => {
+/** The files below a folder whose name fits `which`, without what a build leaves there (build, .build, .gradle). */
+const sourcesOf = (folder, which) => readdirSync(folder, { withFileTypes: true }).flatMap((entry) => {
   const path = join(folder, entry.name);
-  if (entry.isDirectory()) return entry.name === 'build' || entry.name.startsWith('.') ? [] : sourcesOf(path);
-  return entry.isFile() && /\.(kt|swift)$/.test(entry.name) ? [path] : [];
+  if (entry.isDirectory()) return entry.name === 'build' || entry.name.startsWith('.') ? [] : sourcesOf(path, which);
+  return entry.isFile() && which.test(entry.name) ? [path] : [];
 }).sort();
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const given = process.argv.slice(2).map((folder) => resolve(folder));
   let files = 0, wrong = 0;
   for (const folder of given.length > 0 ? given : ['clients/android', 'clients/ios'].map((each) => join(ROOT, each))) {
-    const paths = existsSync(folder) && statSync(folder).isDirectory() ? sourcesOf(folder) : [];
+    const paths = existsSync(folder) && statSync(folder).isDirectory() ? sourcesOf(folder, /\.(kt|swift)$/) : [];
     if (paths.length === 0) {
       console.error(`no Kotlin or Swift source in ${relative(ROOT, folder) || folder}`);
       process.exit(2);
     }
+    for (const path of sourcesOf(folder, /(?:\.gradle|\.gradle\.kts|\.versions\.toml|\.plist|^project\.yml|^Package\.swift|^AndroidManifest\.xml)$/)) for (const { line, what } of checkSettings(readFileSync(path, 'utf8'), path)) {
+      wrong += 1;
+      console.error(`${relative(process.cwd(), path)}:${line}: ${what}`);
+    }
     const named = (path) => relative(ROOT, path).replaceAll('\\', '/');
     for (const path of paths.filter((each) => !GENERATED.has(named(each)))) {
       files += 1;
-      for (const { line, what } of check(readFileSync(path, 'utf8'), path.endsWith('.kt') ? 'kt' : 'swift', { rules: given.length > 0 ? 'views' : rulesOf(named(path)), palette: buildsPalette(named(path)) })) {
+      for (const { line, what } of check(readFileSync(path, 'utf8'), path.endsWith('.kt') ? 'kt' : 'swift', { rules: given.length > 0 ? 'views' : rulesOf(named(path)), palette: buildsPalette(named(path)), keys: keysRows(named(path)) })) {
         wrong += 1;
         console.error(`${relative(process.cwd(), path)}:${line}: ${what}`);
       }

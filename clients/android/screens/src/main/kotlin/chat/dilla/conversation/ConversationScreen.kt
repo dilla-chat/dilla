@@ -1,5 +1,6 @@
 package chat.dilla.conversation
 
+import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -19,6 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
@@ -27,14 +29,17 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -45,8 +50,12 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import chat.dilla.components.AboveField
 import chat.dilla.components.AttachSheet
+import chat.dilla.components.BannerBlock
 import chat.dilla.components.CallBarView
 import chat.dilla.components.CallLine
 import chat.dilla.components.CentredPage
@@ -55,17 +64,23 @@ import chat.dilla.components.EmojiPicker
 import chat.dilla.components.EmptyPage
 import chat.dilla.components.FieldItself
 import chat.dilla.components.HeaderAction
+import chat.dilla.components.Heard
 import chat.dilla.components.LocalCopied
 import chat.dilla.components.MessageSheet
+import chat.dilla.components.Once
 import chat.dilla.components.PhoneHeader
 import chat.dilla.components.Question
 import chat.dilla.components.SheetAction
 import chat.dilla.components.SheetOver
 import chat.dilla.components.Suggestions
+import chat.dilla.components.Toast
+import chat.dilla.components.ToastHost
 import chat.dilla.components.Waiting
 import chat.dilla.components.WhoReacted
 import chat.dilla.components.isLowWindow
+import chat.dilla.components.isOn
 import chat.dilla.components.mark
+import chat.dilla.components.once
 import chat.dilla.components.rememberWriting
 import chat.dilla.components.stacks
 import chat.dilla.components.words
@@ -83,18 +98,23 @@ import chat.dilla.design.isolated
 import chat.dilla.design.plain
 import chat.dilla.design.safeName
 import chat.dilla.design.style
+import chat.dilla.model.BannerKind
 import chat.dilla.model.Editing
 import chat.dilla.model.Excerpt
 import chat.dilla.model.FieldAction
 import chat.dilla.model.FieldClosed
 import chat.dilla.model.FieldState
+import chat.dilla.model.FileCard
 import chat.dilla.model.MessageAction
 import chat.dilla.model.MessageActionKind
+import chat.dilla.model.MessageBody
 import chat.dilla.model.MessageRow
 import chat.dilla.model.Presence
 import chat.dilla.model.RemoteId
+import chat.dilla.model.TrustStop
 import chat.dilla.model.excerpt
 import chat.dilla.model.holds
+import chat.dilla.people.ReportSheet
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -122,7 +142,7 @@ private fun Page(state: ConversationState, send: (ConversationAction) -> Unit) {
         send(action)
     } }
     if (writesNext) LaunchedEffect(Unit) { delay(ANSWERED_WITHIN); writesNext = false }
-    SheetOver(sheet?.let { { Sheet(it, state, act) } }) { CompositionLocalProvider(LocalCopied provides copied) { Conversation(state, writesNext && sheet == null, { writesNext = false }, copies, act) } }
+    SheetOver(sheet?.let { { Sheet(it, state, act) } }) { CompositionLocalProvider(LocalCopied provides (copied ?: LocalCopied.current)) { Conversation(state, writesNext && sheet == null, { writesNext = false }, copies, act) } }
 }
 /** So long the button says it, in milliseconds. */
 private const val COPIED = 2000L
@@ -130,9 +150,16 @@ private const val COPIED = 2000L
 /** The app shows what a tap has brought long before that, in milliseconds. */
 private const val ANSWERED_WITHIN = 1000L
 
-private fun ConversationState.message(id: String): MessageRow? = (content as? Content.Rows)?.rows?.firstNotNullOfOrNull { row -> (row as? ConversationRow.Message)?.message?.takeIf { it.id == id } }
+/** For what lies over the page: nothing does over a message that was deleted. */
+private fun ConversationState.message(id: String): MessageRow? = (content as? Content.Rows)?.rows?.firstNotNullOfOrNull { row -> (row as? ConversationRow.Message)?.message?.takeIf { it.id == id && it.body !is MessageBody.Deleted } }
+/** The message [id] as the rows have it now, also one that was deleted; null where they do not have it. */
+private fun ConversationState.row(id: String): MessageRow? = (content as? Content.Rows)?.rows?.firstNotNullOfOrNull { row -> (row as? ConversationRow.Message)?.message?.takeIf { it.id == id } }
 /** Whether what it is about is still there, and can still be done. */
 private fun ConversationSheet.stands(state: ConversationState): Boolean = when (this) {
+    is ConversationSheet.Pins -> true
+    // Nobody reports their own.
+    is ConversationSheet.Report -> (state.row(report.id) ?: report.message)?.own != true
+    is ConversationSheet.Viewer -> state.message(id)?.let { message -> message.shownLarge.any { it.id == file } } == true
     is ConversationSheet.Actions -> state.message(id)?.actions?.isNotEmpty() == true
     is ConversationSheet.AskDelete -> state.message(id)?.actions?.contains(MessageActionKind.Delete) == true
     is ConversationSheet.WhoReacted -> state.message(id)?.reactions?.isNotEmpty() == true
@@ -143,11 +170,22 @@ private fun ConversationSheet.stands(state: ConversationState): Boolean = when (
 
 /** [writesNext]: the field is to have the cursor, once it holds the answer or the change; [onWrites] is told. [copies]: how often a text was copied. */
 @Composable
-private fun Conversation(state: ConversationState, writesNext: Boolean, onWrites: () -> Unit, copies: Int, send: (ConversationAction) -> Unit) {
+private fun Conversation(given: ConversationState, writesNext: Boolean, onWrites: () -> Unit, copies: Int, send: (ConversationAction) -> Unit) {
+    // For what is drawn and for what is told, and looked for only as the rows change.
+    val all = (given.content as? Content.Rows)?.rows
+    val once = remember(all) { all.orEmpty().once { it.key } }
+    val content = remember(given.content, once) { (given.content as? Content.Rows)?.copy(rows = once.rows) ?: given.content }
+    val state = if (once.rows === all) given else given.copy(content = content)
+    PausesInTheBackground(all.orEmpty(), send)
     Column(Modifier.fillMaxSize().background(Colors.ground).windowInsetsPadding(WindowInsets.safeDrawing)) {
         if (state.connection != null) ConnectionLineView(state.connection)
         val isShort = isShort()
-        val onField = { action: FieldAction -> send(ConversationAction.Field(action)) }
+        val hold = remember { Hold() }
+        MissedUnder(given, hold)
+        val onField = { action: FieldAction ->
+            if (action is FieldAction.Edit || action is FieldAction.Send) hold.writes()
+            send(ConversationAction.Field(action))
+        }
         val writing = rememberWriting(state.field, onField)
         val suggestions = writing?.suggestions.orEmpty()
         val holds = (state.field as? FieldState.Open)?.run { reply != null || editing != null } == true
@@ -157,23 +195,62 @@ private fun Conversation(state: ConversationState, writesNext: Boolean, onWrites
             onWrites()
         }
         HeardHere(state, suggestions.size, copies)
-        val hold = remember { Hold() }
-        val rows = (state.content as? Content.Rows)?.rows.orEmpty()
         Shared(
             Modifier.weight(1f),
             // A window that is low by itself has both in one line.
             header = { Header(state, isShort && !isLowWindow(), send) },
-            messages = { Messages(state, hold, send) },
-            lines = if (rows.isEmpty()) null else ({ NewestLines(rows) }),
+            banner = { AboveMessages(state, hold.leadsToRemoved, send) },
+            messages = { Messages(state, once, hold, send) },
+            lines = if (once.rows.isEmpty()) null else ({ NewestLines(once.rows) }),
             typing = { TypingPart(state.seenTyping, hold) },
             call = { if (state.callBar != null) CallBarView(state.callBar, { send(ConversationAction.OnCall(it)) }) },
             callLine = { if (state.callBar != null) CallLine(state.callBar) },
             suggestions = { if (suggestions.isNotEmpty()) Suggestions(suggestions, writing?.mark(), Modifier.padding(start = Sizes.composerPadding, end = Sizes.composerPadding, bottom = Sizes.composerGap)) { writing?.pick(it) } },
             above = { AboveField(state.field, onField, Modifier.verticalScroll(rememberScrollState()), isShort) },
-            field = { FieldItself(state.field, writing, onField, isShort) },
+            field = { FieldItself(state.field, writing, onField, isShort, isWhySaid = state.content is Content.WaitsForUpdate) },
             strips = (state.field as? FieldState.Open)?.run { listOf(holds, files.isNotEmpty()).count { it } } ?: 0, hold,
         )
     }
+}
+
+/** Nothing plays on, or begins to, once the app is left or the screen is locked: the phone would want a notification for it, and that says what is played. Turning the phone is not leaving. */
+@Composable
+private fun PausesInTheBackground(rows: List<ConversationRow>, send: (ConversationAction) -> Unit) {
+    val activity = LocalActivity.current
+    val now by rememberUpdatedState(rows)
+    val tell by rememberUpdatedState(send)
+    DisposableEffect(activity) {
+        val life = (activity as? LifecycleOwner)?.lifecycle
+        val left = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP && activity?.isChangingConfigurations != true) for (row in now) {
+                val message = (row as? ConversationRow.Message)?.message ?: continue
+                for (file in message.files) if ((file as? FileCard.File)?.media?.step?.isOn == true) tell(ConversationAction.Act(message.id, MessageAction.Pause(file.id)))
+            }
+        }
+        life?.addObserver(left)
+        onDispose { life?.removeObserver(left) }
+    }
+}
+
+/** The message of the open sheet that is removed takes the sheet with it, and one says why. */
+@Composable
+private fun MissedUnder(state: ConversationState, hold: Hold) {
+    val of = state.sheet?.message
+    val isThere = of != null && state.message(of) != null
+    val before = remember { arrayOf<String?>(null) }
+    LaunchedEffect(of, isThere) {
+        if (of != null && !isThere && before[0] == of) hold.misses()
+        before[0] = of.takeIf { isThere }
+    }
+}
+private val ConversationSheet.message: String? get() = when (this) {
+    is ConversationSheet.Actions -> id
+    is ConversationSheet.AskDelete -> id
+    is ConversationSheet.WhoReacted -> id
+    is ConversationSheet.PickEmoji -> id
+    is ConversationSheet.Viewer -> id
+    // A report stays: it says itself that the message was deleted meanwhile.
+    is ConversationSheet.AskThrowAway, is ConversationSheet.Attach, is ConversationSheet.TooLarge, is ConversationSheet.Pins, is ConversationSheet.Report -> null
 }
 
 /** Whether little is left above the keyboard. It changes when that line is crossed, and not with each step of the keyboard. */
@@ -213,12 +290,12 @@ private fun HeardHere(state: ConversationState, offered: Int, copies: Int) = Row
  * The height of the page, for all that wants some of it. Where all of it fits in its least form, all is there: the [field] with one line, the [strips] above it (the
  * reply or the change, the count of the files), the call in one line, one of the [suggestions], one line of the conversation, and the [header] and who is [typing].
  * If not, the header goes, and then who is typing. What is left over goes to the field first, then to the call, to what stands [above] the field, to the
- * suggestions, and last to the messages. Where not even the least fits, what is written, the first strip and the call come before the rest. [lines]: the
+ * suggestions, and last to the messages, of which the [banner] takes a part only where enough is left. Where not even the least fits, what is written, the first strip and the call come before the rest. [lines]: the
  * newest messages, for where a list has no room to be scrolled; null where there are none.
  */
 @Composable
 private fun Shared(
-    modifier: Modifier, header: @Composable () -> Unit, messages: @Composable () -> Unit, lines: (@Composable () -> Unit)?, typing: @Composable () -> Unit, call: @Composable () -> Unit, callLine: @Composable () -> Unit,
+    modifier: Modifier, header: @Composable () -> Unit, banner: @Composable () -> Unit, messages: @Composable () -> Unit, lines: (@Composable () -> Unit)?, typing: @Composable () -> Unit, call: @Composable () -> Unit, callLine: @Composable () -> Unit,
     suggestions: @Composable () -> Unit, above: @Composable () -> Unit, field: @Composable () -> Unit, strips: Int, hold: Hold,
 ) {
     val text = Type.body.style(Colors.text)
@@ -258,12 +335,16 @@ private fun Shared(
         val free = left - minOf(line, (left - strip).coerceAtLeast(0))
         val with = extra.within(maxOf(free - oneName, minOf(strip, free)))
         val listed = names.within(free - with.height)
-        val start = (head?.height ?: 0) + if (isWhole) 0 else called.height
+        val under = (head?.height ?: 0) + if (isWhole) 0 else called.height
         val fieldAt = height - written.height
         val withAt = fieldAt - with.height
         val listedAt = withAt - listed.height
         val barAt = listedAt - if (isWhole) called.height else 0
         val end = barAt - (typing?.height ?: 0)
+        // It waits for as long as the keyboard leaves no room for it, and it never takes all of the messages.
+        val spare = barAt - kept - under
+        val told = if (spare >= touch * 4) part(Part.Banner, banner).within(spare - touch * 3 / 2) else null
+        val start = under + (told?.height ?: 0)
         val inside = Constraints.fixed(width, (end - start).coerceAtLeast(0))
         // Whoever has gone up keeps what they read, however little of it is seen. While a finger is on the list it does not turn into lines.
         val isList = lines == null || barAt - kept - start >= touch * 3 / 2 || !hold.isAtNewest
@@ -272,6 +353,7 @@ private fun Shared(
         layout(width, height) {
             if (!isWhole) called.place(0, 0)
             head?.place(0, if (isWhole) 0 else called.height)
+            told?.place(0, under)
             read.place(0, start)
             typing?.place(0, end)
             if (isWhole) called.place(0, barAt)
@@ -282,7 +364,7 @@ private fun Shared(
     }
 }
 
-private enum class Part { Header, Messages, Lines, Typing, Call, CallLine, Suggestions, Above, Field }
+private enum class Part { Header, Banner, Messages, Lines, Typing, Call, CallLine, Suggestions, Above, Field }
 
 /** The newest messages with one line each, as many as there is room for whole. */
 @Composable
@@ -326,9 +408,45 @@ private fun Sheet(sheet: ConversationSheet, state: ConversationState, send: (Con
             Words.e1EditLeftThrowYourChangeAway(), Words.e1EditLeftTheMessageStaysAsIt(), SheetAction(Words.e1EditLeftThrowAway(), danger = true) { send(ConversationAction.ThrowChangeAway(sheet.writing)) },
             SheetAction(Words.e1EditLeftKeepEditing(), onClick = close), close,
         )
+        is ConversationSheet.Viewer -> state.message(sheet.id)?.let { message ->
+            val place = when (val place = state.place) { is Place.Channel -> "#${isolated(place.name)}"; is Place.Thread -> "#${isolated(place.channel)}"; is Place.Dm -> null; is Place.Group -> isolated(place.title) }
+            Viewer(message, sheet, place, { send(ConversationAction.Act(sheet.id, it)) }, { send(ConversationAction.View(sheet.id, it)) }, { send(ConversationAction.OpenSettings) }, close)
+        }
+        is ConversationSheet.Pins -> PinsSheet(state.place, sheet.pins, send)
         is ConversationSheet.PickEmoji -> EmojiPicker(sheet.state, { send(ConversationAction.OfEmoji(it)) }, close)
+        is ConversationSheet.Report -> ReportSheet(sheet.report, state.row(sheet.report.id)) { send(ConversationAction.OnReport(it)) }
     }
 }
+
+/** What there is to know of the whole conversation, one at a time: why nothing shows, why nothing can be sent, why somebody does not find what they were led to, whom they blocked just now, then that this phone was away. */
+@Composable
+private fun AboveMessages(state: ConversationState, leadsToRemoved: Boolean, send: (ConversationAction) -> Unit) {
+    val old = (state.content as? Content.WaitsForUpdate)?.old
+    val blocked = state.justBlocked
+    val stop = ((state.field as? FieldState.Closed)?.reason as? FieldClosed.Paused)?.stop?.takeIf { it is TrustStop.PersonChanged || it == TrustStop.NothingToCompare }
+    val which = if (old != null) old else if (stop != null) NewsOfPage.Stop else if (leadsToRemoved) NewsOfPage.Removed else if (blocked != null) NewsOfPage.Blocked else if (state.wasAway) NewsOfPage.Away else return
+    val place = Modifier.padding(start = Sizes.marginBanner, top = Sizes.bannerMarginTop, end = Sizes.marginBanner)
+    Column(Modifier.verticalScroll(rememberScrollState())) {
+        key(which) {
+            when (which) {
+                NewsOfPage.Removed -> BannerBlock(BannerKind.News, Words.searchUnavailable(), place, second = Words.i3ItWasDeletedThisIs())
+                // A thing to check, never an accusation. The field says what still works.
+                NewsOfPage.Stop -> if (stop is TrustStop.PersonChanged) BannerBlock(BannerKind.Warning, Words.privacyChangedAlert(isolated(stop.name)), place, second = Words.s46ThisIsRareItCan(), button = Words.settingsRedesignSafetyCompare(), onButton = { send(ConversationAction.Compare) })
+                    else BannerBlock(BannerKind.Warning, Words.privacyChangedNoKey(), place)
+                NewsOfPage.Blocked -> if (blocked != null) {
+                    BannerBlock(BannerKind.News, Words.blockBlocked(isolated(blocked.name)), place, button = Words.hUnblock(), onButton = { send(ConversationAction.Unblock(blocked.id)) })
+                    // It goes as a toast with a button does: after the time that the phone asks for.
+                    val stay = Motion.toastStay.ms.toLong()
+                    val time = LocalAccessibilityManager.current?.calculateRecommendedTimeoutMillis(stay, containsText = true, containsControls = true) ?: stay
+                    LaunchedEffect(blocked) { delay(time); send(ConversationAction.CloseBlocked) }
+                }
+                NewsOfPage.Away -> BannerBlock(BannerKind.News, Words.s42ThisPhoneWasAwayFor(), place, second = Words.s42NobodyHasToAddIt(), button = Words.i1Ok(), onButton = { send(ConversationAction.CloseAway) })
+                else -> BannerBlock(BannerKind.Warning, if (old == Outdated.App) Words.shellBannerClientTooOld() else Words.shellBannerInstanceTooOld(), place, button = Words.s43Details(), onButton = { send(ConversationAction.OpenUpdate) })
+            }
+        }
+    }
+}
+private enum class NewsOfPage { Stop, Removed, Blocked, Away }
 
 @Composable
 private fun Header(state: ConversationState, isShort: Boolean, send: (ConversationAction) -> Unit) {
@@ -337,14 +455,19 @@ private fun Header(state: ConversationState, isShort: Boolean, send: (Conversati
         is Place.Channel -> PhoneHeader(
             place.name, back, sign = "# ", about = if (isShort) null else listOfNotNull(isolated(place.server), place.members?.let { Words.settingsRedesignMembersCountOther(it) }).joinToString(" · "), backName = Words.dAChannelBackToServer(place.server),
             actions = listOf(
-                HeaderAction(Words.layoutHeaderThreads(), Icons.threads) { send(ConversationAction.OpenThreads) },
+                HeaderAction(if (place.newThreads > 0) Words.fThreadsButtonThreadsNWithNew(place.newThreads) else Words.layoutHeaderThreads(), Icons.threads, isMarked = place.newThreads > 0) { send(ConversationAction.OpenThreads) },
                 HeaderAction(Words.dAChannelChannelInfoAndMembers(), Icons.info) { send(ConversationAction.OpenInfo) },
             ),
         )
         // Of somebody who has left nobody knows how they are, and nobody can call them.
-        is Place.Dm -> if ((state.field as? FieldState.Closed)?.reason is FieldClosed.HasLeft) PhoneHeader(
-            place.person.name, back, about = if (isShort) null else "@${isolated(place.person.handle)}", person = place.person.copy(presence = Presence.Offline), backName = Words.dEABackToMessages(), actions = callAndInfo(place.person.name, send).drop(1),
-        ) else PhoneHeader(place.person.name, back, about = place.about.takeIf { !isShort }, person = place.person, backName = Words.dEABackToMessages(), actions = callAndInfo(place.person.name, send))
+        is Place.Dm -> "@${isolated(place.person.handle)}".let { handle -> if ((state.field as? FieldState.Closed)?.reason is FieldClosed.HasLeft) PhoneHeader(
+            place.person.name, back, about = if (isShort) null else handle, handle = handle.takeIf { !isShort }, person = place.person.copy(presence = Presence.Unknown), backName = Words.dEABackToMessages(), actions = callAndInfo(place.person.name, send).drop(1),
+        ) else PhoneHeader(place.person.name, back, about = place.about.takeIf { !isShort }, handle = handle.takeIf { !isShort }, person = place.person, backName = Words.dEABackToMessages(), actions = callAndInfo(place.person.name, send)) }
+        // The way back leads to the message that started it, and so does what says where one is.
+        is Place.Thread -> PhoneHeader(
+            Words.threadTitle(), back, about = if (isShort) null else "# ${isolated(place.channel)} · ${isolated(place.server)}", saidAbout = "${isolated(place.channel)} · ${isolated(place.server)}",
+            backName = Words.dAChannelBackToServer("#${isolated(place.channel)}"), onTitle = back,
+        )
         is Place.Group -> PhoneHeader(place.title, back, about = if (isShort) null else Words.settingsRedesignSafetyCountOther(place.people), backName = Words.dEABackToMessages(), actions = callAndInfo(place.title, send))
     }
 }
@@ -356,19 +479,21 @@ private fun callAndInfo(name: String, send: (ConversationAction) -> Unit) = list
 )
 
 @Composable
-private fun Messages(state: ConversationState, hold: Hold, send: (ConversationAction) -> Unit) = Box(Modifier.fillMaxSize().clipToBounds().semantics { isTraversalGroup = true }) {
+private fun Messages(state: ConversationState, once: Once<ConversationRow>, hold: Hold, send: (ConversationAction) -> Unit) = Box(Modifier.fillMaxSize().clipToBounds().semantics { isTraversalGroup = true }) {
     // Rows that were not there from the start come in softly.
     val waited = remember { state.content !is Content.Rows }
     when (val content = state.content) {
         is Content.Loading -> CentredPage { if (content.slow) Waiting(Words.s41CheckingWithTheServer(), Words.s41ThisIsTakingLongerThan()) else OlderLine() }
         Content.WaitsForConnection -> CentredPage { EmptyPage(icon = null, Words.shellLogWaiting(), if (state.field is FieldState.Closed) Words.d1MessagesShowOnceChecked() else Words.d1MessagesShowAsSoonAs()) }
+        is Content.WaitsForUpdate -> CentredPage { EmptyPage(icon = null, Words.s43WaitingForAnUpdate(), if (content.old == Outdated.App) Words.s43YourDirectMessagesStayReadable() else Words.s43MessagesShowOnceInstanceIs(isolated(content.instance))) }
         is Content.Rows ->
             if (content.rows.isEmpty() && content.joinedLater) CentredPage { EmptyPage(icon = null, Words.shellLogEmptyMade(), Words.d1MessagesSentBeforeThisDevice()) }
             // Where the first message will come.
             else if (content.rows.isEmpty()) BoxWithConstraints { Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = maxHeight), Arrangement.Bottom) { Beginning(state.place, isAll = true) } }
-            else MessageList(state.place, content, hold, hasNews = state.news != null, comesIn = waited, send)
+            else MessageList(state.place, content, once, hold, hasNews = state.news != null, comesIn = waited, send)
     }
     NewsLine(state.news, send)
+    ToastHost(if (hold.missed > hold.toldOf) Toast("${hold.missed}", Words.searchUnavailable()) else null, { hold.toldOf = hold.missed }, Modifier.align(Alignment.BottomCenter))
 }
 
 /** The line comes and goes at once, and its words softly. It waits while the list moves or a finger is on it. */

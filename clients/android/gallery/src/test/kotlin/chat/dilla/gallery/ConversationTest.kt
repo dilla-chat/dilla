@@ -19,10 +19,12 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.style.TextOverflow
 import chat.dilla.conversation.Content
 import chat.dilla.conversation.ConversationAction
 import chat.dilla.conversation.ConversationRow
@@ -93,6 +95,16 @@ class ConversationTest : OnPhone(conversation) {
     private fun told(): String = parts().filter { it.config.getOrNull(SemanticsProperties.LiveRegion) != null && it.size.height <= it.density }.also { assertEquals(10, it.size) }.joinToString("") { it.config.getOrNull(SemanticsProperties.Text).orEmpty().joinToString() }
 
     @Test fun itOpensAtTheNewestMessage() = page(state(rows(1..200))) { assertEquals(200, seen(1..200).last()) }
+
+    /** What comes twice is one message, and one that failed. */
+    @Test fun whatComesTwiceIsToldOnce() {
+        val failed = row(5, own = true).let { it.copy(message = it.message.copy(marks = setOf(MessageMark.NotSent))) }
+        fun toldOf(vararg come: ConversationRow): String { var said = ""; page(state(rows(1..3))) { change(state(rows(1..3) + come)); said = told() }; return said }
+        for (row in listOf(row(4), failed)) {
+            assertTrue(toldOf(row).isNotEmpty())
+            assertEquals(toldOf(row), toldOf(row, row))
+        }
+    }
 
     @Test fun itOpensAtWhatIsNew() {
         page(state(rows(1..100) + ConversationRow.New + rows(101..200), startAt = StartAt.New)) {
@@ -194,7 +206,7 @@ class ConversationTest : OnPhone(conversation) {
     /** At the largest text the title has the header alone, in one line, and a reader still has all of it. */
     @Test fun aLongTitleKeepsToOneLine() {
         val name = Cast.Channels.longName
-        for ((place, about) in listOf(Place.Channel(name, "Midgard Crew", 5) to "Midgard Crew · 5 members", Place.Dm(mira.copy(name = name), "@mira · online") to "@mira · online", Place.Group(name, 4) to "4 people")) page(state(rows(1..3)).copy(place = place), 360, 640, text = 2f) {
+        for ((place, about) in listOf(Place.Channel(name, "Midgard Crew", 5) to "Midgard Crew · 5 members", Place.Group(name, 4) to "4 people")) page(state(rows(1..3)).copy(place = place), 360, 640, text = 2f) {
             val title = stops().single { node -> SemanticsProperties.Heading in node.config && name in node.speech().joinToString() }
             assertTrue("${title.speech()}", about in title.speech().joinToString())
             val drawn = part(name).layout()
@@ -202,6 +214,18 @@ class ConversationTest : OnPhone(conversation) {
             assertTrue("$about is not drawn", parts().none { node -> SemanticsActions.GetTextLayoutResult in node.config && node.config.getOrNull(SemanticsProperties.Text)?.any { about in it.text } == true })
             val first = checkNotNull(parts().first { SemanticsActions.ScrollToIndex in it.config }.inDp())
             assertEquals("the header is 64 high", Bars.STATUS + 64f, first.top, 1f)
+        }
+    }
+
+    /** Two people can have one name, so at the largest text the handle stands under it, each in one line. */
+    @Test fun twoPeopleOfOneNameAreToldApart() {
+        val person = mira.copy(name = "Kari Nordmann", handle = "kari.nordmann.of.midgard")
+        for ((width, height) in listOf(360 to 640, 412 to 915)) page(state(rows(1..3)).copy(place = Place.Dm(person, "@${person.handle} · online")), width, height, text = 2f) {
+            assertTrue("${said()}", "Kari Nordmann, @kari.nordmann.of.midgard · online" in said())
+            assertEquals("the name and the handle", listOf(1, 1), listOf("Kari Nordmann", "@${person.handle}").map { part(it).layout().lineCount })
+            assertEquals("its end tells them apart", TextOverflow.MiddleEllipsis, part("@${person.handle}").layout().layoutInput.overflow)
+            val first = checkNotNull(parts().first { SemanticsActions.ScrollToIndex in it.config }.inDp())
+            assertEquals("the header is 92 high", Bars.STATUS + 92f, first.top, 1f)
         }
     }
 
@@ -220,6 +244,91 @@ class ConversationTest : OnPhone(conversation) {
         compose.waitForIdle()
         assertTrue("within the same message: ${seen(1..99)}", seen(1..99).isEmpty())
         assertTrue("${said()}", said().any { "viewing older" in it })
+    }
+
+    /** From what is pinned, or from the original of an answer, while the page is open: also to one where they have been before. */
+    @Test fun whoeverIsLedToAMessageGoesThere() = page(state(rows(1..300))) {
+        fun lead(to: Int, number: Int) = change(state(rows(1..300), startAt = StartAt.Message("m$to", number)))
+        lead(150, 1)
+        assertTrue("${seen(1..300)}", top(150) != null && top(149) != null && top(151) != null)
+        list().performScrollToIndex(0)
+        change(state(rows(1..301), startAt = StartAt.Message("m150", 1)))
+        assertTrue("a new message leads nowhere: ${seen(1..301)}", top(150) == null)
+        lead(150, 2)
+        assertTrue("again: ${seen(1..300)}", top(150) != null)
+        // It has not come yet: the page waits where it is, and goes once it is there.
+        change(state(rows(1..300), Older.Loading, StartAt.Message("m-20", 3)))
+        assertTrue("${seen(1..300)}", top(150) != null)
+        change(state(rows(-50..300), startAt = StartAt.Message("m-20", 3)))
+        assertTrue("${seen(-50..300)}", top(-20) != null)
+    }
+
+    private fun ground(at: Int): Int {
+        val edge = stops().first { stop -> stop.speech().any { "number $at" in it } }.boundsInRoot
+        return painted(parts().first()).getPixel(edge.left.toInt() + 1, edge.top.toInt() + 1)
+    }
+
+    /** From a search or a notification, and older than what this phone has loaded: the page opens at the newest, and goes there once it is there. */
+    @Test fun itGoesToAMessageThatComesAfterThePage() = page(state(rows(101..200), Older.Loading, StartAt.Message("m50"))) {
+        assertEquals(200, seen(1..200).last())
+        assertEquals("nothing is tinted before", Colors.ground.toArgb(), ground(200))
+        change(state(rows(60..200), Older.Loading, StartAt.Message("m50")))
+        assertEquals("not yet", 200, seen(1..200).last())
+        change(state(rows(20..200), Older.Loading, StartAt.Message("m50")))
+        assertTrue("${seen(1..200)}", top(50) != null && top(49) != null && top(51) != null)
+        assertNotEquals(Colors.ground.toArgb(), ground(50))
+        assertTrue("${said()}", said().none { "no longer available" in it })
+    }
+
+    /** Whoever does something else meanwhile has given it up, and is not taken away from there. */
+    @Test fun whoeverGoesOnIsNotLedAwayLater() {
+        val waiting = state(rows(101..200), Older.Loading, StartAt.Message("m50"))
+        val here = mapOf<String, () -> Unit>(
+            "scrolled" to { list().performTouchInput { swipeDown(startY = height * 0.3f, endY = height * 0.6f, durationMillis = 500) } },
+            "scrolled by a reader" to { list().performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, -300f) } },
+            "wrote" to { field().performTextInput("a") },
+        )
+        for ((what, act) in here) page(waiting) {
+            act()
+            compose.waitForIdle()
+            compose.mainClock.advanceTimeBy(1_000)
+            compose.waitForIdle()
+            val before = seen(1..200)
+            change(state(rows(20..200), Older.None, StartAt.Message("m50")))
+            assertEquals(what, before, seen(1..200))
+            assertTrue("$what: ${said()}", said().none { "no longer available" in it })
+            // Asked again, it leads there.
+            change(state(rows(20..200), Older.None, StartAt.Message("m50", 1)))
+            assertTrue("$what: ${seen(1..200)}", top(50) != null)
+        }
+    }
+
+    /** All has come, and it is not among it. */
+    @Test fun aMessageThatNeverComesIsSaidOnce() = page(state(rows(101..200), Older.Loading, StartAt.Message("m50"))) {
+        fun told() = said().count { "That message is no longer available" in it }
+        assertEquals(0, told())
+        val all = state(rows(80..200), Older.None, StartAt.Message("m50"))
+        change(all)
+        assertEquals("${said()}", 1, told())
+        assertEquals("where one was", 200, seen(1..200).last())
+        compose.mainClock.advanceTimeBy(20_000)
+        compose.waitForIdle()
+        assertEquals("${said()}", 0, told())
+        change(all.copy(typing = Typing.Many))
+        assertEquals(0, told())
+        // And when it is asked for again.
+        change(state(rows(80..200), Older.None, StartAt.Message("m50", 1)))
+        assertEquals(1, told())
+    }
+
+    /** What was answered is removed while the answer stands there. */
+    @Test fun aQuoteGoesWithItsMessage() {
+        fun quoting(line: ReplyLine) = state(rows(1..2) + of(text("agreed")) { it.copy(replyTo = line) })
+        page(quoting(ReplyLine.To("Lin", excerptOf("a secret")))) {
+            assertTrue("${said()}", said().any { "a secret" in it })
+            change(quoting(ReplyLine.Deleted))
+            assertTrue("${said()}", said().none { "a secret" in it } && said().any { "the original message was deleted" in it })
+        }
     }
 
     @Test fun theMessageSomebodyWasLedToIsTintedForAMoment() = page(state(rows(1..300), startAt = StartAt.Message("m150"))) {
@@ -293,6 +402,32 @@ class ConversationTest : OnPhone(conversation) {
         page(state(rows(1..5), Older.Offered)) { assertEquals(-1, count()) }
     }
 
+    /** Of others it knows the last 50, which is more than come between two looks. Of more it cannot know what is new, and says how many it found. (N4 of 9a's review: the size) */
+    @Test fun itKnowsTheLastFiftyMessagesOfOthers() {
+        fun heard(kept: Int): String { var words = ""; page(state(rows(1..60))) { change(state(rows(1..kept) + row(61))); words = told() }; return words }
+        assertEquals("the 50th is known", "Mira: number 61", heard(11))
+        assertEquals("the 51st is not", "11 new messages", heard(10))
+    }
+    /** An edit that hides its words takes them out of what is said, as a removal does. */
+    @Test fun anEditThatHidesItsWordsIsNotHeardWithThem() = page(state(rows(1..3))) {
+        change(state(rows(1..3) + of(text("the boss drops a hat"))))
+        assertEquals("Mira: the boss drops a hat", told())
+        change(state(rows(1..3) + of(text(Span.Plain("the boss drops "), Span.Spoiler("a hat")))))
+        assertEquals("", told())
+    }
+    /** After a long time away hundreds come at once. Whoever is further up stays with what they read. */
+    @Test fun hundredsAtOnceMoveNobodyFurtherUp() = page(state(rows(1..300))) {
+        list().performScrollToIndex(40)
+        compose.waitForIdle()
+        val at = seen(1..300).last()
+        val before = checkNotNull(top(at))
+        change(state(rows(1..800)))
+        assertEquals(before, checkNotNull(top(at)), 1f)
+        // And while the oldest leave the engine's page, as many as come or not.
+        change(state(rows(101..1300)))
+        assertEquals(before, checkNotNull(top(at)), 1f)
+    }
+
     @Test fun aNewMessageIsSpokenOnce() {
         fun with(body: MessageBody, change: (MessageRow) -> MessageRow = { it }) = state(rows(1..3) + ConversationRow.Message(change(message("new", mira, "20:12", body))))
         fun heard(state: ConversationState): String {
@@ -303,7 +438,7 @@ class ConversationTest : OnPhone(conversation) {
         assertEquals("Mira: hello", heard(with(text("hello"))))
         assertEquals("Mira: Hidden text", heard(with(text(Span.Spoiler("the end")))))
         assertEquals("nobody is named", "", heard(with(MessageBody.Blocked(null))))
-        assertEquals("", heard(with(MessageBody.Deleted)))
+        assertEquals("", heard(with(MessageBody.Deleted())))
         assertEquals("Mira: 2 pictures", heard(with(text("")) { it.copy(files = (1..2).map { at -> FileCard.Picture("$at", PictureRef("$at"), PictureState.Ready) }) }))
         assertEquals("your own you know", "", heard(state(rows(1..3) + row(4, own = true))))
         assertEquals("older ones are not new", "", heard(state(rows(-9..3))))
@@ -486,7 +621,7 @@ class ConversationTest : OnPhone(conversation) {
         page(state(rows(1..3))) {
             change(state(rows(1..3) + of(text("a secret"))))
             assertEquals("Mira: a secret", told())
-            change(state(rows(1..3) + of(MessageBody.Deleted)))
+            change(state(rows(1..3) + of(MessageBody.Deleted())))
             assertEquals("", told())
         }
     }

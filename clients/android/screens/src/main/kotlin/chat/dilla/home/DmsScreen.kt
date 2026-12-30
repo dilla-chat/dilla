@@ -13,8 +13,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.semantics.isTraversalGroup
@@ -36,6 +38,7 @@ import chat.dilla.components.itemOfList
 import chat.dilla.components.listOfItems
 import chat.dilla.components.once
 import chat.dilla.components.rememberStill
+import chat.dilla.components.rows
 import chat.dilla.design.Colors
 import chat.dilla.design.Icons
 import chat.dilla.design.Sizes
@@ -49,7 +52,7 @@ import chat.dilla.model.Loadable
 fun DmsScreen(state: DmsState, send: (DmsAction) -> Unit) = SheetOver(state.sheet?.let { sheet -> { DmSheetView(sheet, send) } }) {
     Column(Modifier.fillMaxSize().background(Colors.ground).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
         if (state.connection != null) ConnectionLineView(state.connection)
-        val count = (state.rows as? Loadable.Ready)?.value?.once { it.id }?.size
+        val count = (state.rows as? Loadable.Ready)?.value?.once { it.id.key }?.rows?.size
         TabHeader(
             Words.g5DirectMessages(), Type.serverName,
             below = when {
@@ -61,6 +64,7 @@ fun DmsScreen(state: DmsState, send: (DmsAction) -> Unit) = SheetOver(state.shee
             isLive = count != null && state.online > 0,
             actions = listOf(HeaderAction(Words.signalSettingsKeyboardSearch(), Icons.search) { send(DmsAction.Search) }, HeaderAction(Words.shellDmsNew(), Icons.compose) { send(DmsAction.New) }),
         )
+        if (state.ownTrust != null) Column(Modifier.atMostHalf().verticalScroll(rememberScrollState())) { OwnTrustBanner(state.ownTrust, Modifier.padding(start = Sizes.marginBanner, top = Sizes.bannerMarginTop, end = Sizes.marginBanner)) { send(DmsAction.OpenDevices) } }
         Conversations(state.rows, send)
         if (state.callBar != null) CallBarView(state.callBar, { send(DmsAction.OnCall(it)) })
         TabBar(TabsState(HomeTab.Messages, state.tabs)) { send(DmsAction.Tab(it)) }
@@ -82,9 +86,9 @@ private fun ColumnScope.Conversations(rows: Loadable<List<DmRow>>, send: (DmsAct
 
 @Composable
 private fun Rows(rows: List<DmRow>, send: (DmsAction) -> Unit) {
-    val still = rememberStill(rows) { it.id }
+    val still = rememberStill(remember(rows) { rows.once { it.id.key } })
     LazyColumn(Modifier.fillMaxSize().then(still.touch).listOfItems(still.rows.size), still.list, contentPadding = PaddingValues(vertical = Sizes.rowPreviewGap)) {
-        itemsIndexed(still.rows, key = { _, it -> it.id.key }, contentType = { _, _ -> DmRow::class }) { at, row ->
+        rows(still) { at, row ->
             DmRowView(row, { send(DmsAction.Open(row.id)) }, { send(DmsAction.Actions(row.id)) }, { send(DmsAction.MarkRead(row.id)) }, Modifier.itemOfList(at))
         }
     }

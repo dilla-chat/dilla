@@ -14,7 +14,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
@@ -22,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.heading
@@ -46,6 +48,7 @@ import chat.dilla.components.itemOfList
 import chat.dilla.components.listOfItems
 import chat.dilla.components.once
 import chat.dilla.components.placeOf
+import chat.dilla.components.rows
 import chat.dilla.components.stacks
 import chat.dilla.components.words
 import chat.dilla.design.Colors
@@ -56,6 +59,7 @@ import chat.dilla.design.Type
 import chat.dilla.design.Words
 import chat.dilla.design.isolated
 import chat.dilla.model.BannerKind
+import chat.dilla.model.OwnTrust
 
 /** The channels of one server, under its header the list of the others, and over it all the sheets. */
 @Composable
@@ -83,7 +87,8 @@ private fun ColumnScope.Channels(state: HomeState, send: (HomeAction) -> Unit) {
     if (state.notice != null || failed) BannerBlock(
         state.notice?.kind ?: BannerKind.Error, state.notice?.words() ?: Words.shellBannerUnreachable(), banner,
         button = Words.j1TryAgain().takeIf { failed }, onButton = { send(HomeAction.TryAgain) },
-    ) else if (state.removedFrom != null) BannerBlock(BannerKind.News, Words.removedNotice(isolated(state.removedFrom)), banner, button = Words.shellBannerDismiss(), onButton = { send(HomeAction.CloseRemoved) })
+    ) else if (state.ownTrust != null) Column(Modifier.atMostHalf().verticalScroll(rememberScrollState())) { OwnTrustBanner(state.ownTrust, banner) { send(HomeAction.OpenDevices) } }
+    else if (state.removedFrom != null || state.lostChannel != null) BannerBlock(BannerKind.News, state.removedFrom?.let { Words.removedNotice(isolated(it)) } ?: Words.cYouCanNoLongerSee(isolated(state.lostChannel.orEmpty())), banner, button = Words.shellBannerDismiss(), onButton = { send(HomeAction.CloseRemoved) })
     if (state.hasGaps) WarningCard(Words.restoreGaps(), Words.b3YouCanUseDillaAs(), { send(HomeAction.CloseHistory) }, history)
     else if (state.restored != null) Restoring(state.restored, history, short = true)
     Box(Modifier.weight(1f).clipToBounds().semantics { isTraversalGroup = true }) {
@@ -116,12 +121,12 @@ private fun HomeNotice.words(): String = when (this) {
 }
 
 @Composable
-private fun Rows(given: List<HomeRow>, isCurrent: Boolean, send: (HomeAction) -> Unit) {
-    val rows = remember(given) { given.once { it.id } }
+private fun Rows(rows: List<HomeRow>, isCurrent: Boolean, send: (HomeAction) -> Unit) {
+    val once = remember(rows) { rows.once { it.id.key } }
     // With large text the rows go from edge to edge, and lines part them.
     val sides = if (Dilla.look.stacks) PaddingValues() else PaddingValues(Sizes.listPadding)
-    LazyColumn(Modifier.fillMaxSize().listOfItems(rows.size), contentPadding = sides) {
-        itemsIndexed(rows, key = { _, it -> it.id.key }, contentType = { _, it -> it::class }) { at, row ->
+    LazyColumn(Modifier.fillMaxSize().listOfItems(once.rows.size), contentPadding = sides) {
+        rows(once) { at, row ->
             val item = Modifier.itemOfList(at)
             when (row) {
                 is HomeRow.Channel -> ChannelRow(row, { send(HomeAction.OpenChannel(row.id)) }, { send(HomeAction.ChannelActions(row.id)) }, { send(HomeAction.MarkRead(row.id)) }, item)
@@ -131,3 +136,16 @@ private fun Rows(given: List<HomeRow>, isCurrent: Boolean, send: (HomeAction) ->
         }
     }
 }
+
+/** About the person's own account: until the device is removed, on Home and on Messages. It is long: with large letters it takes at most half of the room, and scrolls. */
+@Composable
+internal fun OwnTrustBanner(own: OwnTrust, modifier: Modifier, onOpen: () -> Unit) =
+    BannerBlock(BannerKind.Warning, if (own == OwnTrust.UnknownDevice) Words.privacyOwnUnlisted() else Words.privacyOwnChanged(), modifier, button = Words.privacyOwnAction(), onButton = onOpen)
+
+/** No higher than half of what is left below it: the rest stays for the list. */
+internal fun Modifier.atMostHalf(): Modifier = layout { measurable, room ->
+    val inside = measurable.measure(room.copy(minHeight = 0, maxHeight = room.maxHeight / HALF))
+    layout(inside.width, inside.height) { inside.place(0, 0) }
+}
+private const val HALF = 2
+

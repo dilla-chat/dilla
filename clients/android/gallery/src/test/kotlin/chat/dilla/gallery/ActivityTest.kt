@@ -100,6 +100,18 @@ class ActivityTest : OnPhone(home) {
         assertEquals(listOf(ActivityAction.Open(activity.earlier[1].id)), sent)
     }
 
+    /** While the page is open. */
+    @Test fun whatIsRemovedGoesFromTheOpenActivity() {
+        var shown by mutableStateOf(activity)
+        show({ ActivityScreen(shown) { sent += it } }) {
+            stop("unread · Mira · general · Midgard Crew · mentioned you: @Ada the map")
+            compose.runOnIdle { shown = activity.copy(fresh = Loadable.Ready(fresh.map { if (it == fresh[0]) (it as ActivityRow.Entry).copy(what = What.Deleted) else it })) }
+            compose.waitForIdle()
+            assertTrue("${said()}", said().none { "the map" in it })
+            stop("unread · Mira · general · Midgard Crew · That message is no longer available")
+        }
+    }
+
     @Test fun aChannelThatIsGoneLeadsNowhereAndCanBeTakenAway() {
         val gone = ActivityRow.Gone(idOf("gone"), "officers")
         activity(activity.copy(fresh = Loadable.Ready(listOf(gone)))) {
@@ -165,6 +177,23 @@ class ActivityTest : OnPhone(home) {
             compose.waitForIdle()
             assertEquals(listOf<ActivityAction>(ActivityAction.Open(idOf("Two"))), sent)
             assertEquals(listOf("New", "One", "Two"), timesFromTop())
+        }
+    }
+
+    /** The finger keeps their order and nothing else. */
+    @Test fun whatIsRemovedUnderAFingerIsGoneAtOnce() {
+        fun wrote(name: String, words: String) = row(name).copy(what = What.Wrote(excerptOf(words)))
+        var shown by mutableStateOf(listOf(wrote("One", "the map"), wrote("Two", "the rope"), wrote("Three", "the key")))
+        show({ ActivityScreen(activity.copy(fresh = Loadable.Ready(shown), earlier = emptyList())) { sent += it } }) {
+            compose.onNodeWithContentDescription("Three", substring = true).performTouchInput { down(center) }
+            compose.runOnIdle { shown = listOf(wrote("New", "the troll"), wrote("Two", "the rope").copy(what = What.Deleted), wrote("Three", "the key")) }
+            compose.waitForIdle()
+            assertTrue("${said()}", said().none { "the map" in it || "the rope" in it })
+            assertEquals("the one that left keeps its room", listOf("Two", "Three"), timesFromTop())
+            compose.onNode(hasScrollToIndexAction()).performTouchInput { up() }
+            compose.waitForIdle()
+            assertEquals(listOf("New", "Two", "Three"), timesFromTop())
+            assertEquals(listOf<ActivityAction>(ActivityAction.Open(idOf("Three"))), sent)
         }
     }
 

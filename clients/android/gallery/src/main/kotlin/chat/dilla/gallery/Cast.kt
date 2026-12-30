@@ -14,6 +14,8 @@ object Cast {
     val bjorn: CastPerson = CastPerson(id = "bjorn", name = "Björn", handle = "bjorn", isBot = false)
     val lin: CastPerson = CastPerson(id = "lin", name = "Lin", handle = "lin", isBot = false)
     val kari: CastPerson = CastPerson(id = "kari", name = "Kari", handle = "kari", isBot = false)
+    val kariNordmann: CastPerson = CastPerson(id = "kariNordmann", name = "Kari Nordmann", handle = "kari", isBot = false)
+    val otherKariNordmann: CastPerson = CastPerson(id = "otherKariNordmann", name = "Kari Nordmann", handle = "kari.nordmann", isBot = false)
     val tor: CastPerson = CastPerson(id = "tor", name = "Tor", handle = "tor", isBot = false)
     val edda: CastPerson = CastPerson(id = "edda", name = "Edda", handle = "edda", isBot = false)
     val finn: CastPerson = CastPerson(id = "finn", name = "Finn", handle = "finn", isBot = false)
@@ -26,7 +28,7 @@ object Cast {
     val vex: CastPerson = CastPerson(id = "vex", name = "vex_44", handle = "vex_44", isBot = false)
     val maple: CastPerson = CastPerson(id = "maple", name = "Maple Syrup", handle = "maple", isBot = false)
     val rota: CastPerson = CastPerson(id = "rota", name = "Rota Bot", handle = "rota", isBot = true)
-    val people: List<CastPerson> = listOf(ada, mira, sam, bjorn, lin, kari, tor, edda, finn, greta, hugo, idun, joar, liv, nils, vex, maple, rota)
+    val people: List<CastPerson> = listOf(ada, mira, sam, bjorn, lin, kari, kariNordmann, otherKariNordmann, tor, edda, finn, greta, hugo, idun, joar, liv, nils, vex, maple, rota)
 
     val midgard: CastServer = CastServer(id = "midgard", name = "Midgard Crew", host = "chat.midgard.example", handle = "ada")
     val vanaheim: CastServer = CastServer(id = "vanaheim", name = "Vanaheim", host = "chat.midgard.example", handle = "ada")
@@ -37,7 +39,7 @@ object Cast {
     val backupCodes: List<String> = listOf("MBM77-4G7OW-KL4IQ-VPI7A-WECF4-H", "YCTOH-4ZK7Y-BLRIZ-LXWYW-BOCPG-Y", "XEBFY-FRDBR-KBSKB-TEPXV-ZLBT5-R", "4CDOK-GWHDM-LR6EM-WWCSL-FNA2M-R", "YHO27-GBKHE-B5CNO-KBIUO-MYGKG-P", "UTWJU-SDPBT-4ZJXO-MAV2S-33KVO-2", "ZACX4-2OFZ3-FJVRL-OV4ZU-VH5KF-P", "5YGTJ-E3H5L-OPQUO-FXCUI-HICEQ-S", "66EXN-MSQZL-BVND5-NWSDF-LBVVY-W", "MLM6L-IVKGG-7FYQV-RMBFG-Q4K2W-X")
     val safetyNumber: List<String> = listOf("40713", "95518", "02264", "77190", "38452", "61037", "25986", "14703", "80649", "53271", "09935", "66418")
     val days: List<String> = listOf("Thursday 26 November", "Monday 21 December", "Saturday 19 December")
-    val times: List<String> = listOf("Tue", "Mon", "12 Dec", "25 November", "21 December", "Mon 18:02", "Mon 21:41", "today 19:41", "today 19:58", "today 20:12", "today 20:21")
+    val times: List<String> = listOf("Tue", "Mon", "12 Dec", "25 November", "21 December", "Mon 18:02", "Mon 21:41", "today 19:41", "today 19:58", "today 20:12", "today 20:21", "9 Dec")
 
     object Hosts {
         const val midgard = "chat.midgard.example"
@@ -59,6 +61,7 @@ object Cast {
         const val trades = "trades"
         const val maps = "maps"
         const val longName = "screenshots-and-clips-from-saturday"
+        const val planningTheRaid = "planning-the-raid"
     }
 
     object Rooms {
@@ -153,6 +156,16 @@ object Cast {
         const val otherSide = "see you on the other side"
         const val takeCare = "take care"
         const val hereItIs = "here it is"
+        const val complete = "then we are complete"
+        const val asAlways = "I do, as always"
+        const val seeThePatchNotes = "ok, see the patch notes"
+        const val secondKey = "found the second key"
+        const val bringTheTorches = "I bring the torches"
+        const val shieldsAndMap = "in. I bring the good shields and the map"
+        const val comingOnSaturday = "are you coming on saturday?"
+        const val yes = "yes"
+        const val invoice = "the invoice is in your mail"
+        const val thanks = "thanks, got it"
     }
 
     object Drafts {

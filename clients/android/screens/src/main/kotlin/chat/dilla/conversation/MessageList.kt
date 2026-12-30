@@ -13,21 +13,23 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -49,19 +51,24 @@ import androidx.compose.ui.semantics.traversalIndex
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.unit.dp
 import chat.dilla.components.Avatar
+import chat.dilla.components.DASH
 import chat.dilla.components.DayLine
 import chat.dilla.components.MessageView
 import chat.dilla.components.NewMessagesLine
+import chat.dilla.components.Once
+import chat.dilla.components.RemovedInPlace
 import chat.dilla.components.SEMI_BOLD
+import chat.dilla.components.SharedByLine
 import chat.dilla.components.Sign
 import chat.dilla.components.Spinner
 import chat.dilla.components.TextButton
 import chat.dilla.components.Touch
 import chat.dilla.components.WordButton
+import chat.dilla.components.dashed
 import chat.dilla.components.itemOfList
 import chat.dilla.components.listOfItems
-import chat.dilla.components.once
 import chat.dilla.components.rememberStill
+import chat.dilla.components.rows
 import chat.dilla.components.shadowed
 import chat.dilla.components.stacks
 import chat.dilla.components.unspoken
@@ -77,60 +84,107 @@ import chat.dilla.design.floats
 import chat.dilla.design.isolated
 import chat.dilla.design.style
 import chat.dilla.model.MessageAction
+import chat.dilla.model.MessageBody
 import chat.dilla.model.MessageRow
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
-private enum class RowKind { Day, New, Message, MissedCall, Beginning, Older }
+private enum class RowKind { Replies, FirstMissing, Day, New, Message, MissedCall, Beginning, Older, NotOnThisPhone, GettingEarlier, SharedBy, Gap }
 /** What a list keeps of a row: it has to fit into a saved state. */
-private val ConversationRow.key: Any get() = when (this) {
+internal val ConversationRow.key: Any get() = when (this) {
     is ConversationRow.Day -> RowKind.Day to id
     ConversationRow.New -> RowKind.New
     is ConversationRow.Message -> RowKind.Message to message.id
     is ConversationRow.MissedCall -> RowKind.MissedCall to id
     ConversationRow.Beginning -> RowKind.Beginning
+    is ConversationRow.Replies -> RowKind.Replies
+    ConversationRow.FirstMissing -> RowKind.FirstMissing
+    is ConversationRow.NotOnThisPhone -> RowKind.NotOnThisPhone
+    ConversationRow.GettingEarlier -> RowKind.GettingEarlier
+    is ConversationRow.SharedBy -> RowKind.SharedBy to id
+    is ConversationRow.Gap -> RowKind.Gap to id
 }
 
 /**
  * The newest is at the bottom, and the list is laid from there: so nothing moves when older ones come at its other end, nor when the keyboard takes room.
  * The first place is the newest row, in the list and in all numbers here. Whoever is at the bottom sees what comes there; whoever has gone up stays where they are.
- * [hold] keeps them there also while something comes and goes below the list.
+ * [given]: the rows of the [content]. [hold] keeps them there also while something comes and goes below the list.
  */
 @Composable
-internal fun MessageList(place: Place, content: Content.Rows, hold: Hold, hasNews: Boolean, comesIn: Boolean, send: (ConversationAction) -> Unit) = BoxWithConstraints(Modifier.fillMaxSize().then(fadingIn(comesIn))) {
+internal fun MessageList(place: Place, content: Content.Rows, given: Once<ConversationRow>, hold: Hold, hasNews: Boolean, comesIn: Boolean, send: (ConversationAction) -> Unit) = BoxWithConstraints(Modifier.fillMaxSize().then(fadingIn(comesIn))) {
     val room = with(LocalDensity.current) { maxHeight.roundToPx() }
-    val now = remember(content.rows) { content.rows.once { it.key }.asReversed() }
+    val now = remember(given) { given.reversed() }
     // Only the first composition asks where it begins.
-    val drawn = remember { DrawnRows(now) }
-    val list = rememberSaveable(saver = drawn.saver { startOf(content, now, room) }) { startOf(content, now, room) }
-    val still = rememberStill(now, list, edge = Sizes.touchTarget) { it.key }
+    val drawn = remember { DrawnRows(now.rows) }
+    val list = rememberSaveable(saver = drawn.saver { startOf(content, now.rows, room) }) { startOf(content, now.rows, room) }
+    val still = rememberStill(now, list, edge = Sizes.touchTarget)
     val rows = still.rows
     SideEffect { drawn.rows = rows }
     // Of how many messages each row is, and which. The lines between them are none.
     val places = remember(still.rows) { var before = 0; IntArray(rows.size).also { for (at in rows.indices.reversed()) it[at] = if (rows[at] is ConversationRow.Message) before++ else -1 } }
     val count = if (content.older == Older.None) places.count { it >= 0 } else -1
-    val found = (content.startAt as? StartAt.Message)?.id
-    var isTinted by rememberSaveable { mutableStateOf(found != null) }
-    if (isTinted) LaunchedEffect(Unit) { delay(TINT); isTinted = false }
+    val goal = content.startAt as? StartAt.Message
+    val found = goal?.id
+    // How often somebody was led somewhere, as far as that is over: they are there, or have given it up, or it never comes. The first drawing is there if the row was.
+    var reached by rememberSaveable { mutableStateOf(goal?.number?.takeIf { now.rows.placeOf(goal) >= 0 }) }
+    var isTinted by rememberSaveable { mutableStateOf(reached != null) }
+    if (isTinted) LaunchedEffect(reached) { delay(TINT); isTinted = false }
+    // Whoever was led to a message that is not there any more reads why, for as long as they look at its place.
+    var gone by rememberSaveable { mutableStateOf(found?.takeIf { reached != null }) }
+    val waits = goal != null && goal.number != reached
+    val at = remember(rows, goal, waits) { if (goal == null || !waits) -1 else rows.placeOf(goal) }
+    if (at >= 0) LaunchedEffect(goal) {
+        // A finger that takes the list meanwhile ends it as well.
+        try {
+            list.scrollToItem(at, -(room * IN_THE_MIDDLE).toInt())
+            isTinted = true
+            gone = goal?.id
+        } finally { reached = goal?.number }
+    } else if (waits && content.older == Older.None) LaunchedEffect(goal) {
+        hold.misses()
+        reached = goal?.number
+    } else if (waits) LaunchedEffect(goal) {
+        // Whoever scrolls or writes meanwhile goes on from there, and is not taken away later.
+        val before = hold.written
+        snapshotFlow { list.isScrollInProgress to hold.written }.dropWhile { (moves, written) -> moves && written == before }.first { (moves, written) -> moves || written != before }
+        reached = goal?.number
+    }
+    val isGone = remember(rows, gone) { gone != null && rows.any { it is ConversationRow.Message && it.message.id == gone && it.message.body is MessageBody.Deleted } }
+    if (isGone) LaunchedEffect(gone) {
+        val key = RowKind.Message to gone
+        val (row, hidden) = list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset
+        snapshotFlow { (list.firstVisibleItemIndex != row || list.firstVisibleItemScrollOffset != hidden) && list.layoutInfo.visibleItemsInfo.none { it.key == key } }.first { it }
+        gone = null
+    }
+    SideEffect { hold.leadsToRemoved = isGone }
+    DisposableEffect(hold) { onDispose { hold.leadsToRemoved = false } }
     val tell by rememberUpdatedState(send)
     AskForOlder(list, rows, content.older, send)
     if (content.older == Older.Failed) AskOnComingBack(list) { tell(ConversationAction.LoadOlder) }
     FollowOwn(list, rows)
-    LazyColumn(Modifier.fillMaxSize().then(still.touch).listOfItems(count), list, contentPadding = PaddingValues(top = if (hasNews) Sizes.listPadding + Sizes.fileCard * (if (Dilla.look.stacks) 2 else 1) + Sizes.shadowFloatingBlur else Sizes.listPadding / 2, bottom = Sizes.listPadding / 2), reverseLayout = true) {
-        itemsIndexed(rows, key = { _, row -> row.key }, contentType = { _, row -> row::class }) { at, row ->
+    LazyColumn(Modifier.fillMaxSize().then(still.touch).listOfItems(count), list, contentPadding = PaddingValues(top = if (hasNews) Sizes.listPadding + Sizes.fileCard * (if (Dilla.look.stacks) 2 else 1) + Sizes.shadowFloatingBlur else Sizes.listPadding / 2, bottom = Sizes.listPadding / 2), reverseLayout = true, verticalArrangement = if (place is Place.Thread) Arrangement.Top else Arrangement.Bottom) {
+        rows(still) { at, row ->
             when (row) {
                 is ConversationRow.Day -> DayLine(row.day)
                 ConversationRow.New -> NewMessagesLine()
                 is ConversationRow.Message -> {
                     val id = row.message.id
                     val act = remember(id, send) { { action: MessageAction -> send(ConversationAction.Act(id, action)) } }
-                    MessageView(row.message, act, Modifier.itemOfList(places[at]).then(if (isTinted && id == found) Modifier.background(Colors.tintFound) else Modifier))
+                    val view: @Composable (MessageRow, Boolean) -> Unit = { message, isLive -> MessageView(message, if (isLive) act else ({}), Modifier.itemOfList(places[at]).then(if (isTinted && id == found) Modifier.background(Colors.tintFound) else Modifier)) }
+                    if (place is Place.Thread) RemovedInPlace(row.message, { it.body is MessageBody.Deleted }, view) else view(row.message, true)
                 }
                 is ConversationRow.MissedCall -> MissedCall(row.time) { send(ConversationAction.CallBack(row.id)) }
                 ConversationRow.Beginning -> Beginning(place)
+                is ConversationRow.Replies -> RepliesLine(row.count)
+                ConversationRow.FirstMissing -> FirstMissing()
+                is ConversationRow.NotOnThisPhone -> NotOnThisPhone(row.date)
+                ConversationRow.GettingEarlier -> GettingEarlier()
+                is ConversationRow.SharedBy -> SharedByLine(row.name)
+                is ConversationRow.Gap -> DillaText(if (row.why == WhyGap.Unchecked) Words.d2NotChecked() else Words.historyGap(), Type.`interface`, Modifier.padding(horizontal = Sizes.marginRow, vertical = Sizes.messagePaddingBottom), Dilla.colors.textQuiet)
             }
         }
         if (content.older != Older.None) item(key = RowKind.Older, contentType = Older::class) { if (content.older == Older.Failed) AskAgain { send(ConversationAction.LoadOlder) } else OlderLine() }
@@ -141,6 +195,7 @@ internal fun MessageList(place: Place, content: Content.Rows, hold: Hold, hasNew
     LaunchedEffect(isDown) { tell(ConversationAction.AtNewest(isDown)) }
     ToNewest(list, rows, isDown, Modifier.align(Alignment.BottomCenter))
 }
+private fun List<ConversationRow>.placeOf(goal: StartAt.Message) = indexOfFirst { it is ConversationRow.Message && it.message.id == goal.id }
 
 /** What stands below the list takes height from it while it is there. At the newest the list goes up and down with it; further up nothing on it moves. */
 @Stable
@@ -151,6 +206,17 @@ internal class Hold {
     /** At rest at the newest message. */
     val isAtNewest: Boolean get() = isDown && !isMoving
     private var height: Int? = null
+    /** How often something was written or sent here. */
+    var written by mutableIntStateOf(0)
+        private set
+    fun writes() { written++ }
+    /** How often a message was not there any more that somebody wanted to go to or chose something for, and how often that was told. */
+    var missed by mutableIntStateOf(0)
+        private set
+    var toldOf by mutableIntStateOf(0)
+    fun misses() { missed++ }
+    /** Somebody was led to the place of a message that was removed, and still looks at it. */
+    var leadsToRemoved by mutableStateOf(false)
     /** What comes or goes meanwhile waits: it would move what is under a finger. */
     val isMoving: Boolean get() = isTouched || list?.isScrollInProgress == true
 
@@ -190,7 +256,7 @@ private fun startOf(content: Content.Rows, rows: List<ConversationRow>, room: In
     val at = when (val start = content.startAt) {
         StartAt.Newest -> -1
         StartAt.New -> rows.indexOfFirst { it == ConversationRow.New }
-        is StartAt.Message -> rows.indexOfFirst { it is ConversationRow.Message && it.message.id == start.id }
+        is StartAt.Message -> rows.placeOf(start)
     }
     if (at < 0) return LazyListState()
     return LazyListState(at, -(room * if (content.startAt == StartAt.New) NEAR_THE_TOP else IN_THE_MIDDLE).toInt())
@@ -293,7 +359,7 @@ private const val ROWS_AWAY = 3
 internal fun Beginning(place: Place, modifier: Modifier = Modifier, isAll: Boolean = false) = Column(
     modifier.fillMaxWidth().then(if (isAll) Modifier.semantics(mergeDescendants = true) {} else Modifier).padding(start = Sizes.marginRow, end = Sizes.marginRow, bottom = Sizes.messageAvatarGap),
 ) {
-    val title = when (place) { is Place.Channel -> Words.shellLogWelcome(isolated(place.name)); is Place.Dm -> isolated(place.person.name); is Place.Group -> isolated(place.title) }
+    val title = when (place) { is Place.Channel -> Words.shellLogWelcome(isolated(place.name)); is Place.Dm -> isolated(place.person.name); is Place.Group -> isolated(place.title); is Place.Thread -> Words.threadTitle() }
     if (place is Place.Channel) Box(Modifier.size(Sizes.beginningDisc).background(Colors.surfaceHigh, CircleShape), Alignment.Center) { DillaText("#", Type.heading, Modifier.unspoken(), Colors.textStrong) }
     if (place is Place.Dm) Avatar(place.person, Sizes.beginningDisc)
     DillaText(title, Type.large, Modifier.padding(top = Sizes.marginRow).semantics { heading() }, Colors.text)
@@ -301,6 +367,37 @@ internal fun Beginning(place: Place, modifier: Modifier = Modifier, isAll: Boole
     DillaText(if (place is Place.Channel) Words.d1ThisIsWhereTheChannel() else Words.shellLogWelcomeDmBody(), Type.interfaceLarge, Modifier.padding(top = if (place is Place.Channel) Sizes.messagePaddingBottom else Sizes.fieldGap), Dilla.colors.textQuiet)
     if (isAll && place is Place.Channel) BasicText(Words.shellLogEmptyMade(), Modifier.padding(top = Sizes.fieldGap), Type.`interface`.style(Dilla.colors.textQuiet).copy(fontStyle = FontStyle.Italic))
 }
+
+/** One stop. It leads nowhere: the backup is in the settings of a device that still has them. */
+@Composable
+private fun NotOnThisPhone(date: String) = Column(
+    Modifier.fillMaxWidth().padding(start = Sizes.marginBanner, top = Sizes.rowPreviewGap, end = Sizes.marginBanner, bottom = Sizes.listPadding).dashed(DASH, Dilla.colors.controlEdge, Sizes.radiusButton).semantics(mergeDescendants = true) {}.padding(Sizes.fieldPadding),
+) {
+    DillaText(Words.s42MessagesBeforeDateAreNot(date), Type.`interface`.copy(weight = SEMI_BOLD), color = Colors.textStrong)
+    DillaText(Words.s42TheyComeOnlyFromYour(), Type.`interface`, color = Dilla.colors.textQuiet)
+}
+
+@Composable
+private fun GettingEarlier() = Row(
+    Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}.padding(start = Sizes.marginRow, top = Sizes.listPadding, end = Sizes.marginRow), Arrangement.spacedBy(Sizes.messageAvatarGap), Alignment.CenterVertically,
+) {
+    Spinner()
+    DillaText(Words.historyLoading(), Type.extraSmall, color = Dilla.colors.textQuiet)
+}
+
+/** What was answered begins here. */
+@Composable
+private fun RepliesLine(count: Int) = Row(
+    Modifier.fillMaxWidth().padding(start = Sizes.marginRow, top = Sizes.messagePaddingTop, end = Sizes.marginRow, bottom = Sizes.rowPreviewGap).semantics(mergeDescendants = true) {}, Arrangement.spacedBy(Sizes.rowGap), Alignment.CenterVertically,
+) {
+    DillaText(if (count == 0) Words.threadNoReplies() else Words.threadSummaryOther(count), Type.extraSmall, color = Dilla.colors.textQuiet)
+    Box(Modifier.weight(1f).height(1.dp).background(Dilla.colors.hairline))
+}
+
+@Composable
+private fun FirstMissing() = Box(
+    Modifier.fillMaxWidth().padding(start = Sizes.marginRow, top = Sizes.messagePaddingTop, end = Sizes.marginRow, bottom = Sizes.messagePaddingBottom).dashed(DASH, Dilla.colors.controlEdge, Sizes.radiusButton).padding(Sizes.fieldPadding),
+) { DillaText(Words.threadRootMissing(), Type.interfaceLarge, color = Colors.textStrong) }
 
 @Composable
 private fun MissedCall(time: String, onCallBack: () -> Unit) = Row(

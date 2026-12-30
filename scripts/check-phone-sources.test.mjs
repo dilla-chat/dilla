@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { buildsPalette, check, rulesOf } from './check-phone-sources.mjs';
+import { buildsPalette, keysRows, check, checkSettings, rulesOf } from './check-phone-sources.mjs';
 
 const refused = (language, what, sources) => {
   for (const source of sources) {
@@ -67,6 +67,21 @@ test('every phone source is read, by the rules of its place, and a new folder by
   for (const path of ['clients/android/app/src/main/kotlin/Main.kt', `${ios}App/Main.swift`, `${ios}DillaUI/Sources/DillaUI/Home/Home.swift`]) assert.equal(rulesOf(path), 'views', path);
 });
 
+test('rows get their keys in one place, which takes each only once', () => {
+  for (const source of ['items(list, key = { it.id }) { a(it) }', 'itemsIndexed(list, { _, it -> it.id }, { _, _ -> Row::class }) { at, it -> a(it) }', 'items(list, contentType = { Row::class }) { a(it) }']) {
+    assert.deepEqual(check(source, 'kt').map(({ what }) => what.split(':')[0]), ['rows with a key'], source);
+    assert.deepEqual(check(source, 'kt', { keys: true }), [], source);
+  }
+  for (const source of ['items(group.emoji) { a(it) }', 'rows(once) { at, it -> a(it) }', 'item(key = Row::class) { a() }', 'listOfItems(3, true)', '// items(list, key = { it.id })']) assert.deepEqual(check(source, 'kt'), [], source);
+  // Without the rest of what holds still, one that has gone would still be seen and pressed.
+  assert.deepEqual(check('rows(still.once) { at, it -> a(it) }', 'kt').map(({ what }) => what.split(':')[0]), ['rows that hold still']);
+  assert.deepEqual(check('rows(still) { at, it -> a(it) }', 'kt'), []);
+  // One row with a key that comes from what it shows is the same, as soon as it stands in a loop.
+  for (const source of ['item(group.name) { a() }', 'item(contentType = Row::class, key = group.name) { a() }', 'item(key) { a() }', 'item(key = "group $name") { a() }', 'item("group ${it.name}") { a() }']) assert.deepEqual(check(source, 'kt', { rules: 'views' }).map(({ what }) => what.split(':')[0]).filter((what) => what === 'rows with a key'), ['rows with a key'], source);
+  for (const source of ['item { a() }', 'item(contentType = Row::class) { a() }', 'item(key = "last") { a() }', 'item(Group.People, contentType = Row::class) { a() }', 'MenuItem(name) { a() }']) assert.deepEqual(check(source, 'kt').filter(({ what }) => what.startsWith('rows with')), [], source);
+  assert.deepEqual(['Lists.kt', 'Other.kt'].map((name) => keysRows(`clients/android/screens/src/main/kotlin/chat/dilla/components/${name}`)), [true, false]);
+});
+
 test('the gallery may invent texts and lengths, and nothing else', () => {
   assert.deepEqual(check('Text("Save", Modifier.padding(8.dp))', 'kt', { rules: 'gallery' }), []);
   assert.deepEqual(check('Text("Save").padding(8)', 'swift', { rules: 'gallery' }), []);
@@ -97,7 +112,7 @@ test('a resource taken by hand is refused', () => {
 test('a name for the code is no text', () => {
   allowed('kt', [
     'val a by animateFloatAsState(b, label = "x")', 'AnimatedContent(targetState = a, label = "tab") { b() }', 'val t = rememberInfiniteTransition(label = "ring")', 'item(key = "last") { a() }', 'item(contentType = "row") { a() }',
-    'Modifier.layoutId("send")', 'val A = SemanticsPropertyKey<Boolean>("MayShorten")', 'val B = ContentType("2faAppOTPCode")', 'Modifier.testTag(tag = "send")', 'items(list, key = { it.id }, contentType = { "row" }) { a() }',
+    'Modifier.layoutId("send")', 'val A = SemanticsPropertyKey<Boolean>("MayShorten")', 'val B = ContentType("2faAppOTPCode")', 'Modifier.testTag(tag = "send")', 'item(key = "last", contentType = "row") { a() }',
   ]);
   allowed('swift', ['.matchedGeometryEffect(id: "bar", in: space)', '.coordinateSpace(name: "list")', '.coordinateSpace(.named("list"))', '.id("end")']);
   // The names do not open the door for a text beside them.
@@ -211,6 +226,54 @@ test('a network import is refused', () => {
   refused('swift', /network/, ['import Network', '@preconcurrency import Network', 'URLSession.shared.data(from: a)', 'let r = URLRequest(url: a)', 'import WebKit', 'AsyncImage(url: a)']);
   allowed('kt', ['import chat.dilla.model.NetworkState', 'val okhttps = a']);
   allowed('swift', ['case localNetwork', 'NetworkRow()', '// import Network']);
+});
+
+test('what tells the phone which file plays, or keeps it, is refused', () => {
+  refused('kt', /tells the phone/, ['val s = MediaSession(context, name)', 'import androidx.media3.session.MediaSessionService', 'class A : MediaLibraryService.MediaLibrarySession.Callback', 'Notification.MediaStyle()', 'val c = SimpleCache(a, b)', 'import coil3.compose.AsyncImage', 'import com.bumptech.glide.Glide', 'import com.squareup.picasso.Picasso', 'val c = CacheDataSource.Factory()', 'context.getSystemService(DownloadManager::class.java)', 'val c = MediaController.Builder(a)',
+    'PlayerNotificationManager.Builder(a, 1, b)', 'import com.facebook.drawee.view.SimpleDraweeView', 'import com.facebook.fresco.vito.Vito', 'import com.facebook.imagepipeline.core.ImagePipeline', 'class A : DownloadService(1)']);
+  refused('swift', /tells the phone/, ['let v = AVPlayerViewController()', 'VideoPlayer(player: a)', 'MPNowPlayingInfoCenter.default()', 'MPRemoteCommandCenter.shared()', 'v.updatesNowPlayingInfoCenter = true', 'URLCache.shared', 'AVAssetDownloadTask()', 'import Kingfisher', 'import SDWebImageSwiftUI', 'import NukeUI', 'let p = AVPictureInPictureController(playerLayer: a)', 'v.allowsPictureInPicturePlayback = true', 'v.canStartPictureInPictureAutomaticallyFromInline = true']);
+  allowed('kt', ['val media = MediaStep.Stopped', 'import chat.dilla.model.MediaKind', '// MediaSession: never']);
+  allowed('swift', ['v.updatesNowPlayingInfoCenter = false', 'v.allowsPictureInPicturePlayback = false', 'let player = AVPlayer(playerItem: a)', '// no VideoPlayer']);
+  assert.equal(check('val s = MediaSession(a)', 'kt', { rules: 'code' }).length, 1);
+});
+
+test('no setting of an app brings such a player or loader, or lets sound go on in the background', () => {
+  const settings = (name, text) => checkSettings(text, name).map(({ line }) => line);
+  const artifacts = ['androidx.media3:media3-session:1.8.0', 'androidx.media3:media3-ui:1.8.0', 'androidx.media:media:1.7.0', 'com.facebook.fresco:fresco:3.6.0', 'io.coil-kt.coil3:coil-compose:3.3.0', 'com.github.bumptech.glide:glide:5.0.0', 'com.squareup.picasso:picasso:2.8'];
+  for (const artifact of artifacts) {
+    assert.deepEqual(settings('build.gradle.kts', `dependencies {\n    implementation("${artifact}")\n}`), [2], artifact);
+    assert.deepEqual(settings('build.gradle', `dependencies {\n    implementation '${artifact}'\n}`), [2], artifact);
+    assert.deepEqual(settings('libs.versions.toml', `[libraries]\na = { module = "${artifact.split(':').slice(0, 2).join(':')}", version = "1" }`), [2], artifact);
+  }
+  assert.deepEqual(settings('build.gradle.kts', '// media3-session: never\n/* fresco */\nimplementation("androidx.media3:media3-exoplayer:1.8.0")\nmaven("https://maven.example/fresco-free")'), []);
+  for (const name of ['onevcat/Kingfisher.git', 'SDWebImage/SDWebImageSwiftUI', 'kean/Nuke']) assert.deepEqual(settings('Package.swift', `let a = 1\n.package(url: "https://github.com/${name}", from: "8.0.0")`), [2], name);
+  const plist = (modes) => `<plist><dict>\n<key>UIBackgroundModes</key>\n<array>${modes.map((mode) => `<string>${mode}</string>`).join('\n')}</array>\n<key>A</key><string>audio</string></dict></plist>`;
+  assert.deepEqual([['audio'], ['fetch', 'audio'], ['fetch'], []].map((modes) => settings('Info.plist', plist(modes)).length), [1, 1, 0, 0]);
+  assert.deepEqual(settings('Info.plist', '<!-- <key>UIBackgroundModes</key><array><string>audio</string></array> -->'), []);
+  // The gallery's Info.plist is made from here.
+  for (const modes of ['[audio]', '[fetch, audio]', '\n  - fetch\n  - audio', '\n  - "audio"']) assert.deepEqual(settings('project.yml', `a: 1\nUIBackgroundModes: ${modes}\nb: 2`), [2], modes);
+  assert.deepEqual(settings('project.yml', 'INFOPLIST_KEY_UIBackgroundModes: audio'), [1]);
+  assert.deepEqual(settings('project.yml', '# UIBackgroundModes: [audio]\nUIBackgroundModes: [fetch]\nname: audio'), []);
+  assert.deepEqual(settings('AndroidManifest.xml', '<service\n android:name=".A"\n android:foregroundServiceType="mediaPlayback" />'), [3]);
+  assert.deepEqual(settings('AndroidManifest.xml', '<service android:foregroundServiceType="microphone" />'), []);
+});
+
+test('the settings of the apps are read from their folders', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'phone-settings-'));
+  try {
+    mkdirSync(join(folder, 'build'));
+    writeFileSync(join(folder, 'A.kt'), 'val a = 1\n');
+    const run = () => spawnSync(process.execPath, [fileURLToPath(new URL('./check-phone-sources.mjs', import.meta.url)), folder], { encoding: 'utf8' });
+    writeFileSync(join(folder, 'build', 'build.gradle.kts'), 'implementation("com.facebook.fresco:fresco:3.6.0")\n');
+    assert.equal(run().status, 0);
+    for (const [name, text] of [['build.gradle.kts', 'implementation("com.facebook.fresco:fresco:3.6.0")'], ['libs.versions.toml', 'a = "com.facebook.fresco:fresco:3.6.0"'], ['Info.plist', '<key>UIBackgroundModes</key><array><string>audio</string></array>'], ['project.yml', 'UIBackgroundModes: [audio]'], ['Package.swift', '.package(url: "https://github.com/kean/Nuke", from: "12.0.0")'], ['AndroidManifest.xml', '<a android:foregroundServiceType="mediaPlayback" />']]) {
+      writeFileSync(join(folder, name), text);
+      const { status, stderr } = run();
+      assert.equal(status, 1, name);
+      assert.match(stderr, /tells the phone|in the background/, name);
+      rmSync(join(folder, name));
+    }
+  } finally { rmSync(folder, { recursive: true }); }
 });
 
 test('a preview and a test tag are allowed', () => {

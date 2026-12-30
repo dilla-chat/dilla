@@ -1628,6 +1628,11 @@ object Words {
     fun d1OlderMessagesOlderMessagesCouldNotBe(): String =
         stringResource(R.string.d1_older_messages_older_messages_could_not_be)
 
+    /** Add reaction */
+    @Composable
+    fun d2AddReaction(): String =
+        stringResource(R.string.d2_add_reaction)
+
     /** Blocked message */
     @Composable
     fun d2BlockedMessage(): String =
@@ -1643,6 +1648,11 @@ object Words {
     fun d2HiddenTextTapToShow(): String =
         stringResource(R.string.d2_hidden_text_tap_to_show)
 
+    /** Some messages could not be checked yet. */
+    @Composable
+    fun d2NotChecked(): String =
+        stringResource(R.string.d2_not_checked)
+
     /** the original message is from someone you blocked */
     @Composable
     fun d2OriginalFromBlocked(): String =
@@ -1653,10 +1663,20 @@ object Words {
     fun d2Reaction(): String =
         stringResource(R.string.d2_reaction)
 
+    /** Remove reaction */
+    @Composable
+    fun d2RemoveReaction(): String =
+        stringResource(R.string.d2_remove_reaction)
+
     /** Waiting to send · no connection */
     @Composable
     fun d2WaitingToSendNoConnection(): String =
         stringResource(R.string.d2_waiting_to_send_no_connection)
+
+    /** Add reaction {emoji} */
+    @Composable
+    fun d2ChangeRowAddReactionEmoji(emoji: String): String =
+        stringResource(R.string.d2_change_row_add_reaction_emoji, emoji)
 
     /** {change} · not saved */
     @Composable
@@ -1678,6 +1698,11 @@ object Words {
     fun d2ChangeRowCopyTheText(): String =
         stringResource(R.string.d2_change_row_copy_the_text)
 
+    /** Copy the unsaved text */
+    @Composable
+    fun d2ChangeRowCopyTheUnsavedText(): String =
+        stringResource(R.string.d2_change_row_copy_the_unsaved_text)
+
     /** Discard {change} */
     @Composable
     fun d2ChangeRowDiscardChange(change: String): String =
@@ -1693,10 +1718,20 @@ object Words {
     fun d2ChangeRowReactionEmoji(emoji: String): String =
         stringResource(R.string.d2_change_row_reaction_emoji, emoji)
 
+    /** Remove reaction {emoji} */
+    @Composable
+    fun d2ChangeRowRemoveReactionEmoji(emoji: String): String =
+        stringResource(R.string.d2_change_row_remove_reaction_emoji, emoji)
+
     /** Retry {change} */
     @Composable
     fun d2ChangeRowRetryChange(change: String): String =
         stringResource(R.string.d2_change_row_retry_change, change)
+
+    /** The message has changed since you wrote this. */
+    @Composable
+    fun d2ChangeRowTheMessageHasChangedSince(): String =
+        stringResource(R.string.d2_change_row_the_message_has_changed_since)
 
     /** +{n} */
     @Composable
@@ -1738,6 +1773,11 @@ object Words {
     fun d5Report(): String =
         stringResource(R.string.d5_report)
 
+    /** Saved to your photos. */
+    @Composable
+    fun d5SavedToYourPhotos(): String =
+        stringResource(R.string.d5_saved_to_your_photos)
+
     /** Share */
     @Composable
     fun d5Share(): String =
@@ -1748,10 +1788,30 @@ object Words {
     fun d5SizeTapToLoad(size: String): String =
         stringResource(R.string.d5_size_tap_to_load, size)
 
+    /** This could not be saved. */
+    @Composable
+    fun d5ThisCouldNotBeSaved(): String =
+        stringResource(R.string.d5_this_could_not_be_saved)
+
     /** Getting a preview… */
     @Composable
     fun d6GettingAPreview(): String =
         stringResource(R.string.d6_getting_a_preview)
+
+    /** This message cannot be shown here. */
+    @Composable
+    fun d6MessageCannotBeShownHere(): String =
+        stringResource(R.string.d6_message_cannot_be_shown_here)
+
+    /** Loading pinned messages… */
+    @Composable
+    fun d7PinsLoadingPinnedMessages(): String =
+        stringResource(R.string.d7_pins_loading_pinned_messages)
+
+    /** Pinned messages could not be loaded. */
+    @Composable
+    fun d7PinsPinnedMessagesCouldNotBe(): String =
+        stringResource(R.string.d7_pins_pinned_messages_could_not_be)
 
     /** Attach a photo or file */
     @Composable
@@ -2107,6 +2167,21 @@ object Words {
     @Composable
     fun enrolExpired(): String =
         stringResource(R.string.enrol_expired)
+
+    /** The newest {n} threads are shown. */
+    @Composable
+    fun fTheNewestNThreadsAreShown(n: Int): String =
+        stringResource(R.string.f_the_newest_n_threads_are_shown, n)
+
+    /** Threads, {n} with new replies */
+    @Composable
+    fun fThreadsButtonThreadsNWithNew(n: Int): String =
+        stringResource(R.string.f_threads_button_threads_n_with_new, n)
+
+    /** Newest reply */
+    @Composable
+    fun fThreadsRowNewestReply(): String =
+        stringResource(R.string.f_threads_row_newest_reply)
 
     /** Back */
     @Composable
@@ -3443,6 +3518,16 @@ object Words {
     fun mYouStorage(): String =
         stringResource(R.string.m_you_storage)
 
+    /** Pause */
+    @Composable
+    fun mediaControlPause(): String =
+        stringResource(R.string.media_control_pause)
+
+    /** Play */
+    @Composable
+    fun mediaControlPlay(): String =
+        stringResource(R.string.media_control_play)
+
     /** Dilla cannot play this file. */
     @Composable
     fun mediaError(): String =
@@ -3693,6 +3778,11 @@ object Words {
     fun presenceDnd(): String =
         stringResource(R.string.presence_dnd)
 
+    /** Could not change your status. Try again. */
+    @Composable
+    fun presenceError(): String =
+        stringResource(R.string.presence_error)
+
     /** idle */
     @Composable
     fun presenceIdle(): String =
@@ -3747,6 +3837,11 @@ object Words {
     @Composable
     fun privacyFirstSeenLabel(): String =
         stringResource(R.string.privacy_firstSeenLabel)
+
+    /** A device in this conversation failed the identity check. Sending is paused here until it’s removed. */
+    @Composable
+    fun privacyLeafFailed(): String =
+        stringResource(R.string.privacy_leafFailed)
 
     /** Open devices */
     @Composable
@@ -4108,10 +4203,20 @@ object Words {
     fun settingsRedesignSyncLabel(): String =
         stringResource(R.string.settingsRedesign_sync_label)
 
+    /** could not open ({code}) */
+    @Composable
+    fun shellAttachmentFailed(code: String): String =
+        stringResource(R.string.shell_attachment_failed, code)
+
     /** GIF */
     @Composable
     fun shellAttachmentGif(): String =
         stringResource(R.string.shell_attachment_gif)
+
+    /** Open {name} */
+    @Composable
+    fun shellAttachmentOpen(name: String): String =
+        stringResource(R.string.shell_attachment_open, name)
 
     /** too large to open here */
     @Composable
@@ -4298,6 +4403,11 @@ object Words {
     fun shellMessageDeleted(): String =
         stringResource(R.string.shell_message_deleted)
 
+    /** message removed. This device could not check who removed it. */
+    @Composable
+    fun shellMessageDeletedUnverified(): String =
+        stringResource(R.string.shell_message_deletedUnverified)
+
     /** discard */
     @Composable
     fun shellMessageDiscard(): String =
@@ -4423,6 +4533,11 @@ object Words {
     fun shellNoServerTitle(): String =
         stringResource(R.string.shell_noServer_title)
 
+    /** Nothing is pinned here yet. */
+    @Composable
+    fun shellPinsEmpty(): String =
+        stringResource(R.string.shell_pins_empty)
+
     /** Go to message */
     @Composable
     fun shellPinsJump(): String =
@@ -4437,6 +4552,11 @@ object Words {
     @Composable
     fun shellPinsTitle(channel: String): String =
         stringResource(R.string.shell_pins_title, channel)
+
+    /** Pinned with {name} */
+    @Composable
+    fun shellPinsTitleDm(name: String): String =
+        stringResource(R.string.shell_pins_titleDm, name)
 
     /** failed ({code}) */
     @Composable
@@ -4647,6 +4767,16 @@ object Words {
     @Composable
     fun threadListEmptyHint(): String =
         stringResource(R.string.thread_list_emptyHint)
+
+    /** No replies yet. */
+    @Composable
+    fun threadNoReplies(): String =
+        stringResource(R.string.thread_noReplies)
+
+    /** The message that started this thread cannot be shown here. */
+    @Composable
+    fun threadRootMissing(): String =
+        stringResource(R.string.thread_rootMissing)
 
     /** last {time} */
     @Composable

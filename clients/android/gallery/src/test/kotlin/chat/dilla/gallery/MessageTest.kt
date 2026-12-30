@@ -205,7 +205,7 @@ class MessageTest : OnStage() {
     @Test fun aQuoteTellsNothingOfWhatIsHidden() {
         val spoiler = MessageBody.Text(listOf(Span.Plain("it drops "), Span.Spoiler("a hat")))
         val blocked = MessageBody.Blocked(shown = null)
-        assertEquals(listOf(Excerpt.Hidden, excerptOf("it drops a hat"), Excerpt.Blocked, excerptOf("gold"), null), listOf(spoiler.excerpt(), spoiler.excerpt(Opened(hidden = setOf(1))), blocked.excerpt(), MessageBody.Blocked(MessageBody.Text(listOf(Span.Plain("gold")))).excerpt(), MessageBody.Deleted.excerpt()))
+        assertEquals(listOf(Excerpt.Hidden, excerptOf("it drops a hat"), Excerpt.Blocked, excerptOf("gold"), null), listOf(spoiler.excerpt(), spoiler.excerpt(Opened(hidden = setOf(1))), blocked.excerpt(), MessageBody.Blocked(MessageBody.Text(listOf(Span.Plain("gold")))).excerpt(), MessageBody.Deleted().excerpt()))
         show {
             Column {
                 for (body in listOf(spoiler, blocked)) {

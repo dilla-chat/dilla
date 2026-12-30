@@ -20,6 +20,8 @@ enum class Shortening(val lines: Int) {
     Name(lines = 3), Preview(lines = 2), Header(lines = 1),
     /** Names under the title of a page. */
     About(lines = 2),
+    /** Two people of one name can have handles that differ only at the end: it loses its middle. */
+    Handle(lines = 1),
     /** The name of a file ends in what it really is: one line loses its middle, and a larger text shows the whole. */
     File(lines = Int.MAX_VALUE),
 }

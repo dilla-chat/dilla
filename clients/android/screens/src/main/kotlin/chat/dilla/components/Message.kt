@@ -6,7 +6,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.gestures.horizontalDrag
@@ -216,7 +215,7 @@ private fun Written(message: MessageRow, spans: List<Span>?, parts: List<Part>?,
             val name = change.name(spoken = true)
             for (action in change.actions()) add(Part(when (action) {
                 is MessageAction.RetryChange -> Words.d2ChangeRowRetryChange(name)
-                is MessageAction.CopyChange -> "$name · ${Words.d2ChangeRowCopyTheText()}"
+                is MessageAction.CopyChange -> Words.d2ChangeRowCopyTheUnsavedText()
                 else -> Words.d2ChangeRowDiscardChange(name)
             }, action))
         }
@@ -243,7 +242,8 @@ private fun Written(message: MessageRow, spans: List<Span>?, parts: List<Part>?,
         val notSaved = if (failed.isEmpty()) null else Words.d2ChangeRowNChangesNotSaved(failed.size)
         if (spans == null) {
             Box {
-                Quiet(if (message.body == MessageBody.Deleted) Words.shellMessageDeleted() else Words.shellMessageCannotRead())
+                val body = message.body
+                RemovedWords(if (body is MessageBody.Deleted) removedWords(body.isChecked) else Words.shellMessageCannotRead())
                 Said(listOfNotNull(state, notSaved))
             }
             stateLine()
@@ -254,12 +254,12 @@ private fun Written(message: MessageRow, spans: List<Span>?, parts: List<Part>?,
         val shared = message.marks.firstNotNullOfOrNull { it as? MessageMark.SharedBy }?.let { Words.historySharedBy(it.name) }
         val before = listOfNotNull(listOfNotNull(message.author.name, Tag.Bot.spoken().takeIf { message.author.isBot }, message.time).joinToString(), Words.voiceRoomYou().takeIf { message.own }, Words.d2BlockedMessage().takeIf { message.body is MessageBody.Blocked })
         val after = listOfNotNull(
-            Words.shellMessageEdited().takeIf { MessageMark.Edited in message.marks }, Words.shellMessagePinned().takeIf { MessageMark.Pinned in message.marks }, Words.archiveLabel().takeIf { MessageMark.FromArchive in message.marks }, shared, answers, state, Words.shellMessageFailed().takeIf { MessageMark.NotSent in message.marks },
+            Words.shellMessageEdited().takeIf { MessageMark.Edited in message.marks }, Words.shellMessagePinned().takeIf { MessageMark.Pinned in message.marks }, Words.archiveLabel().takeIf { MessageMark.FromArchive in message.marks }, shared, Words.h2H3ReportYouReportedThisMessage().takeIf { MessageMark.Reported in message.marks }, answers, state, Words.shellMessageFailed().takeIf { MessageMark.NotSent in message.marks },
         ) + hanging + listOfNotNull(notSaved)
         val isOnItsWay = message.marks.any { it == MessageMark.Sending || it == MessageMark.Waiting || it == MessageMark.NotSent }
         Box(Modifier.padding(top = if (Dilla.look.stacks) Sizes.rowPreviewGap else if (message.startsGroup) Sizes.messagePaddingBottom else 0.dp)) {
             Said(before)
-            if (message.isUnknown) Quiet(Words.g1SomethingThisAppCannotShow())
+            if (message.isUnknown) RemovedWords(Words.g1SomethingThisAppCannotShow())
             else MessageText(spans, onAction, color = if (isOnItsWay) Dilla.colors.textQuiet else Dilla.colors.textBody, opened = message.opened.hidden, isOne = parts != null)
             Said(after)
         }
@@ -279,6 +279,7 @@ private fun Head(message: MessageRow) {
     val about = listOfNotNull(
         message.time, message.marks.firstNotNullOfOrNull { it as? MessageMark.SharedBy }?.let { Words.historySharedBy(isolated(it.name)) }, Words.voiceRoomYou().takeIf { message.own },
         Words.d2BlockedMessage().takeIf { message.body is MessageBody.Blocked }, Words.shellMessageEdited().takeIf { MessageMark.Edited in message.marks }, Words.shellMessagePinned().takeIf { MessageMark.Pinned in message.marks },
+        Words.h2H3ReportYouReportedThisMessage().takeIf { MessageMark.Reported in message.marks },
     ).joinToString(" · ")
     Row(horizontalArrangement = Arrangement.spacedBy(if (large) Sizes.dmRowGap else Sizes.messageAvatarGap), verticalAlignment = Alignment.CenterVertically) {
         Avatar(message.author, if (large) Sizes.avatarDmRow else Sizes.avatarMessage)
@@ -340,10 +341,9 @@ fun DayLine(day: String, modifier: Modifier = Modifier) = SectionLine(day, modif
 @Composable
 fun NewMessagesLine(modifier: Modifier = Modifier) = SectionLine(Words.messagesNewDivider(), modifier.padding(horizontal = Sizes.marginRow, vertical = Sizes.dayLinePaddingVertical).semantics(mergeDescendants = true) { heading() }, accent = true)
 
-/** For what is no text of anybody. */
+/** Who shared the messages that follow. */
 @Composable
-private fun Quiet(text: String) =
-    BasicText(text, Modifier.padding(vertical = Sizes.messageStateGap), Type.`interface`.style(Dilla.colors.textQuiet).copy(fontStyle = FontStyle.Italic))
+internal fun SharedByLine(name: String) = DillaText(Words.historySharedBy(isolated(name)), Type.micro, Modifier.padding(start = Sizes.marginRow, top = Sizes.dayLinePaddingVertical, end = Sizes.marginRow).semantics { heading() }, Dilla.colors.textQuiet)
 
 /** The message did not go. */
 @Composable
@@ -404,7 +404,7 @@ fun MessageText(spans: List<Span>, onAction: (MessageAction) -> Unit, modifier: 
     val text = remember(spans, opened, accent, contrast, hidden) { written(::isolated) }
     val said = remember(spans, opened, accent, contrast, hidden) { written(::plain) }
     val emoji = spans.withIndex().filter { it.value is Span.Emoji }.associate { (at, span) ->
-        "$at" to InlineTextContent(Placeholder((Sizes.emojiInText / WHOLE).em, (Sizes.emojiInText / WHOLE).em, PlaceholderVerticalAlign.Center)) { Dilla.pictures.Picture((span as Span.Emoji).picture, Modifier.fillMaxSize()) }
+        "$at" to InlineTextContent(Placeholder((Sizes.emojiInText / WHOLE).em, (Sizes.emojiInText / WHOLE).em, PlaceholderVerticalAlign.Center)) { Dilla.pictures.Picture((span as Span.Emoji).picture, Modifier.fillMaxSize(), whole = false) }
     }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     val drawn: @Composable (Modifier) -> Unit = { BasicText(text, it.semantics { this.text = said }.drawBehind { layout?.let { drawGrounds(it, line.toPx()) } }, Type.body.style(color), onTextLayout = { layout = it }, inlineContent = emoji) }
@@ -457,7 +457,7 @@ private fun Modifier.onLongPress(enabled: Boolean, held: Held, open: () -> Unit)
         awaitEachGesture {
             // A part hears of the finger before the message around it does.
             held.byPart = false
-            val down = awaitFirstDown(requireUnconsumed = false)
+            val down = awaitDownOnARow()
             if (held.byPart || awaitLongPressOrCancellation(down.id) == null) return@awaitEachGesture
             feel.performHapticFeedback(HapticFeedbackType.LongPress)
             act()
@@ -482,7 +482,7 @@ private fun SwipeToReply(onReply: (() -> Unit)?, modifier: Modifier, swiped: Boo
         // no role: a reader answers by the action of the text.
         modifier.onSizeChanged { width = it.width }.onPlaced { place[0] = it }.pointerInput(Unit) {
             awaitEachGesture {
-                val down = awaitFirstDown(requireUnconsumed = false)
+                val down = awaitDownOnARow()
                 val here = place[0]?.takeIf { it.isAttached } ?: return@awaitEachGesture
                 val (x, width) = here.localToRoot(down.position).x to here.findRootCoordinates().size.width
                 if (x < Sizes.backSwipeEdge.toPx() || width - x < Sizes.backSwipeEdge.toPx()) return@awaitEachGesture

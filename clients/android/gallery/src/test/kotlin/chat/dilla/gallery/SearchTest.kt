@@ -29,6 +29,7 @@ import chat.dilla.home.SearchScope
 import chat.dilla.home.SearchScreen
 import chat.dilla.home.SearchStage
 import chat.dilla.home.SearchState
+import chat.dilla.model.Excerpt
 import chat.dilla.model.matches
 import chat.dilla.model.wordsIn
 import java.io.File
@@ -143,6 +144,19 @@ class SearchTest : OnPhone(home) {
         }
     }
 
+    /** What stands on the page as well is told as it comes. Whoever goes through the page after that meets it once; what stands nowhere else stays. */
+    @Test fun whatThePageSaysItselfIsToldForAWhile() {
+        val cases = listOf(nothing to false, search.copy(query = "word ".repeat(9)) to false, search.at(SearchStage.Failed) to false, search to true, search.at(SearchStage.Searching) to true)
+        for ((state, stays) in cases) search(state) {
+            fun told() = parts().filter { it.config.getOrNull(SemanticsProperties.LiveRegion) != null }.joinToString { it.config.getOrNull(SemanticsProperties.Text).orEmpty().joinToString() }
+            val first = told()
+            assertTrue(first.isNotEmpty())
+            compose.mainClock.advanceTimeBy(5_100)
+            assertEquals(if (stays) first else "", told())
+            if (!stays) assertEquals(1, said().count { it == first })
+        }
+    }
+
     /** Whoever had gone down, went back to the field and typed on would see what is found from its middle. */
     @Test fun whatIsFoundForAnotherTextBeginsAtTheTop() {
         val many = search.copy(channels = List(60) { search.channels[0].copy(id = idOf("c$it"), name = "map $it") }, people = emptyList())
@@ -234,6 +248,25 @@ class SearchTest : OnPhone(home) {
         }
     }
 
+    /** The finger keeps their order and nothing else. */
+    @Test fun whatIsRemovedUnderAFingerIsGoneAtOnce() {
+        var shown by mutableStateOf(search)
+        show({ SearchScreen(shown) { sent += it } }) {
+            val words = hits[0].excerpt.let { (it as Excerpt.Text).text }
+            assertTrue("${said()}", said().any { words in it })
+            val maple = hasContentDescription("Maple Syrup", substring = true)
+            compose.onNode(maple).performTouchInput { down(center) }
+            val before = compose.onNode(maple).fetchSemanticsNode().boundsInRoot.top
+            compose.runOnIdle { shown = search.copy(channels = emptyList()).with(hits.drop(1)) }
+            compose.waitForIdle()
+            assertTrue("${said()}", said().none { words in it })
+            assertEquals("nothing moves", before, compose.onNode(maple).fetchSemanticsNode().boundsInRoot.top, 0f)
+            compose.onNode(maple).performTouchInput { up() }
+            compose.waitForIdle()
+            assertTrue(compose.onNode(maple).fetchSemanticsNode().boundsInRoot.top < before)
+        }
+    }
+
     /** Its touch reaches to the field, its word does not. */
     @Test fun cancelStandsClearOfTheFieldAndTheEdge() = search(search) {
         val word = compose.onNodeWithText("Cancel", useUnmergedTree = true).fetchSemanticsNode()
@@ -251,6 +284,19 @@ class SearchTest : OnPhone(home) {
     @Test fun aResultThatIsGoneOpensNothing() = search(search.with(listOf(hits[0].copy(excerpt = null)))) {
         val gone = stop("Mira · general · That message is no longer available")
         assertFalse(SemanticsActions.OnClick in gone.config)
+    }
+
+    /** While the results are open. */
+    @Test fun whatIsRemovedGoesFromTheOpenResults() {
+        val one = hits[0].copy(excerpt = excerptOf("a map of the lake"))
+        var shown by mutableStateOf(search.with(listOf(one)))
+        show({ SearchScreen(shown) { sent += it } }) {
+            assertTrue("${said()}", said().any { "of the lake" in it })
+            compose.runOnIdle { shown = search.with(listOf(one.copy(excerpt = null))) }
+            compose.waitForIdle()
+            assertTrue("${said()}", said().none { "of the lake" in it })
+            stop("Mira · general · That message is no longer available")
+        }
     }
 
     /** Words are found by how they begin, as the engine does. */

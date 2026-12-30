@@ -39,7 +39,7 @@ fun Avatar(person: Person, size: Dp, modifier: Modifier = Modifier, speaking: Bo
     val shape = if (person.isBot) RoundedCornerShape(Sizes.radiusCard) else CircleShape
     Box(modifier.then(ring).size(size).clip(shape).background(avatarGround(person.name)), Alignment.Center) {
         val picture = person.picture
-        if (picture != null) Dilla.pictures.Picture(picture, Modifier.fillMaxSize())
+        if (picture != null) Dilla.pictures.Picture(picture, Modifier.fillMaxSize(), whole = false)
         else {
             // The letters belong to the disc and grow with it, not with the text of the phone.
             val letters = if (size > Sizes.avatarDmRow) size.value / LARGE_INITIALS else INITIALS_BASE + size.value * INITIALS_SHARE

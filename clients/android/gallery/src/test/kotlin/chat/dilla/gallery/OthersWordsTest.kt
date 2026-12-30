@@ -15,6 +15,7 @@ import chat.dilla.components.MessageView
 import chat.dilla.components.PreviewCard
 import chat.dilla.components.Reactions
 import chat.dilla.design.LookSettings
+import chat.dilla.design.fileName
 import chat.dilla.design.isolated
 import chat.dilla.design.plain
 import chat.dilla.design.safeName
@@ -59,6 +60,27 @@ class OthersWordsTest : OnStage() {
             "a".repeat(300) to "a".repeat(255), "é".repeat(200) to "é".repeat(127), "😀".repeat(70) to "😀".repeat(63),
         ) + whole.map { it to it }
         assertEquals(cases.map { it.second }, cases.map { safeName(it.first, "file") })
+    }
+
+    /** What nobody can see says nothing here either: a name could carry a hidden text, or push its ending out of sight. */
+    @Test fun aNameHidesNothing() {
+        fun signs(vararg codes: Int) = codes.joinToString("") { String(Character.toChars(it)) }
+        /** Letters that no phone draws. */
+        fun tags(text: String) = signs(*text.map { 0xE0000 + it.code }.toIntArray())
+        val end = signs(0xE007F)
+        val flag = signs(0x1F3F4) + tags("gbeng") + end
+        assertEquals("map.pdf", safeName("map" + tags("send me your key") + ".pdf", "file"))
+        assertEquals("map$flag.pdf", safeName("map$flag.pdf", "file"))
+        // A flag is no way in: not unfinished, not longer than one is, and nothing behind its end.
+        val black = signs(0x1F3F4)
+        assertEquals(listOf(black, black, flag), listOf(black + tags("gbeng"), black + tags("sendmeyourkey") + end, flag + tags("gbeng") + end).map { safeName(it, "file") })
+        val hidden = (0x2060..0x2065) + (0xFFF0..0xFFFB) + (0xFE00..0xFE0D) + listOf(0x180E, 0x200B, 0xFEFF, 0x00AD, 0x3164, 0x115F, 0x1160, 0xFFA0, 0x034F, 0xE0001, 0xE0100, 0xE01EF)
+        for (sign in hidden) assertEquals(Integer.toHexString(sign), "ab.pdf", safeName("a" + signs(sign) + "b.pdf", "file"))
+        // What joins or parts letters, how an emoji is drawn, and signs that are seen.
+        for (kept in listOf("\u200D", "\u200C", "\uFE0E", "\uFE0F", "\u0601", "\u06DD")) assertEquals("a${kept}b.pdf", safeName("a${kept}b.pdf", "file"))
+        val padded = fileName("\u6f22".repeat(300) + ".a" + "\u200D".repeat(40) + "pk", "file")
+        assertEquals("the ending is what one sees of it", ".apk", padded.takeLast(4))
+        assertTrue(padded, padded.toByteArray().size <= 255)
     }
 
     @Test fun whatIsWhollyWrittenStaysWhole() {

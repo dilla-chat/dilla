@@ -79,7 +79,7 @@ export const DOC_RULES = [
   { areas: [BOT_AREA], patterns: ['core/dilla-bot-core/**'] },
   // The phone design's data files: the phones' words and values are generated from them. Its artboards
   // set no area: gen-phone-design.test.mjs reads them too, but the return is never edited, and a new one comes with new data.
-  { areas: ['mobile'], patterns: ['docs/design/mobile-handoff/return-2026-12-25/data/**'] },
+  { areas: ['mobile'], patterns: ['docs/design/mobile-handoff/return-*/data/**'] },
 ];
 export const PATH_RULES = [
   { areas: ['ci'], patterns: ['.github/**', '.editorconfig', '.gitattributes', '.gitignore', '.gitleaks.toml'] },

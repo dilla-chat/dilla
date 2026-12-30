@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -57,6 +58,7 @@ import kotlin.math.min
 
 /** The line under a bar, a header or a row, inside of its height. */
 internal fun Modifier.lineBelow(color: Color): Modifier = drawBehind { drawRect(color, Offset(0f, size.height - 1.dp.toPx()), Size(size.width, 1.dp.toPx())) }
+internal fun Modifier.lineAbove(color: Color): Modifier = drawBehind { drawRect(color, size = Size(size.width, 1.dp.toPx())) }
 
 @Composable
 fun BackButton(onClick: () -> Unit, modifier: Modifier = Modifier, name: String = Words.factorBack()) =
@@ -66,41 +68,50 @@ fun BackButton(onClick: () -> Unit, modifier: Modifier = Modifier, name: String 
 @Composable
 internal fun isLowWindow(): Boolean = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() } < Sizes.lowWindow
 
-/** An action at the right of a header. A header has room for two. */
-class HeaderAction(val name: String, val icon: Int, val onClick: () -> Unit)
+/** An action at the right of a header. A header has room for two. [isMarked]: something is new there, which the [name] says as well. */
+class HeaderAction(val name: String, val icon: Int, val isMarked: Boolean = false, val onClick: () -> Unit)
 
 /**
  * The header of every screen but Home. [sign]: the "#" of a channel. [person]: whose conversation it is, with how they are. [backName]: where the way back leads, for a reader. Under the title stands a
  * sentence, [sub], or names, [about]: a sentence is never cut, names end in "…" after two lines. With large letters the title needs the room, and only a reader has the names.
+ * [saidAbout]: the names without their signs. [handle]: with large letters it stands under the name, in the place of the picture, since two people can have one name. [onTitle]: what a tap on the title
+ * does, if anything.
  */
 @Composable
-fun PhoneHeader(title: String, onBack: () -> Unit, modifier: Modifier = Modifier, sub: String? = null, about: String? = null, sign: String = "", person: Person? = null, actions: List<HeaderAction> = emptyList(), backName: String? = null) = Row(
-    modifier.fillMaxWidth().heightIn(min = if (Dilla.look.stacks) Sizes.largestHeader else if (isLowWindow()) Sizes.touchTarget else Sizes.header).barOfPage().lineBelow(Dilla.colors.hairline).padding(horizontal = Sizes.headerPadding).semantics { isTraversalGroup = true },
+fun PhoneHeader(title: String, onBack: () -> Unit, modifier: Modifier = Modifier, sub: String? = null, about: String? = null, sign: String = "", person: Person? = null, actions: List<HeaderAction> = emptyList(), backName: String? = null, saidAbout: String? = about, handle: String? = null, onTitle: (() -> Unit)? = null) = Row(
+    modifier.fillMaxWidth().heightIn(min = if (Dilla.look.stacks) (if (handle == null) Sizes.largestHeader else Sizes.largestHeaderOfTwoLines) else if (isLowWindow()) Sizes.touchTarget else Sizes.header).barOfPage().lineBelow(Dilla.colors.hairline).padding(horizontal = Sizes.headerPadding).semantics { isTraversalGroup = true },
     verticalAlignment = Alignment.CenterVertically,
 ) {
     BackButton(onBack, name = backName ?: Words.factorBack())
-    if (person != null) Box(Modifier.padding(end = Sizes.avatarNameGap)) {
+    if (person != null && !Dilla.look.stacks) Box(Modifier.padding(end = Sizes.avatarNameGap)) {
         Avatar(person, Sizes.avatarHeader)
         StatusDot(person.presence, Sizes.headerStatusDot + Sizes.statusDotEdge * 2, Modifier.align(Alignment.BottomEnd).offset(Sizes.statusDotEdge, Sizes.statusDotEdge))
     }
-    if (isLowWindow() && !Dilla.look.stacks) Row(Modifier.weight(1f).semantics(mergeDescendants = true) { heading() }, verticalAlignment = Alignment.CenterVertically) {
+    val press = if (onTitle == null) Modifier else Modifier.heightIn(min = Sizes.touchTarget).clickable(null, Touch.raised(Sizes.radiusButton), role = Role.Button, onClick = onTitle)
+    if (isLowWindow() && !Dilla.look.stacks) Row(Modifier.weight(1f).then(press).semantics(mergeDescendants = true) { heading() }, verticalAlignment = Alignment.CenterVertically) {
         if (sign.isNotEmpty()) DillaText(sign, Type.row, Modifier.unspoken(), Dilla.colors.textQuiet)
         DillaText(title, Type.row.copy(weight = BOLD), Modifier.weight(1f, fill = false), Colors.text, shorten = Shortening.Header, maxLines = 1)
         val beside = listOfNotNull(sub, about).joinToString(" · ")
-        if (beside.isNotEmpty()) DillaText(" · $beside", Type.extraSmall, Modifier.weight(1f, fill = false).semantics { text = AnnotatedString(plain(beside)) }, Dilla.colors.textQuiet, shorten = Shortening.About, maxLines = 1)
-    } else Column(Modifier.weight(1f).padding(vertical = Sizes.headerPadding).semantics(mergeDescendants = true) { heading() }) {
+        if (beside.isNotEmpty()) DillaText(" · $beside", Type.extraSmall, Modifier.weight(1f, fill = false).semantics { text = AnnotatedString(plain(listOfNotNull(sub, saidAbout).joinToString(" · "))) }, Dilla.colors.textQuiet, shorten = Shortening.About, maxLines = 1)
+    } else Column(Modifier.weight(1f).then(press).padding(vertical = Sizes.headerPadding).semantics(mergeDescendants = true) { heading() }, Arrangement.Center) {
         val large = Dilla.look.stacks
         Box {
             Row {
                 if (sign.isNotEmpty()) DillaText(sign, Type.row, Modifier.unspoken(), Dilla.colors.textQuiet)
                 DillaText(title, Type.row.copy(weight = BOLD), Modifier.weight(1f, fill = false), Colors.text, shorten = Shortening.Header)
             }
-            if (large && about != null) Said(listOf(about))
+            if (large && saidAbout != null) Said(listOf(saidAbout))
         }
+        if (large && handle != null) DillaText(handle, Type.extraSmall, Modifier.unspoken(), Colors.textStrong, shorten = Shortening.Handle)
         if (sub != null) DillaText(sub, Type.extraSmall, color = Dilla.colors.textQuiet)
-        if (about != null && !large) DillaText(about, Type.extraSmall, color = Dilla.colors.textQuiet, shorten = Shortening.About)
+        if (about != null && !large) DillaText(about, Type.extraSmall, if (saidAbout == null || saidAbout == about) Modifier else Modifier.semantics { text = AnnotatedString(plain(saidAbout)) }, color = Dilla.colors.textQuiet, shorten = Shortening.About)
     }
-    for (action in actions) SignButton(action.name, action.onClick) { Sign(action.icon, Sizes.headerIcon, Colors.textStrong) }
+    for (action in actions) SignButton(action.name, action.onClick) {
+        Box(Modifier.fillMaxSize(), Alignment.Center) {
+            Sign(action.icon, if (Dilla.look.stacks) Sizes.largestHeaderIcon else Sizes.headerIcon, Colors.textStrong)
+            if (action.isMarked) Dot(Colors.accent, Sizes.headerDot, Modifier.align(Alignment.TopEnd).padding(top = Sizes.headerDotInset - Sizes.headerDotEdge, end = Sizes.headerDotInset - Sizes.headerDotEdge).background(Colors.ground, CircleShape).padding(Sizes.headerDotEdge))
+        }
+    }
 }
 
 /** One line. A long name is set as small as a heading before it ends in "…". */
@@ -126,7 +137,7 @@ fun HomeHeader(server: ServerHead?, loading: Boolean, onServers: () -> Unit, onS
             server.name, server.mentionsElsewhere, if (loading) Words.c1LoadingChannels() else server.writesAs?.let { Words.cAsName(isolated(it)) } ?: if (failed) null else ServerCount(server.online, server.inVoice).words(), isLive = !loading && !failed, isOpen, onServers, Modifier.weight(1f),
         ) else if (account != null) HomeName(Words.settingsRedesignAboutGroupDilla(), 0, account, isLive = false, isOpen, onServers, Modifier.weight(1f))
         // After the name also where both begin at the same height. Without a server there is nothing to search.
-        if (account == null && onSearch != null) TabHeaderButton(HeaderAction(Words.signalSettingsKeyboardSearch(), Icons.search, onSearch), Modifier.semantics { traversalIndex = 1f }, hasEdge = true)
+        if (account == null && onSearch != null) TabHeaderButton(HeaderAction(Words.signalSettingsKeyboardSearch(), Icons.search, onClick = onSearch), Modifier.semantics { traversalIndex = 1f }, hasEdge = true)
     }
 }
 

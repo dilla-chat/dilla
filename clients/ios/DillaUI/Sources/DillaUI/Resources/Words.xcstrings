@@ -3521,6 +3521,17 @@
         }
       }
     },
+    "d2.add_reaction": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add reaction"
+          }
+        }
+      }
+    },
     "d2.blocked_message": {
       "extractionState": "manual",
       "localizations": {
@@ -3554,6 +3565,17 @@
         }
       }
     },
+    "d2.not_checked": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Some messages could not be checked yet."
+          }
+        }
+      }
+    },
     "d2.original_from_blocked": {
       "extractionState": "manual",
       "localizations": {
@@ -3576,6 +3598,17 @@
         }
       }
     },
+    "d2.remove_reaction": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove reaction"
+          }
+        }
+      }
+    },
     "d2.waiting_to_send_no_connection": {
       "extractionState": "manual",
       "localizations": {
@@ -3583,6 +3616,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Waiting to send · no connection"
+          }
+        }
+      }
+    },
+    "d2_change_row.add_reaction_emoji": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add reaction %1$@"
           }
         }
       }
@@ -3627,6 +3671,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "copy the text"
+          }
+        }
+      }
+    },
+    "d2_change_row.copy_the_unsaved_text": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy the unsaved text"
           }
         }
       }
@@ -3686,6 +3741,17 @@
         }
       }
     },
+    "d2_change_row.remove_reaction_emoji": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove reaction %1$@"
+          }
+        }
+      }
+    },
     "d2_change_row.retry_change": {
       "extractionState": "manual",
       "localizations": {
@@ -3693,6 +3759,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Retry %1$@"
+          }
+        }
+      }
+    },
+    "d2_change_row.the_message_has_changed_since": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The message has changed since you wrote this."
           }
         }
       }
@@ -3807,6 +3884,17 @@
         }
       }
     },
+    "d5.saved_to_your_photos": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved to your photos."
+          }
+        }
+      }
+    },
     "d5.share": {
       "extractionState": "manual",
       "localizations": {
@@ -3829,6 +3917,17 @@
         }
       }
     },
+    "d5.this_could_not_be_saved": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This could not be saved."
+          }
+        }
+      }
+    },
     "d6.getting_a_preview": {
       "extractionState": "manual",
       "localizations": {
@@ -3836,6 +3935,39 @@
           "stringUnit": {
             "state": "translated",
             "value": "Getting a preview…"
+          }
+        }
+      }
+    },
+    "d6.message_cannot_be_shown_here": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This message cannot be shown here."
+          }
+        }
+      }
+    },
+    "d7_pins.loading_pinned_messages": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading pinned messages…"
+          }
+        }
+      }
+    },
+    "d7_pins.pinned_messages_could_not_be": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pinned messages could not be loaded."
           }
         }
       }
@@ -4760,6 +4892,39 @@
           "stringUnit": {
             "state": "translated",
             "value": "Adding this device took longer than 5 minutes, so the sign-in ran out. Sign in again."
+          }
+        }
+      }
+    },
+    "f.the_newest_n_threads_are_shown": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The newest %1$lld threads are shown."
+          }
+        }
+      }
+    },
+    "f_threads_button.threads_n_with_new": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Threads, %1$lld with new replies"
+          }
+        }
+      }
+    },
+    "f_threads_row.newest_reply": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Newest reply"
           }
         }
       }
@@ -7866,6 +8031,28 @@
         }
       }
     },
+    "media.control.pause": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pause"
+          }
+        }
+      }
+    },
+    "media.control.play": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Play"
+          }
+        }
+      }
+    },
     "media.error": {
       "extractionState": "manual",
       "localizations": {
@@ -8416,6 +8603,17 @@
         }
       }
     },
+    "presence.error": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not change your status. Try again."
+          }
+        }
+      }
+    },
     "presence.idle": {
       "extractionState": "manual",
       "localizations": {
@@ -8533,6 +8731,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "First seen here — not verified"
+          }
+        }
+      }
+    },
+    "privacy.leafFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A device in this conversation failed the identity check. Sending is paused here until it’s removed."
           }
         }
       }
@@ -9395,6 +9604,17 @@
         }
       }
     },
+    "shell.attachment.failed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "could not open (%1$@)"
+          }
+        }
+      }
+    },
     "shell.attachment.gif": {
       "extractionState": "manual",
       "localizations": {
@@ -9402,6 +9622,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "GIF"
+          }
+        }
+      }
+    },
+    "shell.attachment.open": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open %1$@"
           }
         }
       }
@@ -9835,6 +10066,17 @@
         }
       }
     },
+    "shell.message.deletedUnverified": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "message removed. This device could not check who removed it."
+          }
+        }
+      }
+    },
     "shell.message.discard": {
       "extractionState": "manual",
       "localizations": {
@@ -10110,6 +10352,17 @@
         }
       }
     },
+    "shell.pins.empty": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nothing is pinned here yet."
+          }
+        }
+      }
+    },
     "shell.pins.jump": {
       "extractionState": "manual",
       "localizations": {
@@ -10139,6 +10392,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Pinned in #%1$@"
+          }
+        }
+      }
+    },
+    "shell.pins.titleDm": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pinned with %1$@"
           }
         }
       }
@@ -10601,6 +10865,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "Reply to a message in a thread and it shows up here."
+          }
+        }
+      }
+    },
+    "thread.noReplies": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No replies yet."
+          }
+        }
+      }
+    },
+    "thread.rootMissing": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The message that started this thread cannot be shown here."
           }
         }
       }

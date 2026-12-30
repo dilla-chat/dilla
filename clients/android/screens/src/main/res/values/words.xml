@@ -337,23 +337,30 @@
     <string name="d1_messages_show_once_checked">Messages show as soon as Dilla has checked them with the server.</string>
     <string name="d1_this_is_where_the_channel">This is where the channel begins.</string>
     <string name="d1_older_messages_older_messages_could_not_be">Older messages could not be loaded.</string>
+    <string name="d2_add_reaction">Add reaction</string>
     <string name="d2_blocked_message">Blocked message</string>
     <string name="d2_hidden_text">Hidden text</string>
     <string name="d2_hidden_text_tap_to_show">Hidden text. Tap to show</string>
+    <string name="d2_not_checked">Some messages could not be checked yet.</string>
     <string name="d2_original_from_blocked">the original message is from someone you blocked</string>
     <string name="d2_reaction">Reaction</string>
+    <string name="d2_remove_reaction">Remove reaction</string>
     <string name="d2_waiting_to_send_no_connection">Waiting to send · no connection</string>
+    <string name="d2_change_row_add_reaction_emoji">Add reaction %1$s</string>
     <string name="d2_change_row_change_not_saved">%1$s · not saved</string>
     <string name="d2_change_row_change_saving">%1$s · saving…</string>
     <string name="d2_change_row_copied">copied</string>
     <string name="d2_change_row_copy_the_text">copy the text</string>
+    <string name="d2_change_row_copy_the_unsaved_text">Copy the unsaved text</string>
     <string name="d2_change_row_discard_change">Discard %1$s</string>
     <plurals name="d2_change_row_n_changes_not_saved">
         <item quantity="one">%1$,d change not saved</item>
         <item quantity="other">%1$,d changes not saved</item>
     </plurals>
     <string name="d2_change_row_reaction_emoji">Reaction %1$s</string>
+    <string name="d2_change_row_remove_reaction_emoji">Remove reaction %1$s</string>
     <string name="d2_change_row_retry_change">Retry %1$s</string>
+    <string name="d2_change_row_the_message_has_changed_since">The message has changed since you wrote this.</string>
     <string name="d4_n">+%1$,d</string>
     <string name="d4_n_more">%1$,d more</string>
     <string name="d4_who_reacted">Who reacted</string>
@@ -365,9 +372,14 @@
     <string name="d5_n_of_total">%1$,d of %2$,d</string>
     <string name="d5_picture_n_of_total_from">Picture %1$,d of %2$,d, from %3$s</string>
     <string name="d5_report">Report</string>
+    <string name="d5_saved_to_your_photos">Saved to your photos.</string>
     <string name="d5_share">Share</string>
     <string name="d5_size_tap_to_load">%1$s · tap to load</string>
+    <string name="d5_this_could_not_be_saved">This could not be saved.</string>
     <string name="d6_getting_a_preview">Getting a preview…</string>
+    <string name="d6_message_cannot_be_shown_here">This message cannot be shown here.</string>
+    <string name="d7_pins_loading_pinned_messages">Loading pinned messages…</string>
+    <string name="d7_pins_pinned_messages_could_not_be">Pinned messages could not be loaded.</string>
     <string name="d_a_channel_attach_a_photo_or_file">Attach a photo or file</string>
     <string name="d_a_channel_back_to_server">Back to %1$s</string>
     <string name="d_a_channel_channel_info">Channel info</string>
@@ -457,6 +469,9 @@
     <string name="emoji_picker_empty">No emoji found</string>
     <string name="emoji_picker_tone">Skin tone</string>
     <string name="enrol_expired">Adding this device took longer than 5 minutes, so the sign-in ran out. Sign in again.</string>
+    <string name="f_the_newest_n_threads_are_shown">The newest %1$,d threads are shown.</string>
+    <string name="f_threads_button_threads_n_with_new">Threads, %1$,d with new replies</string>
+    <string name="f_threads_row_newest_reply">Newest reply</string>
     <string name="factor_back">Back</string>
     <string name="factor_choose_app">Authenticator app</string>
     <string name="factor_choose_label">Second factor</string>
@@ -742,6 +757,8 @@
     <string name="m_you_n_of_total_codes_left">%1$,d of %2$,d codes left</string>
     <string name="m_you_status_status_change_status">Status: %1$s. Change status</string>
     <string name="m_you_storage">Storage</string>
+    <string name="media_control_pause">Pause</string>
+    <string name="media_control_play">Play</string>
     <string name="media_error">Dilla cannot play this file.</string>
     <string name="media_loading">loading</string>
     <string name="members_loading">Loading members…</string>
@@ -792,6 +809,7 @@
     <string name="perm_allow">Allow</string>
     <string name="perm_connect">Connect</string>
     <string name="presence_dnd">do not disturb</string>
+    <string name="presence_error">Could not change your status. Try again.</string>
     <string name="presence_idle">idle</string>
     <string name="presence_invisible">invisible</string>
     <string name="presence_offline">offline</string>
@@ -803,6 +821,7 @@
     <string name="privacy_confirm">Yes, all 12 blocks match</string>
     <string name="privacy_copy">Copy number</string>
     <string name="privacy_firstSeenLabel">First seen here — not verified</string>
+    <string name="privacy_leafFailed">A device in this conversation failed the identity check. Sending is paused here until it’s removed.</string>
     <string name="privacy_ownAction">Open devices</string>
     <string name="privacy_ownChanged">A device using your account under a different identity is in some of your conversations. Sending is paused there. Open Devices and remove any device you don’t recognise.</string>
     <string name="privacy_ownUnlisted">A device that is not on your device list is using your account in some conversations. Sending is paused there. Remove it in Devices.</string>
@@ -884,7 +903,9 @@
     </plurals>
     <string name="settingsRedesign_signin_group_factors">Second factors</string>
     <string name="settingsRedesign_sync_label">Sync</string>
+    <string name="shell_attachment_failed">could not open (%1$s)</string>
     <string name="shell_attachment_gif">GIF</string>
+    <string name="shell_attachment_open">Open %1$s</string>
     <string name="shell_attachment_tooLarge">too large to open here</string>
     <string name="shell_attachment_unnamed">file</string>
     <string name="shell_banner_clientTooOld">This server needs a newer client. Update the app.</string>
@@ -925,6 +946,7 @@
     <string name="shell_log_welcomeDmBody">This is the start of your conversation.</string>
     <string name="shell_message_cannotRead">This message could not be read on this device.</string>
     <string name="shell_message_deleted">message deleted</string>
+    <string name="shell_message_deletedUnverified">message removed. This device could not check who removed it.</string>
     <string name="shell_message_discard">discard</string>
     <string name="shell_message_edit">Edit</string>
     <string name="shell_message_edited">edited</string>
@@ -950,9 +972,11 @@
     <string name="shell_message_unpin">Unpin</string>
     <string name="shell_moderation_done">Done</string>
     <string name="shell_noServer_title">You are not in a server yet</string>
+    <string name="shell_pins_empty">Nothing is pinned here yet.</string>
     <string name="shell_pins_jump">Go to message</string>
     <string name="shell_pins_open">Pinned messages</string>
     <string name="shell_pins_title">Pinned in #%1$s</string>
+    <string name="shell_pins_titleDm">Pinned with %1$s</string>
     <string name="shell_tray_failed">failed (%1$s)</string>
     <string name="shell_tray_notReady">Waiting for uploads to finish</string>
     <string name="shell_tray_overLimit">Over 25 MB</string>
@@ -995,6 +1019,8 @@
     <string name="thread_composer">Reply in thread</string>
     <string name="thread_list_empty">No threads yet</string>
     <string name="thread_list_emptyHint">Reply to a message in a thread and it shows up here.</string>
+    <string name="thread_noReplies">No replies yet.</string>
+    <string name="thread_rootMissing">The message that started this thread cannot be shown here.</string>
     <string name="thread_summary_last">last %1$s</string>
     <plurals name="thread_summary_other">
         <item quantity="one">%1$,d reply</item>
