@@ -31,6 +31,21 @@ kotlin {
     compilerOptions { jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17 }
 }
 
+// The module has no annotations of its own, and extracting them would pull lint, the Kotlin compiler and IntelliJ's core into
+// the build, none of them pinned in gradle/verification-metadata.xml.
+tasks.matching { it.name.startsWith("extract") && it.name.endsWith("Annotations") }.configureEach { enabled = false }
+// Packaging still reads the extraction's list of typedefs: with no annotations it is empty, written by a task of its own before.
+for (variant in listOf("Debug", "Release")) {
+    val typedefs = layout.buildDirectory.file(
+        "intermediates/annotations_typedef_file/${variant.lowercase()}/extract${variant}Annotations/typedefs.txt",
+    )
+    val empty = tasks.register("emptyTypedefs$variant") {
+        outputs.file(typedefs)
+        doLast { typedefs.get().asFile.apply { parentFile.mkdirs(); writeText("") } }
+    }
+    tasks.matching { it.name == "sync${variant}LibJars" }.configureEach { dependsOn(empty) }
+}
+
 // Without the script's output there is nothing to build: say so before Kotlin does.
 tasks.named("preBuild") {
     doFirst {
