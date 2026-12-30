@@ -39,7 +39,8 @@ import UIKit
 
   var body: some Scene {
     WindowGroup {
-      Root(session: session)
+      // The fonts, and the look as the phone asks for it: its text size, more contrast, less motion.
+      DillaTheme { Root(session: session) }
         .task { await session.open() }
         .onChange(of: phase) { _, now in
           Task {
