@@ -787,6 +787,7 @@
     <string name="nav_link_offline">Offline. Reconnecting…</string>
     <string name="notices_mic_only_in_calls">Dilla uses the microphone only while you are in a voice channel or a call. You can join and listen without it.</string>
     <string name="notices_phone_almost_full">This phone is almost full.</string>
+    <string name="notices_reloading_usually_helps">Reloading usually helps.</string>
     <string name="notify_channel_default">default</string>
     <string name="notify_everyone_label">\@everyone and @here</string>
     <string name="notify_mode_nothing">Nothing</string>

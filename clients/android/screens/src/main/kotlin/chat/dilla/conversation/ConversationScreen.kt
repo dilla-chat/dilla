@@ -218,7 +218,7 @@ private fun Conversation(given: ConversationState, writesNext: Boolean, onWrites
             above = {
                 Column {
                     // What went wrong just now stands above the field, never over it. A failed save is a banner of its own, at the top.
-                    state.notice?.takeIf { it != Notice.CouldNotSave }?.let { NoticeLine(it) }
+                    state.notice?.takeIf { it != Notice.CouldNotSave }?.let { NoticeLine(it, { send(ConversationAction.DismissNotice) }) }
                     AboveField(state.field, onField, Modifier.verticalScroll(rememberScrollState()), isShort)
                 }
             },

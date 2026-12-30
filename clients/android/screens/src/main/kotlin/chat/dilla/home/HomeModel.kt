@@ -197,6 +197,8 @@ sealed interface HomeAction {
     data object Rejoin : HomeAction
     /** To the room with what is watched, large again. */
     data object OpenStage : HomeAction
+    /** The small line of what went wrong: swiped away, dismissed, or its time is up. */
+    data object DismissLine : HomeAction
     /** Not to watch any more; the call goes on. */
     data object StopWatching : HomeAction
     data class OpenChannel(val id: RemoteId) : HomeAction

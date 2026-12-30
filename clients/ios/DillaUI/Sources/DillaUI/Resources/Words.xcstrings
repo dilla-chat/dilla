@@ -8361,6 +8361,17 @@
         }
       }
     },
+    "notices.reloading_usually_helps": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reloading usually helps."
+          }
+        }
+      }
+    },
     "notify.channel.default": {
       "extractionState": "manual",
       "localizations": {

@@ -2183,6 +2183,9 @@ public enum Words {
   /// This phone is almost full.
   public static func noticesPhoneAlmostFull() -> String { Self.text("notices.phone_almost_full") }
 
+  /// Reloading usually helps.
+  public static func noticesReloadingUsuallyHelps() -> String { Self.text("notices.reloading_usually_helps") }
+
   /// default
   public static func notifyChannelDefault() -> String { Self.text("notify.channel.default") }
 

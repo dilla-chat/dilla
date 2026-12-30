@@ -165,6 +165,7 @@ sealed interface ConversationAction {
     data object Back : ConversationAction
     /** From the banner of a save that failed. */
     data object OpenStorage : ConversationAction
+    data object DismissNotice : ConversationAction
     data object OpenThreads : ConversationAction
     /** Of a channel with its members, or of a person. */
     data object OpenInfo : ConversationAction

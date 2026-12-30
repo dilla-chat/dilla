@@ -3668,6 +3668,11 @@ object Words {
     fun noticesPhoneAlmostFull(): String =
         stringResource(R.string.notices_phone_almost_full)
 
+    /** Reloading usually helps. */
+    @Composable
+    fun noticesReloadingUsuallyHelps(): String =
+        stringResource(R.string.notices_reloading_usually_helps)
+
     /** default */
     @Composable
     fun notifyChannelDefault(): String =

@@ -110,7 +110,7 @@ private fun ColumnScope.Channels(state: HomeState, send: (HomeAction) -> Unit) {
         if (state.small != null) SmallPicture(state.small, send)
     }
     // What went wrong just now: a line above the call's bar and the tabs.
-    if (state.line != null) NoticeLine(state.line)
+    if (state.line != null) NoticeLine(state.line, { send(HomeAction.DismissLine) })
     if (state.callBar != null) CallBarView(state.callBar, { send(HomeAction.OnCall(it)) })
     // Only a dropped connection is said to be one, and only there is Rejoin: an end the engine does not name is said neutrally, as the room says it.
     else if (state.callLost != null) BannerBlock(

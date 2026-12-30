@@ -31,14 +31,16 @@ sealed interface ExplainerAction {
 }
 
 /** A whole screen that stands in the place of an instance, or of the app, until it is solved. [ask]: the question before something is cleared. */
-data class WholeScreenState(val screen: WholeScreen, val ask: Boolean = false)
+/** [hostContact]: the host has given a way to reach them; without one there is no button to it. */
+data class WholeScreenState(val screen: WholeScreen, val ask: Boolean = false, val hostContact: Boolean = true)
 
 sealed interface WholeScreen {
     /** What is seen while the app starts: the same mark in the same place as the phone's own launch screen, on the ground. */
     data object Starting : WholeScreen
-    data class CouldNotStart(val code: String) : WholeScreen { override fun toString() = printed(code) }
+    /** [nothingWritten]: the start failed before anything was written, so nothing was lost; only then is that said. */
+    data class CouldNotStart(val code: String, val nothingWritten: Boolean) : WholeScreen { override fun toString() = printed(code, nothingWritten) }
     /** This device can no longer open what it saved, as after moving to a new phone from a backup. */
-    data object DataUnreadable : WholeScreen
+    data class DataUnreadable(val instance: String) : WholeScreen { override fun toString() = printed(instance) }
     /** [updateReady]: the store has a newer version for this app. */
     data class AppTooOld(val instance: String, val updateReady: Boolean) : WholeScreen { override fun toString() = printed(instance, updateReady) }
     data class InstanceTooOld(val instance: String) : WholeScreen { override fun toString() = printed(instance) }

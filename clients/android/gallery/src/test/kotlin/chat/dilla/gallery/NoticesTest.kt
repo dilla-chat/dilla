@@ -4,6 +4,8 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeRight
 import chat.dilla.conversation.ConversationAction
 import chat.dilla.conversation.ConversationScreen
 import chat.dilla.home.HomeScreen
@@ -72,7 +74,7 @@ class NoticesTest : OnPhone(notices) {
 
     /** Whatever concerns one instance leaves the others one tap away. */
     @Test fun anotherInstanceIsAlwaysOneTapAway() {
-        for (screen in listOf(WholeScreen.AppTooOld(Cast.Hosts.midgard, updateReady = true), WholeScreen.InstanceTooOld(Cast.Hosts.midgard), WholeScreen.SignedOut(Cast.Hosts.midgard), WholeScreen.CouldNotStart(Cast.Technical.startError))) whole(screen) {
+        for (screen in listOf(WholeScreen.AppTooOld(Cast.Hosts.midgard, updateReady = true), WholeScreen.InstanceTooOld(Cast.Hosts.midgard), WholeScreen.SignedOut(Cast.Hosts.midgard), WholeScreen.CouldNotStart(Cast.Technical.startError, nothingWritten = true), WholeScreen.DataUnreadable(Cast.Hosts.midgard))) whole(screen) {
             stops().first { it.speech().firstOrNull() in setOf("Open another instance", "Use another instance") }.press()
             assertEquals("$screen", listOf<Any>(WholeScreenAction.OpenAnother), asked)
         }
@@ -80,7 +82,7 @@ class NoticesTest : OnPhone(notices) {
 
     /** Resetting the device, or forgetting it for an instance, says what goes and asks first. */
     @Test fun resettingAsksFirst() {
-        for ((screen, button) in listOf(WholeScreen.DataUnreadable to "Reset this device", WholeScreen.SignedOut(Cast.Hosts.midgard) to "Forget this device")) {
+        for ((screen, button) in listOf(WholeScreen.DataUnreadable(Cast.Hosts.midgard) to "Reset this device", WholeScreen.SignedOut(Cast.Hosts.midgard) to "Forget this device")) {
             whole(screen) {
                 stop(button).press()
                 assertEquals(listOf<Any>(WholeScreenAction.Clear), asked)
@@ -130,4 +132,38 @@ class NoticesTest : OnPhone(notices) {
         whole(WholeScreen.AppTooOld(Cast.Hosts.midgard, updateReady = true)) { assertTrue("${speech()}", !says("No update is ready")) ; stop("Update").press(); assertEquals(listOf<Any>(WholeScreenAction.Update), asked) }
         whole(WholeScreen.AppOlderThanData) { assertTrue("${speech()}", says("This version of Dilla is too old for the data saved on this device") && says("Update Dilla to open it.")) }
     }
+
+    /** "Nothing was lost" only where nothing had been written. */
+    @Test fun nothingWasLostOnlyWhenTrue() {
+        whole(WholeScreen.CouldNotStart(Cast.Technical.startError, nothingWritten = true)) { assertTrue("${speech()}", says("Nothing was lost. Reloading usually helps.")) }
+        whole(WholeScreen.CouldNotStart(Cast.Technical.startError, nothingWritten = false)) { assertTrue("${speech()}", !says("Nothing was lost") && says("Reloading usually helps.")) }
+    }
+
+    /** Where the host has given no contact, there is no way to it. */
+    @Test fun noContactNoButton() {
+        for (screen in listOf(WholeScreen.InstanceTooOld(Cast.Hosts.midgard), WholeScreen.SignedOut(Cast.Hosts.midgard), WholeScreen.DataUnreadable(Cast.Hosts.midgard))) {
+            asked.clear()
+            show({ WholeScreenView(WholeScreenState(screen, hostContact = false)) {} }) { assertTrue("$screen: ${speech()}", !says("Contact the host")) }
+            show({ WholeScreenView(WholeScreenState(screen)) {} }) { assertTrue("$screen: ${speech()}", says("Contact the host")) }
+        }
+    }
+
+    /** The line goes with a swipe, by a reader's action, or after the time the system recommends. */
+    @Test fun theLineCanBeDismissed() {
+        var dismissed = 0
+        show({ chat.dilla.components.NoticeLine(Notice.Unreachable, { dismissed++ }) }) {
+            val line = parts().first { it.speech().any { said -> said == "Couldn’t reach the server. Try again." } }
+            val actions = line.config.getOrNull(androidx.compose.ui.semantics.SemanticsActions.CustomActions).orEmpty()
+            assertTrue("$actions", actions.any { it.label == "Dismiss" })
+            compose.runOnIdle { actions.first { it.label == "Dismiss" }.action() }
+            assertEquals(1, dismissed)
+            compose.onNode(androidx.compose.ui.test.hasText("Couldn’t reach the server. Try again.")).performTouchInput { swipeRight() }
+            compose.waitForIdle()
+            assertEquals(2, dismissed)
+            compose.mainClock.advanceTimeBy(60_000)
+            compose.waitForIdle()
+            assertEquals(3, dismissed)
+        }
+    }
 }
+

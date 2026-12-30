@@ -44,8 +44,8 @@ private val built = listOf(
     whole("44-1.1", WholeScreen.SignedOut(Cast.Hosts.midgard)),
     fixture<ConversationState, ConversationAction>("44-6.1", failedSave) { shown, send -> ConversationScreen(shown) { _, action -> send(action) } },
     whole("N-1.1", WholeScreen.Starting),
-    whole("N-1.2", WholeScreen.CouldNotStart(Cast.Technical.startError)),
-    whole("N-2.1", WholeScreen.DataUnreadable),
+    whole("N-1.2", WholeScreen.CouldNotStart(Cast.Technical.startError, nothingWritten = true)),
+    whole("N-2.1", WholeScreen.DataUnreadable(Cast.Hosts.midgard)),
     fixture<HomeState, HomeAction>("N-2.2", failedAction) { shown, send -> HomeScreen(shown, send) },
 )
 

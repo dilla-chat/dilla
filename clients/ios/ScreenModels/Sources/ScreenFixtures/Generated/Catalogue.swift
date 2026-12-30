@@ -11162,16 +11162,20 @@ public enum Catalogue {
     ], actions: [:]),
     CatalogueEntry(id: "N-2.1", title: "N this device can no longer open its saved data", family: .systemMessages, looks: [.normal, .large, .small], spoken: [
       "Dilla",
+      "chat.midgard.example",
       "This device can no longer open its saved data",
       "This can happen after moving to a new phone from a backup. Resetting clears what Dilla saved here. Your account stays; you add this phone again with your recovery key.",
       "Reset this device",
       "Contact the host",
+      "Open another instance",
     ], read: [
       "Dilla",
+      "chat.midgard.example",
       "This device can no longer open its saved data",
       "This can happen after moving to a new phone from a backup. Resetting clears what Dilla saved here. Your account stays; you add this phone again with your recovery key.",
       "Reset this device",
       "Contact the host",
+      "Open another instance",
     ], actions: [:]),
     CatalogueEntry(id: "N-2.2", title: "N an action failed", family: .systemMessages, looks: [.normal, .large, .small], spoken: [
       "Midgard Crew. Switch server. 2 mentions in other servers",
@@ -11215,6 +11219,7 @@ public enum Catalogue {
       "officers, channel · private": ["Channel actions"],
       "Harbour, voice channel, 0 in voice": ["Channel actions"],
       "AFK, voice channel, 0 in voice": ["Channel actions"],
+      "That did not work (E_STORE). Try again.": ["Dismiss"],
     ]),
   ]
 

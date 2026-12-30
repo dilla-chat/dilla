@@ -405,6 +405,7 @@
     "m_settings.connected_ms": { "text": "connected · {n} ms", "where": "States-M-4" },
     "notices.mic_only_in_calls": { "text": "Dilla uses the microphone only while you are in a voice channel or a call. You can join and listen without it.", "where": "States-A-9" },
     "notices.phone_almost_full": { "text": "This phone is almost full.", "where": "States-44-6" },
+    "notices.reloading_usually_helps": { "text": "Reloading usually helps.", "where": "States-N-1" },
     "m_settings.files_may_not_come_back": { "text": "Files your server still keeps come back when you open them. Older ones may not.", "where": "States-M-4" },
     "m_settings.backup_holds_them": { "text": "Your history backup still holds them.", "where": "States-M-4" },
     "m_settings.backup_saves_them": { "text": "Your history backup keeps messages once it has saved them.", "where": "States-M-4" },

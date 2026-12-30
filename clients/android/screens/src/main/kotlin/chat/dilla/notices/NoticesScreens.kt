@@ -88,16 +88,18 @@ fun WholeScreenView(state: WholeScreenState, send: (WholeScreenAction) -> Unit) 
     })
     SheetOver(ask) {
         when (screen) {
-            is WholeScreen.CouldNotStart -> Page(null, Words.bootErrorStatus(), listOf(Words.nNothingWasLostReloadingUsually()), extra = {
+            // That nothing was lost is said only where nothing had been written.
+            is WholeScreen.CouldNotStart -> Page(null, Words.bootErrorStatus(), listOf(if (screen.nothingWritten) Words.nNothingWasLostReloadingUsually() else Words.noticesReloadingUsuallyHelps()), extra = {
                 DillaText(screen.code, Type.`interface`, color = Dilla.colors.textQuiet)
                 SmallButton(Words.factorCodesCopy(), { send(WholeScreenAction.Copy) })
             }) {
                 DillaButton(Words.bootErrorAction(), { send(WholeScreenAction.Reload) })
                 Another(Words.a3UseAnotherInstance(), send)
             }
-            WholeScreen.DataUnreadable -> Page(null, Words.bootStoreLostStatus(), listOf(Words.nThisCanHappenAfterMoving())) {
+            is WholeScreen.DataUnreadable -> Page(screen.instance, Words.bootStoreLostStatus(), listOf(Words.nThisCanHappenAfterMoving())) {
                 DillaButton(Words.bootStoreLostAction(), { send(WholeScreenAction.Clear) }, kind = ButtonKind.Danger)
-                TextButton(Words.j1ContactTheHost(), { send(WholeScreenAction.ContactHost) }, Modifier.fillMaxWidth(), quiet = true)
+                if (state.hostContact) DillaButton(Words.j1ContactTheHost(), { send(WholeScreenAction.ContactHost) }, kind = ButtonKind.Secondary)
+                Another(Words.s43OpenAnotherInstance(), send)
             }
             // Nothing is promised of what stays readable meanwhile: the engine does not say it.
             is WholeScreen.AppTooOld -> Page(screen.instance, Words.updateRequired(), listOfNotNull(Words.shellBannerClientTooOld(), Words.updateRequiredUnavailable().takeIf { !screen.updateReady })) {
@@ -106,12 +108,13 @@ fun WholeScreenView(state: WholeScreenState, send: (WholeScreenAction) -> Unit) 
             }
             is WholeScreen.InstanceTooOld -> Page(screen.instance, Words.s43ThisServerNeedsAnUpdate(), listOf(Words.shellBannerInstanceTooOld())) {
                 DillaButton(Words.j1TryAgain(), { send(WholeScreenAction.TryAgain) })
-                DillaButton(Words.j1ContactTheHost(), { send(WholeScreenAction.ContactHost) }, kind = ButtonKind.Secondary)
+                // Only where the host has given a way to reach them.
+                if (state.hostContact) DillaButton(Words.j1ContactTheHost(), { send(WholeScreenAction.ContactHost) }, kind = ButtonKind.Secondary)
                 Another(Words.s43OpenAnotherInstance(), send)
             }
             is WholeScreen.SignedOut -> Page(screen.instance, Words.bootRevokedStatus(), listOf(Words.bootRevokedDetail(), Words.s44ForgettingClearsWhatDillaSaved(isolated(screen.instance)))) {
                 DillaButton(Words.bootRevokedAction(), { send(WholeScreenAction.Clear) }, kind = ButtonKind.Danger)
-                DillaButton(Words.j1ContactTheHost(), { send(WholeScreenAction.ContactHost) }, kind = ButtonKind.Secondary)
+                if (state.hostContact) DillaButton(Words.j1ContactTheHost(), { send(WholeScreenAction.ContactHost) }, kind = ButtonKind.Secondary)
                 Another(Words.s43OpenAnotherInstance(), send)
             }
             WholeScreen.AppOlderThanData -> Page(null, Words.bootStoreNewerStatus(), listOf(Words.nUpdateDillaToOpenIt())) {

@@ -6786,10 +6786,12 @@ object Catalogue {
         )),
         CatalogueEntry("N-2.1", "N this device can no longer open its saved data", Family.SystemMessages, listOf(Look.Normal, Look.Large, Look.Small), listOf(
             "Dilla",
+            "chat.midgard.example",
             "This device can no longer open its saved data",
             "This can happen after moving to a new phone from a backup. Resetting clears what Dilla saved here. Your account stays; you add this phone again with your recovery key.",
             "Reset this device",
             "Contact the host",
+            "Open another instance",
         )),
         CatalogueEntry("N-2.2", "N an action failed", Family.SystemMessages, listOf(Look.Normal, Look.Large, Look.Small), listOf(
             "Midgard Crew. Switch server. 2 mentions in other servers",
@@ -6817,6 +6819,7 @@ object Catalogue {
                 "officers, channel · private" to listOf("Channel actions"),
                 "Harbour, voice channel, 0 in voice" to listOf("Channel actions"),
                 "AFK, voice channel, 0 in voice" to listOf("Channel actions"),
+                "That did not work (E_STORE). Try again." to listOf("Dismiss"),
             )),
         CatalogueEntry("AN5-1.3", "Android · the home network, from the build for Android 17 on (R14)", Family.SystemMessages, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
         CatalogueEntry("AN5-2.1", "Android · showing a call over the lock screen needs its own permission on newer phones", Family.SystemMessages, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
