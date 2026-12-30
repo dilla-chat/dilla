@@ -1,6 +1,6 @@
 name: mobile
-# The phone apps (clients/ios, clients/android, and what they share in clients/phone-core). The jobs that build them land
-# with the code they build. A phone job needs `changes`, carries its gate (JOB_GATES.mobile in scripts/ci-areas.mjs) and
+# The phone apps (clients/ios, clients/android, what they share in clients/phone-core, and their engine in
+# clients/phone-engine). The jobs that build them land with the code they build. A phone job needs `changes`, carries its gate (JOB_GATES.mobile in scripts/ci-areas.mjs) and
 # is listed in mobile-ok's needs.
 # The workflow runs on every pull request and push to main, like server.yml and desktop-gpui.yml, so mobile-ok always
 # reports. A change that touches no phone file skips every phone job, and a skip passes: mobile-ok holds up no other work.
@@ -55,11 +55,68 @@ jobs:
       - run: npm run check:phone-design
       - run: node scripts/check-phone-sources.mjs
 
+  # The Android app (clients/android): the phone engine (clients/phone-engine: dilla-client behind UniFFI) built for the
+  # emulator's ABI alone, x86_64, into the folder the :engine module reads; then the unit tests of :screens, :gallery and
+  # :app, and the :engine library. Gradle checks every download against gradle/verification-metadata.xml (strict) and the
+  # wrapper's distribution against its digest, and fetches no part of the SDK itself (android.builder.sdkDownload=false):
+  # sdkmanager installs the parts the build names. The runner's image has the SDK and its sdkmanager.
+  android:
+    needs: [changes]
+    if: needs.changes.outputs.mobile != 'false'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      SCCACHE_GHA_ENABLED: 'true'
+      RUSTC_WRAPPER: sccache
+      SCCACHE_IGNORE_SERVER_IO_ERROR: '1'
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '4'
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target-phone
+      PHONE_ENGINE_OUT: ${{ github.workspace }}/target-phone/android
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      # The platform :screens, :gallery, :app and :engine compile against, the build tools AGP 8.13 uses, and the NDK
+      # build-android.sh links with.
+      - name: The SDK parts the build names
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-36' 'build-tools;35.0.0' 'ndk;28.2.13676358'
+      - run: rustup target add x86_64-linux-android
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: mobile-android-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'clients/phone-engine/Cargo.lock') }}
+      - name: sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      - name: sccache server, with a local-only fallback
+        run: bash scripts/ci-sccache-start.sh
+      - run: bash clients/phone-engine/build-android.sh x86_64
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: mobile-gradle-${{ runner.os }}-${{ hashFiles('clients/android/gradle/verification-metadata.xml', 'clients/android/gradle/wrapper/gradle-wrapper.properties', 'clients/android/**/*.gradle.kts') }}
+      - name: Unit tests of :screens, :gallery and :app, and the :engine library
+        working-directory: clients/android
+        run: ./gradlew --no-daemon --dependency-verification strict :screens:testDebugUnitTest :gallery:testDebugUnitTest :app:testDebugUnitTest :engine:assembleDebug
+      - name: sccache statistics
+        if: always()
+        run: sccache --show-stats
+
   # One check for the whole workflow, by the rule of server-ok and desktop-gpui-ok (OK_NEEDS_STEP in
   # scripts/check-ci-workflow.mjs): every job it needs ended success or skipped, and at least one succeeded. It has no
   # watcher rule, because this workflow has no ci-watchdog.
   mobile-ok:
-    needs: [changes, design]
+    needs: [changes, design, android]
     if: always()
     runs-on: ubuntu-latest
     steps:

@@ -76,6 +76,17 @@ test('a phone file runs the mobile area alone', () => {
   }
 });
 
+// mobile.yml's Android job: run by a phone file, and skipped (so mobile-ok passes with it skipped) when no phone file changed.
+test('the Android job runs for a phone file and is skipped for any other change', () => {
+  const mobileJobs = (files) => Object.keys(JOB_GATES.mobile).filter((job) => jobRuns('mobile', job, areasFor(files)));
+  for (const file of ['clients/android/app/src/main/kotlin/x.kt', 'clients/phone-engine/src/engine.rs', 'clients/phone-core/design/words.json', 'clients/ios/x.swift']) {
+    assert.ok(mobileJobs([file]).includes('android'), file);
+  }
+  for (const file of ['internal/api/messages.go', 'clients/desktop/dilla-desktop/src/app.rs', 'README.md', 'docs/user/x.md']) {
+    assert.deepEqual(mobileJobs([file]), [], file);
+  }
+});
+
 test("the design return's data runs mobile, its artboards nothing", () => {
   for (const dir of ['docs/design/mobile-handoff/return-2026-12-25', 'docs/design/mobile-handoff/return-2026-12-29-3']) {
     const files = trackedFiles().filter((file) => file.startsWith(`${dir}/`));

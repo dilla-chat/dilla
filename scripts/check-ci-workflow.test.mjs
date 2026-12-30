@@ -2115,7 +2115,7 @@ for (const [workflow, text] of [['server', REAL_SERVER]]) {
 const mobileProblems = (change) => checkMobileWorkflow(workflowsRoot({ 'mobile.yml': change }));
 
 test('mobile.yml holds its change filter and its ok check, and the checker is wired to it', () => {
-  assert.deepEqual(REQUIRED_JOBS.mobile, ['changes', 'design', 'mobile-ok']);
+  assert.deepEqual(REQUIRED_JOBS.mobile, ['changes', 'design', 'android', 'mobile-ok']);
   assert.deepEqual(checkMobileWorkflow(REPO_ROOT), []);
   const cli = spawnSync(process.execPath, [SCRIPT_PATH, workflowsRoot({ 'mobile.yml': (text) => mustChange(text, 'name: mobile\n', 'name: phones\n') })], { encoding: 'utf8' });
   assert.notEqual(cli.status, 0);
@@ -2126,23 +2126,33 @@ test('mobile-ok reports on every change, and passes when no phone job had to run
   const { jobs } = yaml.load(readFileSync(join(REPO_ROOT, '.github', 'workflows', 'mobile.yml'), 'utf8'));
   const ok = jobs['mobile-ok'];
   assert.equal(ok.if, 'always()');
-  assert.deepEqual(ok.needs, ['changes', 'design']);
+  assert.deepEqual(ok.needs, ['changes', 'design', 'android']);
+  const of = (changes, design, android) => ({ changes: { result: changes }, design: { result: design }, android: { result: android } });
   for (const github of [SAME_REPO_PR, FORK_PR, MAIN_PUSH]) {
-    assert.equal(okJobPasses(ok, { changes: { result: 'success' }, design: { result: 'success' } }, github), true);
-    assert.equal(okJobPasses(ok, { changes: { result: 'success' }, design: { result: 'skipped' } }, github), true, 'a phone job skipped by its area');
+    assert.equal(okJobPasses(ok, of('success', 'success', 'success'), github), true);
+    assert.equal(okJobPasses(ok, of('success', 'skipped', 'skipped'), github), true, 'the phone jobs skipped by their area');
     for (const result of ['failure', 'cancelled', 'abandoned']) {
-      assert.equal(okJobPasses(ok, { changes: { result }, design: { result: 'skipped' } }, github), false, `changes ${result}`);
-      assert.equal(okJobPasses(ok, { changes: { result: 'success' }, design: { result } }, github), false, `changes green, design ${result}`);
+      assert.equal(okJobPasses(ok, of(result, 'skipped', 'skipped'), github), false, `changes ${result}`);
+      assert.equal(okJobPasses(ok, of('success', result, 'success'), github), false, `changes green, design ${result}`);
+      assert.equal(okJobPasses(ok, of('success', 'success', result), github), false, `changes green, android ${result}`);
     }
   }
   for (const [what, from, to, needle] of [
     ['a paths filter on pull requests', '  pull_request:\n', "  pull_request:\n    paths: ['clients/ios/**']\n", 'with no paths'],
     ['no pull request at all', '  pull_request:\n', '', 'with no paths'],
     ['a schedule', '  pull_request:\n', "  pull_request:\n  schedule:\n    - cron: '17 2 * * *'\n", 'with no paths'],
-    ['an ok job that a failed need skips', '    if: always()\n', '', 'job "mobile-ok" must carry the job-level if: always()'],
-    ['an ok job that needs nothing', '    needs: [changes, design]\n', '    needs: []\n', 'job "mobile-ok" must list every other job'],
-    ['an ok job that leaves a phone job out', '    needs: [changes, design]\n', '    needs: [changes]\n', 'job "mobile-ok" must list every other job'],
+    ['an ok job that a failed need skips', '\n    if: always()\n', '\n', 'job "mobile-ok" must carry the job-level if: always()'],
+    ['an ok job that needs nothing', '    needs: [changes, design, android]\n', '    needs: []\n', 'job "mobile-ok" must list every other job'],
+    ['an ok job that leaves a phone job out', '    needs: [changes, design, android]\n', '    needs: [changes, design]\n', 'job "mobile-ok" must list every other job'],
     ['a phone job without its gate', "    if: needs.changes.outputs.mobile != 'false'\n", '', 'job "design"'],
+    ['the Android job without its gate', "  android:\n    needs: [changes]\n    if: needs.changes.outputs.mobile != 'false'\n", '  android:\n    needs: [changes]\n', 'job "android" must carry the job-level if: needs.changes.outputs.mobile != \'false\''],
+    ['the Android job on another area', "  android:\n    needs: [changes]\n    if: needs.changes.outputs.mobile != 'false'\n", "  android:\n    needs: [changes]\n    if: needs.changes.outputs.desktop != 'false'\n", 'job "android" must carry the job-level if:'],
+    ['no engine before Gradle', '      - run: bash clients/phone-engine/build-android.sh x86_64\n', '', 'job "android" is missing: - run: bash clients/phone-engine/build-android.sh x86_64'],
+    ['the engine for both ABIs, without the Rust target of the phones', '      - run: rustup target add x86_64-linux-android\n', '', 'job "android" is missing: - run: rustup target add x86_64-linux-android'],
+    ['no NDK', " 'ndk;28.2.13676358'", '', "job \"android\" is missing: 'ndk;28.2.13676358'"],
+    ['Gradle without the verification metadata in force', ' --dependency-verification strict', ' --dependency-verification lenient', 'job "android" is missing: run: ./gradlew'],
+    ['a module left untested', ' :gallery:testDebugUnitTest', '', 'job "android" is missing: run: ./gradlew'],
+    ['a third-party Gradle action', '      - name: Unit tests of', '      - uses: gradle/actions/setup-gradle@0000000000000000000000000000000000000000 # v5\n      - name: Unit tests of', 'gradle/actions/setup-gradle@0000000000000000000000000000000000000000 is not a GitHub-owned action'],
     ['the stale check gone', '      - run: npm run check:phone-design\n', '', 'job "design" is missing: - run: npm run check:phone-design'],
     ['the source check gone', '      - run: node scripts/check-phone-sources.mjs\n', '', 'job "design" is missing: - run: node scripts/check-phone-sources.mjs'],
     ['one test file gone', ' scripts/check-phone-sources.test.mjs\n', '\n', 'job "design" is missing: - run: node --test'],
@@ -2152,6 +2162,8 @@ test('mobile-ok reports on every change, and passes when no phone job had to run
     ['a job of another workflow', '\n  mobile-ok:\n', '\n  go-lint:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n\n  mobile-ok:\n', 'job "go-lint" does not belong to the mobile workflow'],
     ['a token that can write', '  contents: read\n', '  contents: write\n', 'must be read-only'],
   ]) assertReported(mobileProblems((text) => mustChange(text, from, to)), needle, what);
+  const byTag = workflowsRoot({ 'mobile.yml': (text) => mustChange(text, 'actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0', 'actions/setup-java@v6') });
+  assertReported(checkActionPins(byTag), 'actions/setup-java@v6 must be pinned to a full 40-digit commit', 'a Java action by tag');
 });
 
 const GPUI = '.github/workflows/desktop-gpui.yml';
@@ -5031,7 +5043,7 @@ test('msix_smoke_names_no_secret', () => {
 });
 
 // CI speed plan, Task 3: sccache on every Rust CI job, no target/ cache, and no sccache in a release build.
-const SCCACHE_FILES = ['desktop-gpui.yml', 'server.yml'];
+const SCCACHE_FILES = ['desktop-gpui.yml', 'server.yml', 'mobile.yml'];
 const RELEASE_BUILD_FILES = ['desktop-release.yml', 'desktop-sign.yml', 'server-release.yml'];
 /** The real workflows copied under a fresh root, `edits` ({ file: text => text }) applied. */
 function sccacheRoot(edits = {}) {
@@ -5055,6 +5067,8 @@ test('every Rust CI job uses sccache, and no release build does', () => {
   const action = /\n      - name: sccache\n(?:        if: [^\n]+\n)?        uses: mozilla-actions\/sccache-action@[^\n]+\n/;
   assert.ok(sccacheProblems({ 'server.yml': (t) => mustChange(t, action, '\n') }).some((p) => p.includes('server.yml') && p.includes('must run mozilla-actions/sccache-action')));
   assert.ok(sccacheProblems({ 'desktop-gpui.yml': (t) => mustChange(t, action, '\n') }).some((p) => p.includes('desktop-gpui.yml') && p.includes('must run mozilla-actions/sccache-action')));
+  assert.ok(sccacheProblems({ 'mobile.yml': (t) => mustChange(t, action, '\n') }).some((p) => p.includes('mobile.yml') && p.includes('"android" must run mozilla-actions/sccache-action')));
+  assert.ok(sccacheProblems({ 'mobile.yml': (t) => mustChange(t, '      RUSTC_WRAPPER: sccache\n', '') }).some((p) => p.includes('mobile.yml') && p.includes('"android" must set env RUSTC_WRAPPER')));
   assert.ok(sccacheProblems({ 'server.yml': (t) => mustChange(t, 'run: sccache --show-stats', 'run: true') }).some((p) => p.includes('must end with a step `if: always()`')));
   for (const file of RELEASE_BUILD_FILES) {
     const problems = sccacheProblems({ [file]: (t) => `${t}\n# RUSTC_WRAPPER: sccache\n` });

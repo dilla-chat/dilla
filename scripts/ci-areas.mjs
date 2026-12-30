@@ -262,6 +262,8 @@ export const JOB_GATES = {
   mobile: {
     // The generated values, words and icons, and the check of the phones' sources. The jobs that build the apps join it.
     design: ['mobile'],
+    // The Android app over the phone engine.
+    android: ['mobile'],
   },
 };
 
