@@ -2,8 +2,8 @@
 # Builds the phone engine for the iPhone and writes what clients/ios takes:
 #   $PHONE_ENGINE_OUT/PhoneEngine/                           the local Swift package PhoneEngine, product PhoneEngine
 #   $PHONE_ENGINE_OUT/PhoneEngine/PhoneEngineFFI.xcframework  the static library: aarch64-apple-ios (phones) and
-#                                                             aarch64-apple-ios-sim (the simulator), each stripped of
-#                                                             its local symbols
+#                                                             aarch64-apple-ios-sim (the simulator), as built: the app's
+#                                                             release build strips what it links
 #   $PHONE_ENGINE_OUT/PhoneEngine/Sources/PhoneEngine/        the Swift glue, generated from the library
 # Release code built for size (the profile `phone` of Cargo.toml), iOS 18.
 # Usage: build-ios.sh [device|simulator]...    (no argument: both)
@@ -39,8 +39,9 @@ for target in "${targets[@]}"; do
     --lib --target "$target"
   built=$CARGO_TARGET_DIR/$target/phone/libphone_engine.a
   mkdir -p "$slices/$target"
-  # Local symbols only: the app's link still needs the global ones.
-  xcrun strip -S -x -o "$slices/$target/libphone_engine.a" "$built"
+  # As built, not stripped: strip rewrites the archive's objects, and the app's link then fails on aws-lc's assembly ("address
+  # not in any section"). The app's own release build strips the linked binary.
+  cp "$built" "$slices/$target/libphone_engine.a"
 done
 
 # The glue comes from the library's own metadata (the unstripped one), the same for every target. The generator runs on this computer.
@@ -79,5 +80,5 @@ let package = Package(
   ])
 P
 for target in "${targets[@]}"; do
-  echo "$(stat -f %z "$slices/$target/libphone_engine.a") bytes  libphone_engine.a $target (stripped of local symbols)"
+  echo "$(stat -f %z "$slices/$target/libphone_engine.a") bytes  libphone_engine.a $target, as built"
 done
