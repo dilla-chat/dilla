@@ -102,9 +102,22 @@ public struct StatusView: Equatable, Sendable {
   public var connection: Connection
   public var userId: String?
   public var username: String
-  public init(phase: Phase, failure: String? = nil, connection: Connection, userId: String?, username: String) {
-    (self.phase, self.failure, self.connection, self.userId, self.username) = (phase, failure, connection, userId, username)
+  /// The history restore after a sign-in with the recovery key.
+  public var restore: RestoreView
+  public init(phase: Phase, failure: String? = nil, connection: Connection, userId: String?, username: String, restore: RestoreView = RestoreView()) {
+    (self.phase, self.failure, self.connection, self.userId, self.username, self.restore) = (phase, failure, connection, userId, username, restore)
   }
+}
+
+/// None: no restore under way. Restoring: `done` of `total` chunks read. Done: every chunk was tried, `gaps` of them in vain; then
+/// `done` and `total` are 0. Counts only, no names.
+public enum RestorePhase: Equatable, Sendable { case none, restoring, done }
+public struct RestoreView: Equatable, Sendable {
+  public var phase: RestorePhase
+  public var done: UInt32
+  public var total: UInt32
+  public var gaps: UInt32
+  public init(phase: RestorePhase = .none, done: UInt32 = 0, total: UInt32 = 0, gaps: UInt32 = 0) { (self.phase, self.done, self.total, self.gaps) = (phase, done, total, gaps) }
 }
 
 public struct Badge: Equatable, Sendable {

@@ -25,6 +25,13 @@ public struct Days: Sendable {
     return date.formatted(Date.FormatStyle(calendar: calendar, timeZone: calendar.timeZone).weekday(.wide).day().month(.wide))
   }
 
+  /// From now to the start of the next day, when a DM's day changes.
+  public var untilTomorrow: Duration {
+    let now = now()
+    let next = calendar.nextDate(after: now, matching: DateComponents(hour: 0, minute: 0, second: 0), matchingPolicy: .nextTime) ?? now.addingTimeInterval(86_400)
+    return .milliseconds(Int64((next.timeIntervalSince(now) * 1000).rounded()))
+  }
+
   /// A DM's time, by the engine's day: today the time, yesterday the word, this week the weekday ("Mon"), else the date.
   public func when(_ ms: Int64, _ day: DayHint) -> String {
     let style = Date.FormatStyle(locale: calendar.locale ?? .current, calendar: calendar, timeZone: calendar.timeZone)
