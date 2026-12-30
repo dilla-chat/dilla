@@ -37,9 +37,12 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// A runtime for the engine's own waits; the client has one of its own.
+/// A runtime for the engine's own waits; the client has one of its own. With a worker of its own: callers on several threads
+/// each block on their own wait, and a timer fires whoever else is waiting.
 pub(crate) fn runtime() -> Result<tokio::runtime::Runtime, EngineError> {
-    tokio::runtime::Builder::new_current_thread()
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .thread_name("phone-engine-waits")
         .enable_all()
         .build()
         .map_err(|_| refused("E_RUNTIME"))
@@ -52,7 +55,7 @@ fn signed(e: &SignInError) -> EngineError {
         _ => None,
     };
     EngineError::Refused {
-        code: e.code(),
+        code: crate::client_code(&e.code()),
         seconds,
     }
 }
@@ -220,8 +223,9 @@ impl SignInFlow {
             .map(enrolled)
     }
 
-    /// Ends the flow; nothing of it is kept but the instance in the list.
-    pub fn close(&self) {
+    /// Ends the flow; nothing of it is kept but the instance in the list. Not `close`: that is the name of every Kotlin
+    /// object's own end (`AutoCloseable`), which frees the object.
+    pub fn end(&self) {
         lock(&self.flow).take();
     }
 }

@@ -32,6 +32,8 @@ const RULES = [
   ['clients/android/app/src/test/', 'code'],
   ['clients/android/app/src/androidTest/', 'code'],
   ['clients/android/app/src/main/kotlin/chat/dilla/app/', 'code'],
+  // The engine's module: its Kotlin is generated outside the repository, and its own tests draw nothing.
+  ['clients/android/engine/', 'code'],
   [`${SOURCES[0]}/chat/dilla/model/`, 'code'],
   ['clients/ios/Gallery/App/', 'gallery'],
   ['clients/ios/Gallery/', 'code'],

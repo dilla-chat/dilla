@@ -4,6 +4,11 @@ What Kotlin and Swift call. The crate is `clients/phone-engine` (UniFFI 0.33.0 o
 `chat.dilla.engine`, the Swift module `PhoneEngine`. Anything not written here is not in v0. A change of this file after it is frozen
 comes with a note at its end, and both phones are told.
 
+**Added after the freeze (30 December, the review of T2):** `MessageView.origin`, `MessageView.removalUnchecked`,
+`MessageView.blocked`, the enum `Origin`, the row `RowView.HistoryGap`, `LineKind.Blocked`. **Changed:** `nextChange` throws
+`E_STOPPED` after `stop` and waits at most 60 s; `SignInFlow.close()` is `end()`. Each is described below in its place, and in the
+notes at the end.
+
 ## Rules for every call
 
 - **Everything is synchronous and may block.** Call it from a thread or a coroutine of the app's own (Android `Dispatchers.IO`, a Swift
@@ -30,14 +35,17 @@ interface KeyStore {                                  // Android: Keystore-wrapp
 }
 ```
 
-The engine calls it from its own threads, at any time while a client runs.
+The engine calls it from its own threads, at any time while a client runs. **It must answer at once**: a keystore that waits (an
+iPhone Keychain before the first unlock) answers `Unavailable` instead, or `Engine.start` fails with `E_TIMEOUT` after 30 s.
+**`set` hands over the store's key**: the app writes it where it belongs and then wipes its own copy (`ByteArray.fill(0)`,
+`Data.resetBytes`). The engine wipes its own; the copy in UniFFI's buffer on the way is freed by the app's side without wiping.
 
 ## Top level
 
 | Call | Answers | Notes |
 |---|---|---|
 | `setRoots(roots: List<ByteArray>)` | – | **Android only**: the system's trusted certificates, each one DER. Call once at app start, before `Engine.open`'s first sign-in or start. Each call replaces the last. Without it, a TLS connection fails with `E_TLS_NO_ROOTS`. The iPhone does not call it. |
-| `canonicalAddress(text: String, allowLoopback: Boolean): String` | the instance's address as the engine keeps it | `E_ADDRESS` with no other detail. `allowLoopback` only in test builds. |
+| `canonicalAddress(text: String, allowLoopback: Boolean): String` | the instance's address as the engine keeps it | The desktop's rule: a whole `https://` address, no credentials, query or fragment. A host typed alone is `E_ADDRESS`; the app puts `https://` before it first. `allowLoopback` (plain `http` to this computer) only in test builds. |
 
 ## `Engine` (one per app)
 
@@ -60,9 +68,12 @@ has none (an earlier sign-in did not finish), and Start offers to sign in there 
 | `instanceId(): String`, `address(): String` | | |
 | `login(username: String, password: String): Owed` | `Owed.Nothing`, `Owed.Code`, `Owed.Passkey` | `E_UNAUTHENTICATED` wrong name or password, `E_RATE_LIMITED` (with `seconds`), `E_NETWORK`, `E_TIMEOUT` |
 | `code(code: String)` | – | `E_UNAUTHENTICATED` wrong code, `E_NO_ASSERTION` (log in again), `E_RATE_LIMITED`, `E_NETWORK`, `E_TIMEOUT` |
+
+**`E_TIMEOUT` or `E_NETWORK` on `login` or `code`:** the step was dropped halfway, and the flow cannot go on from there. The view-model
+ends the flow and signs in again from the name and password (a code of the authenticator app is then a new one).
 | `addDevice(recoveryKey: String): Enrolled` | `Enrolled.Ready` or `Enrolled.FinishAtStart(code)`: both go on to `Engine.start` | `E_KEY_LENGTH`, `E_RECOVERY_KEY` (wrong key), `E_FORBIDDEN` (too many devices), `E_SIGNIN_EXPIRED` (log in again), `E_NETWORK`, `E_TIMEOUT`, `E_STORE` |
 | `addDeviceWithBackupCode(backupCode: String, recoveryKey: String): Enrolled` | as `addDevice`, for a backup code in place of the authenticator's | as `addDevice`, and `E_UNAUTHENTICATED` for the backup code |
-| `close()` | – | ends the flow; nothing of it is kept but the instance in the list |
+| `end()` | – | ends the flow; nothing of it is kept but the instance in the list |
 
 `Owed.Passkey` is not offered by v0: the page says the account needs a passkey, which this version cannot use yet.
 The recovery key is passed as typed: the engine takes out spaces and dashes and checks its length and checksum.
@@ -73,7 +84,7 @@ view-model then starts the client (`Engine.start`): if its phase becomes `Ready`
 
 | Call | Answers |
 |---|---|
-| `nextChange(waitMs: Long): Long?` | a number when something changed since the last answer, `null` after `waitMs` without a change |
+| `nextChange(waitMs: Long): Long?` | a number when something changed since the last answer, `null` after `waitMs` without a change. `waitMs` is at most 60,000; more waits 60 s. **Throws `E_STOPPED` after `stop`**: the loop ends there. No other call waits for it while it waits. |
 | `status(): StatusView` | |
 | `home(): HomeView` | |
 | `dms(): DmsView` | |
@@ -121,7 +132,9 @@ DmRowView {
   last: LastLine?                          // the newest message, as one line
   badge: Badge
 }
-LastLine { authorIsMe: Boolean, author: String, text: String, atMs: Long, kind: LineKind }   // Text, Picture, File, Other, Deleted, CannotRead
+LastLine { authorIsMe: Boolean, author: String, text: String, atMs: Long, kind: LineKind }   // Text, Picture, File, Other, Deleted, CannotRead, Blocked
+  // text: spoilers hidden, each "||…||" written as the word "spoiler" (the desktop's emoji.spoiler), as every preview of the desktop's.
+  // Blocked: the newest message is from somebody this person blocked; text is empty, the line says "Blocked message" (block.collapsed's first part).
 PersonView { id, name, handle, isBot: Boolean }
 
 ConversationView {
@@ -136,6 +149,9 @@ ConversationView {
 RowView =
   | Day(key: String, dayStartMs: Long)          // a day begins, in the phone's offset
   | Message(MessageView)
+  | HistoryGap(key: String, unchecked: Boolean)  // one line, no message: earlier messages that were not shared with this device,
+                                               //   "Some earlier messages weren’t shared" (history.gap), or with unchecked
+                                               //   "Some messages could not be checked yet." (history.unchecked). The message after it begins a group.
 MessageView {
   key: String                       // stays the same from the outbox to sent; a row that waits for the group has a key of its own
   id: String?                       // null only for a row that waits for the group
@@ -153,8 +169,15 @@ MessageView {
   reactions: List<ReactionView>
   mentionsMe: Boolean
   hasFiles: Boolean                 // v0 does not show files; the row says that something is attached
+  origin: Origin                    // Live; Archive: "From your archive" (archive.label), heard and not drawn;
+                                    //   Shared(by: PersonView?): "Shared by {name}" (history.sharedBy): the row rests on that member's word
+  removalUnchecked: Boolean         // with state Deleted: "message removed. This device could not check who removed it." (shell.message.deletedUnverified)
+  blocked: Boolean                  // somebody this person blocked wrote it: one line "Blocked message — show" (block.collapsed); a press shows
+                                    //   the text, until the page closes. The desktop's rule: stored, Sent, not one's own, its author blocked.
+  // text is the message as written, spoilers included: the screen draws them.
 }
 ReplyView { id: String, state: ReplyState, author: PersonView?, excerpt: String }   // ReplyState: There, Deleted, Missing
+  // excerpt: cut short by the sender's app, so everything from its first "||" is the word "spoiler".
 ReactionView { emoji: String, count: Int, mine: Boolean }
 ```
 
@@ -172,9 +195,17 @@ ReactionView { emoji: String, count: Int, mine: Boolean }
 | `E_TLS_NO_ROOTS` | Android: a connection before `setRoots` |
 | `E_KEYSTORE` | the phone's keystore failed |
 
+**Every code is an `E_*` code.** Besides those above and the desktop's own `E_*` codes, the client's labels come written so:
+`E_NETWORK`, `E_STOPPED`, `E_STORE`, `E_SYNC`, `E_REVOKED`, `E_SERVER_RESTORED`, `E_NO_IDENTITY`, `E_FACTOR_REQUIRED`,
+`E_UNKNOWN_CHANNEL`, `E_RUNTIME`.
+
 ## Notes after the freeze
 
 - 30 December, from the generated code: **the errors' names differ by language.** Kotlin: `EngineException.Refused(code, seconds)`, and
   a keystore throws `KeyStoreException.Unavailable()`. Swift: `EngineError.Refused(code:seconds:)` and `KeyStoreError.Unavailable`, as the Rust names are.
   Nothing else changed. Generate with `phone-engine-bindgen generate --library <the built library> --language kotlin|swift --out-dir <dir>`
   from `clients/phone-engine`: its `uniffi.toml` gives the package `chat.dilla.engine` and the module `PhoneEngine`.
+- 30 December: **`SignInFlow.close()` is `end()`**: every Kotlin object has a `close()` of its own (`AutoCloseable`, it frees the
+  object), and the two would not compile side by side. Kotlin's own `close()` stays, and ends the flow too.
+- 30 December, the review of T2: the fields and the row named at the top. `nextChange` waits on its own copy of the state, so no read
+  waits for it; it is capped at 60 s and throws `E_STOPPED` after `stop`. `Engine.start` has the 30 s limit too. Every code is `E_*`.

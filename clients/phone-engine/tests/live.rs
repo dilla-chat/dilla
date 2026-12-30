@@ -43,7 +43,7 @@ fn until<T>(
             return found;
         }
         assert!(Instant::now() < end, "waited a minute for {what}");
-        phone.next_change(500);
+        phone.next_change(500).expect("a running client");
     }
 }
 
@@ -52,7 +52,7 @@ fn messages(view: &ConversationView) -> Vec<&MessageView> {
         .iter()
         .filter_map(|r| match r {
             RowView::Message { message } => Some(message),
-            RowView::Day { .. } => None,
+            _ => None,
         })
         .collect()
 }
@@ -94,7 +94,7 @@ async fn a_phone_is_added_with_the_recovery_key_reads_writes_and_stays_signed_in
         flow.code(code).unwrap();
         assert_eq!(flow.add_device(ada_key).unwrap(), Enrolled::Ready);
         let instance = flow.instance_id();
-        flow.close();
+        flow.end();
         let phone = engine.start(instance.clone()).unwrap();
         (engine, instance, phone)
     })
@@ -218,6 +218,10 @@ async fn a_phone_is_added_with_the_recovery_key_reads_writes_and_stays_signed_in
     // Stopped and started again: no sign-in, the same account, the conversation still there.
     tokio::task::spawn_blocking(move || {
         phone.stop().unwrap();
+        assert_eq!(
+            phone.next_change(1_000).unwrap_err().to_string(),
+            "E_STOPPED"
+        );
         assert_eq!(
             phone.status().phase,
             Phase::Ready,
