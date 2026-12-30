@@ -25,8 +25,16 @@ public struct Days: Sendable {
     return date.formatted(Date.FormatStyle(calendar: calendar, timeZone: calendar.timeZone).weekday(.wide).day().month(.wide))
   }
 
-  /// A DM's time: today the time, else its day.
-  public func when(_ ms: Int64) -> String { calendar.isDate(Self.date(ms), inSameDayAs: now()) ? time(ms) : day(ms) }
+  /// A DM's time, by the engine's day: today the time, yesterday the word, this week the weekday ("Mon"), else the date.
+  public func when(_ ms: Int64, _ day: DayHint) -> String {
+    let style = Date.FormatStyle(locale: calendar.locale ?? .current, calendar: calendar, timeZone: calendar.timeZone)
+    return switch day {
+    case .today: time(ms)
+    case .yesterday: yesterday
+    case .thisWeek: Self.date(ms).formatted(style.weekday(.abbreviated))
+    case .older: Self.date(ms).formatted(style.day().month(.abbreviated))
+    }
+  }
 }
 
 /// The engine's records as the screens' states. Nothing here is decided again: the order, the groups and the day lines are the engine's.
@@ -90,7 +98,7 @@ public enum Translate {
         // A blocked line names nobody.
         excerpt(line).map { line.authorIsMe ? .fromYou($0) : dm.isGroup && line.kind != .blocked ? .fromMember(name: line.author, $0) : .fromThem($0) }
       } ?? .noMessages
-      return DmRow(id: RemoteId(host(instance), dm.id), people: dm.people.map { person($0, on: instance) }, title: dm.title, preview: preview, time: dm.last.map { days.when($0.atMs) } ?? "", mark: mark(dm.badge))
+      return DmRow(id: RemoteId(host(instance), dm.id), people: dm.people.map { person($0, on: instance) }, title: dm.title, preview: preview, time: dm.last.map { days.when($0.atMs, $0.day) } ?? "", mark: mark(dm.badge))
     }
     return DmsState(rows: .ready(rows), online: 0, connection: connection(status))
   }
@@ -100,26 +108,15 @@ public enum Translate {
     case .deleted: message.removalUnchecked ? .removedUnchecked : .deleted
     case .cannotRead: .unreadable
     case .sent where message.blocked: .blocked(shown: nil)
-    case .sent, .sending, .failed: .text(spans(message.text))
-    }
-  }
-
-  /// The text as written, with what stands between two `||` hidden until it is touched, as the desktop draws it.
-  public static func spans(_ text: String) -> [Span] {
-    let parts = text.components(separatedBy: "||")
-    // An odd `||` at the end hides nothing: it is written as it is.
-    return parts.enumerated().compactMap { at, part -> Span? in
-      if at % 2 == 1, at < parts.count - 1 { return .spoiler(part) }
-      let written = at % 2 == 1 ? "||" + part : part
-      return written.isEmpty ? nil : .plain(written)
+    case .sent, .sending, .failed: .text(message.spans.map { switch $0 { case .plain(let text): .plain(text); case .spoiler(let text): .spoiler(text) } })
     }
   }
 
   /// One whose author is not known yet stands as nobody: no name, no letters.
   static let nobody = PersonView(id: "", name: "", handle: "")
 
-  /// `startsGroup`: it begins a group whatever the engine says, as after a gap.
-  public static func message(_ message: MessageView, on instance: String, days: Days, startsGroup: Bool = false) -> MessageRow {
+  /// Where a group begins, after a gap as anywhere, is the engine's `startsGroup`.
+  public static func message(_ message: MessageView, on instance: String, days: Days) -> MessageRow {
     var marks: Set<MessageMark> = message.edited ? [.edited] : []
     switch message.origin {
     case .live: break
@@ -132,8 +129,22 @@ public enum Translate {
     let readable = message.state == .sent || message.state == .sending || message.state == .failed
     return MessageRow(
       // A blocked message names nobody, and stands alone.
-      id: message.key, author: person(message.blocked ? nobody : message.author ?? nobody, on: instance), own: message.own, time: days.time(message.atMs), startsGroup: startsGroup || message.startsGroup, body: body(message),
+      id: message.key, author: person(message.blocked ? nobody : message.author ?? nobody, on: instance), own: message.own, time: days.time(message.atMs), startsGroup: message.startsGroup, body: body(message), replyTo: reply(message.reply),
       reactions: message.reactions.map { Reaction(.sign($0.emoji, name: $0.emoji), count: Int($0.count), yours: $0.mine) }, marks: marks, actions: readable ? [.copyText] : [])
+  }
+
+  /// What a message answers. A quote of somebody this person blocked names nobody and shows nothing of it; one with no words to show
+  /// (the engine's excerpt is empty) shows nothing either, as Android has it.
+  public static func reply(_ reply: ReplyView?) -> ReplyLine? {
+    guard let reply else { return nil }
+    switch reply.state {
+    case .there:
+      let quoted: MessageBody = reply.blocked ? .blocked(shown: nil) : .text([.plain(reply.excerpt)])
+      guard let excerpt = quoted.excerpt() ?? MessageBody.text([.spoiler(reply.excerpt)]).excerpt() else { return .missing }
+      return .to(author: reply.blocked ? "" : reply.author?.name ?? "", excerpt)
+    case .deleted: return .deleted
+    case .missing: return .missing
+    }
   }
 
   public static func place(_ view: ConversationView, instance: String) -> ConversationPlace {
@@ -144,10 +155,15 @@ public enum Translate {
 
   public static func fieldPlace(_ view: ConversationView) -> FieldPlace { view.isDm ? .dm(view.title) : .channel(view.title) }
 
+  /// What the page shows, as the engine's state says: a failure has no rows and never waits; joining waits only while nothing stands.
   public static func content(_ view: ConversationView?, instance: String, days: Days) -> ConversationContent {
-    guard let view, view.group == .ready else { return .loading(slow: view?.group == .joining) }
+    guard let view else { return .loading(slow: false) }
+    switch view.state {
+    case .failed(let reason, _, let canRetry): return .failed(canTryAgain: reason == .open && canRetry)
+    case .joining where view.rows.isEmpty: return .loading(slow: true)
+    case .ready, .joining, .notAMember, .unsupported: break
+    }
     var rows: [ConversationRow] = []
-    var afterGap = false
     var sharer: Origin = .live
     for row in view.rows {
       switch row {
@@ -157,11 +173,28 @@ public enum Translate {
         // Before each run of messages that one member shared.
         if case .shared(let by?) = message.origin, message.origin != sharer { rows.append(.sharedBy(id: "shared-" + message.key, name: by.name)) }
         sharer = message.origin
-        rows.append(.message(Self.message(message, on: instance, days: days, startsGroup: afterGap)))
+        rows.append(.message(Self.message(message, on: instance, days: days)))
       case .historyGap(let key, let unchecked): rows.append(.gap(id: key, why: unchecked ? .unchecked : .notShared))
       }
-      if case .historyGap = row { afterGap = true } else { afterGap = false }
     }
-    return .rows(ConversationRows(rows, older: view.hasEarlier ? .offered : .none, startAt: view.newFromKey == nil ? .newest : .new, joinedLater: false))
+    let older: ConversationRows.Older = switch view.earlier {
+    case .idle: .offered
+    case .loading: .loading
+    case .failed: .failed
+    case .noMore: .none
+    }
+    return .rows(ConversationRows(rows, older: older, startAt: view.newFromKey == nil ? .newest : .new, joinedLater: view.joinedLater))
+  }
+
+  /// The field: closed while this device waits to be let in, or for the update; else the one that is open, or a new one.
+  public static func field(_ view: ConversationView?, now: FieldState) -> FieldState {
+    switch view?.state {
+    case .notAMember: return .closed(.waitsToBeLetIn)
+    case .unsupported: return .closed(.waitsForUpdate)
+    case nil: return now
+    case .ready, .joining, .failed:
+      guard let view, case .closed = now else { return now }
+      return .open(OpenField(place: fieldPlace(view)))
+    }
   }
 }

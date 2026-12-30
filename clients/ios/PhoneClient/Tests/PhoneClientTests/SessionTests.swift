@@ -83,6 +83,58 @@ import Testing
     try await until("Home at once") { again.place == .home && again.home.state.server != nil }
   }
 
+  /// What is unread stays so until its newest message has been shown, not when the conversation opens.
+  @Test func aConversationIsReadOnceItsNewestMessageWasShown() async throws {
+    let keys = KeysInMemory(), engine = StandIn(keys: keys, answerAfter: nil)
+    let session = try await signedIn(keys, engine: engine)
+    let page = try await openTheDM(session)
+    page.send(InConversation(page.state.id, .back))
+    let client = try #require(engine.client)
+    try await until("closed") { client.asked.contains("close") }
+    #expect(!client.asked.contains("markRead"), "opened, but its newest was never shown")
+
+    let again = try await openTheDM(session)
+    again.send(InConversation(again.state.id, .atNewest(isThere: false)))
+    #expect(!client.asked.contains("markRead"), "not at the newest")
+    again.send(InConversation(again.state.id, .atNewest(isThere: true)))
+    func reads() -> Int { client.asked.filter { $0 == "markRead" }.count }
+    try await until("read") { reads() == 1 }
+
+    // A new one arrives where the list stands at the newest: read again; one more look at the same newest is not.
+    again.send(InConversation(again.state.id, .field(.send(Written("on my way", cursor: 9)))))
+    try await until("what was sent") { said(again).contains("on my way") }
+    await session.refresh()
+    #expect(reads() == 2, "read again")
+    await session.refresh()
+    #expect(reads() == 2, "the same newest is read once")
+  }
+
+  /// Words the engine refuses come back to the field, also when the engine kept none of them.
+  @Test func wordsThatCouldNotBeSentComeBackToTheField() async throws {
+    let keys = KeysInMemory(), engine = StandIn(keys: keys, answerAfter: nil)
+    let session = try await signedIn(keys, engine: engine)
+    let page = try await openTheDM(session)
+    engine.refusesSends = true
+    page.send(InConversation(page.state.id, .field(.send(Written("on my way", cursor: 9)))))
+    func returned() -> [String] { if case .open(let field) = page.state.field { field.returned.map(\.text) } else { [] } }
+    try await until("the words again") { returned() == ["on my way"] }
+  }
+
+  func said(_ page: Page<ConversationState, InConversation>) -> [String] {
+    guard case .rows(let content) = page.state.content else { return [] }
+    return content.rows.compactMap { row in row.message?.body.spans?.compactMap { if case .plain(let text) = $0 { text } else { nil } }.joined() }
+  }
+
+  func openTheDM(_ session: Session) async throws -> Page<ConversationState, InConversation> {
+    session.home.send(.tab(.messages))
+    try await until("the DM") { if case .ready(let dms) = session.messages.state.rows { !dms.isEmpty } else { false } }
+    guard case .ready(let dms) = session.messages.state.rows, let mira = dms.first else { throw Missing() }
+    let before = session.conversation
+    session.messages.send(.open(id: mira.id))
+    try await until("the conversation") { session.place == .conversation && session.conversation != nil && session.conversation !== before }
+    return try #require(session.conversation)
+  }
+
   @Test func aPhoneTakenOffTheAccountShowsNothingOfItAndGoesBackToTheStart() async throws {
     let keys = KeysInMemory(), engine = StandIn(keys: keys)
     let session = try await signedIn(keys, engine: engine)
@@ -128,6 +180,8 @@ import Testing
     #expect(session.place == .addDevice)
   }
 }
+
+private struct Missing: Error {}
 
 /// Goes on once, for whichever comes first: a change, or the end.
 private final class Once: @unchecked Sendable {

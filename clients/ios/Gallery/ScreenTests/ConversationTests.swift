@@ -603,6 +603,18 @@ import UIKit
     #expect(!page.spoken.contains { $0.contains("You can write now") } && page.spoken.contains { $0.hasPrefix("Messages show as soon as") })
   }
 
+  /// A page that could not be shown says so over an empty page, never as empty and never as waiting; Try again only where it may help.
+  @Test func aFailedPageSaysSoAndOffersToTryAgainOnlyWhereItMayHelp() async throws {
+    let (model, page) = await open(ConversationState(id: Fixtures.channel.id, place: Fixtures.channel.place, content: .failed(canTryAgain: true), field: Fixtures.channel.field))
+    #expect(page.spoken.contains { $0.contains("Couldn’t reach the server.") }, "\(page.spoken)")
+    #expect(!page.spoken.contains { $0.contains("nothing here yet") || $0.contains("Checking with the server") }, "\(page.spoken)")
+    try await page.press("Try again")
+    #expect(model.actions.contains(.tryAgain))
+    model.state.content = .failed(canTryAgain: false)
+    await page.settle()
+    #expect(page.spoken.contains { $0.contains("Couldn’t reach the server.") } && !page.spoken.contains("Try again"), "\(page.spoken)")
+  }
+
   @Test func anEmptyPageSaysWhatItKnows() async throws {
     let (model, page) = await open(ConversationState(id: Fixtures.channel.id, place: Fixtures.channel.place, content: .rows(ConversationRows([])), field: Fixtures.channel.field))
     #expect(page.spoken.contains("Messages sent before this device joined are not shown."))

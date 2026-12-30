@@ -24,12 +24,16 @@ import XCTest
     element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
   }
 
-  /// The system offers to keep the password, in a window of its own over the next page: not now, and on once it has gone.
+  /// The system offers to keep the password, in a window of its own over the next page: not now, and on once it has gone. The first
+  /// tap may land while the window still comes in (a new app's first offer), so it is pressed again while the window stays.
   private func declineToKeepThePassword() {
     let notNow = app.buttons["Not Now"]
     guard notNow.waitForExistence(timeout: 5) else { return }
-    notNow.tap()
-    XCTAssertTrue(notNow.waitForNonExistence(timeout: 5), "the offer to keep the password stays")
+    for _ in 0..<3 where notNow.exists {
+      if notNow.isHittable { notNow.tap() }
+      _ = notNow.waitForNonExistence(timeout: 3)
+    }
+    XCTAssertFalse(notNow.exists, "the offer to keep the password stays")
   }
 
   private func type(_ text: String, into field: XCUIElement) {

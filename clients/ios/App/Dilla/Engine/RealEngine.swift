@@ -80,7 +80,7 @@ private final class Client: SurfaceClient, @unchecked Sendable {
   func nextChange(waitMs: UInt64) throws -> UInt64? { try call { try client.nextChange(waitMs: waitMs) } }
   func status() throws -> SurfaceStatus { Self.status(client.status()) }
   func home() throws -> SurfaceHome { Self.home(client.home()) }
-  func dms() throws -> SurfaceDms { Self.dms(client.dms()) }
+  func dms(utcOffsetMinutes: Int32) throws -> SurfaceDms { Self.dms(client.dms(utcOffsetMinutes: utcOffsetMinutes)) }
   func open(conversationId: String) throws { try call { try client.open(conversationId: conversationId) } }
   func close(conversationId: String) throws { try call { try client.close(conversationId: conversationId) } }
   func conversation(conversationId: String, utcOffsetMinutes: Int32) throws -> SurfaceConversation? {
@@ -157,20 +157,40 @@ private final class Client: SurfaceClient, @unchecked Sendable {
     case .cannotRead: .cannotRead
     case .blocked: .blocked
     }
-    return SurfaceLine(authorIsMe: v.authorIsMe, author: v.author, text: v.text, atMs: v.atMs, kind: kind)
+    let day: SurfaceDay = switch v.day {
+    case .today: .today
+    case .yesterday: .yesterday
+    case .thisWeek: .thisWeek
+    case .older: .older
+    }
+    return SurfaceLine(authorIsMe: v.authorIsMe, author: v.author, text: v.text, atMs: v.atMs, kind: kind, day: day)
   }
 
   static func conversation(_ v: ConversationView) -> SurfaceConversation {
-    let group: SurfaceGroup = switch v.group {
+    let state: SurfacePageState = switch v.state {
     case .ready: .ready
     case .joining: .joining
-    case .notMember: .notMember
+    case .notAMember(let rejoin): .notAMember(rejoin: rejoin)
     case .unsupported: .unsupported
+    case .failed(let reason, let code, let canRetry): .failed(reason: Self.reason(reason), code: code, canRetry: canRetry)
+    }
+    let earlier: SurfaceEarlier = switch v.earlier {
+    case .idle: .idle
+    case .loading: .loading
     case .failed: .failed
+    case .noMore: .noMore
     }
     return SurfaceConversation(
-      id: v.id, isDm: v.isDm, title: v.title, serverId: v.serverId, serverName: v.serverName, people: v.people.map(person), group: group,
-      hasEarlier: v.hasEarlier, rows: v.rows.map(row), newFromKey: v.newFromKey)
+      id: v.id, isDm: v.isDm, title: v.title, serverId: v.serverId, serverName: v.serverName, people: v.people.map(person), state: state, earlier: earlier,
+      joinedLater: v.joinedLater, rows: v.rows.map(row), newFromKey: v.newFromKey)
+  }
+
+  static func reason(_ v: FailReason) -> SurfaceFailReason {
+    switch v {
+    case .feedRefused: .feedRefused
+    case .feedInvalid: .feedInvalid
+    case .open: .open
+    }
   }
 
   static func row(_ v: RowView) -> SurfaceRow {
@@ -196,9 +216,16 @@ private final class Client: SurfaceClient, @unchecked Sendable {
     }
     return SurfaceMessage(
       key: v.key, id: v.id, seq: v.seq, author: v.author.map(person), own: v.own, fromThisPhone: v.fromThisPhone, atMs: v.atMs, text: v.text,
-      state: state, failure: v.failure, edited: v.edited, startsGroup: v.startsGroup, reply: v.reply.map(reply),
+      spans: v.spans.map(span), state: state, failure: v.failure, edited: v.edited, startsGroup: v.startsGroup, reply: v.reply.map(reply),
       reactions: v.reactions.map { SurfaceReaction(emoji: $0.emoji, count: $0.count, mine: $0.mine) }, mentionsMe: v.mentionsMe, hasFiles: v.hasFiles,
       origin: origin, removalUnchecked: v.removalUnchecked, blocked: v.blocked)
+  }
+
+  static func span(_ v: TextSpan) -> SurfaceSpan {
+    switch v {
+    case .plain(let text): .plain(text)
+    case .spoiler(let text): .spoiler(text)
+    }
   }
 
   static func reply(_ v: ReplyView) -> SurfaceReply {

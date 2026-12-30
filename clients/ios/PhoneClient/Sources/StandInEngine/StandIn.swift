@@ -63,6 +63,12 @@ public final class StandIn: Engine, @unchecked Sendable {
   /// Forgets that this phone was added: the next start is the first. For the walk's tests.
   public static func forget(in keys: any KeyStore) throws { try keys.delete(account: device) }
 
+  /// Every send is refused, as when the connection is gone, and nothing is kept to take back. For tests.
+  public var refusesSends: Bool {
+    get { world.lock.withLock { world.refusesSends } }
+    set { world.lock.withLock { world.refusesSends = newValue } }
+  }
+
   /// The client that runs now, for tests.
   public var client: Client? { lock.withLock { running.flatMap { $0.isStopped ? nil : $0 } } }
 
@@ -114,6 +120,7 @@ public final class StandIn: Engine, @unchecked Sendable {
     var said: [String: [Said]]
     var unread: [String: UInt32]
     var number = 100
+    var refusesSends = false
 
     init(answerAfter: Duration?, now: @escaping @Sendable () -> Date) {
       (self.answerAfter, self.now) = (answerAfter, now)
@@ -186,7 +193,7 @@ public final class StandIn: Engine, @unchecked Sendable {
       }
     }
 
-    public func dms() throws -> DmsView {
+    public func dms(utcOffsetMinutes: Int32) throws -> DmsView {
       try live("dms") {
         let last = world.said[StandIn.dm]?.last.map { LastLine(authorIsMe: $0.who == StandIn.me, author: $0.who.name, text: $0.text, atMs: $0.atMs) }
         return DmsView(loaded: true, rows: [DmRowView(id: StandIn.dm, title: StandIn.mira.name, people: [StandIn.mira], last: last, badge: Badge(unread: world.unread[StandIn.dm] ?? 0))])
@@ -218,7 +225,7 @@ public final class StandIn: Engine, @unchecked Sendable {
         }
         let title = isDm ? StandIn.mira.name : conversationId == StandIn.general ? Cast.Channels.general : Cast.Channels.loot
         return ConversationView(
-          id: conversationId, isDm: isDm, title: title, serverId: isDm ? nil : StandIn.serverId, serverName: isDm ? nil : Cast.midgard.name, people: isDm ? [StandIn.mira] : [], hasEarlier: false,
+          id: conversationId, isDm: isDm, title: title, serverId: isDm ? nil : StandIn.serverId, serverName: isDm ? nil : Cast.midgard.name, people: isDm ? [StandIn.mira] : [], earlier: .noMore,
           rows: rows, newFromKey: newFrom[conversationId])
       }
     }
@@ -235,6 +242,7 @@ public final class StandIn: Engine, @unchecked Sendable {
     public func send(conversationId: String, text: String, replyTo: String?) throws -> String {
       let id = try live("send") { () -> String in
         guard world.said[conversationId] != nil else { throw EngineError("E_NOT_MEMBER") }
+        guard !world.refusesSends else { throw EngineError("E_NETWORK") }
         world.number += 1
         let id = StandIn.id(world.number)
         world.said[conversationId]?.append(World.Said(id: id, who: StandIn.me, atMs: world.nowMs, text: text))

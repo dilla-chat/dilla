@@ -1,0 +1,14 @@
+#!/bin/sh
+# Builds the app as it ships (Release, for a phone, unsigned) and refuses it if it holds what only the walk's tests may ask for: the
+# stand-in engine, the screens' fixtures, the test host, or its switches -standIn and -asNew. check-phone-sources.mjs reads the same
+# in the sources; this reads the binary. On a Mac with the engine built (clients/phone-engine/build-ios.sh) and the project generated.
+# `sh scripts/check-release.sh <derived-data folder>`
+set -eu
+here=$(cd "$(dirname "$0")/.." && pwd)
+derived=${1:?the derived-data folder}
+xcodebuild -quiet -project "$here/App/Dilla.xcodeproj" -scheme Dilla -configuration Release -destination 'generic/platform=iOS' \
+  -derivedDataPath "$derived" CODE_SIGNING_ALLOWED=NO build
+binary="$derived/Build/Products/Release-iphoneos/Dilla.app/Dilla"
+found=$( { nm "$binary" | grep -E 'StandIn|ScreenFixtures|TestHost' || true; strings "$binary" | grep -E -- '^-(standIn|asNew)$' || true; } | wc -l | tr -d ' ')
+[ "$found" = 0 ] || { echo "the Release app holds $found symbols or switches that only the tests may: see nm and strings of $binary" >&2; exit 1; }
+echo "the Release app holds no stand-in, fixture, test host or test switch"
