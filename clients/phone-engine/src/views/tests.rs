@@ -900,3 +900,152 @@ fn the_restore_is_told_in_counts() {
         }
     );
 }
+
+// ---- A message's body by the desktop's markdown
+
+fn run(text: &str) -> SpanView {
+    SpanView {
+        text: text.into(),
+        ..SpanView::default()
+    }
+}
+
+fn body_of(text: &str) -> Vec<BlockView> {
+    let mut s = world(vec![item(1, ADA, NOON, text)]);
+    // The server's owner sees every channel: `#general` may be named.
+    s.communities[0].owner = ME;
+    let view = conversation(&s, GENERAL, 0, None).unwrap();
+    messages(&view)[0].body.clone()
+}
+
+#[test]
+fn a_body_is_the_desktops_markdown() {
+    // Emphasis, strike and inline code are styles of a run.
+    assert_eq!(
+        body_of("a **b** _c_ ~~d~~ `e`"),
+        [BlockView::Text {
+            spans: vec![
+                run("a "),
+                SpanView {
+                    strong: true,
+                    ..run("b")
+                },
+                run(" "),
+                SpanView {
+                    em: true,
+                    ..run("c")
+                },
+                run(" "),
+                SpanView {
+                    strike: true,
+                    ..run("d")
+                },
+                run(" "),
+                SpanView {
+                    code: true,
+                    ..run("e")
+                },
+            ]
+        }]
+    );
+    // A fenced block keeps its language; text around it is a block of its own.
+    assert_eq!(
+        body_of("look:\n```rust\nlet a = 1;\n```"),
+        [
+            BlockView::Text {
+                spans: vec![run("look:")]
+            },
+            BlockView::Code {
+                text: "let a = 1;".into(),
+                lang: Some("rust".into())
+            }
+        ]
+    );
+    // A bare link shows the address it opens, whole; a named one its text, then its host, muted.
+    assert_eq!(
+        body_of("see https://dilla.example/a/b?c=1"),
+        [BlockView::Text {
+            spans: vec![
+                run("see "),
+                SpanView {
+                    link: Some("https://dilla.example/a/b?c=1".into()),
+                    ..run("https://dilla.example/a/b?c=1")
+                },
+            ]
+        }]
+    );
+    assert_eq!(
+        body_of("[the docs](https://dilla.example/docs)"),
+        [BlockView::Text {
+            spans: vec![
+                SpanView {
+                    link: Some("https://dilla.example/docs".into()),
+                    ..run("the docs")
+                },
+                SpanView {
+                    muted: true,
+                    ..run(" (dilla.example)")
+                },
+            ]
+        }]
+    );
+    // Spoilers are numbered in order; what is inside keeps its style.
+    assert_eq!(
+        body_of("||one|| and ||**two**||"),
+        [BlockView::Text {
+            spans: vec![
+                SpanView {
+                    spoiler: Some(0),
+                    ..run("one")
+                },
+                run(" and "),
+                SpanView {
+                    spoiler: Some(1),
+                    strong: true,
+                    ..run("two")
+                },
+            ]
+        }]
+    );
+}
+
+#[test]
+fn mentions_read_as_the_desktop_draws_them() {
+    let ada = ADA.hex();
+    let me = ME.hex();
+    let body = body_of(&format!(
+        "<@{ada}> <@{me}> <@everyone> <@{}> <#{}> <#{}>",
+        "ab".repeat(16),
+        GENERAL.hex(),
+        "cd".repeat(16)
+    ));
+    let BlockView::Text { spans } = &body[0] else {
+        panic!("{body:?}")
+    };
+    let mentions: Vec<_> = spans
+        .iter()
+        .filter_map(|s| s.mention.clone().map(|m| (s.text.clone(), m)))
+        .collect();
+    assert_eq!(
+        mentions,
+        [
+            (
+                "@Ada".to_owned(),
+                MentionView::Person {
+                    id: ada.clone(),
+                    me: false
+                }
+            ),
+            ("@me".to_owned(), MentionView::Person { id: me, me: true }),
+            ("@everyone".to_owned(), MentionView::Everyone { me: false }),
+            ("@abababab".to_owned(), MentionView::Unknown),
+            (
+                "#general".to_owned(),
+                MentionView::Channel {
+                    id: Some(GENERAL.hex())
+                }
+            ),
+            ("#unknown".to_owned(), MentionView::Channel { id: None }),
+        ]
+    );
+}

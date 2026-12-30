@@ -21,6 +21,10 @@ notes at the end.
   the open failed or the timeline cannot be shown. `nextChange` also answers when `open` or `loadEarlier` begins or ends.
 - **Written down:** when a phone calls `markRead` ("Read marking", below).
 
+**Added after the freeze (31 December, a message's body by the desktop's markdown):** `MessageView.body: List<BlockView>`
+and the types `BlockView`, `SpanView`, `MentionView`, `EmojiView`, `ListItemView`, `NestedListView`, `CellView`,
+`TableRowView`. `MessageView.spans` stays until both phones draw `body`, then goes.
+
 **Added after the freeze (30 December, the new device's history, plan part 1):** `StatusView.restore: RestoreView` and the enum
 `RestorePhase` (`None`, `Restoring`, `Done`).
 
@@ -225,6 +229,8 @@ MessageView {
                                     //   "\" no mark. Each text is as written (a "\" stays). With a code span or a link in the
                                     //   message, every "||" is tried as an opener: a phone may then hide a little more than the
                                     //   desktop draws, never less. Empty text, no spans.
+  body: List<BlockView>             // text as the desktop's markdown reads it (dilla-client's features::markdown, the desktop's
+                                    //   own parser, moved there for both): draw this. Below.
   state: MessageState               // Sent, Sending, Failed, CannotRead, Deleted
   failure: String?                  // the code, for Failed
   edited: Boolean
@@ -243,6 +249,29 @@ ReplyView { id: String, state: ReplyState, author: PersonView?, excerpt: String,
   // excerpt: cut short by the sender's app, so everything from its first "||" is the word "spoiler".
   // blocked: Boolean, the quoted message is by somebody this person blocked: excerpt is empty, the quote reads "Blocked message".
 ReactionView { emoji: String, count: Int, mine: Boolean }
+
+BlockView =                         // in the body's order; inline parts in a row make one Text block
+  | Text(spans: List<SpanView>)     //   runs; line breaks are in their text
+  | Code(text: String, lang: String?)   // a fenced block, the language as the sender typed it
+  | Quote(spans)                    //   "> " lines
+  | Heading(level: Int, spans)      //   1 to 3
+  | List(ordered: Boolean, start: Int, items: List<ListItemView>)   // ListItemView { spans, nested: NestedListView? }
+                                    //   NestedListView { ordered, start, items: List<CellView> }: one level, as the desktop
+  | Table(head: List<CellView>, rows: List<TableRowView>)            // CellView { spans }, TableRowView { cells }
+SpanView {                          // one run, one style
+  text: String                      // what is shown. A bare link: the address it opens, whole (the desktop shortens none);
+                                    //   a mention: its pill's label; a custom emoji: ":name:"
+  strong, em, strike: Boolean
+  code: Boolean                     // inline code (a code block is its own block)
+  muted: Boolean                    // the desktop's third ink: " (host)" after a named link's text, its destination in view
+  spoiler: Int?                     // the spoiler it is in, numbered in the message's order: hidden until pressed
+  link: String?                     // the full, normalised address it opens
+  mention: MentionView?             // Person(id, me) "@name"; Everyone(me) / Here(me) "@everyone" / "@here";
+                                    //   Unknown "@" and 8 digits; Channel(id?) "#name", or "#unknown" with id null: opens nothing
+  emoji: EmojiView?                 // { name, id }: a custom emoji; text ":name:" until the phones draw its picture
+}
+  // The desktop's rules: a link always shows the address it opens; [text](url) shows its text and then " (host)"; a channel
+  // is named only when this person may see it; a mention of somebody no member list knows is "@" and 8 digits.
 ```
 
 ### Read marking
@@ -329,3 +358,6 @@ what counts there.)
   newer enrolment's nonce was read as such with no erase owed; a missing or unreadable nonce, or a marker that stays, is
   not done (`failure` `E_STORE`, tried again). A sign-in flow gives the folder a new nonce only when it added this device
   (or its add lost the answer).
+- 31 December, the body: the desktop's markdown parser (Tree, parse, safe_link, link_host, split_mentions) moved from
+  dilla-desktop into dilla-client (`features::markdown`), unchanged; the desktop uses it from there, and the engine reads
+  each message's `body` from the same tree, with the desktop's rules for mentions and channels.
