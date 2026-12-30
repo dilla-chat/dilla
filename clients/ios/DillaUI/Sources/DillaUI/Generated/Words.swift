@@ -689,6 +689,9 @@ public enum Words {
   /// This device can no longer open its saved data
   public static func bootStoreLostStatus() -> String { Self.text("boot.storeLost.status") }
 
+  /// This version of Dilla is too old for the data saved on this device
+  public static func bootStoreNewerStatus() -> String { Self.text("boot.storeNewer.status") }
+
   /// as @{name}
   public static func cAsName(name: String) -> String { Self.text("c.as_name", name) }
 
@@ -2173,6 +2176,12 @@ public enum Words {
 
   /// Offline. Reconnecting…
   public static func navLinkOffline() -> String { Self.text("nav.link.offline") }
+
+  /// Dilla uses the microphone only while you are in a voice channel or a call. You can join and listen without it.
+  public static func noticesMicOnlyInCalls() -> String { Self.text("notices.mic_only_in_calls") }
+
+  /// This phone is almost full.
+  public static func noticesPhoneAlmostFull() -> String { Self.text("notices.phone_almost_full") }
 
   /// default
   public static func notifyChannelDefault() -> String { Self.text("notify.channel.default") }

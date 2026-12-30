@@ -44,6 +44,7 @@ import chat.dilla.components.DillaButton
 import chat.dilla.components.FloatingPicture
 import chat.dilla.components.HomeHeader
 import chat.dilla.components.LoadingRows
+import chat.dilla.components.NoticeLine
 import chat.dilla.components.Restoring
 import chat.dilla.components.SheetOver
 import chat.dilla.components.TabBar
@@ -108,6 +109,8 @@ private fun ColumnScope.Channels(state: HomeState, send: (HomeAction) -> Unit) {
         // What is watched, small, over the list: never over the call's bar or the tabs, which come after this box.
         if (state.small != null) SmallPicture(state.small, send)
     }
+    // What went wrong just now: a line above the call's bar and the tabs.
+    if (state.line != null) NoticeLine(state.line)
     if (state.callBar != null) CallBarView(state.callBar, { send(HomeAction.OnCall(it)) })
     // Only a dropped connection is said to be one, and only there is Rejoin: an end the engine does not name is said neutrally, as the room says it.
     else if (state.callLost != null) BannerBlock(

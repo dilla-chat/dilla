@@ -246,6 +246,7 @@
     <string name="boot_revoked_status">This device was signed out</string>
     <string name="boot_storeLost_action">Reset this device</string>
     <string name="boot_storeLost_status">This device can no longer open its saved data</string>
+    <string name="boot_storeNewer_status">This version of Dilla is too old for the data saved on this device</string>
     <string name="c_as_name">as @%1$s</string>
     <string name="c_leaving">Leaving…</string>
     <string name="c_muted">muted</string>
@@ -784,6 +785,8 @@
     <string name="n_update_dilla_to_open_it">Update Dilla to open it.</string>
     <string name="nav_link_connecting">Connecting to %1$s…</string>
     <string name="nav_link_offline">Offline. Reconnecting…</string>
+    <string name="notices_mic_only_in_calls">Dilla uses the microphone only while you are in a voice channel or a call. You can join and listen without it.</string>
+    <string name="notices_phone_almost_full">This phone is almost full.</string>
     <string name="notify_channel_default">default</string>
     <string name="notify_everyone_label">\@everyone and @here</string>
     <string name="notify_mode_nothing">Nothing</string>

@@ -2531,6 +2531,17 @@
         }
       }
     },
+    "boot.storeNewer.status": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This version of Dilla is too old for the data saved on this device"
+          }
+        }
+      }
+    },
     "c.as_name": {
       "extractionState": "manual",
       "localizations": {
@@ -8324,6 +8335,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "Offline. Reconnecting…"
+          }
+        }
+      }
+    },
+    "notices.mic_only_in_calls": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dilla uses the microphone only while you are in a voice channel or a call. You can join and listen without it."
+          }
+        }
+      }
+    },
+    "notices.phone_almost_full": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This phone is almost full."
           }
         }
       }

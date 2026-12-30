@@ -69,6 +69,7 @@ import chat.dilla.components.HeaderCall
 import chat.dilla.components.Heard
 import chat.dilla.components.LocalCopied
 import chat.dilla.components.MessageSheet
+import chat.dilla.components.NoticeLine
 import chat.dilla.components.Once
 import chat.dilla.components.PhoneHeader
 import chat.dilla.components.Question
@@ -113,6 +114,7 @@ import chat.dilla.model.MessageAction
 import chat.dilla.model.MessageActionKind
 import chat.dilla.model.MessageBody
 import chat.dilla.model.MessageRow
+import chat.dilla.model.Notice
 import chat.dilla.model.Presence
 import chat.dilla.model.RemoteId
 import chat.dilla.model.TrustStop
@@ -213,7 +215,13 @@ private fun Conversation(given: ConversationState, writesNext: Boolean, onWrites
             call = { if (state.callBar != null && !writes) CallBarView(state.callBar, { send(ConversationAction.OnCall(it)) }) },
             callLine = { if (state.callBar != null && !writes) CallLine(state.callBar) },
             suggestions = { if (suggestions.isNotEmpty()) Suggestions(suggestions, writing?.mark(), Modifier.padding(start = Sizes.composerPadding, end = Sizes.composerPadding, bottom = Sizes.composerGap)) { writing?.pick(it) } },
-            above = { AboveField(state.field, onField, Modifier.verticalScroll(rememberScrollState()), isShort) },
+            above = {
+                Column {
+                    // What went wrong just now stands above the field, never over it. A failed save is a banner of its own, at the top.
+                    state.notice?.takeIf { it != Notice.CouldNotSave }?.let { NoticeLine(it) }
+                    AboveField(state.field, onField, Modifier.verticalScroll(rememberScrollState()), isShort)
+                }
+            },
             field = { FieldItself(state.field, writing, onField, isShort, isWhySaid = state.content is Content.WaitsForUpdate) },
             strips = (state.field as? FieldState.Open)?.run { listOf(holds, files.isNotEmpty()).count { it } } ?: 0, hold,
         )
@@ -431,12 +439,14 @@ private fun AboveMessages(state: ConversationState, leadsToRemoved: Boolean, sen
     val old = (state.content as? Content.WaitsForUpdate)?.old
     val blocked = state.justBlocked
     val stop = ((state.field as? FieldState.Closed)?.reason as? FieldClosed.Paused)?.stop?.takeIf { it is TrustStop.PersonChanged || it == TrustStop.NothingToCompare }
-    val which = if (old != null) old else if (stop != null) NewsOfPage.Stop else if (leadsToRemoved) NewsOfPage.Removed else if (blocked != null) NewsOfPage.Blocked else if (state.wasAway) NewsOfPage.Away else return
+    val which = if (old != null) old else if (state.notice == Notice.CouldNotSave) NewsOfPage.Saved else if (stop != null) NewsOfPage.Stop else if (leadsToRemoved) NewsOfPage.Removed else if (blocked != null) NewsOfPage.Blocked else if (state.wasAway) NewsOfPage.Away else return
     val place = Modifier.padding(start = Sizes.marginBanner, top = Sizes.bannerMarginTop, end = Sizes.marginBanner)
     Column(Modifier.verticalScroll(rememberScrollState())) {
         key(which) {
             when (which) {
                 NewsOfPage.Removed -> BannerBlock(BannerKind.News, Words.searchUnavailable(), place, second = Words.i3ItWasDeletedThisIs())
+                // Only what is true of the phone: it is almost full. What it does then is not promised.
+                NewsOfPage.Saved -> BannerBlock(BannerKind.Warning, Words.s47DillaCouldNotSaveThis(), place, second = Words.noticesPhoneAlmostFull(), button = Words.mYouStorage(), onButton = { send(ConversationAction.OpenStorage) })
                 // A thing to check, never an accusation. The field says what still works.
                 NewsOfPage.Stop -> if (stop is TrustStop.PersonChanged) BannerBlock(BannerKind.Warning, Words.privacyChangedAlert(isolated(stop.name)), place, second = Words.s46ThisIsRareItCan(), button = Words.settingsRedesignSafetyCompare(), onButton = { send(ConversationAction.Compare) })
                     else BannerBlock(BannerKind.Warning, Words.privacyChangedNoKey(), place)
@@ -453,7 +463,7 @@ private fun AboveMessages(state: ConversationState, leadsToRemoved: Boolean, sen
         }
     }
 }
-private enum class NewsOfPage { Stop, Removed, Blocked, Away }
+private enum class NewsOfPage { Saved, Stop, Removed, Blocked, Away }
 
 @Composable
 private fun Header(state: ConversationState, isShort: Boolean, send: (ConversationAction) -> Unit, callIn: CallBar? = null) {

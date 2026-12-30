@@ -8,6 +8,7 @@ import chat.dilla.model.ConnectionLine
 import chat.dilla.model.Excerpt
 import chat.dilla.model.Host
 import chat.dilla.model.Mark
+import chat.dilla.model.Notice
 import chat.dilla.model.NotifyChoice
 import chat.dilla.model.OwnTrust
 import chat.dilla.model.Person
@@ -40,8 +41,10 @@ data class HomeState(
     val small: StageTileState? = null,
     val servers: ServersState? = null,
     val sheet: HomeSheet? = null,
+    /** What went wrong just now, as a line above the tabs. */
+    val line: Notice? = null,
 ) {
-    override fun toString() = printed(server, connection, rows, callBar, tabs, notice, restored, hasGaps, removedFrom, lostChannel, ownTrust, callLost, small, servers, sheet)
+    override fun toString() = printed(server, connection, rows, callBar, tabs, notice, restored, hasGaps, removedFrom, lostChannel, ownTrust, callLost, small, servers, sheet, line)
 }
 
 /** [id]: which server, as two can have the same name. [mentionsElsewhere]: in the other servers of this phone. [writesAs]: the handle, for five seconds after the person came here from another instance. */

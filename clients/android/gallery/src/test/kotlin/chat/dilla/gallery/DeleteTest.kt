@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.performTextReplacement
 import chat.dilla.design.LocalSecretPages
 import chat.dilla.design.SecretPages
@@ -170,6 +171,31 @@ class DeleteTest : OnPhone(you) {
             assertTrue("${speech()}", isOff("Delete account for good") && !says("Six-digit code") && !says("Password"))
             stops().first { it.speech().firstOrNull()?.contains("passkey") == true }.press()
             assertEquals(listOf<Any>(DeleteAction.UsePasskey), asked)
+        }
+    }
+
+    /** A second refusal without a busy moment does not kill the button: typing gives it back. Said once, the refusal. */
+    @Test fun typingGivesTheButtonBack() {
+        val confirm = deleteConfirm.way as DeleteWay.Confirm
+        var state by mutableStateOf(deleteConfirm)
+        show({ DeleteScreen(state) { asked += it } }) {
+            assertTrue(button("Delete account for good").fetchSemanticsNode().press())
+            compose.runOnIdle { state = deleteConfirm.copy(way = confirm.copy(wrong = true)) }
+            compose.waitForIdle()
+            assertEquals("said once: ${speech()}", 1, stops().count { node -> node.speech().any { "That password did not work." in it } } + parts().count { it.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Error)?.contains("That password did not work.") == true })
+            later()
+            assertTrue(button("Delete account for good").fetchSemanticsNode().press())
+            // Refused again: nothing changes in the state, so this try is spent until something is typed.
+            later()
+            button("Delete account for good").fetchSemanticsNode().press()
+            compose.waitForIdle()
+            assertEquals(2, asked.count { it == DeleteAction.DeleteForGood })
+            compose.runOnIdle { state = deleteConfirm.copy(way = confirm.copy(wrong = true, password = Secret(Cast.Secrets.password + "!"))) }
+            compose.waitForIdle()
+            later()
+            assertTrue(button("Delete account for good").fetchSemanticsNode().press())
+            compose.waitForIdle()
+            assertEquals(3, asked.count { it == DeleteAction.DeleteForGood })
         }
     }
 }

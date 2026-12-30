@@ -376,8 +376,8 @@ fun DeleteScreen(state: DeleteState, send: (DeleteAction) -> Unit) {
         }
         is DeleteWay.Confirm -> {
             // Taken at once, not at the next drawing: a second tap does nothing, and while it goes nothing is taken back. Each try has its own: after a
-            // refusal the button works again, once.
-            val once = remember(way.busy, way.wrong) { booleanArrayOf(false) }
+            // refusal, or once something is typed again, the button works again, once.
+            val once = remember(way.busy, way.wrong, way.password.text, way.code.text, way.passkeyDone) { booleanArrayOf(false) }
             // A passkey stands in for both; without an authenticator app there is no code, and the passkey is the way.
             val canGo = !way.busy && (way.passkeyDone || way.hasApp && way.password.text.isNotEmpty() && way.code.text.length == CODE)
             SettingsPage(Words.mYouDeleteAccount(), { if (!way.busy) cancel() }, bottom = {
@@ -389,7 +389,7 @@ fun DeleteScreen(state: DeleteState, send: (DeleteAction) -> Unit) {
                 DeleteTitle(Words.factorSettingsStepUpTitle(), Words.mDeleteTypeYourPasswordToDelete())
                 Column(Modifier.padding(horizontal = Sizes.marginRow), Arrangement.spacedBy(Sizes.fieldBelow)) {
                     if (way.hasApp && !way.passkeyDone) {
-                        LabelledField(Words.onboardingIdentityPassword(), way.password.text, { send(DeleteAction.TypePassword(chat.dilla.model.Secret(it))) }, FieldKind.Password, busy = way.busy, error = Words.settingsPasswordErrorWrong().takeIf { way.wrong })
+                        LabelledField(Words.onboardingIdentityPassword(), way.password.text, { send(DeleteAction.TypePassword(chat.dilla.model.Secret(it))) }, FieldKind.Password, busy = way.busy)
                         Hint(Words.signinTotpBody())
                         CodeField(way.code.text, { send(DeleteAction.TypeCode(chat.dilla.model.Secret(it))) }, {}, busy = way.busy)
                     }

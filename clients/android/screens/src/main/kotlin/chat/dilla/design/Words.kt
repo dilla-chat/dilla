@@ -1203,6 +1203,11 @@ object Words {
     fun bootStoreLostStatus(): String =
         stringResource(R.string.boot_storeLost_status)
 
+    /** This version of Dilla is too old for the data saved on this device */
+    @Composable
+    fun bootStoreNewerStatus(): String =
+        stringResource(R.string.boot_storeNewer_status)
+
     /** as @{name} */
     @Composable
     fun cAsName(name: String): String =
@@ -3652,6 +3657,16 @@ object Words {
     @Composable
     fun navLinkOffline(): String =
         stringResource(R.string.nav_link_offline)
+
+    /** Dilla uses the microphone only while you are in a voice channel or a call. You can join and listen without it. */
+    @Composable
+    fun noticesMicOnlyInCalls(): String =
+        stringResource(R.string.notices_mic_only_in_calls)
+
+    /** This phone is almost full. */
+    @Composable
+    fun noticesPhoneAlmostFull(): String =
+        stringResource(R.string.notices_phone_almost_full)
 
     /** default */
     @Composable
