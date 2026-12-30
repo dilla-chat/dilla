@@ -140,8 +140,44 @@ struct WritingTests {
   }
 
   @Test func whatComesBackIntoAnEmptyFieldStandsAlone() {
-    var writing = Writing(field(returned: [Returned(1, "old")]))
+    var writing = Writing(field())
+    _ = writing.shows(field(returned: [Returned(1, "old")]))
     #expect(writing.text == "old")
+  }
+
+  /// The page is drawn with what was given back already there: its first look takes it in and says so, and what the state says then,
+  /// before it has heard of that, does not take it away.
+  @Test func whatWasGivenBackAsTheFieldOpensStaysAndIsTold() {
+    let opened = field(returned: [Returned(1, "old")])
+    var writing = Writing(opened)
+    let first = writing.shows(opened)
+    #expect(first.changed && first.told == .edit(Written("old", cursor: 3, returned: 1)))
+    #expect(!writing.shows(opened).changed && writing.text == "old", "the state has not heard yet: its empty text writes nothing over it")
+    #expect(writing.shows(opened).told == nil, "once for each number")
+  }
+
+  /// Its row offers to copy those words and to throw them away (f): Send must not make a new message of them.
+  @Test func aChangeThatEndsWithoutAnotherNumberLeavesNoWordsToSend() {
+    for editing: Editing in [.open, .failed(code: "E_NETWORK")] {
+      var writing = Writing(field("raid tonight", editing: editing, writing: 1))
+      _ = writing.shows(field("raid tonight", editing: editing, writing: 1))
+      _ = typing("!", into: &writing)
+      // The message was removed: the change goes, and the number stays.
+      #expect(writing.shows(field("", writing: 1)).changed && writing.text.isEmpty, "\(editing)")
+      #expect(writing.send(at: 0) == nil)
+    }
+  }
+
+  /// A cursor or a selection that UIKit sets within one character, such as between the halves of an emoji, counts the whole character.
+  @Test func aSelectionIsRoundedToWholeCharacters() {
+    var writing = Writing(field())
+    let text = "a👍🏽b" // 👍🏽 is four UTF-16 units, two code points and one character
+    #expect(writing.typed(text, selection: 2..<2, isMarked: false) == .edit(Written(text, cursor: 3)))
+    #expect(writing.selection == 5..<5)
+    _ = writing.typed(text, selection: 3..<4, isMarked: false)
+    #expect(writing.selection == 1..<5)
+    _ = writing.typed(text, selection: 0..<1, isMarked: false)
+    #expect(writing.selection == 0..<1)
   }
 
   @Test func whileAChangeIsSavedNothingIsSent() {

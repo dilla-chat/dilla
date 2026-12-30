@@ -170,7 +170,7 @@ extension Fixtures {
       [
         .picture(id: "loading", picture("loading"), .loading), .picture(id: "lost", picture("lost"), .notSaved),
         .file(id: "horn", name: Cast.Files.horn, about: "0:42 · 310 KB", .ready), .file(id: "video", name: Cast.Files.video, about: "18 MB", .cannotPlay), .file(id: "recording", name: Cast.Files.recording, about: "212 MB", .tooLarge),
-        .file(id: "gone", name: Cast.Files.oldMap, about: "2 MB", .gone), .upload(id: "sending", name: Cast.Files.sunset, picture: picture("sunset"), .uploading(Progress(done: 1, total: 2))),
+        .file(id: "gone", name: Cast.Files.oldMap, about: "2 MB", .gone), .upload(id: "sending", name: Cast.Files.sunset, picture: picture("sunset"), .uploading(Progress(done: 1, total: 2)), isCleaned: true),
       ],
     ], [
       LinkPreview(link: link(Cast.Hosts.maps), title: Cast.Links.mapTitle, text: Cast.Links.mapTextCut, picture: picture("map")), LinkPreview(link: link(Cast.Hosts.wiki), title: Cast.Links.guideTitle, text: Cast.Links.guideText),
@@ -186,9 +186,9 @@ extension Fixtures {
       .open(OpenField(text: Cast.Drafts.mention, place: general, suggestions: [.someone(mira), .everyone, .channel(id: idOf("general"), name: Cast.Channels.general), .ofEmoji(own[0])])),
       .open(OpenField(text: Cast.Links.map, place: .thread, fetchesPreview: true)),
       .open(OpenField(text: Cast.Messages.hereTheyAre, place: .room(Cast.Rooms.lounge), files: [
-        .upload(id: "map", name: Cast.Files.map, picture: picture("map"), .uploading(Progress(done: 1, total: 2))), .upload(id: "sunset", name: Cast.Files.sunset, picture: picture("sunset"), .failed(code: Cast.Technical.otherError)),
+        .upload(id: "map", name: Cast.Files.map, picture: picture("map"), .uploading(Progress(done: 1, total: 2)), isCleaned: true), .upload(id: "sunset", name: Cast.Files.sunset, picture: picture("sunset"), .failed(code: Cast.Technical.otherError), isCleaned: true),
         .upload(id: "large", name: Cast.Files.tooLarge, picture: nil, .tooLarge()), .upload(id: "plan", name: Cast.Files.plan, picture: nil, .ready(size: "1.2 MB")),
-        .upload(id: "horn", name: Cast.Files.horn, picture: nil, .paused), .upload(id: "old", name: Cast.Files.oldMap, picture: picture("old"), .waiting),
+        .upload(id: "horn", name: Cast.Files.horn, picture: nil, .paused), .upload(id: "old", name: Cast.Files.oldMap, picture: picture("old"), .waiting, isCleaned: true),
       ])),
       .closed(.onlySomeMayPost(channel: Cast.Channels.announcements)), .closed(.mayNotWrite(channel: Cast.Channels.officers)), .closed(.timedOut(until: "20:40")), .closed(.waitsForUpdate),
     ])),

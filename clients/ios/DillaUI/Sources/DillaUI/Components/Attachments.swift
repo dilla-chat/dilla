@@ -26,7 +26,7 @@ struct FileCards: View {
         switch file {
         case .picture: EmptyView()
         case .file(let id, let name, let about, let state): FileRow(name: name.fileName, about: state.words(about), canSave: state != .gone) { onAction(.saveFile(id: id)) }
-        case .upload(let id, let name, _, let step): UploadRow(name: name.fileName, step: step) { onAction(.retryFile(id: id)) } remove: { onAction(.removeFile(id: id)) }
+        case .upload(let id, let name, _, let step, _): UploadRow(name: name.fileName, step: step) { onAction(.retryFile(id: id)) } remove: { onAction(.removeFile(id: id)) }
         }
       }
     }
@@ -73,7 +73,7 @@ extension [FileCard] {
       switch file {
       case .picture: nil
       case .file(_, let name, let about, let state): "\(name.fileName) · \(state.words(about))"
-      case .upload(_, let name, _, let step): "\(name.fileName) · \(step.words)"
+      case .upload(_, let name, _, let step, _): "\(name.fileName) · \(step.words)"
       }
     }
   }
@@ -84,7 +84,7 @@ extension [FileCard] {
       switch file {
       case .picture, .file(_, _, _, .gone): return []
       case .file(let id, let name, _, _): return [MessagePart(title: "\(name.fileName) · \(Words.settingsEditingSave())", does: .saveFile(id: id))]
-      case .upload(let id, let name, _, let step):
+      case .upload(let id, let name, _, let step, _):
         let remove = MessagePart(title: Words.shellTrayRemove(name: name.fileName), does: .removeFile(id: id))
         return step.hasFailed ? [MessagePart(title: "\(name.fileName) · \(Words.commandsRetry())", does: .retryFile(id: id)), remove] : [remove]
       }
@@ -304,6 +304,7 @@ struct FileTray: View {
     let name: String
     let picture: PictureRef?
     let step: UploadStep
+    let isCleaned: Bool
 
     /// One of several: what it is, which, and its size or what becomes of it.
     func spoken(_ number: Int, of total: Int) -> String {
@@ -314,7 +315,7 @@ struct FileTray: View {
 
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: Sizes.radiusCard)
-    let uploads = files.eachOnce().compactMap { file in if case .upload(let id, let name, let picture, let step) = file { Upload(id: id, name: name.fileName, picture: picture, step: step) } else { nil } }
+    let uploads = files.eachOnce().compactMap { file in if case .upload(let id, let name, let picture, let step, let isCleaned) = file { Upload(id: id, name: name.fileName, picture: picture, step: step, isCleaned: isCleaned) } else { nil } }
     let spoken = uploads.count < 2 ? [:] : Dictionary(uploads.enumerated().map { ($1.id, $1.spoken($0 + 1, of: uploads.count)) }) { first, _ in first }
     VStack(alignment: .leading, spacing: Sizes.composerGap) {
       if uploads.contains(where: \.step.isOnItsWay) {
@@ -327,11 +328,13 @@ struct FileTray: View {
           ScrollView(.horizontal) { HStack(alignment: .top, spacing: Sizes.bannerGap) { ForEach(uploads) { tile($0, spoken: spoken[$0.id]) } } }
             .scrollIndicators(.hidden).scrollBounceBehavior(.basedOnSize, axes: .horizontal).accessibilityIdentifier(Sideways.identifier)
         }
-        if uploads.contains(where: { $0.picture != nil }) { Text(verbatim: Words.dEAThePlaceItWasTaken()).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet) }
+        // Only what is true of every picture.
+        if uploads.contains(where: { $0.picture != nil }), uploads.allSatisfy({ $0.picture == nil || $0.isCleaned }) { Text(verbatim: Words.dEAThePlaceItWasTaken()).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet).fixedSize(horizontal: false, vertical: true) }
       }
       .padding(Sizes.bannerGap).frame(maxWidth: .infinity, alignment: .leading)
       .background(Colors.surface, in: shape).overlay { shape.strokeBorder(look.colors.cardEdge) }
     }
+    .fixedSize(horizontal: false, vertical: true) // whole: what is above gives way, as for every notice over the field
   }
 
   private func tile(_ file: Upload, spoken: String?) -> some View {

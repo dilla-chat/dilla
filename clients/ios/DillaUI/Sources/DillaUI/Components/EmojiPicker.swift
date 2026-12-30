@@ -6,11 +6,13 @@ struct EmojiPicker: View {
   @Environment(\.look) private var look
   @FocusState private var isInUse: Bool
   let state: EmojiState
+  /// Over a conversation it can be pulled up to the full height.
+  var canGrow = false
   let onAction: (EmojiAction) -> Void
   let onClose: () -> Void
 
   var body: some View {
-    BottomSheet(size: look.isLarge ? .full : .half, title: Words.shellComposerEmoji(), titled: .spoken, onClose: onClose) {
+    BottomSheet(size: look.isLarge ? .full : .half, title: Words.shellComposerEmoji(), titled: .spoken, canGrow: canGrow, onClose: onClose) {
       VStack(alignment: .leading, spacing: 0) {
         HStack(spacing: Sizes.fieldGap) {
           Icons.search.resizable().frame(width: Sizes.rowIcon, height: Sizes.rowIcon).foregroundStyle(look.colors.textQuiet)

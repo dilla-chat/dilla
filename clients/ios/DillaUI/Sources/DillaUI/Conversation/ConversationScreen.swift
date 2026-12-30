@@ -16,6 +16,13 @@ struct ConversationScreen: View {
   @State private var hasWritten = false
 
   var body: some View {
+    let sheet = state.shownSheet
+    page(isHeld: sheet != nil).withSheet(isOpen: sheet != nil, kind: sheet?.kind ?? 0, onClose: { send(.closeSheet) }) {
+      if let sheet { ConversationSheetView(sheet: sheet, send: send).environment(\.sheetOffersClose, true) }
+    }
+  }
+
+  private func page(isHeld: Bool) -> some View {
     VStack(spacing: 0) {
       if let line = state.connection { ConnectionLineView(line: line) }
       header
@@ -29,7 +36,7 @@ struct ConversationScreen: View {
           // Whole: the conversation gives way. Where even that is not enough, part (e) lets what stands over the field scroll.
           .fixedSize(horizontal: false, vertical: true)
       }
-      MessageField(state: state.field) { action in
+      MessageField(state: state.field, isHeld: isHeld) { action in
         hasWritten = true
         send(.field(action))
       }
@@ -192,4 +199,34 @@ private struct HeardMessages: ViewModifier {
 extension FieldState {
   fileprivate enum Stands { case open, out, closed }
   fileprivate var stands: Stands { if case .open = self { .open } else { waitsToBeLetIn ? .out : .closed } }
+}
+
+extension ConversationState {
+  /// A sheet that has nothing left to be about is not drawn: the emoji for a message that cannot be reacted to any more.
+  var shownSheet: ConversationSheet? {
+    guard case .pickEmoji(let id, _) = sheet else { return sheet }
+    guard case .rows(let content) = content else { return nil }
+    let message = content.rows.lazy.compactMap { if case .message(let message) = $0, message.id == id { message } else { nil } }.first
+    return message?.actions.contains(.react) == true ? sheet : nil
+  }
+}
+
+private struct ConversationSheetView: View {
+  let sheet: ConversationSheet
+  let send: (ConversationAction) -> Void
+
+  var body: some View {
+    let close = { send(.closeSheet) }
+    switch sheet {
+    case .attach(let cameraIsOpen): AttachSheet(choose: { send(.attach($0)) }, openSettings: cameraIsOpen ? nil : { send(.openSettings) }, onClose: close)
+    case .tooLarge(let file, let name, let size, let smaller):
+      let title = Words.e3NameIsSize(name: name.fileName.isolated, size: size), leaves = SheetAction(title: Words.e3DontSendIt(), action: close)
+      if let smaller {
+        Question(title: title, text: "\(Words.shellTrayOverLimitToast()). \(Words.e3ASmallerVersionLooksLess())", main: SheetAction(title: Words.e3SendASmallerVersionAbout(size: smaller)) { send(.sendSmaller(file: file)) }, other: leaves, onCancel: close)
+      } else {
+        Question(title: title, text: Words.shellTrayOverLimitToast(), main: leaves, hasOneAnswer: true, onCancel: close)
+      }
+    case .pickEmoji(_, let state): EmojiPicker(state: state, canGrow: true, onAction: { send(.ofEmoji($0)) }, onClose: close)
+    }
+  }
 }

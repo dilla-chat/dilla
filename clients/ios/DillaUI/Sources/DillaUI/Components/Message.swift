@@ -328,16 +328,20 @@ extension View {
 
 /// The three ways to add a file. Each opens what the phone has for it.
 struct AttachSheet: View {
-  enum Way: CaseIterable { case photos, camera, files }
-  let choose: (Way) -> Void
+  let choose: (AttachFrom) -> Void
+  /// Where the camera was refused: its row leads to the phone's settings.
+  var openSettings: (() -> Void)?
   let onClose: () -> Void
 
   var body: some View {
-    ActionSheet(title: Words.dEAAttachUpTo1025(), titled: .label, actions: Way.allCases.map { way in SheetAction(title: way.title, detail: way.detail, side: "›") { choose(way) } }, onClose: onClose)
+    ActionSheet(title: Words.dEAAttachUpTo1025(), titled: .label, actions: AttachFrom.allCases.map { way in
+      if way == .camera, let openSettings { SheetAction(title: way.title, detail: Words.s45CameraIsBlocked(), hint: Words.s45BlockedOpenSettings(), action: openSettings) }
+      else { SheetAction(title: way.title, detail: way.detail, side: "›") { choose(way) } }
+    }, onClose: onClose)
   }
 }
 
-extension AttachSheet.Way {
+extension AttachFrom {
   fileprivate var title: String {
     switch self {
     case .photos: Words.dEAPhotos()

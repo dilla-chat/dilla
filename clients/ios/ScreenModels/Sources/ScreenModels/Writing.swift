@@ -27,12 +27,13 @@ public struct Writing: Sendable {
     text = state.text
     selection = state.text.utf16.count..<state.text.utf16.count
     self.oneTap = oneTap
-    _ = takeReturned()
   }
 
-  /// The view-model shows the field anew. Whether the field's text changed by it; then an `edit` says what was taken in, if anything was.
+  /// The view-model shows the field anew, the first time as the page is drawn. Whether the field's text changed by it; then an `edit` says what
+  /// was taken in, if anything was.
   public mutating func shows(_ state: OpenField) -> (changed: Bool, told: FieldAction?) {
-    let isAnother = state.writing != self.state.writing
+    // A change that ends without another number, as when its message is removed, leaves none of its words: they are not a new message.
+    let isAnother = state.writing != self.state.writing || self.state.editing != nil && state.editing == nil
     self.state = state
     var changed = false
     if isAnother || !hasTyped && state.text != text {
@@ -48,6 +49,7 @@ public struct Writing: Sendable {
   /// What the keyboard did. What was given back while it had a word marked comes in once the word is ended: then `text` is more than what
   /// the keyboard wrote. Nil: nothing changed but the mark of a word.
   public mutating func typed(_ text: String, selection: Range<Int>, isMarked: Bool) -> FieldAction? {
+    let selection = Self.whole(selection, in: text)
     let isSame = text == self.text && selection == self.selection
     (self.text, self.selection, self.isMarked) = (text, selection, isMarked)
     hasTyped = true
@@ -106,6 +108,7 @@ public struct Writing: Sendable {
     let new = state.returned.filter { $0.number > returned }.sorted { $0.number < $1.number }
     guard let last = new.last, state.editing == nil, !isMarked else { return false }
     returned = last.number
+    hasTyped = true // what the state says before it has heard of them takes nothing away
     let before = new.map(\.text).joined(separator: Self.between) + (text.isEmpty ? "" : Self.between)
     let shift = before.utf16.count
     text = before + text
@@ -127,6 +130,15 @@ public struct Writing: Sendable {
   static func word(in units: [UInt16], at: Int) -> Int? {
     guard let from = (0..<min(at, units.count)).reversed().first(where: { signs.contains(units[$0]) && ($0 == 0 || isSpace(units[$0 - 1]) || openers.contains(units[$0 - 1])) }) else { return nil }
     return (from..<at).contains { isSpace(units[$0]) } ? nil : from
+  }
+
+  /// A place within a character goes to its edges: the start of a selection back, its end and a cursor forward.
+  static func whole(_ range: Range<Int>, in text: String) -> Range<Int> {
+    var edges = [0]
+    for character in text { edges.append(edges.last! + character.utf16.count) }
+    let end = edges.first { $0 >= range.upperBound } ?? edges.last!
+    let start = range.isEmpty ? end : edges.last { $0 <= range.lowerBound } ?? 0
+    return start..<end
   }
 
   /// How many characters these units are, each counted once however many units it needs.

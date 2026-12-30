@@ -10,6 +10,18 @@ extension Fixtures {
     page("Channel:call=voice", with(channel) { $0.callBar = CallBar(place: .room(name: Cast.Rooms.lounge, server: Cast.midgard.name), state: .connected) }),
     page("Channel:messageType=mono", channel),
     page("DM:start=none", miraDm),
+    page("DM:start=attach", with(miraDm) { $0.sheet = .attach() }),
+    page("E-1.3", with(dm(mira, "@\(mira.handle) · online", [today] + said(retry))) { $0.sheet = .pickEmoji(id: "retry", emojiOfTheServer) }),
+    page("E-2.1", with(asked) {
+      $0.field = .open(OpenField(text: Cast.Messages.hereTheyAre, place: .dm(Cast.mira.name), files: [
+        .upload(id: "map", name: Cast.Files.map, picture: PictureRef(id: Cast.Files.map), .uploading(Progress(done: 3, total: 5)), isCleaned: true),
+        .upload(id: "sunset", name: Cast.Files.sunset, picture: PictureRef(id: "sunset"), .failed(code: Cast.Technical.otherError), isCleaned: true),
+        .upload(id: "video", name: Cast.Files.tooLarge, picture: nil, .tooLarge()),
+      ]))
+    }),
+    page("E-2.2", with(asked) { $0.sheet = .tooLarge(file: "video", name: Cast.Files.tooLarge, size: "212 MB", smaller: "18 MB") }),
+    page("E-2.3", with(asked) { $0.sheet = .attach() }),
+    page("44-2.1", with(asked) { $0.sheet = .attach(cameraIsOpen: false) }),
     page("41-1.1", with(dm(Person(Cast.mira, .offline), "@\(Cast.mira.handle)", [today] + said(retry, standup, outbox, sendMap, message("found", ada, "20:14", text(Cast.Messages.foundIt), marks: [.waitingForConnection], actions: unsent)))) { $0.connection = .offline }),
     page("41-1.2", waiting),
     page("41-2.1", with(general(.loading(slow: true))) { $0.connection = .connecting(node: Cast.Technical.node) }),
@@ -126,13 +138,27 @@ extension Fixtures {
     + [.new] + said(theMap, packed, message("bridge", ada, "20:15", text(Cast.Messages.atTheBridge), marks: [.sending], actions: unsent)))))) { $0.typing = .one(name: Cast.bjorn.name) }
   /// The conversation of the board `DM`.
   public static let miraDm = dm(mira, "@\(mira.handle) · online", [today] + said(retry, standup) + [.new] + said(outbox, sendMap))
+  /// Mira has asked for something to be sent.
+  private static let asked = dm(mira, "@\(mira.handle) · online", [today] + said(message("send", mira, "20:12", text(Cast.Messages.sendTheMap))))
+  private static let emojiOfTheServer = EmojiState(tab: .server, server: Cast.midgard.name, groups: [
+    EmojiGroup(title: .server, emoji: [Cast.Emoji.gg, Cast.Emoji.rip, Cast.Emoji.loot, Cast.Emoji.troll, Cast.Emoji.afk].map { .own(PictureRef(id: $0), name: $0) }),
+    EmojiGroup(title: .all, emoji: Cast.pickerEmoji.map { .sign($0, name: $0) }),
+  ])
   private static let waiting = with(general(.waitsForConnection)) { $0.connection = .offline }
   private static let inContrast = general([today] + said(raid, shields, message("map", mira, "20:11", shortMap.body, thread: chip)))
   private static let loot = inChannel(Cast.Channels.loot, .rows(ConversationRows([today] + said(message("which", lin, "20:01", text(Cast.Messages.whichChest)), message("behind", bjorn, "20:09", text(Cast.Messages.behindTheTroll))))))
 
   private static func page(_ id: String, _ state: ConversationState) -> Fixture {
     // The news stay here, however long somebody looks at them.
-    Fixture(id, state) { (state: ConversationState, action: InConversation) in if case .newsGone = action.action { state } else { onConversation(state, action) } }
+    // So does a sheet, whatever is pressed in it: the page shows that state. A sweep's pull may lift on a button, which a button takes for
+    // a tap, as any of the system's does.
+    Fixture(id, state) { (state: ConversationState, action: InConversation) in
+      switch action.action {
+      case .newsGone: state
+      case _ where state.sheet != nil: state
+      default: onConversation(state, action)
+      }
+    }
   }
 
   /// What was meant for another conversation changes nothing here.
@@ -141,7 +167,14 @@ extension Fixtures {
     var next = state
     switch action.action {
     case .newsGone, .openNews: next.news = nil
+    case .field(.attach): next.sheet = .attach()
     case .field(let action): if case .open(let field) = state.field { next.field = .open(field.after(action)) }
+    case .closeSheet, .attach, .openSettings, .sendSmaller, .ofEmoji(.choose): next.sheet = nil
+    case .ofEmoji(let action):
+      guard case .pickEmoji(let id, var picker) = state.sheet else { break }
+      if case .search(let query) = action { picker.query = query }
+      if case .tab(let tab) = action { picker.tab = tab }
+      next.sheet = .pickEmoji(id: id, picker)
     case .act(let id, let action):
       guard case .rows(var content) = state.content else { break }
       content.rows = content.rows.map { row in

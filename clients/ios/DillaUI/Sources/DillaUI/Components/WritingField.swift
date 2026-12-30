@@ -10,8 +10,10 @@ import UIKit
   @Published private(set) var isInUse = false
   private var writing: Writing
   private var onAction: (FieldAction) -> Void = { _ in }
-  /// While the change of a message is saved nothing can be typed.
-  private var refuses = false
+  /// While the change of a message is saved nothing can be typed, nor while a sheet lies over the page.
+  private var isSaving = false
+  var isHeld = false
+  private var refuses: Bool { isSaving || isHeld }
   /// While the field itself puts words in, what the text view says of it is no news.
   private var isPutting = false
   weak var view: UITextView? {
@@ -25,7 +27,7 @@ import UIKit
 
   func shows(_ field: OpenField, onAction: @escaping (FieldAction) -> Void) {
     self.onAction = onAction
-    refuses = field.editing == .saving
+    isSaving = field.editing == .saving
     let (changed, told) = writing.shows(field)
     if changed { put() }
     if let told { onAction(told) }
@@ -64,10 +66,10 @@ import UIKit
     // Whatever got in meanwhile: the words stay as they are.
     if refuses { return view.text == writing.text ? () : put() }
     let selected = view.selectedRange
-    guard let told = writing.typed(view.text, selection: selected.location..<(selected.location + selected.length), isMarked: view.markedTextRange != nil) else { return }
-    // What was given back while a word was marked has come in.
-    if writing.text != view.text { put() } else { text = writing.text }
-    onAction(told)
+    let told = writing.typed(view.text, selection: selected.location..<(selected.location + selected.length), isMarked: view.markedTextRange != nil)
+    // What was given back while a word was marked has come in, or the cursor stood within a character.
+    if writing.text != view.text || NSRange(location: writing.selection.lowerBound, length: writing.selection.count) != selected { put() } else { text = writing.text }
+    if let told { onAction(told) }
   }
 
   func textView(_ view: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool { !refuses }

@@ -102,12 +102,13 @@ public enum FileCard: Equatable, Identifiable, Sendable, Discreet {
   case picture(id: String, PictureRef, PictureState)
   /// `about`: its size, or how long it plays and its size.
   case file(id: String, name: String, about: String, FileState)
-  /// On its way out. `picture` is nil for what is no picture.
-  case upload(id: String, name: String, picture: PictureRef?, UploadStep)
+  /// On its way out. `picture` is nil for what is no picture. `isCleaned`: the engine has taken out where a picture was taken and what else is
+  /// hidden in it.
+  case upload(id: String, name: String, picture: PictureRef?, UploadStep, isCleaned: Bool = false)
 
   public var id: String {
     switch self {
-    case .picture(let id, _, _), .file(let id, _, _, _), .upload(let id, _, _, _): id
+    case .picture(let id, _, _), .file(let id, _, _, _), .upload(let id, _, _, _, _): id
     }
   }
 }
@@ -439,7 +440,7 @@ public struct OpenField: Equatable, Sendable, Discreet {
   /// Whether there is something to send, and nothing in its way. Two quick taps on "Send" give two of them, the second before the
   /// field could show that the first was taken: a view-model sends nothing while this is false.
   public var canSend: Bool {
-    let isReady = files.allSatisfy { if case .upload(_, _, _, let step) = $0, case .ready = step { true } else if case .upload = $0 { false } else { true } }
+    let isReady = files.allSatisfy { if case .upload(_, _, _, let step, _) = $0, case .ready = step { true } else if case .upload = $0 { false } else { true } }
     return isReady && (left ?? 0) >= 0 && !waits && editing != .saving && !(files.isEmpty && text.allSatisfy(\.isWhitespace))
   }
 }

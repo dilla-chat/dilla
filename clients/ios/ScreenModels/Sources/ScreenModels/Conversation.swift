@@ -9,14 +9,44 @@ public struct ConversationState: Equatable, Identifiable, Sendable {
   public var callBar: CallBar?
   public var typing: Typing?
   public var news: News?
+  /// It stands in the state, so a turned phone still has it.
+  public var sheet: ConversationSheet?
 
-  public init(id: RemoteId, place: ConversationPlace, content: ConversationContent, field: FieldState, connection: ConnectionLine? = nil, callBar: CallBar? = nil, typing: Typing? = nil, news: News? = nil) {
+  public init(
+    id: RemoteId, place: ConversationPlace, content: ConversationContent, field: FieldState, connection: ConnectionLine? = nil, callBar: CallBar? = nil, typing: Typing? = nil, news: News? = nil,
+    sheet: ConversationSheet? = nil
+  ) {
     (self.id, self.place, self.content, self.field) = (id, place, content, field)
-    (self.connection, self.callBar, self.typing, self.news) = (connection, callBar, typing, news)
+    (self.connection, self.callBar, self.typing, self.news, self.sheet) = (connection, callBar, typing, news, sheet)
   }
 
   /// Without a connection nobody can be seen typing.
   public var seenTyping: Typing? { connection == nil ? typing : nil }
+}
+
+/// What lies over the conversation.
+public enum ConversationSheet: Equatable, Sendable, Discreet {
+  /// Not `cameraIsOpen`: the person has refused it.
+  case attach(cameraIsOpen: Bool = true)
+  /// The upload `file` is over what a message takes. `size` and `smaller`, how large a smaller version would be, are finished short text;
+  /// `smaller` is nil where none can be made.
+  case tooLarge(file: String, name: String, size: String, smaller: String?)
+  /// Every emoji, for a reaction to the message `id`.
+  case pickEmoji(id: String, EmojiState)
+
+  /// Another kind is another sheet: it comes anew.
+  public var kind: Int {
+    switch self {
+    case .attach: 1
+    case .tooLarge: 2
+    case .pickEmoji: 3
+    }
+  }
+}
+
+/// Where the files come from.
+public enum AttachFrom: Equatable, Sendable, CaseIterable {
+  case photos, camera, files
 }
 
 /// What stands in the header.
@@ -202,4 +232,10 @@ public enum ConversationAction: Equatable, Sendable, Discreet {
   case openCall
   case toggleMute
   case leaveCall
+  case closeSheet
+  case attach(AttachFrom)
+  /// Of the phone, where the camera can be allowed again.
+  case openSettings
+  case sendSmaller(file: String)
+  case ofEmoji(EmojiAction)
 }

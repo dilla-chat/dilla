@@ -66,6 +66,26 @@ import UIKit
   }
 
   /// It would break off the word that the keyboard is in the middle of, and a dictation could write it again.
+  /// Drawn with what was given back already in the state: the first draw takes it in and tells it, and nothing takes it away again.
+  @Test func whatWasGivenBackAsThePageOpensIsThere() async throws {
+    let (model, page, view) = try await open(general(returned: [Returned(1, "old")]))
+    #expect(view.text == "old" && model.sent == [.edit(Written("old", cursor: 3, returned: 1))])
+    model.state = .open(general(returned: [Returned(1, "old")]))
+    await page.settle()
+    #expect(view.text == "old" && model.sent.count == 1)
+  }
+
+  @Test func aCursorWithinAnEmojiStandsBehindIt() async throws {
+    let (model, page, view) = try await open(general())
+    await type("a👍🏽", into: view, page)
+    let sent = model.sent.count
+    // As a finger puts it there: setting it in code tells no delegate.
+    view.selectedRange = NSRange(location: 2, length: 0)
+    view.delegate?.textViewDidChangeSelection?(view)
+    await page.settle()
+    #expect(view.selectedRange == NSRange(location: 5, length: 0) && model.sent.count == sent, "\(view.selectedRange) \(model.sent)")
+  }
+
   @Test func whatComesBackWaitsForTheEndOfAWord() async throws {
     let (model, page, view) = try await open(general())
     view.setMarkedText("hel", selectedRange: NSRange(location: 3, length: 0))

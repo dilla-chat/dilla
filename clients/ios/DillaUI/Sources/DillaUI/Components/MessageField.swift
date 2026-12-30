@@ -4,11 +4,13 @@ import SwiftUI
 /// Where the next message is written. When that is not possible, the reason stands in its place.
 struct MessageField: View {
   let state: FieldState
+  /// A sheet is open: the field keeps its words and takes no letters.
+  var isHeld = false
   let onAction: (FieldAction) -> Void
 
   var body: some View {
     switch state {
-    case .open(let field): OpenFieldView(field: field, onAction: onAction)
+    case .open(let field): OpenFieldView(field: field, isHeld: isHeld, onAction: onAction)
     case .closed(let reason): FieldNotice(text: reason.words).padding(.horizontal, Sizes.marginBanner).padding(.bottom, Sizes.composerPadding)
       .fixedSize(horizontal: false, vertical: true) // whole: what is above gives way
     }
@@ -50,10 +52,11 @@ private struct OpenFieldView: View {
   /// The field's own words: from the first letter on the state does not write over them.
   @StateObject private var own: FieldText
   let field: OpenField
+  let isHeld: Bool
   let onAction: (FieldAction) -> Void
 
-  init(field: OpenField, onAction: @escaping (FieldAction) -> Void) {
-    (self.field, self.onAction) = (field, onAction)
+  init(field: OpenField, isHeld: Bool, onAction: @escaping (FieldAction) -> Void) {
+    (self.field, self.isHeld, self.onAction) = (field, isHeld, onAction)
     _own = StateObject(wrappedValue: FieldText(field))
   }
 
@@ -103,6 +106,7 @@ private struct OpenFieldView: View {
     }
     .padding(.horizontal, Sizes.composerPadding).padding(.bottom, Sizes.composerPadding)
     .onChange(of: field, initial: true) { own.shows(field, onAction: onAction) }
+    .onChange(of: isHeld, initial: true) { own.isHeld = isHeld }
     // Once for each list, and not again as it gets shorter.
     .onChange(of: field.suggestions) { before, now in
       if !now.isEmpty, !now.allSatisfy(before.contains) { announce(Words.eNToPickFrom(n: now.count), .usual) }
