@@ -1,9 +1,9 @@
 //! The app's engine over its folder: the instances on this phone, adding this phone to an account, and starting a client.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-use dilla_client::instances::Instances;
+use dilla_client::instances::{InstanceError, Instances};
 use dilla_client::seams::InstanceConfig;
 use dilla_client::signin::{self, SignIn, SignInError};
 
@@ -57,6 +57,18 @@ fn signed(e: &SignInError) -> EngineError {
     EngineError::Refused {
         code: crate::client_code(&e.code()),
         seconds,
+    }
+}
+
+/// Erases instance `cfg` as removing an instance does (`Instances::remove_erasing`): its database key first, so nothing
+/// that stays can be read, then its folder and its entry. For a store nobody has open.
+pub(crate) fn erase(root: &Path, cfg: &InstanceConfig, keys: &Keys) -> Result<(), EngineError> {
+    let mut list = Instances::load(root).map_err(|_| refused("E_STORE"))?;
+    match list.remove_erasing(cfg.id, &cfg.server, keys) {
+        Ok(_) => Ok(()),
+        Err(InstanceError::InUse) => Err(refused("E_RUNNING")),
+        Err(InstanceError::Keychain) => Err(refused("E_KEYSTORE")),
+        Err(InstanceError::Changed | InstanceError::Store(_)) => Err(refused("E_STORE")),
     }
 }
 
@@ -136,16 +148,36 @@ impl Engine {
         }))
     }
 
-    /// Starts the client of `instance_id`; fails with `E_RUNNING` while another one runs.
+    /// Starts the client of `instance_id`; fails with `E_RUNNING` while another one runs. A device the instance removed
+    /// (`E_REVOKED`) is erased before the answer, as a revocation while it runs is.
     pub fn start(&self, instance_id: String) -> Result<Arc<PhoneClient>, EngineError> {
         let cfg = self.config(&instance_id)?;
         let mut running = lock(&self.running);
         if running.upgrade().is_some_and(|c| c.is_running()) {
             return Err(refused("E_RUNNING"));
         }
-        let client = PhoneClient::start(cfg, self.keys.clone())?;
-        *running = Arc::downgrade(&client);
-        Ok(client)
+        match PhoneClient::start(cfg.clone(), self.keys.clone(), self.root.clone()) {
+            Ok(client) => {
+                *running = Arc::downgrade(&client);
+                Ok(client)
+            }
+            Err(EngineError::Refused { code, .. }) if code == "E_REVOKED" => {
+                erase(&self.root, &cfg, &self.keys)?;
+                Err(refused("E_REVOKED"))
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Removes the instance by hand (Settings): its store and its key are erased, and it is no longer listed. Not while its
+    /// client runs (`E_RUNNING`: `stop` it first).
+    pub fn remove(&self, instance_id: String) -> Result<(), EngineError> {
+        let cfg = self.config(&instance_id)?;
+        let running = lock(&self.running);
+        if running.upgrade().is_some_and(|c| c.is_running()) {
+            return Err(refused("E_RUNNING"));
+        }
+        erase(&self.root, &cfg, &self.keys)
     }
 }
 

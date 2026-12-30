@@ -1,6 +1,7 @@
 //! One running account: its state for the screens, opening, reading and writing in a conversation, and its end.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -12,7 +13,7 @@ use tokio::sync::oneshot;
 
 use crate::changes::Changes;
 use crate::engine::{lock, runtime};
-use crate::views::{self, ConversationView, DmsView, HomeView, Page, StatusView};
+use crate::views::{self, ConversationView, DmsView, HomeView, Page, Phase, StatusView};
 use crate::{CALL_LIMIT, EngineError, Keys, client_code, id, refused};
 
 /// How long `stop` waits for the store's files to close.
@@ -26,6 +27,10 @@ pub struct PhoneClient {
     /// What the engine knows of the pages beyond the client's state: their last `open` and `load_earlier`.
     pages: Mutex<HashMap<ChannelId, Page>>,
     waits: tokio::runtime::Runtime,
+    /// What erasing a removed device needs: the engine's folder, this instance, and the keystore.
+    home: (PathBuf, InstanceConfig, Arc<Keys>),
+    /// The last status, once the device was removed and its store erased (or the erase failed, with its code).
+    ended: Mutex<Option<StatusView>>,
 }
 
 fn channel(text: &str) -> Result<ChannelId, EngineError> {
@@ -33,7 +38,12 @@ fn channel(text: &str) -> Result<ChannelId, EngineError> {
 }
 
 impl PhoneClient {
-    pub(crate) fn start(cfg: InstanceConfig, keys: Arc<Keys>) -> Result<Arc<Self>, EngineError> {
+    pub(crate) fn start(
+        cfg: InstanceConfig,
+        keys: Arc<Keys>,
+        root: PathBuf,
+    ) -> Result<Arc<Self>, EngineError> {
+        let home = (root, cfg.clone(), keys.clone());
         let waits = runtime()?;
         // `Client::start` reads the keystore and takes the store's locks: a keystore that never answers must not hold the
         // engine for good. A start that comes too late is stopped where it ends.
@@ -59,6 +69,8 @@ impl PhoneClient {
             open: Mutex::new(None),
             pages: Mutex::new(HashMap::new()),
             waits,
+            home,
+            ended: Mutex::new(None),
         }))
     }
 
@@ -91,6 +103,56 @@ impl PhoneClient {
         self.changes.latest()
     }
 
+    /// Ends the client and waits until no connection to its store is open, at most [`STOP_LIMIT`] (`E_STILL_OPEN`).
+    fn shut(&self) -> Result<(), EngineError> {
+        let client = lock(&self.client)
+            .take()
+            .ok_or_else(|| refused("E_STOPPED"))?;
+        let store = client.store_probe();
+        client.stop();
+        let begun = Instant::now();
+        while !store.is_closed() {
+            if begun.elapsed() > STOP_LIMIT {
+                return Err(refused("E_STILL_OPEN"));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Ok(())
+    }
+
+    /// The status as the screens read it. A removed device (`Revoked`, which a deleted account is too) is erased first:
+    /// the client stops, then its store and key go, as removing the instance does. Only then is `Revoked` reported;
+    /// with `failure` the code, when the erase did not finish (the next start tries again).
+    fn settled(&self) -> StatusView {
+        if let Some(done) = lock(&self.ended).clone() {
+            return done;
+        }
+        let view = views::status(&self.state());
+        if view.phase != Phase::Revoked {
+            return view;
+        }
+        let mut ended = lock(&self.ended);
+        if let Some(done) = ended.clone() {
+            return done;
+        }
+        let (root, cfg, keys) = &self.home;
+        let erased = match self.shut() {
+            // Stopped here, or by the phone before: no file of the store is open.
+            Ok(()) => crate::engine::erase(root, cfg, keys),
+            Err(EngineError::Refused { code, .. }) if code == "E_STOPPED" => {
+                crate::engine::erase(root, cfg, keys)
+            }
+            // E_STILL_OPEN: nothing is erased under an open store; the next start tries again.
+            Err(e) => Err(e),
+        };
+        let done = StatusView {
+            failure: erased.err().map(|EngineError::Refused { code, .. }| code),
+            ..view
+        };
+        *ended = Some(done.clone());
+        done
+    }
+
     /// Changes the engine's record of page `id`, and tells the loop.
     fn page(&self, id: ChannelId, f: impl FnOnce(&mut Page)) {
         f(lock(&self.pages).entry(id).or_default());
@@ -110,11 +172,17 @@ impl PhoneClient {
         if !self.is_running() {
             return Err(refused("E_STOPPED"));
         }
-        self.changes.next(&self.waits, wait_ms)
+        let changed = self.changes.next(&self.waits, wait_ms)?;
+        // A removal is settled at once, whether or not the loop reads the status.
+        if changed.is_some() && self.settled().phase == Phase::Revoked {
+            return Err(refused("E_STOPPED"));
+        }
+        Ok(changed)
     }
 
+    /// The account's status. Once the device was removed, its store and key are erased before `Revoked` is answered.
     pub fn status(&self) -> StatusView {
-        views::status(&self.state())
+        self.settled()
     }
 
     pub fn home(&self) -> HomeView {
@@ -263,18 +331,6 @@ impl PhoneClient {
 
     /// Ends the client and returns once no connection to its store is open, at most after five seconds (`E_STILL_OPEN`).
     pub fn stop(&self) -> Result<(), EngineError> {
-        let client = lock(&self.client)
-            .take()
-            .ok_or_else(|| refused("E_STOPPED"))?;
-        let store = client.store_probe();
-        client.stop();
-        let begun = Instant::now();
-        while !store.is_closed() {
-            if begun.elapsed() > STOP_LIMIT {
-                return Err(refused("E_STILL_OPEN"));
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        Ok(())
+        self.shut()
     }
 }

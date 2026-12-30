@@ -255,6 +255,149 @@ async fn a_phone_is_added_with_the_recovery_key_reads_writes_and_stays_signed_in
     remove_tempdir(&root);
 }
 
+/// Every file under `dir`, at any depth.
+fn files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for e in entries.flatten() {
+            let path = e.path();
+            if path.is_dir() {
+                out.extend(files(&path));
+            } else {
+                out.push(path);
+            }
+        }
+    }
+    out
+}
+
+/// A phone is lost more often than a desktop: once its device is removed, the engine erases the instance's store and key
+/// before it reports `Revoked`, and the next start of the app opens at Start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dilla-testhost and the WASI core: see the top of this file"]
+async fn a_revoked_phone_keeps_no_store_and_no_key_and_opens_at_start() {
+    let host = start_host("phone-engine-revoked", "127.0.0.1:0", None);
+    let mut ada = sign_up(&host, &host.invites[0], "ada", "Ada", "phone-engine-revoked").await;
+    let ada_desk = start(&ada).await;
+    let code = ada.next_code(&host);
+    let root = tempdir("phone-engine-revoked");
+    let keys = Arc::new(Keys::default());
+    let (public, name, key) = (
+        host.public.clone(),
+        ada.username.clone(),
+        ada.recovery_key.clone(),
+    );
+    let (phone_root, phone_keys) = (root.clone(), keys.clone());
+    let (engine, phone) = tokio::task::spawn_blocking(move || {
+        let engine = Engine::open(phone_root, phone_keys, true).unwrap();
+        let flow = engine.sign_in(public).unwrap();
+        assert_eq!(flow.login(name, PASSWORD.into()).unwrap(), Owed::Code);
+        flow.code(code).unwrap();
+        assert_eq!(flow.add_device(key).unwrap(), Enrolled::Ready);
+        let instance = flow.instance_id();
+        flow.end();
+        let phone = engine.start(instance).unwrap();
+        until(&phone, "ready", |p| {
+            (p.status().phase == Phase::Ready).then_some(())
+        });
+        (engine, phone)
+    })
+    .await
+    .unwrap();
+    assert!(
+        files(std::path::Path::new(&root))
+            .iter()
+            .any(|f| f.ends_with("store.db")),
+        "the phone has a store"
+    );
+    assert!(!keys.0.lock().unwrap().is_empty(), "and its key");
+
+    // Ada's desktop removes the phone.
+    ada_desk.devices().refresh().await.unwrap().unwrap();
+    let end = Instant::now() + Duration::from_secs(60);
+    let phone_device = loop {
+        let other = ada_desk
+            .state()
+            .borrow()
+            .profile
+            .devices
+            .iter()
+            .find(|d| !d.own && d.listed)
+            .map(|d| d.id);
+        if let Some(id) = other {
+            break id;
+        }
+        assert!(Instant::now() < end, "the desktop never listed the phone");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        ada_desk.devices().refresh().await.unwrap().unwrap();
+    };
+    ada_desk
+        .devices()
+        .revoke(
+            phone_device,
+            Some(zeroize::Zeroizing::new(ada.recovery_key.clone())),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    let (phone_root, phone_keys) = (root.clone(), keys.clone());
+    tokio::task::spawn_blocking(move || {
+        let end = Instant::now() + Duration::from_secs(60);
+        while phone.status().phase != Phase::Revoked {
+            assert!(Instant::now() < end, "the phone never heard it was removed");
+            // The loop ends with the client: E_STOPPED once the engine erased it.
+            let _ = phone.next_change(500);
+        }
+        // Reported only once nothing is left: no store file, no key, no instance.
+        let left: Vec<_> = files(std::path::Path::new(&phone_root))
+            .into_iter()
+            .filter(|f| f.to_string_lossy().contains("store.db"))
+            .collect();
+        assert_eq!(
+            left,
+            Vec::<std::path::PathBuf>::new(),
+            "no store file stays"
+        );
+        assert!(phone_keys.0.lock().unwrap().is_empty(), "no key stays");
+        assert!(engine.instances().unwrap().is_empty());
+        drop(phone);
+        drop(engine);
+        // The app starts again: Start.
+        let again = Engine::open(phone_root, phone_keys, true).unwrap();
+        assert!(again.instances().unwrap().is_empty());
+    })
+    .await
+    .unwrap();
+    remove_tempdir(&root);
+}
+
+/// An instance removed by hand (Settings): its store and key go, and it is no longer listed. Needs no host.
+#[test]
+fn an_instance_removed_by_hand_leaves_nothing() {
+    let root = tempdir("phone-engine-remove");
+    let keys = Arc::new(Keys::default());
+    let engine = Engine::open(root.clone(), keys.clone(), true).unwrap();
+    // A sign-in that never finished still lists the instance.
+    let flow = engine.sign_in("http://127.0.0.1:9".into()).unwrap();
+    let instance = flow.instance_id();
+    flow.end();
+    assert_eq!(engine.instances().unwrap().len(), 1);
+    assert_eq!(
+        engine.remove("00".repeat(16)).unwrap_err().to_string(),
+        "E_NO_INSTANCE"
+    );
+    engine.remove(instance.clone()).unwrap();
+    assert!(engine.instances().unwrap().is_empty());
+    assert!(keys.0.lock().unwrap().is_empty());
+    assert!(
+        files(std::path::Path::new(&root))
+            .iter()
+            .all(|f| !f.to_string_lossy().contains("store.db"))
+    );
+    remove_tempdir(&root);
+}
+
 /// A new folder under the system's temporary one, named through a link to it: a phone's own folder runs through one
 /// (Android's `/data/user/0` is a link to `/data/data`), and the store must open there too.
 fn tempdir(tag: &str) -> String {

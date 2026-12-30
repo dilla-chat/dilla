@@ -66,7 +66,7 @@
 //! [`FOLLOW`] after its sign-in (the marker keeps `follow_until`), since another device lists its new entries only at its
 //! next upload. The writer opens each newer manifest the instance serves at its tick after the index says it moved (op
 //! 13 kind 3), so the restore reads the held list, with no request of its own, at every group change and after each
-//! [`RESTORE_RETRY`], and imports the chunks it has not tried yet, newest first. The marker keeps the chunks tried
+//! [`RESTORE_RETRY`], and imports the chunks it has not tried yet, newest first, except its own uploads. The marker keeps the chunks tried
 //! beside those still pending: a chunk that waits for a group, or failed for now, is pending and tried again, never
 //! tried. A restart tries the pending ones once. An older version's marker (empty, or the waiting chunks alone) owes the
 //! whole archive again, which the core imports without repeats, and follows nothing. The window over and nothing
@@ -148,6 +148,8 @@ pub trait ArchivePort: Send + Sync {
     async fn delete_chunk(&self, device: &[u8; 16], chunk_seq: u64) -> Result<(), ApiError>;
     /// `GET /v1/backups/index`, read to its end: every stored chunk with its writer and size.
     async fn index(&self) -> Result<Vec<IndexRow>, ApiError>;
+    /// This device: the writer of its own chunks, which a restore that follows the manifest never downloads.
+    fn device(&self) -> [u8; 16];
 }
 
 fn hex16(b: &[u8; 16]) -> String {
@@ -160,6 +162,10 @@ fn decode_err(e: value::DecodeError) -> ApiError {
 
 #[async_trait::async_trait]
 impl ArchivePort for Live {
+    fn device(&self) -> [u8; 16] {
+        self.device
+    }
+
     async fn manifest(&self) -> Result<Option<Versioned>, ApiError> {
         let reply = self
             .api
@@ -1268,7 +1274,12 @@ pub async fn run_restore(
         }
         if let Some((version, list)) = held_now.filter(|_| moved) {
             seen = Some(version);
-            let mut fresh: Vec<ChunkRef> = list.into_iter().filter(|ch| !owing.knows(ch)).collect();
+            // What this device uploaded itself is in its store already: never downloaded.
+            let own = port.device();
+            let mut fresh: Vec<ChunkRef> = list
+                .into_iter()
+                .filter(|ch| ch.0 != own && !owing.knows(ch))
+                .collect();
             // Newest first, as the whole restore.
             fresh.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
             let count = fresh.len();
@@ -1554,6 +1565,8 @@ mod tests {
     struct Fake {
         device: [u8; 16],
         s: std::sync::Mutex<Server>,
+        /// The device a restore takes itself for: another one than the chunks' writer, unless a test says so.
+        restorer: std::sync::Mutex<[u8; 16]>,
     }
 
     #[derive(Default)]
@@ -1566,6 +1579,8 @@ mod tests {
         fail_gets: BTreeSet<u64>,
         chunk_puts: u64,
         manifest_puts: u64,
+        /// Every chunk asked for, by writer and number.
+        gets: Vec<([u8; 16], u64)>,
     }
 
     impl Server {
@@ -1580,6 +1595,7 @@ mod tests {
             Arc::new(Self {
                 device,
                 s: std::sync::Mutex::default(),
+                restorer: std::sync::Mutex::new([0x99; 16]),
             })
         }
         fn s(&self) -> std::sync::MutexGuard<'_, Server> {
@@ -1589,6 +1605,9 @@ mod tests {
 
     #[async_trait::async_trait]
     impl ArchivePort for Fake {
+        fn device(&self) -> [u8; 16] {
+            *self.restorer.lock().unwrap()
+        }
         async fn manifest(&self) -> Result<Option<Versioned>, ApiError> {
             Ok(self.s().manifest.as_ref().map(|m| Versioned {
                 object: m.object.clone(),
@@ -1630,7 +1649,8 @@ mod tests {
             device: &[u8; 16],
             chunk_seq: u64,
         ) -> Result<Option<Vec<u8>>, ApiError> {
-            let s = self.s();
+            let mut s = self.s();
+            s.gets.push((*device, chunk_seq));
             if s.fail_gets.contains(&chunk_seq) {
                 return Err(ApiError::local(503, "E_UNAVAILABLE", ""));
             }
@@ -2048,6 +2068,8 @@ mod tests {
     /// What the client tells the restore, and what the restore tells the client.
     struct Sink {
         groups: std::sync::Mutex<BTreeSet<[u8; 16]>>,
+        /// How often the restore asked for the groups (once a round).
+        asked: std::sync::atomic::AtomicU64,
         state: std::sync::Mutex<RestoreState>,
         ended: watch::Sender<u64>,
         imports: Ongoing,
@@ -2056,6 +2078,7 @@ mod tests {
     #[async_trait::async_trait]
     impl RestoreSink for Sink {
         async fn groups(&self) -> BTreeSet<[u8; 16]> {
+            self.asked.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
             self.groups.lock().unwrap().clone()
         }
         async fn restored(&self) {}
@@ -2183,6 +2206,7 @@ mod tests {
             fake,
             sink: Arc::new(Sink {
                 groups: std::sync::Mutex::new(BTreeSet::from([GROUP])),
+                asked: std::sync::atomic::AtomicU64::new(0),
                 state: std::sync::Mutex::default(),
                 ended: watch::channel(0).0,
                 imports: Ongoing::default(),
@@ -2484,5 +2508,35 @@ mod tests {
         // Chunk 1, which the old marker did not name, came back; nothing is there twice.
         assert_eq!(r.messages(GROUP), [1]);
         assert_eq!(count(), before);
+    }
+
+    /// While following, a chunk this device uploaded itself is not downloaded: its entries are in the store already.
+    #[tokio::test]
+    async fn a_later_chunk_this_device_wrote_is_not_downloaded() {
+        use std::sync::atomic::Ordering;
+        let r = owed_with(&[(GROUP, 4)], NOW + FOLLOW);
+        r.without(3);
+        let (nudge, run) = r.run();
+        r.attempt_ended().await;
+        r.imported(GROUP, 1).await;
+        // The later chunk is the restoring device's own (in this rig the core is the only writer).
+        *r.fake.restorer.lock().unwrap() = r.fake.device;
+        r.list_later();
+        let asked = r.sink.asked.load(Ordering::Acquire);
+        nudge.send(()).unwrap();
+        // The round that saw the newer manifest is over once the next one asks for the groups.
+        let wait = async {
+            while r.sink.asked.load(Ordering::Acquire) < asked + 2 {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(20), wait)
+            .await
+            .expect("a round");
+        assert!(
+            !r.fake.s().gets.iter().any(|g| g.1 == 4),
+            "its own chunk was fetched"
+        );
+        run.abort();
     }
 }

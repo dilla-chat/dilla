@@ -24,6 +24,10 @@ notes at the end.
 **Added after the freeze (30 December, the new device's history, plan part 1):** `StatusView.restore: RestoreView` and the enum
 `RestorePhase` (`None`, `Restoring`, `Done`).
 
+**Added after the freeze (30 December, the ruling on M4):** `Engine.remove(instanceId)`. **Changed:** a removed device
+(`Revoked`, a deleted account included) is erased by the engine before `Revoked` is reported: its store and its key go, and the
+instance is no longer listed. `Engine.start` that finds the device removed (`E_REVOKED`) erases it the same way.
+
 ## Rules for every call
 
 - **Everything is synchronous and may block.** Call it from a thread or a coroutine of the app's own (Android `Dispatchers.IO`, a Swift
@@ -69,7 +73,8 @@ iPhone Keychain before the first unlock) answers `Unavailable` instead, or `Engi
 | `Engine.open(root: String, keys: KeyStore, allowLoopback: Boolean)` | the engine over the app's folder `root` (Android `noBackupFilesDir/dilla`, iPhone Application Support `dilla`, excluded from backup) |
 | `instances(): List<InstanceRow>` | the instances on this phone, in the order they were added |
 | `signIn(address: String): SignInFlow` | starts adding this phone to an account at `address` (adds the instance if it is new) |
-| `start(instanceId: String): PhoneClient` | starts the client of that instance; fails at once if another one runs (`E_RUNNING`) |
+| `start(instanceId: String): PhoneClient` | starts the client of that instance; fails at once if another one runs (`E_RUNNING`). A device the instance removed: `E_REVOKED`, and the instance is erased first (as below) |
+| `remove(instanceId: String)` | removes the instance by hand (Settings): its key is deleted from the KeyStore first, then its folder and its entry, as the desktop removes an instance. `E_RUNNING` while its client runs (`stop` it first), `E_NO_INSTANCE`, `E_KEYSTORE` (nothing was removed), `E_STORE` |
 
 `InstanceRow { id: String, address: String, host: String }`
 
@@ -100,7 +105,7 @@ view-model then starts the client (`Engine.start`): if its phase becomes `Ready`
 | Call | Answers |
 |---|---|
 | `nextChange(waitMs: Long): Long?` | a number when something changed since the last answer, `null` after `waitMs` without a change. `waitMs` is at most 60,000; more waits 60 s. **Throws `E_STOPPED` after `stop`**: the loop ends there. No other call waits for it while it waits. |
-| `status(): StatusView` | |
+| `status(): StatusView` | **A removed device** (phase `Revoked`; a deleted account is one too): before answering `Revoked` the engine stops the client and erases the instance (key, folder, entry), so a lost phone holds no decrypted history. After that `nextChange` throws `E_STOPPED`, every other call `E_STOPPED`, and `status()` keeps answering `Revoked`; with `failure` set (`E_KEYSTORE`, `E_STILL_OPEN`, `E_STORE`) when the erase did not finish: the next `start` (which comes to `Revoked` again) or `remove` erases it. `instances()` no longer lists it: the app opens at Start. `NoAccount` (a sign-in that did not finish) is not erased. |
 | `home(): HomeView` | |
 | `dms(utcOffsetMinutes: Int): DmsView` | each row's `last.day` is worked out for that offset, from now: read it again when the day turns |
 | `open(conversationId: String)` | opens a channel or a DM for reading: its timeline is kept and the "new messages" line is placed. Answers when the group is joined, or fails (`E_NOT_MEMBER`, `E_TIMEOUT`, …); the page's `state` says the failure too, until the next `open` (Try again). Opening another closes the last. |
@@ -277,3 +282,6 @@ what counts there.)
   by mistake. The words stay each phone's own.
 - 30 December, the new device's history (plan part 1): `StatusView.restore`. A device that restored keeps following the archive
   for 72 h after its sign-in (dilla-client), so the messages another device uploads later reach it; the phones only show the counts.
+- 30 December, the ruling on M4: a phone is lost more often than a desktop, so a removed device keeps nothing. The engine erases
+  the instance's store and key (`Instances::remove_erasing`, the desktop's removal) before it reports `Revoked`, and on a
+  `start` that is refused as revoked. `Engine.remove` does the same by hand. `NoAccount` stays as it was.
