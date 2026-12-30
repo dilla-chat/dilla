@@ -35,6 +35,12 @@ import ScreenModels
 
   @ObservationIgnored private let engine: any Engine
   @ObservationIgnored private let calls = Calls()
+  /// The wait for a passkey, on a queue of its own: the other calls, a cancel among them, are not held up by it.
+  @ObservationIgnored private let passkeyWait = Calls()
+  /// The instance's passkey page while a passkey is waited for: the app shows it in a sheet over Sign In.
+  public private(set) var passkeyPage: URL?
+  /// The person closed that sheet, which the page then says.
+  @ObservationIgnored private var passkeySheetClosed = false
   @ObservationIgnored private let deviceName: String
   @ObservationIgnored private let days: Days
   @ObservationIgnored private var flow: (any SignInFlow)?
@@ -255,17 +261,63 @@ import ScreenModels
           switch owed {
           case .code: code.state = CodeState(instance: Translate.shown(flow.address()), handle: name); place = .code
           case .nothing: toKey(flow)
-          case .passkey: signIn.state.passkey = .notPossibleHere
+          case .passkey: usePasskey(flow)
           }
         } catch {
           (signIn.state.busy, signIn.state.problem) = (false, Self.problem(error))
         }
       }
+    case .usePasskey:
+      guard let flow, !signIn.state.busy, passkeyPage == nil else { return }
+      usePasskey(flow)
+    case .cancelPasskey:
+      passkeySheetClosed = false
+      flow?.cancelPasskey()
     default: break
     }
   }
 
+  /// The sheet of the passkey page was closed by hand: the wait ends, and the page says the passkey was not used.
+  public func passkeyPageClosed() {
+    guard passkeyPage != nil else { return }
+    passkeySheetClosed = true
+    flow?.cancelPasskey()
+  }
+
+  /// A passkey on the instance's page, in a sheet; its answer closes the sheet and goes on as a code would.
+  private func usePasskey(_ flow: any SignInFlow) {
+    (signIn.state.problem, signIn.state.busy, passkeySheetClosed) = (nil, true, false)
+    Task {
+      do {
+        let page = try await calls.run { try flow.passkeyPage() }
+        guard let url = URL(string: page) else { throw EngineError("E_PASSKEY") }
+        (signIn.state.busy, signIn.state.passkey, passkeyPage) = (false, .waiting, url)
+        let owed = try await passkeyWait.run { try flow.passkeyResult() }
+        (passkeyPage, signIn.state.passkey) = (nil, .offered)
+        switch owed {
+        case .code: code.state = CodeState(instance: Translate.shown(flow.address()), handle: signIn.state.name); place = .code
+        case .nothing: toKey(flow)
+        case .passkey: signIn.state.problem = .connectionDropped
+        }
+      } catch {
+        (passkeyPage, signIn.state.passkey, signIn.state.busy) = (nil, .offered, false)
+        signIn.state.problem = Self.passkeyProblem(error, closed: passkeySheetClosed)
+      }
+    }
+  }
+
+  static func passkeyProblem(_ error: Error, closed: Bool) -> SignInProblem? {
+    switch (error as? EngineError)?.code {
+    case EngineError.passkeyCancelled: closed ? .passkeyClosed : nil
+    case EngineError.passkeyUnknown: .passkeyUnknown
+    case EngineError.passkeyOtherAccount: .passkeyOfAnotherAccount
+    default: problem(error)
+    }
+  }
+
   private func leaveFlow() {
+    flow?.cancelPasskey()
+    passkeyPage = nil
     if let flow { Task { try? await calls.run { flow.end() } } }
     flow = nil
     place = .start
@@ -350,6 +402,8 @@ import ScreenModels
 
   private func added(_ flow: any SignInFlow) async {
     let engine = engine
+    // The sign-in holds its instance until it ends: no start before that (E_RUNNING).
+    _ = try? await calls.run { flow.end() }
     if client == nil {
       let rows = (try? await calls.run { try engine.instances() }) ?? []
       if let row = rows.first(where: { $0.id == flow.instanceId() }) { _ = await run(row) }

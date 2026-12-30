@@ -52,6 +52,69 @@ import Testing
     try await until("Home with the server") { session.place == .home && session.home.state.server != nil }
   }
 
+  func toSignIn(_ session: Session) async throws {
+    await session.open()
+    session.start.send(.editAddress(StandIn.address))
+    session.start.send(.connect)
+    try await until("the sign-in") { session.place == .signIn }
+  }
+
+  /// A passkey alone: the instance's page opens in a sheet; its passkey goes on to the recovery key, and the sheet closes.
+  @Test func aPasskeyOnTheInstancesPageSignsIn() async throws {
+    let engine = StandIn(keys: KeysInMemory())
+    let session = session(engine)
+    try await toSignIn(session)
+    session.signIn.send(.usePasskey)
+    try await until("the page") { session.passkeyPage != nil }
+    #expect(session.passkeyPage?.absoluteString.hasPrefix(StandIn.whole + "/desktop-auth/") == true)
+    #expect(session.signIn.state.passkey == .waiting)
+    engine.answerPasskey(.nothing)
+    try await until("the recovery key") { session.place == .addDevice }
+    #expect(session.passkeyPage == nil, "the sheet closes")
+    #expect(session.signIn.state.passkey == .offered)
+  }
+
+  /// A password login that owes a passkey opens the page at once; a passkey that did not verify the person still owes the code.
+  @Test func aLoginThatOwesAPasskeyOpensThePage() async throws {
+    let engine = StandIn(keys: KeysInMemory())
+    engine.owesPasskey = true
+    let session = session(engine)
+    try await toSignIn(session)
+    session.signIn.send(.editName("ada"))
+    session.signIn.send(.editPassword(Secret("correct-horse-battery")))
+    session.signIn.send(.signIn)
+    try await until("the page") { session.passkeyPage != nil }
+    engine.answerPasskey(.code)
+    try await until("the code") { session.place == .code }
+    #expect(session.passkeyPage == nil)
+  }
+
+  /// The sheet closed by hand says the passkey was not used; Cancel goes back without a word; an unknown passkey is said.
+  @Test func aPasskeyNotGivenIsSaidAsTheDesignHasIt() async throws {
+    let engine = StandIn(keys: KeysInMemory())
+    let session = session(engine)
+    try await toSignIn(session)
+    session.signIn.send(.usePasskey)
+    try await until("the page") { session.passkeyPage != nil }
+    session.passkeyPageClosed()
+    try await until("closed") { session.signIn.state.problem == .passkeyClosed }
+    #expect(session.passkeyPage == nil && session.signIn.state.passkey == .offered && !session.signIn.state.busy)
+
+    session.signIn.send(.usePasskey)
+    try await until("the page again") { session.passkeyPage != nil }
+    #expect(session.signIn.state.problem == nil)
+    session.signIn.send(.cancelPasskey)
+    try await until("back") { session.passkeyPage == nil }
+    try await until("offered") { session.signIn.state.passkey == .offered }
+    #expect(session.signIn.state.problem == nil)
+
+    session.signIn.send(.usePasskey)
+    try await until("the page a third time") { session.passkeyPage != nil }
+    engine.answerPasskey(nil, refused: EngineError(EngineError.passkeyUnknown))
+    try await until("unknown") { session.signIn.state.problem == .passkeyUnknown }
+    #expect(session.place == .signIn)
+  }
+
   @Test func aPhoneIsAddedSendsAndReceivesAndStaysSignedIn() async throws {
     let keys = KeysInMemory(), engine = StandIn(keys: keys)
     let session = try await signedIn(keys, engine: engine)
