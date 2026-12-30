@@ -9,6 +9,18 @@ comes with a note at its end, and both phones are told.
 `E_STOPPED` after `stop` and waits at most 60 s; `SignInFlow.close()` is `end()`. Each is described below in its place, and in the
 notes at the end.
 
+**Added after the freeze (30 December, the rules from the data, the review's I1 and I3).** Both phones only translate these:
+- **Added:** `MessageView.spans: List<TextSpan>` and the enum `TextSpan` (`Plain(text)`, `Spoiler(text)`): draw these, not `text`.
+- **Added:** `ConversationView.state: ConversationState` (`Ready`, `Joining`, `NotAMember(rejoin)`, `Unsupported`,
+  `Failed(reason, code, canRetry)`) and the enum `FailReason` (`FeedRefused`, `FeedInvalid`, `Open`).
+- **Added:** `ConversationView.earlier: Earlier` (`Idle`, `Loading`, `Failed`, `NoMore`).
+- **Added:** `ConversationView.joinedLater: Boolean`.
+- **Added:** `LastLine.day: DayHint` (`Today`, `Yesterday`, `ThisWeek`, `Older`).
+- **Removed:** `ConversationView.group` and the enum `GroupState` (now `state`), `ConversationView.hasEarlier` (now `earlier`).
+- **Changed:** `dms()` is `dms(utcOffsetMinutes: Int)`. `conversation(...)` answers a page, never `null`, from `open` on, also when
+  the open failed or the timeline cannot be shown. `nextChange` also answers when `open` or `loadEarlier` begins or ends.
+- **Written down:** when a phone calls `markRead` ("Read marking", below).
+
 ## Rules for every call
 
 - **Everything is synchronous and may block.** Call it from a thread or a coroutine of the app's own (Android `Dispatchers.IO`, a Swift
@@ -87,11 +99,11 @@ view-model then starts the client (`Engine.start`): if its phase becomes `Ready`
 | `nextChange(waitMs: Long): Long?` | a number when something changed since the last answer, `null` after `waitMs` without a change. `waitMs` is at most 60,000; more waits 60 s. **Throws `E_STOPPED` after `stop`**: the loop ends there. No other call waits for it while it waits. |
 | `status(): StatusView` | |
 | `home(): HomeView` | |
-| `dms(): DmsView` | |
-| `open(conversationId: String)` | opens a channel or a DM for reading: its timeline is kept and the "new messages" line is placed. Answers when the group is joined, or fails (`E_NOT_MEMBER`, `E_TIMEOUT`, …). Opening another closes the last. |
+| `dms(utcOffsetMinutes: Int): DmsView` | each row's `last.day` is worked out for that offset, from now: read it again when the day turns |
+| `open(conversationId: String)` | opens a channel or a DM for reading: its timeline is kept and the "new messages" line is placed. Answers when the group is joined, or fails (`E_NOT_MEMBER`, `E_TIMEOUT`, …); the page's `state` says the failure too, until the next `open` (Try again). Opening another closes the last. |
 | `close(conversationId: String)` | the page is left |
-| `conversation(conversationId: String, utcOffsetMinutes: Int): ConversationView?` | `null` while the engine has no page of it |
-| `loadEarlier(conversationId: String)` | 100 older messages, or fails; `hasEarlier` says whether there are more on this phone |
+| `conversation(conversationId: String, utcOffsetMinutes: Int): ConversationView?` | `null` only for one never opened whose timeline the engine does not hold; from `open` on a page, its `state` saying how it stands |
+| `loadEarlier(conversationId: String)` | 100 older messages, or fails; meanwhile the page's `earlier` is `Loading`, after it `Idle`, `NoMore` or `Failed` |
 | `markRead(conversationId: String)` | |
 | `send(conversationId: String, text: String, replyTo: String?): String` | the new message's id, once it is in the outbox: from then on its row has that `id`, and sending, sent and failed are the row's `state`. While the send waits for the group (a first message in a channel opens it), a row of its own stands at the end, `state = Sending`, `id = null`; it gives way to the outbox's row. A refusal before the outbox (`E_TOO_LONG`, `E_SLOWMODE`, `E_NOT_MEMBER`, …) is an error, and `takeBack` gives the text again. |
 | `takeBack(conversationId: String): String?` | the text of a message the engine gave back, once |
@@ -132,7 +144,10 @@ DmRowView {
   last: LastLine?                          // the newest message, as one line
   badge: Badge
 }
-LastLine { authorIsMe: Boolean, author: String, text: String, atMs: Long, kind: LineKind }   // Text, Picture, File, Other, Deleted, CannotRead, Blocked
+LastLine { authorIsMe: Boolean, author: String, text: String, atMs: Long, kind: LineKind, day: DayHint }   // Text, Picture, File, Other, Deleted, CannotRead, Blocked
+  // day: atMs's calendar day against today's, in the offset dms() was given (the desktop's days_between):
+  //   Today (or later, a clock ahead) "10:42", Yesterday "Yesterday", ThisWeek (2 to 6 days) the weekday "Mon", Older the date.
+  //   The words and formats are the phone's own; which one is the engine's.
   // text: spoilers hidden, each "||…||" written as the word "spoiler" (the desktop's emoji.spoiler), as every preview of the desktop's.
   // Blocked: the newest message is from somebody this person blocked; text is empty, the line says "Blocked message" (block.collapsed's first part).
 PersonView { id, name, handle, isBot: Boolean }
@@ -141,11 +156,30 @@ ConversationView {
   id, isDm: Boolean, title: String
   serverId: String?, serverName: String?
   people: List<PersonView>          // a DM's people without this person; empty for a channel
-  group: GroupState                 // Ready, Joining, NotMember, Unsupported, Failed
-  hasEarlier: Boolean               // there are older messages on this phone or the server
+  state: ConversationState          // below: what the page shows besides its rows
+  earlier: Earlier                  // Idle: "Load earlier" (shell.log.earlier); Loading: "Getting earlier messages…" (history.loading);
+                                    //   Failed: the last loadEarlier failed, Try again; NoMore: the beginning
+  joinedLater: Boolean              // an empty page says "nothing here yet. Messages sent before this device joined are not shown."
+                                    //   (shell.log.empty); without it "nothing here yet." (shell.log.emptyMade). The desktop's rule:
+                                    //   a channel this client did not make; a DM never (the desktop has no note there).
   rows: List<RowView>               // oldest first
   newFromKey: String?               // the "new messages" line stands before this row, as it stood when the page opened
 }
+ConversationState =                 // one mapping for both phones; the first that holds, in this order:
+  | Failed(reason: FailReason, code: String, canRetry: Boolean)
+                                    //   never empty, never loading. FeedRefused: "The server did not let this device check …"
+                                    //   (shell.log.feedRefused); FeedInvalid: "This device could not read the server’s list …"
+                                    //   (shell.log.feedInvalid); both without rows (the desktop shows none while a removal may be
+                                    //   missing) and canRetry false (the words send the person to the admin). Open: the last
+                                    //   open failed with code; canRetry unless E_UNKNOWN_CHANNEL, E_FORBIDDEN, E_NOT_FOUND, E_BAD_ID.
+                                    //   Try again is open() once more.
+  | NotAMember(rejoin: Boolean)     //   the field closed, "waits to be let in" (an open that failed E_NOT_MEMBER, or the group's
+                                    //   NotMember). rejoin: the device was in and waits to be let back (the desktop's
+                                    //   conversation.waitingRejoin.title/.body/.field); the rows stand.
+  | Joining                         //   loading (slow after the phones' own time). The group is joining or resyncing, or the
+                                    //   timeline is not read yet; rows the store holds may stand, and a send waits for the group.
+  | Unsupported                     //   a channel this app cannot read: the update.
+  | Ready                           //   the rows and the field.
 RowView =
   | Day(key: String, dayStartMs: Long)          // a day begins, in the phone's offset
   | Message(MessageView)
@@ -160,7 +194,13 @@ MessageView {
   own: Boolean                      // this person, on any device
   fromThisPhone: Boolean            // written on this phone and still on its way or failed
   atMs: Long
-  text: String
+  text: String                      // as written, spoilers included: for copying, and for the "show" of a blocked one's row
+  spans: List<TextSpan>             // text cut at its spoilers: draw these. Plain(text) | Spoiler(text), the spoiler's words without
+                                    //   its "||", drawn hidden until pressed. The desktop's rule (dilla-core's spoiler_spans, as
+                                    //   the desktop's previews and its markdown): "||" to "||" on one line, not empty, a "|" after
+                                    //   "\" no mark. Each text is as written (a "\" stays). With a code span or a link in the
+                                    //   message, every "||" is tried as an opener: a phone may then hide a little more than the
+                                    //   desktop draws, never less. Empty text, no spans.
   state: MessageState               // Sent, Sending, Failed, CannotRead, Deleted
   failure: String?                  // the code, for Failed
   edited: Boolean
@@ -174,13 +214,21 @@ MessageView {
   removalUnchecked: Boolean         // with state Deleted: "message removed. This device could not check who removed it." (shell.message.deletedUnverified)
   blocked: Boolean                  // somebody this person blocked wrote it: one line "Blocked message — show" (block.collapsed); a press shows
                                     //   the text, until the page closes. The desktop's rule: stored, Sent, not one's own, its author blocked.
-  // text is the message as written, spoilers included: the screen draws them.
 }
 ReplyView { id: String, state: ReplyState, author: PersonView?, excerpt: String, blocked: Boolean }   // ReplyState: There, Deleted, Missing
   // excerpt: cut short by the sender's app, so everything from its first "||" is the word "spoiler".
   // blocked: Boolean, the quoted message is by somebody this person blocked: excerpt is empty, the quote reads "Blocked message".
 ReactionView { emoji: String, count: Int, mine: Boolean }
 ```
+
+### Read marking
+
+One rule for both phones: **`markRead` is called when the newest message has been shown**, i.e. the list stands at its newest
+row while the app is in the foreground (on opening at the newest, and each time a new one arrives there). Not when the page
+opens at the line of new messages, not before the person has seen what is new. The engine's `markRead` marks everything the
+conversation holds (`Client::mark_read`); the badges follow. (The desktop marks the conversation its focused window shows
+(`Client::focus`): a window shows the newest rows on opening. A phone opens at the "new messages" line, so the newest is
+what counts there.)
 
 ## The engine's own codes
 
@@ -214,3 +262,7 @@ ReactionView { emoji: String, count: Int, mine: Boolean }
   desktop gets the same rule in alpha.53).
 - 30 December, the screens: **nothing marked blocked shows its author's name**: a blocked message's row ("Blocked message — show", as
   the desktop), a blocked quote, and a blocked last line in the DM list. The name stays in the records for the "show" press.
+- 30 December, the rules from the data (the review's I1 and I3): the additions, removals and changes named at the top. Every rule a
+  phone took from the data is now the engine's, tested once (`src/views/tests.rs`): spoilers, the page's state, the older
+  messages' state, "joined later", a DM row's day. `group`/`GroupState` and `hasEarlier` are gone, so no phone keeps the old rule
+  by mistake. The words stay each phone's own.

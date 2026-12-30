@@ -20,6 +20,8 @@ const DM_ADA: ChannelId = ChannelId([20; 16]);
 const DM_BO: ChannelId = ChannelId([21; 16]);
 /// 2026-12-30 12:00:00 UTC, in seconds.
 const NOON: u64 = 1_798_632_000;
+/// Then, in milliseconds.
+const NOW_MS: i64 = 1_798_632_000_000;
 
 fn member(user: UserId, username: &str, display: &str) -> Member {
     Member {
@@ -210,7 +212,7 @@ fn days_lines_and_groups_follow_the_rules() {
         reply,
         item(6, ADA, NOON + 600 + 8 * 60, "much later"),
     ]);
-    let view = conversation(&s, GENERAL, 0).unwrap();
+    let view = conversation(&s, GENERAL, 0, None).unwrap();
     let days: Vec<_> = view
         .rows
         .iter()
@@ -240,7 +242,7 @@ fn days_lines_and_groups_follow_the_rules() {
     );
     assert_eq!(view.title, "general");
     assert_eq!(view.server_name.as_deref(), Some("Rota"));
-    assert!(view.has_earlier);
+    assert_eq!(view.earlier, Earlier::Idle);
 }
 
 #[test]
@@ -250,8 +252,8 @@ fn a_day_is_the_phones_own() {
         item(1, ADA, NOON + 11 * 3600 + 1800, "late"),
         item(2, ADA, NOON + 12 * 3600 + 60, "later"),
     ]);
-    let utc = conversation(&s, GENERAL, 0).unwrap();
-    let east = conversation(&s, GENERAL, 60).unwrap();
+    let utc = conversation(&s, GENERAL, 0, None).unwrap();
+    let east = conversation(&s, GENERAL, 60, None).unwrap();
     let days = |v: &ConversationView| {
         v.rows
             .iter()
@@ -272,7 +274,10 @@ fn the_line_of_new_messages_stands_before_the_first_of_others_after_the_marker()
         item(2, ME, NOON + 10, "mine"),
         item(3, ADA, NOON + 20, "new"),
     ]);
-    assert_eq!(conversation(&s, GENERAL, 0).unwrap().new_from_key, None);
+    assert_eq!(
+        conversation(&s, GENERAL, 0, None).unwrap().new_from_key,
+        None
+    );
     s.dividers.insert(
         DividerKey {
             channel: GENERAL,
@@ -280,7 +285,7 @@ fn the_line_of_new_messages_stands_before_the_first_of_others_after_the_marker()
         },
         1,
     );
-    let view = conversation(&s, GENERAL, 0).unwrap();
+    let view = conversation(&s, GENERAL, 0, None).unwrap();
     assert_eq!(view.new_from_key.as_deref(), Some("m3"));
     // The line begins a group, even after the same author.
     assert!(messages(&view)[2].starts_group);
@@ -302,7 +307,7 @@ fn a_row_says_what_became_of_it() {
         name: "a.png".into(),
     }];
     let s = world(vec![failed, gone, picture]);
-    let view = conversation(&s, GENERAL, 0).unwrap();
+    let view = conversation(&s, GENERAL, 0, None).unwrap();
     let rows = messages(&view);
     assert_eq!(
         (
@@ -322,7 +327,7 @@ fn a_row_says_what_became_of_it() {
 
 #[test]
 fn no_page_before_the_engine_has_one() {
-    assert_eq!(conversation(&world(Vec::new()), DM_ADA, 0), None);
+    assert_eq!(conversation(&world(Vec::new()), DM_ADA, 0, None), None);
 }
 
 #[test]
@@ -362,21 +367,21 @@ fn dms_are_newest_first_without_blocked_people() {
             has_earlier: false,
         },
     );
-    let view = dms(&s);
+    let view = dms(&s, 0, NOW_MS);
     let order: Vec<_> = view.rows.iter().map(|r| r.title.as_str()).collect();
     assert_eq!(order, ["bo", "Ada"]);
     assert!(view.rows[0].last.as_ref().unwrap().author_is_me);
     assert_eq!(view.rows[1].last.as_ref().unwrap().kind, LineKind::Text);
     s.blocked.insert(BO);
     assert_eq!(
-        dms(&s)
+        dms(&s, 0, NOW_MS)
             .rows
             .iter()
             .map(|r| r.title.as_str())
             .collect::<Vec<_>>(),
         ["Ada"]
     );
-    assert!(!dms(&AppState::default()).loaded);
+    assert!(!dms(&AppState::default(), 0, NOW_MS).loaded);
 }
 
 #[test]
@@ -418,6 +423,7 @@ fn a_row_says_where_it_came_from() {
         &world(vec![shared, archived, gap, unchecked, removed, checked]),
         GENERAL,
         0,
+        None,
     )
     .unwrap();
     let rows = messages(&view);
@@ -465,7 +471,7 @@ fn a_blocked_persons_words_are_folded_and_out_of_the_list() {
     gone.state = TimelineItemState::Deleted;
     s.timelines.get_mut(&GENERAL).unwrap().items.push(gone);
     s.blocked.insert(BO);
-    let view = conversation(&s, GENERAL, 0).unwrap();
+    let view = conversation(&s, GENERAL, 0, None).unwrap();
     let folded: Vec<_> = messages(&view)
         .iter()
         .map(|m| (m.seq.unwrap(), m.blocked))
@@ -489,7 +495,7 @@ fn a_blocked_persons_words_are_folded_and_out_of_the_list() {
             has_earlier: false,
         },
     );
-    let last = dms(&s).rows[0].last.clone().unwrap();
+    let last = dms(&s, 0, NOW_MS).rows[0].last.clone().unwrap();
     assert_eq!((last.kind, last.text.as_str()), (LineKind::Blocked, ""));
 }
 
@@ -507,7 +513,7 @@ fn spoilers_are_hidden_where_a_message_is_told_in_short() {
         item(1, BO, NOON, "the end is ||the butler|| really"),
         answer,
     ]);
-    let view = conversation(&s, GENERAL, 0).unwrap();
+    let view = conversation(&s, GENERAL, 0, None).unwrap();
     let rows = messages(&view);
     // The message itself is as written: the screen draws its spoilers.
     assert_eq!(rows[0].text, "the end is ||the butler|| really");
@@ -532,7 +538,7 @@ fn spoilers_are_hidden_where_a_message_is_told_in_short() {
         },
     );
     assert_eq!(
-        dms(&s).rows[0].last.as_ref().unwrap().text,
+        dms(&s, 0, NOW_MS).rows[0].last.as_ref().unwrap().text,
         "it was spoiler all along"
     );
 }
@@ -549,7 +555,7 @@ fn a_quote_of_a_blocked_person_says_only_that() {
     });
     let mut s = world(vec![item(1, BO, NOON, "loud words"), answer]);
     let quote = |s: &AppState| {
-        messages(&conversation(s, GENERAL, 0).unwrap())[1]
+        messages(&conversation(s, GENERAL, 0, None).unwrap())[1]
             .reply
             .clone()
             .unwrap()
@@ -562,7 +568,7 @@ fn a_quote_of_a_blocked_person_says_only_that() {
     let blocked = quote(&s);
     assert_eq!((blocked.excerpt.as_str(), blocked.blocked), ("", true));
     // Ada's own words stay: only the quote is hidden.
-    let view = conversation(&s, GENERAL, 0).unwrap();
+    let view = conversation(&s, GENERAL, 0, None).unwrap();
     assert_eq!(
         (messages(&view)[1].text.as_str(), messages(&view)[1].blocked),
         ("I agree with bo", false)
@@ -576,13 +582,13 @@ fn a_pages_group_is_the_one_the_desktop_reads() {
     let mut s = world(vec![item(1, BO, NOON, "hi")]);
     s.timelines.get_mut(&GENERAL).unwrap().group = ChannelGroupState::Joining;
     assert_eq!(
-        conversation(&s, GENERAL, 0).unwrap().group,
-        GroupState::Ready
+        conversation(&s, GENERAL, 0, None).unwrap().state,
+        ConversationState::Ready
     );
     s.channels[0].group = ChannelGroupState::NotMember;
     assert_eq!(
-        conversation(&s, GENERAL, 0).unwrap().group,
-        GroupState::NotMember
+        conversation(&s, GENERAL, 0, None).unwrap().state,
+        ConversationState::NotAMember { rejoin: false }
     );
     s.dms.list = Some(vec![DmSummary {
         id: DM_BO,
@@ -600,5 +606,259 @@ fn a_pages_group_is_the_one_the_desktop_reads() {
             has_earlier: false,
         },
     );
-    assert_eq!(conversation(&s, DM_BO, 0).unwrap().group, GroupState::Ready);
+    assert_eq!(
+        conversation(&s, DM_BO, 0, None).unwrap().state,
+        ConversationState::Ready
+    );
+}
+
+// ---- Rules from the data, once for both phones (the review's I1 and I3)
+
+fn plain(text: &str) -> TextSpan {
+    TextSpan::Plain { text: text.into() }
+}
+
+fn spoiler(text: &str) -> TextSpan {
+    TextSpan::Spoiler { text: text.into() }
+}
+
+#[test]
+fn a_messages_spoilers_are_cut_by_the_desktops_rule() {
+    assert_eq!(
+        spans("the end is ||the butler|| really"),
+        [
+            plain("the end is "),
+            spoiler("the butler"),
+            plain(" really")
+        ]
+    );
+    assert_eq!(spans("||all||"), [spoiler("all")]);
+    assert_eq!(
+        spans("a ||b|| c ||d||"),
+        [plain("a "), spoiler("b"), plain(" c "), spoiler("d")]
+    );
+    // Not empty, not across a line, and an escaped pipe is no mark.
+    assert_eq!(spans("||||"), [plain("||||")]);
+    assert_eq!(spans("||one\ntwo||"), [plain("||one\ntwo||")]);
+    assert_eq!(spans("\\||no|| mark"), [plain("\\||no|| mark")]);
+    assert_eq!(spans("an ||open one"), [plain("an ||open one")]);
+    assert_eq!(spans(""), Vec::<TextSpan>::new());
+    // The row carries them, and the text as written.
+    let s = world(vec![item(1, ADA, NOON, "it was ||him||")]);
+    let view = conversation(&s, GENERAL, 0, None).unwrap();
+    let row = messages(&view)[0];
+    assert_eq!(row.text, "it was ||him||");
+    assert_eq!(row.spans, [plain("it was "), spoiler("him")]);
+}
+
+#[test]
+fn a_page_that_is_not_ready_says_which_way() {
+    use dilla_client::state::messages::TimelineUnavailable;
+    let mut s = world(vec![item(1, ADA, NOON, "hi")]);
+    let state =
+        |s: &AppState, page: Option<&Page>| conversation(s, GENERAL, 0, page).unwrap().state;
+    assert_eq!(state(&s, None), ConversationState::Ready);
+    for (group, want) in [
+        (ChannelGroupState::None, ConversationState::Joining),
+        (ChannelGroupState::Joining, ConversationState::Joining),
+        (ChannelGroupState::Resync, ConversationState::Joining),
+        (
+            ChannelGroupState::NotMember,
+            ConversationState::NotAMember { rejoin: false },
+        ),
+        (
+            ChannelGroupState::Unsupported,
+            ConversationState::Unsupported,
+        ),
+    ] {
+        s.channels[0].group = group;
+        assert_eq!(state(&s, None), want, "{group:?}");
+    }
+    s.channels[0].group = ChannelGroupState::Active;
+    // Waiting to be let back in: the desktop's own note, and the rows stand.
+    s.messages.waiting.insert(GENERAL);
+    assert_eq!(
+        state(&s, None),
+        ConversationState::NotAMember { rejoin: true }
+    );
+    s.messages.waiting.clear();
+    // An open that failed: a failure, with Try again where it may help.
+    let failed = |code: &str| Page {
+        open_failure: Some(code.into()),
+        ..Page::default()
+    };
+    assert_eq!(
+        state(&s, Some(&failed("E_TIMEOUT"))),
+        ConversationState::Failed {
+            reason: FailReason::Open,
+            code: "E_TIMEOUT".into(),
+            can_retry: true
+        }
+    );
+    assert_eq!(
+        state(&s, Some(&failed("E_UNKNOWN_CHANNEL"))),
+        ConversationState::Failed {
+            reason: FailReason::Open,
+            code: "E_UNKNOWN_CHANNEL".into(),
+            can_retry: false
+        }
+    );
+    assert_eq!(
+        state(&s, Some(&failed("E_NOT_MEMBER"))),
+        ConversationState::NotAMember { rejoin: false }
+    );
+    // A timeline that cannot be shown: the store's rows are not, as on the desktop, and it is no loading.
+    s.messages.unavailable.insert(
+        GENERAL,
+        TimelineUnavailable::FeedInvalid {
+            code: "E_REMOVAL_FEED".into(),
+        },
+    );
+    let view = conversation(&s, GENERAL, 0, None).unwrap();
+    assert_eq!(
+        view.state,
+        ConversationState::Failed {
+            reason: FailReason::FeedInvalid,
+            code: "E_REMOVAL_FEED".into(),
+            can_retry: false
+        }
+    );
+    assert!(view.rows.is_empty());
+    s.timelines.remove(&GENERAL);
+    s.messages.unavailable.insert(
+        GENERAL,
+        TimelineUnavailable::FeedRefused {
+            status: 403,
+            code: "E_FORBIDDEN".into(),
+        },
+    );
+    assert!(matches!(
+        conversation(&s, GENERAL, 0, None).map(|v| v.state),
+        Some(ConversationState::Failed {
+            reason: FailReason::FeedRefused,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn an_opened_page_without_a_timeline_is_loading_or_failed_never_absent() {
+    let mut s = world(Vec::new());
+    s.timelines.remove(&GENERAL);
+    assert_eq!(conversation(&s, GENERAL, 0, None), None);
+    let opening = Page::default();
+    let view = conversation(&s, GENERAL, 0, Some(&opening)).unwrap();
+    assert_eq!(
+        (view.state.clone(), view.rows.len()),
+        (ConversationState::Joining, 0)
+    );
+    assert_eq!(view.title, "general");
+    let failed = Page {
+        open_failure: Some("E_NETWORK".into()),
+        ..Page::default()
+    };
+    assert!(matches!(
+        conversation(&s, GENERAL, 0, Some(&failed)).unwrap().state,
+        ConversationState::Failed {
+            can_retry: true,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn older_messages_have_a_state_of_their_own() {
+    let mut s = world(vec![item(1, ADA, NOON, "hi")]);
+    let earlier =
+        |s: &AppState, page: &Page| conversation(s, GENERAL, 0, Some(page)).unwrap().earlier;
+    assert_eq!(earlier(&s, &Page::default()), Earlier::Idle);
+    let loading = Page {
+        loading_earlier: true,
+        ..Page::default()
+    };
+    assert_eq!(earlier(&s, &loading), Earlier::Loading);
+    let failed = Page {
+        earlier_failed: true,
+        ..Page::default()
+    };
+    assert_eq!(earlier(&s, &failed), Earlier::Failed);
+    s.timelines.get_mut(&GENERAL).unwrap().has_earlier = false;
+    assert_eq!(earlier(&s, &Page::default()), Earlier::NoMore);
+    // A load that runs is said even at the beginning (its answer may still bring more).
+    assert_eq!(earlier(&s, &loading), Earlier::Loading);
+}
+
+#[test]
+fn joined_later_is_the_desktops_empty_note() {
+    let mut s = world(Vec::new());
+    assert!(conversation(&s, GENERAL, 0, None).unwrap().joined_later);
+    // A channel this client made: nothing can have been written before.
+    s.made_channels.insert(GENERAL);
+    assert!(!conversation(&s, GENERAL, 0, None).unwrap().joined_later);
+    // A DM has no such note on the desktop.
+    s.dms.list = Some(vec![DmSummary {
+        id: DM_BO,
+        kind: 0,
+        members: vec![ME, BO],
+        name: "bo".into(),
+        group: ChannelGroupState::Active,
+    }]);
+    s.timelines.insert(
+        DM_BO,
+        Timeline {
+            channel_id: DM_BO,
+            group: ChannelGroupState::Active,
+            items: Vec::new(),
+            has_earlier: false,
+        },
+    );
+    assert!(!conversation(&s, DM_BO, 0, None).unwrap().joined_later);
+}
+
+#[test]
+fn a_dm_rows_day_is_worked_out_in_the_phones_offset() {
+    const H: u64 = 3600;
+    let mut s = world(Vec::new());
+    s.dms.list = Some(vec![DmSummary {
+        id: DM_BO,
+        kind: 0,
+        members: vec![ME, BO],
+        name: "bo".into(),
+        group: ChannelGroupState::Active,
+    }]);
+    let day = |s: &mut AppState, ts: u64, offset: i32, now: i64| {
+        s.timelines.insert(
+            DM_BO,
+            Timeline {
+                channel_id: DM_BO,
+                group: ChannelGroupState::Active,
+                items: vec![item(1, BO, ts, "yo")],
+                has_earlier: false,
+            },
+        );
+        let last = dms(s, offset, now).rows[0].last.clone().unwrap();
+        assert_eq!(last.at_ms, i64::try_from(ts).unwrap() * 1000);
+        last.day
+    };
+    // Now is 12:00 UTC on 30 December 2026.
+    assert_eq!(day(&mut s, NOON - H, 0, NOW_MS), DayHint::Today);
+    assert_eq!(day(&mut s, NOON - 12 * H, 0, NOW_MS), DayHint::Today);
+    assert_eq!(
+        day(&mut s, NOON - 12 * H - 1, 0, NOW_MS),
+        DayHint::Yesterday
+    );
+    assert_eq!(day(&mut s, NOON - 2 * 24 * H, 0, NOW_MS), DayHint::ThisWeek);
+    assert_eq!(day(&mut s, NOON - 6 * 24 * H, 0, NOW_MS), DayHint::ThisWeek);
+    assert_eq!(day(&mut s, NOON - 7 * 24 * H, 0, NOW_MS), DayHint::Older);
+    // A clock ahead of the message's is still today.
+    assert_eq!(day(&mut s, NOON + H, 0, NOW_MS), DayHint::Today);
+    // 23:30 UTC yesterday is today an hour east, and 00:30 UTC today is yesterday an hour west.
+    assert_eq!(
+        day(&mut s, NOON - 12 * H - 1800, 60, NOW_MS),
+        DayHint::Today
+    );
+    assert_eq!(
+        day(&mut s, NOON - 11 * H - 1800, -60, NOW_MS),
+        DayHint::Yesterday
+    );
 }

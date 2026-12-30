@@ -2,8 +2,8 @@
 //! no network and no store. Both phones read the same records, so the rules here are written and tested once.
 
 use dilla_client::state::{
-    AppState, Channel, ChannelGroupState, ChannelId, DividerKey, Member, Provenance, TimelineItem,
-    TimelineItemState, UserId,
+    AppState, Channel, ChannelGroupState, ChannelId, DividerKey, Member, Provenance, Timeline,
+    TimelineItem, TimelineItemState, UserId,
 };
 
 /// A day in milliseconds.
@@ -125,6 +125,21 @@ pub struct LastLine {
     pub text: String,
     pub at_ms: i64,
     pub kind: LineKind,
+    /// Which day `at_ms` is from today, in the phone's offset: the row reads "10:42", "Yesterday", "Mon" or a date.
+    pub day: DayHint,
+}
+
+/// How far back a time's day lies, by calendar day in the phone's offset (the desktop's `days_between`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum DayHint {
+    /// Today, or later (a clock ahead): the time, "10:42".
+    Today,
+    /// "Yesterday".
+    Yesterday,
+    /// Two to six days ago: the weekday, "Mon".
+    ThisWeek,
+    /// A week ago or more: the date.
+    Older,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -143,13 +158,70 @@ pub struct DmsView {
     pub rows: Vec<DmRowView>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
-pub enum GroupState {
+/// What a conversation's page shows besides its rows: one mapping for both phones (the review's I3). Never loading for good,
+/// never "nothing here yet" for one that could not be read.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum ConversationState {
+    /// Its group is held and its timeline read: the rows, and the field open.
     Ready,
+    /// Its group or its timeline is not there yet: loading (slow after the phones' own time). Rows the store holds may stand.
     Joining,
-    NotMember,
+    /// This device is not in its group: the field is closed, "waits to be let in". With `rejoin`, it was in and waits to be
+    /// let back (the desktop's `conversation.waitingRejoin.*`); its rows stand.
+    NotAMember { rejoin: bool },
+    /// Not a conversation this app can read (a voice channel, a mode it does not know): the update.
     Unsupported,
+    /// It cannot be shown: never empty, never loading. `can_retry`: a Try again (`open` once more) may help.
+    Failed {
+        reason: FailReason,
+        code: String,
+        can_retry: bool,
+    },
+}
+
+/// Why a page failed, for its words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum FailReason {
+    /// The instance refused the list of removed messages: the desktop's `shell.log.feedRefused`. No rows are shown.
+    FeedRefused,
+    /// That list does not hold together: the desktop's `shell.log.feedInvalid`. No rows are shown.
+    FeedInvalid,
+    /// The last `open` failed with `code`.
+    Open,
+}
+
+/// The older messages' line at the top of the rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum Earlier {
+    /// There are older ones: "Load earlier" (the desktop's `shell.log.earlier`).
+    Idle,
+    /// `loadEarlier` runs: "Getting earlier messages…" (`history.loading`).
+    Loading,
+    /// The last `loadEarlier` failed: Try again.
     Failed,
+    /// None older on this phone or the server: the beginning.
+    NoMore,
+}
+
+/// A piece of a message's text: plain, or a spoiler drawn hidden until it is pressed.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum TextSpan {
+    Plain {
+        text: String,
+    },
+    /// The words between the `||`, without them.
+    Spoiler {
+        text: String,
+    },
+}
+
+/// What the engine knows of a page beyond the client's state: its last `open` and `loadEarlier`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Page {
+    /// The code of the last `open`, when it failed.
+    pub open_failure: Option<String>,
+    pub loading_earlier: bool,
+    pub earlier_failed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -195,6 +267,8 @@ pub struct MessageView {
     pub from_this_phone: bool,
     pub at_ms: i64,
     pub text: String,
+    /// `text` cut at its spoilers, by the desktop's rule: draw these, not `text`.
+    pub spans: Vec<TextSpan>,
     pub state: MessageState,
     pub failure: Option<String>,
     pub edited: bool,
@@ -248,8 +322,11 @@ pub struct ConversationView {
     pub server_id: Option<String>,
     pub server_name: Option<String>,
     pub people: Vec<PersonView>,
-    pub group: GroupState,
-    pub has_earlier: bool,
+    pub state: ConversationState,
+    pub earlier: Earlier,
+    /// Messages may have been written here before this device came: an empty page says "Messages sent before this device
+    /// joined are not shown." (the desktop's `shell.log.empty`), else only "nothing here yet." (`shell.log.emptyMade`).
+    pub joined_later: bool,
     pub rows: Vec<RowView>,
     pub new_from_key: Option<String>,
 }
@@ -407,7 +484,7 @@ fn line_kind(s: &AppState, i: &TimelineItem) -> LineKind {
     }
 }
 
-pub fn dms(s: &AppState) -> DmsView {
+pub fn dms(s: &AppState, offset_min: i32, now_ms: i64) -> DmsView {
     let own = s.account.user_id;
     let Some(list) = &s.dms.list else {
         return DmsView {
@@ -446,6 +523,7 @@ pub fn dms(s: &AppState) -> DmsView {
                     },
                     at_ms: at,
                     kind: line_kind(s, i),
+                    day: day_hint(at, now_ms, offset_min),
                 }),
                 badge: badge(s, d.id),
             };
@@ -483,21 +561,121 @@ fn message_state(i: &TimelineItem) -> MessageState {
     }
 }
 
-fn group_state(g: &ChannelGroupState) -> GroupState {
-    match g {
-        ChannelGroupState::Active => GroupState::Ready,
-        ChannelGroupState::None | ChannelGroupState::Joining | ChannelGroupState::Resync => {
-            GroupState::Joining
-        }
-        ChannelGroupState::NotMember => GroupState::NotMember,
-        ChannelGroupState::Unsupported => GroupState::Unsupported,
-        #[allow(unreachable_patterns)]
-        _ => GroupState::Failed,
+/// How far back `at_ms`'s day lies from `now_ms`'s, by calendar day in the phone's offset.
+fn day_hint(at_ms: i64, now_ms: i64, offset_min: i32) -> DayHint {
+    match day_of(now_ms, offset_min) - day_of(at_ms, offset_min) {
+        ..=0 => DayHint::Today,
+        1 => DayHint::Yesterday,
+        2..=6 => DayHint::ThisWeek,
+        _ => DayHint::Older,
     }
 }
 
-pub fn conversation(s: &AppState, id: ChannelId, offset_min: i32) -> Option<ConversationView> {
-    let timeline = s.timelines.get(&id)?;
+/// `body` in its plain and spoiler pieces, by the desktop's own rule (`spoiler_spans`: on one line, not empty, a pipe
+/// after a backslash no mark). The text of each is as written.
+pub fn spans(body: &str) -> Vec<TextSpan> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    for r in dilla_client::features::notify::spoiler_spans(body) {
+        if r.start > at {
+            out.push(TextSpan::Plain {
+                text: body[at..r.start].to_owned(),
+            });
+        }
+        out.push(TextSpan::Spoiler {
+            text: body[r.start + 2..r.end - 2].to_owned(),
+        });
+        at = r.end;
+    }
+    if at < body.len() {
+        out.push(TextSpan::Plain {
+            text: body[at..].to_owned(),
+        });
+    }
+    out
+}
+
+/// Codes of an `open` that another try does not mend.
+const FINAL_OPEN_CODES: &[&str] = &[
+    "E_UNKNOWN_CHANNEL",
+    "E_FORBIDDEN",
+    "E_NOT_FOUND",
+    "E_BAD_ID",
+];
+
+/// One mapping for both phones, first match wins: a timeline that cannot be shown, the last `open`'s failure, a wait to
+/// be let back in, then the group's state as the desktop reads it.
+fn page_state(
+    s: &AppState,
+    id: ChannelId,
+    group: ChannelGroupState,
+    timeline: Option<&Timeline>,
+    page: Option<&Page>,
+) -> ConversationState {
+    use dilla_client::state::messages::TimelineUnavailable;
+    if let Some(why) = s.messages.unavailable.get(&id) {
+        return ConversationState::Failed {
+            reason: match why {
+                TimelineUnavailable::FeedRefused { .. } => FailReason::FeedRefused,
+                TimelineUnavailable::FeedInvalid { .. } => FailReason::FeedInvalid,
+            },
+            code: why.code().to_owned(),
+            // The desktop's words send the person to the server's admin: no Try again.
+            can_retry: false,
+        };
+    }
+    match page.and_then(|p| p.open_failure.as_deref()) {
+        Some("E_NOT_MEMBER") => return ConversationState::NotAMember { rejoin: false },
+        Some(code) => {
+            return ConversationState::Failed {
+                reason: FailReason::Open,
+                code: code.to_owned(),
+                can_retry: !FINAL_OPEN_CODES.contains(&code),
+            };
+        }
+        None => {}
+    }
+    if s.messages.waiting.contains(&id) {
+        return ConversationState::NotAMember { rejoin: true };
+    }
+    match group {
+        // Held, but not read yet: still loading.
+        ChannelGroupState::Active if timeline.is_none() => ConversationState::Joining,
+        ChannelGroupState::Active => ConversationState::Ready,
+        ChannelGroupState::None | ChannelGroupState::Joining | ChannelGroupState::Resync => {
+            ConversationState::Joining
+        }
+        ChannelGroupState::NotMember => ConversationState::NotAMember { rejoin: false },
+        ChannelGroupState::Unsupported => ConversationState::Unsupported,
+    }
+}
+
+fn earlier(timeline: Option<&Timeline>, page: Option<&Page>) -> Earlier {
+    match page {
+        Some(p) if p.loading_earlier => Earlier::Loading,
+        Some(p) if p.earlier_failed => Earlier::Failed,
+        _ if timeline.is_some_and(|t| t.has_earlier) => Earlier::Idle,
+        _ => Earlier::NoMore,
+    }
+}
+
+/// The page of `id`, or `None` while the engine has none: no timeline, no `open` (`page`), nothing that says why not.
+pub fn conversation(
+    s: &AppState,
+    id: ChannelId,
+    offset_min: i32,
+    page: Option<&Page>,
+) -> Option<ConversationView> {
+    let unavailable = s.messages.unavailable.contains_key(&id);
+    let timeline = s.timelines.get(&id);
+    if timeline.is_none() && page.is_none() && !unavailable {
+        return None;
+    }
+    // What the store holds is never shown while a removal may be missing from it (the desktop's `unavailable`).
+    let items: &[TimelineItem] = match timeline {
+        Some(t) if !unavailable => &t.items,
+        _ => &[],
+    };
     let own = s.account.user_id;
     let channel = s.channel(id);
     let dm = s.dms.all().iter().find(|d| d.id == id);
@@ -511,8 +689,7 @@ pub fn conversation(s: &AppState, id: ChannelId, offset_min: i32) -> Option<Conv
         .copied();
     // The line of new messages stands before the first message of somebody else after the read marker.
     let new_from = marker.and_then(|m| {
-        let first = timeline
-            .items
+        let first = items
             .iter()
             .find(|i| i.seq.is_some_and(|q| q > m) && !i.mine(own));
         first.map(|i| i.key.clone())
@@ -521,12 +698,12 @@ pub fn conversation(s: &AppState, id: ChannelId, offset_min: i32) -> Option<Conv
         .messages
         .sending
         .iter()
-        .filter(|w| w.channel == id)
+        .filter(|w| w.channel == id && !unavailable)
         .map(|w| &w.item);
     let mut rows = Vec::new();
     let mut last: Option<(&TimelineItem, i64)> = None;
     let mut after_gap = false;
-    for item in timeline.items.iter().chain(waiting) {
+    for item in items.iter().chain(waiting) {
         // Messages that were not shared, or wait to be checked: one line of its own, and the next message begins a group.
         if item.is_history_gap() {
             rows.push(RowView::HistoryGap {
@@ -579,12 +756,23 @@ pub fn conversation(s: &AppState, id: ChannelId, offset_min: i32) -> Option<Conv
         people,
         // As the desktop reads it: the DM list's state for a DM, the channel list's for a channel. The page's own copy is not
         // kept up after a join (a DM made before this device came stayed Joining on it).
-        group: group_state(
-            &dm.map(|d| d.group)
+        state: page_state(
+            s,
+            id,
+            dm.map(|d| d.group)
                 .or_else(|| channel.map(|c| c.group))
-                .unwrap_or(timeline.group),
+                .or_else(|| timeline.map(|t| t.group))
+                .unwrap_or_default(),
+            timeline,
+            page,
         ),
-        has_earlier: timeline.has_earlier,
+        earlier: if unavailable {
+            Earlier::NoMore
+        } else {
+            earlier(timeline, page)
+        },
+        // The desktop's `empty_note`: a channel this client did not make; a DM has no such note.
+        joined_later: dm.is_none() && !s.made_channels.contains(&id),
         rows,
         new_from_key: new_from,
     })
@@ -601,6 +789,7 @@ fn message(s: &AppState, i: &TimelineItem, own: Option<UserId>, starts_group: bo
         from_this_phone: i.own && matches!(state, MessageState::Sending | MessageState::Failed),
         at_ms: ms(i.ts),
         text: i.body.clone(),
+        spans: spans(&i.body),
         state,
         failure: (state == MessageState::Failed && !i.reason.is_empty()).then(|| i.reason.clone()),
         edited: i.edited,

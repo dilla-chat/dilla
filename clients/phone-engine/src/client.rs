@@ -1,5 +1,6 @@
 //! One running account: its state for the screens, opening, reading and writing in a conversation, and its end.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -11,7 +12,7 @@ use tokio::sync::oneshot;
 
 use crate::changes::Changes;
 use crate::engine::{lock, runtime};
-use crate::views::{self, ConversationView, DmsView, HomeView, StatusView};
+use crate::views::{self, ConversationView, DmsView, HomeView, Page, StatusView};
 use crate::{CALL_LIMIT, EngineError, Keys, client_code, id, refused};
 
 /// How long `stop` waits for the store's files to close.
@@ -22,6 +23,8 @@ pub struct PhoneClient {
     client: Mutex<Option<Client>>,
     changes: Changes,
     open: Mutex<Option<ChannelId>>,
+    /// What the engine knows of the pages beyond the client's state: their last `open` and `load_earlier`.
+    pages: Mutex<HashMap<ChannelId, Page>>,
     waits: tokio::runtime::Runtime,
 }
 
@@ -54,6 +57,7 @@ impl PhoneClient {
             client: Mutex::new(Some(client)),
             changes,
             open: Mutex::new(None),
+            pages: Mutex::new(HashMap::new()),
             waits,
         }))
     }
@@ -87,6 +91,12 @@ impl PhoneClient {
         self.changes.latest()
     }
 
+    /// Changes the engine's record of page `id`, and tells the loop.
+    fn page(&self, id: ChannelId, f: impl FnOnce(&mut Page)) {
+        f(lock(&self.pages).entry(id).or_default());
+        self.changes.poke();
+    }
+
     fn is_dm(&self, id: ChannelId) -> bool {
         self.state().dms.all().iter().any(|d| d.id == id)
     }
@@ -111,8 +121,12 @@ impl PhoneClient {
         views::home(&self.state())
     }
 
-    pub fn dms(&self) -> DmsView {
-        views::dms(&self.state())
+    /// The DM list; each row's day is worked out for `utc_offset_minutes`, from now.
+    pub fn dms(&self, utc_offset_minutes: i32) -> DmsView {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+        views::dms(&self.state(), utc_offset_minutes, now)
     }
 
     /// Opens a channel or a DM for reading; opening another closes the last. Answers when its group is joined.
@@ -120,6 +134,11 @@ impl PhoneClient {
         let id = channel(&conversation_id)?;
         let dm = self.is_dm(id);
         let last = lock(&self.open).replace(id);
+        if let Some(last) = last.filter(|l| *l != id) {
+            lock(&self.pages).remove(&last);
+        }
+        // A new open: what the last one said is no longer so.
+        self.page(id, |p| *p = Page::default());
         let answer = self.with(|c| {
             if let Some(last) = last.filter(|l| *l != id) {
                 c.close_page(last);
@@ -131,7 +150,11 @@ impl PhoneClient {
                 c.open_channel(id)
             }
         })?;
-        self.answered(answer)
+        let done = self.answered(answer);
+        if let Err(EngineError::Refused { code, .. }) = &done {
+            self.page(id, |p| p.open_failure = Some(code.clone()));
+        }
+        done
     }
 
     pub fn close(&self, conversation_id: String) -> Result<(), EngineError> {
@@ -140,6 +163,7 @@ impl PhoneClient {
         if *open == Some(id) {
             *open = None;
         }
+        lock(&self.pages).remove(&id);
         self.with(|c| c.close_page(id))
     }
 
@@ -150,13 +174,29 @@ impl PhoneClient {
         utc_offset_minutes: i32,
     ) -> Result<Option<ConversationView>, EngineError> {
         let id = channel(&conversation_id)?;
-        Ok(views::conversation(&self.state(), id, utc_offset_minutes))
+        let page = lock(&self.pages).get(&id).cloned();
+        Ok(views::conversation(
+            &self.state(),
+            id,
+            utc_offset_minutes,
+            page.as_ref(),
+        ))
     }
 
     pub fn load_earlier(&self, conversation_id: String) -> Result<(), EngineError> {
         let id = channel(&conversation_id)?;
-        let answer = self.with(|c| c.load_earlier(id))?;
-        self.answered(answer)
+        self.page(id, |p| {
+            p.loading_earlier = true;
+            p.earlier_failed = false;
+        });
+        let done = self
+            .with(|c| c.load_earlier(id))
+            .and_then(|answer| self.answered(answer));
+        self.page(id, |p| {
+            p.loading_earlier = false;
+            p.earlier_failed = done.is_err();
+        });
+        done
     }
 
     pub fn mark_read(&self, conversation_id: String) -> Result<(), EngineError> {
