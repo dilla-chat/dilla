@@ -38,6 +38,7 @@ import chat.dilla.model.PictureRef
 import chat.dilla.model.Reaction
 import chat.dilla.model.ReplyLine
 import chat.dilla.model.Span
+import chat.dilla.model.UploadKind
 import chat.dilla.model.UploadStep
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -130,7 +131,7 @@ class OthersWordsTest : OnStage() {
             author = someone, replyTo = ReplyLine.To(bad, excerptOf(bad)), actions = MessageActionKind.entries,
             body = MessageBody.Text(listOf(Span.Plain(bad), Span.Mention(idOf("m"), bad, you = false), Span.Mention(idOf("m"), bad, you = true), Span.ChannelLink(idOf("c"), bad), Span.Code(bad), Span.Spoiler(bad), Span.Emoji(PictureRef("x"), bad))),
         )
-        val files = listOf(FileCard.File("one", bad, "1 MB", FileState.Ready), FileCard.Upload("two", bad, null, UploadStep.Paused))
+        val files = listOf(FileCard.File("one", bad, "1 MB", FileState.Ready), FileCard.Upload("two", bad, null, UploadStep.Paused, kind = UploadKind.File))
         show {
             Column {
                 MessageView(message, {})

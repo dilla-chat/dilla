@@ -104,6 +104,7 @@ import chat.dilla.model.Span
 import chat.dilla.model.Suggestion
 import chat.dilla.model.ThreadChip
 import chat.dilla.model.TrustStop
+import chat.dilla.model.UploadKind
 import chat.dilla.model.UploadStep
 import chat.dilla.model.excerpt
 import chat.dilla.model.holds
@@ -231,7 +232,7 @@ private val emojiOfTheServer get() = EmojiPickerState("", EmojiTab.Server, Cast.
 
 private fun ConversationState.field(change: FieldState.Open.() -> FieldState.Open) = copy(field = (field as FieldState.Open).change())
 private val toMira = ReplyLine.To(mira.name, excerptOf(Cast.Messages.sendTheMap))
-private val readyPhoto = FileCard.Upload("map", Cast.Files.map, PictureRef(Cast.Files.map), UploadStep.Ready(PHOTO), isCleaned = true)
+private val readyPhoto = FileCard.Upload("map", Cast.Files.map, PictureRef(Cast.Files.map), UploadStep.Ready(PHOTO), isCleaned = true, kind = UploadKind.Picture)
 private const val PHOTO = "3.1 MB"
 /** Someone waits for the map: where the boards of the files begin. */
 private val asked = dm(mira, "@${mira.handle} · online").with(today, ConversationRow.Message(sendMap.copy(startsGroup = true)))
@@ -242,8 +243,8 @@ internal val writingAtTheWorst = states.with(today, ConversationRow.Message(list
         text = Cast.Drafts.mention, reply = ReplyLine.To(bjorn.name, excerptOf(Cast.Messages.raidTonight)),
         suggestions = listOf(Suggestion.Someone(mira), Suggestion.Everyone, Suggestion.Someone(Cast.kari.person())),
         files = listOf(
-            FileCard.Upload("map", Cast.Files.map, PictureRef(Cast.Files.map), UploadStep.Uploading(0.6f), isCleaned = true), FileCard.Upload("sunset", Cast.Files.sunset, PictureRef("sunset"), UploadStep.Failed(Cast.Technical.otherError), isCleaned = true),
-            FileCard.Upload("old", Cast.Files.oldMap, PictureRef("old"), UploadStep.Ready("2 MB"), isCleaned = true),
+            FileCard.Upload("map", Cast.Files.map, PictureRef(Cast.Files.map), UploadStep.Uploading(0.6f), isCleaned = true, kind = UploadKind.Picture), FileCard.Upload("sunset", Cast.Files.sunset, PictureRef("sunset"), UploadStep.Failed(Cast.Technical.otherError), isCleaned = true, kind = UploadKind.Picture),
+            FileCard.Upload("old", Cast.Files.oldMap, PictureRef("old"), UploadStep.Ready("2 MB"), isCleaned = true, kind = UploadKind.Picture),
         ),
     )
 }
@@ -451,7 +452,7 @@ internal val conversation = Built(
         conversation("E-1.2", miraDm.field { copy(text = Cast.Drafts.halfTyped, reply = toMira) }),
         conversation("E-1.3", dm(mira, "@${mira.handle} · online").with(today, ConversationRow.Message(retry)).copy(sheet = ConversationSheet.PickEmoji("retry", emojiOfTheServer))),
         conversation("E-2.1", asked.field { copy(text = Cast.Messages.hereTheyAre, files = listOf(
-            FileCard.Upload("map", Cast.Files.map, PictureRef(Cast.Files.map), UploadStep.Uploading(0.6f), isCleaned = true), FileCard.Upload("sunset", Cast.Files.sunset, PictureRef("sunset"), UploadStep.Failed(Cast.Technical.otherError), isCleaned = true), FileCard.Upload("video", Cast.Files.tooLarge, null, UploadStep.TooLarge()),
+            FileCard.Upload("map", Cast.Files.map, PictureRef(Cast.Files.map), UploadStep.Uploading(0.6f), isCleaned = true, kind = UploadKind.Picture), FileCard.Upload("sunset", Cast.Files.sunset, PictureRef("sunset"), UploadStep.Failed(Cast.Technical.otherError), isCleaned = true, kind = UploadKind.Picture), FileCard.Upload("video", Cast.Files.tooLarge, null, UploadStep.TooLarge(), kind = UploadKind.Video),
         )) }),
         conversation("E-2.2", asked.copy(sheet = ConversationSheet.TooLarge("video", Cast.Files.tooLarge, "212 MB", "18 MB"))),
         conversation("E-2.3", asked.copy(sheet = ConversationSheet.Attach())),
@@ -471,7 +472,7 @@ internal val conversation = Built(
         // Whatever the app still has of how they are, somebody who left shows nothing of it.
         conversation("Open-1.10", dm(mira, "@${mira.handle} · online").with(ConversationRow.Day("saturday", Cast.days[2]), *rows(message("side", mira, "19:58", text(Cast.Messages.otherSide)), message("care", ada, "20:02", text(Cast.Messages.takeCare))).toTypedArray()).copy(field = FieldState.Closed(FieldClosed.HasLeft(mira.name)))),
         conversation("Open-1.11", states.with(ConversationRow.Day("monday", Cast.days[1]), *rows(key, chest).toTypedArray()).copy(field = FieldState.Closed(FieldClosed.WaitsToBeLetIn))),
-        conversation("Open-2.6", asked.field { copy(text = Cast.Messages.hereTheyAre, mostFiles = 10, files = listOf(readyPhoto.copy(step = UploadStep.Ready("2.1 MB")), FileCard.Upload("sunset", Cast.Files.sunset, PictureRef("sunset"), UploadStep.Ready("840 KB"), isCleaned = true))) }),
+        conversation("Open-2.6", asked.field { copy(text = Cast.Messages.hereTheyAre, mostFiles = 10, files = listOf(readyPhoto.copy(step = UploadStep.Ready("2.1 MB")), FileCard.Upload("sunset", Cast.Files.sunset, PictureRef("sunset"), UploadStep.Ready("840 KB"), isCleaned = true, kind = UploadKind.Picture))) }),
         conversation("Open-3.1", states.copy(id = idOf("room-5"), place = general.copy(name = Cast.Channels.longName), field = FieldState.Open("", FieldPlace.Channel(Cast.Channels.longName)))
             .with(*rows(message("sunset", lin, "20:21", text(Cast.Messages.bridgeAtSunset)), message("view", ada, "20:24", text(Cast.Messages.whatAView))).toTypedArray())),
         conversation("Open-3.3", states.with(*rows(shields).toTypedArray()).copy(sheet = ConversationSheet.AskDelete("shields"))),

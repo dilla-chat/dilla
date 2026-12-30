@@ -59,6 +59,7 @@ import chat.dilla.model.PictureState
 import chat.dilla.model.ReplyLine
 import chat.dilla.model.Span
 import chat.dilla.model.Suggestion
+import chat.dilla.model.UploadKind
 import chat.dilla.model.UploadStep
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -791,7 +792,7 @@ class ConversationTest : OnPhone(conversation) {
     /** With a call, files, an answer and four lines there is just room for the whole call bar. Somebody who types may not take it away, nor move anything else. */
     @Test fun whoTypesMovesNothingButTheList() {
         val open = channel.field as FieldState.Open
-        val files = listOf("map.jpg", "sunset.jpg").map { FileCard.Upload(it, it, PictureRef(it), UploadStep.Ready("2 MB"), isCleaned = true) }
+        val files = listOf("map.jpg", "sunset.jpg").map { FileCard.Upload(it, it, PictureRef(it), UploadStep.Ready("2 MB"), isCleaned = true, kind = UploadKind.Picture) }
         val names = listOf(Typing.One("Mira"), Typing.One("Nameaslongasnamescangetas"), Typing.Many)
         for ((text, lines) in listOf(1f to 4, 1f to 1, 2f to 1)) for (withFiles in listOf(true, false)) for (keyboard in listOf(0, KEYBOARD, 280)) for (up in listOf(false, true)) {
             val field = open.copy(text = List(lines) { "line $it" }.joinToString("\n"), reply = ReplyLine.To("Mira", excerptOf("send me the map")), files = if (withFiles) files else emptyList(), mostFiles = 10)

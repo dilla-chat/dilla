@@ -171,6 +171,7 @@ import chat.dilla.model.Suggestion
 import chat.dilla.model.ThreadChip
 import chat.dilla.model.TilePhase
 import chat.dilla.model.TrustStop
+import chat.dilla.model.UploadKind
 import chat.dilla.model.UploadStep
 import chat.dilla.model.Written
 import java.io.File
@@ -474,7 +475,7 @@ internal val components = Built(
                     listOf(
                         FileCard.Picture("loading", PictureRef("loading"), PictureState.Loading), FileCard.Picture("lost", PictureRef("lost"), PictureState.NotSaved),
                         FileCard.File("horn", Cast.Files.horn, "0:42 · 310 KB", FileState.Ready), FileCard.File("video", Cast.Files.video, "18 MB", FileState.CannotPlay), FileCard.File("recording", Cast.Files.recording, "212 MB", FileState.TooLarge),
-                        FileCard.File("gone", Cast.Files.oldMap, "2 MB", FileState.Gone), FileCard.Upload("sending", Cast.Files.sunset, PictureRef("sunset"), UploadStep.Uploading(0.5f), isCleaned = true),
+                        FileCard.File("gone", Cast.Files.oldMap, "2 MB", FileState.Gone), FileCard.Upload("sending", Cast.Files.sunset, PictureRef("sunset"), UploadStep.Uploading(0.5f), isCleaned = true, kind = UploadKind.Picture),
                     ),
                     {},
                 )
@@ -496,9 +497,9 @@ internal val components = Built(
                 TypedField("mention", open(Cast.Drafts.mention).copy(suggestions = listOf(Suggestion.Someone(mira), Suggestion.Everyone, Suggestion.Channel(idOf("place"), Cast.Channels.general), Suggestion.OfEmoji(ownEmoji.first()))))
                 TypedField("preview", open(Cast.Links.map, FieldPlace.Thread).copy(fetchesPreview = true))
                 TypedField("files", open(Cast.Messages.hereTheyAre, FieldPlace.Room(Cast.Rooms.lounge)).copy(files = listOf(
-                    FileCard.Upload("one", Cast.Files.map, PictureRef("map"), UploadStep.Uploading(0.5f), isCleaned = true), FileCard.Upload("two", Cast.Files.sunset, PictureRef("sunset"), UploadStep.Failed(Cast.Technical.otherError), isCleaned = true),
-                    FileCard.Upload("three", Cast.Files.tooLarge, null, UploadStep.TooLarge()), FileCard.Upload("four", Cast.Files.plan, null, UploadStep.Ready("1.2 MB")),
-                    FileCard.Upload("five", Cast.Files.horn, null, UploadStep.Paused), FileCard.Upload("six", Cast.Files.oldMap, PictureRef("old"), UploadStep.Waiting, isCleaned = true),
+                    FileCard.Upload("one", Cast.Files.map, PictureRef("map"), UploadStep.Uploading(0.5f), isCleaned = true, kind = UploadKind.Picture), FileCard.Upload("two", Cast.Files.sunset, PictureRef("sunset"), UploadStep.Failed(Cast.Technical.otherError), isCleaned = true, kind = UploadKind.Picture),
+                    FileCard.Upload("three", Cast.Files.tooLarge, null, UploadStep.TooLarge(), kind = UploadKind.Video), FileCard.Upload("four", Cast.Files.plan, null, UploadStep.Ready("1.2 MB"), kind = UploadKind.File),
+                    FileCard.Upload("five", Cast.Files.horn, null, UploadStep.Paused, kind = UploadKind.File), FileCard.Upload("six", Cast.Files.oldMap, PictureRef("old"), UploadStep.Waiting, isCleaned = true, kind = UploadKind.Picture),
                 )))
                 MessageField(FieldState.Closed(FieldClosed.ReadOnly(Cast.Channels.announcements)), {})
                 MessageField(FieldState.Closed(FieldClosed.MayNotWrite(Cast.Channels.officers)), {})

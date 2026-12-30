@@ -51,6 +51,7 @@ import chat.dilla.model.ReplyLine
 import chat.dilla.model.Returned
 import chat.dilla.model.Span
 import chat.dilla.model.Suggestion
+import chat.dilla.model.UploadKind
 import chat.dilla.model.UploadStep
 import chat.dilla.model.Written
 import java.time.Duration
@@ -192,7 +193,7 @@ class DraftTest : OnPhone(conversation) {
 
     /** A photo that was refused at once is there as before, and Send is no dead button. */
     @Test fun whatWasRefusedCanBeSentAgain() {
-        val photo = FileCard.Upload("map", "map.jpg", PictureRef("map"), UploadStep.Ready("2 MB"))
+        val photo = FileCard.Upload("map", "map.jpg", PictureRef("map"), UploadStep.Ready("2 MB"), kind = UploadKind.Picture)
         page(with("Mira").let { it.copy(field = (it.field as FieldState.Open).copy(files = listOf(photo))) }, keepsUp = false) {
             repeat(2) { compose.onNode(hasContentDescription("Send")).performTouchInput { click() } }
             assertEquals(1, sends())
@@ -589,7 +590,7 @@ class DraftTest : OnPhone(conversation) {
         }
     }
 
-    private fun file(id: String, size: String, picture: Boolean = true) = FileCard.Upload(id, id, if (picture) PictureRef(id) else null, UploadStep.Ready(size), isCleaned = true)
+    private fun file(id: String, size: String, picture: Boolean = true) = FileCard.Upload(id, id, if (picture) PictureRef(id) else null, UploadStep.Ready(size), isCleaned = true, kind = if (picture) UploadKind.Picture else UploadKind.File)
 
     @Test fun severalFilesAreCountedAndSaidOneByOne() {
         val two = with("Mira").let { it.copy(field = (it.field as FieldState.Open).copy(mostFiles = 10, files = listOf(file("map.jpg", "2.1 MB"), file("fight.mov", "18 MB", picture = false)))) }

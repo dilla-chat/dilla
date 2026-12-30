@@ -201,7 +201,8 @@ sealed interface FileCard {
      */
     data class Upload(
         override val id: String, val name: String, val picture: PictureRef?, val step: UploadStep, val isCleaned: Boolean = false,
-        val kind: UploadKind = if (picture != null) UploadKind.Picture else UploadKind.File,
+        /** Given every time, never guessed from the preview: a photo whose preview has not come is a picture all the same. */
+        val kind: UploadKind,
     ) : FileCard { override fun toString() = printed(name, kind) }
 }
 /** A sound or a video that this phone can play. [picture]: what a video shows now, or before it plays; null until there is one. */

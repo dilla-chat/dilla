@@ -171,7 +171,7 @@ class MessageTest : OnStage() {
         val sent = mutableListOf<MessageAction>()
         val files = listOf(
             FileCard.Picture("one", PictureRef("one"), PictureState.Ready), FileCard.Picture("two", PictureRef("two"), PictureState.Loading), FileCard.Picture("three", PictureRef("three"), PictureState.Waits("14 MB")),
-            FileCard.File("plan", "plan.pdf", "1.2 MB", FileState.Ready), FileCard.File("old", "old.png", "2 MB", FileState.Gone), FileCard.Upload("up", "up.mov", null, UploadStep.Failed("E_NETWORK")),
+            FileCard.File("plan", "plan.pdf", "1.2 MB", FileState.Ready), FileCard.File("old", "old.png", "2 MB", FileState.Gone), FileCard.Upload("up", "up.mov", null, UploadStep.Failed("E_NETWORK"), kind = UploadKind.Video),
         )
         val preview = LinkPreview(link(1), "A bridge", "And its troll.", picture = null)
         show { MessageView(packing.copy(actions = emptyList(), files = files, preview = preview), { sent += it }) }
@@ -233,7 +233,7 @@ class MessageTest : OnStage() {
 
     @Test fun whatCannotBeSentIsNotSentByAQuickTapEither() {
         val start = FieldState.Open("agreed", FieldPlace.Thread)
-        val photo = start.copy(text = "", files = listOf(FileCard.Upload("map", "map.jpg", PictureRef("map"), UploadStep.Ready("2 MB"))))
+        val photo = start.copy(text = "", files = listOf(FileCard.Upload("map", "map.jpg", PictureRef("map"), UploadStep.Ready("2 MB"), kind = UploadKind.Picture)))
         // The app has not shown yet that the first was taken.
         for (state in listOf(start, photo)) {
             val sent = mutableListOf<FieldAction>()
@@ -336,7 +336,7 @@ class MessageTest : OnStage() {
     /** A text of somebody else is no code. */
     @Test fun aFileThatFailedShowsOnlyOurOwnCodes() {
         for ((code, says) in listOf("E_NETWORK" to "failed (E_NETWORK)", "call 0900 123" to "failed")) {
-            show { Attachments(listOf(FileCard.Upload("up", "up.mov", null, UploadStep.Failed(code))), {}) }
+            show { Attachments(listOf(FileCard.Upload("up", "up.mov", null, UploadStep.Failed(code), kind = UploadKind.Video)), {}) }
             assertTrue("${said()}", said().any { says in it } && said().none { "0900" in it })
             activity.close()
         }
@@ -344,8 +344,8 @@ class MessageTest : OnStage() {
 
     /** `isCleaned` comes from the engine; the sentence is shown only when it is true of every picture. */
     @Test fun hiddenDetailsAreOnlySaidToBeRemovedWhereTheyAre() {
-        fun photo(id: String, isCleaned: Boolean) = FileCard.Upload(id, "$id.jpg", PictureRef(id), UploadStep.Ready("2 MB"), isCleaned)
-        for ((files, says) in listOf(listOf(photo("a", true)) to true, listOf(photo("b", false)) to false, listOf(photo("c", true), photo("d", false)) to false, listOf(FileCard.Upload("e", "e.pdf", null, UploadStep.Ready("2 MB"))) to false)) {
+        fun photo(id: String, isCleaned: Boolean) = FileCard.Upload(id, "$id.jpg", PictureRef(id), UploadStep.Ready("2 MB"), isCleaned, kind = UploadKind.Picture)
+        for ((files, says) in listOf(listOf(photo("a", true)) to true, listOf(photo("b", false)) to false, listOf(photo("c", true), photo("d", false)) to false, listOf(FileCard.Upload("e", "e.pdf", null, UploadStep.Ready("2 MB"), kind = UploadKind.File)) to false)) {
             show { MessageField(FieldState.Open("", FieldPlace.Person("Mira"), files = files), {}) }
             assertEquals("$files", says, compose.onAllNodes(hasText("hidden details", substring = true)).fetchSemanticsNodes().isNotEmpty())
             // Another page would stand beside this one.
@@ -355,9 +355,9 @@ class MessageTest : OnStage() {
 
     /** A video, or a photo whose preview has not come, counts as much as a photo with one: while any is not known to be cleaned, nothing is said. */
     @Test fun aVideoOrAPhotoWithoutItsPreviewCountsToo() {
-        fun photo(id: String, isCleaned: Boolean) = FileCard.Upload(id, "$id.jpg", PictureRef(id), UploadStep.Ready("2 MB"), isCleaned)
-        fun video(id: String, isCleaned: Boolean) = FileCard.Upload(id, "$id.mov", null, UploadStep.Ready("20 MB"), isCleaned, UploadKind.Video)
-        fun bare(id: String, isCleaned: Boolean) = FileCard.Upload(id, "$id.jpg", null, UploadStep.Uploading(0.1f), isCleaned, UploadKind.Picture)
+        fun photo(id: String, isCleaned: Boolean) = FileCard.Upload(id, "$id.jpg", PictureRef(id), UploadStep.Ready("2 MB"), isCleaned, kind = UploadKind.Picture)
+        fun video(id: String, isCleaned: Boolean) = FileCard.Upload(id, "$id.mov", null, UploadStep.Ready("20 MB"), isCleaned, kind = UploadKind.Video)
+        fun bare(id: String, isCleaned: Boolean) = FileCard.Upload(id, "$id.jpg", null, UploadStep.Uploading(0.1f), isCleaned, kind = UploadKind.Picture)
         for ((files, says) in listOf(
             listOf(photo("a", true), video("v", false)) to false, listOf(bare("b", false)) to false, listOf(photo("c", true), bare("d", false)) to false,
             listOf(photo("e", true), video("w", true), bare("f", true)) to true,
@@ -373,7 +373,7 @@ class MessageTest : OnStage() {
         val host = checkNotNull(Host.of(Cast.Hosts.midgard))
         assertEquals(listOf(UploadStep.TooLarge(), UploadStep.TooLarge(host), UploadStep.Failed("E_ATTACHMENT_READ")), listOf("E_ATTACHMENT_TOO_LARGE", "E_TOO_LARGE", "E_ATTACHMENT_READ").map { uploadFailed(it, host) })
         for ((code, says) in listOf("E_ATTACHMENT_TOO_LARGE" to "Over 25 MB", "E_TOO_LARGE" to "This file is larger than chat.midgard.example allows.")) {
-            show { Attachments(listOf(FileCard.Upload("up", "up.mov", null, uploadFailed(code, host))), {}) }
+            show { Attachments(listOf(FileCard.Upload("up", "up.mov", null, uploadFailed(code, host), kind = UploadKind.Video)), {}) }
             assertTrue("${said()}", said().any { says in it } && (says == "Over 25 MB" || said().none { "25" in it }))
             assertTrue("${said()}", nodes().none { node -> "retry" in "${node.speech()} ${node.config.getOrNull(SemanticsActions.CustomActions).orEmpty().map { it.label }}" })
             activity.close()
