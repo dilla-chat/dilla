@@ -67,10 +67,9 @@ import chat.dilla.design.SecretPages
 import chat.dilla.design.SecureWindow
 import chat.dilla.design.Sizes
 import chat.dilla.design.Type
-import chat.dilla.design.WatchCover
-import chat.dilla.design.recentsCover
 import chat.dilla.design.systemLook
 import java.io.File
+import java.lang.ref.WeakReference
 import kotlin.coroutines.resume
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -152,7 +151,9 @@ internal fun Gallery(request: Request, files: File, models: Models, fixtures: Li
     val secrets = remember(activity, request) {
         SecretPages { secret -> activity?.window?.let { SecureWindow.hold(it, SecureWindow.Reason.SecretPage, secret && !request.pictures) } }
     }
-    val watched = remember(activity) { WatchCover { on -> activity?.let { recentsCover(it)(on) } } }
+    // Kept across a turn of the phone: what is watched is not let go while the activity is made again.
+    SideEffect { models.shownBy = activity?.let { WeakReference(it) } }
+    val watched = models.watch
     DillaTheme(look, PlaceholderPictures) { CompositionLocalProvider(LocalSecretPages provides secrets, LocalWatchCover provides watched) {
         Frame(if (sideways) request.frame?.let { DpSize(it.height, it.width) } else request.frame) {
             BackHandler(enabled = models.tapped != null) { models.tapped = null }

@@ -260,13 +260,19 @@ const KEEPS_OR_TELLS = {
   swift: /\bAVPlayerViewController\b|\bVideoPlayer\b|\bMPNowPlaying\w*|\bMPRemoteCommand\w*|\bupdatesNowPlayingInfoCenter\s*=\s*true\b|\bURLCache\b|\bAVAssetDownload\w*|\bAVPictureInPicture\w*|\b(?:allowsPictureInPicturePlayback|canStartPictureInPicture\w*)\b(?!\s*=\s*false\b)|\bimport\s+(?:Kingfisher|SDWebImage\w*|Nuke\w*)\b/g,
 };
 const TELLS = 'a player or a loader that tells the phone what it plays, or keeps it on the disk';
+/** What puts the app on the lock screen or into a notification. Calls come to both with M4, with the boards' words only: the name, never a picture or a message. */
+const LOCK_SCREEN = {
+  kt: /\b(?:setShowWhenLocked|setTurnScreenOn|requestDismissKeyguard|FLAG_SHOW_WHEN_LOCKED|FLAG_TURN_SCREEN_ON|FLAG_DISMISS_KEYGUARD|setFullScreenIntent|NotificationCompat|NotificationManager(?:Compat)?|CallStyle)\b|\bNotification\.Builder\b/g,
+  swift: /\bUNUserNotificationCenter\b|\bUNMutableNotificationContent\b|\bCXProvider\b|\bCXCallUpdate\b|\bPKPushRegistry\b/g,
+};
+const LOCKED = 'the lock screen or a notification: calls come to them with M4, with the name only, never a picture or a message';
 /** The same as a dependency. */
 const ARTIFACTS = /\bmedia3-(?:session|ui)\b|\bandroidx\.media:media\b|\bcom\.facebook\.fresco\b|\bio\.coil-kt\b|\bbumptech\b|\bsquareup\.picasso\b|\b(?:Kingfisher|SDWebImage\w*|Nuke)(?:\.git)?["']/g;
 /** What lets a sound go on once the app is left. A call will need it (M3): then it is allowed for the app by name, and the players still stop. */
 const GOES_ON = {
   plist: /<key>\s*UIBackgroundModes\s*<\/key>\s*<array>(?:(?!<\/array>)[^])*?<string>\s*audio\s*<\/string>/g,
   yml: /\b(?:INFOPLIST_KEY_)?UIBackgroundModes\b["']?\s*:\s*(?:["']?audio\b|\[[^\]]*\baudio\b|(?:\s*-\s*["']?\w[\w-]*["']?[ \t]*\n)*\s*-\s*["']?audio\b)/g,
-  xml: /\bforegroundServiceType\s*=\s*"[^"]*\bmediaPlayback\b|\bsupportsPictureInPicture\s*=\s*"true"/g,
+  xml: /\bforegroundServiceType\s*=\s*"[^"]*\bmediaPlayback\b|\bsupportsPictureInPicture\s*=\s*"true"|\b(?:showWhenLocked|turnScreenOn)\s*=\s*"true"/g,
 };
 /** What a setting of an app holds that it may not: [{ line, what }]. `name`: of its file. */
 export function checkSettings(source, name) {
@@ -335,6 +341,7 @@ export function check(source, language, { rules = 'views', palette = false, keys
   for (const m of code.matchAll(LOGS[language])) add(m.index, 'a log call: the shell logs nothing');
   for (const m of code.matchAll(NETWORK[language])) add(m.index, 'the network: the shell calls nothing');
   for (const m of code.matchAll(KEEPS_OR_TELLS[language])) add(m.index, TELLS);
+  for (const m of code.matchAll(LOCK_SCREEN[language])) add(m.index, LOCKED);
   // Two owners of one flag lift it under each other: a secret page would be left open to captures when a share is left.
   if (language === 'kt' && !ownsSecure) for (const m of code.matchAll(/\b(?:FLAG_SECURE|securePolicy|SecureFlagPolicy|setSecure|setRecentsScreenshotEnabled)\b|\b(?:(?:add|set|clear)Flags\s*\([^)]*|attributes\b[^\n]*)(?<![\w.])(?:0x0*2000|8192)(?![\w.])/gi)) add(m.index, "the window's cover by hand: FLAG_SECURE and the recents picture go through SecureWindow, its one owner");
   return [...found.values()].sort((a, b) => a.line - b.line);

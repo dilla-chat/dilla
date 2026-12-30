@@ -4,6 +4,7 @@ import android.app.Activity
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import androidx.activity.compose.LocalActivity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -69,11 +70,15 @@ fun SharePicture(frame: ShareFrame, modifier: Modifier = Modifier, whole: Boolea
 private fun WatchedShare(frame: ShareFrame) {
     val cover = LocalWatchCover.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val activity = LocalActivity.current
     DisposableEffect(cover, frame, lifecycle) {
+        // Drawn first in the background, it waits for the app to be in sight.
+        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) cover.away(true)
         cover.enter(frame)
-        // Stopped is in a pocket or behind another app: nothing streams there. Started is in sight again.
+        // Stopped is in a pocket or behind another app: nothing streams there. Started is in sight again. A turn of the phone stops the activity
+        // to make it again, and the share is not let go for that.
         val seen = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) cover.away(true) else if (event == Lifecycle.Event.ON_START) cover.away(false)
+            if (event == Lifecycle.Event.ON_STOP && activity?.isChangingConfigurations != true) cover.away(true) else if (event == Lifecycle.Event.ON_START) cover.away(false)
         }
         lifecycle.addObserver(seen)
         onDispose { lifecycle.removeObserver(seen); cover.leave(frame) }

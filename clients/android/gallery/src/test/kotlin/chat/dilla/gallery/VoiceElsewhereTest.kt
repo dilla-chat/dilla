@@ -173,6 +173,35 @@ class VoiceElsewhereTest : OnPhone(voice) {
         }
     }
 
+    /** A turn of the phone makes the activity again, but the share is not let go meanwhile: the others' count does not go down and up. */
+    @Test fun aTurnDoesNotLetTheShareGo() = gallery("walk" to "7") { scenario ->
+        fun models(): Models { var found: Models? = null; scenario.onActivity { found = androidx.lifecycle.ViewModelProvider(it)[Models::class.java] }; return checkNotNull(found) }
+        compose.waitForIdle()
+        assertEquals(listOf(setOf(samsScreen.picture)), models().watched)
+        RuntimeEnvironment.setQualifiers("+land")
+        scenario.recreate()
+        compose.waitForIdle()
+        assertTrue("${speech()}", says("Show or hide the controls on the picture"))
+        assertEquals("never let go", listOf(setOf(samsScreen.picture)), models().watched)
+    }
+
+    /** A share first drawn while the app is in the background is watched only once the app is in sight. */
+    @Test fun aShareDrawnInTheBackgroundWaitsForTheStart() {
+        val sets = mutableListOf<Set<chat.dilla.model.ShareFrame>>()
+        var drawn by androidx.compose.runtime.mutableStateOf(false)
+        show({
+            androidx.compose.runtime.CompositionLocalProvider(chat.dilla.design.LocalWatchCover provides androidx.compose.runtime.remember { chat.dilla.design.WatchCover(watched = { sets += it }, cover = {}) }) { if (drawn) HomeScreen(homeWithSmall) {} }
+        }) {
+            leave(isBack = false)
+            compose.runOnIdle { drawn = true }
+            compose.waitForIdle()
+            assertTrue("$sets", sets.none { it.isNotEmpty() })
+            comeBack()
+            compose.waitForIdle()
+            assertEquals(setOf(samsScreen.picture), sets.last())
+        }
+    }
+
     private companion object {
         const val RETURN = "Voice connected in Lounge. Return to the call"
         const val PILL = "Lounge, call. Leave is in the call."
