@@ -402,6 +402,32 @@ class ConversationTest : OnPhone(conversation) {
         page(state(rows(1..5), Older.Offered)) { assertEquals(-1, count()) }
     }
 
+    /** Of others it knows the last 50, which is more than come between two looks. Of more it cannot know what is new, and says how many it found. (N4 of 9a's review: the size) */
+    @Test fun itKnowsTheLastFiftyMessagesOfOthers() {
+        fun heard(kept: Int): String { var words = ""; page(state(rows(1..60))) { change(state(rows(1..kept) + row(61))); words = told() }; return words }
+        assertEquals("the 50th is known", "Mira: number 61", heard(11))
+        assertEquals("the 51st is not", "11 new messages", heard(10))
+    }
+    /** An edit that hides its words takes them out of what is said, as a removal does. */
+    @Test fun anEditThatHidesItsWordsIsNotHeardWithThem() = page(state(rows(1..3))) {
+        change(state(rows(1..3) + of(text("the boss drops a hat"))))
+        assertEquals("Mira: the boss drops a hat", told())
+        change(state(rows(1..3) + of(text(Span.Plain("the boss drops "), Span.Spoiler("a hat")))))
+        assertEquals("", told())
+    }
+    /** After a long time away hundreds come at once. Whoever is further up stays with what they read. */
+    @Test fun hundredsAtOnceMoveNobodyFurtherUp() = page(state(rows(1..300))) {
+        list().performScrollToIndex(40)
+        compose.waitForIdle()
+        val at = seen(1..300).last()
+        val before = checkNotNull(top(at))
+        change(state(rows(1..800)))
+        assertEquals(before, checkNotNull(top(at)), 1f)
+        // And while the oldest leave the engine's page, as many as come or not.
+        change(state(rows(101..1300)))
+        assertEquals(before, checkNotNull(top(at)), 1f)
+    }
+
     @Test fun aNewMessageIsSpokenOnce() {
         fun with(body: MessageBody, change: (MessageRow) -> MessageRow = { it }) = state(rows(1..3) + ConversationRow.Message(change(message("new", mira, "20:12", body))))
         fun heard(state: ConversationState): String {

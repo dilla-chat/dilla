@@ -106,7 +106,7 @@ sealed interface ConversationRow {
     /** In a thread, in the place of the message that started it: this phone does not have it, or may not show it. */
     data object FirstMissing : ConversationRow
 }
-/** NotShared: whoever shared the rest did not have them, or did not send them. Unchecked: they are here, and the app asks by itself until it can check who wrote them. */
+/** NotShared: whoever shared the rest did not have them, or did not send them. Unchecked: they are here, and the app asks by itself until the messages can be checked. */
 enum class WhyGap { NotShared, Unchecked }
 
 sealed interface Typing {

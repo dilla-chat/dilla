@@ -148,6 +148,8 @@ class SweepCheckTest {
                 if (scroll.value > 0) Box(Modifier.padding(top = whole * 0.45f).fillMaxWidth().height(whole / 5).floats().background(Color.White)) { DillaText("newest", Type.row, color = Color.Red) }
             }
         }
+        // Over a ground of its own colour. (N6 of 9a's review)
+        finds("\"same\" is not to be seen", everyTextIsSeen) { Box(Modifier.fillMaxSize().background(Color.Red)) { DillaText("same", Type.row, color = Color.Red) } }
         // What stands still cannot be pulled out.
         finds("\"field\" is not to be seen", everyTextIsSeen) { Box(Modifier.fillMaxSize()) { Say("general"); Say("field", Modifier.align(Alignment.BottomStart)); Box(Modifier.align(Alignment.BottomStart).size(200.dp).floats().background(Color.White)) { Say("newest", Modifier.padding(top = 20.dp)) } } }
     }

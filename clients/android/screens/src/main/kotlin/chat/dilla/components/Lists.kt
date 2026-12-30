@@ -142,11 +142,13 @@ private fun <T> LazyListState.holdWithout(before: List<T>, now: List<T>, id: (T)
     val inSight = layoutInfo.visibleItemsInfo.filter { it.index in before.indices }
     // Mostly rows came above or below them all, and those in sight are as they were. That is seen without a look at every row.
     fun haveMoved(by: Int) = inSight.any { row -> now.getOrNull(row.index + by)?.let(id) != id(before[row.index]) }
-    if (!haveMoved(0) || !haveMoved(now.size - before.size)) return
+    if (!haveMoved(0)) return
+    // Compose looks for the first row by its key only near its old number: of many that came above, it would keep the number.
+    if (!haveMoved(now.size - before.size)) { requestScrollToItem(firstVisibleItemIndex + now.size - before.size, firstVisibleItemScrollOffset); return }
     val places = now.withIndex().associate { (at, row) -> id(row) to at }
     fun hasGoneUp(at: Int): Boolean { val place = places[id(before[at])] ?: return false; return (0 until at).any { (places[id(before[it])] ?: -1) > place } }
     val (gone, rest) = inSight.partition { hasGoneUp(it.index) }
-    if (gone.isEmpty()) return
+    if (gone.isEmpty()) { places[before.getOrNull(firstVisibleItemIndex)?.let(id)]?.let { if (it != firstVisibleItemIndex) requestScrollToItem(it, firstVisibleItemScrollOffset) }; return }
     val stay = rest.filter { id(before[it.index]) in places }
     val held = stay.firstOrNull { it.offset >= 0 } ?: stay.firstOrNull() ?: return
     requestScrollToItem(places.getValue(id(before[held.index])), -held.offset)

@@ -71,7 +71,8 @@ internal fun HeardMessages(content: Content) {
     val told = remember(rows) { if (rows != null) hearing.after(rows); hearing.told }
     // As they were when they came: an edit is no other message.
     val excerpts = remember(told) { told.associate { it.id to it.excerpt() } }
-    val gone = remember(told, rows) { rows.orEmpty().asReversed().asSequence().take(told.size + LAST).mapNotNull { (it as? ConversationRow.Message)?.message }.filter { it.excerpt() == null || it.excerpt() == Excerpt.Blocked }.map { it.id }.toSet() }
+    // What was removed, blocked or hidden since then is not said any more.
+    val gone = remember(told, rows) { rows.orEmpty().asReversed().asSequence().take(told.size + LAST).mapNotNull { (it as? ConversationRow.Message)?.message }.filter { it.excerpt().let { now -> now == null || now == Excerpt.Blocked || (now == Excerpt.Hidden && excerpts[it.id] != Excerpt.Hidden) } }.map { it.id }.toSet() }
     val said = told.filter { val excerpt = excerpts[it.id]; excerpt != null && excerpt != Excerpt.Blocked && it.id !in gone }
     val newest = said.firstOrNull()
     Heard(told.firstOrNull()?.id, if (newest == null) null else if (said.size > 1) Words.i1NNewMessages(said.size) else excerpts.getValue(newest.id)?.writtenBy(newest.author.name))

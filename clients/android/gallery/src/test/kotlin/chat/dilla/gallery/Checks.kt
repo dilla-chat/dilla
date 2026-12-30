@@ -95,7 +95,7 @@ private val STYLES: List<TypeToken> = Type.javaClass.methods.filter { it.returnT
 /**
  * Every text is seen: within its place the window has a spot in the text's own colour. It asks what was painted, so it also finds what
  * lies under a plain ground, which neither a finger nor a screen reader notices. What it cannot tell:
- * - a text under another text of its colour, or over a ground of its colour, counts as seen;
+ * - a text under another text of its colour counts as seen. Over a ground of its colour it is not: its place has to have a second colour too;
  * - of a text that is half covered it says nothing;
  * - it knows the colour that was asked for. A text that is drawn half transparent with its parent is reported: give it a colour instead;
  * - what a sheet covers in a part without semantics is left out, and so is a control without a text;
@@ -107,7 +107,7 @@ val everyTextIsSeen = Check { shown ->
     shown.texts.filterNot { it.node.hasNoRoom || it.node.isCleared }.mapNotNull { text ->
         val style = text.layout.layoutInput
         val colors = (listOf(style.style.color) + style.text.spanStyles.map { it.item.color }).filter { it.isSpecified }.ifEmpty { listOf(Color.Black) }.map { it.toArgb() }
-        val finding = if (if (EMOJI_ALONE.matches(text.words)) shown.picture.hasSeveralColors(text.node.boundsInRoot) else shown.picture.has(colors, text.node.boundsInRoot)) null else "\"${text.words}\" is not to be seen: something is painted over it"
+        val finding = if (if (EMOJI_ALONE.matches(text.words)) shown.picture.hasSeveralColors(text.node.boundsInRoot) else shown.picture.has(colors, text.node.boundsInRoot) && (text.words.isBlank() || shown.picture.hasSeveralColors(text.node.boundsInRoot))) null else "\"${text.words}\" is not to be seen: something is painted over it"
         // Where something floats over it a pull brings it out, so another step has to show it. What does not scroll stays hidden.
         val isUnder = finding != null && text.node.scrolls() && floating.any { over -> over.boundsInRoot.inflate(over.layoutInfo.density.run { Sizes.shadowFloatingBlur.toPx() }).overlaps(text.node.boundsInRoot) && over.withAllBelow().none { it.id == text.node.id } }
         if (isUnder && !shown.opening) { shown.page.under[this to text.node.id] = "\"${text.words}\" is only ever seen under what floats over it"; null } else shown.orElsewhere(this, text.node, finding)

@@ -30,6 +30,8 @@ Read the files for tasks 6, 7 and 8 first: all of their rules hold here. This fi
 - "viewing older messages · jump to present" floats over the list from three rows or half a page up, and at once when something comes that the person does not see. It jumps, and does not scroll by all that is between.
 - Rows that were not there as the page opened fade in within 150 ms (`messages-after-waiting`), and not at all with reduced motion.
 - The keys of rows are their ids. **The id of a message stays when it goes from "sending" to sent**, or the row is a new one.
+- **Hundreds at once** (after a long time away) move nobody further up either, also while the oldest leave the engine's page: the row in sight is found by its key wherever it now is. Android has to say so itself, as Compose looks for it only near its old number.
+- What others write is heard by the last 50 messages of others that the page knows; a test holds the number. An edit that hides its words, or a removal, takes them out of what is said.
 
 ### What it looks like
 - Distances as on the boards: a day has 8 above and none below, "New messages" 8 and 8, a message that begins a group 10 above, one that follows 2, and each 6 below. A mention's ground therefore begins 8 under the line of the new messages.
@@ -84,6 +86,8 @@ Read the files for tasks 6, 7 and 8 first: all of their rules hold here. This fi
 
 ### How fast it is, on Android
 `clients/android/scripts/measure.sh 10000` throws a conversation of 10,000 messages (reactions, links, threads and previews among them) up and down on the emulator, with an app that cannot be debugged. In three runs of 1,138 to 1,230 frames the app's own thread needed 0.5 to 0.8 ms in the middle, 2.0 to 3.6 ms for 95 of 100, and 3.0 to 6.7 ms for 99 of 100. 2, 0 and 1 frames were over 16.7 ms. 10,000 messages open as fast as 100 (0.6 to 1.2 s after the app was stopped, most of it the app's own start).
+Again after (d), in turns with the build before it (36e34cd75), three runs each, the computer's load at 9 to 11: 1,149 to 1,237 frames, the app's own thread 0.5 ms in the middle, 1.9 to 2.0 ms for 95 of 100, 2.7 to 3.1 ms for 99 of 100, longest 6.9, no frame over 16.7 ms; the build before: 0.5, 1.7 to 2.0, 2.5 to 2.7, longest 6.5, none over. Opened in 0.55 to 0.74 s, before 0.55 to 0.77 s. Within what is written above, and no slower than before.
+
 What this does not say: the emulator runs on a fast computer and paints without a graphics chip, so how long whole frames take on a phone is not known. If the thread were five times slower, 1 frame of 100 would be late in the two better runs, and more than 5 of 100 in the first. The iPhone measures its own, and both need a real, slow phone before the first release.
 
 ## (b) Writing
@@ -511,7 +515,7 @@ Pages: `D-5.3`, `44-2.2`, `Open2-1.2` (the same as `D-5.3`), `D-5.2`, and on no 
 - **The phone is not told what plays.** No media session, no notification, nothing on the lock screen, in Now Playing, on a watch or in a car: the name of a file is somebody's message. Two defaults of the platforms do it by themselves and are out:
   - Android: `MediaSession`, with Media3's `MediaSessionService`.
   - iPhone: `AVPlayerViewController`, and SwiftUI's `VideoPlayer`, which is one. Use an `AVPlayerLayer`, and no audio session that goes on in the background. Now Playing for a call is M3, and has no name of a file.
-- **Copies.** A decrypted file is written only for what cannot read memory, as the share sheet. It lies in a folder of the app's own that holds nothing else and is in no backup, in a folder with a random name. **The file is named as Dilla shows it,** as another app shows that name: `safeName`, so without signs that turn letters round (U+202A to U+202E, U+2066 to U+206F, U+200E, U+200F, U+061C), without controls, and with `_` for what divides a path. **`safeName` also drops what nobody sees,** on the pages and on copies alike, as it could carry a text: all format characters, selectors, fillers and tag characters (U+2060 to U+2065, U+180E, U+200B, U+FEFF, U+00AD, U+3164, U+E0000 to U+E0FFF and the like; the list is `HIDDEN` in `OthersWords.kt`). Only these stay: U+200D and U+200C, U+FE0E and U+FE0F, tag characters that make a whole flag (U+1F3F4, three to six letters or digits, U+E007F), and the few signs of that kind that are drawn (U+0600 to U+0605, U+06DD and so on). Then no dot, blank or invisible sign in front, also not after it was shortened; at most 255 bytes, where the middle goes and the ending stays, up to 16 characters with its dot, counted without the hidden ones, which are dropped from it then; "file" if nothing is left that can be seen. It goes when the sheet is closed, when it stops playing, when the message is removed or its author is blocked, when the conversation is left, and at every start. On Android that is `OpenCopies` and `fileName`, with their tests; the iPhone needs the same. Only Save puts something elsewhere.
+- **Copies.** A decrypted file is written only for what cannot read memory, as the share sheet. It lies in a folder of the app's own that holds nothing else and is in no backup, in a folder with a random name. **The file is named as Dilla shows it,** as another app shows that name: `safeName`, so without signs that turn letters round (U+202A to U+202E, U+2066 to U+206F, U+200E, U+200F, U+061C), without controls, and with `_` for what divides a path. **`safeName` also drops what nobody sees,** on the pages and on copies alike, as it could carry a text: all format characters, selectors, fillers and tag characters (U+2060 to U+2065, U+180E, U+200B, U+FEFF, U+00AD, U+3164, U+E0000 to U+E0FFF and the like; the list is `HIDDEN` in `OthersWords.kt`). A name that begins with a right-to-left letter shows its ending on the left: that is its script, not a trick, and it stays as it is. Only these stay: U+200D and U+200C, U+FE0E and U+FE0F, tag characters that make a whole flag (U+1F3F4, three to six letters or digits, U+E007F), and the few signs of that kind that are drawn (U+0600 to U+0605, U+06DD and so on). Then no dot, blank or invisible sign in front, also not after it was shortened; at most 255 bytes, where the middle goes and the ending stays, up to 16 characters with its dot, counted without the hidden ones, which are dropped from it then; "file" if nothing is left that can be seen. It goes when the sheet is closed, when it stops playing, when the message is removed or its author is blocked, when the conversation is left, and at every start. On Android that is `OpenCopies` and `fileName`, with their tests; the iPhone needs the same. Only Save puts something elsewhere.
 - `at` and `part` change once a second at most.
 - `play` first loads the file if it is not there: `loading`, and `pause` then gives it up.
 - Save: a picture or a video goes to the photos, another file where the person says. **The permission is asked for only at the tap.** Share is the phone's own sheet. For what is written for it, see the copies above.
@@ -541,7 +545,7 @@ Pages: `D-5.3`, `44-2.2`, `Open2-1.2` (the same as `D-5.3`), `D-5.2`, and on no 
 - `Content.waitsForUpdate(instance, old)`, `old` is `app` or `instance`: which of the two has to be updated.
 - Rows, all of them no messages: `notOnThisPhone(date)` and `gettingEarlier` (the oldest row), `sharedBy(id, name)` before a run of shared messages, `gap(id, why)` with `why` `notShared` or `unchecked`, one for each run.
 - `MessageBody.deleted(isChecked)`, `ThreadStart.removed(isChecked)`, `PinRemoved(id, isChecked)`. True is "message deleted". False is "message removed. This device could not check who removed it.", and then it nowhere says "deleted".
-- `HomeState.lostChannel`: "You can no longer see #…", closed by `closeRemoved`. `removedFrom`, of a whole server, comes before it.
+- `HomeState.lostChannel`: "You can no longer see #…". `removedFrom`, of a whole server, comes before it. A tap on Dismiss sends `closeRemoved`, which clears only `removedFrom` while that is set, so that the line about the channel can come after it; then `lostChannel`.
 - None of these prints a name, a date or an address.
 
 ### The news above the messages
@@ -557,7 +561,7 @@ Pages: `D-5.3`, `44-2.2`, `Open2-1.2` (the same as `D-5.3`), `D-5.2`, and on no 
 - What nobody can see of a hidden text stays hidden in what is spoken: "Hidden text. Tap to show", as an action of its message too.
 
 ### What the view-model owes this screen
-- `wasAway` is for the first conversation that is opened after it, and is false for all of them after `closeAway`.
+- `wasAway` is for the first conversation that is opened after it, and is false for all of them after `closeAway`. **A test holds that it comes only once**: not again in the next conversation, nor after a turn or a new start.
 - A run of messages that are missing for one reason is one row, and its `id` stays the same while the run grows or shrinks at an end.
 - An `unchecked` row goes by itself as soon as its messages can be checked: nobody has to ask again.
 - A channel that is gone, or that this account can no longer see: leave its page, open Home of its server, and set `lostChannel`. Which of the two it was is not said.
@@ -566,7 +570,7 @@ Pages: `D-5.3`, `44-2.2`, `Open2-1.2` (the same as `D-5.3`), `D-5.2`, and on no 
 | The page shows | The engine has it | Until then |
 |---|---|---|
 | Some earlier messages weren't shared | `TimelineItem::is_history_gap` | |
-| Some messages could not be checked yet. | comes with a later engine | no such row |
+| Some messages could not be checked yet. | not given yet | no such row |
 | Shared by … | `TimelineItem::shared_by`, a user's id | the view-model finds the name, and puts the line where the person changes |
 | Getting earlier messages… | `AppState::shared_imports`: `SharedImport::Importing`, `Done`, `Failed` | |
 | This message could not be read on this device. | `TimelineItemState::CannotRead` that is no gap | |
