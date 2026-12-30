@@ -90,6 +90,7 @@ extension Toast.Says {
     case .blocked(let name): Words.blockBlocked(name: name.isolated)
     case .noLongerInRoom(let room): Words.j3YouAreNoLongerIn(room: room.isolated)
     case .filesTooLarge: Words.shellTrayOverLimitToast()
+    case .messageGone: Words.searchUnavailable()
     }
   }
 
@@ -97,7 +98,7 @@ extension Toast.Says {
     switch self {
     case .blocked: Words.hUnblock()
     case .noLongerInRoom: Words.j3Rejoin()
-    case .didNotWork, .filesTooLarge: nil
+    case .didNotWork, .filesTooLarge, .messageGone: nil
     }
   }
 

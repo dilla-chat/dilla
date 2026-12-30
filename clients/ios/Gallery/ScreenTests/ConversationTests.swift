@@ -105,6 +105,50 @@ import UIKit
     #expect(try abs(below(page)) <= 1 && abs(below(other)) <= 1)
   }
 
+  /// Led to a message that is not there, it is waited for while older ones may bring it. Once all of them have come it never comes: that is
+  /// said once, over the foot of the list, for the time of a toast.
+  @Test func aMessageThatNeverComesIsSaidOnce() async throws {
+    let heard = Heard(), over = Gate(), gone = "That message is no longer available"
+    let model = Model(long(older: .offered, at: .message(id: "nobody")))
+    let page = await Hosted(ConversationState.screen(model).environment(\.pause) { _ in await over.wait() }, heard: heard)
+    await page.settle()
+    #expect(!heard.said.contains(gone) && !page.spoken.contains(gone), "older ones may still bring it")
+    await change(model, page) { $0.older = .none }
+    #expect(heard.said.filter { $0 == gone }.count == 1 && page.spoken.contains(gone))
+    await change(model, page) { $0.rows.append(row("other")) }
+    #expect(heard.said.filter { $0 == gone }.count == 1, "once")
+    over.open()
+    await page.settle(frames: 8)
+    #expect(!page.spoken.contains(gone), "for the time of a toast")
+    // Whoever has looked around meanwhile has given it up.
+    let (other, reading) = await open(long(older: .offered, at: .message(id: "nobody")), heard: heard)
+    try await scroll(reading, by: -600)
+    await change(other, reading) { $0.older = .none }
+    #expect(heard.said.filter { $0 == gone }.count == 1)
+  }
+
+  /// Another `number` leads to the same message again, wherever the reader is, and tints it again.
+  @Test func anotherNumberLeadsThereAgain() async throws {
+    let model = Model(long(at: .message(id: "m40"))), ends = Gate()
+    let page = await Hosted(ConversationState.screen(model).environment(\.pause) { _ in await ends.wait() })
+    await page.settle()
+    let list = try list(page), shown = list.convert(list.bounds, to: nil)
+    func tinted() -> Bool { !Picture(page).places(of: Colors.ground.mix(with: Color(.sRGB, red: 90 / 255, green: 168 / 255, blue: 230 / 255), by: 0.22, in: .device), in: CGRect(x: 0, y: shown.midY - 10, width: 8, height: 20), within: 3).isEmpty }
+    ends.open()
+    await page.settle(frames: 8)
+    try await scroll(page, by: -1500)
+    #expect(!tinted())
+    let before = try drawn(page)
+    await change(model, page) { $0.rows.append(row("new")) }
+    try expectMoved(before, page, "a new message leads nowhere")
+    let away = try below(page)
+    ends.close()
+    await change(model, page) { $0.startAt = .message(id: "m40", number: 1) }
+    #expect(tinted(), "tinted again")
+    #expect(try abs(below(page) - away) > 1000, "back down, in the middle")
+    ends.open()
+  }
+
   /// A search, a pin or a notification leads to it, and the rows around it come later.
   @Test func aMessageThatComesLateIsStillGoneTo() async throws {
     let late = row("late", "the one that was looked for")
@@ -112,19 +156,19 @@ import UIKit
       await change(model, page) { $0.rows.insert(late, at: 40) }
       return page.spoken.contains("Mira, 20:30 · the one that was looked for")
     }
-    let (model, page) = await open(long(at: .message(id: "late")))
+    let (model, page) = await open(long(older: .offered, at: .message(id: "late")))
     #expect(try abs(below(page)) <= 1)
     #expect(try await come(model, page))
     let list = try list(page), shown = list.convert(list.bounds, to: nil)
     #expect(try abs(page.stop("Mira, 20:30").frame.midY - shown.midY) < 60, "in the middle")
     // Whoever has begun to write, or has looked around, stays.
-    let (written, writing) = await open(long(at: .message(id: "late")))
+    let (written, writing) = await open(long(older: .offered, at: .message(id: "late")))
     let field = try #require(writing.views(UITextView.self).first)
     field.becomeFirstResponder()
     field.insertText("a")
     await writing.settle()
     #expect(try await !come(written, writing) && abs(below(writing)) <= 1)
-    let (other, reading) = await open(long(at: .message(id: "late")))
+    let (other, reading) = await open(long(older: .offered, at: .message(id: "late")))
     let moved = try self.list(reading)
     moved.setContentOffset(CGPoint(x: 0, y: moved.contentOffset.y + 600), animated: true)
     for _ in 0..<60 { await reading.settle(frames: 1) }
@@ -193,6 +237,28 @@ import UIKit
     try expectMoved(before, page, "their own, from another device")
     await change(model, page) { $0.rows.removeLast() }
     try expectMoved(before, page, "one was removed")
+  }
+
+  /// After a long time away hundreds come at once, and the oldest leave the page meanwhile: the row in sight is found by its key wherever
+  /// it now is.
+  @Test(arguments: [700.0, 3000]) func hundredsAtOnceMoveNobody(way: Double) async throws {
+    let (model, page) = await open(long(600))
+    try await scroll(page, by: -way)
+    let before = try drawn(page)
+    await change(model, page) { content in content.rows.append(contentsOf: (0..<300).map { row("many-\($0)", "one of many") }) }
+    try expectMoved(before, page, "300 came")
+    await change(model, page) { content in content.rows.removeFirst(150) }
+    try expectMoved(before, page, "150 of the oldest left")
+    await change(model, page) { content in
+      content.rows.append(contentsOf: (900..<1200).map { row("many-\($0)", "one of many") })
+      content.rows.removeFirst(30)
+    }
+    try expectMoved(before, page, "300 came and 30 of the oldest left")
+    await change(model, page) { content in
+      content.rows.append(contentsOf: (300..<600).map { row("many-\($0)", "one of many") })
+      content.rows.removeFirst(40)
+    }
+    try expectMoved(before, page, "again")
   }
 
   @Test func whatWasSentFromHereIsSeen() async throws {
@@ -464,11 +530,12 @@ import UIKit
     model.sent = []
     try await page.press(line)
     #expect(model.actions == [.openNews(id: "1")])
-    // Nothing more to do with them: as in the list of the design, they go by themselves.
+    // No action of their own, as in the list of the design: they go by themselves, or by a reader's two-finger scrub.
     #expect(try page.stop(line).element.accessibilityCustomActions?.isEmpty != false)
+    #expect(try page.stop(line).element.accessibilityPerformEscape())
     over.open()
     await page.settle(frames: 8)
-    #expect(model.actions == [.openNews(id: "1"), .newsGone(id: "1")])
+    #expect(model.actions == [.openNews(id: "1"), .newsGone(id: "1"), .newsGone(id: "1")])
   }
 
   /// The oldest row can be pulled out from under them.
@@ -589,4 +656,6 @@ extension Played where Action == InConversation {
     waiting.forEach { $0.resume() }
     waiting = []
   }
+  /// Those that wait from now on wait again.
+  func close() { isOpen = false }
 }

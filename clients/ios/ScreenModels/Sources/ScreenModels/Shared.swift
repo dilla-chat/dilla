@@ -107,11 +107,29 @@ extension Sequence where Element: Identifiable {
   }
 }
 
+/// A row of a list that a finger holds: as it is now, or gone. One that is gone keeps its place and its height, and is empty: nothing to see,
+/// to hear or to touch.
+public enum Still<Row: Identifiable>: Identifiable {
+  case row(Row)
+  case gone(Row.ID)
+
+  public var id: Row.ID {
+    switch self {
+    case .row(let row): row.id
+    case .gone(let id): id
+    }
+  }
+  public var row: Row? { if case .row(let row) = self { row } else { nil } }
+}
+extension Still: Equatable where Row: Equatable {}
+extension Still: Sendable where Row: Sendable, Row.ID: Sendable {}
+
 extension Sequence where Element: Identifiable {
-  /// Those that a finger found, in the order in which it found them, and as they are now: what was removed or changed meanwhile shows no old words.
-  public func still(_ found: [Element.ID]) -> [Element] {
+  /// Those that a finger found, in the order in which it found them, and as they are now: what was changed meanwhile shows no old words, and what was
+  /// removed is `gone`.
+  public func still(_ found: [Element.ID]) -> [Still<Element>] {
     let now = Dictionary(map { ($0.id, $0) }) { first, _ in first }
-    return found.compactMap { now[$0] }
+    return found.map { now[$0].map(Still.row) ?? .gone($0) }
   }
 }
 

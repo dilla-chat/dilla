@@ -208,6 +208,41 @@ import XCTest
     XCTAssertLessThan(held.frame.midY, at.y - 30, "the list has moved on since")
   }
 
+  /// The message that the finger lies on is removed: it keeps its height and is empty until the finger goes, and the press on it does
+  /// nothing. Then the rows close up.
+  func testAMessageRemovedUnderTheFingerKeepsItsPlaceEmpty() {
+    open("probe-still-removed")
+    let held = beginning("Ada, 20:07"), after = beginning("Mira, 19:58") // above it: the list is laid from its newest
+    XCTAssertTrue(held.waitForExistence(timeout: 5) && after.exists)
+    let at = CGPoint(x: held.frame.midX, y: held.frame.midY), below = after.frame.minY
+    let finger = point(x: at.x, y: at.y)
+    let lift = expectation(description: "held")
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+      MainActor.assumeIsolated {
+        XCTAssertFalse(held.exists, "nothing of it to hear")
+        XCTAssertEqual(after.frame.minY, below, accuracy: 1, "the one before it stays where it was")
+        lift.fulfill()
+      }
+    }
+    finger.press(forDuration: 1.2)
+    wait(for: [lift], timeout: 5)
+    XCTAssertTrue(app.staticTexts["Nothing opened"].exists, "no press begins on a row that is gone")
+    let closed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in MainActor.assumeIsolated { after.frame.minY < below - 20 || after.frame.minY > below + 20 } }, object: nil)
+    XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 5), .completed, "once the finger is gone the rows close up")
+  }
+
+  /// In the list drawn upside down a link takes its tap, and a long press beside it is the message's.
+  func testALinkAndALongPressInAMessage() {
+    open("probe-message-touch")
+    let link = app.links.matching(NSPredicate(format: "label CONTAINS 'loot'")).firstMatch
+    XCTAssertTrue(link.waitForExistence(timeout: 5), app.debugDescription)
+    point(x: link.frame.midX, y: link.frame.midY).tap()
+    XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Asked' AND label CONTAINS 'openChannel'")).firstMatch.waitForExistence(timeout: 5), beginning("Asked").label)
+    let message = beginning("Mira, 20:11")
+    point(x: message.frame.maxX - 30, y: message.frame.minY + 12).press(forDuration: 1)
+    XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Asked' AND label CONTAINS 'map' AND label CONTAINS 'openActions'")).firstMatch.waitForExistence(timeout: 5), beginning("Asked").label)
+  }
+
   /// Opened far up, the way back floats over the messages, and it is what a finger finds there. A drag down then brings older ones,
   /// as on any list: the list is drawn upside down, and a finger does not know.
   func testTheWayBackTakesATapOverTheMessages() {

@@ -19,8 +19,15 @@ struct StillList<Row: Identifiable & Equatable, Content: View>: View where Row.I
     let shown = shown.eachOnce(), _ = seen.begin(shown.map(\.id))
     ScrollView {
       LazyVStack(spacing: 0) {
-        ForEach(shown) { row in
-          content(row).onGeometryChange(for: CGRect.self) { $0.frame(in: .scrollView) } action: { seen.rows[row.id] = $0 }.onDisappear { seen.rows[row.id] = nil }
+        ForEach(shown) { each in
+          Group {
+            switch each {
+            case .row(let row): content(row)
+            // Gone under the finger: it keeps its height, and nothing is there.
+            case .gone(let id): Color.clear.frame(height: seen.rows[id]?.height ?? 0).accessibilityHidden(true).allowsHitTesting(false)
+            }
+          }
+          .onGeometryChange(for: CGRect.self) { $0.frame(in: .scrollView) } action: { seen.rows[each.id] = $0 }.onDisappear { seen.rows[each.id] = nil }
         }
       }
       .scrollTargetLayout().padding(.vertical, padding)
@@ -34,11 +41,11 @@ struct StillList<Row: Identifiable & Equatable, Content: View>: View where Row.I
     .gesture(Finger { isDown in held = isDown ? (rows, about) : nil })
   }
 
-  /// The rows that the finger found, as they are now: what is removed meanwhile is not kept. Those about something else are not there any more, and
-  /// the old ones stay until it is up.
-  private var shown: [Row] {
-    guard let held else { return rows }
-    guard held.about == about else { return held.rows }
+  /// The rows that the finger found, as they are now: what is removed meanwhile keeps its height, empty. Those about something else are not there any
+  /// more, and the old ones stay until it is up.
+  private var shown: [Still<Row>] {
+    guard let held else { return rows.map(Still.row) }
+    guard held.about == about else { return held.rows.map(Still.row) }
     return rows.still(held.rows.map(\.id))
   }
 

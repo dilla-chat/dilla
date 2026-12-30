@@ -5,6 +5,8 @@ public struct Toast: Equatable, Identifiable, Sendable {
     case blocked(name: String)
     case noLongerInRoom(String)
     case filesTooLarge
+    /// "That message is no longer available": somebody was led to it, or had a sheet of it open, and it is gone.
+    case messageGone
   }
 
   public let id: String

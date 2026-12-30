@@ -64,10 +64,13 @@ private struct OpenFieldView: View {
           .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, Sizes.fieldPadding)
       }
       HStack(alignment: .bottom, spacing: Sizes.composerGap) {
-        Button { onAction(.attach) } label: {
-          Text(verbatim: "+").type(Type.heading.regular).foregroundStyle(Colors.textStrong).frame(width: Sizes.attachButtonWidth, height: height).contentShape(Rectangle())
+        // A thread takes no files.
+        if field.place != .thread {
+          Button { onAction(.attach) } label: {
+            Text(verbatim: "+").type(Type.heading.regular).foregroundStyle(Colors.textStrong).frame(width: Sizes.attachButtonWidth, height: height).contentShape(Rectangle())
+          }
+          .buttonStyle(.plain).accessibilityLabel(Text(said: Words.dAChannelAttachAPhotoOrFile())).accessibilitySortPriority(2)
         }
-        .buttonStyle(.plain).accessibilityLabel(Text(said: Words.dAChannelAttachAPhotoOrFile())).accessibilitySortPriority(2)
         HStack(alignment: .top, spacing: Sizes.fieldGap) {
           Text(verbatim: "›").type(Type.field.bold).foregroundStyle(look.colors.accentSign).unheard()
           TextField(text: Binding(get: { field.text }, set: { if $0 != field.text { onAction(.edit($0)) } }), axis: .vertical) { EmptyView() }

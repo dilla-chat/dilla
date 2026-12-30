@@ -4,6 +4,10 @@ import SwiftUI
 /// The newest is at the bottom, and the list is laid from there: it is drawn upside down, so that the newest is where a scroll view begins. So nothing moves
 /// when older ones come at the other end, when the height of rows that were not drawn yet is found, or when the keyboard takes room: that comes off the top.
 /// Whoever is at the bottom sees what comes there. Whoever has gone up stays where they are.
+///
+/// Two things come of the list being upside down, and are kept so:
+/// - A tap on the status bar scrolls a list to where it begins, which here is the newest, not the oldest.
+/// - The keyboard is not dragged away with the list (`scrollDismissesKeyboard(.interactively)`): the drag would run the wrong way.
 struct MessageList: View {
   @Environment(\.look) private var look
   @Environment(\.pause) private var pause
@@ -52,6 +56,15 @@ struct MessageList: View {
   /// The newest message as they were last at the bottom.
   @State private var seen: String?
   @State private var tinted: String?
+  /// Which change of the rows is being kept for; another one, or a way to the newest, ends it.
+  @State private var keeping = 0
+  /// At most so many layouts after a change of the rows.
+  private static let keepingLayouts = 30
+  private enum Kept { case moved, there, unknown }
+  /// So far, in points, a row may be from where it was and still be there.
+  private static let still = 0.01
+  /// How often a message that somebody was led to never came: each time it is said once.
+  @State private var neverCame = 0
   @State private var light: Double
 
   init(place: ConversationPlace, content: ConversationRows, hasNews: Bool, typing: Typing?, mayLead: Bool, comesIn: Bool, send: @escaping (ConversationAction) -> Void) {
@@ -62,7 +75,7 @@ struct MessageList: View {
     switch content.startAt {
     case .newest: break
     case .new: if content.rows.contains(.new) { start = Start(id: .new, anchor: Self.nearTheTop) }
-    case .message(let id): if content.rows.contains(where: { $0.id == .message(id) }) { (start, tinted) = (Start(id: .message(id), anchor: .center), id) } else { awaited = id }
+    case .message(let id, _): if content.rows.contains(where: { $0.id == .message(id) }) { (start, tinted) = (Start(id: .message(id), anchor: .center), id) } else { awaited = id }
     }
     _start = State(initialValue: start)
     _tinted = State(initialValue: tinted)
@@ -71,17 +84,22 @@ struct MessageList: View {
 
   var body: some View {
     let shown = shown, isUnwritten = shown.rows.isEmpty, rows = (isUnwritten ? [.beginning] : shown.rows).eachOnce(), isDown = edge?.isDown ?? true
+    // Under a finger: in the order it found them, a gone one in its place.
+    let drawn = held.map { content.rows.still($0.rows).eachOnce() } ?? rows.map(Still.row)
     let _ = places.begin(rows.map(\.id))
     ScrollViewReader { list in
     VStack(spacing: 0) {
       ScrollView {
         LazyVStack(spacing: 0) {
           Color.clear.frame(height: Sizes.listPadding / 2).id(End.newest)
-          // each once: `rows` are made by eachOnce() above, and only turned round here.
-          ForEach(rows.reversed()) { each in
-            row(each, isUnwritten: isUnwritten).upsideDown().accessibilityScrollAction(byEar)
-              .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { places.at[each.id] = $0 }
-              .onDisappear { places.at[each.id] = nil }
+          // each once: `drawn` is made by eachOnce() above, and only turned round here.
+          ForEach(drawn.reversed()) { each in
+            drawnRow(each, isUnwritten: isUnwritten)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+              places.at[each.id] = frame.minY
+              places.heights[each.id] = frame.height
+            }
+            .onDisappear { places.at[each.id] = nil }
           }
           if shown.older != .none { older(shown.older).upsideDown().accessibilityScrollAction(byEar) }
         }
@@ -117,7 +135,24 @@ struct MessageList: View {
       }
       .onChange(of: rows.last?.id) { if isDown { toNewest(list) } }
       // Rows that come below are made room for by the list itself, but not rows that go: the first row in sight that stays keeps its place.
-      .onChange(of: rows.map(\.id)) { if !isDown { Task { keep() } } }
+      .onChange(of: rows.map(\.id)) { _, ids in
+        guard !isDown else { return }
+        // After each of the next layouts, until it stays: the heights of rows that were only guessed are found then. Not after a way
+        // to the newest, and not after the rows changed again: that keeps for itself.
+        keeping += 1
+        let number = keeping, ids = Set(ids)
+        Task {
+          var still = 0
+          for _ in 0..<Self.keepingLayouts where number == keeping && still < 2 {
+            switch keep(ids) {
+            case .moved: still = 0
+            case .there: still += 1
+            case .unknown: break // not laid out yet
+            }
+            await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+          }
+        }
+      }
       // What a person has just sent from here they see, wherever they were.
       .onChange(of: rows.onTheirWay) { before, now in if let first = now.first, !before.contains(first) { toNewest(list) } }
       .onChange(of: awaited.map { id in rows.contains { $0.id == .message(id) } }) {
@@ -127,9 +162,25 @@ struct MessageList: View {
         position.scrollTo(id: ConversationRow.Key.message(id), anchor: .center)
         tinted = id
       }
+      // All of them have come, and it is not there: it never comes. Said once, over the foot of the list.
+      .onChange(of: awaited != nil && content.older == .none, initial: true) {
+        guard $1 else { return }
+        awaited = nil
+        if mayLead { neverCame += 1 }
+      }
+      // Led there again.
+      .onChange(of: content.startAt) { _, now in
+        guard case .message(let id, _) = now else { return }
+        if rows.contains(where: { $0.id == .message(id) }) {
+          awaited = nil
+          position.scrollTo(id: ConversationRow.Key.message(id), anchor: .center)
+          tinted = id
+        } else { awaited = id }
+      }
       .onChange(of: edge?.isDown) { if let edge { send(.atNewest(isThere: edge.isDown)) } }
       .onChange(of: Asking(older: content.older, oldest: rows.first?.id, count: rows.count, isNear: isNearOldest), initial: true) { if $1.older == .offered && $1.isNear { send(.loadOlder) } }
       .onChange(of: Seen(isDown: isDown, newest: newest(of: rows)), initial: true) { if $1.isDown { seen = $1.newest } }
+      .overlay(alignment: .bottom) { NeverCame(times: neverCame) }
       .overlay(alignment: .bottom) {
         if let edge, isRowsUp || edge.isHalfAPageUp || !edge.isDown && seen != newest(of: rows) { ToNewest {
           awaited = nil
@@ -146,12 +197,22 @@ struct MessageList: View {
     }
   }
 
+  @ViewBuilder private func drawnRow(_ each: Still<ConversationRow>, isUnwritten: Bool) -> some View {
+    switch each {
+    case .row(let one): row(one, isUnwritten: isUnwritten).upsideDown().accessibilityScrollAction(byEar)
+    // Gone under the finger: it keeps its height, and nothing is there for the eye, a reader or a finger.
+    case .gone(let id): Color.clear.frame(height: places.heights[id] ?? 0).accessibilityHidden(true).allowsHitTesting(false)
+    }
+  }
+
   @State private var places = Places()
   /// How high the list is, and where its rows are on the screen. Nothing is drawn by it.
   private final class Places {
     var height: CGFloat = 0
     var top: CGFloat = 0
     var at: [ConversationRow.Key: CGFloat] = [:]
+    /// How high each row was when it was last drawn: a row that goes under a finger keeps it.
+    var heights: [ConversationRow.Key: CGFloat] = [:]
     /// Where they were before the rows last changed.
     private(set) var before: [ConversationRow.Key: CGFloat] = [:]
     private var rows: [ConversationRow.Key] = []
@@ -159,9 +220,21 @@ struct MessageList: View {
       if rows != self.rows { (before, self.rows) = (at, rows) }
     }
   }
-  private func keep() {
-    guard let below = edge?.below, let (id, then) = places.before.filter({ $0.value >= places.top && places.at[$0.key] != nil }).min(by: { $0.value < $1.value }), let now = places.at[id], abs(now - then) > 0.5 else { return }
-    position.scrollTo(y: below + then - now)
+  /// The first row in sight that is still there goes back to where it was. Hundreds that come at once push it out of what is drawn: then
+  /// it is found by its key, wherever it now is.
+  private func keep(_ ids: Set<ConversationRow.Key>) -> Kept {
+    guard let below = edge?.below, let (id, then) = places.before.filter({ $0.value >= places.top && ids.contains($0.key) }).min(by: { $0.value < $1.value }) else { return .unknown }
+    if let now = places.at[id] {
+      // Not even a fraction of a pixel: the edges of every letter would change.
+      guard abs(now - then) > Self.still else { return .there }
+      position.scrollTo(y: below + then - now)
+      return .moved
+    }
+    guard let high = places.heights[id], places.height > high else { return .unknown }
+    // Turned over: the row's top as it is seen is its lower end in the list, and the unit point is the same for the row and the list.
+    let seen = (then - places.top) / places.height
+    position.scrollTo(id: id, anchor: UnitPoint(x: 0.5, y: (places.height * (1 - seen) - high) / (places.height - high)))
+    return .moved
   }
 
   private enum End { case newest }
@@ -173,17 +246,20 @@ struct MessageList: View {
     position.scrollTo(y: edge == .top ? below + page : max(0, below - page))
   }
   /// Not by the scroll position: with an edge in it, it would go back there with each row that comes.
-  private func toNewest(_ list: ScrollViewProxy) { list.scrollTo(End.newest, anchor: .top) }
+  private func toNewest(_ list: ScrollViewProxy) {
+    keeping += 1
+    list.scrollTo(End.newest, anchor: .top)
+  }
 
   private struct Held {
     let rows: [ConversationRow.Key]
     let older: ConversationRows.Older
   }
-  /// While a finger is on the list, the rows that it found, as they are now. One that is gone is not kept.
+  /// While a finger is on the list, the rows that it found that are still there, as they are now.
   private var shown: ConversationRows {
     guard let held else { return content }
     var shown = content
-    (shown.rows, shown.older) = (content.rows.still(held.rows), held.older)
+    (shown.rows, shown.older) = (content.rows.still(held.rows).compactMap(\.row), held.older)
     return shown
   }
 
@@ -260,6 +336,32 @@ private struct NoOlder: View {
       TextButton(title: Words.j1TryAgain(), action: tryAgain)
     }
     .frame(maxWidth: .infinity, minHeight: Sizes.olderLine).padding(.horizontal, Sizes.marginRow)
+  }
+}
+
+/// "That message is no longer available", over the foot of the list for the time of a toast, and said once: somebody was led to a message
+/// that never comes.
+private struct NeverCame: View {
+  @Environment(\.look) private var look
+  @Environment(\.announce) private var announce
+  @Environment(\.pause) private var pause
+  let times: Int
+  @State private var shown = 0
+
+  var body: some View {
+    ZStack {
+      if shown > 0 && shown == times {
+        ToastView(says: .messageGone, onAction: {}).transition(look.reducedMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+      }
+    }
+    .animation(Motion.toast.animation(look), value: shown == times)
+    .task(id: times) {
+      guard times > 0 else { return }
+      shown = times
+      announce(Words.searchUnavailable().plain, .usual)
+      await pause(Motion.toastStay.seconds(look))
+      if !Task.isCancelled { shown = 0 }
+    }
   }
 }
 

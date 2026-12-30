@@ -64,8 +64,8 @@ public struct ConversationRows: Equatable, Sendable {
     case newest
     /// At the line of the new messages, or the newest where there is none.
     case new
-    /// From a search, a pin, a reply or a notification. It is tinted for a moment.
-    case message(id: String)
+    /// From a search, a pin, a reply or a notification. It is tinted for a moment. Another `number` while the page is open leads there again.
+    case message(id: String, number: Int = 0)
   }
 }
 

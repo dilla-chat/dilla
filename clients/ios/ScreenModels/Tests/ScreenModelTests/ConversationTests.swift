@@ -49,6 +49,15 @@ import ScreenModels
     #expect(told([said("a"), said("b"), said("c")], [said("a"), said("b")]) == [nil, nil], "the last one went")
     #expect(told([own("mine")], [said("a"), own("mine")]) == [nil, nil], "older ones above one's own alone")
     #expect(told([said("a")], [said("a", .text([.plain("changed")]))]) == [nil, nil], "an edit")
+    let first = [said("a")], came = first + [said("b")]
+    #expect(told(first, came, first + [said("b", .text([.spoiler("b")]))], first + [said("b", .deleted)], first) == [nil, "Mira: b", nil, nil, nil], "an edit that hides its words, a removal")
+  }
+
+  /// What others wrote is known by its last 50: one more of them gone, and the one before is taken for new.
+  @Test func theLastFiftyOfOthersAreKnown() {
+    let sixty = (0..<60).map { said("m\($0)") }
+    #expect(told(sixty, Array(sixty.prefix(11)) + [said("x")]) == [nil, "Mira: x"], "49 of the 50 newest went")
+    #expect(told(sixty, Array(sixty.prefix(10)) + [said("x")]) == [nil, "11"], "all 50 went")
   }
 
   @Test func whatHasNothingToSayIsNotTold() {

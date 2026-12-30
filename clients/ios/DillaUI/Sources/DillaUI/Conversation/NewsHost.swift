@@ -1,7 +1,8 @@
 import ScreenModels
 import SwiftUI
 
-/// Under the header, over the messages: something came in another conversation. A tap leads there. It goes by itself, or by a swipe up.
+/// Under the header, over the messages: something came in another conversation. A tap leads there. It goes by itself, by a swipe up, or by
+/// a reader's two-finger scrub. iOS has no setting that keeps it longer for a reader.
 struct NewsHost: View {
   @Environment(\.look) private var look
   @Environment(\.announce) private var announce
@@ -18,6 +19,8 @@ struct NewsHost: View {
       if let news {
         NewsLineView(news: news) { open(news.id) }
           .simultaneousGesture(DragGesture().onEnded { if $0.translation.height < 0 { gone(news.id) } })
+          // A reader's two-finger scrub takes it away, as it closes a sheet.
+          .accessibilityAction(.escape) { gone(news.id) }
           .padding(.top, Sizes.listPadding)
           .id(news.id).transition(look.reducedMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
       }

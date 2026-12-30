@@ -120,6 +120,8 @@ struct StillActivity: View {
 
 /// A conversation in which a message comes in the moment that a finger comes down. The page says which one was held.
 struct StillMessages: View {
+  /// The message that the finger lies on is removed then, instead of a new one that comes.
+  var removesHeld = false
   @State private var state = Fixtures.miraDm
   @State private var opened = "Nothing opened"
 
@@ -129,10 +131,22 @@ struct StillMessages: View {
       .background {
         FirstTouch {
           guard case .rows(var content) = state.content, let last = content.rows.last?.message else { return }
-          content.rows.append(.message(MessageRow(id: "new", author: last.author, time: "20:30", body: last.body)))
+          if removesHeld { content.rows.removeAll { $0.message?.id == "standup" } } else {
+            content.rows.append(.message(MessageRow(id: "new", author: last.author, time: "20:30", body: last.body)))
+          }
           state.content = .rows(content)
         }
       }
+  }
+}
+
+/// The conversation of the board `Channel`, saying what it was asked last: a link, a long press.
+struct MessageTouch: View {
+  @State private var asked = "Nothing asked"
+
+  var body: some View {
+    ConversationState.screen(Told(state: Fixtures.channel) { asked = "Asked: \($0)" })
+      .safeAreaInset(edge: .bottom) { Text(verbatim: asked).foregroundStyle(Colors.text) }
   }
 }
 

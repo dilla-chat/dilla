@@ -17,7 +17,7 @@ import Testing
 
   @Test func whatAFingerFoundShowsNoOldWords() {
     let now = [Row(id: 9, word: "new"), Row(id: 1, word: "removed"), Row(id: 3, word: "c")]
-    #expect(now.still([3, 2, 1]) == [now[2], now[1]])
+    #expect(now.still([3, 2, 1]) == [.row(now[2]), .gone(2), .row(now[1])])
   }
 
   @Test func somebodyPickedWhoComesTwiceHidesNobody() {

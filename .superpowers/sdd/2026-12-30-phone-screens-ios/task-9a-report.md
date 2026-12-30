@@ -55,3 +55,30 @@ VoiceOver by ear; a real keyboard animation; iOS 18–25; a real phone; the SE i
 - The sweep: a fixed stop is never under a row; the way back is marked `Floats`; a hint inside its field covers nothing; after a newly covered row the next move is a third as long and starts mid-list; a sideways page's window is as wide as the phone is high; TEST_RUNNER_IDS.
 - Small phone cut texts noted: D-6.1 preview text; DM:state=group field hint; Open-3.1 channel name and hint.
 - Picture comparisons allow a noise of 32 per pixel.
+
+## Catching up with Android (review I1, News, M1–M4)
+
+After the merge of feat/phone-screens at 12bfd7f56.
+
+| Rule | Test | Planted fault, seen red |
+| --- | --- | --- |
+| A message removed under a finger keeps its height and stays empty | testAMessageRemovedUnderTheFingerKeepsItsPlaceEmpty (touch) | gone rows filtered out: "559.3 vs 487.3 – the one before it stays where it was" |
+| Hundreds at once, also while the oldest leave | hundredsAtOnceMoveNobody(way:) at 700 and 3000 | no finding again by id: "300 came" |
+| The last 50 messages of others | theLastFiftyOfOthersAreKnown (model) | 51 for 50 |
+| An edit that hides its words, a removal | olderOnesAndWhatIsLeftAreNotNew (model) | edits taken for new messages |
+| Led to a message never comes: said once, over the foot | aMessageThatNeverComesIsSaidOnce | never said |
+| Another `number` leads there again | anotherNumberLeadsThereAgain | a new number ignored |
+| News go by a reader's two-finger scrub | theNewsLeadThereAndGoByThemselves | no escape action |
+| M2: a link's tap and a long press in the list upside down | testALinkAndALongPressInAMessage (touch) | rows take no touch |
+
+Found by the full run after the merge: keeping the place, on its first try, also ran after one's own message had taken the list to the newest, so whatWasSentFromHereIsSeen was red until keeping stopped there. That is the red of that fault. Keeping now runs after each layout until the place stays, at most 30, and stops only once the row has stayed twice. In the whole run hundredsAtOnceMoveNobody at 3000 failed now and then (about one run in two). Pictures of a failing run showed the same rows, 0.17 pt lower: keeping took up to 0.5 pt for "in place", and a fraction of a pixel changes the edges of every letter. Keeping now moves for anything over 0.01 pt. A thread's field has no files button, as in the merged catalogue (ListTests and the components sweep held it).
+
+"Led to a message" ending when the person writes was already in aMessageThatComesLateIsStillGoneTo. That test now opens with older ones offered, as the contract has it. A page that has all its older ones says at once that the message never comes.
+
+Against the contract, for iOS: an announcement that has been made cannot be taken back. So "an edit that hides its words, or a removal, takes them out of what is said" holds for what comes after. Nothing more is said of that message, and a later count leaves it out. VoiceOver may still be reading the words out at that moment.
+
+Part (i)'s rows (gaps, "Shared by", "Getting earlier", "not on this phone") are not on the iPhone yet. They are checked once in the list upside down when they come with (d)/(i).
+
+M1 and M4 are written down by MessageList. M3 ("page 1 of 5" may count from the newest) is on the list for the sitting with the owner.
+
+The catalogue's 23 new pages are on the list of those to come, for (c2), (g), (h) and (i).
