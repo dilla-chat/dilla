@@ -195,6 +195,15 @@
       "party": "party",
       "eyes": "eyes"
     },
+    "sizes": {
+      "used": "412 MB",
+      "backupUsed": "1.2 GB",
+      "backupOf": "5 GB",
+      "midgardUsed": "380 MB",
+      "bridgeWatchUsed": "32 MB",
+      "pictures": "290 MB",
+      "oldMessages": "84 MB"
+    },
     "secrets": {
       "password": "correct-horse-battery",
       "signInCode": "902715",
@@ -210,7 +219,8 @@
       "startError": "E_UNAVAILABLE",
       "reportError": "E_FORBIDDEN",
       "error": "E_STORE",
-      "otherError": "E_NETWORK"
+      "otherError": "E_NETWORK",
+      "version": "1.0 (412)"
     }
   },
   "lists": {

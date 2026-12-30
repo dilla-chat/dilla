@@ -13,6 +13,7 @@ import chat.dilla.model.FieldState
 import chat.dilla.model.Loadable
 import chat.dilla.model.MessageAction
 import chat.dilla.model.MessageRow
+import chat.dilla.model.Notice
 import chat.dilla.model.Person
 import chat.dilla.model.RemoteId
 import chat.dilla.model.printed
@@ -34,6 +35,8 @@ data class ConversationState(
     val wasAway: Boolean = false,
     /** Somebody was blocked just now, from here: it says so for a while, with the way back. */
     val justBlocked: JustBlocked? = null,
+    /** What went wrong just now: a line above the field, or the banner of a save that failed. */
+    val notice: Notice? = null,
 ) {
     /** Without a connection nobody can be seen typing. */
     val seenTyping: Typing? get() = typing.takeIf { connection == null }
@@ -160,6 +163,9 @@ sealed interface ConversationSheet {
 
 sealed interface ConversationAction {
     data object Back : ConversationAction
+    /** From the banner of a save that failed. */
+    data object OpenStorage : ConversationAction
+    data object DismissNotice : ConversationAction
     data object OpenThreads : ConversationAction
     /** Of a channel with its members, or of a person. */
     data object OpenInfo : ConversationAction

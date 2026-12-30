@@ -223,6 +223,16 @@ object Cast {
         const val eyes = "eyes"
     }
 
+    object Sizes {
+        const val used = "412 MB"
+        const val backupUsed = "1.2 GB"
+        const val backupOf = "5 GB"
+        const val midgardUsed = "380 MB"
+        const val bridgeWatchUsed = "32 MB"
+        const val pictures = "290 MB"
+        const val oldMessages = "84 MB"
+    }
+
     object Secrets {
         const val password = "correct-horse-battery"
         const val signInCode = "902715"
@@ -240,5 +250,6 @@ object Cast {
         const val reportError = "E_FORBIDDEN"
         const val error = "E_STORE"
         const val otherError = "E_NETWORK"
+        const val version = "1.0 (412)"
     }
 }

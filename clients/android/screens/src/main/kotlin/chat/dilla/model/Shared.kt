@@ -63,7 +63,8 @@ enum class CallBarState { Connected, Muted, Rejoining }
 enum class CallBarAction { Open, Mute, Unmute, Leave }
 sealed interface CallPlace {
     data class Room(val name: String, val server: String) : CallPlace { override fun toString() = printed(name, server) }
-    data class Dm(val title: String) : CallPlace { override fun toString() = printed(title) }
+    /** [id]: the conversation's, by which the call is known; never by its [title], as two people may have one name. */
+    data class Dm(val id: RemoteId, val title: String) : CallPlace { override fun toString() = printed(title, id = id) }
 }
 
 /** A list that comes from the instance. */

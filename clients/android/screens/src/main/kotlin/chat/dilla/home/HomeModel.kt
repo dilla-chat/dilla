@@ -8,11 +8,13 @@ import chat.dilla.model.ConnectionLine
 import chat.dilla.model.Excerpt
 import chat.dilla.model.Host
 import chat.dilla.model.Mark
+import chat.dilla.model.Notice
 import chat.dilla.model.NotifyChoice
 import chat.dilla.model.OwnTrust
 import chat.dilla.model.Person
 import chat.dilla.model.Progress
 import chat.dilla.model.RemoteId
+import chat.dilla.model.StageTileState
 import chat.dilla.model.printed
 
 /**
@@ -33,10 +35,16 @@ data class HomeState(
     val lostChannel: String? = null,
     /** Something about the person's own account that pauses sending; it stands until the device is removed. */
     val ownTrust: OwnTrust? = null,
+    /** The call of a voice channel ended while the person was elsewhere: it says so, and only where the connection dropped is there a way back. */
+    val callLost: CallLost? = null,
+    /** What the person watches, small, while elsewhere: from the engine's frames only, as on the stage. */
+    val small: StageTileState? = null,
     val servers: ServersState? = null,
     val sheet: HomeSheet? = null,
+    /** What went wrong just now, as a line above the tabs. */
+    val line: Notice? = null,
 ) {
-    override fun toString() = printed(server, connection, rows, callBar, tabs, notice, restored, hasGaps, removedFrom, lostChannel, ownTrust, servers, sheet)
+    override fun toString() = printed(server, connection, rows, callBar, tabs, notice, restored, hasGaps, removedFrom, lostChannel, ownTrust, callLost, small, servers, sheet, line)
 }
 
 /** [id]: which server, as two can have the same name. [mentionsElsewhere]: in the other servers of this phone. [writesAs]: the handle, for five seconds after the person came here from another instance. */
@@ -116,6 +124,8 @@ data class VoicePerson(
     val live: Boolean = false,
     val microphoneOff: Boolean = false,
     val soundOff: Boolean = false,
+    /** Away from the phone for a while, as the instance says. */
+    val idle: Boolean = false,
 )
 
 /** What a person asked for by holding something, over Home. */
@@ -183,6 +193,14 @@ sealed interface TabsAction {
 sealed interface HomeAction {
     /** The person's devices, to remove one. */
     data object OpenDevices : HomeAction
+    /** Back into the call that was lost. */
+    data object Rejoin : HomeAction
+    /** To the room with what is watched, large again. */
+    data object OpenStage : HomeAction
+    /** The small line of what went wrong: swiped away, dismissed, or its time is up. */
+    data object DismissLine : HomeAction
+    /** Not to watch any more; the call goes on. */
+    data object StopWatching : HomeAction
     data class OpenChannel(val id: RemoteId) : HomeAction
     data class OpenVoice(val id: RemoteId) : HomeAction
     data class ToggleCategory(val id: RemoteId) : HomeAction
@@ -222,3 +240,7 @@ sealed interface HomeAction {
     data object CloseHistory : HomeAction
     data class OnCall(val action: CallBarAction) : HomeAction
 }
+
+/** The call in [room] ended for this phone. [dropped]: the connection was lost, and Rejoin may bring it back; any other end the engine does not name is said neutrally. */
+data class CallLost(val room: String, val dropped: Boolean) { override fun toString() = printed(room, dropped) }
+

@@ -259,17 +259,23 @@ const NETWORK = {
 };
 /** What tells the phone which file plays, or keeps files on its disk by itself: a lock screen would show the name of what somebody sent, and nobody would clear the copy. */
 const KEEPS_OR_TELLS = {
-  kt: /\bMedia(?:Library|Browser)?Session\w*|\bMedia(?:Browser|Controller)\w*|\bMediaStyle\b|\bSimpleCache\b|\bCacheDataSource\b|\bcoil3?\.|\bbumptech\b|\bsquareup\.picasso\b|\bDownloadManager\b|\bDownloadService\b|\bPlayerNotificationManager\b|\bcom\.facebook\.(?:fresco|drawee|imagepipeline)\b/g,
+  kt: /\bMedia(?:Library|Browser)?Session\w*|\bMedia(?:Browser|Controller)\w*|\bMediaStyle\b|\bSimpleCache\b|\bCacheDataSource\b|\bcoil3?\.|\bbumptech\b|\bsquareup\.picasso\b|\bDownloadManager\b|\bDownloadService\b|\bPlayerNotificationManager\b|\benterPictureInPictureMode\b|\bPictureInPictureParams\b|\bcom\.facebook\.(?:fresco|drawee|imagepipeline)\b/g,
   swift: /\bAVPlayerViewController\b|\bVideoPlayer\b|\bMPNowPlaying\w*|\bMPRemoteCommand\w*|\bupdatesNowPlayingInfoCenter\s*=\s*true\b|\bURLCache\b|\bAVAssetDownload\w*|\bAVPictureInPicture\w*|\b(?:allowsPictureInPicturePlayback|canStartPictureInPicture\w*)\b(?!\s*=\s*false\b)|\bimport\s+(?:Kingfisher|SDWebImage\w*|Nuke\w*)\b/g,
 };
 const TELLS = 'a player or a loader that tells the phone what it plays, or keeps it on the disk';
+/** What puts the app on the lock screen or into a notification. Calls come to both with M4, with the boards' words only: the name, never a picture or a message. */
+const LOCK_SCREEN = {
+  kt: /\b(?:setShowWhenLocked|setTurnScreenOn|requestDismissKeyguard|FLAG_SHOW_WHEN_LOCKED|FLAG_TURN_SCREEN_ON|FLAG_DISMISS_KEYGUARD|setFullScreenIntent|NotificationCompat|NotificationManager(?:Compat)?|CallStyle|ConnectionService|TelecomManager|PhoneAccount\w*|startForeground|RemoteViews|setLockscreenVisibility|VISIBILITY_PUBLIC)\b|\bNotification\.Builder\b|\bandroidx\.core\.telecom\b/g,
+  swift: /\bUNUserNotificationCenter\b|\bUNMutableNotificationContent\b|\bUNNotificationServiceExtension\b|\bCX[A-Z][a-z]\w*|\bPKPushRegistry\w*|\bActivityKit\b|\bregisterForRemoteNotifications\b/g,
+};
+const LOCKED = 'the lock screen or a notification: calls come to them with M4, with the name only, never a picture or a message';
 /** The same as a dependency. */
 const ARTIFACTS = /\bmedia3-(?:session|ui)\b|\bandroidx\.media:media\b|\bcom\.facebook\.fresco\b|\bio\.coil-kt\b|\bbumptech\b|\bsquareup\.picasso\b|\b(?:Kingfisher|SDWebImage\w*|Nuke)(?:\.git)?["']/g;
 /** What lets a sound go on once the app is left. A call will need it (M3): then it is allowed for the app by name, and the players still stop. */
 const GOES_ON = {
   plist: /<key>\s*UIBackgroundModes\s*<\/key>\s*<array>(?:(?!<\/array>)[^])*?<string>\s*audio\s*<\/string>/g,
   yml: /\b(?:INFOPLIST_KEY_)?UIBackgroundModes\b["']?\s*:\s*(?:["']?audio\b|\[[^\]]*\baudio\b|(?:\s*-\s*["']?\w[\w-]*["']?[ \t]*\n)*\s*-\s*["']?audio\b)/g,
-  xml: /\bforegroundServiceType\s*=\s*"[^"]*\bmediaPlayback\b/g,
+  xml: /\bforegroundServiceType\s*=\s*"[^"]*\bmediaPlayback\b|\bsupportsPictureInPicture\s*=\s*"true"|\b(?:showWhenLocked|turnScreenOn|showOnLockScreen|showForAllUsers)\s*=\s*"true"/g,
 };
 /** What a setting of an app holds that it may not: [{ line, what }]. `name`: of its file. */
 export function checkSettings(source, name) {
@@ -299,7 +305,7 @@ function isName(code, at) {
 const unescaped = (text) => text.replace(/\\u\{?([0-9A-Fa-f]{1,8})\}?/g, (whole, code) => (parseInt(code, 16) <= 0x10FFFF ? String.fromCodePoint(parseInt(code, 16)) : whole)).replace(/\\[nrt]/g, '');
 
 /** What a source holds that it may not: [{ line, what }]. */
-export function check(source, language, { rules = 'views', palette = false, keys = false } = {}) {
+export function check(source, language, { rules = 'views', palette = false, keys = false, ownsSecure = false } = {}) {
   const { code, texts } = read(source, language);
   const found = new Map();
   const line = (at) => source.slice(0, at).split('\n').length;
@@ -338,6 +344,9 @@ export function check(source, language, { rules = 'views', palette = false, keys
   for (const m of code.matchAll(LOGS[language])) add(m.index, 'a log call: the shell logs nothing');
   for (const m of code.matchAll(NETWORK[language])) add(m.index, 'the network: the shell calls nothing');
   for (const m of code.matchAll(KEEPS_OR_TELLS[language])) add(m.index, TELLS);
+  for (const m of code.matchAll(LOCK_SCREEN[language])) add(m.index, LOCKED);
+  // Two owners of one flag lift it under each other: a secret page would be left open to captures when a share is left.
+  if (language === 'kt' && !ownsSecure) for (const m of code.matchAll(/\b(?:FLAG_SECURE|securePolicy|SecureFlagPolicy|setSecure|setRecentsScreenshotEnabled)\b|\b(?:(?:add|set|clear)Flags\s*\([^)]*|attributes\b[^\n]*)(?<![\w.])(?:0x0*2000|8192)(?![\w.])/gi)) add(m.index, "the window's cover by hand: FLAG_SECURE and the recents picture go through SecureWindow, its one owner");
   return [...found.values()].sort((a, b) => a.line - b.line);
 }
 
@@ -368,7 +377,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const named = (path) => relative(ROOT, path).replaceAll('\\', '/');
     for (const path of paths.filter((each) => !GENERATED.has(named(each)))) {
       files += 1;
-      for (const { line, what } of check(readFileSync(path, 'utf8'), path.endsWith('.kt') ? 'kt' : 'swift', { rules: given.length > 0 ? 'views' : rulesOf(named(path)), palette: buildsPalette(named(path)), keys: keysRows(named(path)) })) {
+      for (const { line, what } of check(readFileSync(path, 'utf8'), path.endsWith('.kt') ? 'kt' : 'swift', { rules: given.length > 0 ? 'views' : rulesOf(named(path)), palette: buildsPalette(named(path)), ownsSecure: /\/design\/(?:SecureWindow|WatchCover)\.kt$|\/src\/test\//.test(named(path)), keys: keysRows(named(path)) })) {
         wrong += 1;
         console.error(`${relative(process.cwd(), path)}:${line}: ${what}`);
       }

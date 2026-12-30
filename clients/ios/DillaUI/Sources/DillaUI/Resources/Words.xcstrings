@@ -2531,6 +2531,17 @@
         }
       }
     },
+    "boot.storeNewer.status": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This version of Dilla is too old for the data saved on this device"
+          }
+        }
+      }
+    },
     "c.as_name": {
       "extractionState": "manual",
       "localizations": {
@@ -3132,6 +3143,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "You join as @%1$@ on %2$@."
+          }
+        }
+      }
+    },
+    "call.header_pill": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@, call. Leave is in the call."
           }
         }
       }
@@ -4346,6 +4368,28 @@
         }
       }
     },
+    "devices.renameLabel": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Device name"
+          }
+        }
+      }
+    },
+    "devices.renameServerReads": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The server can read this, like your display name."
+          }
+        }
+      }
+    },
     "devices.signOutBody": {
       "extractionState": "manual",
       "localizations": {
@@ -5050,6 +5094,17 @@
         }
       }
     },
+    "factorSettings.only": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This is your only second factor. Add another one before you remove it."
+          }
+        }
+      }
+    },
     "factorSettings.passkeys.add": {
       "extractionState": "manual",
       "localizations": {
@@ -5057,6 +5112,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Add passkey"
+          }
+        }
+      }
+    },
+    "factorSettings.removeBody": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You can no longer sign in on a new device with it. Devices that are already set up keep working."
           }
         }
       }
@@ -5072,6 +5138,17 @@
         }
       }
     },
+    "factorSettings.removeTitle.totp": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove the authenticator app?"
+          }
+        }
+      }
+    },
     "factorSettings.stepUp.body": {
       "extractionState": "manual",
       "localizations": {
@@ -5079,6 +5156,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Type your password to change how you sign in."
+          }
+        }
+      }
+    },
+    "factorSettings.stepUp.expired": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "That took too long. Confirm it is you again."
           }
         }
       }
@@ -7800,6 +7888,72 @@
         }
       }
     },
+    "m_settings.backup_holds_them": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your history backup still holds them."
+          }
+        }
+      }
+    },
+    "m_settings.backup_saves_them": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your history backup keeps messages once it has saved them."
+          }
+        }
+      }
+    },
+    "m_settings.connected_ms": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "connected · %1$lld ms"
+          }
+        }
+      }
+    },
+    "m_settings.files_may_not_come_back": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Files your server still keeps come back when you open them. Older ones may not."
+          }
+        }
+      }
+    },
+    "m_settings.n_of_total_left": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld of %2$lld left"
+          }
+        }
+      }
+    },
+    "m_settings.no_backup_holds_them": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "They will not come back: no history backup holds them."
+          }
+        }
+      }
+    },
     "m_sign_in.any_change_here_first_asks": {
       "extractionState": "manual",
       "localizations": {
@@ -8181,6 +8335,39 @@
           "stringUnit": {
             "state": "translated",
             "value": "Offline. Reconnecting…"
+          }
+        }
+      }
+    },
+    "notices.mic_only_in_calls": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dilla uses the microphone only while you are in a voice channel or a call. You can join and listen without it."
+          }
+        }
+      }
+    },
+    "notices.phone_almost_full": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This phone is almost full."
+          }
+        }
+      }
+    },
+    "notices.reloading_usually_helps": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reloading usually helps."
           }
         }
       }
@@ -8966,6 +9153,28 @@
         }
       }
     },
+    "room.voice_connected_ms": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Voice connected · %1$lld ms"
+          }
+        }
+      }
+    },
+    "room.weak_ms": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Weak connection · %1$lld ms"
+          }
+        }
+      }
+    },
     "room_chat_after.chat_of_room": {
       "extractionState": "manual",
       "localizations": {
@@ -9193,6 +9402,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Voice"
+          }
+        }
+      }
+    },
+    "settings.password.error.wrong": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "That password did not work."
           }
         }
       }
@@ -9501,6 +9721,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Blocked people"
+          }
+        }
+      }
+    },
+    "settingsRedesign.row.saved": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved"
           }
         }
       }
@@ -10814,6 +11045,17 @@
         }
       }
     },
+    "soundboard.remove.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove %1$@?"
+          }
+        }
+      }
+    },
     "sync.archive": {
       "extractionState": "manual",
       "localizations": {
@@ -11067,6 +11309,17 @@
         }
       }
     },
+    "voice.blockedJoin": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A device in this voice failed the identity check. Joining is paused until it is removed."
+          }
+        }
+      }
+    },
     "voice.cameraOn": {
       "extractionState": "manual",
       "localizations": {
@@ -11122,6 +11375,17 @@
         }
       }
     },
+    "voice.failed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not join voice. Try again."
+          }
+        }
+      }
+    },
     "voice.full": {
       "extractionState": "manual",
       "localizations": {
@@ -11129,6 +11393,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "This voice is full."
+          }
+        }
+      }
+    },
+    "voice.gone": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "That voice channel is gone, or you can no longer see it."
           }
         }
       }

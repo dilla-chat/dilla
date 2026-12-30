@@ -161,7 +161,7 @@ fun roomAvatar(count: Int): Dp = when {
 /** Somebody in a voice channel, in a disc of [size] with the name under it, and with large text in a row. What lasts stands as a sign on the disc and as a word. */
 @Composable
 fun RoomPerson(person: VoicePerson, size: Dp, onOpen: () -> Unit, modifier: Modifier = Modifier) {
-    val sign = if (person.soundOff) Icons.headsetOff else if (person.microphoneOff) Icons.microphoneOff else null
+    val sign = if (person.soundOff) Icons.headsetOff else if (person.microphoneOff) Icons.microphoneOff else if (person.idle) Icons.moonAfk else null
     // Whoever hears nothing is muted as well, without saying. Who speaks changes too fast to stand beside what lasts.
     val off = when {
         person.isYou && person.soundOff -> Words.voiceRoomYouDeafened()
@@ -169,6 +169,7 @@ fun RoomPerson(person: VoicePerson, size: Dp, onOpen: () -> Unit, modifier: Modi
         person.soundOff -> Words.voiceRoomDeafened()
         person.microphoneOff -> Words.voiceRoomMuted()
         person.isYou -> Words.voiceRoomYou()
+        person.idle -> Words.voiceRoomIdle()
         else -> null
     }
     val how = listOfNotNull(off, Words.j1BeforeJoiningSharingAScreen().takeIf { person.live }).joinToString(" · ").ifEmpty { if (person.speaking) Words.voiceRoomSpeaking() else null }
@@ -182,7 +183,7 @@ fun RoomPerson(person: VoicePerson, size: Dp, onOpen: () -> Unit, modifier: Modi
             if (sign != null) Box(
                 Modifier.align(Alignment.BottomEnd).offset(Sizes.speakingRingGap, Sizes.speakingRingGap).size(maxOf(Sizes.serverSwitchMark, across / BADGE)).background(Colors.ground, CircleShape).padding(Sizes.statusDotEdge).background(Colors.ground2, CircleShape),
                 Alignment.Center,
-            ) { Sign(sign, maxOf(Sizes.serverSwitchIcon, across / BADGE / 2), Colors.danger) }
+            ) { Sign(sign, maxOf(Sizes.serverSwitchIcon, across / BADGE / 2), if (sign == Icons.moonAfk) Dilla.colors.textQuiet else Colors.danger) }
         }
     }
     if (large) Row(whole.fillMaxWidth().lineBelow(Dilla.colors.hairline).padding(horizontal = Sizes.marginRow, vertical = Sizes.rowGap), Arrangement.spacedBy(Sizes.dmRowGap), Alignment.CenterVertically) {

@@ -1203,6 +1203,11 @@ object Words {
     fun bootStoreLostStatus(): String =
         stringResource(R.string.boot_storeLost_status)
 
+    /** This version of Dilla is too old for the data saved on this device */
+    @Composable
+    fun bootStoreNewerStatus(): String =
+        stringResource(R.string.boot_storeNewer_status)
+
     /** as @{name} */
     @Composable
     fun cAsName(name: String): String =
@@ -1452,6 +1457,11 @@ object Words {
     @Composable
     fun c4YouJoinAsNameOn(name: String, instance: String): String =
         stringResource(R.string.c4_you_join_as_name_on, name, instance)
+
+    /** {name}, call. Leave is in the call. */
+    @Composable
+    fun callHeaderPill(name: String): String =
+        stringResource(R.string.call_header_pill, name)
 
     /** {name} declined. */
     @Composable
@@ -1948,6 +1958,16 @@ object Words {
     fun devicesRename(): String =
         stringResource(R.string.devices_rename)
 
+    /** Device name */
+    @Composable
+    fun devicesRenameLabel(): String =
+        stringResource(R.string.devices_renameLabel)
+
+    /** The server can read this, like your display name. */
+    @Composable
+    fun devicesRenameServerReads(): String =
+        stringResource(R.string.devices_renameServerReads)
+
     /** This device is removed from your account and its data here is cleared. You can sign in again later with your password and recovery key. Enter the key to confirm. */
     @Composable
     fun devicesSignOutBody(): String =
@@ -2238,20 +2258,40 @@ object Words {
     fun factorSettingsCodesOther(count: Int): String =
         stringResource(R.string.factorSettings_codes_other, count)
 
+    /** This is your only second factor. Add another one before you remove it. */
+    @Composable
+    fun factorSettingsOnly(): String =
+        stringResource(R.string.factorSettings_only)
+
     /** Add passkey */
     @Composable
     fun factorSettingsPasskeysAdd(): String =
         stringResource(R.string.factorSettings_passkeys_add)
+
+    /** You can no longer sign in on a new device with it. Devices that are already set up keep working. */
+    @Composable
+    fun factorSettingsRemoveBody(): String =
+        stringResource(R.string.factorSettings_removeBody)
 
     /** Removing… */
     @Composable
     fun factorSettingsRemoveBusy(): String =
         stringResource(R.string.factorSettings_removeBusy)
 
+    /** Remove the authenticator app? */
+    @Composable
+    fun factorSettingsRemoveTitleTotp(): String =
+        stringResource(R.string.factorSettings_removeTitle_totp)
+
     /** Type your password to change how you sign in. */
     @Composable
     fun factorSettingsStepUpBody(): String =
         stringResource(R.string.factorSettings_stepUp_body)
+
+    /** That took too long. Confirm it is you again. */
+    @Composable
+    fun factorSettingsStepUpExpired(): String =
+        stringResource(R.string.factorSettings_stepUp_expired)
 
     /** Confirm it is you */
     @Composable
@@ -3413,6 +3453,36 @@ object Words {
     fun mSafetyNumbersCompareANumberWithThe(): String =
         stringResource(R.string.m_safety_numbers_compare_a_number_with_the)
 
+    /** Your history backup still holds them. */
+    @Composable
+    fun mSettingsBackupHoldsThem(): String =
+        stringResource(R.string.m_settings_backup_holds_them)
+
+    /** Your history backup keeps messages once it has saved them. */
+    @Composable
+    fun mSettingsBackupSavesThem(): String =
+        stringResource(R.string.m_settings_backup_saves_them)
+
+    /** connected · {n} ms */
+    @Composable
+    fun mSettingsConnectedMs(n: Int): String =
+        stringResource(R.string.m_settings_connected_ms, n)
+
+    /** Files your server still keeps come back when you open them. Older ones may not. */
+    @Composable
+    fun mSettingsFilesMayNotComeBack(): String =
+        stringResource(R.string.m_settings_files_may_not_come_back)
+
+    /** {n} of {total} left */
+    @Composable
+    fun mSettingsNOfTotalLeft(n: Int, total: Int): String =
+        stringResource(R.string.m_settings_n_of_total_left, n, total)
+
+    /** They will not come back: no history backup holds them. */
+    @Composable
+    fun mSettingsNoBackupHoldsThem(): String =
+        stringResource(R.string.m_settings_no_backup_holds_them)
+
     /** Any change here first asks you to confirm it is you. */
     @Composable
     fun mSignInAnyChangeHereFirstAsks(): String =
@@ -3587,6 +3657,21 @@ object Words {
     @Composable
     fun navLinkOffline(): String =
         stringResource(R.string.nav_link_offline)
+
+    /** Dilla uses the microphone only while you are in a voice channel or a call. You can join and listen without it. */
+    @Composable
+    fun noticesMicOnlyInCalls(): String =
+        stringResource(R.string.notices_mic_only_in_calls)
+
+    /** This phone is almost full. */
+    @Composable
+    fun noticesPhoneAlmostFull(): String =
+        stringResource(R.string.notices_phone_almost_full)
+
+    /** Reloading usually helps. */
+    @Composable
+    fun noticesReloadingUsuallyHelps(): String =
+        stringResource(R.string.notices_reloading_usually_helps)
 
     /** default */
     @Composable
@@ -3943,6 +4028,16 @@ object Words {
     fun roomNobodyElseIsHereYet(): String =
         stringResource(R.string.room_nobody_else_is_here_yet)
 
+    /** Voice connected · {n} ms */
+    @Composable
+    fun roomVoiceConnectedMs(n: Int): String =
+        stringResource(R.string.room_voice_connected_ms, n)
+
+    /** Weak connection · {n} ms */
+    @Composable
+    fun roomWeakMs(n: Int): String =
+        stringResource(R.string.room_weak_ms, n)
+
     /** Chat of {room} */
     @Composable
     fun roomChatAfterChatOfRoom(room: String): String =
@@ -4047,6 +4142,11 @@ object Words {
     @Composable
     fun settingsNavVoice(): String =
         stringResource(R.string.settings_nav_voice)
+
+    /** That password did not work. */
+    @Composable
+    fun settingsPasswordErrorWrong(): String =
+        stringResource(R.string.settings_password_error_wrong)
 
     /** Ring for calls */
     @Composable
@@ -4177,6 +4277,11 @@ object Words {
     @Composable
     fun settingsRedesignPrivacyGroupBlocked(): String =
         stringResource(R.string.settingsRedesign_privacy_group_blocked)
+
+    /** Saved */
+    @Composable
+    fun settingsRedesignRowSaved(): String =
+        stringResource(R.string.settingsRedesign_row_saved)
 
     /** Compare */
     @Composable
@@ -4743,6 +4848,11 @@ object Words {
     fun slowWait(time: String): String =
         stringResource(R.string.slow_wait, time)
 
+    /** Remove {name}? */
+    @Composable
+    fun soundboardRemoveTitle(name: String): String =
+        stringResource(R.string.soundboard_remove_title, name)
+
     /** History backup */
     @Composable
     fun syncArchive(): String =
@@ -4848,6 +4958,11 @@ object Words {
     fun voiceBlockedChanged(name: String): String =
         stringResource(R.string.voice_blockedChanged, name)
 
+    /** A device in this voice failed the identity check. Joining is paused until it is removed. */
+    @Composable
+    fun voiceBlockedJoin(): String =
+        stringResource(R.string.voice_blockedJoin)
+
     /** camera */
     @Composable
     fun voiceCameraOn(): String =
@@ -4873,10 +4988,20 @@ object Words {
     fun voiceDockWeak(): String =
         stringResource(R.string.voice_dock_weak)
 
+    /** Could not join voice. Try again. */
+    @Composable
+    fun voiceFailed(): String =
+        stringResource(R.string.voice_failed)
+
     /** This voice is full. */
     @Composable
     fun voiceFull(): String =
         stringResource(R.string.voice_full)
+
+    /** That voice channel is gone, or you can no longer see it. */
+    @Composable
+    fun voiceGone(): String =
+        stringResource(R.string.voice_gone)
 
     /** A device in this call could not be checked yet, so this call is paused for you: nothing you say is sent and nothing is played. It continues once the check is done. */
     @Composable

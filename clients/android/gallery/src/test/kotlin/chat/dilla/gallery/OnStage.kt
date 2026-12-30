@@ -4,6 +4,8 @@ import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.SemanticsActions
@@ -16,7 +18,9 @@ import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.test.core.app.ActivityScenario
 import chat.dilla.design.DillaTheme
+import chat.dilla.design.LocalWatchCover
 import chat.dilla.design.LookSettings
+import chat.dilla.design.WatchCover
 import org.junit.Rule
 
 /** For tests of single components: puts one on the screen and asks what is there. Two that are shown in one test both stay in the tree. */
@@ -26,7 +30,7 @@ abstract class OnStage {
 
     protected fun show(look: LookSettings = LookSettings(1f, contrast = false, reducedMotion = false), content: @Composable () -> Unit) {
         activity = ActivityScenario.launch(ComponentActivity::class.java)
-        activity.onActivity { it.setContent { DillaTheme(look, PlaceholderPictures, content) } }
+        activity.onActivity { it.setContent { DillaTheme(look, PlaceholderPictures) { CompositionLocalProvider(LocalWatchCover provides remember { WatchCover {} }, content = content) } } }
         compose.waitForIdle()
     }
 

@@ -3,14 +3,18 @@ package chat.dilla.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -108,3 +112,34 @@ fun CallBarView(bar: CallBar, onAction: (CallBarAction) -> Unit, modifier: Modif
         }
     }
 }
+
+/**
+ * The bar while the person writes: in the header, where the call is and the microphone. A tap on where leads back to it; the way out waits for the keyboard to go.
+ */
+@Composable
+fun HeaderCall(bar: CallBar, onAction: (CallBarAction) -> Unit) = Row(verticalAlignment = Alignment.CenterVertically) {
+    val place = bar.place
+    val where = when (place) { is CallPlace.Room -> place.name; is CallPlace.Dm -> place.title }
+    val rejoining = bar.state == CallBarState.Rejoining
+    val name = when {
+        rejoining -> Words.j3RejoiningRoom(isolated(where))
+        // Leave is not beside it while writing: the name says where it is.
+        else -> Words.callHeaderPill(isolated(where))
+    }
+    val shape = RoundedCornerShape(Sizes.radiusHeaderCall)
+    Row(
+        Modifier.heightIn(min = Sizes.touchTarget).clickable(null, Touch.raised(Sizes.radiusHeaderCall), role = Role.Button) { onAction(CallBarAction.Open) }.semantics { spokenName = name },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(Modifier.heightIn(min = Sizes.chip).background(if (rejoining) Colors.tintWarn else Colors.tintLive, shape).padding(horizontal = Sizes.headerCallPadding), Arrangement.spacedBy(Sizes.headerCallGap), Alignment.CenterVertically) {
+            if (rejoining) Spinner(Modifier.size(Sizes.categoryIcon), Colors.warn) else Sign(Icons.signalBars, Sizes.categoryIcon, Colors.live)
+            DillaText(where, Type.`interface`.copy(weight = BOLD), Modifier.widthIn(max = Sizes.headerCallName).unspoken(), if (rejoining) Colors.warn else Colors.liveText, shorten = Shortening.Name, maxLines = 1)
+        }
+    }
+    if (rejoining) return@Row
+    val muted = bar.state == CallBarState.Muted
+    SignButton(if (muted) Words.voiceRoomUnmute() else Words.androidMute(), { onAction(if (muted) CallBarAction.Unmute else CallBarAction.Mute) }) {
+        Box(Modifier.fillMaxSize(), Alignment.Center) { Sign(if (muted) Icons.microphoneOff else Icons.microphone, Sizes.headerIcon, if (muted) Colors.danger else Colors.textStrong) }
+    }
+}
+

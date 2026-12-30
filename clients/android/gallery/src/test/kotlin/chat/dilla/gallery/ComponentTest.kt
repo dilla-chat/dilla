@@ -486,7 +486,7 @@ class ComponentTest : OnStage() {
         }
         val people = Asked(listOf(VoicePerson(Cast.mira.person())))
         val room = HomeRow.Voice(idOf("lounge"), "Lounge", people)
-        var home by mutableStateOf(HomeState(ServerHead(Cast.midgard.at, "Midgard Crew", 4, 1, 0), null, HomeRows.Ready(listOf(room)), CallBar(CallPlace.Dm("Mira"), "02:14", CallBarState.Connected), TabMarks(Mark.None, Mark.None), null))
+        var home by mutableStateOf(HomeState(ServerHead(Cast.midgard.at, "Midgard Crew", 4, 1, 0), null, HomeRows.Ready(listOf(room)), CallBar(CallPlace.Dm(idOf(Cast.mira.id), "Mira"), "02:14", CallBarState.Connected), TabMarks(Mark.None, Mark.None), null))
         val actions = Asked(listOf(MessageActionKind.CopyText))
         var field by mutableStateOf(FieldState.Open("", FieldPlace.Thread).copy(slowFor = "0:42"))
         val message = packing.copy(actions = actions)
@@ -522,7 +522,7 @@ class ComponentTest : OnStage() {
     }
 
     @Test fun aCameraIsNoScreenAndNothingIsLiveBeforeItIs() {
-        val tile = StageTileState("t", "Sam", PictureRef("t"), isCamera = false, "1080p60", lowered = false, watchers = 0, TilePhase.Live, hasSound = false)
+        val tile = StageTileState("t", "Sam", chat.dilla.model.ShareFrame("t"), isCamera = false, "1080p60", lowered = false, watchers = 0, TilePhase.Live, hasSound = false)
         show { Column { for (state in listOf(tile, tile.copy(isCamera = true), tile.copy(phase = TilePhase.Starting), tile.copy(isCamera = true, phase = TilePhase.Paused))) FloatingPicture(state, {}, {}) } }
         assertEquals(listOf("Sam’s screen, live. Back to the room", "Sam’s camera, live. Back to the room", "Sam · screen · Starting…", "Sam · camera · Picture paused"), said().filter { it.startsWith("Sam") })
     }

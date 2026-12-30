@@ -232,6 +232,16 @@ public enum Cast {
     public static let eyes = "eyes"
   }
 
+  public enum Sizes {
+    public static let used = "412 MB"
+    public static let backupUsed = "1.2 GB"
+    public static let backupOf = "5 GB"
+    public static let midgardUsed = "380 MB"
+    public static let bridgeWatchUsed = "32 MB"
+    public static let pictures = "290 MB"
+    public static let oldMessages = "84 MB"
+  }
+
   public enum Secrets {
     public static let password = "correct-horse-battery"
     public static let signInCode = "902715"
@@ -249,5 +259,6 @@ public enum Cast {
     public static let reportError = "E_FORBIDDEN"
     public static let error = "E_STORE"
     public static let otherError = "E_NETWORK"
+    public static let version = "1.0 (412)"
   }
 }

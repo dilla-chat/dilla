@@ -43,8 +43,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import chat.dilla.design.DillaTheme
 import chat.dilla.design.LocalSecretPages
+import chat.dilla.design.LocalWatchCover
 import chat.dilla.design.LookSettings
 import chat.dilla.design.SecretPages
+import chat.dilla.design.WatchCover
 import java.time.Duration
 import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
@@ -97,6 +99,8 @@ abstract class OnPhone(private val family: Built) {
 
     /** The app is left, or the screen locked, and then opened again. */
     protected fun leave(isBack: Boolean = true) { launched.moveToState(Lifecycle.State.CREATED); if (isBack) launched.moveToState(Lifecycle.State.RESUMED) }
+    /** Opened again after [leave] without coming back. */
+    protected fun comeBack() = launched.moveToState(Lifecycle.State.RESUMED)
     /** The phone is turned: the page goes, and the app is not left. */
     protected fun turn() { launched.recreate() }
     private lateinit var launched: ActivityScenario<ComponentActivity>
@@ -107,7 +111,7 @@ abstract class OnPhone(private val family: Built) {
             launched = scenario
             // A model of a fixture is made while it is shown: once, not at each recomposition.
             scenario.onActivity { activity ->
-                activity.setContent { DillaTheme(LookSettings(text, contrast = false, reducedMotion = false), PlaceholderPictures) { CompositionLocalProvider(LocalSecretPages provides remember { SecretPages {} }) { Box(Modifier.fillMaxSize()) { screen() } } } }
+                activity.setContent { DillaTheme(LookSettings(text, contrast = false, reducedMotion = false), PlaceholderPictures) { CompositionLocalProvider(LocalSecretPages provides remember { SecretPages {} }, LocalWatchCover provides remember { WatchCover {} }) { Box(Modifier.fillMaxSize()) { screen() } } } }
                 content = activity.findViewById(android.R.id.content)
                 ViewCompat.setOnApplyWindowInsetsListener(content) { _, _ -> bars(shownKeyboard, content.resources.displayMetrics.density) }
             }

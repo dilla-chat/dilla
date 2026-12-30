@@ -230,7 +230,7 @@ test('a network import is refused', () => {
 
 test('what tells the phone which file plays, or keeps it, is refused', () => {
   refused('kt', /tells the phone/, ['val s = MediaSession(context, name)', 'import androidx.media3.session.MediaSessionService', 'class A : MediaLibraryService.MediaLibrarySession.Callback', 'Notification.MediaStyle()', 'val c = SimpleCache(a, b)', 'import coil3.compose.AsyncImage', 'import com.bumptech.glide.Glide', 'import com.squareup.picasso.Picasso', 'val c = CacheDataSource.Factory()', 'context.getSystemService(DownloadManager::class.java)', 'val c = MediaController.Builder(a)',
-    'PlayerNotificationManager.Builder(a, 1, b)', 'import com.facebook.drawee.view.SimpleDraweeView', 'import com.facebook.fresco.vito.Vito', 'import com.facebook.imagepipeline.core.ImagePipeline', 'class A : DownloadService(1)']);
+    'PlayerNotificationManager.Builder(a, 1, b)', 'activity.enterPictureInPictureMode(params)', 'val p = PictureInPictureParams.Builder()', 'import com.facebook.drawee.view.SimpleDraweeView', 'import com.facebook.fresco.vito.Vito', 'import com.facebook.imagepipeline.core.ImagePipeline', 'class A : DownloadService(1)']);
   refused('swift', /tells the phone/, ['let v = AVPlayerViewController()', 'VideoPlayer(player: a)', 'MPNowPlayingInfoCenter.default()', 'MPRemoteCommandCenter.shared()', 'v.updatesNowPlayingInfoCenter = true', 'URLCache.shared', 'AVAssetDownloadTask()', 'import Kingfisher', 'import SDWebImageSwiftUI', 'import NukeUI', 'let p = AVPictureInPictureController(playerLayer: a)', 'v.allowsPictureInPicturePlayback = true', 'v.canStartPictureInPictureAutomaticallyFromInline = true']);
   allowed('kt', ['val media = MediaStep.Stopped', 'import chat.dilla.model.MediaKind', '// MediaSession: never']);
   allowed('swift', ['v.updatesNowPlayingInfoCenter = false', 'v.allowsPictureInPicturePlayback = false', 'let player = AVPlayer(playerItem: a)', '// no VideoPlayer']);
@@ -256,6 +256,8 @@ test('no setting of an app brings such a player or loader, or lets sound go on i
   assert.deepEqual(settings('project.yml', '# UIBackgroundModes: [audio]\nUIBackgroundModes: [fetch]\nname: audio'), []);
   assert.deepEqual(settings('AndroidManifest.xml', '<service\n android:name=".A"\n android:foregroundServiceType="mediaPlayback" />'), [3]);
   assert.deepEqual(settings('AndroidManifest.xml', '<service android:foregroundServiceType="microphone" />'), []);
+  assert.deepEqual(settings('AndroidManifest.xml', '<activity\n android:supportsPictureInPicture="true" />'), [2]);
+  assert.deepEqual(settings('AndroidManifest.xml', '<activity android:supportsPictureInPicture="false" />'), []);
 });
 
 test('the settings of the apps are read from their folders', () => {
@@ -305,3 +307,26 @@ test('what a tool makes for one person or one Mac is refused in git', () => {
   const kept = ['clients/ios/Gallery/project.yml', 'clients/ios/Gallery/App/GalleryApp.swift', 'clients/ios/DillaUI/Package.swift', 'clients/android/gallery/build.gradle.kts', ''];
   assert.deepEqual(madeByATool([...made, ...kept]), made);
 });
+
+test("a window's cover has one owner", () => {
+  for (const source of ['window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)', 'DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)', 'surfaceView.setSecure(true)', 'activity.setRecentsScreenshotEnabled(false)', 'window.addFlags(0x2000)', 'window.setFlags(8192, 8192)', 'window.clearFlags(0X2000)', 'window.attributes = window.attributes.apply { flags = flags or 8192 }']) {
+    assert.ok(check(source, 'kt', { rules: 'code' }).some(({ what }) => what.startsWith("the window's cover by hand")), source);
+    assert.deepEqual(check(source, 'kt', { rules: 'code', ownsSecure: true }), [], source);
+  }
+  for (const source of ['intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)', 'intent.setFlags(0)', 'val size = 8192', 'window.addFlags(0x20000)']) assert.deepEqual(check(source, 'kt', { rules: 'code' }), [], source);
+});
+
+test('nothing of the app is on the lock screen or in a notification before M4', () => {
+  for (const source of ['activity.setShowWhenLocked(true)', 'window.addFlags(FLAG_TURN_SCREEN_ON)', 'NotificationCompat.Builder(context, "calls")', 'Notification.Builder(context, id)', 'builder.setFullScreenIntent(intent, true)', 'NotificationCompat.CallStyle.forIncomingCall(a, b, c)', 'class Calls : ConnectionService()', 'val telecom = getSystemService(TelecomManager::class.java)', 'PhoneAccount.builder(handle, label)', 'import androidx.core.telecom.CallsManager', 'startForeground(1, n)', 'val view = RemoteViews(pkg, layout)', 'channel.setLockscreenVisibility(v)', 'builder.setVisibility(VISIBILITY_PUBLIC)']) {
+    assert.ok(check(source, 'kt', { rules: 'code' }).some(({ what }) => what.startsWith('the lock screen or a notification')), source);
+  }
+  for (const source of ['let center = UNUserNotificationCenter.current()', 'let provider = CXProvider(configuration: c)', 'let config = CXProviderConfiguration()', 'let controller = CXCallController()', 'import ActivityKit', 'UIApplication.shared.registerForRemoteNotifications()', 'let registry = PKPushRegistry(queue: nil)']) assert.ok(check(source, 'swift', { rules: 'code' }).some(({ what }) => what.startsWith('the lock screen or a notification')), source);
+  assert.deepEqual(checkSettings('<activity android:showWhenLocked="true" />', 'AndroidManifest.xml').length, 1);
+  assert.deepEqual(checkSettings('<activity android:showWhenLocked="false" />', 'AndroidManifest.xml'), []);
+  assert.deepEqual(checkSettings('<activity android:showOnLockScreen="true" />', 'AndroidManifest.xml').length, 1);
+  assert.deepEqual(checkSettings('<activity android:showForAllUsers="true" />', 'AndroidManifest.xml').length, 1);
+  assert.ok(check('class Service: UNNotificationServiceExtension {}', 'swift', { rules: 'code' }).some(({ what }) => what.startsWith('the lock screen or a notification')));
+  assert.deepEqual(check('val CXY = 1', 'swift', { rules: 'code' }), []);
+  assert.deepEqual(check('val notified = false', 'kt', { rules: 'code' }), []);
+});
+

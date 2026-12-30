@@ -133,6 +133,8 @@ public enum Colors {
   public static let knob: Color = Color(.sRGB, red: 242 / 255, green: 244 / 255, blue: 247 / 255, opacity: 1)
   /// Read from States-G-3.
   public static let tintFound: Color = Color(.sRGB, red: 90 / 255, green: 168 / 255, blue: 230 / 255, opacity: 0.22)
+  /// Read from States-J-6.
+  public static let tintLive: Color = Color(.sRGB, red: 124 / 255, green: 255 / 255, blue: 142 / 255, opacity: 0.12)
   /// Read from States-D-5.
   public static let viewer: Color = Color(.sRGB, red: 0 / 255, green: 0 / 255, blue: 0 / 255, opacity: 1)
   /// Read from T-414.
@@ -453,6 +455,14 @@ public enum Sizes {
   public static let buttonBelow: CGFloat = 8
   /// Read from K-2-rows.
   public static let chip: CGFloat = 32
+  /// Read from States-J-6.
+  public static let headerCallPadding: CGFloat = 10
+  /// Read from States-J-6.
+  public static let headerCallGap: CGFloat = 6
+  /// Read from States-J-6.
+  public static let radiusHeaderCall: CGFloat = 16
+  /// Read from States-J-6.
+  public static let headerCallName: CGFloat = 120
   /// Read from K-2-rows.
   public static let chipPadding: CGFloat = 10
   /// Read from K-2-rows.

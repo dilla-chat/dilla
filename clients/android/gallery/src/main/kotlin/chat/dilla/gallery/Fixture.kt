@@ -1,5 +1,6 @@
 package chat.dilla.gallery
 
+import android.app.Activity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
@@ -15,8 +16,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.ViewModel
 import chat.dilla.design.PictureSource
+import chat.dilla.design.WatchCover
 import chat.dilla.design.avatarGround
 import chat.dilla.design.initialsOf
+import chat.dilla.design.recentsCover
 import chat.dilla.model.Excerpt
 import chat.dilla.model.Host
 import chat.dilla.model.MessageBody
@@ -25,8 +28,10 @@ import chat.dilla.model.PictureRef
 import chat.dilla.model.Presence
 import chat.dilla.model.RemoteId
 import chat.dilla.model.ScreenModel
+import chat.dilla.model.ShareFrame
 import chat.dilla.model.Span
 import chat.dilla.model.excerpt
+import java.lang.ref.WeakReference
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -54,6 +59,11 @@ class FixtureModel<S, A>(start: S, val next: (S, A) -> S = { state, _ -> state }
 
 /** The models of what is open. They outlive a recomposition, a new text size and a turned phone, and go when another id is opened. */
 class Models : ViewModel() {
+    /** What the gallery's pages watch, kept across a turn of the phone as the engine's set is. [watched]: each set as it was told. */
+    val watched = mutableListOf<Set<ShareFrame>>()
+    /** The activity that shows the pages now: its window is the one covered. */
+    var shownBy: WeakReference<Activity>? = null
+    val watch = WatchCover(watched = { watched += it }) { on -> shownBy?.get()?.let { recentsCover(it)(on) } }
     /** The id that a person tapped in the list. A fixture that lies on its side turns the phone, and the activity is made again. */
     var tapped by mutableStateOf<String?>(null)
     /** How often something else was asked for while the gallery was open. */
