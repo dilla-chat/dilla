@@ -7,11 +7,13 @@ import chat.dilla.signin.CodeAction
 import chat.dilla.signin.CodeKind
 import chat.dilla.signin.CodeProblem
 import chat.dilla.signin.KeyProblem
+import chat.dilla.signin.PasskeyWay
 import chat.dilla.signin.SignInAction
 import chat.dilla.signin.SignInProblem
 import chat.dilla.signin.StartAction
 import chat.dilla.signin.StartProblem
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
@@ -303,5 +305,82 @@ class SignInModelsTest {
         runCurrent()
         assertEquals(listOf(Page.Start), nav.stack.value)
         assertEquals("E_REVOKED", StartModel(engine, session, nav, backgroundScope, io()).also { runCurrent() }.state.value.failed)
+    }
+
+    /** The passkey's wait blocks, as the engine's does: it runs on a thread of its own, and the test runs its dispatcher until [what]. */
+    private val waits = java.util.concurrent.Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+    private fun TestScope.until(what: () -> Boolean) {
+        val end = System.currentTimeMillis() + 5000
+        while (!what()) { check(System.currentTimeMillis() < end) { "not so after 5 s" }; runCurrent(); Thread.sleep(2) }
+    }
+    private fun TestScope.passkeyModel() = SignInModel(flow, address, nav, backgroundScope, io(), allowLoopback = false, waits = waits)
+
+    @Test fun aPasskeyOnTheInstancesPageSignsIn() = runTest {
+        val model = passkeyModel()
+        assertEquals(PasskeyWay.Offered, model.state.value.passkey)
+        model.send(SignInAction.UsePasskey)
+        runCurrent()
+        assertEquals("https://chat.example.org/desktop-auth/0123abcd", model.passkeyPage.value)
+        assertEquals(PasskeyWay.Waiting, model.state.value.passkey)
+        flow.answer.put { Owed.Nothing }
+        until { nav.top is Page.AddDevice }
+        assertNull("the page closes", model.passkeyPage.value)
+        assertEquals(PasskeyWay.Offered, model.state.value.passkey)
+    }
+
+    @Test fun aPasskeyThatDidNotVerifyThePersonAsksForTheCode() = runTest {
+        val model = passkeyModel()
+        model.send(SignInAction.UsePasskey)
+        runCurrent()
+        flow.answer.put { Owed.Code }
+        until { nav.top is Page.Code }
+    }
+
+    @Test fun aPageClosedByHandEndsTheWaitAndSaysSo() = runTest {
+        val model = passkeyModel()
+        model.send(SignInAction.UsePasskey)
+        runCurrent()
+        model.passkeyPageClosed()
+        until { model.state.value.problem != null }
+        assertEquals(SignInProblem.PasskeyClosed, model.state.value.problem)
+        assertTrue("cancelPasskey" in flow.got)
+        assertNull(model.passkeyPage.value)
+        assertEquals(Page.Start, nav.top)
+    }
+
+    @Test fun thePasskeysRefusalsAreSaidAsTheIPhoneSaysThem() = runTest {
+        for ((code, problem) in listOf(
+            "E_PASSKEY_UNKNOWN" to SignInProblem.PasskeyUnknown, "E_PASSKEY_OTHER_ACCOUNT" to SignInProblem.PasskeyOfAnotherAccount,
+            "E_NETWORK" to SignInProblem.ConnectionDropped, "E_PASSKEY_CANCELLED" to null,
+        )) {
+            flow.cancelled = false
+            val model = passkeyModel()
+            model.send(SignInAction.UsePasskey)
+            runCurrent()
+            flow.answer.put { throw EngineException(code) }
+            until { model.passkeyPage.value == null }
+            runCurrent()
+            assertEquals(code, problem, model.state.value.problem)
+        }
+    }
+
+    @Test fun onlyTheInstancesOwnPageOpens() = runTest {
+        for (page in listOf(
+            "https://evil.example.org/desktop-auth/1", "http://chat.example.org/desktop-auth/1", "https://chat.example.org/other/1",
+            "https://chat.example.org/desktop-auth/../x", "https://chat.example.org/desktop-auth/%2e%2e", "https://chat.example.org/desktop-auth/1?x=1",
+            "https://chat.example.org/desktop-auth/1#x", "https://u:p@chat.example.org/desktop-auth/1", "https://chat.example.org:444/desktop-auth/1",
+        )) {
+            flow.page = { page }
+            flow.got.clear()
+            val model = passkeyModel()
+            model.send(SignInAction.UsePasskey)
+            runCurrent()
+            assertNull(page, model.passkeyPage.value)
+            assertTrue(page, "cancelPasskey" in flow.got)
+            assertEquals(page, SignInProblem.ConnectionDropped, model.state.value.problem)
+        }
+        assertEquals("https://CHAT.example.org/desktop-auth/a1", passkeyPageOf("https://CHAT.example.org/desktop-auth/a1", "https://chat.example.org/", allowLoopback = false))
+        assertNull(passkeyPageOf("http://127.0.0.1:4000/desktop-auth/a1", "http://127.0.0.1:4000", allowLoopback = false))
+        assertEquals("http://127.0.0.1:4000/desktop-auth/a1", passkeyPageOf("http://127.0.0.1:4000/desktop-auth/a1", "http://127.0.0.1:4000", allowLoopback = true))
     }
 }

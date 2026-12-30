@@ -45,15 +45,19 @@ private class EngineOf(private val engine: Generated) : Engine {
 private class FlowOf(private val flow: GeneratedFlow) : SignInFlow {
     override fun instanceId() = flow.instanceId()
     override fun address() = flow.address()
-    override fun login(username: String, password: String) = when (refusing { flow.login(username, password) }) {
-        chat.dilla.engine.Owed.NOTHING -> Owed.Nothing
-        chat.dilla.engine.Owed.CODE -> Owed.Code
-        chat.dilla.engine.Owed.PASSKEY -> Owed.Passkey
-    }
+    override fun login(username: String, password: String) = owed(refusing { flow.login(username, password) })
     override fun code(code: String) = refusing { flow.code(code) }
     override fun addDevice(recoveryKey: String) = enrolled(refusing { flow.addDevice(recoveryKey) })
     override fun addDeviceWithBackupCode(backupCode: String, recoveryKey: String) = enrolled(refusing { flow.addDeviceWithBackupCode(backupCode, recoveryKey) })
     override fun end() = flow.end()
+    override fun passkeyPage(): String = refusing { flow.passkeyPage() }
+    override fun passkeyResult(): Owed = owed(refusing { flow.passkeyResult() })
+    override fun cancelPasskey() = flow.cancelPasskey()
+    private fun owed(owed: chat.dilla.engine.Owed): Owed = when (owed) {
+        chat.dilla.engine.Owed.NOTHING -> Owed.Nothing
+        chat.dilla.engine.Owed.CODE -> Owed.Code
+        chat.dilla.engine.Owed.PASSKEY -> Owed.Passkey
+    }
     private fun enrolled(enrolled: chat.dilla.engine.Enrolled): Enrolled = when (enrolled) {
         chat.dilla.engine.Enrolled.Ready -> Enrolled.Ready
         is chat.dilla.engine.Enrolled.FinishAtStart -> Enrolled.FinishAtStart(enrolled.code)

@@ -46,6 +46,19 @@ class FakeFlow : SignInFlow {
     override fun code(code: String) { got += "code $code"; codeAnswer() }
     override fun addDevice(recoveryKey: String): Enrolled { got += "add $recoveryKey"; return addAnswer() }
     override fun addDeviceWithBackupCode(backupCode: String, recoveryKey: String): Enrolled { got += "add $backupCode $recoveryKey"; return addAnswer() }
+    var page: () -> String = { "https://chat.example.org/desktop-auth/0123abcd" }
+    /** What the page answers: blocks, as the engine's does, until it is given an answer or the passkey is cancelled. */
+    val answer = java.util.concurrent.LinkedBlockingQueue<() -> Owed>()
+    @Volatile var cancelled = false
+    override fun passkeyPage(): String { got += "passkeyPage"; return page() }
+    override fun passkeyResult(): Owed {
+        got += "passkeyResult"
+        while (true) {
+            if (cancelled) throw EngineException("E_PASSKEY_CANCELLED")
+            answer.poll(10, java.util.concurrent.TimeUnit.MILLISECONDS)?.let { return it() }
+        }
+    }
+    override fun cancelPasskey() { got += "cancelPasskey"; cancelled = true }
     /** Holds the instance, as the engine's sign-in does, until end(). */
     @Volatile var open = false
     override fun end() { got += "end"; open = false }

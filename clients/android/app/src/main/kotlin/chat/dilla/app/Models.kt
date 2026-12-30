@@ -89,8 +89,22 @@ internal fun shownHost(address: String): String =
 internal fun withScheme(address: String) = if ("://" in address) address else "https://$address"
 
 /** The name and the password. Passkeys and identity providers come later. */
-class SignInModel(private val flow: SignInFlow, private val address: String, private val nav: Navigator, scope: CoroutineScope, io: CoroutineDispatcher) :
-    Model<SignInState, SignInAction>(SignInState(address, "", Secret(""), PasskeyWay.NotPossibleHere, problem = null, busy = false), scope, io) {
+class SignInModel(
+    private val flow: SignInFlow, private val address: String, private val nav: Navigator, scope: CoroutineScope, io: CoroutineDispatcher,
+    private val allowLoopback: Boolean = false, private val waits: CoroutineDispatcher = io,
+) : Model<SignInState, SignInAction>(SignInState(address, "", Secret(""), PasskeyWay.Offered, problem = null, busy = false), scope, io) {
+    private val page = MutableStateFlow<String?>(null)
+    /** The instance's passkey page while a passkey is waited for: the activity shows it in a Custom Tab over this page. */
+    val passkeyPage: StateFlow<String?> = page
+    @Volatile private var closedByHand = false
+
+    /** The Custom Tab was closed by hand: the wait ends, and the page says the passkey was not used. */
+    fun passkeyPageClosed() {
+        if (page.value == null) return
+        closedByHand = true
+        ask({ flow.cancelPasskey() }) {}
+    }
+
     override fun send(action: SignInAction) {
         when (action) {
             is SignInAction.EditName -> now.update { it.copy(name = action.text, problem = null) }
@@ -106,16 +120,86 @@ class SignInModel(private val flow: SignInFlow, private val address: String, pri
                         when (owed) {
                             Owed.Nothing -> nav.go(Page.AddDevice(flow, address, name, backupCode = null))
                             Owed.Code -> nav.go(Page.Code(flow, address, name))
-                            // v0 cannot use a passkey yet: the page says so where its way is.
-                            Owed.Passkey -> now.update { it.copy(passkey = PasskeyWay.NotPossibleHere) }
+                            // The account signs in with a passkey: on the instance's page.
+                            Owed.Passkey -> usePasskey()
                         }
                     }.onFailure { failure -> now.update { it.copy(problem = signInProblem(failure)) } }
                 }
             }
-            SignInAction.Back, SignInAction.BackToInstances -> { ask({ flow.end() }) {}; nav.back() }
+            SignInAction.UsePasskey -> if (!now.value.busy && page.value == null) usePasskey()
+            SignInAction.CancelPasskey -> if (page.value != null) ask({ flow.cancelPasskey() }) {}
+            SignInAction.Back, SignInAction.BackToInstances -> { if (page.value != null) flow.cancelPasskey(); ask({ flow.end() }) {}; nav.back() }
             else -> Unit
         }
     }
+
+    /** A passkey on the instance's own page; its answer closes the page and goes on as a password would. */
+    private fun usePasskey() {
+        closedByHand = false
+        val name = now.value.name.trim()
+        now.update { it.copy(busy = true, problem = null) }
+        ask({
+            // Only the instance's own page opens (the review of passkey sign-in, as on the iPhone).
+            passkeyPageOf(flow.passkeyPage(), flow.address(), allowLoopback) ?: run { flow.cancelPasskey(); throw EngineException("E_NO_PASSKEY_PAGE") }
+        }) { opened ->
+            opened.onFailure { failure -> now.update { it.copy(busy = false, problem = passkeyProblem(failure, closed = false)) } }
+            opened.onSuccess { url ->
+                page.value = url
+                now.update { it.copy(busy = false, passkey = PasskeyWay.Waiting) }
+                scope.launch {
+                    // The wait blocks for up to two minutes: on a thread of its own, so a cancel is not held up behind it.
+                    val answer = withContext(waits) { runCatching { flow.passkeyResult() } }
+                    page.value = null
+                    now.update { it.copy(passkey = PasskeyWay.Offered) }
+                    answer.onSuccess { owed ->
+                        when (owed) {
+                            Owed.Nothing -> nav.go(Page.AddDevice(flow, address, name, backupCode = null))
+                            Owed.Code -> nav.go(Page.Code(flow, address, name))
+                            Owed.Passkey -> now.update { it.copy(problem = SignInProblem.ConnectionDropped) }
+                        }
+                    }.onFailure { failure -> now.update { it.copy(problem = passkeyProblem(failure, closedByHand)) } }
+                }
+            }
+        }
+    }
+}
+
+/** A passkey's refusal as the page says it, as on the iPhone (Session.passkeyProblem): a cancel says nothing unless the page was closed by hand. */
+internal fun passkeyProblem(failure: Throwable, closed: Boolean): SignInProblem? = when (failure.code) {
+    "E_PASSKEY_CANCELLED" -> if (closed) SignInProblem.PasskeyClosed else null
+    "E_PASSKEY_UNKNOWN" -> SignInProblem.PasskeyUnknown
+    "E_PASSKEY_OTHER_ACCOUNT" -> SignInProblem.PasskeyOfAnotherAccount
+    else -> signInProblem(failure)
+}
+
+private val ADDRESS = Regex("""^([A-Za-z][A-Za-z0-9+.-]*)://([^/?#]*)([^?#]*)(\?[^#]*)?(#.*)?$""")
+private val LOOPBACK = setOf("localhost", "127.0.0.1", "[::1]")
+
+/** An address's scheme, host (in small letters) and port, path, and whether it has a query, a fragment or credentials; null where it is none. */
+private data class Parts(val scheme: String, val host: String, val port: String?, val path: String, val extra: Boolean)
+private fun partsOf(address: String): Parts? {
+    val match = ADDRESS.matchEntire(address) ?: return null
+    val (scheme, authority, path, query, fragment) = match.destructured
+    if (authority.isEmpty()) return null
+    val ipv6 = authority.startsWith("[")
+    val hostEnd = if (ipv6) authority.indexOf(']') + 1 else authority.indexOf(':').takeIf { it >= 0 } ?: authority.length
+    if (hostEnd <= 0) return null
+    val port = authority.substring(hostEnd).removePrefix(":").ifEmpty { null }
+    return Parts(scheme.lowercase(), authority.substring(0, hostEnd).lowercase(), port, path, query.isNotEmpty() || fragment.isNotEmpty() || '@' in authority)
+}
+
+/**
+ * [page] where it is the instance's own passkey page, else null: https on the [instance]'s host and port, a path under /desktop-auth/ with no dot
+ * segment and no encoded byte, no query, fragment or credentials. Plain http only on a loopback instance, and only where [allowLoopback] (a debug build).
+ */
+internal fun passkeyPageOf(page: String, instance: String, allowLoopback: Boolean): String? {
+    val at = partsOf(page) ?: return null
+    val home = partsOf(instance) ?: return null
+    val path = at.path
+    val fine = !at.extra && at.host == home.host && at.port == home.port && path.startsWith("/desktop-auth/") && '%' !in path &&
+        path.split('/').none { it == "." || it == ".." } &&
+        (at.scheme == "https" || allowLoopback && at.scheme == "http" && home.scheme == "http" && at.host in LOOPBACK)
+    return page.takeIf { fine }
 }
 
 internal fun signInProblem(failure: Throwable): SignInProblem = when (failure.code) {
