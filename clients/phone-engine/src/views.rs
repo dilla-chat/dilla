@@ -246,7 +246,8 @@ pub enum BlockView {
     Quote { spans: Vec<SpanView> },
     /// `#`, `##` or `###` (deeper is 3).
     Heading { level: u8, spans: Vec<SpanView> },
-    List {
+    /// A list. Not `List`: a variant of that name shadows Kotlin's `List` inside the generated sealed class.
+    ListBlock {
         ordered: bool,
         start: u32,
         items: Vec<ListItemView>,
@@ -1182,7 +1183,7 @@ impl Reading<'_> {
                     ordered,
                     start,
                     items,
-                } => BlockView::List {
+                } => BlockView::ListBlock {
                     ordered: *ordered,
                     start: *start,
                     items: items

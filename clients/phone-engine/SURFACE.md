@@ -256,7 +256,7 @@ BlockView =                         // in the body's order; inline parts in a ro
   | Code(text: String, lang: String?)   // a fenced block, the language as the sender typed it
   | Quote(spans)                    //   "> " lines
   | Heading(level: Int, spans)      //   1 to 3
-  | List(ordered: Boolean, start: Int, items: List<ListItemView>)   // ListItemView { spans, nested: NestedListView? }
+  | ListBlock(ordered: Boolean, start: Int, items: List<ListItemView>)   // ListItemView { spans, nested: NestedListView? }
                                     //   NestedListView { ordered, start, items: List<CellView> }: one level, as the desktop
   | Table(head: List<CellView>, rows: List<TableRowView>)            // CellView { spans }, TableRowView { cells }
 SpanView {                          // one run, one style
@@ -365,3 +365,7 @@ what counts there.)
 - 31 December, the body: the desktop's markdown parser (Tree, parse, safe_link, link_host, split_mentions) moved from
   dilla-desktop into dilla-client (`features::markdown`), unchanged; the desktop uses it from there, and the engine reads
   each message's `body` from the same tree, with the desktop's rules for mentions and channels.
+- 31 December, a fix of the glue: `BlockView.List` is `BlockView.ListBlock`. In Kotlin a variant named `List` became a data
+  class of that name inside the sealed class and shadowed `kotlin.collections.List` for every field in it, so the glue did
+  not compile. Every other name of the surface was checked against Kotlin's and Swift's own types; `build-android.sh` now
+  compiles the generated Kotlin (`:engine:compileDebugKotlin`) before it answers.
