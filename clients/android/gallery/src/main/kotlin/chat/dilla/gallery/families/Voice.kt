@@ -6,7 +6,11 @@ import chat.dilla.model.DockState
 import chat.dilla.model.Mic
 import chat.dilla.model.Output
 import chat.dilla.model.OutputKind
+import chat.dilla.model.PictureRef
 import chat.dilla.model.Presence
+import chat.dilla.model.StageAction
+import chat.dilla.model.StageTileState
+import chat.dilla.model.TilePhase
 import chat.dilla.model.TrustStop
 import chat.dilla.voice.Door
 import chat.dilla.voice.PreviewAction
@@ -16,6 +20,7 @@ import chat.dilla.voice.RoomEnd
 import chat.dilla.voice.RoomScreen
 import chat.dilla.voice.RoomSheet
 import chat.dilla.voice.RoomState
+import chat.dilla.voice.Stage
 import chat.dilla.voice.VoicePreviewScreen
 import chat.dilla.voice.VoicePreviewState
 
@@ -26,6 +31,14 @@ private val bjorn = VoicePerson(Cast.bjorn.person(Presence.Idle), microphoneOff 
 private val lin = VoicePerson(Cast.lin.person(), microphoneOff = true, soundOff = true)
 private val ada = VoicePerson(Cast.ada.person(), isYou = true)
 private val lounge = idOf("lounge")
+
+/** A shared screen and a camera, as the boards draw them. */
+internal val samsScreen = StageTileState("sam", Cast.sam.name, PictureRef("stage"), isCamera = false, Cast.Technical.quality, lowered = false, watchers = 3, TilePhase.Live, hasSound = true)
+internal val linsScreen = samsScreen.copy(id = "lin", by = Cast.lin.name, picture = PictureRef("lin"), watchers = 0)
+internal val mirasCamera = StageTileState("mira", Cast.mira.name, PictureRef("camera"), isCamera = true, CAMERA, lowered = false, watchers = 2, TilePhase.Live, hasSound = false)
+private const val CAMERA = "720p30"
+/** Watching Sam's screen, upright. */
+internal val watching = Stage.Watching(listOf(samsScreen), samsScreen.id, volume = 80)
 
 /** The preview of the board VoicePreview. */
 internal val preview = VoicePreviewState(lounge, Cast.Rooms.lounge, Cast.midgard.name, listOf(mira, samLive, bjorn), Door.Open())
@@ -60,10 +73,19 @@ private fun afterOn(state: RoomState, action: RoomAction): RoomState = when (act
     is RoomAction.Volume -> state.copy(sheet = (state.sheet as? RoomSheet.PersonMenu)?.copy(volume = action.percent))
     is RoomAction.MuteForMe -> state.copy(sheet = (state.sheet as? RoomSheet.PersonMenu)?.copy(mutedForMe = action.on))
     RoomAction.Back -> state
+    is RoomAction.OnStage -> when (action.action) {
+        StageAction.ToggleControls -> state.copy(stage = (state.stage as? Stage.Watching)?.let { it.copy(controls = !it.controls) } ?: state.stage)
+        StageAction.Stop -> state.copy(stage = Stage.None)
+        is StageAction.Volume -> state.copy(stage = (state.stage as? Stage.Watching)?.copy(volume = (action.action as StageAction.Volume).percent) ?: state.stage)
+        else -> state
+    }
+    is RoomAction.Pick -> state.copy(stage = (state.stage as? Stage.Watching)?.copy(onStage = action.id) ?: state.stage)
+    is RoomAction.Zoom -> state.copy(stage = (state.stage as? Stage.Watching)?.copy(zoom = action.level) ?: state.stage)
+    RoomAction.Watch -> state.copy(banner = null, stage = watching)
     else -> state.copy(sheet = null)
 }
 private fun preview(id: String, state: VoicePreviewState) = fixture(id, state, next = ::afterOn) { shown, send -> VoicePreviewScreen(shown, send) }
-private fun room(id: String, state: RoomState) = fixture(id, state, next = ::afterOn) { shown, send -> RoomScreen(shown, send) }
+private fun room(id: String, state: RoomState, sideways: Boolean = false) = fixture(id, state, sideways, next = ::afterOn) { shown, send -> RoomScreen(shown, send) }
 
 private val built = listOf(
     preview("VoicePreview", preview),
@@ -96,6 +118,35 @@ private val built = listOf(
     "paused" to RoomBanner.PausedSafetyNumber(Cast.mira.name), "unchecked" to RoomBanner.PausedUncheckedDevice, "phonecall" to RoomBanner.OnHoldForPhoneCall,
 ).map { (name, banner) -> room("VoiceRoom:banner=$name", ofFour.with(banner)) } + listOf(
     room("VoiceRoom:banner=moved", moved),
+    room("RoomStarted", ofFour.with(RoomBanner.ShareStarted(Cast.sam.name, QUALITY))),
+    room("RoomData", ofFour.with(RoomBanner.ShareOnMobileData(Cast.sam.name))),
+    room("RoomWatch", watchingFour),
+    room("VoiceRoom:stage=none", ofFour),
+    room("VoiceRoom:stage=share", watchingFour),
+    room("VoiceRoom:stage=two", room(mira, samLive, bjorn, lin.copy(live = true), ada).copy(stage = watching.copy(tiles = listOf(samsScreen, linsScreen)))),
+    room("VoiceRoom:stage=sharecam", ofFourWatching(watching.copy(tiles = listOf(samsScreen, mirasCamera)))),
+    room("VoiceRoom:stage=cam", ofFourWatching(Stage.Watching(listOf(mirasCamera), mirasCamera.id, 80))),
+    room("RoomTwo", room(mira, samLive, bjorn, lin.copy(live = true), ada).copy(stage = watching.copy(tiles = listOf(samsScreen, linsScreen)))),
+    room("RoomShareCam", ofFourWatching(watching.copy(tiles = listOf(samsScreen, mirasCamera)))),
+    room("RoomCam", ofFourWatching(Stage.Watching(listOf(mirasCamera), mirasCamera.id, 80))),
+    room("VoiceRoom:pic=ok", watchingFour),
+    room("VoiceRoom:pic=starting", ofFourWatching(Stage.Watching(listOf(samsScreen.copy(phase = TilePhase.Starting)), samsScreen.id, 80))),
+    room("VoiceRoom:pic=nosound", ofFourWatching(Stage.Watching(listOf(samsScreen.copy(hasSound = false)), samsScreen.id, 80))),
+    room("VoiceRoom:pic=upright", ofFourWatching(Stage.Watching(listOf(mirasCamera), mirasCamera.id, 80))),
+    room("L-1.1", ofFourWatching(Stage.Watching(listOf(samsScreen.copy(phase = TilePhase.Starting)), samsScreen.id, 80))),
+    room("L-1.2", ofFourWatching(Stage.Watching(listOf(samsScreen.copy(hasSound = false)), samsScreen.id, 80))),
+    room("L-2.1", ofFourWatching(Stage.Watching(listOf(mirasCamera), mirasCamera.id, 80))),
+    room("VoiceRoom:selfcam=off", ofFour),
+    room("RoomWeak", watchingFour.copy(banner = RoomBanner.Weak(WEAK), stage = watching.copy(tiles = listOf(samsScreen.copy(quality = CAMERA, lowered = true))))),
+    room("RoomRejoin", watchingFour.copy(banner = RoomBanner.Rejoining)),
+    room("RoomWide:zoom=1", watchingFour, sideways = true),
+    room("RoomWide:zoom=2", ofFourWatching(watching.copy(zoom = 2)), sideways = true),
+    room("RoomWide:chat=off", watchingFour, sideways = true),
+    room("RoomWide:controls=on", watchingFour, sideways = true),
+    room("RoomWide:controls=off", ofFourWatching(watching.copy(controls = false)), sideways = true),
+    room("RoomWide:mic=on", watchingFour, sideways = true),
+    room("RoomWide:mic=off", watchingFour.copy(dock = dock.copy(mic = Mic.Muted)), sideways = true),
+    room("RoomWideZoom", ofFourWatching(watching.copy(zoom = 2, controls = false)).copy(dock = dock.copy(mic = Mic.Muted)), sideways = true),
     room("RoomMoved", moved),
     room("RoomEnded", ofFour.with(RoomBanner.ShareEnded(Cast.sam.name))),
     room("RoomLeft", room(mira, bjorn, ada).with(RoomBanner.SharerLeft(Cast.sam.name))),
@@ -115,6 +166,8 @@ private val built = listOf(
 private const val QUALITY = "1080p60"
 private const val WEAK = 180
 private val ofFour get() = room(mira, VoicePerson(Cast.sam.person()), bjorn, ada)
+private fun ofFourWatching(stage: Stage.Watching) = room(mira, samLive, bjorn, ada).copy(stage = stage)
+private val watchingFour get() = ofFourWatching(watching)
 private fun RoomState.with(banner: RoomBanner) = copy(banner = banner)
 private val moved get() = RoomState(idOf("afk"), Cast.Rooms.afk, Cast.midgard.name, listOf(VoicePerson(Cast.kari.person(), idle = true), ada), ping = PING, connected = true, dock = dock, banner = RoomBanner.Moved(Cast.Rooms.lounge))
 

@@ -5,6 +5,8 @@ import chat.dilla.model.DockAction
 import chat.dilla.model.DockState
 import chat.dilla.model.Output
 import chat.dilla.model.RemoteId
+import chat.dilla.model.StageAction
+import chat.dilla.model.StageTileState
 import chat.dilla.model.TrustStop
 import chat.dilla.model.printed
 
@@ -53,8 +55,22 @@ data class RoomState(
     val banner: RoomBanner? = null,
     /** The call is over for this phone: the room gives way to why, and the dock goes. */
     val end: RoomEnd? = null,
+    val stage: Stage = Stage.None,
 ) {
-    override fun toString() = printed(room, server, people, ping, connected, dock, sheet, banner, end, id = id)
+    override fun toString() = printed(room, server, people, ping, connected, dock, sheet, banner, end, stage, id = id)
+}
+
+/**
+ * What the person watches. Nothing is watched until they tap Watch: a share that starts is offered by a banner. [tiles]: the shares and cameras that can be watched,
+ * [onStage] the one on the stage. Their pictures come only from the engine's frames, through the app's picture source; nothing of them is kept, captured by the app
+ * or put into a notification. [volume] of the stage's sound, 0 to 100. [controls]: the words and buttons on the picture, which a tap shows and hides. [zoom]: 1 or 2.
+ */
+sealed interface Stage {
+    data object None : Stage
+    data class Watching(val tiles: List<StageTileState>, val onStage: String, val volume: Int, val controls: Boolean = true, val zoom: Int = 1) : Stage {
+        val shown: StageTileState? get() = tiles.firstOrNull { it.id == onStage }
+        override fun toString() = printed(tiles, onStage, volume, controls, zoom)
+    }
 }
 
 /** One at a time, under the header. Fourteen, as the boards have them. */
@@ -79,9 +95,11 @@ sealed interface RoomBanner {
     data object OnHoldForPhoneCall : RoomBanner
 }
 
-/** Why the call is over for this phone. */
+/** Why the call is over for this phone. [Over]: for a reason the engine does not give: nothing is claimed, and nothing offered but Close. */
 sealed interface RoomEnd {
+    /** The connection dropped: the only end with Rejoin. */
     data object Lost : RoomEnd
+    data object Over : RoomEnd
     data object Closed : RoomEnd
     /** [device]: where the call goes on, by the name the person gave it. */
     data class TakenOver(val device: String) : RoomEnd { override fun toString() = printed(device) }
@@ -119,4 +137,11 @@ sealed interface RoomAction {
     data object Rejoin : RoomAction
     data object MoveBack : RoomAction
     data object Close : RoomAction
+    /** On the stage. */
+    data class OnStage(val action: StageAction) : RoomAction
+    /** Another share or camera to the stage. */
+    data class Pick(val id: String) : RoomAction
+    data class Zoom(val level: Int) : RoomAction
+    /** Back to the room upright, from the picture on its side. */
+    data object Upright : RoomAction
 }

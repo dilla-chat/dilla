@@ -59,18 +59,19 @@ By the names in `dilla-client` on main.
 
 ### Types
 - `RoomState.banner?`: `sharingRuns(by, quality, watchers)`, `shareStarted(by, quality)`, `shareOnMobileData(by)`, `shareEnded(by)`, `sharerLeft(by)`, `weak(ping)`, `rejoining`, `moved(back?)`, `mutedByModerator`, `noMicrophone`, `microphoneBlocked`, `pausedSafetyNumber(name)`, `pausedUncheckedDevice`, `onHoldForPhoneCall`. One at a time, under the header.
-- `RoomState.end?`: `lost`, `closed`, `takenOver(device)`, `disconnected`, `removed`.
+- `RoomState.end?`: `lost` (the connection dropped: the only end with Rejoin), `closed`, `takenOver(device)`, `disconnected`, `removed`, and **`over`, for a reason the engine does not give:** "This call has ended" and "This phone is no longer in Lounge and sends nothing. The others may still be there.", which claim none, and Close only.
 - `RoomAction`: `watch`, `goBack`, `openSettings`, `compare`; `rejoin`, `moveBack`, `close`.
 
 ### What it looks like
-- Each banner with the boards' words and button: Watch for the three of a share; "Back to Lounge" after a move where one may go back; Settings for a blocked microphone; Compare for a changed number. Weak, rejoining, a blocked microphone and the three pauses are warnings; the rest are news. A moved room is the room one is in now (AFK), with its people.
+- Each banner with the boards' words and button: Watch for the three of a share; "Back to Lounge" after a move, **only with a room the engine gives** (`moved(back)`; without one there is no button); Settings for a blocked microphone; Compare for a changed number. Weak, rejoining, a blocked microphone and the three pauses are warnings; the rest are news. A moved room is the room one is in now (AFK), with its people.
 - **The header's line follows the call:** "Voice connected · 24 ms" (or without the number); "Weak connection · 180 ms" in the warning's colour; "Connecting…" while rejoining; **"Call paused" for a joined but paused call** (a changed number, a device not checked yet, or a phone call): nothing is sent or played then; "Not connected" when it is over.
-- **An end:** the header says "Not connected" without a count; a ring with the hang-up sign, the title and why; Rejoin (lost) or "Move it back to this phone" (taken over) as the main button; Close, or Dismiss after a removal from the server. Nobody of the room is shown, and the dock goes.
+- **An end has no dock:** the header says "Not connected" without a count; a ring with the hang-up sign, the title and why; Rejoin (lost) or "Move it back to this phone" (taken over) as the main button; Close, or Dismiss after a removal from the server. Nobody of the room is shown, and the dock goes.
 - Leave stays in every banner's state.
 
 ### What it says by itself (T-413)
 - "{name} joined." and "{name} left." while five are here at most, before and after; with more, nothing. Several at once in one line.
-- One's own microphone: "Microphone muted." and "Microphone on." as it changes.
+- **Nothing is told while the call is not connected, rejoining or paused,** and the first list after that is where it begins again: nobody "joined" after a rejoin.
+- One's own microphone: "Microphone muted." and "Microphone on." as it changes; **a microphone that is lost or refused says only its banner.**
 - **Nothing else of anybody:** not who speaks, nor who is muted or deafened, as the boards say nothing of it. The banners are live regions of their own.
 
 ### What the view-model owes this screen
@@ -86,7 +87,40 @@ By the names in `dilla-client` on main.
 | Who shares, and how | `VoiceState::screen_streams`, `share_settings` (`ShareSetting { height, fps }`), `watching` | |
 | A share on mobile data | the phone's own network | |
 | Moved by a moderator | `features/ring.rs` `AfkRead { reason, moved_to }`: reason 4 with the room moved to | |
-| Disconnected by a moderator, removed from the server, the call closed for everyone, taken over by another device | not given as such by `dilla-client` on main | `end` is `lost` |
+| Disconnected by a moderator, removed from the server, the call closed for everyone, taken over by another device | not given as such by `dilla-client` on main | `end` is `over`, never `lost`: Rejoin only where the connection dropped |
 | Muted by a moderator | `Voice::set_muted`'s refusal `E_MODERATOR_MUTED` | |
 | No microphone, microphone blocked | `VoiceNotice::MicLost`, `VoiceNotice::MicDenied`; the phone's own permission | |
 | A phone call | the phone's own audio session | |
+
+## (c) Watching
+
+`VoiceRoom:stage=*`, `VoiceRoom:pic=*`, `VoiceRoom:selfcam=off`, `RoomStarted`, `RoomData`, `RoomWatch`, `RoomTwo`, `RoomShareCam`, `RoomCam`, `RoomWeak`, `RoomRejoin`, `L-1.1`, `L-1.2`, `L-2.1`, and on its side `RoomWide:*` and `RoomWideZoom`.
+
+### Types
+- `RoomState.stage`: `none`, or `watching(tiles, onStage, volume, controls, zoom)`; `tiles` are task 6's `StageTileState`, the one on the stage by `onStage`. `RoomAction`: `onStage(StageAction)`, `pick(id)`, `zoom(level)`, `upright`, and `watch` from (b).
+- **Nothing is watched until a tap.** A share that starts is offered by a banner (`RoomStarted`, `RoomData`); `watch` comes only from its button.
+
+### What it looks like
+- Upright (`RoomWatch`): the picture across the width (task 6's `StageTile`, controls shown and hidden by a tap); with more than one, the shares and cameras side by side, the one on the stage marked and the others "tap to watch"; under it the stream's volume, or that it has no sound, and "Stop watching"; the people in one row that scrolls, as a list with the largest letters; the dock with Leave.
+- The way back while watching says what it does: "Back to Midgard Crew. The call goes on and the share stays, small"; in the call without a share "Back to Midgard Crew. The call goes on".
+- **On its side** the picture fills the phone. Over it, while shown: "Back to the room, upright", whose share it is, its quality, how many watch, "Stop watching"; below the microphone, who speaks, the stream's volume, zoom (1× or 2×, named "Zoom in" and "Zoom out" for a reader) and "Make it small and keep watching". Hidden, a reader still finds "Show or hide the controls on the picture". The board's chat beside the picture is later. Leave is not drawn there, as on the board: it is in the room upright.
+- Zoom draws the picture larger, and nothing of it leaves the phone for a reader.
+- An upright camera (`L-2.1`) is drawn across the stage as every camera is; on the design list. Who shares a camera has no "CAM" mark in the row of people yet; on the design list too.
+
+### Rules
+- **Who watches is never told or logged:** only how many, as a number the picture shows; a change of it is not announced.
+- **A share's picture comes only from the engine's frames,** through the app's picture source. The app keeps none of it, takes no picture of it, and puts none of it into a notification.
+
+### What the view-model owes this screen
+- `watching` only after `watch`; `stop` ends it; `pick` puts another on the stage; the volume of the stage's sound by stream.
+- Turning the phone keeps what is watched and the microphone as they were.
+
+### What the engine gives today, and what is open
+| The page shows | The engine has it | Until then |
+|---|---|---|
+| Who shares, and what | `VoiceState::screen_streams`, `LocalShare` of others by `sfu_remotes` | |
+| Quality | `share_settings` (`ShareSetting { height, fps }`) | |
+| How many watch | `VoiceState::watching` (`WatchedSet`), counted, never named | |
+| The picture | the call's media frames | |
+| A share without sound | `VoiceNotice::ShareWithoutSound` | |
+| The stream's volume | kept by the desktop's own screens | the phone keeps it itself |

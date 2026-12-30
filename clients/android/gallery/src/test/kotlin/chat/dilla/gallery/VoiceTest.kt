@@ -215,5 +215,104 @@ class VoiceTest : OnPhone(voice) {
     }
     /** What the room's live region says now. */
     private fun heard(): String = parts().filter { it.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.LiveRegion) != null && it.size.height <= it.density }.joinToString("") { it.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Text).orEmpty().joinToString() }
+
+    /** An end whose reason the engine does not give claims none, and offers only Close. */
+    @Test fun anEndWithoutAReasonClaimsNone() = room(roomOfFive.copy(end = RoomEnd.Over)) {
+        assertTrue("${speech()}", says("This call has ended") && says("This phone is no longer in Lounge and sends nothing. The others may still be there.") && !says("connection was lost") && !says("Rejoin") && says("Close"))
+    }
+    /** Not connected, rejoining or paused, the room tells nobody; the first list after that is where it begins again. */
+    @Test fun nothingIsToldWhileTheCallIsNotWhole() {
+        val rejoining = roomOfFive.copy(banner = RoomBanner.Rejoining)
+        room(roomOfFive) {
+            compose.runOnIdle { shownRoom = rejoining }
+            compose.waitForIdle()
+            compose.runOnIdle { shownRoom = rejoining.copy(people = rejoining.people + VoicePerson(Cast.edda.person())) }
+            compose.waitForIdle()
+            assertEquals("", heard())
+            compose.runOnIdle { shownRoom = rejoining.copy(banner = null, people = rejoining.people.filterNot { it.person.name == "Lin" } + VoicePerson(Cast.edda.person())) }
+            compose.waitForIdle()
+            assertEquals("nobody is told to have joined or left after a rejoin", "", heard())
+        }
+        val paused = roomOfFive.copy(banner = RoomBanner.OnHoldForPhoneCall)
+        room(paused) {
+            compose.runOnIdle { shownRoom = paused.copy(people = paused.people.filterNot { it.person.name == "Sam" }) }
+            compose.waitForIdle()
+            assertEquals("", heard())
+        }
+    }
+    /** A microphone that is lost or refused says only its banner. */
+    @Test fun aLostMicrophoneSaysOnlyItsBanner() {
+        for (banner in listOf(RoomBanner.NoMicrophone, RoomBanner.MicrophoneBlocked)) room(roomOfFive) {
+            compose.runOnIdle { shownRoom = roomOfFive.copy(banner = banner, dock = roomOfFive.dock.copy(mic = Mic.Off)) }
+            compose.waitForIdle()
+            assertTrue("$banner: ${heard()}", "Microphone muted." !in heard())
+        }
+    }
+
+    private fun watchingRoom(stage: chat.dilla.voice.Stage.Watching = watching) = roomOfFive.copy(stage = stage)
+
+    /** Nothing is watched until a tap: a share that starts is only offered. */
+    @Test fun watchingNeverStartsByItself() {
+        for (banner in listOf(RoomBanner.SharingRuns("Sam", "1080p60", 3), RoomBanner.ShareStarted("Sam", "1080p60"), RoomBanner.ShareOnMobileData("Sam"))) room(roomOfFive.copy(banner = banner)) {
+            compose.mainClock.advanceTimeBy(10_000)
+            compose.waitForIdle()
+            assertEquals("$banner", emptyList<Any>(), asked.filter { it == RoomAction.Watch || it is RoomAction.OnStage })
+            button("Watch").performClick()
+            assertEquals(listOf<Any>(RoomAction.Watch), asked)
+        }
+    }
+    @Test fun theStageHasItsVolumeAndTheWayOut() = room(watchingRoom()) {
+        assertTrue("${speech()}", says("Stream volume") && says("Stop watching") && says("3 watching"))
+        button("Stop watching").performClick()
+        assertEquals(listOf<Any>(RoomAction.OnStage(chat.dilla.model.StageAction.Stop)), asked)
+        val leave = stops().single { it.speech().firstOrNull() == "Leave" }
+        assertTrue("Leave stays while watching", leave.boundsInRoot.height > 0)
+    }
+    /** Two to choose from: the one on the stage, and the other to tap. */
+    @Test fun anotherShareIsPickedByATap() = room(watchingRoom(watching.copy(tiles = listOf(samsScreen, linsScreen)))) {
+        assertTrue("${speech()}", says("Sam · screen · on the stage") && says("Lin · screen · tap to watch"))
+        button("Lin · screen").performClick()
+        assertEquals(listOf<Any>(RoomAction.Pick("lin")), asked)
+    }
+    @Test fun whatHasNoSoundSaysSo() {
+        room(watchingRoom(watching.copy(tiles = listOf(samsScreen.copy(hasSound = false))))) { assertTrue("${speech()}", says("This share has no sound.") && !says("Stream volume")) }
+        room(watchingRoom(chat.dilla.voice.Stage.Watching(listOf(mirasCamera), mirasCamera.id, 80))) { assertTrue("${speech()}", says("A camera has no sound of its own.")) }
+    }
+    /** On its side the picture fills the phone; hidden, its controls are still found by a reader, and zoom has buttons. */
+    @Test fun hiddenControlsCanBeFoundByAScreenReader() = room(watchingRoom(watching.copy(controls = false)), 915, 412) {
+        assertTrue("${speech()}", says("Show or hide the controls on the picture") && !says("Stop watching"))
+        stops().first { it.speech().firstOrNull() == "Show or hide the controls on the picture" }.press()
+        compose.waitForIdle()
+        assertEquals(listOf<Any>(RoomAction.OnStage(chat.dilla.model.StageAction.ToggleControls)), asked)
+    }
+    @Test fun zoomHasButtonsForAScreenReader() {
+        room(watchingRoom(), 915, 412) {
+            assertTrue("${speech()}", says("Zoom in") && says("Stop watching") && says("Back to the room, upright") && says("Make it small and keep watching") && says("Mute"))
+            stops().first { it.speech().firstOrNull() == "Zoom in" }.press()
+            compose.waitForIdle()
+            assertEquals(listOf<Any>(RoomAction.Zoom(2)), asked)
+        }
+        room(watchingRoom(watching.copy(zoom = 2)), 915, 412) {
+            stops().first { it.speech().firstOrNull() == "Zoom out" }.press()
+            compose.waitForIdle()
+            assertEquals(listOf<Any>(RoomAction.Zoom(1)), asked)
+        }
+    }
+    /** Muted and watching upright, then turned: the picture fills the phone, and both hold. */
+    @Test fun turningThePhoneKeepsTheShareAndTheMute() = gallery("id" to "RoomWatch") { scenario ->
+        button("Mute").performClick()
+        compose.waitForIdle()
+        org.robolectric.RuntimeEnvironment.setQualifiers("+land")
+        scenario.recreate()
+        compose.waitForIdle()
+        assertTrue("${speech()}", says("Stop watching") && says("Unmute") && says("Zoom in"))
+    }
+    /** Who watches is never told: the count changes, and nothing is said. */
+    @Test fun whoWatchesIsNeverTold() = room(watchingRoom()) {
+        compose.runOnIdle { shownRoom = watchingRoom(watching.copy(tiles = listOf(samsScreen.copy(watchers = 4)))) }
+        compose.waitForIdle()
+        assertEquals("", heard())
+        assertTrue("printed without names", "Sam" !in "${watchingRoom()}")
+    }
 }
 
