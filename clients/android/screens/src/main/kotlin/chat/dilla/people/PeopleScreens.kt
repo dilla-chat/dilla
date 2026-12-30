@@ -166,8 +166,9 @@ fun ProfileSheet(profile: ProfileState, send: (ProfileAction) -> Unit) {
                     val handle = "@${isolated(person.handle)}"
                     if (profile.relation == Relation.Left) DillaText("${Words.hNoLongerInServer(isolated(profile.server))} · $handle", Type.`interface`, color = Dilla.colors.textQuiet)
                     else {
-                        if (!person.isBot) PresenceShape(person.presence)
-                        DillaText(if (person.isBot) handle else "${person.presence.word()} · $handle", Type.`interface`, color = Dilla.colors.textQuiet)
+                        val state = person.presence.word().takeIf { !person.isBot }
+                        if (state != null) PresenceShape(person.presence)
+                        DillaText(listOfNotNull(state, handle).joinToString(" · "), Type.`interface`, color = Dilla.colors.textQuiet)
                     }
                 }
             }
@@ -178,7 +179,7 @@ fun ProfileSheet(profile: ProfileState, send: (ProfileAction) -> Unit) {
                 for (offer in buttons) when (offer) {
                     ProfileOffer.Message -> ActionButton(Icons.messages, Words.gMessage(), filled = true) { send(ProfileAction.Message(id)) }
                     ProfileOffer.Call -> ActionButton(Icons.call, Words.callStart()) { send(ProfileAction.Call(id)) }
-                    else -> ActionButton(Icons.bellOff, if (profile.muted) Words.cUnmute() else Words.androidMute()) { send(ProfileAction.Mute(id, !profile.muted)) }
+                    else -> ActionButton(Icons.bellOff, if (profile.muted == true) Words.cUnmute() else Words.androidMute()) { send(ProfileAction.Mute(id, profile.muted != true)) }
                 }
             }
         }
@@ -235,7 +236,8 @@ private fun androidx.compose.foundation.layout.RowScope.ActionButton(icon: Int, 
 }
 
 @Composable
-private fun Trust.word(): String = when (this) {
+private fun Trust?.word(): String? = when (this) {
+    null -> null
     Trust.FirstSeen -> Words.privacyFirstSeenLabel()
     Trust.NotCompared -> Words.privacyStateNotCompared()
     Trust.Verified -> Words.privacyStateVerified()

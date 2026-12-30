@@ -440,7 +440,7 @@ private fun Header(state: ConversationState, isShort: Boolean, send: (Conversati
         )
         // Of somebody who has left nobody knows how they are, and nobody can call them.
         is Place.Dm -> "@${isolated(place.person.handle)}".let { handle -> if ((state.field as? FieldState.Closed)?.reason is FieldClosed.HasLeft) PhoneHeader(
-            place.person.name, back, about = if (isShort) null else handle, handle = handle.takeIf { !isShort }, person = place.person.copy(presence = Presence.Offline), backName = Words.dEABackToMessages(), actions = callAndInfo(place.person.name, send).drop(1),
+            place.person.name, back, about = if (isShort) null else handle, handle = handle.takeIf { !isShort }, person = place.person.copy(presence = Presence.Unknown), backName = Words.dEABackToMessages(), actions = callAndInfo(place.person.name, send).drop(1),
         ) else PhoneHeader(place.person.name, back, about = place.about.takeIf { !isShort }, handle = handle.takeIf { !isShort }, person = place.person, backName = Words.dEABackToMessages(), actions = callAndInfo(place.person.name, send)) }
         // The way back leads to the message that started it, and so does what says where one is.
         is Place.Thread -> PhoneHeader(

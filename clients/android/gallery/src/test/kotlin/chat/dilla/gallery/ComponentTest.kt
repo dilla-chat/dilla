@@ -620,7 +620,8 @@ class ComponentTest : OnStage() {
         assertEquals(listOf("Mute", "Unmute", "Mic off", "Muted by a moderator"), said.filter { it in setOf("Mute", "Unmute", "Mic off", "Muted by a moderator") }.distinct())
         assertEquals(listOf("Deafen", "Undeafen"), said.filter { "eafen" in it }.distinct())
         assertEquals(listOf("Switch, On", "Switch, Off"), said.filter { it.startsWith("Switch") })
-        assertEquals(listOf("online", "idle", "do not disturb", "offline").map { "Mira · $it · @mira" }, said.filter { it.startsWith("Mira") })
+        // What nobody knows has no word, and is not said to be offline.
+        assertEquals(listOf("online", "idle", "do not disturb", "offline").map { "Mira · $it · @mira" } + "Mira · @mira", said.filter { it.startsWith("Mira") })
         // And as many of them are drawn, not only said.
         val drawn = compose.onAllNodes(isRoot(), useUnmergedTree = true).fetchSemanticsNodes().flatMap { it.withAllBelow() }.mapNotNull { it.config.getOrNull(SemanticsProperties.Text)?.joinToString() }
         for (word in listOf("Mute", "Unmute", "Mic off", "Muted", "Deafen", "Undeafen", "Headset", "On", "Off", "online · @mira", "idle · @mira", "do not disturb · @mira", "offline · @mira")) assertTrue("$word in $drawn", word in drawn)

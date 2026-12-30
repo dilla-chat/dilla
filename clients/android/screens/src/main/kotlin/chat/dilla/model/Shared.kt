@@ -18,7 +18,8 @@ data class RemoteId(val instance: Host, val id: String) {
 /** A picture that the app's PictureSource paints. */
 data class PictureRef(val id: String)
 
-enum class Presence { Online, Idle, DoNotDisturb, Offline }
+/** [Unknown]: the engine does not know, as of somebody with whom one shares no server. It is neither drawn nor said. */
+enum class Presence { Online, Idle, DoNotDisturb, Offline, Unknown }
 
 /** [handle] is without the @. Without a [picture], [initials] stand on the ground that the name chooses (avatarGround). */
 data class Person(
@@ -74,7 +75,7 @@ sealed interface Loadable<out T> {
 
 enum class NotifyChoice { All, Mentions, Nothing }
 
-/** What is known about a person's safety number. */
+/** What is known about a person's safety number. Where nothing is known, a state holds null: it is not drawn. */
 enum class Trust { FirstSeen, NotCompared, Verified, Changed }
 
 /** Why nothing is sent until a person has looked. */

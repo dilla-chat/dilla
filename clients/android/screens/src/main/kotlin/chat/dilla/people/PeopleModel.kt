@@ -43,22 +43,30 @@ enum class Relation { You, Other, Blocked, Left, Bot }
 data class ProfileState(
     val person: Person,
     val server: String,
+    /** Null where the engine knows nothing of their safety number. */
+    val trust: Trust?,
     val isOwner: Boolean = false,
     val roles: List<Role> = emptyList(),
     val moreRoles: Int = 0,
     val bio: String? = null,
     val relation: Relation = Relation.Other,
-    val trust: Trust = Trust.FirstSeen,
-    val muted: Boolean = false,
+    /** Of the direct message with them; null where there is none, and then Mute is not offered: nobody makes a DM only to mute it. */
+    val muted: Boolean? = null,
 ) {
-    /** In this order. Yourself: no message, call, report or block, and no mute. Who has left: only Block. Who is blocked: Unblock in its place. */
+    /**
+     * In this order. Yourself: nothing, not even a safety number, which is of others. Who has left: only Block. Who is blocked: Unblock in its place. A bot answers no call.
+     * Mute only where there is a DM to mute.
+     */
     val offers: List<ProfileOffer> get() = when (relation) {
-        Relation.You -> listOf(ProfileOffer.SafetyNumber)
+        Relation.You -> emptyList()
         Relation.Left -> listOf(ProfileOffer.Block)
-        Relation.Blocked -> listOf(ProfileOffer.Message, ProfileOffer.Call, ProfileOffer.Mute, ProfileOffer.SafetyNumber, ProfileOffer.ReportAMessage, ProfileOffer.Unblock)
-        Relation.Other, Relation.Bot -> listOf(ProfileOffer.Message, ProfileOffer.Call, ProfileOffer.Mute, ProfileOffer.SafetyNumber, ProfileOffer.ReportAMessage, ProfileOffer.Block)
+        Relation.Bot -> listOf(ProfileOffer.Message, ProfileOffer.SafetyNumber, ProfileOffer.ReportAMessage, ProfileOffer.Block)
+        Relation.Other, Relation.Blocked -> listOfNotNull(
+            ProfileOffer.Message, ProfileOffer.Call, ProfileOffer.Mute.takeIf { muted != null }, ProfileOffer.SafetyNumber, ProfileOffer.ReportAMessage,
+            if (relation == Relation.Blocked) ProfileOffer.Unblock else ProfileOffer.Block,
+        )
     }
-    override fun toString() = printed(person, server, isOwner, roles, moreRoles, bio, relation, trust, muted)
+    override fun toString() = printed(person, server, trust, isOwner, roles, moreRoles, bio, relation, muted)
 }
 
 enum class ProfileOffer { Message, Call, Mute, SafetyNumber, ReportAMessage, Block, Unblock }
@@ -107,14 +115,15 @@ sealed interface HistorySharing {
 data class DmInfoState(
     val id: RemoteId,
     val person: Person,
+    /** Null where the engine knows nothing of their safety number. */
+    val trust: Trust?,
     val status: String? = null,
     val muted: Boolean = false,
     val notify: NotifyChoice? = null,
     val history: HistorySharing = HistorySharing.Off,
-    val trust: Trust = Trust.NotCompared,
     val blocked: Boolean = false,
 ) {
-    override fun toString() = printed(person, status, muted, notify, history, trust, blocked, id = id)
+    override fun toString() = printed(person, trust, status, muted, notify, history, blocked, id = id)
 }
 
 sealed interface DmInfoAction {

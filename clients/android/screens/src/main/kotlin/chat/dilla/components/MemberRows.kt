@@ -88,7 +88,7 @@ fun MemberRow(person: Person, onOpen: () -> Unit, onActions: () -> Unit, modifie
 /** Somebody to choose among others. */
 @Composable
 internal fun PersonPick(person: Person, picked: Boolean, onPick: (Boolean) -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
-    val below = "@${isolated(person.handle)} · ${person.presence.word()}"
+    val below = listOfNotNull("@${isolated(person.handle)}", person.presence.word()).joinToString(" · ")
     val said = "${person.name} · $below"
     Row(
         modifier.fillMaxWidth().heightIn(min = Sizes.pickPersonRow).lineBelow(Dilla.colors.hairline).toggleable(picked, null, Touch.raised(Sizes.radiusRow), enabled, role = Role.Checkbox, onValueChange = onPick).semantics { spokenName = said }
@@ -115,6 +115,7 @@ internal fun PresenceShape(presence: Presence) {
             Presence.Idle -> ring(Colors.warn, Sizes.statusDotEdge.toPx())
             Presence.DoNotDisturb -> drawRoundRect(Colors.danger, Offset(0f, size.height / 3), Size(size.width, size.height / 3), CornerRadius(1.dp.toPx()))
             Presence.Offline -> ring(faint, 1.dp.toPx())
+            Presence.Unknown -> Unit
         }
     })
 }

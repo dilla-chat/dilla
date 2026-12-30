@@ -59,14 +59,14 @@ internal val members = MembersState(
 
 /** Three roles in the colours of the board, and seven more. */
 internal val bjornsProfile = ProfileState(
-    bjorn, Cast.midgard.name,
+    bjorn, Cast.midgard.name, Trust.FirstSeen,
     roles = listOf(Role(Cast.Roles.raider, Colors.avatarGround4.toArgb()), Role(Cast.Roles.keys, Colors.avatarGround0.toArgb()), Role(Cast.Roles.snacks, Colors.avatarGround6.toArgb())), moreRoles = 7,
-    bio = Cast.Profiles.bjornBio, trust = Trust.FirstSeen,
+    bio = Cast.Profiles.bjornBio, muted = false,
 )
 
 /** The one profile that each person of the list opens: the board draws Björn's. */
 private fun profileOf(person: chat.dilla.model.Person) = if (person == bjorn) bjornsProfile else ProfileState(
-    person, Cast.midgard.name, isOwner = person == mira, relation = when (person) { ada -> Relation.You; rota -> Relation.Bot; else -> Relation.Other },
+    person, Cast.midgard.name, trust = null, isOwner = person == mira, relation = when (person) { ada -> Relation.You; rota -> Relation.Bot; else -> Relation.Other },
 )
 
 private fun afterOn(state: MembersState, action: MembersAction): MembersState = when (action) {
@@ -107,7 +107,7 @@ private fun YouUnder() = Column(Modifier.fillMaxSize().background(Colors.ground)
     SettingsRow(Words.settingsRedesignNavDevicesSync(), {}, hint = Words.devicesCapOther(2))
 }
 
-internal val miraInfo = DmInfoState(idOf("dm-mira"), mira, status = Cast.Profiles.adaStatus, history = HistorySharing.OnForYou(mira.name), trust = Trust.NotCompared)
+internal val miraInfo = DmInfoState(idOf("dm-mira"), mira, Trust.NotCompared, status = Cast.Profiles.adaStatus, history = HistorySharing.OnForYou(mira.name))
 
 /** People, reporting, blocking and safety numbers. */
 internal val people = Built(

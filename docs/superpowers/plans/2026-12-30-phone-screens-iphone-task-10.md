@@ -9,14 +9,17 @@ Read the files for tasks 6 to 9 first: all of their rules hold here. This file g
 ### Types (`chat.dilla.people`)
 - `MembersState(channel, server, groups: Loadable<[MemberGroup]>, sheet?)`. `MemberGroup(title, members)`, `title` one of `role(name)`, `online`, `offline`, `bots`. `Member(person, isOwner, isYou)`. A group is drawn with its count, "Officers · 1", the count being that of `members`: **the view-model gives each group whole.** An empty group is not drawn.
 - `PeopleSheet.profile(ProfileState)`: the profile lies over the page where a person was tapped. A tap and a long press on a member both open it.
-- `ProfileState(person, server, isOwner, roles, moreRoles, bio?, relation, trust, muted)`. `Role(name, color)`: `color` is red, green and blue in one number as the instance keeps it, 0 for none (then the quiet colour of a decoration). At most three roles are given; `moreRoles` is drawn as "+7".
+- **`Presence` has `unknown`** (the engine's `Presence::Unknown`, as for somebody with whom one shares no server): no dot, no word, and the line says only the handle. Where somebody has left a DM, the header has it too.
+- **`Trust?` without a default:** null where `TrustState::contact` gives nothing. The safety number's row then has no second line. A state is never assumed.
+- `ProfileState(person, server, trust?, isOwner, roles, moreRoles, bio?, relation, muted?)`. `muted` is of the DM with that person: **null where there is no DM, and then Mute is not offered**; nobody makes a DM only to mute it. `Role(name, color)`: `color` is red, green and blue in one number as the instance keeps it, 0 for none (then the quiet colour of a decoration). At most three roles are given; `moreRoles` is drawn as "+7".
 - `Relation`: `you`, `other`, `blocked`, `left`, `bot`. **What a profile offers follows from it**, in this order (`offers`):
-  - `other` and `bot`: Message, Call, Mute, Safety number, Report a message…, Block.
+  - `other`: Message, Call, Mute (only with a DM), Safety number, Report a message…, Block.
   - `blocked`: the same, with Unblock in the place of Block.
+  - `bot`: Message, Safety number, Report a message…, Block. **No Call and no Mute:** a bot answers no call, and the desktop offers none.
   - `left`: only Block, and "no longer in {server}" in the place of the status.
-  - `you`: only Safety number. T-H takes away Message, Call, Report and Block; **Mute goes too**, as muting oneself means nothing. On the design list.
-- `StatusState(chosen, failed)`; `StatusChoice`: `online`, `idle`, `doNotDisturb`, `invisible`. The plan had a status text here; the board has none, so it is not built.
-- `DmInfoState(id, person, status?, muted, notify?, history, trust, blocked)`. The plan had no `notify` and no `status`; the board has both. `notify` null is "default". `HistorySharing`: `off`, `onForYou(waitingFor)`, `onForEveryone`.
+  - `you`: **nothing.** T-H takes away Message, Call, Report and Block; Mute goes as muting oneself means nothing, and the safety number as the engine has none of oneself (the desktop never offers it either). On the design list.
+- `StatusState(chosen, failed)`; `StatusChoice`: `online`, `idle`, `doNotDisturb`, `invisible`. The plan had a status text here; the board has none, so it is not built. **That is open:** others see a status text (the engine's `status_msg`), and nowhere on the phone can one write one's own. On the design list.
+- `DmInfoState(id, person, trust?, status?, muted, notify?, history, blocked)`. The plan had no `notify` and no `status`; the board has both. `notify` null is "default". `HistorySharing`: `off`, `onForYou(waitingFor)`, `onForEveryone`.
 
 ### What it looks like
 - The members page: the header "Members" with "# general · Midgard Crew"; the rows of task 6 (`MemberRow`): a crown for the owner, "you", and a bot with its mark and without a status.
@@ -34,6 +37,7 @@ Read the files for tasks 6 to 9 first: all of their rules hold here. This file g
 - The profile of the person tapped, with `relation` as it is now: a block or an unblock changes it while the sheet is open.
 - "Report a message…" closes the sheet, and the conversation shows that person's messages to choose one of (T-H). No board draws that, so it is not built here; it is on the design list.
 - A status choice is shown as chosen at once; a refusal gives `failed` with the choice that holds.
+- **Do not disturb is a rule for the phone's push service too:** no notification reaches this phone and no call rings, as the sheet promises. The engine hides them on the desktop (`features/notify.rs`, also at an unknown presence); on a phone the service that shows pushes has to keep the same rule.
 
 ### What the engine gives today, and what is open
 By the names in `dilla-client` on main.
@@ -41,13 +45,13 @@ By the names in `dilla-client` on main.
 | The page shows | The engine has it | Until then |
 |---|---|---|
 | Members, their names, kind, status text and bio | `state/members.rs` `Member { user_id, username, display, kind, role_ids, status_msg, bio }`, in pages of `MEMBERS_PAGE` | |
-| Online, idle, do not disturb, offline | `Presence` by user | |
+| Online, idle, do not disturb, offline, not known | `Presence` by user, with `Unknown` | |
 | Groups by role | `state/roles.rs` `RoleSummary { name, color, position, hoist }`: a role with `hoist` is a group | |
 | The owner | `state/channels.rs` `owner` of the community | |
 | One's own status, and that it was not kept | `Profile::set_presence_choice(PresenceChoice)`: shown once the instance took it, a refusal leaves the held choice | |
 | Block, Unblock | `features/blocks.rs` `Blocks::block`, `unblock` | |
-| Mute in a profile | a person's mute is not given; the DM's is (`set_channel_muted` on the DM's channel) | Mute mutes the DM with that person |
+| Mute in a profile | a person's mute is not given; the DM's is (`set_channel_muted` on the DM's channel) | Mute mutes the DM with that person, and is not offered without one |
 | Notify of a DM | the notify preferences of `features/notify.rs`, by channel | |
 | The history switch, and who has not turned it on | `Dms::set_history_opt_in(channel, on)`; `state/dms.rs` `DmState::opt_ins` by channel | |
-| What is known of a safety number | `state/trust.rs` `TrustSummary { first_seen, verified, changed_umk, … }` by user, `TrustState::contact` | |
+| What is known of a safety number | `state/trust.rs` `TrustSummary { first_seen, verified, changed_umk, … }` by user, `TrustState::contact`, which can give nothing | `trust` null |
 | That a person has left the server | not said by the member list | `relation` is never `left` |

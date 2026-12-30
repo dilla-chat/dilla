@@ -9,6 +9,7 @@ import androidx.compose.ui.test.performClick
 import chat.dilla.components.SheetOver
 import chat.dilla.model.Loadable
 import chat.dilla.model.Presence
+import chat.dilla.model.Trust
 import chat.dilla.people.DmInfoAction
 import chat.dilla.people.DmInfoScreen
 import chat.dilla.people.DmInfoState
@@ -65,9 +66,10 @@ class PeopleTest : OnPhone(people) {
         }
     }
     @Test fun yourOwnProfileOffersNoBlock() {
-        val you = ProfileState(Cast.ada.person(), Cast.midgard.name, relation = Relation.You)
-        assertEquals(listOf(ProfileOffer.SafetyNumber), you.offers)
-        profile(you) { assertTrue("${speech()}", listOf("Message", "Call", "Mute", "Report a message…", "Block").none { word -> speech().any { it == word || it.startsWith("$word ·") } }) }
+        val you = ProfileState(Cast.ada.person(), Cast.midgard.name, trust = null, relation = Relation.You, muted = false)
+        assertEquals(emptyList<ProfileOffer>(), you.offers)
+        // Not even a safety number: there is none of oneself.
+        profile(you) { assertTrue("${speech()}", listOf("Message", "Call", "Mute", "Safety number", "Report a message…", "Block").none { word -> speech().any { it == word || it.startsWith("$word ·") } }) }
     }
     @Test fun whoIsBlockedCanBeUnblockedThere() = profile(bjornsProfile.copy(relation = Relation.Blocked)) { assertTrue("${speech()}", says("Unblock") && speech().none { it == "Block" }) }
     @Test fun whoHasLeftCanOnlyBeBlocked() = profile(bjornsProfile.copy(relation = Relation.Left, roles = emptyList(), moreRoles = 0)) {
@@ -77,7 +79,21 @@ class PeopleTest : OnPhone(people) {
         val said = speech().filter { it.isNotBlank() }
         assertEquals("$said", "Raider", said[said.indexOf("Björn · idle · @bjorn") + 1])
     }
-    @Test fun aBotIsSaidToBeOne() = profile(ProfileState(Cast.rota.person(), Cast.midgard.name, relation = Relation.Bot)) { assertTrue("${speech()}", says("Rota Bot") && says("bot") && !says("online ·")) }
+    /** A bot answers no call, and has no status. */
+    @Test fun aBotIsSaidToBeOne() = profile(ProfileState(Cast.rota.person(), Cast.midgard.name, trust = null, relation = Relation.Bot, muted = false)) {
+        assertTrue("${speech()}", says("Rota Bot") && says("bot") && !says("online ·") && listOf("Call", "Mute").none { word -> speech().any { it == word } } && says("Message"))
+    }
+    /** What the engine does not know is not shown as something it knows: no status, and no state of a safety number. */
+    @Test fun whatIsNotKnownIsNeitherDrawnNorSaid() {
+        profile(bjornsProfile.copy(person = bjornsProfile.person.copy(presence = Presence.Unknown), trust = null)) {
+            assertTrue("${speech()}", says("@bjorn") && listOf("offline", "online", "idle", "First seen", "Not compared", "Verified").none { says(it) } && speech().any { it == "Safety number" })
+        }
+        show({ DmInfoScreen(DmInfoState(idOf("dm-tor"), Cast.tor.person(Presence.Unknown), trust = null)) {} }) {
+            assertTrue("${speech()}", speech().any { it == "Tor · @tor" } && listOf("offline", "Not compared", "First seen").none { says(it) } && speech().any { it == "Safety number" })
+        }
+    }
+    /** Where there is no DM with them, there is nothing to mute. */
+    @Test fun withoutADmThereIsNoMute() = profile(bjornsProfile.copy(muted = null)) { assertTrue("${speech()}", speech().none { it == "Mute" } && says("Call")) }
 
     @Test fun aStatusThatWasNotKeptSaysSoAndTheOldStays() {
         var state by mutableStateOf(StatusState(StatusChoice.Online))
@@ -105,7 +121,7 @@ class PeopleTest : OnPhone(people) {
             assertEquals(listOf<DmInfoAction>(DmInfoAction.Block), asked)
         }
     }
-    @Test fun whatIsSharedByNobodyIsOff() = show({ DmInfoScreen(DmInfoState(idOf("dm-lin"), Cast.lin.person(Presence.Offline))) {} }) {
+    @Test fun whatIsSharedByNobodyIsOff() = show({ DmInfoScreen(DmInfoState(idOf("dm-lin"), Cast.lin.person(Presence.Offline), Trust.NotCompared)) {} }) {
         assertTrue("${speech()}", says("Notify · default") && says("Not compared yet") && !says("Not yet for"))
     }
 }
