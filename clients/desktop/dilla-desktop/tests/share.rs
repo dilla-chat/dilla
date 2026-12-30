@@ -1900,6 +1900,8 @@ fn the_chosen_app_quitting_keeps_the_share_silent(cx: &mut TestAppContext) {
         tone::pipewire_missing("no PipeWire session here");
         return;
     }
+    // Before the player starts: it waits its turn for the process's one media slot, and the tone lasts 60 s.
+    let w = world("t-share-quit");
     let Some(sink) = tone::NullSink::load() else {
         tone::pipewire_missing("no pactl / null sink here");
         return;
@@ -1916,7 +1918,6 @@ fn the_chosen_app_quitting_keeps_the_share_silent(cx: &mut TestAppContext) {
         assert!(Instant::now() < deadline, "the player never appeared");
         std::thread::sleep(Duration::from_millis(100));
     };
-    let w = world("t-share-quit");
     cx.executor().allow_parking();
     cx.update(dilla_desktop::install);
     let rec = Arc::new(Recorder::default());
@@ -1938,6 +1939,7 @@ fn the_chosen_app_quitting_keeps_the_share_silent(cx: &mut TestAppContext) {
         s.voice.share.screen
     }));
     resync(cx, wa, &w.alice);
+    player.must_play();
     cx.update(|cx| voice::set_share_app(wa, Some(game.clone()), cx));
     wait(cx, "the capture runs", || rec.alive() == 1);
     w.rt.block_on(until(&w.alice, "the share carries the game's sound", |s| {

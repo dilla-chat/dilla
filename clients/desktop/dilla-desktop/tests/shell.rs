@@ -97,6 +97,51 @@ fn a_private_channel_carries_a_lock_in_the_list_and_a_public_one_none() {
     );
 }
 
+/// A channel whose privacy is not known looks neither private nor public, in its row and in the header, and both say so.
+#[test]
+fn a_channel_of_unknown_privacy_has_no_lock_and_says_so() {
+    let mut app = launch("shell/privacy-unknown");
+    app.wait_idle();
+    let tree = app.a11y_tree();
+    let named = |role: &str, label: &str| {
+        let all = tree.nodes.iter().filter(|n| n.role == role);
+        all.filter(|n| n.label.as_deref() == Some(label)).count()
+    };
+    assert_eq!(named("Image", "private"), 1, "only #officers has a lock");
+    assert_eq!(named("Link", "loot, not confirmed yet whether private"), 1);
+    assert_eq!(named("Link", "general"), 1);
+    let header = "not confirmed yet whether this channel is private";
+    assert_eq!(named("Paragraph", header), 1);
+}
+
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_shell_not_confirmed() {
+    dilla_parity::screen::assert_native_screen(
+        &fixture("shell/not-confirmed"),
+        "shell-not-confirmed",
+        |_| {},
+    )
+    .unwrap_or_else(|e| panic!("shell/not-confirmed differs from its golden shot: {e}"));
+}
+
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_shell_privacy_unknown() {
+    dilla_parity::screen::assert_native_screen(
+        &fixture("shell/privacy-unknown"),
+        "shell-privacy-unknown",
+        |_| {},
+    )
+    .unwrap_or_else(|e| panic!("shell/privacy-unknown differs from its golden shot: {e}"));
+}
+
 #[test]
 #[cfg_attr(
     not(any(target_os = "linux", target_os = "macos")),
@@ -184,6 +229,21 @@ fn native_activity_empty() {
         |_| {},
     )
     .unwrap_or_else(|e| panic!("activity/empty differs from its golden shot: {e}"));
+}
+
+/// What a row of the inbox says: a reply, a message for everyone, and files with no text beside a name.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_activity_reasons() {
+    dilla_parity::screen::assert_native_screen(
+        &fixture("activity/reasons"),
+        "activity-reasons",
+        |_| {},
+    )
+    .unwrap_or_else(|e| panic!("activity/reasons differs from its golden shot: {e}"));
 }
 
 /// A GPUI-only reference (`native/create-rail-menu`, the docs' create step): the rail's dashed + opens the add-a-server
@@ -927,6 +987,48 @@ fn lost_key_boot_offers_reset(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// The keychain refuses to delete the key at a reset: nothing is wiped, the splash is back and says so, and its button
+/// works once the keychain does.
+#[gpui::test]
+fn a_reset_that_the_keychain_refuses_is_said(cx: &mut TestAppContext) {
+    use dilla_client::seams::Keychain as _;
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("a52-reset-refused-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let cfg = dilla_client::instances::Instances::load(&root)
+        .unwrap()
+        .add(url::Url::parse("https://chat.example.org").unwrap())
+        .unwrap();
+    let kc = std::sync::Arc::new(dilla_client::keychain::MemoryKeychain::new());
+    drop(dilla_client::store::open_store(&cfg, kc.as_ref()).unwrap());
+    let account = dilla_client::store::store_keychain_account(&cfg).unwrap();
+    kc.delete(&account).unwrap();
+    kc.refuse_deletes(true);
+
+    let (app, vcx) = boot_window(cx, &root, kc.clone());
+    until_screen(vcx, "the failure splash", |vcx| {
+        app.read_with(vcx, |a, _| a.screen_name() == "fatal")
+    });
+    assert_eq!(
+        app.read_with(vcx, |a, _| a.boot_note().map(str::to_owned)),
+        None
+    );
+    app.update_in(vcx, |a, window, cx| a.confirm_boot_reset(window, cx));
+    until_screen(vcx, "the splash again", |vcx| {
+        app.read_with(vcx, |a, _| a.screen_name() == "fatal")
+    });
+    let (boot, note) = app.read_with(vcx, |a, _| {
+        (a.failure_boot(), a.boot_note().map(str::to_owned))
+    });
+    assert_eq!(boot, Some(dilla_desktop::screens::boot::Boot::StoreLost));
+    let kept = dilla_desktop::strings::t("boot.error.keychain");
+    assert_eq!(note.as_deref(), Some(kept));
+    assert!(cfg.data_dir.exists());
+    kc.refuse_deletes(false);
+    reset_and_expect_forgotten(&app, vcx, &root, &cfg);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// e2e/web/required-factor.spec.ts "the forced screen's Forget this browser clears this browser and leaves the account's
 /// device list" (the boot half, Boot.tsx `revoked`): Ada removes her first device from a second one; the first device's
 /// next start is refused, so it explains that the account no longer accepts it (`boot.revoked.*`) instead of failing,
@@ -1257,6 +1359,7 @@ fn guard_asks(
     vcx: &mut VisualTestContext,
 ) -> bool {
     let id = two.cfg().id;
+    client.drafts().flush();
     vcx.update(|_, cx| dilla_desktop::native::quit::client_guard(id, client, cx).unsaved_draft)
 }
 
@@ -1355,19 +1458,71 @@ fn a_message_that_waits_when_the_app_quits_is_a_draft_again(cx: &mut TestAppCont
 
 /// The files under `dir` that hold `text` as it reads.
 fn files_with(dir: &std::path::Path, text: &str) -> Vec<std::path::PathBuf> {
-    let mut found = Vec::new();
-    for entry in std::fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
-            found.extend(files_with(&path, text));
-        } else {
-            let bytes = std::fs::read(&path).unwrap();
-            if bytes.windows(text.len()).any(|w| w == text.as_bytes()) {
-                found.push(path);
+    files_with_by(dir, text, &mut |path| std::fs::read(path)).unwrap()
+}
+
+/// [`files_with`], with `read` for the files. The app may take a file away, or give it another name, between the listing
+/// and the reading. Such a one is passed over, and all is looked through again until nothing was passed over; what any of
+/// the walks found counts.
+fn files_with_by(
+    dir: &std::path::Path,
+    text: &str,
+    read: &mut dyn FnMut(&std::path::Path) -> std::io::Result<Vec<u8>>,
+) -> std::io::Result<Vec<std::path::PathBuf>> {
+    let mut found = std::collections::BTreeSet::new();
+    for _ in 0..50 {
+        let (mut gone, mut left) = (false, vec![dir.to_owned()]);
+        while let Some(path) = left.pop() {
+            let looked = if path.is_dir() {
+                std::fs::read_dir(&path)
+                    .and_then(Iterator::collect::<Result<Vec<_>, _>>)
+                    .map(|entries| left.extend(entries.iter().map(|e| e.path())))
+            } else {
+                read(&path).map(|bytes| {
+                    if bytes.windows(text.len()).any(|w| w == text.as_bytes()) {
+                        found.insert(path);
+                    }
+                })
+            };
+            match looked {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => gone = true,
+                looked => looked?,
             }
         }
+        if !gone {
+            return Ok(found.into_iter().collect());
+        }
     }
-    found
+    Err(std::io::Error::other("files went away during every walk"))
+}
+
+/// A file that has another name by the time it is read is found under that one; any error but a file that is gone ends
+/// the search.
+#[test]
+fn a_file_that_goes_during_the_search_hides_nothing() {
+    use std::io::ErrorKind;
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("shell-files-with-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    let (old, new) = (dir.join("sub/old"), dir.join("new"));
+    std::fs::write(&old, "a zebra").unwrap();
+    let found = files_with_by(&dir, "zebra", &mut |path| {
+        if path == old {
+            std::fs::rename(&old, &new)?;
+        }
+        std::fs::read(path)
+    });
+    assert_eq!(found.unwrap(), std::slice::from_ref(&new));
+    for (kind, says) in [
+        (ErrorKind::PermissionDenied, ErrorKind::PermissionDenied),
+        (ErrorKind::NotFound, ErrorKind::Other),
+    ] {
+        let refused = files_with_by(&dir, "zebra", &mut |_| Err(kind.into()));
+        assert_eq!(refused.unwrap_err().kind(), says);
+    }
+    std::fs::remove_file(&new).unwrap();
+    std::fs::remove_dir(dir.join("sub")).unwrap();
+    std::fs::remove_dir(&dir).unwrap();
 }
 
 /// What the person writes is in no file of the app that somebody could read: not what an older app left there, not a

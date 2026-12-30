@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use crate::features::attachments::Descriptor;
 use crate::features::drafts::{CHANNEL, Drafts, channel_key};
 use crate::features::messages::Messages;
+use crate::features::notify::{EXCERPT_CHARS, excerpt};
 use crate::state::messages::{Attachment, ReplyRef, Sending};
 use crate::state::{AppState, ChannelId, MessageId, TimelineItem, TimelineItemState};
 
@@ -202,7 +203,7 @@ fn row_of(id: u64, post: &Post<'_>, state: &AppState) -> Sending {
             msg_id: to,
             state: u8::from(there.is_none()),
             sender_user: there.and_then(|i| i.sender_user),
-            excerpt: there.map_or_else(String::new, |i| i.body.clone()),
+            excerpt: there.map_or_else(String::new, |i| excerpt(&i.body, EXCERPT_CHARS)),
             seq: there.and_then(|i| i.seq),
         }
     });

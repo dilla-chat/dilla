@@ -2127,6 +2127,7 @@ dependencies = [
  "dilla-emoji",
  "dilla-testkit",
  "dirs 7.0.0",
+ "flate2",
  "futures-util",
  "getrandom 0.3.4",
  "hmac 0.13.0",
@@ -2208,7 +2209,7 @@ dependencies = [
 
 [[package]]
 name = "dilla-desktop"
-version = "0.2.0-alpha.51"
+version = "0.2.0-alpha.52"
 dependencies = [
  "anyhow",
  "ashpd",

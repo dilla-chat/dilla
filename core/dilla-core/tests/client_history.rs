@@ -16,6 +16,7 @@ use client_support::*;
 use dilla_core::attachment::open_blob;
 use dilla_core::bot::RemovalProof;
 use dilla_core::cbor::{Encoder, decode_strict};
+use dilla_core::client::ClientCore;
 use dilla_core::client::RemovalFeedEntry;
 use dilla_core::envelope::{Attachment, Envelope, EnvelopeType, HISTORY_MIME, HistoryBody};
 use dilla_core::identity::DeviceList;
@@ -1632,6 +1633,7 @@ fn send_prepare_refuses_a_malformed_or_misplaced_opt_in() {
 /// state 4): a bundle may span more than one group of the channel.
 const OLD_GROUP: [u8; 16] = [0x47; 16];
 const GAP: &str = "E_HISTORY_GAP";
+const UNCHECKED: &str = "E_HISTORY_UNCHECKED";
 
 fn said(m: u8) -> String {
     format!("before the join {m}")
@@ -1877,12 +1879,12 @@ impl Share {
         assert_eq!(n, 1);
     }
 
-    /// The joiner's shown rows of GROUP, `(seq, body, provenance, shared_by)`, gap rows aside.
+    /// The joiner's shown rows of GROUP, `(seq, body, provenance, shared_by)`, rows that tell of others aside.
     fn shown(&self) -> Vec<(u64, String, u64, Option<[u8; 16]>)> {
         self.joiner
             .timeline(&GROUP)
             .into_iter()
-            .filter(|r| r.reason != GAP)
+            .filter(|r| r.reason != GAP && r.reason != UNCHECKED)
             .map(|r| (r.seq, r.body, r.provenance, r.shared_by))
             .collect()
     }
@@ -1898,6 +1900,20 @@ impl Share {
             .into_iter()
             .filter(|r| r.reason == GAP)
             .collect()
+    }
+
+    /// Where the joiner's timeline says that messages could not be checked yet.
+    fn unchecked_seqs(&self) -> Vec<u64> {
+        let rows = self.joiner.timeline(&GROUP);
+        let told = rows.iter().filter(|r| r.reason == UNCHECKED);
+        told.map(|r| {
+            assert!(
+                r.body.is_empty() && r.sender_user.is_none(),
+                "it names nobody"
+            );
+            r.seq
+        })
+        .collect()
     }
 
     fn gap_seqs(&self, group: &[u8; 16]) -> Vec<u64> {
@@ -2194,8 +2210,8 @@ fn a_redated_entry_is_dropped() {
 }
 
 /// The sender device must be in its user's signed device-list history even where the instance's
-/// row agrees with the entry (a colluding instance): an unlisted device is dropped, and so is an
-/// entry of a user whose signed list this device does not hold (fail closed).
+/// row agrees with the entry (a colluding instance): an unlisted device is dropped, and an entry of
+/// a user whose signed list this device does not hold is never shown (fail closed): it waits.
 #[test]
 fn a_sender_device_outside_the_list_history_is_dropped() {
     let mut s = joined(3);
@@ -2208,16 +2224,10 @@ fn a_sender_device_outside_the_list_history_is_dropped() {
     prints[2].user = [0x78; 16];
     assert_eq!(
         s.import(&b, &[(GROUP, prints)]),
-        (
-            1,
-            2,
-            vec![
-                (GROUP, s.posts[0], s.posts[0]),
-                (GROUP, s.posts[2], s.posts[2])
-            ]
-        )
+        (1, 1, vec![(GROUP, s.posts[0], s.posts[0])])
     );
     assert_eq!(s.shown_seqs(), vec![s.posts[1]]);
+    assert_eq!(awaiting(&s.joiner), 1);
 }
 
 /// Review Focus 4: a live row is never replaced by a shared copy of the same seq. It keeps its
@@ -3165,6 +3175,10 @@ const SECOND_DEVICE: [u8; 16] = [0xd4; 16];
 
 /// The peer's second device joins, and its list v2 revokes the first, the sender of every post.
 fn revoke_first_device(s: &mut Share) {
+    revoke_or_leave_out_first_device(s, true);
+}
+
+fn revoke_or_leave_out_first_device(s: &mut Share, revoke: bool) {
     let ssk = s.peer.user[0].wrapping_add(0x40);
     let mut second = RawPeer::new_with_keys(s.peer.user[0], 0xd4, s.peer.user[0], ssk);
     second.join_external(&mut s.relay);
@@ -3172,7 +3186,11 @@ fn revoke_first_device(s: &mut Share) {
     let v1 = list_of(&s.peer.device_list_body());
     let mut revoked = v1.unsigned.entries[0].clone();
     revoked.revoked_at = Some(NOW + 4);
-    let v2 = sec_next(&v1, vec![revoked, sec_entry(&second)], ssk);
+    let mut entries = vec![revoked, sec_entry(&second)];
+    if !revoke {
+        entries.remove(0);
+    }
+    let v2 = sec_next(&v1, entries, ssk);
     let peer = s.peer.user;
     assert_eq!(second.device, SECOND_DEVICE);
     sec_ingest(&mut s.joiner, &s.relay, &peer, second.device, &[&v1, &v2]);
@@ -3397,8 +3415,8 @@ fn an_edit_goes_with_a_waiting_message_of_a_refused_device() {
         "UPDATE app_messages SET sender_device = ?1 WHERE type = 1",
         &SECOND_DEVICE,
     );
+    // The list names the edit's own device; it is the post's device that it revoked.
     revoke_first_device(&mut s);
-    assert_eq!(stored(&s.joiner, edit).0, 0, "the edit is not refused");
     attest_peer(&mut s, 1);
     assert!(!stored_at(&s.joiner, message));
     assert!(!stored_at(&s.joiner, edit));
@@ -3436,4 +3454,340 @@ fn an_edit_goes_with_a_waiting_message_that_is_deleted() {
         attest_peer(&mut s, 1);
         assert_eq!(s.shown_seqs(), [later], "removed {removed}");
     }
+}
+
+// ---- An import that a sender's signed list is missing for ----
+//
+// The list could not be read (the instance refused it for now, or the connection was lost). What the sender wrote was
+// checked against the instance's fingerprints; only the device waits for the list. It is kept unseen and judged when the
+// list is in, without the bundle. Until then it is no gap ("weren't shared" would be wrong), after a refusal it is one.
+
+/// The joiner has not read the peer's list yet.
+fn forget_peer_list(s: &Share) {
+    joiner_sql(
+        s,
+        "DELETE FROM app_device_lists WHERE user_id = ?1",
+        &s.peer.user,
+    );
+    joiner_sql(
+        s,
+        "DELETE FROM app_trust_pins WHERE user_id = ?1",
+        &s.peer.user,
+    );
+}
+
+/// The peer's new key, which waits for the person's word.
+fn changed_key(s: &Share) -> [u8; 32] {
+    let db = s.joiner.probe.lock().unwrap();
+    let query = "SELECT changed_umk FROM app_trust_pins WHERE user_id=?1";
+    db.query_row(query, [s.peer.user.as_slice()], |r| r.get(0))
+        .unwrap()
+}
+
+fn read_peer_list(s: &mut Share) {
+    let body = s.peer.device_list_body();
+    let (user, device) = (s.peer.user, s.peer.device);
+    ingest_list_body(&mut s.joiner, &s.relay, user, device, &body);
+}
+
+/// Three posts of the peer, imported while the peer's list is missing.
+fn waiting_for_the_list() -> Share {
+    let mut s = joined(3);
+    forget_peer_list(&s);
+    let b = s.build(&[GROUP]);
+    s.send(&b);
+    let prints = s.prints(&s.posts);
+    assert_eq!(
+        s.import(&b, &[(GROUP, prints)]),
+        (0, 0, vec![]),
+        "neither shown nor given up"
+    );
+    assert!(s.shown().is_empty(), "nothing unchecked is shown");
+    assert!(s.gap_seqs(&GROUP).is_empty(), "it was shared");
+    assert_eq!(s.unchecked_seqs(), [s.posts[2]], "one line says so");
+    assert_eq!(awaiting(&s.joiner), 3);
+    s
+}
+
+#[test]
+fn shared_posts_wait_for_their_senders_list_then_show() {
+    let mut s = waiting_for_the_list();
+    assert_eq!(held(&s.joiner)[0].4, 1, "the bundle is not fetched again");
+    read_peer_list(&mut s);
+    assert_eq!(s.shown_seqs(), s.posts);
+    assert!(
+        s.shown()
+            .iter()
+            .all(|r| r.2 == 2 && r.3 == Some(s.sharer.user)),
+        "as history that the sharer shared"
+    );
+    assert!(s.gap_seqs(&GROUP).is_empty(), "unbroken");
+    assert!(s.unchecked_seqs().is_empty(), "nothing waits");
+    assert_eq!(awaiting(&s.joiner), 0);
+    assert_eq!(mine(&s.joiner).unread, 0, "history, not news");
+}
+
+/// The list that comes in does not let the device through: it revoked the sender of every post.
+#[test]
+fn shared_posts_of_a_device_the_list_refuses_are_dropped() {
+    let mut s = waiting_for_the_list();
+    revoke_first_device(&mut s);
+    assert!(s.shown().is_empty());
+    assert_eq!(awaiting(&s.joiner), 0);
+    assert_eq!(s.gap_seqs(&GROUP).len(), 1, "one gap now");
+    assert!(s.unchecked_seqs().is_empty(), "it is checked");
+}
+
+/// The peer's leaf is removed, and the sharer and the joiner know.
+fn peer_leaves(s: &mut Share) {
+    s._instance.propose_remove(&mut s.relay, s.peer.device);
+    s.sharer.sync(&s.relay);
+    s.sharer.commit(&mut s.relay);
+    s.joiner.sync(&s.relay);
+}
+
+/// Whoever has no leaf in an active group of this device cannot be asked about: a list is only taken for a leaf. What they
+/// wrote is told of as the ordinary gap, and it is decided when the timeline is read, as people leave and come back.
+#[test]
+fn posts_of_somebody_who_left_are_a_gap_until_they_come_back() {
+    let mut s = waiting_for_the_list();
+    peer_leaves(&mut s);
+    assert!(s.unchecked_seqs().is_empty(), "nobody can be asked");
+    assert_eq!(s.gap_seqs(&GROUP), [s.posts[2]], "one line for the run");
+    assert_eq!(awaiting(&s.joiner), 3, "the posts are kept");
+    s.peer = RawPeer::new(0xe5, 0xe6);
+    s.peer.join_external(&mut s.relay);
+    s.joiner.sync(&s.relay);
+    assert_eq!(s.unchecked_seqs(), [s.posts[2]], "they can be asked again");
+    assert!(s.gap_seqs(&GROUP).is_empty());
+    read_peer_list(&mut s);
+    assert_eq!(s.shown_seqs(), s.posts);
+}
+
+/// Who is in a group that does not load is not known, so nobody is said to be gone meanwhile.
+#[test]
+fn nobody_is_said_to_be_gone_while_a_group_does_not_load() {
+    let mut s = waiting_for_the_list();
+    peer_leaves(&mut s);
+    let sql = |s: &Share, sql: &str| {
+        let changed = s.joiner.probe.lock().unwrap().execute(sql, []);
+        assert_eq!(changed.unwrap(), 1);
+    };
+    sql(
+        &s,
+        "INSERT INTO app_groups(group_id,kind,target_id,state) VALUES(zeroblob(16),0,zeroblob(16),2)",
+    );
+    assert_eq!(s.unchecked_seqs(), [s.posts[2]]);
+    assert!(s.gap_seqs(&GROUP).is_empty());
+    sql(&s, "DELETE FROM app_groups WHERE group_id=zeroblob(16)");
+    assert!(s.unchecked_seqs().is_empty());
+    assert_eq!(s.gap_seqs(&GROUP), [s.posts[2]]);
+}
+
+/// The newcomer never met the sender: they had left the server, or deleted their account, before the newcomer came.
+#[test]
+fn a_newcomer_is_told_of_posts_by_somebody_who_was_gone_before() {
+    let mut s = joined(3);
+    peer_leaves(&mut s);
+    forget_peer_list(&s);
+    let b = s.build(&[GROUP]);
+    s.send(&b);
+    let prints = s.prints(&s.posts);
+    assert_eq!(s.import(&b, &[(GROUP, prints)]), (0, 0, vec![]));
+    assert!(s.shown().is_empty());
+    assert_eq!(s.gap_seqs(&GROUP), [s.posts[2]]);
+    assert!(s.unchecked_seqs().is_empty());
+}
+
+/// A second bundle whose range covers what waits, without carrying it, does not say that it was not shared (review M2).
+#[test]
+fn a_later_bundle_makes_no_gap_of_what_waits() {
+    let mut s = waiting_for_the_list();
+    let gone = "DELETE FROM app_messages WHERE group_id = ?1 AND seq = ?2";
+    let at = rusqlite::params![GROUP.as_slice(), s.posts[1] as i64];
+    s.sharer.probe.lock().unwrap().execute(gone, at).unwrap();
+    let b = s.build(&[GROUP]);
+    s.send(&b);
+    let prints = s.prints(&s.posts);
+    s.import(&b, &[(GROUP, prints)]);
+    assert!(s.gap_seqs(&GROUP).is_empty());
+    assert_eq!(s.unchecked_seqs(), [s.posts[2]]);
+}
+
+/// The list is stored and the app ends before what waited is released (review of 3a3fd18fd, I1). The timeline goes on telling
+/// of it, a later bundle does not call it a gap, and the release is owed until it is done, though nobody is left to ask.
+#[test]
+fn a_list_stored_without_its_release_leaves_no_silence() {
+    let mut s = waiting_for_the_list();
+    assert!(s.joiner.core.shared_history_owed().unwrap().is_empty());
+    let user = s.peer.user;
+    let v1 = list_of(&s.peer.device_list_body());
+    let place = [(GROUP, s.relay.leaf_of(s.peer.device))];
+    let judged = s.joiner.core.device_list_ingest_places(
+        &place,
+        &user,
+        &sec_history(&[&v1]),
+        &v1.encode(),
+        NOW + 3,
+    );
+    assert!(judged.answers.iter().all(Result::is_ok));
+    s.joiner.core = ClientCore::open(s.joiner.probe.clone()).expect("the app starts again");
+    assert!(s.shown().is_empty());
+    assert_eq!(s.unchecked_seqs(), [s.posts[2]], "it is still told of");
+    let gone = "DELETE FROM app_messages WHERE group_id = ?1 AND seq = ?2";
+    let at = rusqlite::params![GROUP.as_slice(), s.posts[1] as i64];
+    s.sharer.probe.lock().unwrap().execute(gone, at).unwrap();
+    let b = s.build(&[GROUP]);
+    s.send(&b);
+    let prints = s.prints(&s.posts[1..2]);
+    s.import(&b, &[(GROUP, prints)]);
+    assert!(s.gap_seqs(&GROUP).is_empty(), "no gap of what waits");
+    peer_leaves(&mut s);
+    assert_eq!(s.gap_seqs(&GROUP), [s.posts[2]], "nobody can be asked");
+    assert_eq!(s.joiner.core.shared_history_owed().unwrap(), [user]);
+    assert!(s.joiner.core.release_shared_history(&user).unwrap());
+    assert_eq!(s.shown_seqs(), s.posts);
+    assert!(s.gap_seqs(&GROUP).is_empty());
+    assert!(s.joiner.core.shared_history_owed().unwrap().is_empty());
+}
+
+/// Another device of the peer's, under another user key with the same signing key: the list names both. Whichever place is
+/// judged first, the other one brings the doubt, and the posts wait for the person's word (review M1).
+#[test]
+fn shared_posts_do_not_go_by_the_order_of_places() {
+    for first in [0, 1] {
+        let mut s = waiting_for_the_list();
+        let user = s.peer.user;
+        let ssk = user[0].wrapping_add(0x40);
+        let mut other = RawPeer::new_with_keys(user[0], 0xd4, 0xf7, ssk);
+        other.join_external(&mut s.relay);
+        s.joiner.sync(&s.relay);
+        let v1 = list_of(&s.peer.device_list_body());
+        let entries = vec![v1.unsigned.entries[0].clone(), sec_entry(&other)];
+        let v2 = sec_next(&v1, entries, ssk);
+        let mut places = [s.peer.device, other.device].map(|d| (GROUP, s.relay.leaf_of(d)));
+        places.rotate_left(first);
+        let history = sec_history(&[&v1, &v2]);
+        let core = &mut s.joiner.core;
+        let judged =
+            core.device_list_ingest_places(&places, &user, &history, &v2.encode(), NOW + 3);
+        assert_eq!(judged.answers.len(), 2);
+        assert!(judged.answers.iter().all(Result::is_ok));
+        core.release_shared_history(&user).unwrap();
+        assert!(s.shown().is_empty(), "first {first}");
+        assert_eq!(awaiting(&s.joiner), 3, "first {first}");
+    }
+}
+
+/// The person confirms a changed key, and the list under it revokes the device that wrote the posts, or does not name it
+/// (review M6): they go, and are a gap.
+#[test]
+fn confirming_a_key_drops_the_posts_of_a_device_its_list_refuses() {
+    for revoked in [true, false] {
+        let mut s = waiting_for_the_list();
+        let user = s.peer.user;
+        let set = "INSERT INTO app_trust_pins(user_id,umk_pub,first_seen,verified) VALUES(?1,zeroblob(32),1,0)";
+        joiner_sql(&s, set, &user);
+        revoke_or_leave_out_first_device(&mut s, revoked);
+        assert_eq!(awaiting(&s.joiner), 3, "the key is not confirmed");
+        let key = changed_key(&s);
+        s.joiner.core.trust_verify(&user, &key, NOW).unwrap();
+        assert!(s.shown().is_empty(), "revoked: {revoked}");
+        assert_eq!(awaiting(&s.joiner), 0);
+        assert_eq!(s.gap_seqs(&GROUP), [s.posts[2]]);
+    }
+}
+
+/// "Delete wins" reaches a post that waits for the list, and the edit of one that waits comes and goes with it.
+#[test]
+fn what_waits_for_a_list_can_be_deleted() {
+    let mut s = edited_history(RawPeer::new(0xe5, 0xe6), "first words", None);
+    let [message, edit, later] = s.posts[..] else {
+        panic!("three posts")
+    };
+    forget_peer_list(&s);
+    let b = s.build(&[GROUP]);
+    s.send(&b);
+    let prints = s.prints(&s.posts);
+    assert_eq!(s.import(&b, &[(GROUP, prints)]).0, 0);
+    s.joiner
+        .core
+        .message_deleted(&GROUP, message)
+        .expect("op 21");
+    read_peer_list(&mut s);
+    assert_eq!(s.shown_seqs(), [later]);
+    assert!(!stored_at(&s.joiner, edit), "no edit without its message");
+    assert_eq!(awaiting(&s.joiner), 0);
+}
+
+#[test]
+fn an_edit_that_waits_with_its_message_shows_with_it() {
+    let mut s = edited_history(RawPeer::new(0xe5, 0xe6), "first words", None);
+    forget_peer_list(&s);
+    let b = s.build(&[GROUP]);
+    s.send(&b);
+    let prints = s.prints(&s.posts);
+    assert_eq!(s.import(&b, &[(GROUP, prints)]).0, 0);
+    read_peer_list(&mut s);
+    let bodies: Vec<String> = s.shown().into_iter().map(|r| r.1).collect();
+    assert_eq!(bodies, ["second words", "still here"]);
+}
+
+/// The Bot's long post needs both the list and the kind; whichever comes first, it waits on for the other.
+#[test]
+fn a_shared_bot_post_waits_for_both_its_list_and_its_kind() {
+    for list_first in [true, false] {
+        let mut s = waiting_bot_post();
+        forget_peer_list(&s);
+        let peer = s.peer.user;
+        if list_first {
+            read_peer_list(&mut s);
+        } else {
+            s.joiner
+                .core
+                .account_kind_ingest(&peer, &account_kind_attestation(&peer, 1))
+                .expect("attested");
+        }
+        assert_eq!(awaiting(&s.joiner), 1, "list first: {list_first}");
+        assert!(!stored_at(&s.joiner, s.posts[1]));
+        if list_first {
+            attest_peer(&mut s, 1);
+        } else {
+            read_peer_list(&mut s);
+        }
+        assert!(stored_at(&s.joiner, s.posts[1]), "list first: {list_first}");
+        assert_eq!(awaiting(&s.joiner), 0);
+    }
+}
+
+/// A key change that nobody confirmed vouches for nothing: what waits, waits on, and shows once the person confirmed.
+#[test]
+fn a_list_under_an_unconfirmed_key_releases_nothing() {
+    let mut s = waiting_for_the_list();
+    let set = "INSERT INTO app_trust_pins(user_id,umk_pub,first_seen,verified) VALUES(?1,zeroblob(32),1,0)";
+    joiner_sql(&s, set, &s.peer.user);
+    read_peer_list(&mut s);
+    assert!(s.shown().is_empty());
+    assert_eq!(awaiting(&s.joiner), 3);
+    let key = changed_key(&s);
+    s.joiner.core.trust_verify(&s.peer.user, &key, NOW).unwrap();
+    assert_eq!(s.shown_seqs(), s.posts, "at once, with no other list read");
+}
+
+/// The message of a waiting edit was dropped at the import (no fingerprint): the edit does not show without it.
+#[test]
+fn an_edit_that_waits_does_not_show_without_its_message() {
+    let mut s = edited_history(RawPeer::new(0xe5, 0xe6), "first words", None);
+    let [_, edit, later] = s.posts[..] else {
+        panic!("three posts")
+    };
+    forget_peer_list(&s);
+    let b = s.build(&[GROUP]);
+    s.send(&b);
+    let prints = s.prints(&[edit, later]);
+    assert_eq!(s.import(&b, &[(GROUP, prints)]), (0, 1, vec![]));
+    read_peer_list(&mut s);
+    assert_eq!(s.shown_seqs(), [later]);
+    assert!(!stored_at(&s.joiner, edit));
+    assert_eq!(s.gap_seqs(&GROUP), [edit], "its place is a gap");
 }

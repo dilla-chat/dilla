@@ -4,7 +4,7 @@
 //! (here one list with the community on each channel), `members:<id>`, `timeline:<id>` and `badges` (here `unread`).
 //! Nothing here holds key material: message bodies are plaintext the core already decrypted and stored.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 
 pub mod account;
@@ -39,7 +39,9 @@ pub use members::Member;
 pub use messages::{
     PendingAction, Provenance, TIMELINE_PAGE, Timeline, TimelineItem, TimelineItemState,
 };
-pub use unread::{BadgeState, DividerKey, MentionRow, MentionsInbox, mention_total};
+pub use unread::{
+    BadgeState, DividerKey, MentionHolds, MentionRow, MentionWhy, MentionsInbox, mention_total,
+};
 
 macro_rules! id16 {
     ($($(#[$doc:meta])* $name:ident),* $(,)?) => {$(
@@ -200,7 +202,10 @@ pub struct AppState {
     pub communities: Vec<Community>,
     /// The community list has been read at least once (Shell.tsx `communities !== undefined`): until then an empty
     /// `communities` is "not read yet", not "in no server".
+    /// Lists that are not empty then are those of the last start ([`crate::kept`]): they name things and permit nothing.
     pub communities_loaded: bool,
+    /// The channels whose privacy could not be read yet: unknown, so none of them is shown as public.
+    pub private_unread: HashSet<ChannelId>,
     /// Every channel of every community, by community then position.
     pub channels: Vec<Channel>,
     /// `timeline:<channel>`: the channels whose text group this device holds.
@@ -281,7 +286,78 @@ pub struct AppState {
     pub shared_imports: HashMap<ChannelId, messages::SharedImport>,
 }
 
+/// A server of a list that this start has read itself. Whatever acts in a server by itself asks for one of these, and
+/// only [`AppState::listed_servers`] and [`AppState::listed_server`] make them: a kept list ([`crate::kept`]) has none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ListedServer(CommunityId);
+
+impl ListedServer {
+    pub fn id(self) -> CommunityId {
+        self.0
+    }
+}
+
 impl AppState {
+    /// The servers something may be done in: none while the lists are those of the last start.
+    pub fn listed_servers(&self) -> Vec<ListedServer> {
+        let all = self.communities.iter();
+        all.filter_map(|c| self.listed_server(c.id)).collect()
+    }
+
+    /// `server`, to do something in: `None` while the lists are those of the last start. One this device has just made or
+    /// joined need not be listed yet.
+    pub fn listed_server(&self, server: CommunityId) -> Option<ListedServer> {
+        self.communities_loaded.then_some(ListedServer(server))
+    }
+
+    /// Whether the servers and channels shown are the last start's: this one has not read its own yet.
+    pub fn lists_unconfirmed(&self) -> bool {
+        !self.communities_loaded && !self.communities.is_empty()
+    }
+
+    /// Whether sending in `channel` waits for this start's lists. A direct message is in no server's.
+    pub fn waits_for_the_lists(&self, channel: ChannelId) -> bool {
+        self.lists_unconfirmed() && self.dms.get(channel).is_none()
+    }
+
+    /// The connection as the app shows it. It is not called online while what is shown is the last start's lists, however
+    /// long the instance does not answer for the current ones.
+    pub fn link(&self) -> ConnectionStatus {
+        match self.connection.status {
+            ConnectionStatus::Online if self.lists_unconfirmed() => ConnectionStatus::Connecting,
+            status => status,
+        }
+    }
+
+    /// Who is there in `community`, by a read under the last ready. `None`: not known, which is not "offline"; one from
+    /// before that ready may call somebody online who left or chose to be invisible since.
+    pub fn presence_in(
+        &self,
+        community: CommunityId,
+    ) -> Option<&HashMap<UserId, members::Presence>> {
+        let of = self.people.presence_ready.get(&community);
+        let now = of.copied().unwrap_or_default() == self.connection.readies;
+        self.people.presence.get(&community).filter(|_| now)
+    }
+
+    /// The presence of `user` in `community`; `None` while it is not known ([`Self::presence_in`]): a
+    /// read names everybody who is a member.
+    pub fn presence_of(&self, community: CommunityId, user: UserId) -> Option<members::Presence> {
+        self.presence_in(community)?.get(&user).copied()
+    }
+
+    /// Takes `members` as the member list of `community`. Who is no longer in it takes their presence with them: let in
+    /// again, they are not shown by the old one.
+    pub(crate) fn set_members(&mut self, community: CommunityId, members: Vec<Member>) {
+        let now: HashSet<UserId> = members.iter().map(|m| m.user_id).collect();
+        let before = self.members.insert(community, members).unwrap_or_default();
+        if let Some(there) = self.people.presence.get_mut(&community) {
+            for m in before.iter().filter(|m| !now.contains(&m.user_id)) {
+                there.remove(&m.user_id);
+            }
+        }
+    }
+
     pub fn channel(&self, id: ChannelId) -> Option<&Channel> {
         self.channels.iter().find(|c| c.id == id)
     }

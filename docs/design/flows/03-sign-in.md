@@ -963,3 +963,20 @@ while a command runs, when they do nothing. Focus then returns to the button tha
 | `devices.error.wrongKey` | `This key does not open this account’s recovery data. Check every character.` | field error, recovery key, the two key dialogs |
 | `devices.rootMismatch` | `The recovery data stored for this account on {instance} is not this account’s. Your recovery key will not work until the people who run this host reset it. Keep the devices you have signed in.` | danger banner, first in Settings → Devices and in the shell's banner area, while `account.rootMismatch` |
 | `settings.error.other` | `That did not work ({code}). Try again.` | danger banner, first in a Settings → Devices dialog's body; the one string for every refused Settings write |
+
+## The data folder is not there (desktop)
+
+The data folder can be a link to a folder on another drive. When that link leads nowhere, the start window holds this
+page and nothing of it is made or changed: no folder, no profile. The focus starts on **Try again**, which starts dilla
+again once the folder is there. **Start fresh…** keeps the link beside the new folder, under another name. It is
+offered only when the data folder itself is the link, not a folder above it.
+
+| key | text | where |
+| --- | --- | --- |
+| `startup.dataFolderMissing.title` | `Dilla cannot find your data folder` | heading |
+| `startup.dataFolderMissing.where` | `Your profile is kept in a folder that is not there right now:` | under it, then the folder’s path on its own line |
+| `startup.dataFolderMissing.help` | `If it is on a drive that is unplugged or locked, connect it and try again. Dilla has not deleted or changed anything.` | under the path |
+| `startup.dataFolderMissing.retry` | `Try again` | button |
+| `startup.dataFolderMissing.freshHelp` | `Or start with a new, empty profile on this computer. That does not bring back the one in the folder above.` | under a hairline |
+| `startup.dataFolderMissing.fresh` | `Start fresh…` | quieter button |
+| `startup.dataFolderMissing.freshLabel` | `Start fresh, opens sign-in with a new, empty profile` | that button’s name for a screen reader |

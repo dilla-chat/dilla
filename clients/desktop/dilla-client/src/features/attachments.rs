@@ -7,6 +7,8 @@
 //! ([`crate::state::attachments::AttachmentState`]) names a tray file and its phase only, as `publishTray` does; an
 //! opened file is handed to its caller in a [`Zeroizing`] buffer and kept nowhere here.
 
+mod clean;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -29,8 +31,8 @@ use crate::sync::value;
 pub const ATTACHMENT_CAP: u64 = 25 * 1024 * 1024;
 /// crypto.ts `MAX_ATTACHMENTS`: the files one message carries.
 pub const MAX_ATTACHMENTS: usize = 10;
-/// thumb.ts `RENDERABLE_IMAGE`: the image types drawn inline.
-pub const RENDERABLE_IMAGE: [&str; 4] = ["image/png", "image/jpeg", "image/webp", "image/gif"];
+/// The image types drawn inline.
+pub use dilla_core::client::RENDERABLE_IMAGE;
 /// derive.ts `PLAYABLE_AUDIO`.
 pub const PLAYABLE_AUDIO: [&str; 9] = [
     "audio/mpeg",
@@ -185,6 +187,18 @@ pub fn mime_of(name: &str) -> &'static str {
         "txt" => "text/plain",
         _ => "application/octet-stream",
     }
+}
+
+/// Whether a file is called a picture or a video, by its type or, for the kinds [`mime_of`] does not name, its extension.
+pub fn is_picture_or_video(name: &str, mime: &str) -> bool {
+    const MORE: [&str; 25] = [
+        "heic", "heif", "avif", "tif", "tiff", "bmp", "dng", "cr2", "cr3", "nef", "arw", "raf",
+        "orf", "rw2", "jxl", "mov", "mkv", "avi", "3gp", "3g2", "m2ts", "wmv", "mpg", "mpeg",
+        "insv",
+    ];
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+    let named = |mime: &str| mime.starts_with("image/") || mime.starts_with("video/");
+    named(mime) || named(mime_of(name)) || ext.is_some_and(|e| MORE.contains(&e.as_str()))
 }
 
 /// thumb.ts `isThumbnailBytes`: a WebP (`RIFF....WEBP`) or a JPEG (`FF D8 FF`) only.
@@ -1189,6 +1203,7 @@ impl Tray {
                         } else {
                             String::new()
                         },
+                        cleaning: None,
                     },
                     source: (!over).then_some(file.source),
                     removed: false,
@@ -1258,8 +1273,14 @@ impl Tray {
         if bytes.len() as u64 > ATTACHMENT_CAP {
             return self.fail(id, "E_ATTACHMENT_TOO_LARGE".to_owned());
         }
+        // From here on the file is the one that is sent: its size, its hash and its preview are the cleaned file's.
+        let Ok((bytes, cleaning)) = tokio::task::spawn_blocking(move || clean::clean(bytes)).await
+        else {
+            return self.fail(id, "E_ATTACHMENT_FAILED".to_owned());
+        };
         let Some(image) = self.with_entry(id, |e| {
             e.item.phase = TrayPhase::Preparing;
+            e.item.cleaning = Some(cleaning);
             e.item.size = bytes.len() as u64;
             e.item.image
         }) else {
@@ -1428,13 +1449,15 @@ fn text_group_of(groups: &[GroupRow], channel: ChannelId) -> Result<[u8; 16], At
 impl Client {
     /// The [`Attachments`] handle.
     pub fn attachments(&self) -> Attachments {
-        Attachments {
-            inner: self.inner().clone(),
-        }
+        Attachments::of(self.inner().clone())
     }
 }
 
 impl Attachments {
+    pub(crate) fn of(inner: Arc<Inner>) -> Self {
+        Self { inner }
+    }
+
     fn routes(&self) -> Arc<dyn BlobRoutes> {
         cached(
             Arc::new(InstanceBlobs(self.inner.api().clone())),
@@ -1467,7 +1490,12 @@ impl Attachments {
     pub fn attach(&self, tray: &Tray, files: Vec<NewFile>) -> Result<Vec<String>, AttachmentError> {
         let ids = tray.push(files)?;
         let (tray, run) = (tray.clone(), ids.clone());
+        let inner = self.inner.clone();
         drop(self.inner.spawn(async move {
+            // An upload to a server's channel is refused until this start's lists are read. The file waits instead.
+            if inner.snapshot().dms.get(tray.shared.channel).is_none() {
+                inner.socket_requests().confirmed().await;
+            }
             tray.process_all(&run).await;
             Ok(())
         }));
@@ -1679,6 +1707,7 @@ pub fn fixture_picture(name: &str, w: u32, h: u32) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::attachments::Cleaning;
     use std::collections::HashMap;
     use std::sync::Mutex as StdMutex;
 
@@ -2561,6 +2590,56 @@ mod tests {
             t.take(&[e[0].id.clone()]).err(),
             Some(AttachmentError::NotReady)
         );
+    }
+
+    /// A picture or a video that was not cleaned says so whatever its name and type are; another file never does.
+    #[tokio::test]
+    async fn a_picture_that_was_not_cleaned_is_known_without_its_name() {
+        let picture: &[u8] = include_bytes!("../../tests/fixtures/with-a-place/picture.heic");
+        let (t, _) = tray(&Arc::new(FakeBlobs::default()));
+        t.add(vec![
+            file("IMG_2041", &picture[..picture.len() - 40]),
+            file("scan.dat", b"II*\0\x08\0\0\0"),
+            file("clip.txt", b"\x1a\x45\xdf\xa3\x80\x86\x85V_VP9"),
+            file("photo", b"what the photo shows"),
+            file("photo.dng", b"cut"),
+            file("index.mts", b"export const a = 1;"),
+        ])
+        .await
+        .unwrap();
+        let told: Vec<_> = t.entries().iter().map(|i| i.may_say_where()).collect();
+        assert_eq!(told, [true, true, true, false, true, false]);
+    }
+
+    /// The card says what became of the file, and its size and what is uploaded are those of the cleaned one.
+    #[tokio::test]
+    async fn a_file_is_cleaned_before_it_is_sealed_and_its_card_says_so() {
+        let photo: &[u8] = include_bytes!("../../tests/fixtures/with-a-place/photo.jpg");
+        let fake = Arc::new(FakeBlobs::default());
+        let (t, seen) = tray(&fake);
+        let files = vec![
+            file("photo.jpg", photo),
+            file("drawn.png", &png(40, 30)),
+            file("a.pdf", b"%PDF-1.7"),
+        ];
+        let ids = t.add(files).await.unwrap();
+        assert!(seen.lock().unwrap()[0].iter().all(|i| i.cleaning.is_none()));
+        let last = seen.lock().unwrap().last().unwrap().clone();
+        assert_eq!(
+            last.iter().map(|i| i.cleaning).collect::<Vec<_>>(),
+            [
+                Some(Cleaning::Cleaned),
+                Some(Cleaning::Nothing),
+                Some(Cleaning::NotCleaned { picture: false })
+            ]
+        );
+        let sent = t.take(&ids).unwrap();
+        let stored = fake.stored.lock().unwrap()[&sent[0].blob_id].clone();
+        let opened = open_stored(&sent[0], Some(&stored)).unwrap();
+        assert!(opened.len() < photo.len());
+        assert_eq!(sent[0].size, opened.len() as u64);
+        assert_eq!(last[0].size, sent[0].size);
+        assert!(!opened.windows(11).any(|w| w == b"SERIAL-0815"));
     }
 
     #[tokio::test]

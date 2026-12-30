@@ -1038,7 +1038,7 @@ fn edit_reply_react_pin_delete_one_flow(cx: &mut TestAppContext) {
     vcx.simulate_keystrokes("up");
     pump(vcx);
     assert!(
-        message_ui(vcx, |ui| ui.editing.is_some()),
+        message_ui(vcx, |ui| !ui.editing.is_empty()),
         "ArrowUp opens the editor"
     );
     vcx.simulate_keystrokes("ctrl-a");

@@ -575,6 +575,25 @@ fn committer_answers_add_with_one_snapshot() {
     assert!(after_commit(&mut alice).is_empty());
 }
 
+/// The answer to the commit was lost and the committer takes it from the log: it owes the snapshot all the same.
+#[test]
+fn committer_owes_the_snapshot_of_a_commit_it_took_from_the_log() {
+    let (instance, mut relay, mut alice, _bob, _records) = complete_alice(&[1]);
+    let mut carol = ready_core(0xc1, "carol");
+    let kp = carol.first_key_package();
+    instance.propose_add(&mut relay, &kp);
+    alice.sync(&relay);
+    ingest_add_candidate_in(&mut alice, &relay, &carol, &ASSETS);
+    let body = alice
+        .core
+        .commit_build(&ASSETS, &relay.proposals_body())
+        .expect("commit_build");
+    relay.commit(&body).expect("it lands");
+    alice.sync(&relay);
+    assert_eq!(after_commit(&mut alice).len(), 1);
+    assert!(after_commit(&mut alice).is_empty(), "owed once");
+}
+
 /// Fix round 1 (I2): one confirmed reference with no add stops no committer snapshot, and the
 /// joiner still receives every sound that does have an add.
 #[test]

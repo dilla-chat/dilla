@@ -20,7 +20,7 @@ use openmls::extensions::ExternalSendersExtension;
 // `treesync::RatchetTree`), so both are named by their own paths.
 use openmls::messages::group_info::{GroupInfo, VerifiableGroupInfo};
 use openmls::prelude::*;
-use openmls::treesync::RatchetTree;
+use openmls::treesync::{LeafNodeSource, RatchetTree};
 use openmls_basic_credential::SignatureKeyPair;
 
 #[derive(Debug, thiserror::Error)]
@@ -603,6 +603,9 @@ impl DillaGroup {
         if !self.group.is_active() {
             return Err(openmls(MlsGroupStateError::UseAfterEviction));
         }
+        // A commit of Adds alone writes no path unless asked: with many devices that is a key for each (124 KB with
+        // 1,500). So it is asked for once, while the leaf is still the one the device came in with.
+        let renews = self.own_leaf_lifetime().is_some();
         let group = &mut self.group;
         let bundle = provider.storage().transaction(|| {
             let builder = group.commit_builder();
@@ -615,6 +618,7 @@ impl DillaGroup {
                 // (openmls-0.9.0/src/treesync/node/leaf_node.rs:70).
                 CommitShape::Update => builder
                     .leaf_node_parameters(LeafNodeParameters::default())
+                    .force_self_update(renews)
                     .consume_proposal_store(true),
             };
             builder
@@ -1101,6 +1105,16 @@ impl DillaGroup {
             .tree_hash()
             .try_into()
             .map_err(|_| MlsError::OpenMls("tree hash is not 32 bytes".into()))
+    }
+
+    /// The lifetime of this device's own leaf, `(not_before, not_after)` in seconds: it has one while it is the leaf
+    /// the device came in with (a KeyPackage's, or the one the group was created with). A leaf from one of its own
+    /// commits, an external join included, has none.
+    pub fn own_leaf_lifetime(&self) -> Option<(u64, u64)> {
+        match self.group.own_leaf_node()?.leaf_node_source() {
+            LeafNodeSource::KeyPackage(l) => Some((l.not_before(), l.not_after())),
+            _ => None,
+        }
     }
 
     /// Whether a staged commit awaits a merge or abort.
@@ -1730,7 +1744,7 @@ mod media_tests {
     fn lifetime_of(g: &DillaGroup, leaf: u32) -> Option<Lifetime> {
         let leaf = g.group.public_group().leaf(LeafNodeIndex::new(leaf));
         match leaf.expect("a leaf").leaf_node_source() {
-            openmls::treesync::LeafNodeSource::KeyPackage(l) => Some(*l),
+            LeafNodeSource::KeyPackage(l) => Some(*l),
             _ => None,
         }
     }
@@ -1823,6 +1837,30 @@ mod media_tests {
             founder.g.merge_pending_commit(&founder.p).expect("merge");
             assert_eq!(lifetime_of(&founder.g, 0), None);
             both_ways_in(&mut founder);
+        }
+    }
+
+    /// A commit of Adds alone writes no path, so the committer's leaf stays as it is: only while that leaf has a lifetime
+    /// does such a commit renew it too.
+    #[test]
+    fn a_commit_of_adds_renews_the_own_leaf_once() {
+        let mut founder = founder(Lifetime::new(60 * 60));
+        for (device, renews) in [(0x02, true), (0x03, false)] {
+            let (p, s, c) = member(0xbb, device);
+            let kp = build_key_package(&p, &s, c, false).expect("key package");
+            let kp = kp.key_package();
+            founder
+                .g
+                .group
+                .propose_add_member(&founder.p, &founder.s, kp)
+                .expect("an Add in the queue");
+            assert_eq!(founder.g.own_leaf_lifetime().is_some(), renews);
+            let bundle = founder.g.self_update(&founder.p, &founder.s);
+            assert_eq!(bundle.expect("commit").welcomes.len(), 1);
+            let staged = founder.g.group.pending_commit().expect("staged");
+            assert_eq!(staged.update_path_leaf_node().is_some(), renews);
+            founder.g.merge_pending_commit(&founder.p).expect("merge");
+            assert_eq!(founder.g.own_leaf_lifetime(), None);
         }
     }
 

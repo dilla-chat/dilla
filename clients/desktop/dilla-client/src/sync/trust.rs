@@ -11,8 +11,10 @@ use super::api::{Api, CoreHandle, with_core};
 use super::value::{self, DecodeError, Rows, arr, bin16, bin32, opt, text, u53, uint};
 
 const MAX_VERSIONS: u64 = 1024;
-/// trust.ts `MAX_REPLY_ROWS`: the most rows a core answer (pending leaves, trust state) is read with.
-const MAX_REPLY_ROWS: usize = 4096;
+/// trust.ts `MAX_REPLY_ROWS`: the most rows of one page of the trust state.
+pub(crate) const MAX_REPLY_ROWS: usize = 4096;
+/// The leaves the pass takes from the core at a time.
+const LEAVES_PAGE: usize = if cfg!(test) { 2 } else { 4096 };
 const MAX_BYTES: usize = 4_194_304;
 const PAGE: usize = 64;
 const MAX_HEAD: usize = 1_048_576;
@@ -37,8 +39,9 @@ fn bounded(raw: &[u8]) -> Result<Rows, DecodeError> {
     Ok(rows)
 }
 
+/// However many: a large account has more than 4,096.
 pub fn decode_pending_leaves(raw: &[u8]) -> Result<Vec<PendingLeaf>, DecodeError> {
-    bounded(raw)?
+    Rows::of(raw)?
         .iter()
         .map(|row| {
             let a = arr(row, 5)?;
@@ -70,7 +73,7 @@ pub struct TrustRecord {
     pub blocked: Option<String>,
 }
 
-/// trust.ts `decodeTrustState`: `[[user_id, umk, first_seen, verified 0|1, changed_umk|null, blocked|null]]`. The
+/// One page of the trust state (trust.ts `decodeTrustState`): `[[user_id, umk, first_seen, verified 0|1, changed_umk|null, blocked|null]]`. The
 /// five-element row of ABI 7 is refused, as is a verified bit other than 0 or 1.
 pub fn decode_trust_state(raw: &[u8]) -> Result<Vec<TrustRecord>, DecodeError> {
     bounded(raw)?
@@ -121,23 +124,6 @@ pub fn head_attestation(head: &[u8]) -> Result<Option<Vec<u8>>, Stale> {
         Some(v) => v.as_bytes().map(|b| Some(b.to_vec())).ok_or(Stale),
         None => Ok(None),
     }
-}
-
-/// trust.ts `historyFrom`: the rows of `history` from `version` on, or `None` when it holds none. One malformed row
-/// (trust.ts `arr(row, 4)`) makes the whole slice `None`, never a partial one.
-pub fn history_from(history: &[u8], version: u64) -> Option<Vec<u8>> {
-    let rows = Rows::of(history).ok()?;
-    if rows.iter().len() as u64 > MAX_VERSIONS {
-        return None;
-    }
-    let mut kept: Vec<Value> = Vec::new();
-    for row in rows.iter() {
-        let v = uint(&arr(row, 4).ok()?[0]).ok()?;
-        if v >= version {
-            kept.push(row.clone());
-        }
-    }
-    (!kept.is_empty()).then(|| Value::Array(kept).encode())
 }
 
 /// trust.ts `readDeviceListHistory`: the user's served head and the signed rows from `cached_version` up to it, read
@@ -318,6 +304,11 @@ pub struct TrustMemory {
     /// Leaves whose read was ingested. A leaf whose read or ingest failed is never put here: the rows it holds would wait
     /// for an unrelated epoch change or ready otherwise.
     fetched: HashSet<String>,
+    /// Counts the forgettings ([`Self::reading`]), and names the last one of everything and of one group or user, as they
+    /// stand in a leaf's key.
+    forgettings: u64,
+    all_forgotten: u64,
+    forgotten: HashMap<String, u64>,
     /// Leaves whose read or ingest failed, by the same key: not read again before `due`.
     retry: HashMap<String, Retry>,
     /// Users with a leaf in an active group whose last read of the signed list failed, whatever the reason, or whose list
@@ -333,6 +324,11 @@ pub struct TrustMemory {
     history_failed: HashSet<[u8; 16]>,
     pending: HashSet<[u8; 16]>,
     own_refused: HashSet<([u8; 16], u32)>,
+    /// Users with a leaf in an active group whose last turn accepted none of their places, whatever the reason: the list
+    /// it read may refuse what the stored one allows, so nothing that waited for the stored one is let go.
+    none_accepted: HashSet<[u8; 16]>,
+    /// The failures of a pass as a whole logged since the start ([`Self::first_time`]).
+    logged: HashSet<(&'static str, &'static str)>,
 }
 
 /// The refresh's annotations the trust slice reads (controller.ts `publishTrust`).
@@ -409,10 +405,38 @@ impl TrustMemory {
         !self.fetched.contains(key) && self.retry.get(key).is_none_or(|r| r.due <= now)
     }
 
-    /// The leaf's read was ingested: it is not read again until something about it changes, and its retry ends.
-    fn settled(&mut self, key: String) {
+    /// A list is read now: what [`Self::settled`] wants to know of the read.
+    pub(super) fn reading(&self) -> u64 {
+        self.forgettings
+    }
+
+    /// The leaves of `whose` (a group or a user) are forgotten now, or all of them.
+    fn forgotten(&mut self, whose: Option<String>) {
+        self.forgettings += 1;
+        if let Some(whose) = whose {
+            self.forgotten.insert(whose, self.forgettings);
+        } else {
+            self.all_forgotten = self.forgettings;
+            self.forgotten.clear();
+        }
+    }
+
+    /// Whether the leaf `key` was forgotten after `read` ([`Self::reading`]): with everything, its group or its user.
+    fn forgotten_since(&self, key: &str, read: u64) -> bool {
+        let last = |part: Option<&str>| part.and_then(|p| self.forgotten.get(p));
+        let mut parts = key.split(':');
+        let (group, user) = (last(parts.next()), last(parts.nth(1)));
+        self.all_forgotten > read || [group, user].into_iter().flatten().any(|n| *n > read)
+    }
+
+    /// The leaf's read, begun at `read` ([`Self::reading`]), was ingested: its retry ends, and it is not read again until
+    /// something about it changes. If it was forgotten since, it is read again: a ready, a new epoch of its group or a
+    /// verification of its user asks for lists read after it.
+    fn settled(&mut self, key: String, read: u64) {
         self.retry.remove(&key);
-        self.fetched.insert(key);
+        if !self.forgotten_since(&key, read) {
+            self.fetched.insert(key);
+        }
     }
 
     /// The leaf's read or ingest failed at `now` with `code`: it stays unfetched and is tried again after the next
@@ -447,6 +471,25 @@ impl TrustMemory {
             },
         );
         (delay_ms, new)
+    }
+
+    /// [`Self::failed`] for a read begun at `read` ([`Self::reading`]). If the leaf was forgotten since, somebody wants
+    /// its list read now: only a wait the instance asked for itself is kept.
+    fn read_failed(
+        &mut self,
+        key: String,
+        read: u64,
+        now: tokio::time::Instant,
+        retry_after_ms: Option<u64>,
+        code: &str,
+    ) -> (u64, bool) {
+        let failed = self.failed(key.clone(), now, retry_after_ms, code);
+        if self.forgotten_since(&key, read)
+            && let Some(retry) = self.retry.get_mut(&key)
+        {
+            retry.due = retry.asked;
+        }
+        failed
     }
 
     /// `group`'s feed met an entry of `user`, whose list no request got: whether it has waited for them long enough
@@ -528,6 +571,38 @@ impl TrustMemory {
         }
     }
 
+    /// What somebody who asks for `scope` wants read whatever an earlier pass did.
+    fn asked(&mut self, scope: Scope) {
+        match scope {
+            Scope::All => {}
+            Scope::Group { id, anew: true } => self.forget_group(&id),
+            Scope::Group { id, anew: false } => self.ask_again_for(&id),
+        }
+    }
+
+    /// [`Self::ask_again_for`] the leaves of `users`, in every group.
+    pub(super) fn ask_again_for_users(&mut self, users: &std::collections::BTreeSet<[u8; 16]>) {
+        let users: HashSet<String> = users.iter().map(|u| crate::state::hex(u)).collect();
+        let of_them = |key: &str| key.split(':').nth(2).is_some_and(|u| users.contains(u));
+        for (_, retry) in self.retry.iter_mut().filter(|(k, _)| of_them(k)) {
+            retry.due = retry.asked;
+        }
+    }
+
+    /// Whether `what` failing with `code` is new since the start. A pass runs for every message, and its log line would
+    /// come with each.
+    fn first_time(&mut self, what: &'static str, code: &'static str) -> bool {
+        self.logged.insert((what, code))
+    }
+
+    /// Whether a list that is stored may let go what waited for `user`: not if their list could not be read, and not if
+    /// the last one read was refused at every place of theirs.
+    fn pays(&self, user: &[u8; 16]) -> bool {
+        !self.history_failed.contains(user)
+            && !self.unanswered.contains(user)
+            && !self.none_accepted.contains(user)
+    }
+
     /// When the earliest failed leaf is due again, if any.
     pub fn next_retry(&self) -> Option<tokio::time::Instant> {
         self.retry.values().map(|r| r.due).min()
@@ -550,6 +625,7 @@ impl TrustMemory {
     pub fn forget_user(&mut self, user: &[u8; 16]) {
         let hex = crate::state::hex(user);
         let other = |key: &String| key.split(':').nth(2) != Some(hex.as_str());
+        self.forgotten(Some(crate::state::hex(user)));
         self.fetched.retain(other);
         self.retry.retain(|key, _| other(key));
     }
@@ -557,6 +633,7 @@ impl TrustMemory {
     /// controller.ts `onReady`'s `fetchedLeaves.clear()`: every leaf is read again by the next pass. The annotations
     /// (unlisted, history pending, refused own leaves) are kept: only a pass that reads the user again changes them.
     pub fn forget_read_leaves(&mut self) {
+        self.forgotten(None);
         self.fetched.clear();
         self.retry.clear();
     }
@@ -567,12 +644,101 @@ impl TrustMemory {
         self.unlisted.insert(user);
     }
 
+    /// The first leaf of `group` counts as read.
+    #[cfg(test)]
+    pub(crate) fn settle_for_test(&mut self, group: &[u8; 16], read: u64) {
+        self.settled(format!("{}:0:", crate::state::hex(group)), read);
+    }
+
+    /// Whether [`Self::settle_for_test`] still stands.
+    #[cfg(test)]
+    pub(crate) fn settled_for_test(&self, group: &[u8; 16]) -> bool {
+        let key = format!("{}:0:", crate::state::hex(group));
+        self.fetched.contains(&key)
+    }
+
     /// controller.ts `refreshGroupTrust`'s first half: forgets the leaves of `group` already fetched, so the next pass
     /// reads them again.
     pub fn forget_group(&mut self, group: &[u8; 16]) {
         let prefix = format!("{}:", crate::state::hex(group));
+        self.forgotten(Some(crate::state::hex(group)));
         self.fetched.retain(|k| !k.starts_with(&prefix));
         self.retry.retain(|k, _| !k.starts_with(&prefix));
+    }
+}
+
+/// What a trust pass reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    /// Every leaf that is due. Between two people it steps aside for a [`Scope::Group`].
+    All,
+    /// Only the leaves of the group `id`, for somebody who waits for them (a send, a call, a join). With `anew` those read
+    /// before are read again ([`TrustMemory::forget_group`]), else those that failed ([`TrustMemory::ask_again_for`]).
+    Group { id: [u8; 16], anew: bool },
+}
+
+/// How long the trust passes nobody waits for stay back after a ready, if no page is shown before.
+pub(super) const PAGE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The passes nobody waits for (each ready reads every member of every group again) keep the store busy, and the page a
+/// person looks at needs it: they wait until that page is shown, or [`PAGE_WAIT`] long. Nothing is shown earlier for
+/// it: a row whose sender is not judged yet stays held. Only an engine with a page to show waits ([`Self::expect`]).
+#[derive(Default)]
+pub struct PageWait {
+    expected: std::sync::atomic::AtomicBool,
+    /// The ready that waits for its page, by its count, and until when.
+    waiting: tokio::sync::watch::Sender<Option<(u64, tokio::time::Instant)>>,
+}
+
+impl PageWait {
+    /// From the next ready on, a page is expected.
+    pub fn expect(&self) {
+        self.expected
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// The `n`th ready came. While one before it still waits, that one's time goes on.
+    pub fn ready(&self, n: u64) {
+        if self.expected.load(std::sync::atomic::Ordering::Acquire) {
+            let now = tokio::time::Instant::now();
+            self.waiting.send_modify(|w| {
+                let running = w.map(|(_, until)| until).filter(|until| *until > now);
+                *w = Some((n, running.unwrap_or(now + PAGE_WAIT)));
+            });
+        }
+    }
+
+    /// The page is shown as it is since the `n`th ready. One of an earlier ready says nothing.
+    pub fn shown(&self, n: u64) {
+        self.waiting.send_if_modified(|w| {
+            let mine = w.is_some_and(|(of, _)| of <= n);
+            if mine {
+                *w = None;
+            }
+            mine
+        });
+    }
+
+    /// Nobody waits any more: the engine stops.
+    pub fn end(&self) {
+        self.expected
+            .store(false, std::sync::atomic::Ordering::Release);
+        self.waiting.send_replace(None);
+    }
+
+    /// Waits as long as the passes stay back.
+    pub async fn over(&self) {
+        let mut waiting = self.waiting.subscribe();
+        loop {
+            let Some((_, until)) = *waiting.borrow_and_update() else {
+                return;
+            };
+            tokio::select! {
+                () = tokio::time::sleep_until(until) => return,
+                // The page, the end, or a newer ready, which wants a page of its own.
+                _ = waiting.changed() => {}
+            }
+        }
     }
 }
 
@@ -585,6 +751,8 @@ pub struct TrustPass {
     running: tokio::sync::Mutex<()>,
     /// A pass was asked for that no running pass has started on yet.
     again: std::sync::atomic::AtomicBool,
+    /// How many wait for the pass of one group ([`Self::run_first`]).
+    first: std::sync::atomic::AtomicUsize,
 }
 
 impl Default for TrustPass {
@@ -593,6 +761,7 @@ impl Default for TrustPass {
             revision: tokio::sync::watch::channel(0).0,
             running: tokio::sync::Mutex::new(()),
             again: std::sync::atomic::AtomicBool::new(false),
+            first: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 }
@@ -600,17 +769,59 @@ impl Default for TrustPass {
 impl TrustPass {
     /// Runs `pass` unless a pass already running absorbs the request: a request during a pass makes exactly one more pass
     /// run after it, however many came meanwhile. Returns once a pass that began after the request has finished.
+    ///
+    /// `pass` answers whether it came to its end. One that stepped aside ([`Self::first_waits`]) goes on after those it
+    /// let through; what it read already is not read again ([`TrustMemory::due`]).
     pub async fn run<F, Fut>(&self, mut pass: F)
     where
         F: FnMut() -> Fut,
-        Fut: std::future::Future<Output = ()>,
+        Fut: std::future::Future<Output = bool>,
     {
-        use std::sync::atomic::Ordering;
-        self.again.store(true, Ordering::SeqCst);
-        let _running = self.running.lock().await;
-        while self.again.swap(false, Ordering::SeqCst) {
-            pass().await;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        /// Asks for the pass again unless it came to its end: it stepped aside, or its caller stopped waiting (a call has
+        /// a time limit) and others wait for the same pass.
+        struct Unfinished<'a>(Option<&'a AtomicBool>);
+        impl Drop for Unfinished<'_> {
+            fn drop(&mut self) {
+                if let Some(again) = self.0 {
+                    again.store(true, Ordering::SeqCst);
+                }
+            }
         }
+        self.again.store(true, Ordering::SeqCst);
+        loop {
+            // Taken anew for each pass: the lock is given in turn, so those that wait for it go first.
+            let _running = self.running.lock().await;
+            if !self.again.swap(false, Ordering::SeqCst) {
+                return;
+            }
+            // Dropped before the lock is given on.
+            let mut unfinished = Unfinished(Some(&self.again));
+            if pass().await {
+                unfinished.0 = None;
+            }
+        }
+    }
+
+    /// Runs `pass` for somebody who waits for it: a pass of [`Self::run`] that is running steps aside.
+    pub async fn run_first(&self, pass: impl std::future::Future<Output = ()>) {
+        /// Counted until the turn comes, or the caller stops waiting for it.
+        struct Waits<'a>(&'a std::sync::atomic::AtomicUsize);
+        impl Drop for Waits<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        self.first.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let waits = Waits(&self.first);
+        let _running = self.running.lock().await;
+        drop(waits);
+        pass.await;
+    }
+
+    /// Whether a pass of everything has to step aside.
+    pub fn first_waits(&self) -> bool {
+        self.first.load(std::sync::atomic::Ordering::SeqCst) > 0
     }
 
     /// Wakes on every pass that changed what the trust slice shows.
@@ -623,34 +834,45 @@ impl TrustPass {
     }
 }
 
-/// `Engine::refresh_trust`: one single-flight pass ([`TrustPass::run`]) of [`refresh_once`]; an ingest tells the hooks
-/// and marks every active group changed, as before. Answers when the earliest failed leaf is due again, if any.
-pub(crate) async fn refresh(engine: &super::Engine, now_s: u64) -> Option<tokio::time::Instant> {
-    engine
-        .trust_pass
-        .run(|| async {
-            // The pass counts as reading until it ends (the test hold waits it out).
-            #[cfg(feature = "testing")]
-            let _reading = engine.trust_pass_held().await;
-            if engine.stopped() {
-                return;
+/// `Engine::refresh_trust`: one single-flight pass ([`TrustPass::run`], or [`TrustPass::run_first`] for one group) of
+/// [`refresh_once`]; an ingest tells the hooks and marks every active group changed, as before. Answers when the earliest
+/// failed leaf is due again, if any.
+pub(crate) async fn refresh(
+    engine: &super::Engine,
+    scope: Scope,
+    now_s: u64,
+) -> Option<tokio::time::Instant> {
+    let one = || async {
+        // The pass counts as reading until it ends (the test hold waits it out).
+        #[cfg(feature = "testing")]
+        let _reading = engine.trust_pass_held().await;
+        if engine.stopped() {
+            return true;
+        }
+        let (api, core, memory) = (&engine.api, &engine.core, &engine.trust);
+        let Refreshed { ingested, whole } =
+            refresh_once(api, core, memory, &engine.trust_pass, scope, now_s).await;
+        if ingested {
+            engine.hooks.trust_changed();
+            for g in engine.groups().await.iter().filter(|g| g.state == 2) {
+                engine.hooks.group_changed(g.group_id);
             }
-            if refresh_once(
-                &engine.api,
-                &engine.core,
-                &engine.trust,
-                &engine.trust_pass,
-                now_s,
-            )
-            .await
-            {
-                engine.hooks.trust_changed();
-                for g in engine.groups().await.iter().filter(|g| g.state == 2) {
-                    engine.hooks.group_changed(g.group_id);
-                }
-            }
-        })
-        .await;
+        }
+        whole
+    };
+    match scope {
+        Scope::All => engine.trust_pass.run(one).await,
+        Scope::Group { .. } => {
+            // Now, for the case that nobody waits until the turn comes; and then, as the pass that runs now may settle a
+            // leaf it read before this was asked.
+            engine.trust.lock().await.asked(scope);
+            let pass = async {
+                engine.trust.lock().await.asked(scope);
+                one().await;
+            };
+            engine.trust_pass.run_first(pass).await;
+        }
+    }
     engine.trust.lock().await.next_retry()
 }
 
@@ -658,9 +880,6 @@ pub(crate) async fn refresh(engine: &super::Engine, now_s: u64) -> Option<tokio:
 pub(crate) fn revisions_of(engine: &super::Engine) -> tokio::sync::watch::Receiver<u64> {
     engine.trust_pass.revisions()
 }
-
-/// A user's served device-list head and the signed rows read up to it.
-type Signed = (Vec<u8>, Vec<u8>);
 
 /// The own user of the core, if it has one.
 async fn own_user(core: &CoreHandle) -> Option<[u8; 16]> {
@@ -683,38 +902,83 @@ fn leaf_key(leaf: &PendingLeaf) -> String {
     )
 }
 
+/// How a [`refresh_once`] ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Refreshed {
+    /// Whether any list was ingested.
+    pub ingested: bool,
+    /// Whether every leaf in its scope had its turn; not if it stepped aside ([`TrustPass::first_waits`]).
+    pub whole: bool,
+}
+
+/// The retry of the groups that did not load ([`every_leaf`]), among those of the leaves.
+const UNLOADED: &str = "unloaded";
+
+/// Every pending leaf, a page at a time: others get the store in between. With the code of a group that does not load, if
+/// there is one: its leaves are missing. The error is a code.
+pub(super) async fn every_leaf(
+    core: &CoreHandle,
+) -> Result<(Vec<PendingLeaf>, Option<&'static str>), &'static str> {
+    let mut leaves: Vec<PendingLeaf> = Vec::new();
+    let mut skipped = None;
+    loop {
+        let after = leaves.last().map(|l| (l.group_id, l.leaf_index));
+        let page = with_core(core, move |c| c.pending_leaves_page(after, LEAVES_PAGE)).await;
+        let page = page.map_err(|e| e.code)?;
+        skipped = skipped.or(page.skipped);
+        let page = decode_pending_leaves(&page.leaves).map_err(|_| "E_DECODE")?;
+        let last = page.len() < LEAVES_PAGE;
+        leaves.extend(page);
+        if last {
+            return Ok((leaves, skipped));
+        }
+    }
+}
+
 /// controller.ts `refreshTrustOnce`: every pending leaf's user history is read once per pass from the oldest version any
-/// of its leaves caches, ingested for that leaf, and the leaf's held rows are revalidated; the annotations the trust slice
-/// shows (unlisted, history pending, an own leaf under another key) are kept in `memory`. Answers whether anything was
-/// ingested.
+/// of its leaves caches, ingested once for all of the user's leaves with a verdict for each, and the held rows of each
+/// accepted leaf are revalidated; the annotations the trust slice
+/// shows (unlisted, history pending, an own leaf under another key) are kept in `memory`.
+///
+/// `scope` says which of the leaves are read. What the pass concludes from the leaves as a whole (who is still in a group,
+/// whose history is pending) it takes from all of them, whatever the scope.
 pub async fn refresh_once(
     api: &Api,
     core: &CoreHandle,
     memory: &tokio::sync::Mutex<TrustMemory>,
     pass: &TrustPass,
+    scope: Scope,
     now_s: u64,
-) -> bool {
-    let Ok(Ok(leaves)) = with_core(core, |c| {
-        c.pending_leaves().map(|raw| decode_pending_leaves(&raw))
-    })
-    .await
-    else {
-        memory.lock().await.leaves_unread = true;
-        return false;
+) -> Refreshed {
+    let (leaves, skipped) = match every_leaf(core).await {
+        Ok(leaves) => leaves,
+        Err(code) => {
+            if !std::mem::replace(&mut memory.lock().await.leaves_unread, true) {
+                log::warn!("trust: the leaves were not read, so nobody's device list was: {code}");
+            }
+            return Refreshed {
+                ingested: false,
+                whole: true,
+            };
+        }
     };
     let own = own_user(core).await;
     let before = memory.lock().await.annotations();
+    let present: HashSet<[u8; 16]> = leaves.iter().map(|l| l.user_id).collect();
     {
         let mut m = memory.lock().await;
         m.leaves_unread = false;
-        // A user the core no longer reports in any active group has no history left to wait for.
-        let present: HashSet<[u8; 16]> = leaves.iter().map(|l| l.user_id).collect();
-        m.history_failed.retain(|u| present.contains(u));
-        m.unanswered.retain(|u| present.contains(u));
-        // A refused own leaf the core no longer reports has left the group (a validated Remove).
-        let current: HashSet<([u8; 16], u32)> =
-            leaves.iter().map(|l| (l.group_id, l.leaf_index)).collect();
-        m.own_refused.retain(|l| current.contains(l));
+        // Who is in a group that did not load is not known: then nobody is taken for gone.
+        if skipped.is_none() {
+            // A user the core no longer reports in any active group has no history left to wait for.
+            m.history_failed.retain(|u| present.contains(u));
+            m.none_accepted.retain(|u| present.contains(u));
+            m.unanswered.retain(|u| present.contains(u));
+            // A refused own leaf the core no longer reports has left the group (a validated Remove).
+            let current: HashSet<([u8; 16], u32)> =
+                leaves.iter().map(|l| (l.group_id, l.leaf_index)).collect();
+            m.own_refused.retain(|l| current.contains(l));
+        }
     }
     // Users with a leaf whose signed history the core has never accepted; a successful ingest below caches their list.
     let mut unknown: HashSet<[u8; 16]> = leaves
@@ -727,8 +991,6 @@ pub async fn refresh_once(
         let v = oldest.entry(leaf.user_id).or_insert(leaf.cached_version);
         *v = (*v).min(leaf.cached_version);
     }
-    // Per user: the served head and its signed history, or why a read of them failed this pass.
-    let mut histories: HashMap<[u8; 16], Result<Signed, ReadFailure>> = HashMap::new();
     let mut ingested = false;
     let now = tokio::time::Instant::now();
     // The outcome codes logged this pass: one line per code, however many leaves share it.
@@ -736,20 +998,67 @@ pub async fn refresh_once(
     {
         // A failed leaf the core no longer reports (judged since, gone, or under a new cached version or reason) has no
         // retry left: its new key, if any, is read at once.
-        let keys: HashSet<String> = leaves.iter().map(leaf_key).collect();
-        memory.lock().await.retry.retain(|k, _| keys.contains(k));
+        let mut keys: HashSet<String> = leaves.iter().map(leaf_key).collect();
+        keys.extend(skipped.map(|_| UNLOADED.to_owned()));
+        let mut m = memory.lock().await;
+        m.retry.retain(|k, _| keys.contains(k));
+        if let Some(code) = skipped {
+            if m.due(UNLOADED, now) {
+                m.failed(UNLOADED.to_owned(), now, None, code);
+            }
+            if m.first_time("group", code) {
+                log::warn!(
+                    "trust: a group did not load, so its people were left out: {code}; tried again on a backoff"
+                );
+            }
+        }
     }
+    if scope == Scope::All && skipped.is_none() {
+        // No place of theirs is left to judge, so these need not wait for the end, which a pass that is cut off again and
+        // again never comes to.
+        let gone = |user: &[u8; 16]| !present.contains(user);
+        ingested |= release_owed(core, memory, pass, gone).await;
+    }
+    // One turn for each person, with all the places (a leaf in a group) their devices hold.
+    let mut people: Vec<([u8; 16], Vec<PendingLeaf>)> = Vec::new();
+    let mut turn: HashMap<[u8; 16], usize> = HashMap::new();
     for leaf in leaves {
-        let key = leaf_key(&leaf);
-        if !memory.lock().await.due(&key, now) {
+        if matches!(scope, Scope::Group { id, .. } if id != leaf.group_id) {
             continue;
         }
-        let user = leaf.user_id;
-        if let std::collections::hash_map::Entry::Vacant(slot) = histories.entry(user) {
-            let from = oldest.get(&user).copied().unwrap_or(leaf.cached_version);
-            #[cfg(feature = "testing")]
-            faults::trust_read_gate(core, &user).await;
-            let read = read_history(api, &user, from).await;
+        let at = *turn.entry(leaf.user_id).or_insert(people.len());
+        if at == people.len() {
+            people.push((leaf.user_id, Vec::new()));
+        }
+        people[at].1.push(leaf);
+    }
+    let mut whole = true;
+    // The people of whom a place got no answer from the core.
+    let mut cut: HashSet<[u8; 16]> = HashSet::new();
+    // A pass that steps aside has done something first, or groups that ask again and again would keep it from its end.
+    let mut one_done = false;
+    for (user, leaves) in people {
+        if scope == Scope::All && one_done && pass.first_waits() {
+            whole = false;
+            break;
+        }
+        let due: Vec<(String, PendingLeaf)> = {
+            let m = memory.lock().await;
+            let keyed = leaves.into_iter().map(|leaf| (leaf_key(&leaf), leaf));
+            keyed.filter(|(key, _)| m.due(key, now)).collect()
+        };
+        let Some((_, first)) = due.first() else {
+            continue;
+        };
+        let from = oldest.get(&user).copied().unwrap_or(first.cached_version);
+        one_done = true;
+        let read_at = memory.lock().await.reading();
+        #[cfg(feature = "testing")]
+        faults::trust_read_gate(core, &user).await;
+        let read = read_history(api, &user, from).await;
+        #[cfg(feature = "testing")]
+        let read = faults::trust_answer(core, &user).await.map_or(read, Ok);
+        {
             let mut m = memory.lock().await;
             if matches!(read, Err(ReadFailure::Api(_))) {
                 m.unanswered.insert(user);
@@ -757,71 +1066,92 @@ pub async fn refresh_once(
                 m.unanswered.remove(&user);
                 m.answered.insert(user);
             }
-            match &read {
-                Ok(_) => {
-                    m.history_failed.remove(&user);
-                }
-                Err(_) => {
-                    m.history_failed.insert(user);
-                }
+            if read.is_ok() {
+                m.history_failed.remove(&user);
+            } else {
+                m.history_failed.insert(user);
             }
-            slot.insert(read);
         }
         // Neither a failed read nor a refused ingest counts as a read: the leaf keeps its rows held and is tried again
         // once its backoff is due (or at once after an epoch change, a ready or a verification).
-        let (head, history) = match histories.get(&user) {
-            Some(Ok(signed)) => signed.clone(),
-            Some(Err(e)) => {
-                let (wait, code) = (e.retry_after_ms(), e.code().to_owned());
-                let (_, new) = memory.lock().await.failed(key, now, wait, &code);
-                if new && logged.insert(code.clone()) {
-                    // The outcome code only: no user, device, group or key.
-                    log::warn!(
-                        "trust: a signed device-list read failed: {code}; tried again on a backoff"
-                    );
+        let read = match read {
+            Ok((head, history)) => match signed_head_list(&head) {
+                Ok(head_list) => Ok((head, history, head_list)),
+                Err(_) => Err((None, "E_DEVICE_LIST_STALE".to_owned())),
+            },
+            Err(e) => Err((e.retry_after_ms(), e.code().to_owned())),
+        };
+        let (head, history, head_list) = match read {
+            Ok(read) => read,
+            Err((wait, code)) => {
+                memory.lock().await.none_accepted.insert(user);
+                for (key, _) in due {
+                    let (_, new) = memory
+                        .lock()
+                        .await
+                        .read_failed(key, read_at, now, wait, &code);
+                    if new && logged.insert(code.clone()) {
+                        // The outcome code only: no user, device, group or key.
+                        log::warn!(
+                            "trust: a signed device-list read failed: {code}; tried again on a backoff"
+                        );
+                    }
+                    #[cfg(feature = "testing")]
+                    faults::trust_read_failed(core, &user).await;
                 }
-                #[cfg(feature = "testing")]
-                faults::trust_read_failed(core, &user).await;
                 continue;
             }
-            None => continue,
-        };
-        let Ok(head_list) = signed_head_list(&head) else {
-            let code = "E_DEVICE_LIST_STALE";
-            let (_, new) = memory.lock().await.failed(key, now, None, code);
-            if new && logged.insert(code.to_owned()) {
-                log::warn!(
-                    "trust: a signed device-list read failed: {code}; tried again on a backoff"
-                );
-            }
-            continue;
         };
         ingest_account_kind(core, user, &head).await;
-        let (g, index) = (leaf.group_id, leaf.leaf_index);
-        let verdict = with_core(core, move |c| {
-            c.device_list_ingest(&g, index, &user, &history, &head_list, now_s)
-        })
-        .await;
-        // A refusal (a leaf verdict, a stale read) keeps the leaf untrusted and is tried again on the backoff. Only the
-        // core's own leaf verdicts mark the user unlisted; an own-user history under another key is an own-trust signal
-        // instead.
-        let verdict = match verdict {
-            Ok(v) => v,
-            // The group went while its list was read (a call was left): no failure of the list, and nothing to try again.
-            // A join of the same call would have the same leaf, and wait for its backoff.
-            Err(e) if e.code == "E_CORE_NOT_FOUND" => continue,
-            Err(e) => {
+        let places: Vec<([u8; 16], u32)> = due
+            .iter()
+            .map(|(_, leaf)| (leaf.group_id, leaf.leaf_index))
+            .collect();
+        // One judgement of the person, and an answer for each place: a refusal is of its own leaf alone.
+        // A call may leave some places to the next one, so that others get the store in between.
+        let (mut verdicts, mut history) = (Vec::with_capacity(places.len()), history);
+        while verdicts.len() < places.len() {
+            let (rest, head) = (places[verdicts.len()..].to_vec(), head_list.clone());
+            let judged = with_core(core, move |c| {
+                c.device_list_ingest_places(&rest, &user, &history, &head, now_s)
+            })
+            .await;
+            if judged.answers.is_empty() {
+                break;
+            }
+            history = judged.history;
+            verdicts.extend(judged.answers);
+        }
+        // A place that got no judgement may bring a doubt yet: then nothing that waited for the list is let go.
+        let mut judged = verdicts.len() == places.len();
+        if !judged {
+            cut.insert(user);
+            log::warn!("trust: a person's places were not all judged");
+        }
+        let mut accepted = false;
+        for ((key, leaf), verdict) in due.into_iter().zip(verdicts) {
+            let (g, index) = (leaf.group_id, leaf.leaf_index);
+            // A refusal (a leaf verdict, a stale read) keeps the leaf untrusted and is tried again on the backoff. Only
+            // the core's own leaf verdicts mark the user unlisted; an own-user history under another key is an own-trust
+            // signal instead.
+            if let Err(e) = verdict {
+                // The group went while its list was read (a call was left): no failure of the list, and nothing to try
+                // again. A join of the same call would have the same leaf, and wait for its backoff.
+                if e.code == "E_CORE_NOT_FOUND" {
+                    continue;
+                }
                 let mut m = memory.lock().await;
                 if LEAF_VERDICTS.contains(&e.code) {
                     m.unlisted.insert(user);
                 }
                 if super::removals::store_code(e.code) {
                     m.unanswered.insert(user);
+                    judged = false;
                 }
                 if e.code == "E_UMK_CHANGED" && own == Some(user) {
                     m.own_refused.insert((g, index));
                 }
-                let (_, new) = m.failed(key, now, None, e.code);
+                let (_, new) = m.read_failed(key, read_at, now, None, e.code);
                 if new && logged.insert(e.code.to_owned()) {
                     log::warn!(
                         "trust: a signed device-list ingest was refused: {}; tried again on a backoff",
@@ -830,27 +1160,32 @@ pub async fn refresh_once(
                 }
                 continue;
             }
-        };
-        memory.lock().await.settled(key);
-        let version = value::decode(&verdict).ok().and_then(|v| {
-            v.as_array()
-                .and_then(|a| a.first())
-                .and_then(Value::as_uint)
-        });
-        // The core caches this version now and anchors the user's later ingests on it.
-        if let (Some(version), Some(Ok((head, history)))) = (version, histories.get(&user).cloned())
-            && let Some(rest) = history_from(&history, version)
-        {
-            histories.insert(user, Ok((head, rest)));
+            {
+                let mut m = memory.lock().await;
+                m.settled(key, read_at);
+                m.unlisted.remove(&user);
+                m.own_refused.remove(&(g, index));
+            }
+            unknown.remove(&user);
+            // Each release is judged anew by what the core has then: a list or a tree that changed since counts.
+            let _ = with_core(core, move |c| c.revalidate_pending(&g, index, 256)).await;
+            accepted = true;
         }
-        {
-            let mut m = memory.lock().await;
-            m.unlisted.remove(&user);
-            m.own_refused.remove(&(g, index));
+        ingested |= accepted;
+        if accepted {
+            memory.lock().await.none_accepted.remove(&user);
+        } else {
+            memory.lock().await.none_accepted.insert(user);
         }
-        unknown.remove(&user);
-        let _ = with_core(core, move |c| c.revalidate_pending(&g, index, 256)).await;
-        ingested = true;
+        if accepted && judged {
+            release_shared(core, memory, user).await;
+        }
+    }
+    if whole && scope == Scope::All {
+        // What an earlier release left. Who has no place may have one in a group that did not load.
+        let known = |user: &[u8; 16]| skipped.is_none() || present.contains(user);
+        let who = |user: &[u8; 16]| !cut.contains(user) && known(user);
+        ingested |= release_owed(core, memory, pass, who).await;
     }
     let after = {
         let mut m = memory.lock().await;
@@ -861,7 +1196,62 @@ pub async fn refresh_once(
     if ingested || after != before {
         pass.bump();
     }
-    ingested
+    Refreshed { ingested, whole }
+}
+
+/// Lets go the shared history that is owed ([`dilla_core::client::ClientCore::shared_history_owed`]) of those `who` names,
+/// if their last turn does not speak against it ([`TrustMemory::pays`]). Answers whether anything was settled. For
+/// somebody who waits for a pass it breaks off: what is left stays owed.
+async fn release_owed(
+    core: &CoreHandle,
+    memory: &tokio::sync::Mutex<TrustMemory>,
+    pass: &TrustPass,
+    who: impl Fn(&[u8; 16]) -> bool,
+) -> bool {
+    let owed = match with_core(core, |c| c.shared_history_owed()).await {
+        Ok(owed) => owed,
+        Err(e) => {
+            if memory.lock().await.first_time("owed", e.code) {
+                log::warn!(
+                    "trust: the shared history that is owed was not read: {}",
+                    e.code
+                );
+            }
+            return false;
+        }
+    };
+    let mut settled = false;
+    for user in owed.into_iter().filter(|user| who(user)) {
+        if pass.first_waits() {
+            break;
+        }
+        if memory.lock().await.pays(&user) {
+            settled |= release_shared(core, memory, user).await;
+        }
+    }
+    settled
+}
+
+/// Lets go what waited for the signed list of `user`; answers whether anything was settled. A failure is logged by its code
+/// once, and leaves the release owed.
+async fn release_shared(
+    core: &CoreHandle,
+    memory: &tokio::sync::Mutex<TrustMemory>,
+    user: [u8; 16],
+) -> bool {
+    #[cfg(feature = "testing")]
+    if faults::release_lost(core, user).await {
+        return false;
+    }
+    match with_core(core, move |c| c.release_shared_history(&user)).await {
+        Ok(settled) => settled,
+        Err(e) => {
+            if memory.lock().await.first_time("release", e.code) {
+                log::warn!("trust: shared history was not released: {}", e.code);
+            }
+            false
+        }
+    }
 }
 
 /// The engine's trust memory, for the trust area (`crate::features::trust`): the annotations it publishes and the
@@ -1026,11 +1416,62 @@ pub mod faults {
         }
     }
 
+    /// What a trust pass reads of a list whatever the instance answers: the head and the history.
+    type Answer = (Vec<u8>, Vec<u8>);
+    static ANSWERS: Mutex<Vec<(Key, Answer)>> = Mutex::new(Vec::new());
+
+    /// From now on the trust passes on `device` read this `head` and `history` as `user`'s signed list.
+    pub fn answer_trust_reads(device: [u8; 16], user: [u8; 16], answer: Answer) {
+        let mut answers = ANSWERS.lock().unwrap();
+        answers.retain(|(key, _)| *key != (device, user));
+        answers.push(((device, user), answer));
+    }
+
+    pub(super) async fn trust_answer(core: &CoreHandle, user: &[u8; 16]) -> Option<Answer> {
+        if ANSWERS.lock().unwrap().is_empty() {
+            return None;
+        }
+        let device = own_device(core).await?;
+        let answers = ANSWERS.lock().unwrap();
+        let of_user = answers.iter().find(|(key, _)| *key == (device, *user));
+        of_user.map(|(_, answer)| answer.clone())
+    }
+
+    /// Whose next release of shared history is lost, by device and user.
+    static LOST: Mutex<Vec<Key>> = Mutex::new(Vec::new());
+
+    /// The next release on `device` of what waited for `user`'s list does not happen, as when the app ends right after
+    /// the list is stored.
+    pub fn lose_next_release(device: [u8; 16], user: [u8; 16]) {
+        LOST.lock().unwrap().push((device, user));
+    }
+
+    /// Whether [`lose_next_release`] still waits for one.
+    pub fn release_still_to_lose(device: [u8; 16], user: [u8; 16]) -> bool {
+        LOST.lock().unwrap().contains(&(device, user))
+    }
+
+    pub(super) async fn release_lost(core: &CoreHandle, user: [u8; 16]) -> bool {
+        if LOST.lock().unwrap().is_empty() {
+            return false;
+        }
+        let Some(device) = device_of(core).await else {
+            return false;
+        };
+        let mut lost = LOST.lock().unwrap();
+        let at = lost.iter().position(|key| *key == (device, user));
+        at.map(|at| lost.swap_remove(at)).is_some()
+    }
+
     /// The core's own device, while any fault is armed.
     async fn own_device(core: &CoreHandle) -> Option<[u8; 16]> {
         if faults().as_ref().is_none_or(HashMap::is_empty) {
             return None;
         }
+        device_of(core).await
+    }
+
+    async fn device_of(core: &CoreHandle) -> Option<[u8; 16]> {
         with_core(core, |c| c.identity())
             .await
             .ok()
@@ -1105,7 +1546,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn head_rows_and_history_slices() {
+    fn head_rows() {
         let row = |v: u64| {
             Value::Array(vec![
                 Value::Uint(v),
@@ -1121,12 +1562,6 @@ mod tests {
         assert_eq!(head_attestation(&head).unwrap(), Some(vec![9; 5]));
         assert_eq!(head_attestation(&row(3).encode()).unwrap(), None);
         assert!(signed_head_list(&Value::Array(vec![Value::Uint(1)]).encode()).is_err());
-        let history = Value::Array(vec![row(1), row(2), row(3)]).encode();
-        assert_eq!(
-            history_from(&history, 2),
-            Some(Value::Array(vec![row(2), row(3)]).encode())
-        );
-        assert_eq!(history_from(&history, 4), None);
     }
 
     fn id16(n: u8) -> Value {
@@ -1161,7 +1596,7 @@ mod tests {
         let one = decode_pending_leaves(&Value::Array(vec![leaf()]).encode()).unwrap();
         assert_eq!((one[0].leaf_index, one[0].reason.as_str()), (0, "unknown"));
         let many = Value::Array((0..4097).map(|_| leaf()).collect()).encode();
-        assert!(decode_pending_leaves(&many).is_err());
+        assert_eq!(decode_pending_leaves(&many).unwrap().len(), 4097);
         let rows = decode_trust_state(
             &Value::Array(vec![trust_row(0, Value::Null, Value::Null)]).encode(),
         )
@@ -1250,33 +1685,6 @@ mod tests {
         );
     }
 
-    // trust.test.ts "answers null, never a partial or empty slice, for an input that leaves nothing to slice".
-    #[test]
-    fn history_slices_are_all_or_nothing() {
-        let row = |v: u64| {
-            Value::Array(vec![
-                Value::Uint(v),
-                Value::Bytes(vec![v as u8]),
-                Value::Bytes(vec![0; 64]),
-                key32(v as u8),
-            ])
-        };
-        assert_eq!(history_from(&Value::Array(vec![]).encode(), 0), None);
-        let two = Value::Array(vec![row(1), row(2)]).encode();
-        assert_eq!(history_from(&two, 3), None);
-        assert_eq!(
-            history_from(&two, 2),
-            Some(Value::Array(vec![row(2)]).encode())
-        );
-        let malformed = Value::Array(vec![
-            row(1),
-            Value::Array(vec![Value::Uint(2), Value::Bytes(vec![2])]),
-        ])
-        .encode();
-        assert_eq!(history_from(&malformed, 1), None);
-        assert_eq!(history_from(&Value::Uint(7).encode(), 0), None);
-        assert_eq!(history_from(&[0xff], 1), None);
-    }
     // Review fix 3 (controller.ts `trustRefresh` / `trustRefreshAgain`): one pass at a time; a request during a pass
     // runs exactly one more pass after it, however many came, and every caller returns after a pass that began after
     // its request.
@@ -1300,6 +1708,7 @@ mod tests {
                     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                     runs.fetch_add(1, Ordering::SeqCst);
                     running.fetch_sub(1, Ordering::SeqCst);
+                    true
                 })
                 .await;
             }));
@@ -1316,9 +1725,160 @@ mod tests {
         // Idle again: the next request runs its own pass.
         pass.run(|| async {
             runs.fetch_add(1, Ordering::SeqCst);
+            true
         })
         .await;
         assert_eq!(runs.load(Ordering::SeqCst), n + 1);
+    }
+
+    /// A pass of everything steps aside between two leaves for the pass of one group, and still comes to its end before
+    /// its caller is answered.
+    #[tokio::test]
+    async fn a_pass_of_everything_steps_aside_for_one_group() {
+        use std::sync::{Arc, Mutex};
+        let pass = Arc::new(TrustPass::default());
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let (step, steps) = tokio::sync::mpsc::unbounded_channel::<()>();
+        let (all, seen) = (pass.clone(), log.clone());
+        let steps = Arc::new(tokio::sync::Mutex::new((1u32, steps)));
+        let everything = tokio::spawn(async move {
+            all.run(|| async {
+                let mut at = steps.lock().await;
+                while at.0 <= 3 {
+                    if all.first_waits() {
+                        return false;
+                    }
+                    at.1.recv().await;
+                    seen.lock().unwrap().push(format!("all {}", at.0));
+                    at.0 += 1;
+                }
+                true
+            })
+            .await;
+            seen.lock().unwrap().push("all ended".into());
+        });
+        step.send(()).unwrap();
+        while log.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        let (first, seen) = (pass.clone(), log.clone());
+        let group = tokio::spawn(async move {
+            first
+                .run_first(async { seen.lock().unwrap().push("group".into()) })
+                .await;
+        });
+        // The group's request is in before the leaf being read ends.
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        for _ in 0..2 {
+            step.send(()).unwrap();
+        }
+        group.await.unwrap();
+        everything.await.unwrap();
+        assert_eq!(
+            *log.lock().unwrap(),
+            ["all 1", "all 2", "group", "all 3", "all ended"]
+        );
+        assert!(!pass.first_waits());
+    }
+
+    /// Two callers of a pass that stepped aside are both answered only after one that came to its end.
+    #[tokio::test]
+    async fn a_pass_that_stepped_aside_is_run_to_its_end_for_every_caller() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        for asides in 1..=3 {
+            let pass = TrustPass::default();
+            let (begun, ended) = (AtomicUsize::new(0), AtomicUsize::new(0));
+            let one = || async {
+                let whole = begun.fetch_add(1, Ordering::SeqCst) >= asides;
+                tokio::task::yield_now().await;
+                if whole {
+                    ended.fetch_add(1, Ordering::SeqCst);
+                }
+                whole
+            };
+            let caller = || async {
+                pass.run(one).await;
+                assert!(ended.load(Ordering::SeqCst) > 0, "no pass came to its end");
+            };
+            if asides == 1 {
+                caller().await;
+            } else {
+                tokio::join!(caller(), caller());
+            }
+        }
+    }
+
+    /// A caller that gives up (a call has a time limit) while its pass runs does not take the others' pass with it.
+    #[tokio::test]
+    async fn a_caller_that_gives_up_leaves_the_pass_to_the_others() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let pass = TrustPass::default();
+        let ended = AtomicUsize::new(0);
+        let mut gives_up = Box::pin(pass.run(std::future::pending::<bool>));
+        let mut waits = Box::pin(pass.run(|| async {
+            ended.fetch_add(1, Ordering::SeqCst);
+            true
+        }));
+        // Both ask while another pass runs: the one that gives up begins the pass of both.
+        let another = pass.running.lock().await;
+        assert!(futures_util::poll!(&mut gives_up).is_pending());
+        assert!(futures_util::poll!(&mut waits).is_pending());
+        drop(another);
+        assert!(futures_util::poll!(&mut gives_up).is_pending());
+        drop(gives_up);
+        waits.await;
+        assert_eq!(ended.load(Ordering::SeqCst), 1);
+    }
+
+    /// Whether the passes stay back at this moment.
+    async fn stays_back(wait: &PageWait) -> bool {
+        tokio::time::timeout(std::time::Duration::from_millis(1), wait.over())
+            .await
+            .is_err()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_passes_wait_for_the_page_and_no_longer_than_five_seconds() {
+        let wait = PageWait::default();
+        wait.ready(1);
+        assert!(!stays_back(&wait).await, "an engine without a page to show");
+        wait.expect();
+        assert!(!stays_back(&wait).await, "before the ready");
+        wait.ready(2);
+        assert!(stays_back(&wait).await);
+        wait.shown(1);
+        assert!(stays_back(&wait).await, "a page of the ready before");
+        wait.shown(2);
+        assert!(!stays_back(&wait).await, "the page is shown");
+        wait.ready(3);
+        assert!(stays_back(&wait).await, "a new connection");
+        let at = tokio::time::Instant::now();
+        wait.over().await;
+        assert!(at.elapsed() <= PAGE_WAIT && at.elapsed() > PAGE_WAIT / 2);
+        assert!(!stays_back(&wait).await, "no page came in time");
+        wait.ready(4);
+        // One that waits already is let go at once by the page, and by the stop.
+        let at = tokio::time::Instant::now();
+        tokio::join!(wait.over(), async { wait.shown(4) });
+        wait.ready(5);
+        tokio::join!(wait.over(), async { wait.end() });
+        assert_eq!(at.elapsed(), std::time::Duration::ZERO);
+        // Newer readies meanwhile want their own page, but the time counts from the first: a connection that is lost
+        // again and again does not put the pass off without end.
+        wait.expect();
+        wait.ready(6);
+        tokio::join!(wait.over(), async {
+            for n in 7..10 {
+                tokio::time::sleep(PAGE_WAIT / 4).await;
+                wait.ready(n);
+                wait.shown(n - 1);
+            }
+        });
+        assert_eq!(at.elapsed(), PAGE_WAIT);
+        wait.ready(10);
+        assert!(stays_back(&wait).await, "the one before had its time");
     }
 
     #[test]
@@ -1405,7 +1965,8 @@ mod tests {
             RETRY_AFTER_MAX_MS,
             "an instance's wait is bounded too"
         );
-        m.settled(key.clone());
+        let read = m.reading();
+        m.settled(key.clone(), read);
         assert!(
             !m.due(&key, t1 + s(3600)),
             "an ingested read is not read again"
@@ -1435,7 +1996,8 @@ mod tests {
         m.ask_again_for(&[1; 16]);
         assert!(!m.due(&key, t0 + s(59)), "the instance asked to wait");
         assert!(m.due(&key, t0 + s(60)));
-        m.settled(key.clone());
+        let read = m.reading();
+        m.settled(key.clone(), read);
         m.ask_again_for(&[1; 16]);
         assert!(!m.due(&key, t0 + s(60)), "read already");
     }
@@ -1564,5 +2126,31 @@ mod tests {
                 .iter()
                 .all(|k| k.starts_with(&crate::state::hex(&other)))
         );
+    }
+    /// Review of c7ebc0ee0, M1: groups that are forgotten again and again (epochs in a call) do not keep a pass at the
+    /// person it reads: only a forgetting of the leaf's own group or user, or of everything, asks for a list read after it.
+    #[test]
+    fn a_leaf_is_unsettled_only_by_a_forgetting_of_its_own() {
+        let (group, user, other) = ([1u8; 16], [2u8; 16], [3u8; 16]);
+        let hex = |id: &[u8; 16]| crate::state::hex(id);
+        let key = format!("{}:4:{}:3:unknown", hex(&group), hex(&user));
+        type Forget = fn(&mut TrustMemory);
+        let cases: [(&str, Forget, bool); 5] = [
+            ("another group", |m| m.forget_group(&[3; 16]), true),
+            ("another user", |m| m.forget_user(&[3; 16]), true),
+            ("its group", |m| m.forget_group(&[1; 16]), false),
+            ("its user", |m| m.forget_user(&[2; 16]), false),
+            ("everything", TrustMemory::forget_read_leaves, false),
+        ];
+        assert_ne!(other, group);
+        for (what, forget, settled) in cases {
+            let mut m = TrustMemory::default();
+            // One of its own before the read counts for nothing.
+            m.forget_group(&group);
+            let read = m.reading();
+            forget(&mut m);
+            m.settled(key.clone(), read);
+            assert_eq!(m.fetched.contains(&key), settled, "{what}");
+        }
     }
 }

@@ -721,44 +721,36 @@ pub fn preview_text(
     community: Option<dilla_client::state::CommunityId>,
     body: &str,
 ) -> String {
-    named(state, channel, community, body)
+    name_tokens(false, state, channel, community, body)
 }
 
-/// [`preview_text`] of a text a core excerpt cut to `max` characters (a search snippet, a pin's, a reply's excerpt): when it
-/// has `max` of them it may have been cut, and a spoiler the cut left open is closed first, so none of its text shows. A
-/// shorter text was not cut and keeps its literal `||`.
-pub fn cut_preview_text(
+/// [`preview_text`] of an excerpt the core made of a message (a reply's, a thread root's, a mention's, a search hit's).
+pub fn excerpt_text(
     state: &dilla_client::state::AppState,
     channel: Option<dilla_client::state::ChannelId>,
     community: Option<dilla_client::state::CommunityId>,
-    body: &str,
-    max: usize,
+    excerpt: &str,
 ) -> String {
-    use dilla_client::features::notify::{seal_cut_spoiler, was_cut};
-    named(
-        state,
-        channel,
-        community,
-        &seal_cut_spoiler(body, was_cut(body, max)),
-    )
+    let mut out = excerpt_body(state, channel, community, excerpt);
+    out.retain(|c| !dilla_client::features::notify::preview_hostile(c));
+    out
 }
 
-/// `body` with each spoiler read as the one word the previews show, for a text with no state to name its tokens from.
-/// `cut`: the text was cut (the caller says: it has the cap's length), so a spoiler it left open counts too.
-pub fn hide_spoilers_plain(body: &str, cut: bool) -> String {
+/// [`excerpt_text`] for a place that shows it as a body does (a pin's): the text stays as written, a joined emoji's ZWJ
+/// included.
+pub fn excerpt_body(
+    state: &dilla_client::state::AppState,
+    channel: Option<dilla_client::state::ChannelId>,
+    community: Option<dilla_client::state::CommunityId>,
+    excerpt: &str,
+) -> String {
+    name_tokens(true, state, channel, community, excerpt)
+}
+
+/// An old excerpt a Bot still holds, with everything after its first `||` read as a spoiler.
+pub fn hide_after_mark(old: &str) -> String {
     let text: dilla_client::features::notify::Text = std::sync::Arc::new(crate::strings::tf);
-    dilla_client::features::notify::hide_spoilers_in_cut(body, &text, cut)
-}
-
-/// [`preview_text`]'s names in a body that is shown as a body (the thread pane's rows): the tokens read as the same names,
-/// and the rest of the text stays as written, as the log's body keeps it (a joined emoji's ZWJ included).
-pub fn body_text(
-    state: &dilla_client::state::AppState,
-    channel: Option<dilla_client::state::ChannelId>,
-    community: Option<dilla_client::state::CommunityId>,
-    body: &str,
-) -> String {
-    body_text_links(state, channel, community, body).0
+    dilla_client::features::notify::hide_after_mark(old, &text)
 }
 
 /// What a pill in a pane's text opens.
@@ -810,7 +802,8 @@ fn community_of(
     })
 }
 
-/// [`body_text`] and the channels the reader may see in it, each as a [`ChannelLink`]. A hidden channel reads `#unknown`
+/// [`preview_text`]'s names in a body that is shown as a body: the rest of the text stays as written (a joined emoji's ZWJ
+/// included). With the channels the reader may see in it, each as a [`ChannelLink`]. A hidden channel reads `#unknown`
 /// and has no link; a link's name comes only from `notify::visible_channel_name`.
 pub fn body_text_links(
     state: &dilla_client::state::AppState,
@@ -990,14 +983,21 @@ pub fn body_text_spoilers(
     (out, links, pills)
 }
 
-/// `body` with its tokens named from `channel`'s (or `community`'s) members and roles, as a preview line: it also loses
-/// its bidi and control characters ([`preview_text`]).
-fn named(
+/// `body`, or with `excerpt` an excerpt the core made, with its tokens named from `channel`'s (or `community`'s) members
+/// and roles.
+fn name_tokens(
+    excerpt: bool,
     state: &dilla_client::state::AppState,
     channel: Option<dilla_client::state::ChannelId>,
     community: Option<dilla_client::state::CommunityId>,
     body: &str,
 ) -> String {
+    use dilla_client::features::notify::{named_excerpt_with, plain_body_with};
+    let reader = if excerpt {
+        named_excerpt_with
+    } else {
+        plain_body_with
+    };
     let community = community_of(state, channel, community);
     let (_, roles) = crate::screens::composer::mention_rights(state, channel);
     let text: dilla_client::features::notify::Text = std::sync::Arc::new(crate::strings::tf);
@@ -1007,9 +1007,7 @@ fn named(
     let emoji = |name: &str, id: &str| {
         dilla_client::features::notify::emoji_text(state, community, name, id)
     };
-    dilla_client::features::notify::plain_body_with(
-        body, state, community, &text, &role_name, &visible, &emoji,
-    )
+    reader(body, state, community, &text, &role_name, &visible, &emoji)
 }
 
 #[cfg(test)]
@@ -1378,7 +1376,10 @@ mod tests {
         });
         let body = format!("go to <#{}>!", ch.hex());
         assert_eq!(preview_text(&s, Some(ch), None, &body), "go to #general!");
-        assert_eq!(body_text(&s, Some(ch), None, &body), "go to #general!");
+        assert_eq!(
+            body_text_links(&s, Some(ch), None, &body).0,
+            "go to #general!"
+        );
         // A DM has no community: nothing resolves.
         assert_eq!(preview_text(&s, None, None, &body), "go to #unknown!");
     }

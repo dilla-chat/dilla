@@ -711,28 +711,14 @@ fn settle(cx: &mut TestAppContext, steps: u32) {
 /// A keychain that refuses to delete refuses the removal before any window is closed.
 #[gpui::test]
 fn a_refusing_keychain_closes_no_window(cx: &mut TestAppContext) {
-    struct Stuck(MemoryKeychain);
-    impl Keychain for Stuck {
-        fn get(
-            &self,
-            a: &str,
-        ) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>, dilla_client::seams::KeychainError>
-        {
-            self.0.get(a)
-        }
-        fn set(&self, a: &str, s: &[u8]) -> Result<(), dilla_client::seams::KeychainError> {
-            self.0.set(a, s)
-        }
-        fn delete(&self, _: &str) -> Result<(), dilla_client::seams::KeychainError> {
-            Err(dilla_client::seams::KeychainError::Unavailable)
-        }
-    }
     let root = root();
     cx.update(dilla_desktop::install);
     let released: Released = Rc::default();
+    let kc = Arc::new(MemoryKeychain::new());
+    kc.refuse_deletes(true);
     let (r, rel) = (root.to_path_buf(), released.clone());
     let window = cx.add_window(move |window, cx| {
-        let model = Manager::load(&r, Arc::new(Stuck(MemoryKeychain::new())), false);
+        let model = Manager::load(&r, kc, false);
         let host = Host {
             release: Rc::new(move |id, _| rel.borrow_mut().push(id)),
             held_here: Rc::new(|_, _| true),
@@ -755,6 +741,60 @@ fn a_refusing_keychain_closes_no_window(cx: &mut TestAppContext) {
     assert_eq!(error.as_deref(), Some(copy::ERROR_KEYCHAIN));
     assert_eq!(entries, 1);
     assert!(released.borrow().is_empty(), "the window was left open");
+}
+
+/// A keychain that is gone for good: after its refusal the person can remove the instance and leave the key. Cancel leaves
+/// both, and once the keychain works again the ordinary removal takes the key too.
+#[gpui::test]
+fn an_instance_can_go_without_its_key(cx: &mut TestAppContext) {
+    let root = root();
+    let kc = Arc::new(MemoryKeychain::new());
+    let app = open_manager(cx, &root, kc.clone());
+    for server in ["https://a.example", "https://b.example"] {
+        app.type_address(cx, server);
+        app.connect(cx);
+    }
+    let folders: Vec<_> = Instances::load(&root)
+        .unwrap()
+        .list()
+        .iter()
+        .map(|cfg| {
+            drop(dilla_client::store::open_store(cfg, kc.as_ref()).unwrap());
+            cfg.data_dir.clone()
+        })
+        .collect();
+    let ask = |cx: &mut TestAppContext| {
+        app.window
+            .update(cx, |view, window, cx| {
+                view.ask_remove(0, cx);
+                view.confirm(window, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+    };
+    kc.refuse_deletes(true);
+    ask(cx);
+    app.window
+        .update(cx, |view, window, cx| {
+            assert!(view.confirming());
+            view.cancel_confirmation(window, cx);
+        })
+        .unwrap();
+    assert!(folders[0].exists());
+    ask(cx);
+    app.window
+        .update(cx, |view, window, cx| view.confirm(window, cx))
+        .unwrap();
+    settle(cx, 3);
+    assert_eq!(app.entries(cx), ["b.example"]);
+    assert!(!folders[0].exists());
+    assert_eq!(kc.accounts().len(), 2, "its key stays");
+
+    kc.refuse_deletes(false);
+    ask(cx);
+    settle(cx, 3);
+    assert!(app.entries(cx).is_empty());
+    assert_eq!(kc.accounts().len(), 1);
 }
 
 /// Keyboard: Delete asks, and the confirmation removes the focused instance.
@@ -1133,5 +1173,127 @@ fn connect_closes_the_manager(cx: &mut TestAppContext) {
         "one window: the instance replaced the manager"
     );
     assert!(left[0].downcast::<AppView>().is_some());
+    cx.update(windows::release_all);
+}
+
+/// The data folder is behind a link that leads nowhere: the window says where it was. Try again has the keyboard and
+/// starts the app only once the folder is there; Start fresh keeps the link and starts it at once.
+#[cfg(unix)]
+#[gpui::test]
+fn a_missing_data_folder_has_a_page(cx: &mut TestAppContext) {
+    use dilla_desktop::strings::t;
+    let base = root();
+    let (link, gone) = (base.join("Dilla"), base.join("drive"));
+    std::os::unix::fs::symlink(&gone, &link).unwrap();
+    let app = open_manager(cx, &link, Arc::new(MemoryKeychain::new()));
+    let starts = Rc::new(Cell::new(0));
+    let page = |cx: &mut TestAppContext| {
+        let (root, starts) = (link.clone(), starts.clone());
+        app.window
+            .update(cx, |view, window, cx| {
+                let again = Rc::new(move |_: &mut gpui::App| {
+                    starts.set(starts.get() + 1);
+                    Ok(())
+                });
+                view.look_for_folder(root, again, window, cx);
+                window.activate_a11y_for_test();
+                cx.notify();
+            })
+            .unwrap();
+    };
+    page(cx);
+    let mut vcx = VisualTestContext::from_window(app.window.into(), cx);
+    vcx.run_until_parked();
+    let tree = vcx.update(|window, _| window.a11y_tree_update());
+    let nodes = tree.expect("a tree").nodes;
+    let names: Vec<_> = nodes.iter().filter_map(|(_, n)| n.label()).collect();
+    let folder = gone.display().to_string();
+    for said in [
+        t("startup.dataFolderMissing.title"),
+        &folder,
+        t("startup.dataFolderMissing.help"),
+        t("startup.dataFolderMissing.retry"),
+        t("startup.dataFolderMissing.freshLabel"),
+    ] {
+        assert!(names.contains(&said), "{said:?} of {names:?}");
+    }
+
+    let press = |vcx: &mut VisualTestContext| {
+        vcx.simulate_keystrokes("enter");
+        let keystroke = gpui::Keystroke::parse("enter").unwrap();
+        vcx.simulate_event(gpui::KeyUpEvent { keystroke });
+    };
+    press(&mut vcx);
+    assert_eq!(starts.get(), 0, "the folder is not there yet");
+    std::fs::create_dir(&gone).unwrap();
+    press(&mut vcx);
+    assert_eq!(starts.get(), 1);
+
+    std::fs::remove_dir(&gone).unwrap();
+    vcx.simulate_keystrokes("tab");
+    press(&mut vcx);
+    assert_eq!(starts.get(), 2);
+    let kept = std::fs::read_link(base.join("Dilla (link)")).unwrap();
+    assert_eq!(kept, gone);
+    assert!(link.symlink_metadata().is_err(), "a new folder has room");
+}
+
+/// The data folder was not there when the app started, and is there when a window is asked for: the app starts again, from
+/// "Your instances" and from an instance. If it cannot, the instances of the folder are listed and open.
+#[cfg(unix)]
+#[gpui::test]
+fn a_folder_that_came_back_is_opened(cx: &mut TestAppContext) {
+    use dilla_desktop::{Launch, windows};
+    thread_local!(static STARTS: Cell<(u32, bool)> = const { Cell::new((0, false)) });
+    fn start_again(_: &mut gpui::App) -> std::io::Result<()> {
+        let (starts, works) = STARTS.get();
+        STARTS.set((starts + 1, works));
+        works
+            .then_some(())
+            .ok_or(std::io::ErrorKind::NotFound.into())
+    }
+    let base = root();
+    let (link, drive, away) = (base.join("Dilla"), base.join("drive"), base.join("away"));
+    let cfg = Instances::load(&drive)
+        .unwrap()
+        .add(url::Url::parse("https://one.example/").unwrap())
+        .unwrap();
+    std::fs::rename(&drive, &away).unwrap();
+    std::os::unix::fs::symlink(&drive, &link).unwrap();
+    let mut launch = Launch::live(Some(link), Arc::new(MemoryKeychain::new()));
+    launch.start_again = start_again;
+    cx.update(dilla_desktop::install);
+    cx.executor().allow_parking();
+    std::fs::rename(&away, &drive).unwrap();
+
+    STARTS.set((0, true));
+    let manager = cx.update(|cx| windows::open_manager(cx, &launch, false));
+    assert!(matches!(manager, Err(windows::OpenError::StartsAgain)));
+    cx.update(|cx| windows::open_instance(cx, &launch, cfg.clone(), None, false))
+        .expect("the app starts again");
+    assert_eq!((STARTS.get().0, cx.windows().len()), (2, 0));
+
+    STARTS.set((0, false));
+    let manager = cx
+        .update(|cx| windows::open_manager(cx, &launch, false))
+        .expect("the manager opens");
+    let listed = manager.read_with(cx, |view, _| view.entries()).unwrap();
+    assert_eq!(listed.len(), 1);
+    let app = cx.update(|cx| {
+        windows::open_instance(cx, &launch, cfg, None, false).expect("the instance opens");
+        cx.windows()
+            .last()
+            .unwrap()
+            .downcast::<dilla_desktop::AppView>()
+    });
+    let app = app.expect("the instance's window").root(cx).unwrap();
+    let real = drive.canonicalize().unwrap();
+    app.read_with(cx, |a, _| assert_eq!(a.data_root(), Some(&*real)));
+    assert_eq!(STARTS.get().0, 2);
+
+    STARTS.set((0, true));
+    let manager = cx.update(|cx| windows::open_manager(cx, &launch, false));
+    assert!(manager.is_ok(), "the instance that runs is not ended");
+    assert_eq!(STARTS.get().0, 0);
     cx.update(windows::release_all);
 }

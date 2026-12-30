@@ -31,6 +31,22 @@ impl TrayPhase {
     }
 }
 
+/// Whether a file is sent without what it said about its making (the place, the device, the time, the texts) around the
+/// picture or the sound: what is coded in there is not looked into.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cleaning {
+    /// It said some of it, which is out of what is sent.
+    Cleaned,
+    /// It was looked through and said nothing of it.
+    Nothing,
+    /// Some of it may be in what is sent: a kind that is not looked through (a document, say), a damaged file, or one with
+    /// a part that could not be looked into.
+    NotCleaned {
+        /// It is a picture or a video by its own bytes, whatever its name says.
+        picture: bool,
+    },
+}
+
 /// core-port.ts `TrayItem`: one file waiting to be sent. Its Debug gives the file name's length only (R21: the name is
 /// sent end-to-end encrypted with the file).
 #[derive(Clone, PartialEq, Eq)]
@@ -44,6 +60,8 @@ pub struct TrayItem {
     pub phase: TrayPhase,
     /// The failure's code (`E_ATTACHMENT_TOO_LARGE`, a route's code), else empty.
     pub reason: String,
+    /// `None` until the file is read.
+    pub cleaning: Option<Cleaning>,
 }
 
 impl std::fmt::Debug for TrayItem {
@@ -56,7 +74,21 @@ impl std::fmt::Debug for TrayItem {
             .field("image", &self.image)
             .field("phase", &self.phase)
             .field("reason", &self.reason)
+            .field("cleaning", &self.cleaning)
             .finish()
+    }
+}
+
+impl TrayItem {
+    /// Whether what the file says of its making may still be in it, and it is one a person expects none of in what they
+    /// send: a picture or a video, by its bytes, its name or its type. A failed file is not sent.
+    pub fn may_say_where(&self) -> bool {
+        let Some(Cleaning::NotCleaned { picture }) = self.cleaning else {
+            return false;
+        };
+        self.phase != TrayPhase::Failed
+            && (picture
+                || crate::features::attachments::is_picture_or_video(&self.name, &self.mime))
     }
 }
 

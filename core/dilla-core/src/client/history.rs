@@ -23,6 +23,7 @@ use super::error::{
 use super::groups::{STATE_ACTIVE, checked, group_row, hex};
 use super::identity::malformed;
 use super::messages::{STATUS_OK, StoredMessage, insert_message, refold_insert};
+use super::trust::SharedSender;
 use super::unlinked::{drop_among, shown_target};
 use super::{ClientCore, ClientError, schema};
 use crate::attachment::{TAG_LEN, blob_id, open_blob, seal_blob};
@@ -727,7 +728,8 @@ impl ClientCore {
     /// holds); a fingerprint row at its `(group_id, seq)` whose `C` equals the one recomputed from
     /// its envelope and `k_f`, and whose uploader user, uploader device, epoch and `recv_ts`
     /// equal the entry's (decision 11, ruling R78); and its sender device listed in the sender
-    /// user's signed device-list history (`trust::shared_sender_listed`, fail closed). A verified
+    /// user's signed device-list history (`trust::shared_sender`, fail closed; with no list that
+    /// vouches for the user yet, kept unseen until `device_list_ingest` stores one). A verified
     /// entry is stored as shared history: provenance 2, `shared_by` the authenticated sharer
     /// (ruling R79; the bundle's own `shared_by` is ignored), the fingerprint's `T` as its
     /// franking tag, never unread and never a mention, and folded. The sender rule (protocol/04
@@ -946,6 +948,9 @@ pub(super) fn joined_at(
 
 /// The reason a gap row carries in the timeline (`gap_views`).
 pub(super) const GAP_REASON: &str = "E_HISTORY_GAP";
+/// The reason of the row that stands for shared messages which wait for the signed device list of a sender who can still
+/// be asked for it ([`gap_views`]).
+const UNCHECKED_REASON: &str = "E_HISTORY_UNCHECKED";
 /// The most fingerprint rows one import reads.
 const MAX_PRINTS: usize = 100_000;
 
@@ -1213,8 +1218,8 @@ struct Import<'a> {
     hi: u64,
 }
 
-/// `app_meta`: the bundle of this request from this sharer was imported, and nothing of it stayed but edits that had no
-/// message, so no row tells it.
+/// `app_meta`: the bundle of this request from this sharer was imported, and no row tells it: nothing of it stayed but
+/// edits that had no message, or what stayed waits unseen (`app_awaiting_kind`) and needs no bundle any more.
 fn emptied(request: &[u8; 16], sharer: &[u8; 16]) -> String {
     format!("history_emptied:{}{}", hex(request), hex(sharer))
 }
@@ -1230,6 +1235,10 @@ enum Fate {
     /// Verified, but a body only a Bot may send from an account this device holds no
     /// attestation for: kept unseen in `app_awaiting_kind` (counted as neither, its seq a gap).
     Awaiting,
+    /// Every check passed that can be made without the signed list of its sender, which is missing: kept unseen in
+    /// `app_awaiting_kind` too. Counted as neither, and no stored gap: what is said of it is decided when the timeline is
+    /// read ([`gap_views`]).
+    Unlisted,
 }
 
 /// Judges and stores the entries in the caller's write unit, removes the edits that came without their message, then
@@ -1241,6 +1250,8 @@ fn import_entries(
     raw: &[&[u8]],
 ) -> Result<Vec<u8>, StorageError> {
     let (mut imported, mut dropped) = (0u64, 0u64);
+    let mut waits = false;
+    let mut of_no_kind = BTreeSet::new();
     let mut edits = Vec::new();
     // Each group's own entry range: gaps are never judged against another group's range.
     let mut ranges: std::collections::BTreeMap<[u8; 16], (u64, u64)> =
@@ -1268,7 +1279,15 @@ fn import_entries(
                     edits.push((entry.group_id, entry.seq));
                 }
             }
-            Fate::Held | Fate::Awaiting => {}
+            Fate::Held => {}
+            Fate::Awaiting => {
+                waits = true;
+                of_no_kind.insert((entry.group_id, entry.seq));
+            }
+            Fate::Unlisted => {
+                waits = true;
+                close_gap(c, &entry.group_id, entry.seq)?;
+            }
             Fate::Dropped => dropped += 1,
         }
     }
@@ -1276,7 +1295,7 @@ fn import_entries(
     let unlinked = drop_among(c, &edits)?;
     imported -= unlinked;
     dropped += unlinked;
-    if unlinked > 0 && imported == 0 {
+    if (unlinked > 0 || waits) && imported == 0 {
         schema::meta_put(c, &emptied(imp.request, imp.sharer), &[1])?;
     }
     if imported > 0 {
@@ -1291,7 +1310,7 @@ fn import_entries(
         let Some(prints) = imp.prints.get(group) else {
             continue;
         };
-        for (l, h) in merge_gaps(c, group, prints, *lo, *hi)? {
+        for (l, h) in merge_gaps(c, group, prints, &of_no_kind, *lo, *hi)? {
             gaps.push((*group, l, h));
         }
     }
@@ -1365,13 +1384,16 @@ fn import_entry(
     {
         return Ok(Fate::Dropped);
     }
-    let listed = if user == imp.own_user {
-        super::trust::list_refusal(own_list, &entry.sender_device).is_none()
-    } else {
-        super::trust::shared_sender_listed(c, user, &entry.sender_device)?
-    };
-    if !listed {
-        return Ok(Fate::Dropped);
+    match entry_sender(c, imp.own_user, own_list, user, &entry.sender_device)? {
+        SharedSender::Listed => {}
+        SharedSender::Refused => return Ok(Fate::Dropped),
+        SharedSender::Unknown => {
+            let fate = await_shared(c, imp, entry, &env, envelope, user, &print.t)?;
+            return Ok(match fate {
+                Fate::Awaiting => Fate::Unlisted,
+                held => held,
+            });
+        }
     }
     super::sync::settle_copy(c, imp.own_user, imp.own_device, entry)?;
     // protocol/04 § Envelope limits: an entry carries no credential, so a type-0 body over 4 000
@@ -1381,35 +1403,63 @@ fn import_entry(
     match super::account_kind::stored_body_verdict(c, env.kind, env.body.len(), user)? {
         StoredBody::Allowed => store_shared(c, entry, &env, envelope, user, &print.t, imp.sharer),
         StoredBody::Refused => Ok(Fate::Dropped),
-        StoredBody::Unknown => {
-            if seq_held(c, &entry.group_id, entry.seq, env.kind)? {
-                return Ok(Fate::Held);
-            }
-            let encoded = encode_entry(&EntryFields {
-                group_id: &entry.group_id,
-                channel_id: &entry.channel_id,
-                epoch: entry.epoch,
-                seq: entry.seq,
-                sender_user: Some(user),
-                sender_device: &entry.sender_device,
-                recv_ts: entry.recv_ts,
-                envelope: Some(envelope),
-                provenance: u64::from(entry.provenance),
-                shared_by: entry.shared_by.as_ref(),
-            });
-            super::account_kind::await_kind(
-                c,
-                AWAITING_SHARED,
-                &entry.group_id,
-                entry.seq,
-                user,
-                &encoded,
-                Some(imp.sharer),
-                Some(&print.t),
-            )?;
-            Ok(Fate::Awaiting)
-        }
+        StoredBody::Unknown => await_shared(c, imp, entry, &env, envelope, user, &print.t),
     }
+}
+
+/// What the signed list of `user` says of `device`; the own list for this device's own user.
+fn entry_sender(
+    c: &rusqlite::Connection,
+    own_user: &[u8; 16],
+    own_list: &DeviceList,
+    user: &[u8; 16],
+    device: &[u8; 16],
+) -> Result<SharedSender, StorageError> {
+    if user != own_user {
+        return super::trust::shared_sender(c, user, device);
+    }
+    Ok(match super::trust::list_refusal(own_list, device) {
+        None => SharedSender::Listed,
+        Some(_) => SharedSender::Refused,
+    })
+}
+
+/// Keeps an entry whose sender is not judged yet, unseen (`Fate::Awaiting`), unless its seq is held.
+fn await_shared(
+    c: &rusqlite::Connection,
+    imp: &Import<'_>,
+    entry: &Entry<'_>,
+    env: &Envelope,
+    envelope: &[u8],
+    user: &[u8; 16],
+    tag: &[u8; 32],
+) -> Result<Fate, StorageError> {
+    if seq_held(c, &entry.group_id, entry.seq, env.kind)? {
+        return Ok(Fate::Held);
+    }
+    let encoded = encode_entry(&EntryFields {
+        group_id: &entry.group_id,
+        channel_id: &entry.channel_id,
+        epoch: entry.epoch,
+        seq: entry.seq,
+        sender_user: Some(user),
+        sender_device: &entry.sender_device,
+        recv_ts: entry.recv_ts,
+        envelope: Some(envelope),
+        provenance: u64::from(entry.provenance),
+        shared_by: entry.shared_by.as_ref(),
+    });
+    super::account_kind::await_kind(
+        c,
+        AWAITING_SHARED,
+        &entry.group_id,
+        entry.seq,
+        user,
+        &encoded,
+        Some(imp.sharer),
+        Some(tag),
+    )?;
+    Ok(Fate::Awaiting)
 }
 
 /// Whether `seq` of `group` is held for an entry of `kind`: a row of any rank, or a removal (ruling R54) that keeps it out.
@@ -1494,19 +1544,37 @@ fn store_shared(
     Ok(Fate::Imported(env.kind))
 }
 
-/// Settles the shared entries that waited for their sender's kind (`Fate::Awaiting`), in the
-/// caller's write unit, now that `account_kind_ingest` stored it. Every check passed at the
-/// import; those that can change while it waits run again (the group still held as its text
-/// group, the sender's device still listed), then the sender rule and the rank rule. A stored
-/// entry leaves its gap; any other is dropped, and the shared edits of its message with it.
+/// Settles the shared entries of `user` that waited for a signed list, if one vouches for
+/// them now (a key change may still wait for the person's word).
+pub(super) fn release_listed(u: &UnitScope<'_>, user: &[u8; 16]) -> Result<bool, ClientError> {
+    let rows = u.with_conn(|c| {
+        if !super::account_kind::shared_waits(c, user)?
+            || super::trust::trusted_list(c, user)?.is_err()
+        {
+            return Ok(Vec::new());
+        }
+        super::account_kind::take_awaiting(c, user, AWAITING_SHARED..=AWAITING_SHARED)
+    })?;
+    let settled = !rows.is_empty() && release_shared(u, &rows)?;
+    if settled {
+        u.with_conn(super::trust::bump_generation)?;
+    }
+    Ok(settled)
+}
+
+/// Settles the shared entries that waited for a fact about their sender (`Fate::Awaiting`), in the
+/// caller's write unit, now that their kind or their signed list is stored. Every other check passed
+/// at the import; those that can change while it waits run again (the group still held as its text
+/// group, the sender's device listed), then the sender rule and the rank rule. A stored entry leaves
+/// its gap; one that lacks another fact waits on; any other is dropped and is a gap from now on, and
+/// the shared edits of its message go with it. Answers whether any was settled.
 pub(super) fn release_shared(
     u: &UnitScope<'_>,
     rows: &[super::account_kind::AwaitingRow],
-) -> Result<(), ClientError> {
+) -> Result<bool, ClientError> {
     let rec = ready_record(u)?;
     let own_list = DeviceList::decode(&rec.device_list).map_err(|_| malformed(schema::IDENTITY))?;
-    u.with_conn(|c| release_shared_rows(c, &rec.user_id, &own_list, rows))?;
-    Ok(())
+    Ok(u.with_conn(|c| release_shared_rows(c, &rec.user_id, &own_list, rows))?)
 }
 
 fn release_shared_rows(
@@ -1514,10 +1582,13 @@ fn release_shared_rows(
     own_user: &[u8; 16],
     own_list: &DeviceList,
     rows: &[super::account_kind::AwaitingRow],
-) -> Result<(), StorageError> {
+) -> Result<bool, StorageError> {
     let mut imported = false;
     let mut named = BTreeSet::new();
-    for (_, bytes, sharer, tag) in rows {
+    let mut edits = Vec::new();
+    let mut ended = Vec::new();
+    let mut settled = rows.len();
+    for (origin, bytes, sharer, tag) in rows {
         let mut d = Decoder::new(bytes);
         let Ok(entry) = decode_entry(&mut d) else {
             continue;
@@ -1525,8 +1596,10 @@ fn release_shared_rows(
         let Some(Ok(env)) = entry.envelope.map(Envelope::decode) else {
             continue;
         };
-        // Whatever becomes of it, it waits no longer.
-        named.insert((entry.group_id, *env.msg_id.as_bytes()));
+        let message = (entry.group_id, *env.msg_id.as_bytes());
+        // Unless it waits on (below), it waits no longer, whatever becomes of it.
+        named.insert(message);
+        ended.push((entry.group_id, entry.seq, env.kind));
         if d.finish().is_err() {
             continue;
         }
@@ -1543,36 +1616,64 @@ fn release_shared_rows(
         // still held as the entry's text group, and the sender's device still listed (a signed
         // list may have revoked it meanwhile). The fingerprint binding cannot change. A gone group
         // (state 4: removed, its history kept) counts as held on purpose, as at the import.
-        let listed = if user == own_user {
-            super::trust::list_refusal(own_list, &entry.sender_device).is_none()
-        } else {
-            super::trust::shared_sender_listed(c, user, &entry.sender_device)?
-        };
-        if !listed || !held_text_group(c, &entry.group_id, &entry.channel_id)? {
+        let sender = entry_sender(c, own_user, own_list, user, &entry.sender_device)?;
+        if sender == SharedSender::Refused
+            || !held_text_group(c, &entry.group_id, &entry.channel_id)?
+        {
             continue;
         }
         let fate =
             match super::account_kind::stored_body_verdict(c, env.kind, env.body.len(), user)? {
+                StoredBody::Refused => Fate::Dropped,
+                StoredBody::Unknown => Fate::Awaiting,
+                StoredBody::Allowed if sender == SharedSender::Unknown => Fate::Unlisted,
                 StoredBody::Allowed => {
                     store_shared(c, &entry, &env, envelope, user, &tag, &sharer)?
                 }
-                StoredBody::Refused | StoredBody::Unknown => Fate::Dropped,
             };
-        // Stored now, or held meanwhile (a live copy or a removal arrived): no longer a gap.
         match fate {
-            Fate::Imported(_) => {
+            Fate::Imported(kind) => {
                 imported = true;
-                close_gap(c, &entry.group_id, entry.seq)?;
+                if kind == EnvelopeType::Edit {
+                    edits.push((entry.group_id, entry.seq));
+                }
             }
-            Fate::Held => close_gap(c, &entry.group_id, entry.seq)?,
-            Fate::Dropped | Fate::Awaiting => {}
+            Fate::Held | Fate::Dropped => {}
+            Fate::Awaiting | Fate::Unlisted => {
+                super::account_kind::await_kind(
+                    c,
+                    *origin,
+                    &entry.group_id,
+                    entry.seq,
+                    user,
+                    bytes,
+                    Some(&sharer),
+                    Some(&tag),
+                )?;
+                named.remove(&message);
+                ended.pop();
+                if sender == SharedSender::Listed {
+                    open_gap(c, &entry.group_id, entry.seq)?;
+                }
+                settled -= 1;
+            }
         }
     }
     super::unlinked::drop_shared_edits(c, &named)?;
+    // As at the import: an edit whose message was dropped then does not stay.
+    drop_among(c, &edits)?;
+    // Stored now, or held meanwhile (a live copy or a removal arrived): no gap. Else it is one, if the group is still here.
+    for (group, seq, kind) in &ended {
+        if seq_held(c, group, *seq, *kind)? {
+            close_gap(c, group, *seq)?;
+        } else if group_row(c, group)?.is_some() {
+            open_gap(c, group, *seq)?;
+        }
+    }
     if imported {
         schema::meta_put(c, RESTORED, &[1])?;
     }
-    Ok(())
+    Ok(settled > 0)
 }
 
 /// Takes `seq` out of `group`'s stored gaps, splitting the gap that holds it.
@@ -1604,19 +1705,52 @@ fn close_gap(c: &rusqlite::Connection, group: &[u8; 16], seq: u64) -> Result<(),
     Ok(())
 }
 
+/// Puts `seq` into `group`'s stored gaps, joined with the gaps it touches.
+fn open_gap(c: &rusqlite::Connection, group: &[u8; 16], seq: u64) -> Result<(), StorageError> {
+    let g = group.as_slice();
+    let s = i64::try_from(seq).map_err(|_| StorageError::Codec("seq out of range".into()))?;
+    let near: Vec<(i64, i64)> = {
+        let mut q = c.prepare(
+            "SELECT lo, hi FROM app_history_gaps WHERE group_id = ?1 AND lo <= ?2 + 1 AND hi >= ?2 - 1",
+        )?;
+        q.query_map(params![g, s], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?
+    };
+    let (mut lo, mut hi) = (s, s);
+    for (l, h) in near {
+        c.execute(
+            "DELETE FROM app_history_gaps WHERE group_id = ?1 AND lo = ?2 AND hi = ?3",
+            params![g, l, h],
+        )?;
+        (lo, hi) = (lo.min(l), hi.max(h));
+    }
+    c.execute(
+        "INSERT INTO app_history_gaps (group_id, lo, hi) VALUES (?1, ?2, ?3)",
+        params![g, lo, hi],
+    )?;
+    Ok(())
+}
+
 /// `group`'s gaps after an import whose entries of `group` span `[lo, hi]`: each run of its
-/// fingerprint rows in that span with nothing held at their seq (no row of any rank, no removal),
+/// fingerprint rows in that span with nothing held at their seq (no row of any rank, no removal, nothing that waits for its
+/// sender's list, whichever bundle brought it; `of_no_kind` are those of this import that wait for a kind),
 /// merged with the gaps stored before less the seqs held now, overlapping or touching ranges
 /// joined. Stores them in `app_history_gaps` and answers them, by seq.
 fn merge_gaps(
     c: &rusqlite::Connection,
     group: &[u8; 16],
     prints: &std::collections::BTreeMap<u64, Print>,
+    of_no_kind: &BTreeSet<([u8; 16], u64)>,
     lo: u64,
     hi: u64,
 ) -> Result<Vec<(u64, u64)>, StorageError> {
     let g = group.as_slice();
     let mut runs: Vec<(u64, u64)> = Vec::new();
+    let mut unlisted: BTreeSet<u64> = waiting_seqs(c, group, 0, 0)?
+        .into_iter()
+        .map(|(seq, _)| seq)
+        .collect();
+    unlisted.retain(|seq| !of_no_kind.contains(&(*group, *seq)));
     let mut open: Option<(u64, u64)> = None;
     for seq in prints.range(lo..=hi).map(|(s, _)| *s) {
         let held = c
@@ -1627,7 +1761,8 @@ fn merge_gaps(
             )
             .optional()?
             .is_some()
-            || super::removals::is_tombstoned(c, group, seq)?;
+            || super::removals::is_tombstoned(c, group, seq)?
+            || unlisted.contains(&seq);
         if held {
             runs.extend(open.take());
         } else {
@@ -1677,39 +1812,147 @@ fn merge_gaps(
     Ok(merged)
 }
 
-/// The gap rows of `group` for one timeline page, newest first: each stored gap whose `hi` is
-/// above `floor` and below `before` (0 = no bound) and at whose `hi` no row is held, as one row of
-/// the 22-element shape at `seq = hi` (`ClientCore::timeline`). Its `recv_ts` is the next held
-/// row's after it, else the last one's before it, else 0, so it sorts with its neighbours.
+/// The senders of the shared entries that wait unseen in `group`.
+pub(super) fn waiting_senders(
+    c: &rusqlite::Connection,
+    group: &[u8; 16],
+) -> Result<BTreeSet<[u8; 16]>, StorageError> {
+    let mut q = c.prepare_cached(
+        "SELECT DISTINCT user_id FROM app_awaiting_kind WHERE origin = ?1 AND group_id = ?2",
+    )?;
+    Ok(
+        q.query_map(params![AWAITING_SHARED, group.as_slice()], |r| r.get(0))?
+            .collect::<Result<_, _>>()?,
+    )
+}
+
+/// The shared entries that wait unseen in `group` above `floor` and below `before` (0 = no bound) and in no stored gap, by
+/// seq: they wait for their sender's signed list, or for the release that it allows. One that waits for its sender's kind
+/// alone is in a gap.
+fn waiting_seqs(
+    c: &rusqlite::Connection,
+    group: &[u8; 16],
+    floor: i64,
+    before: i64,
+) -> Result<Vec<(u64, [u8; 16])>, StorageError> {
+    let mut q = c.prepare_cached(
+        "SELECT a.seq, a.user_id FROM app_awaiting_kind a WHERE a.origin = ?1 AND a.group_id = ?2 \
+         AND a.seq > ?3 AND (?4 = 0 OR a.seq < ?4) AND NOT EXISTS (SELECT 1 FROM app_history_gaps g \
+         WHERE g.group_id = a.group_id AND a.seq BETWEEN g.lo AND g.hi) ORDER BY a.seq",
+    )?;
+    let which = params![AWAITING_SHARED, group.as_slice(), floor, before];
+    Ok(
+        q.query_map(which, |r| Ok((r.get::<_, i64>(0)? as u64, r.get(1)?)))?
+            .collect::<Result<_, _>>()?,
+    )
+}
+
+/// One line of the timeline that stands for messages which do not show.
+struct Untold {
+    lo: u64,
+    hi: u64,
+    /// They wait for the list of somebody who can be asked for it; else they were not shared, or nobody can be asked.
+    unchecked: bool,
+    /// They are entries that wait, not a stored gap.
+    waiting: bool,
+}
+
+/// The rows of one timeline page that tell of messages which do not show, by seq: each stored gap whose `hi` is above
+/// `floor` and below `before` (0 = no bound), and each run of shared entries that wait outside of a gap ([`waiting_seqs`]). Of
+/// those the senders in `here` have a leaf in an active group, so their list is asked for, unless it came with a changed
+/// key that the person has to confirm ([`UNCHECKED_REASON`]). The others have none, and a list is only taken for a leaf:
+/// their entries are told of as a gap ([`GAP_REASON`]) while they have none, and stay kept. What waits joins a neighbour of the same kind if no held row is
+/// between them. Each is one row of the 22-element shape at `seq = hi` (`ClientCore::timeline`), if no row is held there.
+/// Its `recv_ts` is the next held row's after it, else the last one's before it, else 0, so it sorts with its neighbours.
 pub(super) fn gap_views(
     c: &rusqlite::Connection,
     group: &[u8; 16],
     floor: u64,
     before: i64,
+    here: &BTreeSet<[u8; 16]>,
 ) -> Result<Vec<super::wire::TimelineView>, StorageError> {
-    let mut q = c.prepare(
-        "SELECT g.hi, COALESCE( \
-         (SELECT m.recv_ts FROM app_messages m WHERE m.group_id = g.group_id AND m.seq > g.hi \
-          ORDER BY m.seq LIMIT 1), \
-         (SELECT m.recv_ts FROM app_messages m WHERE m.group_id = g.group_id AND m.seq < g.lo \
-          ORDER BY m.seq DESC LIMIT 1), 0) \
-         FROM app_history_gaps g WHERE g.group_id = ?1 AND g.hi > ?2 AND (?3 = 0 OR g.hi < ?3) \
-         AND NOT EXISTS (SELECT 1 FROM app_messages m WHERE m.group_id = g.group_id \
-         AND m.seq = g.hi) ORDER BY g.hi DESC",
-    )?;
+    let g = group.as_slice();
     let floor = i64::try_from(floor).unwrap_or(i64::MAX);
-    let rows = q.query_map(params![group.as_slice(), floor, before], |r| {
-        Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
-    })?;
+    let mut lines: Vec<Untold> = {
+        let mut q = c.prepare_cached(
+            "SELECT lo, hi FROM app_history_gaps WHERE group_id = ?1 AND hi > ?2 AND (?3 = 0 OR hi < ?3)",
+        )?;
+        q.query_map(params![g, floor, before], |r| {
+            Ok(Untold {
+                lo: r.get::<_, i64>(0)? as u64,
+                hi: r.get::<_, i64>(1)? as u64,
+                unchecked: false,
+                waiting: false,
+            })
+        })?
+        .collect::<Result<_, _>>()?
+    };
+    let waiting = waiting_seqs(c, group, floor, before)?;
+    if !waiting.is_empty() {
+        let held: Vec<u64> = {
+            let mut q = c.prepare_cached(
+                "SELECT seq FROM app_messages WHERE group_id = ?1 AND seq > ?2 \
+                 AND (?3 = 0 OR seq < ?3) ORDER BY seq",
+            )?;
+            q.query_map(params![g, floor, before], |r| r.get::<_, i64>(0))?
+                .map(|seq| seq.map(|seq| seq as u64))
+                .collect::<Result<_, _>>()?
+        };
+        // A live copy may have come meanwhile: it is what shows.
+        let unseen = waiting
+            .iter()
+            .filter(|(seq, _)| held.binary_search(seq).is_err());
+        lines.extend(unseen.map(|(seq, user)| Untold {
+            lo: *seq,
+            hi: *seq,
+            unchecked: here.contains(user),
+            waiting: true,
+        }));
+        lines.sort_by_key(|line| line.hi);
+        let mut held = held.into_iter().peekable();
+        let mut joined: Vec<Untold> = Vec::new();
+        for line in lines {
+            let from = joined.last().map_or(0, |last| last.hi);
+            while held.next_if(|seq| *seq <= from).is_some() {}
+            let apart = held.peek().is_some_and(|seq| *seq < line.lo);
+            match joined.last_mut() {
+                Some(last)
+                    if !apart
+                        && last.unchecked == line.unchecked
+                        && (last.waiting || line.waiting) =>
+                {
+                    last.hi = line.hi;
+                    last.waiting |= line.waiting;
+                }
+                _ => joined.push(line),
+            }
+        }
+        lines = joined;
+    }
     let mut out = Vec::new();
-    for row in rows {
-        let (hi, recv_ts) = row?;
+    for line in lines {
+        let (lo, hi) = (line.lo as i64, line.hi as i64);
+        let (held, recv_ts): (bool, i64) = c
+            .prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM app_messages WHERE group_id = ?1 AND seq = ?3), COALESCE( \
+                 (SELECT recv_ts FROM app_messages WHERE group_id = ?1 AND seq > ?3 ORDER BY seq LIMIT 1), \
+                 (SELECT recv_ts FROM app_messages WHERE group_id = ?1 AND seq < ?2 ORDER BY seq DESC LIMIT 1), 0)",
+            )?
+            .query_row(params![g, lo, hi], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        if held {
+            continue;
+        }
+        let reason = if line.unchecked {
+            UNCHECKED_REASON
+        } else {
+            GAP_REASON
+        };
         out.push(super::wire::TimelineView {
-            seq: hi as u64,
+            seq: line.hi,
             epoch: 0,
             recv_ts: u64::try_from(recv_ts).unwrap_or(0),
             status: 1,
-            reason: GAP_REASON.to_owned(),
+            reason: reason.to_owned(),
             sender_user: None,
             sender_device: vec![0; 16],
             sender_kind: None,

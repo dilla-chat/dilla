@@ -406,6 +406,7 @@ fn row(
     voice: (usize, bool),
     after_text_row: bool,
     badges: &[&'static str],
+    privacy_unread: bool,
     handlers: &ListHandlers,
     window: &mut Window,
     cx: &mut App,
@@ -416,7 +417,9 @@ fn row(
     let in_voice = voice.1;
     let badges: Vec<&'static str> = badges.iter().map(|k| t(k)).collect();
     // ChannelList.tsx: the row is named with its notes ("city-wok, Bot").
+    let unknown = privacy_unread.then(|| t("chperm.privacyUnknown"));
     let named = std::iter::once(c.name.as_str())
+        .chain(unknown)
         .chain(badges.iter().copied())
         .collect::<Vec<_>>()
         .join(", ");
@@ -438,7 +441,10 @@ fn row(
             }
         });
     // A lock after the name for a channel `@everyone` may not view (named "private" for a screen reader; not in the header).
-    let row = if c.private {
+    // One whose privacy is not known has a mark of its own: it looks neither private nor public.
+    let row = if privacy_unread {
+        row.privacy_unknown(true)
+    } else if c.private {
         row.private_named(t("chperm.privateTag"))
     } else {
         row
@@ -911,6 +917,7 @@ pub fn render(
                 ),
                 after_text(i),
                 &row_badge_keys(state, ch),
+                state.private_unread.contains(&ch.id),
                 handlers,
                 window,
                 cx,

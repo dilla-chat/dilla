@@ -27,6 +27,7 @@ use openmls::prelude::{BasicCredential, GroupId, KeyPackage, Member};
 use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
+use std::ops::ControlFlow;
 
 #[derive(Clone)]
 pub(crate) struct LeafEvidence {
@@ -522,6 +523,53 @@ enum Approval {
     Synced,
 }
 
+/// The decodable leaves of every active group by place, without their tree hash ([`ClientCore::current_user_leaves`]).
+#[derive(Default)]
+pub(super) struct Leaves {
+    by_place: std::collections::BTreeMap<([u8; 16], u32), LeafEvidence>,
+    /// The groups that did not load: who is in them is not known.
+    unloadable: Vec<[u8; 16]>,
+}
+
+/// By active group: the epoch, and the people with a leaf in it.
+pub(super) type People =
+    std::collections::BTreeMap<[u8; 16], (i64, std::collections::BTreeSet<[u8; 16]>)>;
+
+/// One leaf of [`ClientCore::pending_leaves`]: group, leaf, user, cached version, reason.
+type PendingRow = ([u8; 16], u32, [u8; 16], u64, &'static str);
+
+fn encode_pending(rows: &[PendingRow]) -> Vec<u8> {
+    let mut e = Encoder::new();
+    e.array(rows.len());
+    for (group, leaf, user, version, reason) in rows {
+        e.array(5)
+            .bytes(group)
+            .uint(u64::from(*leaf))
+            .bytes(user)
+            .uint(*version)
+            .text(reason);
+    }
+    e.into_vec()
+}
+
+/// The most leaves kept between two turns of a trust pass, some megabytes. With more, every person's turn goes through the
+/// groups.
+const KEPT_LEAVES: usize = 16_384;
+
+/// A group whose MLS state does not load, and why.
+type Unloadable = ([u8; 16], &'static str);
+
+/// A page of [`ClientCore::pending_leaves_page`].
+pub struct LeavesPage {
+    /// The leaves, as [`ClientCore::pending_leaves`] encodes them.
+    pub leaves: Vec<u8>,
+    /// Why a group on this page's way does not load, if one does not: its leaves are not listed.
+    pub skipped: Option<&'static str>,
+}
+
+/// One step of [`ClientCore::walk_groups`]: it may end the walk.
+type GroupStep<'a> = dyn FnMut(&[u8; 16], &DillaGroup) -> Result<ControlFlow<()>, ClientError> + 'a;
+
 /// A visitor of each active group (one non-generic body for the three walkers: wasm size).
 type GroupVisitor<'a> = dyn FnMut(&[u8; 16], &DillaGroup) -> Result<(), ClientError> + 'a;
 
@@ -704,18 +752,32 @@ pub(super) fn restored_sender_verdict(
     Ok(list_refusal(&list, device))
 }
 
+/// What the signed list of a shared entry's sender says of the device it came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SharedSender {
+    /// The newest list names the device and has not revoked it.
+    Listed,
+    /// The list does not name the device or revoked it, or the cached list does not verify.
+    Refused,
+    /// No list vouches for the user yet: none was read, or a key change is not confirmed.
+    Unknown,
+}
+
 /// Part C wave 4 (protocol/04 § Franking, the joiner's check): whether a shared history entry's
 /// sender device is in its user's signed device-list history, the newest list this device cached
 /// under the user's pinned key (`trusted_list`), which keeps every device it ever listed. Unlike a
-/// restored row (`restored_sender_verdict`), a shared entry fails closed: no such list (none
-/// cached, a key change pending, a list that does not verify), a device it does not name, or a
-/// device it revoked, and the entry is dropped.
-pub(super) fn shared_sender_listed(
+/// restored row (`restored_sender_verdict`), a shared entry fails closed: only `Listed` is shown.
+/// `Unknown` is no verdict: the entry waits unseen for the list (`history::release_shared`).
+pub(super) fn shared_sender(
     c: &rusqlite::Connection,
     user: &[u8; 16],
     device: &[u8; 16],
-) -> Result<bool, StorageError> {
-    Ok(trusted_list(c, user)?.is_ok_and(|list| list_refusal(&list, device).is_none()))
+) -> Result<SharedSender, StorageError> {
+    Ok(match trusted_list(c, user)? {
+        Ok(list) if list_refusal(&list, device).is_none() => SharedSender::Listed,
+        Err(E_DEVICE_LIST_STALE | E_UMK_CHANGED) => SharedSender::Unknown,
+        Ok(_) | Err(_) => SharedSender::Refused,
+    })
 }
 
 /// Retracts the restored and shared rows of `(user, device)` in `group_id`, as a failed leaf's
@@ -1002,6 +1064,56 @@ CREATE TABLE IF NOT EXISTS app_leaf_checked (
 ) WITHOUT ROWID;
 ";
 
+/// The groups where a list, a pin or a key came in that not every leaf was judged by: the group did not load then
+/// ([`mark_unjudged`]), or the list was pushed ([`mark_groups_of`]). Some leaf in them may be one that it refuses,
+/// and no verdict says so. What could not be read is unknown, never empty: until [`audit_tree`] has gone through the whole tree,
+/// the send gate judges its leaves itself ([`member_blocks`]).
+const UNJUDGED_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS app_unjudged_groups (
+  group_id BLOB PRIMARY KEY CHECK(length(group_id)=16)
+) WITHOUT ROWID;
+";
+
+pub(super) fn ensure_unjudged(c: &rusqlite::Connection) -> Result<(), StorageError> {
+    c.execute_batch(UNJUDGED_SCHEMA).map_err(Into::into)
+}
+
+pub(super) fn mark_unjudged(
+    c: &rusqlite::Connection,
+    groups: &[[u8; 16]],
+) -> Result<(), StorageError> {
+    let mut mark =
+        c.prepare_cached("INSERT OR IGNORE INTO app_unjudged_groups(group_id) VALUES(?1)")?;
+    for group in groups {
+        mark.execute([group.as_slice()])?;
+    }
+    Ok(())
+}
+
+/// Marks every group that has or may have a leaf of `user` (`groups`, [`ClientCore::groups_with`]) or where one was
+/// judged: their list or pin is another one now, and what was judged by the one before stands until somebody judges
+/// again. That no verdict is stored says nothing: the leaf may have waited for its first list.
+fn mark_groups_of(
+    c: &rusqlite::Connection,
+    user: &[u8; 16],
+    groups: &[[u8; 16]],
+) -> Result<(), StorageError> {
+    mark_unjudged(c, groups)?;
+    c.prepare_cached(
+        "INSERT OR IGNORE INTO app_unjudged_groups(group_id) \
+         SELECT DISTINCT group_id FROM app_leaf_checked WHERE user_id=?1",
+    )?
+    .execute([user.as_slice()])?;
+    Ok(())
+}
+
+fn is_unjudged(c: &rusqlite::Connection, group: &[u8; 16]) -> Result<bool, StorageError> {
+    let found = c
+        .prepare_cached("SELECT 1 FROM app_unjudged_groups WHERE group_id=?1")?
+        .exists([group.as_slice()])?;
+    Ok(found)
+}
+
 /// Creates `app_leaf_checked`, replacing a table of the first Task 16 shape (no
 /// `credential_hash`): its rows are only a cache of judgements, so a dropped row makes its leaf
 /// pending again, which is the safe direction.
@@ -1151,8 +1263,39 @@ pub(super) fn send_block(
 /// A member leaf's stored verdict, with the leaf's user when its credential decodes.
 type MemberBlock = (Option<[u8; 16]>, &'static str);
 
+/// A person in [`ClientCore::trust_state`].
+struct TrustRow {
+    user: [u8; 16],
+    umk: [u8; 32],
+    first_seen: i64,
+    verified: i64,
+    changed: Option<[u8; 32]>,
+    /// The code of a leaf of theirs that is refused.
+    blocked: Option<&'static str>,
+}
+
+fn encode_trust(rows: &[TrustRow]) -> Vec<u8> {
+    let mut e = Encoder::new();
+    e.array(rows.len());
+    for row in rows {
+        e.array(6)
+            .bytes(&row.user)
+            .bytes(&row.umk)
+            .uint(row.first_seen.max(0) as u64)
+            .uint(u64::from(row.verified == 1))
+            .opt_bytes(row.changed.as_ref().map(|v| v.as_slice()));
+        match row.blocked {
+            Some(code) => e.text(code),
+            None => e.null(),
+        };
+    }
+    e.into_vec()
+}
+
 /// The stored verdict of each member leaf of `group` that has one, with the leaf's user when its
 /// credential decodes. The one lookup of a live leaf's verdict, for the send gate and trust_state.
+/// In a group marked unjudged ([`UNJUDGED_SCHEMA`]) a leaf without one is judged here, as `audit_tree`
+/// will: a pending leaf blocks no text, this device's own leaf is not judged.
 fn member_blocks(
     c: &rusqlite::Connection,
     group: &DillaGroup,
@@ -1164,7 +1307,16 @@ fn member_blocks(
          ORDER BY code='E_UMK_CHANGED' DESC LIMIT 1",
     )?;
     let mut out = Vec::new();
+    let unjudged = is_unjudged(c, group_id)?;
     for member in group.members() {
+        let live = if unjudged && member.index != group.own_leaf_index() {
+            match extract_leaf(group_id, group, [0; 32], member.clone()) {
+                Ok(leaf) => leaf_verdict(c, &leaf)?.err(),
+                Err(_) => Some(E_CREDENTIAL),
+            }
+        } else {
+            None
+        };
         let pair = BasicCredential::try_from(member.credential)
             .ok()
             .and_then(|basic| CredentialIdentity::decode(basic.identity()).ok())
@@ -1180,8 +1332,9 @@ fn member_blocks(
                 |r| r.get(0),
             )
             .optional()?;
-        if let Some(code) = code {
-            out.push((pair.map(|p| p.0), block_code(&code)));
+        let live = live.filter(|code| *code != E_DEVICE_LIST_STALE);
+        if let Some(code) = code.as_deref().or(live) {
+            out.push((pair.map(|p| p.0), block_code(code)));
         }
     }
     Ok(out)
@@ -1227,7 +1380,8 @@ pub(super) fn call_leaves_verdict(
 }
 
 /// The send block of a group whose MLS state does not load: any stored verdict row of it, a
-/// changed-key one first (fail closed), as `send_block_code` answers for such a group.
+/// changed-key one first (fail closed), as `send_block_code` answers for such a group. Without one, a
+/// group marked unjudged ([`UNJUDGED_SCHEMA`]) blocks as one whose lists are not known.
 pub(super) fn stored_block(
     c: &rusqlite::Connection,
     group_id: &[u8; 16],
@@ -1239,7 +1393,10 @@ pub(super) fn stored_block(
             |r| r.get(0),
         )
         .optional()?;
-    Ok(code.map(|code| block_code(&code)))
+    Ok(match code {
+        Some(code) => Some(block_code(&code)),
+        None => is_unjudged(c, group_id)?.then_some(E_DEVICE_LIST_STALE),
+    })
 }
 
 /// The stored verdict as the refusal `send_prepare` and `send_encrypt` answer with.
@@ -1503,6 +1660,8 @@ pub(super) fn audit_tree(
             c, group, group_id, own_user, own_device, member, author, previous,
         )?;
     }
+    c.prepare_cached("DELETE FROM app_unjudged_groups WHERE group_id=?1")?
+        .execute([group_id.as_slice()])?;
     Ok(())
 }
 
@@ -1668,6 +1827,61 @@ fn is_own(own: &OwnLeaf, leaf: &LeafEvidence) -> bool {
     })
 }
 
+/// What one [`ClientCore::device_list_ingest_places`] judged.
+pub struct PlacesJudged {
+    /// The answers for the first of the places, at least one of them: the version each is judged under, or why it is refused.
+    /// The other places are for the next call.
+    pub answers: Vec<Result<u64, ClientError>>,
+    /// The signed history to give the next call, which starts where this one's ingests left the cached list.
+    pub history: Vec<u8>,
+}
+
+/// The ingests one [`ClientCore::device_list_ingest_places`] makes: what a person needs whose list is new, and no more
+/// than others can wait for.
+const INGESTS_AT_ONCE: usize = 2;
+
+/// The user and self-signing keys under which `head` is ingested and cached, and nothing is left to judge
+/// ([`ClientCore::device_list_ingest_places`]).
+struct SettledKeys {
+    keys: ([u8; 32], [u8; 32]),
+    head: DeviceList,
+    /// The credential of the leaf checked last since.
+    last: Option<Vec<u8>>,
+}
+
+impl SettledKeys {
+    fn are_of(&self, leaf: &LeafEvidence) -> bool {
+        self.keys == (leaf.credential.umk_pub, leaf.credential.ssk_pub)
+    }
+}
+
+/// What an accepted [`ClientCore::device_list_ingest`] cached: the version its answer names, and the history that starts
+/// there, which is the head alone. The next ingest of the same person anchors on it.
+fn accepted_head(verdict: &[u8], history_body: &[u8]) -> Result<(u64, Vec<u8>), ClientError> {
+    let stale = |_| failure(E_DEVICE_LIST_STALE);
+    let version = crate::cbor::decode_strict(verdict, |d| {
+        d.array(3)?;
+        let version = d.uint()?;
+        d.uint()?;
+        d.uint()?;
+        Ok(version)
+    })
+    .map_err(stale)?;
+    let rows = wire::decode_history_body(history_body).map_err(stale)?;
+    let head = rows
+        .last()
+        .filter(|row| row.version == version)
+        .ok_or_else(|| failure(E_DEVICE_LIST_STALE))?;
+    let mut e = Encoder::new();
+    e.array(1)
+        .array(4)
+        .uint(head.version)
+        .bytes(&head.blob)
+        .bytes(&head.ssk_signature)
+        .bytes(&head.prev_hash);
+    Ok((version, e.into_vec()))
+}
+
 impl ClientCore {
     pub fn trust_generation(&self) -> Result<u64, ClientError> {
         self.read(|c| {
@@ -1818,6 +2032,9 @@ impl ClientCore {
             .ok_or_else(|| failure(E_DEVICE_LIST_STALE))?;
         let evidence = leaf.clone();
         let result = self.ingest_leaf(leaf, requested_user, history_body, head_list, now, false);
+        if result.is_ok() {
+            let _ = self.release_shared_history(requested_user);
+        }
         // A fetched history that fails this candidate is its verdict: kept by its leaf identity
         // so the commit leaves the Add out instead of asking for a fetch again (ruling 3). An
         // incomplete or substituted history (`E_DEVICE_LIST_STALE`) stays a refusal to retry.
@@ -1853,74 +2070,266 @@ impl ClientCore {
         result
     }
 
-    /// Calls `f` with each active group (state 2), from the cache or loaded from the store; at
-    /// most 4,096 groups, ids bounded before any group state is loaded.
-    fn each_active_group(&self, f: &mut GroupVisitor<'_>) -> Result<(), ClientError> {
-        self.each_active_group_or(f, None, false)
-    }
-
-    /// `each_active_group`, except that with `unloadable` given, a group whose MLS state does not
-    /// load is listed there instead of failing the walk.
-    ///
-    /// With `staged_calls`, a staged call group (state 1, kind 1: joined locally, its external
-    /// commit not yet posted) is walked too: `pending_leaves` lists its leaves so the worker can
-    /// refresh their lists before `call_join_check` lets it post the commit (ruling RV-1).
-    fn each_active_group_or(
+    /// Calls `f` with each active group (state 2), from the cache or loaded from the store. A group whose MLS state does
+    /// not load is listed in `unloadable`, so that one bad group never stops the others.
+    fn each_active_group(
         &self,
         f: &mut GroupVisitor<'_>,
-        mut unloadable: Option<&mut Vec<[u8; 16]>>,
-        staged_calls: bool,
+        unloadable: &mut Vec<Unloadable>,
     ) -> Result<(), ClientError> {
-        let ids: Vec<[u8; 16]> = self.read(|c| {
+        let ids = self.active_groups(false, None)?;
+        self.walk_groups(&ids, Some(unloadable), &mut |id, group| {
+            f(id, group).map(ControlFlow::Continue)
+        })
+    }
+
+    /// The ids of the active groups, in order; with `from`, from that one on. However many: an id is 16 bytes, and a
+    /// walk has one group in memory at a time.
+    ///
+    /// With `staged_calls`, a staged call group (state 1, kind 1: joined locally, its external commit not yet posted) is
+    /// one of them: `pending_leaves` lists its leaves so the worker can refresh their lists before `call_join_check`
+    /// lets it post the commit (ruling RV-1).
+    fn active_groups(
+        &self,
+        staged_calls: bool,
+        from: Option<[u8; 16]>,
+    ) -> Result<Vec<[u8; 16]>, ClientError> {
+        self.read(|c| {
             let mut stmt = c.prepare(
-                "SELECT group_id FROM app_groups WHERE state=2 OR (?1 AND state=1 AND kind=1) \
-                 ORDER BY group_id LIMIT 4097",
+                "SELECT group_id FROM app_groups WHERE (state=2 OR (?1 AND state=1 AND kind=1)) \
+                 AND (?2 IS NULL OR group_id>=?2) ORDER BY group_id",
             )?;
-            stmt.query_map([staged_calls], |r| r.get(0))?
+            let from = from.as_ref().map(<[u8; 16]>::as_slice);
+            stmt.query_map(params![staged_calls, from], |r| r.get(0))?
                 .collect::<Result<_, _>>()
                 .map_err(Into::into)
-        })?;
-        if ids.len() > 4096 {
-            return Err(failure(E_CORE_LIMIT));
-        }
+        })
+    }
+
+    /// `f` with each of these groups until it breaks off, from the cache or loaded from the store. A group that does not
+    /// load is listed in `unloadable`; without that it ends the walk.
+    fn walk_groups(
+        &self,
+        ids: &[[u8; 16]],
+        mut unloadable: Option<&mut Vec<Unloadable>>,
+        f: &mut GroupStep<'_>,
+    ) -> Result<(), ClientError> {
         for id in ids {
-            let cached = self.groups.get(&id);
-            let loaded = match cached {
-                Some(_) => Ok(None),
-                None => DillaGroup::load(&self.provider, &GroupId::from_slice(&id)),
-            };
-            match (
-                cached.or(loaded.as_ref().ok().and_then(Option::as_ref)),
-                unloadable.as_mut(),
-            ) {
-                (Some(group), _) => f(&id, group)?,
-                (None, Some(skipped)) => skipped.push(id),
-                (None, None) => {
-                    loaded?;
-                    return Err(failure(E_CORE_NOT_FOUND));
+            let loaded;
+            let group = match self.groups.get(id) {
+                Some(group) => group,
+                None => {
+                    let load = DillaGroup::load(&self.provider, &GroupId::from_slice(id))
+                        .map_err(ClientError::from)
+                        .and_then(|group| group.ok_or_else(|| failure(E_CORE_NOT_FOUND)));
+                    match (load, unloadable.as_mut()) {
+                        (Ok(group), _) => {
+                            loaded = group;
+                            &loaded
+                        }
+                        (Err(e), Some(skipped)) => {
+                            skipped.push((*id, e.code));
+                            continue;
+                        }
+                        (Err(e), None) => return Err(e),
+                    }
                 }
+            };
+            if f(id, group)?.is_break() {
+                break;
             }
         }
         Ok(())
     }
 
-    fn current_user_leaves(&self, user: &[u8; 16]) -> Result<Vec<LeafEvidence>, ClientError> {
-        let mut out = Vec::new();
-        self.each_active_group(&mut |id, group| {
-            for member in group.members() {
-                let Ok(leaf) = extract_leaf(id, group, [0; 32], member) else {
-                    continue;
-                };
-                if leaf.credential.user_id.as_bytes() == user {
-                    if out.len() == 4096 {
-                        return Err(failure(E_CORE_LIMIT));
+    /// How often this core went through every active group to find a person's leaves: the measure of a trust pass's
+    /// cost, for its tests.
+    #[doc(hidden)]
+    pub fn leaf_walks(&self) -> u64 {
+        self.leaf_walks.get()
+    }
+
+    /// The user's leaves in every active group: from the leaves kept since the last [`Self::write`], or from the groups,
+    /// which are gone through once for everybody then. With the groups that did not load: whoever judges by these leaves
+    /// marks them ([`mark_unjudged`]), in the same write.
+    fn current_user_leaves(
+        &mut self,
+        user: &[u8; 16],
+    ) -> Result<(Vec<LeafEvidence>, Vec<[u8; 16]>), ClientError> {
+        if self.leaves.is_none() {
+            // Best effort: a group that is not audited stays marked.
+            let _ = self.audit_unjudged();
+            self.leaf_walks.set(self.leaf_walks.get() + 1);
+            let mut kept = Some(Leaves::default());
+            let mut out = Vec::new();
+            let visit = &mut |id: &[u8; 16], group: &DillaGroup| {
+                for member in group.members() {
+                    let Ok(leaf) = extract_leaf(id, group, [0; 32], member) else {
+                        continue;
+                    };
+                    if leaf.credential.user_id.as_bytes() == user {
+                        out.push(leaf.clone());
                     }
-                    out.push(leaf);
+                    if kept
+                        .as_ref()
+                        .is_some_and(|k| k.by_place.len() == KEPT_LEAVES)
+                    {
+                        kept = None;
+                    }
+                    if let Some(kept) = &mut kept {
+                        kept.by_place.insert((*id, leaf.leaf_index), leaf);
+                    }
                 }
+                Ok(())
+            };
+            let mut skipped = Vec::new();
+            self.each_active_group(visit, &mut skipped)?;
+            let unloadable: Vec<[u8; 16]> = skipped.into_iter().map(|(id, _)| id).collect();
+            if let Some(kept) = &mut kept {
+                kept.unloadable.clone_from(&unloadable);
             }
-            Ok(())
+            self.leaves = kept;
+            return Ok((out, unloadable));
+        }
+        let of_user = |leaf: &&LeafEvidence| leaf.credential.user_id.as_bytes() == user;
+        let kept = self.leaves.iter().flat_map(|k| k.by_place.values());
+        let unloadable = self.leaves.iter().flat_map(|k| &k.unloadable);
+        Ok((
+            kept.filter(of_user).cloned().collect(),
+            unloadable.copied().collect(),
+        ))
+    }
+
+    /// Judges the marked groups that load again ([`UNJUDGED_SCHEMA`]). One that does not stays marked.
+    fn audit_unjudged(&mut self) -> Result<(), ClientError> {
+        let marked: Vec<[u8; 16]> = self.read(|c| {
+            c.prepare_cached("SELECT group_id FROM app_unjudged_groups")?
+                .query_map([], |r| r.get(0))?
+                .collect::<Result<_, _>>()
+                .map_err(Into::into)
+        })?;
+        for id in marked {
+            self.audit_marked(&id)?;
+        }
+        Ok(())
+    }
+
+    /// Before a send: judges the whole group if it is marked ([`UNJUDGED_SCHEMA`]), so that the mark costs one send and not
+    /// every one. If that fails the mark stays, and the send gate judges.
+    pub(super) fn audit_before_send(&mut self, id: &[u8; 16]) {
+        if self.read(|c| is_unjudged(c, id)).unwrap_or(false) {
+            let _ = self.audit_marked(id);
+        }
+    }
+
+    fn audit_marked(&mut self, id: &[u8; 16]) -> Result<(), ClientError> {
+        let own = self.own()?;
+        let cached = self.groups.remove(id);
+        let was_cached = cached.is_some();
+        let group = match cached {
+            Some(group) => Some(group),
+            None => DillaGroup::load(&self.provider, &GroupId::from_slice(id)).unwrap_or(None),
+        };
+        let Some(group) = group else {
+            return Ok(());
+        };
+        let audited = self.write_beside_groups(|u| {
+            u.with_conn(|c| audit_tree(c, &group, id, &own.user_id, &own.device_id, None, None))
+                .map_err(Into::into)
+        });
+        if was_cached {
+            self.keep_group(*id, group);
+        }
+        audited
+    }
+
+    /// Those of `users` with a leaf in an active group, so that a signed list of theirs can be asked for and taken. A group
+    /// that does not load may have any of them.
+    pub(super) fn with_a_leaf(
+        &self,
+        users: &BTreeSet<[u8; 16]>,
+    ) -> Result<BTreeSet<[u8; 16]>, ClientError> {
+        let mut found = BTreeSet::new();
+        if users.is_empty() {
+            return Ok(found);
+        }
+        self.each_people(|_, people| {
+            match people {
+                Some(people) => found.extend(users.intersection(people)),
+                None => found.clone_from(users),
+            }
+            if found.len() == users.len() {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })?;
+        Ok(found)
+    }
+
+    /// The active groups with a leaf of `user`, and those that do not load: they may have one.
+    fn groups_with(&self, user: &[u8; 16]) -> Result<Vec<[u8; 16]>, ClientError> {
+        let mut out = Vec::new();
+        self.each_people(|id, people| {
+            if people.is_none_or(|people| people.contains(user)) {
+                out.push(*id);
+            }
+            ControlFlow::Continue(())
         })?;
         Ok(out)
+    }
+
+    /// Goes through the people with a leaf in each active group, `None` for a group that does not load, until `f` breaks.
+    /// Each group is gone through once for each of its epochs.
+    fn each_people(
+        &self,
+        mut f: impl FnMut(&[u8; 16], Option<&BTreeSet<[u8; 16]>>) -> ControlFlow<()>,
+    ) -> Result<(), ClientError> {
+        let active: Vec<([u8; 16], i64)> = self.read(|c| {
+            let mut q = c.prepare("SELECT group_id,epoch FROM app_groups WHERE state=2")?;
+            q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_, _>>()
+                .map_err(Into::into)
+        })?;
+        let mut people = self.people.borrow_mut();
+        people.retain(|id, (epoch, _)| active.contains(&(*id, *epoch)));
+        for (id, epoch) in active {
+            let (_, of_group) = match people.entry(id) {
+                std::collections::btree_map::Entry::Occupied(known) => known.into_mut(),
+                std::collections::btree_map::Entry::Vacant(new) => {
+                    let loaded;
+                    let group = match self.groups.get(&id) {
+                        Some(group) => group,
+                        None => {
+                            let load = DillaGroup::load(&self.provider, &GroupId::from_slice(&id));
+                            let Ok(Some(group)) = load else {
+                                if f(&id, None).is_break() {
+                                    break;
+                                }
+                                continue;
+                            };
+                            loaded = group;
+                            &loaded
+                        }
+                    };
+                    let leaves = group.members().into_iter();
+                    let of_group = leaves
+                        .filter_map(|member| extract_leaf(&id, group, [0; 32], member).ok())
+                        .map(|leaf| *leaf.credential.user_id.as_bytes());
+                    new.insert((epoch, of_group.collect()))
+                }
+            };
+            if f(&id, Some(of_group)).is_break() {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// The leaf at this place, if the leaves are kept and it is one of an active group.
+    fn kept_leaf(&self, group_id: &[u8; 16], leaf_index: u32) -> Option<&LeafEvidence> {
+        let leaves = self.leaves.as_ref()?;
+        leaves.by_place.get(&(*group_id, leaf_index))
     }
 
     pub(super) fn current_leaf(
@@ -1986,7 +2395,14 @@ impl ClientCore {
         group_id: &[u8; 16],
         leaf_index: u32,
     ) -> Result<([u8; 16], [u8; 16]), ClientError> {
-        let leaf = self.current_leaf(group_id, leaf_index)?;
+        let current;
+        let leaf = match self.kept_leaf(group_id, leaf_index) {
+            Some(leaf) => leaf,
+            None => {
+                current = self.current_leaf(group_id, leaf_index)?;
+                &current
+            }
+        };
         Ok((
             *leaf.credential.user_id.as_bytes(),
             *leaf.credential.device_id.as_bytes(),
@@ -2002,72 +2418,94 @@ impl ClientCore {
     /// (op 24, Bot v2 Task 16): a leaf judged under the user's current list and pin
     /// (`app_leaf_checked`, written by `apply_verdict`) needs nothing and is omitted, and the
     /// Bot's own leaf is never listed. So the Bot's work per push is that user's leaves only.
+    ///
+    /// This lists all of them, however many: a caller that asks who is in a group must not get a part. So a group that
+    /// does not load is an error.
     pub fn pending_leaves(&self) -> Result<Vec<u8>, ClientError> {
+        self.pending_rows(None, usize::MAX, None)
+            .map(|rows| encode_pending(&rows))
+    }
+
+    /// [`Self::pending_leaves`] in pages, so that others get the store in between: at most `limit` leaves after the place
+    /// `after` (group and leaf), by group and leaf. A page with fewer is the last one. For a trust pass, so a group that
+    /// does not load is passed over ([`LeavesPage::skipped`]): the people in the others are judged without it.
+    pub fn pending_leaves_page(
+        &self,
+        after: Option<([u8; 16], u32)>,
+        limit: usize,
+    ) -> Result<LeavesPage, ClientError> {
+        let mut skipped = Vec::new();
+        let rows = self.pending_rows(after, limit, Some(&mut skipped))?;
+        Ok(LeavesPage {
+            leaves: encode_pending(&rows),
+            skipped: skipped.first().map(|(_, code)| *code),
+        })
+    }
+
+    fn pending_rows(
+        &self,
+        after: Option<([u8; 16], u32)>,
+        limit: usize,
+        unloadable: Option<&mut Vec<Unloadable>>,
+    ) -> Result<Vec<PendingRow>, ClientError> {
         let own = self.own().ok();
         let pushed = own
             .as_ref()
             .is_some_and(|o| o.kind == crate::identity::Kind::Bot.as_u8());
         let own_leaf = own.map(|o| (o.user_id, o.device_id, o.dsk_pub));
         let mut rows = Vec::new();
-        self.each_active_group_or(
-            &mut |id, group| {
-                let id = *id;
-                let tree_hash = group.tree_hash(&self.provider, self.signer()?)?;
-                for member in group.members() {
-                    if rows.len() == 4096 {
-                        return Err(failure(E_CORE_LIMIT));
-                    }
-                    // The transition audit already marks an undecodable credential failed.
-                    // It cannot be a pending signed-list candidate, and must not prevent
-                    // refresh of the other decodable leaves in this group.
-                    let Ok(leaf) = extract_leaf(&id, group, tree_hash, member) else {
-                        continue;
-                    };
-                    if pushed && is_own(&own_leaf, &leaf) {
-                        continue;
-                    }
-                    let user: [u8; 16] = *leaf.credential.user_id.as_bytes();
-                    let (cached, changed, current): (u64, bool, bool) = self.read(|c| {
-                        let version: Option<i64> = c
-                            .query_row(
-                                "SELECT version FROM app_device_lists WHERE user_id=?1",
-                                [user.as_slice()],
-                                |r| r.get(0),
-                            )
-                            .optional()?;
-                        let changed = read_pin(c, &user)?.is_some_and(|pin| pin.changed.is_some());
-                        let current = pushed && !changed && leaf_checked_current(c, &leaf)?;
-                        Ok((version.unwrap_or(0).max(0) as u64, changed, current))
-                    })?;
-                    let reason = if changed {
-                        "changed"
-                    } else if cached == 0 {
-                        "unknown"
-                    } else if current {
-                        continue;
-                    } else if pushed {
-                        "changed"
-                    } else {
-                        "ready-refresh"
-                    };
-                    rows.push((id, leaf.leaf_index, user, cached, reason));
+        let from = after.map(|(group, _)| group);
+        let ids = self.active_groups(true, from)?;
+        self.walk_groups(&ids, unloadable, &mut |id, group| {
+            if rows.len() == limit {
+                return Ok(ControlFlow::Break(()));
+            }
+            let id = *id;
+            let tree_hash = group.tree_hash(&self.provider, self.signer()?)?;
+            for member in group.members() {
+                if rows.len() == limit {
+                    break;
                 }
-                Ok(())
-            },
-            None,
-            true,
-        )?;
-        let mut e = Encoder::new();
-        e.array(rows.len());
-        for (group, leaf, user, version, reason) in rows {
-            e.array(5)
-                .bytes(&group)
-                .uint(u64::from(leaf))
-                .bytes(&user)
-                .uint(version)
-                .text(reason);
-        }
-        Ok(e.into_vec())
+                // The transition audit already marks an undecodable credential failed.
+                // It cannot be a pending signed-list candidate, and must not prevent
+                // refresh of the other decodable leaves in this group.
+                let Ok(leaf) = extract_leaf(&id, group, tree_hash, member) else {
+                    continue;
+                };
+                if after.is_some_and(|after| (id, leaf.leaf_index) <= after)
+                    || (pushed && is_own(&own_leaf, &leaf))
+                {
+                    continue;
+                }
+                let user: [u8; 16] = *leaf.credential.user_id.as_bytes();
+                let (cached, changed, current): (u64, bool, bool) = self.read(|c| {
+                    let version: Option<i64> = c
+                        .query_row(
+                            "SELECT version FROM app_device_lists WHERE user_id=?1",
+                            [user.as_slice()],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                    let changed = read_pin(c, &user)?.is_some_and(|pin| pin.changed.is_some());
+                    let current = pushed && !changed && leaf_checked_current(c, &leaf)?;
+                    Ok((version.unwrap_or(0).max(0) as u64, changed, current))
+                })?;
+                let reason = if changed {
+                    "changed"
+                } else if cached == 0 {
+                    "unknown"
+                } else if current {
+                    continue;
+                } else if pushed {
+                    "changed"
+                } else {
+                    "ready-refresh"
+                };
+                rows.push((id, leaf.leaf_index, user, cached, reason));
+            }
+            Ok(ControlFlow::Continue(()))
+        })?;
+        Ok(rows)
     }
 
     /// Validate a paged signed history against an authenticated current MLS leaf and pin it atomically.
@@ -2082,12 +2520,172 @@ impl ClientCore {
     ) -> Result<Vec<u8>, ClientError> {
         // An unknown group is refused before parsing the untrusted history.
         let first = self.current_leaf(group_id, leaf_index)?;
+        let verdict = self.ingest_current(first, requested_user, history_body, head_list, now)?;
+        // The list stands either way; what a failed release leaves is owed.
+        let _ = self.release_shared_history(requested_user);
+        Ok(verdict)
+    }
+
+    /// Settles the shared history of `user` that waited for a signed list, if one vouches for them now. After an ingest of
+    /// several places ([`Self::device_list_ingest_places`]) it is for the caller, once all of them are judged, as with
+    /// [`Self::revalidate_pending`]: a later place may bring the doubt. If it fails, or the app ends first, the release is
+    /// owed ([`Self::shared_history_owed`]). Answers whether anything was settled.
+    pub fn release_shared_history(&mut self, user: &[u8; 16]) -> Result<bool, ClientError> {
+        if !self.read(|c| super::account_kind::shared_waits(c, user))? {
+            return Ok(false);
+        }
+        self.write_beside_groups(|u| super::history::release_listed(u, user))
+    }
+
+    /// The people whose shared history still waits though a signed list vouches for them: its release failed, or never came
+    /// to its turn. No mark says so but the two facts themselves, so nothing can come between them. Some may wait for their
+    /// account kind alone; a release leaves those. A trust pass pays at its end, once none of the person's places is left
+    /// to judge, or if they have none any more.
+    pub fn shared_history_owed(&self) -> Result<Vec<[u8; 16]>, ClientError> {
+        self.read(|c| {
+            let waiting: Vec<[u8; 16]> = c
+                .prepare_cached("SELECT DISTINCT user_id FROM app_awaiting_kind WHERE origin=?1")?
+                .query_map([super::account_kind::AWAITING_SHARED], |r| r.get(0))?
+                .collect::<Result<_, _>>()?;
+            let mut owed = Vec::new();
+            for user in waiting {
+                if trusted_list(c, &user)?.is_ok() {
+                    owed.push(user);
+                }
+            }
+            Ok(owed)
+        })
+    }
+
+    /// [`Self::device_list_ingest`] of the current leaf `first`.
+    fn ingest_current(
+        &mut self,
+        first: LeafEvidence,
+        requested_user: &[u8; 16],
+        history_body: &[u8],
+        head_list: &[u8],
+        now: u64,
+    ) -> Result<Vec<u8>, ClientError> {
         let verdict =
             self.ingest_leaf(first, requested_user, history_body, head_list, now, true)?;
         // A key change learned here that the account already verified is accepted (ruling R32).
         // Best effort: the ingest stands either way, and a later ingest or merge tries again.
         let _ = self.follow_synced_verification(requested_user, now);
         Ok(verdict)
+    }
+
+    /// [`Self::device_list_ingest`] for every one of `places` (group and leaf index), in their order: an answer for each,
+    /// the version it is judged under or why it is refused. Where a leaf of `requested_user` is refused, the others are
+    /// not.
+    ///
+    /// One ingest judges every current leaf of the user, so another one of the same list under the same keys finds
+    /// everything as it would leave it. Once an accepted ingest has found the list cached already, the places after it under the same keys are therefore only checked themselves ([`validate_history_from`], as
+    /// every ingest begins), and nobody is judged again. A leaf under other keys may change the pin, so it gets an ingest
+    /// of its own, and so does the first place after it.
+    ///
+    /// Devices of one person under two keys in turn would so cost an ingest each. One call makes [`INGESTS_AT_ONCE`] and
+    /// leaves the rest of the places to the next call, so that others get the store in between.
+    pub fn device_list_ingest_places(
+        &mut self,
+        places: &[([u8; 16], u32)],
+        requested_user: &[u8; 16],
+        history_body: &[u8],
+        head_list: &[u8],
+        now: u64,
+    ) -> PlacesJudged {
+        let mut history = std::borrow::Cow::Borrowed(history_body);
+        let mut settled: Option<SettledKeys> = None;
+        let mut answers = Vec::with_capacity(places.len());
+        let mut ingests = 0;
+        for (group_id, leaf_index) in places {
+            // A leaf that is only checked may come from those kept; an ingest takes it from its group.
+            let kept = self.kept_leaf(group_id, *leaf_index).filter(|leaf| {
+                let known = settled.as_ref();
+                known.is_some_and(|known| known.are_of(leaf))
+            });
+            let leaf = match kept {
+                Some(leaf) => Ok(leaf.clone()),
+                None => self.current_leaf(group_id, *leaf_index),
+            };
+            if let Ok(leaf) = &leaf
+                && !settled.as_ref().is_some_and(|k| k.are_of(leaf))
+            {
+                if ingests == INGESTS_AT_ONCE {
+                    break;
+                }
+                ingests += 1;
+            }
+            let answer = leaf.and_then(|leaf| {
+                if let Some(known) = settled.as_mut().filter(|k| k.are_of(&leaf)) {
+                    let head = std::slice::from_ref(&known.head);
+                    let validated = validate_history_from(
+                        &leaf,
+                        requested_user,
+                        head,
+                        &head[0],
+                        Some(&head[0]),
+                    )?;
+                    known.last = Some(validated.credential);
+                    return Ok(validated.version);
+                }
+                let keys = (leaf.credential.umk_pub, leaf.credential.ssk_pub);
+                // As the ingests that were spared would have left it for this one.
+                if let Some(before) = settled.as_mut() {
+                    self.keep_last_credential(requested_user, before);
+                }
+                let was_cached = self.has_cached(requested_user, head_list)?;
+                let verdict =
+                    self.ingest_current(leaf, requested_user, &history, head_list, now)?;
+                let (version, head) = accepted_head(&verdict, &history)?;
+                history = std::borrow::Cow::Owned(head);
+                // The ingest may have written the pin and the list, so what was settled under other keys is not any more.
+                settled = if was_cached {
+                    Some(SettledKeys {
+                        keys,
+                        head: bounded_list(head_list)?,
+                        last: None,
+                    })
+                } else {
+                    None
+                };
+                Ok(version)
+            });
+            answers.push(answer);
+        }
+        if let Some(known) = settled.as_mut() {
+            self.keep_last_credential(requested_user, known);
+        }
+        PlacesJudged {
+            answers,
+            history: history.into_owned(),
+        }
+    }
+
+    /// Whether `head_list` is the user's cached list.
+    fn has_cached(&self, user: &[u8; 16], head_list: &[u8]) -> Result<bool, ClientError> {
+        self.read(|c| {
+            let query = "SELECT 1 FROM app_device_lists WHERE user_id=?1 AND list=?2";
+            let found = c.query_row(query, params![user.as_slice(), head_list], |_| Ok(()));
+            Ok(found.optional()?.is_some())
+        })
+    }
+
+    /// The cached list is kept with the credential of the leaf accepted last, as each ingest does. Best effort: without
+    /// it the list has the credential of another accepted leaf under the same keys, which vouches for as much.
+    fn keep_last_credential(&mut self, user: &[u8; 16], known: &mut SettledKeys) {
+        let Some(credential) = known.last.take() else {
+            return;
+        };
+        let _ = self.write_beside_groups(|u| {
+            u.with_conn(|c| {
+                c.execute(
+                    "UPDATE app_device_lists SET credential=?3 WHERE user_id=?1 AND umk_pub=?2",
+                    params![user.as_slice(), known.keys.0.as_slice(), credential],
+                )?;
+                Ok(())
+            })
+            .map_err(ClientError::from)
+        });
     }
 
     /// Bot v2 (task 8): ingests a device-list push (`bot::device_list_push::DeviceListPush`) for
@@ -2109,7 +2707,8 @@ impl ClientCore {
     ///   user is `Held` until the change is verified.
     ///
     /// The own account's key never changes by a push (`E_UMK_CHANGED`). Leaves already judged
-    /// under the previous list are re-judged by the caller.
+    /// under the previous list are re-judged by the caller; until then the send gate of their
+    /// groups judges them itself ([`mark_groups_of`]).
     pub fn ingest_device_list(
         &mut self,
         user: &[u8; 16],
@@ -2216,6 +2815,7 @@ impl ClientCore {
                 return Ok(behind);
             };
             let next = pin_after_list(prior, &umk, now, true);
+            let groups = self.groups_with(user)?;
             let (version, list, anchor_blob) = (head.unsigned.version, head.encode(), blob);
             let written = self.write(|_, u| {
                 u.with_conn(|c| {
@@ -2234,6 +2834,7 @@ impl ClientCore {
                         ],
                     )?;
                     if n == 1 {
+                        mark_groups_of(c, user, &groups)?;
                         repin(c, user, prior, next, now)?;
                         super::bot_command::clear_reached_behind(c, user)?;
                     }
@@ -2257,6 +2858,7 @@ impl ClientCore {
         // Only the pinned key's own list is cached; another key is a pending change only.
         let cache = next.umk == umk && newer;
         let (version, list) = (head.unsigned.version, head.encode());
+        let groups = self.groups_with(user)?;
         self.write(|_, u| {
             u.with_conn(|c| {
                 let current: Option<i64> = c
@@ -2269,6 +2871,7 @@ impl ClientCore {
                 if current.map_or(0, |v| u64::try_from(v).unwrap_or(0)) != cached_version {
                     return Err(StorageError::Codec("device list changed during ingest".into()));
                 }
+                mark_groups_of(c, user, &groups)?;
                 repin(c, user, prior, Some(next), now)?;
                 if cache {
                     c.execute(
@@ -2522,7 +3125,7 @@ impl ClientCore {
         let now = i64::try_from(now).map_err(|_| failure(super::error::E_CORE_INPUT))?;
         // Every current leaf of this user is judged again, in the same unit, by the same verdict
         // the transition audit uses, against the pin and list this ingest writes.
-        let user_leaves = self.current_user_leaves(requested_user)?;
+        let (user_leaves, unloadable) = self.current_user_leaves(requested_user)?;
         let own = self.own_leaf();
         // Rows stored before the authenticated leaf key was kept: candidates for retraction when
         // the newest list under the pinned key drops their device.
@@ -2553,8 +3156,8 @@ impl ClientCore {
         if legacy_rows.len() > 4096 {
             return Err(failure(E_CORE_LIMIT));
         }
-        let (changed, quarantined) = self.write(|_, u| {
-            u.with_conn(|c| {
+        let (changed, quarantined) = self.write_beside_groups(|u| {
+            let judged = u.with_conn(|c| {
                 let prior = read_pin(c, requested_user)?;
                 let newer_than_cached = cached
                     .as_ref()
@@ -2563,6 +3166,7 @@ impl ClientCore {
                     return Ok((false, 0));
                 };
                 write_pin(c, requested_user, &pin)?;
+                mark_unjudged(c, &unloadable)?;
                 record_key_change(c, requested_user, prior, &pin, now)?;
                 apply_stored_verification(c, requested_user, &pin)?;
                 super::account_record::apply_stored_block(c, requested_user)?;
@@ -2593,8 +3197,8 @@ impl ClientCore {
                 }
                 let newly_changed = pin.changed.is_some() && pin.changed != prior.and_then(|p| p.changed);
                 Ok((newly_changed, quarantined))
-            })
-            .map_err(ClientError::from)
+            })?;
+            Ok::<_, ClientError>(judged)
         })?;
         let mut e = Encoder::new();
         e.array(3)
@@ -2604,54 +3208,67 @@ impl ClientCore {
         Ok(e.into_vec())
     }
 
-    /// Bounded public-key-only local trust state.
+    /// The local trust state, public keys only: everybody whose key is pinned, by user id, however many.
     pub fn trust_state(&self) -> Result<Vec<u8>, ClientError> {
-        type TrustRow = ([u8; 16], [u8; 32], i64, i64, Option<[u8; 32]>);
-        let rows: Vec<TrustRow> = self.read(|c| {
-            let mut stmt=c.prepare("SELECT user_id,umk_pub,first_seen,verified,changed_umk FROM app_trust_pins ORDER BY user_id LIMIT 4097")?;
-            stmt.query_map([],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?.collect::<Result<_,_>>().map_err(Into::into)
-        })?;
-        if rows.len() > 4096 {
-            return Err(failure(E_CORE_LIMIT));
+        let rows = self.trust_rows()?;
+        Ok(encode_trust(&rows))
+    }
+
+    /// [`Self::trust_state`] in pages of at most `limit` people, at least one page. All are of one reading: whoever is
+    /// clean on one page is not blocked by something that came before the next.
+    pub fn trust_state_pages(&self, limit: usize) -> Result<Vec<Vec<u8>>, ClientError> {
+        let rows = self.trust_rows()?;
+        if rows.is_empty() {
+            return Ok(vec![encode_trust(&rows)]);
         }
+        Ok(rows.chunks(limit.max(1)).map(encode_trust).collect())
+    }
+
+    fn trust_rows(&self) -> Result<Vec<TrustRow>, ClientError> {
+        let mut rows: Vec<TrustRow> = self.read(|c| {
+            let mut stmt = c.prepare(
+                "SELECT user_id,umk_pub,first_seen,verified,changed_umk FROM app_trust_pins \
+                 ORDER BY user_id",
+            )?;
+            stmt.query_map([], |r| {
+                Ok(TrustRow {
+                    user: r.get(0)?,
+                    umk: r.get(1)?,
+                    first_seen: r.get(2)?,
+                    verified: r.get(3)?,
+                    changed: r.get(4)?,
+                    blocked: None,
+                })
+            })?
+            .collect::<Result<_, _>>()
+            .map_err(Into::into)
+        })?;
         // The stored verdict of each user's leaves still in an active group; a changed-key block
         // wins. Read from the store, so a reload never shows a blocked contact as clean.
         // A group whose MLS state does not load answers from its stored rows, as send_block_code
         // does (fail closed), so one bad group never fails the whole state.
         let mut blocks: Vec<MemberBlock> = Vec::new();
         let mut unloadable = Vec::new();
-        self.each_active_group_or(
+        self.each_active_group(
             &mut |id, group| {
                 blocks.extend(self.read(|c| member_blocks(c, group, id))?);
                 Ok(())
             },
-            Some(&mut unloadable),
-            false,
+            &mut unloadable,
         )?;
-        for id in &unloadable {
+        for (id, _) in &unloadable {
             blocks.extend(self.read(|c| stored_blocks(c, id))?);
         }
-        let mut e = Encoder::new();
-        e.array(rows.len());
-        for (user, umk, first, verified, changed) in rows {
-            e.array(6)
-                .bytes(&user)
-                .bytes(&umk)
-                .uint(first.max(0) as u64)
-                .uint(u64::from(verified == 1))
-                .opt_bytes(changed.as_ref().map(|v| v.as_slice()));
-            let mut blocked = None;
-            for (_, code) in blocks.iter().filter(|(owner, _)| *owner == Some(user)) {
-                if blocked != Some(E_UMK_CHANGED) {
-                    blocked = Some(*code);
+        for (owner, code) in blocks {
+            let Some(user) = owner else { continue };
+            if let Ok(n) = rows.binary_search_by_key(&user, |row| row.user) {
+                let blocked = &mut rows[n].blocked;
+                if *blocked != Some(E_UMK_CHANGED) {
+                    *blocked = Some(code);
                 }
             }
-            match blocked {
-                Some(code) => e.text(code),
-                None => e.null(),
-            };
         }
-        Ok(e.into_vec())
+        Ok(rows)
     }
 
     /// Approve only the exact key validated from the cached signed list. The approval is recorded
@@ -2758,7 +3375,7 @@ impl ClientCore {
         if pin.changed.unwrap_or(pin.umk) != *expected_umk {
             return Err(failure(E_DEVICE_LIST_STALE));
         }
-        let leaves = self.current_user_leaves(user_id)?;
+        let (leaves, unloadable) = self.current_user_leaves(user_id)?;
         let endorsed: Vec<&LeafEvidence> = leaves
             .iter()
             .filter(|leaf| {
@@ -2805,6 +3422,7 @@ impl ClientCore {
                         changed: None,
                     },
                 )?;
+                mark_unjudged(c, &unloadable)?;
                 if approval == Approval::Person
                     && own_user_key(c)?.is_none_or(|(own, _)| own != *user_id)
                 {
@@ -2818,9 +3436,12 @@ impl ClientCore {
                     let device = leaf.credential.device_id.as_bytes();
                     apply_verdict(c, &leaf.group_id, user_id, device, (leaf.leaf_index, &leaf.dsk_pub), verdict, Some(&leaf.credential))?;
                 }
+                // Under the accepted key the cached list is the user's own word: it judges their restored rows now, and
+                // (below) the shared history that waits for a list, not only at the next ingest.
+                retract_refused_restored(c, user_id, &list)?;
                 bump_generation(c)
-            })
-            .map_err(ClientError::from)
+            })?;
+            super::history::release_listed(u, user_id)
         })?;
         // Messages the user's current leaves sent while unverified waited as retained evidence;
         // each is released only if its exact leaf now validates (revalidate_pending checks it).
@@ -3559,6 +4180,9 @@ mod tests {
             bot_stored_text_kept: false,
             sync_lacked: Default::default(),
             archive_pending: Default::default(),
+            leaves: None,
+            people: Default::default(),
+            leaf_walks: Default::default(),
         };
         core.trust_verify(
             owner.credential.user_id.as_bytes().try_into().unwrap(),

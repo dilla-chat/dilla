@@ -652,7 +652,7 @@ mod tests {
                 put(&mut core, 2, EnvelopeType::Edit, AUTHOR);
                 wait(&mut core, wait_for, 1, AUTHOR, &message);
                 with(&mut core, |c| {
-                    super::super::account_kind::take_awaiting(c, &AUTHOR)
+                    super::super::account_kind::take_awaiting(c, &AUTHOR, 1..=2)
                 });
                 assert_eq!(steps(&mut core), (1, 1), "{wait_for:?}");
             }

@@ -441,8 +441,9 @@ impl Avatar {
         self
     }
 
-    pub fn presence(mut self, presence: Presence) -> Self {
-        self.presence = Some(presence);
+    /// The presence dot; `None`: no dot.
+    pub fn presence(mut self, presence: impl Into<Option<Presence>>) -> Self {
+        self.presence = presence.into();
         self
     }
 

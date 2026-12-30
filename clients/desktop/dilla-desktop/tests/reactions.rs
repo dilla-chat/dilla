@@ -522,7 +522,10 @@ fn app_chip_click_toggles_the_reaction() {
         .find(|i| i.body == "react to me")
         .unwrap()
         .clone();
-    let (msg, key) = (item.msg_id.unwrap(), format!("s{}", item.seq.unwrap()));
+    let (msg, key) = (
+        item.msg_id.unwrap(),
+        dilla_client::state::messages::stored_key(general, item.seq.unwrap()),
+    );
     let count = |bob: &dilla_client::Client| -> Vec<(String, u32, bool)> {
         bob.state().borrow().timelines[&general]
             .items

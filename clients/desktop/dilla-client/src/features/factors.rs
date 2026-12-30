@@ -21,6 +21,7 @@ use zeroize::Zeroizing;
 
 use crate::client::{Client, ClientError, Inner};
 use crate::http::routes::{self as r, NoBody, Raw};
+use crate::instances::{InstanceError, Instances};
 use crate::state::factors::{FactorState, Factors as FactorsView, PasskeyRow};
 use crate::state::{AccountFailure, AccountPhase};
 use crate::sync::api::{Api, ApiError, SessionError};
@@ -934,6 +935,9 @@ pub enum ForgetError {
     /// The store stayed open (a handle of the client outlived it) past the wait: nothing was wiped.
     #[error("the store is still open")]
     StoreOpen,
+    /// The keychain would not delete the store's key: nothing was wiped.
+    #[error("the platform keychain could not delete the store's key")]
+    Keychain,
     /// The wipe itself failed.
     #[error("the store could not be removed: {0}")]
     Wipe(String),
@@ -941,7 +945,7 @@ pub enum ForgetError {
 
 /// Forget this device, the local half, after [`Factors::sign_out_device`]: the client halts and stops (its runtime
 /// shuts down), then the wipe waits until the store is closed ([`crate::client::StoreProbe`]: every job and handle let go
-/// of the core and its SQLite connection), at most `wait`, and only then removes the data dir and its keychain entry.
+/// of the core and its SQLite connection), at most `wait`, and only then removes its keychain entry and the data dir.
 /// Blocking: call it off the UI thread and outside any runtime. The caller drops every other handle of the client
 /// (views, area handles) first, or the store stays open and nothing is wiped ([`ForgetError::StoreOpen`]).
 pub fn close_and_forget(
@@ -961,23 +965,24 @@ pub fn close_and_forget(
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    forget_device(root, cfg, kc).map_err(|e| ForgetError::Wipe(e.to_string()))
+    forget_device(root, cfg, kc).map_err(|e| match e {
+        InstanceError::Keychain => ForgetError::Keychain,
+        e => ForgetError::Wipe(e.to_string()),
+    })
 }
 
-/// web ForgetBrowser: this device forgets the instance. Its data dir goes (the store and its keys), then its keychain
-/// entry; the account's device list on the instance is not touched, so the device stays listed until it is removed from
+/// web ForgetBrowser: this device forgets the instance. Its keychain entry goes first, without which the store cannot be
+/// read, then its data dir; a keychain that refuses leaves everything as it is ([`InstanceError::Keychain`]). The account's device list on the instance is not touched, so the device stays listed until it is removed from
 /// another device. The caller stops the instance's client first.
 pub fn forget_device(
     root: &std::path::Path,
     cfg: &crate::seams::InstanceConfig,
     kc: &dyn crate::seams::Keychain,
-) -> Result<(), crate::store::StoreError> {
-    let account = crate::store::store_keychain_account(cfg).ok();
-    let mut instances = crate::instances::Instances::load(root)?;
-    instances.remove(cfg.id)?;
-    if let Some(account) = account {
-        let _ = kc.delete(&account);
-    }
+) -> Result<(), InstanceError> {
+    let mut instances = Instances::load(root)?;
+    // The window that forgets it holds the instance.
+    instances.erase_key(cfg.id, &cfg.server, Some(kc), false)?;
+    instances.remove_verified(cfg.id, &cfg.server, false)?;
     Ok(())
 }
 

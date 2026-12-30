@@ -12,10 +12,10 @@ in `docs/superpowers/specs/2026-11-18-ci-speed-design.md`; where that differs fr
 | Tier | When it runs | What it runs |
 |---|---|---|
 | `pr` | every pull request, narrowed by product area: the desktop jobs run for a desktop or shared change (`clients/desktop/**`, `core/**`, the Cargo files), and a Go change under `internal/**` runs only the Linux client shard (see `CONTRIBUTING.md`); a push to `main`, narrowed from the last green `main` push run (`scripts/ci-push-base.mjs`) and not repeated when a green PR run already proved the tree (see below). A main push always runs the two Bot shards | all Linux legs except the two Bot shards, which a pull request runs only when it changes the Bot; Windows build, unit tests, clippy and `gpui-win-package`; macOS build, `cargo test`, clippy and `gpui-mac-package` |
-| `nightly` | `schedule` at 03:17 UTC (`17 3 * * *`) on `main`, or `workflow_dispatch` with `tier=nightly` | the `pr` tier plus the macOS call tests, the macOS parity screens, the two Linux Bot shards and the macOS VideoToolbox decode |
+| `nightly` | `schedule` at 03:17 UTC (`17 3 * * *`) on `main`, or `workflow_dispatch` with `tier=nightly` | the `pr` tier plus the macOS call tests, the macOS parity screens, the two Linux Bot shards, the macOS VideoToolbox decode and the core's test with 4,097 leaves (Linux client shard, minutes long) |
 | `release` | `workflow_dispatch` with `tier=release`, started by the release gate on a tag | the same set as nightly, on the tagged commit, without the Bot shards when main's push run on the tree has both green or running (the gate counts those jobs) |
 
-The four extra checks are moved out of the `pr` tier, not weakened: their assertions are the same in every tier. In the
+The first four extra checks are moved out of the `pr` tier, not weakened: their assertions are the same in every tier. In the
 `pr` tier the Bot shards are absent from the job matrix, so nothing builds or starts for them. The workflow's tier
 conditions are pinned by `scripts/check-ci-workflow.mjs`.
 

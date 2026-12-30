@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use dilla_client::instances::{DATA_DIR_ENV, root_from};
+use dilla_client::instances::{DATA_DIR_ENV, real_root, root_from};
 use dilla_client::store::StoreError;
 use serde::Deserialize;
 
@@ -101,14 +101,15 @@ pub fn packaged_data_dir(local_app_data: &Path, family: &str) -> PathBuf {
 }
 
 /// The data root: `$DILLA_DATA_DIR` when set; packaged, `<LocalState>\Dilla Preview`; else the OS data dir's
-/// `Dilla Preview` (`dilla_client::instances::default_root`). A packaged copy never falls back to the Roaming root.
+/// `Dilla Preview` (`dilla_client::instances::default_root`), with every link on the way resolved ([`real_root`]). A packaged
+/// copy never falls back to the Roaming root.
 pub fn data_root() -> Result<PathBuf, StoreError> {
     let data_dir = if packaged() {
         dirs::data_local_dir().map(|lad| packaged_data_dir(&lad, &identity().family_name))
     } else {
         dirs::data_dir()
     };
-    root_from(std::env::var_os(DATA_DIR_ENV), data_dir)
+    root_from(std::env::var_os(DATA_DIR_ENV), data_dir).map(real_root)
 }
 
 /// Whether the package's StartupTask launched this process (a login start: hidden, as `--hidden`). Off the package,

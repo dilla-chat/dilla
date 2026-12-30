@@ -20,7 +20,7 @@ use dilla_client::state::bot_admin::VoiceAction;
 use dilla_desktop_ui::a11y::{Accessible as _, Role};
 use dilla_desktop_ui::components::avatar::Avatar;
 use dilla_desktop_ui::components::button::{Button, ButtonSize};
-use dilla_desktop_ui::components::members::ListGroup;
+use dilla_desktop_ui::components::members::{GroupKind, ListGroup};
 use dilla_desktop_ui::components::segmented::Segmented;
 use dilla_desktop_ui::components::settings::frame::{Section, section_head};
 use dilla_desktop_ui::components::settings::group::{Footnote, Note, SettingsGroup, card};
@@ -157,7 +157,7 @@ pub(super) fn members_page(
     let mut section = Section::new(head);
     // Loading while a client reads the members and their presence. Without one (a fixture) nothing is coming: the list
     // is drawn from what the state holds, and the skeleton (which says "Loading members…") never shows.
-    let unread = listed.is_none() || !state.people.presence.contains_key(&community);
+    let unread = listed.is_none() || state.presence_in(community).is_none();
     let failed = unread && people_failed(w, &state, community, cx);
     let reading = ctx.client.is_some() && unread;
     match listed.filter(|_| !reading) {
@@ -215,13 +215,17 @@ pub(super) fn members_page(
             }
             let mut blocks = div().flex().flex_col().gap(settings::GROUP_GAP);
             for group in shown {
-                let heading = tf(
-                    "settingsRedesign.members.group",
-                    &[
-                        ("role", group.title.as_ref()),
-                        ("n", &group.members.len().to_string()),
-                    ],
-                );
+                let heading = if group.kind == GroupKind::Unknown {
+                    String::new()
+                } else {
+                    tf(
+                        "settingsRedesign.members.group",
+                        &[
+                            ("role", group.title.as_ref()),
+                            ("n", &group.members.len().to_string()),
+                        ],
+                    )
+                };
                 let mut rows: Vec<AnyElement> = Vec::new();
                 for m in &group.members {
                     let Some(user) = user_of(&m.id) else {

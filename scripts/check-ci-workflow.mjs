@@ -1458,6 +1458,18 @@ export const GPUI_PINNED_STEPS = {
     '    cargo test -p dilla-client --test avatars --locked -- --ignored',
     '    cargo test -p dilla-client --test structure_retry --locked -- --ignored',
   ].join('\n'),
+  // The core's leaves above one page (4,096): the slow test that no plain run takes.
+  largeAccount: [
+    '# dilla-core\'s one slow test: 4,097 real leaves, which takes minutes. Named, because the other ignored tests of this',
+    '# crate write fixtures. cargo exits 0 when a name matches no test, so it must report one test passed.',
+    '- name: Run the large-account test of the core (Linux)',
+    '  if: matrix.shard == \'client\' && env.TIER != \'pr\' && !cancelled()',
+    '  timeout-minutes: 25',
+    '  shell: bash',
+    '  run: |',
+    '    cargo test -p dilla-core --test client_trust --locked -- --ignored --exact every_leaf_of_a_large_account_is_listed | tee "$RUNNER_TEMP/large-account.txt"',
+    '    grep -q \'^test result: ok\\. 1 passed; 0 failed;\' "$RUNNER_TEMP/large-account.txt" || { echo "::error::the named test did not run: was it renamed or moved?"; exit 1; }',
+  ].join('\n'),
   ignoredBot: [
     '- name: Run the ignored tests (Linux, Bot)',
     "  if: matrix.shard == 'bot' && !cancelled()",

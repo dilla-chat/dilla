@@ -1050,6 +1050,12 @@ From left to right:
 - **There is no status bar.** The instance, the connection and the generation number are in [Settings →
   Diagnostics](#diagnostics). When the connection drops, a line at the top of the app says "Offline. Reconnecting…",
   or "Connecting to {node}…" while it comes back, and goes away when the link is back.
+  At a start Dilla shows your servers and channels as they were the last time, until the server has confirmed them. If
+  that takes longer than about ten seconds, a second line says so, and the message field of a server's channel says that
+  sending waits. You can write and send: the message goes once the server has answered. In a channel that this device
+  cannot read yet, the text is back in the message field if the server has not answered after about a minute. With files
+  in the message, send is off until the server has answered. A dashed circle in place of the # means that Dilla does not
+  know yet whether that channel is private.
 
 ![The app while the connection is down: a line under the top bar says "Offline. Reconnecting…" above the whole
 app](screenshots/shell-reconnecting.png)
@@ -1661,6 +1667,23 @@ soon as you add them and become part of the conversation only when the message i
 removed by the instance after a while (after 24 hours, unless the instance is set otherwise). If a file you attached
 is no longer on the server when the message is sent (an upload left for more than a day), the message says so and
 offers only discard; attach the file again.
+
+Pictures, videos and sounds are sent without the place they were taken: the app takes that, the camera and its serial
+number, the date, titles and comments out of the file before it is encrypted, and the name of your screen out of a
+screenshot's colour profile. A song loses its title, artist and cover, and a film its subtitles, since some cameras write
+their position there. This is done for JPEG, PNG, WebP, GIF, HEIC and AVIF pictures and for MP4, MOV and M4A files. The
+picture and the sound themselves are not changed; what is needed to show them right, such as the direction a photo is
+turned and its colours, stays. A JPEG photo with an HDR, depth or motion part goes out as the plain photo. The file on your
+device stays as it is.
+
+What stays: the app cleans the file around the picture and the sound, not the coded picture or sound itself. A few cameras
+also write the date or the place in there, and that stays, as does what can be seen or heard. The file's name is sent too.
+Any other file goes out as it is, with all it says of itself: PDFs and other documents, RAW and TIFF photos, WebM videos,
+MP3 and other sound files, and a picture or video that is damaged, locked or built in a way the app does not know. A video
+in fragments, one made of JPEG pictures (Motion JPEG) and one with notes of the program that made it in its coding are
+cleaned in part only. A 3D or 360° video goes out as a flat one. When a picture
+or a video goes out with some of this in it, the app says so where the files
+wait to be sent; you can send it all the same.
 
 PNG, JPEG, WebP and GIF images show as a small preview made by the sender's app ("open {name}"). An image of up to
 10 MB then sharpens in place: once its card is on screen, the app downloads the whole file and shows it at the card's

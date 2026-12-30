@@ -11,8 +11,9 @@
 //! 3. every part is downloaded (bounded by its own size), then the request's fingerprint rows for the group are read,
 //!    page by page, inside the type 7's `[lo, hi]`;
 //! 4. `history_import`, with the type 7's authenticated sender as the sharer (ruling R79; the earliest envelope of the
-//!    claimant is taken first, a server-supplied id never is). When entries were dropped and a sender's signed device
-//!    list was not held, the group's lists are read once and the import runs once more: it merges by seq.
+//!    claimant is taken first, a server-supplied id never is). What a sender wrote whose signed device list this device
+//!    does not hold waits in the core, unseen. The lists are asked for once, right after the import; the core shows what
+//!    waits, or drops it, when the list comes, also by a later pass or after a restart. The bundle is not needed again.
 //!
 //! Any failure before step 4 imports nothing; the core's import is one write unit per bundle. A step that may succeed
 //! later (the request or a part not readable, a claim that lapsed) parks the envelope: it is tried again when a newer
@@ -671,31 +672,19 @@ async fn steps(
     let prints = fingerprints(inner, h.request_id, g, offer.lo, offer.hi).await?;
 
     // 4. The import, under the envelope's authenticated sender (the claimant).
-    let parts = Arc::new(encode_parts(&parts));
-    let printed = Arc::new(encode_prints(&g, &prints));
+    let parts = encode_parts(&parts);
+    let printed = encode_prints(&g, &prints);
     let (request, sharer) = (h.request_id, h.sender_user);
     let _importing = inner.upkeep().imports().begin();
-    let import = |parts: Arc<Vec<u8>>, printed: Arc<Vec<u8>>| async move {
-        with_core(inner.engine().core(), move |c| {
-            c.history_import(&request, &g, &sharer, &parts, &printed)
-        })
-        .await
-        .map_err(|_| ())
-        .and_then(|raw| decode_imported(&raw))
-    };
-    let (mut imported, dropped, mut gaps) = import(parts.clone(), printed.clone())
-        .await
-        .map_err(|()| Outcome::ImportRefused)?;
-    // Entries of a sender whose signed list this device does not hold were dropped: read the group's lists once, and
-    // import once more if that brought one in (the core merges by seq; nothing held is replaced).
-    if dropped > 0 && lists_arrived(inner, g, &prints).await {
-        let (more, _, left) = import(parts, printed)
-            .await
-            .map_err(|()| Outcome::ImportRefused)?;
-        imported += more;
-        gaps = left;
-    }
+    let (imported, _, gaps) = with_core(inner.engine().core(), move |c| {
+        c.history_import(&request, &g, &sharer, &parts, &printed)
+    })
+    .await
+    .map_err(|_| ())
+    .and_then(|raw| decode_imported(&raw))
+    .map_err(|()| Outcome::ImportRefused)?;
     inner.reread(g);
+    read_missing_lists(inner, g, &prints).await;
     Ok((imported, gaps))
 }
 
@@ -742,31 +731,25 @@ async fn fingerprints(
     }
 }
 
-/// Whether reading `g`'s signed device lists brought in a list of an uploader whose list this device did not hold: the
-/// one retry an import gets for entries it dropped as unverified.
-async fn lists_arrived(inner: &Inner, g: [u8; 16], prints: &[Print]) -> bool {
+/// Asks for the signed device lists of the uploaders whose list this device does not hold: what they wrote waits for it
+/// ([`steps`]). Of every group, as an uploader may have left `g` since.
+async fn read_missing_lists(inner: &Inner, g: [u8; 16], prints: &[Print]) {
     let own = inner.snapshot().account.user_id.map(|u| u.0);
-    let users: BTreeSet<[u8; 16]> = prints
+    let uploaders: BTreeSet<[u8; 16]> = prints
         .iter()
         .map(|p| p.user)
         .filter(|u| Some(*u) != own)
         .collect();
-    let unlisted = |users: BTreeSet<[u8; 16]>| async move {
-        with_core(inner.engine().core(), move |c| {
-            users
-                .into_iter()
-                .filter(|u| matches!(c.trusted_device_list(u), Ok(None)))
-                .collect::<BTreeSet<_>>()
-        })
-        .await
-    };
-    let missing = unlisted(users).await;
-    if missing.is_empty() {
-        return false;
+    let missing = with_core(inner.engine().core(), move |c| {
+        uploaders
+            .into_iter()
+            .filter(|u| matches!(c.trusted_device_list(u), Ok(None)))
+            .collect::<BTreeSet<_>>()
+    })
+    .await;
+    if !missing.is_empty() {
+        inner.engine().refresh_senders_trust(g, &missing).await;
     }
-    inner.engine().refresh_group_trust(g).await;
-    let still = unlisted(missing.clone()).await;
-    still.len() < missing.len()
 }
 
 #[cfg(test)]

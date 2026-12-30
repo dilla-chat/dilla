@@ -60,9 +60,21 @@ fn only_the_chosen_app_reaches_the_listener_encrypted() {
         pipewire_missing("no pactl / null sink here");
         return;
     };
-    // The call-peer example is built before the players start: their sound lasts 60 s, and a stale example's rebuild
-    // must not spend it (final fix wave B2).
-    call_peer();
+    // The call stands before the players start: their sound lasts 60 s, and neither a rebuild of the call-peer example
+    // nor a slow join spends it.
+    let host = start_host();
+    let (_call, alice, bob, _) = call_raw_bob();
+    let (a_dev, b_dev) = (hex(&alice.device), hex(&bob.device));
+    let room = hex(&CALL);
+    let (url, a_token) = token(&host.control, &room, &a_dev);
+    let (_, b_token) = token(&host.control, &room, &b_dev);
+    let mut a = Peer::listening(&url, &a_token);
+    let mut b = Peer::listening(&url, &b_token);
+    let e = alice_epoch(&alice);
+    a.epoch(&e);
+    b.epoch(&bob_epoch(&bob));
+    a.next("connected", Duration::from_secs(30));
+    b.next("connected", Duration::from_secs(30));
     let (low, high) = (scratch("440.wav"), scratch("1000.wav"));
     sine_wav(&low, 440.0, 60);
     sine_wav(&high, 1000.0, 60);
@@ -83,20 +95,7 @@ fn only_the_chosen_app_reaches_the_listener_encrypted() {
         );
         std::thread::sleep(Duration::from_millis(200));
     }
-
-    let host = start_host();
-    let (_call, alice, bob, _) = call_raw_bob();
-    let (a_dev, b_dev) = (hex(&alice.device), hex(&bob.device));
-    let room = hex(&CALL);
-    let (url, a_token) = token(&host.control, &room, &a_dev);
-    let (_, b_token) = token(&host.control, &room, &b_dev);
-    let mut a = Peer::listening(&url, &a_token);
-    let mut b = Peer::listening(&url, &b_token);
-    let e = alice_epoch(&alice);
-    a.epoch(&e);
-    b.epoch(&bob_epoch(&bob));
-    a.next("connected", Duration::from_secs(30));
-    b.next("connected", Duration::from_secs(30));
+    chosen.must_play();
     a.send(&format!("appaudio {}", chosen.id()));
     let shared = a.next("appaudio", Duration::from_secs(15));
     assert_eq!(shared["error"], Value::Null, "{shared}");
@@ -142,19 +141,7 @@ fn an_app_s_silence_is_sent_whole_without_dtx() {
         pipewire_missing("no pactl / null sink here");
         return;
     };
-    call_peer(); // before the player's 60 s start (B2)
-    let quiet = scratch("silence.wav");
-    silent_wav(&quiet, 60);
-    let player = Player::start(&sink.name, &quiet);
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !dilla_media::app_audio::sources()
-        .unwrap()
-        .iter()
-        .any(|s| s.pid == player.id())
-    {
-        assert!(Instant::now() < deadline, "the player never appeared");
-        std::thread::sleep(Duration::from_millis(200));
-    }
+    // Before the player's 60 s start, as above.
     let host = start_host();
     let (_call, alice, bob, _) = call_raw_bob();
     let (a_dev, b_dev) = (hex(&alice.device), hex(&bob.device));
@@ -169,6 +156,19 @@ fn an_app_s_silence_is_sent_whole_without_dtx() {
     b.epoch(&bob_epoch(&bob));
     a.next("connected", Duration::from_secs(30));
     b.next("connected", Duration::from_secs(30));
+    let quiet = scratch("silence.wav");
+    silent_wav(&quiet, 60);
+    let player = Player::start(&sink.name, &quiet);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !dilla_media::app_audio::sources()
+        .unwrap()
+        .iter()
+        .any(|s| s.pid == player.id())
+    {
+        assert!(Instant::now() < deadline, "the player never appeared");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    player.must_play();
     a.send(&format!("appaudio {}", player.id()));
     let shared = a.next("appaudio", Duration::from_secs(15));
     assert_eq!(shared["error"], Value::Null, "{shared}");

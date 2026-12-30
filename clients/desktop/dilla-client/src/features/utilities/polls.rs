@@ -2,6 +2,8 @@
 //! carries a final `[dilla-poll:v1:<id>]` line; the card shows only once the authenticated Bot author, that marker and the
 //! Bot's durable record agree. Here: the marker, the canonical payloads and the card's model.
 
+pub use dilla_core::client::final_poll_marker;
+
 use crate::gateway::frames::Value;
 use crate::state::bot::PollView;
 
@@ -23,20 +25,6 @@ pub enum PollError {
     Selection,
     #[error("invalid-response")]
     Response,
-}
-
-/// `finalPollMarker`: the poll id a post's last line names, or `None`.
-pub fn final_poll_marker(body: &str) -> Option<[u8; 16]> {
-    let last = body.rsplit('\n').next()?.trim_end_matches('\r');
-    let hex = last.strip_prefix("[dilla-poll:v1:")?.strip_suffix(']')?;
-    if hex.len() != 32 || !hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-        return None;
-    }
-    let mut out = [0u8; 16];
-    for (i, byte) in out.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()?;
-    }
-    Some(out)
 }
 
 /// The text of a poll question or answer: not blank, at most `max` characters.

@@ -131,6 +131,19 @@ pub struct CallOptions {
     /// layer is published at no more than it; a simulcast screen share's lower layer adds at most [`SHARE_LOW_BPS`]
     /// (1.2 Mb/s) on top. `None`: the picked quality's own estimate.
     pub share_cap_bps: Option<u64>,
+    /// Tests (the `testing` feature): see [`PublishHold`].
+    #[cfg(feature = "testing")]
+    pub publish_hold: Option<watch::Sender<PublishHold>>,
+}
+
+/// Tests (the `testing` feature): whether a join waits in the room before it publishes the microphone.
+#[cfg(feature = "testing")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PublishHold {
+    Off,
+    On,
+    /// On, and a join waits there.
+    Reached,
 }
 
 /// The room closes that dropped calls handed to their runtime, until they finish. A `Call` dropped without
@@ -182,6 +195,8 @@ impl Default for CallOptions {
             mic_withheld: false,
             room_closes: RoomCloses::default(),
             share_cap_bps: None,
+            #[cfg(feature = "testing")]
+            publish_hold: None,
         }
     }
 }
@@ -1843,6 +1858,17 @@ impl Call {
             share_cap_bps: options.share_cap_bps,
             tasks: Vec::new(),
         };
+        #[cfg(feature = "testing")]
+        if let Some(hold) = options.publish_hold {
+            hold.send_if_modified(|h| {
+                let on = *h == PublishHold::On;
+                if on {
+                    *h = PublishHold::Reached;
+                }
+                on
+            });
+            let _ = hold.subscribe().wait_for(|h| *h == PublishHold::Off).await;
+        }
         match call
             .publish_mic(mic, &mut tasks, options.mic_withheld)
             .await
@@ -2743,6 +2769,10 @@ impl Call {
         let capture = match capture {
             Ok(c) => c,
             Err(e) => {
+                log::warn!(
+                    "dilla-media: the application's sound did not start ({})",
+                    e.code()
+                );
                 self.outgoing().take_out(local).await;
                 return Err(MediaError::Audio(e.to_string()));
             }

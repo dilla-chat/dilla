@@ -21,6 +21,8 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::watch;
 
+use dilla_core::client::SPOILER_MARK;
+pub use dilla_core::client::{EXCERPT_CHARS, excerpt, spoiler_spans};
 use dilla_core::envelope::parse_token;
 
 use crate::client::{Client, ClientError, Inner};
@@ -718,8 +720,9 @@ pub fn plain_body_with(
     channel: &dyn Fn(&str) -> Option<String>,
     emoji: &dyn Fn(&str, &str) -> String,
 ) -> String {
+    let hidden = hide_spoilers(body, text);
     let mut out = named_body_inner(
-        body, state, community, text, role_name, channel, emoji, false, None,
+        &hidden, state, community, text, role_name, channel, emoji, false, None,
     );
     out.retain(|c| !preview_hostile(c));
     out
@@ -738,8 +741,26 @@ pub fn named_body_with(
     channel: &dyn Fn(&str) -> Option<String>,
     emoji: &dyn Fn(&str, &str) -> String,
 ) -> String {
+    let hidden = hide_spoilers(body, text);
     named_body_inner(
-        body, state, community, text, role_name, channel, emoji, true, None,
+        &hidden, state, community, text, role_name, channel, emoji, true, None,
+    )
+}
+
+/// [`named_body_with`] of an excerpt ([`dilla_core::client::excerpt`]): its spoilers are marked already, and no `||` in it is
+/// paired again.
+pub fn named_excerpt_with(
+    excerpt: &str,
+    state: &AppState,
+    community: Option<CommunityId>,
+    text: &Text,
+    role_name: &dyn Fn(&str) -> Option<String>,
+    channel: &dyn Fn(&str) -> Option<String>,
+    emoji: &dyn Fn(&str, &str) -> String,
+) -> String {
+    let hidden = name_spoilers(excerpt, text);
+    named_body_inner(
+        &hidden, state, community, text, role_name, channel, emoji, true, None,
     )
 }
 
@@ -778,8 +799,9 @@ pub fn named_body_spans(
     emoji: &dyn Fn(&str, &str) -> String,
 ) -> (String, NamedSpans) {
     let mut spans = NamedSpans::default();
+    let hidden = hide_spoilers(body, text);
     let out = named_body_inner(
-        body,
+        &hidden,
         state,
         community,
         text,
@@ -806,9 +828,6 @@ fn named_body_inner(
     names_on_one_line: bool,
     mut links: Option<&mut NamedSpans>,
 ) -> String {
-    // A hidden spoiler never reaches a preview: it reads as one word, whatever it holds.
-    let hidden = hide_spoilers(body, text);
-    let body: &str = &hidden;
     let known = |id: &str| {
         let members: Vec<&crate::state::Member> = match community {
             Some(c) => state.members.get(&c).into_iter().flatten().collect(),
@@ -973,138 +992,19 @@ fn cut_emoji_token(after: &str) -> bool {
         })
 }
 
-/// The characters markdown lets a backslash escape (`markdown.rs`'s `escapable`).
-const ESCAPABLE: &[u8] = b"\\`*_~>[]()<#|";
-
-/// The byte ranges of `body` a reader might see as `||spoilers||`: from an opening `||` to its closing one on the same
-/// line, a pipe after a backslash being no pipe. The markdown reads a spoiler as the first `||` after the opener's third
-/// byte, left to right, code spans aside; this answers with every range that parse could make, so no spoiler it makes can
-/// be left out. Without a backtick in the body that is exactly its spoilers. With one, code may take pipes out of the
-/// pairing, and every `||` is taken as an opener (a preview then hides a little more than the log does, never less).
-pub fn spoiler_spans(body: &str) -> Vec<std::ops::Range<usize>> {
-    let mut spans: Vec<std::ops::Range<usize>> = Vec::new();
-    if !body.contains("||") {
-        return spans;
-    }
-    let union = body.contains('`');
-    let mut base = 0;
-    for line in body.split('\n') {
-        let b = line.as_bytes();
-        // The unescaped pipes, then the places two of them sit together.
-        let mut pipe = vec![false; b.len()];
-        let mut i = 0;
-        while i < b.len() {
-            if b[i] == b'\\' && b.get(i + 1).is_some_and(|n| ESCAPABLE.contains(n)) {
-                i += 2;
-                continue;
-            }
-            pipe[i] = b[i] == b'|';
-            i += 1;
-        }
-        let pairs: Vec<usize> = (0..b.len().saturating_sub(1))
-            .filter(|&i| pipe[i] && pipe[i + 1])
-            .collect();
-        let closer = |o: usize| {
-            let at = pairs.partition_point(|&p| p < o + 3);
-            pairs.get(at).copied()
-        };
-        let mut k = 0;
-        while k < pairs.len() {
-            let o = pairs[k];
-            match closer(o) {
-                Some(c) => {
-                    spans.push(base + o..base + c + 2);
-                    // Without code the markdown goes on after the closer; with it every pair is tried.
-                    k = if union {
-                        k + 1
-                    } else {
-                        pairs.partition_point(|&p| p < c + 2)
-                    };
-                }
-                None => k += 1,
-            }
-        }
-        base += line.len() + 1;
-    }
-    // Overlapping ranges are one.
-    spans.sort_by_key(|r| r.start);
-    let mut merged: Vec<std::ops::Range<usize>> = Vec::new();
-    for r in spans {
-        match merged.last_mut() {
-            Some(last) if r.start < last.end => last.end = last.end.max(r.end),
-            _ => merged.push(r),
-        }
-    }
-    merged
+/// `excerpt`, a text the core made of a message ([`dilla_core::client::excerpt`]), with the word `emoji.spoiler` says for each
+/// spoiler. Its other `||` are text.
+fn name_spoilers(excerpt: &str, text: &Text) -> String {
+    excerpt.replace(SPOILER_MARK, &text("emoji.spoiler", &[]))
 }
 
-/// Where an unpaired, unescaped `||` opens on the last line of `body` (a text a core excerpt cut: the cut may have taken a
-/// spoiler's closer), as a byte offset; the text from there to its end is a spoiler's start. With a backtick on that line
-/// code may have taken pipes out of the pairing, so the first `||` after the first backtick counts too (a preview then
-/// hides a little more than the log does, never less).
-fn cut_spoiler_start(body: &str) -> Option<usize> {
-    let line_at = body.rfind('\n').map_or(0, |n| n + 1);
-    let b = &body.as_bytes()[line_at..];
-    let mut pipe = vec![false; b.len()];
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'\\' && b.get(i + 1).is_some_and(|n| ESCAPABLE.contains(n)) {
-            i += 2;
-            continue;
-        }
-        pipe[i] = b[i] == b'|';
-        i += 1;
+/// `text` up to its first `||`, and the word `emoji.spoiler` says for all the rest: for an excerpt an older app cut from
+/// the message as it was written, where nobody can tell any more which marks belong together.
+pub fn hide_after_mark(old: &str, text: &Text) -> String {
+    match old.split_once("||") {
+        Some((before, _)) => format!("{before}{}", text("emoji.spoiler", &[])),
+        None => old.to_owned(),
     }
-    let pairs: Vec<usize> = (0..b.len().saturating_sub(1))
-        .filter(|&i| pipe[i] && pipe[i + 1])
-        .collect();
-    let mut k = 0;
-    let mut open = None;
-    while k < pairs.len() {
-        let o = pairs[k];
-        let at = pairs.partition_point(|&p| p < o + 3);
-        match pairs.get(at) {
-            Some(&c) => k = pairs.partition_point(|&p| p < c + 2),
-            None => {
-                open = Some(o);
-                break;
-            }
-        }
-    }
-    if let Some(tick) = b.iter().position(|&c| c == b'`') {
-        let after = pairs.iter().copied().find(|&p| p >= tick);
-        open = match (open, after) {
-            (Some(a), Some(c)) => Some(a.min(c)),
-            (a, c) => a.or(c),
-        };
-    }
-    open.map(|o| line_at + o)
-}
-
-/// `body`, a text a core excerpt may have cut (a search snippet, a pin's or a reply's excerpt), closed: a trailing `||`
-/// the cut left unpaired gets its closer, so every reader of the text hides what follows it. A body that is not cut keeps
-/// its literal `||` (do not call this on one).
-/// `cut`: the text was cut (see [`was_cut`]); an uncut text keeps a literal `||` as the log shows it.
-pub fn seal_cut_spoiler(body: &str, cut: bool) -> std::borrow::Cow<'_, str> {
-    match cut.then(|| cut_spoiler_start(body)).flatten() {
-        // A space first: a trailing backslash must not escape the closer.
-        Some(_) => std::borrow::Cow::Owned(format!("{body} ||")),
-        None => std::borrow::Cow::Borrowed(body),
-    }
-}
-
-/// The characters the core keeps of a message in an excerpt (a reply's, a thread root's, a pin's, a mention's).
-pub const CORE_EXCERPT_CHARS: usize = 120;
-
-/// Whether `excerpt`, a text cut to `max` characters, may have been cut: it has `max` of them (a body of exactly `max`
-/// characters looks the same, and is sealed too: a literal `||` at its end then reads as a spoiler, never the reverse).
-pub fn was_cut(excerpt: &str, max: usize) -> bool {
-    excerpt.chars().nth(max.saturating_sub(1)).is_some()
-}
-
-/// `body` read as a preview does ([`hide_spoilers`]), for a text a core excerpt cut ([`seal_cut_spoiler`] first).
-pub fn hide_spoilers_in_cut(body: &str, text: &Text, cut: bool) -> String {
-    hide_spoilers(&seal_cut_spoiler(body, cut), text).into_owned()
 }
 
 /// `body` with each [`spoiler_spans`] range replaced by the word `emoji.spoiler` says.
@@ -1145,7 +1045,7 @@ fn cut_token(after: &str) -> bool {
 }
 
 /// Bidi controls and the other control characters a preview never shows (a line break and a tab are the caller's).
-fn preview_hostile(c: char) -> bool {
+pub fn preview_hostile(c: char) -> bool {
     (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
         || matches!(
             c as u32,
@@ -1176,7 +1076,9 @@ pub fn notification_for(
         .and_then(|id| state.communities.iter().find(|c| c.id == id))
         .map(|c| c.name.as_str());
     let title = notice_title(notice, channel_name, server_name, text);
+    // Cut last: a cut before it could take a spoiler's closing mark.
     let body = plain_body(&notice.body, state, notice.community, text);
+    let body = body.chars().take(NOTICE_BODY_MAX).collect();
     Some(Notification {
         kind: if notice.community.is_none() {
             NotificationKind::Dm
@@ -1328,7 +1230,7 @@ impl NoticeTracker {
                     kind,
                     sender_user: item.sender_user,
                     sender_name: sender_name(state, community, item.sender_user),
-                    body: item.body.chars().take(NOTICE_BODY_MAX).collect(),
+                    body: item.body.clone(),
                     ts: item.ts,
                 });
             }
@@ -2422,26 +2324,34 @@ mod tests {
     }
 
     #[test]
-    fn a_cut_spoiler_is_closed_and_hidden() {
-        let t = text();
-        let hid = |b: &str| hide_spoilers_in_cut(b, &t, true);
-        assert_eq!(hid("a ||sec"), "a spoiler");
-        assert_eq!(hid("a ||b|| c ||se"), "a spoiler c spoiler");
-        assert_eq!(hid("a ||b|| c"), "a spoiler c");
-        assert_eq!(hid("a ||sec\\"), "a spoiler");
-        assert_eq!(hid("a ||sec|"), "a spoiler");
-        assert_eq!(hid("a \\||sec"), "a \\||sec", "an escaped pipe opens none");
-        assert_eq!(hid("line ||b\nnext ||se"), "line ||b\nnext spoiler");
-        assert!(!hid("`x` ||secret").contains("sec"));
-        assert!(!hid("`||` ||secret").contains("sec"));
-        assert!(!hid(&format!("{}||sec", "x".repeat(110))).contains("sec"));
-        assert_eq!(seal_cut_spoiler("plain", true), "plain");
-        // An excerpt that was not cut keeps its literal `||`.
-        assert_eq!(hide_spoilers_in_cut("run a || b", &t, false), "run a || b");
-        assert_eq!(hide_spoilers_in_cut("`x || y`", &t, false), "`x || y`");
-        assert!(was_cut(&"x".repeat(120), 120));
-        assert!(!was_cut(&"x".repeat(119), 120));
-        assert!(!was_cut("", 120));
+    fn an_excerpts_spoilers_are_words_and_its_other_marks_are_text() {
+        let (state, t) = (world(), text());
+        let none = |_: &str| None;
+        let shown = |body: &str| {
+            let cut = excerpt(body, EXCERPT_CHARS);
+            named_excerpt_with(&cut, &state, Some(COMMUNITY), &t, &none, &none, &emoji)
+        };
+        assert_eq!(shown("a ||b|| c"), "a spoiler c");
+        assert_eq!(shown("a || b\n||secret|| c"), "a || b spoiler c");
+        assert_eq!(shown("run a || b"), "run a || b");
+        assert!(!shown(&format!("{}||secret||", "x".repeat(115))).contains("sec"));
+        // An older app's cut, as a Bot may still hold it.
+        assert_eq!(hide_after_mark("a || b ||secret|| c", &t), "a spoiler");
+        assert_eq!(hide_after_mark("a ||sec", &t), "a spoiler");
+        assert_eq!(hide_after_mark("plain", &t), "plain");
+    }
+
+    /// A spoiler that goes over a notification's last character shows none of its text.
+    #[test]
+    fn a_notifications_cut_leaves_no_spoiler_open() {
+        let mut tracker = NoticeTracker::new();
+        let state = with_items(&world(), RANDOM, vec![]);
+        tracker.observe(&state);
+        let body = format!("{}||secret||", "x".repeat(NOTICE_BODY_MAX - 6));
+        let state = with_items(&state, RANDOM, vec![item(1, BOB, 500, &body, true)]);
+        let notices = tracker.observe(&state);
+        let shown = plain_body(&notices[0].body, &state, Some(COMMUNITY), &text());
+        assert!(!shown.contains("sec"), "{shown}");
     }
 
     #[test]

@@ -1185,6 +1185,9 @@ pub struct MediaSession {
     /// Test hook: while it holds, [`run`] waits before it takes up a call's media link ([`MediaSession::hold_pickup`]).
     #[cfg(feature = "test-hooks")]
     hold: watch::Sender<bool>,
+    /// Tests (the `testing` feature): see [`MediaSession::hold_microphone`].
+    #[cfg(feature = "testing")]
+    hold_mic: watch::Sender<dilla_media::room::PublishHold>,
     /// Test hook: the switch of the current call's microphone, or the last call's ([`MediaSession::mic_muted`]).
     #[cfg(feature = "test-hooks")]
     mic_switch: Arc<Mutex<Option<MuteSwitch>>>,
@@ -1357,6 +1360,8 @@ impl MediaSession {
         let conn = super::conn::ConnSlot::default();
         #[cfg(feature = "test-hooks")]
         let (hold, held) = watch::channel(false);
+        #[cfg(feature = "testing")]
+        let hold_mic = watch::Sender::new(dilla_media::room::PublishHold::Off);
         #[cfg(feature = "test-hooks")]
         let mic_switch = Arc::new(Mutex::new(None));
         let ctx = Ctx {
@@ -1379,6 +1384,8 @@ impl MediaSession {
             speaking_sent: Mutex::new(None),
             #[cfg(feature = "test-hooks")]
             held,
+            #[cfg(feature = "testing")]
+            hold_mic: hold_mic.clone(),
             #[cfg(feature = "test-hooks")]
             mic_switch: mic_switch.clone(),
             #[cfg(feature = "testing")]
@@ -1401,6 +1408,8 @@ impl MediaSession {
             conn,
             #[cfg(feature = "test-hooks")]
             hold,
+            #[cfg(feature = "testing")]
+            hold_mic,
             #[cfg(feature = "test-hooks")]
             mic_switch,
             #[cfg(feature = "test-hooks")]
@@ -1429,6 +1438,8 @@ impl MediaSession {
             voice: None,
             conn: super::conn::ConnSlot::default(),
             hold,
+            #[cfg(feature = "testing")]
+            hold_mic: watch::Sender::new(dilla_media::room::PublishHold::Off),
             mic_switch: Arc::new(Mutex::new(None)),
             recorded: Some(Mutex::new(rx)),
         }
@@ -1472,6 +1483,24 @@ impl MediaSession {
     #[cfg(feature = "test-hooks")]
     pub fn hold_pickup(&self, hold: bool) {
         self.hold.send_replace(hold);
+    }
+
+    /// Tests (the `testing` feature): while `hold` is set, a join waits in the call's room before it publishes the
+    /// microphone: the others see this device there, and its media has not started.
+    #[cfg(feature = "testing")]
+    pub fn hold_microphone(&self, hold: bool) {
+        use dilla_media::room::PublishHold;
+        self.hold_mic.send_replace(if hold {
+            PublishHold::On
+        } else {
+            PublishHold::Off
+        });
+    }
+
+    /// Tests (the `testing` feature): whether a join waits at [`MediaSession::hold_microphone`].
+    #[cfg(feature = "testing")]
+    pub fn microphone_waits(&self) -> bool {
+        *self.hold_mic.borrow() == dilla_media::room::PublishHold::Reached
     }
 
     /// Test hook: whether the call's microphone is muted at the audio path (what its feeder obeys), not what the state
@@ -1776,6 +1805,9 @@ struct Ctx {
     /// Test hook ([`MediaSession::hold_pickup`]).
     #[cfg(feature = "test-hooks")]
     held: watch::Receiver<bool>,
+    /// Tests ([`MediaSession::hold_microphone`]).
+    #[cfg(feature = "testing")]
+    hold_mic: watch::Sender<dilla_media::room::PublishHold>,
     /// Test hook ([`MediaSession::mic_muted`], [`MediaSession::speaker_deafened`]).
     #[cfg(feature = "test-hooks")]
     mic_switch: Arc<Mutex<Option<MuteSwitch>>>,
@@ -1901,6 +1933,8 @@ impl Ctx {
     fn options(&self) -> CallOptions {
         CallOptions {
             room_closes: self.room_closes.clone(),
+            #[cfg(feature = "testing")]
+            publish_hold: Some(self.hold_mic.clone()),
             ..call_options(self.values())
         }
     }
@@ -2207,6 +2241,10 @@ async fn in_call(
     // for it to end. A dropped session cancels the join outright, as it cancels the call's loop: the join's guard ends
     // its media (the router is free) before this guard, declared first, goes.
     let live = ctx.live.begin();
+    // A cut that lands before the media stands: LiveKit's join would try again on its own and undo it, so the join is
+    // dropped at once (its guard ends its media and closes the microphone).
+    let cuts = ctx.voice.watch_cuts(link.channel);
+    let cut_out = || dilla_media::MediaError::Room("cut from the call".into());
     // The microphone settings as they were before the join read them: one changed meanwhile is applied on the call
     // loop's first pass (applying one again is harmless).
     let mut mic_applied = MicApplied::new(MicSettings::of(&ctx.values()));
@@ -2221,6 +2259,7 @@ async fn in_call(
             feeder.abort();
             return;
         }
+        () = cuts.cut() => return failed(ctx, links, link, feeder, &cuts, &cut_out()),
         r = join_withholding(
             withheld,
             !denied,
@@ -2247,6 +2286,7 @@ async fn in_call(
                     feeder.abort();
                     return;
                 }
+                () = cuts.cut() => return failed(ctx, links, link, feeder, &cuts, &cut_out()),
                 r = Call::join_on(token_of(link), feed, listen, ctx.host.clone()) => r,
                 () = superseded(links.clone(), link) => {
                     feeder.abort();
@@ -2255,11 +2295,12 @@ async fn in_call(
             };
             match joined {
                 Ok(call) => call,
-                Err(e) => return failed(ctx, links, link, feeder, &e),
+                Err(e) => return failed(ctx, links, link, feeder, &cuts, &e),
             }
         }
-        Err(e) => return failed(ctx, links, link, feeder, &e),
+        Err(e) => return failed(ctx, links, link, feeder, &cuts, &e),
     };
+    cuts.joined();
     let _ = slot.set(call.media());
     log::info!("{}", mic_applied.settings().log_line(call.mic_mode()));
     // An epoch refused before the call existed: its keys go now.
@@ -2941,13 +2982,15 @@ fn on_videos(
     peers.due(voice)
 }
 
-/// The media did not start (the room refused, no key in time): the person is told the join failed and the call is
-/// left, so the signalling never stays "in" a call nobody hears.
+/// The media did not start (the room refused, no key in time, a moderator took this device out of the room): the call
+/// ends, so the signalling never stays "in" a call nobody hears, and the client follows a move or says that the join
+/// failed.
 fn failed(
     ctx: &Ctx,
     links: &watch::Receiver<Option<Arc<MediaLink>>>,
     link: &MediaLink,
     feeder: tokio::task::JoinHandle<()>,
+    cuts: &dilla_client::features::voice::CutWatch,
     e: &dilla_media::MediaError,
 ) {
     log::warn!("voice: the call's media did not start ({})", e.code());
@@ -2957,8 +3000,7 @@ fn failed(
     if !is_current(links, link) {
         return;
     }
-    ctx.voice.set_notice(Some(VoiceNotice::MediaFailed));
-    drop(ctx.voice.leave());
+    drop(ctx.voice.start_failed(link.call_id, e.code(), cuts));
 }
 
 /// Whether a share's end (`Call::shares_ended`) is the call's current share of its kind going: `live` is what the call

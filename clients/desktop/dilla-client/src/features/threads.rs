@@ -300,10 +300,16 @@ pub struct Threads {
 impl Client {
     /// The [`Threads`] handle.
     pub fn threads(&self) -> Threads {
-        Threads {
-            inner: self.inner().clone(),
-            state: self.state(),
-            me: per_client(self.inner()),
+        Threads::of(self.inner())
+    }
+}
+
+impl Threads {
+    pub(crate) fn of(inner: &Arc<Inner>) -> Self {
+        Self {
+            inner: inner.clone(),
+            state: inner.states(),
+            me: per_client(inner),
         }
     }
 }
@@ -617,7 +623,13 @@ impl Threads {
         previews: Vec<crate::features::preview::LinkPreview>,
     ) -> Done<MessageId> {
         let (inner, me) = (self.inner.clone(), self.me.clone());
+        // A reply in the channel's log takes its place among the texts, now ([`Inner::send_text`]).
+        let turn = thread.is_none();
+        let mut turn = turn.then(|| inner.engine().send_place(channel.0)).flatten();
         self.inner.spawn_send(async move {
+            if let Some(turn) = &mut turn {
+                turn.turn().await;
+            }
             let group = group_of(&inner, channel).await?;
             let request = request_of(0, reply_to, &text, thread, previews);
             let msg = prepare(&inner, group, request).await?;

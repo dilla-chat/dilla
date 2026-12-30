@@ -10,7 +10,7 @@ use dilla_client::state::dms::DM_KIND_GROUP;
 use dilla_client::state::dms::{DmSummary, listed_dms};
 use dilla_client::state::members::{Member, Presence};
 use dilla_client::state::unread::BadgeState;
-use dilla_client::state::{AppState, ChannelId, CommunityId, UserId};
+use dilla_client::state::{AppState, ChannelId, Community, CommunityId, UserId};
 use gpui::{AnyElement, App, IntoElement, Window};
 
 use std::rc::Rc;
@@ -48,13 +48,23 @@ pub fn member_anywhere(state: &AppState, user: UserId) -> Option<&Member> {
 }
 
 /// Shell.tsx `presenceOf`: the first presence other than offline across the servers in the list's order, else offline.
-pub fn presence_anywhere(state: &AppState, user: UserId) -> Presence {
-    state
-        .communities
-        .iter()
-        .map(|c| dilla_client::features::members::shown_presence(state, c.id, user))
-        .find(|p| *p != Presence::Offline)
-        .unwrap_or(Presence::Offline)
+/// `None` while no server's says anything of `user`: not known.
+pub fn presence_anywhere(state: &AppState, user: UserId) -> Option<Presence> {
+    let of = |c: &Community| {
+        let members = state.members.get(&c.id)?;
+        members.iter().find(|m| m.user_id == user)?;
+        dilla_client::features::members::shown_presence(state, c.id, user)
+    };
+    let known = || state.communities.iter().filter_map(of);
+    known().find(|p| *p != Presence::Offline).or(known().next())
+}
+
+/// The other person of each two-person DM in the list: whose presence Home shows.
+pub fn peers(state: &AppState) -> impl Iterator<Item = UserId> {
+    let own = state.account.user_id;
+    listed_dms(state)
+        .filter(|d| d.kind != DM_KIND_GROUP)
+        .filter_map(move |d| d.members.iter().copied().find(|id| Some(*id) != own))
 }
 
 /// `presence.<status>`'s key.
@@ -89,11 +99,17 @@ pub fn dm_topic(state: &AppState, dm: &DmSummary) -> Option<String> {
             })
             .collect();
         names.push(t("shell.dm.you").to_owned());
-        return Some(tf("shell.dm.topicGroup", &[("names", &list_and(&names))]));
+        return Some(tf(
+            "shell.dm.topicGroup",
+            &[("names", &crate::format::list_and(&names))],
+        ));
     }
     let other = others.first()?;
     let status = if other.status_msg.is_empty() {
-        t(presence_key(presence_anywhere(state, other.user_id))).to_owned()
+        let Some(presence) = presence_anywhere(state, other.user_id) else {
+            return Some(format!("@{}", other.username));
+        };
+        t(presence_key(presence)).to_owned()
     } else {
         other.status_msg.clone()
     };
@@ -106,27 +122,33 @@ pub fn dm_topic(state: &AppState, dm: &DmSummary) -> Option<String> {
     ))
 }
 
-/// `Intl.ListFormat('en', { type: 'conjunction' })`: "a", "a and b", "a, b, and c".
-fn list_and(items: &[String]) -> String {
-    match items {
-        [] => String::new(),
-        [one] => one.clone(),
-        [a, b] => format!("{a} and {b}"),
-        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
-    }
-}
-
 /// Shell.tsx `dmOnline`: the two-person DMs whose other person is online.
-pub fn online_count(state: &AppState) -> usize {
+///
+/// `None` while the number would not be true: the conversations are not read, a server's members are not read, or the
+/// presence of somebody whom a server lists is not known. Of somebody who is in no common server nothing is ever told:
+/// they are not counted, and with only such people there is no number.
+pub fn online_count(state: &AppState) -> Option<usize> {
+    state.dms.list.as_ref()?;
+    let listed = |c: &Community| state.members.get(&c.id);
+    if !state.communities.iter().all(|c| listed(c).is_some()) {
+        return None;
+    }
     let own = state.account.user_id;
-    listed_dms(state)
-        .filter(|d| {
-            d.members.len() == 2
-                && d.members
-                    .iter()
-                    .any(|id| Some(*id) != own && presence_anywhere(state, *id) == Presence::Online)
-        })
-        .count()
+    let (mut online, mut known, mut others) = (0, 0, 0);
+    let pairs = listed_dms(state).filter(|d| d.members.len() == 2);
+    for user in pairs.filter_map(|d| d.members.iter().find(|id| Some(**id) != own)) {
+        others += 1;
+        let mut lists = state.communities.iter().filter_map(listed);
+        match presence_anywhere(state, *user) {
+            Some(presence) => {
+                known += 1;
+                online += usize::from(presence == Presence::Online);
+            }
+            None if lists.any(|l| l.iter().any(|m| m.user_id == *user)) => return None,
+            None => {}
+        }
+    }
+    (known > 0 || others == 0).then_some(online)
 }
 
 /// The DMs as the list draws them, in the instance's order. Shell.tsx `dmPerson`: a person's row is their avatar with
@@ -154,7 +176,7 @@ pub fn items(
                     } else {
                         m.status_msg.clone()
                     }),
-                    Some(ui_presence(presence_anywhere(state, m.user_id))),
+                    presence_anywhere(state, m.user_id).map(ui_presence),
                 ),
                 _ => (None, None),
             };
@@ -352,17 +374,18 @@ pub fn sidebar(
     let (client, community) = (ctx.client.clone(), ctx.community);
     let list = DmList::new(
         t("shell.dms.title"),
-        vec![
-            tf("shell.dms.online", &[("n", &online.to_string())]).into(),
-            count.into(),
-        ],
+        online
+            .map(|n| tf("shell.dms.online", &[("n", &n.to_string())]).into())
+            .into_iter()
+            .chain([count.into()])
+            .collect(),
         t("shell.dms.empty"),
         t("shell.dms.new"),
         items(&state, selected, &mut |u| {
             crate::screens::avatars::person_picture(wid, u, false, FetchPriority::Visible, cx)
         }),
     )
-    .live(online > 0)
+    .live(online.map(|n| n > 0))
     .on_select({
         let ids = ids.clone();
         move |i, window, cx| {
@@ -477,6 +500,33 @@ mod tests {
         s
     }
 
+    /// A presence from before the last ready says nothing: neither the row, the number nor the title shows it.
+    #[test]
+    fn an_old_presence_is_not_shown() {
+        let mut s = world("");
+        mira_online(&mut s);
+        assert_eq!(presence_anywhere(&s, MIRA), Some(Presence::Online));
+        assert_eq!(online_count(&s), Some(1));
+        s.connection.readies += 1;
+        assert_eq!(presence_anywhere(&s, MIRA), None);
+        assert_eq!(online_count(&s), None);
+        assert_eq!(items(&s, None, &mut |_| None)[0].person.presence, None);
+        let pair = s.dms.get(ChannelId([5; 16])).unwrap();
+        assert_eq!(dm_topic(&s, pair).as_deref(), Some("@mira"));
+        // Another server says so anew.
+        let other = CommunityId([10; 16]);
+        s.communities.push(Community {
+            id: other,
+            ..s.communities[0].clone()
+        });
+        s.members.insert(other, s.members[&C].clone());
+        s.people
+            .presence
+            .insert(other, [(MIRA, Presence::Idle)].into());
+        s.people.presence_ready.insert(other, 1);
+        assert_eq!(presence_anywhere(&s, MIRA), Some(Presence::Idle));
+    }
+
     fn mira_online(s: &mut AppState) {
         s.people
             .presence
@@ -505,7 +555,13 @@ mod tests {
     fn the_dm_topic_is_the_handle_and_the_status() {
         let s = world("");
         let pair = s.dms.get(ChannelId([5; 16])).unwrap();
-        assert_eq!(dm_topic(&s, pair).as_deref(), Some("@mira · offline"));
+        // Nobody is called offline before it is known.
+        assert_eq!(dm_topic(&s, pair).as_deref(), Some("@mira"));
+        let mut read = world("");
+        read.people
+            .presence
+            .insert(C, [(MIRA, Presence::Offline)].into());
+        assert_eq!(dm_topic(&read, pair).as_deref(), Some("@mira · offline"));
         let mut online = world("");
         mira_online(&mut online);
         assert_eq!(dm_topic(&online, pair).as_deref(), Some("@mira · online"));
@@ -526,14 +582,47 @@ mod tests {
         let rows = items(&s, Some(ChannelId([5; 16])), &mut |_| None);
         assert_eq!(rows[0].person.sub.as_deref(), Some("@mira"));
         assert!(rows[0].active);
-        assert_eq!(online_count(&s), 0);
+        // Before any answer there is no number.
+        assert_eq!(online_count(&s), None);
         let mut online = world("");
         mira_online(&mut online);
-        assert_eq!(online_count(&online), 1);
+        assert_eq!(online_count(&online), Some(1));
         assert_eq!(
             items(&online, None, &mut |_| None)[0].person.presence,
             Some(dilla_desktop_ui::components::avatar::Presence::Online)
         );
+    }
+
+    /// The number is said only when it is true: of everybody whom a server lists the presence must be known.
+    #[test]
+    fn the_online_count_is_whole_or_not_said() {
+        let mut online = world("");
+        mira_online(&mut online);
+        assert_eq!(online_count(&online), Some(1));
+        // One of two is known: "1 online" would say too little, until the other is known too.
+        let dms = online.dms.list.as_mut().unwrap();
+        dms.push(dm(7, DM_KIND_PAIR, vec![ME, BJORN], "Björn"));
+        assert_eq!(online_count(&online), None);
+        let there = online.people.presence.get_mut(&C).unwrap();
+        there.insert(BJORN, Presence::Offline);
+        assert_eq!(online_count(&online), Some(1));
+        // A server whose members are not read may hold somebody.
+        let mut half = online.clone();
+        half.communities.push(Community {
+            id: CommunityId([10; 16]),
+            ..half.communities[0].clone()
+        });
+        assert_eq!(online_count(&half), None);
+        // Of a person in no common server nothing is ever told; the others are counted.
+        let dms = online.dms.list.as_mut().unwrap();
+        dms.push(dm(8, DM_KIND_PAIR, vec![ME, UserId([99; 16])], "Eir"));
+        assert_eq!(online_count(&online), Some(1));
+        online.dms.list.as_mut().unwrap().drain(..3);
+        assert_eq!(online_count(&online), None, "only such people");
+        online.dms.list = Some(Vec::new());
+        assert_eq!(online_count(&online), Some(0), "nobody at all");
+        online.dms.list = None;
+        assert_eq!(online_count(&online), None, "the list is not read");
     }
 
     /// A person blocked on this device: their two-person DM leaves the list, the count and the online tally; a group DM
@@ -543,7 +632,7 @@ mod tests {
         let mut s = world("");
         mira_online(&mut s);
         assert_eq!(items(&s, None, &mut |_| None).len(), 2);
-        assert_eq!(online_count(&s), 1);
+        assert_eq!(online_count(&s), Some(1));
         s.blocked.insert(MIRA);
         let rows = items(&s, None, &mut |_| None);
         assert_eq!(rows.len(), 1);
@@ -553,7 +642,7 @@ mod tests {
             "the group stays"
         );
         assert_eq!(listed_dms(&s).count(), 1);
-        assert_eq!(online_count(&s), 0);
+        assert_eq!(online_count(&s), Some(0));
         s.blocked.remove(&MIRA);
         assert_eq!(items(&s, None, &mut |_| None).len(), 2);
     }

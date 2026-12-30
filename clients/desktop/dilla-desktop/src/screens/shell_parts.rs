@@ -1541,4 +1541,81 @@ mod tests {
         vcx.run_until_parked();
         assert_eq!(thumbs(vcx), 0, "off the shell, the thumbnail went");
     }
+
+    fn redraw(vcx: &mut VisualTestContext) {
+        for _ in 0..2 {
+            vcx.update(|window, _| window.refresh());
+            vcx.run_until_parked();
+        }
+    }
+
+    fn become_of(shell: &Entity<ShellView>, s: AppState, vcx: &mut VisualTestContext) {
+        shell.update(vcx, |shell, cx| shell.set_state(Arc::new(s), cx));
+        redraw(vcx);
+    }
+
+    /// Home asks who is there of the people in its list, in as few servers as they are in, once.
+    #[gpui::test]
+    fn home_asks_once_for_the_people_in_its_list(cx: &mut TestAppContext) {
+        use crate::screens::members::{FailingReads, asked_for_tests};
+        use dilla_client::state::ConnectionStatus;
+        use dilla_client::state::members::Presence as Wire;
+        cx.update(|cx| cx.set_global(FailingReads::default()));
+        let mut s = in_a_dm_call();
+        s.connection.status = ConnectionStatus::Online;
+        let [ann, cy, someone] = [80, 81, 82].map(|n| UserId([n; 16]));
+        let list = s.dms.list.as_mut().expect("a list");
+        for (n, other) in [ann, cy].into_iter().enumerate() {
+            let mut dm = list[0].clone();
+            dm.id = ChannelId([80 + n as u8; 16]);
+            dm.members = vec![ME, other];
+            list.push(dm);
+        }
+        let (of, server) = (s.members[&COMMUNITY][1].clone(), s.communities[0].clone());
+        let servers = [60, 61, 62, 63].map(|n| CommunityId([n; 16]));
+        // Bob is in the first server of all, and nobody else of the list.
+        for (id, people) in
+            servers
+                .into_iter()
+                .zip([vec![cy], vec![someone], vec![ann, cy, someone], vec![ann]])
+        {
+            s.communities.push(dilla_client::state::Community {
+                id,
+                ..server.clone()
+            });
+            let member = |user_id| dilla_client::state::members::Member {
+                user_id,
+                ..of.clone()
+            };
+            s.members
+                .insert(id, people.into_iter().map(member).collect());
+        }
+        let (_, shell, vcx) = open_app(cx, s.clone(), Some(Route::Dms));
+        redraw(vcx);
+        let asked = |vcx: &mut VisualTestContext| {
+            redraw(vcx);
+            vcx.update(|window, cx| {
+                let n = cx.global::<FailingReads>().0;
+                (asked_for_tests(voice::wid(window), cx), n)
+            })
+        };
+        let few = [COMMUNITY, servers[2]].into_iter().collect();
+        assert_eq!(asked(vcx), (few, 2));
+        // Ready again, with Home open and no member list: it is asked anew, and the answers are shown.
+        let known = |s: &AppState| crate::screens::dms::home::presence_anywhere(s, cy);
+        s.people
+            .presence
+            .insert(servers[2], [(cy, Wire::Online)].into());
+        assert_eq!(known(&s), Some(Wire::Online));
+        s.connection.readies += 1;
+        become_of(&shell, s.clone(), vcx);
+        assert_eq!(known(&s), None);
+        assert_eq!(asked(vcx).1, 4, "a new connection");
+        s.people
+            .presence_ready
+            .insert(servers[2], s.connection.readies);
+        assert_eq!(known(&s), Some(Wire::Online));
+        become_of(&shell, s, vcx);
+        assert_eq!(asked(vcx).1, 4);
+    }
 }

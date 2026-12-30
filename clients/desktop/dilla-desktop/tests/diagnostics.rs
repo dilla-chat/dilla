@@ -580,6 +580,12 @@ async fn idle_socket_no_periodic_http() {
     };
     let client = start_via(&alice, proxy.url(), options).await;
     let state = online_with_channels(&client).await;
+    // A page is open, as in a window: without one the reads of the device lists wait 5 s for it.
+    let page = state.channels.iter().find(|c| c.is_text());
+    let page = page.expect("a text channel").id;
+    client.open_page(page);
+    let opened = client.open_channel(page).await;
+    opened.unwrap().expect("opens");
     // Let the first reconciliation after ready finish before the quiet window starts.
     tokio::time::sleep(Duration::from_secs(3)).await;
     let (up, sockets, readies) = (proxy.mark(), proxy.sockets(), state.connection.readies);

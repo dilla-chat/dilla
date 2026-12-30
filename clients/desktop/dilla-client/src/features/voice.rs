@@ -24,9 +24,12 @@ use zeroize::Zeroizing;
 
 use crate::calls::{CallPhase, Calls, MediaEpoch};
 use crate::client::{Client, ClientError, Inner};
-use crate::features::ring::{GatedJoin, OnRefused, Ring};
+use crate::features::ring::{
+    GatedJoin, OnRefused, Ring, afk_notice_after, read_afk, read_afk_anew,
+};
 use crate::gateway::frames::{Frame, Op, Value, voice_state_of};
 use crate::seams::Http;
+use crate::state::ring::AfkSnapshot;
 use crate::state::voice::{CameraStart, LocalShare, OwnCall, VoiceNotice, VoiceParticipant};
 use crate::state::{AppState, ChannelId, CommunityId, DeviceId, UserId};
 use crate::sync::route::AreaFrames;
@@ -36,6 +39,9 @@ use crate::sync::route::AreaFrames;
 pub const VOICE_SELF_RESENDS: u8 = 3;
 /// controller.ts `VOICE_SELF_RECONNECT_SENDS`: how often the reconnect sends a `voice_self` made while offline.
 pub const VOICE_SELF_RECONNECT_SENDS: u8 = 1;
+/// How long the end of a call whose media did not start may take before the person is told: the reads after it wait long
+/// for a connection that is gone.
+const START_FAILED_SAID: Duration = Duration::from_secs(3);
 /// routes.ts `COMMUNITY_CALLS_MAX`.
 pub const COMMUNITY_CALLS_MAX: usize = 4096;
 /// stats.ts `STATS_EVERY_MS`: one coarse report per call every 10 s, at most.
@@ -1400,48 +1406,105 @@ impl Voice {
         let this = self.clone();
         let code = code.to_owned();
         self.inner.spawn(async move {
-            let ended = {
-                let rt = this.rt();
-                let r = lock(&rt);
-                if r.live.as_ref().is_none_or(|l| l.call_id != call) {
-                    return Ok(());
-                }
-                // The leave below is the next.
-                r.generation + 1
-            };
-            let snap = this.inner.snapshot();
-            let (community, channel) = (snap.voice.call.community, snap.voice.call.channel);
-            // A given-up room may start the call again: the leave is a move until the rejoin decision below. Any other
-            // end is a plain leave, which sounds at once.
-            let _ = this
-                .leave_inner(channel.filter(|_| code == "E_DISCONNECTED"))
-                .await;
-            // The /rtc gate refuses a deafened member's old token, even on a signalling resume: the room gave up
-            // (`E_DISCONNECTED`), and the call is started again with a token of the grant as it is now. The list is read
-            // first: the nudge that says "deafened" may not have landed yet.
-            if code == "E_DISCONNECTED"
-                && let (Some(community), Some(channel)) = (community, channel)
-            {
-                // The AFK snapshot too: a pending cut of this device (a moderator's disconnect or move, a takeover, an AFK
-                // cut) is why the room gave up, and the call is not started again (M1, R30).
-                let _ = this.inner_moderation().load(community).await;
-                let _ = this.ring().load_afk(community).await;
-                // The list and the snapshot are placed by the publisher after the reads answered: asked there.
-                let (tx, rx) = oneshot::channel();
-                this.inner.publish(move |s| {
-                    // The call's community is read before the leave cleared it.
-                    let _ = tx.send(rejoin_after_give_up(s, community));
-                });
-                if rx.await.unwrap_or(false) {
-                    let _ = this.join_after(channel, Some(ended)).await;
-                    return Ok(());
-                }
-            }
-            // No rejoin: the call is over for good, and it sounds as a leave now, not after the reads below.
-            this.settle_move();
-            this.after_end(community, Some(code), ended).await;
+            this.end_lost(call, code, None).await;
             Ok(())
         })
+    }
+
+    /// Watches for a cut of this device while the media of `channel`'s call joins ([`CutWatch`]).
+    pub fn watch_cuts(&self, channel: ChannelId) -> CutWatch {
+        let snap = self.inner.snapshot();
+        let community = snap.channel(channel).map(|c| c.community_id);
+        let held = community.and_then(|c| snap.ring.afk.get(&c).cloned());
+        if let (Some(c), None) = (community, &held) {
+            drop(read_afk(&self.inner, c, true));
+        }
+        CutWatch {
+            inner: self.inner.clone(),
+            channel,
+            community,
+            held,
+        }
+    }
+
+    /// The media of `call` did not start (`code`). It ends as [`lost`](Voice::lost) ends it, but it is never started again:
+    /// a start that always fails would not stop. `cuts` were watched since before the start: a person a moderator moved
+    /// after that follows the move, an older one is not followed again. The person is told
+    /// ([`VoiceNotice::MediaFailed`]) unless they are in a call again, or the instance says that it cut them meanwhile.
+    pub fn start_failed(
+        &self,
+        call: [u8; 16],
+        code: &str,
+        cuts: &CutWatch,
+    ) -> oneshot::Receiver<Result<(), ClientError>> {
+        let this = self.clone();
+        let code = code.to_owned();
+        let cuts = cuts.clone();
+        self.inner.spawn(async move {
+            let say = || {
+                let cuts = cuts.clone();
+                this.inner.publish(move |s| {
+                    if s.voice.call.phase == CallPhase::Idle && !cuts.told(s) {
+                        s.voice.notice = Some(VoiceNotice::MediaFailed);
+                    }
+                });
+            };
+            let mut end = std::pin::pin!(this.end_lost(call, code, Some(&cuts)));
+            let ended = match tokio::time::timeout(START_FAILED_SAID, &mut end).await {
+                Ok(ended) => ended,
+                Err(_) => {
+                    say();
+                    end.await
+                }
+            };
+            if ended {
+                say();
+            }
+            Ok(())
+        })
+    }
+
+    /// Ends `call` ([`Voice::lost`]), if this device is still in it: whether it was. `starting`: its media had not started
+    /// ([`Voice::start_failed`]). Any other call of a deafened member that the room gave up is started again.
+    async fn end_lost(&self, call: [u8; 16], code: String, starting: Option<&CutWatch>) -> bool {
+        let restarts = starting.is_none() && code == "E_DISCONNECTED";
+        let ended = {
+            let rt = self.rt();
+            let r = lock(&rt);
+            if r.live.as_ref().is_none_or(|l| l.call_id != call) {
+                return false;
+            }
+            // The leave below is the next.
+            r.generation + 1
+        };
+        let snap = self.inner.snapshot();
+        let (community, channel) = (snap.voice.call.community, snap.voice.call.channel);
+        // A given-up room may start the call again: the leave is a move until the rejoin decision below. Any other
+        // end is a plain leave, which sounds at once.
+        let _ = self.leave_inner(channel.filter(|_| restarts)).await;
+        // The /rtc gate refuses a deafened member's old token, even on a signalling resume: the room gave up
+        // (`E_DISCONNECTED`), and the call is started again with a token of the grant as it is now. The list is read
+        // first: the nudge that says "deafened" may not have landed yet.
+        if restarts && let (Some(community), Some(channel)) = (community, channel) {
+            // The AFK snapshot too: a pending cut of this device (a moderator's disconnect or move, a takeover, an AFK
+            // cut) is why the room gave up, and the call is not started again (M1, R30).
+            let _ = self.inner_moderation().load(community).await;
+            let _ = read_afk_anew(&self.inner, community).await;
+            // The list and the snapshot are placed by the publisher after the reads answered: asked there.
+            let (tx, rx) = oneshot::channel();
+            self.inner.publish(move |s| {
+                // The call's community is read before the leave cleared it.
+                let _ = tx.send(rejoin_after_give_up(s, community));
+            });
+            if rx.await.unwrap_or(false) {
+                let _ = self.join_after(channel, Some(ended)).await;
+                return true;
+            }
+        }
+        // No rejoin: the call is over for good, and it sounds as a leave now, not after the reads below.
+        self.settle_move();
+        self.after_end(community, Some(code), ended, starting).await;
+        true
     }
 
     /// controller.ts `lost`: this device's own leaf is gone from the call group of `live` (generation `generation`), so
@@ -1468,13 +1531,19 @@ impl Voice {
         let (own, community) = (snap.account.device_id, snap.voice.call.community);
         self.inner
             .publish(move |s| ended_removed(s, live.channel, own));
-        self.after_end(community, None, ended).await;
+        self.after_end(community, None, ended, None).await;
     }
 
     /// After a call ended on its own: its reason stands in `call.error` (unless a newer call started meanwhile), and the
     /// community's AFK snapshot is read again, so the takeover or AFK move it announces shows. `ended`: see
-    /// [`Voice::join_after`].
-    async fn after_end(&self, community: Option<CommunityId>, error: Option<String>, ended: u64) {
+    /// [`Voice::join_after`]; `starting`: see [`Voice::end_lost`].
+    async fn after_end(
+        &self,
+        community: Option<CommunityId>,
+        error: Option<String>,
+        ended: u64,
+        starting: Option<&CutWatch>,
+    ) {
         if error.is_some() {
             self.inner.publish(move |s| {
                 if s.voice.call.phase == CallPhase::Idle {
@@ -1483,8 +1552,8 @@ impl Voice {
             });
         }
         if let Some(c) = community {
-            let _ = self.ring().load_afk(c).await;
-            self.follow_move(c, ended).await;
+            let _ = read_afk_anew(&self.inner, c).await;
+            self.follow_move(c, ended, starting).await;
         }
         // No join followed: the call is over for good, and it sounds as a leave.
         self.inner.publish(|s| {
@@ -1497,12 +1566,15 @@ impl Voice {
     /// A moderator moved this device (AFK reason 4 with `moved_to`): the call it left ended, so it joins the destination,
     /// once per landed read (as Move to does). The device sees the same pending entry in every community's snapshot, so
     /// only the call's own community is read, and only a destination in it counts. Reason 5 (disconnected) joins nothing.
-    async fn follow_move(&self, community: CommunityId, ended: u64) {
+    /// A call that was still `starting` follows only a move newer than its start.
+    async fn follow_move(&self, community: CommunityId, ended: u64, starting: Option<&CutWatch>) {
+        let cuts = starting.cloned();
         let seen = lock(&self.rt()).moved_seq.get(&community).copied();
-        // The read's snapshot is placed by the publisher, after `load_afk` answered: it is read there.
+        // The read's snapshot is placed by the publisher, after `read_afk_anew` answered: it is read there.
         let (tx, rx) = oneshot::channel();
         self.inner.publish(move |s| {
-            let _ = tx.send(move_to_follow(s, community, seen));
+            let newer = cuts.is_none_or(|c| c.told(s));
+            let _ = tx.send(move_to_follow(s, community, seen).filter(|_| newer));
         });
         let Ok(Some((to, seq))) = rx.await else {
             return;
@@ -1905,6 +1977,93 @@ fn rejoin_after_give_up(s: &AppState, community: CommunityId) -> bool {
     })
 }
 
+/// What a call's media join watches for: the instance cut this device meanwhile (a moderator's move or disconnect, a
+/// takeover, an AFK cut). LiveKit's join does not know why it lost the room, and would try again with the same token,
+/// which undoes the cut. Made before the join ([`Voice::watch_cuts`]).
+#[derive(Clone)]
+pub struct CutWatch {
+    inner: Arc<Inner>,
+    /// Where the media joins.
+    channel: ChannelId,
+    /// `None`: a DM's call, which nobody is cut from.
+    community: Option<CommunityId>,
+    /// The community's AFK snapshot as the join began: its pending cut, if any, is an older one.
+    held: Option<AfkSnapshot>,
+}
+
+impl CutWatch {
+    /// Resolves once a cut newer than the join is announced.
+    pub async fn cut(&self) {
+        match self.community {
+            Some(c) => {
+                announced_cut(self.inner.states(), c, self.channel, self.held.clone()).await;
+            }
+            None => std::future::pending().await,
+        }
+    }
+
+    /// Whether `s` holds a cut that is newer than the join ([`newer_cut`]).
+    fn told(&self, s: &AppState) -> bool {
+        self.community
+            .and_then(|c| Some((c, s.ring.afk.get(&c)?)))
+            .is_some_and(|(c, now)| newer_cut(self.held.as_ref(), c, now, self.channel))
+    }
+
+    /// The media joined: the instance forgot the older cut as it let this device in, so the next one is told even if it
+    /// is the same again.
+    pub fn joined(&self) {
+        let (Some(community), Some(held)) = (self.community, &self.held) else {
+            return;
+        };
+        let seq = held.seq;
+        self.inner.publish(move |s| {
+            if let Some(afk) = s.ring.afk.get_mut(&community).filter(|a| a.seq == seq) {
+                afk.pending = false;
+                afk.pending_reason = 0;
+                afk.moved_to = None;
+            }
+        });
+    }
+}
+
+/// Whether `now` announces a cut from the call in `channel` that `held`, read before its media joined, does not
+/// ([`afk_notice_after`]). The instance keeps a cut until it lets the device into a room, so an older one stands there
+/// through any number of joins that fail. A move to `channel` itself is no cut from it.
+fn newer_cut(
+    held: Option<&AfkSnapshot>,
+    community: CommunityId,
+    now: &AfkSnapshot,
+    channel: ChannelId,
+) -> bool {
+    let here = now.pending_reason == 4 && now.moved_to == Some(channel);
+    !here && afk_notice_after(held, community, now).is_some()
+}
+
+/// Resolves once `states` hold a snapshot of `community` with a [`newer_cut`] than `held`.
+async fn announced_cut(
+    mut states: watch::Receiver<Arc<AppState>>,
+    community: CommunityId,
+    channel: ChannelId,
+    mut held: Option<AfkSnapshot>,
+) {
+    loop {
+        let now = states.borrow_and_update().ring.afk.get(&community).cloned();
+        if let Some(now) = now
+            && held.as_ref().is_none_or(|h| h.seq != now.seq)
+        {
+            // With none held, the first one cannot say whether its cut is older than the join.
+            if held.is_some() && newer_cut(held.as_ref(), community, &now, channel) {
+                return;
+            }
+            held = Some(now);
+        }
+        if states.changed().await.is_err() {
+            // The client stopped: its end is somebody else's.
+            return std::future::pending().await;
+        }
+    }
+}
+
 fn move_to_follow(
     s: &AppState,
     community: CommunityId,
@@ -2295,6 +2454,179 @@ mod tests {
                 tokio::task::yield_now().await;
             }
             assert_eq!(joined, !leaves, "moved {moved}, a leave pressed {leaves}");
+        }
+    }
+
+    /// A call whose media did not start is said to have failed, and never starts by itself again, not even for a deafened
+    /// member, whose given-up call does. A person who is in another call by then is told nothing.
+    #[tokio::test]
+    async fn a_start_that_failed_is_said_and_not_repeated() {
+        let (user, device) = (UserId([2; 16]), DeviceId([7; 16]));
+        let (here, community) = (ChannelId([1; 16]), CommunityId([1; 16]));
+        for live_call in [[2; 16], [9; 16]] {
+            let mut state = state_with_channel(here.0);
+            state.account.user_id = Some(user);
+            state.account.device_id = Some(device);
+            state.voice.call = OwnCall {
+                phase: CallPhase::In,
+                channel: Some(here),
+                community: Some(community),
+                ..OwnCall::default()
+            };
+            let of_community = state.voice.moderation.entry(community).or_default();
+            of_community.insert(user, crate::state::voice::moderation::DEAFENED);
+            let (inner, mut published, _dir) = busy_client(state.clone());
+            inner.socket_requests().close();
+            let voice = Voice {
+                calls: Calls::offline(inner.clone()),
+                states: watch::channel(Arc::default()).1,
+                inner: inner.clone(),
+            };
+            lock(&runtime(&inner)).live = Some(Live {
+                channel: here,
+                call_id: live_call,
+                group_id: [3; 16],
+            });
+            let cuts = voice.watch_cuts(here);
+            let mut failed = voice.start_failed([2; 16], "E_ROOM", &cuts);
+            let mut joined = false;
+            loop {
+                let over = failed.try_recv().is_ok();
+                published.apply_each(&mut state, |s| {
+                    joined |= s.voice.call.phase == CallPhase::Joining;
+                });
+                if over {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            assert!(!joined);
+            let this_one = live_call == [2; 16];
+            let phase = if this_one {
+                CallPhase::Idle
+            } else {
+                CallPhase::In
+            };
+            assert_eq!(state.voice.call.phase, phase);
+            let said = this_one.then_some(VoiceNotice::MediaFailed);
+            assert_eq!(state.voice.notice, said);
+        }
+    }
+
+    /// What ends a media join: a cut announced after it began, and neither the older one it answers, read again
+    /// meanwhile, nor the first list this client reads.
+    #[tokio::test]
+    async fn a_join_ends_at_a_newer_cut_only() {
+        let c = CommunityId([1; 16]);
+        let afk = |seq: u64, reason: u8| AfkSnapshot {
+            pending: reason != 0,
+            pending_reason: reason,
+            seq,
+            ..AfkSnapshot::default()
+        };
+        // The snapshot held as the join began, the reads that land, and whether the last of them is a cut.
+        for (held, reads, cut) in [
+            (Some(afk(1, 0)), vec![afk(2, 5)], true),
+            (Some(afk(1, 0)), vec![afk(2, 0)], false),
+            (Some(afk(1, 5)), vec![], false),
+            (Some(afk(1, 5)), vec![afk(2, 5)], false),
+            (Some(afk(1, 5)), vec![afk(2, 0), afk(3, 5)], true),
+            (Some(afk(1, 5)), vec![afk(2, 4)], true),
+            (None, vec![afk(1, 5)], false),
+            (None, vec![afk(1, 0), afk(2, 4)], true),
+        ] {
+            let mut state = AppState::default();
+            state.ring.afk.extend(held.clone().map(|h| (c, h)));
+            let (tx, states) = watch::channel(Arc::new(state));
+            let here = ChannelId([9; 16]);
+            let mut join = std::pin::pin!(announced_cut(states, c, here, held.clone()));
+            let mut ended = futures_util::poll!(&mut join).is_ready();
+            for read in &reads {
+                assert!(!ended, "{held:?} {reads:?}: too early");
+                let read = read.clone();
+                tx.send_modify(|s| {
+                    Arc::make_mut(s).ring.afk.insert(c, read);
+                });
+                ended = futures_util::poll!(&mut join).is_ready();
+            }
+            assert_eq!(ended, cut, "{held:?} {reads:?}");
+        }
+    }
+
+    /// A start that failed before the instance let the device in leaves an older cut standing there. That one is neither
+    /// followed again (a loop, when the destination's own start fails) nor a reason to say nothing.
+    #[tokio::test]
+    async fn a_start_that_failed_answers_a_newer_cut_only() {
+        let community = CommunityId([1; 16]);
+        let (here, there) = (ChannelId([1; 16]), ChannelId([2; 16]));
+        let afk = |seq: u64, reason: u8, to: Option<ChannelId>| AfkSnapshot {
+            pending: reason != 0,
+            pending_reason: reason,
+            moved_to: to,
+            seq,
+            ..AfkSnapshot::default()
+        };
+        // What was held as the start of `here` began, what is read after it failed, whether that move is followed, and
+        // whether the failure is said.
+        for (held, now, follows, said) in [
+            (afk(1, 4, Some(here)), afk(2, 4, Some(here)), false, true),
+            (afk(1, 4, Some(there)), afk(2, 4, Some(there)), false, true),
+            (afk(1, 5, None), afk(2, 5, None), false, true),
+            (afk(1, 0, None), afk(2, 4, Some(here)), false, true),
+            (afk(1, 0, None), afk(2, 4, Some(there)), true, false),
+            (afk(1, 4, Some(here)), afk(2, 4, Some(there)), true, false),
+            (afk(1, 0, None), afk(2, 5, None), false, false),
+            (afk(1, 0, None), afk(2, 0, None), false, true),
+        ] {
+            let mut state = state_with_channel(here.0);
+            let mut second = state.channels[0].clone();
+            second.id = there;
+            state.channels.push(second);
+            state.voice.call = OwnCall {
+                phase: CallPhase::In,
+                channel: Some(here),
+                community: Some(community),
+                ..OwnCall::default()
+            };
+            state.ring.afk.insert(community, now.clone());
+            let (inner, mut published, _dir) = busy_client(state.clone());
+            // The reads fail at once: the state holds what they would have brought.
+            inner.socket_requests().close();
+            let voice = Voice {
+                calls: Calls::offline(inner.clone()),
+                states: watch::channel(Arc::default()).1,
+                inner: inner.clone(),
+            };
+            lock(&runtime(&inner)).live = Some(Live {
+                channel: here,
+                call_id: [2; 16],
+                group_id: [3; 16],
+            });
+            let cuts = CutWatch {
+                inner,
+                channel: here,
+                community: Some(community),
+                held: Some(held.clone()),
+            };
+            let mut failed = voice.start_failed([2; 16], "E_ROOM", &cuts);
+            let mut joined = Vec::new();
+            loop {
+                let over = failed.try_recv().is_ok();
+                published.apply_each(&mut state, |s| {
+                    if s.voice.call.phase == CallPhase::Joining {
+                        joined.extend(s.voice.call.channel);
+                    }
+                });
+                if over {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            joined.dedup();
+            let want: Vec<ChannelId> = follows.then_some(there).into_iter().collect();
+            assert_eq!(joined, want, "{held:?} {now:?}");
+            let notice = said.then_some(VoiceNotice::MediaFailed);
+            assert_eq!(state.voice.notice, notice, "{held:?} {now:?}");
         }
     }
 

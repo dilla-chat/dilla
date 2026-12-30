@@ -199,6 +199,8 @@ fn pins_dialog(
         );
     }
     for (n, pin) in pins.iter().enumerate() {
+        // The buttons are their pin's, wherever it stands: with it goes the focus on them.
+        let pin_id = |what| gpui::SharedString::from(format!("pins-{what}-{}", pin.msg_id.hex()));
         let author = name_of(state, channel, pin.sender_user);
         let by = tf(
             "shell.pins.by",
@@ -215,13 +217,13 @@ fn pins_dialog(
         // Pins.tsx: `canUnpin === false` hides the unpin buttons (the reader may not pin here).
         let unpin = can_unpin.then(|| {
             let msg = pin.msg_id;
-            Button::new(("pins-unpin", n), t("shell.message.unpin"))
+            Button::new(pin_id("unpin"), t("shell.message.unpin"))
                 .variant(ButtonVariant::Ghost)
                 .on_click(move |_, window, cx| unpin_from_pins(channel, msg, window, cx))
         });
         let jump = {
             let msg = pin.msg_id;
-            Button::new(("pins-jump", n), t("shell.pins.jump"))
+            Button::new(pin_id("jump"), t("shell.pins.jump"))
                 .variant(ButtonVariant::Default)
                 .on_click(move |_, window, cx| jump_from_pins(channel, msg, window, cx))
         };
@@ -414,7 +416,7 @@ pub fn jump_from_pins(channel: ChannelId, msg: MessageId, window: &mut Window, c
 /// How many lines of a pinned message the pins dialog shows.
 pub const PIN_PREVIEW_LINES: usize = 3;
 
-/// A pin's excerpt as the lines the dialog shows: its `<@id>` and `<#id>` tokens read as names (`body_text`, the
+/// A pin's excerpt as the lines the dialog shows: its `<@id>` and `<#id>` tokens read as names (`excerpt_body`, the
 /// body's own naming: a joined emoji keeps its joiner), a channel the reader cannot see as "#unknown".
 fn pin_excerpt_lines(
     state: &AppState,
@@ -424,18 +426,7 @@ fn pin_excerpt_lines(
     width: f32,
 ) -> Vec<String> {
     pin_preview(
-        &super::mentions::body_text(
-            state,
-            Some(channel),
-            None,
-            &dilla_client::features::notify::seal_cut_spoiler(
-                excerpt,
-                dilla_client::features::notify::was_cut(
-                    excerpt,
-                    dilla_client::features::notify::CORE_EXCERPT_CHARS,
-                ),
-            ),
-        ),
+        &super::mentions::excerpt_body(state, Some(channel), None, excerpt),
         size,
         width,
     )
@@ -602,12 +593,12 @@ mod tests {
         assert_eq!(lines, ["see #general and #staff"]);
     }
 
-    /// Fix round 1 (I1): a pin's excerpt the core cut inside a spoiler shows none of the spoiler's text.
+    /// A pin of a message with a spoiler across the excerpt's end shows none of the spoiler's text.
     #[test]
     fn a_cut_pin_excerpt_hides_the_spoilers_start() {
+        use dilla_client::features::notify::{EXCERPT_CHARS, excerpt};
         let body = "x".repeat(110) + "||secret||";
-        let excerpt: String = body.chars().take(120).collect();
-        assert!(excerpt.contains("sec"), "the cut keeps the spoiler's start");
+        let excerpt = excerpt(&body, EXCERPT_CHARS);
         let state = AppState::default();
         let lines = pin_excerpt_lines(
             &state,
@@ -619,7 +610,7 @@ mod tests {
         let shown = lines.join("\n");
         assert!(!shown.contains("sec"), "{shown}");
         assert!(shown.ends_with("spoiler"));
-        // A pin that was not cut keeps its literal `||`.
+        // Any other `||` is text.
         for short in ["run a || b", "`x || y`"] {
             let lines = pin_excerpt_lines(
                 &state,

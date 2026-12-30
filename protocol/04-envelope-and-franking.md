@@ -759,8 +759,16 @@ instance ever reading content and without the reporter being able to forge it.
     re-attribute nor re-date a message. The user is bound by the row, not by device lists: a user
     signs only their own list and may name any device id in it;
   - the sender device is listed, and not revoked, in the newest signed device list the device holds
-    for the sender user under that user's pinned key. With no such list, the entry is dropped (fail
-    closed).
+    for the sender user under that user's pinned key.
+
+  With no such list yet (none could be read, or a key change is not confirmed), an entry that passed
+  every other check is not dropped but waits unseen, and nothing of it is shown. It is kept on the
+  device, so the bundle is not needed again. When the device accepts a list of that user, or the
+  person confirms the changed key, the entry is judged by that list: stored in its place, or
+  dropped, which makes its seq a gap. While it waits, the timeline says that some messages could not
+  be checked yet, and the device goes on asking for the list, unless what it waits for is the person's word on a changed key. A list is only accepted for a leaf, so
+  if the user has none in any active group the device holds (they left or were removed), the timeline
+  shows a gap instead, for as long as that is so.
 
   A kept entry is stored as shared history, whatever provenance the sharer gave it. It is labelled
   with the sharer that sent the type 7, whom MLS authenticates; a first sharer the bundle names

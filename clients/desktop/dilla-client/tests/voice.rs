@@ -987,7 +987,10 @@ async fn a_leave_while_joining_answers_after_the_joins_teardown() {
         "nobody is in the call: {:?}",
         read.call_id
     );
-    assert_eq!(a.state().borrow().voice.call.phase, CallPhase::Idle);
+    until(&a, "alice is out", |s| {
+        s.voice.call.phase == CallPhase::Idle
+    })
+    .await;
     drop(a);
     drop(host);
 }

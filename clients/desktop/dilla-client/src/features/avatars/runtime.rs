@@ -1287,7 +1287,8 @@ impl Ports for InnerPorts {
     }
 
     fn communities(&self) -> Vec<CommunityId> {
-        self.0.snapshot().communities.iter().map(|c| c.id).collect()
+        let servers = self.0.snapshot().listed_servers();
+        servers.into_iter().map(|s| s.id()).collect()
     }
 
     fn shared_communities(&self, user: UserId) -> Vec<CommunityId> {
@@ -1473,7 +1474,9 @@ impl Ports for InnerPorts {
         let sealed = match core(&self.0, move |core| core.avatar_send(&c, send)).await {
             // The assets group is not held here yet: joined, then tried once more.
             Err(code) if code == "E_CORE_NOT_FOUND" => {
-                if let Err(e) = self.0.engine().ensure_assets_group(c).await {
+                let server = self.0.snapshot().listed_server(community);
+                let server = server.ok_or("E_NETWORK")?;
+                if let Err(e) = self.0.engine().ensure_assets_group(server).await {
                     return Err(e.code());
                 }
                 core(&self.0, move |core| core.avatar_send(&c, again)).await?
@@ -1874,7 +1877,9 @@ async fn set_icon_steps(
 ) -> Result<(), AvatarError> {
     let c = community.0;
     let Processed { plain, meta } = p.process(src, crop).await.map_err(AvatarError::Refused)?;
-    if let Err(e) = inner.engine().ensure_assets_group(c).await {
+    let server = inner.snapshot().listed_server(community);
+    let server = server.ok_or(AvatarError::Offline)?;
+    if let Err(e) = inner.engine().ensure_assets_group(server).await {
         log::info!("avatars: the assets group is not held: {}", e.code());
     }
     let old = p

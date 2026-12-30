@@ -116,6 +116,9 @@ impl std::fmt::Debug for BanSummary {
 pub struct PeopleState {
     /// Each community's presence snapshot, kept current by op 48. Absent: not read yet (the pane says loading).
     pub presence: HashMap<CommunityId, HashMap<UserId, Presence>>,
+    /// The ready ([`super::ConnectionState::readies`]) under which each of [`Self::presence`] was read; absent: before any.
+    /// Of an older one nobody knows what changed while the connection was down ([`super::AppState::presence_in`]).
+    pub presence_ready: HashMap<CommunityId, u64>,
     /// Each community's bans, once read (the Bans section reads them).
     pub bans: HashMap<CommunityId, Vec<BanSummary>>,
     /// The timeouts this device has read or set, by community and member: the expiry in Unix seconds.
@@ -131,6 +134,7 @@ impl std::fmt::Debug for PeopleState {
         };
         f.debug_struct("PeopleState")
             .field("presence", &self.presence)
+            .field("presence_ready", &self.presence_ready)
             .field(
                 "bans",
                 &counts(&self.bans.iter().map(|(c, b)| (*c, b.len())).collect()),
@@ -144,13 +148,11 @@ impl std::fmt::Debug for PeopleState {
 }
 
 impl PeopleState {
-    /// The presence of `user` in `community`: offline when unknown.
-    pub fn presence_of(&self, community: CommunityId, user: UserId) -> Presence {
-        self.presence
-            .get(&community)
-            .and_then(|m| m.get(&user))
-            .copied()
-            .unwrap_or_default()
+    /// Forgets the presence of every server that is not in `listed`: after a leave nothing keeps it current.
+    pub(crate) fn keep_presence_of(&mut self, listed: &[super::Community]) {
+        let is_listed = |id: &CommunityId| listed.iter().any(|c| c.id == *id);
+        self.presence.retain(|id, _| is_listed(id));
+        self.presence_ready.retain(|id, _| is_listed(id));
     }
 }
 

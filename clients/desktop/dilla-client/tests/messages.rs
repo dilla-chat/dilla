@@ -12,8 +12,8 @@ use dilla_client::state::{
     AppState, ChannelId, CommunityId, MessageId, TimelineItem, TimelineItemState, UserId,
 };
 use dilla_client::testing::host::{
-    Host, Person, clear_session, community, community_with, hex, sign_up, start, start_host,
-    wait_for,
+    Host, Person, advance_clock, clear_session, community, community_with, hex, sign_up, start,
+    start_host, wait_for,
 };
 
 const SHORT: Duration = Duration::from_secs(20);
@@ -417,7 +417,8 @@ async fn peer_sees_what_author_makes() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
 async fn typing_is_sent_and_received() {
-    let (_host, pa, _pb, a, b, channel) = both("msg-typing").await;
+    let (host, pa, _pb, a, b, channel) = both("msg-typing").await;
+    let host = std::sync::Arc::new(host);
     // The gateway has to be up on both sides.
     for who in [&a, &b] {
         wait_for(who, SHORT, "online", |s| {
@@ -426,7 +427,8 @@ async fn typing_is_sent_and_received() {
         .await;
     }
     // The signal is only taken once the receiver holds the channel's timeline, so it is sent again (the 3 s throttle
-    // allows one every 3 s) until the receiver shows it.
+    // allows one every 3 s) until the receiver shows it. The instance keeps the same 3 s by the host's clock, which stands
+    // still: it is moved on before each repeat.
     wait_for(&b, SHORT, "b holds the channel", |s| {
         s.timelines.contains_key(&channel)
     })
@@ -448,6 +450,10 @@ async fn typing_is_sent_and_received() {
             seen = Some(s);
             break;
         }
+        let host = host.clone();
+        tokio::task::spawn_blocking(move || advance_clock(&host, 4))
+            .await
+            .unwrap();
     }
     let s = seen.expect("b sees a typing");
     assert_eq!(s.messages.typing[&channel][0].user, UserId(pa.user_id));

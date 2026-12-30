@@ -478,10 +478,7 @@ async fn a_row_of_a_group_the_device_was_removed_from_stays() {
     })
     .await;
 
-    let _catch_up = read_faults::hold_catch_up(w.bob.device_id);
-    // The ready's rejoin is refused, which tells the device that it is out: a row of such a group is left alone unasked,
-    // and without a mark.
-    let _rejoin = read_faults::hold_resync(w.bob.device_id);
+    let _not_told = not_told(&w.bob);
     let b = start(&w.bob).await;
     wait_for(&b, WAIT, "the ready", |s| s.connection.readies >= 1).await;
     let (group, channel) = (sent.group, w.channel);
@@ -499,6 +496,15 @@ async fn a_row_of_a_group_the_device_was_removed_from_stays() {
     let asked = faults::answers(group, 1_000_000, faults::Step::Message);
     assert!(!asked.is_empty() && asked.iter().all(|s| *s == 404));
     marked_in_the_end(&b, group, 1_000_000).await;
+}
+
+/// Until this is dropped, `who`'s device learns from neither a catch-up nor a refused rejoin that it is out of a group:
+/// a row of a group it knows it is out of is left alone unasked, and without a mark.
+fn not_told(who: &Person) -> [read_faults::Hold; 2] {
+    [
+        read_faults::hold_catch_up(who.device_id),
+        read_faults::hold_resync(who.device_id),
+    ]
 }
 
 /// Bob's message with a file is deleted by him and his purge of it refused; while his app is closed his device is taken
@@ -560,9 +566,11 @@ async fn message_held(host: &Host, who: &Person, sent: Sent) -> bool {
 async fn a_rejoin_after_a_refused_delete_does_not_drop_the_message() {
     let (host, alice, bob, channel, sent) = removed("purge-rejoin").await;
     let mut hold = faults::hold_after_404(sent.group);
+    let not_told = not_told(&bob);
     let b = start(&bob).await;
     hold.engaged().await;
     let_back(&host, &alice, &bob, channel).await;
+    drop(not_told);
     poll(WAIT, "bob's device back in the group", || async {
         (member_read(&host, &bob, sent.group).await == 200).then_some(())
     })
@@ -582,6 +590,7 @@ async fn a_rejoin_after_a_refused_delete_does_not_drop_the_message() {
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 async fn a_row_refused_outside_the_group_is_asked_for_once_back_in() {
     let (host, alice, bob, channel, sent) = removed("purge-back").await;
+    let not_told = not_told(&bob);
     let b = start(&bob).await;
     let answers = || faults::answers(sent.group, sent.seq, faults::Step::Message);
     poll(WAIT, "the refused row", || async {
@@ -591,6 +600,7 @@ async fn a_row_refused_outside_the_group_is_asked_for_once_back_in() {
     // After the run in flight: the row is refused and still queued.
     let left = PurgeReport { done: 0, left: 1 };
     assert_eq!(purge::run_once(&b).await, left);
+    drop(not_told);
     let_back(&host, &alice, &bob, channel).await;
     // Bob opens the channel once his app shows it again, which takes his device back into the group.
     wait_for(&b, WAIT, "the channel", |s| s.channel(channel).is_some()).await;

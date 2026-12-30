@@ -565,3 +565,38 @@ async fn a_gap_in_a_quiet_channel_is_closed_after_a_failed_read() {
     })
     .await;
 }
+
+/// The start (plan 2026-12-29, step 3a): a device that comes back reads everybody's device lists again, but not before the
+/// page a person opened is shown, which it does at once then and not only when the longest wait is over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_start_shows_the_open_page_before_it_reads_the_lists() {
+    use dilla_client::sync::trust::faults::fail_device_list_reads;
+    let (_host, alice, bob, c) = two_people("page-first").await;
+    let (a, b) = (start(&alice).await, start(&bob).await);
+    let channel = general(&a, c).await;
+    both_in(&a, &b, channel).await;
+    a.send_text(channel, "comet".into())
+        .await
+        .unwrap()
+        .expect("queued");
+    let read = |s: &AppState| bodies_from(s, channel, alice.user_id) == ["comet"];
+    wait_for(&b, Duration::from_secs(30), "bob reads it", read).await;
+    tokio::task::spawn_blocking(move || b.stop()).await.unwrap();
+
+    let lists = fail_device_list_reads(bob.device_id, alice.user_id);
+    lists.hold_trust_reads();
+    let b = start(&bob).await;
+    let ready = |s: &AppState| s.connection.readies > 0;
+    wait_for(&b, Duration::from_secs(30), "the ready", ready).await;
+    let at = Instant::now();
+    assert!(
+        !lists.trust_read_waiting(Duration::from_millis(1500)).await,
+        "no page is open yet"
+    );
+    b.open_page(channel);
+    assert!(lists.trust_read_waiting(Duration::from_secs(30)).await);
+    let took = at.elapsed();
+    assert!(took < Duration::from_secs(4), "with the page: {took:?}");
+    assert!(read(&b.state().borrow()), "the page came first");
+}

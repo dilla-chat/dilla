@@ -960,6 +960,7 @@ pub(crate) fn migrate_conn(c: &rusqlite::Connection) -> Result<u64, StorageError
     // Bot v2 Task 16: what each leaf was last judged under. Additive: an older client ignores it,
     // and a row it leaves stale matches no newer list or pin, so the leaf is reported again.
     super::trust::ensure_leaf_checked(c)?;
+    super::trust::ensure_unjudged(c)?;
     // An unreleased schema-13 build (S1 fix rounds 2-3) staged attestations in a table that fix
     // round 4 removed; a development store that ran it drops the orphan (Task 11).
     c.execute_batch("DROP TABLE IF EXISTS app_account_kind_staged;")?;

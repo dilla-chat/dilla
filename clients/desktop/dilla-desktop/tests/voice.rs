@@ -3286,6 +3286,28 @@ fn key_down(vcx: &mut VisualTestContext, key: &'static str) {
     vcx.run_until_parked();
 }
 
+/// The key is changed or taken away while it is held (the account's other device, the settings, a shortcut that has it
+/// now): the microphone closes at once, since the key-up that comes is no longer push to talk's. The same key again, as
+/// every publish sets it, changes nothing, nor does another release delay.
+#[gpui::test]
+fn a_new_push_to_talk_key_ends_the_hold_of_the_old_one(cx: &mut TestAppContext) {
+    let (vcx, w, _) = field_host(cx);
+    let set = |vcx: &mut VisualTestContext, key: Option<(&str, u32)>| {
+        let key = key.map(|(chord, delay)| (chord.to_owned(), delay));
+        vcx.update(|_, cx| {
+            voice::set_ptt_key(w, key, cx);
+            voice::ptt_sending(w, cx)
+        })
+    };
+    for next in [Some(("f13", 200)), Some(("ctrl-insert", 200)), None] {
+        set(vcx, Some(("insert", 200)));
+        key_down(vcx, "insert");
+        assert!(set(vcx, Some(("insert", 200))), "the same key, held");
+        assert!(set(vcx, Some(("insert", 300))), "another delay, held");
+        assert!(!set(vcx, next), "{next:?}: at once, with no release delay");
+    }
+}
+
 /// Review A (web ptt.ts): Shift+Insert (paste) in a text field never opens the mic.
 #[gpui::test]
 fn push_to_talk_ignores_a_modified_key(cx: &mut TestAppContext) {
@@ -3679,6 +3701,8 @@ struct CallWorld {
     alice: Rc<dilla_client::Client>,
     bob: Rc<dilla_client::Client>,
     voice: ChannelId,
+    /// A second voice channel, in a world made with [`call_world_with_upstairs`].
+    upstairs: Option<ChannelId>,
     /// Declared last, so it is let go after everything above.
     _media: MediaSlot,
 }
@@ -3758,7 +3782,13 @@ fn call_world_on(tag: &'static str, wss: bool) -> CallWorld {
         } else {
             call_world::start_host_reachable
         },
+        false,
     )
+}
+
+/// [`call_world`] with a second voice channel ([`CallWorld::upstairs`]).
+fn call_world_with_upstairs(tag: &'static str) -> CallWorld {
+    call_world_from(tag, call_world::start_host_reachable, true)
 }
 
 /// [`call_world`] for a test that calls [`bob_with_media`]: his `call-peer` is built before anybody is in a call (see
@@ -3769,25 +3799,31 @@ fn call_world_with_peer(tag: &'static str) -> CallWorld {
 }
 
 /// [`call_world`] on the host `start` starts.
-fn call_world_from(tag: &'static str, start: fn(&str) -> call_world::Host) -> CallWorld {
+fn call_world_from(tag: &'static str, start: fn(&str) -> call_world::Host, two: bool) -> CallWorld {
     let media = media_slot();
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
         .unwrap();
-    let (host, alice, bob, voice) = rt.block_on(async {
+    let (host, alice, bob, voice, upstairs) = rt.block_on(async {
         let host = tokio::task::spawn_blocking(move || start(tag))
             .await
             .unwrap();
         let invite = host.invites.last().unwrap().clone();
         let alice = call_world::sign_up(&host, &invite, "alice", tag).await;
         let bob = call_world::sign_up(&host, &invite, "bob", tag).await;
-        let (host, alice, bob, voice) = tokio::task::spawn_blocking(move || {
-            let (_, v) = call_world::voice_community(&host, &alice, &[&bob]);
+        let (host, alice, bob, voice, upstairs) = tokio::task::spawn_blocking(move || {
+            let (c, v) = call_world::voice_community(&host, &alice, &[&bob]);
+            let upstairs = two.then(|| {
+                let (u, _, _) = call_world::ds_of(&host, &alice)
+                    .create_channel(&c, 1, "upstairs")
+                    .unwrap();
+                ChannelId(u)
+            });
             call_world::clear_session(&alice);
             call_world::clear_session(&bob);
-            (host, alice, bob, ChannelId(v))
+            (host, alice, bob, ChannelId(v), upstairs)
         })
         .await
         .unwrap();
@@ -3798,12 +3834,12 @@ fn call_world_from(tag: &'static str, start: fn(&str) -> call_world::Host) -> Ca
         call_world::connected(&b).await;
         b.voice().start();
         for c in [&a, &b] {
-            until(c, "the voice channel is listed", |s| {
-                s.channel(voice).is_some()
+            until(c, "the voice channels are listed", |s| {
+                s.channel(voice).is_some() && upstairs.is_none_or(|u| s.channel(u).is_some())
             })
             .await;
         }
-        (host, a, b, voice)
+        (host, a, b, voice, upstairs)
     });
     CallWorld {
         rt,
@@ -3811,6 +3847,7 @@ fn call_world_from(tag: &'static str, start: fn(&str) -> call_world::Host) -> Ca
         alice: Rc::new(alice),
         bob: Rc::new(bob),
         voice,
+        upstairs,
         _media: media,
     }
 }
@@ -3973,7 +4010,7 @@ fn calls_check(admin: &mut dilla_testkit::HttpDs) -> (u64, u64) {
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 fn the_instance_adds_a_call_s_reports_up_to_what_it_encrypted(cx: &mut TestAppContext) {
     let tag = "t-call-stats";
-    let w = call_world_from(tag, call_world::start_host_admin);
+    let w = call_world_from(tag, call_world::start_host_admin, false);
     let root = w.rt.block_on(call_world::sign_up(
         &w._host,
         &w._host.invites[0],
@@ -4243,15 +4280,20 @@ fn quitting_leaves_the_live_call(cx: &mut TestAppContext) {
     }));
     // Review L I3 / HL I2: the quit's answer is the leaves' outcome, not only that they answered: `leave` answers Ok
     // only once the instance acknowledged the voice Remove (`calls.leave`), so a Remove that fails fails this.
+    // The state's publisher is busy meanwhile: a quit does not wait for it, so the state says it a moment later.
+    let busy = w.alice.hold_publisher();
     assert!(
         cx.update(voice::on_quit),
         "the call's leave answered Ok within the quit's wait"
     );
-    assert_eq!(phase_of(&w.alice), CallPhase::Idle);
     assert!(
         w.alice.voice().media().borrow().is_none(),
         "the media link is cut"
     );
+    drop(busy);
+    w.rt.block_on(until(&w.alice, "alice's call is left", |s| {
+        s.voice.call.phase == CallPhase::Idle
+    }));
     // The Remove reached the instance: bob, the call's other member, commits it and alice's leaf leaves his roster.
     w.rt.block_on(until(
         &w.bob,
@@ -4313,7 +4355,9 @@ fn a_leave_whose_leaf_was_removed_first_answers_ok(cx: &mut TestAppContext) {
         matches!(answer, Ok(Ok(()))),
         "a leave whose leaf another member removed first is acknowledged: {answer:?}"
     );
-    assert_eq!(phase_of(&w.alice), CallPhase::Idle);
+    w.rt.block_on(until(&w.alice, "alice's call is left", |s| {
+        s.voice.call.phase == CallPhase::Idle
+    }));
 }
 
 /// Another device removes this one while it is in a call: the microphone is closed when the signed-out screen shows, and
@@ -4550,6 +4594,30 @@ fn removing_an_instance_in_a_call_leaves_the_call(cx: &mut TestAppContext) {
     drop(media);
 }
 
+/// The app quits as at the end of a session: the system sends it both signals at once. One test of this process only: its
+/// SIGTERM is the second for every other that watches.
+#[cfg(target_os = "linux")]
+fn log_out(cx: &mut TestAppContext) {
+    use dilla_desktop::native::{NativeShell, signals};
+    cx.update(signals::install);
+    let both = format!("kill -HUP {0}; kill -TERM {0}", std::process::id());
+    let sent = std::process::Command::new("sh")
+        .args(["-c", &both])
+        .status();
+    assert!(sent.unwrap().success());
+    let deadline = std::time::Instant::now() + CALL_WAIT;
+    while !cx.update(|cx| NativeShell::is_quitting(cx)) {
+        assert!(std::time::Instant::now() < deadline, "the app quits");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        cx.run_until_parked();
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn log_out(cx: &mut TestAppContext) {
+    cx.update(dilla_desktop::native::NativeShell::quit_now);
+}
+
 /// The person quits during a call while the store is held: the call's media ends before the wait for the store, which is
 /// let go here only then. So a quit that waits first does not keep the text.
 #[gpui::test]
@@ -4603,7 +4671,7 @@ fn a_quit_ends_the_call_before_it_waits_for_the_store(cx: &mut TestAppContext) {
         store.execute_batch("COMMIT").unwrap();
         ended
     });
-    cx.update(dilla_desktop::native::NativeShell::quit_now);
+    log_out(cx);
     let kept = dilla_client::features::drafts::Drafts::stored(&alice.cfg, alice.kc.as_ref());
     let kept: Vec<_> = kept.into_iter().map(|(_, text)| text).collect();
     assert_eq!(kept, ["typed at the end"]);
@@ -5563,6 +5631,164 @@ fn bob_with_media(w: &CallWorld) -> call_world::MediaPeer {
         .await
         .unwrap()
     })
+}
+
+/// Bob is in the room and his microphone open, and his join waits before it publishes it: his media has not started.
+fn hold_a_starting_media(
+    cx: &mut TestAppContext,
+    w: &CallWorld,
+    host: &dilla_desktop::screens::voice_settings::testing::FakeHost,
+) -> Rc<voice::session::MediaSession> {
+    cx.update(dilla_desktop::install);
+    cx.update(|cx| voice::use_audio_host(Arc::new(host.clone()), cx));
+    let b = window_for(cx, &w.bob);
+    let wb = b.window_id();
+    let session = cx
+        .update(|cx| voice::session_of(wb, cx))
+        .expect("the window's media session");
+    session.hold_microphone(true);
+    cx.update(|cx| voice::join(w.voice, wb, cx));
+    pump(cx, &w.rt, &w.bob, "bob is in the call", |s| {
+        s.voice.call.phase == CallPhase::In
+    });
+    let waits = std::time::Instant::now() + CALL_WAIT;
+    while !session.microphone_waits() {
+        assert!(
+            std::time::Instant::now() < waits,
+            "bob is never in the room"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(
+        host.inputs_open(),
+        1,
+        "his microphone waits to be published"
+    );
+    session
+}
+
+/// Alice, a moderator, takes bob out of the room with `cut`, as soon as the room lists him.
+fn cut_bob(
+    w: &CallWorld,
+    cut: impl Fn(
+        &dilla_client::features::voice_moderation::VoiceModeration,
+        dilla_client::state::UserId,
+    ) -> tokio::sync::oneshot::Receiver<Result<(), dilla_client::ClientError>>,
+) {
+    let bob = w.bob.state().borrow().account.user_id.unwrap();
+    w.rt.block_on(async {
+        let listed = async {
+            while !matches!(cut(&w.alice.voice_moderation(), bob).await, Ok(Ok(()))) {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        };
+        tokio::time::timeout(CALL_WAIT, listed)
+            .await
+            .expect("alice cuts bob out of the room")
+    });
+}
+
+/// Bob is in no call, his microphone is closed, and the stage says that a moderator disconnected him, once.
+fn is_out_and_told(
+    w: &CallWorld,
+    host: &dilla_desktop::screens::voice_settings::testing::FakeHost,
+) {
+    let s = w.rt.block_on(until(&w.bob, "bob is told", |s| {
+        s.ring.afk_notice.as_ref().is_some_and(|n| n.reason == 5)
+            && s.voice.call.phase == CallPhase::Idle
+    }));
+    let said = voice::stage_notice(&s, s.channel(w.voice).unwrap()).expect("a line on the stage");
+    assert_eq!(said.text, "A moderator disconnected you.");
+    microphone_closes(host);
+    let s = w.bob.state().borrow().clone();
+    assert_eq!(s.voice.call.phase, CallPhase::Idle, "nothing is joined");
+    assert_eq!(s.voice.notice, None, "the stage said it already");
+}
+
+/// The microphone `host` lent is given back.
+fn microphone_closes(host: &dilla_desktop::screens::voice_settings::testing::FakeHost) {
+    let closed = std::time::Instant::now() + CALL_WAIT;
+    while host.inputs_open() > 0 {
+        assert!(
+            std::time::Instant::now() < closed,
+            "the microphone stays open"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// A person moved while their media still started dropped out of the call, though the stage could say that they had been
+/// moved (review of the voice room, Task 1.5): they join the room they were moved to, and no failure is said.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_member_moved_while_the_media_starts_joins_the_new_room(cx: &mut TestAppContext) {
+    use dilla_client::state::voice::VoiceNotice;
+    let w = call_world_with_upstairs("move-starting");
+    let upstairs = w.upstairs.expect("a second voice channel");
+    let host = dilla_desktop::screens::voice_settings::testing::FakeHost::new();
+    let session = hold_a_starting_media(cx, &w, &host);
+    cut_bob(&w, |m, bob| m.move_member(w.voice, bob, upstairs));
+    session.hold_microphone(false);
+    let failed = std::cell::Cell::new(false);
+    w.rt.block_on(until(&w.bob, "bob's media is up upstairs", |s| {
+        failed.set(failed.get() || s.voice.notice == Some(VoiceNotice::MediaFailed));
+        s.voice.call.phase == CallPhase::In
+            && s.voice.call.channel == Some(upstairs)
+            && s.voice.call.ping_ms.is_some()
+    }));
+    assert!(!failed.get(), "a move is no failure");
+}
+
+/// As above, disconnected instead: they join nothing, the stage says why, and the microphone is closed.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_member_disconnected_while_the_media_starts_is_told_so(cx: &mut TestAppContext) {
+    let w = call_world_with_upstairs("cut-starting");
+    let host = dilla_desktop::screens::voice_settings::testing::FakeHost::new();
+    let session = hold_a_starting_media(cx, &w, &host);
+    cut_bob(&w, |m, bob| m.disconnect(w.voice, bob));
+    session.hold_microphone(false);
+    is_out_and_told(&w, &host);
+}
+
+/// As above, cut in the first moment, while his connection to the room is still made: LiveKit's join tried again with
+/// the same token some seconds later, and he was back in the call.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_member_disconnected_as_the_media_connects_stays_out(cx: &mut TestAppContext) {
+    let w = call_world_with_upstairs("cut-connecting");
+    let host = dilla_desktop::screens::voice_settings::testing::FakeHost::new();
+    cx.update(dilla_desktop::install);
+    cx.update(|cx| voice::use_audio_host(Arc::new(host.clone()), cx));
+    let wb = window_for(cx, &w.bob).window_id();
+    cx.update(|cx| voice::join(w.voice, wb, cx));
+    pump(cx, &w.rt, &w.bob, "bob joins", |s| {
+        s.voice.call.phase == CallPhase::In
+    });
+    cut_bob(&w, |m, bob| m.disconnect(w.voice, bob));
+    let cut = std::time::Instant::now();
+    is_out_and_told(&w, &host);
+    // At once: LiveKit's join gives the lost connection up, and tries the next, only after ten seconds and more.
+    let took = cut.elapsed();
+    assert!(took < std::time::Duration::from_secs(5), "took {took:?}");
+}
+
+/// A start that really fails (the process's call is another's) still says "Could not join voice".
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_media_start_that_fails_is_said(cx: &mut TestAppContext) {
+    let w = call_world("busy-starting");
+    let router = dilla_media::transform::Router::get().expect("the dilla frame hook installs");
+    let other = dilla_media::transform::CallMedia::new();
+    router.begin(other.clone()).expect("no call is live");
+    cx.update(dilla_desktop::install);
+    let wb = window_for(cx, &w.bob).window_id();
+    cx.update(|cx| voice::join(w.voice, wb, cx));
+    pump(cx, &w.rt, &w.bob, "bob is told", |s| {
+        s.voice.notice == Some(dilla_client::state::voice::VoiceNotice::MediaFailed)
+    });
+    router.end(&other);
+    assert_eq!(phase_of(&w.bob), CallPhase::Idle, "out of the call");
 }
 
 /// Package 8b (Shell.tsx `onMove`): your own menu's Move to joins the other room, which moves this device there, and says

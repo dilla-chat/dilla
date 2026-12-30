@@ -13,6 +13,7 @@ use std::sync::Arc;
 use super::api::{ApiError, with_core};
 use super::value::{Rows, arr, bin16, bytes};
 use super::{Engine, ExpectedGroup, Gid, SyncError, key};
+use crate::state::ListedServer;
 
 /// How many times [`Engine::ensure_assets_group`] looks for this device's membership of a group the instance names.
 const JOIN_TRIES: u32 = 6;
@@ -74,7 +75,12 @@ impl Engine {
     /// active already, joined by a waiting Welcome, or else joined by external commit (a new member of the community
     /// and a newly enrolled device get no Add from the instance); a community with none gets one created here, and a
     /// creation race lost to another device joins the winner (`409 E_GROUP_EXISTS`, spec § 1).
-    pub async fn ensure_assets_group(self: &Arc<Self>, community: Gid) -> Result<Gid, SyncError> {
+    /// Only for a server that this start has read itself ([`ListedServer`]): a kept list lets nobody join.
+    pub async fn ensure_assets_group(
+        self: &Arc<Self>,
+        server: ListedServer,
+    ) -> Result<Gid, SyncError> {
+        let community = server.id().0;
         if self.stopped() {
             return Err(SyncError::Stopped);
         }
@@ -199,6 +205,7 @@ impl Engine {
     ) -> Vec<Result<Vec<u8>, ApiError>> {
         let mut out = Vec::with_capacity(uploads.len());
         for (g, body) in uploads {
+            self.let_direct(g).await;
             let api = self.api.clone();
             out.push(
                 self.lanes
@@ -211,7 +218,21 @@ impl Engine {
 
     /// The assets group `g` committed an Add from this device (`commit_now`, already on the group's lane): the one
     /// snapshot the committer owes the devices it added (spec § 4, `assets_after_commit`), posted here.
-    pub(crate) async fn after_assets_commit(&self, g: Gid) {
+    /// While the lists are an earlier start's it waits for this start's own, off the lane.
+    pub(crate) async fn after_assets_commit(self: &Arc<Self>, g: Gid) {
+        if !self.api.socket().only_names() {
+            return self.post_assets_snapshot(g).await;
+        }
+        let this = Arc::clone(self);
+        self.spawn_watched(async move {
+            this.api.socket().confirmed().await;
+            let that = Arc::clone(&this);
+            let job = async move { that.post_assets_snapshot(g).await };
+            this.lanes.run(&key(&g), job).await;
+        });
+    }
+
+    async fn post_assets_snapshot(&self, g: Gid) {
         let Ok(raw) = with_core(&self.core, move |c| c.assets_after_commit(&g)).await else {
             return;
         };

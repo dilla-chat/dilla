@@ -5,7 +5,7 @@
 
 use std::rc::Rc;
 
-use dilla_client::state::{AppState, MentionRow};
+use dilla_client::state::{AppState, MentionHolds, MentionRow, MentionWhy};
 use gpui::{
     AnyElement, App, ClickEvent, InteractiveElement, IntoElement, ParentElement, Pixels,
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
@@ -48,7 +48,7 @@ pub struct RowText {
     pub sender: String,
     /// `activity.where` (`Midgard · #general`) or `activity.dm`.
     pub place: String,
-    /// `activity.mention` with the excerpt, `activity.mentionEmpty` without one.
+    /// Why it is here, with the excerpt or a word for what it holds instead of a text.
     pub what: String,
     pub unread: bool,
 }
@@ -92,18 +92,32 @@ pub fn row_text(state: &AppState, row: &MentionRow) -> RowText {
         }
         None => t("activity.dm").to_owned(),
     };
-    let preview = crate::screens::messages::mentions::cut_preview_text(
+    let preview = crate::screens::messages::mentions::excerpt_text(
         state,
         Some(row.channel),
         row.community,
         &row.excerpt,
-        dilla_client::features::notify::CORE_EXCERPT_CHARS,
     );
-    let excerpt = preview.trim();
-    let what = if excerpt.is_empty() {
-        t("activity.mentionEmpty").to_owned()
+    let n = |key: &str, n: u64| tf(key, &[("n", &n.to_string())]);
+    let text = match row.holds {
+        None => preview.trim().to_owned(),
+        Some(MentionHolds::Pictures(1)) => t("activity.picture").to_owned(),
+        Some(MentionHolds::Pictures(many)) => n("activity.pictures", many),
+        Some(MentionHolds::Gifs(_)) => t("shell.attachment.gif").to_owned(),
+        Some(MentionHolds::Files(1)) => t("activity.file").to_owned(),
+        Some(MentionHolds::Files(many)) => n("activity.files", many),
+        Some(MentionHolds::Poll) => t("activity.poll").to_owned(),
+    };
+    let (with_text, alone) = match row.why {
+        MentionWhy::Named => ("activity.mention", "activity.mentionEmpty"),
+        MentionWhy::Reply => ("activity.reply", "activity.replyEmpty"),
+        MentionWhy::Everyone => ("activity.everyone", "activity.everyoneEmpty"),
+        MentionWhy::Unknown => ("activity.wrote", "activity.wroteEmpty"),
+    };
+    let what = if text.is_empty() {
+        t(alone).to_owned()
     } else {
-        tf("activity.mention", &[("text", excerpt)])
+        tf(with_text, &[("text", &text)])
     };
     RowText {
         sender,
@@ -265,7 +279,9 @@ mod tests {
             sender: UserId([7; 16]),
             ts: seq,
             unread,
+            why: MentionWhy::Named,
             excerpt: excerpt.to_owned(),
+            holds: None,
         }
     }
 
@@ -286,6 +302,36 @@ mod tests {
             "mentioned you: man syns inte i afk kanalen @thim"
         );
         assert!(!row_text(&s, &r).label().contains("<@"));
+    }
+
+    /// A row says why it is there, and what a message that is no text holds.
+    #[test]
+    fn a_row_says_why_it_is_there() {
+        let s = AppState::default();
+        use MentionHolds::{Files, Gifs, Pictures, Poll};
+        use MentionWhy::{Everyone, Named, Reply, Unknown};
+        for (why, excerpt, holds, what) in [
+            (Named, "lunch?", None, "mentioned you: lunch?"),
+            (Reply, "lunch?", None, "replied to you: lunch?"),
+            (Everyone, "lunch?", None, "mentioned everyone: lunch?"),
+            (Unknown, "lunch?", None, "wrote to you: lunch?"),
+            (Unknown, "", None, "wrote to you"),
+            (Reply, "", Some(Pictures(1)), "replied to you: a picture"),
+            (Reply, "", Some(Pictures(2)), "replied to you: 2 pictures"),
+            (Reply, "", Some(Gifs(1)), "replied to you: GIF"),
+            (Reply, "", Some(Files(1)), "replied to you: a file"),
+            (Reply, "", Some(Files(3)), "replied to you: 3 files"),
+            (Everyone, "", Some(Poll), "mentioned everyone: a poll"),
+            (Reply, "", None, "replied to you"),
+            (Everyone, "", None, "mentioned everyone"),
+        ] {
+            let r = MentionRow {
+                why,
+                holds,
+                ..row(1, true, excerpt)
+            };
+            assert_eq!(row_text(&s, &r).what, what);
+        }
     }
 
     #[test]

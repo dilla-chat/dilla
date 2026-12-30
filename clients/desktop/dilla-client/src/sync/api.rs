@@ -576,6 +576,8 @@ impl Api {
     where
         R::Request: Clone,
     {
+        let route = crate::http::fill_path(R::PATH, args).unwrap_or_else(|_| R::PATH.to_owned());
+        self.socket.permits(R::METHOD.as_str(), &route)?;
         let auth = r::lookup(&R::METHOD, R::PATH).is_some_and(|e| e.auth);
         let mut reauthenticated = false;
         for attempt in 1..=RETRY_MAX_ATTEMPTS {

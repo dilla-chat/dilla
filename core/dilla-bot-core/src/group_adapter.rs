@@ -522,7 +522,7 @@ fn log_private_core_refusal(kind: &'static str, code: &'static str) {
     {
         return;
     }
-    if kind == "trust_sender_refusal" {
+    if ["trust_sender_refusal", "pending_leaves_skipped"].contains(&kind) {
         eprintln!(
             "dilla_bot_helper {}={}",
             kind,
@@ -585,7 +585,14 @@ fn pending_leaves(
         Ok(())
     })
     .map_err(|_| DispatchError::Invalid)?;
-    let rows = core.pending_leaves().map_err(map_client)?;
+    // A group that does not load is passed over, so that the leaves in the others are judged: nothing is sent into it.
+    let page = core
+        .pending_leaves_page(None, usize::MAX)
+        .map_err(map_client)?;
+    if let Some(code) = page.skipped {
+        log_private_core_refusal("pending_leaves_skipped", code);
+    }
+    let rows = page.leaves;
     let filtered = decode_strict(&rows, |d| {
         let n = d.array_len()?;
         let mut out = Vec::new();

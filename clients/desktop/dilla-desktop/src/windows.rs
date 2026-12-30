@@ -13,7 +13,7 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use dilla_client::features::drafts::Drafts;
-use dilla_client::instances::{InstanceError, InstanceGuard, Instances};
+use dilla_client::instances::{InstanceError, InstanceGuard, Instances, missing_folder, real_root};
 use dilla_client::keychain::QuietKeychain;
 use dilla_client::seams::{InstanceConfig, InstanceId, Keychain};
 use dilla_client::store::StoreError;
@@ -42,6 +42,8 @@ pub enum OpenError {
     Instance(InstanceError),
     /// The platform refused the window.
     Window(String),
+    /// The data folder is back: no window opens here, the app starts again.
+    StartsAgain,
 }
 
 impl std::fmt::Display for OpenError {
@@ -49,11 +51,30 @@ impl std::fmt::Display for OpenError {
         match self {
             Self::Instance(e) => e.fmt(f),
             Self::Window(e) => f.write_str(e),
+            Self::StartsAgain => f.write_str("the app starts again"),
         }
     }
 }
 
 impl std::error::Error for OpenError {}
+
+/// `launch` as a window opens on it. When its data folder was not there at the start and is now, the app starts again
+/// ([`OpenError::StartsAgain`]): the lock, the instances and the keys are the folder's. If it cannot be started again, the
+/// window opens on the folder as it is now.
+fn with_folder(cx: &mut App, launch: &Launch) -> Result<Launch, OpenError> {
+    let mut launch = launch.clone();
+    if launch.folder_missing
+        && let Some(root) = launch.root.take_if(|r| missing_folder(r).is_none())
+    {
+        // With an instance running, an earlier try failed, and it is not ended for another one.
+        if Registry::of(cx).live.is_empty() && (launch.start_again)(cx).is_ok() {
+            return Err(OpenError::StartsAgain);
+        }
+        launch.root = Some(real_root(root));
+        launch.folder_missing = false;
+    }
+    Ok(launch)
+}
 
 struct Live {
     /// The instance's hold, kept while its window or its client exists.
@@ -157,13 +178,21 @@ pub fn keep_drafts(cx: &mut App) {
     for window in cx.windows() {
         crate::screens::composer::keep_typed(window.window_id(), cx);
     }
-    let clients = running_instances(cx).into_iter();
-    let drafts: Vec<_> = clients
-        .filter_map(|id| Some(running_client(cx, id)?.drafts()))
-        .collect();
-    if !Drafts::flush_last(&drafts, by) {
+    if !Drafts::flush_last(&all_drafts(cx), by) {
         log::warn!("dilla-desktop: unsent text could not be kept before the quit");
     }
+}
+
+/// The app may be about to quit: every client's store gets what it does not have yet, with one wait for all.
+pub fn write_drafts(cx: &App) {
+    Drafts::flush_all(&all_drafts(cx));
+}
+
+fn all_drafts(cx: &App) -> Vec<Drafts> {
+    let clients = running_instances(cx).into_iter();
+    clients
+        .filter_map(|id| Some(running_client(cx, id)?.drafts()))
+        .collect()
 }
 
 /// Re-review C: the instances whose store a Sign out still has to wipe (a holder kept the old client), and how often
@@ -554,6 +583,7 @@ pub fn open_manager(
     allow_loopback: bool,
 ) -> Result<WindowHandle<ManagerView>, OpenError> {
     crate::install(cx);
+    let launch = with_folder(cx, launch)?;
     install_close_hook(cx, launch.clone(), allow_loopback);
     if let Some(open) = Registry::of(cx).manager {
         if open
@@ -569,7 +599,6 @@ pub fn open_manager(
         None => Err(StoreError::NoDataDir),
     };
     let bounds = Bounds::centered(None, size(px(MANAGER_SIZE.0), px(MANAGER_SIZE.1)), cx);
-    let launch = launch.clone();
     let handle = cx
         .open_window(manager_options(bounds), move |window, cx| {
             window.set_window_title(copy::WINDOW_TITLE);
@@ -578,7 +607,12 @@ pub fn open_manager(
                 held_here: Rc::new(|id, cx| held_here(cx, id)),
                 stopped: Rc::new(|id, cx| stopped(cx, id)),
             };
+            let unread = model.is_err();
             let view = cx.new(|cx| ManagerView::new(model, host, window, cx));
+            if let Some(root) = launch.root.clone().filter(|_| unread) {
+                let again = Rc::new(launch.start_again);
+                view.update(cx, |v, cx| v.look_for_folder(root, again, window, cx));
+            }
             let weak = view.downgrade();
             cx.subscribe(&view, move |_, event: &ManagerEvent, cx| {
                 let ManagerEvent::Open { instance, invite } = event;
@@ -668,6 +702,10 @@ pub fn open_instance(
     invite: Option<String>,
     allow_loopback: bool,
 ) -> Result<(), OpenError> {
+    let launch = &match with_folder(cx, launch) {
+        Err(OpenError::StartsAgain) => return Ok(()),
+        launch => launch?,
+    };
     install_close_hook(cx, launch.clone(), allow_loopback);
     if let Some(live) = Registry::of(cx).live.get(&cfg.id.0) {
         if let Some(window) = live.window

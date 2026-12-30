@@ -17,7 +17,7 @@
 #![cfg_attr(not(target_os = "windows"), allow(dead_code))]
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command};
 
 use super::{Error, Installed, RELAUNCHED};
 use crate::native::packaging;
@@ -84,10 +84,9 @@ pub fn apply(setup: &Path) -> Result<(), Error> {
 }
 
 /// Starts this copy again (an update that could not be applied: the app comes back as it was).
-pub fn relaunch_current() {
-    if let Ok(exe) = std::env::current_exe() {
-        let _ = Command::new(exe).arg(RELAUNCHED).spawn();
-    }
+pub fn relaunch_current() -> std::io::Result<Child> {
+    let exe = std::env::current_exe()?;
+    Command::new(exe).arg(RELAUNCHED).spawn()
 }
 
 #[cfg(test)]

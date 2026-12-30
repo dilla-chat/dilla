@@ -323,7 +323,7 @@ pub(crate) async fn open_group(
     let known = known.ok_or(ClientError::UnknownChannel)?;
     let g = inner
         .engine()
-        .open_channel(None, channel.0, known.group)
+        .open_channel(None, channel.0, known.group, false)
         .await?;
     {
         let mut m = memory.lock().await;
@@ -403,7 +403,7 @@ pub(crate) async fn reload(inner: &Arc<Inner>) -> Result<(), ClientError> {
         inner.spawn(async move {
             let opened = inner2
                 .engine()
-                .open_channel(None, dm.channel, dm.group)
+                .open_channel(None, dm.channel, dm.group, false)
                 .await;
             memory.lock().await.opening.remove(&dm.channel);
             opened?;

@@ -2152,6 +2152,7 @@ fn forget(inner: &Inner, community: CommunityId) {
             s.messages.unavailable.remove(&channel);
         }
         s.communities.retain(|c| c.id != community);
+        s.people.keep_presence_of(&s.communities);
         s.channels.retain(|c| c.community_id != community);
         s.members.remove(&community);
         s.roles.access.remove(&community);
@@ -3179,8 +3180,12 @@ mod tests {
         let mut s = seeded_state();
         show_stored(&mut s, channel, root);
         open_thread_of(&mut s, channel, root);
-        forget(&inner, CommunityId(SEED_COMMUNITY));
+        let server = CommunityId(SEED_COMMUNITY);
+        s.people.presence.insert(server, Default::default());
+        s.people.presence_ready.insert(server, 0);
+        forget(&inner, server);
         published.apply(&mut s);
+        assert!(s.people.presence.is_empty() && s.people.presence_ready.is_empty());
         assert!(s.communities.is_empty() && s.channels.is_empty());
         assert!(nothing_shown_of(&s, channel, root));
     }

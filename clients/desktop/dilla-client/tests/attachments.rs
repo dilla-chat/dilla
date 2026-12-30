@@ -305,6 +305,95 @@ async fn images_and_files_go_both_ways() {
     }
 }
 
+/// Pictures, films and sounds with a place, a serial number and a time in them (`fixtures/with-a-place`), some under a
+/// name and a type that say something else: what the other person opens holds none of it, and is as long as the message
+/// says. A document arrives as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pictures_and_films_arrive_without_the_place_they_were_taken() {
+    let (_host, pa, pb, c) = two_people("clean").await;
+    let (a, b) = (start(&pa).await, start(&pb).await);
+    let channel = general(&a, c).await;
+    general(&b, c).await;
+    both_in(&a, &b, channel).await;
+
+    let folder =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/with-a-place");
+    let read = |name: &str| std::fs::read(folder.join(name)).unwrap();
+    let says = |file: &[u8]| {
+        [
+            "SERIAL-0815",
+            "+48.8584",
+            "PLACE-",
+            "2026:05:04",
+            "\x000\x00\x00\x00\x01\x00\x00\x003",
+        ]
+        .iter()
+        .any(|w| file.windows(w.len()).any(|f| f == w.as_bytes()))
+    };
+    for names in [
+        &[
+            "photo.jpg",
+            "still.png",
+            "moving.png",
+            "still.webp",
+            "moving.webp",
+            "moving.gif",
+        ][..],
+        &[
+            "picture.heic",
+            "picture.avif",
+            "film.mp4",
+            "film.mov",
+            "track.mp4",
+            "fragments.mp4",
+            "gap.mov",
+            "sound.m4a",
+        ],
+    ] {
+        let mut files: Vec<NewFile> = names
+            .iter()
+            .map(|name| {
+                assert!(says(&read(name)), "{name}");
+                NewFile::from_path(&folder.join(name)).unwrap()
+            })
+            .collect();
+        files.push(NewFile::from_bytes(
+            "notes.txt",
+            "text/plain",
+            read(names[0]),
+        ));
+        let document = b"%PDF-1.7 SERIAL-0815".to_vec();
+        files.push(NewFile::from_bytes(
+            "a.pdf",
+            "application/pdf",
+            document.clone(),
+        ));
+        let count = files.len();
+        let body = format!("with {}", names[0]);
+        send_files(&a, channel, files, &body).await;
+        let s = wait_for(&b, WAIT, "the files", |s| {
+            row_with(s, channel, &body).is_some_and(|i| i.attachments.len() == count)
+        })
+        .await;
+        let row = row_with(&s, channel, &body).unwrap();
+        let seq = row.seq.expect("a stored row");
+        for (i, told) in row.attachments.iter().enumerate() {
+            let got = b
+                .attachments()
+                .open(channel, seq, i as u32, false)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(told.size, got.bytes.len() as u64, "{}", told.name);
+            if told.name == "a.pdf" {
+                assert_eq!(got.bytes.to_vec(), document);
+            } else {
+                assert!(!says(&got.bytes), "{} says where it was taken", told.name);
+            }
+        }
+    }
+}
+
 /// Task 28 item 8 (review M1): a reply with files reaches the other side as a reply, its files with it (the web's one
 /// `send` with `replyTo` and `attachments`).
 #[tokio::test(flavor = "multi_thread")]

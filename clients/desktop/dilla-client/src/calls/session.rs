@@ -26,7 +26,7 @@ use super::{
 use crate::client::{Client, ClientError, Inner};
 use crate::seams::{Http, HttpError, Route};
 use crate::sync::requests::SocketHttp;
-use crate::sync::{CatchUpEnd, Engine, Source};
+use crate::sync::{CatchUpEnd, Engine, Source, SyncError};
 
 /// controller.ts `WAIT_LIST_MS`: the bound on the join's trust refresh of a group's leaves.
 pub const WAIT_LIST: Duration = Duration::from_millis(10_000);
@@ -160,6 +160,13 @@ impl CallJoin {
     }
 }
 
+/// Ends when a join is cancelled; a flag is all there is to see it by.
+async fn until_cancelled(cancel: &AtomicBool) {
+    while !cancel.load(Ordering::Acquire) {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 struct Hooks {
     engine: Arc<Engine>,
     cancel: Arc<AtomicBool>,
@@ -288,8 +295,27 @@ impl<H: Http + 'static> Calls<H> {
             cancel: cancel.clone(),
             phase: phase_tx,
         };
+        let kept = engine.lists_kept();
         let outcome = self.inner.spawn(async move {
             let core = engine.core().clone();
+            // Every call is joined through here, and joining is a commit: for a server's channel not on the word of a kept
+            // list ([`crate::sync::requests::SocketRequests::keep_to_names`]).
+            if kept && target.community.is_some() {
+                hooks.phase(CallPhase::Joining);
+                let listed = tokio::select! {
+                    listed = engine.listed_after_all(target.channel) => match listed {
+                        Ok(_) => Ok(()),
+                        Err(SyncError::ChannelGone) => Err("E_NOT_FOUND"),
+                        Err(_) => Err("E_NETWORK"),
+                    },
+                    () = until_cancelled(&hooks.cancel) => Err("E_NO_CALL"),
+                };
+                if let Err(code) = listed {
+                    log::warn!("calls: join failed: {code}, waiting for the lists of this start");
+                    hooks.phase(CallPhase::Idle);
+                    return Ok(Err(JoinRefused::before_it_began(code)));
+                }
+            }
             let joined = join_call(&*core, &*routes, &hooks, &target).await;
             let cancelled = hooks.cancel.load(Ordering::Acquire);
             Ok(leave_if_cancelled(&*core, &*routes, joined, cancelled).await)

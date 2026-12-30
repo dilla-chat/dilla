@@ -766,7 +766,7 @@ fn escape_with_a_selection_closes_the_row_menu_first(cx: &mut TestAppContext) {
 fn editing(vcx: &mut VisualTestContext) -> bool {
     vcx.update(|window, cx| {
         let ui = ui::handle(window, cx).expect("the log");
-        ui.read(cx).editing.is_some()
+        !ui.read(cx).editing.is_empty()
     })
 }
 
@@ -844,7 +844,7 @@ fn ctrl_c_in_the_inline_editor_copies_the_editors_text(cx: &mut TestAppContext) 
     let (focused, value) = vcx.update(|window, cx| {
         let ui = ui::handle(window, cx).expect("the log");
         let e = ui.read(cx);
-        let e = e.editing.as_ref().expect("the editor is open");
+        let e = e.editing.values().next().expect("the editor is open");
         (
             gpui::Focusable::focus_handle(e.input.read(cx), cx).is_focused(window),
             e.input.read(cx).value().to_string(),
@@ -1369,7 +1369,7 @@ fn a_right_click_on_a_pane_row_offers_copy_text_and_its_actions(cx: &mut TestApp
         .center();
     click(vcx, edit);
     let editing = vcx.update(|window, cx| {
-        ui::handle(window, cx).is_some_and(|ui| ui.read(cx).editing.is_some())
+        ui::handle(window, cx).is_some_and(|ui| !ui.read(cx).editing.is_empty())
     });
     assert!(editing, "the editor opened");
 }
@@ -1712,7 +1712,7 @@ fn the_panes_toolbar_buttons_still_act_and_start_no_selection(cx: &mut TestAppCo
         assert!(sel(vcx).is_none(), "no selection");
     }
     let editing = vcx.update(|window, cx| {
-        ui::handle(window, cx).is_some_and(|ui| ui.read(cx).editing.is_some())
+        ui::handle(window, cx).is_some_and(|ui| !ui.read(cx).editing.is_empty())
     });
     assert!(editing, "Edit still opens the editor");
 }

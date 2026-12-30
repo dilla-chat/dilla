@@ -11,7 +11,8 @@
 //! It runs after every ready, over every row, and after a group changed (every applied deletion reports one), over the
 //! rows no run failed at since that ready: a refusal is tried again on the next ready, or once this device is back in the
 //! row's group, never on every message. A row the instance refuses does not keep the next one waiting. One run at a time.
-//! The core is asked between requests, never held across one, and everything runs on the client's runtime.
+//! A run waits until the lists shown are this start's own: before that no delete is sent. The core is asked between
+//! requests, never held across one, and everything runs on the client's runtime.
 //!
 //! Logs carry counts and a code, nothing that names a message, a file or a channel.
 
@@ -151,7 +152,9 @@ fn request(inner: &Arc<Inner>, wish: Wish) {
         return;
     }
     let weak = Arc::downgrade(inner);
+    let socket = inner.socket_requests();
     drop(inner.spawn(async move {
+        socket.confirmed().await;
         if let Some(inner) = weak.upgrade() {
             let _one = inner.purges().running.lock().await;
             inner.purges().start();
@@ -164,6 +167,7 @@ fn request(inner: &Arc<Inner>, wish: Wish) {
 /// Runs the queue once over every row, after any run in flight, and says what it did.
 pub async fn run_once(client: &Client) -> PurgeReport {
     let inner = client.inner();
+    inner.socket_requests().confirmed().await;
     let _one = inner.purges().running.lock().await;
     lock(&inner.purges().failed).clear();
     run(inner).await

@@ -30,7 +30,7 @@ use crate::sync::value::{DecodeError, Rows, at_least, bin16, opt, text, uint};
 /// A page of hits: the core's limit and the one `decodeSearchHits` enforces.
 pub const MAX_HITS: usize = 50;
 /// A snippet's length in characters (`decodeSearchHits`).
-pub const MAX_SNIPPET_CHARS: usize = 160;
+pub const MAX_SNIPPET_CHARS: usize = dilla_core::client::SNIPPET_CHARS;
 /// The query's length in bytes once trimmed (`validateSearch`).
 pub const MAX_QUERY_BYTES: usize = 128;
 
@@ -641,7 +641,7 @@ pub fn local_hits(state: &AppState, scope: Option<ChannelId>, query: &str) -> Ve
                 channel: *channel,
                 community,
                 seq: item.seq.unwrap_or(index as u64 + 1),
-                snippet: item.body.chars().take(MAX_SNIPPET_CHARS).collect(),
+                snippet: dilla_core::client::excerpt(&item.body, MAX_SNIPPET_CHARS),
                 author: item.sender_user.and_then(|u| name_of(state, u)),
                 ts: Some(item.ts),
                 thread_root: None,

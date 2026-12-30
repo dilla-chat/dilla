@@ -1,5 +1,5 @@
-//! What the messages area keeps between frames: the row being edited, the delete asked about, the open "more" menu, the
-//! pins dialog and the row a jump flashes. The timeline is a function of the client's state, so this lives in one keyed
+//! What the messages area keeps between frames: the open editors, the delete asked about, the open "more" menu, the
+//! pins dialog and the row a jump flashes. The timeline is a function of the client's state, so this lives in one
 //! entity of the window ([`ui`]); a message action (a closure the toolbar calls) reaches it through [`handle`].
 
 use std::cell::RefCell;
@@ -14,7 +14,9 @@ use dilla_client::features::moderation::{
     Evidence, Refusal, Removal, RemovalOutcome, removal_reason_ok,
 };
 use dilla_client::features::sending;
-use dilla_client::state::{ChannelId, CommunityId, Member, MessageId, TimelineItem, UserId};
+use dilla_client::state::{
+    ChannelId, CommunityId, Member, MessageId, TimelineItem, TimelineItemState, UserId,
+};
 use gpui::{
     App, AppContext as _, Context, Entity, EntityInputHandler as _, Focusable as _, Subscription,
     Task, Window,
@@ -35,7 +37,7 @@ pub const EDIT_MAX: usize = 4000;
 /// How long a jump's flash lasts (`--duration-flash`).
 pub const FLASH: Duration = Duration::from_millis(1400);
 
-/// The row being edited.
+/// A message being edited. Its editor is open, with its own text, until it is saved or cancelled.
 pub struct Editing {
     pub key: String,
     pub channel: ChannelId,
@@ -43,6 +45,10 @@ pub struct Editing {
     /// Set from the item when the editor opened; only the viewer's own message, from any of their devices, gets one.
     pub mine: bool,
     pub input: Entity<TextareaState>,
+    /// The text the editor opened with.
+    opened: String,
+    /// The message was deleted: there is nothing to save to.
+    gone: bool,
     /// `None` while a fixture is drawn: saving then only closes the editor.
     client: Option<Rc<Client>>,
     /// The window the editor opened in: a refused save is said there.
@@ -108,6 +114,20 @@ impl Editing {
             &roles,
         );
         encode_channels(&text, &channels)
+    }
+
+    /// Whether the person changed the text.
+    fn changed(&self, cx: &App) -> bool {
+        self.input.read(cx).value().as_ref() != self.opened
+    }
+
+    /// What the editor draws.
+    pub fn open(&self, cx: &App) -> super::editor::Open {
+        super::editor::Open {
+            input: self.input.clone(),
+            used: self.used(cx),
+            gone: self.gone,
+        }
     }
 
     /// The budget used, in UTF-8 bytes of the encoded text (the web's `measure`).
@@ -228,7 +248,8 @@ struct Unpinning {
 
 #[derive(Default)]
 pub struct MessageUi {
-    pub editing: Option<Editing>,
+    /// The open editors, by their row's key.
+    pub editing: std::collections::BTreeMap<String, Editing>,
     pub deleting: Option<Deleting>,
     /// The delete confirmation was sent and is not answered yet: its confirm is busy and a second press is ignored.
     pub deleting_busy: bool,
@@ -262,6 +283,8 @@ pub struct MessageUi {
     /// The log's active row (Conversation.tsx `activeKey`): the row that is the log's one tab stop; the newest when
     /// it is `None` or no longer in the log.
     pub active: Option<String>,
+    /// The log mounts in this frame ([`MessageUi::keep_focus`]).
+    pub mounting: bool,
     /// Each row's focus handle, by the message's key (kept while the row is in the log).
     pub row_focus: std::collections::HashMap<String, gpui::FocusHandle>,
     /// A row the arrow keys moved to that the log still has to bring into view (no flash, the least scroll).
@@ -300,7 +323,7 @@ pub struct MessageUi {
     pub ringed: Option<String>,
     /// The thread pane's row the last frame drew with the focus ring (test seam; no text).
     pub pane_ringed: Option<String>,
-    /// The subscriptions of [`MessageUi::latch_on_focus_in`].
+    /// The subscriptions of [`MessageUi::latch_on_focus_in`] and [`MessageUi::keep_focus`].
     focus_in: Vec<Subscription>,
     /// The window's one text selection (Decisions D7, D11), in the log or a thread pane. It holds keys and offsets, no
     /// text; selecting alone never writes the clipboard (D9).
@@ -679,14 +702,33 @@ impl<K: Copy + PartialEq> LogEntrances<K> {
     }
 }
 
-/// The window's message state, created on first use. Notifying it redraws the view that drew the timeline.
+/// The window's message state as a view draws it.
+struct Drawn {
+    ui: Entity<MessageUi>,
+    _redraw: Subscription,
+}
+
+/// The window's message state, created on first use. Notifying it redraws the view that drew the timeline. It outlives the
+/// frames that do not draw the shell (the settings are open): the log mounts anew after them, and what the person typed
+/// is there. One whose client was let go ([`release`]) has no context any more, and the next shell gets its own.
 pub fn ui(window: &mut Window, cx: &mut App) -> Entity<MessageUi> {
-    let e = window.use_keyed_state("messages-ui", cx, |_, _| MessageUi::default());
-    let id = window.window_handle().window_id();
-    if crate::per_window::get::<UiHandle>(id, cx).is_none_or(|h| h.0.entity_id() != e.entity_id()) {
-        crate::per_window::set(id, Some(UiHandle(e.clone())), cx);
-    }
-    e
+    let drawn = window.use_keyed_state("messages-ui", cx, |window, cx| {
+        let kept = handle(window, cx).filter(|ui| ui.read(cx).ctx.is_some());
+        let ui = match kept {
+            Some(ui) => {
+                ui.update(cx, |u, _| u.unmount_log());
+                ui
+            }
+            None => cx.new(|_| MessageUi::default()),
+        };
+        let id = window.window_handle().window_id();
+        crate::per_window::set(id, Some(UiHandle(ui.clone())), cx);
+        Drawn {
+            _redraw: cx.observe(&ui, |_, _, cx| cx.notify()),
+            ui,
+        }
+    });
+    drawn.read(cx).ui.clone()
 }
 
 /// Tests: `window`'s message state, made outside a frame.
@@ -726,9 +768,7 @@ pub fn release(client: &Rc<Client>, cx: &mut App) {
             if ui.moderating.as_ref().is_some_and(|m| holds(&m.client)) {
                 ui.moderating = None;
             }
-            if ui.editing.as_ref().is_some_and(|e| holds(&e.client)) {
-                ui.editing = None;
-            }
+            ui.editing.retain(|_, e| !holds(&e.client));
             // The selection names rows of what is let go.
             ui.selection = None;
             ui.shift_from = None;
@@ -743,6 +783,17 @@ pub fn handle(window: &Window, cx: &App) -> Option<Entity<MessageUi>> {
 }
 
 impl MessageUi {
+    /// When what held the focus goes away with its conversation (a menu, a row), the log mounted in its place takes it: with
+    /// the focus nowhere, the shell's keys would do nothing. Made once.
+    pub(crate) fn keep_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_in
+            .push(cx.on_focus_lost(window, |u, window, cx| {
+                if let Some(log) = u.log_focus.as_ref().filter(|_| u.mounting) {
+                    window.focus(log, cx);
+                }
+            }));
+    }
+
     /// Writer (a) of a surface's latch (`field`): focus arriving in `focus` by keyboard (Tab from the composer, a
     /// keyboard jump) turns it on, by anything else off. Made once per surface.
     pub(crate) fn latch_on_focus_in(
@@ -825,7 +876,9 @@ impl MessageUi {
         self.log.enter(key, order, now, reduced)
     }
 
-    /// Starts editing `item`: the field holds the text as `@names`, focused with the caret at its end.
+    /// Starts editing `item`: the field holds the text as `@names`, focused with the caret at its end. One that is being
+    /// edited already keeps what was typed, and opens afresh when nothing was. Other editors stay open, unless nothing was
+    /// changed in them.
     pub fn begin_edit(
         &mut self,
         ctx: &SlotCx,
@@ -848,6 +901,50 @@ impl MessageUi {
         if super::composing::trust_block(&ctx.state, channel).is_some() {
             return;
         }
+        self.editing
+            .retain(|key, e| *key == item.key || e.changed(cx));
+        self.menu = None;
+        if !self.editing.get(&item.key).is_some_and(|e| e.changed(cx)) {
+            self.open_editor(ctx, item, (channel, msg), window, cx);
+        }
+        let input = &self.editing[&item.key].input;
+        window.focus(&input.read(cx).focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    /// The row `item` is drawn: its editor follows a change of the message from another device, and closes with a deleted
+    /// message, as long as the person changed nothing in it. What they typed stays, but is not saved to a deleted message.
+    pub fn settle_edit(
+        &mut self,
+        ctx: &SlotCx,
+        item: &TimelineItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(e) = self.editing.get_mut(&item.key) else {
+            return;
+        };
+        let changed = e.changed(cx);
+        let at = (e.channel, e.msg);
+        if item.state == TimelineItemState::Deleted {
+            e.gone = true;
+            if !changed {
+                self.editing.remove(&item.key);
+            }
+        } else if !changed && e.body != item.body {
+            self.open_editor(ctx, item, at, window, cx);
+        }
+    }
+
+    /// Opens the editor of the own message `item` at `at` with the text as it is now; one that is open keeps its field.
+    fn open_editor(
+        &mut self,
+        ctx: &SlotCx,
+        item: &TimelineItem,
+        (channel, msg): (ChannelId, MessageId),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let client = ctx.client.clone();
         let state = &ctx.state;
         let community = state.channel(channel).map(|c| c.community_id);
@@ -882,20 +979,22 @@ impl MessageUi {
             let end = at + name.chars().count() + 2;
             picks.bind(&name, &name, id, (at, end));
         }
-        let input = cx.new(|cx| TextareaState::new(window, cx).submit_on_enter(true));
-        input.update(cx, |s, cx| s.set_value(text, window, cx));
-        let focus = input.read(cx).focus_handle(cx);
-        window.focus(&focus, cx);
+        let input = match self.editing.remove(&item.key) {
+            Some(e) => e.input,
+            None => cx.new(|cx| TextareaState::new(window, cx).submit_on_enter(true)),
+        };
+        input.update(cx, |s, cx| s.set_value(text.clone(), window, cx));
         let sub = cx.subscribe_in(&input, window, Self::on_edit_event);
-        self.menu = None;
         // Ruling R12: the row's body becomes the editor, so a selection ending in it goes (Decision D7).
         self.drop_selection_at(&item.key);
-        self.editing = Some(Editing {
+        let editing = Editing {
             key: item.key.clone(),
             channel,
             msg,
-            mine,
+            mine: true,
             input,
+            opened: text,
+            gone: false,
             client,
             window: window.window_handle().window_id(),
             members: members
@@ -912,8 +1011,8 @@ impl MessageUi {
             broadcast,
             picks,
             _subscription: sub,
-        });
-        cx.notify();
+        };
+        self.editing.insert(item.key.clone(), editing);
     }
 
     fn on_edit_event(
@@ -927,7 +1026,7 @@ impl MessageUi {
             InputEvent::Change => {
                 // The edit moves or drops the emoji it passed or touched.
                 let value = input.read(cx).value().to_string();
-                if let Some(e) = self.editing.as_mut() {
+                if let Some(e) = self.editing.values_mut().find(|e| e.input == *input) {
                     e.picks.changed(&value);
                 }
                 cx.notify()
@@ -937,19 +1036,22 @@ impl MessageUi {
                 let composing = input
                     .update(cx, |s, cx| s.marked_text_range(window, cx))
                     .is_some();
-                if !composing {
-                    self.save_edit(cx);
+                let edited = self.editing.values().find(|e| e.input == *input);
+                if let Some(key) = edited.map(|e| e.key.clone()).filter(|_| !composing) {
+                    self.save_edit(&key, cx);
                 }
             }
             _ => {}
         }
     }
 
-    /// Whether the edit may be saved: not blank, not over the budget, and not into a conversation the trust gate holds (the
-    /// state the log was last drawn with: the gate may have closed since the editor opened).
-    pub fn can_save(&self, cx: &App) -> bool {
-        self.editing.as_ref().is_some_and(|e| {
-            !e.input.read(cx).value().trim().is_empty()
+    /// Whether the edit of the row `key` may be saved: not blank, not over the budget, not of a deleted message, and not
+    /// into a conversation the trust gate holds (the state the log was last drawn with: the gate may have closed since the
+    /// editor opened).
+    pub fn can_save(&self, key: &str, cx: &App) -> bool {
+        self.editing.get(key).is_some_and(|e| {
+            !e.gone
+                && !e.input.read(cx).value().trim().is_empty()
                 && e.used(cx) <= EDIT_MAX
                 && !self
                     .ctx
@@ -958,13 +1060,15 @@ impl MessageUi {
         })
     }
 
-    /// Saves the edit: the fold is queued and the editor closes (the row changes when the core folds it).
-    pub fn save_edit(&mut self, cx: &mut Context<Self>) {
+    /// Saves the edit of the row `key`: the fold is queued and the editor closes (the row changes when the core folds it).
+    pub fn save_edit(&mut self, key: &str, cx: &mut Context<Self>) {
         // Own messages only (begin_edit refuses the rest; checked again here against the timeline the editor was opened on).
-        if !self.can_save(cx) || !self.editing.as_ref().is_some_and(|e| e.mine) {
+        if !self.can_save(key, cx) || !self.editing.get(key).is_some_and(|e| e.mine) {
             return;
         }
-        let Some(e) = self.editing.take() else { return };
+        let Some(e) = self.editing.remove(key) else {
+            return;
+        };
         let text = e.encoded(cx);
         if let Some(client) = &e.client {
             let done = client.messages().edit(e.channel, e.msg, text);
@@ -983,9 +1087,9 @@ impl MessageUi {
         cx.notify();
     }
 
-    /// Escape: the editor closes and nothing changes.
-    pub fn cancel_edit(&mut self, cx: &mut Context<Self>) {
-        if self.editing.take().is_some() {
+    /// Escape: the editor of the row `key` closes and nothing changes.
+    pub fn cancel_edit(&mut self, key: &str, cx: &mut Context<Self>) {
+        if self.editing.remove(key).is_some() {
             cx.notify();
         }
     }
@@ -1050,10 +1154,7 @@ impl MessageUi {
             community,
             msg,
             seq,
-            // A spoiler stays hidden: it reads as one word.
-            excerpt: Zeroizing::new(crate::screens::threads::excerpt(
-                &super::mentions::hide_spoilers_plain(plain, false),
-            )),
+            excerpt: Zeroizing::new(crate::screens::threads::excerpt(plain)),
             sent_reason: Zeroizing::new(String::new()),
             reason,
             phase: ModPhase::Confirm,
@@ -1765,29 +1866,74 @@ mod trust_tests {
             ui.update(cx, |ui, cx| {
                 ui.ctx = Some(held.clone());
                 ui.begin_edit(&held, &item, window, cx);
-                assert!(ui.editing.is_none(), "no editor while the gate holds");
+                assert!(ui.editing.is_empty(), "no editor while the gate holds");
                 ui.ctx = Some(open.clone());
                 ui.begin_edit(&open, &item, window, cx);
-                assert!(ui.editing.is_some(), "the open DM edits");
-                assert!(ui.can_save(cx));
+                assert!(!ui.editing.is_empty(), "the open DM edits");
+                assert!(ui.can_save(&item.key, cx));
                 // The gate closes while the editor is open.
                 ui.ctx = Some(held.clone());
-                assert!(!ui.can_save(cx), "no save while the gate holds");
-                ui.save_edit(cx);
-                assert!(ui.editing.is_some(), "the edit was not taken");
+                assert!(!ui.can_save(&item.key, cx), "no save while the gate holds");
+                ui.save_edit(&item.key, cx);
+                assert!(!ui.editing.is_empty(), "the edit was not taken");
                 ui.ctx = Some(open.clone());
-                ui.save_edit(cx);
-                assert!(ui.editing.is_none(), "the open DM saves");
+                ui.save_edit(&item.key, cx);
+                assert!(ui.editing.is_empty(), "the open DM saves");
                 // Sent from another of the viewer's devices: edited and saved the same. Another person's opens nothing.
                 let mut from_phone = item.clone();
                 from_phone.own = false;
                 ui.begin_edit(&open, &from_phone, window, cx);
-                assert!(ui.editing.is_some(), "the message from the phone edits");
-                ui.save_edit(cx);
-                assert!(ui.editing.is_none(), "and saves");
+                assert!(!ui.editing.is_empty(), "the message from the phone edits");
+                ui.save_edit(&item.key, cx);
+                assert!(ui.editing.is_empty(), "and saves");
                 from_phone.sender_user = Some(UserId([0xee; 16]));
                 ui.begin_edit(&open, &from_phone, window, cx);
-                assert!(ui.editing.is_none(), "another person's does not");
+                assert!(ui.editing.is_empty(), "another person's does not");
+            });
+        });
+    }
+
+    /// An editor nothing was changed in shows the message as it is now: when Edit is pressed again, when another device
+    /// changed it, and not at all once it is deleted. One with own words keeps them, and is not saved to a deleted message.
+    #[gpui::test]
+    fn an_editor_follows_its_message_until_it_is_typed_in(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::install);
+        let window = cx.add_empty_window();
+        let (open, item) = dm(false);
+        let now = |body: &str, state| TimelineItem {
+            body: body.into(),
+            state,
+            ..item.clone()
+        };
+        let (ok, deleted) = (TimelineItemState::Ok, TimelineItemState::Deleted);
+        window.update(|window, cx| {
+            let ui = ui_for_test(window.window_handle().window_id(), cx);
+            ui.update(cx, |ui, cx| {
+                let text = |ui: &MessageUi, cx: &App| {
+                    let e = ui.editing.get(&item.key)?;
+                    Some(e.input.read(cx).value().to_string())
+                };
+                ui.ctx = Some(open.clone());
+                ui.begin_edit(&open, &item, window, cx);
+                ui.begin_edit(&open, &now("again", ok), window, cx);
+                assert_eq!(text(ui, cx).as_deref(), Some("again"));
+                ui.settle_edit(&open, &now("from the phone", ok), window, cx);
+                assert_eq!(text(ui, cx).as_deref(), Some("from the phone"));
+                let input = ui.editing[&item.key].input.clone();
+                assert!(input.read(cx).focus_handle(cx).is_focused(window));
+                ui.settle_edit(&open, &now("", deleted), window, cx);
+                assert_eq!(text(ui, cx), None);
+
+                ui.begin_edit(&open, &item, window, cx);
+                let input = ui.editing[&item.key].input.clone();
+                input.update(cx, |s, cx| s.set_value("own words", window, cx));
+                ui.settle_edit(&open, &now("from the phone", ok), window, cx);
+                ui.begin_edit(&open, &now("from the phone", ok), window, cx);
+                assert!(ui.can_save(&item.key, cx));
+                ui.settle_edit(&open, &now("", deleted), window, cx);
+                assert!(!ui.can_save(&item.key, cx));
+                ui.save_edit(&item.key, cx);
+                assert_eq!(text(ui, cx).as_deref(), Some("own words"));
             });
         });
     }
@@ -1806,26 +1952,19 @@ mod trust_tests {
             ui.update(cx, |ui, cx| {
                 ui.ctx = Some(open.clone());
                 ui.begin_edit(&open, &item, window, cx);
-                let e = ui.editing.as_ref().expect("the editor opened");
+                let e = ui.editing.get(&item.key).expect("the editor opened");
                 assert_eq!(e.input.read(cx).value().as_ref(), "hi :party: there");
                 assert_eq!(e.encoded(cx), item.body, "the save sends the token back");
             });
-            let input = ui.read(cx).editing.as_ref().unwrap().input.clone();
+            let input = ui.read(cx).editing[&item.key].input.clone();
             input.update(cx, |s, cx| {
                 s.set_value("hi :party: there :party:", window, cx)
             });
             ui.update(cx, |ui, cx| {
-                let value = ui
-                    .editing
-                    .as_ref()
-                    .unwrap()
-                    .input
-                    .read(cx)
-                    .value()
-                    .to_string();
-                ui.editing.as_mut().unwrap().picks.changed(&value);
+                let value = ui.editing[&item.key].input.read(cx).value().to_string();
+                ui.editing.get_mut(&item.key).unwrap().picks.changed(&value);
                 assert_eq!(
-                    ui.editing.as_ref().unwrap().encoded(cx),
+                    ui.editing[&item.key].encoded(cx),
                     format!("hi <:party:{id}> there :party:"),
                     "only the message's own emoji is a token"
                 );

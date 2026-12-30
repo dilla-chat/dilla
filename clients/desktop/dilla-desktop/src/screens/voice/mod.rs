@@ -4066,8 +4066,12 @@ fn ptt_now_ms() -> f64 {
 /// or a chord that names no key: no key set). The shell's sync keeps it from Task 19's validated values
 /// (`voice.pttChord`, `voice.pttRelease`).
 pub fn set_ptt_key(window: WindowId, key: Option<(String, u32)>, cx: &mut App) {
-    ui_mut(window, cx).ptt_key =
-        key.and_then(|(chord, ms)| keys::ptt_key(&chord).map(|chord| (chord, ms)));
+    let key = key.and_then(|(chord, ms)| keys::ptt_key(&chord).map(|chord| (chord, ms)));
+    let before = std::mem::replace(&mut ui_mut(window, cx).ptt_key, key.clone());
+    if before.map(|(chord, _)| chord) != key.map(|(chord, _)| chord) {
+        // The old key's release is no longer heard: a hold of it ends here.
+        release_ptt(window, cx);
+    }
     // System-wide shortcuts register push to talk's key too (they compare and do nothing while it is unchanged).
     crate::native::global_keys::refresh(cx);
 }

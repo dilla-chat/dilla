@@ -685,6 +685,20 @@ fn member_groups_by_highest_hoisted_role_then_the_rest_bots_and_offline() {
             (GroupKind::Bots, vec![BOT]),
         ]
     );
+    // Somebody the presence does not name is not called offline: they stand last. A Bot stays with the Bots.
+    let mut some = presence.clone();
+    some.retain(|u, _| ![CAL, OWNER, BOT].contains(&u.0[0]));
+    let (owner, me) = (UserId(hid(OWNER)), UserId(hid(ME)));
+    let groups_of = |p| member_groups(&w.members, &w.roles, owner, Some(me), Some(p));
+    assert_eq!(
+        ids(&groups_of(&some)),
+        vec![
+            (GroupKind::Role, vec![BOB]),
+            (GroupKind::Role, vec![ME]),
+            (GroupKind::Bots, vec![BOT]),
+            (GroupKind::Unknown, vec![CAL, OWNER]),
+        ]
+    );
     let rest = groups.iter().find(|g| g.kind == GroupKind::Online).unwrap();
     assert_eq!(
         rest.members
@@ -2256,12 +2270,13 @@ mod live {
         // A connected device that sent no input is idle on the current wire (internal/gateway: only real input counts),
         // so ada is either; she is not offline.
         wait_for(&owner, Duration::from_secs(30), "ada connected", |s| {
-            s.people.presence_of(c, ada_id) != Presence::Offline
+            s.presence_of(c, ada_id)
+                .is_some_and(|p| p != Presence::Offline)
         })
         .await;
         drop(ada);
         wait_for(&owner, Duration::from_secs(60), "ada offline", |s| {
-            s.people.presence_of(c, ada_id) == Presence::Offline
+            s.presence_of(c, ada_id) == Some(Presence::Offline)
         })
         .await;
     }

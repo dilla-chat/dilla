@@ -16,6 +16,16 @@ use jiff::{
 
 use crate::strings::{t, tf};
 
+/// `Intl.ListFormat('en', { type: 'conjunction' })`: "a", "a and b", "a, b, and c".
+pub fn list_and(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [a, b] => format!("{a} and {b}"),
+        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
+    }
+}
+
 /// The locale the app was pinned to ([`pin_locale`]): a drawn fixture's and the unit tests', which must not depend on the
 /// machine (`sys-locale` reads `LANGUAGE` before `LC_ALL` on Unix and no environment at all on macOS).
 static PINNED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);

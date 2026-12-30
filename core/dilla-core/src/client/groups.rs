@@ -803,7 +803,8 @@ impl ClientCore {
                      was_gone=0,max_epoch=MAX(max_epoch,?3),epoch=?3 WHERE group_id=?1",
                     params![id.as_slice(), seq + 1, held],
                 )?;
-                Ok(())
+                // Its leaves were judged when the join was staged. A list that came since marked active groups only.
+                super::trust::mark_unjudged(c, &[*id])
             })?;
             if let Some(intent) = intent {
                 super::bot_intents::resolve(u, intent)?;

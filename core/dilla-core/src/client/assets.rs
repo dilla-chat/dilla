@@ -1607,6 +1607,7 @@ impl ClientCore {
             return Err(ClientError::new(E_CORE_STATE, "proposals are pending"));
         }
         let plaintext = encode_op(op);
+        self.audit_before_send(&id);
         self.retry_reload(&id, |this| {
             let mut group = this
                 .take_group(&id)?

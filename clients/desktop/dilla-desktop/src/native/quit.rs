@@ -193,7 +193,8 @@ pub fn instance_guard(id: InstanceId, cx: &App) -> GuardState {
         .map_or(GuardState::IDLE, |client| client_guard(id, &client, cx))
 }
 
-/// What instance `id`, whose client is `client`, would lose.
+/// What instance `id`, whose client is `client`, would lose. It waits for nothing: the stores were asked for all together
+/// before ([`crate::windows::write_drafts`]).
 pub fn client_guard(id: InstanceId, client: &Rc<Client>, cx: &App) -> GuardState {
     let (active_call, sending) = {
         let states = client.state();
@@ -222,7 +223,7 @@ fn has_files(client: &Client, cx: &App) -> bool {
 /// The store does not have all the drafts, or a composer of instance `id` holds text its draft does not have yet: every composer of each window counts,
 /// the channel's (against its channel's draft) and the thread pane's (against its thread's).
 fn has_unwritten_text(id: InstanceId, client: &Rc<Client>, cx: &App) -> bool {
-    if !client.drafts().flush() {
+    if !client.drafts().kept() {
         return true;
     }
     let Some(ui) = cx.try_global::<crate::screens::attachments::ui::AttachmentsUi>() else {

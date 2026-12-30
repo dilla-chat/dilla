@@ -747,6 +747,7 @@ pub(crate) fn map_client(e: dilla_core::client::ClientError) -> DispatchError {
         "E_BINDING"
         | "E_CREDENTIAL"
         | "E_DEVICE_LIST_STALE"
+        | "E_DEVICE_REVOKED"
         | "E_DEVICE_UNLISTED"
         | "E_TIER_MISMATCH"
         | "E_UMK_CHANGED" => DispatchError::Forbidden,
@@ -768,6 +769,8 @@ mod send_abi_tests {
         };
         assert_eq!(map_client(error("E_CORE_PENDING")), DispatchError::Busy);
         assert_eq!(map_client(error("E_CORE_STATE")), DispatchError::Conflict);
+        let revoked = map_client(error("E_DEVICE_REVOKED"));
+        assert_eq!(revoked, DispatchError::Forbidden);
     }
 
     #[test]

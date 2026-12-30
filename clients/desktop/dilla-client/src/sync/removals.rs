@@ -236,6 +236,11 @@ async fn read_page(
             true,
         )
         .await?;
+    #[cfg(feature = "testing")]
+    if let Some(code) = faults::late(group).await {
+        let late = ApiError::local(0, code, "injected feed failure");
+        return Err(SyncError::Api(late));
+    }
     Ok(decode_page(&answer.body, after, PAGE_LIMIT)?)
 }
 
@@ -449,18 +454,19 @@ async fn ingest_account_kind(core: &CoreHandle, user: [u8; 16], head: &[u8]) {
     let _ = with_core(core, move |c| c.account_kind_ingest(&user, &attestation)).await;
 }
 
-/// The screens plan's entry point (Task 2): every active community group's feed is read again on its lane, and this
-/// answers once all of them have run; a group whose recovery ingested anything is reported changed, so its timeline
-/// shows the tombstones. The client runs it after every ready (a removal made while this device was away arrives with no
-/// `message.deleted` frame) and reads the timelines only after it, so a removed message's plaintext is never published.
+/// The screens plan's entry point (Task 2): every active community group's feed is read again on its lane, `open`'s first,
+/// and this answers once all of them have run; each group read is reported, so its timeline shows the tombstones. The
+/// client runs it after every ready (a removal made while this device was away arrives with no `message.deleted` frame)
+/// and reads a group's timeline only after its feed, so a removed message's plaintext is never published.
 ///
 /// Answers the groups whose feed is still unread, with why ([`FeedFailure`]): the client keeps their timelines
 /// unpublished, retries the transient ones ([`retry_moderation_removals`]) and shows the terminal ones as the channel's
 /// state. `None` when the groups could not be read from the store: the caller asks again and shows nothing until then.
 pub(crate) async fn recover_moderation_removals(
     inner: &Inner,
+    open: Option<[u8; 16]>,
 ) -> Option<HashMap<[u8; 16], FeedFailure>> {
-    Arc::clone(inner.engine()).recover_removals_all().await
+    Arc::clone(inner.engine()).recover_removals_all(open).await
 }
 
 /// The retry of [`recover_moderation_removals`]' transient groups: answers those still unread.
@@ -540,6 +546,34 @@ pub mod faults {
         let raw = with_core(core, |c| c.identity()).await.ok()?;
         let own = Identity::decode(&raw)?.device_id?;
         (own == device).then_some(code)
+    }
+
+    /// Per group: how long the next answer of its feed takes, and the code it then fails with, if it does.
+    type Late = HashMap<[u8; 16], (std::time::Duration, Option<&'static str>)>;
+    static LATE: Mutex<Option<Late>> = Mutex::new(None);
+
+    /// The next page of `group`'s feed is handed on only `after` it was read, or fails with `code` then: on the way, so
+    /// that nothing of it is ingested.
+    pub fn delay_next_feed_page(
+        group: [u8; 16],
+        after: std::time::Duration,
+        code: Option<&'static str>,
+    ) {
+        LATE.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_or_insert_with(HashMap::new)
+            .insert(group, (after, code));
+    }
+
+    pub(super) async fn late(group: &[u8; 16]) -> Option<&'static str> {
+        let late = LATE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_mut()
+            .and_then(|m| m.remove(group));
+        let (after, code) = late?;
+        tokio::time::sleep(after).await;
+        code
     }
 
     pub(super) async fn take(core: &CoreHandle, group: &[u8; 16]) -> Option<(u16, &'static str)> {

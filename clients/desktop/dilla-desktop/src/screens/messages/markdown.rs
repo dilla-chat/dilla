@@ -3112,15 +3112,16 @@ mod spoiler_tests {
     }
 
     /// The parser's spoilers are always a part of what a preview hides (`notify::spoiler_spans`): over random bodies of the
-    /// characters that matter, no letter a spoiler holds is left in a preview.
+    /// characters that matter, no letter a spoiler holds is left in a preview
+    /// (a small one: an address is shown with its host in small letters).
     #[test]
     fn a_preview_hides_whatever_the_markdown_does() {
         fn shown(tree: &[Tree]) -> usize {
             tree.iter()
                 .map(|p| match p {
-                    Tree::Text(x) | Tree::Code(x) => x.matches('Z').count(),
-                    Tree::CodeBlock { text, .. } => text.matches('Z').count(),
-                    Tree::Link { text, .. } => text.matches('Z').count(),
+                    Tree::Text(x) | Tree::Code(x) => x.matches('z').count(),
+                    Tree::CodeBlock { text, .. } => text.matches('z').count(),
+                    Tree::Link { text, .. } => text.matches('z').count(),
                     Tree::Spoiler(_) => 0,
                     Tree::Strong(c) | Tree::Em(c) | Tree::Strike(c) | Tree::Quote(c) => shown(c),
                     Tree::Heading { children, .. } => shown(children),
@@ -3141,7 +3142,41 @@ mod spoiler_tests {
                 })
                 .sum()
         }
-        let alphabet: Vec<char> = "|||\\`*_~ZZ \n-> #[]()1.|".chars().collect();
+        fn left(body: &str) -> usize {
+            let (mut left, mut at) = (0, 0);
+            for r in dilla_client::features::notify::spoiler_spans(body) {
+                left += body[at..r.start].matches('z').count();
+                at = r.end;
+            }
+            left + body[at..].matches('z').count()
+        }
+        // A link takes pipes out of the pairing, as code does.
+        for body in [
+            "https://e.example/|| **b ||z||**",
+            "[x](HTTPS://e.example/||) **b ||z||**",
+            "[a ||b](https://e.example) **c ||z||**",
+            "https://e.example/|| [t ||z||](https://u.example)",
+            "[a ||b](mailto:a@e.example) **c ||z||**",
+        ] {
+            assert_eq!((shown(&parse(body).tree), left(body)), (0, 0), "{body:?}");
+        }
+        let signs: Vec<&str> = "|||\\`*_~zz \n-> #[]()1.|".split("").collect();
+        let links = [
+            "||",
+            "||",
+            "z",
+            "z",
+            "**",
+            "*",
+            " ",
+            "[",
+            "b",
+            "\n",
+            "https://e.example/",
+            "mailto:a@e.example",
+            "](https://e.example/||)",
+            "](https://e.example)",
+        ];
         let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
         let mut next = || {
             seed ^= seed << 13;
@@ -3149,19 +3184,13 @@ mod spoiler_tests {
             seed ^= seed << 17;
             seed
         };
-        for _ in 0..30_000 {
+        for n in 0..60_000 {
+            let pieces = if n % 2 == 0 { &signs[..] } else { &links[..] };
             let len = 1 + (next() % 16) as usize;
             let body: String = (0..len)
-                .map(|_| alphabet[(next() % alphabet.len() as u64) as usize])
+                .map(|_| pieces[(next() % pieces.len() as u64) as usize])
                 .collect();
-            let spans = dilla_client::features::notify::spoiler_spans(&body);
-            let mut left = 0;
-            let mut at = 0;
-            for r in &spans {
-                left += body[at..r.start].matches('Z').count();
-                at = r.end;
-            }
-            left += body[at..].matches('Z').count();
+            let left = left(&body);
             let seen = shown(&parse(&body).tree);
             assert!(
                 left <= seen,

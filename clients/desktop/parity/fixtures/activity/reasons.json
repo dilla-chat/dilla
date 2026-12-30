@@ -1,0 +1,152 @@
+{
+  "name": "activity/reasons",
+  "window": [
+    1280,
+    800
+  ],
+  "viewer": "ada",
+  "route": "/activity",
+  "clock": 1794481738,
+  "world": {
+    "people": [
+      {
+        "id": "ada",
+        "display": "Ada"
+      },
+      {
+        "id": "mira",
+        "display": "Mira"
+      },
+      {
+        "id": "bjorn",
+        "display": "Björn"
+      }
+    ],
+    "servers": [
+      {
+        "id": "midgard",
+        "name": "Midgard Crew",
+        "owner": "ada",
+        "members": [
+          "ada",
+          "mira",
+          "bjorn"
+        ],
+        "channels": [
+          {
+            "id": "general",
+            "kind": "text",
+            "name": "general"
+          },
+          {
+            "id": "random",
+            "kind": "text",
+            "name": "random"
+          },
+          {
+            "id": "afk",
+            "kind": "voice",
+            "name": "AFK",
+            "system": true,
+            "position": 1073741824
+          }
+        ]
+      }
+    ],
+    "dms": [
+      {
+        "id": "bjorn",
+        "members": [
+          "ada",
+          "bjorn"
+        ]
+      }
+    ],
+    "messages": [
+      {
+        "key": "mine",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794481700,
+        "body": "the rota is up, have a look"
+      },
+      {
+        "key": "read-1",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794481705,
+        "body": "@Ada saw your note about the rota"
+      },
+      {
+        "key": "read-2",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794481710,
+        "body": "@everyone the build is green"
+      },
+      {
+        "key": "read-3",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794481715,
+        "body": "",
+        "reply_to": "mine",
+        "attachments": [
+          {
+            "name": "plan.pdf",
+            "mime": "application/pdf",
+            "size": 48213
+          }
+        ]
+      },
+      {
+        "key": "read-4",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794481720,
+        "body": "",
+        "reply_to": "mine",
+        "attachments": [
+          {
+            "name": "wave.gif",
+            "mime": "image/gif",
+            "size": 90211
+          }
+        ]
+      },
+      {
+        "key": "read-5",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794481725,
+        "body": "looks right to me",
+        "reply_to": "mine"
+      },
+      {
+        "key": "unread-1",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794481730,
+        "body": "",
+        "reply_to": "mine",
+        "attachments": [
+          {
+            "name": "a.png",
+            "mime": "image/png",
+            "size": 81234
+          },
+          {
+            "name": "b.png",
+            "mime": "image/png",
+            "size": 80321
+          }
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {
+      "do": "settle"
+    }
+  ]
+}

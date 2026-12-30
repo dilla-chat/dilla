@@ -3,13 +3,13 @@
 //! senders left out); this pages it into [`crate::state::MentionsInbox`]: [`PAGE`] rows to start with and [`PAGE`] more
 //! from the last row's cursor. A row of a group bound to no known channel is skipped.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::oneshot;
 
-use crate::client::{Client, ClientError, Inner};
-use crate::state::unread::{MentionRow, MentionsInbox};
+use crate::client::{Client, ClientError, Inner, StoredAccess};
+use crate::state::unread::{MentionHolds, MentionRow, MentionWhy, MentionsInbox};
 use crate::state::{ChannelId, CommunityId, MessageId, UserId};
 use crate::sync::GroupRow;
 use crate::sync::api::try_core;
@@ -48,14 +48,16 @@ struct RawMention {
     ts: u64,
     unread: bool,
     excerpt: String,
+    why: MentionWhy,
+    holds: Option<MentionHolds>,
 }
 
-/// `[[group_id, seq, msg_id, thread_root|null, sender_user, recv_ts, unread, excerpt]...]`.
+/// `[[group_id, seq, msg_id, thread_root|null, sender_user, recv_ts, unread, excerpt, why, holds, count]...]`.
 fn decode_mentions(raw: &[u8]) -> Result<Vec<RawMention>, DecodeError> {
     Rows::of(raw)?
         .iter()
         .map(|row| {
-            let a = arr(row, 8)?;
+            let a = arr(row, 11)?;
             Ok(RawMention {
                 group: bin16(&a[0])?,
                 seq: u53(&a[1])?,
@@ -65,6 +67,19 @@ fn decode_mentions(raw: &[u8]) -> Result<Vec<RawMention>, DecodeError> {
                 ts: u53(&a[5])?,
                 unread: uint(&a[6])? > 0,
                 excerpt: text(&a[7])?,
+                why: match uint(&a[8])? {
+                    1 => MentionWhy::Reply,
+                    2 => MentionWhy::Everyone,
+                    0 => MentionWhy::Named,
+                    _ => MentionWhy::Unknown,
+                },
+                holds: match (uint(&a[9])?, u53(&a[10])?) {
+                    (0, _) => None,
+                    (1, n) => Some(MentionHolds::Pictures(n)),
+                    (2, n) => Some(MentionHolds::Gifs(n)),
+                    (4, _) => Some(MentionHolds::Poll),
+                    (_, n) => Some(MentionHolds::Files(n)),
+                },
             })
         })
         .collect()
@@ -80,6 +95,39 @@ impl MentionsInbox {
         } else {
             self.loaded
         }
+    }
+
+    /// The newest page, read when the feeds of the groups of `page.read` allowed it, in place of what the inbox held.
+    /// Only a row whose group may be read now (`access`) lands. What is listed of a group that waits for its feed stays,
+    /// as on every other surface ([`StoredAccess::Wait`]), unless `blocked` names its sender or the page ends before it.
+    /// Answers whether a listed row stayed whose group the read passed over and may be read by now: one more read.
+    fn land(
+        &mut self,
+        page: Page,
+        blocked: &BTreeSet<UserId>,
+        access: &dyn Fn(ChannelId) -> StoredAccess,
+    ) -> bool {
+        let end = page.cursor.filter(|_| page.more).map_or(0, |(ts, ..)| ts);
+        let mut again = false;
+        let mut rows = std::mem::take(&mut self.rows);
+        rows.retain(|r| {
+            let stays = match access(r.channel) {
+                StoredAccess::Wait => true,
+                StoredAccess::Read => !page.read.contains(&r.channel),
+                StoredAccess::Held => false,
+            } && r.ts >= end
+                && !blocked.contains(&r.sender);
+            again |= stays && access(r.channel) == StoredAccess::Read;
+            stays
+        });
+        let read = page.rows.into_iter();
+        rows.extend(read.filter(|r| access(r.channel) == StoredAccess::Read));
+        rows.sort_by_key(|r| std::cmp::Reverse(r.ts));
+        *self = Self {
+            rows,
+            ..Self::default()
+        };
+        again
     }
 
     /// A read finished: whether a change came in while it was out, so one more read follows. Asked once per mark.
@@ -160,34 +208,43 @@ impl Mentions {
             let failed = read.as_ref().err().cloned();
             let again: Arc<Mutex<bool>> = Arc::default();
             let again_in = again.clone();
-            let groups = read.as_ref().map(|p| p.groups.clone()).unwrap_or_default();
+            let check = inner.stored_check();
             inner
-                .publish_settled_checked(groups.clone(), move |s, readable| {
-                    let inbox = &mut s.mentions;
+                .publish_settled(move |s| {
+                    let mut inbox = std::mem::take(&mut s.mentions);
                     inbox.loading = false;
-                    let reread = inbox.finish_read();
-                    if let Ok(mut a) = again_in.lock() {
-                        *a = reread;
-                    }
+                    let mut reread = inbox.finish_read();
                     match read {
-                        Ok(page) => {
+                        Ok(mut page) => {
+                            // Asked again here: a hold that landed after the read keeps its rows out.
+                            let groups = std::mem::take(&mut page.groups);
+                            let access = |c| {
+                                let row = crate::state::channels::channel_group(c, &groups);
+                                row.map_or(StoredAccess::Held, |g| check.access_in(g, s))
+                            };
+                            let (more, cursor) = (page.more, page.cursor);
                             if fresh {
-                                *inbox = MentionsInbox::default();
+                                reread |= inbox.land(page, &s.blocked, &access);
+                            } else {
+                                let rows = page.rows.into_iter();
+                                let shown =
+                                    rows.filter(|r| access(r.channel) == StoredAccess::Read);
+                                inbox.rows.extend(shown);
                             }
                             inbox.loaded = true;
-                            // Checked again here: a hold that landed after the read keeps its rows out.
-                            inbox.rows.extend(page.rows.into_iter().filter(|r| {
-                                crate::state::channels::channel_group(r.channel, &groups)
-                                    .is_some_and(|g| readable(&g.group_id))
-                            }));
-                            inbox.more = page.more;
-                            inbox.cursor = page.cursor.or(inbox.cursor);
+                            inbox.more = more;
+                            inbox.cursor = cursor.or(inbox.cursor);
                         }
                         Err(e) => inbox.error = Some(e.to_string()),
                     }
+                    s.mentions = inbox;
+                    if let Ok(mut a) = again_in.lock() {
+                        *a = reread;
+                    }
                 })
                 .await?;
-            // A block changed while this read was out: it may hold the blocked sender's rows. One more, from the top.
+            // A block changed while this read was out (it may hold the blocked sender's rows), or a feed was read. One
+            // more, from the top.
             if again.lock().is_ok_and(|a| *a) {
                 let _ = Mentions { inner }.read(true).await;
             }
@@ -200,8 +257,10 @@ struct Page {
     rows: Vec<MentionRow>,
     more: bool,
     cursor: Option<(u64, [u8; 16], u64)>,
-    /// The group rows the page was checked against: the publish checks them again ([`Inner::publish_checked`]).
+    /// The group rows the page was checked against: the publish checks them again ([`Inner::stored_check`]).
     groups: Vec<GroupRow>,
+    /// The channels whose stored messages were read.
+    read: HashSet<ChannelId>,
 }
 
 /// How many core pages one [`fetch`] reads at most while it skips rows it may not show.
@@ -278,7 +337,7 @@ async fn fetch(
     let channel_of: HashMap<[u8; 16], (ChannelId, Option<CommunityId>)> = groups
         .iter()
         .filter(|g| g.kind == 0)
-        .filter(|g| inner.stored_access(g) == crate::client::StoredAccess::Read)
+        .filter(|g| inner.stored_access(g) == StoredAccess::Read)
         .filter_map(|g| {
             let channel = ChannelId(g.target_id);
             match g.community_id {
@@ -324,7 +383,9 @@ async fn fetch(
                 sender: UserId(r.sender),
                 ts: r.ts,
                 unread: r.unread,
+                why: r.why,
                 excerpt: r.excerpt,
+                holds: r.holds,
             })
         })
         .collect();
@@ -333,6 +394,7 @@ async fn fetch(
         more,
         cursor: next,
         groups,
+        read: channel_of.values().map(|(channel, _)| *channel).collect(),
     })
 }
 
@@ -361,6 +423,68 @@ mod tests {
         assert!(!inbox.finish_read(), "once");
     }
 
+    fn listed(channel: u8, ts: u64, sender: u8) -> MentionRow {
+        MentionRow {
+            channel: ChannelId([channel; 16]),
+            community: None,
+            seq: ts,
+            msg_id: MessageId([ts as u8; 16]),
+            thread_root: None,
+            sender: UserId([sender; 16]),
+            ts,
+            unread: true,
+            excerpt: String::new(),
+            why: MentionWhy::Named,
+            holds: None,
+        }
+    }
+
+    /// After a reconnect the inbox is read while some feeds are still out: the rows of a channel that waits stay, those
+    /// of a held one go, and a row the page brings of a group that may not be read now never lands.
+    #[test]
+    fn a_fresh_page_keeps_the_rows_of_a_channel_that_waits() {
+        let (open, waits, held, late) = (1, 2, 3, 4);
+        let access = |c: ChannelId| match c.0[0] {
+            2 => StoredAccess::Wait,
+            3 => StoredAccess::Held,
+            _ => StoredAccess::Read,
+        };
+        let before = || MentionsInbox {
+            rows: vec![
+                listed(waits, 9, 5),
+                listed(open, 8, 5),
+                listed(held, 7, 5),
+                listed(waits, 6, 6),
+                listed(waits, 2, 5),
+            ],
+            loaded: true,
+            ..MentionsInbox::default()
+        };
+        let page = |more| Page {
+            rows: vec![listed(open, 10, 5), listed(waits, 5, 5), listed(open, 3, 5)],
+            more,
+            cursor: Some((3, [1; 16], 3)),
+            groups: Vec::new(),
+            read: [ChannelId([open; 16])].into(),
+        };
+        let shown = |inbox: &MentionsInbox| -> Vec<_> {
+            inbox.rows.iter().map(|r| (r.channel.0[0], r.ts)).collect()
+        };
+        let blocked = [UserId([6; 16])].into();
+        let mut inbox = before();
+        assert!(!inbox.land(page(false), &blocked, &access));
+        let rows = [(open, 10), (waits, 9), (open, 3), (waits, 2)];
+        assert_eq!(shown(&inbox), rows, "8 is gone, 7 held, 6 blocked");
+        let mut inbox = before();
+        assert!(!inbox.land(page(true), &blocked, &access));
+        assert_eq!(shown(&inbox), rows[..3], "2 comes with the next page");
+        // Its feed was read between the page's read and now: the row stays for one more read, which is asked for.
+        let mut inbox = before();
+        inbox.rows.push(listed(late, 1, 5));
+        assert!(inbox.land(page(false), &blocked, &access));
+        assert_eq!(shown(&inbox).last(), Some(&(late, 1)));
+    }
+
     use crate::gateway::frames::Value;
 
     fn row(group: u8, seq: u64, root: Option<u8>, unread: u64) -> Value {
@@ -373,7 +497,29 @@ mod tests {
             Value::Uint(1000 + seq),
             Value::Uint(unread),
             Value::Text("hi".into()),
+            Value::Uint(2),
+            Value::Uint(3),
+            Value::Uint(4),
         ])
+    }
+
+    /// A reason this app does not know is said as none.
+    #[test]
+    fn a_mention_row_says_only_a_reason_it_knows() {
+        for (why, says) in [
+            (0, MentionWhy::Named),
+            (1, MentionWhy::Reply),
+            (2, MentionWhy::Everyone),
+            (3, MentionWhy::Unknown),
+            (9, MentionWhy::Unknown),
+        ] {
+            let Value::Array(mut a) = row(1, 5, None, 1) else {
+                unreachable!()
+            };
+            a[8] = Value::Uint(why);
+            let raw = Value::Array(vec![Value::Array(a)]).encode();
+            assert_eq!(decode_mentions(&raw).unwrap()[0].why, says);
+        }
     }
 
     #[test]
@@ -388,6 +534,8 @@ mod tests {
         assert_eq!(got[0].thread_root, None);
         assert_eq!(got[1].thread_root, Some([7; 16]));
         assert!(!got[1].unread);
+        assert_eq!(got[0].why, MentionWhy::Everyone);
+        assert_eq!(got[0].holds, Some(MentionHolds::Files(4)));
     }
 
     #[test]
@@ -401,7 +549,9 @@ mod tests {
             sender: UserId([3; 16]),
             ts: 4,
             unread: true,
+            why: MentionWhy::Named,
             excerpt: "secret words".into(),
+            holds: None,
         };
         let shown = format!("{row:?}");
         assert!(!shown.contains("secret"), "{shown}");
@@ -418,6 +568,8 @@ mod tests {
             ts: 1_000 - n,
             unread: true,
             excerpt: String::new(),
+            why: MentionWhy::Named,
+            holds: None,
         }
     }
 

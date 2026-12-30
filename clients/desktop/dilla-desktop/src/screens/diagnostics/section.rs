@@ -59,7 +59,7 @@ pub fn facts(state: &AppState) -> Vec<Fact> {
         Fact {
             id: "diag-connection",
             label: "diagnostics.connection",
-            value: connection_word(state.connection.status).to_owned(),
+            value: connection_word(state.link()).to_owned(),
         },
         Fact {
             id: "diag-generation",
@@ -301,7 +301,7 @@ pub fn render(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> AnyElement {
         };
         let row = SettingsRow::new(fact.id, label);
         let row = if fact.id == "diag-connection" {
-            row.child(connection_tag(state.connection.status))
+            row.child(connection_tag(state.link()))
         } else {
             row.child(value(fact.value.clone()))
         };

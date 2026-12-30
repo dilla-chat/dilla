@@ -7,8 +7,9 @@ use gpui::{
 };
 
 use super::state_dot::{StateDot, StateDotTone};
+use crate::a11y::paragraph;
 use crate::metrics::Density;
-use crate::text::{line, line_height};
+use crate::text::{flow_paragraph, line, line_height};
 use crate::tokens::{color, text};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,6 +25,8 @@ pub struct LinkBanner {
     status: LinkStatus,
     offline: SharedString,
     connecting: SharedString,
+    /// More under the line, in a smaller size.
+    second: Option<SharedString>,
     /// The density to step by; the window's ([`Density::of`]) when none is given.
     density: Option<Density>,
 }
@@ -41,8 +44,14 @@ impl LinkBanner {
             status,
             offline: offline.into(),
             connecting: connecting.into(),
+            second: None,
             density: None,
         }
+    }
+
+    pub fn second(mut self, second: Option<impl Into<SharedString>>) -> Self {
+        self.second = second.map(Into::into);
+        self
     }
 
     pub fn density(mut self, density: Density) -> Self {
@@ -77,15 +86,22 @@ impl RenderOnce for LinkBanner {
             .border_color(rule)
             .child(StateDot::new((self.id, "dot"), tone))
             .child(
-                div().min_w_0().child(
-                    line(
-                        label,
-                        text::SM,
-                        line_height(text::SM, density.line_height()),
-                        fg,
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        line(
+                            label,
+                            text::SM,
+                            line_height(text::SM, density.line_height()),
+                            fg,
+                        )
+                        .ellipsis(),
                     )
-                    .ellipsis(),
-                ),
+                    .children(self.second.map(|words| {
+                        let lines = flow_paragraph(words.clone(), text::XS, 16.0, color::FG_2);
+                        paragraph(words, lines)
+                    })),
             )
     }
 }
