@@ -363,5 +363,47 @@ class VoiceTest : OnPhone(voice) {
             assertTrue("the dock goes before its banner comes: ${heard()}", "Microphone muted." !in heard())
         }
     }
+
+    /** The small picture holds the cover as the stage does: it stays while only the small one is shown, and goes with it. */
+    @Test fun theSmallPictureIsCoveredToo() {
+        val told = mutableListOf<Boolean>()
+        var stage by mutableStateOf(true)
+        var small by mutableStateOf(false)
+        show({ androidx.compose.runtime.CompositionLocalProvider(chat.dilla.design.LocalWatchCover provides androidx.compose.runtime.remember { chat.dilla.design.WatchCover { told += it } }) {
+            if (stage) chat.dilla.components.StageTile(samsScreen, controls = true, {})
+            if (small) chat.dilla.components.FloatingPicture(samsScreen, {}, {})
+        } }) {
+            compose.runOnIdle { small = true; stage = false }
+            compose.waitForIdle()
+            assertEquals("still on while only the small picture is shown", listOf(true), told)
+            compose.runOnIdle { small = false }
+            compose.waitForIdle()
+            assertEquals(listOf(true, false), told)
+        }
+    }
+    /** No view draws a share's frames itself: all go through the one that holds the cover. */
+    @Test fun everySharesFramesGoThroughTheCover() {
+        val screens = java.io.File("../screens/src/main/kotlin/chat/dilla")
+        for (name in listOf("components/StageTile.kt", "components/FloatingPicture.kt", "voice/VoiceScreens.kt")) {
+            val code = screens.resolve(name).readText()
+            assertTrue(name, "pictures.Picture(" !in code)
+        }
+    }
+
+    /** Watching on its side, a pause or a lost connection is not hidden behind the picture: the room says it, with its button. */
+    @Test fun aPauseIsShownWhileWatchingSideways() {
+        for ((state, words) in listOf(
+            watchingRoom().copy(banner = RoomBanner.PausedSafetyNumber("Mira")) to listOf("Mira’s safety number changed, so this call is paused for you: nothing you say is sent and nothing is played. Compare safety numbers in Privacy to continue, or wait until Mira leaves.", "Compare", "Lounge · Call paused"),
+            watchingRoom().copy(banner = RoomBanner.PausedUncheckedDevice) to listOf("A device in this call could not be checked yet, so this call is paused for you: nothing you say is sent and nothing is played. It continues once the check is done.", "Lounge · Call paused"),
+            watchingRoom(watching.copy(controls = false)).copy(banner = RoomBanner.PausedUncheckedDevice) to listOf("Lounge · Call paused"),
+            watchingRoom().copy(connected = false) to listOf("Lounge · Not connected"),
+        )) room(state, width = 915, height = 412) {
+            for (word in words) assertTrue("${state.banner}: $word in ${speech()}", says(word))
+        }
+        room(watchingRoom().copy(banner = RoomBanner.PausedSafetyNumber("Mira")), width = 915, height = 412) {
+            button("Compare").performClick()
+            assertEquals(listOf<Any>(RoomAction.Compare), asked)
+        }
+    }
 }
 

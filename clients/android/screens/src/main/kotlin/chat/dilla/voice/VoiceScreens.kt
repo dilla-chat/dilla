@@ -94,7 +94,7 @@ import chat.dilla.design.Icons
 import chat.dilla.design.Shortening
 import chat.dilla.design.Sizes
 import chat.dilla.design.Type
-import chat.dilla.design.WatchedShare
+import chat.dilla.design.SharePicture
 import chat.dilla.design.Words
 import chat.dilla.design.isolated
 import chat.dilla.design.spokenName
@@ -230,10 +230,9 @@ private enum class Tone { Live, Warn, Quiet }
 fun RoomScreen(state: RoomState, send: (RoomAction) -> Unit) = SheetOver(state.sheet?.takeIf { state.end == null }?.let { sheet -> { RoomSheetView(sheet, state.people, send) } }) {
     val stage = state.stage as? Stage.Watching
     val shown = stage?.shown
-    // While a share is watched the system keeps no picture of it among the recent apps.
-    if (stage != null && state.end == null) WatchedShare()
-    // On its side the picture fills the phone.
-    if (stage != null && shown != null && state.end == null && isSideways()) {
+    // On its side the picture fills the phone, while nothing stops the call: a pause or a lost connection is said by the room, upright or not.
+    val isStopped = !state.connected || state.banner.let { it is RoomBanner.PausedSafetyNumber || it == RoomBanner.PausedUncheckedDevice || it == RoomBanner.OnHoldForPhoneCall || it == RoomBanner.Rejoining }
+    if (stage != null && shown != null && state.end == null && !isStopped && isSideways()) {
         WideStage(stage, shown, state, send)
         return@SheetOver
     }
@@ -302,7 +301,7 @@ private fun Sources(stage: Stage.Watching, send: (RoomAction) -> Unit) = Row(Mod
         ) {
             Box(Modifier.fillMaxWidth().aspectRatio(Sizes.stageWidth / Sizes.stageHeight).border(if (onStage) Sizes.radioRing else 1.dp, if (onStage) Colors.accent else Dilla.colors.controlEdge, RoundedCornerShape(Sizes.radiusButton)).padding(Sizes.statusDotEdge).background(Colors.stageTile), Alignment.Center) {
                 // Only the stage is watched: the others draw no picture, and are in nobody's count until they are on it.
-                if (onStage) Dilla.pictures.Picture(tile.picture, Modifier.matchParentSize(), whole = false)
+                if (onStage) SharePicture(tile.picture, Modifier.matchParentSize())
                 else Sign(if (tile.isCamera) Icons.camera else Icons.shareScreen, Sizes.headerIcon, Dilla.colors.textQuiet)
             }
             DillaText(name, Type.extraSmall.copy(weight = SEMI_BOLD), color = Colors.text, shorten = Shortening.Name, maxLines = 1)
@@ -330,7 +329,7 @@ private fun WideStage(stage: Stage.Watching, shown: chat.dilla.model.StageTileSt
     val zoom = stage.zoom.toFloat()
     Box(Modifier.matchParentSize().clipToBounds().clearAndSetSemantics {}.onSizeChanged { room = it }) {
         // Larger as it is drawn, not as it is laid out: nothing of it leaves the phone for a reader.
-        Dilla.pictures.Picture(shown.picture, Modifier.matchParentSize().drawWithContent { translate(pan.x, pan.y) { scale(zoom) { this@drawWithContent.drawContent() } } }, whole = true)
+        SharePicture(shown.picture, Modifier.matchParentSize().drawWithContent { translate(pan.x, pan.y) { scale(zoom) { this@drawWithContent.drawContent() } } }, whole = true)
     }
     val toggle = Words.voiceRoomShowOrHideTheControls()
     Box(Modifier.matchParentSize().pointerInput(zoom) {
