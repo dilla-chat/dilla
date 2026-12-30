@@ -2712,6 +2712,7 @@ dependencies = [
  "apple-native-keyring-store",
  "dilla-client",
  "libc",
+ "log",
  "serde_json",
  "tokio",
  "uniffi",

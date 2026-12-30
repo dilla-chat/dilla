@@ -261,3 +261,191 @@ fn tempdir(tag: &str) -> String {
     std::fs::create_dir_all(&dir).unwrap();
     dir.to_str().unwrap().to_owned()
 }
+
+/// The walk's order: bob makes the channel's group and the DM, and writes in both, before the phone is added. The phone then
+/// opens each and must come into the group that is there, read what was written, and write itself. With `ada_online`
+/// her first device runs too, as on a real account that has one; without it only bob is there.
+async fn into_groups_made_before(tag: &str, ada_online: bool) {
+    if std::env::var_os("PHONE_ENGINE_LOG").is_some() {
+        struct Stderr;
+        impl log::Log for Stderr {
+            fn enabled(&self, _: &log::Metadata) -> bool {
+                true
+            }
+            fn log(&self, r: &log::Record) {
+                if r.target().starts_with("dilla_client") {
+                    eprintln!(
+                        "{:?} {} {}: {}",
+                        std::thread::current().id(),
+                        r.level(),
+                        r.target(),
+                        r.args()
+                    );
+                }
+            }
+            fn flush(&self) {}
+        }
+        let _ = log::set_boxed_logger(Box::new(Stderr));
+        log::set_max_level(log::LevelFilter::Info);
+    }
+    let host = start_host(tag, "127.0.0.1:0", None);
+    let mut ada = sign_up(&host, &host.invites[0], "ada", "Ada", tag).await;
+    let bob = sign_up(&host, &host.invites[0], "bob", "Bo", tag).await;
+    let server = dilla_client::state::CommunityId(community(&host, &ada, "Walk", &[&bob]));
+    let ada_desk = if ada_online {
+        Some(start(&ada).await)
+    } else {
+        None
+    };
+    let bob_desk = start(&bob).await;
+    let end = Instant::now() + Duration::from_secs(30);
+    let channel = loop {
+        let found = bob_desk
+            .state()
+            .borrow()
+            .channels
+            .iter()
+            .find(|c| c.community_id == server && c.is_text())
+            .map(|c| c.id);
+        if let Some(id) = found {
+            break id;
+        }
+        assert!(Instant::now() < end, "no channel");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    bob_desk.open_channel(channel).await.unwrap().unwrap();
+    bob_desk
+        .send_text(channel, "before you came".into())
+        .await
+        .unwrap()
+        .unwrap();
+    bob_desk.dms().start();
+    let dm = bob_desk
+        .dms()
+        .open_dm(UserId(ada.user_id))
+        .await
+        .unwrap()
+        .unwrap();
+    bob_desk.dms().open(dm).await.unwrap().unwrap();
+    bob_desk
+        .dms()
+        .send_text(dm, "a word before".into())
+        .await
+        .unwrap()
+        .unwrap();
+
+    let code = ada.next_code(&host);
+    let root = tempdir(tag);
+    let keys = Arc::new(Keys::default());
+    let (public, name, key) = (
+        host.public.clone(),
+        ada.username.clone(),
+        ada.recovery_key.clone(),
+    );
+    let (phone_root, phone_keys) = (root.clone(), keys.clone());
+    let general = channel.hex();
+    let direct = dm.hex();
+    let bob = Arc::new(bob_desk);
+    let handle = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking({
+        let bob = bob.clone();
+        move || {
+            let engine = Engine::open(phone_root, phone_keys, true).unwrap();
+            let flow = engine.sign_in(public).unwrap();
+            assert_eq!(flow.login(name, PASSWORD.into()).unwrap(), Owed::Code);
+            flow.code(code).unwrap();
+            flow.add_device(key).unwrap();
+            let instance = flow.instance_id();
+            flow.end();
+            let phone = engine.start(instance).unwrap();
+            until(&phone, "ready", |p| {
+                (p.status().phase == Phase::Ready).then_some(())
+            });
+            for (what, id, text) in [
+                ("#general", &general, "before you came"),
+                ("the DM", &direct, "a word before"),
+            ] {
+                until(&phone, &format!("{what} in the lists"), |p| {
+                    let listed = p
+                        .home()
+                        .servers
+                        .iter()
+                        .flat_map(|s| s.channels.clone())
+                        .any(|c| &c.id == id)
+                        || p.dms().rows.iter().any(|r| &r.id == id);
+                    listed.then_some(())
+                });
+                phone.open(id.clone()).unwrap();
+                let group =
+                    |p: &PhoneClient| p.conversation(id.clone(), 0).unwrap().map(|v| v.group);
+                // The page says Ready, as the screens show it: a DM made before the phone came stayed Joining here.
+                until(
+                    &phone,
+                    &format!("{what} ready (group {:?})", group(&phone)),
+                    |p| (group(p) == Some(phone_engine::GroupState::Ready)).then_some(()),
+                );
+                // What a device that came later holds of what was there before: for the record. MLS gives it nothing of
+                // that; only a member's shared history would.
+                let view = phone.conversation(id.clone(), 0).unwrap().unwrap();
+                let kinds: Vec<String> = view
+                    .rows
+                    .iter()
+                    .map(|r| match r {
+                        RowView::Day { .. } => "day".to_owned(),
+                        RowView::HistoryGap { unchecked, .. } => {
+                            format!("gap(unchecked={unchecked})")
+                        }
+                        RowView::Message { message } => format!("{:?}", message.state),
+                    })
+                    .collect();
+                eprintln!(
+                    "{what}: earlier {}, rows {kinds:?}, {text:?} shown: {}",
+                    view.has_earlier,
+                    texts(&phone, id).contains(&text.to_owned())
+                );
+                // From here on both ways.
+                let after = format!("bob after the phone, in {what}");
+                let channel = ChannelId(phone_engine::id16(id).unwrap());
+                let sent = if what == "the DM" {
+                    bob.dms().send_text(channel, after.clone())
+                } else {
+                    bob.send_text(channel, after.clone())
+                };
+                handle.block_on(sent).unwrap().unwrap();
+                until(&phone, &format!("bob's message in {what}"), |p| {
+                    texts(p, id).contains(&after).then_some(())
+                });
+                let mine = format!("the phone in {what}");
+                phone.send(id.clone(), mine.clone(), None).unwrap();
+                let end = Instant::now() + Duration::from_secs(60);
+                while !bob
+                    .state()
+                    .borrow()
+                    .timelines
+                    .get(&channel)
+                    .is_some_and(|t| t.items.iter().any(|i| i.body == mine))
+                {
+                    assert!(Instant::now() < end, "bob never saw the phone in {what}");
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+            }
+            phone.stop().unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    drop(ada_desk);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dilla-testhost and the WASI core: see the top of this file"]
+async fn a_phone_comes_into_groups_made_before_it_with_only_the_other_person_online() {
+    into_groups_made_before("phone-engine-before", false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dilla-testhost and the WASI core: see the top of this file"]
+async fn a_phone_comes_into_groups_made_before_it_with_its_first_device_online() {
+    into_groups_made_before("phone-engine-before-both", true).await;
+}
