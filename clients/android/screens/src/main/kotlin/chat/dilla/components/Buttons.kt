@@ -211,7 +211,7 @@ internal fun Spinner(modifier: Modifier = Modifier, color: Color = Colors.accent
     val round = Dilla.time(Motion.loadingSweep)
     // Read while drawing, so that a turn draws again and composes nothing.
     val turn = if (round == 0) STILL else rememberInfiniteTransition(label = "spinner").animateFloat(0f, FULL_TURN, infiniteRepeatable(tween(round, easing = LinearEasing)), label = "turn")
-    val ring = Dilla.colors.decorationFaint
+    val ring = Dilla.colors.faintSign
     Box(modifier.size(Sizes.spinner).drawBehind {
         val width = Sizes.spinnerEdge.toPx()
         val (at, inside) = Offset(width / 2, width / 2) to Size(size.width - width, size.height - width)

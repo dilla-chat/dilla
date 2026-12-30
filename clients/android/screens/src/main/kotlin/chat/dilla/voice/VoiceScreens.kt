@@ -211,7 +211,7 @@ private fun RoomHeader(room: String, about: String, onBack: () -> Unit, end: Str
     Column(Modifier.weight(1f)) {
         DillaText(room, Type.row.copy(weight = SEMI_BOLD), color = Colors.text, shorten = Shortening.Header, maxLines = 1)
         Row(horizontalArrangement = Arrangement.spacedBy(Sizes.textGapSmall), verticalAlignment = Alignment.CenterVertically) {
-            if (signal) Sign(Icons.signalBars, Sizes.serverSwitchIcon, when (tone) { Tone.Live -> Colors.live; Tone.Warn -> Colors.warn; Tone.Quiet -> Dilla.colors.decorationFaint }, Modifier.unspoken())
+            if (signal) Sign(Icons.signalBars, Sizes.serverSwitchIcon, when (tone) { Tone.Live -> Colors.live; Tone.Warn -> Colors.warn; Tone.Quiet -> Dilla.colors.faintSign }, Modifier.unspoken())
             DillaText(about, Type.extraSmall, color = when (tone) { Tone.Live -> Colors.liveText; Tone.Warn -> Colors.warn; Tone.Quiet -> Dilla.colors.textQuiet })
         }
     }

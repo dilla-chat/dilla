@@ -121,7 +121,7 @@ fun CallScreen(state: CallState, send: (CallAction) -> Unit) = SheetOver(state.s
             // The time is there when a reader comes to it; it is not told each second.
             when (phase) {
                 is CallPhase.Live -> Pill(Modifier.padding(top = Sizes.callNameGap)) {
-                    Sign(Icons.signalBars, Sizes.serverSwitchIcon, if (listening) Dilla.colors.decorationFaint else Colors.live, Modifier.unspoken())
+                    Sign(Icons.signalBars, Sizes.serverSwitchIcon, if (listening) Dilla.colors.faintSign else Colors.live, Modifier.unspoken())
                     DillaText("${Words.voiceDockConnected()} · ${phase.time}", Type.extraSmall, color = if (listening) Dilla.colors.textQuiet else Colors.liveText)
                 }
                 CallPhase.Ringing -> Pill(Modifier.padding(top = Sizes.callNameGap)) { DillaText(Words.kRingsForUpTo30(), Type.extraSmall, color = Colors.textStrong) }
