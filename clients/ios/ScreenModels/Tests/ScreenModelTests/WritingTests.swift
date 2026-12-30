@@ -67,7 +67,7 @@ struct WritingTests {
   }
 
   @Test func filesAloneAreSentOnce() {
-    var writing = Writing(field(files: [.upload(id: "f", name: "map.jpg", picture: nil, .ready(size: "1 MB"))]))
+    var writing = Writing(field(files: [.upload(id: "f", name: "map.jpg", picture: nil, .ready(size: "1 MB"), details: .notKnownYet)]))
     #expect(writing.send(at: 0) != nil && writing.send(at: 0.1) == nil)
   }
 
