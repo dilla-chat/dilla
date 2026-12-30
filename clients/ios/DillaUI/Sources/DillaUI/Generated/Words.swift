@@ -2351,6 +2351,9 @@ public enum Words {
   /// Voice connected · {n} ms
   public static func roomVoiceConnectedMs(n: Int) -> String { Self.text("room.voice_connected_ms", n) }
 
+  /// Weak connection · {n} ms
+  public static func roomWeakMs(n: Int) -> String { Self.text("room.weak_ms", n) }
+
   /// Chat of {room}
   public static func roomChatAfterChatOfRoom(room: String) -> String { Self.text("room_chat_after.chat_of_room", room) }
 

@@ -8977,6 +8977,17 @@
         }
       }
     },
+    "room.weak_ms": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Weak connection · %1$lld ms"
+          }
+        }
+      }
+    },
     "room_chat_after.chat_of_room": {
       "extractionState": "manual",
       "localizations": {

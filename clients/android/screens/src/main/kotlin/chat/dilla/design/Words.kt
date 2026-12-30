@@ -3948,6 +3948,11 @@ object Words {
     fun roomVoiceConnectedMs(n: Int): String =
         stringResource(R.string.room_voice_connected_ms, n)
 
+    /** Weak connection · {n} ms */
+    @Composable
+    fun roomWeakMs(n: Int): String =
+        stringResource(R.string.room_weak_ms, n)
+
     /** Chat of {room} */
     @Composable
     fun roomChatAfterChatOfRoom(room: String): String =

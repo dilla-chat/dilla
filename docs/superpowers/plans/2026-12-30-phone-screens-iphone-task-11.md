@@ -52,3 +52,41 @@ By the names in `dilla-client` on main.
 | Idle | not said | `idle` false |
 | User volume, Mute for me | kept by the desktop's own screens, not in `dilla-client` | the phone keeps them itself, by person |
 | Where the sound goes | not in `dilla-client`: the phone's own | the phone's own list |
+
+## (b) The room's banners, its ends, and what it says by itself
+
+`VoiceRoom:banner=*` (14 and none), `J-3.1` to `J-5.3`, `VoiceRoom:ended=*` (5 and none), `RoomMoved`, `RoomEnded`, `RoomLeft`. `RoomWeak` and `RoomRejoin` draw a share on the stage and come with watching.
+
+### Types
+- `RoomState.banner?`: `sharingRuns(by, quality, watchers)`, `shareStarted(by, quality)`, `shareOnMobileData(by)`, `shareEnded(by)`, `sharerLeft(by)`, `weak(ping)`, `rejoining`, `moved(back?)`, `mutedByModerator`, `noMicrophone`, `microphoneBlocked`, `pausedSafetyNumber(name)`, `pausedUncheckedDevice`, `onHoldForPhoneCall`. One at a time, under the header.
+- `RoomState.end?`: `lost`, `closed`, `takenOver(device)`, `disconnected`, `removed`.
+- `RoomAction`: `watch`, `goBack`, `openSettings`, `compare`; `rejoin`, `moveBack`, `close`.
+
+### What it looks like
+- Each banner with the boards' words and button: Watch for the three of a share; "Back to Lounge" after a move where one may go back; Settings for a blocked microphone; Compare for a changed number. Weak, rejoining, a blocked microphone and the three pauses are warnings; the rest are news. A moved room is the room one is in now (AFK), with its people.
+- **The header's line follows the call:** "Voice connected · 24 ms" (or without the number); "Weak connection · 180 ms" in the warning's colour; "Connecting…" while rejoining; **"Call paused" for a joined but paused call** (a changed number, a device not checked yet, or a phone call): nothing is sent or played then; "Not connected" when it is over.
+- **An end:** the header says "Not connected" without a count; a ring with the hang-up sign, the title and why; Rejoin (lost) or "Move it back to this phone" (taken over) as the main button; Close, or Dismiss after a removal from the server. Nobody of the room is shown, and the dock goes.
+- Leave stays in every banner's state.
+
+### What it says by itself (T-413)
+- "{name} joined." and "{name} left." while five are here at most, before and after; with more, nothing. Several at once in one line.
+- One's own microphone: "Microphone muted." and "Microphone on." as it changes.
+- **Nothing else of anybody:** not who speaks, nor who is muted or deafened, as the boards say nothing of it. The banners are live regions of their own.
+
+### What the view-model owes this screen
+- One banner at a time, by what matters most to the person now: a pause and the microphone before a share.
+- `pausedSafetyNumber(name)` from `OwnCall::paused` with `E_UMK_CHANGED` and `changed_user`; `pausedUncheckedDevice` for every other paused code; `onHoldForPhoneCall` from the phone's own audio session.
+- `end` from the call's end; after `close` the page goes.
+
+### What the engine gives today, and what is open
+| The page shows | The engine has it | Until then |
+|---|---|---|
+| A paused call, and why | `OwnCall::paused`, `OwnCall::error`, `changed_user` | |
+| Weak, rejoining | the call's phase and `OwnCall::loss_pct`, `ping_ms` | `weak` never comes; rejoining from the phase |
+| Who shares, and how | `VoiceState::screen_streams`, `share_settings` (`ShareSetting { height, fps }`), `watching` | |
+| A share on mobile data | the phone's own network | |
+| Moved by a moderator | `features/ring.rs` `AfkRead { reason, moved_to }`: reason 4 with the room moved to | |
+| Disconnected by a moderator, removed from the server, the call closed for everyone, taken over by another device | not given as such by `dilla-client` on main | `end` is `lost` |
+| Muted by a moderator | `Voice::set_muted`'s refusal `E_MODERATOR_MUTED` | |
+| No microphone, microphone blocked | `VoiceNotice::MicLost`, `VoiceNotice::MicDenied`; the phone's own permission | |
+| A phone call | the phone's own audio session | |

@@ -11,6 +11,8 @@ import chat.dilla.model.TrustStop
 import chat.dilla.voice.Door
 import chat.dilla.voice.PreviewAction
 import chat.dilla.voice.RoomAction
+import chat.dilla.voice.RoomBanner
+import chat.dilla.voice.RoomEnd
 import chat.dilla.voice.RoomScreen
 import chat.dilla.voice.RoomSheet
 import chat.dilla.voice.RoomState
@@ -87,7 +89,34 @@ private val built = listOf(
     room("RoomOutput", roomOfFive.copy(sheet = RoomSheet.Outputs(outputs))),
     room("RoomPerson", roomOfFive.copy(sheet = bjornsMenu)),
     room("410-2.2", room(mira, samLive, bjorn, ada)),
-)
+) + listOf(
+    "sharing" to RoomBanner.SharingRuns(Cast.sam.name, QUALITY, 3), "started" to RoomBanner.ShareStarted(Cast.sam.name, QUALITY), "data" to RoomBanner.ShareOnMobileData(Cast.sam.name),
+    "ended" to RoomBanner.ShareEnded(Cast.sam.name), "left" to RoomBanner.SharerLeft(Cast.sam.name), "weak" to RoomBanner.Weak(WEAK), "rejoin" to RoomBanner.Rejoining,
+    "modmuted" to RoomBanner.MutedByModerator, "nomic" to RoomBanner.NoMicrophone, "micblocked" to RoomBanner.MicrophoneBlocked,
+    "paused" to RoomBanner.PausedSafetyNumber(Cast.mira.name), "unchecked" to RoomBanner.PausedUncheckedDevice, "phonecall" to RoomBanner.OnHoldForPhoneCall,
+).map { (name, banner) -> room("VoiceRoom:banner=$name", ofFour.with(banner)) } + listOf(
+    room("VoiceRoom:banner=moved", moved),
+    room("RoomMoved", moved),
+    room("RoomEnded", ofFour.with(RoomBanner.ShareEnded(Cast.sam.name))),
+    room("RoomLeft", room(mira, bjorn, ada).with(RoomBanner.SharerLeft(Cast.sam.name))),
+    room("J-3.1", ofFour.with(RoomBanner.MutedByModerator)),
+    room("J-3.2", ofFour.with(RoomBanner.NoMicrophone)),
+    room("J-3.3", ofFour.with(RoomBanner.PausedSafetyNumber(Cast.mira.name))),
+    room("J-4.1", ofFour.with(RoomBanner.PausedUncheckedDevice)),
+    room("J-4.2", ofFour.with(RoomBanner.OnHoldForPhoneCall)),
+    room("J-4.3", ofFour.copy(end = RoomEnd.Lost)),
+    room("J-5.1", ofFour.copy(end = RoomEnd.Closed)),
+    room("J-5.2", ofFour.copy(end = RoomEnd.TakenOver(Cast.Devices.laptop))),
+    room("J-5.3", ofFour.copy(end = RoomEnd.Disconnected)),
+    room("VoiceRoom:banner=none", ofFour),
+    room("VoiceRoom:ended=none", ofFour),
+) + listOf("lost" to RoomEnd.Lost, "closed" to RoomEnd.Closed, "takenover" to RoomEnd.TakenOver(Cast.Devices.laptop), "disconnected" to RoomEnd.Disconnected, "removed" to RoomEnd.Removed)
+    .map { (name, end) -> room("VoiceRoom:ended=$name", ofFour.copy(end = end)) }
+private const val QUALITY = "1080p60"
+private const val WEAK = 180
+private val ofFour get() = room(mira, VoicePerson(Cast.sam.person()), bjorn, ada)
+private fun RoomState.with(banner: RoomBanner) = copy(banner = banner)
+private val moved get() = RoomState(idOf("afk"), Cast.Rooms.afk, Cast.midgard.name, listOf(VoicePerson(Cast.kari.person(), idle = true), ada), ping = PING, connected = true, dock = dock, banner = RoomBanner.Moved(Cast.Rooms.lounge))
 
 /** Voice channels and watching. */
 internal val voice = Built(

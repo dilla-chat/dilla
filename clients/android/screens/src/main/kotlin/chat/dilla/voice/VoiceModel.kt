@@ -50,8 +50,43 @@ data class RoomState(
     val connected: Boolean,
     val dock: DockState,
     val sheet: RoomSheet? = null,
+    val banner: RoomBanner? = null,
+    /** The call is over for this phone: the room gives way to why, and the dock goes. */
+    val end: RoomEnd? = null,
 ) {
-    override fun toString() = printed(room, server, people, ping, connected, dock, sheet, id = id)
+    override fun toString() = printed(room, server, people, ping, connected, dock, sheet, banner, end, id = id)
+}
+
+/** One at a time, under the header. Fourteen, as the boards have them. */
+sealed interface RoomBanner {
+    /** [quality] as "1080p60", finished short text. */
+    data class SharingRuns(val by: String, val quality: String, val watchers: Int) : RoomBanner { override fun toString() = printed(by, quality, watchers) }
+    data class ShareStarted(val by: String, val quality: String) : RoomBanner { override fun toString() = printed(by, quality) }
+    data class ShareOnMobileData(val by: String) : RoomBanner { override fun toString() = printed(by) }
+    data class ShareEnded(val by: String) : RoomBanner { override fun toString() = printed(by) }
+    data class SharerLeft(val by: String) : RoomBanner { override fun toString() = printed(by) }
+    /** [ping] in milliseconds: the header says it, in the colour of a warning. */
+    data class Weak(val ping: Int) : RoomBanner
+    data object Rejoining : RoomBanner
+    /** To this room by a moderator. [back]: the room one came from, where one may go back. */
+    data class Moved(val back: String?) : RoomBanner { override fun toString() = printed(back) }
+    data object MutedByModerator : RoomBanner
+    data object NoMicrophone : RoomBanner
+    data object MicrophoneBlocked : RoomBanner
+    /** [name]'s number changed: nothing is sent or played for this phone until it is compared, or they leave. */
+    data class PausedSafetyNumber(val name: String) : RoomBanner { override fun toString() = printed(name) }
+    data object PausedUncheckedDevice : RoomBanner
+    data object OnHoldForPhoneCall : RoomBanner
+}
+
+/** Why the call is over for this phone. */
+sealed interface RoomEnd {
+    data object Lost : RoomEnd
+    data object Closed : RoomEnd
+    /** [device]: where the call goes on, by the name the person gave it. */
+    data class TakenOver(val device: String) : RoomEnd { override fun toString() = printed(device) }
+    data object Disconnected : RoomEnd
+    data object Removed : RoomEnd
 }
 
 sealed interface RoomSheet {
@@ -75,4 +110,13 @@ sealed interface RoomAction {
     data class Message(val id: RemoteId) : RoomAction
     data class Block(val id: RemoteId) : RoomAction
     data object CloseSheet : RoomAction
+    /** What a banner's button does. */
+    data object Watch : RoomAction
+    data object GoBack : RoomAction
+    data object OpenSettings : RoomAction
+    data object Compare : RoomAction
+    /** What the end offers. */
+    data object Rejoin : RoomAction
+    data object MoveBack : RoomAction
+    data object Close : RoomAction
 }

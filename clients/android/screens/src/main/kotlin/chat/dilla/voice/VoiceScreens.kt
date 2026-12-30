@@ -5,12 +5,14 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -23,6 +25,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.heading
@@ -39,6 +47,7 @@ import chat.dilla.components.DASH
 import chat.dilla.components.DillaButton
 import chat.dilla.components.Dock
 import chat.dilla.components.EmptyPage
+import chat.dilla.components.Heard
 import chat.dilla.components.OutputSheet
 import chat.dilla.components.RoomPerson
 import chat.dilla.components.SEMI_BOLD
@@ -68,11 +77,12 @@ import chat.dilla.home.VoicePerson
 import chat.dilla.model.BannerKind
 import chat.dilla.model.Mic
 import chat.dilla.model.TrustStop
+import chat.dilla.model.printed
 
 /** A voice channel before joining: who is here, and the way in. Opening it sends nothing. */
 @Composable
 fun VoicePreviewScreen(state: VoicePreviewState, send: (PreviewAction) -> Unit) = Column(Modifier.fillMaxSize().background(Colors.ground).windowInsetsPadding(WindowInsets.safeDrawing)) {
-    RoomHeader(state.room, Words.j1BeforeJoiningVoiceChannelServer(isolated(state.server)), { send(PreviewAction.Back) })
+    RoomHeader(state.room, Words.j1BeforeJoiningVoiceChannelServer(isolated(state.server)), { send(PreviewAction.Back) }, signal = false)
     val door = state.door
     if (door == Door.Gone) {
         CentredPage { EmptyPage(icon = null, Words.voiceGone(), null, button = Words.dAChannelBackToServer(isolated(state.server)), onButton = { send(PreviewAction.Back) }) }
@@ -165,7 +175,7 @@ private fun PreviewRow(person: VoicePerson) {
 
 /** The room's line at the top: back, its name, and how it is connected or what it is. [end]: at the right, as "5 here". */
 @Composable
-private fun RoomHeader(room: String, about: String, onBack: () -> Unit, end: String? = null, live: Boolean = false) = Row(
+private fun RoomHeader(room: String, about: String, onBack: () -> Unit, end: String? = null, tone: Tone = Tone.Quiet, signal: Boolean = true) = Row(
     Modifier.fillMaxWidth().heightIn(min = Sizes.header).lineBelow(Dilla.colors.hairline).padding(horizontal = Sizes.headerPadding),
     Arrangement.spacedBy(Sizes.chipGap), Alignment.CenterVertically,
 ) {
@@ -175,25 +185,47 @@ private fun RoomHeader(room: String, about: String, onBack: () -> Unit, end: Str
     Column(Modifier.weight(1f)) {
         DillaText(room, Type.row.copy(weight = SEMI_BOLD), color = Colors.text, shorten = Shortening.Header, maxLines = 1)
         Row(horizontalArrangement = Arrangement.spacedBy(Sizes.textGapSmall), verticalAlignment = Alignment.CenterVertically) {
-            if (live) Sign(Icons.signalBars, Sizes.serverSwitchIcon, Colors.live)
-            DillaText(about, Type.extraSmall, color = if (live) Colors.liveText else Dilla.colors.textQuiet)
+            if (signal) Sign(Icons.signalBars, Sizes.serverSwitchIcon, when (tone) { Tone.Live -> Colors.live; Tone.Warn -> Colors.warn; Tone.Quiet -> Dilla.colors.decorationFaint }, Modifier.unspoken())
+            DillaText(about, Type.extraSmall, color = when (tone) { Tone.Live -> Colors.liveText; Tone.Warn -> Colors.warn; Tone.Quiet -> Dilla.colors.textQuiet })
         }
     }
     if (end != null) DillaText(end, Type.extraSmall, color = Dilla.colors.textQuiet)
     }
 }
 
-/** Inside a voice channel. With the largest letters the people are a list. Leave is always there. */
+/** The colour of the line under the room's name, and of its signal. */
+private enum class Tone { Live, Warn, Quiet }
+
+/**
+ * Inside a voice channel. With the largest letters the people are a list. Leave is always there while one is in the call; when it is over the room gives way to why.
+ * One banner at a time under the header. Who comes and goes is told while five are here at most; one's own microphone as it changes. Nothing else of anybody.
+ */
 @Composable
-fun RoomScreen(state: RoomState, send: (RoomAction) -> Unit) = SheetOver(state.sheet?.let { sheet -> { RoomSheetView(sheet, state.people, send) } }) {
+fun RoomScreen(state: RoomState, send: (RoomAction) -> Unit) = SheetOver(state.sheet?.takeIf { state.end == null }?.let { sheet -> { RoomSheetView(sheet, state.people, send) } }) {
     Column(Modifier.fillMaxSize().background(Colors.ground).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
-        val connected = if (!state.connected) Words.voiceRoomNotConnected() else if (state.ping != null) Words.roomVoiceConnectedMs(state.ping) else Words.voiceDockConnected()
-        val here = Words.roomNHere(state.people.size)
+        val banner = state.banner
+        val isPaused = banner is RoomBanner.PausedSafetyNumber || banner == RoomBanner.PausedUncheckedDevice || banner == RoomBanner.OnHoldForPhoneCall
+        val (line, tone) = when {
+            state.end != null || !state.connected -> Words.voiceRoomNotConnected() to Tone.Quiet
+            isPaused -> Words.voiceDockPausedLabel() to Tone.Quiet
+            banner == RoomBanner.Rejoining -> Words.voiceDockConnecting() to Tone.Quiet
+            banner is RoomBanner.Weak -> Words.roomWeakMs(banner.ping) to Tone.Warn
+            state.ping != null -> Words.roomVoiceConnectedMs(state.ping) to Tone.Live
+            else -> Words.voiceDockConnected() to Tone.Live
+        }
+        val here = Words.roomNHere(state.people.size).takeIf { state.end == null }
         // With the largest letters the count goes into the second line: there is no room beside it.
-        if (Dilla.look.stacks) RoomHeader(state.room, "$connected · $here", { send(RoomAction.Back) }, live = state.connected)
-        else RoomHeader(state.room, connected, { send(RoomAction.Back) }, here, live = state.connected)
+        if (Dilla.look.stacks || here == null) RoomHeader(state.room, listOfNotNull(line, here).joinToString(" · "), { send(RoomAction.Back) }, tone = tone)
+        else RoomHeader(state.room, line, { send(RoomAction.Back) }, here, tone = tone)
+        val end = state.end
+        if (end != null) {
+            Ended(end, state, send)
+            return@Column
+        }
+        if (banner != null) RoomBannerView(banner, state.room, send)
         // One's own microphone and headset as the dock has them: the two never differ.
         val people = state.people.map { if (it.isYou) it.copy(microphoneOff = state.dock.mic != Mic.On, soundOff = state.dock.deafened) else it }
+        RoomHeard(people, state.dock.mic)
         val size = roomAvatar(people.size)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), Arrangement.Center, Alignment.CenterHorizontally) {
             // In rows of as many as the board has; with the largest letters each person is a row of their own, so the grid is a list.
@@ -206,6 +238,90 @@ fun RoomScreen(state: RoomState, send: (RoomAction) -> Unit) = SheetOver(state.s
             if (people.size <= 1) DillaText(Words.roomNobodyElseIsHereYet(), Type.`interface`, Modifier.padding(top = Sizes.marginRow), Dilla.colors.textQuiet, TextAlign.Center)
         }
         Dock(state.dock, { send(RoomAction.Dock(it)) })
+    }
+}
+
+/** What the room says by itself: who came or went while five are here at most, and one's own microphone. Never who speaks, nor anybody else's microphone. */
+@Composable
+private fun RoomHeard(people: List<VoicePerson>, mic: Mic) {
+    val before = remember { arrayOf<Pair<List<VoicePerson>, Mic>?>(null) }
+    var told by remember { mutableIntStateOf(0) }
+    var news by remember { mutableStateOf(emptyList<RoomNews>()) }
+    SideEffect {
+        val was = before[0]
+        before[0] = people to mic
+        if (was == null) return@SideEffect
+        val (old, oldMic) = was
+        val ids = old.map { it.person.id }.toSet()
+        val newIds = people.map { it.person.id }.toSet()
+        val now = buildList {
+            if (people.size <= FEW && old.size <= FEW) {
+                people.filter { !it.isYou && it.person.id !in ids }.forEach { add(RoomNews.Joined(it.person.name)) }
+                old.filter { !it.isYou && it.person.id !in newIds }.forEach { add(RoomNews.Left(it.person.name)) }
+            }
+            if (oldMic != mic && (mic == Mic.On || oldMic == Mic.On)) add(RoomNews.Microphone(mic == Mic.On))
+        }
+        if (now.isNotEmpty()) { news = now; told++ }
+    }
+    val words = news.map { when (it) { is RoomNews.Joined -> Words.s413NameJoined(isolated(it.name)); is RoomNews.Left -> Words.s413NameLeft(isolated(it.name)); is RoomNews.Microphone -> if (it.on) Words.s413MicrophoneOn() else Words.voiceAnnounceMuted() } }
+    Heard(told.takeIf { it > 0 }, words.joinToString(" ").ifEmpty { null })
+}
+private sealed interface RoomNews {
+    data class Joined(val name: String) : RoomNews { override fun toString() = printed(name) }
+    data class Left(val name: String) : RoomNews { override fun toString() = printed(name) }
+    data class Microphone(val on: Boolean) : RoomNews
+}
+/** Up to so many people the room tells who comes and goes; with more only on request. */
+private const val FEW = 5
+
+/** One at a time, as the boards draw them: what is happening, and its button. */
+@Composable
+private fun RoomBannerView(banner: RoomBanner, room: String, send: (RoomAction) -> Unit) {
+    val place = Modifier.padding(start = Sizes.marginBanner, top = Sizes.bannerMarginTop, end = Sizes.marginBanner)
+    val watch = Words.voiceRoomWatch()
+    when (banner) {
+        is RoomBanner.SharingRuns -> BannerBlock(BannerKind.News, Words.voiceRoomNameIsSharingAScreen(isolated(banner.by)), place, second = Words.voiceRoomQualityNWatching(banner.quality, banner.watchers), button = watch, onButton = { send(RoomAction.Watch) })
+        is RoomBanner.ShareStarted -> BannerBlock(BannerKind.News, Words.voiceRoomNameStartedSharingAScreen(isolated(banner.by)), place, second = banner.quality, button = watch, onButton = { send(RoomAction.Watch) })
+        is RoomBanner.ShareOnMobileData -> BannerBlock(BannerKind.News, Words.voiceRoomNameIsSharingAScreen(isolated(banner.by)), place, second = Words.voiceRoomWatchingUsesMobileData(), button = watch, onButton = { send(RoomAction.Watch) })
+        is RoomBanner.ShareEnded -> BannerBlock(BannerKind.News, Words.voiceRoomNameStoppedSharing(isolated(banner.by)), place)
+        is RoomBanner.SharerLeft -> BannerBlock(BannerKind.News, Words.voiceRoomNameLeftRoomSoThe(isolated(banner.by), isolated(room)), place)
+        is RoomBanner.Weak -> BannerBlock(BannerKind.Warning, Words.voiceDockWeak(), place, second = Words.voiceRoomVoiceComesFirstThePicture())
+        RoomBanner.Rejoining -> BannerBlock(BannerKind.Warning, Words.voiceAnnounceRejoining(isolated(room)), place)
+        is RoomBanner.Moved -> BannerBlock(BannerKind.News, Words.voiceModMoved(isolated(room)), place, button = banner.back?.let { Words.voiceRoomBackToRoom(isolated(it)) }, onButton = { send(RoomAction.GoBack) })
+        RoomBanner.MutedByModerator -> BannerBlock(BannerKind.News, Words.voiceModMutedMarker(), place, second = Words.voiceRoomYouCanListenOnlyA())
+        RoomBanner.NoMicrophone -> BannerBlock(BannerKind.News, Words.voiceMicMissing(), place)
+        RoomBanner.MicrophoneBlocked -> BannerBlock(BannerKind.Warning, Words.voiceMicDenied(), place, button = Words.settingsTitle(), onButton = { send(RoomAction.OpenSettings) })
+        is RoomBanner.PausedSafetyNumber -> BannerBlock(BannerKind.Warning, Words.voicePaused(isolated(banner.name)), place, button = Words.settingsRedesignSafetyCompare(), onButton = { send(RoomAction.Compare) })
+        RoomBanner.PausedUncheckedDevice -> BannerBlock(BannerKind.Warning, Words.voiceHeld(), place)
+        RoomBanner.OnHoldForPhoneCall -> BannerBlock(BannerKind.Warning, Words.voiceRoomOnHoldDuringYourPhone(), place, second = Words.voiceRoomNothingYouSayIsSent())
+    }
+}
+
+/** The call is over for this phone: why, and what can be done. Nobody of the room is shown any more. */
+@Composable
+private fun ColumnScope.Ended(end: RoomEnd, state: RoomState, send: (RoomAction) -> Unit) {
+    val room = isolated(state.room)
+    val (title, text) = when (end) {
+        RoomEnd.Lost -> Words.jTheConnectionWasLost() to Words.voiceRoomThisPhoneIsNoLonger(room)
+        RoomEnd.Closed -> Words.voiceRoomThisCallHasEnded() to Words.voiceRoomRoomWasClosedForEveryone(room)
+        is RoomEnd.TakenOver -> Words.afkTakenOver() to Words.voiceRoomThisPhoneLeftRoomYou(room, isolated(end.device))
+        RoomEnd.Disconnected -> Words.voiceModDisconnected() to Words.removedNotice(room)
+        RoomEnd.Removed -> Words.removedNotice(isolated(state.server)) to Words.voiceRoomTheCallEndedForYou()
+    }
+    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(Sizes.marginRow), Arrangement.Center, Alignment.CenterHorizontally) {
+        Box(Modifier.size(Sizes.roomAvatar7To12).border(1.dp, Dilla.colors.controlEdge, CircleShape), Alignment.Center) { Sign(Icons.callEnd, Sizes.headerIcon, Dilla.colors.textQuiet) }
+        Column(Modifier.padding(top = Sizes.marginRow).semantics(mergeDescendants = true) { heading() }, Arrangement.spacedBy(Sizes.chipGap), Alignment.CenterHorizontally) {
+            DillaText(title, Type.large, color = Colors.text, align = TextAlign.Center)
+            DillaText(text, Type.`interface`, color = Dilla.colors.textQuiet, align = TextAlign.Center)
+        }
+    }
+    Column(Modifier.navigationBarsPadding().padding(horizontal = Sizes.marginRow).padding(bottom = Sizes.marginRow), Arrangement.spacedBy(Sizes.chipGap)) {
+        when (end) {
+            RoomEnd.Lost -> DillaButton(Words.voiceRoomRejoinRoom(room), { send(RoomAction.Rejoin) })
+            is RoomEnd.TakenOver -> DillaButton(Words.voiceRoomMoveItBackToThis(), { send(RoomAction.MoveBack) })
+            else -> Unit
+        }
+        DillaButton(if (end == RoomEnd.Removed) Words.shellBannerDismiss() else Words.shellLightboxClose(), { send(RoomAction.Close) }, kind = ButtonKind.Secondary)
     }
 }
 

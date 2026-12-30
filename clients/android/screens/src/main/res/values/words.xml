@@ -843,6 +843,7 @@
     <string name="room_n_here">%1$,d here</string>
     <string name="room_nobody_else_is_here_yet">Nobody else is here yet.</string>
     <string name="room_voice_connected_ms">Voice connected · %1$,d ms</string>
+    <string name="room_weak_ms">Weak connection · %1$,d ms</string>
     <string name="room_chat_after_chat_of_room">Chat of %1$s</string>
     <string name="room_chat_after_chat_of_room_n_new">Chat of %1$s, %2$,d new</string>
     <string name="room_chat_after_chat_room">Chat · %1$s</string>

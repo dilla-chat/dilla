@@ -3,6 +3,7 @@ package chat.dilla.gallery
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.performClick
 import chat.dilla.home.VoicePerson
 import chat.dilla.model.DockAction
@@ -11,6 +12,8 @@ import chat.dilla.model.TrustStop
 import chat.dilla.voice.Door
 import chat.dilla.voice.PreviewAction
 import chat.dilla.voice.RoomAction
+import chat.dilla.voice.RoomBanner
+import chat.dilla.voice.RoomEnd
 import chat.dilla.voice.RoomScreen
 import chat.dilla.voice.RoomSheet
 import chat.dilla.voice.RoomState
@@ -124,5 +127,93 @@ class VoiceTest : OnPhone(voice) {
         room(roomOfFive.copy(dock = roomOfFive.dock.copy(mic = Mic.Muted))) { assertTrue("${speech()}", says("Ada · you · muted")) }
         room(roomOfFive.copy(dock = roomOfFive.dock.copy(deafened = true))) { assertTrue("${speech()}", says("Ada · you · deafened")) }
     }
+    /** All fourteen, each with the board's words, and the header as the board has it. */
+    @Test fun everyBannerHasItsWords() {
+        val banners = listOf(
+            RoomBanner.SharingRuns("Sam", "1080p60", 3) to listOf("Sam is sharing a screen · 1080p60 · 3 watching", "Watch"),
+            RoomBanner.ShareStarted("Sam", "1080p60") to listOf("Sam started sharing a screen · 1080p60", "Watch"),
+            RoomBanner.ShareOnMobileData("Sam") to listOf("Sam is sharing a screen · Watching uses mobile data", "Watch"),
+            RoomBanner.ShareEnded("Sam") to listOf("Sam stopped sharing."),
+            RoomBanner.SharerLeft("Sam") to listOf("Sam left Lounge, so the share has ended."),
+            RoomBanner.Weak(180) to listOf("Weak connection · Voice comes first. The picture is shown in lower quality.", "Lounge · Weak connection · 180 ms"),
+            RoomBanner.Rejoining to listOf("Rejoining Lounge. This can take up to 30 seconds.", "Lounge · Connecting…"),
+            RoomBanner.Moved("Lounge") to listOf("A moderator moved you to Lounge.", "Back to Lounge"),
+            RoomBanner.MutedByModerator to listOf("Muted by a moderator · You can listen. Only a moderator can unmute you."),
+            RoomBanner.NoMicrophone to listOf("No microphone found. You can listen."),
+            RoomBanner.MicrophoneBlocked to listOf("The microphone is blocked. You can listen; allow Dilla to use the microphone in the system settings to talk.", "Settings"),
+            RoomBanner.PausedSafetyNumber("Mira") to listOf("Mira’s safety number changed, so this call is paused for you: nothing you say is sent and nothing is played. Compare safety numbers in Privacy to continue, or wait until Mira leaves.", "Compare", "Lounge · Call paused"),
+            RoomBanner.PausedUncheckedDevice to listOf("A device in this call could not be checked yet, so this call is paused for you: nothing you say is sent and nothing is played. It continues once the check is done.", "Lounge · Call paused"),
+            RoomBanner.OnHoldForPhoneCall to listOf("On hold during your phone call · Nothing you say is sent and nothing is played here until it ends.", "Lounge · Call paused"),
+        )
+        assertEquals(14, banners.size)
+        for ((banner, words) in banners) room(roomOfFive.copy(banner = banner)) {
+            for (word in words) assertTrue("$banner: $word in ${speech()}", says(word))
+            val leave = stops().single { it.speech().firstOrNull() == "Leave" }
+            assertTrue("$banner keeps Leave", leave.boundsInRoot.height > 0)
+        }
+    }
+    @Test fun aBannersButtonDoesWhatItSays() {
+        for ((banner, button, action) in listOf(
+            Triple(RoomBanner.SharingRuns("Sam", "1080p60", 3), "Watch", RoomAction.Watch), Triple(RoomBanner.Moved("Lounge"), "Back to Lounge", RoomAction.GoBack),
+            Triple(RoomBanner.MicrophoneBlocked, "Settings", RoomAction.OpenSettings), Triple(RoomBanner.PausedSafetyNumber("Mira"), "Compare", RoomAction.Compare),
+        )) room(roomOfFive.copy(banner = banner)) {
+            button(button).performClick()
+            assertEquals(listOf<Any>(action), asked)
+        }
+    }
+    /** The call is over for this phone: why, what can be done, and no dock. */
+    @Test fun everyEndSaysWhy() {
+        for ((end, words) in listOf(
+            RoomEnd.Lost to listOf("The connection was lost", "This phone is no longer in Lounge and sends nothing. The others may still be there.", "Rejoin Lounge", "Close"),
+            RoomEnd.Closed to listOf("This call has ended", "Lounge was closed for everyone.", "Close"),
+            RoomEnd.TakenOver("Ada’s MacBook") to listOf("Voice moved to your other device.", "This phone left Lounge. You are still in the call on Ada’s MacBook.", "Move it back to this phone", "Close"),
+            RoomEnd.Disconnected to listOf("A moderator disconnected you.", "You are no longer in Lounge.", "Close"),
+            RoomEnd.Removed to listOf("You are no longer in Midgard Crew.", "The call ended for you with it.", "Dismiss"),
+        )) room(roomOfFive.copy(end = end)) {
+            for (word in words) assertTrue("$end: $word in ${speech()}", says(word))
+            assertTrue("$end: ${speech()}", says("Lounge · Not connected") && speech().none { it == "Leave" || it == "Mute" || Regex("\\d+ here").containsMatchIn(it) } && !says("Mira"))
+        }
+        room(roomOfFive.copy(end = RoomEnd.Lost)) {
+            button("Rejoin Lounge").performClick()
+            button("Close").performClick()
+            assertEquals(listOf<Any>(RoomAction.Rejoin, RoomAction.Close), asked)
+        }
+    }
+    /** Who comes and goes is told while there are five at most; with more, only on request. Never who speaks or is muted. */
+    @Test fun fiveJoiningAreSpokenAndASixthIsNot() {
+        val alone = roomOfFive.copy(people = roomOfFive.people.filter { it.isYou })
+        val others = roomOfFive.people.filterNot { it.isYou } + VoicePerson(Cast.edda.person())
+        room(alone) {
+            var now = alone
+            for ((at, person) in others.withIndex()) {
+                now = now.copy(people = now.people + person)
+                compose.runOnIdle { shownRoom = now }
+                compose.waitForIdle()
+                val told = heard()
+                if (now.people.size <= 5) assertEquals("joining ${now.people.size}", "${person.person.name} joined.", told) else assertTrue("the sixth is not told: $told", "${person.person.name} joined." != told)
+                compose.mainClock.advanceTimeBy(10_000)
+            }
+            compose.runOnIdle { shownRoom = now.copy(people = now.people.map { if (it.person.name == "Mira") it.copy(speaking = false, microphoneOff = true) else it }) }
+            compose.waitForIdle()
+            assertTrue("a change of who speaks or is muted is not told", heard().isEmpty() || "Mira" !in heard())
+        }
+        room(roomOfFive) {
+            compose.runOnIdle { shownRoom = roomOfFive.copy(people = roomOfFive.people.filterNot { it.person.name == "Sam" }) }
+            compose.waitForIdle()
+            assertEquals("Sam left.", heard())
+        }
+    }
+    /** One's own microphone is told as it changes, as T-413 says. */
+    @Test fun theMicrophoneIsToldAsItChanges() = room(roomOfFive) {
+        compose.runOnIdle { shownRoom = roomOfFive.copy(dock = roomOfFive.dock.copy(mic = Mic.Muted)) }
+        compose.waitForIdle()
+        assertEquals("Microphone muted.", heard())
+        compose.mainClock.advanceTimeBy(10_000)
+        compose.runOnIdle { shownRoom = roomOfFive }
+        compose.waitForIdle()
+        assertEquals("Microphone on.", heard())
+    }
+    /** What the room's live region says now. */
+    private fun heard(): String = parts().filter { it.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.LiveRegion) != null && it.size.height <= it.density }.joinToString("") { it.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Text).orEmpty().joinToString() }
 }
 
