@@ -141,12 +141,28 @@ sealed interface DmInfoAction {
 }
 
 /**
- * Reporting one message to the people who run [instance]. [message] is the one that was pressed, as it was then: what moves in the list meanwhile changes nothing.
+ * Reporting the message [id] of [author] to the people who run [instance]: the one that was pressed, whatever moves in the list meanwhile.
+ * [message]: as it was pressed, while it is asked and sent, for where the conversation has not loaded it; after that null, so that nothing of its words is kept.
  * [channel] and [server] say where it stands. [alsoBlock] is never ticked by the page itself. A person as such cannot be reported, and no reason is asked for.
  */
-data class ReportState(val message: MessageRow, val channel: String, val server: String, val instance: String, val alsoBlock: Boolean = false, val step: ReportStep = ReportStep.Asking) {
-    override fun toString() = printed(message, channel, server, instance, alsoBlock, step)
+data class ReportState(
+    val id: String,
+    val author: ReportAuthor,
+    val message: MessageRow?,
+    val channel: String,
+    val server: String,
+    val instance: String,
+    val alsoBlock: Boolean = false,
+    val step: ReportStep = ReportStep.Asking,
+) {
+    override fun toString() = printed(author, message, channel, server, instance, alsoBlock, step, id = id)
+    companion object {
+        fun of(message: MessageRow, channel: String, server: String, instance: String) = ReportState(message.id, ReportAuthor(message.author.id, message.author.name), message, channel, server, instance)
+    }
 }
+
+/** Of a reported message, all that is kept once its report has been answered: whom to block. */
+data class ReportAuthor(val id: RemoteId, val name: String) { override fun toString() = printed(name, id = id) }
 
 sealed interface ReportStep {
     data object Asking : ReportStep

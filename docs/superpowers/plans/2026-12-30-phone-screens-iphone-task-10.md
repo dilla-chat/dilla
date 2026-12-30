@@ -64,12 +64,14 @@ By the names in `dilla-client` on main.
 `ChannelReport:*` (12 states), `H-2.1` to `H-2.3`, `H-3.1` to `H-3.3`, `H-4.1`, `H-4.2`, `ReportLate`. The `H-` boards draw states of `ChannelReport`; both ids show the same.
 
 ### Types
-- `ConversationSheet.report(ReportState)`: the sheet lies over the conversation where the message was held, or the viewer's Report opened it. **It stays when its message goes:** it says itself that the message was deleted.
-- `ReportState(message, channel, server, instance, alsoBlock, step)`. `message` is the one that was pressed, as it was then. `alsoBlock` is never ticked by the page.
+- `ConversationSheet.report(ReportState)`: the sheet lies over the conversation where the message was held, or the viewer's Report opened it. **It stays when its message goes, and says that it was deleted at the removal, not after Send:** where the pressed message's row reads deleted, the page draws that step by itself, and none of the words stay, for the eye or for a reader. It is never drawn for one's own message: nobody reports their own.
+- **What it shows of the message is the row as it is now,** with its newest words after an edit; where the conversation has not loaded it, the copy from the press. What is sent is the message, by its id.
+- `ReportState(id, author, message?, channel, server, instance, alsoBlock, step)`. `id` is the pressed message's. `author(id, name)` is for Block. **`message`, the copy from the press, only while asking and sending; after that null,** so that nothing of the words is kept once the report is answered. `alsoBlock` is never ticked by the page.
 - `ReportStep`: `asking`, `sending`, `sent(blocked)`, `deleted(blocked)`, `refused(code)`, `offline`, `tooLate(blocked)`. `blocked`: the author is blocked now; then Block is not offered again.
+- A message of a picture alone says what it holds in the card ("a picture").
 - `ReportAction`: `alsoBlock(on)`, `send(id, alsoBlock)` with the pressed message's id, `tryAgain`, `block(person)`, `close`.
 - `MessageMark.reported`: "You reported this message", after the time, as "Blocked message" is.
-- `ConversationState.justBlocked(person, name)`: "Tor is blocked." with Unblock, in the place for news above the messages, after an update and a message one was led to, before "away for 90 days". **It goes after 6 s by itself** (`toastStay`), as a toast does: the page sends `closeBlocked`. `unblock(person)`.
+- `ConversationState.justBlocked(person, name)`: "Tor is blocked." with Unblock, in the place for news above the messages, after an update and a message one was led to, before "away for 90 days". **It goes by itself after the time the phone asks for** a text with a button (Android `calculateRecommendedTimeoutMillis`, from `toastStay`, 6 s), as a toast with a button does: the page sends `closeBlocked`. `unblock(person)`.
 
 ### What it looks like
 - Asking: "Report this message"; "What is sent" with the message as a card (avatar, name, "20:02 · #general", its words), and that nothing else is sent; "Who reads it": the people who run the instance, not the server's moderators, and that the author is not told; the switch "Also block Tor", off; the main button "Send report", or "Send report and block Tor" while the switch is on; Cancel.
@@ -84,7 +86,8 @@ By the names in `dilla-client` on main.
 - Each sheet's title is its name, with Close. The text of a result is a live region, so the step it came to is told.
 
 ### What the view-model owes this screen
-- The message the person pressed, by its id, whatever came or went in the list meanwhile; the report of it, or the step with the reason.
+- The message the person pressed, by its id, whatever came or went in the list meanwhile; the report of it, or the step with the reason. An edit while it asks changes nothing of that: the sheet shows the newest words, and what is sent is the message by its id.
+- After the asking and sending steps, `message` null: only `id` and `author` stay.
 - `tooLate` where the host no longer holds the message: common in a DM, where it is kept until every device has it, 30 days at most.
 - After Block from the sheet: the sheet closes, the author's messages fold, and `justBlocked` is set. After Unblock: as before, and `justBlocked` goes.
 - A refusal's code only from the phones' list of codes.

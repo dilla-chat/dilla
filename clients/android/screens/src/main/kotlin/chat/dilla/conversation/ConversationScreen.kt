@@ -39,6 +39,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -150,9 +151,13 @@ private const val ANSWERED_WITHIN = 1000L
 
 /** For what lies over the page: nothing does over a message that was deleted. */
 private fun ConversationState.message(id: String): MessageRow? = (content as? Content.Rows)?.rows?.firstNotNullOfOrNull { row -> (row as? ConversationRow.Message)?.message?.takeIf { it.id == id && it.body !is MessageBody.Deleted } }
+/** The message [id] as the rows have it now, also one that was deleted; null where they do not have it. */
+private fun ConversationState.row(id: String): MessageRow? = (content as? Content.Rows)?.rows?.firstNotNullOfOrNull { row -> (row as? ConversationRow.Message)?.message?.takeIf { it.id == id } }
 /** Whether what it is about is still there, and can still be done. */
 private fun ConversationSheet.stands(state: ConversationState): Boolean = when (this) {
-    is ConversationSheet.Pins, is ConversationSheet.Report -> true
+    is ConversationSheet.Pins -> true
+    // Nobody reports their own.
+    is ConversationSheet.Report -> (state.row(report.id) ?: report.message)?.own != true
     is ConversationSheet.Viewer -> state.message(id)?.let { message -> message.shownLarge.any { it.id == file } } == true
     is ConversationSheet.Actions -> state.message(id)?.actions?.isNotEmpty() == true
     is ConversationSheet.AskDelete -> state.message(id)?.actions?.contains(MessageActionKind.Delete) == true
@@ -408,7 +413,7 @@ private fun Sheet(sheet: ConversationSheet, state: ConversationState, send: (Con
         }
         is ConversationSheet.Pins -> PinsSheet(state.place, sheet.pins, send)
         is ConversationSheet.PickEmoji -> EmojiPicker(sheet.state, { send(ConversationAction.OfEmoji(it)) }, close)
-        is ConversationSheet.Report -> ReportSheet(sheet.report) { send(ConversationAction.OnReport(it)) }
+        is ConversationSheet.Report -> ReportSheet(sheet.report, state.row(sheet.report.id)) { send(ConversationAction.OnReport(it)) }
     }
 }
 
@@ -425,8 +430,10 @@ private fun AboveMessages(state: ConversationState, leadsToRemoved: Boolean, sen
                 NewsOfPage.Removed -> BannerBlock(BannerKind.News, Words.searchUnavailable(), place, second = Words.i3ItWasDeletedThisIs())
                 NewsOfPage.Blocked -> if (blocked != null) {
                     BannerBlock(BannerKind.News, Words.blockBlocked(isolated(blocked.name)), place, button = Words.hUnblock(), onButton = { send(ConversationAction.Unblock(blocked.id)) })
-                    // It goes as a toast does.
-                    LaunchedEffect(blocked) { delay(Motion.toastStay.ms.toLong()); send(ConversationAction.CloseBlocked) }
+                    // It goes as a toast with a button does: after the time that the phone asks for.
+                    val stay = Motion.toastStay.ms.toLong()
+                    val time = LocalAccessibilityManager.current?.calculateRecommendedTimeoutMillis(stay, containsText = true, containsControls = true) ?: stay
+                    LaunchedEffect(blocked) { delay(time); send(ConversationAction.CloseBlocked) }
                 }
                 NewsOfPage.Away -> BannerBlock(BannerKind.News, Words.s42ThisPhoneWasAwayFor(), place, second = Words.s42NobodyHasToAddIt(), button = Words.i1Ok(), onButton = { send(ConversationAction.CloseAway) })
                 else -> BannerBlock(BannerKind.Warning, if (old == Outdated.App) Words.shellBannerClientTooOld() else Words.shellBannerInstanceTooOld(), place, button = Words.s43Details(), onButton = { send(ConversationAction.OpenUpdate) })

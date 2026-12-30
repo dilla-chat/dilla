@@ -145,18 +145,18 @@ internal val inChannel = ConversationState(
 internal fun withTor(change: MessageRow.() -> MessageRow) = (inChannel.content as Content.Rows).let { rows -> rows.copy(rows = rows.rows.map { if (it is ConversationRow.Message && it.message.id == gold.id) ConversationRow.Message(it.message.change()) else it }) }
 /** The code that the board draws. */
 private const val REFUSED = "E-403"
-internal val report = ReportState(gold, Cast.Channels.general, Cast.midgard.name, Cast.Hosts.midgard)
+internal val report = ReportState.of(gold, Cast.Channels.general, Cast.midgard.name, Cast.Hosts.midgard)
 
 /** A DM with Tor, whose messages the host no longer holds. */
 internal val tooLate = ConversationState(
     tor.id, Place.Dm(tor, "@${tor.handle} · offline"),
     Content.Rows(listOf(ConversationRow.Day("yesterday", Cast.days[0])) + listOf(message("last", tor, "23:41", text(Cast.Messages.lastChance), actions = torsActions), message("hello", tor, "23:41", text(Cast.Messages.hello), startsGroup = false, actions = torsActions)).map { ConversationRow.Message(it) }),
     FieldState.Open("", FieldPlace.Person(tor.name)),
-    sheet = ConversationSheet.Report(ReportState(message("last", tor, "23:41", text(Cast.Messages.lastChance), actions = torsActions), Cast.Channels.general, Cast.midgard.name, Cast.Hosts.midgard, step = ReportStep.TooLate(blocked = false))),
+    sheet = ConversationSheet.Report(ReportState.of(message("last", tor, "23:41", text(Cast.Messages.lastChance), actions = torsActions), Cast.Channels.general, Cast.midgard.name, Cast.Hosts.midgard).copy(message = null, step = ReportStep.TooLate(blocked = false))),
 )
 
 private fun reporting(step: ReportStep = ReportStep.Asking, alsoBlock: Boolean = false, tor: MessageRow.() -> MessageRow = { this }) =
-    inChannel.copy(content = withTor(tor), sheet = ConversationSheet.Report(report.copy(step = step, alsoBlock = alsoBlock)))
+    inChannel.copy(content = withTor(tor), sheet = ConversationSheet.Report(report.copy(step = step, alsoBlock = alsoBlock, message = report.message.takeIf { step == ReportStep.Asking || step == ReportStep.Sending })))
 private val reported: MessageRow.() -> MessageRow = { copy(marks = setOf(MessageMark.Reported)) }
 private val folded: MessageRow.() -> MessageRow = { copy(body = MessageBody.Blocked(null), marks = marks + MessageMark.Reported) }
 private val blockedOnly: MessageRow.() -> MessageRow = { copy(body = MessageBody.Blocked(null)) }
@@ -168,8 +168,8 @@ private fun afterOn(state: ConversationState, action: ConversationAction): Conve
     return when (action) {
         is ConversationAction.OnReport -> when (val it = action.action) {
             is ReportAction.AlsoBlock -> state.copy(sheet = asked?.let { ConversationSheet.Report(it.copy(alsoBlock = (action.action as ReportAction.AlsoBlock).on)) })
-            is ReportAction.Send -> state.copy(content = withTor(if (it.alsoBlock) folded else reported), sheet = asked?.let { ConversationSheet.Report(it.copy(step = ReportStep.Sent(it.alsoBlock))) })
-            ReportAction.TryAgain -> state.copy(sheet = asked?.let { ConversationSheet.Report(it.copy(step = ReportStep.Asking)) })
+            is ReportAction.Send -> state.copy(content = withTor(if (it.alsoBlock) folded else reported), sheet = asked?.let { ConversationSheet.Report(it.copy(step = ReportStep.Sent(it.alsoBlock), message = null)) })
+            ReportAction.TryAgain -> state.copy(sheet = asked?.let { ConversationSheet.Report(it.copy(step = ReportStep.Asking, message = report.message)) })
             is ReportAction.Block -> state.copy(content = withTor(blockedOnly), sheet = null, justBlocked = JustBlocked(tor.id, tor.name))
             ReportAction.Close -> state.copy(sheet = null)
         }
@@ -199,7 +199,7 @@ internal val people = Built(
         status("H-1.3", StatusState(chat.dilla.people.StatusChoice.Online)),
         dmInfo("G-2.1", miraInfo),
         channel("ChannelReport:start=none", inChannel),
-        channel("ChannelReport:start=actions", inChannel.copy(sheet = ConversationSheet.Actions(report.message.id, recent))),
+        channel("ChannelReport:start=actions", inChannel.copy(sheet = ConversationSheet.Actions(report.id, recent))),
         channel("ChannelReport:start=report", reporting()),
         channel("ChannelReport:start=reportblock", reporting(alsoBlock = true)),
         channel("ChannelReport:start=sending", reporting(ReportStep.Sending, alsoBlock = true)),

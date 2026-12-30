@@ -83,6 +83,7 @@ import chat.dilla.design.isolated
 import chat.dilla.design.spokenName
 import chat.dilla.model.BannerKind
 import chat.dilla.model.Loadable
+import chat.dilla.model.MessageBody
 import chat.dilla.model.MessageRow
 import chat.dilla.model.NotifyChoice
 import chat.dilla.model.Trust
@@ -318,19 +319,23 @@ private fun NotifyChoice?.word(): String = when (this) {
     NotifyChoice.Nothing -> Words.c2Nothing()
 }
 
-/** Over the conversation where a message was held: what is sent and who reads it, then what became of it. */
+/**
+ * Over the conversation where a message was held: what is sent and who reads it, then what became of it. [now]: the message as the conversation has it now, with its newest words;
+ * null where it has not loaded it. Removed while it is asked, it says so at once, and none of its words stay.
+ */
 @Composable
-fun ReportSheet(state: ReportState, send: (ReportAction) -> Unit) {
-    val message = state.message
-    val name = isolated(message.author.name)
+fun ReportSheet(state: ReportState, now: MessageRow?, send: (ReportAction) -> Unit) {
+    val isGone = now?.body is MessageBody.Deleted
+    val message = if (isGone) null else now ?: state.message
+    val name = isolated(state.author.name)
     val instance = isolated(state.instance)
     val close = { send(ReportAction.Close) }
-    val block = { send(ReportAction.Block(message.author.id)) }
-    when (val step = state.step) {
+    val block = { send(ReportAction.Block(state.author.id)) }
+    when (val step = if (isGone && (state.step == ReportStep.Asking || state.step == ReportStep.Sending)) ReportStep.Deleted(blocked = false) else state.step) {
         ReportStep.Asking, ReportStep.Sending -> BottomSheet(SheetSize.Small, Words.dEAReportThisMessage(), close) {
             Column(Modifier.padding(horizontal = Sizes.sheetRowPadding), Arrangement.spacedBy(Sizes.rowPreviewGap)) {
                 Label(Words.h2H3ReportWhatIsSent())
-                Quoted(message, state.channel)
+                if (message != null) Quoted(message, state.channel)
                 DillaText(Words.h2H3ReportThisOneMessageAsTor(name, isolated(state.channel)), Type.`interface`, color = Dilla.colors.textBody)
                 Label(Words.h2H3ReportWhoReadsIt())
                 DillaText(Words.h2H3ReportThePeopleWhoRunInstance(instance, isolated(state.server), name), Type.`interface`, color = Dilla.colors.textBody)
@@ -339,7 +344,7 @@ fun ReportSheet(state: ReportState, send: (ReportAction) -> Unit) {
             SwitchRow(Words.h2H3ReportAlsoBlockName(name), state.alsoBlock, { send(ReportAction.AlsoBlock(it)) }, second = Words.h2H3ReportNameSMessagesFoldAway(name), enabled = step == ReportStep.Asking)
             Column(Modifier.padding(horizontal = Sizes.sheetRowPadding).padding(top = Sizes.rowPreviewGap), Arrangement.spacedBy(Sizes.chipGap)) {
                 if (step == ReportStep.Sending) Sending()
-                else DillaButton(if (state.alsoBlock) Words.h2H3ReportSendReportAndBlockName(name) else Words.h2H3ReportSendReport(), { send(ReportAction.Send(message.id, state.alsoBlock)) })
+                else DillaButton(if (state.alsoBlock) Words.h2H3ReportSendReportAndBlockName(name) else Words.h2H3ReportSendReport(), { send(ReportAction.Send(state.id, state.alsoBlock)) })
                 TextButton(Words.adminCancel(), close, Modifier.fillMaxWidth(), quiet = true)
             }
         }
