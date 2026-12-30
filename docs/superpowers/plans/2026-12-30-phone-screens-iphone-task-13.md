@@ -107,7 +107,7 @@ By the names in `dilla-client` on main.
 
 ### Types (`chat.dilla.you`)
 - `DeleteState(handle, instance, goes, stays, way)`; `DeleteLine`: `accountRemoved`, `devicesRemoved`, `nameStaysTaken` (cases, as each line is still to be confirmed).
-- `DeleteWay`: `instancePage`; `inApp(understood)`; `confirm(password, code, wrong, busy)`; `ownsServer(server, members, checking)`.
+- `DeleteWay`: `instancePage`; `inApp(understood)`; `confirm(password, code, wrong, busy, hasApp, passkeyDone)`; `ownsServer(server, members, checking)`.
 - `DeleteAction`: `cancel`, `continueOnInstance`, `understood(ticked)`, `next`, `typePassword`, `typeCode`, `usePasskey`, `deleteForGood`, `checkAgain`.
 - `DeletedState(handle, instance, others: [OtherInstance(name, host, handle)])`; `DeletedAction`: `open(host)`, `connectAnother`.
 
@@ -115,7 +115,7 @@ By the names in `dilla-client` on main.
 - **Every way says first what goes and what stays**: "What goes": "Your account @ada is removed.", "Its devices are removed, this phone included."; "What stays": "The name @ada stays taken." The boards mark each line to be confirmed by the builders; the phones draw the lines, not the marks.
 - **First version** (`Delete`): "Delete @ada?", "on chat.midgard.example", the lines, "It is done on the instance’s own page. You sign in there once more. It cannot be undone.", "Continue on chat.midgard.example" (red), Cancel. The app ends there.
 - **Store version, step 1** (`DeleteApp:start=1`): "Delete account · step 1 of 2", the same, "I understand that this cannot be undone" (a tick), Continue (**off until ticked**), Cancel.
-- **Step 2** (`DeleteApp:start=2`): "Confirm it is you", "Type your password to delete this account.", the password, the six digits of the authenticator app, "Use a passkey instead", **"Delete account for good" (red), off until the password and all six digits are there, and taken once**: a second tap does nothing, and while it goes neither Cancel nor the way back takes it back. **The page is kept from captures**; the password and the code go with it.
+- **Step 2** (`DeleteApp:start=2`): "Confirm it is you", "Type your password to delete this account.", the password, the six digits of the authenticator app, "Use a passkey instead", **"Delete account for good" (red), off until the password and all six digits are there, or a passkey has stood in for both, and taken once per try**: a second tap does nothing, and while it goes neither Cancel nor the way back takes it back; **after a refusal ("That password did not work.") the button works again, once**. **A passkey replaces the password and the code**, and the last press is still needed. An account with a passkey and no authenticator app has no six-digit code: its way is the passkey alone (the board draws no page for it; on the design list). **The page is kept from captures**; the password and the code go with it.
 - **An owner** (`DeleteOwner`): "Hand over Midgard Crew first", why, the server ("5 members · you are the owner"), "Ownership is handed over in the desktop app. Come back here when it is done.", Check again, Cancel. **Nothing here deletes.**
 - **After** (`Deleted`): "This account is deleted", "@ada on chat.midgard.example and its devices are removed. This phone is signed out of it.", "Still on this phone" with each other instance and its Open, "Connect to another instance".
 
@@ -127,13 +127,14 @@ By the names in `dilla-client` on main.
 - Which way: the first version by the instance's page; the store version in the app; `ownsServer` when the account owns a server.
 
 ### What the engine gives today, and what is open
-By the names in `dilla-client` on main. **Deleting an account is not on main**: everything below that is not named is not given yet.
+By the names in `dilla-client` on main. **The server on main has the route; `dilla-client` on main has no call for it**: everything below that is not named is not given yet.
 
 | The page shows | The engine has it | Until then |
 |---|---|---|
-| What goes and what stays | not given yet | the boards' lines, as cases |
+| What goes and what stays | the server on main: `DELETE /v1/accounts/me` tombstones the account keeping its username, and revokes every session of every device (`internal/api/accounts.go` `DeleteMe`) | the boards' three lines agree with it |
+| What happens to the person's messages | not given yet | no line about them |
 | Deleting on the instance's own page (first version) | not given yet; the app opens the instance's address | |
-| Deleting in the app (store version), its confirmation | not given yet | the screens are built; nothing is sent |
+| Deleting in the app (store version), its confirmation | the server has `DELETE /v1/accounts/me` on main, and asks for a session made within its re-authentication window; **`dilla-client` has no call for it yet** | the screens are built; nothing is sent |
 | Whether the account owns a server, Check again | not given yet | |
 | Signed out of the account here | `Factors::sign_out_device` | |
 | The other instances on this phone | the phone's own list of its instances | |

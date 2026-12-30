@@ -375,9 +375,11 @@ fun DeleteScreen(state: DeleteState, send: (DeleteAction) -> Unit) {
             Lines(state, handle)
         }
         is DeleteWay.Confirm -> {
-            // Taken at once, not at the next drawing: a second tap does nothing, and while it goes nothing is taken back.
-            val once = remember { booleanArrayOf(false) }
-            val canGo = way.password.text.isNotEmpty() && way.code.text.length == CODE && !way.busy
+            // Taken at once, not at the next drawing: a second tap does nothing, and while it goes nothing is taken back. Each try has its own: after a
+            // refusal the button works again, once.
+            val once = remember(way.busy, way.wrong) { booleanArrayOf(false) }
+            // A passkey stands in for both; without an authenticator app there is no code, and the passkey is the way.
+            val canGo = !way.busy && (way.passkeyDone || way.hasApp && way.password.text.isNotEmpty() && way.code.text.length == CODE)
             SettingsPage(Words.mYouDeleteAccount(), { if (!way.busy) cancel() }, bottom = {
                 DillaButton(Words.mDeleteDeleteAccountForGood(), { if (canGo && !once[0]) { once[0] = true; send(DeleteAction.DeleteForGood) } }, kind = ButtonKind.Danger, enabled = canGo, busy = way.busy, saysBusy = true)
                 TextButton(Words.adminCancel(), cancel, Modifier.fillMaxWidth(), quiet = true, enabled = !way.busy)
@@ -386,10 +388,13 @@ fun DeleteScreen(state: DeleteState, send: (DeleteAction) -> Unit) {
                 StepLine(2)
                 DeleteTitle(Words.factorSettingsStepUpTitle(), Words.mDeleteTypeYourPasswordToDelete())
                 Column(Modifier.padding(horizontal = Sizes.marginRow), Arrangement.spacedBy(Sizes.fieldBelow)) {
-                    LabelledField(Words.onboardingIdentityPassword(), way.password.text, { send(DeleteAction.TypePassword(chat.dilla.model.Secret(it))) }, FieldKind.Password, busy = way.busy, error = Words.settingsPasswordErrorWrong().takeIf { way.wrong })
-                    Hint(Words.signinTotpBody())
-                    CodeField(way.code.text, { send(DeleteAction.TypeCode(chat.dilla.model.Secret(it))) }, {}, busy = way.busy)
-                    WordButton(Words.mDeleteUseAPasskeyInstead(), { send(DeleteAction.UsePasskey) })
+                    if (way.hasApp && !way.passkeyDone) {
+                        LabelledField(Words.onboardingIdentityPassword(), way.password.text, { send(DeleteAction.TypePassword(chat.dilla.model.Secret(it))) }, FieldKind.Password, busy = way.busy, error = Words.settingsPasswordErrorWrong().takeIf { way.wrong })
+                        Hint(Words.signinTotpBody())
+                        CodeField(way.code.text, { send(DeleteAction.TypeCode(chat.dilla.model.Secret(it))) }, {}, busy = way.busy)
+                    }
+                    if (way.wrong) FieldError(Words.settingsPasswordErrorWrong())
+                    if (!way.passkeyDone) WordButton(Words.mDeleteUseAPasskeyInstead(), { send(DeleteAction.UsePasskey) })
                 }
             }
         }

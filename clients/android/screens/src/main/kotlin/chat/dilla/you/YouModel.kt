@@ -224,8 +224,11 @@ sealed interface DeleteWay {
     data object InstancePage : DeleteWay
     /** The store version, step 1: what goes and what stays, and that it cannot be undone, ticked. */
     data class InApp(val understood: Boolean) : DeleteWay
-    /** Step 2: the password and the code of the authenticator app, or a passkey. Both are secrets, gone with the page. */
-    data class Confirm(val password: Secret, val code: Secret, val wrong: Boolean, val busy: Boolean) : DeleteWay
+    /**
+     * Step 2: the password and the code of the authenticator app, or a passkey in place of both ([passkeyDone]). Both are secrets, gone with the page.
+     * [hasApp]: the account has an authenticator app; without one there is no code, and the passkey is the way.
+     */
+    data class Confirm(val password: Secret, val code: Secret, val wrong: Boolean, val busy: Boolean, val hasApp: Boolean = true, val passkeyDone: Boolean = false) : DeleteWay
     /** An account that owns a server cannot be deleted: it is handed over first, in the desktop app. */
     data class OwnsServer(val server: String, val members: Int, val checking: Boolean) : DeleteWay { override fun toString() = printed(server, members, checking) }
 }

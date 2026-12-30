@@ -138,4 +138,39 @@ class DeleteTest : OnPhone(you) {
             assertTrue("${speech()}", says("This account is deleted"))
         }
     }
+
+    /** A refusal gives the button back: corrected, the press works once more, and once only. */
+    @Test fun aRefusalGivesTheButtonBack() {
+        var state by mutableStateOf(deleteConfirm)
+        show({ DeleteScreen(state) { asked += it } }) {
+            assertTrue(button("Delete account for good").fetchSemanticsNode().press())
+            compose.runOnIdle { state = deleteConfirm.copy(way = (deleteConfirm.way as DeleteWay.Confirm).copy(busy = true)) }
+            compose.waitForIdle()
+            compose.runOnIdle { state = deleteConfirm.copy(way = (deleteConfirm.way as DeleteWay.Confirm).copy(wrong = true)) }
+            compose.waitForIdle()
+            assertTrue("${speech()}", says("That password did not work."))
+            compose.runOnIdle { state = deleteConfirm }
+            compose.waitForIdle()
+            later()
+            assertTrue(button("Delete account for good").fetchSemanticsNode().press())
+            later()
+            button("Delete account for good").fetchSemanticsNode().press()
+            compose.waitForIdle()
+            assertEquals(2, asked.count { it == DeleteAction.DeleteForGood })
+        }
+    }
+
+    /** A passkey stands in for the password and the code; the last press is still needed. Without an authenticator app there is no code to type. */
+    @Test fun aPasskeyStandsInForBoth() {
+        val confirm = deleteConfirm.way as DeleteWay.Confirm
+        show({ DeleteScreen(deleteConfirm.copy(way = confirm.copy(password = Secret(""), code = Secret(""), passkeyDone = true))) { asked += it } }) {
+            assertTrue(!isOff("Delete account for good"))
+        }
+        show({ DeleteScreen(deleteConfirm.copy(way = confirm.copy(password = Secret(""), code = Secret(""), hasApp = false))) { asked += it } }) {
+            assertTrue("${speech()}", isOff("Delete account for good") && !says("Six-digit code") && !says("Password"))
+            stops().first { it.speech().firstOrNull()?.contains("passkey") == true }.press()
+            assertEquals(listOf<Any>(DeleteAction.UsePasskey), asked)
+        }
+    }
 }
+
