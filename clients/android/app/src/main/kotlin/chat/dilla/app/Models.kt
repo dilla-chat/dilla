@@ -49,6 +49,7 @@ class StartModel(private val engine: Engine, private val session: Session, priva
     Model<StartState, StartAction>(StartState(Secret(""), "", emptyList(), checking = false, problem = null), scope, io) {
     private var known = emptyList<InstanceRowView>()
     init {
+        session.takeLeftWith()?.let { why -> now.update { it.copy(failed = why) } }
         ask({ engine.instances() to runCatching { session.client().status() }.getOrNull() }) { result ->
             result.onSuccess { (rows, status) ->
                 known = rows
@@ -60,7 +61,7 @@ class StartModel(private val engine: Engine, private val session: Session, priva
 
     override fun send(action: StartAction) {
         when (action) {
-            is StartAction.EditAddress -> now.update { it.copy(address = action.text, problem = null) }
+            is StartAction.EditAddress -> now.update { it.copy(address = action.text, problem = null, failed = null) }
             StartAction.Connect -> if (!now.value.checking && now.value.address.isNotBlank()) begin(withScheme(now.value.address.trim()))
             is StartAction.Open -> {
                 val row = known.firstOrNull { it.id == action.instanceId } ?: return
@@ -72,7 +73,8 @@ class StartModel(private val engine: Engine, private val session: Session, priva
 
     private fun begin(address: String) {
         now.update { it.copy(checking = true, problem = null, checkedHost = address) }
-        ask({ engine.signIn(address).let { it to shownHost(it.address()) } }) { result ->
+        // A client of that instance holds it: it stops first (else E_RUNNING).
+        ask({ session.stopNow(); engine.signIn(address).let { it to shownHost(it.address()) } }) { result ->
             now.update { it.copy(checking = false) }
             result.onSuccess { (flow, at) -> nav.go(Page.SignIn(flow, at)) }.onFailure { now.update { state -> state.copy(problem = StartProblem.CouldNotConnect) } }
         }
@@ -172,9 +174,11 @@ class CodeModel(
 /** The recovery key, as typed: the engine takes out spaces and dashes. Adding with a code from another device comes later. */
 class AddDeviceModel(
     private val flow: SignInFlow, address: String, handle: String, private val backupCode: Secret?, private val session: Session, private val nav: Navigator,
-    scope: CoroutineScope, io: CoroutineDispatcher,
+    scope: CoroutineScope, io: CoroutineDispatcher, private val signInAgain: (address: String) -> SignInFlow,
 ) : Model<AddDeviceState, AddDeviceAction>(AddDeviceState.EnterKey(address, handle, Secret(""), setOf(KeyHelper.Paste), problem = null, adding = false), scope, io) {
     private val key get() = now.value as AddDeviceState.EnterKey
+    /** The flow was ended to ask the client whether the phone was added: a new sign-in is needed to add it after all. */
+    @Volatile private var ended = false
 
     override fun send(action: AddDeviceAction) {
         when (action) {
@@ -192,9 +196,13 @@ class AddDeviceModel(
         ask({
             val instance = flow.instanceId()
             // After a lost answer the phone may be a device of the account already: that is asked first.
-            if (askFirst && session.isAdded(instance)) true else {
+            if (askFirst && session.isAdded(instance)) true
+            else if (ended) throw EngineException("E_SIGNIN_EXPIRED")
+            else {
                 val added = runCatching { if (backupCode == null) flow.addDevice(typed) else flow.addDeviceWithBackupCode(backupCode.text, typed) }
                 val failure = added.exceptionOrNull()
+                // The sign-in holds the instance until it ends: no client starts before that (E_RUNNING).
+                if (failure == null || isDropped(failure.code)) { flow.end(); ended = true }
                 when {
                     failure == null -> { session.use(instance); true }
                     isDropped(failure.code) && session.isAdded(instance) -> true
@@ -203,11 +211,16 @@ class AddDeviceModel(
             }
         }) { result ->
             result.onSuccess {
-                ask({ flow.end() }) {}
                 nav.reset(Page.Home)
             }.onFailure { failure ->
                 when (failure.code) {
-                    "E_SIGNIN_EXPIRED" -> nav.backTo({ it is Page.SignIn })
+                    // A sign-in that cannot go on begins again, with a new flow, from the name and the password.
+                    "E_SIGNIN_EXPIRED" -> {
+                        val address = flow.address()
+                        ask({ runCatching { flow.end() }; signInAgain(address) to shownHost(address) }) { again ->
+                            again.onSuccess { (next, at) -> nav.backTo({ it is Page.SignIn }) { Page.SignIn(next, at) } }.onFailure { nav.backTo({ it is Page.SignIn }) }
+                        }
+                    }
                     "E_UNAUTHENTICATED" -> nav.backTo({ it is Page.Code }) { (it as Page.Code).copy(wrongBackupCode = true) }
                     else -> now.update {
                         key.copy(

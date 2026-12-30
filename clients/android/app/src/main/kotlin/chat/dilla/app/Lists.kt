@@ -73,8 +73,10 @@ abstract class Watching<S, A, T>(first: S, protected val session: Session, prote
     /** What the page shows, from the client; on [io]. */
     protected abstract fun fetch(status: StatusView): T
     protected abstract fun publish(seen: T)
-    protected fun read() = ask({ session.client().status().let { status -> if (status.phase.isGone) null else fetch(status) } }) { result ->
-        result.onSuccess { seen -> if (seen == null) { session.forget(); nav.reset(Page.Start) } else publish(seen) }
+    protected fun read() = ask({ session.client().status().let { status -> status to (if (status.phase.isGone) null else fetch(status)) } }) { result ->
+        result.onSuccess { (status, seen) -> if (seen == null) { session.forget(status.failure); nav.reset(Page.Start) } else publish(seen) }
+        // No client and no account to start: the account went before a page could read it.
+        result.onFailure { if (session.instance == null) nav.reset(Page.Start) }
     }
     protected fun watch() { scope.launch { session.changes.collect { read() } } }
 }

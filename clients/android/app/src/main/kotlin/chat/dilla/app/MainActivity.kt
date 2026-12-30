@@ -158,7 +158,7 @@ private fun PageOf(page: Page, app: DillaApp) {
         is Page.SignIn -> { val m = model { SignInModel(page.flow, page.address, nav, it, io) }; val s by m.state.collectAsState(); SignInScreen(s, m::send) }
         is Page.Code -> { val m = model { CodeModel(page.flow, page.address, page.handle, page.wrongBackupCode, nav, it, io) }; val s by m.state.collectAsState(); CodeScreen(s, m::send) }
         is Page.AddDevice -> {
-            val m = model { AddDeviceModel(page.flow, page.address, page.handle, page.backupCode, session, nav, it, io) }
+            val m = model { AddDeviceModel(page.flow, page.address, page.handle, page.backupCode, session, nav, it, io, engine::signIn) }
             val s by m.state.collectAsState()
             AddDeviceScreen(s, m::send)
         }

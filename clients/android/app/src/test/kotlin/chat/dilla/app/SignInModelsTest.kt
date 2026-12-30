@@ -160,7 +160,7 @@ class SignInModelsTest {
         assertEquals("the code page keeps it no more", "", code.state.value.code.text)
         // A refused backup code leads back to its page, which says so.
         flow.addAnswer = { throw EngineException("E_UNAUTHENTICATED") }
-        val key = AddDeviceModel(flow, address, "ada", page.backupCode, session, nav, backgroundScope, io())
+        val key = AddDeviceModel(flow, address, "ada", page.backupCode, session, nav, backgroundScope, io(), engine::signIn)
         key.send(AddDeviceAction.Edit(Secret("KEY KEY")))
         key.send(AddDeviceAction.Add)
         runCurrent()
@@ -172,7 +172,9 @@ class SignInModelsTest {
     }
 
     @Test fun theRecoveryKeyAddsThePhoneAndTheClientStarts() = runTest {
-        val model = AddDeviceModel(flow, address, "ada", null, session, nav, backgroundScope, io())
+        // The sign-in holds the instance until it ends: the client starts only after that (else E_RUNNING).
+        flow.open = true
+        val model = AddDeviceModel(flow, address, "ada", null, session, nav, backgroundScope, io(), engine::signIn)
         session.start()
         model.send(AddDeviceAction.Edit(Secret("ABCD EFGH")))
         model.send(AddDeviceAction.Add)
@@ -184,7 +186,7 @@ class SignInModelsTest {
     }
 
     @Test fun theKeysRefusalsAreSaid() = runTest {
-        val model = AddDeviceModel(flow, address, "ada", null, session, nav, backgroundScope, io())
+        val model = AddDeviceModel(flow, address, "ada", null, session, nav, backgroundScope, io(), engine::signIn)
         model.send(AddDeviceAction.Edit(Secret("ABCD")))
         for ((code, problem) in listOf(
             EngineException("E_KEY_LENGTH") to KeyProblem.TooShort,
@@ -205,7 +207,7 @@ class SignInModelsTest {
 
     @Test fun afterALostAnswerTheClientSaysWhetherThePhoneWasAdded() = runTest {
         session.start()
-        val model = AddDeviceModel(flow, address, "ada", null, session, nav, backgroundScope, io())
+        val model = AddDeviceModel(flow, address, "ada", null, session, nav, backgroundScope, io(), engine::signIn)
         model.send(AddDeviceAction.Edit(Secret("ABCD")))
         engine.client.status = engine.client.status.copy(phase = Phase.NoAccount)
         flow.addAnswer = { throw EngineException("E_NETWORK") }
@@ -226,7 +228,7 @@ class SignInModelsTest {
 
     @Test fun aLostAnswerThatArrivedLeadsHomeAtOnce() = runTest {
         session.start()
-        val model = AddDeviceModel(flow, address, "ada", null, session, nav, backgroundScope, io())
+        val model = AddDeviceModel(flow, address, "ada", null, session, nav, backgroundScope, io(), engine::signIn)
         model.send(AddDeviceAction.Edit(Secret("ABCD")))
         flow.addAnswer = { throw EngineException("E_TIMEOUT") }
         model.send(AddDeviceAction.Add)
@@ -239,7 +241,7 @@ class SignInModelsTest {
         nav.go(Page.SignIn(flow, address))
         nav.go(Page.AddDevice(flow, address, "ada", null))
         flow.addAnswer = { throw EngineException("E_SIGNIN_EXPIRED") }
-        val model = AddDeviceModel(flow, address, "ada", null, session, nav, backgroundScope, io())
+        val model = AddDeviceModel(flow, address, "ada", null, session, nav, backgroundScope, io(), engine::signIn)
         model.send(AddDeviceAction.Edit(Secret("ABCD")))
         model.send(AddDeviceAction.Add)
         runCurrent()
@@ -252,12 +254,54 @@ class SignInModelsTest {
         model.send(SignInAction.EditPassword(Secret("hunter22")))
         val code = CodeModel(flow, address, "ada", false, nav, backgroundScope, io())
         code.send(CodeAction.Edit(Secret("ABCD-EFGH")))
-        val key = AddDeviceModel(flow, address, "ada", Secret("WXYZ-WXYZ"), session, nav, backgroundScope, io())
+        val key = AddDeviceModel(flow, address, "ada", Secret("WXYZ-WXYZ"), session, nav, backgroundScope, io(), engine::signIn)
         key.send(AddDeviceAction.Edit(Secret("KLMN OPQR")))
         val printed = listOf(
             model.state.value.password, code.state.value, key.state.value, Page.AddDevice(flow, address, "ada", Secret("WXYZ-WXYZ")), Page.Code(flow, address, "ada"),
             Page.SignIn(flow, address), StatusView(Phase.Ready, null, Connection.Online, "u1", "ada"), EngineException("E_UNAUTHENTICATED"),
         ).joinToString()
         for (secret in listOf("hunter22", "ABCD", "WXYZ", "KLMN", "ada", "example")) assertFalse("$secret in $printed", printed.contains(secret))
+    }
+
+    @Test fun aSignInAgainStopsTheClientOfThatInstanceFirst() = runTest {
+        memory.instance = engine.instance
+        session.start()
+        waitFor { runCatching { session.client() }.isSuccess }
+        val start = StartModel(engine, session, nav, backgroundScope, io())
+        runCurrent()
+        start.send(StartAction.EditAddress("chat.example.org"))
+        start.send(StartAction.Connect)
+        runCurrent()
+        assertNull("no E_RUNNING", start.state.value.problem)
+        assertTrue(nav.top is Page.SignIn)
+        assertTrue(engine.client.stopped)
+    }
+
+    @Test fun aDeviceThatCouldNotBeErasedYetShowsStartWithWhy() = runTest {
+        memory.instance = engine.instance
+        session.start()
+        waitFor { runCatching { session.client() }.isSuccess }
+        engine.client.status = engine.client.status.copy(phase = Phase.Revoked, failure = "E_STILL_OPEN")
+        nav.reset(Page.Home)
+        HomeModel(session, nav, backgroundScope, io())
+        runCurrent()
+        assertEquals(listOf(Page.Start), nav.stack.value)
+        val start = StartModel(engine, session, nav, backgroundScope, io())
+        runCurrent()
+        assertEquals("E_STILL_OPEN", start.state.value.failed)
+        start.send(StartAction.EditAddress("chat.example.org"))
+        assertEquals("said once, and gone when the person goes on", null, start.state.value.failed)
+    }
+
+    @Test fun anInstanceTheEngineRefusesToStartLeadsToStart() = runTest {
+        memory.instance = engine.instance
+        engine.startFails = "E_REVOKED"
+        session.start()
+        waitFor { memory.instance == null }
+        nav.reset(Page.Home)
+        HomeModel(session, nav, backgroundScope, io())
+        runCurrent()
+        assertEquals(listOf(Page.Start), nav.stack.value)
+        assertEquals("E_REVOKED", StartModel(engine, session, nav, backgroundScope, io()).also { runCurrent() }.state.value.failed)
     }
 }

@@ -104,6 +104,8 @@ private fun StartPage(state: StartState, send: (StartAction) -> Unit) = Onboardi
     Gap(Sizes.startTitleTop)
     Welcome(withCursor = atRest)
     val under = Modifier.padding(top = Sizes.fieldBelow)
+    // No board yet (v0): the error banner with the engine's code, as a failed page has.
+    if (state.failed != null) BannerBlock(BannerKind.Error, Words.settingsErrorOther(state.failed), under)
     when (val unfinished = state.unfinished) {
         null -> Unit
         Unfinished.NoAccount -> BannerBlock(BannerKind.Warning, Words.a3NoAccountStartOver(), under)

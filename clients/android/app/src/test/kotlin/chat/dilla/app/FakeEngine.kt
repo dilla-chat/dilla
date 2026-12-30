@@ -15,10 +15,19 @@ class FakeEngine : Engine, EngineLibrary {
     override fun canonicalAddress(text: String, allowLoopback: Boolean) = text
     var instancesRead = 0
     override fun instances() = known.also { instancesRead += 1 }
-    override fun signIn(address: String): SignInFlow { calls += "signIn $address"; signInFails?.let { throw EngineException(it) }; return flow }
+    override fun signIn(address: String): SignInFlow {
+        calls += "signIn $address"
+        signInFails?.let { throw EngineException(it) }
+        // As the engine: an instance is held by its running client until it has stopped.
+        if (!client.stopped) throw EngineException("E_RUNNING")
+        flow.open = true
+        return flow
+    }
     override fun start(instanceId: String): PhoneClient {
         calls += "start"
         startFails?.let { throw EngineException(it) }
+        // ... and by an open sign-in until its end().
+        if (flow.open) throw EngineException("E_RUNNING")
         client.stopped = false
         return client
     }
@@ -37,11 +46,13 @@ class FakeFlow : SignInFlow {
     override fun code(code: String) { got += "code $code"; codeAnswer() }
     override fun addDevice(recoveryKey: String): Enrolled { got += "add $recoveryKey"; return addAnswer() }
     override fun addDeviceWithBackupCode(backupCode: String, recoveryKey: String): Enrolled { got += "add $backupCode $recoveryKey"; return addAnswer() }
-    override fun end() { got += "end" }
+    /** Holds the instance, as the engine's sign-in does, until end(). */
+    @Volatile var open = false
+    override fun end() { got += "end"; open = false }
 }
 
 class FakeClient : PhoneClient {
-    @Volatile var stopped = false
+    @Volatile var stopped = true
     @Volatile var status = StatusView(Phase.Ready, null, Connection.Online, "u1", "ada")
     var homeView = HomeView(loaded = false, emptyList(), Badge(0, 0))
     var dmsView = DmsView(loaded = false, emptyList())
