@@ -36,6 +36,23 @@ import XCTest
     XCTAssertFalse(notNow.exists, "the offer to keep the password stays")
   }
 
+  /// The app follows the phone's text size: at the smallest, the start page's words are smaller than at the normal size.
+  func testTheAppFollowsThePhonesTextSize() throws {
+    func connectHeight(_ size: String) -> CGFloat {
+      app.launchArguments = ["-asNew", "-standIn", "-UIPreferredContentSizeCategoryName", size]
+      app.launch()
+      let connect = app.buttons["Connect"]
+      XCTAssertTrue(connect.waitForExistence(timeout: time), "the start page")
+      defer { app.terminate() }
+      // The page's longest words, by their width: a field or a button may keep its height at any text size.
+      return app.staticTexts.allElementsBoundByIndex.map(\.frame.height).max() ?? 0
+    }
+    let normal = connectHeight("UICTContentSizeCategoryL"), smallest = connectHeight("UICTContentSizeCategoryXS")
+    let largest = connectHeight("UICTContentSizeCategoryXXXL")
+    XCTAssertLessThan(smallest, normal, "smaller at the smallest text size")
+    XCTAssertGreaterThan(largest, normal, "larger at a larger text size")
+  }
+
   private func type(_ text: String, into field: XCUIElement) {
     tap(field)
     app.typeText(text) // to what has the keyboard: a field drawn by itself may stand over the one that takes the letters

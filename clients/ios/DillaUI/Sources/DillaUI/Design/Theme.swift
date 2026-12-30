@@ -15,7 +15,7 @@ public struct DillaTheme<Content: View>: View {
   private let pictures: any PictureSource
   private let content: Content
 
-  public init(look: LookSettings? = nil, pictures: any PictureSource, @ViewBuilder content: () -> Content) {
+  public init(look: LookSettings? = nil, pictures: any PictureSource = NoPictures(), @ViewBuilder content: () -> Content) {
     Typefaces.register()
     self.look = look
     self.pictures = pictures
@@ -43,7 +43,8 @@ extension EnvironmentValues {
 }
 
 /// Where no theme is: a plain tile.
-private struct NoPictures: PictureSource {
-  nonisolated init() {}
-  func picture(_ ref: PictureRef) -> AnyView { AnyView(Colors.stageTile) }
+/// Pictures not loaded yet: a plain tile where each would be.
+public struct NoPictures: PictureSource {
+  public nonisolated init() {}
+  public func picture(_ ref: PictureRef) -> AnyView { AnyView(Colors.stageTile) }
 }
