@@ -290,7 +290,10 @@ import ScreenModels
     Task {
       do {
         let page = try await calls.run { try flow.passkeyPage() }
-        guard let url = URL(string: page) else { throw EngineError("E_PASSKEY") }
+        guard let url = Self.passkeyPage(page, of: flow.address()) else {
+          flow.cancelPasskey()
+          throw EngineError("E_NO_PASSKEY_PAGE")
+        }
         (signIn.state.busy, signIn.state.passkey, passkeyPage) = (false, .waiting, url)
         let owed = try await passkeyWait.run { try flow.passkeyResult() }
         (passkeyPage, signIn.state.passkey) = (nil, .offered)
@@ -304,6 +307,23 @@ import ScreenModels
         signIn.state.problem = Self.passkeyProblem(error, closed: passkeySheetClosed)
       }
     }
+  }
+
+  /// The instance's own passkey page, or nil: https on the instance's host and port, a path under /desktop-auth/ with nothing that
+  /// leads out of it, no query, fragment or credentials. Plain http only on this computer, and only in a debug build.
+  static func passkeyPage(_ page: String, of instance: String) -> URL? {
+    guard let url = URLComponents(string: page), let home = URLComponents(string: instance), let host = url.host?.lowercased(),
+      host == home.host?.lowercased(), url.port == home.port, url.user == nil, url.password == nil, url.query == nil,
+      url.fragment == nil, url.path.hasPrefix("/desktop-auth/"), !url.path.split(separator: "/").contains(where: { $0 == ".." || $0 == "." }),
+      !url.percentEncodedPath.contains("%")
+    else { return nil }
+    #if DEBUG
+      let loopback = ["localhost", "127.0.0.1", "[::1]", "::1"].contains(host)
+      guard url.scheme == "https" || (url.scheme == "http" && loopback && home.scheme == "http") else { return nil }
+    #else
+      guard url.scheme == "https" else { return nil }
+    #endif
+    return url.url
   }
 
   static func passkeyProblem(_ error: Error, closed: Bool) -> SignInProblem? {
