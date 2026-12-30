@@ -89,6 +89,23 @@ class MessageTest : OnStage() {
     private fun link(at: Int) = checkNotNull(Link.of("good.example/$at"))
     private fun links(count: Int) = MessageBody.Text((1..count).flatMap { listOf(Span.Link(link(it)), Span.Plain(" ")) })
     private val everything = packing.copy(actions = MessageActionKind.entries)
+    /**
+     * A message this app cannot show stands where every message does: its head and its words at the left of the column, as the next message of
+     * the group (on the iPhone it once stood in the middle, as wide as its words).
+     */
+    @Test fun aMessageThatCannotBeShownStandsAtTheLeft() {
+        val unknown = packing.copy(id = "unknown", body = MessageBody.Text(emptyList()))
+        val known = packing.copy(id = "known", time = "20:12", body = MessageBody.Text(listOf(Span.Plain("hello"))))
+        val next = packing.copy(id = "next", startsGroup = false, time = "20:13", body = MessageBody.Text(listOf(Span.Plain("again"))))
+        show { Column { MessageView(unknown, {}); MessageView(known, {}); MessageView(next, {}) } }
+        fun drawn(words: String) = compose.onAllNodes(hasText(words), useUnmergedTree = true).fetchSemanticsNodes().filter { it.boundsInRoot.height > 0 }.map { it.boundsInRoot.left }
+        val words = drawn("hello").single()
+        assertEquals("its words where a message's words stand", words, drawn("something this app cannot show").single(), 1f)
+        assertEquals("and where the next one of the group has them", words, drawn("again").single(), 1f)
+        val (its, theirs) = drawn(Cast.mira.name)
+        assertEquals("its name where a message's name stands", theirs, its, 1f)
+    }
+
     /** The stops in the order in which a reader comes to them. */
     private fun read(): List<String> = checkNotNull(Shown(Page("message", 1f, "message"), nodes(), stops(), opening = false, atStart = true).readAloud()).map { it.second }
 
