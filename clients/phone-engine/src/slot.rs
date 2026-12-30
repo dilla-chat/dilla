@@ -284,16 +284,21 @@ impl Slot {
             }
         }
         let mut owed = Vec::new();
-        for cfg in list.list().iter().filter(|c| owes(c)) {
+        let in_memory = Self::owed_in_memory(entries);
+        for cfg in list
+            .list()
+            .iter()
+            .filter(|c| in_memory.contains(&c.id) || owes(c))
+        {
             // Held here: settled, which does the erase once its store has closed (not while its client runs). Else under a
             // hold of its own.
             let done = if entries.contains_key(&cfg.id) {
-                self.settle(entries, cfg.id, None, false).is_ok()
+                self.settle(entries, cfg.id, None, false, &|| false).is_ok()
             } else {
                 list.hold(cfg.id)
                     .is_ok_and(|_hold| finish(&self.root, cfg, &self.keys).is_ok())
             };
-            if !done && owes(cfg) {
+            if !done {
                 owed.push(cfg.id);
             }
         }
@@ -308,28 +313,36 @@ impl Slot {
     /// 4. when owed, the erase under the hold (no marker needed), then the marker removed if there is one;
     /// 5. only then the entry and its hold go. An erase that fails keeps the entry held, with the code.
     ///
-    /// Nothing for an instance without an entry (or, with `token`, without this owner's); `E_RUNNING` for one in use.
+    /// `later` is asked again once the store has closed, so a removal heard during the close is not missed.
+    ///
+    /// Answers whether this call erased the instance (`false`: nothing was owed, or there was no entry); `E_RUNNING` for
+    /// one in use.
     pub(crate) fn settle(
         &self,
         entries: &mut Entries<'_>,
         id: InstanceId,
         token: Option<u64>,
         revoked: bool,
-    ) -> Result<(), EngineError> {
+        later: &dyn Fn() -> bool,
+    ) -> Result<bool, EngineError> {
         let Some(entry) = entries
             .get_mut(&id)
             .filter(|e| token.is_none_or(|t| t == e.token))
         else {
-            return Ok(());
+            return Ok(false);
         };
         let Held::Stopping(probe) = &entry.held else {
             return Err(refused("E_RUNNING"));
         };
         let probe = probe.clone();
-        if revoked {
-            let _ = mark(&entry.cfg);
-        }
         entry.owed |= revoked || owes(&entry.cfg);
+        // Written down while it is owed and not yet written (a write that failed before is tried again).
+        let remember = |entry: &Entry| {
+            if entry.owed && !owes(&entry.cfg) {
+                let _ = mark(&entry.cfg);
+            }
+        };
+        remember(entry);
         let begun = Instant::now();
         while !self.closed(probe.as_ref()) {
             if begun.elapsed() > STOP_LIMIT {
@@ -337,15 +350,35 @@ impl Slot {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        if entry.owed {
-            if self.crash.load(Ordering::Acquire) {
-                return Err(refused("E_TEST_CRASH"));
-            }
-            erase_held(&self.root, &entry.cfg, &self.keys)?;
-            unmark(&entry.cfg)?;
+        entry.owed |= later();
+        remember(entry);
+        if !entry.owed {
+            entries.remove(&id);
+            return Ok(false);
         }
+        if self.crash.load(Ordering::Acquire) {
+            return Err(refused("E_TEST_CRASH"));
+        }
+        erase_held(&self.root, &entry.cfg, &self.keys)?;
+        unmark(&entry.cfg)?;
         entries.remove(&id);
-        Ok(())
+        Ok(true)
+    }
+
+    /// Whether `cfg`'s instance is erased: no erase owed, and no longer listed for its server.
+    pub(crate) fn erased(&self, cfg: &InstanceConfig) -> bool {
+        !owes(cfg)
+            && Instances::load(&self.root)
+                .is_ok_and(|l| l.get(cfg.id).is_none_or(|c| c.server != cfg.server))
+    }
+
+    /// The entries that owe an erase in memory (their marker may not have been written).
+    fn owed_in_memory(entries: &Entries<'_>) -> Vec<InstanceId> {
+        entries
+            .iter()
+            .filter(|(_, e)| e.owed)
+            .map(|(id, _)| *id)
+            .collect()
     }
 
     /// A new owner of `cfg`'s instance (a sign-in or a start): what a stopped one left is settled first; then the hold is
@@ -357,7 +390,7 @@ impl Slot {
         cfg: &InstanceConfig,
         held: Held,
     ) -> Result<u64, EngineError> {
-        self.settle(entries, cfg.id, None, false)
+        self.settle(entries, cfg.id, None, false, &|| false)
             .map_err(|_| refused("E_RUNNING"))?;
         let list = Instances::load(&self.root).map_err(|_| refused("E_STORE"))?;
         let hold = list.hold(cfg.id).map_err(instance_error)?;
@@ -417,7 +450,7 @@ impl Slot {
     /// still listed, `Instances::remove_erasing`.
     pub(crate) fn remove(&self, cfg: &InstanceConfig) -> Result<(), EngineError> {
         let mut entries = self.entries();
-        self.settle(&mut entries, cfg.id, None, false)
+        self.settle(&mut entries, cfg.id, None, false, &|| false)
             .map_err(|e| match e {
                 EngineError::Refused { code, .. } if code == "E_STILL_OPEN" => refused("E_RUNNING"),
                 other => other,

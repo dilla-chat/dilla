@@ -316,3 +316,7 @@ what counts there.)
   marker. A marker that cannot be read is owed and blocks: the instance stays unlisted, never started or signed into, and
   nothing is erased until it reads. The enrolment's nonce names its folder, goes first in an erase, and is new at every
   enrolment (each sign-in flow's end).
+- 30 December, two more on the erase: the removal is read again once the store has closed, so one heard during the close is
+  not missed, and `status()` reports the erase done only when it happened (or a listing did it), never on an entry that went
+  without one. An erase owed in memory whose marker could not be written keeps the instance unlisted; every settle tries the
+  marker again, and `instances()` and `Engine.open` retry the erase.

@@ -315,6 +315,14 @@ async fn an_erase_runs_when_its_marker_cannot_be_written() {
     revoked("phone-engine-nomark", How::MarkerUnwritable).await;
 }
 
+/// The marker cannot be written and the store is still open: the erase owed is kept in memory, so the instance stays
+/// unlisted, and a later listing does the erase once the store has closed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dilla-testhost and the WASI core: see the top of this file"]
+async fn an_erase_owed_without_a_marker_keeps_the_instance_unlisted_and_is_retried() {
+    revoked("phone-engine-nomarkopen", How::MarkerUnwritableStillOpen).await;
+}
+
 /// A stop that meets a store still open, then the app ends: the erase was written down before the wait, and the next open
 /// does it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -355,6 +363,8 @@ fn marker_of(dir: &std::path::Path) -> std::path::PathBuf {
 enum How {
     /// The marker's write fails (its temporary file's place is taken by a folder).
     MarkerUnwritable,
+    /// The same, and the store reads as open.
+    MarkerUnwritableStillOpen,
     /// The store reads as open; the phone stops before any status read saw the removal, then the app ends.
     StillOpenThenCrash,
     /// The app ends before the erase, and the marker cannot be read at the next open.
@@ -372,7 +382,10 @@ enum How {
 
 /// A phone of Ada's, removed by her desktop, `how`.
 async fn revoked(tag: &str, how: How) {
-    let draining = matches!(how, How::Draining | How::StillOpenThenCrash);
+    let draining = matches!(
+        how,
+        How::Draining | How::StillOpenThenCrash | How::MarkerUnwritableStillOpen
+    );
     let crash = matches!(how, How::Crash | How::MarkerUnreadable | How::Reenrol);
     let host = start_host(tag, "127.0.0.1:0", None);
     let mut ada = sign_up(&host, &host.invites[0], "ada", "Ada", tag).await;
@@ -417,7 +430,7 @@ async fn revoked(tag: &str, how: How) {
     );
     engine.crash_before_erase(crash);
     let folder = instance_dir(&root).expect("the instance's folder");
-    if how == How::MarkerUnwritable {
+    if matches!(how, How::MarkerUnwritable | How::MarkerUnwritableStillOpen) {
         std::fs::create_dir(marker_of(&folder).with_extension("tmp")).unwrap();
     }
     let again_code = (how == How::Reenrol).then(|| ada.next_code(&host));
@@ -487,7 +500,7 @@ async fn revoked(tag: &str, how: How) {
                 .filter(|f| f.to_string_lossy().contains("store.db"))
                 .collect()
         };
-        if draining {
+        if how == How::Draining {
             // Nothing is erased under an open store, and nothing opens the instance meanwhile.
             assert_eq!(phone.status().failure.as_deref(), Some("E_STILL_OPEN"));
             assert!(!stores().is_empty(), "erased under an open store");
@@ -529,6 +542,30 @@ async fn revoked(tag: &str, how: How) {
                 .store(false, std::sync::atomic::Ordering::Release);
             // The next listing finishes the erase.
             assert!(engine.instances().unwrap().is_empty());
+        }
+        if how == How::MarkerUnwritableStillOpen {
+            assert_eq!(phone.status().failure.as_deref(), Some("E_STILL_OPEN"));
+            assert!(
+                !marker_of(&folder).exists(),
+                "the marker could not be written"
+            );
+            // Owed in memory: not listed, never started.
+            assert!(
+                engine.instances().unwrap().is_empty(),
+                "listed while an erase is owed"
+            );
+            assert!(engine.start(instance.clone()).is_err());
+            assert!(!stores().is_empty());
+            // The store closes: the next listing erases it.
+            phone.hold_store_open(false);
+            assert!(engine.instances().unwrap().is_empty());
+            assert_eq!(
+                stores(),
+                Vec::<std::path::PathBuf>::new(),
+                "erased by the listing"
+            );
+            assert!(phone_keys.0.lock().unwrap().is_empty());
+            return;
         }
         if matches!(how, How::MarkerUnreadable | How::Reenrol) {
             let old_nonce = std::fs::read_to_string(marker_of(&folder))

@@ -172,7 +172,8 @@ impl Engine {
             })),
             Err(e) => {
                 Slot::to(&mut entries, cfg.id, token, Held::Stopping(None));
-                self.slot.settle(&mut entries, cfg.id, Some(token), false)?;
+                self.slot
+                    .settle(&mut entries, cfg.id, Some(token), false, &|| false)?;
                 Err(e)
             }
         }
@@ -414,7 +415,9 @@ impl SignInFlow {
             // A sign-in's store is closed as its flow drops: this settle cannot wait for it, and owes no erase.
             let _ = self
                 .slot
-                .settle(&mut entries, self.cfg.id, Some(self.token), false);
+                .settle(&mut entries, self.cfg.id, Some(self.token), false, &|| {
+                    false
+                });
         }
     }
 }
