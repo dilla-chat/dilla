@@ -67,6 +67,8 @@ import chat.dilla.components.WordButton
 import chat.dilla.components.dashed
 import chat.dilla.components.itemOfList
 import chat.dilla.components.listOfItems
+import chat.dilla.components.FIRST_ROWS
+import chat.dilla.components.isNearTheFirst
 import chat.dilla.components.rememberStill
 import chat.dilla.components.rows
 import chat.dilla.components.shadowed
@@ -190,7 +192,9 @@ internal fun MessageList(place: Place, content: Content.Rows, given: Once<Conver
         if (content.older != Older.None) item(key = RowKind.Older, contentType = Older::class) { if (content.older == Older.Failed) AskAgain { send(ConversationAction.LoadOlder) } else OlderLine() }
     }
     val edge = with(LocalDensity.current) { Sizes.touchTarget.roundToPx() }
-    val isDown by remember(list, rows) { derivedStateOf { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset <= edge } }
+    // Down is less than a touch target from the newest row's end. A message of a group is lower than that (round 5): the row before it counts too.
+    val newest = remember(list) { IntArray(FIRST_ROWS) }
+    val isDown by remember(list, rows) { derivedStateOf { list.isNearTheFirst(edge, newest) } }
     SideEffect { hold.of(list, isDown, still.isTouched) }
     LaunchedEffect(isDown) { tell(ConversationAction.AtNewest(isDown)) }
     ToNewest(list, rows, isDown, Modifier.align(Alignment.BottomCenter))

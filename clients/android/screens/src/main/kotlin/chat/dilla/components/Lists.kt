@@ -83,7 +83,7 @@ internal class Still<T>(val once: Once<T>, val list: LazyListState, val touch: M
 /**
  * For a list whose rows change places by themselves, the latest first. While a finger is on it, each row keeps its place: a press opens the row that it began on. It keeps no more than that: each is
  * drawn as it is now, and of one that is no longer there nothing is seen or read, see [Still.isGone].
- * Whoever is at the top, or no further from it than the [edge] within the first row, sees what comes there. Whoever has gone down stays where they are.
+ * Whoever is at the top, or no further from it than the [edge], sees what comes there, whole: almost at the top is at the top. Whoever has gone down stays where they are.
  */
 @Composable
 internal fun <T> rememberStill(now: Once<T>, list: LazyListState = rememberLazyListState(), edge: Dp = Dp.Infinity): Still<T> {
@@ -91,6 +91,7 @@ internal fun <T> rememberStill(now: Once<T>, list: LazyListState = rememberLazyL
     var isTouched by remember { mutableStateOf(false) }
     val drawn = remember { Drawn(now) }
     val near = with(LocalDensity.current) { if (edge == Dp.Infinity) Int.MAX_VALUE else edge.roundToPx() }
+    val first = remember(list) { IntArray(FIRST_ROWS) }
     if (!isTouched) {
         val before = drawn.rows
         drawn.rows = now
@@ -99,8 +100,8 @@ internal fun <T> rememberStill(now: Once<T>, list: LazyListState = rememberLazyL
         // By itself the list would keep the highest row in sight in its place: what came above it would be out of sight, and if that row went up the reader would go with it.
         if (before !== now) SideEffect {
             Snapshot.withoutReadObservation {
-                if (list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > near) list.holdWithout(before.rows, now.rows, id)
-                else if (before.rows.firstOrNull()?.let(id) != now.rows.firstOrNull()?.let(id)) list.requestScrollToItem(0, list.firstVisibleItemScrollOffset)
+                if (!list.isNearTheFirst(near, first)) list.holdWithout(before.rows, now.rows, id)
+                else if (before.rows.firstOrNull()?.let(id) != now.rows.firstOrNull()?.let(id)) list.requestScrollToItem(0, 0)
             }
         }
     }
@@ -120,6 +121,21 @@ internal fun <T> rememberStill(now: Once<T>, list: LazyListState = rememberLazyL
     }
     return Still(drawn.rows, list, touch, isTouched, drawn.gone)
 }
+/**
+ * Whether the list stands no further than [near] from the start of its first row, also where the first rows are lower than [near] and out
+ * of sight: [heights] keeps the height of each of the first rows from when it was last seen.
+ */
+internal fun LazyListState.isNearTheFirst(near: Int, heights: IntArray): Boolean {
+    for (item in layoutInfo.visibleItemsInfo) if (item.index < heights.size) heights[item.index] = item.size
+    val index = firstVisibleItemIndex
+    if (index == 0) return firstVisibleItemScrollOffset <= near
+    if (near == Int.MAX_VALUE || index >= heights.size) return false
+    return (0 until index).sumOf { heights[it] } + firstVisibleItemScrollOffset <= near
+}
+
+/** How many of the first rows [isNearTheFirst] keeps the heights of. */
+internal const val FIRST_ROWS = 8
+
 private class Drawn<T>(var rows: Once<T>) {
     var given: Once<T> = rows
     var gone: Set<Any> = emptySet()

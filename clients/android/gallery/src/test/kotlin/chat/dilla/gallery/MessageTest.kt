@@ -19,6 +19,7 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -89,6 +90,26 @@ class MessageTest : OnStage() {
     private fun link(at: Int) = checkNotNull(Link.of("good.example/$at"))
     private fun links(count: Int) = MessageBody.Text((1..count).flatMap { listOf(Span.Link(link(it)), Span.Plain(" ")) })
     private val everything = packing.copy(actions = MessageActionKind.entries)
+    /**
+     * Round 5 (R5-1-group-measured, R5-A-own-messages): the avatar stands in a rail of its own, and the name and the body hang 58 from the
+     * edge at the normal text size, nothing ever under the avatar; your own messages have the sign "›" in the rail and the name "You", and
+     * no avatar; a reply quote stands under the name.
+     */
+    @Test fun aMessageHangsFromItsRail() {
+        val own = packing.copy(id = "own", author = Cast.ada.person(), own = true, time = "20:12", body = MessageBody.Text(listOf(Span.Plain("mine"))))
+        val answer = packing.copy(id = "answer", time = "20:13", body = MessageBody.Text(listOf(Span.Plain("theirs"))), replyTo = ReplyLine.To("Ada", excerptOf("mine")))
+        show { Column { MessageView(packing, {}); MessageView(own, {}); MessageView(answer, {}) } }
+        fun drawn(words: String) = compose.onAllNodes(hasText(words), useUnmergedTree = true).fetchSemanticsNodes().filter { it.boundsInRoot.height > 0 }.map { it.boundsInRoot }
+        val density = compose.onRoot().fetchSemanticsNode().layoutInfo.density.density
+        assertEquals("the body hangs 58 from the edge", 58f * density, drawn("theirs").single().left, density)
+        assertEquals("and the name with it", 58f * density, drawn(Cast.mira.name).first().left, density)
+        assertTrue("the avatar is in the rail", drawn("MI").first().right <= 58f * density)
+        assertEquals("your own: the sign in the rail", 1, drawn("›").size)
+        assertEquals("and “You” in place of your name", 1, drawn("You").size)
+        assertTrue("and no avatar of yours", drawn("AD").isEmpty())
+        assertTrue("the quote stands under the name", drawn("mine").last().top > drawn(Cast.mira.name).last().top)
+    }
+
     /**
      * A message this app cannot show stands where every message does: its head and its words at the left of the column, as the next message of
      * the group (on the iPhone it once stood in the middle, as wide as its words).
