@@ -66,6 +66,7 @@ import chat.dilla.design.Words
 import chat.dilla.design.isolated
 import chat.dilla.home.VoicePerson
 import chat.dilla.model.BannerKind
+import chat.dilla.model.Mic
 import chat.dilla.model.TrustStop
 
 /** A voice channel before joining: who is here, and the way in. Opening it sends nothing. */
@@ -85,13 +86,15 @@ fun VoicePreviewScreen(state: VoicePreviewState, send: (PreviewAction) -> Unit) 
         else -> Unit
     }
     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(Sizes.marginRow), Arrangement.spacedBy(Sizes.rowPreviewGap), Alignment.CenterHorizontally) {
-        Faces(state.people)
+        if (state.people != null) Faces(state.people)
         Column(Modifier.semantics(mergeDescendants = true) { heading() }, horizontalAlignment = Alignment.CenterHorizontally) {
             DillaText(state.room, Type.large, color = Colors.text, align = TextAlign.Center, shorten = Shortening.Name)
-            DillaText(if (door is Door.Full) Words.voiceFull() else whoIsHere(state.people), Type.`interface`, color = Dilla.colors.textQuiet, align = TextAlign.Center)
+            // Until the voice list has come nothing is said of who is here: not even that nobody is.
+            val who = if (door is Door.Full) Words.voiceFull() else state.people?.let { whoIsHere(it) }
+            if (who != null) DillaText(who, Type.`interface`, color = Dilla.colors.textQuiet, align = TextAlign.Center)
         }
-        if ((door is Door.Open || door == Door.Joining) && state.people.isNotEmpty()) Column(Modifier.fillMaxWidth().border(1.dp, Dilla.colors.cardEdge, RoundedCornerShape(Sizes.radiusCard))) {
-            for (person in state.people) PreviewRow(person)
+        if ((door is Door.Open || door == Door.Joining) && state.people.orEmpty().isNotEmpty()) Column(Modifier.fillMaxWidth().border(1.dp, Dilla.colors.cardEdge, RoundedCornerShape(Sizes.radiusCard))) {
+            for (person in state.people.orEmpty()) PreviewRow(person)
         }
     }
     Column(Modifier.padding(horizontal = Sizes.marginRow).padding(bottom = Sizes.marginRow), Arrangement.spacedBy(Sizes.chipGap), Alignment.CenterHorizontally) {
@@ -182,40 +185,42 @@ private fun RoomHeader(room: String, about: String, onBack: () -> Unit, end: Str
 
 /** Inside a voice channel. With the largest letters the people are a list. Leave is always there. */
 @Composable
-fun RoomScreen(state: RoomState, send: (RoomAction) -> Unit) = SheetOver(state.sheet?.let { sheet -> { RoomSheetView(sheet, send) } }) {
+fun RoomScreen(state: RoomState, send: (RoomAction) -> Unit) = SheetOver(state.sheet?.let { sheet -> { RoomSheetView(sheet, state.people, send) } }) {
     Column(Modifier.fillMaxSize().background(Colors.ground).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
-        val connected = if (state.ping != null) Words.roomVoiceConnectedMs(state.ping) else Words.voiceRoomNotConnected()
+        val connected = if (!state.connected) Words.voiceRoomNotConnected() else if (state.ping != null) Words.roomVoiceConnectedMs(state.ping) else Words.voiceDockConnected()
         val here = Words.roomNHere(state.people.size)
         // With the largest letters the count goes into the second line: there is no room beside it.
-        if (Dilla.look.stacks) RoomHeader(state.room, "$connected · $here", { send(RoomAction.Back) }, live = state.ping != null)
-        else RoomHeader(state.room, connected, { send(RoomAction.Back) }, here, live = state.ping != null)
-        val size = roomAvatar(state.people.size)
+        if (Dilla.look.stacks) RoomHeader(state.room, "$connected · $here", { send(RoomAction.Back) }, live = state.connected)
+        else RoomHeader(state.room, connected, { send(RoomAction.Back) }, here, live = state.connected)
+        // One's own microphone and headset as the dock has them: the two never differ.
+        val people = state.people.map { if (it.isYou) it.copy(microphoneOff = state.dock.mic != Mic.On, soundOff = state.dock.deafened) else it }
+        val size = roomAvatar(people.size)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), Arrangement.Center, Alignment.CenterHorizontally) {
             // In rows of as many as the board has; with the largest letters each person is a row of their own, so the grid is a list.
-            val inARow = if (Dilla.look.stacks) 1 else when (state.people.size) { in 0..2 -> state.people.size.coerceAtLeast(1); in 3..SMALL_ROOM -> THREE; else -> FOUR }
+            val inARow = if (Dilla.look.stacks) 1 else when (people.size) { in 0..2 -> people.size.coerceAtLeast(1); in 3..SMALL_ROOM -> THREE; else -> FOUR }
             Column(Modifier.fillMaxWidth().padding(Sizes.marginRow), Arrangement.spacedBy(Sizes.rowPreviewGap)) {
-                for (row in state.people.chunked(inARow)) Row(Modifier.fillMaxWidth(), Arrangement.Center) {
+                for (row in people.chunked(inARow)) Row(Modifier.fillMaxWidth(), Arrangement.Center) {
                     for (person in row) RoomPerson(person, size, { send(RoomAction.OpenPerson(person.person.id)) }, if (Dilla.look.stacks) Modifier else Modifier.weight(1f, fill = false).widthIn(min = size + Sizes.marginRow))
                 }
             }
-            if (state.people.size <= 1) DillaText(Words.roomNobodyElseIsHereYet(), Type.`interface`, Modifier.padding(top = Sizes.marginRow), Dilla.colors.textQuiet, TextAlign.Center)
+            if (people.size <= 1) DillaText(Words.roomNobodyElseIsHereYet(), Type.`interface`, Modifier.padding(top = Sizes.marginRow), Dilla.colors.textQuiet, TextAlign.Center)
         }
         Dock(state.dock, { send(RoomAction.Dock(it)) })
     }
 }
 
 @Composable
-private fun RoomSheetView(sheet: RoomSheet, send: (RoomAction) -> Unit) {
+private fun RoomSheetView(sheet: RoomSheet, people: List<VoicePerson>, send: (RoomAction) -> Unit) {
     val close = { send(RoomAction.CloseSheet) }
     when (sheet) {
         is RoomSheet.Outputs -> OutputSheet(sheet.outputs, { send(RoomAction.PickOutput(it)) }, close)
-        is RoomSheet.PersonMenu -> PersonMenu(sheet, send, close)
+        is RoomSheet.PersonMenu -> PersonMenu(sheet, inCall = sheet.person.isYou || people.any { it.person.id == sheet.person.person.id }, send, close)
     }
 }
 
-/** Somebody in this call. One's own has only the profile. */
+/** Somebody in this call. One's own has only the profile; somebody who is not in it any more has no volume and no mute. */
 @Composable
-private fun PersonMenu(sheet: RoomSheet.PersonMenu, send: (RoomAction) -> Unit, onClose: () -> Unit) {
+private fun PersonMenu(sheet: RoomSheet.PersonMenu, inCall: Boolean, send: (RoomAction) -> Unit, onClose: () -> Unit) {
     val person = sheet.person
     val id = person.person.id
     BottomSheet(SheetSize.Small, person.person.name, onClose, look = SheetTitle.Unseen) {
@@ -227,7 +232,7 @@ private fun PersonMenu(sheet: RoomSheet.PersonMenu, send: (RoomAction) -> Unit, 
                 DillaText(listOfNotNull("@${isolated(person.person.handle)}", how).joinToString(" · "), Type.extraSmall, color = Dilla.colors.textQuiet)
             }
         }
-        if (!person.isYou) {
+        if (!person.isYou && inCall) {
             SliderRow(Words.callStageMenuVolume(), sheet.volume, { send(RoomAction.Volume(id, it)) })
             SwitchRow(Words.callStageMenuMuteForMe(), sheet.mutedForMe, { send(RoomAction.MuteForMe(id, it)) })
         }

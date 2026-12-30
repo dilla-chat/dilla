@@ -8,8 +8,8 @@ import chat.dilla.model.RemoteId
 import chat.dilla.model.TrustStop
 import chat.dilla.model.printed
 
-/** A voice channel before joining it: who is there, and whether one can go in. Opening it sends nothing. */
-data class VoicePreviewState(val id: RemoteId, val room: String, val server: String, val people: List<VoicePerson>, val door: Door) {
+/** A voice channel before joining it: who is there ([people]: null until the voice list has come), and whether one can go in. Opening it sends nothing. */
+data class VoicePreviewState(val id: RemoteId, val room: String, val server: String, val people: List<VoicePerson>?, val door: Door) {
     override fun toString() = printed(room, server, people, door, id = id)
 }
 
@@ -37,7 +37,8 @@ sealed interface PreviewAction {
 }
 
 /**
- * Inside a voice channel. [people] as the room draws them, the person among them. [ping]: in milliseconds, while connected. [sheet]: what lies over it.
+ * Inside a voice channel. [people] as the room draws them, the person among them; the person's own microphone and headset are drawn as the dock has them.
+ * [connected]: the call is in. [ping]: in milliseconds, null until one is measured. [sheet]: what lies over it.
  * The first version has no chat, sounds, share or camera of its own (`RoomV1`).
  */
 data class RoomState(
@@ -46,10 +47,11 @@ data class RoomState(
     val server: String,
     val people: List<VoicePerson>,
     val ping: Int?,
+    val connected: Boolean,
     val dock: DockState,
     val sheet: RoomSheet? = null,
 ) {
-    override fun toString() = printed(room, server, people, ping, dock, sheet, id = id)
+    override fun toString() = printed(room, server, people, ping, connected, dock, sheet, id = id)
 }
 
 sealed interface RoomSheet {
@@ -57,7 +59,7 @@ sealed interface RoomSheet {
     data class Outputs(val outputs: List<Output>) : RoomSheet
     /**
      * Somebody else in the call: how loud they are for this person alone ([volume] in percent, 0 to 200) and whether they are muted for this person alone.
-     * Both only for somebody in this call: a person in no call is not offered them.
+     * Both only for somebody in this call: a person in no call, also one who left it while the menu is open, is offered Profile, Message and Block only.
      */
     data class PersonMenu(val person: VoicePerson, val volume: Int, val mutedForMe: Boolean) : RoomSheet
 }

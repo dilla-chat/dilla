@@ -36,7 +36,7 @@ private val fourteen = listOf(
     VoicePerson(Cast.nils.person(), idle = true), ada,
 )
 private val dock = DockState(Mic.On, deafened = false, OutputKind.Speaker)
-private fun room(vararg people: VoicePerson) = RoomState(lounge, Cast.Rooms.lounge, Cast.midgard.name, people.toList(), ping = PING, dock = dock)
+private fun room(vararg people: VoicePerson) = RoomState(lounge, Cast.Rooms.lounge, Cast.midgard.name, people.toList(), ping = PING, connected = true, dock = dock)
 private const val PING = 24
 /** The five of the board Room5. */
 internal val roomOfFive = room(mira, VoicePerson(Cast.sam.person(), idle = true), bjorn, lin, ada)

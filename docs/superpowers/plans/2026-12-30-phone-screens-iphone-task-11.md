@@ -9,8 +9,8 @@ Read the files for tasks 6 to 10 first: all of their rules hold here. This file 
 `VoicePreview`, `J-1.1`, `J-1.2`, `J-2.1`, `J-2.2`; `VoiceRoom:people=1` to `14`, `Room1`, `Room2`, `Room5`, `Room14`, `RoomV1`, `VoiceRoom:tools=none`, `VoiceRoom:sheet=none`; the sound output (`VoiceRoom:sheet=output`, `RoomOutput`), a person's menu (`VoiceRoom:sheet=person`, `RoomPerson`); the largest text (`410-2.2`).
 
 ### Types (`chat.dilla.voice`)
-- `VoicePreviewState(id, room, server, people, door)`. `Door`: `open(leaves?, failed)`, `joining`, `full(here, max)`, `heldBack(TrustStop)`, `networkBlocks(instance)`, `gone`. `PreviewAction`: `back`, `join`, `compare`, `tryAgain`, `contactHost`.
-- `RoomState(id, room, server, people, ping?, dock, sheet?)`. `RoomSheet`: `outputs([Output])`, `personMenu(person, volume, mutedForMe)`. `RoomAction`: `back`, `dock(DockAction)`, `pickOutput(id)`, `openPerson(id)`, `volume(id, percent)`, `muteForMe(id, on)`, `profile(id)`, `message(id)`, `block(id)`, `closeSheet`.
+- `VoicePreviewState(id, room, server, people?, door)`. **`people` is null until the voice list has come**, and then nothing is said of who is here: not "Nobody is here yet", which is only for a list that came empty. `Door`: `open(leaves?, failed)`, `joining`, `full(here, max)`, `heldBack(TrustStop)`, `networkBlocks(instance)`, `gone`. `PreviewAction`: `back`, `join`, `compare`, `tryAgain`, `contactHost`.
+- `RoomState(id, room, server, people, ping?, connected, dock, sheet?)`. **`connected` from the call's phase**: "Voice connected · 24 ms" with a ping, "Voice connected" while the ping is not known yet, "Not connected" only when it is not connected. **One's own face takes its microphone and headset from `dock`**, so the face and the dock never differ. `RoomSheet`: `outputs([Output])`, `personMenu(person, volume, mutedForMe)`. `RoomAction`: `back`, `dock(DockAction)`, `pickOutput(id)`, `openPerson(id)`, `volume(id, percent)`, `muteForMe(id, on)`, `profile(id)`, `message(id)`, `block(id)`, `closeSheet`.
 - `VoicePerson` (task 6) gets `idle`: a moon on the face and "idle" as the word.
 
 ### What it looks like
@@ -22,7 +22,7 @@ Read the files for tasks 6 to 10 first: all of their rules hold here. This file 
   - Failed: "Could not join voice. Try again." under Join, in red.
 - **The room:** the header "Lounge" with the signal and "Voice connected · 24 ms" in green (without a connection "Not connected"), and "5 here" at the right. The people in a grid whose faces get smaller as more come (task 6's `roomAvatar`), each with its word. Alone: "Nobody else is here yet." The dock: Mute, Deafen, the sound output, Leave.
 - **From a text factor of 1.5 the people are a list**, one row each (`410-2.2`). **Leave is always there:** the dock stays at the end at every size, on a small phone and on its side; only a sheet covers it, and it is there again when the sheet goes.
-- **A person's menu**, for somebody else in this call: face, name, "@bjorn · muted"; "User volume" from 0 to 200 %; "Mute for me"; Profile, Message, Block. **User volume and Mute for me are only offered for a person in a call**, never for somebody in none. One's own menu has only Profile.
+- **A person's menu**, for somebody else in this call: face, name, "@bjorn · muted"; "User volume" from 0 to 200 %; "Mute for me"; Profile, Message, Block. **User volume and Mute for me are only offered for a person in a call**, never for somebody in none: a person who leaves the call while their menu is open keeps Profile, Message and Block only. One's own menu has only Profile.
 - The sound output: task 6's sheet.
 
 ### What a reader has
@@ -30,8 +30,9 @@ Read the files for tasks 6 to 10 first: all of their rules hold here. This file 
 - In the room: the header with the connection as one stop, the count, each person as "Björn · muted", and the dock's four buttons; the sound output says where it goes ("Sound output: Speaker. Change").
 
 ### What the view-model owes these screens
-- The person among `people`, marked muted when the dock is: what the dock says and what the person's own face says are the same.
-- `idle` as the instance says. `ping` while connected, else null.
+- `connected` from `OwnCall`'s phase; `ping` from `OwnCall::ping_ms`, null until one is measured.
+- `idle` as the instance says.
+- **A call that is joined but paused** (`OwnCall::paused`: nothing is sent or played) is no connected call to the page: part (b) draws it, with "Call paused" in the header and the banner that says why.
 - The door as the engine has it; `open(leaves)` when another call goes on.
 
 ### What the engine gives today, and what is open
@@ -43,11 +44,11 @@ By the names in `dilla-client` on main.
 | Who speaks | `VoiceState::speaking` by device | |
 | Join, Leave | `Voice::join(channel)`, `Voice::leave()` | |
 | Mute, Deafen | `Voice::set_muted`, `set_deafened`; `VoiceState::self_mute`, `self_deaf` | |
-| "Voice connected · 24 ms" | `OwnCall::ping_ms` | |
+| Connected, and "24 ms" | `OwnCall::phase`; `OwnCall::ping_ms`, `None` until measured | "Voice connected" without a number |
 | Full | not said by the engine on main | `full` never comes |
-| A person's number changed, a device failed the check | `OwnCall::changed_user`, `OwnCall::code` | |
+| A person's number changed, a device failed the check | `OwnCall::error`: the `E_*` code of the last join that failed, or while in the call the one its newest epoch was refused with (`OwnCall::paused`). `E_UMK_CHANGED` with `OwnCall::changed_user` is `PersonChanged`; every other code `LeafFailed`, as in task 10. (`OwnCall::code` is the call's safety code, not this.) | |
 | The network blocks calls | not said | `networkBlocks` never comes |
-| Gone, failed | `OwnCall::error`, `code` | |
+| Gone, failed | `OwnCall::error` | |
 | Idle | not said | `idle` false |
 | User volume, Mute for me | kept by the desktop's own screens, not in `dilla-client` | the phone keeps them itself, by person |
 | Where the sound goes | not in `dilla-client`: the phone's own | the phone's own list |

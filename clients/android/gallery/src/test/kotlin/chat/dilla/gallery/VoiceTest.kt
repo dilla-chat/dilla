@@ -104,4 +104,25 @@ class VoiceTest : OnPhone(voice) {
         button("Speaker").performClick()
         assertEquals(listOf<Any>(RoomAction.Dock(DockAction.ChooseOutput)), asked)
     }
+
+    /** Connected, connected before a ping is known, and not connected: three, and none for another. */
+    @Test fun theHeaderSaysOnlyWhatIsKnown() {
+        room(roomOfFive) { assertTrue("${speech()}", says("Lounge · Voice connected · 24 ms · 5 here")) }
+        room(roomOfFive.copy(ping = null)) { assertTrue("${speech()}", says("Lounge · Voice connected · 5 here") && !says("Not connected")) }
+        room(roomOfFive.copy(ping = null, connected = false)) { assertTrue("${speech()}", says("Lounge · Not connected · 5 here")) }
+    }
+    /** Somebody who left the call while their menu was open is somebody in no call. */
+    @Test fun whoLeftTheCallHasNoVolume() = room(roomOfFive.copy(people = roomOfFive.people.filterNot { it.person.name == "Björn" }, sheet = bjornsMenu)) {
+        assertTrue("${speech()}", !says("User volume") && !says("Mute for me") && says("Profile") && says("Message") && says("Block"))
+    }
+    /** Before the voice list has come nobody is said to be there, nor anybody. */
+    @Test fun whoIsHereIsNotGuessed() = preview(preview.copy(people = null)) {
+        assertTrue("${speech()}", !says("Nobody is here yet") && !says("are here") && !says("is here") && says("Join voice"))
+    }
+    /** One's own face says what the dock says: the two cannot differ. */
+    @Test fun theOwnFaceFollowsTheDock() {
+        room(roomOfFive.copy(dock = roomOfFive.dock.copy(mic = Mic.Muted))) { assertTrue("${speech()}", says("Ada · you · muted")) }
+        room(roomOfFive.copy(dock = roomOfFive.dock.copy(deafened = true))) { assertTrue("${speech()}", says("Ada · you · deafened")) }
+    }
 }
+
