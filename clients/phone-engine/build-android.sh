@@ -8,7 +8,8 @@
 # Usage: build-android.sh [arm64|x86_64]...    (no argument: both)
 # Needs ANDROID_HOME with NDK 28.2.13676358, and the Rust targets aarch64-linux-android and x86_64-linux-android.
 # PHONE_ENGINE_OUT defaults to ~/.cache/dg/target-phone-app/android, CARGO_TARGET_DIR to ~/.cache/dg/target-phone-app.
-# At most two compile jobs (CARGO_BUILD_JOBS overrides it), at the lowest priority. Exit: 0 built, 2 usage, else the failing step's.
+# At most two compile jobs (CARGO_BUILD_JOBS overrides it), at the lowest priority. The generated Kotlin is compiled at the
+# end (:engine:compileDebugKotlin, with a JDK of 17 to 24). Exit: 0 built, 2 usage, else the failing step's.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -54,6 +55,16 @@ nice -n 19 cargo build --manifest-path "$here/Cargo.toml" --locked --release -p 
 # One file, written anew each time.
 (cd "$here" && "$CARGO_TARGET_DIR/release/phone-engine-bindgen" generate --library "$built" --language kotlin \
   --out-dir "$out/kotlin" --no-format)
+# The glue must compile: a name of the surface that shadows a type of Kotlin's (a variant `List` inside a sealed class) is
+# caught here, never in an app. A JDK Gradle runs on: PHONE_ENGINE_JDK, else ~/.local/jdk/jdk-21.0.13+9 where it is, else
+# JAVA_HOME. Gradle's output goes to SHELL_OUT, by default beside the library's build.
+jdk=${PHONE_ENGINE_JDK:-}
+[ -n "$jdk" ] || { [ -x "$HOME/.local/jdk/jdk-21.0.13+9/bin/java" ] && jdk=$HOME/.local/jdk/jdk-21.0.13+9; } || true
+jdk=${jdk:-${JAVA_HOME:-}}
+[ -x "$jdk/bin/java" ] || { echo "build-android.sh: no JDK for the glue's compile check (set PHONE_ENGINE_JDK or JAVA_HOME)" >&2; exit 2; }
+(cd "$here/../android" && JAVA_HOME="$jdk" PHONE_ENGINE_OUT="$out" SHELL_OUT="${SHELL_OUT:-$CARGO_TARGET_DIR/android-check}" \
+  nice -n 19 ./gradlew -q :engine:compileDebugKotlin)
+
 for so in "$out"/jniLibs/*/libphone_engine.so; do
   echo "$(stat -c %s "$so") bytes  ${so#"$out/"}"
 done

@@ -322,7 +322,8 @@ class HeldMessageTest : OnPhone(conversation) {
             compose.waitForIdle()
             assertEquals(listOf("copy the text", "discard", "discard") to 1, buttons() to told())
         }
-        show({ ConversationScreen(of(edit)) { _, _ -> } }, 360, 640) { assertEquals("a small phone has room for it in one line", 1, part("Edit · not saved").layout().lineCount) }
+        // Round 5 sets a message's notes in the body's column, beside the rail: on a small phone this line may take two.
+        show({ ConversationScreen(of(edit)) { _, _ -> } }, 360, 640) { assertTrue("a small phone has room for it in two lines", part("Edit · not saved").layout().lineCount <= 2) }
         // From the sheet of the message, which closes: only a reader is told.
         page(with(row("a"), sheet = ConversationSheet.Actions("a", recent))) {
             answer = { if (it is ConversationAction.Act) shown = shown.copy(sheet = null) }

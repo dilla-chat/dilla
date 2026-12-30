@@ -235,6 +235,108 @@ pub enum TextSpan {
     },
 }
 
+/// A block of a message's body, as the desktop draws it.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum BlockView {
+    /// Runs of text, line breaks included.
+    Text { spans: Vec<SpanView> },
+    /// A fenced code block, its language as the sender typed it.
+    Code { text: String, lang: Option<String> },
+    /// `> ` lines.
+    Quote { spans: Vec<SpanView> },
+    /// `#`, `##` or `###` (deeper is 3).
+    Heading { level: u8, spans: Vec<SpanView> },
+    /// A list. Not `List`: a variant of that name shadows Kotlin's `List` inside the generated sealed class.
+    ListBlock {
+        ordered: bool,
+        start: u32,
+        items: Vec<ListItemView>,
+    },
+    /// A pipe table: the header's cells, then rows of the header's width.
+    Table {
+        head: Vec<CellView>,
+        rows: Vec<TableRowView>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ListItemView {
+    pub spans: Vec<SpanView>,
+    /// The list under a top-level item (one level deep, as the desktop's).
+    pub nested: Option<NestedListView>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct NestedListView {
+    pub ordered: bool,
+    pub start: u32,
+    pub items: Vec<CellView>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct CellView {
+    pub spans: Vec<SpanView>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct TableRowView {
+    pub cells: Vec<CellView>,
+}
+
+/// A run of text with one style.
+#[derive(Clone, Debug, Default, PartialEq, Eq, uniffi::Record)]
+pub struct SpanView {
+    /// What is shown: for a link, the text it shows (a bare link: the address it opens, whole, as the desktop shows it);
+    /// for a mention, its pill's label; for a custom emoji, `:name:`.
+    pub text: String,
+    pub strong: bool,
+    pub em: bool,
+    pub strike: bool,
+    /// Inline code.
+    pub code: bool,
+    /// Muted, as the desktop's third ink: the ` (host)` after a named link's text, the destination always in view.
+    pub muted: bool,
+    /// The spoiler this run is in, numbered in the message's order: drawn hidden until pressed.
+    pub spoiler: Option<u32>,
+    /// The full address the run opens (the normalised one the desktop opens).
+    pub link: Option<String>,
+    /// A bare link's address as the phones show it (round 5's rule, [`shown_link`]); `None` for any other run. `text`
+    /// stays the whole address, for copying.
+    pub shown: Option<String>,
+    pub mention: Option<MentionView>,
+    /// A custom emoji: its name and id (32 hex digits); `text` is `:name:` until the phones draw the picture.
+    pub emoji: Option<EmojiView>,
+}
+
+/// A mention pill, by the desktop's rule (`mention_pill`, `channel_pill`).
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum MentionView {
+    /// A person; `me` when it is this person.
+    Person {
+        id: String,
+        me: bool,
+    },
+    /// `@everyone` or `@here`; `me` when the message mentions this person that way.
+    Everyone {
+        me: bool,
+    },
+    Here {
+        me: bool,
+    },
+    /// Somebody no member list knows: `@` and the id's first eight digits.
+    Unknown,
+    /// A channel: `#name` and its id when this person may see it, else `#unknown` (`id` `None`), opening nothing.
+    Channel {
+        id: Option<String>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct EmojiView {
+    pub name: String,
+    pub id: String,
+}
+
 /// What the engine knows of a page beyond the client's state: its last `open` and `loadEarlier`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Page {
@@ -287,8 +389,11 @@ pub struct MessageView {
     pub from_this_phone: bool,
     pub at_ms: i64,
     pub text: String,
-    /// `text` cut at its spoilers, by the desktop's rule: draw these, not `text`.
+    /// `text` cut at its spoilers, by the desktop's rule: kept until both phones draw `body`.
     pub spans: Vec<TextSpan>,
+    /// `text` as the desktop's markdown reads it (dilla-client's `features::markdown`, the desktop's own parser): blocks of
+    /// styled runs. Draw this.
+    pub body: Vec<BlockView>,
     pub state: MessageState,
     pub failure: Option<String>,
     pub edited: bool,
@@ -770,7 +875,7 @@ pub fn conversation(
                     || item.ts.saturating_sub(before.ts) > GROUP_GAP_S
             });
         rows.push(RowView::Message {
-            message: message(s, item, own, starts_group),
+            message: message(s, item, own, starts_group, channel.map(|c| c.community_id)),
         });
         last = Some((item, day));
     }
@@ -815,7 +920,364 @@ pub fn conversation(
     })
 }
 
-fn message(s: &AppState, i: &TimelineItem, own: Option<UserId>, starts_group: bool) -> MessageView {
+// ---- A body by the desktop's markdown
+
+/// How a body is read: the conversation's community (for `<#id>`), and whether the message mentions this person.
+struct Reading<'a> {
+    s: &'a AppState,
+    community: Option<dilla_client::state::CommunityId>,
+    mentions_me: bool,
+    spoilers: std::cell::Cell<u32>,
+}
+
+impl Reading<'_> {
+    fn mention(&self, target: &str) -> (String, MentionView) {
+        let me = self.s.account.user_id.is_some_and(|u| u.hex() == target);
+        match target {
+            "everyone" => (
+                "@everyone".into(),
+                MentionView::Everyone {
+                    me: self.mentions_me,
+                },
+            ),
+            "here" => (
+                "@here".into(),
+                MentionView::Here {
+                    me: self.mentions_me,
+                },
+            ),
+            _ => {
+                let user = id16(target).map(UserId);
+                let known = user.and_then(|u| member(self.s, u));
+                match (known, me) {
+                    (Some(m), _) => (
+                        format!("@{}", dilla_client::features::members::member_name(m)),
+                        MentionView::Person {
+                            id: target.to_owned(),
+                            me,
+                        },
+                    ),
+                    (None, true) => (
+                        format!("@{}", self.s.account.username),
+                        MentionView::Person {
+                            id: target.to_owned(),
+                            me,
+                        },
+                    ),
+                    (None, false) => (
+                        format!("@{}", &target[..target.len().min(8)]),
+                        MentionView::Unknown,
+                    ),
+                }
+            }
+        }
+    }
+
+    fn channel(&self, id: &str) -> (String, MentionView) {
+        let name = dilla_client::features::notify::visible_channel_name(self.s, self.community, id);
+        let listed = self
+            .s
+            .channels
+            .iter()
+            .any(|c| Some(c.community_id) == self.community && c.id.hex() == id);
+        match name.filter(|_| listed) {
+            Some(name) => (
+                format!("#{name}"),
+                MentionView::Channel {
+                    id: Some(id.to_owned()),
+                },
+            ),
+            None => ("#unknown".into(), MentionView::Channel { id: None }),
+        }
+    }
+
+    /// The runs of inline trees, each under `style`.
+    fn inline(
+        &self,
+        trees: &[dilla_client::features::markdown::Tree],
+        style: &SpanView,
+        out: &mut Vec<SpanView>,
+    ) {
+        use dilla_client::features::markdown::Tree;
+        let push = |out: &mut Vec<SpanView>, text: String, extra: SpanView| {
+            if !text.is_empty() {
+                out.push(SpanView { text, ..extra });
+            }
+        };
+        for t in trees {
+            match t {
+                Tree::Text(text) => push(out, text.clone(), style.clone()),
+                Tree::Strong(c) => self.inline(
+                    c,
+                    &SpanView {
+                        strong: true,
+                        ..style.clone()
+                    },
+                    out,
+                ),
+                Tree::Em(c) => self.inline(
+                    c,
+                    &SpanView {
+                        em: true,
+                        ..style.clone()
+                    },
+                    out,
+                ),
+                Tree::Strike(c) => self.inline(
+                    c,
+                    &SpanView {
+                        strike: true,
+                        ..style.clone()
+                    },
+                    out,
+                ),
+                Tree::Quote(c) => self.inline(c, style, out),
+                Tree::Spoiler(c) => {
+                    let n = self.spoilers.get();
+                    self.spoilers.set(n + 1);
+                    self.inline(
+                        c,
+                        &SpanView {
+                            spoiler: Some(n),
+                            ..style.clone()
+                        },
+                        out,
+                    );
+                }
+                Tree::Code(text) => push(
+                    out,
+                    text.clone(),
+                    SpanView {
+                        code: true,
+                        ..style.clone()
+                    },
+                ),
+                Tree::CodeBlock { text, .. } => {
+                    push(
+                        out,
+                        text.clone(),
+                        SpanView {
+                            code: true,
+                            ..style.clone()
+                        },
+                    );
+                }
+                Tree::Link { href, text } => {
+                    push(
+                        out,
+                        text.clone(),
+                        SpanView {
+                            link: Some(href.clone()),
+                            shown: Some(shown_link(href)),
+                            ..style.clone()
+                        },
+                    );
+                }
+                Tree::NamedLink { href, text, host } => {
+                    self.inline(
+                        text,
+                        &SpanView {
+                            link: Some(href.clone()),
+                            ..style.clone()
+                        },
+                        out,
+                    );
+                    push(
+                        out,
+                        format!(" ({host})"),
+                        SpanView {
+                            muted: true,
+                            ..style.clone()
+                        },
+                    );
+                }
+                Tree::Ref(target) => {
+                    let (label, m) = self.mention(target);
+                    push(
+                        out,
+                        label,
+                        SpanView {
+                            mention: Some(m),
+                            ..style.clone()
+                        },
+                    );
+                }
+                Tree::Channel(id) => {
+                    let (label, m) = self.channel(id);
+                    push(
+                        out,
+                        label,
+                        SpanView {
+                            mention: Some(m),
+                            ..style.clone()
+                        },
+                    );
+                }
+                Tree::Emoji { name, id } => push(
+                    out,
+                    format!(":{name}:"),
+                    SpanView {
+                        emoji: Some(EmojiView {
+                            name: name.clone(),
+                            id: id.clone(),
+                        }),
+                        ..style.clone()
+                    },
+                ),
+                Tree::Heading { children, .. } => self.inline(children, style, out),
+                // A block inside an inline place (a list item's, a cell's) reads as its text.
+                Tree::List { items, .. } => {
+                    for item in items {
+                        self.inline(&item.children, style, out);
+                    }
+                }
+                Tree::Table { head, rows } => {
+                    for cell in head.iter().chain(rows.iter().flatten()) {
+                        self.inline(cell, style, out);
+                    }
+                }
+            }
+        }
+    }
+
+    fn spans(&self, trees: &[dilla_client::features::markdown::Tree]) -> Vec<SpanView> {
+        let mut out = Vec::new();
+        self.inline(trees, &SpanView::default(), &mut out);
+        out
+    }
+
+    fn cell(&self, trees: &[dilla_client::features::markdown::Tree]) -> CellView {
+        CellView {
+            spans: self.spans(trees),
+        }
+    }
+
+    /// The blocks of a parsed body: inline trees in a row make one text block.
+    fn blocks(&self, trees: &[dilla_client::features::markdown::Tree]) -> Vec<BlockView> {
+        use dilla_client::features::markdown::Tree;
+        let mut out = Vec::new();
+        let mut run: Vec<Tree> = Vec::new();
+        let flush = |run: &mut Vec<Tree>, out: &mut Vec<BlockView>| {
+            if !run.is_empty() {
+                let spans = self.spans(run);
+                if !spans.is_empty() {
+                    out.push(BlockView::Text { spans });
+                }
+                run.clear();
+            }
+        };
+        for t in trees {
+            let block = match t {
+                Tree::CodeBlock { text, lang } => BlockView::Code {
+                    text: text.clone(),
+                    lang: lang.clone(),
+                },
+                Tree::Quote(c) => BlockView::Quote {
+                    spans: self.spans(c),
+                },
+                Tree::Heading { level, children } => BlockView::Heading {
+                    level: *level,
+                    spans: self.spans(children),
+                },
+                Tree::List {
+                    ordered,
+                    start,
+                    items,
+                } => BlockView::ListBlock {
+                    ordered: *ordered,
+                    start: *start,
+                    items: items
+                        .iter()
+                        .map(|i| ListItemView {
+                            spans: self.spans(&i.children),
+                            nested: i.nested.as_deref().and_then(|n| match n {
+                                Tree::List {
+                                    ordered,
+                                    start,
+                                    items,
+                                } => Some(NestedListView {
+                                    ordered: *ordered,
+                                    start: *start,
+                                    items: items.iter().map(|i| self.cell(&i.children)).collect(),
+                                }),
+                                _ => None,
+                            }),
+                        })
+                        .collect(),
+                },
+                Tree::Table { head, rows } => BlockView::Table {
+                    head: head.iter().map(|c| self.cell(c)).collect(),
+                    rows: rows
+                        .iter()
+                        .map(|r| TableRowView {
+                            cells: r.iter().map(|c| self.cell(c)).collect(),
+                        })
+                        .collect(),
+                },
+                inline => {
+                    run.push(inline.clone());
+                    continue;
+                }
+            };
+            flush(&mut run, &mut out);
+            out.push(block);
+        }
+        flush(&mut run, &mut out);
+        out
+    }
+}
+
+/// Round 5's `linkShownCharacters`: the most characters a bare link shows.
+const LINK_SHOWN: usize = 40;
+/// Round 5's `linkKeptCharacters`: what a longer one keeps before "…".
+const LINK_KEPT: usize = 39;
+
+/// A bare link as the phones show it: without "https://" and "www.", at most [`LINK_SHOWN`] characters, else its first
+/// [`LINK_KEPT`] and "…"; the host is never cut (a longer host is shown whole, then "…" if more follows).
+pub fn shown_link(href: &str) -> String {
+    let rest = href.strip_prefix("https://").unwrap_or(href);
+    let rest = rest.strip_prefix("www.").unwrap_or(rest);
+    if rest.chars().count() <= LINK_SHOWN {
+        return rest.to_owned();
+    }
+    // The host: up to the path, the query or the fragment.
+    let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let host = &rest[..host_end];
+    if host.chars().count() >= LINK_KEPT {
+        return if host_end < rest.len() {
+            format!("{host}…")
+        } else {
+            host.to_owned()
+        };
+    }
+    let kept: String = rest.chars().take(LINK_KEPT).collect();
+    format!("{kept}…")
+}
+
+/// `body` as the desktop's markdown reads it, its mentions and channels as the desktop names them.
+fn body_of(
+    s: &AppState,
+    body: &str,
+    community: Option<dilla_client::state::CommunityId>,
+    mentions_me: bool,
+) -> Vec<BlockView> {
+    let parsed = dilla_client::features::markdown::parse(body);
+    Reading {
+        s,
+        community,
+        mentions_me,
+        spoilers: std::cell::Cell::new(0),
+    }
+    .blocks(&parsed.tree)
+}
+
+fn message(
+    s: &AppState,
+    i: &TimelineItem,
+    own: Option<UserId>,
+    starts_group: bool,
+    community: Option<dilla_client::state::CommunityId>,
+) -> MessageView {
     let state = message_state(i);
     MessageView {
         key: i.key.clone(),
@@ -827,6 +1289,7 @@ fn message(s: &AppState, i: &TimelineItem, own: Option<UserId>, starts_group: bo
         at_ms: ms(i.ts),
         text: i.body.clone(),
         spans: spans(&i.body),
+        body: body_of(s, &i.body, community, i.mention),
         state,
         failure: (state == MessageState::Failed && !i.reason.is_empty()).then(|| i.reason.clone()),
         edited: i.edited,

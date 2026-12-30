@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -88,6 +90,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.roundToIntRect
@@ -98,7 +101,10 @@ import chat.dilla.design.Icons
 import chat.dilla.design.Motion
 import chat.dilla.design.Shortening
 import chat.dilla.design.Sizes
+import chat.dilla.design.railFolds
+import chat.dilla.design.stepped
 import chat.dilla.design.Type
+import chat.dilla.design.TypeFamily
 import chat.dilla.design.Words
 import chat.dilla.design.at
 import chat.dilla.design.isolated
@@ -145,17 +151,25 @@ fun MessageView(message: MessageRow, onAction: (MessageAction) -> Unit, modifier
     }
     val spans = (body as? MessageBody.Text ?: (body as? MessageBody.Blocked)?.shown)?.spans
     val aboutYou = !message.own && spans.orEmpty().any { it is Span.Mention && it.you }
-    val gap = Sizes.messagePaddingBottom
-    val above = if (!message.startsGroup || spans == null) Sizes.textGapSmall else if (large) Sizes.largestRowPadding else Sizes.messagePaddingTop
+    // Round 5: one line of the body above a group, a quarter of it between two messages of one group.
+    val above = if (message.startsGroup) stepped(Sizes.messageBetweenGroups, Sizes.messageBetweenGroupsSmallest, Sizes.messageBetweenGroupsLarge)
+    else stepped(Sizes.messageWithinGroup, Sizes.messageWithinGroupSmallest, Sizes.messageWithinGroupLarge)
+    val folds = Dilla.look.railFolds
+    val rail = stepped(Sizes.railAvatar, Sizes.railAvatarSmallest, Sizes.railAvatarLarge)
+    val railGap = stepped(Sizes.railGap, Sizes.railGapSmallest, Sizes.railGapLarge)
     val canReact = MessageActionKind.React in message.actions
     val parts = message.parts(spans, canReact)
     val isOne = parts.size <= Sizes.messagePartsAsActions
     val held = remember { Held() }
     SwipeToReply(if (MessageActionKind.Reply in message.actions) ({ onAction(MessageAction.Do(MessageActionKind.Reply)) }) else null, modifier, swiped) {
-        Column(
+        Row(
             Modifier.fillMaxWidth().then(if (aboutYou) Modifier.aboutYou() else Modifier).onLongPress(message.actions.isNotEmpty(), held) { onAction(MessageAction.OpenActions) }
-                .then(if (isOne) Modifier else Modifier.semantics { isTraversalGroup = true }).padding(start = Sizes.marginRow, top = above, end = Sizes.marginRow, bottom = gap),
+                .then(if (isOne) Modifier else Modifier.semantics { isTraversalGroup = true }).padding(start = Sizes.listSide, top = above, end = Sizes.listSide),
         ) {
+            // The rail: the author's avatar at the top of a group, your own sign "›" on your own; nothing ever starts under it. From the
+            // first accessibility size the avatar goes into the name's line, and the body takes the whole width.
+            if (!folds) Box(Modifier.width(rail + railGap)) { if (message.startsGroup && spans != null) RailMark(message, rail) }
+        Column(Modifier.weight(1f)) {
             Written(message, spans, parts.takeIf { isOne }, onAction)
             if (MessageMark.NotSent in message.marks) {
                 val (retry, discard) = listOf(MessageActionKind.Retry, MessageActionKind.Discard).map { kind -> MessageAction.Do(kind).takeIf { kind in message.actions } }
@@ -167,7 +181,16 @@ fun MessageView(message: MessageRow, onAction: (MessageAction) -> Unit, modifier
             if (message.thread != null) ThreadChipView(message.thread, { onAction(MessageAction.OpenThread) }, silent = isOne)
             Changes(message.shownChanges, onAction)
         }
+        }
     }
+}
+
+/** What stands in the rail at the top of a group: the author's avatar, or on your own messages the sign "›" in the accent, centred where the avatar would be. */
+@Composable
+private fun RailMark(message: MessageRow, size: Dp) {
+    if (!message.own) return Avatar(message.author, size)
+    val height = stepped(Sizes.ownSignHeight, Sizes.ownSignHeightSmallest, Sizes.ownSignHeightLarge)
+    Box(Modifier.width(size).heightIn(min = height), Alignment.Center) { DillaText("›", Type.ownSign, Modifier.unspoken(), Dilla.colors.accentSign) }
 }
 
 /** Whether the finger that is down is on a part with a long press of its own. */
@@ -249,15 +272,15 @@ private fun Written(message: MessageRow, spans: List<Span>?, parts: List<Part>?,
             stateLine()
             return@Column
         }
-        if (reply != null) ReplyLineView(reply, silent = parts != null) { act(MessageAction.OpenOriginal) }
         if (message.startsGroup) Head(message)
+        if (reply != null) ReplyLineView(reply, silent = parts != null) { act(MessageAction.OpenOriginal) }
         val shared = message.marks.firstNotNullOfOrNull { it as? MessageMark.SharedBy }?.let { Words.historySharedBy(it.name) }
         val before = listOfNotNull(listOfNotNull(message.author.name, Tag.Bot.spoken().takeIf { message.author.isBot }, message.time).joinToString(), Words.voiceRoomYou().takeIf { message.own }, Words.d2BlockedMessage().takeIf { message.body is MessageBody.Blocked })
         val after = listOfNotNull(
             Words.shellMessageEdited().takeIf { MessageMark.Edited in message.marks }, Words.shellMessagePinned().takeIf { MessageMark.Pinned in message.marks }, Words.archiveLabel().takeIf { MessageMark.FromArchive in message.marks }, shared, Words.h2H3ReportYouReportedThisMessage().takeIf { MessageMark.Reported in message.marks }, answers, state, Words.shellMessageFailed().takeIf { MessageMark.NotSent in message.marks },
         ) + hanging + listOfNotNull(notSaved)
         val isOnItsWay = message.marks.any { it == MessageMark.Sending || it == MessageMark.Waiting || it == MessageMark.NotSent }
-        Box(Modifier.padding(top = if (Dilla.look.stacks) Sizes.rowPreviewGap else if (message.startsGroup) Sizes.messagePaddingBottom else 0.dp)) {
+        Box(Modifier.padding(top = if (message.startsGroup && reply == null) stepped(Sizes.messageNameBody, Sizes.messageNameBodySmallest, Sizes.messageNameBodyLarge) else 0.dp)) {
             Said(before)
             if (message.isUnknown) RemovedWords(Words.g1SomethingThisAppCannotShow())
             else MessageText(spans, onAction, color = if (isOnItsWay) Dilla.colors.textQuiet else Dilla.colors.textBody, opened = message.opened.hidden, isOne = parts != null)
@@ -276,15 +299,19 @@ internal fun BoxScope.Said(parts: List<String>) {
 @Composable
 private fun Head(message: MessageRow) {
     val large = Dilla.look.stacks
+    // Round 5: "· you" after the time is gone, and "Shared by" stands under the group.
     val about = listOfNotNull(
-        message.time, message.marks.firstNotNullOfOrNull { it as? MessageMark.SharedBy }?.let { Words.historySharedBy(isolated(it.name)) }, Words.voiceRoomYou().takeIf { message.own },
-        Words.d2BlockedMessage().takeIf { message.body is MessageBody.Blocked }, Words.shellMessageEdited().takeIf { MessageMark.Edited in message.marks }, Words.shellMessagePinned().takeIf { MessageMark.Pinned in message.marks },
-        Words.h2H3ReportYouReportedThisMessage().takeIf { MessageMark.Reported in message.marks },
+        message.time, Words.d2BlockedMessage().takeIf { message.body is MessageBody.Blocked }, Words.shellMessageEdited().takeIf { MessageMark.Edited in message.marks },
+        Words.shellMessagePinned().takeIf { MessageMark.Pinned in message.marks }, Words.h2H3ReportYouReportedThisMessage().takeIf { MessageMark.Reported in message.marks },
     ).joinToString(" · ")
-    Row(horizontalArrangement = Arrangement.spacedBy(if (large) Sizes.dmRowGap else Sizes.messageAvatarGap), verticalAlignment = Alignment.CenterVertically) {
-        Avatar(message.author, if (large) Sizes.avatarDmRow else Sizes.avatarMessage)
-        val name: @Composable (Modifier) -> Unit = { DillaText(message.author.name, Type.interfaceLarge.copy(weight = BOLD), it.unspoken(), Colors.text, shorten = Shortening.Name, maxLines = 1) }
-        val time: @Composable () -> Unit = { DillaText(about, Type.extraSmall, Modifier.unspoken(), Dilla.colors.textQuiet) }
+    val gap = stepped(Sizes.messageNameTime, Sizes.messageNameTimeSmallest, Sizes.messageNameTimeLarge)
+    Row(horizontalArrangement = Arrangement.spacedBy(gap), verticalAlignment = Alignment.CenterVertically) {
+        if (Dilla.look.railFolds) RailMark(message, stepped(Sizes.railAvatar, Sizes.railAvatarSmallest, Sizes.railAvatarLarge))
+        val name: @Composable (Modifier) -> Unit = {
+            if (message.own) DillaText(Words.d2OwnYou(), Type.ownName, it.unspoken(), Dilla.colors.accentSign, maxLines = 1)
+            else DillaText(message.author.name, Type.authorName, it.unspoken(), Colors.text, shorten = Shortening.Name, maxLines = 1)
+        }
+        val time: @Composable () -> Unit = { DillaText(about, Type.time, Modifier.unspoken(), Dilla.colors.textQuiet) }
         val named: @Composable (Modifier) -> Unit = {
             Row(it, Arrangement.spacedBy(Sizes.chipGap), Alignment.CenterVertically) {
                 name(Modifier.weight(1f, fill = false))
@@ -292,7 +319,7 @@ private fun Head(message: MessageRow) {
             }
         }
         if (large) Column { named(Modifier); time() }
-        else Row(horizontalArrangement = Arrangement.spacedBy(Sizes.messageAvatarGap), verticalAlignment = Alignment.CenterVertically) { named(Modifier.weight(1f, fill = false)); time() }
+        else Row(horizontalArrangement = Arrangement.spacedBy(gap), verticalAlignment = Alignment.Bottom) { named(Modifier.weight(1f, fill = false)); time() }
     }
 }
 
@@ -301,12 +328,13 @@ private fun Head(message: MessageRow) {
 private fun ReplyLineView(reply: ReplyLine, silent: Boolean, onOpen: () -> Unit) {
     val name = Words.shellMessageReplyJump()
     val leads = if (reply !is ReplyLine.To) Modifier else Modifier.clickable(null, Touch.raised(Sizes.radiusRow), role = Role.Button, onClick = onOpen).semantics { spokenName = name }.silentIf(silent)
-    Row(leads.padding(start = Sizes.textGapSmall, bottom = Sizes.messagePaddingBottom), Arrangement.spacedBy(Sizes.chipGap)) {
-        DillaText("↳", Type.`interface`, Modifier.unspoken(), Dilla.colors.faintSign)
+    val (top, bottom) = stepped(Sizes.quoteAbove, Sizes.quoteAboveSmallest, Sizes.quoteAboveLarge) to stepped(Sizes.quoteBelow, Sizes.quoteBelowSmallest, Sizes.quoteBelowLarge)
+    Row(leads.padding(top = top, bottom = bottom).height(IntrinsicSize.Min), Arrangement.spacedBy(Sizes.quoteBarGap), Alignment.CenterVertically) {
+        Box(Modifier.width(Sizes.quoteBar).fillMaxHeight().background(Dilla.colors.controlEdge))
         if (reply is ReplyLine.To && reply.excerpt != Excerpt.Blocked) {
-            DillaText(reply.author, Type.`interface`.copy(weight = SEMI_BOLD), Modifier.unspoken(), Colors.textStrong, shorten = Shortening.Name, maxLines = 1)
-            DillaText(reply.excerpt.words(), Type.`interface`, Modifier.weight(1f, fill = false).unspoken(), Dilla.colors.textQuiet, shorten = Shortening.Preview, maxLines = 1)
-        } else DillaText(when (reply) { is ReplyLine.To -> Words.d2OriginalFromBlocked(); ReplyLine.Deleted -> Words.shellMessageReplyDeleted(); ReplyLine.Missing -> Words.shellMessageReplyMissing() }, Type.`interface`, Modifier.unspoken(), Dilla.colors.textQuiet)
+            DillaText(reply.author, Type.quoteName, Modifier.unspoken(), Dilla.colors.textQuiet, shorten = Shortening.Name, maxLines = 1)
+            DillaText(reply.excerpt.words(), Type.quoteText, Modifier.weight(1f, fill = false).unspoken(), Dilla.colors.textQuiet, shorten = Shortening.Preview, maxLines = 1)
+        } else DillaText(when (reply) { is ReplyLine.To -> Words.d2OriginalFromBlocked(); ReplyLine.Deleted -> Words.shellMessageReplyDeleted(); ReplyLine.Missing -> Words.shellMessageReplyMissing() }, Type.quoteText, Modifier.unspoken(), Dilla.colors.textQuiet)
     }
 }
 
@@ -334,6 +362,7 @@ private const val MOST_CHANGES = 4
 /** T-48: so many letters are in a line at most. */
 private const val MOST_LETTERS = 72
 private const val LETTER = 0.6f
+private const val SYSTEM_LETTER = 0.47f
 
 /** Where another day begins in a conversation, and where what is new does. */
 @Composable
@@ -399,15 +428,16 @@ fun MessageText(spans: List<Span>, onAction: (MessageAction) -> Unit, modifier: 
             is Span.Emoji -> appendInlineContent("$at", plain(span.name).ifEmpty { " " })
         }
     }
-    // All letters are as wide as another: 0.6 of their size.
-    val widest = with(LocalDensity.current) { (Type.body.style().fontSize.toPx() * LETTER * MOST_LETTERS).toDp() }
+    // In JetBrains Mono all letters are as wide as another, 0.6 of their size; in the phone's face a letter of a text is 0.47 of it, on the whole.
+    val letter = if (Type.messageBody.family == TypeFamily.System) SYSTEM_LETTER else LETTER
+    val widest = with(LocalDensity.current) { (Type.messageBody.style().fontSize.toPx() * letter * MOST_LETTERS).toDp() }
     val text = remember(spans, opened, accent, contrast, hidden) { written(::isolated) }
     val said = remember(spans, opened, accent, contrast, hidden) { written(::plain) }
     val emoji = spans.withIndex().filter { it.value is Span.Emoji }.associate { (at, span) ->
         "$at" to InlineTextContent(Placeholder((Sizes.emojiInText / WHOLE).em, (Sizes.emojiInText / WHOLE).em, PlaceholderVerticalAlign.Center)) { Dilla.pictures.Picture((span as Span.Emoji).picture, Modifier.fillMaxSize(), whole = false) }
     }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
-    val drawn: @Composable (Modifier) -> Unit = { BasicText(text, it.semantics { this.text = said }.drawBehind { layout?.let { drawGrounds(it, line.toPx()) } }, Type.body.style(color), onTextLayout = { layout = it }, inlineContent = emoji) }
+    val drawn: @Composable (Modifier) -> Unit = { BasicText(text, it.semantics { this.text = said }.drawBehind { layout?.let { drawGrounds(it, line.toPx()) } }, Type.messageBody.style(color), onTextLayout = { layout = it }, inlineContent = emoji) }
     if (isOne) drawn(modifier.widthIn(max = widest)) else Box(modifier.widthIn(max = widest)) {
         drawn(Modifier)
         for (piece in text.getLinkAnnotations(0, text.length)) PieceStop(plain(text.substring(piece.start, piece.end)), { layout?.getPathForRange(piece.start, piece.end)?.getBounds() }) { piece.item.linkInteractionListener?.onClick(piece.item) }
