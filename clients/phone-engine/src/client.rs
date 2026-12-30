@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use dilla_client::features::sending::Post;
 use dilla_client::seams::InstanceConfig;
 use dilla_client::state::{AppState, ChannelId, MessageId};
-use dilla_client::{Client, ClientError};
+use dilla_client::{Client, ClientError, StoreProbe};
 use tokio::sync::oneshot;
 
 use crate::changes::Changes;
@@ -27,10 +27,15 @@ pub struct PhoneClient {
     /// What the engine knows of the pages beyond the client's state: their last `open` and `load_earlier`.
     pages: Mutex<HashMap<ChannelId, Page>>,
     waits: tokio::runtime::Runtime,
-    /// What erasing a removed device needs: the engine's folder, this instance, and the keystore.
-    home: (PathBuf, InstanceConfig, Arc<Keys>),
+    /// What erasing a removed device needs: the engine's folder, this instance, the keystore, and the engine's gate
+    /// (held by every erase and every start, so no start opens an instance while it is erased).
+    home: (PathBuf, InstanceConfig, Arc<Keys>, Arc<Mutex<()>>),
+    /// Says when no file of the store is open any more, also after the client was taken and while it drains.
+    probe: StoreProbe,
     /// The last status, once the device was removed and its store erased (or the erase failed, with its code).
     ended: Mutex<Option<StatusView>>,
+    /// Tests: the store reads as open (a client that still drains) while this is set.
+    held_open: std::sync::atomic::AtomicBool,
 }
 
 fn channel(text: &str) -> Result<ChannelId, EngineError> {
@@ -42,8 +47,9 @@ impl PhoneClient {
         cfg: InstanceConfig,
         keys: Arc<Keys>,
         root: PathBuf,
+        gate: Arc<Mutex<()>>,
     ) -> Result<Arc<Self>, EngineError> {
-        let home = (root, cfg.clone(), keys.clone());
+        let home = (root, cfg.clone(), keys.clone(), gate);
         let waits = runtime()?;
         // `Client::start` reads the keystore and takes the store's locks: a keystore that never answers must not hold the
         // engine for good. A start that comes too late is stopped where it ends.
@@ -62,6 +68,7 @@ impl PhoneClient {
             Err(_) => return Err(refused("E_TIMEOUT")),
         };
         client.dms().start();
+        let probe = client.store_probe();
         let changes = Changes::new(client.state());
         Ok(Arc::new(Self {
             client: Mutex::new(Some(client)),
@@ -70,8 +77,17 @@ impl PhoneClient {
             pages: Mutex::new(HashMap::new()),
             waits,
             home,
+            probe,
             ended: Mutex::new(None),
+            held_open: std::sync::atomic::AtomicBool::new(false),
         }))
+    }
+
+    /// Tests (the live ones): the store reads as still open, as a stopped client's that drains, until `false`.
+    #[doc(hidden)]
+    pub fn hold_store_open(&self, on: bool) {
+        self.held_open
+            .store(on, std::sync::atomic::Ordering::Release);
     }
 
     pub(crate) fn is_running(&self) -> bool {
@@ -103,21 +119,35 @@ impl PhoneClient {
         self.changes.latest()
     }
 
-    /// Ends the client and waits until no connection to its store is open, at most [`STOP_LIMIT`] (`E_STILL_OPEN`).
-    fn shut(&self) -> Result<(), EngineError> {
-        let client = lock(&self.client)
-            .take()
-            .ok_or_else(|| refused("E_STOPPED"))?;
-        let store = client.store_probe();
-        client.stop();
+    /// No file of the store is open: the client is gone and nothing of it holds the store any more.
+    pub(crate) fn store_closed(&self) -> bool {
+        !self.held_open.load(std::sync::atomic::Ordering::Acquire)
+            && !self.is_running()
+            && self.probe.is_closed()
+    }
+
+    pub(crate) fn probe(&self) -> StoreProbe {
+        self.probe.clone()
+    }
+
+    /// Waits until [`Self::store_closed`], at most [`STOP_LIMIT`] (`E_STILL_OPEN`).
+    fn drained(&self) -> Result<(), EngineError> {
         let begun = Instant::now();
-        while !store.is_closed() {
+        while !self.store_closed() {
             if begun.elapsed() > STOP_LIMIT {
                 return Err(refused("E_STILL_OPEN"));
             }
             std::thread::sleep(Duration::from_millis(5));
         }
         Ok(())
+    }
+
+    /// Ends the client, if it still runs; [`Self::drained`] says when its store has closed.
+    fn shut(&self) {
+        let client = lock(&self.client).take();
+        if let Some(client) = client {
+            client.stop();
+        }
     }
 
     /// The status as the screens read it. A removed device (`Revoked`, which a deleted account is too) is erased first:
@@ -135,22 +165,25 @@ impl PhoneClient {
         if let Some(done) = ended.clone() {
             return done;
         }
-        let (root, cfg, keys) = &self.home;
-        let erased = match self.shut() {
-            // Stopped here, or by the phone before: no file of the store is open.
-            Ok(()) => crate::engine::erase(root, cfg, keys),
-            Err(EngineError::Refused { code, .. }) if code == "E_STOPPED" => {
-                crate::engine::erase(root, cfg, keys)
+        let (root, cfg, keys, gate) = &self.home;
+        self.shut();
+        // Only once nothing holds the store (a client stopped earlier may still drain): never under an open SQLite. And
+        // under the engine's gate, so that no start opens the instance meanwhile.
+        let erased = self.drained().and_then(|()| {
+            let _gate = lock(gate);
+            crate::engine::erase(root, cfg, keys)
+        });
+        match erased {
+            Ok(()) => {
+                *ended = Some(view.clone());
+                view
             }
-            // E_STILL_OPEN: nothing is erased under an open store; the next start tries again.
-            Err(e) => Err(e),
-        };
-        let done = StatusView {
-            failure: erased.err().map(|EngineError::Refused { code, .. }| code),
-            ..view
-        };
-        *ended = Some(done.clone());
-        done
+            // Not erased yet (E_STILL_OPEN, E_KEYSTORE, …): said, and tried again at the next reading.
+            Err(EngineError::Refused { code, .. }) => StatusView {
+                failure: Some(code),
+                ..view
+            },
+        }
     }
 
     /// Changes the engine's record of page `id`, and tells the loop.
@@ -331,6 +364,10 @@ impl PhoneClient {
 
     /// Ends the client and returns once no connection to its store is open, at most after five seconds (`E_STILL_OPEN`).
     pub fn stop(&self) -> Result<(), EngineError> {
-        self.shut()
+        let client = lock(&self.client)
+            .take()
+            .ok_or_else(|| refused("E_STOPPED"))?;
+        client.stop();
+        self.drained()
     }
 }

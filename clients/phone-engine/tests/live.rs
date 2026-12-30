@@ -276,18 +276,24 @@ fn files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs dilla-testhost and the WASI core: see the top of this file"]
 async fn a_revoked_phone_keeps_no_store_and_no_key_and_opens_at_start() {
-    let host = start_host("phone-engine-revoked", "127.0.0.1:0", None);
-    let mut ada = sign_up(
-        &host,
-        &host.invites[0],
-        "ada",
-        "Ada",
-        "phone-engine-revoked",
-    )
-    .await;
+    revoked("phone-engine-revoked", false).await;
+}
+
+/// The same while the stopped client still drains, its store open: nothing is erased under it, nothing opens it again
+/// meanwhile, and the erase is done once it has closed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dilla-testhost and the WASI core: see the top of this file"]
+async fn an_erase_waits_for_a_draining_store_and_nothing_reopens_it() {
+    revoked("phone-engine-draining", true).await;
+}
+
+/// A phone of Ada's, removed by her desktop; with `draining` its store reads as open after the client stopped.
+async fn revoked(tag: &str, draining: bool) {
+    let host = start_host(tag, "127.0.0.1:0", None);
+    let mut ada = sign_up(&host, &host.invites[0], "ada", "Ada", tag).await;
     let ada_desk = start(&ada).await;
     let code = ada.next_code(&host);
-    let root = tempdir("phone-engine-revoked");
+    let root = tempdir(tag);
     let keys = Arc::new(Keys::default());
     let (public, name, key) = (
         host.public.clone(),
@@ -295,7 +301,7 @@ async fn a_revoked_phone_keeps_no_store_and_no_key_and_opens_at_start() {
         ada.recovery_key.clone(),
     );
     let (phone_root, phone_keys) = (root.clone(), keys.clone());
-    let (engine, phone) = tokio::task::spawn_blocking(move || {
+    let (engine, phone, instance) = tokio::task::spawn_blocking(move || {
         let engine = Engine::open(phone_root, phone_keys, true).unwrap();
         let flow = engine.sign_in(public).unwrap();
         assert_eq!(flow.login(name, PASSWORD.into()).unwrap(), Owed::Code);
@@ -303,11 +309,11 @@ async fn a_revoked_phone_keeps_no_store_and_no_key_and_opens_at_start() {
         assert_eq!(flow.add_device(key).unwrap(), Enrolled::Ready);
         let instance = flow.instance_id();
         flow.end();
-        let phone = engine.start(instance).unwrap();
+        let phone = engine.start(instance.clone()).unwrap();
         until(&phone, "ready", |p| {
             (p.status().phase == Phase::Ready).then_some(())
         });
-        (engine, phone)
+        (engine, phone, instance)
     })
     .await
     .unwrap();
@@ -319,6 +325,7 @@ async fn a_revoked_phone_keeps_no_store_and_no_key_and_opens_at_start() {
     );
     assert!(!keys.0.lock().unwrap().is_empty(), "and its key");
 
+    phone.hold_store_open(draining);
     // Ada's desktop removes the phone.
     ada_desk.devices().refresh().await.unwrap().unwrap();
     let end = Instant::now() + Duration::from_secs(60);
@@ -356,13 +363,33 @@ async fn a_revoked_phone_keeps_no_store_and_no_key_and_opens_at_start() {
             // The loop ends with the client: E_STOPPED once the engine erased it.
             let _ = phone.next_change(500);
         }
+        let stores = || -> Vec<std::path::PathBuf> {
+            files(std::path::Path::new(&phone_root))
+                .into_iter()
+                .filter(|f| f.to_string_lossy().contains("store.db"))
+                .collect()
+        };
+        if draining {
+            // Nothing is erased under an open store, and nothing opens the instance meanwhile.
+            assert_eq!(phone.status().failure.as_deref(), Some("E_STILL_OPEN"));
+            assert!(!stores().is_empty(), "erased under an open store");
+            assert!(
+                !phone_keys.0.lock().unwrap().is_empty(),
+                "the key went under an open store"
+            );
+            for refused in [
+                engine.start(instance.clone()).map(drop),
+                engine.remove(instance.clone()),
+            ] {
+                assert_eq!(refused.unwrap_err().to_string(), "E_RUNNING");
+            }
+            // The store closes: the next reading erases it.
+            phone.hold_store_open(false);
+            assert_eq!(phone.status().failure, None);
+        }
         // Reported only once nothing is left: no store file, no key, no instance.
-        let left: Vec<_> = files(std::path::Path::new(&phone_root))
-            .into_iter()
-            .filter(|f| f.to_string_lossy().contains("store.db"))
-            .collect();
         assert_eq!(
-            left,
+            stores(),
             Vec::<std::path::PathBuf>::new(),
             "no store file stays"
         );

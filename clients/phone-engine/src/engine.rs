@@ -79,11 +79,29 @@ pub struct Engine {
     allow_loopback: bool,
     /// The client that runs, if one does: there is one at a time.
     running: Mutex<Weak<PhoneClient>>,
+    /// The store of the last client started: no start or removal while it is open, even after that client's object went.
+    last_store: Mutex<Option<dilla_client::StoreProbe>>,
+    /// Held by every start, removal and erase: no instance is opened while it is erased.
+    gate: Arc<Mutex<()>>,
 }
 
 impl Engine {
     fn list(&self) -> Result<Instances, EngineError> {
         Instances::load(&self.root).map_err(|_| refused("E_STORE"))
+    }
+
+    /// `E_RUNNING` while a client runs or its store is still open (a stopped client that drains).
+    fn idle(&self) -> Result<(), EngineError> {
+        let running = lock(&self.running).upgrade();
+        let busy = running.is_some_and(|c| !c.store_closed())
+            || lock(&self.last_store)
+                .as_ref()
+                .is_some_and(|p| !p.is_closed());
+        if busy {
+            Err(refused("E_RUNNING"))
+        } else {
+            Ok(())
+        }
     }
 
     fn config(&self, instance_id: &str) -> Result<InstanceConfig, EngineError> {
@@ -112,6 +130,8 @@ impl Engine {
             keys: Arc::new(Keys(keys)),
             allow_loopback,
             running: Mutex::new(Weak::new()),
+            last_store: Mutex::new(None),
+            gate: Arc::new(Mutex::new(())),
         };
         engine.list()?;
         Ok(Arc::new(engine))
@@ -151,14 +171,19 @@ impl Engine {
     /// Starts the client of `instance_id`; fails with `E_RUNNING` while another one runs. A device the instance removed
     /// (`E_REVOKED`) is erased before the answer, as a revocation while it runs is.
     pub fn start(&self, instance_id: String) -> Result<Arc<PhoneClient>, EngineError> {
+        // Under the gate: an erase that runs ends first, and the list is read after it.
+        let _gate = lock(&self.gate);
+        self.idle()?;
         let cfg = self.config(&instance_id)?;
-        let mut running = lock(&self.running);
-        if running.upgrade().is_some_and(|c| c.is_running()) {
-            return Err(refused("E_RUNNING"));
-        }
-        match PhoneClient::start(cfg.clone(), self.keys.clone(), self.root.clone()) {
+        match PhoneClient::start(
+            cfg.clone(),
+            self.keys.clone(),
+            self.root.clone(),
+            self.gate.clone(),
+        ) {
             Ok(client) => {
-                *running = Arc::downgrade(&client);
+                *lock(&self.running) = Arc::downgrade(&client);
+                *lock(&self.last_store) = Some(client.probe());
                 Ok(client)
             }
             Err(EngineError::Refused { code, .. }) if code == "E_REVOKED" => {
@@ -172,11 +197,9 @@ impl Engine {
     /// Removes the instance by hand (Settings): its store and its key are erased, and it is no longer listed. Not while its
     /// client runs (`E_RUNNING`: `stop` it first).
     pub fn remove(&self, instance_id: String) -> Result<(), EngineError> {
+        let _gate = lock(&self.gate);
         let cfg = self.config(&instance_id)?;
-        let running = lock(&self.running);
-        if running.upgrade().is_some_and(|c| c.is_running()) {
-            return Err(refused("E_RUNNING"));
-        }
+        self.idle()?;
         erase(&self.root, &cfg, &self.keys)
     }
 }
