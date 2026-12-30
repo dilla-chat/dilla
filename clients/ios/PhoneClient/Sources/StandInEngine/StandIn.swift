@@ -63,6 +63,12 @@ public final class StandIn: Engine, @unchecked Sendable {
   /// Forgets that this phone was added: the next start is the first. For the walk's tests.
   public static func forget(in keys: any KeyStore) throws { try keys.delete(account: device) }
 
+  /// Every send is refused, as when the connection is gone, and nothing is kept to take back. For tests.
+  public var refusesSends: Bool {
+    get { world.lock.withLock { world.refusesSends } }
+    set { world.lock.withLock { world.refusesSends = newValue } }
+  }
+
   /// The client that runs now, for tests.
   public var client: Client? { lock.withLock { running.flatMap { $0.isStopped ? nil : $0 } } }
 
@@ -114,6 +120,7 @@ public final class StandIn: Engine, @unchecked Sendable {
     var said: [String: [Said]]
     var unread: [String: UInt32]
     var number = 100
+    var refusesSends = false
 
     init(answerAfter: Duration?, now: @escaping @Sendable () -> Date) {
       (self.answerAfter, self.now) = (answerAfter, now)
@@ -235,6 +242,7 @@ public final class StandIn: Engine, @unchecked Sendable {
     public func send(conversationId: String, text: String, replyTo: String?) throws -> String {
       let id = try live("send") { () -> String in
         guard world.said[conversationId] != nil else { throw EngineError("E_NOT_MEMBER") }
+        guard !world.refusesSends else { throw EngineError("E_NETWORK") }
         world.number += 1
         let id = StandIn.id(world.number)
         world.said[conversationId]?.append(World.Said(id: id, who: StandIn.me, atMs: world.nowMs, text: text))

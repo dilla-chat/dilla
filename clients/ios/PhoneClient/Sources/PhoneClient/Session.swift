@@ -339,8 +339,8 @@ import ScreenModels
         field: .open(OpenField(place: Translate.fieldPlace(view)))))
       page.handle = { [weak self, unowned page] in self?.onConversation(page, $0) }
       conversation = page
+      // It is read once its newest message was shown (`atNewest`), not when it opens.
       place = .conversation
-      _ = try? await calls.run { try client.markRead(conversationId: id) }
     }
   }
 
@@ -365,8 +365,9 @@ import ScreenModels
         (open.text, open.writing) = ("", open.writing + 1)
         Task {
           do { _ = try await calls.run { try client.send(conversationId: id, text: text, replyTo: nil) } } catch {
-            let back = (try? await calls.run { try client.takeBack(conversationId: id) }) ?? nil
-            guard let back, conversation === page, case .open(var field) = page.state.field else { return }
+            // What the engine kept comes back; if it kept nothing, the words as they were typed.
+            let back = ((try? await calls.run { try client.takeBack(conversationId: id) }) ?? nil) ?? written.text
+            guard conversation === page, case .open(var field) = page.state.field else { return }
             returned += 1
             field.returned.append(Returned(returned, back))
             page.state.field = .open(field)

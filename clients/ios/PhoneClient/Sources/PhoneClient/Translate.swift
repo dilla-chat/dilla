@@ -118,8 +118,8 @@ public enum Translate {
   /// One whose author is not known yet stands as nobody: no name, no letters.
   static let nobody = PersonView(id: "", name: "", handle: "")
 
-  /// `startsGroup`: it begins a group whatever the engine says, as after a gap.
-  public static func message(_ message: MessageView, on instance: String, days: Days, startsGroup: Bool = false) -> MessageRow {
+  /// Where a group begins, after a gap as anywhere, is the engine's `startsGroup`.
+  public static func message(_ message: MessageView, on instance: String, days: Days) -> MessageRow {
     var marks: Set<MessageMark> = message.edited ? [.edited] : []
     switch message.origin {
     case .live: break
@@ -132,8 +132,22 @@ public enum Translate {
     let readable = message.state == .sent || message.state == .sending || message.state == .failed
     return MessageRow(
       // A blocked message names nobody, and stands alone.
-      id: message.key, author: person(message.blocked ? nobody : message.author ?? nobody, on: instance), own: message.own, time: days.time(message.atMs), startsGroup: startsGroup || message.startsGroup, body: body(message),
+      id: message.key, author: person(message.blocked ? nobody : message.author ?? nobody, on: instance), own: message.own, time: days.time(message.atMs), startsGroup: message.startsGroup, body: body(message), replyTo: reply(message.reply),
       reactions: message.reactions.map { Reaction(.sign($0.emoji, name: $0.emoji), count: Int($0.count), yours: $0.mine) }, marks: marks, actions: readable ? [.copyText] : [])
+  }
+
+  /// What a message answers. A quote of somebody this person blocked names nobody and shows nothing of it; one with no words to show
+  /// (the engine's excerpt is empty) shows nothing either, as Android has it.
+  public static func reply(_ reply: ReplyView?) -> ReplyLine? {
+    guard let reply else { return nil }
+    switch reply.state {
+    case .there:
+      let quoted: MessageBody = reply.blocked ? .blocked(shown: nil) : .text([.plain(reply.excerpt)])
+      guard let excerpt = quoted.excerpt() ?? MessageBody.text([.spoiler(reply.excerpt)]).excerpt() else { return .missing }
+      return .to(author: reply.blocked ? "" : reply.author?.name ?? "", excerpt)
+    case .deleted: return .deleted
+    case .missing: return .missing
+    }
   }
 
   public static func place(_ view: ConversationView, instance: String) -> ConversationPlace {
@@ -147,7 +161,6 @@ public enum Translate {
   public static func content(_ view: ConversationView?, instance: String, days: Days) -> ConversationContent {
     guard let view, view.group == .ready else { return .loading(slow: view?.group == .joining) }
     var rows: [ConversationRow] = []
-    var afterGap = false
     var sharer: Origin = .live
     for row in view.rows {
       switch row {
@@ -157,10 +170,9 @@ public enum Translate {
         // Before each run of messages that one member shared.
         if case .shared(let by?) = message.origin, message.origin != sharer { rows.append(.sharedBy(id: "shared-" + message.key, name: by.name)) }
         sharer = message.origin
-        rows.append(.message(Self.message(message, on: instance, days: days, startsGroup: afterGap)))
+        rows.append(.message(Self.message(message, on: instance, days: days)))
       case .historyGap(let key, let unchecked): rows.append(.gap(id: key, why: unchecked ? .unchecked : .notShared))
       }
-      if case .historyGap = row { afterGap = true } else { afterGap = false }
     }
     return .rows(ConversationRows(rows, older: view.hasEarlier ? .offered : .none, startAt: view.newFromKey == nil ? .newest : .new, joinedLater: false))
   }
