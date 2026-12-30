@@ -1,0 +1,297 @@
+//! The phones' walk host (WALK.md): a real test host with two throwaway accounts, ada and bob, a server "Walk" with
+//! #general, a DM between them, and bob's desktop client running, for a phone that signs in as ada. Dev-only: it links the
+//! testing host. Needs `DILLA_TESTHOST` and `DILLA_CORE_WASI` (dilla-client's testing/host.rs).
+//!
+//! stdout gets one JSON line, `{"public": …, "control": …}`, and nothing else. The control listener (127.0.0.1) answers
+//! as WALK.md says. ada's secrets go only to whoever asks the control listener: they are never printed or logged. It stops
+//! on stdin's end or SIGTERM, and its folders go with it.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use dilla_client::Client;
+use dilla_client::state::{ChannelId, CommunityId, TimelineItemState, UserId};
+use dilla_client::testing::host::{Host, PASSWORD, Person, community, sign_up, start, start_host};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
+
+/// The largest request the control listener reads.
+const MOST: usize = 64 * 1024;
+
+struct Walk {
+    host: Host,
+    ada: Mutex<Person>,
+    bob: Client,
+    /// bob's account: its folder goes when the walk ends, after his client.
+    bob_account: Person,
+    server: CommunityId,
+    channel: ChannelId,
+    dm: ChannelId,
+    /// What the screens show for them: the server's and the channel's names, and bob as ada's list of DMs names him.
+    names: Value,
+}
+
+fn say(what: &str) {
+    eprintln!("walk-host: {what}");
+}
+
+#[tokio::main(flavor = "multi_thread", worker_threads = 2)]
+async fn main() {
+    let host = start_host("walk-host", "127.0.0.1:0", None);
+    let ada = sign_up(&host, &host.invites[0], "ada", "Ada", "walk-host").await;
+    let bob = sign_up(&host, &host.invites[0], "bob", "Bob", "walk-host").await;
+    let server = CommunityId(community(&host, &ada, "Walk", &[&bob]));
+    let desk = start(&bob).await;
+    let channel = general(&desk, server).await;
+    desk.open_channel(channel)
+        .await
+        .expect("bob's client runs")
+        .expect("#general opens");
+    desk.dms().start();
+    let dm = desk
+        .dms()
+        .open_dm(UserId(ada.user_id))
+        .await
+        .expect("bob's client runs")
+        .expect("the DM opens");
+    desk.dms()
+        .open(dm)
+        .await
+        .expect("bob's client runs")
+        .expect("the DM's group");
+    let names = {
+        let s = desk.state().borrow().clone();
+        let server_name = s
+            .communities
+            .iter()
+            .find(|c| c.id == server)
+            .map(|c| c.name.clone());
+        let channel_name = s.channel(channel).map(|c| c.name.clone());
+        let bob_row = s
+            .members
+            .values()
+            .flatten()
+            .find(|m| m.user_id == UserId(bob.user_id));
+        let peer = bob_row.map(|m| dilla_client::features::members::member_name(m).to_owned());
+        json!({ "serverName": server_name, "channelName": channel_name, "peerName": peer })
+    };
+    say("ready");
+    let walk = Arc::new(Walk {
+        host,
+        ada: Mutex::new(ada),
+        bob: desk,
+        bob_account: bob,
+        server,
+        channel,
+        dm,
+        names,
+    });
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a control port");
+    let control = format!("http://{}", listener.local_addr().expect("its address"));
+    println!(
+        "{}",
+        json!({ "public": walk.host.public, "control": control })
+    );
+
+    let serving = {
+        let walk = walk.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    continue;
+                };
+                let walk = walk.clone();
+                tokio::spawn(async move { answer(&walk, stream).await });
+            }
+        })
+    };
+    let mut term =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("SIGTERM");
+    let mut stdin = tokio::io::stdin();
+    let mut sink = Vec::new();
+    tokio::select! {
+        _ = stdin.read_to_end(&mut sink) => say("stdin ended"),
+        _ = term.recv() => say("SIGTERM"),
+    }
+    serving.abort();
+    // A request that is still being answered holds the walk for a moment; then everything goes, folders included.
+    let mut walk = walk;
+    let walk = loop {
+        match Arc::try_unwrap(walk) {
+            Ok(alone) => break alone,
+            Err(held) => {
+                walk = held;
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+    };
+    let Walk {
+        host,
+        ada,
+        bob,
+        bob_account,
+        ..
+    } = walk;
+    tokio::task::spawn_blocking(move || bob.stop()).await.ok();
+    drop((ada, bob_account));
+    drop(host);
+    say("stopped");
+    // stdin's reader blocks a thread of the runtime until stdin ends, and the runtime would wait for it: end here, everything
+    // is cleaned up already.
+    std::process::exit(0);
+}
+
+/// The server's #general, once bob's client lists it.
+async fn general(client: &Client, server: CommunityId) -> ChannelId {
+    for _ in 0..600 {
+        let found = client
+            .state()
+            .borrow()
+            .channels
+            .iter()
+            .find(|c| c.community_id == server && c.is_text())
+            .map(|c| c.id);
+        if let Some(id) = found {
+            return id;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("no text channel in the walk's server");
+}
+
+/// One request, one answer, and the connection ends.
+async fn answer(walk: &Walk, stream: TcpStream) {
+    let mut stream = BufReader::new(stream);
+    let reply = match read(&mut stream).await {
+        Ok((method, path, body)) => route(walk, &method, &path, &body).await,
+        Err(code) => (400, json!({ "code": code })),
+    };
+    let (status, value) = reply;
+    let body = value.to_string();
+    let head = format!(
+        "HTTP/1.1 {status} {}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        if status < 400 { "OK" } else { "Refused" },
+        body.len()
+    );
+    let mut stream = stream.into_inner();
+    let _ = stream.write_all(head.as_bytes()).await;
+    let _ = stream.write_all(body.as_bytes()).await;
+    let _ = stream.shutdown().await;
+}
+
+async fn read(stream: &mut BufReader<TcpStream>) -> Result<(String, String, Value), &'static str> {
+    let mut line = String::new();
+    stream.read_line(&mut line).await.map_err(|_| "E_READ")?;
+    let mut parts = line.split_whitespace();
+    let (method, path) = (
+        parts.next().ok_or("E_REQUEST")?.to_owned(),
+        parts.next().ok_or("E_REQUEST")?.to_owned(),
+    );
+    let mut length = 0;
+    loop {
+        let mut header = String::new();
+        stream.read_line(&mut header).await.map_err(|_| "E_READ")?;
+        let header = header.trim_end();
+        if header.is_empty() {
+            break;
+        }
+        if let Some((name, value)) = header.split_once(':')
+            && name.eq_ignore_ascii_case("content-length")
+        {
+            length = value.trim().parse().map_err(|_| "E_REQUEST")?;
+        }
+    }
+    if length > MOST {
+        return Err("E_TOO_LARGE");
+    }
+    let mut body = vec![0; length];
+    stream.read_exact(&mut body).await.map_err(|_| "E_READ")?;
+    let body = if body.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&body).map_err(|_| "E_JSON")?
+    };
+    Ok((method, path, body))
+}
+
+async fn route(walk: &Walk, method: &str, path: &str, body: &Value) -> (u16, Value) {
+    match (method, path) {
+        ("GET", "/ada") => {
+            let ada = walk
+                .ada
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let secrets = json!({
+                "address": walk.host.public, "username": ada.username, "password": PASSWORD, "recoveryKey": ada.recovery_key,
+            });
+            (200, secrets)
+        }
+        ("GET", "/code") => {
+            // The host's own clock decides, and it may be moved on: off the async threads.
+            let code = tokio::task::block_in_place(|| {
+                let mut ada = walk
+                    .ada
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                ada.next_code(&walk.host)
+            });
+            (200, json!({ "code": code }))
+        }
+        ("GET", "/ids") => {
+            let mut ids = json!({ "server": walk.server.hex(), "channel": walk.channel.hex(), "dm": walk.dm.hex() });
+            for (k, v) in walk.names.as_object().into_iter().flatten() {
+                ids[k] = v.clone();
+            }
+            (200, ids)
+        }
+        ("POST", "/send") => send(walk, body).await,
+        ("GET", "/received") => (200, json!({ "messages": received(walk) })),
+        _ => (404, json!({ "code": "E_NOT_FOUND" })),
+    }
+}
+
+async fn send(walk: &Walk, body: &Value) -> (u16, Value) {
+    let Some(text) = body["text"].as_str().map(str::to_owned) else {
+        return (400, json!({ "code": "E_REQUEST" }));
+    };
+    let answer = match body["where"].as_str() {
+        Some("channel") => walk.bob.send_text(walk.channel, text),
+        Some("dm") => walk.bob.dms().send_text(walk.dm, text),
+        _ => return (400, json!({ "code": "E_REQUEST" })),
+    };
+    match tokio::time::timeout(Duration::from_secs(30), answer).await {
+        Ok(Ok(Ok(id))) => (200, json!({ "id": id.hex() })),
+        Ok(Ok(Err(e))) => (502, json!({ "code": e.code() })),
+        Ok(Err(_)) => (502, json!({ "code": "E_STOPPED" })),
+        Err(_) => (504, json!({ "code": "E_TIMEOUT" })),
+    }
+}
+
+/// What ada wrote, from any device, as bob's client holds it: stored messages only, oldest first in each place.
+fn received(walk: &Walk) -> Vec<Value> {
+    let ada = UserId(
+        walk.ada
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .user_id,
+    );
+    let state = walk.bob.state().borrow().clone();
+    [("channel", walk.channel), ("dm", walk.dm)]
+        .into_iter()
+        .flat_map(|(place, id)| {
+            let items = state
+                .timelines
+                .get(&id)
+                .map(|t| t.items.clone())
+                .unwrap_or_default();
+            items
+                .into_iter()
+                .filter(|i| i.sender_user == Some(ada) && i.state == TimelineItemState::Ok)
+                .map(move |i| json!({ "where": place, "text": i.body, "seq": i.seq }))
+        })
+        .collect()
+}

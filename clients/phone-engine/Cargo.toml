@@ -27,7 +27,12 @@ libc = "0.2"
 
 [dev-dependencies]
 dilla-client = { path = "../desktop/dilla-client", default-features = false, features = ["testing-host"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util", "io-std", "signal"] }
+serde_json = "1"
+
+# The phones' walk host (WALK.md): dev-only, it links the testing host.
+[[example]]
+name = "walk-host"
 
 [profile.release]
 lto = "thin"

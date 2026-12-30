@@ -2711,6 +2711,7 @@ version = "0.0.0"
 dependencies = [
  "dilla-client",
  "libc",
+ "serde_json",
  "tokio",
  "uniffi",
  "url",
@@ -3796,6 +3797,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "tokio-macros",
  "windows-link 0.101.0",
