@@ -308,8 +308,59 @@ async fn an_erase_waits_for_a_draining_store_and_nothing_reopens_it() {
     revoked("phone-engine-draining", How::Draining).await;
 }
 
+/// The erase does not rest on the marker: with the marker's write failing, the store and key go all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dilla-testhost and the WASI core: see the top of this file"]
+async fn an_erase_runs_when_its_marker_cannot_be_written() {
+    revoked("phone-engine-nomark", How::MarkerUnwritable).await;
+}
+
+/// A stop that meets a store still open, then the app ends: the erase was written down before the wait, and the next open
+/// does it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dilla-testhost and the WASI core: see the top of this file"]
+async fn a_stop_on_a_store_still_open_then_a_crash_is_erased_at_the_next_open() {
+    revoked("phone-engine-openstop", How::StillOpenThenCrash).await;
+}
+
+/// A marker that cannot be read is owed and blocks: unlisted, never started or signed into, nothing erased, until it reads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dilla-testhost and the WASI core: see the top of this file"]
+async fn an_unreadable_marker_blocks_and_erases_nothing() {
+    revoked("phone-engine-unreadable", How::MarkerUnreadable).await;
+}
+
+/// A new enrolment after an erase has a nonce of its own, other than the old marker's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dilla-testhost and the WASI core: see the top of this file"]
+async fn a_new_enrolment_after_an_erase_has_a_nonce_of_its_own() {
+    revoked("phone-engine-reenrol", How::Reenrol).await;
+}
+
+/// The phone's instance folder (the one with a store), and its marker's path beside it.
+fn instance_dir(root: &str) -> Option<std::path::PathBuf> {
+    files(std::path::Path::new(root))
+        .into_iter()
+        .find(|f| f.ends_with("store.db"))
+        .and_then(|f| f.parent().map(std::path::Path::to_path_buf))
+}
+
+fn marker_of(dir: &std::path::Path) -> std::path::PathBuf {
+    let mut name = dir.file_name().unwrap().to_os_string();
+    name.push(".erase-owed");
+    dir.with_file_name(name)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum How {
+    /// The marker's write fails (its temporary file's place is taken by a folder).
+    MarkerUnwritable,
+    /// The store reads as open; the phone stops before any status read saw the removal, then the app ends.
+    StillOpenThenCrash,
+    /// The app ends before the erase, and the marker cannot be read at the next open.
+    MarkerUnreadable,
+    /// The app ends before the erase; after the next open erased it, the phone is added again.
+    Reenrol,
     Plain,
     /// The store reads as open after the client stopped.
     Draining,
@@ -321,7 +372,8 @@ enum How {
 
 /// A phone of Ada's, removed by her desktop, `how`.
 async fn revoked(tag: &str, how: How) {
-    let draining = how == How::Draining;
+    let draining = matches!(how, How::Draining | How::StillOpenThenCrash);
+    let crash = matches!(how, How::Crash | How::MarkerUnreadable | How::Reenrol);
     let host = start_host(tag, "127.0.0.1:0", None);
     let mut ada = sign_up(&host, &host.invites[0], "ada", "Ada", tag).await;
     let ada_desk = start(&ada).await;
@@ -363,7 +415,12 @@ async fn revoked(tag: &str, how: How) {
         how == How::FailingKeystore,
         std::sync::atomic::Ordering::Release,
     );
-    engine.crash_before_erase(how == How::Crash);
+    engine.crash_before_erase(crash);
+    let folder = instance_dir(&root).expect("the instance's folder");
+    if how == How::MarkerUnwritable {
+        std::fs::create_dir(marker_of(&folder).with_extension("tmp")).unwrap();
+    }
+    let again_code = (how == How::Reenrol).then(|| ada.next_code(&host));
     // Ada's desktop removes the phone.
     ada_desk.devices().refresh().await.unwrap().unwrap();
     let end = Instant::now() + Duration::from_secs(60);
@@ -395,6 +452,28 @@ async fn revoked(tag: &str, how: How) {
 
     let (phone_root, phone_keys) = (root.clone(), keys.clone());
     let address = host.public.clone();
+    let (name, key) = (ada.username.clone(), ada.recovery_key.clone());
+    if how == How::StillOpenThenCrash {
+        // No status read sees the removal first: the client takes it in, then the phone stops.
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        tokio::task::spawn_blocking(move || {
+            assert_eq!(phone.stop().unwrap_err().to_string(), "E_STILL_OPEN");
+            assert!(marker_of(&folder).exists(), "written down before the wait");
+            drop(phone);
+            drop(engine);
+            let again = Engine::open(phone_root.clone(), phone_keys.clone(), true).unwrap();
+            assert!(again.instances().unwrap().is_empty());
+            assert!(
+                instance_dir(&phone_root).is_none(),
+                "the next open erased the store"
+            );
+            assert!(phone_keys.0.lock().unwrap().is_empty());
+        })
+        .await
+        .unwrap();
+        remove_tempdir(&root);
+        return;
+    }
     tokio::task::spawn_blocking(move || {
         let end = Instant::now() + Duration::from_secs(60);
         while phone.status().phase != Phase::Revoked {
@@ -450,6 +529,54 @@ async fn revoked(tag: &str, how: How) {
                 .store(false, std::sync::atomic::Ordering::Release);
             // The next listing finishes the erase.
             assert!(engine.instances().unwrap().is_empty());
+        }
+        if matches!(how, How::MarkerUnreadable | How::Reenrol) {
+            let old_nonce = std::fs::read_to_string(marker_of(&folder))
+                .unwrap()
+                .lines()
+                .nth(1)
+                .unwrap()
+                .to_owned();
+            drop(phone);
+            drop(engine);
+            if how == How::MarkerUnreadable {
+                use std::os::unix::fs::PermissionsExt;
+                let marker = marker_of(&folder);
+                std::fs::set_permissions(&marker, std::fs::Permissions::from_mode(0o000)).unwrap();
+                let again = Engine::open(phone_root.clone(), phone_keys.clone(), true).unwrap();
+                assert!(
+                    again.instances().unwrap().is_empty(),
+                    "listed with an unreadable marker"
+                );
+                assert!(again.start(instance.clone()).is_err(), "started");
+                assert!(again.sign_in(address.clone()).is_err(), "signed into");
+                assert!(!stores().is_empty(), "erased on a marker it could not read");
+                std::fs::set_permissions(&marker, std::fs::Permissions::from_mode(0o600)).unwrap();
+                assert!(again.instances().unwrap().is_empty());
+                assert_eq!(
+                    stores(),
+                    Vec::<std::path::PathBuf>::new(),
+                    "erased once it reads"
+                );
+                return;
+            }
+            // Reenrol: the next open erases; the phone is added again, as a new device.
+            let again = Engine::open(phone_root.clone(), phone_keys.clone(), true).unwrap();
+            assert!(again.instances().unwrap().is_empty());
+            let flow = again.sign_in(address.clone()).unwrap();
+            assert_eq!(flow.login(name, PASSWORD.into()).unwrap(), Owed::Code);
+            flow.code(again_code.unwrap()).unwrap();
+            assert_eq!(flow.add_device(key).unwrap(), Enrolled::Ready);
+            flow.end();
+            let fresh = instance_dir(&phone_root).expect("a new store");
+            let nonce = std::fs::read_to_string(fresh.join("phone-enrolment"))
+                .expect("a new enrolment has a nonce");
+            assert_ne!(
+                nonce.lines().next().unwrap(),
+                old_nonce,
+                "the old marker's nonce"
+            );
+            return;
         }
         if how == How::Crash {
             assert!(phone.status().failure.is_some());

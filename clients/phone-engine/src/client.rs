@@ -26,7 +26,6 @@ pub struct PhoneClient {
     /// The instance's owner, where this client is the entry of `token` (with the instance's hold) until it is settled.
     slot: Arc<Slot>,
     instance: InstanceId,
-    cfg: InstanceConfig,
     token: u64,
     /// Says when no file of the store is open any more, also after the client was taken and while it drains.
     probe: StoreProbe,
@@ -50,16 +49,12 @@ impl PhoneClient {
         token: u64,
     ) -> Result<Arc<Self>, EngineError> {
         let instance = cfg.id;
-        let own_cfg = cfg.clone();
-        // A start that never ran: settled now. A removed device's erase is written down first, and a settle that fails is
-        // the answer: never hidden.
+        // A start that never ran: always `Stopping` first, then settled with the removal it saw; a settle that fails is the
+        // answer, never hidden.
         let failed = |code: &str, revoked: bool| {
             let mut entries = slot.entries();
-            if revoked && let Err(e) = Slot::mark(&mut entries, instance, token) {
-                return e;
-            }
             Slot::to(&mut entries, instance, token, Held::Stopping(None));
-            match slot.settle(&mut entries, instance, Some(token), &|| false) {
+            match slot.settle(&mut entries, instance, Some(token), revoked) {
                 Ok(()) => refused(code),
                 Err(e) => e,
             }
@@ -87,11 +82,9 @@ impl PhoneClient {
                     if let Ok(client) = started {
                         client.stop();
                     }
-                    if revoked {
-                        let _ = Slot::mark(&mut entries, instance, token);
-                    }
                     Slot::to(&mut entries, instance, token, Held::Stopping(probe));
-                    let _ = late.settle(&mut entries, instance, Some(token), &|| false);
+                    // Nobody to tell: what fails stays held and owed for the next settle or listing.
+                    let _ = late.settle(&mut entries, instance, Some(token), revoked);
                 } else {
                     let _ = tx.send(started);
                 }
@@ -117,10 +110,10 @@ impl PhoneClient {
                         Slot::to(&mut entries, instance, token, Held::Stopping(Some(probe)));
                     }
                     Ok(Err(e)) => {
-                        if client_code(e.code()) == "E_REVOKED" {
-                            let _ = Slot::mark(&mut entries, instance, token);
-                        }
+                        let revoked = client_code(e.code()) == "E_REVOKED";
                         Slot::to(&mut entries, instance, token, Held::Stopping(None));
+                        // The answer is the timeout; what fails here stays held and owed.
+                        let _ = slot.settle(&mut entries, instance, Some(token), revoked);
                     }
                     Err(_) => Slot::to(
                         &mut entries,
@@ -144,7 +137,6 @@ impl PhoneClient {
             waits,
             slot,
             instance,
-            cfg: own_cfg,
             token,
             probe,
             ended: Mutex::new(None),
@@ -194,6 +186,8 @@ impl PhoneClient {
     /// read (from the state as the client left it), a removed device's instance erased, and only then the hold let go.
     /// `Ok` too when this client's entry is gone already.
     fn wind_up(&self) -> Result<(), EngineError> {
+        // What the client said before it stops: a stopped client hears nothing more.
+        let revoked = self.revoked();
         let client = lock(&self.client).take();
         if let Some(client) = client {
             client.stop();
@@ -206,9 +200,7 @@ impl PhoneClient {
             Held::Stopping(Some(self.probe.clone())),
         );
         self.slot
-            .settle(&mut entries, self.instance, Some(self.token), &|| {
-                self.revoked()
-            })
+            .settle(&mut entries, self.instance, Some(self.token), revoked)
     }
 
     /// The status as the screens read it. A removed device (`Revoked`, which a deleted account is too) is erased first:
@@ -227,18 +219,12 @@ impl PhoneClient {
         if let Some(done) = ended.clone() {
             return done;
         }
-        // Written down before anything else: from here the erase is owed, whatever happens to the app.
-        let marked = Slot::mark(&mut self.slot.entries(), self.instance, self.token);
-        match marked.and_then(|()| self.wind_up()) {
-            // Settled, and no erase is owed any more: the store and its key are gone.
-            Ok(()) if !crate::slot::owes(&self.cfg) => {
+        // Settled with the removal known: the store and its key are gone once this answers `Ok`.
+        match self.wind_up() {
+            Ok(()) => {
                 *ended = Some(view.clone());
                 view
             }
-            Ok(()) => StatusView {
-                failure: Some("E_STORE".to_owned()),
-                ..view
-            },
             Err(EngineError::Refused { code, .. }) => StatusView {
                 failure: Some(code),
                 ..view

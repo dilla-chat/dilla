@@ -172,8 +172,7 @@ impl Engine {
             })),
             Err(e) => {
                 Slot::to(&mut entries, cfg.id, token, Held::Stopping(None));
-                self.slot
-                    .settle(&mut entries, cfg.id, Some(token), &|| false)?;
+                self.slot.settle(&mut entries, cfg.id, Some(token), false)?;
                 Err(e)
             }
         }
@@ -408,11 +407,14 @@ impl SignInFlow {
             // The flow's store closes as it drops; then the instance is free.
             drop(flow);
             let mut entries = self.slot.entries();
+            // An enrolment of its own: a new nonce, under the hold still kept, so no marker of an earlier enrolment of this
+            // folder can ever match it. A failed write leaves none, which a later marker makes.
+            let _ = crate::slot::new_enrolment(&self.cfg);
             Slot::to(&mut entries, self.cfg.id, self.token, Held::Stopping(None));
             // A sign-in's store is closed as its flow drops: this settle cannot wait for it, and owes no erase.
             let _ = self
                 .slot
-                .settle(&mut entries, self.cfg.id, Some(self.token), &|| false);
+                .settle(&mut entries, self.cfg.id, Some(self.token), false);
         }
     }
 }

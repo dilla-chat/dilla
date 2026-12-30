@@ -310,3 +310,9 @@ what counts there.)
   are gone. Until then the instance is not in `instances()` and is never started or signed into: the phone shows Start, and
   `status().failure` says why. A start refused as revoked, also one that timed out, is marked the same way. Whether a
   removal came is read after the store has closed. A crash between the marker and the erase is finished at the next open.
+- 30 December, the review of the erase as a whole (notes/reviews/phone-erase-review.md): the erase rests on what is known,
+  not on the marker. A settle takes the removal its caller saw before the wait, tries the marker (a failed write, a full
+  disk, is ignored), and once the store has closed erases under the hold whenever an erase is owed, then removes the
+  marker. A marker that cannot be read is owed and blocks: the instance stays unlisted, never started or signed into, and
+  nothing is erased until it reads. The enrolment's nonce names its folder, goes first in an erase, and is new at every
+  enrolment (each sign-in flow's end).

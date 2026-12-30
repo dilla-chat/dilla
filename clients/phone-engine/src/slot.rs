@@ -52,6 +52,8 @@ pub(crate) struct Entry {
     /// Which owner this is: a later owner of the same instance has another, so an old one never touches its entry.
     token: u64,
     held: Held,
+    /// An erase is owed: known here first, and written down as a marker where the disk lets it be.
+    owed: bool,
     /// Kept for the entry's whole life, dropped last.
     _hold: InstanceGuard,
 }
@@ -86,15 +88,65 @@ fn marker(cfg: &InstanceConfig) -> PathBuf {
 
 const ENROLMENT: &str = "phone-enrolment";
 
-/// Whether an erase is owed for `cfg`'s instance.
-pub(crate) fn owes(cfg: &InstanceConfig) -> bool {
-    marker(cfg).exists()
+/// What the marker of `cfg`'s instance says. Only a marker that is not there owes nothing: one that cannot be read (any
+/// other error) is owed, and blocks the instance until it reads.
+enum Marker {
+    Absent,
+    Owed {
+        server: String,
+        nonce: Option<String>,
+    },
+    Unreadable,
 }
 
-fn nonce_of(cfg: &InstanceConfig) -> Option<String> {
-    std::fs::read_to_string(cfg.data_dir.join(ENROLMENT))
+fn marker_state(cfg: &InstanceConfig) -> Marker {
+    let path = marker(cfg);
+    match std::fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Marker::Absent,
+        Err(_) => return Marker::Unreadable,
+        Ok(_) => {}
+    }
+    match std::fs::read_to_string(&path) {
+        Ok(raw) => {
+            let mut lines = raw.lines();
+            let server = lines.next().unwrap_or_default().to_owned();
+            let nonce = lines.next().filter(|n| *n != "-").map(str::to_owned);
+            Marker::Owed { server, nonce }
+        }
+        Err(_) => Marker::Unreadable,
+    }
+}
+
+/// Whether an erase is owed for `cfg`'s instance (a marker that cannot be read is).
+pub(crate) fn owes(cfg: &InstanceConfig) -> bool {
+    !matches!(marker_state(cfg), Marker::Absent)
+}
+
+/// The folder's own canonical path, which its nonce file names: a nonce file in another folder (a copy) is none.
+fn folder_name(cfg: &InstanceConfig) -> Option<String> {
+    std::fs::canonicalize(&cfg.data_dir)
         .ok()
-        .map(|n| n.trim().to_owned())
+        .map(|p| p.to_string_lossy().into_owned())
+}
+
+/// This folder's enrolment nonce: `None` without one, or with one that names another folder.
+fn nonce_of(cfg: &InstanceConfig) -> Option<String> {
+    let raw = std::fs::read_to_string(cfg.data_dir.join(ENROLMENT)).ok()?;
+    let mut lines = raw.lines();
+    let (nonce, dir) = (lines.next()?.trim(), lines.next()?);
+    (Some(dir.to_owned()) == folder_name(cfg)).then(|| nonce.to_owned())
+}
+
+/// Gives the folder a nonce of its own, a new one: at every new enrolment, and when a marker needs one. Nothing for a
+/// folder that is not there.
+pub(crate) fn new_enrolment(cfg: &InstanceConfig) -> Result<Option<String>, EngineError> {
+    let Some(dir) = folder_name(cfg) else {
+        return Ok(None);
+    };
+    let nonce = new_nonce();
+    write_file(&cfg.data_dir.join(ENROLMENT), &format!("{nonce}\n{dir}\n"))
+        .map_err(|_| refused("E_STORE"))?;
+    Ok(Some(nonce))
 }
 
 /// 32 hex digits no other enrolment has (the process's random hash keys and the time).
@@ -126,17 +178,9 @@ fn write_file(path: &Path, body: &str) -> std::io::Result<()> {
 /// Writes the marker of an erase owed for `cfg`'s instance, bound to its enrolment (the nonce, made now if the folder has
 /// none). For a caller that has the instance's hold.
 fn mark(cfg: &InstanceConfig) -> Result<(), EngineError> {
-    let nonce = if cfg.data_dir.is_dir() {
-        match nonce_of(cfg) {
-            Some(n) => Some(n),
-            None => {
-                let n = new_nonce();
-                write_file(&cfg.data_dir.join(ENROLMENT), &n).map_err(|_| refused("E_STORE"))?;
-                Some(n)
-            }
-        }
-    } else {
-        None
+    let nonce = match nonce_of(cfg) {
+        Some(n) => Some(n),
+        None => new_enrolment(cfg)?,
     };
     let body = format!("{}\n{}\n", cfg.server, nonce.as_deref().unwrap_or("-"));
     write_file(&marker(cfg), &body).map_err(|_| refused("E_STORE"))
@@ -144,22 +188,27 @@ fn mark(cfg: &InstanceConfig) -> Result<(), EngineError> {
 
 /// Does the erase a marker owes, under the hold the caller has, and only then removes the marker. A marker whose instance
 /// is gone, or listed for another server, or whose folder has another enrolment's nonce, owes nothing more.
+/// A marker that cannot be read is `E_STORE`: nothing is erased and nothing removed, and the instance stays blocked.
 fn finish(root: &Path, cfg: &InstanceConfig, keys: &Keys) -> Result<(), EngineError> {
-    let path = marker(cfg);
-    let Ok(raw) = std::fs::read_to_string(&path) else {
-        return Ok(());
+    let (server, nonce) = match marker_state(cfg) {
+        Marker::Absent => return Ok(()),
+        Marker::Unreadable => return Err(refused("E_STORE")),
+        Marker::Owed { server, nonce } => (server, nonce),
     };
-    let mut lines = raw.lines();
-    let (server, nonce) = (lines.next().unwrap_or_default(), lines.next());
     let list = Instances::load(root).map_err(|_| refused("E_STORE"))?;
     let same = list
         .get(cfg.id)
         .is_some_and(|c| c.server.as_str() == server);
-    let newer = matches!((nonce, nonce_of(cfg)), (Some(m), Some(here)) if m != "-" && m != here);
+    let newer = matches!((&nonce, nonce_of(cfg)), (Some(m), Some(here)) if *m != here);
     if same && !newer {
         erase_held(root, cfg, keys)?;
     }
-    match std::fs::remove_file(&path) {
+    unmark(cfg)
+}
+
+/// Removes the marker, if there is one.
+fn unmark(cfg: &InstanceConfig) -> Result<(), EngineError> {
+    match std::fs::remove_file(marker(cfg)) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(refused("E_STORE")),
         _ => Ok(()),
     }
@@ -175,6 +224,11 @@ fn erase_held(root: &Path, cfg: &InstanceConfig, keys: &Keys) -> Result<(), Engi
         .map_err(instance_error)?
         .is_some()
     {
+        // The nonce first: after a partial erase, no old marker can match what this folder becomes.
+        match std::fs::remove_file(cfg.data_dir.join(ENROLMENT)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(refused("E_STORE")),
+            _ => {}
+        }
         list.remove_verified(cfg.id, &cfg.server, false)
             .map_err(instance_error)?;
     }
@@ -234,7 +288,7 @@ impl Slot {
             // Held here: settled, which does the erase once its store has closed (not while its client runs). Else under a
             // hold of its own.
             let done = if entries.contains_key(&cfg.id) {
-                self.settle(entries, cfg.id, None, &|| false).is_ok()
+                self.settle(entries, cfg.id, None, false).is_ok()
             } else {
                 list.hold(cfg.id)
                     .is_ok_and(|_hold| finish(&self.root, cfg, &self.keys).is_ok())
@@ -246,31 +300,24 @@ impl Slot {
         Ok(owed)
     }
 
-    /// The device of this owner's entry was removed: the erase owed is written down before anything else.
-    pub(crate) fn mark(
-        entries: &mut Entries<'_>,
-        id: InstanceId,
-        token: u64,
-    ) -> Result<(), EngineError> {
-        match Self::own(entries, id, token) {
-            Some(entry) => mark(&entry.cfg),
-            None => Ok(()),
-        }
-    }
-
-    /// The only way out of `Stopping`: waits (at most [`STOP_LIMIT`]) for the store to close, then (`revoked`, read only
-    /// now, may add one) does the erase owed, and only then lets the hold go. `E_STILL_OPEN`, or the erase's code, keeps
-    /// the entry held. Nothing for an instance without an entry (or, with `token`, without this owner's); `E_RUNNING` for
-    /// one in use.
+    /// The only way out of `Stopping`, in this order:
+    /// 1. what is owed is known before the wait, in memory: `revoked` (the removal the caller saw), the entry's own
+    ///    `owed`, or a marker that is there (readable or not);
+    /// 2. with `revoked`, the marker is written, for a crash; a failed write is ignored, since the erase never rests on it;
+    /// 3. the wait for the store to close (at most [`STOP_LIMIT`], else `E_STILL_OPEN`, the entry kept held and owed);
+    /// 4. when owed, the erase under the hold (no marker needed), then the marker removed if there is one;
+    /// 5. only then the entry and its hold go. An erase that fails keeps the entry held, with the code.
+    ///
+    /// Nothing for an instance without an entry (or, with `token`, without this owner's); `E_RUNNING` for one in use.
     pub(crate) fn settle(
         &self,
         entries: &mut Entries<'_>,
         id: InstanceId,
         token: Option<u64>,
-        revoked: &dyn Fn() -> bool,
+        revoked: bool,
     ) -> Result<(), EngineError> {
         let Some(entry) = entries
-            .get(&id)
+            .get_mut(&id)
             .filter(|e| token.is_none_or(|t| t == e.token))
         else {
             return Ok(());
@@ -278,6 +325,11 @@ impl Slot {
         let Held::Stopping(probe) = &entry.held else {
             return Err(refused("E_RUNNING"));
         };
+        let probe = probe.clone();
+        if revoked {
+            let _ = mark(&entry.cfg);
+        }
+        entry.owed |= revoked || owes(&entry.cfg);
         let begun = Instant::now();
         while !self.closed(probe.as_ref()) {
             if begun.elapsed() > STOP_LIMIT {
@@ -285,14 +337,12 @@ impl Slot {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        if revoked() {
-            mark(&entry.cfg)?;
-        }
-        if owes(&entry.cfg) {
+        if entry.owed {
             if self.crash.load(Ordering::Acquire) {
                 return Err(refused("E_TEST_CRASH"));
             }
-            finish(&self.root, &entry.cfg, &self.keys)?;
+            erase_held(&self.root, &entry.cfg, &self.keys)?;
+            unmark(&entry.cfg)?;
         }
         entries.remove(&id);
         Ok(())
@@ -307,7 +357,7 @@ impl Slot {
         cfg: &InstanceConfig,
         held: Held,
     ) -> Result<u64, EngineError> {
-        self.settle(entries, cfg.id, None, &|| false)
+        self.settle(entries, cfg.id, None, false)
             .map_err(|_| refused("E_RUNNING"))?;
         let list = Instances::load(&self.root).map_err(|_| refused("E_STORE"))?;
         let hold = list.hold(cfg.id).map_err(instance_error)?;
@@ -327,6 +377,7 @@ impl Slot {
                 cfg: cfg.clone(),
                 token,
                 held,
+                owed: false,
                 _hold: hold,
             },
         );
@@ -366,7 +417,7 @@ impl Slot {
     /// still listed, `Instances::remove_erasing`.
     pub(crate) fn remove(&self, cfg: &InstanceConfig) -> Result<(), EngineError> {
         let mut entries = self.entries();
-        self.settle(&mut entries, cfg.id, None, &|| false)
+        self.settle(&mut entries, cfg.id, None, false)
             .map_err(|e| match e {
                 EngineError::Refused { code, .. } if code == "E_STILL_OPEN" => refused("E_RUNNING"),
                 other => other,
