@@ -30,6 +30,7 @@ host_pid=
 keep_pid=
 answer_pid=
 port=
+secrets='[]'
 
 end_pass() {
   set +e
@@ -47,7 +48,7 @@ end_pass() {
     rm -f "$work/host.out" "$work/host.err" "$work/device.json" "$work/keep"
     rmdir "$work" 2>/dev/null
   fi
-  host_pid= keep_pid= answer_pid= port= work=
+  host_pid= keep_pid= answer_pid= port= work= secrets='[]'
   set -e
 }
 trap end_pass EXIT
@@ -71,7 +72,12 @@ walk() {
     timeout 30 "${adb[@]}" pull /data/local/tmp/dilla-walk-failed.png "$SHELL_OUT/tmp/walk-$1.png" >/dev/null 2>&1
     timeout 20 "${adb[@]}" shell rm -f /data/local/tmp/dilla-walk-failed.png >/dev/null 2>&1
   fi
-  grep -q "OK (1 test)" <<<"$out" || { sed -n '/^Error in\|^Failure in/,/^\tat /p' <<<"$out" | grep -v "^ *|  *|-Node\|Shape = \|Actions = \[ClearTextSubstitution" | head -200 >&2; fail "$1 did not pass"; }
+  # What failed, with what was on the screen, through scripts/phone-walk-mask.mjs: no secret of the walk, no group of the key, no field's text.
+  grep -q "OK (1 test)" <<<"$out" || {
+    sed -n '/^Error in\|^Failure in/,/^\tat /p' <<<"$out" | grep -v "^ *|  *|-Node\|Shape = \|Actions = \[ClearTextSubstitution" | head -200 |
+      WALK_SECRETS=$secrets node "$android/../../scripts/phone-walk-mask.mjs" >&2
+    fail "$1 did not pass"
+  }
 }
 
 # emulator-5590 as it runs already (it is ours, by its port), or started by emulator.sh.
@@ -115,6 +121,8 @@ for pass in $(seq "$passes"); do
     WALK_ANSWER=$answer node -e 'const e = process.env; process.stdout.write(JSON.stringify({ ...JSON.parse(e.WALK_ADA), ...JSON.parse(e.WALK_IDS),
       ...JSON.parse(e.WALK_CODE), address: e.WALK_ADDRESS, channelText: e.WALK_CHANNEL, dmText: e.WALK_DM, phoneText: e.WALK_PHONE, answer: e.WALK_ANSWER }))' \
     >"$work/device.json")
+  # What a failed step may not print (scripts/phone-walk-mask.mjs), kept for this pass only.
+  secrets=$(WALK_ADA=$ada WALK_CODE=$code node -e 'const a = JSON.parse(process.env.WALK_ADA); console.log(JSON.stringify([a.password, a.recoveryKey, JSON.parse(process.env.WALK_CODE).code]))')
   unset ada code
   timeout 30 "${adb[@]}" push "$work/device.json" "$device_file" >/dev/null || fail "the walk's file could not be pushed"
   rm -f "$work/device.json"
