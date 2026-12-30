@@ -145,9 +145,7 @@
     <string name="a3_no_account_start_over">Your account was not made. Throw away the recovery key you saved, and open your invite again to start over.</string>
     <string name="a3_no_account_was_made">No account was made. Throw away the recovery key you saved. You will get a new one.</string>
     <string name="a3_nothing_is_lost_your_name">Nothing is lost. Your name, password and recovery key are kept for this sign-up.</string>
-    <string name="a3_other_instance">There is another Dilla instance at this address now. The account you started cannot be finished here. If the change is permanent, start over.</string>
     <string name="a3_other_instance_forget">There is another Dilla instance at this address now. The account you started cannot be finished here. If the change is permanent, forget this device.</string>
-    <string name="a3_start_over">Start over</string>
     <string name="a3_use_another_instance">Use another instance</string>
     <string name="a3_step_1_already_have_an_account_sign">Already have an account? Sign in</string>
     <string name="a3_step_1_connect_to_instance">Connect to %1$s?</string>
@@ -190,6 +188,8 @@
     <string name="a5_notifications_hear_about_messages_and_calls">Hear about messages and calls</string>
     <string name="activity_dm">Direct message</string>
     <string name="activity_emptyTitle">Nothing new</string>
+    <string name="activity_file">a file</string>
+    <string name="activity_poll">a poll</string>
     <string name="activity_title">Activity</string>
     <string name="activity_unread">unread</string>
     <string name="admin_cancel">Cancel</string>
@@ -242,7 +242,7 @@
     <string name="boot_loading_status">Starting Dilla</string>
     <string name="boot_revoked_action">Forget this device</string>
     <string name="boot_revoked_confirmAction">Forget</string>
-    <string name="boot_revoked_detail">Your account no longer accepts this device. Ask the host if you did not expect this. To start over here, forget this device.</string>
+    <string name="boot_revoked_detail">The server no longer accepts this device. Ask the host if you did not expect this. To start over here, forget this device.</string>
     <string name="boot_revoked_status">This device was signed out</string>
     <string name="boot_storeLost_action">Reset this device</string>
     <string name="boot_storeLost_status">This device can no longer open its saved data</string>
@@ -343,7 +343,6 @@
     <string name="d2_blocked_message">Blocked message</string>
     <string name="d2_hidden_text">Hidden text</string>
     <string name="d2_hidden_text_tap_to_show">Hidden text. Tap to show</string>
-    <string name="d2_not_checked">Some messages could not be checked yet.</string>
     <string name="d2_original_from_blocked">the original message is from someone you blocked</string>
     <string name="d2_reaction">Reaction</string>
     <string name="d2_remove_reaction">Remove reaction</string>
@@ -509,8 +508,6 @@
     <string name="g_in_this_conversation">In this conversation</string>
     <string name="g_message">Message</string>
     <string name="g_on_for_everyone_here">On for everyone here.</string>
-    <string name="g1_a_file">a file</string>
-    <string name="g1_a_poll">a poll</string>
     <string name="g1_cannot_receive">The person you picked cannot receive messages. Pick somebody else.</string>
     <string name="g1_in_a_call_time">in a call · %1$s</string>
     <string name="g1_loading_conversations">Loading conversations…</string>
@@ -600,6 +597,7 @@
     <string name="history_gap">Some earlier messages weren’t shared</string>
     <string name="history_loading">Getting earlier messages…</string>
     <string name="history_sharedBy">Shared by %1$s</string>
+    <string name="history_unchecked">Some messages could not be checked yet.</string>
     <string name="home_empty_body">Direct messages stay between you and the people in them.</string>
     <string name="home_tab">Home</string>
     <string name="i_mentioned_you_channel_server">mentioned you · #%1$s · %2$s</string>
@@ -806,6 +804,7 @@
     <string name="onboarding_error_detailsRefused">%1$s did not accept these details. Check the username and the password.</string>
     <string name="onboarding_error_inviteInvalid">This invite is expired, used up or unknown. Ask for a new one.</string>
     <string name="onboarding_error_other">The account could not be created (%1$s). Try again.</string>
+    <string name="onboarding_error_otherInstance">There is another Dilla instance at this address now. The account you started cannot be finished here. If the change is permanent, start over.</string>
     <string name="onboarding_error_passwordShort">Use at least 12 characters.</string>
     <string name="onboarding_error_rateLimited">Too many attempts from this network. Try again in %1$,d s.</string>
     <string name="onboarding_error_rateLimitedNoWait">Too many attempts from this network. Wait a few minutes, then try again.</string>
@@ -822,6 +821,7 @@
     <string name="onboarding_keys_print">Print</string>
     <string name="onboarding_keys_submitting">Creating account…</string>
     <string name="onboarding_keys_title">Save your recovery key</string>
+    <string name="onboarding_startOver_confirm">Start over</string>
     <string name="onboarding_step">New account · step %1$,d of %2$,d</string>
     <string name="perm_allow">Allow</string>
     <string name="perm_connect">Connect</string>

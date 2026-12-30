@@ -698,20 +698,10 @@ object Words {
     fun a3NothingIsLostYourName(): String =
         stringResource(R.string.a3_nothing_is_lost_your_name)
 
-    /** There is another Dilla instance at this address now. The account you started cannot be finished here. If the change is permanent, start over. */
-    @Composable
-    fun a3OtherInstance(): String =
-        stringResource(R.string.a3_other_instance)
-
     /** There is another Dilla instance at this address now. The account you started cannot be finished here. If the change is permanent, forget this device. */
     @Composable
     fun a3OtherInstanceForget(): String =
         stringResource(R.string.a3_other_instance_forget)
-
-    /** Start over */
-    @Composable
-    fun a3StartOver(): String =
-        stringResource(R.string.a3_start_over)
 
     /** Use another instance */
     @Composable
@@ -922,6 +912,16 @@ object Words {
     @Composable
     fun activityEmptyTitle(): String =
         stringResource(R.string.activity_emptyTitle)
+
+    /** a file */
+    @Composable
+    fun activityFile(): String =
+        stringResource(R.string.activity_file)
+
+    /** a poll */
+    @Composable
+    fun activityPoll(): String =
+        stringResource(R.string.activity_poll)
 
     /** Activity */
     @Composable
@@ -1183,7 +1183,7 @@ object Words {
     fun bootRevokedConfirmAction(): String =
         stringResource(R.string.boot_revoked_confirmAction)
 
-    /** Your account no longer accepts this device. Ask the host if you did not expect this. To start over here, forget this device. */
+    /** The server no longer accepts this device. Ask the host if you did not expect this. To start over here, forget this device. */
     @Composable
     fun bootRevokedDetail(): String =
         stringResource(R.string.boot_revoked_detail)
@@ -1657,11 +1657,6 @@ object Words {
     @Composable
     fun d2HiddenTextTapToShow(): String =
         stringResource(R.string.d2_hidden_text_tap_to_show)
-
-    /** Some messages could not be checked yet. */
-    @Composable
-    fun d2NotChecked(): String =
-        stringResource(R.string.d2_not_checked)
 
     /** the original message is from someone you blocked */
     @Composable
@@ -2368,16 +2363,6 @@ object Words {
     fun gOnForEveryoneHere(): String =
         stringResource(R.string.g_on_for_everyone_here)
 
-    /** a file */
-    @Composable
-    fun g1AFile(): String =
-        stringResource(R.string.g1_a_file)
-
-    /** a poll */
-    @Composable
-    fun g1APoll(): String =
-        stringResource(R.string.g1_a_poll)
-
     /** The person you picked cannot receive messages. Pick somebody else. */
     @Composable
     fun g1CannotReceive(): String =
@@ -2777,6 +2762,11 @@ object Words {
     @Composable
     fun historySharedBy(name: String): String =
         stringResource(R.string.history_sharedBy, name)
+
+    /** Some messages could not be checked yet. */
+    @Composable
+    fun historyUnchecked(): String =
+        stringResource(R.string.history_unchecked)
 
     /** Direct messages stay between you and the people in them. */
     @Composable
@@ -3763,6 +3753,11 @@ object Words {
     fun onboardingErrorOther(code: String): String =
         stringResource(R.string.onboarding_error_other, code)
 
+    /** There is another Dilla instance at this address now. The account you started cannot be finished here. If the change is permanent, start over. */
+    @Composable
+    fun onboardingErrorOtherInstance(): String =
+        stringResource(R.string.onboarding_error_otherInstance)
+
     /** Use at least 12 characters. */
     @Composable
     fun onboardingErrorPasswordShort(): String =
@@ -3842,6 +3837,11 @@ object Words {
     @Composable
     fun onboardingKeysTitle(): String =
         stringResource(R.string.onboarding_keys_title)
+
+    /** Start over */
+    @Composable
+    fun onboardingStartOverConfirm(): String =
+        stringResource(R.string.onboarding_startOver_confirm)
 
     /** New account · step {n} of {total} */
     @Composable

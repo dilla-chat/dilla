@@ -211,7 +211,7 @@ internal fun NotMade(failure: AccountFailure?, instance: Host, onTryAgain: (() -
         AccountFailure.ConnectionDropped -> Dropped(onTryAgain)
         is AccountFailure.TooManyTries -> BannerBlock(BannerKind.Warning, if (failure.seconds == null) Words.onboardingErrorRateLimitedNoWait() else Words.onboardingErrorRateLimited(failure.seconds), top, counts = true)
         AccountFailure.DetailsRefused -> BannerBlock(BannerKind.Error, Words.onboardingErrorDetailsRefused(isolated(instance.shown)), top)
-        AccountFailure.OtherInstance -> BannerBlock(BannerKind.Error, if (mayExist) Words.a3OtherInstanceForget() else Words.a3OtherInstance(), top)
+        AccountFailure.OtherInstance -> BannerBlock(BannerKind.Error, if (mayExist) Words.a3OtherInstanceForget() else Words.onboardingErrorOtherInstance(), top)
         is AccountFailure.Failed -> BannerBlock(BannerKind.Error, didNotWork(failure.code) { if (mayExist) Words.settingsErrorOther(it) else Words.onboardingErrorOther(it) }, top)
     }
 }
@@ -280,7 +280,7 @@ private fun RecoveryKeyPage(state: RecoveryKeyState, send: (RecoveryKeyAction) -
         TextButton(Words.bootRevokedAction(), { send(RecoveryKeyAction.ForgetDevice) }, Modifier.fillMaxWidth(), quiet = true)
     }
     // No account has these keys, so they go without a question.
-    else if (state.failure != null) TextButton(Words.a3StartOver(), { send(RecoveryKeyAction.StartOver) }, Modifier.fillMaxWidth(), enabled = !state.busy, quiet = true)
+    else if (state.failure != null) TextButton(Words.onboardingStartOverConfirm(), { send(RecoveryKeyAction.StartOver) }, Modifier.fillMaxWidth(), enabled = !state.busy, quiet = true)
     // The box is for the key alone. Once the account was asked for, nobody takes it back.
     val isAsked = state.busy || state.failure != null || state.mayExist
     val isMade = state.busy && !state.mayExist && state.failure == null

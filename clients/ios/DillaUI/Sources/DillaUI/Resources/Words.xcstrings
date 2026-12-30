@@ -1574,17 +1574,6 @@
         }
       }
     },
-    "a3.other_instance": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "There is another Dilla instance at this address now. The account you started cannot be finished here. If the change is permanent, start over."
-          }
-        }
-      }
-    },
     "a3.other_instance_forget": {
       "extractionState": "manual",
       "localizations": {
@@ -1592,17 +1581,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "There is another Dilla instance at this address now. The account you started cannot be finished here. If the change is permanent, forget this device."
-          }
-        }
-      }
-    },
-    "a3.start_over": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Start over"
           }
         }
       }
@@ -2069,6 +2047,28 @@
         }
       }
     },
+    "activity.file": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "a file"
+          }
+        }
+      }
+    },
+    "activity.poll": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "a poll"
+          }
+        }
+      }
+    },
     "activity.title": {
       "extractionState": "manual",
       "localizations": {
@@ -2493,7 +2493,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Your account no longer accepts this device. Ask the host if you did not expect this. To start over here, forget this device."
+            "value": "The server no longer accepts this device. Ask the host if you did not expect this. To start over here, forget this device."
           }
         }
       }
@@ -3583,17 +3583,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Hidden text. Tap to show"
-          }
-        }
-      }
-    },
-    "d2.not_checked": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Some messages could not be checked yet."
           }
         }
       }
@@ -5336,28 +5325,6 @@
         }
       }
     },
-    "g1.a_file": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "a file"
-          }
-        }
-      }
-    },
-    "g1.a_poll": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "a poll"
-          }
-        }
-      }
-    },
     "g1.cannot_receive": {
       "extractionState": "manual",
       "localizations": {
@@ -6300,6 +6267,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Shared by %1$@"
+          }
+        }
+      }
+    },
+    "history.unchecked": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Some messages could not be checked yet."
           }
         }
       }
@@ -8570,6 +8548,17 @@
         }
       }
     },
+    "onboarding.error.otherInstance": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "There is another Dilla instance at this address now. The account you started cannot be finished here. If the change is permanent, start over."
+          }
+        }
+      }
+    },
     "onboarding.error.passwordShort": {
       "extractionState": "manual",
       "localizations": {
@@ -8742,6 +8731,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Save your recovery key"
+          }
+        }
+      }
+    },
+    "onboarding.startOver.confirm": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Start over"
           }
         }
       }

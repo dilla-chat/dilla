@@ -319,8 +319,8 @@ internal fun Excerpt.words(): String = when (this) {
     is Excerpt.Holds -> when (what) {
         Enclosed.Picture -> Words.g1NPictures(count)
         Enclosed.Gif -> Words.shellAttachmentGif()
-        Enclosed.File -> if (count == 1) Words.g1AFile() else Words.s48NFiles(count)
-        Enclosed.Poll -> Words.g1APoll()
+        Enclosed.File -> if (count == 1) Words.activityFile() else Words.s48NFiles(count)
+        Enclosed.Poll -> Words.activityPoll()
         Enclosed.Other -> Words.g1SomethingThisAppCannotShow()
     }
 }

@@ -184,7 +184,7 @@ internal fun MessageList(place: Place, content: Content.Rows, given: Once<Conver
                 is ConversationRow.NotOnThisPhone -> NotOnThisPhone(row.date)
                 ConversationRow.GettingEarlier -> GettingEarlier()
                 is ConversationRow.SharedBy -> SharedByLine(row.name)
-                is ConversationRow.Gap -> DillaText(if (row.why == WhyGap.Unchecked) Words.d2NotChecked() else Words.historyGap(), Type.`interface`, Modifier.padding(horizontal = Sizes.marginRow, vertical = Sizes.messagePaddingBottom), Dilla.colors.textQuiet)
+                is ConversationRow.Gap -> DillaText(if (row.why == WhyGap.Unchecked) Words.historyUnchecked() else Words.historyGap(), Type.`interface`, Modifier.padding(horizontal = Sizes.marginRow, vertical = Sizes.messagePaddingBottom), Dilla.colors.textQuiet)
             }
         }
         if (content.older != Older.None) item(key = RowKind.Older, contentType = Older::class) { if (content.older == Older.Failed) AskAgain { send(ConversationAction.LoadOlder) } else OlderLine() }

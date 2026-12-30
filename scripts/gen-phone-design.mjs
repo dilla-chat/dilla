@@ -346,7 +346,8 @@ export function buildWords({ returned, desktop, overlay }) {
   for (const [key, { text, one, where, platforms = ['android', 'ios'], ...odd }] of Object.entries(overlay.own)) {
     if (desktop.has(key)) throw new Error(`${key}: a key of the desktop's strings; list it under desktop`);
     if (texts.has(key)) throw new Error(`${key}: a key of the return; reword it under change`);
-    if (desktopKey.has(text)) throw new Error(`${key}: the desktop says “${text}” as ${desktopKey.get(text)}; list that under desktop`);
+    // The same word only with the same singular: the desktop's "{n} files" without one is not our "{n} files" with "{n} file".
+    if (desktopKey.has(text) && desktopOne(desktop, desktopKey.get(text)) === one) throw new Error(`${key}: the desktop says “${text}” as ${desktopKey.get(text)}; list that under desktop`);
     if (Object.keys(odd).length > 0) throw new Error(`${key}: a word of our own cannot hold ${Object.keys(odd).join(', ')}`);
     if (!text || !where) throw new Error(`${key}: a word of our own needs text, and where, the artboard that draws it`);
     if (platforms.length === 0 || platforms.some((name) => !['android', 'ios'].includes(name))) throw new Error(`${key}: platforms are android and ios`);

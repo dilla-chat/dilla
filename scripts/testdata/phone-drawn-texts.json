@@ -220,6 +220,7 @@
   ],
   "missing": ["You can sign in again later with your password and recovery key."],
   "sameAs": {
+    "Your account no longer accepts this device. Ask the host if you did not expect this. To start over here, forget this device.": "boot.revoked.detail",
     "mentioned you: @Ada saw your note about the rota, it looks right to me": "g4_activity.mentioned_you",
     "Unread": "activity.unread",
     "troll-fight.mov is 212 MB": "e3.name_is_size",

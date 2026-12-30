@@ -428,14 +428,8 @@ public enum Words {
   /// Nothing is lost. Your name, password and recovery key are kept for this sign-up.
   public static func a3NothingIsLostYourName() -> String { Self.text("a3.nothing_is_lost_your_name") }
 
-  /// There is another Dilla instance at this address now. The account you started cannot be finished here. If the change is permanent, start over.
-  public static func a3OtherInstance() -> String { Self.text("a3.other_instance") }
-
   /// There is another Dilla instance at this address now. The account you started cannot be finished here. If the change is permanent, forget this device.
   public static func a3OtherInstanceForget() -> String { Self.text("a3.other_instance_forget") }
-
-  /// Start over
-  public static func a3StartOver() -> String { Self.text("a3.start_over") }
 
   /// Use another instance
   public static func a3UseAnotherInstance() -> String { Self.text("a3.use_another_instance") }
@@ -563,6 +557,12 @@ public enum Words {
   /// Nothing new
   public static func activityEmptyTitle() -> String { Self.text("activity.emptyTitle") }
 
+  /// a file
+  public static func activityFile() -> String { Self.text("activity.file") }
+
+  /// a poll
+  public static func activityPoll() -> String { Self.text("activity.poll") }
+
   /// Activity
   public static func activityTitle() -> String { Self.text("activity.title") }
 
@@ -677,7 +677,7 @@ public enum Words {
   /// Forget
   public static func bootRevokedConfirmAction() -> String { Self.text("boot.revoked.confirmAction") }
 
-  /// Your account no longer accepts this device. Ask the host if you did not expect this. To start over here, forget this device.
+  /// The server no longer accepts this device. Ask the host if you did not expect this. To start over here, forget this device.
   public static func bootRevokedDetail() -> String { Self.text("boot.revoked.detail") }
 
   /// This device was signed out
@@ -964,9 +964,6 @@ public enum Words {
 
   /// Hidden text. Tap to show
   public static func d2HiddenTextTapToShow() -> String { Self.text("d2.hidden_text_tap_to_show") }
-
-  /// Some messages could not be checked yet.
-  public static func d2NotChecked() -> String { Self.text("d2.not_checked") }
 
   /// the original message is from someone you blocked
   public static func d2OriginalFromBlocked() -> String { Self.text("d2.original_from_blocked") }
@@ -1394,12 +1391,6 @@ public enum Words {
   /// On for everyone here.
   public static func gOnForEveryoneHere() -> String { Self.text("g.on_for_everyone_here") }
 
-  /// a file
-  public static func g1AFile() -> String { Self.text("g1.a_file") }
-
-  /// a poll
-  public static func g1APoll() -> String { Self.text("g1.a_poll") }
-
   /// The person you picked cannot receive messages. Pick somebody else.
   public static func g1CannotReceive() -> String { Self.text("g1.cannot_receive") }
 
@@ -1639,6 +1630,9 @@ public enum Words {
 
   /// Shared by {name}
   public static func historySharedBy(name: String) -> String { Self.text("history.sharedBy", name) }
+
+  /// Some messages could not be checked yet.
+  public static func historyUnchecked() -> String { Self.text("history.unchecked") }
 
   /// Direct messages stay between you and the people in them.
   public static func homeEmptyBody() -> String { Self.text("home.empty.body") }
@@ -2240,6 +2234,9 @@ public enum Words {
   /// The account could not be created ({code}). Try again.
   public static func onboardingErrorOther(code: String) -> String { Self.text("onboarding.error.other", code) }
 
+  /// There is another Dilla instance at this address now. The account you started cannot be finished here. If the change is permanent, start over.
+  public static func onboardingErrorOtherInstance() -> String { Self.text("onboarding.error.otherInstance") }
+
   /// Use at least 12 characters.
   public static func onboardingErrorPasswordShort() -> String { Self.text("onboarding.error.passwordShort") }
 
@@ -2287,6 +2284,9 @@ public enum Words {
 
   /// Save your recovery key
   public static func onboardingKeysTitle() -> String { Self.text("onboarding.keys.title") }
+
+  /// Start over
+  public static func onboardingStartOverConfirm() -> String { Self.text("onboarding.startOver.confirm") }
 
   /// New account · step {n} of {total}
   public static func onboardingStep(n: Int, total: Int) -> String { Self.text("onboarding.step", n, total) }
