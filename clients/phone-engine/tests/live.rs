@@ -277,7 +277,14 @@ fn files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
 #[ignore = "needs dilla-testhost and the WASI core: see the top of this file"]
 async fn a_revoked_phone_keeps_no_store_and_no_key_and_opens_at_start() {
     let host = start_host("phone-engine-revoked", "127.0.0.1:0", None);
-    let mut ada = sign_up(&host, &host.invites[0], "ada", "Ada", "phone-engine-revoked").await;
+    let mut ada = sign_up(
+        &host,
+        &host.invites[0],
+        "ada",
+        "Ada",
+        "phone-engine-revoked",
+    )
+    .await;
     let ada_desk = start(&ada).await;
     let code = ada.next_code(&host);
     let root = tempdir("phone-engine-revoked");
