@@ -217,7 +217,7 @@ private struct SelectedRow: ViewModifier {
       let shape = RoundedRectangle(cornerRadius: Sizes.radiusCard)
       content.background(Colors.surfaceHigh)
         .overlay(alignment: .leading) { look.colors.accentSign.frame(width: edge) }
-        .clipShape(shape).overlay { if look.contrast { shape.strokeBorder(look.colors.cardEdge) } }
+        .clipShape(shape).overlay { if look.lengths.selectedOutline > 0 { shape.strokeBorder(look.colors.cardEdge, lineWidth: look.lengths.selectedOutline) } }
     } else {
       content
     }

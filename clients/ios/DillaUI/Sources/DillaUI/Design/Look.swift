@@ -39,6 +39,8 @@ struct Lengths: Equatable, Sendable {
   let mentionUnderline: CGFloat
   /// At the left of a row that is selected.
   let selectedEdge: CGFloat
+  /// Around what is selected, beside that edge. Without more contrast there is none.
+  let selectedOutline: CGFloat
   /// Around a button that is off. Without more contrast it has no border.
   let offBorder: StrokeStyle?
 
@@ -47,6 +49,7 @@ struct Lengths: Equatable, Sendable {
     fieldBorder = contrast ? Sizes.icFieldBorder : 1
     mentionUnderline = contrast ? Sizes.icMentionUnderline : 0
     selectedEdge = contrast ? Sizes.icSelectedEdge : Sizes.activeEdge
+    selectedOutline = contrast ? 1 : 0
     offBorder = contrast ? StrokeStyle(lineWidth: Sizes.icOffButtonLine, dash: [Sizes.icOffButtonDash, Sizes.icOffButtonGap]) : nil
   }
 }
