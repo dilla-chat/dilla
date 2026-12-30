@@ -37,10 +37,22 @@ struct MessageView: View {
       if !message.reactions.isEmpty { ReactionChips(reactions: message.reactions, canReact: message.canReact, all: message.opened.reactions, silent: isOne, onAction: onAction) }
       if let thread = message.thread { ThreadChipView(thread: thread) { onAction(.openThread) }.unheard(if: isOne) }
     }
+    .padding(.leading, look.railFolds ? 0 : look.step(Sizes.railIndent, smallest: Sizes.railIndentSmallest, large: Sizes.railIndentLarge) - Sizes.listSide)
+    // The rail: who wrote it, beside the top of the name's line. Only where a group begins.
+    .overlay(alignment: .topLeading) { if message.startsGroup && !look.railFolds && message.quiet == nil { RailMark(message: message) } }
     .accessibilityElement(children: .contain)
-    .padding(.horizontal, Sizes.marginRow).padding(.top, message.startsGroup && message.quiet == nil ? Sizes.messagePaddingTop : Sizes.textGapSmall).padding(.bottom, Sizes.messagePaddingBottom)
-    .background { if message.mentionsYou { Colors.tintWarn } }
-    .overlay(alignment: .leading) { if message.mentionsYou && look.contrast { Colors.warn.frame(width: Sizes.mentionEdge) } }
+    .padding(.horizontal, Sizes.listSide)
+    .padding(.top, message.startsGroup
+      ? look.step(Sizes.messageBetweenGroups, smallest: Sizes.messageBetweenGroupsSmallest, large: Sizes.messageBetweenGroupsLarge)
+      : look.step(Sizes.messageWithinGroup, smallest: Sizes.messageWithinGroupSmallest, large: Sizes.messageWithinGroupLarge))
+    .padding(.bottom, message.mentionsYou ? Sizes.mentionTintPadding : 0)
+    // The tint of a message that mentions you, mention-tint-padding above and under it, and its bar at the list's edge.
+    .background {
+      if message.mentionsYou {
+        Colors.tintWarn.overlay(alignment: .leading) { Colors.warn.frame(width: Sizes.mentionBar) }
+          .padding(.top, message.startsGroup ? look.step(Sizes.messageBetweenGroups, smallest: Sizes.messageBetweenGroupsSmallest, large: Sizes.messageBetweenGroupsLarge) - Sizes.mentionTintPadding : 0)
+      }
+    }
     .contentShape(Rectangle())
     // no role: a reader has "Message actions" in the message's list.
     .onLongPressGesture { if !message.actions.isEmpty { onAction(.openActions) } }
@@ -52,21 +64,24 @@ struct MessageView: View {
       QuietText(text: quiet).frame(maxWidth: .infinity, alignment: .leading)
     } else {
       VStack(alignment: .leading, spacing: 0) {
+        if message.startsGroup {
+          MessageHead(message: message).padding(.bottom, look.step(Sizes.messageNameBody, smallest: Sizes.messageNameBodySmallest, large: Sizes.messageNameBodyLarge))
+        }
         if let reply = message.replyTo {
           ReplyLineView(reply: reply)
-            .contentShape(Rectangle().inset(by: min(0, (Type.interface.at(look.textFactor).line - Sizes.touchTarget) / 2))) // the line is lower than a finger needs
+            .contentShape(Rectangle().inset(by: min(0, (Type.quoteText.at(look.textFactor).line - Sizes.touchTarget) / 2))) // the line is lower than a finger needs
             // no role: the reader has it in the message's list, or as a stop after it.
             .onTapGesture { if case .to = reply { onAction(.openOriginal) } }
-            .padding(.bottom, Sizes.messagePaddingBottom)
+            .padding(.top, look.step(Sizes.quoteAbove, smallest: Sizes.quoteAboveSmallest, large: Sizes.quoteAboveLarge))
+            .padding(.bottom, look.step(Sizes.quoteBelow, smallest: Sizes.quoteBelowSmallest, large: Sizes.quoteBelowLarge))
         }
-        if message.startsGroup { MessageHead(message: message).padding(.bottom, Sizes.messagePaddingBottom) }
         if message.isUnknown {
           // As wide as the row, as the words of a message are: else the column is only as wide as this, and stands in the middle.
           QuietText(text: Words.g1SomethingThisAppCannotShow()).frame(maxWidth: .infinity, alignment: .leading)
         } else if let spans = message.body.spans, !spans.isEmpty {
           MessageText(spans: spans, opened: message.opened.hidden, ink: message.isOnItsWay ? look.colors.textQuiet : nil, onAction: onAction).frame(maxWidth: .infinity, alignment: .leading)
         }
-        if let state = message.state { Text(verbatim: state).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet).padding(.top, Sizes.messageStateGap) }
+        if let state = message.state { Text(verbatim: state).type(Type.note).foregroundStyle(look.colors.textQuiet).padding(.top, Sizes.messageStateGap) }
       }
     }
   }
@@ -109,45 +124,76 @@ extension StrokeStyle {
 struct QuietText: View {
   @Environment(\.look) private var look
   let text: String
-  var body: some View { Text(verbatim: text).slanted(Type.interface).foregroundStyle(look.colors.textQuiet) }
+  var body: some View { Text(verbatim: text).slanted(Type.note).foregroundStyle(look.colors.textQuiet) }
 }
 
-/// Who and when. At a large text the time goes under the name, and the face grows with it.
+/// Who and when, on one baseline: the name (your own: "You", in the accent) and the time. Where the rail folds, the avatar stands in
+/// this line and the time goes under the name.
 private struct MessageHead: View {
   @Environment(\.look) private var look
   let message: MessageRow
 
   var body: some View {
-    let layout = look.isLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: Sizes.messageAvatarGap))
+    let layout = look.railFolds ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: look.step(Sizes.messageNameTime, smallest: Sizes.messageNameTimeSmallest, large: Sizes.messageNameTimeLarge)))
     HStack(spacing: Sizes.messageAvatarGap) {
-      Avatar(person: message.author, size: look.isLarge ? Sizes.avatarDmRow : Sizes.avatarMessage)
+      if look.railFolds { RailMark(message: message) }
       layout {
-        Text(verbatim: message.author.name).type(Type.interfaceLarge.bold).foregroundStyle(Colors.text).lineLimit(look.isLarge ? 3 : 1).mayShorten()
+        if message.own {
+          Text(verbatim: Words.d2OwnYou()).type(Type.ownName).foregroundStyle(look.colors.accentSign).lineLimit(1)
+        } else {
+          Text(verbatim: message.author.name).type(Type.authorName).foregroundStyle(Colors.text).lineLimit(look.railFolds ? 3 : 1).mayShorten()
+        }
         if message.author.isBot { TagView(tag: .bot) }
-        Text(verbatim: ([message.time] + message.notes).joined(separator: " · ")).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet).fixedSize(horizontal: !look.isLarge, vertical: false)
+        if let when = ([message.time] + message.notes).joined(separator: " · ").nonEmpty {
+          Text(verbatim: when).type(Type.time).foregroundStyle(look.colors.textQuiet).fixedSize(horizontal: !look.railFolds, vertical: false)
+        }
       }
     }
   }
 }
 
-/// The message that is answered, above the answer. A blocked person is not named.
+/// In the rail where a group begins: the author's avatar, or for your own messages the sign "›" where it would stand.
+private struct RailMark: View {
+  @Environment(\.look) private var look
+  let message: MessageRow
+
+  var body: some View {
+    if message.own {
+      Text(verbatim: "›").type(Type.ownSign).foregroundStyle(look.colors.accentSign)
+        .frame(width: look.step(Sizes.ownSignWidth, smallest: Sizes.ownSignWidthSmallest, large: Sizes.ownSignWidthLarge),
+               height: look.step(Sizes.ownSignHeight, smallest: Sizes.ownSignHeightSmallest, large: Sizes.ownSignHeightLarge))
+        .unheard()
+    } else {
+      Avatar(person: message.author, size: look.step(Sizes.railAvatar, smallest: Sizes.railAvatarSmallest, large: Sizes.railAvatarLarge)).unheard()
+    }
+  }
+}
+
+extension String {
+  fileprivate var nonEmpty: String? { isEmpty ? nil : self }
+}
+
+/// The message that is answered, under the name: a bar, the name and one line of it. A blocked person is not named.
 private struct ReplyLineView: View {
   @Environment(\.look) private var look
   let reply: ReplyLine
 
   var body: some View {
-    HStack(spacing: Sizes.fieldErrorGap) {
-      Text(verbatim: "↳").foregroundStyle(look.colors.faintSign)
-      switch reply {
-      case .to(let name, let excerpt) where excerpt.kind != .blocked:
-        Text(verbatim: name.isolated).type(Type.interface.semibold).foregroundStyle(Colors.textStrong).lineLimit(1).mayShorten().layoutPriority(1)
-        Text(verbatim: excerpt.words.isolated).lineLimit(1).mayShorten()
-      case .to: Text(verbatim: Words.d2OriginalFromBlocked()) // a sentence of ours is never cut
-      case .deleted: Text(verbatim: Words.shellMessageReplyDeleted())
-      case .missing: Text(verbatim: Words.shellMessageReplyMissing())
+    HStack(spacing: Sizes.quoteBarGap) {
+      look.colors.faintSign.frame(width: Sizes.quoteBar).frame(maxHeight: .infinity)
+      HStack(spacing: Sizes.fieldErrorGap) {
+        switch reply {
+        case .to(let name, let excerpt) where excerpt.kind != .blocked:
+          Text(verbatim: name.isolated).type(Type.quoteName).foregroundStyle(Colors.textStrong).lineLimit(1).mayShorten().layoutPriority(1)
+          Text(verbatim: excerpt.words.isolated).type(Type.quoteText).lineLimit(1).mayShorten()
+        case .to: Text(verbatim: Words.d2OriginalFromBlocked()).type(Type.quoteText) // a sentence of ours is never cut
+        case .deleted: Text(verbatim: Words.shellMessageReplyDeleted()).type(Type.quoteText)
+        case .missing: Text(verbatim: Words.shellMessageReplyMissing()).type(Type.quoteText)
+        }
       }
     }
-    .type(Type.interface).foregroundStyle(look.colors.textQuiet)
+    .fixedSize(horizontal: false, vertical: true)
+    .foregroundStyle(look.colors.textQuiet)
   }
 }
 
@@ -212,7 +258,7 @@ extension MessageRow {
   private var changes: [String] { (marks.contains(.edited) ? [Words.shellMessageEdited()] : []) + (marks.contains(.pinned) ? [Words.shellMessagePinned()] : []) }
 
   /// Beside the time.
-  fileprivate var notes: [String] { (own ? [Words.voiceRoomYou()] : []) + (isBlocked ? [Words.d2BlockedMessage()] : []) + changes + [sharedBy].compactMap(\.self) }
+  fileprivate var notes: [String] { (isBlocked ? [Words.d2BlockedMessage()] : []) + changes + [sharedBy].compactMap(\.self) }
 
   /// Where it is on its way.
   fileprivate var state: String? {

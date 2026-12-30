@@ -135,13 +135,13 @@ struct WritingField: UIViewRepresentable {
   }
 
   private var font: UIFont {
-    let scaled = Type.field.at(look.textFactor)
-    return Type.field.uiFont(scaled.size)
+    let scaled = Type.messageField.at(look.textFactor)
+    return Type.messageField.uiFont(scaled.size)
   }
 
   /// The design's line, as every text has it: where lines may be loose and the font needs more, the font's own (see `LineBox`).
   private var line: CGFloat {
-    let scaled = Type.field.at(look.textFactor)
+    let scaled = Type.messageField.at(look.textFactor)
     return hasLooseLines ? max(scaled.line, font.lineHeight) : scaled.line
   }
 

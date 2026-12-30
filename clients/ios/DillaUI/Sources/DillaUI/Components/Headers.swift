@@ -69,13 +69,13 @@ struct PhoneHeader: View {
       let layout = isLow ? AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: Sizes.fieldGap)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
       layout {
         HStack(spacing: 0) {
-          if state.isChannel { Text(verbatim: "# ").type(Type.row).foregroundStyle(look.colors.textQuiet) }
-          Text(verbatim: state.title).type(Type.row.bold).foregroundStyle(Colors.text).lineLimit(1).mayShorten()
+          if state.isChannel { Text(verbatim: "# ").type(isConversation ? Type.headerTitle.regular : Type.row).foregroundStyle(look.colors.textQuiet) }
+          Text(verbatim: state.title).type(isConversation ? Type.headerTitle : Type.row.bold).foregroundStyle(Colors.text).lineLimit(1).mayShorten()
         }
         .layoutPriority(isLow ? 1 : 0)
         // Names end in "…" after two lines. A sentence wraps, and the header grows with it.
         // With large letters the title has the header for itself. A reader has the line all the same.
-        if let line, !look.isLarge { Text(ours: line).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet).lineLimit(isLow ? 1 : 2).mayShorten() }
+        if let line, !look.isLarge { Text(ours: line).type(isConversation ? Type.headerLine : Type.extraSmall).foregroundStyle(look.colors.textQuiet).lineLimit(isLow ? 1 : 2).mayShorten() }
         if let sentence = state.sentence { Text(ours: sentence).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet) }
       }
       .fixedSize(horizontal: false, vertical: true)
@@ -92,8 +92,14 @@ struct PhoneHeader: View {
     }
     // Read from the leading side whatever stands higher: a title on one line stands lower than the buttons.
     .accessibilityElement(children: .contain)
-    .padding(.horizontal, Sizes.headerPadding).frame(minHeight: look.isLarge ? Sizes.largestHeader : isLow ? Sizes.touchTarget : Sizes.header)
+    .padding(.horizontal, Sizes.headerPadding).frame(minHeight: look.isLarge ? Sizes.largestHeader : isLow ? Sizes.touchTarget : height)
     .overlay(alignment: .bottom) { look.colors.hairline.frame(height: 1) }
+  }
+
+  /// A conversation's header has the design's styles of round 5; the other pages keep theirs.
+  private var isConversation: Bool { state.isChannel || state.person != nil }
+  private var height: CGFloat {
+    isConversation ? look.step(Sizes.conversationHeaderHeight, smallest: Sizes.conversationHeaderHeightSmallest, large: Sizes.conversationHeaderHeightLarge) : Sizes.header
   }
 
   var line: String? { state.person.flatMap { state.line == nil ? $0 : nil }.map { "\("@\($0.handle)".isolated) · \($0.presence.word)" } ?? [state.line.map(\.isolated), state.members.map { Words.settingsRedesignMembersCountOther(n: $0) }].compactMap(\.self).joined(separator: " · ").nonEmpty }
@@ -146,11 +152,14 @@ struct ListLine: View {
 
   var body: some View {
     HStack(spacing: Sizes.stepGap) {
-      Capitals(text: text, isBold: isNew).foregroundStyle(isNew ? look.colors.accentSign : look.colors.textQuiet).layoutPriority(1)
+      // A label on the text would become capitals along with it, so a plain text stands in for it.
+      let token = isNew ? Type.newMessagesLine : Type.dayLine
+      Text(verbatim: text).type(token).accessibilityRepresentation { Text(verbatim: text).type(token.asWritten) }
+        .foregroundStyle(isNew ? look.colors.accentSign : look.colors.textQuiet).layoutPriority(1)
       (isNew ? look.colors.accentSign : look.colors.hairline).frame(height: 1)
     }
-    // What follows a day has room of its own above it.
-    .padding(.horizontal, Sizes.marginRow).padding(.top, Sizes.dayLinePaddingVertical).padding(.bottom, isNew ? Sizes.dayLinePaddingVertical : 0)
+    // A group, a day line and "NEW MESSAGES" have one line of the body above them; what follows has room of its own.
+    .padding(.horizontal, Sizes.listSide).padding(.top, look.step(Sizes.messageBetweenGroups, smallest: Sizes.messageBetweenGroupsSmallest, large: Sizes.messageBetweenGroupsLarge))
     // All of it is where it stands, for a finger of whoever hears it too.
     .contentShape(Rectangle())
     .accessibilityAddTraits(.isHeader)

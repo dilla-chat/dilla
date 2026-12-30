@@ -62,20 +62,21 @@ struct DmRowView: View {
     Button(action: open) {
       HStack(alignment: look.isLarge ? .top : .center, spacing: Sizes.dmRowGap) {
         face
-        VStack(alignment: .leading, spacing: Sizes.dmRowLineGap) {
+        VStack(alignment: .leading, spacing: look.step(Sizes.dmRowNamePreview, smallest: Sizes.dmRowNamePreviewSmallest, large: Sizes.dmRowNamePreviewLarge)) {
           if look.isLarge {
-            title.lineLimit(2).mayShorten()
+            title(isNew).lineLimit(2).mayShorten()
             time
             last(isNew).lineLimit(2).mayShorten()
             side(mark)
           } else {
-            HStack(alignment: .firstTextBaseline, spacing: Sizes.fieldGap) { title.lineLimit(1).mayShorten().frame(maxWidth: .infinity, alignment: .leading); time }
+            HStack(alignment: .firstTextBaseline, spacing: Sizes.fieldGap) { title(isNew).lineLimit(1).mayShorten().frame(maxWidth: .infinity, alignment: .leading); time }
             HStack(spacing: Sizes.fieldGap) { last(isNew).lineLimit(1).mayShorten().frame(maxWidth: .infinity, alignment: .leading); side(mark) }
           }
         }
         .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
       }
-      .padding(.horizontal, Sizes.marginRow).padding(.vertical, look.isLarge ? Sizes.largestRowPadding : 0).frame(minHeight: Sizes.dmRow)
+      .padding(.horizontal, Sizes.listSide).padding(.vertical, look.isLarge ? Sizes.largestRowPadding : 0)
+      .frame(minHeight: look.step(Sizes.dmRowHeight, smallest: Sizes.dmRowHeightSmallest, large: Sizes.dmRowHeightLarge))
     }
     .buttonStyle(RowStyle())
     // no role: "Conversation actions" in the list of the row.
@@ -86,34 +87,38 @@ struct DmRowView: View {
     .swipe(Swipe(toTheRight: false), title: Words.shellChannelsMarkRead(), held: swiped, action: isNew ? markRead : nil)
   }
 
+  private var avatar: CGFloat { look.step(Sizes.dmRowAvatar, smallest: Sizes.dmRowAvatarSmallest, large: Sizes.dmRowAvatarLarge) }
+
   /// Two of a group, one behind the other.
   @ViewBuilder private var face: some View {
     if row.people.count > 1 {
-      let small = Sizes.avatarDmRow * 2 / 3
+      let small = avatar * 2 / 3
       ZStack {
         Avatar(person: row.people[0], size: small).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         Avatar(person: row.people[1], size: small).padding(Sizes.statusDotEdge).background(Colors.ground, in: Circle()).padding(-Sizes.statusDotEdge)
           .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
       }
-      .frame(width: Sizes.avatarDmRow, height: Sizes.avatarDmRow)
+      .frame(width: avatar, height: avatar)
     } else if let person = row.people.first {
-      if row.callTime == nil { PresenceAvatar(person: person, size: Sizes.avatarDmRow, dot: Sizes.dmRowStatusDot) } else { Avatar(person: person, size: Sizes.avatarDmRow, speaking: true) }
+      if row.callTime == nil { PresenceAvatar(person: person, size: avatar, dot: Sizes.dmRowStatusDot) } else { Avatar(person: person, size: avatar, speaking: true) }
     }
   }
 
-  private var title: some View { Text(verbatim: row.title).type(Type.row.bold).foregroundStyle(Colors.text) }
-  private var time: some View { Text(verbatim: row.time).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet) }
+  /// Bold while something in it is unread.
+  private func title(_ isNew: Bool) -> some View { Text(verbatim: row.title).type(isNew ? Type.dmName : Type.dmNameRead).foregroundStyle(Colors.text) }
+  private var time: some View { Text(verbatim: row.time).type(Type.time).foregroundStyle(look.colors.textQuiet) }
 
   private func last(_ isNew: Bool) -> some View {
-    Text(verbatim: preview).type(Type.interfaceLarge).foregroundStyle(row.callTime != nil ? Colors.liveText : isNew ? Colors.text : look.colors.textQuiet)
+    Text(verbatim: preview).type(Type.preview).foregroundStyle(row.callTime != nil ? Colors.liveText : isNew ? Colors.text : look.colors.textQuiet)
   }
 
   @ViewBuilder private func side(_ mark: Mark) -> some View {
     if row.muted { SmallTag(text: Words.cMuted()) }
     switch mark {
     case .new(let count):
-      Text(verbatim: "\(count)").type(Type.extraSmall.bold).foregroundStyle(Colors.inkOnAccent)
-        .padding(.horizontal, Sizes.unreadCountPadding).frame(minWidth: Sizes.unreadCount, minHeight: Sizes.unreadCount).background(Colors.accent, in: Capsule()).fixedSize()
+      let height = look.step(Sizes.unreadCountHeight, smallest: Sizes.unreadCountHeightSmallest, large: Sizes.unreadCountHeightLarge)
+      Text(verbatim: "\(count)").type(Type.unreadCount).foregroundStyle(Colors.inkOnAccent)
+        .padding(.horizontal, Sizes.unreadCountPadding).frame(minWidth: height, minHeight: height).background(Colors.accent, in: Capsule()).fixedSize()
     case .mention: MarkTag(mark: mark)
     case .none: EmptyView()
     }

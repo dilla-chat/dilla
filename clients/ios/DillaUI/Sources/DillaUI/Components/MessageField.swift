@@ -68,7 +68,7 @@ private struct OpenFieldView: View {
   }
 
   var body: some View {
-    let height = look.isLarge ? Sizes.largestField : Sizes.messageField
+    let height = look.isLarge ? Sizes.largestField : look.step(Sizes.messageFieldHeight, smallest: Sizes.messageFieldHeightSmallest, large: Sizes.messageFieldHeightLarge)
     VStack(spacing: Sizes.composerGap) {
       // It says another time every second, so it is not said by itself. One may write on meanwhile.
       if let time = field.waitsFor { FieldNotice(text: Words.slowWait(time: time)) }
@@ -91,7 +91,7 @@ private struct OpenFieldView: View {
         HStack(alignment: .top, spacing: Sizes.fieldGap) {
           Text(verbatim: "›").type(Type.field.bold).foregroundStyle(look.colors.accentSign).unheard()
           WritingField(own: own, text: own.text, label: name.plain, lines: look.isLarge ? Sizes.largestMessageFieldMaxLines : Sizes.messageFieldMaxLines)
-            .hint(look.isLarge ? Words.dmCallMessage() : name, isShown: own.text.isEmpty, Type.field)
+            .hint(look.isLarge ? Words.dmCallMessage() : name, isShown: own.text.isEmpty, Type.messageField)
         }
         .padding(.horizontal, Sizes.fieldPadding).padding(.vertical, Sizes.composerPaddingVertical - 1).frame(minHeight: height)
         .contentShape(Rectangle())

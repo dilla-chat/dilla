@@ -650,7 +650,7 @@ import UIKit
     state.content = .rows(ConversationRows([row("x", String(repeating: "m", count: 72) + " " + String(repeating: "n", count: 72))]))
     let (_, page) = await open(state, size: CGSize(width: 1000, height: 700))
     let places = Picture(page).places(of: Colors.textBody, in: CGRect(x: 0, y: 300, width: 1000, height: 300), within: 40).map(\.x)
-    #expect(try #require(places.max()) <= Sizes.marginRow + 72 * 0.6 * DillaUI.`Type`.body.size + 1)
+    #expect(try #require(places.max()) <= Sizes.railIndent + 72 * 0.6 * DillaUI.`Type`.messageBody.size + 1)
   }
 }
 
