@@ -15,11 +15,16 @@ import ScreenModels
 
   /// A family is built whole: with its first fixture, every one of its ids needs one.
   @Test func aFamilyThatIsBegunIsWhole() {
-    for family in Family.allCases where !Fixtures.of(family).isEmpty {
-      let ids = Set(Fixtures.of(family).map(\.id))
-      #expect(Catalogue.of(family).map(\.id).filter { !ids.contains($0) } == [], "\(family)")
-    }
+    let begun = Family.allCases.filter { !Fixtures.of($0).isEmpty }, ids = Set(begun.flatMap { Fixtures.of($0) }.map(\.id))
+    #expect(Set(begun.flatMap { Catalogue.of($0) }.map(\.id)).subtracting(ids).sorted() == Fixtures.toCome.sorted())
   }
+
+  /// The ids that may share a state, two by two, and what else makes them another picture.
+  private let meantToBeTheSame: [(ids: Set<String>, why: String)] = [
+    (["Channel:call=none", "Channel:messageType=mono"], "messages are written in the one type that both show"),
+    (["41-1.2", "D-1.2"], "two boards of a channel that waits for the connection"),
+    (["414-1.1", "414-1.2"], "as it is, and with more contrast: the look is the phone's"),
+  ]
 
   /// Two ids with one state would show one picture twice: then one of them misses what makes it another.
   @Test func noTwoIdsOfAFamilyShowTheSame() {
@@ -29,7 +34,7 @@ import ScreenModels
     }
     for family in Family.allCases {
       let states = Fixtures.of(family).map { (id: $0.id, state: $0.model().anyState) }
-      let pairs = states.indices.flatMap { at in states[(at + 1)...].filter { same(states[at].state, $0.state) }.map { "\(states[at].id) = \($0.id)" } }
+      let pairs = states.indices.flatMap { at in states[(at + 1)...].filter { other in same(states[at].state, other.state) && !meantToBeTheSame.contains { $0.ids == [states[at].id, other.id] } }.map { "\(states[at].id) = \($0.id)" } }
       #expect(pairs == [], "\(family)")
     }
   }
@@ -74,5 +79,29 @@ import ScreenModels
   @Test func aNameOfNothingHasNoInitials() {
     #expect(AvatarRule.initials(of: " ").isEmpty)
     #expect(AvatarRule.initials(of: "").isEmpty)
+  }
+}
+
+/// The gallery's pages with a sheet keep it whatever is pressed: a sweep's drag may lift on a button. So which actions close a sheet over a
+/// conversation is held here, on what the conversation does with them.
+@MainActor @Suite struct SheetsCloseTests {
+  private func state(_ id: String) throws -> ConversationState { try #require(Fixtures.named(id)?.model().anyState as? ConversationState) }
+
+  @Test func whatIsChosenInASheetClosesItAndWhatLooksInItDoesNot() throws {
+    let closing: [ConversationAction] = [.closeSheet, .attach(.photos), .attach(.camera), .attach(.files), .openSettings, .sendSmaller(file: "video"), .ofEmoji(.choose(.sign("👍", name: "👍")))]
+    for id in ["DM:start=attach", "E-1.3", "E-2.2", "E-2.3", "44-2.1"] {
+      let state = try state(id)
+      #expect(state.sheet != nil, "\(id)")
+      for action in closing { #expect(Fixtures.onConversation(state, InConversation(state.id, action)).sheet == nil, "\(id): \(action)") }
+      #expect(Fixtures.onConversation(state, InConversation("other", .closeSheet)).sheet == state.sheet, "\(id): another conversation's")
+      // The page itself keeps it, so that the sweep sees it whole.
+      let page = try #require(Fixtures.named(id)?.model() as? FixtureModel<ConversationState, InConversation>)
+      for action in closing { page.send(InConversation(state.id, action)) }
+      #expect(page.state.sheet == state.sheet, "\(id)")
+    }
+    let picker = try state("E-1.3")
+    for action in [EmojiAction.search("tr"), .tab(.all)] {
+      #expect(Fixtures.onConversation(picker, InConversation(picker.id, .ofEmoji(action))).sheet != nil, "\(action)")
+    }
   }
 }

@@ -3,7 +3,8 @@ import Foundation
 import QuartzCore
 
 /// The folder where the gallery and what drives it leave each other small files: `ask` holds a request in JSON, `drawn` the id
-/// that is on the screen (and the request's turn, if it has one), `look` how it is drawn. The app's documents, or the folder in
+/// that is on the screen (and the request's turn, if it has one), `look` how it is drawn,
+/// `more` whether the page goes on below, or that it is not built. The app's documents, or the folder in
 /// GALLERY_DESK: on a simulator an app and a test see the same disk.
 @MainActor final class Desk {
   private let folder: URL
@@ -11,12 +12,13 @@ import QuartzCore
 
   init() {
     folder = ProcessInfo.processInfo.environment["GALLERY_DESK"].map { URL(filePath: $0, directoryHint: .isDirectory) } ?? .documentsDirectory
-    for name in ["drawn", "look"] { try? FileManager.default.removeItem(at: folder.appending(path: name)) }
+    for name in ["drawn", "look", "more"] { try? FileManager.default.removeItem(at: folder.appending(path: name)) }
   }
 
-  func write(_ request: OpenRequest, _ look: LookSettings) {
+  func write(_ request: OpenRequest, _ look: LookSettings, more: String) {
     let words = "text=\(look.textFactor) contrast=\(look.contrast ? "on" : "off") motion=\(look.reducedMotion ? "reduced" : "full")"
     try? Data(words.utf8).write(to: folder.appending(path: "look"), options: .atomic)
+    try? Data(more.utf8).write(to: folder.appending(path: "more"), options: .atomic)
     // Last: who sees it finds the look too.
     try? Data([request.id ?? "", request.turn].compactMap(\.self).joined(separator: "\n").utf8).write(to: folder.appending(path: "drawn"), options: .atomic)
   }

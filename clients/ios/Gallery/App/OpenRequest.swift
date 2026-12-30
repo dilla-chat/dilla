@@ -10,6 +10,12 @@ struct OpenRequest: Hashable, Codable {
   var reducedMotion: Bool?
   var frame: CGSize?
   var walk: Int?
+  /// For the audit of cut texts, see `hasLooseLines`.
+  var looseLines: Bool?
+  /// Of a page that is longer than the screen: 1 is what one sees first, 2 what lies below that. For pictures.
+  var part: Int?
+  /// As if a screen reader ran: some pages have more for someone who listens.
+  var isReadOut: Bool?
   /// Tells two openings of one id apart, for a test that waits for the second.
   var turn: String?
 }
@@ -29,6 +35,7 @@ extension OpenRequest {
     let sides = (values["frame"] ?? "").split(separator: "x").compactMap { Double($0) }
     frame = sides.count == 2 ? CGSize(width: sides[0], height: sides[1]) : nil
     walk = values["walk"].flatMap(Int.init)
+    part = values["part"].flatMap(Int.init)
   }
 
   func look(_ system: LookSettings) -> LookSettings {
