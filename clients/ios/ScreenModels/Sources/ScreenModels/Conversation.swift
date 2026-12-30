@@ -109,8 +109,12 @@ public enum ConversationRow: Equatable, Identifiable, Sendable, Discreet {
   case missedCall(id: String, time: String)
   /// The oldest row there is.
   case beginning
+  /// Earlier messages that this device was not given, or could not check yet. The message after it begins a group.
+  case gap(id: String, why: WhyGap)
+  /// Before a run of messages that one member shared with this device: they rest on that member's word. Finished short text.
+  case sharedBy(id: String, name: String)
 
-  public enum Key: Hashable, Sendable { case day(String), new, message(String), missedCall(String), beginning }
+  public enum Key: Hashable, Sendable { case day(String), new, message(String), missedCall(String), beginning, gap(String), sharedBy(String) }
   public var id: Key {
     switch self {
     case .day(let id, _): .day(id)
@@ -118,6 +122,8 @@ public enum ConversationRow: Equatable, Identifiable, Sendable, Discreet {
     case .message(let message): .message(message.id)
     case .missedCall(let id, _): .missedCall(id)
     case .beginning: .beginning
+    case .gap(let id, _): .gap(id)
+    case .sharedBy(let id, _): .sharedBy(id)
     }
   }
 
@@ -127,6 +133,13 @@ public enum ConversationRow: Equatable, Identifiable, Sendable, Discreet {
 extension [ConversationRow] {
   /// What this person has just written here and is not there yet, below everything else. The newest first.
   public var onTheirWay: [String] { reversed().lazy.map(\.message).prefix { $0?.own == true && $0?.isOnItsWay == true }.compactMap { $0?.id } }
+}
+
+public enum WhyGap: Equatable, Sendable {
+  /// They were not shared with this device.
+  case notShared
+  /// They could not be checked yet.
+  case unchecked
 }
 
 public enum Typing: Equatable, Sendable, Discreet {

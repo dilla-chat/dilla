@@ -26,6 +26,8 @@ public enum Span: Equatable, Sendable, Discreet {
 public enum MessageBody: Equatable, Sendable {
   case text([Span])
   case deleted
+  /// Removed, and this device could not check who removed it.
+  case removedUnchecked
   /// This device has no key for it.
   case unreadable
   /// From somebody who is blocked. The text is there once a person asked to see it.
@@ -34,7 +36,7 @@ public enum MessageBody: Equatable, Sendable {
   public var spans: [Span]? {
     switch self {
     case .text(let spans), .blocked(.some(let spans)): spans
-    case .deleted, .unreadable, .blocked(.none): nil
+    case .deleted, .removedUnchecked, .unreadable, .blocked(.none): nil
     }
   }
 
@@ -307,7 +309,7 @@ public struct MessageRow: Equatable, Identifiable, Sendable {
 extension MessageRow {
   /// What stands for it where it has no text; nil where it is gone or cannot be read.
   public var holds: Enclosed? {
-    if body == .deleted || body == .unreadable { return nil }
+    if body == .deleted || body == .removedUnchecked || body == .unreadable { return nil }
     if files.isEmpty { return .other }
     return files.allSatisfy { if case .picture = $0 { true } else { false } } ? .pictures(files.count) : .files(files.count)
   }

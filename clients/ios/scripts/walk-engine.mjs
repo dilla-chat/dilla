@@ -2,13 +2,14 @@
 // The app's walk on the real engine, against the phones' walk host (clients/phone-engine/WALK.md), on the simulator.
 // This computer talks to the host's control listener; the simulator reaches only its public address. What a person types goes to a
 // file of mode 600 in a folder of mode 700, which the test is pointed at (TEST_RUNNER_WALK_SECRETS) and which is removed at the end.
-// The authenticator code is fetched last, after the build, just before the test types it. Once the phone's message reaches the other
-// side, the other side answers.
+// The authenticator code is fetched last, after the build, just before the test types it. A device that joins later holds nothing from
+// before it, so the other side writes first once the test says the phone is added (a file beside the secrets), and answers once the
+// phone's message has reached it.
 // Usage: walk-engine.mjs <walk-host binary> <simulator name> <derived data folder>
 //   DILLA_TESTHOST and DILLA_CORE_WASI as WALK.md says; PHONE_ENGINE_OUT as for generate.sh. Run from clients/ios.
 // Exit: the test's, 2 usage, 1 the host did not start.
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -50,16 +51,19 @@ const file = join(folder, 'walk.json');
 let code = 1;
 try {
   if ((code = await run([...project, 'build-for-testing'])) !== 0) process.exit(code);
-  await ask('/send', { where: 'dm', text: 'a word to you' });
   const ada = await ask('/ada');
   const ids = await ask('/ids');
   const { code: totp } = await ask('/code');
   writeFileSync(file, JSON.stringify({ ...ada, code: totp, serverName: ids.serverName, channelName: ids.channelName, peerName: ids.peerName }), { mode: 0o600 });
 
-  // The other side answers once, when the phone's message has reached it.
-  let answered = false;
+  // The other side writes once the phone is added, and answers once, when the phone's message has reached it.
+  let wrote = false, answered = false;
   const answering = setInterval(async () => {
-    if (answered) return;
+    if (!wrote && existsSync(file + '.added')) {
+      wrote = true;
+      await ask('/send', { where: 'dm', text: 'a word to you' });
+    }
+    if (!wrote || answered) return;
     const { messages } = await ask('/received').catch(() => ({ messages: [] }));
     if (messages.some((m) => m.where === 'dm' && m.text === 'on my way')) {
       answered = true;

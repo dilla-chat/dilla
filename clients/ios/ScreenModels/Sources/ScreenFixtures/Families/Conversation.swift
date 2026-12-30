@@ -74,6 +74,7 @@ extension Fixtures {
       $0.field = .open(OpenField(place: .dm(title)))
       $0.content = .rows(ConversationRows([today] + said(message("tonight", sam, "18:40", text(Cast.Messages.comingTonight)), message("agreed", lin, "19:12", text(Cast.Messages.agreed)), message("there", ada, "20:04", text(Cast.Messages.seeYouThere)))))
     }),
+    page("States-D-3:message=unchecked", general([.gap(id: "unchecked", why: .unchecked), today] + said(raid, message("removed", lin, "19:53", .removedUnchecked, actions: []), shields))),
     page("States-D-3:message=unknown", general([today] + said(
       raid,
       message("newer", mira, "20:02", .text([]), actions: theirs.filter { $0 != .copyText }),

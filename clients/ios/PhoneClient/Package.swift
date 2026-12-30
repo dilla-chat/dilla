@@ -14,5 +14,5 @@ let package = Package(
   targets: [
     .target(name: "PhoneClient", dependencies: [.product(name: "ScreenModels", package: "ScreenModels")]),
     .target(name: "StandInEngine", dependencies: ["PhoneClient", .product(name: "ScreenFixtures", package: "ScreenModels")]),
-    .testTarget(name: "PhoneClientTests", dependencies: ["PhoneClient", "StandInEngine", .product(name: "ScreenModels", package: "ScreenModels")]),
+    .testTarget(name: "PhoneClientTests", dependencies: ["PhoneClient", "StandInEngine", .product(name: "ScreenModels", package: "ScreenModels"), .product(name: "ScreenFixtures", package: "ScreenModels")]),
   ])

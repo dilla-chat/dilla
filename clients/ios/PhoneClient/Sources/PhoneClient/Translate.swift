@@ -97,7 +97,7 @@ public enum Translate {
 
   public static func body(_ message: MessageView) -> MessageBody {
     switch message.state {
-    case .deleted: .deleted
+    case .deleted: message.removalUnchecked ? .removedUnchecked : .deleted
     case .cannotRead: .unreadable
     case .sent where message.blocked: .blocked(shown: nil)
     case .sent, .sending, .failed: .text(spans(message.text))
@@ -118,14 +118,21 @@ public enum Translate {
   /// One whose author is not known yet stands as nobody: no name, no letters.
   static let nobody = PersonView(id: "", name: "", handle: "")
 
-  public static func message(_ message: MessageView, on instance: String, days: Days) -> MessageRow {
+  /// `startsGroup`: it begins a group whatever the engine says, as after a gap.
+  public static func message(_ message: MessageView, on instance: String, days: Days, startsGroup: Bool = false) -> MessageRow {
     var marks: Set<MessageMark> = message.edited ? [.edited] : []
+    switch message.origin {
+    case .live: break
+    case .archive: marks.insert(.fromArchive)
+    // A sharer the device does not know is not named.
+    case .shared(let by): if let by { marks.insert(.shared(by: by.name)) }
+    }
     if message.state == .sending { marks.insert(.sending) }
     if message.state == .failed { marks.insert(.notSent) }
     let readable = message.state == .sent || message.state == .sending || message.state == .failed
     return MessageRow(
       // A blocked message names nobody, and stands alone.
-      id: message.key, author: person(message.blocked ? nobody : message.author ?? nobody, on: instance), own: message.own, time: days.time(message.atMs), startsGroup: message.startsGroup, body: body(message),
+      id: message.key, author: person(message.blocked ? nobody : message.author ?? nobody, on: instance), own: message.own, time: days.time(message.atMs), startsGroup: startsGroup || message.startsGroup, body: body(message),
       reactions: message.reactions.map { Reaction(.sign($0.emoji, name: $0.emoji), count: Int($0.count), yours: $0.mine) }, marks: marks, actions: readable ? [.copyText] : [])
   }
 
@@ -140,15 +147,20 @@ public enum Translate {
   public static func content(_ view: ConversationView?, instance: String, days: Days) -> ConversationContent {
     guard let view, view.group == .ready else { return .loading(slow: view?.group == .joining) }
     var rows: [ConversationRow] = []
+    var afterGap = false
+    var sharer: Origin = .live
     for row in view.rows {
       switch row {
       case .day(let key, let start): rows.append(.day(id: key, day: days.day(start)))
       case .message(let message):
         if message.key == view.newFromKey { rows.append(.new) }
-        rows.append(.message(Self.message(message, on: instance, days: days)))
-      // The screens have no row for it yet (reported): the messages after it stand as they are.
-      case .historyGap: break
+        // Before each run of messages that one member shared.
+        if case .shared(let by?) = message.origin, message.origin != sharer { rows.append(.sharedBy(id: "shared-" + message.key, name: by.name)) }
+        sharer = message.origin
+        rows.append(.message(Self.message(message, on: instance, days: days, startsGroup: afterGap)))
+      case .historyGap(let key, let unchecked): rows.append(.gap(id: key, why: unchecked ? .unchecked : .notShared))
       }
+      if case .historyGap = row { afterGap = true } else { afterGap = false }
     }
     return .rows(ConversationRows(rows, older: view.hasEarlier ? .offered : .none, startAt: view.newFromKey == nil ? .newest : .new, joinedLater: false))
   }

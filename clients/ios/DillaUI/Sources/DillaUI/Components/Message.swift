@@ -194,6 +194,7 @@ extension MessageRow {
   fileprivate var quiet: String? {
     switch body {
     case .deleted: Words.shellMessageDeleted()
+    case .removedUnchecked: Words.shellMessageDeletedUnverified()
     case .unreadable: Words.shellMessageCannotRead()
     case .text, .blocked: nil
     }

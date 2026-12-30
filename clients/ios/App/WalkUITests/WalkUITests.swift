@@ -73,8 +73,8 @@ import XCTest
   }
 
   /// The same walk on the real engine, against the phones' walk host (clients/phone-engine/WALK.md), as scripts/walk-engine.mjs runs it:
-  /// what a person types is in the file it wrote (`TEST_RUNNER_WALK_SECRETS`), and it answers once the phone's message reaches the other
-  /// side. This test talks to nobody but the app. Without the file, it is skipped.
+  /// what a person types is in the file it wrote (`TEST_RUNNER_WALK_SECRETS`); a file beside it says the phone is added, and the other
+  /// side writes then, and answers once the phone's message reaches it. This test talks to nobody but the app. Without the file, it is skipped.
   func testOnTheEngineAPhoneIsAddedToAnAccountOnATestHost() throws {
     guard let path = ProcessInfo.processInfo.environment["WALK_SECRETS"] else { throw XCTSkip("no walk host: run scripts/walk-engine.mjs") }
     let said = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: path))) as? [String: String] ?? [:]
@@ -95,6 +95,8 @@ import XCTest
     tap(button("Open Dilla"))
     let server = try value("serverName"), peer = try value("peerName")
     XCTAssertTrue(app.staticTexts[server].waitForExistence(timeout: 30), "Home shows the server")
+    // The phone is added: the other side writes now, as what came before it is not on this device.
+    XCTAssertTrue(FileManager.default.createFile(atPath: path + ".added", contents: nil), "the walk is told the phone is added")
     tap(button("Messages"))
     XCTAssertTrue(button(peer).waitForExistence(timeout: 60), "the DM is in the list")
     tap(button(peer))

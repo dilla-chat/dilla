@@ -286,6 +286,8 @@ struct MessageList: View {
     case .message(let message): MessageView(message: message) { send(.act(id: message.id, $0)) }.background(tinted == message.id ? Colors.tintFound : .clear)
     case .missedCall(let id, let time): MissedCallRow(time: time) { send(.callBack(id: id)) }
     case .beginning: BeginningRow(place: place, isUnwritten: isUnwritten)
+    case .gap(_, let why): QuietLine(text: why == .unchecked ? Words.d2NotChecked() : Words.historyGap())
+    case .sharedBy(_, let name): QuietLine(text: Words.historySharedBy(name: name.isolated))
     }
   }
 
@@ -442,6 +444,17 @@ private struct BeginningRow: View {
     case .dm(let person, _): Avatar(person: person, size: Sizes.beginningDisc).unheard()
     case .group: EmptyView()
     }
+  }
+}
+
+/// Where earlier messages are not on this device, or who shared those that follow: one quiet line, which nothing presses.
+private struct QuietLine: View {
+  @Environment(\.look) private var look
+  let text: String
+
+  var body: some View {
+    Text(verbatim: text).type(Type.interface).foregroundStyle(look.colors.textQuiet)
+      .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, Sizes.marginRow).padding(.vertical, Sizes.messagePaddingBottom)
   }
 }
 
