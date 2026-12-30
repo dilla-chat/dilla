@@ -111,6 +111,7 @@ import chat.dilla.model.MessageBody
 import chat.dilla.model.MessageRow
 import chat.dilla.model.Presence
 import chat.dilla.model.RemoteId
+import chat.dilla.model.TrustStop
 import chat.dilla.model.excerpt
 import chat.dilla.model.holds
 import chat.dilla.people.ReportSheet
@@ -417,17 +418,21 @@ private fun Sheet(sheet: ConversationSheet, state: ConversationState, send: (Con
     }
 }
 
-/** What there is to know of the whole conversation, one at a time: why nothing shows, why somebody does not find what they were led to, whom they blocked just now, then that this phone was away. */
+/** What there is to know of the whole conversation, one at a time: why nothing shows, why nothing can be sent, why somebody does not find what they were led to, whom they blocked just now, then that this phone was away. */
 @Composable
 private fun AboveMessages(state: ConversationState, leadsToRemoved: Boolean, send: (ConversationAction) -> Unit) {
     val old = (state.content as? Content.WaitsForUpdate)?.old
     val blocked = state.justBlocked
-    val which = if (old != null) old else if (leadsToRemoved) NewsOfPage.Removed else if (blocked != null) NewsOfPage.Blocked else if (state.wasAway) NewsOfPage.Away else return
+    val stop = ((state.field as? FieldState.Closed)?.reason as? FieldClosed.Paused)?.stop?.takeIf { it is TrustStop.PersonChanged || it == TrustStop.NothingToCompare }
+    val which = if (old != null) old else if (stop != null) NewsOfPage.Stop else if (leadsToRemoved) NewsOfPage.Removed else if (blocked != null) NewsOfPage.Blocked else if (state.wasAway) NewsOfPage.Away else return
     val place = Modifier.padding(start = Sizes.marginBanner, top = Sizes.bannerMarginTop, end = Sizes.marginBanner)
     Column(Modifier.verticalScroll(rememberScrollState())) {
         key(which) {
             when (which) {
                 NewsOfPage.Removed -> BannerBlock(BannerKind.News, Words.searchUnavailable(), place, second = Words.i3ItWasDeletedThisIs())
+                // A thing to check, never an accusation. The field says what still works.
+                NewsOfPage.Stop -> if (stop is TrustStop.PersonChanged) BannerBlock(BannerKind.Warning, Words.privacyChangedAlert(isolated(stop.name)), place, second = Words.s46ThisIsRareItCan(), button = Words.settingsRedesignSafetyCompare(), onButton = { send(ConversationAction.Compare) })
+                    else BannerBlock(BannerKind.Warning, Words.privacyChangedNoKey(), place)
                 NewsOfPage.Blocked -> if (blocked != null) {
                     BannerBlock(BannerKind.News, Words.blockBlocked(isolated(blocked.name)), place, button = Words.hUnblock(), onButton = { send(ConversationAction.Unblock(blocked.id)) })
                     // It goes as a toast with a button does: after the time that the phone asks for.
@@ -441,7 +446,7 @@ private fun AboveMessages(state: ConversationState, leadsToRemoved: Boolean, sen
         }
     }
 }
-private enum class NewsOfPage { Removed, Blocked, Away }
+private enum class NewsOfPage { Stop, Removed, Blocked, Away }
 
 @Composable
 private fun Header(state: ConversationState, isShort: Boolean, send: (ConversationAction) -> Unit) {

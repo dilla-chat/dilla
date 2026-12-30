@@ -44,6 +44,7 @@ import chat.dilla.components.BannerBlock
 import chat.dilla.components.BottomSheet
 import chat.dilla.components.ButtonKind
 import chat.dilla.components.CentredPage
+import chat.dilla.components.CheckRow
 import chat.dilla.components.DillaButton
 import chat.dilla.components.GroupLabel
 import chat.dilla.components.MemberRow
@@ -67,6 +68,7 @@ import chat.dilla.components.lineAbove
 import chat.dilla.components.listOfItems
 import chat.dilla.components.once
 import chat.dilla.components.rows
+import chat.dilla.components.stacks
 import chat.dilla.components.unspoken
 import chat.dilla.components.word
 import chat.dilla.components.words
@@ -331,7 +333,7 @@ fun ReportSheet(state: ReportState, now: MessageRow?, send: (ReportAction) -> Un
     val instance = isolated(state.instance)
     val close = { send(ReportAction.Close) }
     val block = { send(ReportAction.Block(state.author.id)) }
-    when (val step = if (isGone && (state.step == ReportStep.Asking || state.step == ReportStep.Sending)) ReportStep.Deleted(blocked = false) else state.step) {
+    when (val step = if (isGone && (state.step == ReportStep.Asking || state.step == ReportStep.Sending)) ReportStep.Deleted(blocked = state.author.isBlocked) else state.step) {
         ReportStep.Asking, ReportStep.Sending -> BottomSheet(SheetSize.Small, Words.dEAReportThisMessage(), close) {
             Column(Modifier.padding(horizontal = Sizes.sheetRowPadding), Arrangement.spacedBy(Sizes.rowPreviewGap)) {
                 Label(Words.h2H3ReportWhatIsSent())
@@ -412,4 +414,29 @@ private fun Sending() = Row(
     Spinner()
     DillaText(Words.h2H3ReportSending(), Type.row.copy(weight = SEMI_BOLD), color = Colors.textStrong)
 }
+
+/** Twelve blocks to compare by eye, and the tick before it can be marked. Four in a row at every size of the text. */
+@Composable
+fun CompareScreen(state: CompareState, send: (CompareAction) -> Unit) = Column(Modifier.fillMaxSize().background(Colors.ground).windowInsetsPadding(WindowInsets.safeDrawing)) {
+    val person = state.person
+    chat.dilla.components.PhoneHeader(Words.s46SafetyNumber(), { send(CompareAction.Back) }, about = "${isolated(person.name)} · @${isolated(person.handle)}")
+    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(Sizes.marginRow), Arrangement.spacedBy(Sizes.rowPreviewGap)) {
+        DillaText(Words.s46MiraSeesTheSame12(isolated(person.name)), Type.interfaceLarge, color = Dilla.colors.textBody)
+        Column(
+            Modifier.fillMaxWidth().border(1.dp, Dilla.colors.controlEdge, RoundedCornerShape(Sizes.radiusButton)).padding(vertical = Sizes.safetyNumberPaddingVertical, horizontal = Sizes.safetyNumberPaddingHorizontal),
+            Arrangement.spacedBy(Sizes.safetyNumberLineGap),
+        ) {
+            for (row in state.blocks.chunked(IN_A_ROW)) Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(Sizes.safetyNumberBlockGap)) {
+                // With the largest letters the key's own would not leave room for four: they take those of the interface, which grow a little less.
+                for (block in row) DillaText(block, if (Dilla.look.stacks) Type.interfaceLarge.copy(weight = SEMI_BOLD) else Type.key, Modifier.weight(1f), Colors.text, TextAlign.Center, maxLines = 1)
+            }
+        }
+        DillaButton(Words.privacyCopy(), { send(CompareAction.Copy) }, kind = ButtonKind.Secondary)
+    }
+    Column(Modifier.padding(horizontal = Sizes.marginRow).padding(bottom = Sizes.marginRow), Arrangement.spacedBy(Sizes.chipGap)) {
+        CheckRow(Words.privacyConfirm(), state.ticked, { send(CompareAction.Tick(it)) }, inForm = true)
+        DillaButton(Words.privacyVerify(), { send(CompareAction.Verify) }, enabled = state.ticked)
+    }
+}
+private const val IN_A_ROW = 4
 

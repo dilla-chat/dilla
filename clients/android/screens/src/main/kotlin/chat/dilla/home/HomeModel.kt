@@ -9,6 +9,7 @@ import chat.dilla.model.Excerpt
 import chat.dilla.model.Host
 import chat.dilla.model.Mark
 import chat.dilla.model.NotifyChoice
+import chat.dilla.model.OwnTrust
 import chat.dilla.model.Person
 import chat.dilla.model.Progress
 import chat.dilla.model.RemoteId
@@ -30,10 +31,12 @@ data class HomeState(
     val hasGaps: Boolean = false,
     val removedFrom: String? = null,
     val lostChannel: String? = null,
+    /** Something about the person's own account that pauses sending; it stands until the device is removed. */
+    val ownTrust: OwnTrust? = null,
     val servers: ServersState? = null,
     val sheet: HomeSheet? = null,
 ) {
-    override fun toString() = printed(server, connection, rows, callBar, tabs, notice, restored, hasGaps, removedFrom, lostChannel, servers, sheet)
+    override fun toString() = printed(server, connection, rows, callBar, tabs, notice, restored, hasGaps, removedFrom, lostChannel, ownTrust, servers, sheet)
 }
 
 /** [id]: which server, as two can have the same name. [mentionsElsewhere]: in the other servers of this phone. [writesAs]: the handle, for five seconds after the person came here from another instance. */
@@ -178,6 +181,8 @@ sealed interface TabsAction {
 }
 
 sealed interface HomeAction {
+    /** The person's devices, to remove one. */
+    data object OpenDevices : HomeAction
     data class OpenChannel(val id: RemoteId) : HomeAction
     data class OpenVoice(val id: RemoteId) : HomeAction
     data class ToggleCategory(val id: RemoteId) : HomeAction

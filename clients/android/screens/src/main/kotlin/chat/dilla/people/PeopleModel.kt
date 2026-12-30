@@ -161,8 +161,8 @@ data class ReportState(
     }
 }
 
-/** Of a reported message, all that is kept once its report has been answered: whom to block. */
-data class ReportAuthor(val id: RemoteId, val name: String) { override fun toString() = printed(name, id = id) }
+/** Of a reported message, all that is kept once its report has been answered: whom to block, and whether they are blocked already, so that it is not offered again. */
+data class ReportAuthor(val id: RemoteId, val name: String, val isBlocked: Boolean = false) { override fun toString() = printed(name, isBlocked, id = id) }
 
 sealed interface ReportStep {
     data object Asking : ReportStep
@@ -188,5 +188,15 @@ sealed interface ReportAction {
     data object TryAgain : ReportAction
     data class Block(val id: RemoteId) : ReportAction
     data object Close : ReportAction
+}
+
+/** Comparing safety numbers with [person], by eye: [blocks] are twelve groups of five digits. [ticked]: the person has said that all of them match; only then can it be marked. */
+data class CompareState(val person: Person, val blocks: List<String>, val ticked: Boolean = false) { override fun toString() = printed(person, blocks.size, ticked) }
+
+sealed interface CompareAction {
+    data object Back : CompareAction
+    data object Copy : CompareAction
+    data class Tick(val on: Boolean) : CompareAction
+    data object Verify : CompareAction
 }
 

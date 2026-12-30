@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import chat.dilla.conversation.ConversationAction
@@ -119,6 +120,14 @@ class ReportTest : OnPhone(people) {
         assertTrue("${speech()}", says("This message was deleted") && !says(Cast.Messages.cheapGold) && drawn().none { "carry-shop" in it })
         assertTrue("nothing can be sent", speech().none { it.startsWith("Send report") })
     }
+    /** Whoever is blocked already is not offered a block, also where the page itself finds the message deleted. */
+    @Test fun aBlockedAuthorIsNotOfferedABlockAgain() {
+        val blocked = reporting().copy(sheet = ConversationSheet.Report(report.copy(author = report.author.copy(isBlocked = true))))
+        page(blocked) {
+            change(blocked.torIs { copy(body = MessageBody.Deleted(), actions = emptyList()) })
+            assertTrue("${speech()}", says("This message was deleted") && speech().none { it == "Block Tor" } && says("Close"))
+        }
+    }
     /** An edit while it asks: the newest words; what is sent is the message, by its id. */
     @Test fun anEditIsShownAsItIsNow() = page(reporting()) {
         change(reporting().torIs { copy(body = text(Cast.Messages.lastChance)) })
@@ -152,6 +161,23 @@ class ReportTest : OnPhone(people) {
             compose.waitForIdle()
             assertTrue("$sent", ConversationAction.CloseBlocked in sent)
         }
+    }
+
+    /** Path 8: a message is held, reported, and its author blocked with it; then it is shown once more. */
+    @Test fun pathEightCanBeWalkedByTouch() = gallery("walk" to "8") {
+        compose.onNode(androidx.compose.ui.test.hasText(Cast.Messages.cheapGold, substring = true)).performTouchInput { longClick() }
+        compose.waitForIdle()
+        button("Report this message").performClick()
+        button("Also block Tor").performClick()
+        button("Send report and block Tor").performClick()
+        compose.waitForIdle()
+        assertTrue("${speech()}", says("Report sent") && says("Tor is blocked."))
+        button("Done").performClick()
+        compose.waitForIdle()
+        assertTrue("${speech()}", says("Blocked message — show") && !says(Cast.Messages.cheapGold))
+        button("Blocked message — show").performClick()
+        compose.waitForIdle()
+        assertTrue("and back: it can be read again", says(Cast.Messages.cheapGold))
     }
 }
 

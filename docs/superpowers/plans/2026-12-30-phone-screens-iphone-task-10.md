@@ -66,7 +66,7 @@ By the names in `dilla-client` on main.
 ### Types
 - `ConversationSheet.report(ReportState)`: the sheet lies over the conversation where the message was held, or the viewer's Report opened it. **It stays when its message goes, and says that it was deleted at the removal, not after Send:** where the pressed message's row reads deleted, the page draws that step by itself, and none of the words stay, for the eye or for a reader. It is never drawn for one's own message: nobody reports their own.
 - **What it shows of the message is the row as it is now,** with its newest words after an edit; where the conversation has not loaded it, the copy from the press. What is sent is the message, by its id.
-- `ReportState(id, author, message?, channel, server, instance, alsoBlock, step)`. `id` is the pressed message's. `author(id, name)` is for Block. **`message`, the copy from the press, only while asking and sending; after that null,** so that nothing of the words is kept once the report is answered. `alsoBlock` is never ticked by the page.
+- `ReportState(id, author, message?, channel, server, instance, alsoBlock, step)`. `id` is the pressed message's. `author(id, name, isBlocked)` is for Block; `isBlocked` from `blocks::is_blocked`, so that Block is never offered for somebody blocked already, also where the page finds the deletion by itself. **`message`, the copy from the press, only while asking and sending; after that null,** so that nothing of the words is kept once the report is answered. `alsoBlock` is never ticked by the page.
 - `ReportStep`: `asking`, `sending`, `sent(blocked)`, `deleted(blocked)`, `refused(code)`, `offline`, `tooLate(blocked)`. `blocked`: the author is blocked now; then Block is not offered again.
 - A message of a picture alone says what it holds in the card ("a picture").
 - `ReportAction`: `alsoBlock(on)`, `send(id, alsoBlock)` with the pressed message's id, `tryAgain`, `block(person)`, `close`.
@@ -101,4 +101,36 @@ By the names in `dilla-client` on main.
 | Block, and that somebody is blocked | `Blocks::block`, `blocks::is_blocked` | |
 | Unblock | `Blocks::unblock` | |
 | "You reported this message" | not given yet | never shown |
+
+## (c) Safety numbers
+
+`44-4.1` to `44-4.3`, `44-5.1`, `44-5.2`. **A warning is a thing to check, never an accusation** (T-44): the texts are the boards', and no other word is added to them.
+
+### Types
+- `CompareState(person, blocks, ticked)`: twelve groups of five digits. `CompareAction`: `back`, `copy`, `tick(on)`, `verify`.
+- The stops of a conversation are task 9's `FieldClosed.paused(TrustStop)`; the page draws their banner from it. `OwnTrust`: `unknownDevice`, `otherIdentity`, in `HomeState.ownTrust` and `DmsState.ownTrust`, with `HomeAction.openDevices` and `DmsAction.openDevices`. `ConversationAction.compare`.
+
+### What it looks like
+- Compare, a pushed page: "Safety number" with "Mira · @mira"; that Mira sees the same twelve blocks and how to compare them; the blocks in a card, **four in a row at every size of the text**, in the key's letters; "Copy number" (outlined); at the end the tick box "Yes, all 12 blocks match" and "Mark as verified", **off until ticked**. By eye in the first version: no code to scan (7.3), and the board's note about it is not drawn.
+- In a DM whose person's number changed: the warning "Mira’s safety number changed. Compare before sending." with "This is rare. …" and Compare, above the messages (first after an update, before every other news); the field says sending is paused and reading still works.
+- Nothing to compare yet: the warning without a button; the field says there is nothing to do yet.
+- About one's own account: one of two warnings on Home and on Messages, with "Open devices". On Home it comes after an error and before the news that a server or a channel is gone.
+
+### What a reader has
+- Each block is a stop of its own, in the order of reading. The tick box is a checkbox; Mark as verified is a button that says it is off.
+
+### What the view-model owes this screen
+- `blocks` for exactly the key that is compared; Verify marks that key. After it the field returns, with what was typed still there (task 9's draft).
+- Copy puts the number on the clipboard: it is no secret, and not marked as one.
+- The stops lift by themselves when the engine says so: a device removed, a list that comes.
+
+### What the engine gives today, and what is open
+| The page shows | The engine has it | Until then |
+|---|---|---|
+| The twelve blocks | `Trust::safety_number(user, umk)`, `state/trust.rs` `safety_groups` | |
+| Mark as verified | `Trust::verify(user, umk)` | |
+| A person's number changed, with something to compare | `TrustSummary::is_changed`, `comparison_key`; `TrustState::send_blocks` by channel (`SendBlock { code, own }`) | |
+| Nothing to compare yet | `TrustSummary::unlisted` | |
+| One's own account | `TrustState::own`: `OwnTrust::Unlisted`, `Changed` | |
+| Scanning a code | not in the first version (7.3) | by eye |
 

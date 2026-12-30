@@ -25,6 +25,10 @@ import chat.dilla.design.Colors
 import chat.dilla.design.Words
 import chat.dilla.gallery.Written.message
 import chat.dilla.gallery.Written.text
+import chat.dilla.home.HomeAction
+import chat.dilla.home.HomeScreen
+import chat.dilla.home.HomeState
+import chat.dilla.model.FieldClosed
 import chat.dilla.model.FieldPlace
 import chat.dilla.model.FieldState
 import chat.dilla.model.Loadable
@@ -33,8 +37,13 @@ import chat.dilla.model.MessageActionKind
 import chat.dilla.model.MessageBody
 import chat.dilla.model.MessageMark
 import chat.dilla.model.MessageRow
+import chat.dilla.model.OwnTrust
 import chat.dilla.model.Presence
 import chat.dilla.model.Trust
+import chat.dilla.model.TrustStop
+import chat.dilla.people.CompareAction
+import chat.dilla.people.CompareScreen
+import chat.dilla.people.CompareState
 import chat.dilla.people.DmInfoAction
 import chat.dilla.people.DmInfoScreen
 import chat.dilla.people.DmInfoState
@@ -191,6 +200,24 @@ private fun afterOn(state: ConversationState, action: ConversationAction): Conve
 }
 private fun channel(id: String, state: ConversationState) = fixture(id, state, next = ::afterOn) { shown, send -> ConversationScreen(shown) { _, action -> send(action) } }
 
+/** Twelve blocks with Mira, ticked as on the board. */
+internal val compare = CompareState(mira, Cast.safetyNumber, ticked = true)
+private val sealed = message("retry", mira, "19:58", text(Cast.Messages.sealedCommand))
+/** A DM with Mira where sending waits for [stop]. */
+internal fun pausedWithMira(stop: TrustStop, vararg rows: MessageRow) = ConversationState(
+    mira.id, Place.Dm(mira, "@${mira.handle} · online"),
+    Content.Rows(listOf(today) + rows.map { ConversationRow.Message(it) }), FieldState.Closed(FieldClosed.Paused(stop)),
+)
+internal val changed = pausedWithMira(TrustStop.PersonChanged(mira.name), sealed, message("standup", ada, "20:07", text(Cast.Messages.afterStandup)))
+internal val nothingToCompare = pausedWithMira(TrustStop.NothingToCompare, sealed)
+private fun afterOn(state: CompareState, action: CompareAction): CompareState = if (action is CompareAction.Tick) state.copy(ticked = action.on) else state
+private fun compare(id: String, state: CompareState) = fixture(id, state, next = ::afterOn) { shown, send -> CompareScreen(shown, send) }
+private fun home(id: String, state: HomeState) = fixture<HomeState, HomeAction>(id, state) { shown, send -> HomeScreen(shown, send) }
+
+/** Path 8: report a message and block its author. */
+@Composable
+private fun ReportWalk() = Shown("report", inChannel, ::afterOn) { state, send -> ConversationScreen(state) { _, action -> send(action) } }
+
 /** People, reporting, blocking and safety numbers. */
 internal val people = Built(
     fixtures = listOf(
@@ -219,8 +246,11 @@ internal val people = Built(
         channel("H-4.1", inChannel.copy(content = withTor(blockedOnly))),
         channel("H-4.2", justBlocked),
         channel("ReportLate", tooLate),
+        compare("44-4.1", compare),
+        channel("44-4.2", changed),
+        home("44-4.3", main.copy(ownTrust = OwnTrust.UnknownDevice)),
+        home("44-5.1", main.copy(ownTrust = OwnTrust.OtherIdentity)),
+        channel("44-5.2", nothingToCompare),
     ),
-    later = setOf(
-        "44-4.1", "44-4.2", "44-4.3", "44-5.1", "44-5.2",
-    ),
+    walks = listOf(Walk(8) { ReportWalk() }),
 )

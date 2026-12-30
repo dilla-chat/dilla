@@ -78,6 +78,9 @@ enum class NotifyChoice { All, Mentions, Nothing }
 /** What is known about a person's safety number. Where nothing is known, a state holds null: it is not drawn. */
 enum class Trust { FirstSeen, NotCompared, Verified, Changed }
 
+/** About the person's own account: a device that no list of theirs names, or one under another identity. Sending is paused where it is. */
+enum class OwnTrust { UnknownDevice, OtherIdentity }
+
 /** Why nothing is sent until a person has looked. */
 sealed interface TrustStop {
     data class PersonChanged(val name: String) : TrustStop { override fun toString() = printed(name) }

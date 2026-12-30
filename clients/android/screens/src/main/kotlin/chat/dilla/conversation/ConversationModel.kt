@@ -176,6 +176,8 @@ sealed interface ConversationAction {
     data class Field(val action: FieldAction) : ConversationAction
     /** That this phone was away has been read. */
     data object CloseAway : ConversationAction
+    /** The safety numbers of whom the field waits for. */
+    data object Compare : ConversationAction
     data class OnReport(val action: ReportAction) : ConversationAction
     data class Unblock(val id: RemoteId) : ConversationAction
     /** That somebody was blocked has been there long enough. */
