@@ -429,8 +429,9 @@ impl SignInFlow {
             drop(flow);
             let mut entries = self.slot.entries();
             // An enrolment of its own, when one was written: a new nonce, under the hold still kept, so no marker of an
-            // earlier enrolment of this folder can ever match it. A failed write leaves none, which a later marker makes.
-            // A flow that wrote nothing leaves the nonce of the enrolment there as it is.
+            // earlier enrolment of this folder can ever match it. The old nonce is deleted before the new one is written,
+            // so a write that fails leaves none (a later marker makes one), never the earlier enrolment's. A flow that
+            // wrote nothing leaves the nonce of the enrolment there as it is.
             if self.enrolled.load(std::sync::atomic::Ordering::Acquire) {
                 let _ = crate::slot::new_enrolment(&self.cfg);
             }

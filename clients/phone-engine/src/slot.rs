@@ -184,8 +184,13 @@ pub(crate) fn new_enrolment(cfg: &InstanceConfig) -> Result<Option<String>, Engi
         return Ok(None);
     };
     let nonce = new_nonce();
-    write_file(&cfg.data_dir.join(ENROLMENT), &format!("{nonce}\n{dir}\n"))
-        .map_err(|_| refused("E_STORE"))?;
+    let path = cfg.data_dir.join(ENROLMENT);
+    // The old one goes first: a write that fails then leaves no nonce, never the earlier enrolment's.
+    match std::fs::remove_file(&path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(refused("E_STORE")),
+        _ => {}
+    }
+    write_file(&path, &format!("{nonce}\n{dir}\n")).map_err(|_| refused("E_STORE"))?;
     Ok(Some(nonce))
 }
 
@@ -349,8 +354,8 @@ impl Slot {
     /// 1. while the entry's removal flag is set and no marker is there, the marker is written, for a crash (a failed
     ///    write is ignored: the erase never rests on it), before the wait and again when the wait times out;
     /// 2. the wait for the store to close (at most [`STOP_LIMIT`], else `E_STILL_OPEN`, the entry kept held and owed);
-    /// 3. then, read now: the flag, or a marker (readable or not). If owed, the erase under the hold, then the marker
-    ///    removed;
+    /// 3. then, read now: the flag, or a marker read as owed. If owed, the erase under the hold, then the marker removed;
+    ///    a marker that cannot be read, without the flag, is `E_STORE` and erases nothing;
     /// 4. only then the entry and its hold go. An erase that fails keeps the entry held, with the code.
     ///
     /// Answers whether this call erased the instance (`false`: nothing was owed, or there was no entry); `E_RUNNING` for
@@ -387,9 +392,18 @@ impl Slot {
             std::thread::sleep(Duration::from_millis(5));
         }
         remember(entry);
-        if !entry.revoked.load(Ordering::Acquire) && !owes(&entry.cfg) {
-            entries.remove(&id);
-            return Ok(false);
+        // What the erase rests on: the removal flag, or a marker read as owed. A marker that cannot be read, without the
+        // flag, erases nothing: the entry stays held, as `finish` answers.
+        match (
+            entry.revoked.load(Ordering::Acquire),
+            marker_state(&entry.cfg),
+        ) {
+            (true, _) | (false, Marker::Owed { .. }) => {}
+            (false, Marker::Unreadable) => return Err(refused("E_STORE")),
+            (false, Marker::Absent) => {
+                entries.remove(&id);
+                return Ok(false);
+            }
         }
         if self.crash.load(Ordering::Acquire) {
             return Err(refused("E_TEST_CRASH"));
@@ -696,6 +710,46 @@ mod tests {
             Owned::Unknown
         );
         assert!(listed(&root, &cfg));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A marker that cannot be read, on an instance whose device was not removed, erases nothing at its stop: the entry
+    /// stays held and the answer is `E_STORE`, as `finish` answers.
+    #[test]
+    fn an_unreadable_marker_never_erases_a_live_instance() {
+        use std::os::unix::fs::PermissionsExt;
+        let (root, cfg, slot) = one("livemark");
+        let mut entries = slot.entries();
+        let token = slot.begin(&mut entries, &cfg, Held::Running).unwrap();
+        write_file(&marker(&cfg), "x").unwrap();
+        std::fs::set_permissions(marker(&cfg), std::fs::Permissions::from_mode(0o000)).unwrap();
+        Slot::to(&mut entries, cfg.id, token, Held::Stopping(None));
+        assert_eq!(
+            slot.settle(&mut entries, cfg.id, Some(token))
+                .unwrap_err()
+                .to_string(),
+            "E_STORE"
+        );
+        assert!(
+            listed(&root, &cfg) && cfg.data_dir.join("store.db").exists(),
+            "erased"
+        );
+        assert!(Slot::has(&mut entries, cfg.id, token), "let go");
+        drop(entries);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A new nonce that cannot be written leaves no old one behind.
+    #[test]
+    fn a_failed_new_nonce_leaves_no_old_one() {
+        let (root, cfg, _slot) = one("nonce");
+        assert!(new_enrolment(&cfg).unwrap().is_some());
+        std::fs::create_dir(cfg.data_dir.join(ENROLMENT).with_extension("tmp")).unwrap();
+        assert!(new_enrolment(&cfg).is_err());
+        assert!(
+            !cfg.data_dir.join(ENROLMENT).exists(),
+            "the old nonce stayed"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }
