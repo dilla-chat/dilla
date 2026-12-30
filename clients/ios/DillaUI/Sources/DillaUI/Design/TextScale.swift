@@ -102,10 +102,19 @@ extension View {
   /// Under something that has to be closed first, and so neither read nor pressed. The sweep passes it over.
   @ViewBuilder func outOfReach(if isCovered: Bool) -> some View { if isCovered { accessibilityHidden(true).accessibilityIdentifier(OutOfReach.identifier) } else { self } }
 
+  /// A line that is read by itself but is lower than a finger: whoever hears it finds it over the height of a touch, and it is drawn
+  /// as it was.
+  func heardOverATouch() -> some View { contentShape(.accessibility, AtLeastATouch()) }
+
   /// For a button with a label of its own: one stop for the reader, whose texts the system's audit still sees. Under a label alone
   /// it would not look at them, and with its children left out the button could not be pressed without a finger.
   func isOneButton() -> some View { accessibilityElement(children: .combine) }
 }
+/// As wide as what it is around, and as high as a touch where that is lower.
+private struct AtLeastATouch: Shape {
+  func path(in rect: CGRect) -> Path { Path(rect.insetBy(dx: 0, dy: -max(0, (Sizes.touchTarget - rect.height) / 2))) }
+}
+
 public enum Shortening { public static let identifier = String(describing: Shortening.self) }
 
 /// The mark of a field that takes a tap anywhere in the box around its text.
@@ -119,6 +128,9 @@ public enum Unheard { public static let identifier = String(describing: Unheard.
 
 /// The mark of what lies under something that has to be closed first: see `outOfReach(if:)`.
 public enum OutOfReach { public static let identifier = String(describing: OutOfReach.self) }
+
+/// The mark of a button that floats over a list: it is drawn above the rows, and they pass under it.
+public enum Floats { public static let identifier = String(describing: Floats.self) }
 
 /// The mark of a group with a name: what is in it are the stops, and the group itself is none.
 public enum NamedGroup { public static let identifier = String(describing: NamedGroup.self) }

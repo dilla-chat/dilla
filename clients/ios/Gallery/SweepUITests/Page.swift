@@ -17,6 +17,8 @@ import XCTest
     var isSideways = false
     /// Not `unheard()`.
     var isHeard = true
+    /// Over a list, above its rows: see `Floats`.
+    var floats = false
   }
 
   /// Where the screen lies: the whole phone, or the small one drawn inside it.
@@ -69,7 +71,7 @@ import XCTest
       let value = spokenValue(of: node)
       let parts = [node.label, value].filter { !$0.isEmpty }
       if isControl || (!lists.contains(node.elementType) && node.identifier != NamedGroup.identifier && !parts.isEmpty) {
-        found.append(Stop(spoken: parts.joined(separator: " · "), isControl: isControl, name: node.label, frame: node.frame, type: node.elementType, isInList: inList, isBoxed: node.identifier == BoxedField.identifier, isSideways: isSideways, isHeard: node.identifier != Unheard.identifier))
+        found.append(Stop(spoken: parts.joined(separator: " · "), isControl: isControl, name: node.label, frame: node.frame, type: node.elementType, isInList: inList, isBoxed: node.identifier == BoxedField.identifier, isSideways: isSideways, isHeard: node.identifier != Unheard.identifier, floats: node.identifier == Floats.identifier))
       } else {
         let isList = lists.contains(node.elementType), before = found.count
         let isRow = isList && node.identifier == Sideways.identifier
@@ -108,6 +110,11 @@ import XCTest
       guard bounds.contains(middle) else { return (at, .away) }
       let cover = stops.indices.first { other in
         other != at && stops[other].frame.contains(middle) && (stop.isInList && !stops[other].isInList || !stops[other].frame.insetBy(dx: -0.5, dy: -0.5).contains(stop.frame))
+          // What stays lies over what moves, and what floats over a list is drawn above its rows. A text that lies wholly in a field
+          // is what the empty field is for, drawn behind it.
+          && !(!stop.isInList && stops[other].isInList)
+          && !(stop.floats && stops[other].isInList && !stops[other].floats)
+          && !([.textField, .textView].contains(stop.type) && stops[other].type == .staticText && stop.frame.insetBy(dx: -0.5, dy: -0.5).contains(stops[other].frame))
       }
       return (at, cover.map { .under(stops[$0].name) } ?? .free)
     }

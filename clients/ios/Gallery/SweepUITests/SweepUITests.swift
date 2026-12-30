@@ -5,7 +5,7 @@ import XCTest
 /// Runs over every id of every family that has fixtures, so a new family is swept without a line here. Each id is opened once in
 /// each look, moved from its top to its end, and everything that is wrong with it is reported together.
 /// TEST_RUNNER_FAMILY=home,voice (raw values of Family) sweeps these alone. TEST_RUNNER_PART=2/5 takes the second fifth of what is
-/// left, for machines that share the work. TEST_RUNNER_STOPS=<folder> writes there what a reader reads on each page, in order.
+/// left, for machines that share the work. TEST_RUNNER_IDS=D-6.1,Open-1.2 sweeps these alone. TEST_RUNNER_STOPS=<folder> writes there what a reader reads on each page, in order.
 @MainActor final class SweepUITests: XCTestCase {
   private let app = XCUIApplication()
 
@@ -31,6 +31,9 @@ import XCTest
     Nameless(id: "K-2-rows:part=dms", look: "small", counts: [2], why: "a preview and the long name"),
     Nameless(id: "K-2-rows:part=swipes", look: "small", counts: [1], why: "the preview of general"),
     Nameless(id: "K-3-messages:part=cards", look: "small", counts: [1, 1], why: "the text of a preview, which has one line"),
+    Nameless(id: "D-6.1", look: "small", counts: [1], why: "the text of a preview, which has one line"),
+    Nameless(id: "DM:state=group", look: "small", counts: [1], why: "what the empty field is for, “Message Sam, Lin, Björn”, on its one line as the system's own"),
+    Nameless(id: "Open-3.1", look: "small", counts: [2], why: "the long channel name, and what the empty field is for"),
   ]
   private struct Nameless { let id: String, look: String, counts: [Int], why: String }
 
@@ -144,7 +147,7 @@ import XCTest
   // MARK: How
 
   private let smallPhone = CGSize(width: 360, height: 640)
-  private lazy var screenWidth = XCUIScreen.main.screenshot().image.size.width
+  private lazy var screen = XCUIScreen.main.screenshot().image.size
   private lazy var desk = FileManager.default.temporaryDirectory.appending(path: "desk-\(UUID().uuidString)", directoryHint: .isDirectory)
 
   private func start() {
@@ -169,7 +172,8 @@ import XCTest
   private func sweep(_ kind: Look, _ request: OpenRequest, _ audits: XCUIAccessibilityAuditType, _ more: (Entry, Findings) -> Void = { _, _ in }) {
     start()
     let size = "\(kind.rawValue)\(request.frame != nil && request.text != nil ? "+large" : "")"
-    for entry in part(of: families.flatMap(entries).filter { $0.looks.contains(kind) }) {
+    let ids = ProcessInfo.processInfo.environment["IDS"]?.split(separator: ",").map(String.init)
+    for entry in part(of: families.flatMap(entries).filter { $0.looks.contains(kind) && ids?.contains($0.id) != false }) {
       do {
         let found = try look(entry.id, audits, request)
         XCTAssertEqual(found.all, [], entry.id)
@@ -200,8 +204,9 @@ import XCTest
     }
     guard !app.descendants(matching: .any)["not built"].exists else { throw Failure.notBuilt }
     // Right after the start the window may still be opening, and is smaller than the phone: the sides would then be somewhere else for
-    // as long as this page is looked at.
-    while abs(app.windows.firstMatch.frame.width - screenWidth) > 1 {
+    // as long as this page is looked at. A page that the board shows on its side is as wide as the phone is high.
+    let width = Fixtures.sideways.contains(id) && look.frame == nil ? max(screen.width, screen.height) : min(screen.width, screen.height)
+    while abs(app.windows.firstMatch.frame.width - width) > 1 {
       guard Date.now < deadline else { throw Failure.notDrawn }
       RunLoop.current.run(until: .now.addingTimeInterval(0.02))
     }
@@ -218,7 +223,7 @@ import XCTest
   private func look(_ id: String, _ audits: XCUIAccessibilityAuditType = [], _ request: OpenRequest = OpenRequest()) throws -> Findings {
     let screen = try open(id, request)
     let bounds = bounds(request)
-    var found = Findings(), covered: [Int: String] = [:], free: Set<Int> = [], aside: [(number: Int, says: String)] = [], whole: Set<Int> = [], seenRows: Set<Int> = []
+    var found = Findings(), covered: [Int: String] = [:], free: Set<Int> = [], held: Set<Int> = [], lastHeld: Set<Int> = [], aside: [(number: Int, says: String)] = [], whole: Set<Int> = [], seenRows: Set<Int> = []
     func add(_ new: [String], to list: inout [String]) { list += new.filter { !list.contains($0) } }
     func check(_ page: Page) throws {
       guard !page.stops.isEmpty else { throw Failure.empty }
@@ -231,6 +236,7 @@ import XCTest
       found.nameless.append(nameless)
     }
     func place(_ page: Page) {
+      held = []
       let numbers = found.order.add(page.stops.map { ($0.isHeard ? "" : ReadingOrder.unheard) + $0.spoken })
       for (at, stop) in page.stops.enumerated() where stop.isSideways {
         if !aside.contains(where: { $0.number == numbers[at] }) { aside.append((numbers[at], "\(stop.name) is never seen whole")) }
@@ -240,7 +246,9 @@ import XCTest
         switch reach {
         case .free: free.insert(numbers[at])
         case .away: if covered[numbers[at]] == nil { covered[numbers[at]] = "\(page.stops[at].name) off the screen" }
-        case .under(let cover): covered[numbers[at]] = "\(page.stops[at].name) under \(cover)"
+        case .under(let cover):
+          covered[numbers[at]] = "\(page.stops[at].name) under \(cover)"
+          if page.stops[at].isInList { held.insert(numbers[at]) }
         }
       }
     }
@@ -284,18 +292,25 @@ import XCTest
         try move(list, on: screen, in: bounds, from: 0.25, to: 0.85) { page in
           found.gone = first.fixed.subtracting(page.fixed).sorted()
           if !found.gone.isEmpty { throw Failure.closed }
+          return false
         }
       }
     } catch Failure.closed { return found }
     let top = lists.isEmpty ? first : Page(try screen.snapshot(), in: bounds)
     place(top)
+    lastHeld = held
     try moveRows(on: top)
     // Every part of the page, down to the end of each list. A row on its way behind a bar is covered on one part and free on the next.
     for list in lists {
-      try move(list, on: screen, in: bounds, from: 0.85, to: 0.25) { page in
+      try move(list, on: screen, in: bounds, from: 0.85, to: 0.25, small: !held.subtracting(free).isEmpty) { page in
         try check(page)
         place(page)
         try moveRows(on: page)
+        // Between a bar at the top and a button that floats at the bottom, a tall row may pass in one move: then a smaller one.
+        // Once: what stays covered after it is covered.
+        let isSmall = !held.subtracting(free).subtracting(lastHeld).isEmpty
+        lastHeld = held
+        return isSmall
       }
     }
     if passing[id] == nil { found.beyondTheSides += aside.filter { !whole.contains($0.number) }.map(\.says) }
@@ -303,12 +318,15 @@ import XCTest
     return found
   }
 
-  private func move(_ list: XCUIElement, on screen: XCUIElement, in bounds: CGRect, from: Double, to: Double, _ look: (Page) throws -> Void) throws {
-    var before = Page(try screen.snapshot(), in: bounds).stops, x = 0.5
-    for _ in 0..<40 {
+  /// `look` says whether the next move is to be a smaller one.
+  private func move(_ list: XCUIElement, on screen: XCUIElement, in bounds: CGRect, from: Double, to: Double, small: Bool = false, _ look: (Page) throws -> Bool) throws {
+    var before = Page(try screen.snapshot(), in: bounds).stops, x = 0.5, isSmall = small
+    for _ in 0..<60 {
       // Held at the end, so that it stops there: a fling would pass rows that are never looked at.
-      list.coordinate(withNormalizedOffset: CGVector(dx: x, dy: from))
-        .press(forDuration: 0, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: x, dy: to)), withVelocity: .fast, thenHoldForDuration: 0.3)
+      // A smaller one in the middle, away from what floats at an end: a short move there would be its tap.
+      let (start, end) = isSmall ? (0.5 + (from - 0.5) / 3, 0.5 + (to - 0.5) / 3) : (from, to)
+      list.coordinate(withNormalizedOffset: CGVector(dx: x, dy: start))
+        .press(forDuration: 0, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: x, dy: end)), withVelocity: .fast, thenHoldForDuration: 0.3)
       let now = Page(try screen.snapshot(), in: bounds)
       if now.rests(at: before) {
         // A field with more lines than it shows moves these. Beside it the list itself moves, or is at its end.
@@ -317,7 +335,7 @@ import XCTest
         continue
       }
       x = 0.5
-      try look(now)
+      isSmall = try look(now)
       before = now.stops
     }
     throw Failure.endless

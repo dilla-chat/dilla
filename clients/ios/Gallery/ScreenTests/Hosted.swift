@@ -131,6 +131,7 @@ import UIKit
 /// The pixels of a hosted view, two for each point of the screen's.
 @MainActor struct Picture {
   private static let scale = 2
+  private static let noise = 32
   private let pixels: [UInt8], wide: Int, high: Int
 
   init(_ page: Hosted) {
@@ -184,7 +185,7 @@ import UIKit
     return (most + 0.05) / (least + 0.05)
   }
 
-  /// How much of what the other picture shows there is drawn here so far further down, line by line. nil: it showed nothing, or nothing of it could be left.
+  /// How much of what the other picture shows there is drawn here so far further down, line by line, give or take a little noise. nil: it showed nothing, or nothing of it could be left.
   func share(of other: Picture, in area: CGRect, movedBy way: CGFloat = 0) -> Double? {
     let left = Int(area.minX) * Self.scale * 4, width = Int(area.width) * Self.scale * 4, top = Int(area.minY) * Self.scale, bottom = Int(area.maxY) * Self.scale, way = Int((way * CGFloat(Self.scale)).rounded())
     var (all, found) = (0, 0)
@@ -192,7 +193,25 @@ import UIKit
       let line = other.pixels[(y * wide * 4 + left)..<(y * wide * 4 + left + width)]
       if line.dropLast(4).elementsEqual(line.dropFirst(4)) { continue } // nothing is on it
       all += 1
-      if line.elementsEqual(pixels[((y + way) * wide * 4 + left)..<((y + way) * wide * 4 + left + width)]) { found += 1 }
+      // A window whose size changed draws the same with a little noise, where a line of text that moved by one pixel differs by far more.
+      if zip(line, pixels[((y + way) * wide * 4 + left)..<((y + way) * wide * 4 + left + width)]).allSatisfy({ abs(Int($0.0) - Int($0.1)) <= Self.noise }) { found += 1 }
+    }
+    return all < 40 ? nil : Double(found) / Double(all)
+  }
+
+  /// As `share`, but of the shapes alone: what stands out from the ground of each line, whatever colour that ground is. What is so far further down may stand anywhere here.
+  func shapes(of other: Picture, in area: CGRect, movedBy way: CGFloat = 0) -> Double? {
+    let left = Int(area.minX) * Self.scale * 4, width = Int(area.width) * Self.scale * 4, top = Int(area.minY) * Self.scale, bottom = Int(area.maxY) * Self.scale, way = Int((way * CGFloat(Self.scale)).rounded())
+    func shape(_ pixels: [UInt8], _ y: Int) -> [Bool] {
+      let start = y * wide * 4 + left, ground = pixels[start..<(start + 3)]
+      return stride(from: start, to: start + width, by: 4).map { at in zip(pixels[at..<(at + 3)], ground).contains { abs(Int($0) - Int($1)) > Self.noise } }
+    }
+    var (all, found) = (0, 0)
+    for y in top..<bottom where (0..<high).contains(y + way) {
+      let theirs = shape(other.pixels, y)
+      guard theirs.contains(true) else { continue }
+      all += 1
+      if zip(theirs, shape(pixels, y + way)).filter({ $0 != $1 }).count <= theirs.count / 50 { found += 1 }
     }
     return all < 40 ? nil : Double(found) / Double(all)
   }

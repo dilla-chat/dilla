@@ -26,6 +26,8 @@ struct ConversationScreen: View {
       if let bar = state.callBar { CallBarView(bar: bar) { send(.openCall) } mute: { send(.toggleMute) } leave: { send(.leaveCall) }.transition(look.reducedMotion ? .identity : .move(edge: .bottom)) }
       if state.field.waitsToBeLetIn {
         BannerView(kind: .news, text: Words.s42WaitingThisPhoneIsWaitingTo(), detail: Words.s42WaitingItRejoinsByItselfNobody(), waits: true).padding(.horizontal, Sizes.marginBanner).padding(.bottom, Sizes.composerGap)
+          // Whole: the conversation gives way. Where even that is not enough, part (e) lets what stands over the field scroll.
+          .fixedSize(horizontal: false, vertical: true)
       }
       MessageField(state: state.field) { action in
         hasWritten = true

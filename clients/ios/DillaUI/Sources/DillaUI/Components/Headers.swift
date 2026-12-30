@@ -64,8 +64,8 @@ struct PhoneHeader: View {
 
   var body: some View {
     HStack(spacing: 0) {
-      BackButton(name: backName, action: back)
-      if let person = state.person { PresenceAvatar(person: person, size: Sizes.avatarHeader, dot: Sizes.headerStatusDot).padding(.trailing, Sizes.avatarNameGap) }
+      BackButton(name: backName, action: back).accessibilitySortPriority(2)
+      if let person = state.person { PresenceAvatar(person: person, size: Sizes.avatarHeader, dot: Sizes.headerStatusDot).unheard().padding(.trailing, Sizes.avatarNameGap) }
       let layout = isLow ? AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: Sizes.fieldGap)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
       layout {
         HStack(spacing: 0) {
@@ -82,6 +82,7 @@ struct PhoneHeader: View {
       .frame(maxWidth: .infinity, minHeight: Sizes.touchTarget, alignment: .leading).padding(.vertical, isLow ? 0 : Sizes.headerPadding)
       .accessibilityElement(children: .combine) // with the texts left out, the audit finds a cut one that is not there
       .accessibilityLabel(Text(said: state.title)).accessibilityValue(Text(said: [line, state.sentence].compactMap(\.self).joined(separator: " · "))).accessibilityAddTraits(.isHeader)
+      .accessibilitySortPriority(1)
       ForEach(state.buttons.eachOnce(by: \.self), id: \.self) { button in
         Button { press(button) } label: {
           button.icon.resizable().frame(width: Sizes.headerIcon, height: Sizes.headerIcon).foregroundStyle(Colors.textStrong).frame(width: Sizes.touchTarget, height: Sizes.touchTarget).contentShape(Rectangle())
@@ -89,6 +90,8 @@ struct PhoneHeader: View {
         .buttonStyle(.plain).accessibilityLabel(Text(said: button == .call ? callName ?? button.name : button.name))
       }
     }
+    // Read from the leading side whatever stands higher: a title on one line stands lower than the buttons.
+    .accessibilityElement(children: .contain)
     .padding(.horizontal, Sizes.headerPadding).frame(minHeight: look.isLarge ? Sizes.largestHeader : isLow ? Sizes.touchTarget : Sizes.header)
     .overlay(alignment: .bottom) { look.colors.hairline.frame(height: 1) }
   }
@@ -148,6 +151,8 @@ struct ListLine: View {
     }
     // What follows a day has room of its own above it.
     .padding(.horizontal, Sizes.marginRow).padding(.top, Sizes.dayLinePaddingVertical).padding(.bottom, isNew ? Sizes.dayLinePaddingVertical : 0)
+    // All of it is where it stands, for a finger of whoever hears it too.
+    .contentShape(Rectangle())
     .accessibilityAddTraits(.isHeader)
   }
 }

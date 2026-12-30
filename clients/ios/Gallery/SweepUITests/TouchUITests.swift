@@ -208,6 +208,23 @@ import XCTest
     XCTAssertLessThan(held.frame.midY, at.y - 30, "the list has moved on since")
   }
 
+  /// Opened far up, the way back floats over the messages, and it is what a finger finds there. A drag down then brings older ones,
+  /// as on any list: the list is drawn upside down, and a finger does not know.
+  func testTheWayBackTakesATapOverTheMessages() {
+    open("Open-1.2")
+    let back = app.buttons["viewing older messages · jump to present"]
+    XCTAssertTrue(back.waitForExistence(timeout: 5))
+    let middle = CGPoint(x: back.frame.midX, y: back.frame.midY)
+    XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS ', 2'")).allElementsBoundByIndex.contains { $0.frame.contains(middle) }, "it lies over a message")
+    point(x: middle.x, y: middle.y).tap()
+    XCTAssertTrue(back.waitForNonExistence(timeout: 5), "at the newest")
+    let newest = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Björn, 20:26'")).firstMatch
+    XCTAssertTrue(newest.waitForExistence(timeout: 5) && newest.isHittable)
+    let before = newest.frame.midY
+    point(x: 200, y: 250).press(forDuration: 0, thenDragTo: point(x: 200, y: 500))
+    XCTAssertTrue(!newest.isHittable || newest.frame.midY > before + 150, "the messages went down with the finger: \(before) to \(newest.frame.midY)")
+  }
+
   func testNothingMovesUnderAFingerInActivity() {
     open("probe-still-activity")
     let row = beginning("unread · Sam")

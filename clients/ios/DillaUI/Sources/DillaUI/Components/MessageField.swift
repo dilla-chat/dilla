@@ -10,6 +10,7 @@ struct MessageField: View {
     switch state {
     case .open(let field): OpenFieldView(field: field, onAction: onAction)
     case .closed(let reason): FieldNotice(text: reason.words).padding(.horizontal, Sizes.marginBanner).padding(.bottom, Sizes.composerPadding)
+      .fixedSize(horizontal: false, vertical: true) // whole: what is above gives way
     }
   }
 }
@@ -66,9 +67,9 @@ private struct OpenFieldView: View {
         Button { onAction(.attach) } label: {
           Text(verbatim: "+").type(Type.heading.regular).foregroundStyle(Colors.textStrong).frame(width: Sizes.attachButtonWidth, height: height).contentShape(Rectangle())
         }
-        .buttonStyle(.plain).accessibilityLabel(Text(said: Words.dAChannelAttachAPhotoOrFile()))
+        .buttonStyle(.plain).accessibilityLabel(Text(said: Words.dAChannelAttachAPhotoOrFile())).accessibilitySortPriority(2)
         HStack(alignment: .top, spacing: Sizes.fieldGap) {
-          Text(verbatim: "›").type(Type.field.bold).foregroundStyle(look.colors.accentSign).accessibilityHidden(true)
+          Text(verbatim: "›").type(Type.field.bold).foregroundStyle(look.colors.accentSign).unheard()
           TextField(text: Binding(get: { field.text }, set: { if $0 != field.text { onAction(.edit($0)) } }), axis: .vertical) { EmptyView() }
             .lineLimit(1...(look.isLarge ? Sizes.largestMessageFieldMaxLines : Sizes.messageFieldMaxLines)).type(Type.field).foregroundStyle(look.colors.textBody).focused($isInUse)
             .accessibilityLabel(Text(said: name)).accessibilityIdentifier(BoxedField.identifier)
@@ -79,8 +80,11 @@ private struct OpenFieldView: View {
         // no role: the space around the text belongs to the field, which has the role.
         .onTapGesture { isInUse = true }
         .fieldBox(isInUse ? .inUse : .atRest, isInUse: true) // with more contrast its border is thick in any case
+        .accessibilityElement(children: .contain).accessibilitySortPriority(1)
         SendButton(size: look.isLarge ? Sizes.largestSend : Sizes.messageField, isOff: !field.canSend) { onAction(.send) }
       }
+      // From the leading side, whatever stands higher: a field of more lines stands higher than its buttons.
+      .accessibilityElement(children: .contain)
     }
     .padding(.horizontal, Sizes.composerPadding).padding(.bottom, Sizes.composerPadding)
   }
@@ -117,7 +121,8 @@ private struct HintText: View {
   let text: String
   let type: TypeToken
 
-  var body: some View { Text(verbatim: text).type(type).foregroundStyle(look.colors.textQuiet).lineLimit(1).mayShorten().accessibilityHidden(true) }
+  // It may end short, as the system's own would, and is not read: the field says it.
+  var body: some View { Text(verbatim: text).type(type).foregroundStyle(look.colors.textQuiet).lineLimit(1).transformPreference(Text.LayoutKey.self) { $0 = [] }.unheard() }
 }
 
 private struct SendButton: View {
@@ -185,9 +190,10 @@ private struct FetchingPreview: View {
     let shape = RoundedRectangle(cornerRadius: Sizes.radiusButton)
     HStack(spacing: Sizes.fieldGap) {
       Spinner()
-      Text(verbatim: Words.d6GettingAPreview()).type(Type.interface).foregroundStyle(look.colors.textQuiet).frame(maxWidth: .infinity, alignment: .leading).announced(Words.d6GettingAPreview())
+      Text(verbatim: Words.d6GettingAPreview()).type(Type.interface).foregroundStyle(look.colors.textQuiet).frame(maxWidth: .infinity, alignment: .leading).announced(Words.d6GettingAPreview()).accessibilitySortPriority(1)
       StripCross(title: Words.previewsDismiss(), action: remove)
     }
+    .accessibilityElement(children: .contain) // the cross is higher than the line, and read after it
     .padding(.leading, Sizes.fieldPadding).background(Colors.surface, in: shape).overlay { shape.strokeBorder(look.colors.cardEdge) }
   }
 }

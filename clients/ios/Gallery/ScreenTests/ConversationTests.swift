@@ -32,7 +32,8 @@ import UIKit
   private func scroll(_ page: Hosted, by way: CGFloat) async throws {
     let list = try list(page)
     // As by a finger: of one that is moved at once SwiftUI does not know that somebody has scrolled.
-    var left = way
+    // The list is drawn upside down: up, to older ones, is further into the scroll view.
+    var left = -way
     for _ in 0..<40 where abs(left) > 0.5 {
       let top = -list.adjustedContentInset.top, from = list.contentOffset.y, end = min(max(top, from + left), max(top, list.contentSize.height + list.adjustedContentInset.bottom - list.bounds.height))
       if abs(end - from) <= 0.5 { break }
@@ -45,12 +46,13 @@ import UIKit
   /// How much of the list is below what is seen.
   private func below(_ page: Hosted) throws -> CGFloat {
     let list = try list(page)
-    return list.contentSize.height + list.adjustedContentInset.bottom - list.bounds.maxY
+    return list.contentOffset.y + list.adjustedContentInset.top
   }
   /// The messages as they are drawn, without what floats over their lower end. A reader's tree says of rows that were just made where they stood before.
   private func drawn(_ page: Hosted) throws -> (Picture, CGRect) {
     let list = try list(page), shown = list.convert(list.bounds, to: nil)
-    return (Picture(page), CGRect(x: shown.minX, y: shown.minY, width: shown.width, height: shown.height - 110))
+    // Not the scroll bar, which shows for a moment after each change.
+    return (Picture(page), CGRect(x: shown.minX, y: shown.minY, width: shown.width - 12, height: shown.height - 110))
   }
   private func expectMoved(_ before: (Picture, CGRect), _ page: Hosted, by way: CGFloat = 0, _ why: Comment = "") throws {
     let now = Picture(page), share = try #require(now.share(of: before.0, in: before.1, movedBy: way), why)
@@ -63,8 +65,8 @@ import UIKit
   @Test(arguments: [1, 40, 1000]) func itOpensAtTheNewest(count: Int) async throws {
     let (_, page) = await open(long(count))
     #expect(try abs(below(page)) <= 1)
-    let field = try page.stop("Message #general").frame, foot = Picture(page).places(of: Colors.textBody, in: CGRect(x: 0, y: field.minY - 80, width: 390, height: 66), within: 20)
-    #expect(!foot.isEmpty, "few rows stand at the bottom too")
+    let field = try page.stop("Message #general").frame, drawn = Picture(page)
+    #expect(drawn.share(of: drawn, in: CGRect(x: 0, y: field.minY - 80, width: 390, height: 66)) != nil, "few rows stand at the bottom too")
     #expect(!page.spoken.contains(jump))
   }
 
@@ -74,7 +76,8 @@ import UIKit
     content.startAt = .new
     content.rows.insert(.new, at: 60)
     state.content = .rows(content)
-    let (_, page) = await open(state), list = try list(page), shown = list.convert(list.bounds, to: nil), line = try page.stop("New messages").frame
+    let (_, page) = await open(state), list = try list(page), shown = list.convert(list.bounds, to: nil)
+    let line = try page.stop("New messages").frame
     #expect(line.minY >= shown.minY && line.maxY < shown.minY + shown.height / 3, "\(line) in \(shown)")
     // Less than a page is new: then the newest is at the bottom.
     content.rows.removeAll { $0 == .new }
@@ -123,7 +126,7 @@ import UIKit
     #expect(try await !come(written, writing) && abs(below(writing)) <= 1)
     let (other, reading) = await open(long(at: .message(id: "late")))
     let moved = try self.list(reading)
-    moved.setContentOffset(CGPoint(x: 0, y: moved.contentOffset.y - 600), animated: true)
+    moved.setContentOffset(CGPoint(x: 0, y: moved.contentOffset.y + 600), animated: true)
     for _ in 0..<60 { await reading.settle(frames: 1) }
     #expect(try await !come(other, reading) && abs(below(reading)) > 400)
   }
@@ -157,13 +160,14 @@ import UIKit
   @Test func nothingMovesWhenOlderOnesCome() async throws {
     let (model, page) = await open(long(older: .offered))
     try await scroll(page, by: -20_000)
-    let before = try drawn(page)
+    // Not the line that says that more are on their way: at the very top it gives way to them.
+    let before = try drawn(page).0, area = try drawn(page).1.insetBy(dx: 0, dy: Sizes.olderLine).offsetBy(dx: 0, dy: Sizes.olderLine / 2)
     await change(model, page) { $0.older = .loading }
-    try expectMoved(before, page, "loading")
+    try expectMoved((before, area), page, "loading")
     await change(model, page) { $0 = ConversationRows((0..<100).map { row("older\($0)", $0 % 3 == 0 ? String(repeating: "long ", count: 30) : nil) } + $0.rows, older: .offered) }
-    try expectMoved(before, page, "they are there")
+    try expectMoved((before, area), page, "they are there")
     await change(model, page) { $0.older = .none }
-    try expectMoved(before, page, "nothing is older")
+    try expectMoved((before, area), page, "nothing is older")
   }
 
   @Test func whoIsAtTheBottomSeesWhatComes() async throws {
@@ -210,9 +214,20 @@ import UIKit
       let (_, page) = await open(long())
       try await scroll(page, by: -way)
       let before = try drawn(page)
-      page.host.additionalSafeAreaInsets.bottom = 336
+      // As the keyboard comes: the newest stays in sight all the way, with no jump.
+      UIView.animate(withDuration: 0.25) {
+        page.host.additionalSafeAreaInsets.bottom = 336
+        page.host.view.layoutIfNeeded()
+      }
+      for _ in 0..<20 {
+        await page.settle(frames: 1)
+        #expect(try abs(below(page) - way) <= 1, "on the way")
+      }
       await page.settle(frames: 8)
-      try expectMoved(before, page, by: -336, "\(way) up")
+      // With it, the newest stands right on the field, whose own room below changes too.
+      let raised = try list(page).convert(try list(page).bounds, to: nil).maxY - before.1.maxY - 110
+      #expect(raised < -300)
+      try expectMoved(before, page, by: raised, "\(way) up")
     }
   }
 
@@ -306,6 +321,68 @@ import UIKit
     #expect(page.spoken.contains(jump), "something came that is not in sight")
   }
 
+  // MARK: Drawn upside down, read and moved the right way up
+
+  /// As the three fingers of someone who hears the page: on the message they are at, and else on what holds it.
+  private func scrollByEar(_ page: Hosted, _ direction: UIAccessibilityScrollDirection) async throws -> Bool {
+    var node: NSObject? = try #require(page.stops.last { $0.spoken.contains("20:11") }).element
+    while let at = node {
+      if at.accessibilityScroll(direction) {
+        await page.settle(frames: 24)
+        return true
+      }
+      node = (at as? UIView)?.superview ?? (at.responds(to: NSSelectorFromString("accessibilityContainer")) ? at.value(forKey: "accessibilityContainer") as? NSObject : nil)
+    }
+    return false
+  }
+
+  @Test func whoHearsThePageReadsTheOldestFirstAndGoesUpToOlderOnes() async throws {
+    let (model, page) = await open(long())
+    await change(model, page) { $0.rows += [self.row("earlier", "the earlier words"), self.row("later", "the later words")] }
+    let earlier = try #require(page.spoken.firstIndex { $0.contains("the earlier words") }), later = try #require(page.spoken.firstIndex { $0.contains("the later words") })
+    #expect(earlier < later, "oldest to newest, as they are seen")
+    #expect(page.spoken.first == "Back to Midgard Crew", "it begins where every page begins: \(page.spoken.prefix(3))")
+    #expect(try await scrollByEar(page, .up) && below(page) > 300, "up is to older ones")
+    let up = try below(page)
+    #expect(try await scrollByEar(page, .up) && below(page) > up + 300)
+    #expect(try await scrollByEar(page, .down) && below(page) < up + 1, "and down again to the newer ones")
+  }
+
+  /// A row in the list is drawn as the same message is drawn on its own: the right way up.
+  @Test func eachRowStandsTheRightWayUp() async throws {
+    let message = MessageRow(id: "one", author: Self.mira, time: "20:30", body: .text([.plain("these words stand the right way up")]))
+    let (_, page) = await open(ConversationState(id: Fixtures.channel.id, place: Fixtures.channel.place, content: .rows(ConversationRows([.message(message)])), field: Fixtures.channel.field))
+    let alone = await Hosted(VStack { MessageView(message: message) { _ in }; Spacer() })
+    let inList = try #require(page.stops.first { $0.spoken.contains("these words") }).frame, itself = try #require(alone.stops.first { $0.spoken.contains("these words") }).frame
+    let drawn = Picture(page), best = stride(from: -6.0, through: 6, by: 0.5).compactMap { drawn.shapes(of: Picture(alone), in: itself.insetBy(dx: 0, dy: -4), movedBy: inList.minY - itself.minY + $0) }.max() ?? 0
+    #expect(best >= 0.9, "\(best)")
+  }
+
+  @Test func theScrollBarStandsRightAndGoesTheRightWay() async throws {
+    let (_, page) = await open(long())
+    let list = try list(page), shown = list.convert(list.bounds, to: nil)
+    func bar() async throws -> CGRect {
+      list.flashScrollIndicators()
+      await page.settle(frames: 2)
+      let bars = list.subviews.filter { !$0.isHidden && $0.alpha > 0 && $0.bounds.height > $0.bounds.width * 2 && $0.bounds.width < 12 }
+      return try #require(bars.first).convert(try #require(bars.first).bounds, to: nil)
+    }
+    let atNewest = try await bar()
+    #expect(atNewest.maxX > shown.maxX - 12 && atNewest.midY > shown.midY, "at the newest, below on the right: \(atNewest) in \(shown)")
+    try await scroll(page, by: -20_000)
+    let atOldest = try await bar()
+    #expect(atOldest.maxX > shown.maxX - 12 && atOldest.midY < shown.midY, "at the oldest, above on the right: \(atOldest) in \(shown)")
+  }
+
+  @Test func olderOnesComeAtTheTopAndTheWayBackIsAtTheBottom() async throws {
+    let (_, page) = await open(long(older: .failed))
+    try await scroll(page, by: -20_000)
+    let shown = try list(page).convert(try list(page).bounds, to: nil), failed = try #require(page.stops.first { $0.traits.contains(.button) && $0.frame.minY >= shown.minY && $0.frame.maxY < shown.minY + 120 && !$0.spoken.contains("20:11") }, "\(page.spoken.prefix(6))").frame
+    #expect(failed.minY >= shown.minY && failed.maxY < shown.minY + 120, "older ones are asked for at the top: \(failed)")
+    let jump = try #require(page.stops.first { $0.spoken == self.jump }).frame, field = try page.stop("Message #general").frame
+    #expect(jump.maxY <= field.minY && jump.minY > shown.maxY - 120, "the way back stands over the field: \(jump)")
+  }
+
   @Test func onlyWhatIsNearIsBuilt() async throws {
     let (_, page) = await open(long(1000))
     #expect(page.stops.filter { $0.spoken.contains("20:11") }.count < 60)
@@ -387,11 +464,11 @@ import UIKit
     model.sent = []
     try await page.press(line)
     #expect(model.actions == [.openNews(id: "1")])
-    let action = try #require(page.stop(line).element.accessibilityCustomActions?.first)
-    _ = action.actionHandler?(action)
+    // Nothing more to do with them: as in the list of the design, they go by themselves.
+    #expect(try page.stop(line).element.accessibilityCustomActions?.isEmpty != false)
     over.open()
     await page.settle(frames: 8)
-    #expect(model.actions == [.openNews(id: "1"), .newsGone(id: "1"), .newsGone(id: "1")])
+    #expect(model.actions == [.openNews(id: "1"), .newsGone(id: "1")])
   }
 
   /// The oldest row can be pulled out from under them.

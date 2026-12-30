@@ -17,7 +17,6 @@ struct NewsHost: View {
     ZStack(alignment: .top) {
       if let news {
         NewsLineView(news: news) { open(news.id) }
-          .offers([ReaderAction(Words.shellBannerDismiss()) { gone(news.id) }])
           .simultaneousGesture(DragGesture().onEnded { if $0.translation.height < 0 { gone(news.id) } })
           .padding(.top, Sizes.listPadding)
           .id(news.id).transition(look.reducedMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
@@ -25,6 +24,8 @@ struct NewsHost: View {
     }
     .animation(Motion.toast.animation(look), value: news?.id)
     .accessibilitySortPriority(2)
+    // Empty, it is no stop.
+    .accessibilityHidden(news == nil)
     .onChange(of: news?.id, initial: true) { if let news { announce([news.title, news.whereItCame].joined(separator: " · ").plain, .usual) } }
     .task(id: news?.id) {
       guard let id = news?.id else { return }

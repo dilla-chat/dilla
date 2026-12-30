@@ -17,7 +17,14 @@ import UIKit
     let entry = try #require(Family.allCases.flatMap { Catalogue.of($0) }.first { $0.id == id })
     // High enough for the longest page: a list builds only the rows that have a place on the screen.
     let page = try await Hosted.open(id, size: CGSize(width: 390, height: 4000))
-    #expect(page.spoken == entry.read)
+    // The way back to the newest is there only while they are out of sight, and here all is in sight: it is looked for on a phone.
+    let back = "\(Words.layoutLogOlder()) · \(Words.layoutLogJump())"
+    if entry.read.contains(back), !page.spoken.contains(back) {
+      #expect(try await Hosted.open(id).spoken.contains(back), "on a phone")
+      #expect(page.spoken == entry.read.filter { $0 != back })
+    } else {
+      #expect(page.spoken == entry.read)
+    }
     for stop in page.stops {
       #expect(stop.element.accessibilityCustomActions?.map(\.name) ?? [] == entry.actions[stop.spoken] ?? [], "\(stop.spoken)")
     }
@@ -27,9 +34,11 @@ import UIKit
   @Test func everyListedPageOfABegunFamilyIsBuilt() {
     func missing(_ families: [Family]) -> [String] { families.flatMap { Catalogue.of($0) }.filter { !$0.read.isEmpty && Fixtures.named($0.id) == nil }.map(\.id) }
     let begun = Family.allCases.filter { !Fixtures.of($0).isEmpty }, others = Family.allCases.filter { Fixtures.of($0).isEmpty }
-    #expect(Set(missing(begun)) == Fixtures.toCome, "listed, but there is no fixture")
+    // Of what is to come, only what the list has words for.
+    let toCome = Fixtures.toCome.filter { id in Family.allCases.flatMap { Catalogue.of($0) }.contains { $0.id == id && !$0.read.isEmpty } }
+    #expect(Set(missing(begun)) == toCome, "listed, but there is no fixture")
     // No fault, but not a silence either: whoever reads the result sees what nobody has looked at.
-    withKnownIssue("listed pages that are not built", isIntermittent: true) { #expect(missing(others) + Fixtures.toCome.sorted() == []) }
+    withKnownIssue("listed pages that are not built", isIntermittent: true) { #expect(missing(others) + toCome.sorted() == []) }
   }
 
   /// The two tests above leave out what the list has no words for, so that must be nothing that is built.

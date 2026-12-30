@@ -1,8 +1,9 @@
 import ScreenModels
 import SwiftUI
 
-/// The newest is at the bottom. Whoever is there sees what comes, and the list holds on to that end by itself. Whoever has gone up stays where they are:
-/// there it holds on to its other end, so that nothing moves by what comes below, and the page puts the rows back when something changed above them.
+/// The newest is at the bottom, and the list is laid from there: it is drawn upside down, so that the newest is where a scroll view begins. So nothing moves
+/// when older ones come at the other end, when the height of rows that were not drawn yet is found, or when the keyboard takes room: that comes off the top.
+/// Whoever is at the bottom sees what comes there. Whoever has gone up stays where they are.
 struct MessageList: View {
   @Environment(\.look) private var look
   @Environment(\.pause) private var pause
@@ -12,7 +13,8 @@ struct MessageList: View {
   private static let rowsAway = 3
   /// In seconds: so long is a message tinted that somebody was led to.
   private static let tint = 2.0
-  private static let nearTheTop = UnitPoint(x: 0.5, y: 0.15)
+  /// Near the top as it is seen: the list itself is upside down.
+  private static let nearTheTop = UnitPoint(x: 0.5, y: 0.85)
 
   let place: ConversationPlace
   let content: ConversationRows
@@ -24,7 +26,8 @@ struct MessageList: View {
 
   /// Where the lower edge of the page is.
   private struct Edge: Equatable {
-    var isAtEnd = true
+    /// How much of the list is below what is seen.
+    var below: CGFloat = 0
     var isDown = true
     var isHalfAPageUp = false
   }
@@ -33,9 +36,13 @@ struct MessageList: View {
   @State private var held: Held?
   /// The message that the page was opened at and that has not come yet.
   @State private var awaited: String?
-  /// It only says where the list opens, if not at the newest. With the edge in it the list would go back there with each row that comes.
-  @State private var position: ScrollPosition
-  @State private var places = SeenRows<ConversationRow.Key>()
+  @State private var position = ScrollPosition(idType: ConversationRow.Key.self)
+  /// Where the list opens, if not at the newest. Once it is there it is forgotten.
+  @State private var start: Start?
+  private struct Start {
+    let id: ConversationRow.Key
+    let anchor: UnitPoint
+  }
   @State private var edge: Edge?
   /// None of the newest rows is in sight.
   @State private var isRowsUp = false
@@ -51,13 +58,13 @@ struct MessageList: View {
     (self.place, self.content, self.hasNews, self.typing, self.mayLead, self.send) = (place, content, hasNews, typing, mayLead, send)
     _light = State(initialValue: comesIn ? 0 : 1)
     // Only the first drawing asks where it opens.
-    var start = ScrollPosition(idType: ConversationRow.Key.self), tinted: String?, awaited: String?
+    var start: Start?, tinted: String?, awaited: String?
     switch content.startAt {
     case .newest: break
-    case .new: if content.rows.contains(.new) { start = ScrollPosition(id: ConversationRow.Key.new, anchor: Self.nearTheTop) }
-    case .message(let id): if content.rows.contains(where: { $0.id == .message(id) }) { (start, tinted) = (ScrollPosition(id: ConversationRow.Key.message(id), anchor: .center), id) } else { awaited = id }
+    case .new: if content.rows.contains(.new) { start = Start(id: .new, anchor: Self.nearTheTop) }
+    case .message(let id): if content.rows.contains(where: { $0.id == .message(id) }) { (start, tinted) = (Start(id: .message(id), anchor: .center), id) } else { awaited = id }
     }
-    _position = State(initialValue: start)
+    _start = State(initialValue: start)
     _tinted = State(initialValue: tinted)
     _awaited = State(initialValue: awaited)
   }
@@ -66,68 +73,107 @@ struct MessageList: View {
     let shown = shown, isUnwritten = shown.rows.isEmpty, rows = (isUnwritten ? [.beginning] : shown.rows).eachOnce(), isDown = edge?.isDown ?? true
     let _ = places.begin(rows.map(\.id))
     ScrollViewReader { list in
-      VStack(spacing: 0) {
-        ScrollView {
-          LazyVStack(spacing: 0) {
-            if shown.older != .none { older(shown.older) }
-            ForEach(rows) { each in
-              row(each, isUnwritten: isUnwritten).onGeometryChange(for: CGRect.self) { $0.frame(in: .scrollView) } action: { places.rows[each.id] = $0 }.onDisappear { places.rows[each.id] = nil }
-            }
-            Color.clear.frame(height: Sizes.listPadding / 2).id(End.newest)
+    VStack(spacing: 0) {
+      ScrollView {
+        LazyVStack(spacing: 0) {
+          Color.clear.frame(height: Sizes.listPadding / 2).id(End.newest)
+          // each once: `rows` are made by eachOnce() above, and only turned round here.
+          ForEach(rows.reversed()) { each in
+            row(each, isUnwritten: isUnwritten).upsideDown().accessibilityScrollAction(byEar)
+              .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { places.at[each.id] = $0 }
+              .onDisappear { places.at[each.id] = nil }
           }
-          .scrollTargetLayout()
-          .padding(.top, hasNews ? NewsHost.room(look) : Sizes.listPadding / 2)
+          if shown.older != .none { older(shown.older).upsideDown().accessibilityScrollAction(byEar) }
         }
-        .defaultScrollAnchor(.bottom)
-        .scrollPosition($position)
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { places.height = $0 }
-        .onChange(of: Above(older: shown.older, hasNews: hasNews, rows: rows.map(\.id))) { if !isDown { keep(from: $0, to: $1, in: list) } }
-        .onScrollGeometryChange(for: Edge.self) { space in
-          let hidden = space.contentSize.height + space.contentInsets.bottom - space.contentOffset.y - space.containerSize.height
-          return Edge(isAtEnd: hidden <= 1, isDown: hidden <= Sizes.touchTarget, isHalfAPageUp: hidden > space.containerSize.height / 2)
-        } action: { edge = $1 }
-        .onScrollTargetVisibilityChange(idType: ConversationRow.Key.self, threshold: 0.01) { ids in
-          let shown = Set(ids)
-          guard !shown.isEmpty else { return }
-          isRowsUp = !rows.suffix(Self.rowsAway).contains { shown.contains($0.id) }
-          isNearOldest = rows.prefix(Self.rowsBeforeTheEnd).contains { shown.contains($0.id) }
-        }
-        .gesture(Finger { isTouched in held = isTouched ? Held(rows: content.rows.map(\.id), older: content.older) : nil })
-        // The page itself jumps, and only a reader scrolls.
-        .onScrollPhaseChange { if $1 != .idle { awaited = nil } }
-        .opacity(light)
-        .onAppear { withAnimation(Motion.messagesAfterWaiting.animation(look)) { light = 1 } }
-        .task(id: tinted) {
-          guard tinted != nil else { return }
-          await pause(Self.tint)
-          if !Task.isCancelled { tinted = nil }
-        }
-        // By itself the list would keep the row that was the last in its place, and what came below it out of sight.
-        .onChange(of: rows.last?.id) { if isDown { list.scrollTo(End.newest, anchor: .bottom) } }
-        // What a person has just sent from here they see, wherever they were.
-        .onChange(of: rows.onTheirWay) { before, now in if let first = now.first, !before.contains(first) { list.scrollTo(End.newest, anchor: .bottom) } }
-        .onChange(of: awaited.map { id in rows.contains { $0.id == .message(id) } }) {
-          guard let id = awaited, $1 == true else { return }
-          awaited = nil
-          guard mayLead else { return }
-          list.scrollTo(ConversationRow.Key.message(id), anchor: .center)
-          tinted = id
-        }
-        .onChange(of: edge?.isDown) { if let edge { send(.atNewest(isThere: edge.isDown)) } }
-        .onChange(of: Asking(older: content.older, oldest: rows.first?.id, count: rows.count, isNear: isNearOldest), initial: true) { if $1.older == .offered && $1.isNear { send(.loadOlder) } }
-        .onChange(of: Seen(isDown: isDown, newest: newest(of: rows)), initial: true) { if $1.isDown { seen = $1.newest } }
-        .overlay(alignment: .bottom) {
-          if let edge, isRowsUp || edge.isHalfAPageUp || !edge.isDown && seen != newest(of: rows) { ToNewest {
-            awaited = nil
-            list.scrollTo(End.newest, anchor: .bottom)
-          }.accessibilitySortPriority(1) }
-        }
-        TypingRoom(typing: typing)
+        .scrollTargetLayout()
+        .padding(.bottom, hasNews ? NewsHost.room(look) : Sizes.listPadding / 2)
       }
-      // Who is typing takes room below the rows. The keyboard, and all else, takes it from the top.
-      .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if edge?.isAtEnd == false { raise(by: $0 - $1, in: list) } }
+      .scrollPosition($position)
+      .onScrollGeometryChange(for: Edge.self) { space in
+        let below = space.contentOffset.y + space.contentInsets.top
+        return Edge(below: below, isDown: below <= Sizes.touchTarget, isHalfAPageUp: below > space.containerSize.height / 2)
+      } action: { edge = $1 }
+      .onScrollTargetVisibilityChange(idType: ConversationRow.Key.self, threshold: 0.01) { ids in
+        let shown = Set(ids)
+        guard !shown.isEmpty else { return }
+        isRowsUp = !rows.suffix(Self.rowsAway).contains { shown.contains($0.id) }
+        isNearOldest = rows.prefix(Self.rowsBeforeTheEnd).contains { shown.contains($0.id) }
+      }
+      // The page itself jumps, and only a reader scrolls.
+      .onScrollPhaseChange { if $1 != .idle { awaited = nil } }
+      .upsideDown()
+      .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { (places.height, places.top) = ($0.height, $0.minY) }
+      .gesture(Finger { isTouched in held = isTouched ? Held(rows: content.rows.map(\.id), older: content.older) : nil })
+      .opacity(light)
+      .onAppear {
+        if let start { list.scrollTo(start.id, anchor: start.anchor) }
+        start = nil
+      }
+      .onAppear { withAnimation(Motion.messagesAfterWaiting.animation(look)) { light = 1 } }
+      .task(id: tinted) {
+        guard tinted != nil else { return }
+        await pause(Self.tint)
+        if !Task.isCancelled { tinted = nil }
+      }
+      .onChange(of: rows.last?.id) { if isDown { toNewest(list) } }
+      // Rows that come below are made room for by the list itself, but not rows that go: the first row in sight that stays keeps its place.
+      .onChange(of: rows.map(\.id)) { if !isDown { Task { keep() } } }
+      // What a person has just sent from here they see, wherever they were.
+      .onChange(of: rows.onTheirWay) { before, now in if let first = now.first, !before.contains(first) { toNewest(list) } }
+      .onChange(of: awaited.map { id in rows.contains { $0.id == .message(id) } }) {
+        guard let id = awaited, $1 == true else { return }
+        awaited = nil
+        guard mayLead else { return }
+        position.scrollTo(id: ConversationRow.Key.message(id), anchor: .center)
+        tinted = id
+      }
+      .onChange(of: edge?.isDown) { if let edge { send(.atNewest(isThere: edge.isDown)) } }
+      .onChange(of: Asking(older: content.older, oldest: rows.first?.id, count: rows.count, isNear: isNearOldest), initial: true) { if $1.older == .offered && $1.isNear { send(.loadOlder) } }
+      .onChange(of: Seen(isDown: isDown, newest: newest(of: rows)), initial: true) { if $1.isDown { seen = $1.newest } }
+      .overlay(alignment: .bottom) {
+        if let edge, isRowsUp || edge.isHalfAPageUp || !edge.isDown && seen != newest(of: rows) { ToNewest {
+          awaited = nil
+          toNewest(list)
+        }.accessibilitySortPriority(1) }
+      }
+      TypingRoom(typing: typing)
+    }
+    }
+    // Who is typing takes room below the rows: at the newest they rise with it, further up nothing moves. The keyboard takes its room from the top.
+    .onChange(of: typing == nil) {
+      guard let below = edge?.below, below > 1 else { return }
+      position.scrollTo(y: below + (typing == nil ? -Sizes.typingLineHeight : Sizes.typingLineHeight))
     }
   }
+
+  @State private var places = Places()
+  /// How high the list is, and where its rows are on the screen. Nothing is drawn by it.
+  private final class Places {
+    var height: CGFloat = 0
+    var top: CGFloat = 0
+    var at: [ConversationRow.Key: CGFloat] = [:]
+    /// Where they were before the rows last changed.
+    private(set) var before: [ConversationRow.Key: CGFloat] = [:]
+    private var rows: [ConversationRow.Key] = []
+    func begin(_ rows: [ConversationRow.Key]) {
+      if rows != self.rows { (before, self.rows) = (at, rows) }
+    }
+  }
+  private func keep() {
+    guard let below = edge?.below, let (id, then) = places.before.filter({ $0.value >= places.top && places.at[$0.key] != nil }).min(by: { $0.value < $1.value }), let now = places.at[id], abs(now - then) > 0.5 else { return }
+    position.scrollTo(y: below + then - now)
+  }
+
+  private enum End { case newest }
+  /// The scroll view's own way up is the way to the newest. So each row says where up is, and whoever hears the page goes up to older ones.
+  /// The three fingers ask the row they are on first.
+  private func byEar(_ edge: SwiftUI.Edge) {
+    guard let below = self.edge?.below else { return }
+    let page = places.height * 0.8
+    position.scrollTo(y: edge == .top ? below + page : max(0, below - page))
+  }
+  /// Not by the scroll position: with an edge in it, it would go back there with each row that comes.
+  private func toNewest(_ list: ScrollViewProxy) { list.scrollTo(End.newest, anchor: .top) }
 
   private struct Held {
     let rows: [ConversationRow.Key]
@@ -139,26 +185,6 @@ struct MessageList: View {
     var shown = content
     (shown.rows, shown.older) = (content.rows.still(held.rows), held.older)
     return shown
-  }
-
-  private enum End { case newest }
-  private struct Above: Equatable {
-    let older: ConversationRows.Older
-    let hasNews: Bool
-    let rows: [ConversationRow.Key]
-  }
-
-  /// The first row in sight that stays keeps its place, where something changed above it. Else the list does so by itself.
-  private func keep(from old: Above, to new: Above, in list: ScrollViewProxy) {
-    let now = Dictionary(uniqueKeysWithValues: new.rows.enumerated().map { ($1, $0) })
-    let staying = old.rows.enumerated().first { _, id in now[id] != nil && places.before[id].map { $0.maxY > 0 && $0.minY < places.height } ?? false }
-    guard let (at, id) = staying, let row = places.before[id], let to = now[id] else { return }
-    if old.older == new.older, old.hasNews == new.hasNews, old.rows.prefix(at).elementsEqual(new.rows.prefix(to)) { return }
-    if let anchor = places.anchor(of: row, at: row.minY) { list.scrollTo(id, anchor: anchor) }
-  }
-  private func raise(by way: CGFloat, in list: ScrollViewProxy) {
-    guard way != 0, let (id, row) = places.rows.filter({ $0.value.minY < places.height + max(way, 0) }).max(by: { $0.value.minY < $1.value.minY }) else { return }
-    if let anchor = places.anchor(of: row, at: row.minY - way) { list.scrollTo(id, anchor: anchor) }
   }
 
   /// Once for each oldest row, and again after an answer that brought none.
@@ -196,6 +222,19 @@ struct MessageList: View {
   }
 }
 
+private struct OneStop: ViewModifier {
+  let isOne: Bool
+  let label: String
+  func body(content: Content) -> some View {
+    if isOne { content.accessibilityElement(children: .ignore).accessibilityLabel(Text(said: label)) } else { content.accessibilityElement(children: .contain) }
+  }
+}
+
+extension View {
+  /// Turned over top to bottom, as the list of messages is: twice is the right way up.
+  func upsideDown() -> some View { scaleEffect(x: 1, y: -1) }
+}
+
 /// Something is on its way, in one quiet line.
 struct WaitingLine: View {
   @Environment(\.look) private var look
@@ -205,7 +244,7 @@ struct WaitingLine: View {
       Spinner()
       Text(verbatim: Words.shellLogLoading()).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet)
     }
-    .frame(maxWidth: .infinity)
+    .frame(maxWidth: .infinity).contentShape(Rectangle()).accessibilityElement(children: .combine).heardOverATouch()
   }
 }
 
@@ -217,6 +256,7 @@ private struct NoOlder: View {
   var body: some View {
     VStack(spacing: 0) {
       Text(verbatim: Words.d1OlderMessagesOlderMessagesCouldNotBe()).type(Type.interface).foregroundStyle(look.colors.textQuiet).multilineTextAlignment(.center).announced(Words.d1OlderMessagesOlderMessagesCouldNotBe())
+        .frame(maxWidth: .infinity).contentShape(Rectangle()).accessibilityElement(children: .combine).heardOverATouch()
       TextButton(title: Words.j1TryAgain(), action: tryAgain)
     }
     .frame(maxWidth: .infinity, minHeight: Sizes.olderLine).padding(.horizontal, Sizes.marginRow)
@@ -235,7 +275,7 @@ private struct ToNewest: View {
       Text("\(older) \(jump)").type(Type.interface).multilineTextAlignment(.center).padding(.horizontal, Sizes.marginRow).padding(.vertical, Sizes.rowPreviewGap).frame(minHeight: Sizes.touchTarget)
         .background(Colors.surfaceHigh, in: shape).overlay { shape.strokeBorder(look.colors.controlEdge) }.contentShape(shape)
     }
-    .buttonStyle(.plain).accessibilityLabel(Text(said: "\(Words.layoutLogOlder()) · \(Words.layoutLogJump())"))
+    .buttonStyle(.plain).accessibilityLabel(Text(said: "\(Words.layoutLogOlder()) · \(Words.layoutLogJump())")).accessibilityIdentifier(Floats.identifier)
     .shadow(color: Colors.inkOnAccent.opacity(Double(Sizes.shadowLowOpacity) / 100), radius: Sizes.shadowLowBlur / 2, y: Sizes.shadowLowY)
     .padding(.horizontal, Sizes.marginRow).padding(.bottom, Sizes.marginBanner)
   }
@@ -251,14 +291,15 @@ private struct BeginningRow: View {
     let texts = texts
     VStack(alignment: .leading, spacing: 0) {
       picture.padding(.bottom, Sizes.marginRow)
-      Text(ours: texts.title).type(Type.large).foregroundStyle(Colors.text)
+      Text(ours: texts.title).type(Type.large).foregroundStyle(Colors.text).accessibilityAddTraits(.isHeader)
       if let handle = texts.handle { Text(ours: handle).type(Type.interface).foregroundStyle(look.colors.textQuiet) }
       ForEach([texts.start] + (isUnwritten && isChannel ? [Words.shellLogEmptyMade()] : []), id: \.self) {
         Text(verbatim: $0).type(Type.interfaceLarge).foregroundStyle(look.colors.textQuiet).padding(.top, Sizes.messagePaddingBottom)
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
-    .accessibilityElement(children: .combine)
+    // Alone, in a page without messages, it is one stop. Above the first messages its lines are read one by one, the title as a heading.
+    .modifier(OneStop(isOne: isUnwritten, label: ([texts.title] + (texts.handle.map { [$0] } ?? []) + [texts.start] + (isUnwritten && isChannel ? [Words.shellLogEmptyMade()] : [])).joined(separator: " · ")))
     .padding(.horizontal, Sizes.marginRow).padding(.bottom, Sizes.messageAvatarGap)
   }
 
@@ -273,8 +314,8 @@ private struct BeginningRow: View {
   @ViewBuilder private var picture: some View {
     switch place {
     case .channel:
-      Text(verbatim: "#").type(Type.heading).foregroundStyle(Colors.textStrong).frame(width: Sizes.beginningDisc, height: Sizes.beginningDisc).background(Colors.surfaceHigh, in: Circle()).accessibilityHidden(true)
-    case .dm(let person, _): Avatar(person: person, size: Sizes.beginningDisc).accessibilityHidden(true)
+      Text(verbatim: "#").type(Type.heading).foregroundStyle(Colors.textStrong).frame(width: Sizes.beginningDisc, height: Sizes.beginningDisc).background(Colors.surfaceHigh, in: Circle()).unheard()
+    case .dm(let person, _): Avatar(person: person, size: Sizes.beginningDisc).unheard()
     case .group: EmptyView()
     }
   }
@@ -292,9 +333,10 @@ private struct MissedCallRow: View {
         Icons.call.resizable().frame(width: Sizes.spinner, height: Sizes.spinner).foregroundStyle(look.colors.textQuiet)
         Text(verbatim: Words.k4MissedCallTime(time: time)).type(Type.interface).foregroundStyle(Colors.textStrong)
       }
-      .frame(maxWidth: .infinity, alignment: .leading)
+      .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle()).accessibilityElement(children: .combine).heardOverATouch().accessibilitySortPriority(1)
       TextButton(title: Words.androidCallBack(), action: callBack)
     }
+    .accessibilityElement(children: .contain)
     .padding(.horizontal, Sizes.fileCardGap).overlay { RoundedRectangle(cornerRadius: Sizes.radiusRow).strokeBorder(look.colors.cardEdge) }
     .padding(.horizontal, Sizes.marginRow).padding(.vertical, Sizes.messagePaddingBottom)
   }
