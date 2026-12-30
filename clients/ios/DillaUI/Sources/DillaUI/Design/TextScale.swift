@@ -15,19 +15,77 @@ public struct ScaledType: Equatable, Sendable {
 }
 
 extension TypeToken {
-  /// The size grows with the phone's text up to the style's largest, and the line moves along between its two ends. The small
-  /// styles never go under their design size.
+  /// The style at the phone's text size. A style with steps is the design's at the smallest text size (xSmall), the normal one
+  /// (large) and the large one (xxxLarge), and between them it moves along; past the large one it grows to its largest at the
+  /// largest accessibility size. A style without steps grows with the phone's text up to its largest, and the line moves along
+  /// between its two ends; the small ones never go under their design size.
   public func at(_ factor: CGFloat) -> ScaledType {
+    if let steps { return stepped(steps, factor) }
     let isSmall = size <= Type.extraSmall.size
     let scaled = min(size * (isSmall ? max(factor, 1) : factor), largestSize)
     guard scaled > size else { return ScaledType(size: scaled, line: line * scaled / size) }
     return ScaledType(size: scaled, line: line + (largestLine - line) * (scaled - size) / (largestSize - size))
   }
 
+  private func stepped(_ steps: TypeSteps, _ factor: CGFloat) -> ScaledType {
+    let points: [(at: CGFloat, size: CGFloat, line: CGFloat)] = [
+      (TextSteps.smallest, steps.smallestSize, steps.smallestLine), (1, size, line),
+      (TextSteps.large, steps.largeSize, steps.largeLine), (TextSteps.largest, largestSize, largestLine),
+    ]
+    if factor <= points[0].at { return ScaledType(size: points[0].size, line: points[0].line) }
+    for (low, high) in zip(points, points.dropFirst()) where factor <= high.at {
+      let share = (factor - low.at) / (high.at - low.at)
+      return ScaledType(size: low.size + (high.size - low.size) * share, line: low.line + (high.line - low.line) * share)
+    }
+    return ScaledType(size: largestSize, line: largestLine)
+  }
+
+  /// The family's face in this weight; for the phone's own face, the system's.
+  func uiFont(_ size: CGFloat) -> UIFont {
+    if family == .system { return .systemFont(ofSize: size, weight: Self.systemWeight(weight)) }
+    return UIFont(name: typeface, size: size) ?? .systemFont(ofSize: size)
+  }
+
+  /// The same as a font of SwiftUI, at a size that has grown already.
+  func font(_ size: CGFloat) -> Font {
+    if family == .system { return .system(size: size, weight: Font.Weight(Self.systemWeight(weight))) }
+    return .custom(typeface, fixedSize: size)
+  }
+
+  private static func systemWeight(_ weight: Int) -> UIFont.Weight {
+    switch weight {
+    case ..<350: .light
+    case ..<500: .regular
+    case ..<650: .semibold
+    case ..<750: .bold
+    default: .heavy
+    }
+  }
+
   var typeface: String {
+    guard family != .system else { return UIFont.systemFont(ofSize: size).fontName }
     let font = Fonts.all.first { $0.family == family && $0.weight == weight }
     assert(font != nil) // a weight that the family does not have would be drawn in the system's font
     return font?.name ?? ""
+  }
+}
+
+/// The phone's text sizes where the design draws its styles with steps: as factors of the normal size, as `LookSettings` has them.
+enum TextSteps {
+  static let smallest = LookSettings.textFactor(of: .xSmall)
+  static let large = LookSettings.textFactor(of: .xxxLarge)
+  static let largest = LookSettings.textFactor(of: .accessibility5)
+}
+
+extension Font.Weight {
+  init(_ weight: UIFont.Weight) {
+    self = switch weight {
+    case .light: .light
+    case .semibold: .semibold
+    case .bold: .bold
+    case .heavy: .heavy
+    default: .regular
+    }
   }
 }
 
@@ -65,7 +123,7 @@ struct Capitals: View {
 extension TypeToken {
   /// The same size in another of the family's weights.
   func weight(_ weight: Int) -> TypeToken {
-    TypeToken(size: size, line: line, weight: weight, tracking: tracking, largestSize: largestSize, largestLine: largestLine, family: family, capitals: capitals)
+    TypeToken(size: size, line: line, weight: weight, tracking: tracking, largestSize: largestSize, largestLine: largestLine, family: family, capitals: capitals, steps: steps)
   }
   var bold: TypeToken { weight(700) }
   var semibold: TypeToken { weight(600) }
@@ -73,17 +131,20 @@ extension TypeToken {
 
   /// The same style in capitals, as far apart as the small labels'.
   var inCapitals: TypeToken {
-    TypeToken(size: size, line: line, weight: weight, tracking: Type.micro.tracking, largestSize: largestSize, largestLine: largestLine, family: family, capitals: true)
+    TypeToken(size: size, line: line, weight: weight, tracking: Type.micro.tracking, largestSize: largestSize, largestLine: largestLine, family: family, capitals: true, steps: steps)
   }
 
   /// The same style without its capitals.
   var asWritten: TypeToken {
-    TypeToken(size: size, line: line, weight: weight, tracking: tracking, largestSize: largestSize, largestLine: largestLine, family: family, capitals: false)
+    TypeToken(size: size, line: line, weight: weight, tracking: tracking, largestSize: largestSize, largestLine: largestLine, family: family, capitals: false, steps: steps)
   }
 
   /// The style at a share of its size, for a name that is made smaller before it is cut.
   func smaller(_ share: CGFloat) -> TypeToken {
-    TypeToken(size: size * share, line: line * share, weight: weight, tracking: tracking, largestSize: largestSize * share, largestLine: largestLine * share, family: family, capitals: capitals)
+    TypeToken(
+      size: size * share, line: line * share, weight: weight, tracking: tracking, largestSize: largestSize * share, largestLine: largestLine * share,
+      family: family, capitals: capitals,
+      steps: steps.map { TypeSteps(smallestSize: $0.smallestSize * share, smallestLine: $0.smallestLine * share, largeSize: $0.largeSize * share, largeLine: $0.largeLine * share) })
   }
 }
 
@@ -149,15 +210,16 @@ private struct TypeStyle: ViewModifier {
   func body(content: Content) -> some View {
     let scaled = token.at(look.textFactor)
     content
-      .font(isSlanted ? slanted(scaled.size) : Font.custom(token.typeface, fixedSize: scaled.size)) // fixed: the size has grown already
+      .font(isSlanted ? slanted(scaled.size) : token.font(scaled.size)) // fixed: the size has grown already
       .tracking(token.tracking * scaled.size)
       .textCase(token.capitals ? .uppercase : nil)
-      .modifier(LineBox(typeface: token.typeface, scaled: scaled))
+      .modifier(LineBox(token: token, scaled: scaled))
   }
 
   /// As far as a browser leans it, a quarter to the side.
   private func slanted(_ size: CGFloat) -> Font {
-    Font(CTFontCreateWithName(token.typeface as CFString, size, [CGAffineTransform(a: 1, b: 0, c: 1 / 4, d: 1, tx: 0, ty: 0)]))
+    var lean = CGAffineTransform(a: 1, b: 0, c: 1 / 4, d: 1, tx: 0, ty: 0)
+    return Font(CTFontCreateCopyWithAttributes(token.uiFont(size) as CTFont, size, &lean, nil))
   }
 }
 
@@ -170,17 +232,17 @@ extension EnvironmentValues {
 /// Makes a line as high as the design says. Most of its lines are lower than the font's own.
 private struct LineBox: ViewModifier {
   @Environment(\.hasLooseLines) private var hasLooseLines
-  let typeface: String
+  let token: TypeToken
   let scaled: ScaledType
 
   func body(content: Content) -> some View {
-    if hasLooseLines, let own = UIFont(name: typeface, size: scaled.size)?.lineHeight, own > scaled.line {
+    if hasLooseLines, let own = Optional(token.uiFont(scaled.size).lineHeight), own > scaled.line {
       content
     } else if #available(iOS 26, *) {
       content.lineHeight(.exact(points: scaled.line))
     } else {
       // Before iOS 26 lines cannot be moved closer than the font sets them: one line is right, more are a little too far apart.
-      let more = scaled.line - (UIFont(name: typeface, size: scaled.size)?.lineHeight ?? scaled.line)
+      let more = scaled.line - token.uiFont(scaled.size).lineHeight
       content.lineSpacing(max(more, 0)).padding(.vertical, more / 2)
     }
   }

@@ -100,15 +100,34 @@ import UIKit
     #expect(!upright.places(of: Colors.text2).isEmpty && !leaning.isLike(upright))
   }
 
+  /// Round 5: the words hang at the rail's indent, beside the avatar, and from the first accessibility size the rail folds and they take
+  /// the width. Your own messages have the sign "›" and "You" in the accent where the avatar would be.
+  @Test func theWordsHangAtTheRailAndTakeTheWidthWhenItFolds() async throws {
+    func message(own: Bool = false) -> some View { MessageView(message: MessageRow(id: "1", author: ada, own: own, time: "20:16", body: .text([.plain("mmmm\nmmmm\nmmmm")])), onAction: { _ in }) }
+    // Under the avatar, whose letters may be in the same colour: the last line.
+    func left(_ text: Double) async throws -> CGFloat {
+      let picture = await picture(message(), text: text), lowest = try #require(picture.places(of: Colors.textBody, within: 40).map(\.y).max())
+      return try #require(picture.places(of: Colors.textBody, in: CGRect(x: 0, y: lowest - 4, width: 1000, height: 5), within: 40).map(\.x).min())
+    }
+    let normal = try await left(1), small = try await left(0.853), folded = try await left(LookSettings.textFactor(of: .accessibility1))
+    #expect(abs(normal - Sizes.railIndent) < 2, "\(normal)")
+    #expect(abs(small - Sizes.railIndentSmallest) < 2, "\(small)")
+    #expect(abs(folded - Sizes.listSide) < 2, "\(folded)")
+    let own = await picture(message(own: true)), theirs = await picture(message())
+    #expect(!own.places(of: Colors.accent, in: CGRect(x: 0, y: 0, width: Sizes.railIndent - 4, height: 80), within: 30).isEmpty, "the sign in the rail")
+    #expect(theirs.places(of: Colors.accent, in: CGRect(x: 0, y: 0, width: 400, height: 80), within: 30).isEmpty)
+  }
+
+  /// Within a group: your own name and sign above it are in the accent, and only the way to send again is.
   @Test func theWayOutOfAMessageNotSentIsGrey() async {
-    func message(_ actions: [MessageActionKind]) -> some View { MessageView(message: MessageRow(id: "1", author: ada, own: true, time: "20:16", body: .text([.plain("x")]), marks: [.notSent], actions: actions), onAction: { _ in }) }
+    func message(_ actions: [MessageActionKind]) -> some View { MessageView(message: MessageRow(id: "1", author: ada, own: true, time: "20:16", startsGroup: false, body: .text([.plain("x")]), marks: [.notSent], actions: actions), onAction: { _ in }) }
     #expect(await !picture(message([.retry])).places(of: Colors.accent).isEmpty)
     #expect(await picture(message([.discard])).places(of: Colors.accent).isEmpty)
   }
 
   @Test func aLongNameTakesThreeLinesAtTheLargestText() async {
     func head(_ name: String) async -> CGFloat { await height(MessageView(message: MessageRow(id: "1", author: Person(id: "1", name: name, handle: "a", initials: "A"), time: "20:16", body: .text([.plain("x")])), onAction: { _ in }), text: 3.1) }
-    let line = Type.interfaceLarge.at(3.1).line, more = await head(String(repeating: "Ada ", count: 40)) - head("A")
+    let line = Type.authorName.at(3.1).line, more = await head(String(repeating: "Ada ", count: 40)) - head("A")
     #expect(abs(more - 2 * line) < 2, "\(more) more, a line is \(line)")
   }
 

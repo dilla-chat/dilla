@@ -92,7 +92,7 @@ struct MessageList: View {
     VStack(spacing: 0) {
       ScrollView {
         LazyVStack(spacing: 0) {
-          Color.clear.frame(height: Sizes.listPadding / 2).id(End.newest)
+          Color.clear.frame(height: Sizes.messageListBottom).id(End.newest) // under the last message, above the field
           // each once: `drawn` is made by eachOnce() above, and only turned round here.
           ForEach(drawn.reversed()) { each in
             drawnRow(each, isUnwritten: isUnwritten)
@@ -105,7 +105,9 @@ struct MessageList: View {
           if shown.older != .none { older(shown.older).upsideDown().accessibilityScrollAction(byEar) }
         }
         .scrollTargetLayout()
-        .padding(.bottom, hasNews ? NewsHost.room(look) : Sizes.listPadding / 2)
+        // Under the header: the first line has one line of the body above it already, so only what the design has beyond that.
+        .padding(.bottom, hasNews ? NewsHost.room(look) : max(0, look.step(Sizes.messageListTop, smallest: Sizes.messageListTopSmallest, large: Sizes.messageListTopLarge)
+          - look.step(Sizes.messageBetweenGroups, smallest: Sizes.messageBetweenGroupsSmallest, large: Sizes.messageBetweenGroupsLarge)))
       }
       .scrollPosition($position)
       .onScrollGeometryChange(for: Edge.self) { space in

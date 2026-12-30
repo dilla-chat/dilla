@@ -202,6 +202,8 @@ struct WarningCard: View {
   @Environment(\.look) private var look
   let title: String
   let text: String
+  /// With a yellow edge; without it, a card that only tells.
+  var isWarning = true
   let close: () -> Void
 
   var body: some View {
@@ -219,7 +221,7 @@ struct WarningCard: View {
     }
     .padding(Sizes.cardPadding).frame(maxWidth: .infinity, alignment: .leading)
     .background(Colors.surface)
-    .overlay(alignment: .leading) { Colors.warn.frame(width: Sizes.bannerEdge) }
+    .overlay(alignment: .leading) { if isWarning { Colors.warn.frame(width: Sizes.bannerEdge) } }
     .clipShape(shape).overlay { shape.strokeBorder(look.colors.cardEdge) }
   }
 }

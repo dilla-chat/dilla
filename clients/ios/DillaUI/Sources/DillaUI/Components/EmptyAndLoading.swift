@@ -16,6 +16,8 @@ struct RoundMark: View {
 struct EmptyNote: View {
   @Environment(\.look) private var look
   var icon: Image?
+  /// The icon's colour, where it is a sign: quiet otherwise.
+  var ink: Color?
   /// Something is on its way, and the title says what.
   var isWaiting = false
   let title: String
@@ -24,7 +26,7 @@ struct EmptyNote: View {
 
   var body: some View {
     VStack(spacing: 0) {
-      if let icon { RoundMark(icon: icon, ink: look.colors.textQuiet).padding(.bottom, Sizes.emptyMarkBelow) }
+      if let icon { RoundMark(icon: icon, ink: ink ?? look.colors.textQuiet).padding(.bottom, Sizes.emptyMarkBelow) }
       if isWaiting { Spinner().padding(.bottom, Sizes.marginRow) }
       Text(ours: title).type(Type.medium).foregroundStyle(Colors.text).accessibilityAddTraits(.isHeader)
       if let text { Text(verbatim: text).type(Type.interfaceLarge).foregroundStyle(look.colors.textQuiet).padding(.top, Sizes.sheetTitleGap) }

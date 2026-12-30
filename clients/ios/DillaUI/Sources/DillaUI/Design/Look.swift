@@ -106,4 +106,14 @@ extension MotionToken {
 extension LookSettings {
   /// From here on a row has no room for anything beside its name, so what stood there goes under it.
   public var isLarge: Bool { textFactor >= 1.5 }
+
+  /// A length the design gives at the smallest, the normal and the large text size of the phone: between them it goes in a straight
+  /// line, and past them it stays.
+  func step(_ normal: CGFloat, smallest: CGFloat, large: CGFloat) -> CGFloat {
+    if textFactor <= 1 { return smallest + (normal - smallest) * max(0, (textFactor - TextSteps.smallest) / (1 - TextSteps.smallest)) }
+    return normal + (large - normal) * min(1, (textFactor - 1) / (TextSteps.large - 1))
+  }
+
+  /// From the first accessibility size a conversation's rail folds: the avatar goes into the name's line, the words take the width.
+  var railFolds: Bool { textFactor >= Self.textFactor(of: .accessibility1) }
 }

@@ -13,6 +13,20 @@ private let plain = LookSettings(textFactor: 1, contrast: false, reducedMotion: 
 @MainActor @Suite(.serialized) struct FoundationTests {
   // MARK: Text
 
+  /// A style with steps is the design's at the smallest, the normal and the large text size of the phone, and between them it moves
+  /// along: what people write is as large as the phone's own text at each.
+  @Test func aStyleWithStepsIsTheDesignsAtEachOfThePhonesSizes() {
+    func at(_ size: DynamicTypeSize, _ token: TypeToken = DillaUI.`Type`.messageBody) -> ScaledType { token.at(LookSettings.textFactor(of: size)) }
+    #expect(at(.xSmall) == ScaledType(size: 14, line: 18))
+    #expect(at(.large) == ScaledType(size: 17, line: 22))
+    #expect(at(.xxxLarge) == ScaledType(size: 23, line: 30))
+    #expect(at(.accessibility5) == ScaledType(size: 34, line: 44.2))
+    #expect(at(.xSmall, DillaUI.`Type`.time) == ScaledType(size: 11, line: 14))
+    #expect(at(.xxxLarge, DillaUI.`Type`.authorName) == ScaledType(size: 22, line: 28))
+    let between = at(.medium)
+    #expect(between.size > 14 && between.size < 17, "\(between)")
+  }
+
   @Test func textGrowsWithTheSystemAndStopsAtTheDesignsLargest() {
     #expect([1.0, 1.5, 2.0, 3.1].map { DillaUI.`Type`.body.at($0).size } == [15, 22.5, 30, 30])
     #expect(DillaUI.`Type`.micro.at(3.1).size == 16)

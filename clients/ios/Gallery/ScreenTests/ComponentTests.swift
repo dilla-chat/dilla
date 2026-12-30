@@ -371,7 +371,8 @@ import UIKit
 
   // MARK: The field
 
-  @Test(arguments: [(1.0, 5, 48.0), (3.1, 3, 64.0)]) func theFieldGrowsToFiveLinesThenScrolls(text: Double, most: Int, first: Double) async throws {
+  // At the largest text one line of the system face (44.2) and its padding are higher than the field's least height.
+  @Test(arguments: [(1.0, 5, 48.0), (3.1, 3, 66.5)]) func theFieldGrowsToFiveLinesThenScrolls(text: Double, most: Int, first: Double) async throws {
     func height(_ lines: Int) async -> CGFloat {
       let written = Array(repeating: "line", count: lines).joined(separator: "\n")
       let page = await Hosted(MessageField(state: .open(OpenField(text: written, place: .channel("general"))), onAction: { _ in }), text: text)
