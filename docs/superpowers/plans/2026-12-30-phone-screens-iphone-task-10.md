@@ -124,13 +124,14 @@ By the names in `dilla-client` on main.
 - `blocks` for exactly the key that is compared, with that `key`; a new key gives a new state, not ticked. `verify(key)` calls `Trust::verify(user, umk)` with that key, never the newest one. After it the field returns, with what was typed still there (task 9's draft).
 - Copy puts exactly the twelve blocks as drawn on the clipboard, in their order with one space between them, and nothing else (`copy(text)` carries it). It is no secret, and not marked as one.
 - The stops lift by themselves when the engine says so: a device removed, a list that comes.
+- **Owed with the view-model:** nothing is sent before the gate has first answered, and nothing while the engine could not read its trust state; a test holds both, as for (h) and (i).
 
 ### What the engine gives today, and what is open
 | The page shows | The engine has it | Until then |
 |---|---|---|
 | The twelve blocks | `Trust::safety_number(user, umk)`, `state/trust.rs` `safety_groups` | |
 | Mark as verified | `Trust::verify(user, umk)` | |
-| Whether a conversation may send | `TrustState::gate(channel, audience)`: closed for every conversation with a changed member until the core has first answered (`loaded`), and while it could not read its trust state (`failed`); after that `send_blocks`. **The view-model takes the gate, never `send_blocks` alone** | |
+| Whether a conversation may send | `TrustState::gate(channel, audience)`: closed for every conversation with a changed member until the core has first answered (`loaded`); after that `send_blocks`. **The view-model takes the gate, never `send_blocks` alone** | **The view-model's own rule:** also closed while the engine could not read its trust state (`TrustState::failed`), which the gate does not check |
 | A person's number changed, with something to compare | `TrustSummary::is_changed`, `comparison_key`; `SendBlock { code, own }` | |
 | Any other failed check | the other codes of `TrustBlock`, and any unknown one | `leafFailed` |
 | Nothing to compare yet | `TrustSummary::unlisted` | |

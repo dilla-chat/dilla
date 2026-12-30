@@ -842,6 +842,7 @@
     <string name="restore_title">Restoring your history</string>
     <string name="room_n_here">%1$,d here</string>
     <string name="room_nobody_else_is_here_yet">Nobody else is here yet.</string>
+    <string name="room_voice_connected_ms">Voice connected · %1$,d ms</string>
     <string name="room_chat_after_chat_of_room">Chat of %1$s</string>
     <string name="room_chat_after_chat_of_room_n_new">Chat of %1$s, %2$,d new</string>
     <string name="room_chat_after_chat_room">Chat · %1$s</string>
@@ -1038,12 +1039,15 @@
     <string name="voice_announce_muted">Microphone muted.</string>
     <string name="voice_announce_rejoining">Rejoining %1$s. This can take up to 30 seconds.</string>
     <string name="voice_blockedChanged">%1$s’s safety number changed. Compare safety numbers in Privacy before joining.</string>
+    <string name="voice_blockedJoin">A device in this voice failed the identity check. Joining is paused until it is removed.</string>
     <string name="voice_cameraOn">camera</string>
     <string name="voice_dock_connected">Voice connected</string>
     <string name="voice_dock_connecting">Connecting…</string>
     <string name="voice_dock_pausedLabel">Call paused</string>
     <string name="voice_dock_weak">Weak connection</string>
+    <string name="voice_failed">Could not join voice. Try again.</string>
     <string name="voice_full">This voice is full.</string>
+    <string name="voice_gone">That voice channel is gone, or you can no longer see it.</string>
     <string name="voice_held">A device in this call could not be checked yet, so this call is paused for you: nothing you say is sent and nothing is played. It continues once the check is done.</string>
     <string name="voice_micDenied">The microphone is blocked. You can listen; allow Dilla to use the microphone in the system settings to talk.</string>
     <string name="voice_micMissing">No microphone found. You can listen.</string>

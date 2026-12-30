@@ -116,6 +116,8 @@ data class VoicePerson(
     val live: Boolean = false,
     val microphoneOff: Boolean = false,
     val soundOff: Boolean = false,
+    /** Away from the phone for a while, as the instance says. */
+    val idle: Boolean = false,
 )
 
 /** What a person asked for by holding something, over Home. */

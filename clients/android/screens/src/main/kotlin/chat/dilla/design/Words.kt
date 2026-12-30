@@ -3943,6 +3943,11 @@ object Words {
     fun roomNobodyElseIsHereYet(): String =
         stringResource(R.string.room_nobody_else_is_here_yet)
 
+    /** Voice connected · {n} ms */
+    @Composable
+    fun roomVoiceConnectedMs(n: Int): String =
+        stringResource(R.string.room_voice_connected_ms, n)
+
     /** Chat of {room} */
     @Composable
     fun roomChatAfterChatOfRoom(room: String): String =
@@ -4848,6 +4853,11 @@ object Words {
     fun voiceBlockedChanged(name: String): String =
         stringResource(R.string.voice_blockedChanged, name)
 
+    /** A device in this voice failed the identity check. Joining is paused until it is removed. */
+    @Composable
+    fun voiceBlockedJoin(): String =
+        stringResource(R.string.voice_blockedJoin)
+
     /** camera */
     @Composable
     fun voiceCameraOn(): String =
@@ -4873,10 +4883,20 @@ object Words {
     fun voiceDockWeak(): String =
         stringResource(R.string.voice_dock_weak)
 
+    /** Could not join voice. Try again. */
+    @Composable
+    fun voiceFailed(): String =
+        stringResource(R.string.voice_failed)
+
     /** This voice is full. */
     @Composable
     fun voiceFull(): String =
         stringResource(R.string.voice_full)
+
+    /** That voice channel is gone, or you can no longer see it. */
+    @Composable
+    fun voiceGone(): String =
+        stringResource(R.string.voice_gone)
 
     /** A device in this call could not be checked yet, so this call is paused for you: nothing you say is sent and nothing is played. It continues once the check is done. */
     @Composable

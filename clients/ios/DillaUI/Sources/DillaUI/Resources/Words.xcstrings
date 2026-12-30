@@ -8966,6 +8966,17 @@
         }
       }
     },
+    "room.voice_connected_ms": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Voice connected · %1$lld ms"
+          }
+        }
+      }
+    },
     "room_chat_after.chat_of_room": {
       "extractionState": "manual",
       "localizations": {
@@ -11067,6 +11078,17 @@
         }
       }
     },
+    "voice.blockedJoin": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A device in this voice failed the identity check. Joining is paused until it is removed."
+          }
+        }
+      }
+    },
     "voice.cameraOn": {
       "extractionState": "manual",
       "localizations": {
@@ -11122,6 +11144,17 @@
         }
       }
     },
+    "voice.failed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not join voice. Try again."
+          }
+        }
+      }
+    },
     "voice.full": {
       "extractionState": "manual",
       "localizations": {
@@ -11129,6 +11162,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "This voice is full."
+          }
+        }
+      }
+    },
+    "voice.gone": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "That voice channel is gone, or you can no longer see it."
           }
         }
       }

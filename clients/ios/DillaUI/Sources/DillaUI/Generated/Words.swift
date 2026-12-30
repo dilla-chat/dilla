@@ -2348,6 +2348,9 @@ public enum Words {
   /// Nobody else is here yet.
   public static func roomNobodyElseIsHereYet() -> String { Self.text("room.nobody_else_is_here_yet") }
 
+  /// Voice connected · {n} ms
+  public static func roomVoiceConnectedMs(n: Int) -> String { Self.text("room.voice_connected_ms", n) }
+
   /// Chat of {room}
   public static func roomChatAfterChatOfRoom(room: String) -> String { Self.text("room_chat_after.chat_of_room", room) }
 
@@ -2891,6 +2894,9 @@ public enum Words {
   /// {name}’s safety number changed. Compare safety numbers in Privacy before joining.
   public static func voiceBlockedChanged(name: String) -> String { Self.text("voice.blockedChanged", name) }
 
+  /// A device in this voice failed the identity check. Joining is paused until it is removed.
+  public static func voiceBlockedJoin() -> String { Self.text("voice.blockedJoin") }
+
   /// camera
   public static func voiceCameraOn() -> String { Self.text("voice.cameraOn") }
 
@@ -2906,8 +2912,14 @@ public enum Words {
   /// Weak connection
   public static func voiceDockWeak() -> String { Self.text("voice.dock.weak") }
 
+  /// Could not join voice. Try again.
+  public static func voiceFailed() -> String { Self.text("voice.failed") }
+
   /// This voice is full.
   public static func voiceFull() -> String { Self.text("voice.full") }
+
+  /// That voice channel is gone, or you can no longer see it.
+  public static func voiceGone() -> String { Self.text("voice.gone") }
 
   /// A device in this call could not be checked yet, so this call is paused for you: nothing you say is sent and nothing is played. It continues once the check is done.
   public static func voiceHeld() -> String { Self.text("voice.held") }

@@ -365,12 +365,15 @@
     "voice.announce.muted",
     "voice.announce.rejoining",
     "voice.blockedChanged",
+    "voice.blockedJoin",
     "voice.cameraOn",
     "voice.dock.connected",
     "voice.dock.connecting",
     "voice.dock.pausedLabel",
     "voice.dock.weak",
+    "voice.failed",
     "voice.full",
+    "voice.gone",
     "voice.held",
     "voice.micDenied",
     "voice.micMissing",
@@ -385,6 +388,7 @@
     "workspace.signOut"
   ],
   "own": {
+    "room.voice_connected_ms": { "text": "Voice connected · {n} ms", "where": "VoiceRoom" },
     "g5.this_search_text_is_too": { "text": "This search text is too long. Use fewer words.", "where": "States-G-3" },
     "g5.the_newest_n_are_shown": { "text": "The newest {n} messages are shown.", "where": "States-G-3" },
     "a1_start.your_people": { "text": "Your people.", "where": "Start" },
@@ -678,6 +682,7 @@
     "notify.channel.default": { "text": "default", "why": "the phone writes it small, as the value of a row" }
   },
   "neverOne": {
+    "room.voice_connected_ms": "milliseconds read the same at 1: “1 ms”",
     "f_threads_button.threads_n_with_new": "One thread with new replies reads the same: “Threads, 1 with new replies”.",
     "e3_several_files.n_of_10_files": "it stands there from two files on",
     "e3_hidden_details.n_files_may_still_carry": "a single file is called by its name",
