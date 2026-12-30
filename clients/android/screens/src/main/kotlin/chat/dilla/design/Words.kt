@@ -868,6 +868,16 @@ object Words {
     fun a4NewServerInTheDesktopApp(): String =
         stringResource(R.string.a4_new_server_in_the_desktop_app)
 
+    /** No history backup was found. */
+    @Composable
+    fun a4RestoreNoHistoryBackupWasFound(): String =
+        stringResource(R.string.a4_restore_no_history_backup_was_found)
+
+    /** This phone has your messages from now on. Older ones come only from your own history backup: turn on Sync in Devices & sync on a device that still has them. */
+    @Composable
+    fun a4RestoreThisPhoneHasYourMessages(): String =
+        stringResource(R.string.a4_restore_this_phone_has_your_messages)
+
     /** Continue */
     @Composable
     fun a5Continue(): String =
@@ -1633,10 +1643,50 @@ object Words {
     fun d1ThisIsWhereTheChannel(): String =
         stringResource(R.string.d1_this_is_where_the_channel)
 
+    /** The messages could not be loaded. */
+    @Composable
+    fun d1NotLoadedTheMessagesCouldNotBe(): String =
+        stringResource(R.string.d1_not_loaded_the_messages_could_not_be)
+
+    /** You can write now; it is sent later. */
+    @Composable
+    fun d1NotLoadedYouCanWriteNowIt(): String =
+        stringResource(R.string.d1_not_loaded_you_can_write_now_it)
+
+    /** Dilla checks what {instance} sends before it shows any of it. What came for #{channel} did not pass, so nothing is shown. */
+    @Composable
+    fun d1NotPassedDillaChecksWhatInstance(instance: String, channel: String): String =
+        stringResource(R.string.d1_not_passed_dilla_checks_what_instance, instance, channel)
+
+    /** If it stays like this when you open the channel again, tell the host. */
+    @Composable
+    fun d1NotPassedIfItStaysLikeThis(): String =
+        stringResource(R.string.d1_not_passed_if_it_stays_like_this)
+
+    /** These messages did not pass Dilla’s check. */
+    @Composable
+    fun d1NotPassedTheseMessagesDidNotPass(): String =
+        stringResource(R.string.d1_not_passed_these_messages_did_not_pass)
+
     /** Older messages could not be loaded. */
     @Composable
     fun d1OlderMessagesOlderMessagesCouldNotBe(): String =
         stringResource(R.string.d1_older_messages_older_messages_could_not_be)
+
+    /** {instance} refused this channel’s messages. */
+    @Composable
+    fun d1RefusedInstanceRefusedTheMessages(instance: String): String =
+        stringResource(R.string.d1_refused_instance_refused_the_messages, instance)
+
+    /** Trying again does not change that. A moderator of {server} can check whether this account may read #{channel}. */
+    @Composable
+    fun d1RefusedTryingAgainDoesNotChange(server: String, channel: String): String =
+        stringResource(R.string.d1_refused_trying_again_does_not_change, server, channel)
+
+    /** Messages show when it is back in. */
+    @Composable
+    fun d1WaitingMessagesShowWhenItIs(): String =
+        stringResource(R.string.d1_waiting_messages_show_when_it_is)
 
     /** Add reaction */
     @Composable
@@ -1737,6 +1787,31 @@ object Words {
     @Composable
     fun d2ChangeRowTheMessageHasChangedSince(): String =
         stringResource(R.string.d2_change_row_the_message_has_changed_since)
+
+    /** Code, {language}, {n} lines · for one: Code, {language}, {n} line */
+    @Composable
+    fun d2CodeCodeLanguageNLines(language: String, n: Int): String =
+        pluralStringResource(R.plurals.d2_code_code_language_n_lines, n, language, n)
+
+    /** Code, {n} lines · for one: Code, {n} line */
+    @Composable
+    fun d2CodeCodeNLines(n: Int): String =
+        pluralStringResource(R.plurals.d2_code_code_n_lines, n, n)
+
+    /** copy */
+    @Composable
+    fun d2CodeCopy(): String =
+        stringResource(R.string.d2_code_copy)
+
+    /** Copy the code */
+    @Composable
+    fun d2CodeCopyTheCode(): String =
+        stringResource(R.string.d2_code_copy_the_code)
+
+    /** You */
+    @Composable
+    fun d2OwnYou(): String =
+        stringResource(R.string.d2_own_you)
 
     /** +{n} */
     @Composable

@@ -20,8 +20,11 @@
  *   one        the text for exactly one. A desktop key takes it by itself from its neighbour (`x.other` and `x.one`).
  *   split      several texts in one entry: { new key: text }. A new key can be changed like any other.
  *   neverOne   texts with {n} or {count} that read the same for one
- * values.json: { colors: { token: { value, from } }, sizes: { token: { ios, android, unit?, note?, from } }, firstEmoji: { value, from } }: what the return
- *   leaves out, with the artboard it was read from. A size with a unit is a plain number, as in the return.
+ * values.json: { colors: { token: { value, from } }, sizes: { token: { ios, android, unit?, note?, from } }, firstEmoji: { value, from },
+ *   type: { token: { family, weight, tracking, capitals, ios: { smallest, default, large }, android, note, from } } }: what the return leaves out, with the
+ *   artboard it was read from. A size with a unit is a plain number, as in the return. A style of `type` gives [size, line] at three text sizes on the
+ *   iPhone (xSmall, Large, xxxLarge) and at the normal one on Android; Android's other two follow from the iPhone's in the same proportion (its 0.85
+ *   and 1.3). Beyond the largest drawn one a style grows to twice its size, with lines 1.3 times the size. Family "system": SF Pro and Roboto.
  * avatars.json: [{ name, ground, initials }], examples of the desktop's rule for a person without a picture, for the phones' tests:
  *   `ground` is the place in Colors.avatarGrounds, FNV-1a over the code points of `avatar58:<name>`, modulo their number.
  * icons.json:  { name: { view: "24", stroke or fill, shapes: [{ path | circle: [x, y, r] | rect: [x, y, w, h, r], fill?, alpha? }], from } }
@@ -49,6 +52,7 @@ import { entries } from './gen-gpui-strings.mjs';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const RETURN = 'docs/design/mobile-handoff/return-2026-12-25/data';
 const RETURN_3 = 'docs/design/mobile-handoff/return-2026-12-29-3/data';
+const RETURN_5 = 'docs/design/mobile-handoff/return-2026-12-30-5/data';
 const DESIGN = 'clients/phone-core/design';
 const DESKTOP_FONTS = 'clients/desktop/dilla-desktop-ui/assets/fonts';
 const DESKTOP_AVATAR = 'clients/desktop/dilla-desktop-ui/src/components/avatar.rs';
@@ -74,7 +78,7 @@ const json = (path) => JSON.parse(readFileSync(join(ROOT, path), 'utf8'));
 export async function readSources() {
   return {
     tokens: json(`${RETURN}/dilla-tokens.json`),
-    returned: [...json(`${RETURN}/dilla-words.json`), ...json(`${RETURN_3}/dilla-words-3.json`)],
+    returned: [...json(`${RETURN}/dilla-words.json`), ...json(`${RETURN_3}/dilla-words-3.json`), ...json(`${RETURN_5}/dilla-words-5.json`)],
     desktop: new Map(await entries()),
     overlay: json(`${DESIGN}/words.json`),
     values: json(`${DESIGN}/values.json`),
@@ -150,7 +154,7 @@ function glow(value) {
   return { color: colour(m[5]), edge: colour(m[6]), width, height, x, y, end };
 }
 
-const FAMILIES = { mono: ['Mono', false], 'mono, capitals': ['Mono', true], 'serif italic': ['SerifItalic', false] };
+const FAMILIES = { mono: ['Mono', false], 'mono, capitals': ['Mono', true], 'serif italic': ['SerifItalic', false], system: ['System', false] };
 const PLAIN_UNITS = ['% of height', '%', 'lines', 'rows', 'characters', 'parts', 'chips', 'tiles', 'signs', '% of a row'];
 
 /** The four groups of tokens as lines of code: { Colors, Sizes, Type, Motion }, each a list of { name, kotlin, swift }. */
@@ -193,6 +197,25 @@ export function buildValues(tokens, own = {}, grounds = []) {
     const swift = [...list.map(([k, v]) => `${k}: ${v}`), `family: .${camel(family)}`, `capitals: ${capitals}`];
     return { token: t.token, note: '', kotlin: ['TypeToken', `TypeToken(${kotlin.join(', ')})`], swift: ['TypeToken', `TypeToken(${swift.join(', ')})`] };
   });
+  const tenth = (n) => Math.round(n * 10) / 10;
+  for (const [token, t] of Object.entries(own.type ?? {})) {
+    const [family] = FAMILIES[t.family] ?? [];
+    if (family === undefined) throw new Error(`${token}: a style of the unknown family ${t.family}`);
+    const { smallest, default: normal, large } = t.ios ?? {};
+    if (![smallest, normal, large, t.android].every((pair) => Array.isArray(pair) && pair.length === 2)) throw new Error(`${token}: needs [size, line] at three sizes for ios and one for android`);
+    const share = (pair, at) => [tenth(t.android[0] * pair[0] / normal[0]), tenth(t.android[1] * pair[1] / normal[1])];
+    const made = (lang, [size, line], small, big) => {
+      const [is, number, kind] = lang === 'kotlin' ? [' = ', f, `TypeFamily.${family}`] : [': ', String, `.${camel(family)}`];
+      const fields = [['size', size], ['line', line], ['weight', t.weight, true], ['tracking', t.tracking ?? 0], ['largestSize', size * 2], ['largestLine', tenth(size * 2 * 1.3)]];
+      const steps = [['smallestSize', small[0]], ['smallestLine', small[1]], ['largeSize', big[0]], ['largeLine', big[1]]].map(([k, v]) => `${k}${is}${number(v)}`).join(', ');
+      return [...fields.map(([k, v, int]) => `${k}${is}${int ? v : number(v)}`), `family${is}${kind}`, `capitals${is}${Boolean(t.capitals)}`, `steps${is}TypeSteps(${steps})`].join(', ');
+    };
+    type.push({
+      token, note: `${t.note} ${read(token, t.from)}`,
+      kotlin: ['TypeToken', `TypeToken(${made('kotlin', t.android, share(smallest), share(large))})`],
+      swift: ['TypeToken', `TypeToken(${made('swift', normal, smallest, large)})`],
+    });
+  }
   const motion = tokens.motion.map(({ token, ms, reduced_ms: reducedMs, reduced }) => {
     const curve = /^cubic-bezier\((.*)\)$/.exec(ms)?.[1].split(',').map(Number);
     if (curve !== undefined) {
@@ -223,7 +246,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
-enum class TypeFamily { Mono, SerifItalic }
+/** System: Roboto, the phone's own face, for what people write. */
+enum class TypeFamily { Mono, SerifItalic, System }
+
+/** A style's size and line at the smallest text size (0.85) and at the large one (1.3), where the design draws them. */
+data class TypeSteps(val smallestSize: Float, val smallestLine: Float, val largeSize: Float, val largeLine: Float)
 
 /** A text style: sizes and lines in sp at the normal text size, tracking in em. */
 data class TypeToken(
@@ -235,6 +262,7 @@ data class TypeToken(
     val largestLine: Float,
     val family: TypeFamily,
     val capitals: Boolean,
+    val steps: TypeSteps? = null,
 )
 
 data class MotionToken(val ms: Int, val reducedMs: Int)
@@ -260,7 +288,16 @@ ${list.map(({ name, note, kotlin: [type, value] }) => `${note ? `    /** ${remar
 const swiftValues = (groups) => `// ${MADE}
 import SwiftUI
 
-public enum TypeFamily: Sendable { case mono, serifItalic }
+/// system: SF Pro, the phone's own face, for what people write.
+public enum TypeFamily: Sendable { case mono, serifItalic, system }
+
+/// A style's size and line at the smallest text size (xSmall) and at the large one (xxxLarge), where the design draws them.
+public struct TypeSteps: Equatable, Sendable {
+  public let smallestSize: CGFloat
+  public let smallestLine: CGFloat
+  public let largeSize: CGFloat
+  public let largeLine: CGFloat
+}
 
 /// A text style: sizes and lines in points at the normal text size, tracking in em.
 public struct TypeToken: Equatable, Sendable {
@@ -272,6 +309,7 @@ public struct TypeToken: Equatable, Sendable {
   public let largestLine: CGFloat
   public let family: TypeFamily
   public let capitals: Bool
+  public var steps: TypeSteps? = nil
 }
 
 public struct MotionToken: Equatable, Sendable {

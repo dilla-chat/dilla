@@ -1948,6 +1948,28 @@
         }
       }
     },
+    "a4_restore.no_history_backup_was_found": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No history backup was found."
+          }
+        }
+      }
+    },
+    "a4_restore.this_phone_has_your_messages": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This phone has your messages from now on. Older ones come only from your own history backup: turn on Sync in Devices & sync on a device that still has them."
+          }
+        }
+      }
+    },
     "a5.continue": {
       "extractionState": "manual",
       "localizations": {
@@ -3532,6 +3554,61 @@
         }
       }
     },
+    "d1_not_loaded.the_messages_could_not_be": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The messages could not be loaded."
+          }
+        }
+      }
+    },
+    "d1_not_loaded.you_can_write_now_it": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You can write now; it is sent later."
+          }
+        }
+      }
+    },
+    "d1_not_passed.dilla_checks_what_instance": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dilla checks what %1$@ sends before it shows any of it. What came for #%2$@ did not pass, so nothing is shown."
+          }
+        }
+      }
+    },
+    "d1_not_passed.if_it_stays_like_this": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "If it stays like this when you open the channel again, tell the host."
+          }
+        }
+      }
+    },
+    "d1_not_passed.these_messages_did_not_pass": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "These messages did not pass Dilla’s check."
+          }
+        }
+      }
+    },
     "d1_older_messages.older_messages_could_not_be": {
       "extractionState": "manual",
       "localizations": {
@@ -3539,6 +3616,39 @@
           "stringUnit": {
             "state": "translated",
             "value": "Older messages could not be loaded."
+          }
+        }
+      }
+    },
+    "d1_refused.instance_refused_the_messages": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ refused this channel’s messages."
+          }
+        }
+      }
+    },
+    "d1_refused.trying_again_does_not_change": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trying again does not change that. A moderator of %1$@ can check whether this account may read #%2$@."
+          }
+        }
+      }
+    },
+    "d1_waiting.messages_show_when_it_is": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Messages show when it is back in."
           }
         }
       }
@@ -3781,6 +3891,105 @@
           "stringUnit": {
             "state": "translated",
             "value": "The message has changed since you wrote this."
+          }
+        }
+      }
+    },
+    "d2_code.code_language_n_lines": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Code, %1$@, %#@n@"
+          },
+          "substitutions": {
+            "n": {
+              "argNum": 2,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "%arg line"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "%arg lines"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "d2_code.code_n_lines": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Code, %#@n@"
+          },
+          "substitutions": {
+            "n": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "%arg line"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "%arg lines"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "d2_code.copy": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "copy"
+          }
+        }
+      }
+    },
+    "d2_code.copy_the_code": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy the code"
+          }
+        }
+      }
+    },
+    "d2_own.you": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You"
           }
         }
       }

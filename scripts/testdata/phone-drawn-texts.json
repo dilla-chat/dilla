@@ -62,7 +62,37 @@
     "what a view",
     "TEXT",
     "The Midgard Raiding Company",
-    "“in. I bring the good shields and rope”"
+    "“in. I bring the good shields and rope”",
+    "last time the bridge troll took everything we had",
+    "and the map with the coffee stain",
+    "it fails on the second try and I can’t see why",
+    "thank you. send me the map when you’re home?",
+    "the troll took everything",
+    "the key is under the mat",
+    "are you coming on saturday? we leave at eight from the north gate",
+    "eight is fine, I bring the cart",
+    "Mira:",
+    "@Ada which chest was it?",
+    "are we still on for saturday?",
+    "I can bring the cart",
+    "yes. eight at the north gate",
+    "and the map?",
+    "in my bag",
+    "make it nine, the bridge is slow in the morning",
+    "the retry lives in",
+    "sealed_command.rs",
+    ". the change is here:",
+    "git.midgard.example/raids/bridge-troll/…",
+    "and the docs:",
+    "dilla.example/docs/retry",
+    "this is the part that gives up too early:",
+    "rust",
+    "fn retry(cmd: &Sealed) -> Option<Ack> { for n in 0..MAX_TRIES { if let Some(a) = send(cmd, n) { return Some(a); } } None }",
+    "got it.",
+    "MAX_TRIES",
+    "is 2 there. it is in",
+    "the patch notes",
+    "(git.midgard.example)"
   ],
   "system": [
     "return", "Remind Me",
@@ -130,7 +160,18 @@
     "TIMED OUT",
     "PAUSED FOR SAFETY",
     "SOMEONE WRITES",
-    "Main"
+    "Main",
+    "The message group, measured",
+    "The top of a list, under the header’s line. Default Text Size. Points on an iPhone, dp on Android.",
+    "From the header’s line to the first day line or group · 22: one line of the body. Nothing stands against the line.",
+    "Avatar · 32, round. Its rail holds nothing else: no text ever starts under it.",
+    "Name · JetBrains Mono 700, 16, text-1. The time after it · JetBrains Mono 400, 12, text-4, 8 apart, on one baseline.",
+    "Body · the system face 400, 17 on 22, text-2. It hangs 58 from the edge: 16 + 32 + 10.",
+    "The next message of the same person · 6 under the one before. No avatar, no name.",
+    "Between two groups, and above a day line · 22: one line of the body.",
+    "Your own messages · no face. The field’s sign “›” stands in the rail, 24, and the name is “You”: both JetBrains Mono 700 in the accent.",
+    "Reply quote · under the name. A bar of 2, the quoted name in JetBrains Mono 600 13, one line of its text in the system face 15, both text-3.",
+    "“Shared by {name}” · JetBrains Mono 400, 12, text-4, 4 under the group’s last message."
   ],
   "later": [
     "later, not decided (B2). The recovery key is still typed, on the signed-in device.",
@@ -252,6 +293,7 @@
     "Sound output:": "voice_room.sound_output_route_change",
     "Replying to": "shell.composer.replying",
     "It is removed for everyone in this conversation.": "shell.delete.body",
-    "Mira, Lin, Kari and 4 more reacted with 🧌": "shell.message.reactedWith"
+    "Mira, Lin, Kari and 4 more reacted with 🧌": "shell.message.reactedWith",
+    "Code, rust, 8 lines": "d2_code.code_language_n_lines"
   }
 }
