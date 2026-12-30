@@ -21,6 +21,9 @@ notes at the end.
   the open failed or the timeline cannot be shown. `nextChange` also answers when `open` or `loadEarlier` begins or ends.
 - **Written down:** when a phone calls `markRead` ("Read marking", below).
 
+**Added after the freeze (30 December, the new device's history, plan part 1):** `StatusView.restore: RestoreView` and the enum
+`RestorePhase` (`None`, `Restoring`, `Done`).
+
 ## Rules for every call
 
 - **Everything is synchronous and may block.** Call it from a thread or a coroutine of the app's own (Android `Dispatchers.IO`, a Swift
@@ -119,7 +122,13 @@ StatusView {
   failure: String?                  // the code, when phase is Failed or Revoked
   connection: Connection            // Offline, Connecting, Online
   userId: String?, username: String
+  restore: RestoreView              // the history restore after a sign-in with the recovery key
 }
+RestoreView { phase: RestorePhase, done: Int, total: Int, gaps: Int }   // counts only, no names
+  // None: no restore under way. Restoring: done of total chunks read, newest first: "Restoring your history… {done} of {total}".
+  // Done: every chunk was tried; with gaps > 0, once: "Some history could not be restored" (restore.gaps). done and total are 0.
+  // For 72 h after the sign-in the engine also takes the chunks the account's other devices upload later; the phase stays Done.
+  // Not yet (the plan's later parts): Joining and its count, and whether the account has no archive at all.
 
 HomeView {
   loaded: Boolean                   // the list of servers was read at least once: no number before that
@@ -266,3 +275,5 @@ what counts there.)
   phone took from the data is now the engine's, tested once (`src/views/tests.rs`): spoilers, the page's state, the older
   messages' state, "joined later", a DM row's day. `group`/`GroupState` and `hasEarlier` are gone, so no phone keeps the old rule
   by mistake. The words stay each phone's own.
+- 30 December, the new device's history (plan part 1): `StatusView.restore`. A device that restored keeps following the archive
+  for 72 h after its sign-in (dilla-client), so the messages another device uploads later reach it; the phones only show the counts.

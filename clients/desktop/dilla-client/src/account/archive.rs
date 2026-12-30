@@ -62,6 +62,16 @@
 //! once an import finds no unheld entry in it; the marker goes with the last. A chunk whose groups this device never
 //! joins stays pending, and costs nothing until a group appears.
 //!
+//! **Following the manifest** (protocol/06 § Restore, step 4): a device that restored keeps following the manifest for
+//! [`FOLLOW`] after its sign-in (the marker keeps `follow_until`), since another device lists its new entries only at its
+//! next upload. The writer opens each newer manifest the instance serves at its tick after the index says it moved (op
+//! 13 kind 3), so the restore reads the held list, with no request of its own, at every group change and after each
+//! [`RESTORE_RETRY`], and imports the chunks it has not tried yet, newest first. The marker keeps the chunks tried
+//! beside those still pending: a chunk that waits for a group, or failed for now, is pending and tried again, never
+//! tried. A restart tries the pending ones once. An older version's marker (empty, or the waiting chunks alone) owes the
+//! whole archive again, which the core imports without repeats, and follows nothing. The window over and nothing
+//! pending, the marker goes.
+//!
 //! **Edits without a message** ([`settle_edits`]): a chunk can hold an edit whose message is in no chunk, or in one that
 //! cannot be read. It is stored, since the message may come with a later chunk, and removed once every listed chunk was
 //! tried and none waits for a group; on a device that owes no restore, at a ready. The core knows whether a pass is owed.
@@ -104,6 +114,8 @@ pub const RESTORE_MARKER: &str = "archive-restore";
 pub const WRITER_FILE: &str = "archive-writer";
 /// A chunk is due once this long passed since the last (ruling R59, protocol/06 § Archive).
 pub const DAY: u64 = 24 * 60 * 60;
+/// How long a device that restored keeps following the manifest after its sign-in (protocol/06 § Restore, step 4).
+pub const FOLLOW: u64 = 72 * 60 * 60;
 /// A restore attempt that failed is made again after this long (one sync tick), or at a group change or a ready.
 pub const RESTORE_RETRY: std::time::Duration = super::sync::SYNC_TICK;
 
@@ -249,19 +261,7 @@ pub fn encode_chunks(list: &[ChunkRef]) -> Vec<u8> {
     let mut sorted = list.to_vec();
     sorted.sort_by_key(|a| (a.0, a.1));
     sorted.dedup_by(|a, b| (a.0, a.1) == (b.0, b.1));
-    Value::Array(
-        sorted
-            .into_iter()
-            .map(|(d, s, b)| {
-                Value::Array(vec![
-                    Value::Bytes(d.to_vec()),
-                    Value::Uint(s),
-                    Value::Bytes(b.to_vec()),
-                ])
-            })
-            .collect(),
-    )
-    .encode()
+    chunks_value(&sorted).encode()
 }
 
 fn sha256(b: &[u8]) -> [u8; 32] {
@@ -973,35 +973,105 @@ impl Writer {
 
 // ---- restore ------------------------------------------------------------------------------------------------------
 
-/// A recovery-key sign-in owes a restore: the marker is written (empty: the whole archive) in `data_dir`.
-pub fn mark_restore_owed(data_dir: &Path) -> std::io::Result<()> {
-    write_marker(&data_dir.join(RESTORE_MARKER), &[])
+/// The marker's format since the restore follows the manifest: this byte, then `[follow_until, whole, pending, tried]`.
+/// An older version's marker is empty (the whole archive) or the waiting chunks alone ([`read_marker`]).
+const MARKER_V2: u8 = 2;
+
+/// What an owed restore still owes, as its marker keeps it (chunk references only, never their bytes).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Owing {
+    /// No attempt at the whole archive finished yet.
+    whole: bool,
+    /// Until when (Unix seconds) the manifest is followed: a chunk a newer manifest lists is imported.
+    follow_until: u64,
+    /// Chunks that are tried again: imported with entries for a group this device did not hold yet, or whose download
+    /// or import failed for now.
+    pending: Vec<ChunkRef>,
+    /// Chunks that are done with: imported with nothing waiting, a gap, or skipped.
+    tried: Vec<ChunkRef>,
 }
 
-fn write_marker(path: &Path, pending: &[ChunkRef]) -> std::io::Result<()> {
-    let body = if pending.is_empty() {
-        Vec::new()
-    } else {
-        encode_chunks(pending)
-    };
+impl Owing {
+    fn knows(&self, chunk: &ChunkRef) -> bool {
+        self.tried.contains(chunk) || self.pending.contains(chunk)
+    }
+}
+
+/// A recovery-key sign-in owes a restore: the marker is written (the whole archive, followed for [`FOLLOW`] from now)
+/// in `data_dir`.
+pub fn mark_restore_owed(data_dir: &Path) -> std::io::Result<()> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    mark_restore_owed_until(data_dir, now.saturating_add(FOLLOW))
+}
+
+/// [`mark_restore_owed`], following the manifest until `follow_until` (Unix seconds).
+pub(crate) fn mark_restore_owed_until(data_dir: &Path, follow_until: u64) -> std::io::Result<()> {
+    write_marker(
+        &data_dir.join(RESTORE_MARKER),
+        &Owing {
+            whole: true,
+            follow_until,
+            ..Owing::default()
+        },
+    )
+}
+
+fn chunks_value(list: &[ChunkRef]) -> Value {
+    Value::Array(
+        list.iter()
+            .map(|(d, s, b)| {
+                Value::Array(vec![
+                    Value::Bytes(d.to_vec()),
+                    Value::Uint(*s),
+                    Value::Bytes(b.to_vec()),
+                ])
+            })
+            .collect(),
+    )
+}
+
+fn write_marker(path: &Path, owing: &Owing) -> std::io::Result<()> {
+    let mut body = vec![MARKER_V2];
+    body.extend(
+        Value::Array(vec![
+            Value::Uint(owing.follow_until),
+            Value::Uint(u64::from(owing.whole)),
+            chunks_value(&owing.pending),
+            chunks_value(&owing.tried),
+        ])
+        .encode(),
+    );
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, body)?;
     std::fs::rename(&tmp, path)
 }
 
-/// What the marker says: `None` no restore is owed; `Some(empty)` the whole archive; else the chunks still pending.
-fn read_marker(path: &Path) -> Option<Vec<ChunkRef>> {
+fn decode_owing(raw: &[u8]) -> Result<Owing, value::DecodeError> {
+    let v = value::decode(raw)?;
+    let a = at_least(&v, 4)?;
+    Ok(Owing {
+        follow_until: uint(&a[0])?,
+        whole: uint(&a[1])? != 0,
+        pending: decode_chunks(&a[2])?,
+        tried: decode_chunks(&a[3])?,
+    })
+}
+
+/// What the marker says: `None` no restore is owed. A marker an older version wrote (empty, or the waiting chunks alone)
+/// owes the whole archive again, which the import takes without repeats, and follows nothing, as that version did not;
+/// so does one that does not decode.
+fn read_marker(path: &Path) -> Option<Owing> {
     let raw = std::fs::read(path).ok()?;
-    if raw.is_empty() {
-        return Some(Vec::new());
-    }
-    // A marker that does not decode owes the whole restore again (imports are idempotent).
-    Some(
-        value::decode(&raw)
-            .ok()
-            .and_then(|v| decode_chunks(&v).ok())
-            .unwrap_or_default(),
-    )
+    let whole = Owing {
+        whole: true,
+        ..Owing::default()
+    };
+    Some(match raw.split_first() {
+        Some((&MARKER_V2, rest)) => decode_owing(rest).unwrap_or(whole),
+        _ => whole,
+    })
 }
 
 /// Whether `data_dir` owes a restore.
@@ -1092,10 +1162,11 @@ async fn wait_for_retry(nudges: &mut mpsc::UnboundedReceiver<()>, timed: bool) -
 }
 
 /// The restore a recovery-key sign-in owes (see the module documentation). `nudges`: a group appeared or changed on
-/// this device. Returns when the restore is done and no chunk waits for a group, or when the client stopped. A failed
-/// attempt publishes `Idle`, keeps the marker and is made again ([`wait_for_retry`]). A restore that is done removes the
-/// copied edits without a message, unless `leaving` says that the store is to be left alone; answers whether that was done.
-/// `imports` knows while chunks come in, and not while the rest waits.
+/// this device. Returns when the restore is done, no chunk waits for a group and the follow window is over, or when the
+/// client stopped. A failed attempt publishes `Idle`, keeps the marker and is made again ([`wait_for_retry`]). A restore
+/// that is done removes the copied edits without a message, unless `leaving` says that the store is to be left alone;
+/// answers whether that was done. `imports` knows while chunks come in, and not while the rest waits. `clock` says when
+/// the follow window ends.
 #[allow(clippy::too_many_arguments)]
 pub async fn run_restore(
     c: CoreHandle,
@@ -1105,25 +1176,28 @@ pub async fn run_restore(
     mut nudges: mpsc::UnboundedReceiver<()>,
     report: watch::Sender<ArchiveReport>,
     imports: Ongoing,
+    clock: Arc<Cadence>,
     leaving: impl Fn() -> bool,
 ) -> bool {
     let marker = data_dir.join(RESTORE_MARKER);
-    let (mut pending, mut known) = loop {
+    // `seen`: the held manifest version whose list was gone through; `None` after a restart, so it is looked at once.
+    let (mut owing, mut known, mut gaps, mut seen, restarted) = loop {
         let Some(owed) = read_marker(&marker) else {
             return false;
         };
         // Read before any import: a group joined while the chunks download is then a new one below.
         let known = sink.groups().await;
-        if !owed.is_empty() {
-            // A restart: only the chunks still waiting for a group; the state stays as it is.
-            break (owed, known);
+        if !owed.whole {
+            // A restart: the chunks still waiting and the window; the state stays as it is.
+            break (owed, known, Vec::new(), None, true);
         }
         let importing = imports.begin();
-        let outcome = full_restore(&c, port.as_ref(), &marker, sink.as_ref()).await;
+        let outcome =
+            full_restore(&c, port.as_ref(), &marker, owed.follow_until, sink.as_ref()).await;
         drop(importing);
         sink.ended();
         match outcome {
-            Ok(unheld) => break (unheld, known),
+            Ok((owing, gaps, version)) => break (owing, known, gaps, version, false),
             Err(code) => {
                 log::warn!("archive: the restore did not finish ({code}); it is tried again");
                 sink.publish(RestoreState::Idle);
@@ -1133,49 +1207,114 @@ pub async fn run_restore(
             }
         }
     };
-    // A chunk whose download or import failed is tried again after RESTORE_RETRY, with no new group needed.
-    let mut failed = false;
-    while !pending.is_empty() {
+    // A chunk whose download or import failed is tried again after RESTORE_RETRY, with no new group needed; after a
+    // restart the waiting ones are tried once, since a group may have come meanwhile.
+    let mut failed = restarted;
+    loop {
+        let following = clock.now() < owing.follow_until;
+        if owing.pending.is_empty() && !following {
+            break;
+        }
         let now = sink.groups().await;
-        if now.is_subset(&known) && !failed {
-            if !wait_for_retry(&mut nudges, false).await {
+        let grew = !now.is_subset(&known);
+        // The writer opens every newer manifest the instance serves, on its tick after the index said it moved: the
+        // held list is the served one, read here without a request of its own.
+        let held_now = if following {
+            match held(&c).await {
+                Ok(h) => h,
+                Err(code) => {
+                    log::warn!("archive: the held manifest was not read ({code})");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let moved = held_now.as_ref().is_some_and(|(v, _)| Some(*v) != seen);
+        if !grew && !failed && !moved {
+            // While following, the held manifest is looked at again after RESTORE_RETRY.
+            if !wait_for_retry(&mut nudges, following).await {
                 return false;
             }
             continue;
         }
         known = now;
-        failed = false;
-        let mut still = Vec::new();
+        let retry = std::mem::take(&mut failed);
         let mut touched = false;
+        let gaps_before = gaps.len();
         let importing = imports.begin();
-        for chunk in &pending {
-            match import_one(&c, port.as_ref(), chunk).await {
-                // Gone or refused since: nothing more can come of it.
-                Ok(Fate::Gap | Fate::Skipped) => {}
-                Ok(Fate::Imported(out)) => {
-                    touched |= out.imported > 0;
-                    if out.unheld > 0 {
-                        still.push(*chunk);
+        if grew || retry {
+            let mut still = Vec::new();
+            for chunk in std::mem::take(&mut owing.pending) {
+                match import_one(&c, port.as_ref(), &chunk).await {
+                    // Gone or refused since: nothing more can come of it.
+                    Ok(Fate::Gap | Fate::Skipped) => owing.tried.push(chunk),
+                    Ok(Fate::Imported(out)) => {
+                        touched |= out.imported > 0;
+                        if out.unheld > 0 {
+                            still.push(chunk);
+                        } else {
+                            owing.tried.push(chunk);
+                        }
+                    }
+                    Err(code) => {
+                        log::warn!("archive: a waiting chunk was not imported ({code})");
+                        still.push(chunk);
+                        failed = true;
                     }
                 }
-                Err(code) => {
-                    log::warn!("archive: a waiting chunk was not imported ({code})");
-                    still.push(*chunk);
-                    failed = true;
+            }
+            owing.pending = still;
+        }
+        if let Some((version, list)) = held_now.filter(|_| moved) {
+            seen = Some(version);
+            let mut fresh: Vec<ChunkRef> = list.into_iter().filter(|ch| !owing.knows(ch)).collect();
+            // Newest first, as the whole restore.
+            fresh.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+            let count = fresh.len();
+            for chunk in fresh {
+                match import_one(&c, port.as_ref(), &chunk).await {
+                    Ok(Fate::Gap) => {
+                        gaps.push((DeviceId(chunk.0), chunk.1));
+                        owing.tried.push(chunk);
+                    }
+                    Ok(Fate::Skipped) => owing.tried.push(chunk),
+                    Ok(Fate::Imported(out)) => {
+                        touched |= out.imported > 0;
+                        if out.unheld > 0 {
+                            owing.pending.push(chunk);
+                        } else {
+                            owing.tried.push(chunk);
+                        }
+                    }
+                    // Kept with the waiting ones, never as tried: it is tried again.
+                    Err(code) => {
+                        log::warn!("archive: a later chunk was not imported ({code})");
+                        owing.pending.push(chunk);
+                        failed = true;
+                    }
                 }
+            }
+            if count > 0 {
+                log::info!("archive: manifest v{version} listed {count} chunks more");
             }
         }
         drop(importing);
         if touched {
             sink.restored().await;
         }
-        pending = still;
-        if let Err(e) = settle_marker(&marker, &pending) {
+        if gaps.len() > gaps_before {
+            sink.publish(RestoreState::Done { gaps: gaps.clone() });
+        }
+        if let Err(e) = settle_marker(&marker, &owing, following) {
             log::warn!("archive: the restore marker was not written ({})", e.kind());
         }
         if failed && !wait_for_retry(&mut nudges, true).await {
             return false;
         }
+    }
+    if let Err(e) = settle_marker(&marker, &owing, false) {
+        log::warn!("archive: the restore marker was not removed ({})", e.kind());
     }
     settle_edits(|| (!leaving()).then(|| c.clone()), &report).await
 }
@@ -1224,31 +1363,45 @@ pub(super) async fn settle_edits(
 }
 
 /// One attempt at the whole archive: the manifest fetched and opened (a copy this device cannot take fails the
-/// attempt), every chunk imported newest first, `Done` published. Answers the chunks waiting for a group.
+/// attempt), every chunk imported newest first, the marker written, `Done` published. Answers what is still owed, the
+/// gaps, and the held manifest's version whose list was gone through.
 async fn full_restore(
     c: &CoreHandle,
     port: &dyn ArchivePort,
     marker: &Path,
+    follow_until: u64,
     sink: &dyn RestoreSink,
-) -> Result<Vec<ChunkRef>, String> {
-    let Some(mut list) = full_list(c, port).await? else {
-        let _ = std::fs::remove_file(marker);
+) -> Result<(Owing, Vec<(DeviceId, u64)>, Option<u64>), String> {
+    let mut owing = Owing {
+        whole: false,
+        follow_until,
+        ..Owing::default()
+    };
+    let Some((version, mut list)) = full_list(c, port).await? else {
+        if let Err(e) = settle_marker(marker, &owing, true) {
+            log::warn!("archive: the restore marker was not written ({})", e.kind());
+        }
         sink.publish(RestoreState::Done { gaps: Vec::new() });
-        return Ok(Vec::new());
+        return Ok((owing, Vec::new(), None));
     };
     // Newest first: the highest chunk_seq of each device leads.
     list.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     let total = u32::try_from(list.len()).unwrap_or(u32::MAX);
     sink.publish(RestoreState::Running { done: 0, total });
-    let (mut gaps, mut unheld, mut touched) = (Vec::new(), Vec::new(), false);
+    let (mut gaps, mut touched) = (Vec::new(), false);
     for (i, chunk) in list.iter().enumerate() {
         match import_one(c, port, chunk).await {
-            Ok(Fate::Gap) => gaps.push((DeviceId(chunk.0), chunk.1)),
-            Ok(Fate::Skipped) => {}
+            Ok(Fate::Gap) => {
+                gaps.push((DeviceId(chunk.0), chunk.1));
+                owing.tried.push(*chunk);
+            }
+            Ok(Fate::Skipped) => owing.tried.push(*chunk),
             Ok(Fate::Imported(out)) => {
                 touched |= out.imported > 0;
                 if out.unheld > 0 {
-                    unheld.push(*chunk);
+                    owing.pending.push(*chunk);
+                } else {
+                    owing.tried.push(*chunk);
                 }
             }
             Err(code) => {
@@ -1265,46 +1418,46 @@ async fn full_restore(
     if touched {
         sink.restored().await;
     }
-    if let Err(e) = settle_marker(marker, &unheld) {
+    if let Err(e) = settle_marker(marker, &owing, true) {
         log::warn!("archive: the restore marker was not written ({})", e.kind());
     }
     log::info!(
         "archive: restored {total} chunks ({} gaps, {} waiting for a group)",
         gaps.len(),
-        unheld.len()
+        owing.pending.len()
     );
-    sink.publish(RestoreState::Done { gaps });
-    Ok(unheld)
+    sink.publish(RestoreState::Done { gaps: gaps.clone() });
+    Ok((owing, gaps, Some(version)))
 }
 
-/// The marker after a round: removed when nothing waits, else the waiting chunks.
-fn settle_marker(marker: &Path, pending: &[ChunkRef]) -> std::io::Result<()> {
-    if pending.is_empty() {
+/// The marker after a round: removed when nothing waits and the window is over (`following` false), else written.
+fn settle_marker(marker: &Path, owing: &Owing, following: bool) -> std::io::Result<()> {
+    if owing.pending.is_empty() && !following {
         match std::fs::remove_file(marker) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
         }
     } else {
-        write_marker(marker, pending)
+        write_marker(marker, owing)
     }
 }
 
-/// The served manifest opened, and the chunk list this device then holds: `None` when the instance stores none. A
-/// copy this device cannot take (its writer was revoked, or it is below the floor) is the error: the restore fails
-/// closed rather than claim a list it could not check.
+/// The served manifest opened, and the held version and chunk list this device then holds: `None` when the instance
+/// stores none. A copy this device cannot take (its writer was revoked, or it is below the floor) is the error: the
+/// restore fails closed rather than claim a list it could not check.
 async fn full_list(
     c: &CoreHandle,
     port: &dyn ArchivePort,
-) -> Result<Option<Vec<ChunkRef>>, String> {
+) -> Result<Option<(u64, Vec<ChunkRef>)>, String> {
     let (served, refused) = open_served(c, port).await?;
     if let Some(code) = refused {
         return Err(code);
     }
-    if served.is_none() {
+    let Some(version) = served else {
         return Ok(None);
-    }
+    };
     // Opened (or the very copy held already): the held list is what the instance serves.
-    Ok(Some(held(c).await?.map(|h| h.1).unwrap_or_default()))
+    Ok(Some(held(c).await?.unwrap_or((version, Vec::new()))))
 }
 
 #[cfg(test)]
@@ -1332,21 +1485,56 @@ mod tests {
         );
     }
 
-    /// The marker of an owed restore: written empty (the whole archive), then with the chunks still waiting for a
-    /// group, and gone once none waits.
+    /// The marker of an owed restore: the whole archive and the window at first, then the chunks still waiting and
+    /// those tried, and gone once none waits and the window is over. An older version's marker owes the whole archive.
     #[test]
     fn the_restore_marker_owes_the_whole_archive_then_the_waiting_chunks() {
-        let dir = std::env::temp_dir().join(format!("dilla-archive-marker-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let marker = dir.join(RESTORE_MARKER);
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join(RESTORE_MARKER);
         assert_eq!(read_marker(&marker), None);
-        mark_restore_owed(&dir).unwrap();
-        assert_eq!(read_marker(&marker), Some(Vec::new()));
-        settle_marker(&marker, &[([3; 16], 4, [5; 32])]).unwrap();
-        assert_eq!(read_marker(&marker), Some(vec![([3; 16], 4, [5; 32])]));
-        settle_marker(&marker, &[]).unwrap();
+        mark_restore_owed_until(dir.path(), 77).unwrap();
+        let whole = Owing {
+            whole: true,
+            follow_until: 77,
+            ..Owing::default()
+        };
+        assert_eq!(read_marker(&marker), Some(whole));
+        let owing = Owing {
+            whole: false,
+            follow_until: 77,
+            pending: vec![([3; 16], 4, [5; 32])],
+            tried: vec![([3; 16], 5, [6; 32]), ([7; 16], 1, [8; 32])],
+        };
+        settle_marker(&marker, &owing, false).unwrap();
+        assert_eq!(read_marker(&marker), Some(owing.clone()));
+        let done = Owing {
+            pending: Vec::new(),
+            ..owing
+        };
+        settle_marker(&marker, &done, true).unwrap();
+        assert_eq!(read_marker(&marker), Some(done.clone()));
+        settle_marker(&marker, &done, false).unwrap();
         assert_eq!(read_marker(&marker), None);
-        let _ = std::fs::remove_dir_all(&dir);
+        let old_whole = Owing {
+            whole: true,
+            ..Owing::default()
+        };
+        for old in [
+            Vec::new(),
+            encode_chunks(&[([3; 16], 4, [5; 32])]),
+            vec![2, 0xff],
+        ] {
+            std::fs::write(&marker, old).unwrap();
+            assert_eq!(read_marker(&marker), Some(old_whole.clone()));
+        }
+        // The sign-in's marker follows for 72 hours.
+        mark_restore_owed(dir.path()).unwrap();
+        let until = read_marker(&marker).unwrap().follow_until;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        assert!((now + FOLLOW - 5..=now + FOLLOW + 5).contains(&until));
     }
 
     // ---- the writer against an in-memory instance and a real core ----------------------------------------------
@@ -1891,7 +2079,13 @@ mod tests {
         sink: Arc<Sink>,
         dir: tempfile::TempDir,
         report: watch::Sender<ArchiveReport>,
+        clock: Arc<Cadence>,
+        /// Chunks the instance stores that no manifest lists yet ([`Owed::list_later`] lists them).
+        later: Vec<ChunkRef>,
     }
+
+    /// The restore's clock in these tests: 2026-12-30 12:00 UTC.
+    const NOW: u64 = 1_798_632_000;
 
     fn add_other(conn: &Conn) {
         conn.lock()
@@ -1903,17 +2097,29 @@ mod tests {
             .unwrap();
     }
 
+    /// The follow window is over: the restore ends as soon as nothing waits for a group.
     fn owed() -> Owed {
+        owed_with(&[], 0)
+    }
+
+    /// [`owed`], and messages `later` in chunks of their own that the instance stores and no manifest lists yet; the
+    /// restore follows the manifest until `follow_until`.
+    fn owed_with(later: &[([u8; 16], u8)], follow_until: u64) -> Owed {
         use dilla_core::envelope::{Envelope, EnvelopeType};
         use dilla_core::ids::MsgId;
         let (core, conn, device) = ready();
         add_other(&conn);
         let fake = Fake::new(device);
-        let rows = [
+        let mut rows = vec![
             (GROUP, 1u8, EnvelopeType::Message, None),
             (GROUP, 2, EnvelopeType::Edit, Some(1u8)),
             (OTHER, 3, EnvelopeType::Message, None),
         ];
+        rows.extend(
+            later
+                .iter()
+                .map(|&(group, id)| (group, id, EnvelopeType::Message, None)),
+        );
         let mut list = Vec::new();
         for (group, id, kind, reply_to) in rows {
             let reply_to = reply_to.map(|id| MsgId::from_bytes([id; 16]));
@@ -1953,6 +2159,7 @@ mod tests {
             list.push((device, seq, sha256(&stored)));
             fake.s().chunks.insert((device, seq), stored);
         }
+        let later = list.split_off(3);
         {
             let mut c = core.lock().unwrap();
             let object = c.archive_manifest_seal(&encode_chunks(&list), 1).unwrap();
@@ -1967,7 +2174,9 @@ mod tests {
             )
             .unwrap();
         let dir = tempfile::tempdir().unwrap();
-        mark_restore_owed(dir.path()).unwrap();
+        mark_restore_owed_until(dir.path(), follow_until).unwrap();
+        let clock = Arc::new(Cadence::default());
+        clock.set_now(NOW);
         Owed {
             core,
             conn,
@@ -1980,6 +2189,8 @@ mod tests {
             }),
             dir,
             report: watch::channel(ArchiveReport::default()).0,
+            clock,
+            later,
         }
     }
 
@@ -1996,6 +2207,46 @@ mod tests {
             self.fake.s().manifest = Some(Versioned { object, version: 2 });
         }
 
+        /// A newer manifest lists the later chunks too, as the writer leaves it held after the next tick.
+        fn list_later(&self) {
+            let mut c = self.core.lock().unwrap();
+            let raw = value::decode(&c.archive_manifest_held().unwrap().unwrap()).unwrap();
+            let version = uint(&at_least(&raw, 2).unwrap()[0]).unwrap() + 1;
+            let mut list = decode_chunks(&at_least(&raw, 2).unwrap()[1]).unwrap();
+            list.extend(self.later.iter().copied());
+            let object = c
+                .archive_manifest_seal(&encode_chunks(&list), version)
+                .unwrap();
+            c.archive_manifest_staged_uploaded(version, &sha256(&object))
+                .unwrap();
+            self.fake.s().manifest = Some(Versioned { object, version });
+        }
+
+        /// The readable message `seq`s of `group` in the store.
+        fn messages(&self, group: [u8; 16]) -> Vec<i64> {
+            let conn = self.conn.lock().unwrap();
+            let mut q = conn
+                .prepare(
+                    "SELECT seq FROM app_messages WHERE group_id = ?1 AND type = 0 AND status = 0 \
+                     AND body = 'comet' ORDER BY seq",
+                )
+                .unwrap();
+            let rows = q.query_map([group.as_slice()], |r| r.get(0)).unwrap();
+            rows.collect::<Result<_, _>>().unwrap()
+        }
+
+        /// Waits until `seq` of `group` is stored and no import runs.
+        async fn imported(&self, group: [u8; 16], seq: i64) {
+            let wait = async {
+                while !self.messages(group).contains(&seq) || self.sink.imports.any() {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(20), wait)
+                .await
+                .expect("imported");
+        }
+
         fn run(&self) -> (mpsc::UnboundedSender<()>, tokio::task::JoinHandle<bool>) {
             let (nudge, nudges) = mpsc::unbounded_channel();
             let run = run_restore(
@@ -2006,6 +2257,7 @@ mod tests {
                 nudges,
                 self.report.clone(),
                 self.sink.imports.clone(),
+                self.clock.clone(),
                 || false,
             );
             (nudge, tokio::spawn(run))
@@ -2093,5 +2345,144 @@ mod tests {
         assert!(restore_owed(r.dir.path()));
         assert_eq!(r.edits(), [2]);
         assert_eq!(r.edit_passes(), 0);
+    }
+
+    // ---- following the manifest after the restore (plan-new-device-history T4) ------------------------------------
+
+    /// A chunk another device lists after this one's restore was done is imported, as long as the device follows.
+    #[tokio::test]
+    async fn a_chunk_listed_after_the_restore_is_imported_while_following() {
+        let r = owed_with(&[(GROUP, 4)], NOW + FOLLOW);
+        r.without(3);
+        let (nudge, run) = r.run();
+        r.attempt_ended().await;
+        r.imported(GROUP, 1).await;
+        assert_eq!(r.messages(GROUP), [1]);
+        assert_eq!(r.state(), RestoreState::Done { gaps: Vec::new() });
+        // Still owed: the device follows the manifest.
+        assert!(restore_owed(r.dir.path()));
+        assert!(!run.is_finished());
+        r.list_later();
+        nudge.send(()).unwrap();
+        r.imported(GROUP, 4).await;
+        assert_eq!(r.messages(GROUP), [1, 4]);
+        // The edits wait while it follows: a later chunk may hold their message.
+        assert_eq!(r.edit_passes(), 0);
+        // The window ends: the marker goes and the edits are settled.
+        r.clock.set_now(NOW + FOLLOW);
+        nudge.send(()).unwrap();
+        assert!(Owed::finished(run).await, "settled");
+        assert!(!restore_owed(r.dir.path()));
+        assert_eq!(r.edit_passes(), 1);
+    }
+
+    /// 72 hours after the sign-in nothing more is followed.
+    #[tokio::test]
+    async fn after_the_window_a_later_chunk_is_not_followed() {
+        let r = owed_with(&[(GROUP, 4)], NOW + FOLLOW);
+        r.without(3);
+        let (nudge, run) = r.run();
+        r.attempt_ended().await;
+        r.imported(GROUP, 1).await;
+        // Stopped, and started again once the window is over and another device listed a chunk.
+        drop(nudge);
+        assert!(!Owed::finished(run).await);
+        r.clock.set_now(NOW + FOLLOW + 1);
+        r.list_later();
+        let (_nudge, run) = r.run();
+        assert!(Owed::finished(run).await, "settled");
+        assert_eq!(r.messages(GROUP), [1]);
+        assert!(!restore_owed(r.dir.path()));
+    }
+
+    /// A later chunk for a group this device does not hold yet waits (it is not marked tried), also across a restart,
+    /// and is imported once the group comes.
+    #[tokio::test]
+    async fn a_later_chunk_for_a_group_not_held_yet_is_retried() {
+        let r = owed_with(&[(OTHER, 4)], NOW + FOLLOW);
+        r.without(3);
+        let (nudge, run) = r.run();
+        r.attempt_ended().await;
+        r.list_later();
+        nudge.send(()).unwrap();
+        // The round that tried it ends; then the device restarts.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        while r.sink.imports.any() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        drop(nudge);
+        assert!(!Owed::finished(run).await);
+        assert_eq!(r.messages(OTHER), [0; 0]);
+        let (nudge, run) = r.run();
+        add_other(&r.conn);
+        r.sink.groups.lock().unwrap().insert(OTHER);
+        nudge.send(()).unwrap();
+        r.imported(OTHER, 4).await;
+        assert_eq!(r.messages(OTHER), [4]);
+        run.abort();
+    }
+
+    /// A chunk listed later that names a message this device holds as removed: the removal wins (R54).
+    #[tokio::test]
+    async fn a_later_chunk_does_not_bring_back_a_removed_message() {
+        let r = owed_with(&[(GROUP, 4), (GROUP, 5)], NOW + FOLLOW);
+        r.without(3);
+        r.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO app_removal_tombstones (group_id, seq, revision) VALUES (?1, 4, 1)",
+                [GROUP.as_slice()],
+            )
+            .unwrap();
+        let (nudge, run) = r.run();
+        r.attempt_ended().await;
+        r.list_later();
+        nudge.send(()).unwrap();
+        r.imported(GROUP, 5).await;
+        assert_eq!(r.messages(GROUP), [1, 5]);
+        run.abort();
+    }
+
+    /// A marker an older version wrote, which names chunks that waited, owes the whole archive again: the import skips
+    /// what is there, so nothing comes twice, and what was missing comes.
+    #[tokio::test]
+    async fn an_old_marker_owes_the_whole_archive_and_nothing_comes_twice() {
+        let r = owed();
+        r.without(3);
+        let (_nudge, run) = r.run();
+        assert!(Owed::finished(run).await);
+        assert_eq!(r.messages(GROUP), [1]);
+        let count = || -> i64 {
+            r.conn
+                .lock()
+                .unwrap()
+                .query_row("SELECT count(*) FROM app_messages", [], |q| q.get(0))
+                .unwrap()
+        };
+        let before = count();
+        // The old format: the chunk list alone, naming chunk 2 only.
+        let raw = value::decode(
+            &r.core
+                .lock()
+                .unwrap()
+                .archive_manifest_held()
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        let list = decode_chunks(&at_least(&raw, 2).unwrap()[1]).unwrap();
+        let two: Vec<_> = list.iter().filter(|c| c.1 == 2).copied().collect();
+        std::fs::write(r.dir.path().join(RESTORE_MARKER), encode_chunks(&two)).unwrap();
+        r.conn
+            .lock()
+            .unwrap()
+            .execute("DELETE FROM app_messages WHERE seq = 1", [])
+            .unwrap();
+        let (_nudge, run) = r.run();
+        assert!(Owed::finished(run).await);
+        // Chunk 1, which the old marker did not name, came back; nothing is there twice.
+        assert_eq!(r.messages(GROUP), [1]);
+        assert_eq!(count(), before);
     }
 }
