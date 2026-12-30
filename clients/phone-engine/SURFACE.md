@@ -171,3 +171,10 @@ ReactionView { emoji: String, count: Int, mine: Boolean }
 | `E_ADDRESS` | an address the engine does not take |
 | `E_TLS_NO_ROOTS` | Android: a connection before `setRoots` |
 | `E_KEYSTORE` | the phone's keystore failed |
+
+## Notes after the freeze
+
+- 30 December, from the generated code: **the errors' names differ by language.** Kotlin: `EngineException.Refused(code, seconds)`, and
+  a keystore throws `KeyStoreException.Unavailable()`. Swift: `EngineError.Refused(code:seconds:)` and `KeyStoreError.Unavailable`, as the Rust names are.
+  Nothing else changed. Generate with `phone-engine-bindgen generate --library <the built library> --language kotlin|swift --out-dir <dir>`
+  from `clients/phone-engine`: its `uniffi.toml` gives the package `chat.dilla.engine` and the module `PhoneEngine`.

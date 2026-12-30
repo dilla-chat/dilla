@@ -1,0 +1,548 @@
+//! The engine's state, shaped for the phones' screens (SURFACE.md, "Records"). Pure: a copy of `AppState` in, records out,
+//! no network and no store. Both phones read the same records, so the rules here are written and tested once.
+
+use dilla_client::state::{
+    AppState, Channel, ChannelGroupState, ChannelId, DividerKey, Member, TimelineItem,
+    TimelineItemState, UserId,
+};
+
+/// A day in milliseconds.
+const DAY_MS: i64 = 86_400_000;
+/// Two messages of one author further apart than this begin two groups.
+const GROUP_GAP_S: u64 = 7 * 60;
+
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// 32 hex digits, either case, into 16 bytes.
+pub fn id16(text: &str) -> Option<[u8; 16]> {
+    if text.len() != 32 || !text.is_ascii() {
+        return None;
+    }
+    let mut out = [0u8; 16];
+    for (i, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, uniffi::Record)]
+pub struct Badge {
+    pub unread: u32,
+    pub mentions: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum Phase {
+    Loading,
+    Ready,
+    /// The store holds no account: a sign-in on this phone did not finish.
+    NoAccount,
+    Revoked,
+    Failed,
+    /// This app is too old for the instance.
+    TooOld,
+    /// The instance is too old for this app.
+    InstanceTooOld,
+    FactorSetup,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum Connection {
+    Offline,
+    Connecting,
+    Online,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct StatusView {
+    pub phase: Phase,
+    pub failure: Option<String>,
+    pub connection: Connection,
+    pub user_id: Option<String>,
+    pub username: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum ChannelKind {
+    Text,
+    Voice,
+    Category,
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ChannelView {
+    pub id: String,
+    pub name: String,
+    pub kind: ChannelKind,
+    pub parent_id: Option<String>,
+    pub position: u32,
+    pub is_private: bool,
+    pub badge: Badge,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ServerView {
+    pub id: String,
+    pub name: String,
+    pub badge: Badge,
+    pub channels: Vec<ChannelView>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct HomeView {
+    pub loaded: bool,
+    pub servers: Vec<ServerView>,
+    pub dm_badge: Badge,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct PersonView {
+    pub id: String,
+    pub name: String,
+    pub handle: String,
+    pub is_bot: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum LineKind {
+    Text,
+    Picture,
+    File,
+    Other,
+    Deleted,
+    CannotRead,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct LastLine {
+    pub author_is_me: bool,
+    pub author: String,
+    pub text: String,
+    pub at_ms: i64,
+    pub kind: LineKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct DmRowView {
+    pub id: String,
+    pub is_group: bool,
+    pub title: String,
+    pub people: Vec<PersonView>,
+    pub last: Option<LastLine>,
+    pub badge: Badge,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct DmsView {
+    pub loaded: bool,
+    pub rows: Vec<DmRowView>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum GroupState {
+    Ready,
+    Joining,
+    NotMember,
+    Unsupported,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum MessageState {
+    Sent,
+    Sending,
+    Failed,
+    CannotRead,
+    Deleted,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum ReplyState {
+    There,
+    Deleted,
+    Missing,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ReplyView {
+    pub id: String,
+    pub state: ReplyState,
+    pub author: Option<PersonView>,
+    pub excerpt: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ReactionView {
+    pub emoji: String,
+    pub count: u32,
+    pub mine: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct MessageView {
+    pub key: String,
+    pub id: Option<String>,
+    pub seq: Option<u64>,
+    pub author: Option<PersonView>,
+    pub own: bool,
+    pub from_this_phone: bool,
+    pub at_ms: i64,
+    pub text: String,
+    pub state: MessageState,
+    pub failure: Option<String>,
+    pub edited: bool,
+    pub starts_group: bool,
+    pub reply: Option<ReplyView>,
+    pub reactions: Vec<ReactionView>,
+    pub mentions_me: bool,
+    pub has_files: bool,
+}
+
+// A day line is small beside a message; the lists are short, and a box would be one more allocation per row.
+#[allow(clippy::large_enum_variant)]
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum RowView {
+    Day { key: String, day_start_ms: i64 },
+    Message { message: MessageView },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ConversationView {
+    pub id: String,
+    pub is_dm: bool,
+    pub title: String,
+    pub server_id: Option<String>,
+    pub server_name: Option<String>,
+    pub people: Vec<PersonView>,
+    pub group: GroupState,
+    pub has_earlier: bool,
+    pub rows: Vec<RowView>,
+    pub new_from_key: Option<String>,
+}
+
+// ---- Status
+
+pub fn status(s: &AppState) -> StatusView {
+    use dilla_client::state::{AccountFailure, AccountPhase, ConnectionStatus};
+    let account = &s.account;
+    let failure = account.failure;
+    let phase = match (&account.phase, failure) {
+        // `Client::start` on a store without an identity: an earlier sign-in on this phone did not finish.
+        (_, Some(AccountFailure::Broken)) => Phase::NoAccount,
+        (AccountPhase::Loading, _) => Phase::Loading,
+        (AccountPhase::Ready, _) => Phase::Ready,
+        (AccountPhase::FactorSetup, _) => Phase::FactorSetup,
+        (AccountPhase::Revoked, _) => Phase::Revoked,
+        (AccountPhase::VersionRefused { instance: true, .. }, _) => Phase::InstanceTooOld,
+        (AccountPhase::VersionRefused { .. }, _) => Phase::TooOld,
+        (AccountPhase::Failed, _) => Phase::Failed,
+    };
+    StatusView {
+        phase,
+        failure: failure.map(|f| f.code().to_owned()),
+        connection: match s.connection.status {
+            ConnectionStatus::Offline => Connection::Offline,
+            ConnectionStatus::Connecting => Connection::Connecting,
+            ConnectionStatus::Online => Connection::Online,
+        },
+        user_id: account.user_id.map(|u| u.hex()),
+        username: account.username.clone(),
+    }
+}
+
+// ---- Home
+
+fn badge(s: &AppState, id: ChannelId) -> Badge {
+    s.unread.get(&id).map_or_else(Badge::default, |b| Badge {
+        unread: b.unread,
+        mentions: b.mentions,
+    })
+}
+
+fn channel_kind(c: &Channel) -> ChannelKind {
+    match c.kind {
+        _ if c.is_text() => ChannelKind::Text,
+        1 => ChannelKind::Voice,
+        2 => ChannelKind::Category,
+        _ => ChannelKind::Other,
+    }
+}
+
+pub fn home(s: &AppState) -> HomeView {
+    let servers = s.communities.iter().map(|community| {
+        let channels: Vec<ChannelView> = s
+            .channels
+            .iter()
+            .filter(|c| c.community_id == community.id)
+            .map(|c| ChannelView {
+                id: c.id.hex(),
+                name: c.name.clone(),
+                kind: channel_kind(c),
+                parent_id: c.parent_id.map(|p| p.hex()),
+                position: c.position,
+                is_private: c.private,
+                badge: badge(s, c.id),
+            })
+            .collect();
+        let total = channels.iter().fold(Badge::default(), |t, c| Badge {
+            unread: t.unread + c.badge.unread,
+            mentions: t.mentions + c.badge.mentions,
+        });
+        ServerView {
+            id: community.id.hex(),
+            name: community.name.clone(),
+            badge: total,
+            channels,
+        }
+    });
+    let dm = dilla_client::features::dms::home_counts(s);
+    HomeView {
+        loaded: s.communities_loaded,
+        servers: servers.collect(),
+        dm_badge: Badge {
+            unread: dm.unread,
+            mentions: dm.mentions,
+        },
+    }
+}
+
+// ---- People
+
+fn member(s: &AppState, user: UserId) -> Option<&Member> {
+    s.members.values().flatten().find(|m| m.user_id == user)
+}
+
+/// A person as the screens name them: the display name, else the username; a person no member list has yet is named by
+/// the first eight digits of their id, as the desktop does.
+pub fn person(s: &AppState, user: UserId) -> PersonView {
+    let found = member(s, user);
+    PersonView {
+        id: user.hex(),
+        name: found.map_or_else(
+            || user.hex()[..8].to_owned(),
+            |m| dilla_client::features::members::member_name(m).to_owned(),
+        ),
+        handle: found.map(|m| m.username.clone()).unwrap_or_default(),
+        is_bot: found.is_some_and(|m| m.kind == 1),
+    }
+}
+
+// ---- DMs
+
+fn line_kind(i: &TimelineItem) -> LineKind {
+    match i.state {
+        TimelineItemState::Deleted => LineKind::Deleted,
+        TimelineItemState::CannotRead => LineKind::CannotRead,
+        _ if !i.body.trim().is_empty() => LineKind::Text,
+        _ if i.attachments.iter().any(|a| a.mime.starts_with("image/")) => LineKind::Picture,
+        _ if !i.attachments.is_empty() => LineKind::File,
+        _ => LineKind::Other,
+    }
+}
+
+pub fn dms(s: &AppState) -> DmsView {
+    let own = s.account.user_id;
+    let Some(list) = &s.dms.list else {
+        return DmsView {
+            loaded: false,
+            rows: Vec::new(),
+        };
+    };
+    let mut rows: Vec<(i64, DmRowView)> = list
+        .iter()
+        .filter_map(|d| {
+            let others: Vec<UserId> = d
+                .members
+                .iter()
+                .copied()
+                .filter(|m| Some(*m) != own)
+                .collect();
+            let is_group = d.peer(own).is_none() && others.len() != 1;
+            // The conversation with one person who is blocked is not listed; a group with them stays.
+            if !is_group && others.iter().any(|o| s.blocked.contains(o)) {
+                return None;
+            }
+            let last = s.timelines.get(&d.id).and_then(|t| t.items.last());
+            let at = last.map_or(0, |i| ms(i.ts));
+            let row = DmRowView {
+                id: d.id.hex(),
+                is_group,
+                title: d.name.clone(),
+                people: others.iter().map(|o| person(s, *o)).collect(),
+                last: last.map(|i| LastLine {
+                    author_is_me: i.mine(own),
+                    author: i.sender_user.map(|u| person(s, u).name).unwrap_or_default(),
+                    text: i.body.clone(),
+                    at_ms: at,
+                    kind: line_kind(i),
+                }),
+                badge: badge(s, d.id),
+            };
+            Some((at, row))
+        })
+        .collect();
+    // Newest first; those without a message keep the engine's order, after the others.
+    rows.sort_by_key(|r| std::cmp::Reverse(r.0));
+    DmsView {
+        loaded: true,
+        rows: rows.into_iter().map(|(_, r)| r).collect(),
+    }
+}
+
+// ---- A conversation
+
+fn ms(ts_s: u64) -> i64 {
+    i64::try_from(ts_s)
+        .unwrap_or(i64::MAX / 1000)
+        .saturating_mul(1000)
+}
+
+/// The day of `at_ms` in the phone's offset, as a number of days since 1970.
+fn day_of(at_ms: i64, offset_min: i32) -> i64 {
+    (at_ms + i64::from(offset_min) * 60_000).div_euclid(DAY_MS)
+}
+
+fn message_state(i: &TimelineItem) -> MessageState {
+    match i.state {
+        TimelineItemState::Ok => MessageState::Sent,
+        TimelineItemState::Pending => MessageState::Sending,
+        TimelineItemState::Failed => MessageState::Failed,
+        TimelineItemState::CannotRead => MessageState::CannotRead,
+        TimelineItemState::Deleted => MessageState::Deleted,
+    }
+}
+
+fn group_state(g: &ChannelGroupState) -> GroupState {
+    match g {
+        ChannelGroupState::Active => GroupState::Ready,
+        ChannelGroupState::None | ChannelGroupState::Joining | ChannelGroupState::Resync => {
+            GroupState::Joining
+        }
+        ChannelGroupState::NotMember => GroupState::NotMember,
+        ChannelGroupState::Unsupported => GroupState::Unsupported,
+        #[allow(unreachable_patterns)]
+        _ => GroupState::Failed,
+    }
+}
+
+pub fn conversation(s: &AppState, id: ChannelId, offset_min: i32) -> Option<ConversationView> {
+    let timeline = s.timelines.get(&id)?;
+    let own = s.account.user_id;
+    let channel = s.channel(id);
+    let dm = s.dms.all().iter().find(|d| d.id == id);
+    let community = channel.and_then(|c| s.communities.iter().find(|x| x.id == c.community_id));
+    let marker = s
+        .dividers
+        .get(&DividerKey {
+            channel: id,
+            thread: None,
+        })
+        .copied();
+    // The line of new messages stands before the first message of somebody else after the read marker.
+    let new_from = marker.and_then(|m| {
+        let first = timeline
+            .items
+            .iter()
+            .find(|i| i.seq.is_some_and(|q| q > m) && !i.mine(own));
+        first.map(|i| i.key.clone())
+    });
+    let waiting = s
+        .messages
+        .sending
+        .iter()
+        .filter(|w| w.channel == id)
+        .map(|w| &w.item);
+    let mut rows = Vec::new();
+    let mut last: Option<(&TimelineItem, i64)> = None;
+    for item in timeline.items.iter().chain(waiting) {
+        let at = ms(item.ts);
+        let day = day_of(at, offset_min);
+        let new_day = last.is_none_or(|(_, d)| d != day);
+        if new_day {
+            let start = day * DAY_MS - i64::from(offset_min) * 60_000;
+            rows.push(RowView::Day {
+                key: format!("day-{day}"),
+                day_start_ms: start,
+            });
+        }
+        let after_line = new_from.as_deref() == Some(item.key.as_str());
+        let starts_group = new_day
+            || after_line
+            || item.reply.is_some()
+            || last.is_none_or(|(before, _)| {
+                before.sender_user != item.sender_user
+                    || item.ts.saturating_sub(before.ts) > GROUP_GAP_S
+            });
+        rows.push(RowView::Message {
+            message: message(s, item, own, starts_group),
+        });
+        last = Some((item, day));
+    }
+    let people = dm.map_or_else(Vec::new, |d| {
+        d.members
+            .iter()
+            .filter(|m| Some(**m) != own)
+            .map(|m| person(s, *m))
+            .collect()
+    });
+    Some(ConversationView {
+        id: id.hex(),
+        is_dm: dm.is_some(),
+        title: dm
+            .map(|d| d.name.clone())
+            .or_else(|| channel.map(|c| c.name.clone()))
+            .unwrap_or_default(),
+        server_id: community.map(|c| c.id.hex()),
+        server_name: community.map(|c| c.name.clone()),
+        people,
+        group: group_state(&timeline.group),
+        has_earlier: timeline.has_earlier,
+        rows,
+        new_from_key: new_from,
+    })
+}
+
+fn message(s: &AppState, i: &TimelineItem, own: Option<UserId>, starts_group: bool) -> MessageView {
+    let state = message_state(i);
+    MessageView {
+        key: i.key.clone(),
+        id: i.msg_id.map(|m| m.hex()),
+        seq: i.seq,
+        author: i.sender_user.map(|u| person(s, u)),
+        own: i.mine(own),
+        from_this_phone: i.own && matches!(state, MessageState::Sending | MessageState::Failed),
+        at_ms: ms(i.ts),
+        text: i.body.clone(),
+        state,
+        failure: (state == MessageState::Failed && !i.reason.is_empty()).then(|| i.reason.clone()),
+        edited: i.edited,
+        starts_group,
+        reply: i.reply.as_ref().map(|r| ReplyView {
+            id: r.msg_id.hex(),
+            state: match r.state {
+                0 => ReplyState::There,
+                2 => ReplyState::Deleted,
+                _ => ReplyState::Missing,
+            },
+            author: r.sender_user.map(|u| person(s, u)),
+            excerpt: r.excerpt.clone(),
+        }),
+        reactions: i
+            .reactions
+            .iter()
+            .map(|r| ReactionView {
+                emoji: r.emoji.clone(),
+                count: r.count,
+                mine: r.mine,
+            })
+            .collect(),
+        mentions_me: i.mention,
+        has_files: !i.attachments.is_empty(),
+    }
+}
+
+#[cfg(test)]
+mod tests;
