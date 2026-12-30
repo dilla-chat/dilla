@@ -382,7 +382,7 @@ import UIKit
     #expect(field.becomeFirstResponder())
     field.insertText("on my way")
     await page.settle()
-    #expect(model.sent.last == .edit("on my way"))
+    #expect(model.sent.last == .edit(Written("on my way", cursor: 9)))
   }
 
   /// One may write on while slow mode lasts: the field stays the same one, with its text and the keyboard. Only sending waits.
@@ -405,7 +405,7 @@ import UIKit
     field.insertText("!")
     await page.settle()
     #expect(model.sent.last.map { if case .edit = $0 { true } else { false } } == true)
-    open.editing = true // a change of an old message does not wait
+    open.editing = .open // a change of an old message does not wait
     model.state = .open(open)
     await page.settle()
     #expect(!page.spoken.contains { $0.hasPrefix("Slow mode") })

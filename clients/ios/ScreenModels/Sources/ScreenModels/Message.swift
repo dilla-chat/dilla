@@ -341,19 +341,61 @@ public enum FieldPlace: Equatable, Sendable, Discreet {
   case thread
 }
 
-/// What a typed @, # or : may mean.
+/// What a typed @, # or : may mean. `typed`: what stands in the field once it is picked, from the sign to the space behind it.
 public enum Suggestion: Equatable, Sendable, Discreet {
   case someone(Person)
   case everyone
-  case channel(String)
-  case emoji(Emoji)
+  /// `about`: where it stands among the others, if there are two of the name.
+  case channel(id: RemoteId, name: String, about: String? = nil)
+  /// Two of a server can have the same name; then the view-model says what to type for each.
+  case ofEmoji(Emoji, typed: String? = nil)
+
+  public var typed: String {
+    switch self {
+    case .someone(let person): "@\(person.handle) "
+    case .everyone: "@everyone "
+    case .channel(_, let name, _): "#\(name) "
+    case .ofEmoji(let emoji, let typed):
+      typed ?? {
+        if case .sign(let sign, _) = emoji { "\(sign) " } else { ":\(emoji.name): " }
+      }()
+    }
+  }
+}
+
+/// A message of one's own is changed in the field.
+public enum Editing: Equatable, Sendable, Discreet {
+  case open
+  /// The change is on its way, and its text stays where it is until it has arrived.
+  case saving
+  /// It did not arrive. The text is still there, to send it again.
+  case failed(code: String)
+}
+
+/// A draft that was read late, or a message that could not be sent. `number`: higher than of all before it in this conversation.
+public struct Returned: Equatable, Sendable, Discreet {
+  public let number: Int
+  public let text: String
+  public init(_ number: Int, _ text: String) { (self.number, self.text) = (number, text) }
+}
+
+/// All that stands in the field. `cursor`: how many characters stand before it, each counted once however many units the phone needs for it
+/// (code points); nil while a piece of the text is marked. `writing`: of which text, see `OpenField`. `returned`: the highest number among the
+/// words given back that are in it.
+public struct Written: Equatable, Sendable, Discreet {
+  public let text: String
+  public let cursor: Int?
+  public let writing: Int
+  public let returned: Int
+  public init(_ text: String, cursor: Int?, writing: Int = 0, returned: Int = 0) { (self.text, self.cursor, self.writing, self.returned) = (text, cursor, writing, returned) }
 }
 
 public struct OpenField: Equatable, Sendable, Discreet {
+  /// What the field begins with. From then on the field knows its own words, and the view-model never writes over them: it follows `Written`.
   public var text: String
   public var place: FieldPlace
   public var reply: ReplyLine?
-  public var editing: Bool
+  public var editing: Editing?
   public var files: [FileCard]
   public var suggestions: [Suggestion]
   /// How many letters are left, once it is worth saying. Under zero: that many too many.
@@ -362,10 +404,17 @@ public struct OpenField: Equatable, Sendable, Discreet {
   public var slowFor: String?
   /// The page of a link is on its way.
   public var fetchesPreview: Bool
+  /// Which text it is. With another number another text begins, such as a message that is changed, or the draft after that.
+  public var writing: Int
+  /// Words that the view-model gives back. The field puts them before its own, once, and says so.
+  public var returned: [Returned]
+  /// More were picked than a message takes, and those did not come along. `mostFiles`: how many it takes, from the engine.
+  public var filesAreFull: Bool
+  public var mostFiles: Int?
 
   public init(
-    text: String = "", place: FieldPlace, reply: ReplyLine? = nil, editing: Bool = false, files: [FileCard] = [], suggestions: [Suggestion] = [], left: Int? = nil, slowFor: String? = nil,
-    fetchesPreview: Bool = false
+    text: String = "", place: FieldPlace, reply: ReplyLine? = nil, editing: Editing? = nil, files: [FileCard] = [], suggestions: [Suggestion] = [], left: Int? = nil, slowFor: String? = nil,
+    fetchesPreview: Bool = false, writing: Int = 0, returned: [Returned] = [], filesAreFull: Bool = false, mostFiles: Int? = nil
   ) {
     self.text = text
     self.place = place
@@ -376,16 +425,22 @@ public struct OpenField: Equatable, Sendable, Discreet {
     self.left = left
     self.slowFor = slowFor
     self.fetchesPreview = fetchesPreview
+    self.writing = writing
+    self.returned = returned
+    self.filesAreFull = filesAreFull
+    self.mostFiles = mostFiles
   }
 
   /// What is said of slow mode: a change of an old message does not wait.
-  public var waitsFor: String? { editing ? nil : slowFor }
+  public var waitsFor: String? { editing == nil ? slowFor : nil }
+  /// Slow mode holds back what would be sent now.
+  public var waits: Bool { waitsFor != nil }
 
   /// Whether there is something to send, and nothing in its way. Two quick taps on "Send" give two of them, the second before the
   /// field could show that the first was taken: a view-model sends nothing while this is false.
   public var canSend: Bool {
     let isReady = files.allSatisfy { if case .upload(_, _, _, let step) = $0, case .ready = step { true } else if case .upload = $0 { false } else { true } }
-    return isReady && (left ?? 0) >= 0 && waitsFor == nil && !(files.isEmpty && text.allSatisfy(\.isWhitespace))
+    return isReady && (left ?? 0) >= 0 && !waits && editing != .saving && !(files.isEmpty && text.allSatisfy(\.isWhitespace))
   }
 }
 
@@ -408,13 +463,16 @@ public enum FieldState: Equatable, Sendable {
 }
 
 public enum FieldAction: Equatable, Sendable, Discreet {
-  case edit(String)
-  /// Without `OpenField.canSend` nothing is sent.
-  case send
+  /// Something was typed, or only the cursor went elsewhere.
+  case edit(Written)
+  /// To be sent, or to be the changed message. The field of a new message is empty from that moment, and what is typed next is the next
+  /// message. What cannot be sent after all is given back.
+  case send(Written)
   case attach
-  /// Away with the reply or the edit above the field.
-  case cancel
-  case choose(Suggestion)
+  /// Away with the reply or the edit above the field. `writing`: which text the field had.
+  case cancel(writing: Int)
+  /// The field has put it in already, `at` so many characters (code points) from the beginning.
+  case pick(Suggestion, at: Int, Written)
   case removeFile(id: String)
   case retryFile(id: String)
   case removePreview

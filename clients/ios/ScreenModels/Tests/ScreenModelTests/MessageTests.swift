@@ -81,14 +81,14 @@ private let whole = ["שָׁלוֹם מי בא?", "مرحبا.pdf", "👩‍👩
   }
 
   @Test func onlyWhatIsReadyCanBeSent() {
-    func field(_ text: String = "agreed", files: [FileCard] = [], left: Int? = nil, slowFor: String? = nil, editing: Bool = false) -> Bool {
+    func field(_ text: String = "agreed", files: [FileCard] = [], left: Int? = nil, slowFor: String? = nil, editing: Editing? = nil) -> Bool {
       OpenField(text: text, place: .thread, editing: editing, files: files, left: left, slowFor: slowFor).canSend
     }
     func file(_ step: UploadStep) -> FileCard { .upload(id: "f", name: "f", picture: nil, step) }
     #expect(field())
     #expect(field(left: 0))
     #expect(field("", files: [file(.ready(size: "1 MB"))]))
-    #expect(field(slowFor: "0:42", editing: true), "a change does not wait")
+    #expect(field(slowFor: "0:42", editing: .open), "a change does not wait")
     #expect(!field(""))
     #expect(!field(" \n"))
     #expect(!field(left: -1))
@@ -106,13 +106,13 @@ private let whole = ["שָׁלוֹם מי בא?", "مرحبا.pdf", "👩‍👩
     let preview = LinkPreview(link: address, title: secret, text: secret)
     let emoji = Emoji.own(picture, name: secret), last = LastMessage(author: secret, excerpt)
     let message = MessageRow(id: "id", author: somebody, time: "20:11", body: .text(spans), replyTo: .to(author: secret, excerpt), files: files, preview: preview, reactions: [Reaction(emoji, count: 1)], marks: [.shared(by: secret)])
-    let field = OpenField(text: secret, place: .channel(secret), reply: .to(author: secret, excerpt), files: files, suggestions: [.someone(somebody), .channel(secret), .emoji(emoji)])
+    let field = OpenField(text: secret, place: .channel(secret), reply: .to(author: secret, excerpt), files: files, suggestions: [.someone(somebody), .channel(id: "id", name: secret, about: secret), .ofEmoji(emoji, typed: secret)])
     let server = ServerRow(id: "id", name: secret, initials: "S"), person = VoicePerson(person: somebody)
     let rows: [HomeRow] = [.channel(ChannelRow(id: "id", name: secret, last: last)), .voice(VoiceRow(id: "id", name: secret, people: [person])), .category(CategoryRow(id: "id", name: secret, shown: 1, total: 1))]
     let share = StageTileState(id: "id", by: secret, picture: picture, quality: "720p", watchers: 1)
     let dms: [DmPreview] = [.fromThem(excerpt), .fromYou(excerpt), .fromMember(name: secret, excerpt)]
     let everything: [Any] = [
-      spans, excerpt, message, field, FieldState.open(field), FieldClosed.mayNotWrite(channel: secret), FieldClosed.safety(.personChanged(name: secret)), FieldAction.edit(secret), FieldAction.choose(.channel(secret)),
+      spans, excerpt, message, field, FieldState.open(field), FieldClosed.mayNotWrite(channel: secret), FieldClosed.safety(.personChanged(name: secret)), FieldAction.edit(Written(secret, cursor: 1)), FieldAction.pick(.channel(id: "id", name: secret, about: secret), at: 0, Written(secret, cursor: 1)), Returned(1, secret), Editing.failed(code: secret),
       MessageAction.openLink(address), MessageAction.react(emoji), EmojiState(query: secret, tab: .all, server: secret, groups: [EmojiGroup(emoji: [emoji])]), EmojiAction.search(secret), EmojiAction.choose(emoji),
       rows, dms, DmRow(id: "id", people: [somebody], title: secret, preview: .noMessages, time: ""), MemberRow(person: somebody), server, ServersState(groups: [InstanceGroup(instance: Host.of("chat.midgard.example")!, handle: secret, servers: [server])]),
       ServerHead(id: "id", name: secret, online: 1, inVoice: 1, writesAs: secret), HomeState(server: nil, rows: .loading, removedFrom: secret), HomeSheet.channel(id: "id", name: secret, server: secret, isUnread: true, muted: false),
@@ -120,7 +120,7 @@ private let whole = ["שָׁלוֹם מי בא?", "مرحبا.pdf", "👩‍👩
       HomeSheet.leave(id: "id", server: secret, .failed(code: secret)), HeaderState(title: secret, line: secret), CallBar(place: .room(name: secret, server: secret), state: .muted), CallBar(place: .dm(title: secret), state: .muted),
       share, Output.Way.bluetooth(name: secret), Toast(id: "id", says: .blocked(name: secret)), Toast(id: "id", says: .noLongerInRoom(secret)), News(id: "id", person: somebody, title: secret, place: .channel(name: secret, server: secret), time: ""),
       ConversationState(id: RemoteId(Host.of("chat.midgard.example")!, "id"), place: .group(title: secret, people: 2), content: .rows(ConversationRows([.message(message), .day(id: "id", day: "Today")])), field: .open(field), typing: .one(name: secret)), ConversationPlace.channel(name: secret, server: secret, members: 1),
-      ConversationPlace.dm(somebody, about: secret), Hearing.Said.one(author: secret, excerpt), ConversationAction.field(.edit(secret)),
+      ConversationPlace.dm(somebody, about: secret), Hearing.Said.one(author: secret, excerpt), ConversationAction.field(.send(Written(secret, cursor: nil))),
       SignInState(instance: secret, name: secret, password: Secret(secret)), SignInAction.editPassword(Secret(secret)), CodeState(instance: secret, handle: secret), StartState(invite: Secret(secret), address: secret), StartAction.editInvite(Secret(secret)),
       AddDeviceState(instance: secret, handle: secret, key: Secret(secret)), AddDeviceAction.edit(Secret(secret)), CodeAction.edit(Secret(secret)),
     ]

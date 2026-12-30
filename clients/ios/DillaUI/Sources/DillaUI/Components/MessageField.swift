@@ -46,16 +46,30 @@ private struct FieldNotice: View {
 
 private struct OpenFieldView: View {
   @Environment(\.look) private var look
-  @FocusState private var isInUse: Bool
+  @Environment(\.announce) private var announce
+  /// The field's own words: from the first letter on the state does not write over them.
+  @StateObject private var own: FieldText
   let field: OpenField
   let onAction: (FieldAction) -> Void
+
+  init(field: OpenField, onAction: @escaping (FieldAction) -> Void) {
+    (self.field, self.onAction) = (field, onAction)
+    _own = StateObject(wrappedValue: FieldText(field))
+  }
+
+  /// Whether Send is on goes by the words in the field, and by the rest of the state.
+  private var canSend: Bool {
+    var now = field
+    now.text = own.text
+    return now.canSend
+  }
 
   var body: some View {
     let height = look.isLarge ? Sizes.largestField : Sizes.messageField
     VStack(spacing: Sizes.composerGap) {
       // It says another time every second, so it is not said by itself. One may write on meanwhile.
       if let time = field.waitsFor { FieldNotice(text: Words.slowWait(time: time)) }
-      if !field.suggestions.isEmpty { SuggestionList(suggestions: field.suggestions) { onAction(.choose($0)) } }
+      if !field.suggestions.isEmpty { SuggestionList(suggestions: field.suggestions) { own.pick($0) } }
       if !field.files.isEmpty { FileTray(files: field.files) { onAction(.retryFile(id: $0)) } remove: { onAction(.removeFile(id: $0)) } }
       if field.fetchesPreview { FetchingPreview { onAction(.removePreview) } }
       if let strip { strip }
@@ -73,23 +87,26 @@ private struct OpenFieldView: View {
         }
         HStack(alignment: .top, spacing: Sizes.fieldGap) {
           Text(verbatim: "›").type(Type.field.bold).foregroundStyle(look.colors.accentSign).unheard()
-          TextField(text: Binding(get: { field.text }, set: { if $0 != field.text { onAction(.edit($0)) } }), axis: .vertical) { EmptyView() }
-            .lineLimit(1...(look.isLarge ? Sizes.largestMessageFieldMaxLines : Sizes.messageFieldMaxLines)).type(Type.field).foregroundStyle(look.colors.textBody).focused($isInUse)
-            .accessibilityLabel(Text(said: name)).accessibilityIdentifier(BoxedField.identifier)
-            .hint(look.isLarge ? Words.dmCallMessage() : name, isShown: field.text.isEmpty, Type.field)
+          WritingField(own: own, text: own.text, label: name.plain, lines: look.isLarge ? Sizes.largestMessageFieldMaxLines : Sizes.messageFieldMaxLines)
+            .hint(look.isLarge ? Words.dmCallMessage() : name, isShown: own.text.isEmpty, Type.field)
         }
         .padding(.horizontal, Sizes.fieldPadding).padding(.vertical, Sizes.composerPaddingVertical - 1).frame(minHeight: height)
         .contentShape(Rectangle())
         // no role: the space around the text belongs to the field, which has the role.
-        .onTapGesture { isInUse = true }
-        .fieldBox(isInUse ? .inUse : .atRest, isInUse: true) // with more contrast its border is thick in any case
+        .onTapGesture { own.view?.becomeFirstResponder() }
+        .fieldBox(own.isInUse ? .inUse : .atRest, isInUse: true) // with more contrast its border is thick in any case
         .accessibilityElement(children: .contain).accessibilitySortPriority(1)
-        SendButton(size: look.isLarge ? Sizes.largestSend : Sizes.messageField, isOff: !field.canSend) { onAction(.send) }
+        SendButton(size: look.isLarge ? Sizes.largestSend : Sizes.messageField, isOff: !canSend) { own.send() }
       }
       // From the leading side, whatever stands higher: a field of more lines stands higher than its buttons.
       .accessibilityElement(children: .contain)
     }
     .padding(.horizontal, Sizes.composerPadding).padding(.bottom, Sizes.composerPadding)
+    .onChange(of: field, initial: true) { own.shows(field, onAction: onAction) }
+    // Once for each list, and not again as it gets shorter.
+    .onChange(of: field.suggestions) { before, now in
+      if !now.isEmpty, !now.allSatisfy(before.contains) { announce(Words.eNToPickFrom(n: now.count), .usual) }
+    }
   }
 
   private var name: String {
@@ -102,11 +119,18 @@ private struct OpenFieldView: View {
   }
 
   private var strip: FieldStrip? {
-    if field.editing { return FieldStrip(text: Words.e1EditingYourMessage(), cancelTitle: Words.adminCancel()) { onAction(.cancel) } }
+    let cancel = { [writing = field.writing, onAction] in onAction(.cancel(writing: writing)) }
+    switch field.editing {
+    case .open: return FieldStrip(text: Words.e1EditingYourMessage(), cancelTitle: Words.adminCancel(), cancel: cancel)
+    // While it is saved nothing can be typed, sent or cancelled.
+    case .saving: return FieldStrip(text: Words.e1EditingYourMessage(), cancelTitle: Words.adminCancel(), isOff: true, cancel: cancel)
+    case .failed(let code): return FieldStrip(text: Words.eChangeNotSavedCode(code: code), cancelTitle: Words.adminCancel(), cancel: cancel)
+    case nil: break
+    }
     switch field.reply {
-    case .to(let name, _): return FieldStrip(text: Words.shellComposerReplying(name: name.isolated), cancelTitle: Words.shellComposerReplyCancel()) { onAction(.cancel) }
-    case .deleted: return FieldStrip(text: Words.shellMessageReplyDeleted(), cancelTitle: Words.shellComposerReplyCancel()) { onAction(.cancel) }
-    case .missing: return FieldStrip(text: Words.shellMessageReplyMissing(), cancelTitle: Words.shellComposerReplyCancel()) { onAction(.cancel) }
+    case .to(let name, _): return FieldStrip(text: Words.shellComposerReplying(name: name.isolated), cancelTitle: Words.shellComposerReplyCancel(), cancel: cancel)
+    case .deleted: return FieldStrip(text: Words.shellMessageReplyDeleted(), cancelTitle: Words.shellComposerReplyCancel(), cancel: cancel)
+    case .missing: return FieldStrip(text: Words.shellMessageReplyMissing(), cancelTitle: Words.shellComposerReplyCancel(), cancel: cancel)
     case nil: return nil
     }
   }
@@ -145,17 +169,21 @@ private struct SendButton: View {
 }
 
 /// Above the field: what is being answered or changed, and the way out of it.
+/// One element whose words change: what changes is told.
 private struct FieldStrip: View {
   @Environment(\.look) private var look
+  @Environment(\.announce) private var announce
   let text: String
   let cancelTitle: String
+  var isOff = false
   let cancel: () -> Void
 
   var body: some View {
     HStack(spacing: Sizes.fieldGap) {
       Text(marked).type(Type.interface).foregroundStyle(look.colors.textQuiet).frame(maxWidth: .infinity, alignment: .leading).accessibilityLabel(Text(said: text))
-      StripCross(title: cancelTitle, action: cancel).padding(.vertical, (Sizes.replyStrip - Sizes.touchTarget) / 2)
+      StripCross(title: cancelTitle, action: cancel).disabled(isOff).padding(.vertical, (Sizes.replyStrip - Sizes.touchTarget) / 2)
     }
+    .onChange(of: text) { announce($1.plain, .usual) }
     .padding(.leading, Sizes.fieldPadding).frame(minHeight: Sizes.replyStrip)
     .background(Colors.surface)
     .overlay(alignment: .leading) { look.colors.accentSign.frame(width: Sizes.previewEdge) }
@@ -237,8 +265,13 @@ private struct SuggestionList: View {
         name(person.name.isolated)
         Text(verbatim: "@\(person.handle)".isolated).type(Type.interface).foregroundStyle(look.colors.textQuiet)
       }
-    case .everyone, .channel: name(spoken(suggestion))
-    case .emoji(let emoji):
+    case .everyone: name(spoken(suggestion))
+    case .channel(_, let channel, let about):
+      VStack(alignment: .leading, spacing: 0) {
+        name("#\(channel)".isolated)
+        if let about { Text(verbatim: about.isolated).type(Type.interface).foregroundStyle(look.colors.textQuiet) }
+      }
+    case .ofEmoji(let emoji, _):
       SignView(emoji: emoji, size: Sizes.avatarVoiceRow)
       name(spoken(suggestion))
     }
@@ -250,8 +283,8 @@ private struct SuggestionList: View {
     switch suggestion {
     case .someone(let person): "\(person.name) · @\(person.handle)"
     case .everyone: Words.shellComposerMentionEveryone()
-    case .channel(let name): "#\(name)".isolated
-    case .emoji(let emoji): ":\(emoji.name):".isolated
+    case .channel(_, let name, let about): (["#\(name)".isolated] + [about?.isolated].compactMap(\.self)).joined(separator: " · ")
+    case .ofEmoji(let emoji, _): ":\(emoji.name):".isolated
     }
   }
 }

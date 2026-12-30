@@ -181,9 +181,9 @@ extension Fixtures {
       .open(OpenField(place: general)), .open(OpenField(text: Cast.Drafts.halfTyped, place: general)),
       .open(OpenField(text: Cast.Drafts.short, place: general, reply: .to(author: Cast.mira.name, quote(Cast.Messages.sendTheMap)))),
       .open(OpenField(place: general, slowFor: "0:42")), .closed(.safety(.personChanged(name: Cast.mira.name))),
-      .open(OpenField(text: Cast.Messages.shields, place: general, editing: true)),
+      .open(OpenField(text: Cast.Messages.shields, place: general, editing: .open)),
       .open(OpenField(text: Cast.Drafts.nearTheLimit, place: .dm(Cast.mira.name), left: 120)), .open(OpenField(text: Cast.Drafts.overTheLimit, place: .dm(Cast.mira.name), left: -86)),
-      .open(OpenField(text: Cast.Drafts.mention, place: general, suggestions: [.someone(mira), .everyone, .channel(Cast.Channels.general), .emoji(own[0])])),
+      .open(OpenField(text: Cast.Drafts.mention, place: general, suggestions: [.someone(mira), .everyone, .channel(id: idOf("general"), name: Cast.Channels.general), .ofEmoji(own[0])])),
       .open(OpenField(text: Cast.Links.map, place: .thread, fetchesPreview: true)),
       .open(OpenField(text: Cast.Messages.hereTheyAre, place: .room(Cast.Rooms.lounge), files: [
         .upload(id: "map", name: Cast.Files.map, picture: picture("map"), .uploading(Progress(done: 1, total: 2))), .upload(id: "sunset", name: Cast.Files.sunset, picture: picture("sunset"), .failed(code: Cast.Technical.otherError)),
@@ -245,12 +245,17 @@ extension OpenField {
   func after(_ action: FieldAction) -> OpenField {
     var next = self
     switch action {
-    case .edit(let text): next.text = text
-    case .send:
-      guard canSend else { return self }
-      (next.text, next.reply, next.editing, next.files) = ("", nil, false, [])
-    case .cancel: (next.reply, next.editing) = (nil, false)
-    case .choose: next.suggestions = []
+    case .edit(let written): next.text = written.text
+    case .send(let written):
+      next.text = written.text
+      guard next.canSend else { return self }
+      // A change is saved: another text begins, the draft. A new message is gone from the field already.
+      if editing != nil { next.writing += 1 }
+      (next.text, next.reply, next.editing, next.files) = ("", nil, nil, [])
+    case .cancel:
+      if editing != nil { (next.writing, next.text) = (writing + 1, "") }
+      (next.reply, next.editing) = (nil, nil)
+    case .pick(_, _, let written): (next.text, next.suggestions) = (written.text, [])
     case .removeFile(let id): next.files.removeAll { $0.id == id }
     case .removePreview: next.fetchesPreview = false
     case .attach, .retryFile: break

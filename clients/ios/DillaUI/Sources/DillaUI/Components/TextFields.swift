@@ -400,5 +400,5 @@ final class InsetField: UITextField {
 
 extension Color {
   /// The same colour for a view of UIKit's. Written with `init`, because the source check takes the type's name before a bracket for a colour made up here.
-  fileprivate var forTheSystem: UIColor { .init(self) }
+  var forTheSystem: UIColor { .init(self) }
 }
