@@ -5402,43 +5402,63 @@ test('Store credentials: id-token only in the listed jobs, the secret only in on
   assertReported(checkStoreCredentialsReach(root), 'must request the OIDC audience api://AzureADTokenExchange');
 });
 
-// android-release.yml: the Android pre-release. The real file passes; each weakening of the key's reach, the certificate
-// check or the build's inputs is reported.
+// android-release.yml: the Android pre-release. The real file passes; each weakening of the key's reach, the split of
+// building from signing, the certificate checks or the build's inputs is reported.
 const ANDROID = 'android-release.yml';
 const androidProblems = (change, other = {}) => checkAndroidReleaseWorkflow(workflowsRoot({ [ANDROID]: change, ...other }));
 
-test('the Android pre-release signs in its environment, checks the pinned certificate and publishes without the key', () => {
+test('the Android pre-release builds without the key, signs on a runner of its own, and publishes what verifies', () => {
   assert.deepEqual(checkAndroidReleaseWorkflow(REPO_ROOT), []);
   assert.equal(ANDROID_CERT_SHA256, 'E8:5F:D2:36:A2:3D:93:7F:77:48:16:46:7A:A3:D2:49:FE:18:CD:8B:3E:B0:C7:E5:B7:B8:D6:F7:92:D6:47:34'.replaceAll(':', '').toLowerCase());
   const { jobs } = yaml.load(readFileSync(join(REPO_ROOT, '.github', 'workflows', ANDROID), 'utf8'));
+  assert.deepEqual(Object.keys(jobs), ['build', 'sign', 'rehearse', 'publish']);
   assert.equal(jobs.sign.environment, 'android-release');
-  assert.equal(jobs.sign.env.ANDROID_CERT_SHA256, ANDROID_CERT_SHA256);
-  assert.equal(jobs.publish.environment, undefined);
+  for (const name of ['build', 'rehearse', 'publish']) assert.equal(jobs[name].environment, undefined, name);
+  for (const name of ['sign', 'publish']) assert.equal(jobs[name].env.ANDROID_CERT_SHA256, ANDROID_CERT_SHA256, name);
   const key = '          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}\n';
-  for (const [what, from, to, needle] of [
-    ['no environment', '    environment: android-release\n', '', 'job "sign" must run in environment: android-release'],
-    ['another environment', '    environment: android-release\n', '    environment: desktop-release\n', 'job "sign" must run in environment: android-release'],
-    ['another certificate', `ANDROID_CERT_SHA256: ${ANDROID_CERT_SHA256}`, `ANDROID_CERT_SHA256: ${'0'.repeat(64)}`, 'must pin ANDROID_CERT_SHA256'],
-    ['no comparison with it', 'if [ "$got" != "$ANDROID_CERT_SHA256" ]; then', 'if false; then', 'job "sign" is missing: if [ "$got" != "$ANDROID_CERT_SHA256" ]; then'],
-    ['no verification', '"$bt/apksigner" verify --verbose --print-certs --min-sdk-version 24 "$apk"', 'true', 'job "sign" is missing: "$bt/apksigner" verify'],
-    ['v2 not checked', "grep -qx 'Verified using v2 scheme (APK Signature Scheme v2): true'", 'true', 'Verified using v2 scheme'],
-    ['a second signer allowed', "grep -qx 'Number of signers: 1'", 'true', 'Number of signers: 1'],
-    ['the keystore left behind', `trap 'rm -f "$ks"' EXIT`, 'true', 'job "sign" is missing: trap'],
-    ['lenient verification', ' --dependency-verification strict ', ' --dependency-verification lenient ', 'job "sign" is missing: run: ./gradlew'],
-    ['one ABI', 'build-android.sh arm64 x86_64', 'build-android.sh arm64', 'job "sign" is missing: - run: bash clients/phone-engine/build-android.sh arm64 x86_64'],
-    ['no debuggable check', "if grep -q 'android:debuggable' <<<\"$manifest\"; then", 'if false; then', 'android:debuggable'],
-    ['a tag off main', 'git merge-base --is-ancestor "$GITHUB_SHA" origin/main', 'true', 'git merge-base'],
-    ['a signing job that writes', '    environment: android-release\n    permissions:\n      contents: read\n', '    environment: android-release\n    permissions:\n      contents: write\n', 'job "sign" must have permissions: contents: read'],
-    ['a dry run that publishes', "    if: github.event_name == 'push'\n", '', 'job "publish" must run on a tag\'s push only'],
-    ['a publish job in the environment', "    if: github.event_name == 'push'\n", "    if: github.event_name == 'push'\n    environment: android-release\n", 'job "publish" must enter no environment'],
-    ['a release that is the latest', ' --latest=false', '', 'gh release create'],
-    ['a cache', '      - run: rustup target add', '      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        with:\n          path: ~/.gradle/caches\n          key: x\n      - run: rustup target add', 'a build cache in the release workflow'],
-    ['a third-party action', '      - run: rustup target add', '      - uses: gradle/actions/setup-gradle@0000000000000000000000000000000000000000 # v5\n      - run: rustup target add', 'is not a GitHub-owned action'],
-    ['a pull request trigger', '  workflow_dispatch:\n', '  pull_request:\n  workflow_dispatch:\n', "must run on a push of tags 'android-v*'"],
-    ['the key in another step', '      - name: SHA256SUMS\n        env:\n', `      - name: SHA256SUMS\n        env:\n${key}`, 'step "SHA256SUMS" names the Android release key'],
-    ['the key in the publish job', '          GH_TOKEN: ${{ github.token }}\n', `          GH_TOKEN: \${{ github.token }}\n${key}`, 'job "publish" names a secret'],
-    ['the key at job level', '      PHONE_ENGINE_OUT:', `      ANDROID_KEY_ALIAS: \${{ secrets.ANDROID_KEY_ALIAS }}\n      PHONE_ENGINE_OUT:`, 'job "sign" names the Android release key outside a step'],
-  ]) assertReported(androidProblems((text) => mustChange(text, from, to)), needle, what);
+  const signJob = (text) => text.slice(text.indexOf('\n  sign:\n'), text.indexOf('\n  rehearse:\n'));
+  const inSign = (from, to) => (text) => { const job = signJob(text); return text.replace(job, mustChange(job, from, to)); };
+  const fetchUnsigned = '      - name: Fetch the unsigned APK\n';
+  for (const [what, change, needle] of [
+    ['no environment', inSign('    environment: android-release\n', ''), 'job "sign" must run in environment: android-release'],
+    ['another environment', inSign('    environment: android-release\n', '    environment: desktop-release\n'), 'job "sign" must run in environment: android-release'],
+    ['the key on a dispatch', inSign("    if: github.event_name == 'push'\n", ''), "job \"sign\" must have if: github.event_name == 'push'"],
+    ['the build in the environment', (t) => mustChange(t, '  build:\n    runs-on: ubuntu-24.04\n', '  build:\n    runs-on: ubuntu-24.04\n    environment: android-release\n'), 'job "build" must enter no environment'],
+    ['a checkout in sign', inSign(fetchUnsigned, `      - uses: ${use('actions/checkout')}\n${fetchUnsigned}`), 'job "sign" uses actions/checkout'],
+    ['Gradle in sign', inSign(fetchUnsigned, `      - run: ./gradlew :app:assembleRelease\n${fetchUnsigned}`), 'runs a build tool or a script'],
+    ['cargo in sign', inSign(fetchUnsigned, `      - run: cargo build -p phone-engine\n${fetchUnsigned}`), 'runs a build tool or a script'],
+    ['the engine script in sign', inSign(fetchUnsigned, `      - run: bash clients/phone-engine/build-android.sh x86_64\n${fetchUnsigned}`), 'runs a build tool or a script'],
+    ['a repository script in sign', inSign(fetchUnsigned, `      - run: node scripts/x.mjs\n${fetchUnsigned}`), 'runs a build tool or a script'],
+    ['the hash unchecked', inSign('        run: echo "$UNSIGNED  $RUNNER_TEMP/unsigned/app-release-unsigned.apk" | sha256sum -c\n', '        run: "true"\n'), 'job "sign" is missing: run: echo "$UNSIGNED'],
+    ['the tools from elsewhere', inSign('      BUILD_TOOLS: /usr/local/lib/android/sdk/build-tools/35.0.0\n', '      BUILD_TOOLS: ./tools\n'), 'job "sign" must call the SDK\'s tools at BUILD_TOOLS'],
+    ['another certificate', inSign(`ANDROID_CERT_SHA256: ${ANDROID_CERT_SHA256}`, `ANDROID_CERT_SHA256: ${'0'.repeat(64)}`), 'job "sign" must pin ANDROID_CERT_SHA256'],
+    ['no comparison with it', inSign('if [ "$got" != "$ANDROID_CERT_SHA256" ]; then', 'if false; then'), 'job "sign" is missing: if [ "$got" != "$ANDROID_CERT_SHA256" ]; then'],
+    ['no verification', inSign('"$BUILD_TOOLS/apksigner" verify --verbose --print-certs --min-sdk-version 24 "$apk" > "$RUNNER_TEMP/verify.txt"', 'true'), 'job "sign" is missing: "$BUILD_TOOLS/apksigner" verify'],
+    ['v2 not checked', inSign("grep -qx 'Verified using v2 scheme (APK Signature Scheme v2): true'", 'true'), 'Verified using v2 scheme'],
+    ['a second signer allowed', inSign("grep -qx 'Number of signers: 1'", 'true'), 'job "sign" is missing: grep -qx \'Number of signers: 1\''],
+    ['the keystore left behind', inSign(`trap 'rm -f "$ks"' EXIT`, 'true'), 'job "sign" is missing: trap'],
+    ['v3 off', inSign('--v3-signing-enabled true --v4', '--v3-signing-enabled false --v4'), 'job "sign" is missing: --v1-signing-enabled false'],
+    ['a sign job that writes', inSign('    permissions:\n      contents: read\n', '    permissions:\n      contents: write\n'), 'job "sign" must have permissions: contents: read'],
+    ['lenient verification', (t) => mustChange(t, ' --dependency-verification strict ', ' --dependency-verification lenient '), 'job "build" is missing: run: ./gradlew'],
+    ['one ABI', (t) => mustChange(t, 'build-android.sh arm64 x86_64', 'build-android.sh arm64'), 'job "build" is missing: - run: bash clients/phone-engine/build-android.sh arm64 x86_64'],
+    ['no debuggable check', (t) => mustChange(t, "if grep -q 'android:debuggable' <<<\"$manifest\"; then", 'if false; then'), 'android:debuggable'],
+    ['a tag off main', (t) => mustChange(t, 'git merge-base --is-ancestor "$GITHUB_SHA" origin/main', 'true'), 'git merge-base'],
+    ['a dry run with the real key', (t) => mustChange(t, "    if: github.event_name == 'workflow_dispatch'\n", "    if: github.event_name == 'workflow_dispatch'\n    environment: android-release\n"), 'job "rehearse" must enter no environment'],
+    ['a dry run that keeps what it signed', (t) => mustChange(t, '          echo "the dry run signs and verifies; nothing signed is kept"\n', `          echo "the dry run signs and verifies; nothing signed is kept"\n      - uses: ${use('actions/upload-artifact')}\n        with:\n          name: rehearsed\n          path: \${{ runner.temp }}/signed.apk\n          if-no-files-found: error\n`), 'job "rehearse" uploads'],
+    ['a dry run that compares with nothing', (t) => mustChange(t, 'if [ "$got" != "$want" ]; then', 'if false; then'), 'job "rehearse" is missing: if [ "$got" != "$want" ]; then'],
+    ['a dry run that publishes', (t) => mustChange(t, "    needs: [build, sign]\n    if: github.event_name == 'push'\n", '    needs: [build, sign]\n'), "job \"publish\" must have if: github.event_name == 'push'"],
+    ['a publish job in the environment', (t) => mustChange(t, '    needs: [build, sign]\n', '    needs: [build, sign]\n    environment: android-release\n'), 'job "publish" must enter no environment'],
+    ['a publish that skips its check', (t) => mustChange(t, '      - name: The APK is signed by the release certificate, once more\n', '      - name: unchecked\n        if: false\n'), 'job "publish" step "unchecked" has an if:'],
+    ['a publish that trusts the sums', (t) => mustChange(t, '          if [ "$got" != "$ANDROID_CERT_SHA256" ]; then echo "::error::the APK is not signed by the release certificate"; exit 1; fi\n      # One command', '      # One command'), 'job "publish" is missing: if [ "$got" != "$ANDROID_CERT_SHA256" ]; then'],
+    ['a release that is the latest', (t) => mustChange(t, ' --latest=false', ''), 'job "publish" is missing: gh release create'],
+    ['a cache', (t) => mustChange(t, '      - run: rustup target add', `      - uses: ${use('actions/cache')}\n        with:\n          path: ~/.gradle/caches\n          key: x\n      - run: rustup target add`), 'a build cache in the release workflow'],
+    ['a third-party action', (t) => mustChange(t, '      - run: rustup target add', '      - uses: gradle/actions/setup-gradle@0000000000000000000000000000000000000000 # v5\n      - run: rustup target add'), 'is not a GitHub-owned action'],
+    ['a pull request trigger', (t) => mustChange(t, '  workflow_dispatch:\n', '  pull_request:\n  workflow_dispatch:\n'), "must run on a push of tags 'android-v*'"],
+    ['the key in another step', inSign('      - name: SHA256SUMS\n        env:\n', `      - name: SHA256SUMS\n        env:\n${key}`), 'step "SHA256SUMS" names the Android release key'],
+    ['the key in the build', (t) => mustChange(t, '          CODE: ${{ steps.version.outputs.code }}\n', `          CODE: \${{ steps.version.outputs.code }}\n${key}`), 'job "build" names a secret'],
+    ['the key in the publish job', (t) => mustChange(t, '          GH_TOKEN: ${{ github.token }}\n', `          GH_TOKEN: \${{ github.token }}\n${key}`), 'job "publish" names a secret'],
+    ['the key at job level', inSign('      BUILD_TOOLS:', '      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}\n      BUILD_TOOLS:'), 'job "sign" names the Android release key outside a step'],
+  ]) assertReported(androidProblems(change), needle, what);
   // Another workflow never names the key.
   const elsewhere = { 'mobile.yml': (text) => mustChange(text, '        working-directory: clients/android\n', `        working-directory: clients/android\n        env:\n          ANDROID_KEYSTORE_PASSWORD: \${{ secrets.ANDROID_KEYSTORE_PASSWORD }}\n`) };
   assertReported(checkAndroidReleaseWorkflow(workflowsRoot(elsewhere)), 'mobile.yml: job "android" step', 'the key in the CI workflow');

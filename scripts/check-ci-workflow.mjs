@@ -4134,10 +4134,16 @@ export function checkSccache(root) {
 
 /**
  * android-release.yml: the Android app's pre-release, from a tag android-v<X.Y.Z>-alpha.<N> on main (a dispatch on main is
- * the dry run). Pinned: the triggers, a read-only workflow token, the two jobs; sign in the environment android-release,
- * read-only, with the release certificate's fingerprint and the load-bearing commands (the engine for both ABIs, Gradle
- * with strict verification, the debuggable check, v2 and v3 signing, the verification against the fingerprint,
- * SHA256SUMS); publish on a push only, outside every environment, the only job with contents: write, naming no secret.
+ * the dry run). Pinned: the triggers, a read-only workflow token, the four jobs and their conditions and needs.
+ * - build: outside every environment and read-only, with the load-bearing commands (the version and main checks, the
+ *   engine for both ABIs, Gradle with strict verification, the debuggable check, the unsigned APK's SHA-256).
+ * - sign: a tag push only, in the environment android-release, read-only, with the release certificate's fingerprint.
+ *   It runs no build tool and no checkout: its actions are the two artifact actions, and no step runs Gradle, cargo,
+ *   rustup, a repository script, node, npm or go. It checks the unsigned APK's hash, signs with v2 and v3 by the SDK's
+ *   tools at their absolute path, and verifies against the fingerprint.
+ * - rehearse: a dispatch only, outside every environment, signing with a key it makes and throws away, uploading nothing.
+ * - publish: a tag push only, outside every environment, the only job with contents: write, naming no secret, verifying
+ *   the signature against the fingerprint once more before it publishes.
  * The release key's three secrets are named only in sign's signing step, each as its own env, and in no other workflow.
  * A release build starts clean: no cache (and checkSccache: no sccache).
  */
@@ -4147,29 +4153,64 @@ export const ANDROID_RELEASE_ENVIRONMENT = 'android-release';
 export const ANDROID_CERT_SHA256 = 'e85fd236a23d937f774816467aa3d249fe18cd8b3eb0c7e5b7b8d6f792d64734';
 export const ANDROID_KEY_SECRETS = ['ANDROID_KEYSTORE_B64', 'ANDROID_KEYSTORE_PASSWORD', 'ANDROID_KEY_ALIAS'];
 export const ANDROID_KEY_STEP = 'Sign the APK (the only step with the release key)';
+/** The SDK's build tools on the signing runners, where sdkmanager installs them: nothing a build placed. */
+export const ANDROID_BUILD_TOOLS = '/usr/local/lib/android/sdk/build-tools/35.0.0';
+const ANDROID_VERIFY = [
+  '"$BUILD_TOOLS/apksigner" verify --verbose --print-certs --min-sdk-version 24 "$apk" > "$RUNNER_TEMP/verify.txt"',
+  "grep -qx 'Number of signers: 1' \"$RUNNER_TEMP/verify.txt\"",
+];
+const ANDROID_SIGNING = '--v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true --v4-signing-enabled false';
+const ANDROID_SDK_INSTALL = "/usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager --install 'build-tools;35.0.0'";
 export const ANDROID_RELEASE_STEPS = {
-  sign: [
+  build: [
     'git merge-base --is-ancestor "$GITHUB_SHA" origin/main',
+    'test -f "docs/releases/android/$version.md"',
     "'ndk;28.2.13676358'",
     '- run: rustup target add aarch64-linux-android x86_64-linux-android',
     '- run: bash clients/phone-engine/build-android.sh arm64 x86_64',
     'run: ./gradlew --no-daemon --dependency-verification strict -PdillaVersionName="$VERSION" -PdillaVersionCode="$CODE" :app:assembleRelease',
     "if grep -q 'android:debuggable' <<<\"$manifest\"; then",
+    'echo "sha256=$sum" >> "$GITHUB_OUTPUT"',
+    'name: android-unsigned',
+  ],
+  sign: [
+    ANDROID_SDK_INSTALL,
+    'run: echo "$UNSIGNED  $RUNNER_TEMP/unsigned/app-release-unsigned.apk" | sha256sum -c',
     "trap 'rm -f \"$ks\"' EXIT",
     'chmod 600 "$ks"',
-    '--v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true',
-    '"$bt/apksigner" verify --verbose --print-certs --min-sdk-version 24 "$apk"',
+    ANDROID_SIGNING,
+    ...ANDROID_VERIFY,
     "grep -qx 'Verified using v2 scheme (APK Signature Scheme v2): true'",
     "grep -qx 'Verified using v3 scheme (APK Signature Scheme v3): true'",
-    "grep -qx 'Number of signers: 1'",
     'if [ "$got" != "$ANDROID_CERT_SHA256" ]; then',
     'sha256sum "dilla-android-$VERSION.apk" > SHA256SUMS',
+    'name: android-release',
+  ],
+  rehearse: [
+    ANDROID_SDK_INSTALL,
+    'run: echo "$UNSIGNED  $RUNNER_TEMP/unsigned/app-release-unsigned.apk" | sha256sum -c',
+    'keytool -genkeypair -keystore "$ks"',
+    "trap 'rm -f \"$ks\" \"$apk\"' EXIT",
+    ANDROID_SIGNING,
+    ...ANDROID_VERIFY,
+    'if [ "$got" != "$want" ]; then',
   ],
   publish: [
+    ANDROID_SDK_INSTALL,
     'sha256sum -c SHA256SUMS',
+    ...ANDROID_VERIFY,
+    'if [ "$got" != "$ANDROID_CERT_SHA256" ]; then',
     'gh release create "$TAG" --verify-tag --prerelease --latest=false --title "$TAG"',
     '--notes-file "docs/releases/android/$VERSION.md"',
   ],
+};
+/** What a job that holds or rehearses the key never runs: a build tool, a package manager or a script of the repository. */
+const ANDROID_NO_BUILD = /gradlew|\bcargo\b|\brustup\b|build-android|\bnpm\b|\bnode\b|\bgo\s|\bmake\b|\bbash\s+\S|\bsh\s+\S|\.sh\b|\.\/\S/;
+const ANDROID_JOBS = {
+  build: { if: undefined, needs: undefined, environment: undefined, permissions: { contents: 'read' } },
+  sign: { if: "github.event_name == 'push'", needs: ['build'], environment: ANDROID_RELEASE_ENVIRONMENT, permissions: { contents: 'read' } },
+  rehearse: { if: "github.event_name == 'workflow_dispatch'", needs: ['build'], environment: undefined, permissions: { contents: 'read' } },
+  publish: { if: "github.event_name == 'push'", needs: ['build', 'sign'], environment: undefined, permissions: { contents: 'write' } },
 };
 
 export function checkAndroidReleaseWorkflow(root) {
@@ -4179,8 +4220,7 @@ export function checkAndroidReleaseWorkflow(root) {
   try { text = readFileSync(join(root, '.github', 'workflows', file), 'utf8'); } catch { return [`${file}: missing`]; }
   let doc = null;
   try { doc = yaml.load(text); } catch (error) { return [`${file}: invalid YAML (${error.message.split('\n')[0]})`]; }
-  const lines = text.split('\n');
-  lines.forEach((line, i) => {
+  text.split('\n').forEach((line, i) => {
     checkActionReference(line, file, i + 1, problems);
     for (const { re, what } of FORBIDDEN) {
       if (re.test(line)) problems.push(`${file}:${i + 1}: forbidden "${what}" — a release is fail-closed (R22)`);
@@ -4190,23 +4230,46 @@ export function checkAndroidReleaseWorkflow(root) {
     }
   });
   if (doc?.name !== 'android release') problems.push(`${file}: the workflow must be named "android release"`);
-  const on = doc?.on ?? {};
-  if (!drSame(on?.push, { tags: ['android-v*'] }) || !on || typeof on !== 'object' || Object.keys(on).sort().join() !== 'push,workflow_dispatch') {
+  const on = doc?.on;
+  if (!on || typeof on !== 'object' || !drSame(on.push, { tags: ['android-v*'] }) || Object.keys(on).sort().join() !== 'push,workflow_dispatch') {
     problems.push(`${file}: must run on a push of tags 'android-v*' and on workflow_dispatch alone`);
   }
   if (!drSame(doc?.permissions, { contents: 'read' })) problems.push(`${file}: the workflow-level token must be read-only (permissions: contents: read)`);
   const jobs = doc?.jobs ?? {};
-  if (Object.keys(jobs).join() !== 'sign,publish') problems.push(`${file}: must have the jobs sign and publish, in that order, and no other`);
-  const sign = jobs.sign ?? {};
-  const publish = jobs.publish ?? {};
-  if (sign.environment !== ANDROID_RELEASE_ENVIRONMENT) problems.push(`${file}: job "sign" must run in environment: ${ANDROID_RELEASE_ENVIRONMENT}, which holds the release key`);
-  if (!drSame(sign.permissions, { contents: 'read' })) problems.push(`${file}: job "sign" must have permissions: contents: read; it holds the key, never a token that writes`);
-  if (sign.env?.ANDROID_CERT_SHA256 !== ANDROID_CERT_SHA256) problems.push(`${file}: job "sign" must pin ANDROID_CERT_SHA256: ${ANDROID_CERT_SHA256}, the release certificate`);
-  if (Object.hasOwn(publish, 'environment')) problems.push(`${file}: job "publish" must enter no environment; it holds no secret`);
-  if (!drSame(publish.permissions, { contents: 'write' })) problems.push(`${file}: job "publish" must have permissions: contents: write, and nothing else`);
-  if (!drSame(publish.needs, ['sign'])) problems.push(`${file}: job "publish" must need sign`);
-  if (publish.if !== "github.event_name == 'push'") problems.push(`${file}: job "publish" must run on a tag's push only (the dispatch is a dry run)`);
-  if (/\bsecrets\b/i.test(JSON.stringify(publish))) problems.push(`${file}: job "publish" names a secret`);
+  if (Object.keys(jobs).join() !== Object.keys(ANDROID_JOBS).join()) problems.push(`${file}: must have the jobs ${Object.keys(ANDROID_JOBS).join(', ')}, in that order, and no other`);
+  for (const [name, want] of Object.entries(ANDROID_JOBS)) {
+    const job = jobs[name] ?? {};
+    if (job.if !== want.if) problems.push(`${file}: job "${name}" must have ${want.if === undefined ? 'no if:' : `if: ${want.if}`}`);
+    if (!drSame(job.needs, want.needs)) problems.push(`${file}: job "${name}" must need ${want.needs ? want.needs.join(', ') : 'nothing'}`);
+    if (job.environment !== want.environment) {
+      problems.push(want.environment ? `${file}: job "${name}" must run in environment: ${want.environment}, which holds the release key` : `${file}: job "${name}" must enter no environment`);
+    }
+    if (!drSame(job.permissions, want.permissions)) problems.push(`${file}: job "${name}" must have permissions: contents: ${want.permissions.contents}, and nothing else`);
+  }
+  // A step that may be skipped is a check that may be skipped.
+  for (const [name, job] of Object.entries(jobs)) {
+    for (const step of Array.isArray(job?.steps) ? job.steps : []) {
+      if (step && Object.hasOwn(step, 'if')) problems.push(`${file}: job "${name}" step "${step.name ?? step.run ?? step.uses}" has an if:; every step of a release runs`);
+    }
+  }
+  for (const name of ['sign', 'publish']) {
+    if (jobs[name]?.env?.ANDROID_CERT_SHA256 !== ANDROID_CERT_SHA256) problems.push(`${file}: job "${name}" must pin ANDROID_CERT_SHA256: ${ANDROID_CERT_SHA256}, the release certificate`);
+  }
+  for (const name of ['sign', 'rehearse', 'publish']) {
+    if (jobs[name]?.env?.BUILD_TOOLS !== ANDROID_BUILD_TOOLS) problems.push(`${file}: job "${name}" must call the SDK's tools at BUILD_TOOLS: ${ANDROID_BUILD_TOOLS}`);
+  }
+  for (const name of ['sign', 'rehearse']) {
+    for (const step of Array.isArray(jobs[name]?.steps) ? jobs[name].steps : []) {
+      const uses = typeof step?.uses === 'string' ? step.uses : '';
+      if (uses && !/^actions\/(?:download|upload)-artifact@/.test(uses)) problems.push(`${file}: job "${name}" uses ${uses}; it takes the build's APK and runs no checkout and no build tool`);
+      const run = String(step?.run ?? '').split('\n').filter((l) => !l.includes(ANDROID_SDK_INSTALL)).join('\n');
+      if (ANDROID_NO_BUILD.test(run)) problems.push(`${file}: job "${name}" step "${step?.name ?? run.split('\n')[0]}" runs a build tool or a script; signing runs none`);
+    }
+  }
+  if ((jobs.rehearse?.steps ?? []).some((step) => /upload-artifact/.test(String(step?.uses ?? '')))) problems.push(`${file}: job "rehearse" uploads; a dry run keeps nothing signed`);
+  for (const name of ['build', 'rehearse', 'publish']) {
+    if (/\bsecrets\b/i.test(JSON.stringify(jobs[name] ?? {}))) problems.push(`${file}: job "${name}" names a secret`);
+  }
   const texts = splitJobs(text);
   for (const [name, steps] of Object.entries(ANDROID_RELEASE_STEPS)) {
     const body = unpinned(texts[name] ?? '');

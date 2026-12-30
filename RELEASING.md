@@ -605,35 +605,56 @@ emulator, arm64-v8a and x86_64) and `SHA256SUMS`. The tag is `android-v<X.Y.Z>-a
 `docs/releases/android/<version>.md`. No other release reads these tags: the releases feed skips them, and a pre-release
 is never the latest.
 
-"android release" (`android-release.yml`) builds the phone engine (`clients/phone-engine/build-android.sh`) and the
-release APK (Gradle `:app:assembleRelease`, unsigned, with the verification metadata in force), signs it with APK
-Signature Scheme v2 and v3, and refuses it unless it is signed by exactly one signer whose certificate has the SHA-256
-fingerprint pinned in the workflow (and in `scripts/check-ci-workflow.mjs`):
-`E8:5F:D2:36:A2:3D:93:7F:77:48:16:46:7A:A3:D2:49:FE:18:CD:8B:3E:B0:C7:E5:B7:B8:D6:F7:92:D6:47:34`. An update must be
-signed by the same key, or Android refuses to install it over the app: the key cannot change without every user
-reinstalling.
+"android release" (`android-release.yml`) has four jobs, and building never shares a runner with the key:
 
-The key is three secrets of the environment `android-release` (deployments from main and from tags `android-v*` only):
-`ANDROID_KEYSTORE_B64` (the PKCS12 keystore, base64), `ANDROID_KEYSTORE_PASSWORD` (the store's and the key's) and
-`ANDROID_KEY_ALIAS`. Only the signing step names them: it decodes the keystore into a 0600 file in `$RUNNER_TEMP` for
-apksigner and removes it when the step ends. The job that publishes holds no secret.
+- **build** (no environment, no secret) builds the phone engine (`clients/phone-engine/build-android.sh`) and the release
+  APK (Gradle `:app:assembleRelease`, unsigned, with the verification metadata in force), checks that it is not
+  debuggable, and hands it on with its SHA-256.
+- **sign** (a tag only, in the environment `android-release`) runs no checkout and no build tool. It takes the build's
+  APK, checks its hash, and signs it with the `zipalign` and `apksigner` that sdkmanager installs on its own runner,
+  called by absolute path: APK Signature Scheme v2 and v3. It refuses the APK unless exactly one signer signed it and
+  that signer's certificate has the SHA-256 fingerprint pinned in the workflow (and in `scripts/check-ci-workflow.mjs`):
+  `E8:5F:D2:36:A2:3D:93:7F:77:48:16:46:7A:A3:D2:49:FE:18:CD:8B:3E:B0:C7:E5:B7:B8:D6:F7:92:D6:47:34`.
+- **rehearse** (a dispatch only, no environment) is the dry run's signing: the same steps with a key it makes and throws
+  away. Nothing signed is kept.
+- **publish** (a tag only, no environment, no secret, the only job that writes) checks `SHA256SUMS`, verifies the
+  signature against the pinned fingerprint once more, and creates the pre-release with both files at once.
 
-The release build is not debuggable (the workflow checks the manifest), so the app takes no loopback address, and it is
-not shrunk (R8 would need keep rules for JNA and the UniFFI glue). Its `versionName` is the version and its
-`versionCode` is X*10^7 + Y*10^5 + Z*10^3 + N, so every release installs over the one before.
+An update must be signed by the same key, or Android refuses to install it over the app: the key cannot change without
+every user reinstalling.
+
+The key is three secrets of the environment `android-release`: `ANDROID_KEYSTORE_B64` (the PKCS12 keystore, base64),
+`ANDROID_KEYSTORE_PASSWORD` (the store's and the key's) and `ANDROID_KEY_ALIAS`. Only sign's signing step names them: it
+decodes the keystore into a 0600 file in `$RUNNER_TEMP` for apksigner and removes it when the step ends.
+
+The release build is not debuggable, so the app takes no loopback address, and it is not shrunk (R8 would need keep rules
+for JNA and the UniFFI glue). Its `versionName` is the version and its `versionCode` is X*10^7 + Y*10^5 + Z*10^3 + N, so
+every release installs over the one before.
+
+### Required before the first tag
+
+A tag push runs the workflow **as the tagged commit has it**, and the environment lets a tag `android-v*` in. The check
+that the commit is on main is a step of that same workflow, so on its own it does not keep the key from a commit that
+leaves the check out. Before the first `android-v*` tag, both of these must be set in the repository's settings:
+
+- **A tag ruleset** for `refs/tags/android-v*`: nobody may create, move or delete such a tag but the owner, who is on
+  its bypass list.
+- **Required reviewers** on the environment `android-release`: the owner approves each run that enters it.
+
+Check both in Settings before you push a tag; without them, do not tag.
 
 ### Cut an Android release
 
 1. In the pull request that ships it, write `docs/releases/android/<version>.md` with its `Wire:` line.
 2. Merge it, then tag the merge commit on main and push the tag:
-   `git tag android-v<version> <commit> && git push origin android-v<version>`. The workflow refuses a tag whose commit
-   is not on main, a version that is not `X.Y.Z-alpha.N`, and a version without its notes.
-3. The environment's protection rules apply to the run; then "publish" creates the pre-release with both files at once.
-   Check that the release lists them, and that `apksigner verify --print-certs` on the downloaded APK names the
-   fingerprint above.
+   `git tag android-v<version> <commit> && git push origin android-v<version>`. The build refuses a tag whose commit is
+   not on main, a version that is not `X.Y.Z-alpha.N`, and a version without its notes.
+3. Approve the run's entry into `android-release` once build is green. Then publish creates the pre-release. Check that
+   the release lists both files, and that `apksigner verify --print-certs` on the downloaded APK names the fingerprint
+   above.
 
-A dry run builds and signs without publishing: run "android release" from main by hand (workflow_dispatch) with the
-version to build as. Its signed APK stays a workflow artifact for 7 days.
+A dry run builds and rehearses the signing without the key: run "android release" from main by hand (workflow_dispatch)
+with the version to build as. It keeps the unsigned APK as a workflow artifact for 3 days, and nothing signed.
 
 ## Release the server and the desktop together
 
