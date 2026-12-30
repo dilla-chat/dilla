@@ -297,3 +297,10 @@ what counts there.)
   `Stopping` waits for the store to close, erases a removed device's instance, and only then lets the hold go. No thread lets
   a hold go; a dropped object leaves its instance `Stopping` for the next settle. The probes, the gate and the release threads
   are gone.
+- 30 December, the erase owed is durable: the moment the engine learns a device was removed, it writes a marker beside the
+  instance's folder (`instances/<n>.erase-owed`: the server and the enrolment's nonce, nothing of the account) under the
+  instance's hold, and only then winds the client up. The erase runs whenever the instance is closed (after `stop`, a late
+  start, a drop) and at every `Engine.open`, `instances()` and `signIn`; the marker goes only once the store and its key
+  are gone. Until then the instance is not in `instances()` and is never started or signed into: the phone shows Start, and
+  `status().failure` says why. A start refused as revoked, also one that timed out, is marked the same way. Whether a
+  removal came is read after the store has closed. A crash between the marker and the erase is finished at the next open.

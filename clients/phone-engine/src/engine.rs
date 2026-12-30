@@ -85,6 +85,14 @@ impl Engine {
     }
 }
 
+impl Engine {
+    /// Tests (the live ones): from now on the app "ends" after an erase is owed and before it runs.
+    #[doc(hidden)]
+    pub fn crash_before_erase(&self, on: bool) {
+        self.slot.crash_before_erase(on);
+    }
+}
+
 #[uniffi::export]
 impl Engine {
     /// The engine over `root`, the app's own folder (Android `noBackupFilesDir/dilla`, iPhone Application Support `dilla`).
@@ -105,12 +113,15 @@ impl Engine {
             allow_loopback,
         };
         engine.list()?;
+        // What an earlier run of the app owed and could not finish (it ended, or the keystore refused) is done first.
+        engine.slot.finish_owed(&mut engine.slot.entries())?;
         Ok(Arc::new(engine))
     }
 
     /// The instances on this phone; one whose device was removed and whose erase is still owed is not among them.
     pub fn instances(&self) -> Result<Vec<InstanceRow>, EngineError> {
-        let owed = self.slot.owed(&self.slot.entries());
+        // Every erase owed is tried again here; an instance that still owes one is not listed (the phone shows Start).
+        let owed = self.slot.finish_owed(&mut self.slot.entries())?;
         let list = self.list()?;
         Ok(list
             .list()
@@ -130,6 +141,8 @@ impl Engine {
             dilla_client::instances::address::canonical_instance(&address, self.allow_loopback)
                 .map_err(|_| refused("E_ADDRESS"))?;
         let mut entries = self.slot.entries();
+        // Erases owed come first, and so does the end of a marker left over: never before an id is given out.
+        self.slot.finish_owed(&mut entries)?;
         let mut list = self.list()?;
         let cfg = match list.find(&url) {
             Some(found) => found.clone(),
@@ -152,8 +165,9 @@ impl Engine {
                 waits,
             })),
             Err(e) => {
-                Slot::to(&mut entries, cfg.id, token, Held::Stopping(None), false);
-                let _ = self.slot.settle(&mut entries, cfg.id, Some(token));
+                Slot::to(&mut entries, cfg.id, token, Held::Stopping(None));
+                self.slot
+                    .settle(&mut entries, cfg.id, Some(token), &|| false)?;
                 Err(e)
             }
         }
@@ -269,16 +283,11 @@ impl SignInFlow {
             // The flow's store closes as it drops; then the instance is free.
             drop(flow);
             let mut entries = self.slot.entries();
-            Slot::to(
-                &mut entries,
-                self.cfg.id,
-                self.token,
-                Held::Stopping(None),
-                false,
-            );
+            Slot::to(&mut entries, self.cfg.id, self.token, Held::Stopping(None));
+            // A sign-in's store is closed as its flow drops: this settle cannot wait for it, and owes no erase.
             let _ = self
                 .slot
-                .settle(&mut entries, self.cfg.id, Some(self.token));
+                .settle(&mut entries, self.cfg.id, Some(self.token), &|| false);
         }
     }
 }

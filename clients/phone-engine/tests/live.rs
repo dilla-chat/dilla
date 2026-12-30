@@ -13,9 +13,12 @@ use phone_engine::{
     PhoneClient, RowView,
 };
 
-/// The phone's key store, in memory.
+/// The phone's key store, in memory; deletes fail while the flag is set.
 #[derive(Default)]
-struct Keys(Mutex<HashMap<String, Vec<u8>>>);
+struct Keys(
+    Mutex<HashMap<String, Vec<u8>>>,
+    std::sync::atomic::AtomicBool,
+);
 
 impl KeyStore for Keys {
     fn get(&self, account: String) -> Result<Option<Vec<u8>>, KeyStoreError> {
@@ -26,6 +29,9 @@ impl KeyStore for Keys {
         Ok(())
     }
     fn delete(&self, account: String) -> Result<(), KeyStoreError> {
+        if self.1.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(KeyStoreError::Unavailable);
+        }
         self.0.lock().unwrap().remove(&account);
         Ok(())
     }
@@ -276,7 +282,22 @@ fn files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs dilla-testhost and the WASI core: see the top of this file"]
 async fn a_revoked_phone_keeps_no_store_and_no_key_and_opens_at_start() {
-    revoked("phone-engine-revoked", false).await;
+    revoked("phone-engine-revoked", How::Plain).await;
+}
+
+/// An erase the keystore refuses is not hidden: it is said, the instance stays held and unlisted (fail closed), it is
+/// never started, and the next listing finishes it once the keystore answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dilla-testhost and the WASI core: see the top of this file"]
+async fn a_failed_erase_is_said_kept_owed_and_finished_later() {
+    revoked("phone-engine-keyfail", How::FailingKeystore).await;
+}
+
+/// The app ends between learning of the removal and the erase: the next open of the engine finishes the erase.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dilla-testhost and the WASI core: see the top of this file"]
+async fn an_erase_cut_off_by_a_crash_is_finished_at_the_next_open() {
+    revoked("phone-engine-crash", How::Crash).await;
 }
 
 /// The same while the stopped client still drains, its store open: nothing is erased under it, nothing opens it again
@@ -284,11 +305,23 @@ async fn a_revoked_phone_keeps_no_store_and_no_key_and_opens_at_start() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs dilla-testhost and the WASI core: see the top of this file"]
 async fn an_erase_waits_for_a_draining_store_and_nothing_reopens_it() {
-    revoked("phone-engine-draining", true).await;
+    revoked("phone-engine-draining", How::Draining).await;
 }
 
-/// A phone of Ada's, removed by her desktop; with `draining` its store reads as open after the client stopped.
-async fn revoked(tag: &str, draining: bool) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum How {
+    Plain,
+    /// The store reads as open after the client stopped.
+    Draining,
+    /// The keystore refuses deletes.
+    FailingKeystore,
+    /// The app ends after the erase was owed and before it ran.
+    Crash,
+}
+
+/// A phone of Ada's, removed by her desktop, `how`.
+async fn revoked(tag: &str, how: How) {
+    let draining = how == How::Draining;
     let host = start_host(tag, "127.0.0.1:0", None);
     let mut ada = sign_up(&host, &host.invites[0], "ada", "Ada", tag).await;
     let ada_desk = start(&ada).await;
@@ -326,6 +359,11 @@ async fn revoked(tag: &str, draining: bool) {
     assert!(!keys.0.lock().unwrap().is_empty(), "and its key");
 
     phone.hold_store_open(draining);
+    keys.1.store(
+        how == How::FailingKeystore,
+        std::sync::atomic::Ordering::Release,
+    );
+    engine.crash_before_erase(how == How::Crash);
     // Ada's desktop removes the phone.
     ada_desk.devices().refresh().await.unwrap().unwrap();
     let end = Instant::now() + Duration::from_secs(60);
@@ -399,6 +437,36 @@ async fn revoked(tag: &str, draining: bool) {
             phone.hold_store_open(false);
             phone.stop().unwrap();
             assert_eq!(phone.status().phase, Phase::Revoked);
+        }
+        if how == How::FailingKeystore {
+            assert_eq!(phone.status().failure.as_deref(), Some("E_KEYSTORE"));
+            assert!(!stores().is_empty() && !phone_keys.0.lock().unwrap().is_empty());
+            // Fail closed: not listed, and never started.
+            assert!(engine.instances().unwrap().is_empty());
+            assert!(engine.start(instance.clone()).is_err());
+            assert!(!stores().is_empty(), "a refused start took nothing");
+            phone_keys
+                .1
+                .store(false, std::sync::atomic::Ordering::Release);
+            // The next listing finishes the erase.
+            assert!(engine.instances().unwrap().is_empty());
+        }
+        if how == How::Crash {
+            assert!(phone.status().failure.is_some());
+            assert!(!stores().is_empty(), "the crash came before the erase");
+            // Gone without a word: the process ends here.
+            drop(phone);
+            drop(engine);
+            assert!(!stores().is_empty(), "nothing erased since");
+            let again = Engine::open(phone_root.clone(), phone_keys.clone(), true).unwrap();
+            assert!(again.instances().unwrap().is_empty());
+            assert_eq!(
+                stores(),
+                Vec::<std::path::PathBuf>::new(),
+                "the next open erased it"
+            );
+            assert!(phone_keys.0.lock().unwrap().is_empty());
+            return;
         }
         // Reported only once nothing is left: no store file, no key, no instance.
         assert_eq!(
