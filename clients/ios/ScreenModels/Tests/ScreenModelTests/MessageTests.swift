@@ -161,7 +161,7 @@ private let whole = ["שָׁלוֹם מי בא?", "مرحبا.pdf", "👩‍👩
     #expect(!HiddenDetails.areRemoved(from: [photo, upload("video", picture: false, .kept)]), "a video without a preview counts")
     #expect(!HiddenDetails.areRemoved(from: [photo, upload("late", picture: false, .notKnownYet)]), "a photo whose preview has not come counts")
     #expect(!HiddenDetails.areRemoved(from: [photo, upload("waits", step: .waiting, .notKnownYet)]))
-    #expect(!HiddenDetails.areRemoved(from: [photo, upload("huge", picture: false, step: .tooLarge(), .notKnownYet)]), "what is too large is not known to be cleaned")
+    #expect(HiddenDetails.areRemoved(from: [photo, upload("huge", picture: false, step: .tooLarge(), .notKnownYet)]), "what is too large is never sent")
     #expect(!HiddenDetails.areRemoved(from: [upload("huge", picture: false, step: .tooLarge(), .notKnownYet)]))
   }
 }

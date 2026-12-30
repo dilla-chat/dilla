@@ -86,17 +86,10 @@ import UIKit
 
   @Test func whereAPictureMayStillTellWhereItWasTakenNothingSaysOtherwise() async throws {
     let cleaned = "The place it was taken and other hidden details are removed."
-    // The too-large video of E-2.1 is not known to be cleaned, so the tray says nothing; without it, the two photos are.
-    #expect(!(try await open("E-2.1").1.spoken.contains(cleaned)), "a too-large video is not known to be cleaned")
-    let (_, page) = try await open("E-2.1") {
-      guard case .open(var field) = $0.field else { return }
-      field.files.remove(at: 2)
-      $0.field = .open(field)
-    }
-    #expect(page.spoken.contains(cleaned), "\(page.spoken)")
+    let (_, page) = try await open("E-2.1")
+    #expect(page.spoken.contains(cleaned))
     let (_, other) = try await open("E-2.1") {
       guard case .open(var field) = $0.field else { return }
-      field.files.remove(at: 2)
       field.files[1] = .upload(id: "sunset", name: Cast.Files.sunset, picture: PictureRef(id: "sunset"), .failed(code: Cast.Technical.otherError), details: .kept)
       $0.field = .open(field)
     }
