@@ -96,7 +96,7 @@ class MainActivity : ComponentActivity() {
         lifecycle.addObserver(LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> app.session.start()
-                Lifecycle.Event.ON_STOP -> app.session.stop()
+                Lifecycle.Event.ON_STOP -> app.session.stop(changingConfigurations = isChangingConfigurations)
                 else -> Unit
             }
         })
@@ -152,10 +152,10 @@ private fun PageOf(page: Page, app: DillaApp) {
             val s by m.state.collectAsState()
             AddDeviceScreen(s, m::send)
         }
-        Page.Home -> { val m = model { HomeModel(engine, session, nav, it, io) }; val s by m.state.collectAsState(); HomeScreen(s, m::send) }
-        Page.Dms -> { val m = model { DmsModel(engine, session, texts, nav, it, io) }; val s by m.state.collectAsState(); DmsScreen(s, m::send) }
+        Page.Home -> { val m = model { HomeModel(session, nav, it, io) }; val s by m.state.collectAsState(); HomeScreen(s, m::send) }
+        Page.Dms -> { val m = model { DmsModel(session, texts, nav, it, io) }; val s by m.state.collectAsState(); DmsScreen(s, m::send) }
         is Page.Conversation -> {
-            val m = model { ConversationModel(engine, session, page.id, texts, nav, it, io) }
+            val m = model { ConversationModel(session, page.id, texts, nav, it, io) }
             val s by m.state.collectAsState()
             ConversationScreen(s) { _, action -> m.send(action) }
         }
