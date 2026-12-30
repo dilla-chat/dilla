@@ -97,12 +97,13 @@ impl Keychain for Keys {
 
 /// Android only: the system's trusted certificates, each one DER, before the first sign-in or start. Each call replaces the
 /// last. Without it, a TLS connection fails with `E_TLS_NO_ROOTS` (`dilla_client::tls::NO_ROOTS`).
-/// Elsewhere (the tests on Linux) the system's own roots are used, and this does nothing.
+/// Elsewhere the system's own roots are used, and this does nothing: the tests on Linux, and the iPhone, where the
+/// client verifies with the system's own verifier (rustls-platform-verifier) and has no roots to take.
 #[uniffi::export]
 pub fn set_roots(roots: Vec<Vec<u8>>) {
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(target_os = "android")]
     dilla_client::tls::set_roots(roots);
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(target_os = "android"))]
     drop(roots);
 }
 
