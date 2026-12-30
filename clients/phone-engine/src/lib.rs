@@ -5,6 +5,7 @@
 mod changes;
 mod client;
 mod engine;
+mod slot;
 mod views;
 
 use std::sync::Arc;

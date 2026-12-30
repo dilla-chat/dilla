@@ -1,13 +1,14 @@
 //! The app's engine over its folder: the instances on this phone, adding this phone to an account, and starting a client.
 
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
 
-use dilla_client::instances::{InstanceError, InstanceGuard, Instances};
+use dilla_client::instances::Instances;
 use dilla_client::seams::InstanceConfig;
 use dilla_client::signin::{self, SignIn, SignInError};
 
 use crate::client::PhoneClient;
+use crate::slot::{Held, Slot};
 use crate::{CALL_LIMIT, EngineError, KeyStore, Keys, refused};
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -60,52 +61,18 @@ fn signed(e: &SignInError) -> EngineError {
     }
 }
 
-fn instance_error(e: InstanceError) -> EngineError {
-    match e {
-        InstanceError::InUse => refused("E_RUNNING"),
-        InstanceError::Keychain => refused("E_KEYSTORE"),
-        InstanceError::Changed | InstanceError::Store(_) => refused("E_STORE"),
-    }
-}
-
-/// Erases instance `cfg` under the hold its caller has (a client's, from its start): the two halves of
-/// `Instances::remove_erasing` (the database key first, so nothing that stays can be read, then the folder and the entry)
-/// without taking the hold again. The hold is what binds the erase to this enrolment: no other start or sign-in of the
-/// instance can have run while it was held. For a store that has closed.
-pub(crate) fn erase_held(
-    root: &Path,
-    cfg: &InstanceConfig,
-    keys: &Keys,
-) -> Result<(), EngineError> {
-    let mut list = Instances::load(root).map_err(|_| refused("E_STORE"))?;
-    if list
-        .erase_key(cfg.id, &cfg.server, Some(keys), false)
-        .map_err(instance_error)?
-        .is_some()
-    {
-        list.remove_verified(cfg.id, &cfg.server, false)
-            .map_err(instance_error)?;
-    }
-    Ok(())
-}
-
 #[derive(uniffi::Object)]
 pub struct Engine {
     root: PathBuf,
     keys: Arc<Keys>,
     allow_loopback: bool,
-    /// The client that runs, if one does: there is one at a time.
-    running: Mutex<Weak<PhoneClient>>,
+    /// Who has which instance (a sign-in, a start, a client), with its hold: the one owner of every instance in use.
+    slot: Arc<Slot>,
 }
 
 impl Engine {
     fn list(&self) -> Result<Instances, EngineError> {
         Instances::load(&self.root).map_err(|_| refused("E_STORE"))
-    }
-
-    /// The instance's hold (`Instances::hold`), for a client, a sign-in or nothing else: `E_RUNNING` while another has it.
-    fn hold(&self, cfg: &InstanceConfig) -> Result<InstanceGuard, EngineError> {
-        self.list()?.hold(cfg.id).map_err(instance_error)
     }
 
     fn config(&self, instance_id: &str) -> Result<InstanceConfig, EngineError> {
@@ -127,23 +94,28 @@ impl Engine {
         keys: Arc<dyn KeyStore>,
         allow_loopback: bool,
     ) -> Result<Arc<Self>, EngineError> {
+        // The store opens only by a path without links (SQLite's NOFOLLOW), and a phone's own folder runs through one:
+        // Android's /data/user/0 is a link to /data/data. As the desktop does for its root, the real path is kept.
+        let root = dilla_client::instances::real_root(PathBuf::from(root));
+        let keys = Arc::new(Keys(keys));
         let engine = Self {
-            // The store opens only by a path without links (SQLite's NOFOLLOW), and a phone's own folder runs through one:
-            // Android's /data/user/0 is a link to /data/data. As the desktop does for its root, the real path is kept.
-            root: dilla_client::instances::real_root(PathBuf::from(root)),
-            keys: Arc::new(Keys(keys)),
+            slot: Slot::new(root.clone(), keys.clone()),
+            root,
+            keys,
             allow_loopback,
-            running: Mutex::new(Weak::new()),
         };
         engine.list()?;
         Ok(Arc::new(engine))
     }
 
+    /// The instances on this phone; one whose device was removed and whose erase is still owed is not among them.
     pub fn instances(&self) -> Result<Vec<InstanceRow>, EngineError> {
+        let owed = self.slot.owed(&self.slot.entries());
         let list = self.list()?;
         Ok(list
             .list()
             .iter()
+            .filter(|c| !owed.contains(&c.id))
             .map(|c| InstanceRow {
                 id: c.id.0.to_string(),
                 address: c.server.to_string(),
@@ -157,55 +129,56 @@ impl Engine {
         let url =
             dilla_client::instances::address::canonical_instance(&address, self.allow_loopback)
                 .map_err(|_| refused("E_ADDRESS"))?;
+        let mut entries = self.slot.entries();
         let mut list = self.list()?;
         let cfg = match list.find(&url) {
             Some(found) => found.clone(),
             None => list.add(url).map_err(|_| refused("E_STORE"))?,
         };
-        // Held while the flow lives: its store is open, and no start or removal of the instance runs meanwhile.
-        let hold = self.hold(&cfg)?;
-        let flow = SignIn::new(cfg.clone(), self.keys.clone()).map_err(|e| signed(&e))?;
-        Ok(Arc::new(SignInFlow {
-            cfg,
-            flow: Mutex::new(Some(flow)),
-            hold: Mutex::new(Some(hold)),
-            waits: runtime()?,
-        }))
+        // Held while the flow lives: its store is open, and no start or removal of the instance runs meanwhile. `begin`
+        // checks under the hold that the instance is still listed for this server.
+        let token = self.slot.begin(&mut entries, &cfg, Held::SigningIn)?;
+        let made = runtime().and_then(|waits| {
+            SignIn::new(cfg.clone(), self.keys.clone())
+                .map(|flow| (flow, waits))
+                .map_err(|e| signed(&e))
+        });
+        match made {
+            Ok((flow, waits)) => Ok(Arc::new(SignInFlow {
+                cfg,
+                flow: Mutex::new(Some(flow)),
+                slot: self.slot.clone(),
+                token,
+                waits,
+            })),
+            Err(e) => {
+                Slot::to(&mut entries, cfg.id, token, Held::Stopping(None), false);
+                let _ = self.slot.settle(&mut entries, cfg.id, Some(token));
+                Err(e)
+            }
+        }
     }
 
     /// Starts the client of `instance_id`; fails with `E_RUNNING` while another one runs. A device the instance removed
     /// (`E_REVOKED`) is erased before the answer, as a revocation while it runs is.
     pub fn start(&self, instance_id: String) -> Result<Arc<PhoneClient>, EngineError> {
-        let mut running = lock(&self.running);
-        if running.upgrade().is_some_and(|c| c.is_running()) {
-            return Err(refused("E_RUNNING"));
-        }
         let cfg = self.config(&instance_id)?;
-        let hold = self.hold(&cfg)?;
-        // Read again under the hold: a removal that ran just before has taken it from the list.
-        let cfg = self.config(&instance_id)?;
-        match PhoneClient::start(cfg.clone(), self.keys.clone(), self.root.clone(), hold) {
-            Ok(client) => {
-                *running = Arc::downgrade(&client);
-                Ok(client)
+        let token = {
+            let mut entries = self.slot.entries();
+            if Slot::busy(&entries) {
+                return Err(refused("E_RUNNING"));
             }
-            Err((EngineError::Refused { code, .. }, Some(hold))) if code == "E_REVOKED" => {
-                erase_held(&self.root, &cfg, &self.keys)?;
-                drop(hold);
-                Err(refused("E_REVOKED"))
-            }
-            Err((e, _)) => Err(e),
-        }
+            self.slot
+                .begin(&mut entries, &cfg, Held::Starting { abandoned: false })?
+        };
+        PhoneClient::start(cfg, self.keys.clone(), self.slot.clone(), token)
     }
 
     /// Removes the instance by hand (Settings): its store and its key are erased, and it is no longer listed. Not while its
     /// client runs (`E_RUNNING`: `stop` it first).
     pub fn remove(&self, instance_id: String) -> Result<(), EngineError> {
         let cfg = self.config(&instance_id)?;
-        let mut list = self.list()?;
-        list.remove_erasing(cfg.id, &cfg.server, self.keys.as_ref())
-            .map(drop)
-            .map_err(instance_error)
+        self.slot.remove(&cfg)
     }
 }
 
@@ -214,8 +187,9 @@ impl Engine {
 pub struct SignInFlow {
     cfg: InstanceConfig,
     flow: Mutex<Option<SignIn>>,
-    /// The instance's hold, let go after the flow (fields drop in this order).
-    hold: Mutex<Option<InstanceGuard>>,
+    /// The instance's owner; this flow is the entry of `token` there until it ends.
+    slot: Arc<Slot>,
+    token: u64,
     waits: tokio::runtime::Runtime,
 }
 
@@ -290,7 +264,27 @@ impl SignInFlow {
     /// Ends the flow; nothing of it is kept but the instance in the list. Not `close`: that is the name of every Kotlin
     /// object's own end (`AutoCloseable`), which frees the object.
     pub fn end(&self) {
-        lock(&self.flow).take();
-        lock(&self.hold).take();
+        let flow = lock(&self.flow).take();
+        if let Some(flow) = flow {
+            // The flow's store closes as it drops; then the instance is free.
+            drop(flow);
+            let mut entries = self.slot.entries();
+            Slot::to(
+                &mut entries,
+                self.cfg.id,
+                self.token,
+                Held::Stopping(None),
+                false,
+            );
+            let _ = self
+                .slot
+                .settle(&mut entries, self.cfg.id, Some(self.token));
+        }
+    }
+}
+
+impl Drop for SignInFlow {
+    fn drop(&mut self) {
+        self.end();
     }
 }

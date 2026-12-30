@@ -395,9 +395,10 @@ async fn revoked(tag: &str, draining: bool) {
                     .to_string(),
                 "E_RUNNING"
             );
-            // The store closes: the next reading erases it.
+            // The store closes. The hold goes only through the erase: a stop after a removal erases before it lets go.
             phone.hold_store_open(false);
-            assert_eq!(phone.status().failure, None);
+            phone.stop().unwrap();
+            assert_eq!(phone.status().phase, Phase::Revoked);
         }
         // Reported only once nothing is left: no store file, no key, no instance.
         assert_eq!(
