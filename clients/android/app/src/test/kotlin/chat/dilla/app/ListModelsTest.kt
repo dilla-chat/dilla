@@ -91,10 +91,7 @@ class ListModelsTest {
         assertTrue(home.state.value.rows is HomeRows.NoServer)
         client.homeView = HomeView(loaded = true, listOf(dilla), Badge(0, 0))
         client.status = client.status.copy(connection = Connection.Offline)
-        val before = session.changes.value
-        client.changed = true
-        waitFor { session.changes.value > before }
-        settle()
+        aChange()
         assertEquals("Dilla", home.state.value.server?.name)
         assertEquals(ConnectionLine.Offline, home.state.value.connection)
     }
@@ -116,10 +113,7 @@ class ListModelsTest {
         val before = dms.state.value
         client.status = client.status.copy(phase = Phase.Revoked)
         client.dmsView = DmsView(loaded = true, emptyList())
-        val changes = session.changes.value
-        client.changed = true
-        waitFor { session.changes.value > changes }
-        settle()
+        aChange()
         assertEquals(listOf(Page.Start), nav.stack.value)
         assertEquals("nothing more is shown", before, dms.state.value)
         assertNull(session.instance)
@@ -274,9 +268,23 @@ class ListModelsTest {
     }
 
     /** Until the session has told the pages of one more change, and the test's coroutines have read it. */
-    private fun TestScope.aChange() { val before = session.changes.value; client.changed = true; waitFor { session.changes.value > before }; settle() }
-    /** The session's thread hands the change to the test's dispatcher: a moment for it to arrive, then its reading runs. */
-    private fun TestScope.settle() = repeat(20) { Thread.sleep(5); runCurrent() }
+    /**
+     * One more change of the client, and the page's reading of it: the session's thread hands the change to the test's dispatcher, so the test runs
+     * that dispatcher until the page has read the client again (the status is read first), five seconds at most, and then what the reading started.
+     */
+    private fun TestScope.aChange() {
+        val reads = client.statusReads.get()
+        val before = session.changes.value
+        client.changed = true
+        waitFor { session.changes.value > before }
+        val until = System.currentTimeMillis() + 5000
+        while (client.statusReads.get() == reads) {
+            check(System.currentTimeMillis() < until) { "the page did not read the change within 5 s" }
+            runCurrent()
+            Thread.yield()
+        }
+        runCurrent()
+    }
 
     @Test fun olderPagesAreTheEnginesAndReadingGoesToIt() = runTest {
         client.conversations["c1"] = ConversationView("c1", false, "general", "s1", "Dilla", emptyList(), PageState.Ready, Earlier.Idle, true, emptyList(), null)
@@ -358,7 +366,7 @@ class ListModelsTest {
         HomeModel(session, nav, backgroundScope, io())
         runCurrent()
         val read = engine.instancesRead
-        repeat(3) { val before = session.changes.value; client.changed = true; waitFor { session.changes.value > before }; settle() }
+        repeat(3) { aChange() }
         assertEquals(read, engine.instancesRead)
     }
 }
