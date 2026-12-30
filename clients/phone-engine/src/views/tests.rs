@@ -568,3 +568,37 @@ fn a_quote_of_a_blocked_person_says_only_that() {
         ("I agree with bo", false)
     );
 }
+
+#[test]
+fn a_pages_group_is_the_one_the_desktop_reads() {
+    // The page's own copy of the group's state is not kept up: the channel list and the DM list are (refresh_channels,
+    // publish_dms). A phone that joined a DM made before it came found it Active there and Joining on the page.
+    let mut s = world(vec![item(1, BO, NOON, "hi")]);
+    s.timelines.get_mut(&GENERAL).unwrap().group = ChannelGroupState::Joining;
+    assert_eq!(
+        conversation(&s, GENERAL, 0).unwrap().group,
+        GroupState::Ready
+    );
+    s.channels[0].group = ChannelGroupState::NotMember;
+    assert_eq!(
+        conversation(&s, GENERAL, 0).unwrap().group,
+        GroupState::NotMember
+    );
+    s.dms.list = Some(vec![DmSummary {
+        id: DM_BO,
+        kind: 0,
+        members: vec![ME, BO],
+        name: "bo".into(),
+        group: ChannelGroupState::Active,
+    }]);
+    s.timelines.insert(
+        DM_BO,
+        Timeline {
+            channel_id: DM_BO,
+            group: ChannelGroupState::Joining,
+            items: vec![item(1, BO, NOON, "yo")],
+            has_earlier: false,
+        },
+    );
+    assert_eq!(conversation(&s, DM_BO, 0).unwrap().group, GroupState::Ready);
+}

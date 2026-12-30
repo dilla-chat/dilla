@@ -2711,6 +2711,7 @@ version = "0.0.0"
 dependencies = [
  "dilla-client",
  "libc",
+ "log",
  "serde_json",
  "tokio",
  "uniffi",

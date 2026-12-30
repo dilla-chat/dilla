@@ -577,7 +577,13 @@ pub fn conversation(s: &AppState, id: ChannelId, offset_min: i32) -> Option<Conv
         server_id: community.map(|c| c.id.hex()),
         server_name: community.map(|c| c.name.clone()),
         people,
-        group: group_state(&timeline.group),
+        // As the desktop reads it: the DM list's state for a DM, the channel list's for a channel. The page's own copy is not
+        // kept up after a join (a DM made before this device came stayed Joining on it).
+        group: group_state(
+            &dm.map(|d| d.group)
+                .or_else(|| channel.map(|c| c.group))
+                .unwrap_or(timeline.group),
+        ),
         has_earlier: timeline.has_earlier,
         rows,
         new_from_key: new_from,
