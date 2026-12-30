@@ -28,7 +28,7 @@ private fun afterOn(state: WholeScreenState, action: WholeScreenAction): WholeSc
     WholeScreenAction.CloseQuestion, WholeScreenAction.ClearForGood -> state.copy(ask = false)
     else -> state
 }
-private fun whole(id: String, screen: WholeScreen) = fixture(id, WholeScreenState(screen), next = ::afterOn) { shown, send -> WholeScreenView(shown, send) }
+private fun whole(id: String, screen: WholeScreen) = fixture(id, WholeScreenState(screen, hostContact = true), next = ::afterOn) { shown, send -> WholeScreenView(shown, send) }
 private fun explainer(id: String, state: ExplainerState, behind: @androidx.compose.runtime.Composable () -> Unit) =
     fixture<ExplainerState, ExplainerAction>(id, state) { shown, send -> ExplainerOver(shown, send, behind) }
 

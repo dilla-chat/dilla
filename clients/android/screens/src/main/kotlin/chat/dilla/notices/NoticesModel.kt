@@ -32,7 +32,7 @@ sealed interface ExplainerAction {
 
 /** A whole screen that stands in the place of an instance, or of the app, until it is solved. [ask]: the question before something is cleared. */
 /** [hostContact]: the host has given a way to reach them; without one there is no button to it. */
-data class WholeScreenState(val screen: WholeScreen, val ask: Boolean = false, val hostContact: Boolean = true)
+data class WholeScreenState(val screen: WholeScreen, val ask: Boolean = false, val hostContact: Boolean)
 
 sealed interface WholeScreen {
     /** What is seen while the app starts: the same mark in the same place as the phone's own launch screen, on the ground. */

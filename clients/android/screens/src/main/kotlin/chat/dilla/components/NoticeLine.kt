@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalAccessibilityManager
@@ -34,9 +36,11 @@ fun NoticeLine(notice: Notice, onDismiss: () -> Unit, modifier: Modifier = Modif
     val dismiss = Words.shellBannerDismiss()
     val manager = LocalAccessibilityManager.current
     val stay = Motion.toastStay.ms.toLong()
+    // The timer keeps running when the page gives a new way to dismiss: it calls the newest.
+    val dismissNow by rememberUpdatedState(onDismiss)
     LaunchedEffect(notice) {
         delay(manager?.calculateRecommendedTimeoutMillis(stay, containsText = true, containsControls = true) ?: stay)
-        onDismiss()
+        dismissNow()
     }
     val far = with(LocalDensity.current) { Sizes.touchTarget.toPx() }
     DillaText(

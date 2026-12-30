@@ -69,6 +69,7 @@ import chat.dilla.model.MediaStep
 import chat.dilla.model.MessageAction
 import chat.dilla.model.PictureRef
 import chat.dilla.model.PictureState
+import chat.dilla.model.UploadKind
 import chat.dilla.model.UploadStep
 import java.io.File
 import kotlin.math.min
@@ -269,7 +270,9 @@ internal fun Tray(files: List<FileCard>, most: Int?, areFull: Boolean, isShort: 
             val spoken = uploads.mapIndexed { at, file -> if (uploads.size > 1) file.among(at + 1, uploads.size) else null }
             if (Dilla.look.stacks) uploads.forEachIndexed { at, file -> UploadRow(file, silent = false, { onRetry(file.id) }, { onRemove(file.id) }, spoken[at]) }
             else Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(Sizes.chipPadding)) { uploads.forEachIndexed { at, file -> TrayTile(file, spoken[at], { onRetry(file.id) }, { onRemove(file.id) }) } }
-            if (uploads.any { it.picture != null } && uploads.all { it.picture == null || it.isCleaned }) DillaText(Words.dEAThePlaceItWasTaken(), Type.extraSmall, color = Dilla.colors.textQuiet)
+            // Every picture and video counts, with its preview or without: while any is not known to be cleaned, nothing is said of any.
+            val media = uploads.filter { it.kind != UploadKind.File }
+            if (media.isNotEmpty() && media.all { it.isCleaned }) DillaText(Words.dEAThePlaceItWasTaken(), Type.extraSmall, color = Dilla.colors.textQuiet)
         }
     }
 }

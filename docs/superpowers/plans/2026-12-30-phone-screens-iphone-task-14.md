@@ -31,7 +31,7 @@ Android builds: `A-9.1`, `A-9.2`, `AN5-2.3`, `41-4.1`, `41-4.2`, `44-1.1`, `44-6
   - The saved data unreadable (`N-2.1`, about one instance: `dataUnreadable(instance)`): "This device can no longer open its saved data", why, Reset this device (red), Contact the host, Open another instance.
   - The app older than its data: "This version of Dilla is too old for the data saved on this device", "Update Dilla to open it.", Update.
   - **Forget this device and Reset this device ask first**: a question with what goes, the red answer, and Cancel.
-  - **"Contact the host" only where the host has given a contact** (`WholeScreenState.hostContact`).
+  - **"Contact the host" only where the host has given a contact** (`WholeScreenState.hostContact`, given every time: it has no default).
 - **A small line** says what went wrong once, above the tabs (`N-2.2`: "That did not work (E_STORE). Try again.") or above the field ("Couldn’t reach the server. Try again."), never over the field; a reader is told it once. **It goes with a swipe, by a reader's action "Dismiss", or after the time the system recommends** (six seconds as the base, lengthened by the accessibility settings: `calculateRecommendedTimeoutMillis` on Android, the iPhone's own reading time). `HomeAction.dismissLine`, `ConversationAction.dismissNotice`.
 - **A failed save** (`44-6.1`): the banner "Dilla could not save this." with **"This phone is almost full."** and Storage. The board's "New messages are kept only while the app is open." goes: main does not say so (design list).
 

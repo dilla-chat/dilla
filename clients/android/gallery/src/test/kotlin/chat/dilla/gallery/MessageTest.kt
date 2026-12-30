@@ -61,6 +61,7 @@ import chat.dilla.model.Reaction
 import chat.dilla.model.ReplyLine
 import chat.dilla.model.Span
 import chat.dilla.model.ThreadChip
+import chat.dilla.model.UploadKind
 import chat.dilla.model.UploadStep
 import chat.dilla.model.Written
 import chat.dilla.model.excerpt
@@ -348,6 +349,21 @@ class MessageTest : OnStage() {
             show { MessageField(FieldState.Open("", FieldPlace.Person("Mira"), files = files), {}) }
             assertEquals("$files", says, compose.onAllNodes(hasText("hidden details", substring = true)).fetchSemanticsNodes().isNotEmpty())
             // Another page would stand beside this one.
+            activity.close()
+        }
+    }
+
+    /** A video, or a photo whose preview has not come, counts as much as a photo with one: while any is not known to be cleaned, nothing is said. */
+    @Test fun aVideoOrAPhotoWithoutItsPreviewCountsToo() {
+        fun photo(id: String, isCleaned: Boolean) = FileCard.Upload(id, "$id.jpg", PictureRef(id), UploadStep.Ready("2 MB"), isCleaned)
+        fun video(id: String, isCleaned: Boolean) = FileCard.Upload(id, "$id.mov", null, UploadStep.Ready("20 MB"), isCleaned, UploadKind.Video)
+        fun bare(id: String, isCleaned: Boolean) = FileCard.Upload(id, "$id.jpg", null, UploadStep.Uploading(0.1f), isCleaned, UploadKind.Picture)
+        for ((files, says) in listOf(
+            listOf(photo("a", true), video("v", false)) to false, listOf(bare("b", false)) to false, listOf(photo("c", true), bare("d", false)) to false,
+            listOf(photo("e", true), video("w", true), bare("f", true)) to true,
+        )) {
+            show { MessageField(FieldState.Open("", FieldPlace.Person("Mira"), files = files), {}) }
+            assertEquals("$files", says, compose.onAllNodes(hasText("hidden details", substring = true)).fetchSemanticsNodes().isNotEmpty())
             activity.close()
         }
     }

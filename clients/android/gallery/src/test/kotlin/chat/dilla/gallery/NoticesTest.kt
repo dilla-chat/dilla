@@ -34,7 +34,7 @@ class NoticesTest : OnPhone(notices) {
     }
     private fun whole(screen: WholeScreen, ask: Boolean = false, test: () -> Unit) {
         asked.clear()
-        show({ WholeScreenView(WholeScreenState(screen, ask)) { asked += it } }, test = test)
+        show({ WholeScreenView(WholeScreenState(screen, ask, hostContact = true)) { asked += it } }, test = test)
     }
 
     /** Each says what it is for and what works without it, with a way on without it; and nothing this app does not do today. */
@@ -144,7 +144,7 @@ class NoticesTest : OnPhone(notices) {
         for (screen in listOf(WholeScreen.InstanceTooOld(Cast.Hosts.midgard), WholeScreen.SignedOut(Cast.Hosts.midgard), WholeScreen.DataUnreadable(Cast.Hosts.midgard))) {
             asked.clear()
             show({ WholeScreenView(WholeScreenState(screen, hostContact = false)) {} }) { assertTrue("$screen: ${speech()}", !says("Contact the host")) }
-            show({ WholeScreenView(WholeScreenState(screen)) {} }) { assertTrue("$screen: ${speech()}", says("Contact the host")) }
+            show({ WholeScreenView(WholeScreenState(screen, hostContact = true)) {} }) { assertTrue("$screen: ${speech()}", says("Contact the host")) }
         }
     }
 

@@ -194,8 +194,15 @@ sealed interface FileCard {
     data class Picture(override val id: String, val picture: PictureRef, val state: PictureState) : FileCard
     /** [about]: its size, or how long it plays and its size. [media]: it plays in its place. */
     data class File(override val id: String, val name: String, val about: String, val state: FileState, val media: Media? = null) : FileCard { override fun toString() = printed(name) }
-    /** On its way out. [picture] is null for what is no picture. [isCleaned] comes from the engine; the sentence is shown only when it is true of every picture. */
-    data class Upload(override val id: String, val name: String, val picture: PictureRef?, val step: UploadStep, val isCleaned: Boolean = false) : FileCard { override fun toString() = printed(name) }
+    /**
+     * On its way out. [picture]: its preview, null for what is no picture and for a picture whose preview has not come. [kind]: a picture, a video or another
+     * file, whether its preview has come or not. [isCleaned] comes from the engine: true only where the place it was taken and other hidden details are known
+     * to be removed; the sentence is shown only when it is true of every picture and video in the tray.
+     */
+    data class Upload(
+        override val id: String, val name: String, val picture: PictureRef?, val step: UploadStep, val isCleaned: Boolean = false,
+        val kind: UploadKind = if (picture != null) UploadKind.Picture else UploadKind.File,
+    ) : FileCard { override fun toString() = printed(name, kind) }
 }
 /** A sound or a video that this phone can play. [picture]: what a video shows now, or before it plays; null until there is one. */
 data class Media(val kind: MediaKind, val step: MediaStep, val picture: PictureRef? = null)
@@ -218,6 +225,9 @@ sealed interface PictureState {
     data class Failed(val code: String) : PictureState { override fun toString() = printed(code) }
 }
 enum class FileState { Ready, CannotPlay, TooLarge, Gone }
+/** What an upload is, apart from whether its preview has come. */
+enum class UploadKind { Picture, Video, File }
+
 sealed interface UploadStep {
     /** From the phone, and then what must not go with it is taken out. */
     data object Reading : UploadStep

@@ -100,7 +100,7 @@ What this does not say: the emulator runs on a fast computer and paints without 
 - `Suggestion`: `someone(person)`, `everyone`, `channel(id, name, about?)`, `ofEmoji(emoji, typed)`, each with `typed`, what stands in the field once it is picked. `about` is there where two channels have one name, and says where this one stands.
 - **Every action of the page says for which conversation it is** (`onAction(of: RemoteId, action)`), not only those of the field: the phone's own picker comes back long after it was opened.
 - **`cursor` and `at` are numbers of code points**, not of UTF-16 units and not of `Character`s. `cursor` is null while a piece of the text is marked.
-- `FileCard.upload(…, isCleaned)`: `isCleaned` comes from the engine; the sentence is shown only when it is true of every picture.
+- `FileCard.upload(…, isCleaned, kind)`: `kind` is `picture`, `video` or `file`, **whether its preview has come or not** (a photo whose preview has not come is a picture all the same). `isCleaned` comes from the engine and is true only where the hidden details are known to be removed. **The sentence is shown only when every picture and video in the tray is known to be cleaned, and not while any is unknown**: a cleaned photo beside an uncleaned video, or beside a photo without its preview, says nothing.
 - `ConversationState.sheet`: `attach(cameraIsOpen)`, `tooLarge(file, name, size, smaller?)`, `pickEmoji(id, state)`. The sheet stands in the state, so a turned phone still has it.
 - Actions: `closeSheet`, `attach(photos | camera | files)`, `openSettings`, `sendSmaller(file)`, `ofEmoji(EmojiPickerAction)`.
 
@@ -177,7 +177,7 @@ What this does not say: the emulator runs on a fast computer and paints without 
 | Files that are too many | more than 10 at once are refused together | the board leaves out only those over 10 |
 | Files: reading, preparing, uploading, waiting, failed | yes | |
 | "Send a smaller version" | no | until then `smaller` is null, and the sheet has only "Don’t send it" |
-| "The place it was taken and other hidden details are removed." | `isCleaned` comes from the engine; the sentence is shown only when it is true of every picture | |
+| "The place it was taken and other hidden details are removed." | `isCleaned` comes from the engine; the sentence is shown only when it is true of every picture and video in the tray, by its kind and not by its preview | |
 | Slow mode, read only, a break until a time, a stop for a safety number | yes | |
 
 ## (c1) What a held message offers
