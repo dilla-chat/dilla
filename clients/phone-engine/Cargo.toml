@@ -33,11 +33,11 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
 lto = "thin"
 codegen-units = 1
 
-# The phones' release, built for size (build-android.sh, build-ios.sh pass --profile phone).
+# The phones' release, built for size (build-android.sh, build-ios.sh pass --profile phone). Not stripped here: the
+# Kotlin and Swift glue is generated from the symbols UniFFI leaves in the library. The scripts strip the copy that ships.
 [profile.phone]
 inherits = "release"
 opt-level = "s"
-strip = "symbols"
 
 # The root Cargo.toml's patches, for the crates this workspace reaches; the reasons are there.
 [patch.crates-io]
