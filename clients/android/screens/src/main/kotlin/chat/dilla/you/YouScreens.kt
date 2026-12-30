@@ -21,14 +21,19 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
 import androidx.compose.ui.unit.dp
 import chat.dilla.components.Avatar
 import chat.dilla.components.BottomSheet
 import chat.dilla.components.ButtonKind
+import chat.dilla.components.CheckRow
+import chat.dilla.components.CodeField
 import chat.dilla.components.DillaButton
 import chat.dilla.components.FieldError
 import chat.dilla.components.FieldKind
@@ -62,6 +67,7 @@ import chat.dilla.design.Sizes
 import chat.dilla.design.Type
 import chat.dilla.design.Words
 import chat.dilla.design.isolated
+import chat.dilla.design.plain
 import chat.dilla.design.spokenName
 import chat.dilla.home.HomeTab
 import chat.dilla.home.TabsState
@@ -338,3 +344,109 @@ fun KeyAskScreen(state: KeyAskState, send: (KeyAskAction) -> Unit) {
         }
     }
 }
+
+// Delete, DeleteApp, DeleteOwner, Deleted
+
+/**
+ * Deleting the account. Every way says first what goes and what stays, and nothing here deletes by a tap: the first version leads to the instance's own page;
+ * the store version needs the tick that it cannot be undone, then the password with the code (or a passkey), on a page kept from captures, and takes
+ * "Delete account for good" once; an owner hands the server over first, in the desktop app.
+ */
+@Composable
+fun DeleteScreen(state: DeleteState, send: (DeleteAction) -> Unit) {
+    val handle = "@${isolated(state.handle)}"
+    val cancel = { send(DeleteAction.Cancel) }
+    when (val way = state.way) {
+        DeleteWay.InstancePage -> SettingsPage(Words.mYouDeleteAccount(), cancel, bottom = {
+            DillaButton(Words.mDeleteContinueOnInstance(state.instance), { send(DeleteAction.ContinueOnInstance) }, kind = ButtonKind.Danger)
+            TextButton(Words.adminCancel(), cancel, Modifier.fillMaxWidth(), quiet = true)
+        }) {
+            DeleteTitle(Words.mDeleteDeleteHandle(handle), Words.mDeleteOnInstance(state.instance))
+            Lines(state, handle)
+            Note(Words.mDeleteItIsDoneOnThe())
+        }
+        is DeleteWay.InApp -> SettingsPage(Words.mYouDeleteAccount(), cancel, bottom = {
+            CheckRow(Words.mDeleteIUnderstandThatThisCannot(), way.understood, { send(DeleteAction.Understood(it)) }, inForm = true)
+            DillaButton(Words.a5Continue(), { send(DeleteAction.Next) }, enabled = way.understood, arrow = true)
+            TextButton(Words.adminCancel(), cancel, Modifier.fillMaxWidth(), quiet = true)
+        }) {
+            StepLine(1)
+            DeleteTitle(Words.mDeleteDeleteHandle(handle), Words.mDeleteOnInstance(state.instance))
+            Lines(state, handle)
+        }
+        is DeleteWay.Confirm -> {
+            // Taken at once, not at the next drawing: a second tap does nothing, and while it goes nothing is taken back.
+            val once = remember { booleanArrayOf(false) }
+            val canGo = way.password.text.isNotEmpty() && way.code.text.length == CODE && !way.busy
+            SettingsPage(Words.mYouDeleteAccount(), { if (!way.busy) cancel() }, bottom = {
+                DillaButton(Words.mDeleteDeleteAccountForGood(), { if (canGo && !once[0]) { once[0] = true; send(DeleteAction.DeleteForGood) } }, kind = ButtonKind.Danger, enabled = canGo, busy = way.busy, saysBusy = true)
+                TextButton(Words.adminCancel(), cancel, Modifier.fillMaxWidth(), quiet = true, enabled = !way.busy)
+            }) {
+                SecretPage()
+                StepLine(2)
+                DeleteTitle(Words.factorSettingsStepUpTitle(), Words.mDeleteTypeYourPasswordToDelete())
+                Column(Modifier.padding(horizontal = Sizes.marginRow), Arrangement.spacedBy(Sizes.fieldBelow)) {
+                    LabelledField(Words.onboardingIdentityPassword(), way.password.text, { send(DeleteAction.TypePassword(chat.dilla.model.Secret(it))) }, FieldKind.Password, busy = way.busy, error = Words.settingsPasswordErrorWrong().takeIf { way.wrong })
+                    Hint(Words.signinTotpBody())
+                    CodeField(way.code.text, { send(DeleteAction.TypeCode(chat.dilla.model.Secret(it))) }, {}, busy = way.busy)
+                    WordButton(Words.mDeleteUseAPasskeyInstead(), { send(DeleteAction.UsePasskey) })
+                }
+            }
+        }
+        is DeleteWay.OwnsServer -> SettingsPage(Words.mYouDeleteAccount(), cancel, bottom = {
+            DillaButton(Words.mDeleteCheckAgain(), { send(DeleteAction.CheckAgain) }, kind = ButtonKind.Secondary, busy = way.checking, saysBusy = true)
+            TextButton(Words.adminCancel(), cancel, Modifier.fillMaxWidth(), quiet = true)
+        }) {
+            DeleteTitle(Words.mDeleteHandOverServerFirst(isolated(way.server)), Words.mDeleteYouOwnThisServerAn())
+            Column(Modifier.padding(horizontal = Sizes.marginRow).fillMaxWidth().border(1.dp, Dilla.colors.cardEdge, RoundedCornerShape(Sizes.radiusCard)).semantics(mergeDescendants = true) {}.padding(Sizes.rowGap)) {
+                DillaText(way.server, Type.row, color = Colors.text, shorten = Shortening.Name)
+                DillaText(Words.mDeleteNMembersYouAreThe(way.members), Type.`interface`, color = Dilla.colors.textQuiet)
+            }
+            Note(Words.mDeleteOwnershipIsHandedOverIn())
+        }
+    }
+}
+
+@Composable
+private fun StepLine(n: Int) = DillaText(Words.mDeleteDeleteAccountStepNOf(n, STEPS), Type.micro.copy(weight = Type.body.weight), Modifier.padding(start = Sizes.marginRow, top = Sizes.rowGap, end = Sizes.marginRow), Dilla.colors.textQuiet)
+
+@Composable
+private fun DeleteTitle(title: String, text: String) = Column(Modifier.padding(horizontal = Sizes.marginRow, vertical = Sizes.rowGap), Arrangement.spacedBy(Sizes.chipGap)) {
+    DillaText(title, Type.large, Modifier.semantics { heading() }, Colors.text)
+    DillaText(text, Type.`interface`, color = Dilla.colors.textQuiet)
+}
+
+/** What goes and what stays, line by line, as the instance says them. */
+@Composable
+private fun Lines(state: DeleteState, handle: String) {
+    val word: @Composable (DeleteLine) -> String = {
+        when (it) {
+            DeleteLine.AccountRemoved -> Words.mDeleteYourAccountHandleIsRemoved(handle)
+            DeleteLine.DevicesRemoved -> Words.mDeleteItsDevicesAreRemovedThis()
+            DeleteLine.NameStaysTaken -> Words.mDeleteTheNameHandleStaysTaken(handle)
+        }
+    }
+    for ((label, lines) in listOf(Words.mDeleteWhatGoes() to state.goes, Words.mDeleteWhatStays() to state.stays)) if (lines.isNotEmpty()) {
+        GroupLabel(label)
+        for (line in lines) {
+            val said = word(line)
+            // The dash is drawn, not said.
+            DillaText("– $said", Type.`interface`, Modifier.padding(horizontal = Sizes.marginRow, vertical = Sizes.textGapSmall).semantics { text = androidx.compose.ui.text.AnnotatedString(plain(said)) }, Colors.text)
+        }
+    }
+}
+
+@Composable
+fun DeletedScreen(state: DeletedState, send: (DeletedAction) -> Unit) = Column(Modifier.fillMaxSize().background(Colors.ground).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
+    Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+        DeleteTitle(Words.mAfterDeletingThisAccountIsDeleted(), Words.mAfterDeletingHandleOnInstanceAndIts("@${isolated(state.handle)}", state.instance))
+        if (state.others.isNotEmpty()) {
+            GroupLabel(Words.mAfterDeletingStillOnThisPhone())
+            for (other in state.others) ButtonRow(other.name, "${other.host} · @${isolated(other.handle)}", Words.mAfterDeletingOpen()) { send(DeletedAction.Open(other.host)) }
+        }
+    }
+    DillaButton(Words.mAfterDeletingConnectToAnotherInstance(), { send(DeletedAction.ConnectAnother) }, Modifier.navigationBarsPadding().padding(Sizes.marginRow), kind = ButtonKind.Secondary, arrow = true)
+}
+
+private const val STEPS = 2
+private const val CODE = 6

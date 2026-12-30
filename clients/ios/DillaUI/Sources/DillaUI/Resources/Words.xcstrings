@@ -7888,6 +7888,17 @@
         }
       }
     },
+    "m_settings.backup_saves_them": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your history backup keeps messages once it has saved them."
+          }
+        }
+      }
+    },
     "m_settings.connected_ms": {
       "extractionState": "manual",
       "localizations": {

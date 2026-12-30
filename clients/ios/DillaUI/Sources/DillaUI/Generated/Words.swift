@@ -2054,6 +2054,9 @@ public enum Words {
   /// Your history backup still holds them.
   public static func mSettingsBackupHoldsThem() -> String { Self.text("m_settings.backup_holds_them") }
 
+  /// Your history backup keeps messages once it has saved them.
+  public static func mSettingsBackupSavesThem() -> String { Self.text("m_settings.backup_saves_them") }
+
   /// connected · {n} ms
   public static func mSettingsConnectedMs(n: Int) -> String { Self.text("m_settings.connected_ms", n) }
 

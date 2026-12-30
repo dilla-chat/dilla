@@ -1,5 +1,10 @@
 package chat.dilla.gallery
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import chat.dilla.home.TabMarks
 import chat.dilla.model.Mark
 import chat.dilla.model.NotifyChoice
@@ -13,8 +18,17 @@ import chat.dilla.you.Animations
 import chat.dilla.you.AppearanceAction
 import chat.dilla.you.AppearanceScreen
 import chat.dilla.you.AppearanceState
+import chat.dilla.you.BackupState
 import chat.dilla.you.BackupUse
 import chat.dilla.you.ConfirmState
+import chat.dilla.you.DeleteAction
+import chat.dilla.you.DeleteLine
+import chat.dilla.you.DeleteScreen
+import chat.dilla.you.DeleteState
+import chat.dilla.you.DeleteWay
+import chat.dilla.you.DeletedAction
+import chat.dilla.you.DeletedScreen
+import chat.dilla.you.DeletedState
 import chat.dilla.you.Device
 import chat.dilla.you.DeviceSeen
 import chat.dilla.you.DevicesAction
@@ -34,6 +48,7 @@ import chat.dilla.you.NotificationSettingsScreen
 import chat.dilla.you.NotificationSettingsState
 import chat.dilla.you.NotifyGroup
 import chat.dilla.you.NotifySummary
+import chat.dilla.you.OtherInstance
 import chat.dilla.you.PersonTrust
 import chat.dilla.you.PrivacyAction
 import chat.dilla.you.PrivacyScreen
@@ -58,6 +73,7 @@ import chat.dilla.you.VoiceSetting
 import chat.dilla.you.VoiceSettingsAction
 import chat.dilla.you.VoiceSettingsScreen
 import chat.dilla.you.VoiceSettingsState
+import chat.dilla.you.YouAction
 import chat.dilla.you.YouScreen
 import chat.dilla.you.YouState
 
@@ -136,7 +152,7 @@ internal val safetyNumbers = SafetyNumbersState(listOf(
     PersonTrust(Cast.lin.person(), Trust.NotCompared), PersonTrust(Cast.kari.person(), Trust.FirstSeen),
 ))
 internal val about = AboutState(Cast.Technical.version, Cast.Hosts.midgard, connected = true, contact = null)
-internal val storage = StorageState(Cast.Sizes.used, listOf(Used(Cast.Hosts.midgard, Cast.Sizes.midgardUsed), Used(Cast.Hosts.bridgeWatch, Cast.Sizes.bridgeWatchUsed)), Cast.Sizes.pictures, Cast.Sizes.oldMessages, BackupUse(Cast.Sizes.backupUsed, Cast.Sizes.backupOf), backupOn = true)
+internal val storage = StorageState(Cast.Sizes.used, listOf(Used(Cast.Hosts.midgard, Cast.Sizes.midgardUsed), Used(Cast.Hosts.bridgeWatch, Cast.Sizes.bridgeWatchUsed)), Cast.Sizes.pictures, Cast.Sizes.oldMessages, BackupUse(Cast.Sizes.backupUsed, Cast.Sizes.backupOf), BackupState.UpToDate)
 private fun afterOn(state: StorageState, action: StorageAction): StorageState = when (action) {
     is StorageAction.Free -> state.copy(ask = action.what)
     StorageAction.CloseSheet, is StorageAction.FreeForGood -> state.copy(ask = null)
@@ -151,6 +167,40 @@ private fun afterOn(state: NotificationSettingsState, action: NotificationSettin
     is NotificationSettingsAction.Everyone -> state.copy(servers = state.servers.map { if (it.id == action.id) it.copy(everyone = action.on) else it })
     is NotificationSettingsAction.Direct -> state.copy(direct = action.choice)
     else -> state
+}
+
+private val goes = listOf(DeleteLine.AccountRemoved, DeleteLine.DevicesRemoved)
+private val stays = listOf(DeleteLine.NameStaysTaken)
+/** The first version: it is done on the instance's own page. */
+internal val deleteFirst = DeleteState(Cast.ada.handle, Cast.Hosts.midgard, goes, stays, DeleteWay.InstancePage)
+internal val deleteInApp = deleteFirst.copy(way = DeleteWay.InApp(understood = false))
+internal val deleteConfirm = deleteFirst.copy(way = DeleteWay.Confirm(Secret(Cast.Secrets.password), Secret(Cast.Secrets.signInCode), wrong = false, busy = false))
+internal val deleteOwner = deleteFirst.copy(way = DeleteWay.OwnsServer(Cast.midgard.name, members = 5, checking = false))
+internal val deleted = DeletedState(Cast.ada.handle, Cast.Hosts.midgard, listOf(OtherInstance(Cast.bridgeWatch.name, Cast.bridgeWatch.host, Cast.bridgeWatch.handle)))
+private fun afterOn(state: DeleteState, action: DeleteAction): DeleteState = when (val way = state.way) {
+    is DeleteWay.InApp -> when (action) {
+        is DeleteAction.Understood -> state.copy(way = way.copy(understood = action.ticked))
+        DeleteAction.Next -> if (way.understood) state.copy(way = DeleteWay.Confirm(Secret(""), Secret(""), wrong = false, busy = false)) else state
+        else -> state
+    }
+    is DeleteWay.Confirm -> when (action) {
+        is DeleteAction.TypePassword -> state.copy(way = way.copy(password = action.password, wrong = false))
+        is DeleteAction.TypeCode -> state.copy(way = way.copy(code = action.code, wrong = false))
+        DeleteAction.DeleteForGood -> state.copy(way = way.copy(busy = true))
+        else -> state
+    }
+    else -> state
+}
+
+/** Path 9, the first version: from You to the instance's page, and back in the app, signed out of the account. */
+@Composable
+private fun DeleteWalk() {
+    var step by rememberSaveable { mutableStateOf(0) }
+    when (step) {
+        0 -> Shown("you", youTab, { state, _: YouAction -> state }) { state, _ -> YouScreen(state) { if (it == YouAction.DeleteAccount) step = 1 } }
+        1 -> Shown("delete", deleteFirst, ::afterOn) { state, send -> DeleteScreen(state) { send(it); if (it == DeleteAction.ContinueOnInstance) step = 2 else if (it == DeleteAction.Cancel) step = 0 } }
+        else -> Shown("deleted", deleted, { state, _: DeletedAction -> state }) { state, send -> DeletedScreen(state, send) }
+    }
 }
 
 private val built = listOf(
@@ -172,10 +222,16 @@ private val built = listOf(
     fixture("I-2.1", notifications, next = ::afterOn) { shown, send -> NotificationSettingsScreen(shown, send) },
     fixture("I-2.2", notifications.copy(doNotDisturb = false, blockedBySystem = true), next = ::afterOn) { shown, send -> NotificationSettingsScreen(shown, send) },
     fixture("410-2.1", youTab) { shown, send -> YouScreen(shown, send) },
+    fixture("Delete", deleteFirst, next = ::afterOn) { shown, send -> DeleteScreen(shown, send) },
+    fixture("DeleteApp:start=1", deleteInApp.copy(way = DeleteWay.InApp(understood = true)), next = ::afterOn) { shown, send -> DeleteScreen(shown, send) },
+    fixture("DeleteApp:start=2", deleteConfirm, next = ::afterOn) { shown, send -> DeleteScreen(shown, send) },
+    fixture("DeleteOwner", deleteOwner, next = ::afterOn) { shown, send -> DeleteScreen(shown, send) },
+    fixture<DeletedState, DeletedAction>("Deleted", deleted) { shown, send -> DeletedScreen(shown, send) },
 )
 
 /** You, settings, and deleting the account. */
 internal val you = Built(
     fixtures = built,
+    walks = listOf(Walk(9) { DeleteWalk() }),
     later = Catalogue.of(Family.You).map { it.id }.toSet() - built.map { it.id }.toSet(),
 )

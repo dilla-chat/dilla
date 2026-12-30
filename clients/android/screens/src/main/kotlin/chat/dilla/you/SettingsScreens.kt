@@ -159,7 +159,7 @@ fun StorageScreen(state: StorageState, send: (StorageAction) -> Unit) = SheetOve
     // Both ask: nothing tells the phone which files the host still keeps, and old messages come back only from a history backup.
     val (title, text) = when (ask) {
         StorageAsk.Pictures -> Words.mStoragePicturesAndFiles() to Words.mSettingsFilesMayNotComeBack()
-        StorageAsk.OldMessages -> Words.mStorageMessagesOlderThan30Days() to oldMessagesLine(state.backupOn)
+        StorageAsk.OldMessages -> Words.mStorageMessagesOlderThan30Days() to oldMessagesLine(state.backupState)
     }
     Question(title, text, SheetAction(Words.mStorageFree(), danger = true) { send(StorageAction.FreeForGood(ask)) }) { send(StorageAction.CloseSheet) }
 } }) {
@@ -172,16 +172,20 @@ fun StorageScreen(state: StorageState, send: (StorageAction) -> Unit) = SheetOve
         for (used in state.instances) ValueRow(used.name, used.size)
         GroupLabel(Words.mStorageCanBeFreed())
         FreeRow(Words.mStoragePicturesAndFiles(), Words.mSettingsFilesMayNotComeBack(), state.pictures, danger = false) { send(StorageAction.Free(StorageAsk.Pictures)) }
-        FreeRow(Words.mStorageMessagesOlderThan30Days(), oldMessagesLine(state.backupOn), state.oldMessages, danger = !state.backupOn) { send(StorageAction.Free(StorageAsk.OldMessages)) }
+        FreeRow(Words.mStorageMessagesOlderThan30Days(), oldMessagesLine(state.backupState), state.oldMessages, danger = state.backupState != BackupState.UpToDate) { send(StorageAction.Free(StorageAsk.OldMessages)) }
         GroupLabel(Words.mStorageOnTheInstance())
         val backup = state.backup
         SettingsRow(Words.syncArchive(), { send(StorageAction.Backup) }, hint = backup?.let { Words.syncArchiveUsage(it.used, it.of) })
     }
 }
 
-/** Whether old messages come back follows whether the history backup is on. */
+/** Whether old messages come back follows the history backup: only what it has saved, and turned on is not saved. */
 @Composable
-private fun oldMessagesLine(backupOn: Boolean) = if (backupOn) Words.mSettingsBackupHoldsThem() else Words.mSettingsNoBackupHoldsThem()
+private fun oldMessagesLine(backup: BackupState) = when (backup) {
+    BackupState.UpToDate -> Words.mSettingsBackupHoldsThem()
+    BackupState.CatchingUp -> Words.mSettingsBackupSavesThem()
+    BackupState.Off -> Words.mSettingsNoBackupHoldsThem()
+}
 
 /** What can be freed: what it is, what follows, its size, and Free, in red where it may not come back. */
 @Composable

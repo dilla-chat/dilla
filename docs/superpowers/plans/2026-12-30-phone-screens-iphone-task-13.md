@@ -65,7 +65,7 @@ By the names in `dilla-client` on main.
 - `PrivacyState(blocked, previews)`; `PrivacyAction`: `unblock(id)`, `previews(on)`.
 - `SafetyNumbersState(people: [PersonTrust(person, trust)])`; `compare(id)`.
 - `AboutState(version, instance, connected, contact?)`; `licences`, `contactHost`, `diagnostics`.
-- `StorageState(total, instances: [Used(name, size)], pictures, oldMessages, backup?, backupOn, ask?)`, `StorageAsk`: `pictures`, `oldMessages`; `free(what)` (asks), `freeForGood(what)`, `closeSheet`, `backup`.
+- `StorageState(total, instances: [Used(name, size)], pictures, oldMessages, backup?, backupState, ask?)`, `BackupState`: `off`, `catchingUp`, `upToDate`; `StorageAsk`: `pictures`, `oldMessages`; `free(what)` (asks), `freeForGood(what)`, `closeSheet`, `backup`.
 - `DiagnosticsState(connected, delay?, node?, inVoice, errors: [LastError(code, time)])`; `copy`.
 - `NotificationSettingsState(doNotDisturb, blockedBySystem, servers: [NotifyGroup(id, server, choice, everyone)], direct)`; `turnOffDoNotDisturb`, `systemSettings`, `server(id, choice)`, `everyone(id, on)`, `direct(choice)`.
 
@@ -75,7 +75,7 @@ By the names in `dilla-client` on main.
 - **Privacy:** Blocked people, each a row (face, name, @handle) with Unblock after it; the note (Android's words: without the iPhone's sentence about "New message"); Links: **Preview links I write, off until the person turns it on**, with what turning it on does ("… the site sees your IP address …").
 - **Safety numbers:** the note; each person with how it stands ("Safety number changed" in the colour of a warning, "Verified", "Not compared yet", "First seen here — not verified") and Compare after it, **but for the verified**.
 - **About:** Version; Licences; the instance, "connected" or "Not connected"; Contact the host with the address, or "The host has given no contact."; Diagnostics. The iPhone's "Updates come through the App Store." has no Android line yet (on the design list).
-- **Storage:** the total and "used by Dilla on this phone"; by instance; can be freed, **each with Free, and each asks first** (a question with Free in red and Cancel): Pictures and files, with true words, "Files your server still keeps come back when you open them. Older ones may not." (no promise that they are fetched again: nothing on main tells the phone which files the host still keeps); Messages older than 30 days, whose line follows the history backup: "Your history backup still holds them." when it is on, "They will not come back: no history backup holds them." (Free in red) when it is off. On the instance: History backup.
+- **Storage:** the total and "used by Dilla on this phone"; by instance; can be freed, **each with Free, and each asks first** (a question with Free in red and Cancel): Pictures and files, with true words, "Files your server still keeps come back when you open them. Older ones may not." (no promise that they are fetched again: nothing on main tells the phone which files the host still keeps); Messages older than 30 days, whose line follows the history backup, **turned on is not saved**: "Your history backup still holds them." only when it is up to date; while it catches up or is full, "Your history backup keeps messages once it has saved them."; when it is off, "They will not come back: no history backup holds them." (Free in red whenever it is not up to date). On the instance: History backup.
 - **Diagnostics:** State ("connected · 24 ms", "Not connected"), Node, Voice ("idle", "In a call"), the last errors by code and time, and "Copy for the host". **Nobody is named**: no handle, no server, no device, no instance. **"Copy for the host" copies exactly what is shown**, and no instance, device or account identifier besides.
 - **Notifications:** do not disturb on: the banner "Do not disturb is on · Nothing notifies and no call rings, on any of your devices." with Turn off. Blocked by the system: its banner with Settings, and "Dilla works without them: …". On this phone: Sounds, badges and banners (System settings). **Nothing about calls over the lock screen before M4**: Android's "Show calls on the lock screen" row comes with calls. Each server: "Midgard Crew · Notify me for" All, Mentions, Nothing side by side (a list at the largest text), and @everyone and @here; Direct messages likewise. The iPhone's line about mentions that may not reach a closed iPhone is the iPhone's only.
 - **At the largest text** what a row holds goes under its name, at its start (`410-2.1`).
@@ -100,4 +100,41 @@ By the names in `dilla-client` on main.
 | Notifications, per server, @everyone | `features/notify.rs` `key_community_mode`, `key_community_everyone`, `effective_notify_mode` | |
 | Do not disturb | the presence choice `dnd` (`state/profile.rs` `PresenceChoice::Dnd`, `Profile::set_presence_choice`), on all devices | Turn off sets the choice back |
 | Storage, freeing | not on main for the phone | the sizes are the phone's own |
+
+## (c) Deleting the account
+
+`Delete` (first version), `DeleteApp:start=1`, `DeleteApp:start=2` (store version), `DeleteOwner`, `Deleted`. `DeleteWeb:*` is the instance's own page in a browser: the app ends at the button that opens it. Walk 9 twice: the first version up to "Continue on {instance}", then `Deleted`; the store version inside the app.
+
+### Types (`chat.dilla.you`)
+- `DeleteState(handle, instance, goes, stays, way)`; `DeleteLine`: `accountRemoved`, `devicesRemoved`, `nameStaysTaken` (cases, as each line is still to be confirmed).
+- `DeleteWay`: `instancePage`; `inApp(understood)`; `confirm(password, code, wrong, busy)`; `ownsServer(server, members, checking)`.
+- `DeleteAction`: `cancel`, `continueOnInstance`, `understood(ticked)`, `next`, `typePassword`, `typeCode`, `usePasskey`, `deleteForGood`, `checkAgain`.
+- `DeletedState(handle, instance, others: [OtherInstance(name, host, handle)])`; `DeletedAction`: `open(host)`, `connectAnother`.
+
+### What it looks like
+- **Every way says first what goes and what stays**: "What goes": "Your account @ada is removed.", "Its devices are removed, this phone included."; "What stays": "The name @ada stays taken." The boards mark each line to be confirmed by the builders; the phones draw the lines, not the marks.
+- **First version** (`Delete`): "Delete @ada?", "on chat.midgard.example", the lines, "It is done on the instance’s own page. You sign in there once more. It cannot be undone.", "Continue on chat.midgard.example" (red), Cancel. The app ends there.
+- **Store version, step 1** (`DeleteApp:start=1`): "Delete account · step 1 of 2", the same, "I understand that this cannot be undone" (a tick), Continue (**off until ticked**), Cancel.
+- **Step 2** (`DeleteApp:start=2`): "Confirm it is you", "Type your password to delete this account.", the password, the six digits of the authenticator app, "Use a passkey instead", **"Delete account for good" (red), off until the password and all six digits are there, and taken once**: a second tap does nothing, and while it goes neither Cancel nor the way back takes it back. **The page is kept from captures**; the password and the code go with it.
+- **An owner** (`DeleteOwner`): "Hand over Midgard Crew first", why, the server ("5 members · you are the owner"), "Ownership is handed over in the desktop app. Come back here when it is done.", Check again, Cancel. **Nothing here deletes.**
+- **After** (`Deleted`): "This account is deleted", "@ada on chat.midgard.example and its devices are removed. This phone is signed out of it.", "Still on this phone" with each other instance and its Open, "Connect to another instance".
+
+### What a reader has
+- The lines one by one (the drawn dash is not said); the tick as a checkbox; "Open · Bridge Watch" named with its row.
+
+### What the view-model owes these screens
+- Clear the password and the code after the page closes, after "Delete account for good" whatever the answer, and after a refusal.
+- Which way: the first version by the instance's page; the store version in the app; `ownsServer` when the account owns a server.
+
+### What the engine gives today, and what is open
+By the names in `dilla-client` on main. **Deleting an account is not on main**: everything below that is not named is not given yet.
+
+| The page shows | The engine has it | Until then |
+|---|---|---|
+| What goes and what stays | not given yet | the boards' lines, as cases |
+| Deleting on the instance's own page (first version) | not given yet; the app opens the instance's address | |
+| Deleting in the app (store version), its confirmation | not given yet | the screens are built; nothing is sent |
+| Whether the account owns a server, Check again | not given yet | |
+| Signed out of the account here | `Factors::sign_out_device` | |
+| The other instances on this phone | the phone's own list of its instances | |
 

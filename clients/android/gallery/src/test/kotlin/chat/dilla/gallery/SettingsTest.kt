@@ -14,6 +14,7 @@ import chat.dilla.you.PrivacyAction
 import chat.dilla.you.PrivacyScreen
 import chat.dilla.you.StorageAction
 import chat.dilla.you.StorageAsk
+import chat.dilla.you.BackupState
 import chat.dilla.you.StorageScreen
 import chat.dilla.you.AboutScreen
 import chat.dilla.you.SafetyNumbersAction
@@ -108,7 +109,9 @@ class SettingsTest : OnPhone(you) {
     /** Whether old messages come back follows whether the history backup is on. */
     @Test fun oldMessagesFollowTheBackup() {
         show({ StorageScreen(storage) {} }) { assertTrue("${speech()}", says("Your history backup still holds them.")) }
-        show({ StorageScreen(storage.copy(backupOn = false)) {} }) { assertTrue("${speech()}", says("They will not come back: no history backup holds them.") && !says("still holds")) }
+        // Turned on is not saved: while it catches up, or is full, nothing is promised.
+        show({ StorageScreen(storage.copy(backupState = BackupState.CatchingUp)) {} }) { assertTrue("${speech()}", says("Your history backup keeps messages once it has saved them.") && !says("still holds")) }
+        show({ StorageScreen(storage.copy(backupState = BackupState.Off)) {} }) { assertTrue("${speech()}", says("They will not come back: no history backup holds them.") && !says("still holds")) }
     }
 
     /** Each button says what it is for: its row's name. */

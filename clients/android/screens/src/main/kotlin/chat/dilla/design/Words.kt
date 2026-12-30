@@ -3453,6 +3453,11 @@ object Words {
     fun mSettingsBackupHoldsThem(): String =
         stringResource(R.string.m_settings_backup_holds_them)
 
+    /** Your history backup keeps messages once it has saved them. */
+    @Composable
+    fun mSettingsBackupSavesThem(): String =
+        stringResource(R.string.m_settings_backup_saves_them)
+
     /** connected · {n} ms */
     @Composable
     fun mSettingsConnectedMs(n: Int): String =

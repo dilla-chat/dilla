@@ -168,12 +168,14 @@ sealed interface AboutAction {
 }
 
 /**
- * What Dilla keeps on this phone, as sizes ("412 MB"): [total], by instance, and what can be freed. [backupOn]: the history backup is on, so old messages come
- * back from it. [ask]: the question before something goes; both ask, as nothing tells the phone what the host still keeps.
+ * What Dilla keeps on this phone, as sizes ("412 MB"): [total], by instance, and what can be freed. [backupState]: whether old messages come back from the
+ * history backup: only once it has saved them. [ask]: the question before something goes; both ask, as nothing tells the phone what the host still keeps.
  */
-data class StorageState(val total: String, val instances: List<Used>, val pictures: String, val oldMessages: String, val backup: BackupUse?, val backupOn: Boolean, val ask: StorageAsk? = null) {
-    override fun toString() = printed(total, instances, pictures, oldMessages, backup, backupOn, ask)
+data class StorageState(val total: String, val instances: List<Used>, val pictures: String, val oldMessages: String, val backup: BackupUse?, val backupState: BackupState, val ask: StorageAsk? = null) {
+    override fun toString() = printed(total, instances, pictures, oldMessages, backup, backupState, ask)
 }
+/** Turned on is not saved: [CatchingUp] while it has not saved all yet, or when it is full; [UpToDate] only when the engine says so. */
+enum class BackupState { Off, CatchingUp, UpToDate }
 enum class StorageAsk { Pictures, OldMessages }
 data class Used(val name: String, val size: String) { override fun toString() = printed(name, size) }
 sealed interface StorageAction {
@@ -205,4 +207,45 @@ sealed interface NotificationSettingsAction {
     data class Server(val id: chat.dilla.model.RemoteId, val choice: chat.dilla.model.NotifyChoice) : NotificationSettingsAction
     data class Everyone(val id: chat.dilla.model.RemoteId, val on: Boolean) : NotificationSettingsAction
     data class Direct(val choice: chat.dilla.model.NotifyChoice) : NotificationSettingsAction
+}
+
+// Deleting the account (part c). Nothing here deletes by a tap: each way asks, says what is lost, and the secret is typed on a page kept from captures.
+
+/** A line of what goes and what stays. The boards draw them, each to be confirmed by the builders: cases, so that a line can be changed in one place. */
+enum class DeleteLine { AccountRemoved, DevicesRemoved, NameStaysTaken }
+
+/** [handle] without the @. [goes] and [stays] as the instance says them. */
+data class DeleteState(val handle: String, val instance: String, val goes: List<DeleteLine>, val stays: List<DeleteLine>, val way: DeleteWay) {
+    override fun toString() = printed(handle, instance, goes, stays, way)
+}
+
+sealed interface DeleteWay {
+    /** The first version: it is done on the instance's own page, and the app ends at the button that opens it. */
+    data object InstancePage : DeleteWay
+    /** The store version, step 1: what goes and what stays, and that it cannot be undone, ticked. */
+    data class InApp(val understood: Boolean) : DeleteWay
+    /** Step 2: the password and the code of the authenticator app, or a passkey. Both are secrets, gone with the page. */
+    data class Confirm(val password: Secret, val code: Secret, val wrong: Boolean, val busy: Boolean) : DeleteWay
+    /** An account that owns a server cannot be deleted: it is handed over first, in the desktop app. */
+    data class OwnsServer(val server: String, val members: Int, val checking: Boolean) : DeleteWay { override fun toString() = printed(server, members, checking) }
+}
+
+sealed interface DeleteAction {
+    data object Cancel : DeleteAction
+    data object ContinueOnInstance : DeleteAction
+    data class Understood(val ticked: Boolean) : DeleteAction
+    data object Next : DeleteAction
+    data class TypePassword(val password: Secret) : DeleteAction
+    data class TypeCode(val code: Secret) : DeleteAction
+    data object UsePasskey : DeleteAction
+    data object DeleteForGood : DeleteAction
+    data object CheckAgain : DeleteAction
+}
+
+/** After: the account is gone, this phone is signed out of it, and what is left on it. */
+data class DeletedState(val handle: String, val instance: String, val others: List<OtherInstance>) { override fun toString() = printed(handle, instance, others) }
+data class OtherInstance(val name: String, val host: String, val handle: String) { override fun toString() = printed(name, host, handle) }
+sealed interface DeletedAction {
+    data class Open(val host: String) : DeletedAction { override fun toString() = printed(host) }
+    data object ConnectAnother : DeletedAction
 }
