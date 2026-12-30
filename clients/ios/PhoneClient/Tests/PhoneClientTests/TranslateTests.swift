@@ -68,9 +68,10 @@ import Testing
   /// A failure has no rows and never waits; Try again only where opening once more may help.
   @Test func thePageStandsAsTheEngineSays() {
     let one = [message("a")]
-    #expect(content(view(one, state: .failed(reason: .open, code: "E_TIMEOUT", canRetry: true))) == .failed(canTryAgain: true))
-    #expect(content(view(one, state: .failed(reason: .open, code: "E_FORBIDDEN", canRetry: false))) == .failed(canTryAgain: false))
-    #expect(content(view(one, state: .failed(reason: .feedRefused, code: "", canRetry: false))) == .failed(canTryAgain: false))
+    #expect(content(view(one, state: .failed(reason: .open, code: "E_TIMEOUT", canRetry: true))) == .failed(.couldNotLoad(canTryAgain: true)))
+    #expect(content(view(one, state: .failed(reason: .open, code: "E_FORBIDDEN", canRetry: false))) == .failed(.couldNotLoad(canTryAgain: false)))
+    #expect(content(view(one, state: .failed(reason: .feedRefused, code: "", canRetry: true))) == .failed(.refused))
+    #expect(content(view(one, state: .failed(reason: .feedInvalid, code: "", canRetry: true))) == .failed(.didNotPass))
     #expect(content(view(state: .joining)) == .loading(slow: true))
     #expect(content(view(nil ?? [], state: .ready)) == .rows(ConversationRows([], older: .none, startAt: .newest, joinedLater: false)))
     for state: PageState in [.joining, .notAMember(rejoin: false), .notAMember(rejoin: true), .unsupported] {
