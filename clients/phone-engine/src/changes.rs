@@ -14,15 +14,26 @@ pub(crate) const LONGEST_WAIT_MS: u64 = 60_000;
 
 pub(crate) struct Changes {
     states: Mutex<watch::Receiver<Arc<AppState>>>,
+    /// The engine's own changes (a page's `open` or `load_earlier`), which the client's state does not carry.
+    pokes: watch::Sender<()>,
+    poked: Mutex<watch::Receiver<()>>,
     count: Mutex<u64>,
 }
 
 impl Changes {
     pub(crate) fn new(states: watch::Receiver<Arc<AppState>>) -> Self {
+        let (pokes, poked) = watch::channel(());
         Self {
             states: Mutex::new(states),
+            pokes,
+            poked: Mutex::new(poked),
             count: Mutex::new(0),
         }
+    }
+
+    /// Something of the engine's own changed: the loop answers as for a new state.
+    pub(crate) fn poke(&self) {
+        self.pokes.send_replace(());
     }
 
     /// The newest state.
@@ -38,15 +49,25 @@ impl Changes {
         wait_ms: u64,
     ) -> Result<Option<u64>, EngineError> {
         let mut copy = lock(&self.states).clone();
+        let mut poked = lock(&self.poked).clone();
         let wait = Duration::from_millis(wait_ms.min(LONGEST_WAIT_MS));
-        match waits.block_on(async { tokio::time::timeout(wait, copy.changed()).await }) {
+        let changed = async {
+            tokio::select! {
+                state = copy.changed() => state.is_ok(),
+                // The sender lives as long as `self`: a poke never ends the loop.
+                _ = poked.changed() => true,
+            }
+        };
+        match waits.block_on(async { tokio::time::timeout(wait, changed).await }) {
             Err(_) => return Ok(None),
-            Ok(Err(_)) => return Err(refused("E_STOPPED")),
-            Ok(Ok(())) => {}
+            Ok(false) => return Err(refused("E_STOPPED")),
+            Ok(true) => {}
         }
-        // What this answer saw is seen: the next asks for what comes after it.
+        // What this answer saw is seen, of both: the next asks for what comes after it, and the reads see both.
         copy.borrow_and_update();
+        poked.borrow_and_update();
         *lock(&self.states) = copy;
+        *lock(&self.poked) = poked;
         let mut n = lock(&self.count);
         *n += 1;
         Ok(Some(*n))
@@ -107,6 +128,22 @@ mod tests {
         });
         assert_eq!(changes.next(&waits, u64::MAX), Ok(Some(1)));
         drop(sender.join());
+    }
+
+    #[test]
+    fn the_engines_own_change_is_answered_too() {
+        let (_tx, changes, waits) = world();
+        let poker = changes.clone();
+        let poke = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            poker.poke();
+        });
+        assert_eq!(changes.next(&waits, 3_000), Ok(Some(1)));
+        poke.join().unwrap();
+        assert_eq!(changes.next(&waits, 50), Ok(None));
+        // A poke before the loop asks is not lost.
+        changes.poke();
+        assert_eq!(changes.next(&waits, 50), Ok(Some(2)));
     }
 
     #[test]

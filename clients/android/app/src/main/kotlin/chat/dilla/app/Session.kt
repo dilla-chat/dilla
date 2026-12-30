@@ -31,6 +31,9 @@ class Session(
     val changes: StateFlow<Long> = version
     val seen: StateFlow<Boolean> = front
     @Volatile private var running: PhoneClient? = null
+    /** The host of the instance that runs, read from the list once when it starts: the pages name it in every id, and read no list for it. */
+    @Volatile var host: String? = null
+        private set
 
     /** The client that runs; E_STOPPED while none does. */
     fun client(): PhoneClient = running ?: throw EngineException("E_STOPPED")
@@ -39,14 +42,22 @@ class Session(
     fun start() {
         front.value = true
         calls.execute {
-            // Read anew at every start: an update of the phone can change them.
-            runCatching { library.setRoots(roots()) }
-            remembered.instance?.let { id -> runCatching { run(engine.start(id)) } }
+            // After a turn of the phone it runs still (stop(changingConfigurations)): nothing starts twice.
+            if (running == null) {
+                // Read anew at every start: an update of the phone can change them.
+                runCatching { library.setRoots(roots()) }
+                remembered.instance?.let { id -> runCatching { run(engine.start(id), id) } }
+            }
             version.update { it + 1 }
         }
     }
 
-    fun stop() {
+    /**
+     * The app is not seen any more. With [changingConfigurations] it is the same activity made anew (the phone turned, the text grew): the
+     * client goes on, and the store and the connection stay open.
+     */
+    fun stop(changingConfigurations: Boolean = false) {
+        if (changingConfigurations) return
         front.value = false
         calls.execute { end() }
     }
@@ -56,7 +67,7 @@ class Session(
         remembered.instance = instanceId
         calls.execute {
             end()
-            if (front.value) runCatching { run(engine.start(instanceId)) }
+            if (front.value) runCatching { run(engine.start(instanceId), instanceId) }
             version.update { it + 1 }
         }
     }
@@ -82,7 +93,7 @@ class Session(
         }
         if (phase == Phase.Ready) {
             remembered.instance = instanceId
-            if (front.value) run(client) else runCatching { client.stop() }
+            if (front.value) run(client, instanceId) else runCatching { client.stop() }
             version.update { it + 1 }
             true
         } else {
@@ -91,7 +102,8 @@ class Session(
         }
     }).get(timeoutMs + 10_000, TimeUnit.MILLISECONDS)
 
-    private fun run(client: PhoneClient) {
+    private fun run(client: PhoneClient, instanceId: String) {
+        host = runCatching { engine.instances() }.getOrNull()?.firstOrNull { it.id == instanceId }?.host
         running = client
         watcher.execute {
             while (running === client) {
@@ -104,6 +116,7 @@ class Session(
     private fun end() {
         val client = running ?: return
         running = null
+        host = null
         runCatching { client.stop() }
     }
 }

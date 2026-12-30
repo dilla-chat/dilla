@@ -59,7 +59,7 @@ class ListModelsTest {
 
     @Test fun homeShowsNoNumberBeforeTheListWasRead() = runTest {
         client.homeView = HomeView(loaded = false, listOf(dilla), Badge(1, 0))
-        val home = HomeModel(engine, session, nav, backgroundScope, io())
+        val home = HomeModel(session, nav, backgroundScope, io())
         runCurrent()
         assertEquals(HomeRows.Loading, home.state.value.rows)
         assertNull(home.state.value.server)
@@ -67,7 +67,7 @@ class ListModelsTest {
 
     @Test fun homeListsTheChannelsByCategoryAndPosition() = runTest {
         client.homeView = HomeView(loaded = true, listOf(dilla, ServerView("s2", "Other", Badge(5, 2), emptyList())), Badge(4, 0))
-        val home = HomeModel(engine, session, nav, backgroundScope, io())
+        val home = HomeModel(session, nav, backgroundScope, io())
         runCurrent()
         assertEquals(listOf("general", "category:Talk 3/3", "voice:voice", "news", "quiet"), names(home.state.value.rows))
         assertEquals("Dilla", home.state.value.server?.name)
@@ -84,7 +84,7 @@ class ListModelsTest {
 
     @Test fun homeReadsAnewWithEveryChange() = runTest {
         client.homeView = HomeView(loaded = true, emptyList(), Badge(0, 0))
-        val home = HomeModel(engine, session, nav, backgroundScope, io())
+        val home = HomeModel(session, nav, backgroundScope, io())
         runCurrent()
         assertTrue(home.state.value.rows is HomeRows.NoServer)
         client.homeView = HomeView(loaded = true, listOf(dilla), Badge(0, 0))
@@ -99,7 +99,7 @@ class ListModelsTest {
 
     @Test fun anAccountThatIsGoneLeadsToStart() = runTest {
         client.status = client.status.copy(phase = Phase.Revoked)
-        HomeModel(engine, session, nav, backgroundScope, io())
+        HomeModel(session, nav, backgroundScope, io())
         runCurrent()
         assertEquals(listOf(Page.Start), nav.stack.value)
         assertNull(session.instance)
@@ -108,7 +108,7 @@ class ListModelsTest {
     @Test fun aRevocationWhileTheMessagesAreOpenLeadsToStartAndShowsNothing() = runTest {
         client.dmsView = DmsView(loaded = true, listOf(DmRowView("d1", false, "Ben", listOf(person("p1", "Ben")), null, Badge(0, 0))))
         nav.reset(Page.Dms)
-        val dms = DmsModel(engine, session, FakeTexts, nav, backgroundScope, io())
+        val dms = DmsModel(session, FakeTexts, nav, backgroundScope, io())
         runCurrent()
         assertTrue(dms.state.value.rows is Loadable.Ready)
         val before = dms.state.value
@@ -127,7 +127,7 @@ class ListModelsTest {
         client.status = client.status.copy(phase = Phase.NoAccount)
         client.conversations["c1"] = ConversationView("c1", false, "general", "s1", "Dilla", emptyList(), GroupState.Ready, false, listOf(RowView.Message(message("m1"))), null)
         nav.go(Page.Conversation("c1"))
-        val model = ConversationModel(engine, session, "c1", FakeTexts, nav, backgroundScope, io())
+        val model = ConversationModel(session, "c1", FakeTexts, nav, backgroundScope, io())
         runCurrent()
         assertEquals(listOf(Page.Start), nav.stack.value)
         assertEquals(Content.Loading(slow = false), model.state.value.content)
@@ -136,7 +136,7 @@ class ListModelsTest {
 
     @Test fun homeOpensATextChannelAndTheMessagesTab() = runTest {
         client.homeView = HomeView(loaded = true, listOf(dilla), Badge(0, 0))
-        val home = HomeModel(engine, session, nav, backgroundScope, io())
+        val home = HomeModel(session, nav, backgroundScope, io())
         runCurrent()
         val row = (home.state.value.rows as HomeRows.Ready).rows.first()
         home.send(HomeAction.OpenChannel(row.id))
@@ -157,7 +157,7 @@ class ListModelsTest {
             DmRowView("d5", false, "Eve", listOf(person("p4", "Eve")), LastLine(false, "Eve", "", 8, LineKind.Blocked), Badge(0, 0)),
             DmRowView("d6", true, "Eve, Ben", listOf(person("p4", "Eve")), LastLine(false, "Eve", "", 9, LineKind.Blocked), Badge(0, 0)),
         ))
-        val dms = DmsModel(engine, session, FakeTexts, nav, backgroundScope, io())
+        val dms = DmsModel(session, FakeTexts, nav, backgroundScope, io())
         runCurrent()
         val rows = (dms.state.value.rows as Loadable.Ready).value
         assertTrue(rows[0].preview is DmPreview.FromYou)
@@ -186,7 +186,7 @@ class ListModelsTest {
             ),
             newFromKey = "m2",
         )
-        val model = ConversationModel(engine, session, "c1", FakeTexts, nav, backgroundScope, io())
+        val model = ConversationModel(session, "c1", FakeTexts, nav, backgroundScope, io())
         runCurrent()
         assertEquals("open c1", client.calls.first())
         val content = model.state.value.content as Content.Rows
@@ -219,7 +219,7 @@ class ListModelsTest {
                 from("m3", Origin.Archive), from("m4", Origin.Live)),
             null,
         )
-        val model = ConversationModel(engine, session, "c1", FakeTexts, nav, backgroundScope, io())
+        val model = ConversationModel(session, "c1", FakeTexts, nav, backgroundScope, io())
         runCurrent()
         val kinds = (model.state.value.content as Content.Rows).rows.map { row ->
             when (row) {
@@ -238,7 +238,7 @@ class ListModelsTest {
                 RowView.Message(message("m1").copy(blocked = true)), RowView.Message(message("m2", state = MessageState.Deleted).copy(removalUnchecked = true)),
                 RowView.Message(message("m3", reply = ReplyView("m1", ReplyState.There, person("p1", "Ben"), "", blocked = true))),
             ), null)
-        val model = ConversationModel(engine, session, "c1", FakeTexts, nav, backgroundScope, io())
+        val model = ConversationModel(session, "c1", FakeTexts, nav, backgroundScope, io())
         runCurrent()
         val rows = (model.state.value.content as Content.Rows).rows.filterIsInstance<ConversationRow.Message>().map { it.message }
         assertEquals(MessageBody.Blocked(shown = null), rows[0].body)
@@ -250,7 +250,7 @@ class ListModelsTest {
 
     @Test fun whatIsRefusedComesBackToTheField() = runTest {
         client.conversations["d1"] = ConversationView("d1", true, "Ben", null, null, listOf(person("p1", "Ben")), GroupState.Ready, false, emptyList(), null)
-        val model = ConversationModel(engine, session, "d1", FakeTexts, nav, backgroundScope, io())
+        val model = ConversationModel(session, "d1", FakeTexts, nav, backgroundScope, io())
         runCurrent()
         assertTrue(model.state.value.place is Place.Dm)
         model.send(ConversationAction.Field(FieldAction.Send(Written("hi Ben", 6))))
@@ -265,14 +265,14 @@ class ListModelsTest {
 
     @Test fun aGroupThatDoesNotLetInClosesTheField() = runTest {
         client.conversations["c1"] = ConversationView("c1", false, "general", "s1", "Dilla", emptyList(), GroupState.NotMember, false, emptyList(), null)
-        val model = ConversationModel(engine, session, "c1", FakeTexts, nav, backgroundScope, io())
+        val model = ConversationModel(session, "c1", FakeTexts, nav, backgroundScope, io())
         runCurrent()
         assertEquals(FieldState.Closed(FieldClosed.WaitsToBeLetIn), model.state.value.field)
     }
 
     @Test fun olderPagesAndReadingGoToTheEngine() = runTest {
         client.conversations["c1"] = ConversationView("c1", false, "general", "s1", "Dilla", emptyList(), GroupState.Ready, true, emptyList(), null)
-        val model = ConversationModel(engine, session, "c1", FakeTexts, nav, backgroundScope, io())
+        val model = ConversationModel(session, "c1", FakeTexts, nav, backgroundScope, io())
         runCurrent()
         client.earlierFails = "E_TIMEOUT"
         model.send(ConversationAction.LoadOlder)
@@ -292,7 +292,7 @@ class ListModelsTest {
     @Test fun aMessagesSpoilerStaysHidden() = runTest {
         client.conversations["c1"] = ConversationView("c1", false, "general", "s1", "Dilla", emptyList(), GroupState.Ready, false,
             listOf(RowView.Message(message("m1").copy(text = "it was ||the butler||"))), null)
-        val model = ConversationModel(engine, session, "c1", FakeTexts, nav, backgroundScope, io())
+        val model = ConversationModel(session, "c1", FakeTexts, nav, backgroundScope, io())
         runCurrent()
         val body = (model.state.value.content as Content.Rows).rows.filterIsInstance<ConversationRow.Message>().single().message.body
         assertEquals(MessageBody.Text(listOf(Span.Plain("it was "), Span.Spoiler("the butler"))), body)
@@ -305,5 +305,14 @@ class ListModelsTest {
         assertEquals(listOf(Span.Plain("||a\nb||")), spansOf("||a\nb||"))
         assertEquals(listOf(Span.Plain("\\||not||")), spansOf("\\||not||"))
         assertEquals(listOf(Span.Plain("")), spansOf(""))
+    }
+
+    @Test fun aPageReadsNoListOfInstancesWithEachChange() = runTest {
+        client.homeView = HomeView(loaded = true, emptyList(), Badge(0, 0))
+        HomeModel(session, nav, backgroundScope, io())
+        runCurrent()
+        val read = engine.instancesRead
+        repeat(3) { val before = session.changes.value; client.changed = true; waitFor { session.changes.value > before }; runCurrent() }
+        assertEquals(read, engine.instancesRead)
     }
 }

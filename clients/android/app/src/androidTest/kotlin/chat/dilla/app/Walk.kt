@@ -101,7 +101,9 @@ class Walk {
         } catch (late: ComposeTimeoutException) {
             InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand("screencap -p $PICTURE").close()
             Thread.sleep(2_000)
-            val shown = secrets.sortedByDescending { it.length }.fold(compose.onRoot(useUnmergedTree = false).printToString()) { text, secret -> text.replace(secret, "•") }
+            // A field's text goes whole, however the key was typed into it; live.sh masks what is printed once more (scripts/phone-walk-mask.mjs).
+            val tree = compose.onRoot(useUnmergedTree = false).printToString().lines().filterNot { "EditableText" in it || "InputText" in it }.joinToString("\n")
+            val shown = secrets.sortedByDescending { it.length }.fold(tree) { text, secret -> text.replace(secret, "•") }
             throw AssertionError("not on the screen after $ms ms: ${matcher.description}\n$shown", late)
         }
     }

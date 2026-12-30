@@ -13,7 +13,8 @@ class FakeEngine : Engine, EngineLibrary {
 
     override fun setRoots(roots: List<ByteArray>) { calls += "roots ${roots.size}" }
     override fun canonicalAddress(text: String, allowLoopback: Boolean) = text
-    override fun instances() = known
+    var instancesRead = 0
+    override fun instances() = known.also { instancesRead += 1 }
     override fun signIn(address: String): SignInFlow { calls += "signIn $address"; signInFails?.let { throw EngineException(it) }; return flow }
     override fun start(instanceId: String): PhoneClient {
         calls += "start"

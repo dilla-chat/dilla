@@ -79,21 +79,19 @@ internal fun markOf(badge: Badge): Mark = if (badge.mentions > 0) Mark.Mention(b
 private fun excerptOf(text: String): Excerpt = MessageBody.Text(listOf(Span.Plain(text))).excerpt() ?: Excerpt.Hidden
 private val noMarks = TabMarks(Mark.None, Mark.None)
 internal fun personOf(host: Host, person: PersonView) = Person(RemoteId(host, person.id), person.name, person.handle, initialsOf(person.name), null, person.isBot, Presence.Unknown)
-/** The host of the instance that runs, for the screens' ids. */
-private fun Session.host(engine: Engine): Host = hostOf(engine.instances().firstOrNull { it.id == instance }?.host)
 
 /**
  * Home: one server and its channels, the first of them until another is chosen. Before the list was read there is no number; nothing invented stands
  * in for what is not known. An account that is not on this phone any more leads back to Start.
  */
-class HomeModel(private val engine: Engine, session: Session, nav: Navigator, scope: CoroutineScope, io: CoroutineDispatcher) :
+class HomeModel(session: Session, nav: Navigator, scope: CoroutineScope, io: CoroutineDispatcher) :
     Watching<HomeState, HomeAction, Triple<Host, StatusView, HomeView>>(HomeState(null, null, HomeRows.Loading, null, noMarks, null), session, nav, scope, io) {
     private var server: String? = null
     private var folded = emptySet<String>()
     private var last: Triple<Host, StatusView, HomeView>? = null
     init { watch() }
 
-    override fun fetch(status: StatusView) = Triple(session.host(engine), status, session.client().home())
+    override fun fetch(status: StatusView) = Triple(hostOf(session.host), status, session.client().home())
     override fun publish(seen: Triple<Host, StatusView, HomeView>) { last = seen; show() }
 
     private fun show() {
@@ -148,10 +146,10 @@ internal fun homeState(host: Host, status: StatusView, home: HomeView, chosen: S
 }
 
 /** The direct messages, the newest first. Writing to somebody new comes later. */
-class DmsModel(private val engine: Engine, session: Session, private val texts: Texts, nav: Navigator, scope: CoroutineScope, io: CoroutineDispatcher) :
+class DmsModel(session: Session, private val texts: Texts, nav: Navigator, scope: CoroutineScope, io: CoroutineDispatcher) :
     Watching<DmsState, DmsAction, DmsState>(DmsState(Loadable.Loading, online = 0, connection = null, callBar = null, noMarks), session, nav, scope, io) {
     init { watch() }
-    override fun fetch(status: StatusView) = dmsState(session.host(engine), session.client().dms(), session.client().home(), texts)
+    override fun fetch(status: StatusView) = dmsState(hostOf(session.host), session.client().dms(), session.client().home(), texts)
     override fun publish(seen: DmsState) { now.value = seen }
     override fun send(action: DmsAction) {
         when (action) {
@@ -195,7 +193,7 @@ internal fun dmsState(host: Host, dms: DmsView, home: HomeView, texts: Texts): D
  * words back to the field. Typing, news, pins, threads, edits, files and mentions come later.
  */
 class ConversationModel(
-    private val engine: Engine, session: Session, private val id: String, private val texts: Texts, nav: Navigator, scope: CoroutineScope, io: CoroutineDispatcher,
+    session: Session, private val id: String, private val texts: Texts, nav: Navigator, scope: CoroutineScope, io: CoroutineDispatcher,
 ) : Watching<ConversationState, ConversationAction, Pair<Host, ConversationView?>>(
     ConversationState(RemoteId(nowhere, id), Place.Channel("", "", null), Content.Loading(slow = false), FieldState.Open("", FieldPlace.Channel(""))), session, nav, scope, io,
 ) {
@@ -207,7 +205,7 @@ class ConversationModel(
         watch()
     }
 
-    override fun fetch(status: StatusView) = session.host(engine) to session.client().conversation(id, texts.utcOffsetMinutes)
+    override fun fetch(status: StatusView) = hostOf(session.host) to session.client().conversation(id, texts.utcOffsetMinutes)
     override fun publish(seen: Pair<Host, ConversationView?>) { last = seen; show() }
     private fun show() { last?.let { (host, view) -> now.value = conversationState(host, id, view, older, returned, texts) } }
 

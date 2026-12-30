@@ -63,4 +63,26 @@ class SessionTest {
         assertFalse(session.isAdded(engine.instance))
         assertTrue(engine.client.stopped)
     }
+
+    @Test fun aTurnOfThePhoneKeepsTheClient() {
+        val session = started(engine)
+        // The activity stops and starts again for a new configuration: the client stays, and is not started twice.
+        session.stop(changingConfigurations = true)
+        assertTrue(session.seen.value)
+        session.start()
+        Thread.sleep(50)
+        assertFalse(engine.client.stopped)
+        assertEquals(listOf("roots 1", "start"), engine.calls.toList())
+        session.stop()
+        waitFor { engine.client.stopped }
+    }
+
+    @Test fun theInstancesAreReadOncePerStartAndNotPerChange() {
+        val session = started(engine)
+        val read = engine.instancesRead
+        assertEquals("chat.example.org", session.host)
+        repeat(3) { val before = session.changes.value; engine.client.changed = true; waitFor { session.changes.value > before } }
+        assertEquals(read, engine.instancesRead)
+        session.stop()
+    }
 }

@@ -190,7 +190,7 @@ async fn a_phone_is_added_with_the_recovery_key_reads_writes_and_stays_signed_in
     let phone2 = phone.clone();
     tokio::task::spawn_blocking(move || {
         let row = until(&phone2, "the DM", |p| {
-            let dms = p.dms();
+            let dms = p.dms(0);
             dms.rows
                 .into_iter()
                 .find(|r| r.id == dm.hex() && r.last.is_some())
@@ -386,17 +386,17 @@ async fn into_groups_made_before(tag: &str, ada_online: bool) {
                         .iter()
                         .flat_map(|s| s.channels.clone())
                         .any(|c| &c.id == id)
-                        || p.dms().rows.iter().any(|r| &r.id == id);
+                        || p.dms(0).rows.iter().any(|r| &r.id == id);
                     listed.then_some(())
                 });
                 phone.open(id.clone()).unwrap();
                 let group =
-                    |p: &PhoneClient| p.conversation(id.clone(), 0).unwrap().map(|v| v.group);
+                    |p: &PhoneClient| p.conversation(id.clone(), 0).unwrap().map(|v| v.state);
                 // The page says Ready, as the screens show it: a DM made before the phone came stayed Joining here.
                 until(
                     &phone,
                     &format!("{what} ready (group {:?})", group(&phone)),
-                    |p| (group(p) == Some(phone_engine::GroupState::Ready)).then_some(()),
+                    |p| (group(p) == Some(phone_engine::ConversationState::Ready)).then_some(()),
                 );
                 // What a device that came later holds of what was there before: for the record. MLS gives it nothing of
                 // that; only a member's shared history would.
@@ -413,8 +413,8 @@ async fn into_groups_made_before(tag: &str, ada_online: bool) {
                     })
                     .collect();
                 eprintln!(
-                    "{what}: earlier {}, rows {kinds:?}, {text:?} shown: {}",
-                    view.has_earlier,
+                    "{what}: earlier {:?}, rows {kinds:?}, {text:?} shown: {}",
+                    view.earlier,
                     texts(&phone, id).contains(&text.to_owned())
                 );
                 // From here on both ways.
