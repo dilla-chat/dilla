@@ -82,3 +82,12 @@ Part (i)'s rows (gaps, "Shared by", "Getting earlier", "not on this phone") are 
 M1 and M4 are written down by MessageList. M3 ("page 1 of 5" may count from the newest) is on the list for the sitting with the owner.
 
 The catalogue's 23 new pages are on the list of those to come, for (c2), (g), (h) and (i).
+
+## Review of 3e48075f3: J1–J4
+
+- J1: writing gives up the wait for a message that has not come, as looking around does (`awaited` is dropped when the page may lead no more). aMessageThatComesLateIsStillGoneTo, red with both the drop and the guard on arrival taken out. With the guard alone it was already green: the page counted any field action as writing.
+- J2: between keeping rounds the list waits for the next frame the screen draws (CADisplayLink), not a main-queue hop. Still at most 30. Not planted: no test tells a hop from a frame. The hundreds test and the 6-suite mix are green with it.
+- J3: clients/ios/.gitignore also has `xcuserdata/` and `*.xcuserstate`. The Gallery project and its Info.plist were ignored already, and `git add -f` took them anyway, so check-phone-sources now refuses tracked files that a tool makes for one person or one Mac (xcuserdata, .xcuserstate, .swiftpm, the generated Gallery project, its Info.plist). Its own test passes.
+- J4: anEditThatHidesItsWordsSaysNothingMore (model), red with edits taken for new messages.
+
+check-phone-sources.test.mjs: "both phones change the same colours for more contrast" fails, also without this change: Android has Sizes.icSpeakingRing for the speaking ring and the iPhone not yet. That belongs to the voice screens of part B.

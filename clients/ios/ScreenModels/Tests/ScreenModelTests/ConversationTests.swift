@@ -49,8 +49,6 @@ import ScreenModels
     #expect(told([said("a"), said("b"), said("c")], [said("a"), said("b")]) == [nil, nil], "the last one went")
     #expect(told([own("mine")], [said("a"), own("mine")]) == [nil, nil], "older ones above one's own alone")
     #expect(told([said("a")], [said("a", .text([.plain("changed")]))]) == [nil, nil], "an edit")
-    let first = [said("a")], came = first + [said("b")]
-    #expect(told(first, came, first + [said("b", .text([.spoiler("b")]))], first + [said("b", .deleted)], first) == [nil, "Mira: b", nil, nil, nil], "an edit that hides its words, a removal")
   }
 
   /// What others wrote is known by its last 50: one more of them gone, and the one before is taken for new.
@@ -58,6 +56,15 @@ import ScreenModels
     let sixty = (0..<60).map { said("m\($0)") }
     #expect(told(sixty, Array(sixty.prefix(11)) + [said("x")]) == [nil, "Mira: x"], "49 of the 50 newest went")
     #expect(told(sixty, Array(sixty.prefix(10)) + [said("x")]) == [nil, "11"], "all 50 went")
+  }
+
+  /// Once told, a message is not told again: an edit that hides its words, or its removal, says nothing more. What was said cannot be
+  /// taken back on iOS; what comes after leaves it out.
+  @Test func anEditThatHidesItsWordsSaysNothingMore() {
+    let first = [said("a")], came = first + [said("b")], hidden = first + [said("b", .text([.spoiler("b")]))]
+    #expect(told(first, came, hidden) == [nil, "Mira: b", nil], "hidden")
+    #expect(told(first, came, first + [said("b", .deleted)], first) == [nil, "Mira: b", nil, nil], "removed, then gone")
+    #expect(told(first, came, hidden, hidden + [said("c")]) == [nil, "Mira: b", nil, "Mira: c"], "what comes next is told alone")
   }
 
   @Test func whatHasNothingToSayIsNotTold() {

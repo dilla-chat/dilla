@@ -1,4 +1,5 @@
 import ScreenModels
+import QuartzCore
 import SwiftUI
 
 /// The newest is at the bottom, and the list is laid from there: it is drawn upside down, so that the newest is where a scroll view begins. So nothing moves
@@ -119,6 +120,8 @@ struct MessageList: View {
       }
       // The page itself jumps, and only a reader scrolls.
       .onScrollPhaseChange { if $1 != .idle { awaited = nil } }
+      // Writing gives it up, as looking around does.
+      .onChange(of: mayLead, initial: true) { if !$1 { awaited = nil } }
       .upsideDown()
       .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { (places.height, places.top) = ($0.height, $0.minY) }
       .gesture(Finger { isTouched in held = isTouched ? Held(rows: content.rows.map(\.id), older: content.older) : nil })
@@ -137,7 +140,7 @@ struct MessageList: View {
       // Rows that come below are made room for by the list itself, but not rows that go: the first row in sight that stays keeps its place.
       .onChange(of: rows.map(\.id)) { _, ids in
         guard !isDown else { return }
-        // After each of the next layouts, until it stays: the heights of rows that were only guessed are found then. Not after a way
+        // After each of the next frames, until it stays: the heights of rows that were only guessed are found then. Not after a way
         // to the newest, and not after the rows changed again: that keeps for itself.
         keeping += 1
         let number = keeping, ids = Set(ids)
@@ -149,7 +152,7 @@ struct MessageList: View {
             case .there: still += 1
             case .unknown: break // not laid out yet
             }
-            await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+            await NextFrame.wait()
           }
         }
       }
@@ -362,6 +365,25 @@ private struct NeverCame: View {
       await pause(Motion.toastStay.seconds(look))
       if !Task.isCancelled { shown = 0 }
     }
+  }
+}
+
+/// The next frame that the screen draws: a layout has been done by then.
+@MainActor private final class NextFrame: NSObject {
+  private var done: CheckedContinuation<Void, Never>?
+
+  static func wait() async {
+    let frame = NextFrame()
+    await withCheckedContinuation { done in
+      frame.done = done
+      CADisplayLink(target: frame, selector: #selector(drawn)).add(to: .main, forMode: .common)
+    }
+  }
+
+  @objc private func drawn(_ link: CADisplayLink) {
+    link.invalidate()
+    done?.resume()
+    done = nil
   }
 }
 
