@@ -304,7 +304,6 @@ struct FileTray: View {
     let name: String
     let picture: PictureRef?
     let step: UploadStep
-    let isCleaned: Bool
 
     /// One of several: what it is, which, and its size or what becomes of it.
     func spoken(_ number: Int, of total: Int) -> String {
@@ -315,7 +314,7 @@ struct FileTray: View {
 
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: Sizes.radiusCard)
-    let uploads = files.eachOnce().compactMap { file in if case .upload(let id, let name, let picture, let step, let isCleaned) = file { Upload(id: id, name: name.fileName, picture: picture, step: step, isCleaned: isCleaned) } else { nil } }
+    let uploads = files.eachOnce().compactMap { file in if case .upload(let id, let name, let picture, let step, _) = file { Upload(id: id, name: name.fileName, picture: picture, step: step) } else { nil } }
     let spoken = uploads.count < 2 ? [:] : Dictionary(uploads.enumerated().map { ($1.id, $1.spoken($0 + 1, of: uploads.count)) }) { first, _ in first }
     VStack(alignment: .leading, spacing: Sizes.composerGap) {
       if uploads.contains(where: \.step.isOnItsWay) {
@@ -328,8 +327,8 @@ struct FileTray: View {
           ScrollView(.horizontal) { HStack(alignment: .top, spacing: Sizes.bannerGap) { ForEach(uploads) { tile($0, spoken: spoken[$0.id]) } } }
             .scrollIndicators(.hidden).scrollBounceBehavior(.basedOnSize, axes: .horizontal).accessibilityIdentifier(Sideways.identifier)
         }
-        // Only what is true of every picture.
-        if uploads.contains(where: { $0.picture != nil }), uploads.allSatisfy({ $0.picture == nil || $0.isCleaned }) { Text(verbatim: Words.dEAThePlaceItWasTaken()).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet).fixedSize(horizontal: false, vertical: true) }
+        // Only what is true of every photo and video.
+        if HiddenDetails.areRemoved(from: files) { Text(verbatim: Words.dEAThePlaceItWasTaken()).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet).fixedSize(horizontal: false, vertical: true) }
       }
       .padding(Sizes.bannerGap).frame(maxWidth: .infinity, alignment: .leading)
       .background(Colors.surface, in: shape).overlay { shape.strokeBorder(look.colors.cardEdge) }

@@ -90,9 +90,18 @@ import UIKit
     #expect(page.spoken.contains(cleaned))
     let (_, other) = try await open("E-2.1") {
       guard case .open(var field) = $0.field else { return }
-      field.files[1] = .upload(id: "sunset", name: Cast.Files.sunset, picture: PictureRef(id: "sunset"), .failed(code: Cast.Technical.otherError), isCleaned: false)
+      field.files[1] = .upload(id: "sunset", name: Cast.Files.sunset, picture: PictureRef(id: "sunset"), .failed(code: Cast.Technical.otherError), details: .kept)
       $0.field = .open(field)
     }
     #expect(!other.spoken.contains(cleaned), "\(other.spoken)")
+    // A video, and a photo whose preview has not come yet, are not left out because they have no picture.
+    for (name, details) in [(Cast.Files.video, HiddenDetails.kept), (Cast.Files.map, .notKnownYet)] {
+      let (_, beside) = try await open("E-2.1") {
+        guard case .open(var field) = $0.field else { return }
+        field.files[2] = .upload(id: "other", name: name, picture: nil, .uploading(Progress(done: 1, total: 4)), details: details)
+        $0.field = .open(field)
+      }
+      #expect(!beside.spoken.contains(cleaned), "\(name): \(beside.spoken)")
+    }
   }
 }

@@ -121,7 +121,7 @@ import UIKit
     #expect(!theirs.contains { $0.contains("Call me") } && theirs.contains { $0.contains(Words.privateResultFailed()) } && theirs.contains { $0.contains(Words.s48Failed()) }, "\(theirs)")
   }
 
-  private func field(_ step: UploadStep) -> FieldState { .open(OpenField(place: .thread, files: [.upload(id: "1", name: "a.png", picture: nil, step)])) }
+  private func field(_ step: UploadStep) -> FieldState { .open(OpenField(place: .thread, files: [.upload(id: "1", name: "a.png", picture: nil, step, details: .notKnownYet)])) }
 
   /// It can never go, so nobody is told to try again.
   @Test func aFileThatIsTooLargeSaysWhoseLimitItIs() async throws {
@@ -226,7 +226,7 @@ import UIKit
       id: "1", author: person(Cast.bjorn), time: "19:52",
       body: .text([.mention(id: "ada", name: "Ada", you: true), .mention(id: "mira", name: "Mira", you: false), .link(link), .link(link), .spoiler("the boss drops")]),
       replyTo: .to(author: "Mira", quote("thursday works")),
-      files: [.picture(id: "p", PictureRef(id: "p"), .ready), .file(id: "f", name: "plan.pdf", about: "1 MB", .ready), .upload(id: "u", name: "up.mov", picture: nil, .failed(code: "E-1"))],
+      files: [.picture(id: "p", PictureRef(id: "p"), .ready), .file(id: "f", name: "plan.pdf", about: "1 MB", .ready), .upload(id: "u", name: "up.mov", picture: nil, .failed(code: "E-1"), details: .notKnownYet)],
       preview: LinkPreview(link: link, title: "The bridge"), reactions: [Reaction(thumb, count: 3)], thread: ThreadChip(replies: 2, last: "20:14"), actions: [.react, .reply])
     let sent = Played<MessageRow, MessageAction>(message)
     let page = await Hosted(VStack { MessageView(message: message, onAction: sent.send) })

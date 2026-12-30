@@ -102,9 +102,8 @@ public enum FileCard: Equatable, Identifiable, Sendable, Discreet {
   case picture(id: String, PictureRef, PictureState)
   /// `about`: its size, or how long it plays and its size.
   case file(id: String, name: String, about: String, FileState)
-  /// On its way out. `picture` is nil for what is no picture. `isCleaned`: the engine has taken out where a picture was taken and what else is
-  /// hidden in it.
-  case upload(id: String, name: String, picture: PictureRef?, UploadStep, isCleaned: Bool = false)
+  /// On its way out. `picture` is its preview, nil for what has none (yet). `details`: what it may still tell of where it was taken.
+  case upload(id: String, name: String, picture: PictureRef?, UploadStep, details: HiddenDetails)
 
   public var id: String {
     switch self {
@@ -120,6 +119,22 @@ public enum PictureState: Equatable, Sendable {
   case waits(size: String)
   /// The phone had no room to keep it.
   case notSaved
+}
+
+/// Where a photo or a video was taken, and what else is hidden in it. By the file's kind, not by whether it has a preview. No default: a
+/// tray that does not know says nothing.
+public enum HiddenDetails: Equatable, Sendable, CaseIterable {
+  case notAPhotoOrVideo
+  case notKnownYet
+  case kept
+  case removed
+
+  /// "The place it was taken … removed" is said only where it is true of every photo and video that will be sent, and there is one.
+  /// One that is too large is not sent, and carries nothing out.
+  public static func areRemoved(from files: [FileCard]) -> Bool {
+    let sent = files.compactMap { if case .upload(_, _, _, let step, let details) = $0, details != .notAPhotoOrVideo, !step.isTooLarge { details } else { nil } }
+    return !sent.isEmpty && sent.allSatisfy { $0 == .removed }
+  }
 }
 
 public enum FileState: Equatable, Sendable, CaseIterable { case ready, cannotPlay, tooLarge, gone }
@@ -143,6 +158,8 @@ public enum UploadStep: Equatable, Sendable {
     case .failed, .tooLarge, .ready: false
     }
   }
+
+  public var isTooLarge: Bool { if case .tooLarge = self { true } else { false } }
 }
 
 /// What a file shows that did not go to `instance`, by the code of the engine or of the instance. One that is too large is not tried again.

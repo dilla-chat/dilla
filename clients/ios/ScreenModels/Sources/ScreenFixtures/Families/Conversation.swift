@@ -14,9 +14,9 @@ extension Fixtures {
     page("E-1.3", with(dm(mira, "@\(mira.handle) · online", [today] + said(retry))) { $0.sheet = .pickEmoji(id: "retry", emojiOfTheServer) }),
     page("E-2.1", with(asked) {
       $0.field = .open(OpenField(text: Cast.Messages.hereTheyAre, place: .dm(Cast.mira.name), files: [
-        .upload(id: "map", name: Cast.Files.map, picture: PictureRef(id: Cast.Files.map), .uploading(Progress(done: 3, total: 5)), isCleaned: true),
-        .upload(id: "sunset", name: Cast.Files.sunset, picture: PictureRef(id: "sunset"), .failed(code: Cast.Technical.otherError), isCleaned: true),
-        .upload(id: "video", name: Cast.Files.tooLarge, picture: nil, .tooLarge()),
+        .upload(id: "map", name: Cast.Files.map, picture: PictureRef(id: Cast.Files.map), .uploading(Progress(done: 3, total: 5)), details: .removed),
+        .upload(id: "sunset", name: Cast.Files.sunset, picture: PictureRef(id: "sunset"), .failed(code: Cast.Technical.otherError), details: .removed),
+        .upload(id: "video", name: Cast.Files.tooLarge, picture: nil, .tooLarge(), details: .notKnownYet),
       ]))
     }),
     page("E-2.2", with(asked) { $0.sheet = .tooLarge(file: "video", name: Cast.Files.tooLarge, size: "212 MB", smaller: "18 MB") }),

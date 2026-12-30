@@ -81,3 +81,27 @@ import ScreenModels
     #expect(AvatarRule.initials(of: "").isEmpty)
   }
 }
+
+/// The gallery's pages with a sheet keep it whatever is pressed: a sweep's drag may lift on a button. So which actions close a sheet over a
+/// conversation is held here, on what the conversation does with them.
+@MainActor @Suite struct SheetsCloseTests {
+  private func state(_ id: String) throws -> ConversationState { try #require(Fixtures.named(id)?.model().anyState as? ConversationState) }
+
+  @Test func whatIsChosenInASheetClosesItAndWhatLooksInItDoesNot() throws {
+    let closing: [ConversationAction] = [.closeSheet, .attach(.photos), .attach(.camera), .attach(.files), .openSettings, .sendSmaller(file: "video"), .ofEmoji(.choose(.sign("👍", name: "👍")))]
+    for id in ["DM:start=attach", "E-1.3", "E-2.2", "E-2.3", "44-2.1"] {
+      let state = try state(id)
+      #expect(state.sheet != nil, "\(id)")
+      for action in closing { #expect(Fixtures.onConversation(state, InConversation(state.id, action)).sheet == nil, "\(id): \(action)") }
+      #expect(Fixtures.onConversation(state, InConversation("other", .closeSheet)).sheet == state.sheet, "\(id): another conversation's")
+      // The page itself keeps it, so that the sweep sees it whole.
+      let page = try #require(Fixtures.named(id)?.model() as? FixtureModel<ConversationState, InConversation>)
+      for action in closing { page.send(InConversation(state.id, action)) }
+      #expect(page.state.sheet == state.sheet, "\(id)")
+    }
+    let picker = try state("E-1.3")
+    for action in [EmojiAction.search("tr"), .tab(.all)] {
+      #expect(Fixtures.onConversation(picker, InConversation(picker.id, .ofEmoji(action))).sheet != nil, "\(action)")
+    }
+  }
+}

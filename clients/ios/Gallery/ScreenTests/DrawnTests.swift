@@ -119,7 +119,7 @@ import UIKit
   }
 
   @Test func filesThatWaitAreOneRow() async {
-    func tray(_ count: Int) async -> CGFloat { await height(FileTray(files: (1...count).map { .upload(id: "\($0)", name: "a.txt", picture: nil, .ready(size: "1 KB")) }, retry: { _ in }, remove: { _ in })) }
+    func tray(_ count: Int) async -> CGFloat { await height(FileTray(files: (1...count).map { .upload(id: "\($0)", name: "a.txt", picture: nil, .ready(size: "1 KB"), details: .notAPhotoOrVideo) }, retry: { _ in }, remove: { _ in })) }
     #expect(await tray(9) == tray(2), "one alone says more than its size")
   }
 

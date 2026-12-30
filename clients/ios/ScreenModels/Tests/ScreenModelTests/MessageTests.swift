@@ -84,7 +84,7 @@ private let whole = ["שָׁלוֹם מי בא?", "مرحبا.pdf", "👩‍👩
     func field(_ text: String = "agreed", files: [FileCard] = [], left: Int? = nil, slowFor: String? = nil, editing: Editing? = nil) -> Bool {
       OpenField(text: text, place: .thread, editing: editing, files: files, left: left, slowFor: slowFor).canSend
     }
-    func file(_ step: UploadStep) -> FileCard { .upload(id: "f", name: "f", picture: nil, step) }
+    func file(_ step: UploadStep) -> FileCard { .upload(id: "f", name: "f", picture: nil, step, details: .notAPhotoOrVideo) }
     #expect(field())
     #expect(field(left: 0))
     #expect(field("", files: [file(.ready(size: "1 MB"))]))
@@ -102,7 +102,7 @@ private let whole = ["שָׁלוֹם מי בא?", "مرحبا.pdf", "👩‍👩
     let picture = PictureRef(id: "p"), somebody = Person(id: "id", name: secret, handle: secret, initials: secret), excerpt = Excerpt(.text(secret))
     let address = Link.of("good.example/\(secret)")!
     let spans: [Span] = [.plain(secret), .mention(id: "id", name: secret, you: false), .channelLink(id: "id", name: secret), .link(address), .spoiler(secret), .code(secret), .emoji(picture, name: secret)]
-    let files: [FileCard] = [.file(id: "id", name: secret, about: "1 MB", .ready), .upload(id: "id", name: secret, picture: nil, .paused)]
+    let files: [FileCard] = [.file(id: "id", name: secret, about: "1 MB", .ready), .upload(id: "id", name: secret, picture: nil, .paused, details: .notAPhotoOrVideo)]
     let preview = LinkPreview(link: address, title: secret, text: secret)
     let emoji = Emoji.own(picture, name: secret), last = LastMessage(author: secret, excerpt)
     let message = MessageRow(id: "id", author: somebody, time: "20:11", body: .text(spans), replyTo: .to(author: secret, excerpt), files: files, preview: preview, reactions: [Reaction(emoji, count: 1)], marks: [.shared(by: secret)])
@@ -114,7 +114,7 @@ private let whole = ["שָׁלוֹם מי בא?", "مرحبا.pdf", "👩‍👩
     let everything: [Any] = [
       spans, excerpt, message, field, FieldState.open(field), FieldClosed.mayNotWrite(channel: secret), FieldClosed.safety(.personChanged(name: secret)), FieldAction.edit(Written(secret, cursor: 1)), FieldAction.pick(.channel(id: "id", name: secret, about: secret), at: 0, Written(secret, cursor: 1)), Returned(1, secret), Editing.failed(code: secret),
       MessageAction.openLink(address), MessageAction.react(emoji), EmojiState(query: secret, tab: .all, server: secret, groups: [EmojiGroup(emoji: [emoji])]), EmojiAction.search(secret), EmojiAction.choose(emoji), ConversationSheet.tooLarge(file: secret, name: secret, size: secret, smaller: secret), ConversationSheet.pickEmoji(id: "id", EmojiState(query: secret, tab: .all, server: secret, groups: [EmojiGroup(emoji: [emoji])])),
-      ConversationAction.ofEmoji(.search(secret)), ConversationAction.sendSmaller(file: secret), FileCard.upload(id: "id", name: secret, picture: picture, .ready(size: "1 MB"), isCleaned: true),
+      ConversationAction.ofEmoji(.search(secret)), ConversationAction.sendSmaller(file: secret), FileCard.upload(id: "id", name: secret, picture: picture, .ready(size: "1 MB"), details: .removed),
       rows, dms, DmRow(id: "id", people: [somebody], title: secret, preview: .noMessages, time: ""), MemberRow(person: somebody), server, ServersState(groups: [InstanceGroup(instance: Host.of("chat.midgard.example")!, handle: secret, servers: [server])]),
       ServerHead(id: "id", name: secret, online: 1, inVoice: 1, writesAs: secret), HomeState(server: nil, rows: .loading, removedFrom: secret), HomeSheet.channel(id: "id", name: secret, server: secret, isUnread: true, muted: false),
       HomeSheet.server(id: "id", name: secret, isUnread: true, muted: false), HomeSheet.notify(id: "id", .channel(name: secret, server: secret, choice: nil, serverChoice: .all), failed: secret), HomeSheet.notify(id: "id", .server(name: secret, choice: .all)),
@@ -145,5 +145,23 @@ private let whole = ["שָׁלוֹם מי בא?", "مرحبا.pdf", "👩‍👩
     for state in [LeaveState.asked, .leaving, .failed(code: "x"), .noAnswer, .owner] { #expect(HomeSheet.leave(id: "a", server: "a", state).isBusy == (state == .leaving)) }
     for state in RemoveState.allCases { #expect(HomeSheet.removeInstance(Host.of("one.example")!, state).isBusy == (state == .removing)) }
     #expect(!HomeSheet.notify(id: "a", .server(name: "a", choice: .all)).isBusy)
+  }
+}
+
+@Suite struct HiddenDetailsTests {
+  func upload(_ id: String, picture: Bool = true, step: UploadStep = .ready(size: "1 MB"), _ details: HiddenDetails) -> FileCard {
+    .upload(id: id, name: id, picture: picture ? PictureRef(id: id) : nil, step, details: details)
+  }
+
+  @Test func theyAreSaidToBeRemovedOnlyWhereThatIsKnownOfEveryPhotoAndVideo() {
+    let photo = upload("photo", .removed), plan = upload("plan", picture: false, .notAPhotoOrVideo)
+    #expect(HiddenDetails.areRemoved(from: [photo, plan]))
+    #expect(!HiddenDetails.areRemoved(from: [plan]), "nothing to say it of")
+    #expect(!HiddenDetails.areRemoved(from: []))
+    #expect(!HiddenDetails.areRemoved(from: [photo, upload("video", picture: false, .kept)]), "a video without a preview counts")
+    #expect(!HiddenDetails.areRemoved(from: [photo, upload("late", picture: false, .notKnownYet)]), "a photo whose preview has not come counts")
+    #expect(!HiddenDetails.areRemoved(from: [photo, upload("waits", step: .waiting, .notKnownYet)]))
+    #expect(HiddenDetails.areRemoved(from: [photo, upload("huge", picture: false, step: .tooLarge(), .notKnownYet)]), "what is too large is never sent")
+    #expect(!HiddenDetails.areRemoved(from: [upload("huge", picture: false, step: .tooLarge(), .notKnownYet)]))
   }
 }

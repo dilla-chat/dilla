@@ -93,3 +93,13 @@
 
 - On Android every half sheet can grow. Here only the one the list shows with a size stop can, the conversation's emoji sheet. The design wins.
 - A system button fires when a drag lifts close to it. That is how the platform works, and I changed nothing about it.
+
+## After the review of 76de5eb76
+
+- **I1, the cleaned line:** `FileCard.upload` has `details: HiddenDetails` in place of `isCleaned`, with no default: `notAPhotoOrVideo`, `notKnownYet`, `kept` or `removed`. The line stands only where every photo and video that will be sent is known to be `removed`, whether it has a preview or not. One that is too large is never sent and is not counted: the design reads the line on E-2.1 beside the too-large video, and the coordinator kept that rule.
+  - Model: `HiddenDetailsTests`, red with the old rule planted (only uploads with a preview counted): the video without a preview and the photo whose preview had not come.
+  - Hosted: `whereAPictureMayStillTellWhereItWasTakenNothingSaysOtherwise` also puts an uncleaned video, and a photo without a preview, beside the cleaned ones.
+  - Unused words came with the merge (`e3_hidden_details.*`, "may still carry…", "details kept"). No page uses them yet.
+- **Minor, which actions close a sheet:** `SheetsCloseTests` holds it on `onConversation`: closeSheet, attach (all three), openSettings, sendSmaller and choosing an emoji close it; search and the tab keep the picker; another conversation's action changes nothing; and the gallery page keeps its sheet. It was red with sendSmaller planted to keep the sheet.
+- The merge of feat/phone-screens at f9cafb6b3 (8f47aef20): the conflict in check-phone-sources.test.mjs was two new tests side by side, and both are kept.
+- Green on this build: hosted 290 (1 known issue), all four sweeps of conversation, components and home, touch 24, models 104, check-phone-sources 0 findings, private refs clean.

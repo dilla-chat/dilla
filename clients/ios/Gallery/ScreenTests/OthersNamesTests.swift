@@ -52,7 +52,7 @@ import Testing
       await check(bad, "the stage", StageTile(tile: tile, controls: true, onAction: { _ in }))
       await check(bad, "the small picture", FloatingPicture(tile: tile, open: {}, stop: {}))
     }
-    await check(bad, "files that wait", names: 2, FileTray(files: [.upload(id: "1", name: bad, picture: nil, .ready(size: "1 KB"))], retry: { _ in }, remove: { _ in }))
+    await check(bad, "files that wait", names: 2, FileTray(files: [.upload(id: "1", name: bad, picture: nil, .ready(size: "1 KB"), details: .notAPhotoOrVideo)], retry: { _ in }, remove: { _ in }))
     let message = MessageRow(id: "1", author: person(bad), time: "19:52", body: .text([.plain(bad), .mention(id: "1", name: bad, you: false)]), replyTo: .to(author: bad, quote(bad)), reactions: [Reaction(.own(PictureRef(id: "1"), name: bad), count: 1)])
     await check(bad, "a message", MessageView(message: message, onAction: { _ in }))
     await check(bad, "a conversation", DmRowView(row: DmRow(id: "1", people: [person(bad)], title: bad, preview: .fromMember(name: bad, quote(bad)), time: "18:02"), open: {}, actions: {}, markRead: {}))
