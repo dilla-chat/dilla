@@ -174,6 +174,8 @@ pub struct ReplyView {
     pub state: ReplyState,
     pub author: Option<PersonView>,
     pub excerpt: String,
+    /// The quoted message is by somebody this person blocked: `excerpt` is empty, and the quote reads "Blocked message".
+    pub blocked: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -597,15 +599,24 @@ fn message(s: &AppState, i: &TimelineItem, own: Option<UserId>, starts_group: bo
         failure: (state == MessageState::Failed && !i.reason.is_empty()).then(|| i.reason.clone()),
         edited: i.edited,
         starts_group,
-        reply: i.reply.as_ref().map(|r| ReplyView {
-            id: r.msg_id.hex(),
-            state: match r.state {
-                0 => ReplyState::There,
-                2 => ReplyState::Deleted,
-                _ => ReplyState::Missing,
-            },
-            author: r.sender_user.map(|u| person(s, u)),
-            excerpt: excerpt(&r.excerpt),
+        reply: i.reply.as_ref().map(|r| {
+            // Stricter than the desktop (it gets the rule in alpha.53): a quote must not show a blocked person's words.
+            let blocked = r.sender_user.is_some_and(|u| s.blocked.contains(&u));
+            ReplyView {
+                id: r.msg_id.hex(),
+                state: match r.state {
+                    0 => ReplyState::There,
+                    2 => ReplyState::Deleted,
+                    _ => ReplyState::Missing,
+                },
+                author: r.sender_user.map(|u| person(s, u)),
+                excerpt: if blocked {
+                    String::new()
+                } else {
+                    excerpt(&r.excerpt)
+                },
+                blocked,
+            }
         }),
         reactions: i
             .reactions

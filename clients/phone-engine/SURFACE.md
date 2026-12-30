@@ -5,7 +5,7 @@ What Kotlin and Swift call. The crate is `clients/phone-engine` (UniFFI 0.33.0 o
 comes with a note at its end, and both phones are told.
 
 **Added after the freeze (30 December, the review of T2):** `MessageView.origin`, `MessageView.removalUnchecked`,
-`MessageView.blocked`, the enum `Origin`, the row `RowView.HistoryGap`, `LineKind.Blocked`. **Changed:** `nextChange` throws
+`MessageView.blocked`, the enum `Origin`, the row `RowView.HistoryGap`, `LineKind.Blocked`, `ReplyView.blocked`. **Changed:** `nextChange` throws
 `E_STOPPED` after `stop` and waits at most 60 s; `SignInFlow.close()` is `end()`. Each is described below in its place, and in the
 notes at the end.
 
@@ -176,8 +176,9 @@ MessageView {
                                     //   the text, until the page closes. The desktop's rule: stored, Sent, not one's own, its author blocked.
   // text is the message as written, spoilers included: the screen draws them.
 }
-ReplyView { id: String, state: ReplyState, author: PersonView?, excerpt: String }   // ReplyState: There, Deleted, Missing
+ReplyView { id: String, state: ReplyState, author: PersonView?, excerpt: String, blocked: Boolean }   // ReplyState: There, Deleted, Missing
   // excerpt: cut short by the sender's app, so everything from its first "||" is the word "spoiler".
+  // blocked: Boolean, the quoted message is by somebody this person blocked: excerpt is empty, the quote reads "Blocked message".
 ReactionView { emoji: String, count: Int, mine: Boolean }
 ```
 
@@ -209,3 +210,5 @@ ReactionView { emoji: String, count: Int, mine: Boolean }
   object), and the two would not compile side by side. Kotlin's own `close()` stays, and ends the flow too.
 - 30 December, the review of T2: the fields and the row named at the top. `nextChange` waits on its own copy of the state, so no read
   waits for it; it is capped at 60 s and throws `E_STOPPED` after `stop`. `Engine.start` has the 30 s limit too. Every code is `E_*`.
+- 30 December: `ReplyView.blocked`. A quote of somebody this person blocked carries no excerpt, and reads "Blocked message" (the
+  desktop gets the same rule in alpha.53).
