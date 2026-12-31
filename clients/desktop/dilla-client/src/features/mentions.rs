@@ -225,7 +225,19 @@ async fn check(inner: &Arc<Inner>) -> Result<(), ClientError> {
         Ok(mut shown) => std::mem::take(&mut *shown),
         Err(_) => return Err(ClientError::Stopped),
     };
-    let groups = inner.engine().groups().await;
+    // An unread list is no answer: `groups()` reads an empty one then, which would say no changed group shows a row. A
+    // read that failed for a moment is tried again; one that keeps failing leaves the rows as they are.
+    let mut groups = None;
+    for _ in 0..5 {
+        groups = inner.engine().try_groups().await;
+        if groups.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let Some(groups) = groups else {
+        return Err(ClientError::Sync("E_STORE".into()));
+    };
     // No row of a changed group is shown, nor was when it was asked: nothing to look at. A row on its way with a read is
     // looked at by that read, as the change moved the count it compares.
     shown_then.extend(inner.snapshot().mentions.rows.iter().map(|r| r.channel));

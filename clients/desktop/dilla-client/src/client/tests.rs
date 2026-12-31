@@ -7455,12 +7455,15 @@ fn a_change_in_a_group_that_activity_lists_reads_it_again() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let handle = rt.handle().clone();
     let (client, _dir, mut asked) = offline_client_tapped(rt, store.clone());
-    for (update, reads) in [
+    for (n, (update, reads)) in [
         (Update::Group(SEED_GROUP), true),
         (Update::RemovalsCleared(SEED_GROUP, true), true),
         (Update::Group([0xee; 16]), false),
         (Update::RemovalsCleared([0xee; 16], true), false),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let _entered = handle.enter();
         let (mut p, rx, _state_rx, _core, _engine) = offline_publisher_on(store.clone());
         let _ = p.inner.set(Arc::downgrade(&client.inner));
@@ -7484,12 +7487,22 @@ fn a_change_in_a_group_that_activity_lists_reads_it_again() {
         let updates = p.updates.clone();
         let running = handle.spawn(p.run(rx));
         updates.send(update).unwrap();
-        std::thread::sleep(Duration::from_millis(300));
+        // The read is asked for on the publisher's task: waited for where it comes (a busy runner took over 300 ms), and
+        // where it must not, given the same 300 ms the first test gave both.
+        let deadline = std::time::Instant::now()
+            + if reads {
+                Duration::from_secs(10)
+            } else {
+                Duration::from_millis(300)
+            };
         let mut read = false;
-        while let Ok(update) = asked.try_recv() {
-            read |= matches!(update, Update::ApplyPublished(..));
+        while !read && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+            while let Ok(update) = asked.try_recv() {
+                read |= matches!(update, Update::ApplyPublished(..));
+            }
         }
-        assert_eq!(read, reads);
+        assert_eq!(read, reads, "update {n}");
         running.abort();
     }
 }
