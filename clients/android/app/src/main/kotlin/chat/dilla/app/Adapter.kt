@@ -179,14 +179,31 @@ internal fun chat.dilla.engine.ConversationView.mine() = ConversationView(
     newFromKey,
 )
 
+private fun chat.dilla.engine.BlockView.mine(): BlockView = when (this) {
+    is chat.dilla.engine.BlockView.Text -> BlockView.Text(spans.mine())
+    is chat.dilla.engine.BlockView.Code -> BlockView.Code(text, lang)
+    is chat.dilla.engine.BlockView.Quote -> BlockView.Quote(spans.mine())
+    is chat.dilla.engine.BlockView.Heading -> BlockView.Heading(level.toInt(), spans.mine())
+    is chat.dilla.engine.BlockView.ListBlock -> BlockView.ListBlock(ordered, start.toInt(), items.map { item ->
+        ListItemView(item.spans.mine(), item.nested?.let { nested -> NestedListView(nested.ordered, nested.start.toInt(), nested.items.map { it.spans.mine() }) })
+    })
+    is chat.dilla.engine.BlockView.Table -> BlockView.Table(head.map { it.spans.mine() }, rows.map { row -> row.cells.map { it.spans.mine() } })
+}
+private fun List<chat.dilla.engine.SpanView>.mine() = map { run ->
+    val mention = when (val to = run.mention) {
+        null -> null
+        is chat.dilla.engine.MentionView.Person -> MentionView.Person(to.id, to.me)
+        is chat.dilla.engine.MentionView.Everyone -> MentionView.Everyone(to.me)
+        is chat.dilla.engine.MentionView.Here -> MentionView.Here(to.me)
+        chat.dilla.engine.MentionView.Unknown -> MentionView.Unknown
+        is chat.dilla.engine.MentionView.Channel -> MentionView.Channel(to.id)
+    }
+    SpanView(run.text, run.strong, run.em, run.strike, run.code, run.muted, run.spoiler?.toInt(), run.link, run.shown, mention, run.emoji?.let { EmojiView(it.name, it.id) })
+}
+
 private fun chat.dilla.engine.MessageView.mine() = MessageView(
     key, id, seq?.toLong(), author?.mine(), own, fromThisPhone, atMs, text,
-    spans.map {
-        when (it) {
-            is chat.dilla.engine.TextSpan.Plain -> TextSpan.Plain(it.text)
-            is chat.dilla.engine.TextSpan.Spoiler -> TextSpan.Spoiler(it.text)
-        }
-    },
+    body.map { it.mine() },
     when (state) {
         chat.dilla.engine.MessageState.SENT -> MessageState.Sent
         chat.dilla.engine.MessageState.SENDING -> MessageState.Sending

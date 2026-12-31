@@ -143,7 +143,7 @@ class SweepTest {
             "E-1.3" to setOf("MI"), "E-2.1" to setOf("MI"), "E-2.2" to setOf("MI"), "E-2.3" to setOf("MI"), "E-3.2" to setOf("MI"), "44-2.1" to setOf("MI"), "48-1.1" to setOf("KA", "MI"), "States-D-3:message=unknown" to setOf("BJ", "LI", "MI"),
             "41-1.1" to setOf("MI"), "41-2.2" to setOf("BJ", "MI"), "48-1.2" to setOf("BJ", "MI"), "410-1.2" to setOf("BJ", "MI"),
             "414-1.1" to setOf("BJ", "MI"), "414-1.2" to setOf("BJ", "MI"), "D-1.1" to setOf("BJ", "MI"), "D-2.2" to setOf("BJ", "LI", "MI", "SA"),
-            "D-3.1" to setOf("BJ", "LI", "MI"), "D-6.1" to setOf("LI", "MI"), "I-3.2" to setOf("BJ", "LI", "MI"), "D-6.2" to setOf("BJ", "LI", "MI"), "F-1.1" to setOf("MI", "BJ", "LI"), "K-4.2" to setOf("SA"),
+            "D-3.1" to setOf("BJ", "LI", "MI"), "D-6.1" to setOf("LI", "MI"), "R5-C-markdown-l" to setOf("BJ", "MI"), "I-3.2" to setOf("BJ", "LI", "MI"), "D-6.2" to setOf("BJ", "LI", "MI"), "F-1.1" to setOf("MI", "BJ", "LI"), "K-4.2" to setOf("SA"),
             "AN1-1.2" to setOf("BJ", "MI"), "AN1-1.3" to setOf("BJ", "MI"), "DM:state=group" to setOf("LI", "SA"), "States-I-3:where=channel" to setOf("LI", "MI"),
             "D-5.3" to setOf("LI"), "44-2.2" to setOf("LI"), "Open2-1.2" to setOf("LI"), "States-D-5:viewer=failed" to setOf("LI"), "States-D-5:media=playing" to setOf("BJ"),
             "41-3.2" to setOf("BJ", "LI", "MI"), "D-3.2" to setOf("BJ", "LI", "MI"), "States-D-3:message=unchecked" to setOf("BJ"), "I-3.1" to setOf("BJ", "LI"),

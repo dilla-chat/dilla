@@ -13,6 +13,11 @@ import chat.dilla.home.HomeRow
 import chat.dilla.home.HomeRows
 import chat.dilla.home.HomeTab
 import chat.dilla.model.ConnectionLine
+import chat.dilla.model.Host
+import chat.dilla.model.RemoteId
+import chat.dilla.model.Link
+import chat.dilla.model.Item
+import chat.dilla.model.Block
 import chat.dilla.model.Enclosed
 import chat.dilla.model.Excerpt
 import chat.dilla.model.FieldAction
@@ -173,7 +178,7 @@ class ListModelsTest {
     }
 
     private fun message(key: String, own: Boolean = false, state: MessageState = MessageState.Sent, reply: ReplyView? = null, edited: Boolean = false) =
-        MessageView(key, key, 1, person(if (own) "me" else "p1", if (own) "Ada" else "Ben"), own, own, 100, "text $key", listOf(TextSpan.Plain("text $key")), state, null, edited, startsGroup = true, reply, emptyList(), false, false)
+        MessageView(key, key, 1, person(if (own) "me" else "p1", if (own) "Ada" else "Ben"), own, own, 100, "text $key", listOf(BlockView.Text(listOf(SpanView("text $key")))), state, null, edited, startsGroup = true, reply, emptyList(), false, false)
 
     @Test fun aConversationHasItsDaysItsNewLineAndItsMarks() = runTest {
         client.conversations["c1"] = ConversationView(
@@ -314,11 +319,50 @@ class ListModelsTest {
 
     @Test fun aMessagesSpoilerStaysHidden() = runTest {
         client.conversations["c1"] = ConversationView("c1", false, "general", "s1", "Dilla", emptyList(), PageState.Ready, Earlier.NoMore, true,
-            listOf(RowView.Message(message("m1").copy(text = "it was ||the butler||", spans = listOf(TextSpan.Plain("it was "), TextSpan.Spoiler("the butler"))))), null)
+            listOf(RowView.Message(message("m1").copy(text = "it was ||the butler||", body = listOf(BlockView.Text(listOf(SpanView("it was "), SpanView("the butler", spoiler = 0))))))), null)
         val model = ConversationModel(session, "c1", FakeTexts, nav, backgroundScope, io())
         runCurrent()
         val body = (model.state.value.content as Content.Rows).rows.filterIsInstance<ConversationRow.Message>().single().message.body
-        assertEquals("the engine's spans are drawn, not the text", MessageBody.Text(listOf(Span.Plain("it was "), Span.Spoiler("the butler"))), body)
+        assertEquals("the engine's body is drawn, not the text", MessageBody.Text(listOf(Span.Plain("it was "), Span.Spoiler("the butler")), listOf(Block.Paragraph(listOf(Span.Plain("it was "), Span.Spoiler("the butler"))))), body)
+    }
+
+    /**
+     * The body as the desktop's markdown reads it: each block of its own; a spoiler of several runs is one hidden piece; a link shows the
+     * engine's short text and opens the whole address; people and channels lead by their ids; what leads nowhere is text.
+     */
+    @Test fun aMessagesBodyIsDrawnAsTheDesktopReadsIt() {
+        val host = checkNotNull(Host.of("chat.example.org"))
+        val runs = listOf(
+            SpanView("a "), SpanView("b", strong = true), SpanView("c", em = true, strike = true), SpanView("x()", code = true),
+            SpanView("hid", spoiler = 0), SpanView("den", strong = true, spoiler = 0), SpanView(" "), SpanView("more", spoiler = 1),
+            SpanView("https://git.example/a/very/long/path/that/is/cut/here", link = "https://git.example/a/very/long/path/that/is/cut/here", shown = "git.example/a/very/long/path/that/is/cut/…"),
+            SpanView("docs", link = "https://docs.example/x"), SpanView(" (docs.example)", muted = true),
+            SpanView("@Ben", mention = MentionView.Person("p1", false)), SpanView("@Ada", mention = MentionView.Person("me", true)),
+            SpanView("@everyone", mention = MentionView.Everyone(true)), SpanView("@12345678", mention = MentionView.Unknown),
+            SpanView("#general", mention = MentionView.Channel("c1")), SpanView("#unknown", mention = MentionView.Channel(null)),
+            SpanView(":wave:", emoji = EmojiView("wave", "e1")),
+        )
+        val message = message("m1").copy(body = listOf(
+            BlockView.Text(runs), BlockView.Code("fn main() {}", "rust"), BlockView.Quote(listOf(SpanView("said"))), BlockView.Heading(2, listOf(SpanView("Plan"))),
+            BlockView.ListBlock(true, 3, listOf(ListItemView(listOf(SpanView("one")), NestedListView(false, 1, listOf(listOf(SpanView("inner"))))))),
+            BlockView.Table(listOf(listOf(SpanView("a"))), listOf(listOf(listOf(SpanView("1"))))),
+        ))
+        val view = ConversationView("c1", false, "general", "s1", "Dilla", emptyList(), PageState.Ready, Earlier.NoMore, true, listOf(RowView.Message(message)), null)
+        val body = (conversationState(host, "c1", view, emptyList(), false, FakeTexts).content as Content.Rows).rows.filterIsInstance<ConversationRow.Message>().single().message.body
+        val first = listOf(
+            Span.Plain("a "), Span.Styled("b", strong = true), Span.Styled("c", em = true, strike = true), Span.Code("x()"), Span.Spoiler("hidden"), Span.Plain(" "), Span.Spoiler("more"),
+            Span.Link(checkNotNull(Link.of("https://git.example/a/very/long/path/that/is/cut/here")), "git.example/a/very/long/path/that/is/cut/…"),
+            Span.Link(checkNotNull(Link.of("https://docs.example/x")), "docs"), Span.Muted(" (docs.example)"),
+            Span.Mention(RemoteId(host, "p1"), "Ben", you = false), Span.Mention(RemoteId(host, "me"), "Ada", you = true),
+            Span.Plain("@everyone"), Span.Plain("@12345678"), Span.ChannelLink(RemoteId(host, "c1"), "general"), Span.Plain("#unknown"), Span.Plain(":wave:"),
+        )
+        val blocks = listOf(
+            Block.Paragraph(first), Block.Code("fn main() {}", "rust"), Block.Quote(listOf(Span.Plain("said"))), Block.Heading(2, listOf(Span.Plain("Plan"))),
+            Block.Items(true, 3, listOf(Item(listOf(Span.Plain("one")), Block.Items(false, 1, listOf(Item(listOf(Span.Plain("inner")))))))),
+            Block.Table(listOf(listOf(Span.Plain("a"))), listOf(listOf(listOf(Span.Plain("1"))))),
+        )
+        val all = first + listOf("said", "Plan", "one", "inner", "a", "1").map { Span.Plain(it) }
+        assertEquals("the words in the blocks' order, and the blocks", MessageBody.Text(all, blocks), body)
     }
 
     @Test fun aPageThatFailedSaysSoAndOffersToTryAgain() = runTest {

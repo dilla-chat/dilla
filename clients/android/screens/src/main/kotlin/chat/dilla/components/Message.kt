@@ -84,6 +84,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withAnnotation
 import androidx.compose.ui.text.withStyle
@@ -104,6 +105,8 @@ import chat.dilla.design.Sizes
 import chat.dilla.design.railFolds
 import chat.dilla.design.stepped
 import chat.dilla.design.Type
+import chat.dilla.design.Fonts
+import chat.dilla.design.TypeToken
 import chat.dilla.design.TypeFamily
 import chat.dilla.design.Words
 import chat.dilla.design.at
@@ -205,9 +208,10 @@ private fun MessageRow.parts(spans: List<Span>?, canReact: Boolean): List<Part> 
         when (span) {
             is Span.Mention -> if (span.you) null else Part("@${span.name}", MessageAction.OpenPerson(span.id))
             is Span.ChannelLink -> Part("#${span.name}", MessageAction.OpenChannel(span.id))
-            is Span.Link -> Part(span.to.shown, MessageAction.OpenLink(span.to))
+            // Named as it is drawn: a long address shortened, a worded link by its words.
+            is Span.Link -> Part(span.shown ?: span.to.shown, MessageAction.OpenLink(span.to))
             is Span.Spoiler -> if (at in opened.hidden) null else Part(hidden, MessageAction.ShowHidden(at))
-            is Span.Plain, is Span.Code, is Span.Emoji -> null
+            is Span.Plain, is Span.Code, is Span.Emoji, is Span.Styled, is Span.Muted -> null
         }
     }
     val below = files.parts() + listOfNotNull(preview?.let { Part(it.spoken(), MessageAction.OpenPreview) }) + reactions.parts(canReact, opened.reactions)
@@ -283,7 +287,12 @@ private fun Written(message: MessageRow, spans: List<Span>?, parts: List<Part>?,
         Box(Modifier.padding(top = if (message.startsGroup && reply == null) stepped(Sizes.messageNameBody, Sizes.messageNameBodySmallest, Sizes.messageNameBodyLarge) else 0.dp)) {
             Said(before)
             if (message.isUnknown) RemovedWords(Words.g1SomethingThisAppCannotShow())
-            else MessageText(spans, onAction, color = if (isOnItsWay) Dilla.colors.textQuiet else Dilla.colors.textBody, opened = message.opened.hidden, isOne = parts != null)
+            else {
+                val ink = if (isOnItsWay) Dilla.colors.textQuiet else Dilla.colors.textBody
+                val blocks = ((message.body as? MessageBody.Blocked)?.shown ?: message.body as? MessageBody.Text)?.blocks
+                if (blocks != null) MessageBlocks(blocks, onAction, ink, message.opened.hidden, parts != null)
+                else MessageText(spans, onAction, color = ink, opened = message.opened.hidden, isOne = parts != null)
+            }
             Said(after)
         }
         stateLine()
@@ -404,29 +413,39 @@ private fun Modifier.aboutYou(): Modifier {
  * shown. [isOne]: what is around it does for a reader what can be tapped here; without that, each is a stop of its own.
  */
 @Composable
-fun MessageText(spans: List<Span>, onAction: (MessageAction) -> Unit, modifier: Modifier = Modifier, color: Color = Dilla.colors.textBody, opened: Set<Int> = emptySet(), isOne: Boolean = true) {
+fun MessageText(
+    spans: List<Span>, onAction: (MessageAction) -> Unit, modifier: Modifier = Modifier, color: Color = Dilla.colors.textBody, opened: Set<Int> = emptySet(), isOne: Boolean = true,
+    from: Int = 0, type: TypeToken = Type.messageBody,
+) {
     val act by rememberUpdatedState(onAction)
     val hidden = Words.d2HiddenTextTapToShow()
     val (accent, contrast) = Dilla.colors.accentSign to Dilla.look.contrast
+    val quiet = Dilla.colors.textQuiet
+    // Inline code and a link's host in JetBrains Mono, at their own sizes (round 5: Type.inlineCode, Type.linkHost).
+    val (codeSize, hostSize) = Type.inlineCode.style().fontSize to Type.linkHost.style().fontSize
     val line = Dilla.lengths.mentionUnderline
     // To draw, each piece of somebody stands in an isolate, so that none turns what is beside it. A reader gets the same without the signs.
     fun written(piece: (String) -> String) = buildAnnotatedString {
         fun leads(to: Lead, words: String, ink: Color, underlined: Boolean, ground: Ground?, tapped: () -> Unit) {
-            val look = TextLinkStyles(SpanStyle(ink, textDecoration = if (underlined && contrast) TextDecoration.Underline else null), focusedStyle = SpanStyle(background = Colors.tintAccent))
+            // Round 5: a link is underlined; the other leads only with more contrast.
+            val look = TextLinkStyles(SpanStyle(ink, textDecoration = if (underlined) TextDecoration.Underline else null), focusedStyle = SpanStyle(background = Colors.tintAccent))
             val at = pushLink(LinkAnnotation.Clickable(to.name, look) { tapped() })
             if (ground != null) withAnnotation(ground.name, ground.name) { append(piece(words)) } else append(piece(words))
             pop(at)
         }
-        for ((at, span) in spans.withIndex()) when (span) {
+        for ((place, span) in spans.withIndex()) { val at = place + from; when (span) {
             is Span.Plain -> append(plain(span.text))
+            is Span.Styled -> withStyle(SpanStyle(fontWeight = if (span.strong) FontWeight.Bold else null, fontStyle = if (span.em) FontStyle.Italic else null, textDecoration = if (span.strike) TextDecoration.LineThrough else null)) { append(piece(span.text)) }
+            is Span.Muted -> withStyle(SpanStyle(quiet, fontSize = hostSize, fontFamily = Fonts.mono)) { append(piece(span.text)) }
             // Your own name leads nowhere: you know who you are.
             is Span.Mention -> if (span.you) withAnnotation(Ground.You.name, Ground.You.name) { withStyle(SpanStyle(Colors.warn)) { append(piece("@${span.name}")) } } else leads(Lead.Person, "@${span.name}", accent, false, Ground.Someone) { act(MessageAction.OpenPerson(span.id)) }
             is Span.ChannelLink -> leads(Lead.Channel, "#${span.name}", accent, false, null) { act(MessageAction.OpenChannel(span.id)) }
-            is Span.Link -> leads(Lead.Link, span.to.shown, accent, true, null) { act(MessageAction.OpenLink(span.to)) }
+            is Span.Link -> leads(Lead.Link, span.shown ?: span.to.shown, accent, true, null) { act(MessageAction.OpenLink(span.to)) }
             is Span.Spoiler -> if (at in opened) withAnnotation(Ground.Shown.name, Ground.Shown.name) { append(piece(span.text)) } else leads(Lead.Hidden, hidden, Colors.controlEdge, false, Ground.Hidden) { act(MessageAction.ShowHidden(at)) }
-            is Span.Code -> withAnnotation(Ground.Shown.name, Ground.Shown.name) { withStyle(SpanStyle(Colors.text)) { append(piece(span.text)) } }
-            is Span.Emoji -> appendInlineContent("$at", plain(span.name).ifEmpty { " " })
-        }
+            // Inline code: JetBrains Mono, text-1 on the raised ground (round 5).
+            is Span.Code -> withAnnotation(Ground.Code.name, Ground.Code.name) { withStyle(SpanStyle(Colors.text, fontSize = codeSize, fontFamily = Fonts.mono)) { append(piece(span.text)) } }
+            is Span.Emoji -> appendInlineContent("$place", plain(span.name).ifEmpty { " " })
+        } }
     }
     // In JetBrains Mono all letters are as wide as another, 0.6 of their size; in the phone's face a letter of a text is 0.47 of it, on the whole.
     val letter = if (Type.messageBody.family == TypeFamily.System) SYSTEM_LETTER else LETTER
@@ -437,7 +456,7 @@ fun MessageText(spans: List<Span>, onAction: (MessageAction) -> Unit, modifier: 
         "$at" to InlineTextContent(Placeholder((Sizes.emojiInText / WHOLE).em, (Sizes.emojiInText / WHOLE).em, PlaceholderVerticalAlign.Center)) { Dilla.pictures.Picture((span as Span.Emoji).picture, Modifier.fillMaxSize(), whole = false) }
     }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
-    val drawn: @Composable (Modifier) -> Unit = { BasicText(text, it.semantics { this.text = said }.drawBehind { layout?.let { drawGrounds(it, line.toPx()) } }, Type.messageBody.style(color), onTextLayout = { layout = it }, inlineContent = emoji) }
+    val drawn: @Composable (Modifier) -> Unit = { BasicText(text, it.semantics { this.text = said }.drawBehind { layout?.let { drawGrounds(it, line.toPx()) } }, type.style(color), onTextLayout = { layout = it }, inlineContent = emoji) }
     if (isOne) drawn(modifier.widthIn(max = widest)) else Box(modifier.widthIn(max = widest)) {
         drawn(Modifier)
         for (piece in text.getLinkAnnotations(0, text.length)) PieceStop(plain(text.substring(piece.start, piece.end)), { layout?.getPathForRange(piece.start, piece.end)?.getBounds() }) { piece.item.linkInteractionListener?.onClick(piece.item) }
@@ -460,7 +479,7 @@ private fun PieceStop(name: String, place: () -> Rect?, onTap: () -> Unit) = Box
 /** What a tap in a text leads to. */
 private enum class Lead { Person, Channel, Link, Hidden }
 /** What lies behind a piece of a text. */
-private enum class Ground(val color: Color) { You(Colors.tintMention), Someone(Colors.tintAccent), Hidden(Colors.controlEdge), Shown(Colors.surfaceHigh) }
+private enum class Ground(val color: Color) { You(Colors.tintMention), Someone(Colors.tintAccent), Hidden(Colors.controlEdge), Shown(Colors.surfaceHigh), Code(Colors.surfaceHigh) }
 
 /** Behind each piece, on every line that it is on. [line]: under a name, with more contrast. */
 private fun DrawScope.drawGrounds(layout: TextLayoutResult, line: Float) {

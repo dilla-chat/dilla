@@ -221,9 +221,25 @@
       "error": "E_STORE",
       "otherError": "E_NETWORK",
       "version": "1.0 (412)"
+    },
+    "markdown": {
+      "retryLivesIn": "the retry lives in",
+      "file": "sealed_command.rs",
+      "changeIsHere": ". the change is here:",
+      "change": "git.midgard.example/raids/bridge-troll/…",
+      "andTheDocs": "and the docs:",
+      "docs": "dilla.example/docs/retry",
+      "givesUp": "this is the part that gives up too early:",
+      "language": "rust",
+      "gotIt": "got it.",
+      "maxTries": "MAX_TRIES",
+      "isTwoThere": "is 2 there. it is in",
+      "patchNotes": "the patch notes",
+      "patchHost": "(git.midgard.example)"
     }
   },
   "lists": {
+    "retryCode": ["fn retry(cmd: &Sealed) -> Option<Ack> {", "for n in 0..MAX_TRIES {", "if let Some(a) = send(cmd, n) {", "return Some(a);", "}", "None"],
     "pickerEmoji": ["😀", "😂", "🥲", "😎", "🤔", "😴", "🙃", "😡", "👍", "👎", "👏", "🙏", "💪", "👀", "🔥", "✨", "🎉", "❤", "🧌", "🛡", "🗝"],
     "backupCodes": [
       "MBM77-4G7OW-KL4IQ-VPI7A-WECF4-H",

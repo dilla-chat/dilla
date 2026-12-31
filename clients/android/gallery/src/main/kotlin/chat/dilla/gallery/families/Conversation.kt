@@ -101,6 +101,8 @@ import chat.dilla.model.Reaction
 import chat.dilla.model.Reactor
 import chat.dilla.model.ReplyLine
 import chat.dilla.model.Span
+import chat.dilla.model.textOf
+import chat.dilla.model.Block
 import chat.dilla.model.Suggestion
 import chat.dilla.model.ThreadChip
 import chat.dilla.model.TrustStop
@@ -162,6 +164,24 @@ private val outbox = message("outbox", mira, "20:12", text(Cast.Messages.outbox)
 private val sendMap = message("send", mira, "20:12", text(Cast.Messages.sendTheMap), startsGroup = false)
 /** The conversation of the board `DM`. */
 private val miraDm = dm(mira, "@${mira.handle} · online").with(today, *rows(retry, standup).toTypedArray(), ConversationRow.New, *rows(outbox, sendMap).toTypedArray())
+
+/** The messages of the board R5-C-markdown: inline code, a bare link the engine shortened, a code block, a worded link with its host. */
+internal val markdown = Cast.Markdown.run {
+    // The board draws the short address only: what it opens goes on.
+    val change = Span.Link(link("https://${change.removeSuffix("…")}pull/42"), change)
+    // The board's code, as it is indented there.
+    val code = listOf(0 to 0, 1 to 1, 2 to 2, 3 to 3, 4 to 2, 4 to 1, 5 to 1, 4 to 0).joinToString("\n") { (line, depth) -> "    ".repeat(depth) + Cast.retryCode[line] }
+    listOf(
+        message("retry-lives", bjorn, "19:52", textOf(listOf(
+            Block.Paragraph(listOf(Span.Plain("$retryLivesIn "), Span.Code(file), Span.Plain("$changeIsHere "), change)),
+            Block.Paragraph(listOf(Span.Plain("$andTheDocs "), Span.Link(link("https://$docs"), docs))),
+        ))),
+        message("gives-up", mira, "20:11", textOf(listOf(Block.Paragraph(listOf(Span.Plain(givesUp))), Block.Code(code, language)))),
+        message("got-it", ada, "20:15", textOf(listOf(Block.Paragraph(listOf(
+            Span.Plain("$gotIt "), Span.Code(maxTries), Span.Plain(" $isTwoThere "), Span.Link(link("https://git.midgard.example/raids/bridge-troll/wiki/notes"), patchNotes), Span.Muted(" $patchHost"),
+        ))))),
+    )
+}
 
 private fun preview(address: String, title: String, text: String, picture: PictureRef?) = LinkPreview(link(address), title, text, picture)
 private fun linkTo(address: String) = text(Span.Link(link(address)))
@@ -415,6 +435,7 @@ internal val conversation = Built(
             message("bridge-page", mira, "20:11", linkTo(Cast.Links.map)).copy(preview = preview(Cast.Hosts.maps, Cast.Links.mapTitle, Cast.Links.mapText, PictureRef(Cast.Files.map))),
             message("guide", lin, "20:13", linkTo(Cast.Links.guide)).copy(preview = preview("wiki.midgard.example", Cast.Links.guideTitle, Cast.Links.guideText, picture = null)),
         ).toTypedArray()).copy(field = FieldState.Open(Cast.Drafts.shop, FieldPlace.Channel(Cast.Channels.general), fetchesPreview = true))),
+        conversation("R5-C-markdown-l", states.with(today, *rows(*markdown.toTypedArray()).toTypedArray())),
         conversation("D-6.2", pins(Loadable.Ready(listOf(Pin("rota", lin, "today 19:41", excerptOf(Cast.Messages.rotaIsUp)), Pin("rules", mira, "Mon 18:02", excerptOf(Cast.Messages.rules)))))),
         conversation("F-1.1", thread(ConversationRow.Message(shortMap), ConversationRow.Replies(2), *rows(stain, turnLeft).toTypedArray())),
         threads("F-1.2", Loadable.Ready(emptyList())),

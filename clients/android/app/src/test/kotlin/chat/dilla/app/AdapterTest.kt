@@ -7,6 +7,37 @@ import org.junit.Test
 class AdapterTest {
     private fun same(generated: Enum<*>, mine: Any) = assertEquals(generated.name.replace("_", "").lowercase(), mine.toString().lowercase())
 
+    private fun engineSpan(text: String, strong: Boolean = false, em: Boolean = false, strike: Boolean = false, code: Boolean = false, muted: Boolean = false, spoiler: UInt? = null,
+        link: String? = null, shown: String? = null, mention: chat.dilla.engine.MentionView? = null, emoji: chat.dilla.engine.EmojiView? = null) =
+        chat.dilla.engine.SpanView(text, strong, em, strike, code, muted, spoiler, link, shown, mention, emoji)
+    private fun span(text: String, strong: Boolean = false, em: Boolean = false, strike: Boolean = false, code: Boolean = false, muted: Boolean = false, spoiler: Int? = null,
+        link: String? = null, shown: String? = null, mention: MentionView? = null, emoji: EmojiView? = null) = SpanView(text, strong, em, strike, code, muted, spoiler, link, shown, mention, emoji)
+    /** Every block and every kind of run the engine has, each once. */
+    private val engineBody = listOf(
+        chat.dilla.engine.BlockView.Text(listOf(engineSpan("hello "), engineSpan("you", spoiler = 0u), engineSpan("b", strong = true, em = true, strike = true), engineSpan("x", code = true),
+            engineSpan("git.example/a", link = "https://git.example/a", shown = "git.example/a"), engineSpan(" (git.example)", muted = true),
+            engineSpan("@Ben", mention = chat.dilla.engine.MentionView.Person("p1", false)), engineSpan("@everyone", mention = chat.dilla.engine.MentionView.Everyone(true)),
+            engineSpan("@here", mention = chat.dilla.engine.MentionView.Here(false)), engineSpan("@12345678", mention = chat.dilla.engine.MentionView.Unknown),
+            engineSpan("#unknown", mention = chat.dilla.engine.MentionView.Channel(null)), engineSpan(":wave:", emoji = chat.dilla.engine.EmojiView("wave", "e1")))),
+        chat.dilla.engine.BlockView.Code("fn main() {}", "rust"),
+        chat.dilla.engine.BlockView.Quote(listOf(engineSpan("said"))),
+        chat.dilla.engine.BlockView.Heading(2u, listOf(engineSpan("Plan"))),
+        chat.dilla.engine.BlockView.ListBlock(true, 3u, listOf(chat.dilla.engine.ListItemView(listOf(engineSpan("one")),
+            chat.dilla.engine.NestedListView(false, 1u, listOf(chat.dilla.engine.CellView(listOf(engineSpan("inner")))))))),
+        chat.dilla.engine.BlockView.Table(listOf(chat.dilla.engine.CellView(listOf(engineSpan("a")))), listOf(chat.dilla.engine.TableRowView(listOf(chat.dilla.engine.CellView(listOf(engineSpan("1"))))))),
+    )
+    private val body = listOf(
+        BlockView.Text(listOf(span("hello "), span("you", spoiler = 0), span("b", strong = true, em = true, strike = true), span("x", code = true),
+            span("git.example/a", link = "https://git.example/a", shown = "git.example/a"), span(" (git.example)", muted = true),
+            span("@Ben", mention = MentionView.Person("p1", false)), span("@everyone", mention = MentionView.Everyone(true)), span("@here", mention = MentionView.Here(false)),
+            span("@12345678", mention = MentionView.Unknown), span("#unknown", mention = MentionView.Channel(null)), span(":wave:", emoji = EmojiView("wave", "e1")))),
+        BlockView.Code("fn main() {}", "rust"),
+        BlockView.Quote(listOf(span("said"))),
+        BlockView.Heading(2, listOf(span("Plan"))),
+        BlockView.ListBlock(true, 3, listOf(ListItemView(listOf(span("one")), NestedListView(false, 1, listOf(listOf(span("inner"))))))),
+        BlockView.Table(listOf(listOf(span("a"))), listOf(listOf(listOf(span("1"))))),
+    )
+
     @Test fun everyPhaseAndConnectionIsTheOneOfItsName() {
         for (phase in chat.dilla.engine.Phase.entries) for (connection in chat.dilla.engine.Connection.entries) {
             val status = chat.dilla.engine.StatusView(phase, "E_X", connection, "u1", "ada", chat.dilla.engine.RestoreView(chat.dilla.engine.RestorePhase.NONE, 0u, 0u, 0u)).mine()
@@ -34,7 +65,7 @@ class AdapterTest {
         }
         for (state in chat.dilla.engine.MessageState.entries) for (reply in chat.dilla.engine.ReplyState.entries) for (earlier in chat.dilla.engine.Earlier.entries) {
             val message = chat.dilla.engine.MessageView("k1", "m1", 9u, ben, false, false, 100, "hello ||you||",
-                listOf(chat.dilla.engine.TextSpan.Plain("hello "), chat.dilla.engine.TextSpan.Spoiler("you")), state, null, true, true,
+                listOf(chat.dilla.engine.TextSpan.Plain("hello "), chat.dilla.engine.TextSpan.Spoiler("you")), engineBody, state, null, true, true,
                 chat.dilla.engine.ReplyView("m0", reply, ben, "before", true), listOf(chat.dilla.engine.ReactionView("👍", 2u, true)), true, false, chat.dilla.engine.Origin.Shared(ben), true, true)
             val view = chat.dilla.engine.ConversationView("c1", false, "general", "s1", "Dilla", emptyList(), chat.dilla.engine.ConversationState.Ready, earlier, true,
                 listOf(chat.dilla.engine.RowView.Day("d", 50), chat.dilla.engine.RowView.Message(message), chat.dilla.engine.RowView.HistoryGap("g", true)), "k1").mine()
@@ -43,7 +74,7 @@ class AdapterTest {
             val mine = (view.rows[1] as RowView.Message).message
             same(state, mine.state)
             same(reply, mine.reply!!.state)
-            assertEquals(listOf(TextSpan.Plain("hello "), TextSpan.Spoiler("you")), mine.spans)
+            assertEquals(body, mine.body)
             assertEquals(Origin.Shared(PersonView("p1", "Ben", "ben", false)), mine.origin)
             assertEquals(RowView.HistoryGap("g", true), view.rows[2])
             assertEquals(listOf(true, true, true), listOf(mine.removalUnchecked, mine.blocked, mine.reply!!.blocked))
@@ -68,7 +99,7 @@ class AdapterTest {
     @Test fun everyOrigin() {
         val ben = chat.dilla.engine.PersonView("p1", "Ben", "ben", false)
         fun of(origin: chat.dilla.engine.Origin) = chat.dilla.engine.ConversationView("c1", false, "g", null, null, emptyList(), chat.dilla.engine.ConversationState.Ready, chat.dilla.engine.Earlier.IDLE, false,
-            listOf(chat.dilla.engine.RowView.Message(chat.dilla.engine.MessageView("k", "m", null, null, false, false, 0, "", emptyList(), chat.dilla.engine.MessageState.SENT, null, false, false, null, emptyList(), false, false, origin, false, false))), null)
+            listOf(chat.dilla.engine.RowView.Message(chat.dilla.engine.MessageView("k", "m", null, null, false, false, 0, "", emptyList(), emptyList(), chat.dilla.engine.MessageState.SENT, null, false, false, null, emptyList(), false, false, origin, false, false))), null)
             .mine().rows.filterIsInstance<RowView.Message>().single().message.origin
         assertEquals(listOf(Origin.Live, Origin.Archive, Origin.Shared(null)), listOf(of(chat.dilla.engine.Origin.Live), of(chat.dilla.engine.Origin.Archive), of(chat.dilla.engine.Origin.Shared(null))))
         assertEquals(Origin.Shared(PersonView("p1", "Ben", "ben", false)), of(chat.dilla.engine.Origin.Shared(ben)))

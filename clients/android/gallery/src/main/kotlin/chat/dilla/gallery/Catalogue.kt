@@ -4563,6 +4563,25 @@ object Catalogue {
                 "Kari Nordmann, 18:40 · the invoice is in your mail" to listOf("Message actions", "React", "Reply", "Reply in thread", "Copy text", "Mark unread", "Report this message", "Block Kari Nordmann"),
                 "Ada, 18:52 · you · thanks, got it" to listOf("Message actions", "React", "Reply", "Reply in thread", "Copy text", "Mark unread", "Edit", "Delete"),
             )),
+        CatalogueEntry("R5-C-markdown-l", "Round 5 · C markdown l", Family.Conversation, listOf(Look.Normal, Look.Large, Look.Small), listOf(
+            "Back to Midgard Crew",
+            "general · Midgard Crew · 5 members",
+            "Threads",
+            "Channel info and members",
+            "Today",
+            "Björn, 19:52 · the retry lives in sealed_command.rs. the change is here: git.midgard.example/raids/bridge-troll/… · and the docs: dilla.example/docs/retry",
+            "Mira, 20:11 · this is the part that gives up too early: · Code, rust, 8 lines · fn retry(cmd: &Sealed) -> Option<Ack> {\n    for n in 0..MAX_TRIES {\n        if let Some(a) = send(cmd, n) {\n            return Some(a);\n        }\n    }\n    None\n}",
+            "Copy the code",
+            "Ada, 20:15 · you · got it. MAX_TRIES is 2 there. it is in the patch notes (git.midgard.example)",
+            "Attach a photo or file",
+            "Message #general",
+            "Send",
+        ),
+            actions = mapOf(
+                "Björn, 19:52 · the retry lives in sealed_command.rs. the change is here: git.midgard.example/raids/bridge-troll/… · and the docs: dilla.example/docs/retry" to listOf("Message actions", "React", "Reply", "Reply in thread", "Copy text", "Mark unread", "Report this message", "Block Björn", "git.midgard.example/raids/bridge-troll/…", "dilla.example/docs/retry"),
+                "Mira, 20:11 · this is the part that gives up too early: · Code, rust, 8 lines · fn retry(cmd: &Sealed) -> Option<Ack> {\n    for n in 0..MAX_TRIES {\n        if let Some(a) = send(cmd, n) {\n            return Some(a);\n        }\n    }\n    None\n}" to listOf("Message actions", "React", "Reply", "Reply in thread", "Copy text", "Mark unread", "Report this message", "Block Mira"),
+                "Ada, 20:15 · you · got it. MAX_TRIES is 2 there. it is in the patch notes (git.midgard.example)" to listOf("Message actions", "React", "Reply", "Reply in thread", "Copy text", "Mark unread", "Edit", "Delete", "the patch notes"),
+            )),
     )
 
     private fun people1(): List<CatalogueEntry> = listOf(

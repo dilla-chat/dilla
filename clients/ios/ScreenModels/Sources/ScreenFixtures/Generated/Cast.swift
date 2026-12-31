@@ -44,6 +44,7 @@ public enum Cast {
   public static let bridgeWatch: CastServer = CastServer(id: "bridgeWatch", name: "Bridge Watch", host: "dilla.bridgewatch.example", handle: "ada_bw")
   public static let servers: [CastServer] = [midgard, vanaheim, bridgeWatch]
 
+  public static let retryCode: [String] = ["fn retry(cmd: &Sealed) -> Option<Ack> {", "for n in 0..MAX_TRIES {", "if let Some(a) = send(cmd, n) {", "return Some(a);", "}", "None"]
   public static let pickerEmoji: [String] = ["😀", "😂", "🥲", "😎", "🤔", "😴", "🙃", "😡", "👍", "👎", "👏", "🙏", "💪", "👀", "🔥", "✨", "🎉", "❤", "🧌", "🛡", "🗝"]
   public static let backupCodes: [String] = ["MBM77-4G7OW-KL4IQ-VPI7A-WECF4-H", "YCTOH-4ZK7Y-BLRIZ-LXWYW-BOCPG-Y", "XEBFY-FRDBR-KBSKB-TEPXV-ZLBT5-R", "4CDOK-GWHDM-LR6EM-WWCSL-FNA2M-R", "YHO27-GBKHE-B5CNO-KBIUO-MYGKG-P", "UTWJU-SDPBT-4ZJXO-MAV2S-33KVO-2", "ZACX4-2OFZ3-FJVRL-OV4ZU-VH5KF-P", "5YGTJ-E3H5L-OPQUO-FXCUI-HICEQ-S", "66EXN-MSQZL-BVND5-NWSDF-LBVVY-W", "MLM6L-IVKGG-7FYQV-RMBFG-Q4K2W-X"]
   public static let safetyNumber: [String] = ["40713", "95518", "02264", "77190", "38452", "61037", "25986", "14703", "80649", "53271", "09935", "66418"]
@@ -260,5 +261,21 @@ public enum Cast {
     public static let error = "E_STORE"
     public static let otherError = "E_NETWORK"
     public static let version = "1.0 (412)"
+  }
+
+  public enum Markdown {
+    public static let retryLivesIn = "the retry lives in"
+    public static let file = "sealed_command.rs"
+    public static let changeIsHere = ". the change is here:"
+    public static let change = "git.midgard.example/raids/bridge-troll/…"
+    public static let andTheDocs = "and the docs:"
+    public static let docs = "dilla.example/docs/retry"
+    public static let givesUp = "this is the part that gives up too early:"
+    public static let language = "rust"
+    public static let gotIt = "got it."
+    public static let maxTries = "MAX_TRIES"
+    public static let isTwoThere = "is 2 there. it is in"
+    public static let patchNotes = "the patch notes"
+    public static let patchHost = "(git.midgard.example)"
   }
 }
