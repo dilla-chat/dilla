@@ -33,6 +33,7 @@ import chat.dilla.model.FieldState
 import chat.dilla.model.Host
 import chat.dilla.model.Link
 import chat.dilla.model.Item
+import chat.dilla.model.MessageAction
 import chat.dilla.model.textOf
 import chat.dilla.model.Block
 import chat.dilla.model.Loadable
@@ -228,6 +229,8 @@ internal fun dmsState(host: Host, dms: DmsView, home: HomeView, texts: Texts): D
 class ConversationModel(
     session: Session, private val id: String, private val texts: Texts, nav: Navigator, scope: CoroutineScope, io: CoroutineDispatcher,
     private val clock: () -> Long = System::currentTimeMillis,
+    /** Where a copied text goes: the phone's clipboard, marked sensitive (copyToClipboard). */
+    private val clipboard: (String) -> Unit = {},
 ) : Watching<ConversationState, ConversationAction, Pair<Host, ConversationView?>>(
     ConversationState(RemoteId(nowhere, id), Place.Channel("", "", null), Content.Loading(slow = false), FieldState.Open("", FieldPlace.Channel(""))), session, nav, scope, io,
 ) {
@@ -259,6 +262,7 @@ class ConversationModel(
             // The engine keeps the older messages' state, and says when it changes.
             ConversationAction.LoadOlder -> if (last?.second?.earlier != Earlier.Loading) ask({ session.client().loadEarlier(id) }) {}
             ConversationAction.OpenAgain -> ask({ session.client().open(id) }) { read() }
+            is ConversationAction.Act -> copied(action)?.let(clipboard)
             is ConversationAction.AtNewest -> if (action.isThere) ask({ session.client().markRead(id) }) {}
             is ConversationAction.Field -> (action.action as? FieldAction.Send)?.written?.text?.takeIf { it.isNotBlank() }?.let { text ->
                 ask({ session.client().send(id, text, null) }) { result ->
@@ -272,6 +276,20 @@ class ConversationModel(
                 }
             }
             else -> Unit
+        }
+    }
+
+    /**
+     * The text a copy asks for: "Copy text" the message's text, "copy" of a code block its code as the engine gives it, which is what is
+     * drawn. Nothing of a message that shows no text (removed, unreadable, of somebody this person blocked) or that is gone.
+     */
+    private fun copied(action: ConversationAction.Act): String? {
+        val message = last?.second?.rows.orEmpty().firstNotNullOfOrNull { (it as? RowView.Message)?.message?.takeIf { message -> message.key == action.id } } ?: return null
+        if (message.blocked || message.state == MessageState.Deleted || message.state == MessageState.CannotRead) return null
+        return when (val asked = action.action) {
+            is MessageAction.Do -> message.text.takeIf { asked.kind == MessageActionKind.CopyText }
+            is MessageAction.CopyCode -> (message.body.getOrNull(asked.at) as? BlockView.Code)?.text
+            else -> null
         }
     }
 }

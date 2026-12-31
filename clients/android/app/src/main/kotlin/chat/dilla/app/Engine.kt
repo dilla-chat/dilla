@@ -76,7 +76,8 @@ data class StatusView(val phase: Phase, val failure: String?, val connection: Co
 }
 /** The history restored from the account's archive after a sign-in: [done] of [total] parts, [gaps] of them could not be restored. */
 data class RestoreView(val phase: RestorePhase = RestorePhase.None, val done: Int = 0, val total: Int = 0, val gaps: Int = 0)
-enum class RestorePhase { None, Restoring, Done }
+/** NoArchive: the account has no history archive at all. */
+enum class RestorePhase { None, Restoring, Done, NoArchive }
 
 data class Badge(val unread: Int, val mentions: Int)
 data class HomeView(val loaded: Boolean, val servers: List<ServerView>, val dmBadge: Badge)
@@ -165,8 +166,10 @@ data class MessageView(
     val removalUnchecked: Boolean = false,
     /** From somebody this person blocked: one line until it is shown. */
     val blocked: Boolean = false,
+    /** "Shared by {name}" under this message: the last of a run, within one group, that one member shared. */
+    val sharedBelow: PersonView? = null,
 ) {
-    override fun toString() = "MessageView(key=$key, $author, $own, ${text.length}, $state, $failure, $edited, $startsGroup, $reply, $reactions, $origin, $removalUnchecked, $blocked)"
+    override fun toString() = "MessageView(key=$key, $author, $own, ${text.length}, $state, $failure, $edited, $startsGroup, $reply, $reactions, $origin, $removalUnchecked, $blocked, $sharedBelow)"
 }
 enum class ReplyState { There, Deleted, Missing }
 /** [blocked]: a quote of somebody this person blocked, of whose words nothing shows. */

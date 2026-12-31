@@ -52,7 +52,8 @@ class Session(
     @Synchronized fun history(restore: RestoreView): History {
         val now = clock()
         return when (restore.phase) {
-            RestorePhase.None -> History(null, hasGaps = false, endsIn = null)
+            // NoArchive: its card comes with round 5's boards.
+            RestorePhase.None, RestorePhase.NoArchive -> History(null, hasGaps = false, endsIn = null)
             RestorePhase.Restoring -> { sawRestoring = true; History(Progress(restore.done, restore.total), hasGaps = false, endsIn = null) }
             RestorePhase.Done -> {
                 if (sawRestoring && doneAt == null) doneAt = now

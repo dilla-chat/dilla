@@ -27,6 +27,8 @@ import chat.dilla.model.Loadable
 import chat.dilla.model.Mark
 import chat.dilla.model.Progress
 import chat.dilla.model.MessageBody
+import chat.dilla.model.MessageActionKind
+import chat.dilla.model.MessageAction
 import chat.dilla.model.MessageMark
 import chat.dilla.model.ReplyLine
 import chat.dilla.model.Span
@@ -315,6 +317,25 @@ class ListModelsTest {
         model.send(ConversationAction.AtNewest(false))
         runCurrent()
         assertEquals(listOf("open c1", "loadEarlier c1", "loadEarlier c1", "markRead c1"), client.calls)
+    }
+
+    /** "Copy text" copies the message's text; "copy" of a code block its code alone, as it is drawn. Of a blocked message nothing. */
+    @Test fun whatIsCopiedGoesToTheClipboard() = runTest {
+        val code = "fn retry() {\n    None\n}"
+        client.conversations["c1"] = ConversationView("c1", false, "general", "s1", "Dilla", emptyList(), PageState.Ready, Earlier.NoMore, true, listOf(
+            RowView.Message(message("m1").copy(text = "look:\n```rust\n$code\n```", body = listOf(BlockView.Text(listOf(SpanView("look:"))), BlockView.Code(code, "rust")))),
+            RowView.Message(message("m2").copy(text = "hidden words", blocked = true)),
+        ), null)
+        val copied = mutableListOf<String>()
+        val model = ConversationModel(session, "c1", FakeTexts, nav, backgroundScope, io(), clipboard = { copied += it })
+        runCurrent()
+        model.send(ConversationAction.Act("m1", MessageAction.Do(MessageActionKind.CopyText)))
+        model.send(ConversationAction.Act("m1", MessageAction.CopyCode(1)))
+        model.send(ConversationAction.Act("m1", MessageAction.CopyCode(0)))
+        model.send(ConversationAction.Act("m2", MessageAction.Do(MessageActionKind.CopyText)))
+        model.send(ConversationAction.Act("gone", MessageAction.Do(MessageActionKind.CopyText)))
+        runCurrent()
+        assertEquals(listOf("look:\n```rust\n$code\n```", code), copied)
     }
 
     @Test fun aMessagesSpoilerStaysHidden() = runTest {
