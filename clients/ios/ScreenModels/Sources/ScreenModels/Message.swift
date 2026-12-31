@@ -106,6 +106,9 @@ public struct Excerpt: Equatable, Sendable {
   public let kind: Kind
 
   init(_ kind: Kind) { self.kind = kind }
+
+  /// Nothing of it can stand in another place: hidden, or a message this phone cannot read.
+  public static let hidden = Excerpt(.hidden)
 }
 
 /// What a message without a text has. Pictures and other files together are files.

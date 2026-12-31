@@ -66,8 +66,14 @@ public enum ConversationContent: Equatable, Sendable {
   case waitsForConnection
   /// It could not be shown, and nothing of it stands: never empty, never loading.
   case failed(ConversationFailure)
+  /// Nothing of a channel shows before the instance is asked, and `instance` and this app do not understand each other.
+  /// `old`: which of the two has to be updated.
+  case waitsForUpdate(instance: String, old: Outdated)
   case rows(ConversationRows)
 }
+
+/// Of an instance and this app, which is too old for the other.
+public enum Outdated: Equatable, Sendable, Discreet { case app, instance }
 
 /// Why a conversation could not be shown (round 5's four states, with waiting to be let back in).
 public enum ConversationFailure: Equatable, Sendable {
@@ -239,6 +245,8 @@ public struct InConversation: Equatable, Sendable {
 
 public enum ConversationAction: Equatable, Sendable, Discreet {
   case back
+  /// What the update is, and where it comes from.
+  case openUpdate
   case openThreads
   /// Of a channel with its members, or of a person.
   case openInfo

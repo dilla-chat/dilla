@@ -72,6 +72,15 @@ import Testing
     #expect(opened["m"].hidden == [1, 3, 5])
   }
 
+  /// The DM list's last line: one that cannot be read is hidden, as on Android, not "no messages".
+  @Test func anUnreadableLastLineIsHiddenInTheListOfDms() {
+    let line = LastLine(authorIsMe: false, author: Cast.mira.name, text: "", atMs: 0, kind: .cannotRead)
+    let status = StatusView(phase: .ready, connection: .online, userId: "1", username: "ada")
+    let shown = Translate.dms(DmsView(loaded: true, rows: [DmRowView(id: "1", title: Cast.mira.name, people: [mira], last: line)]), status: status, instance: Cast.midgard.host, days: days)
+    guard case .ready(let rows) = shown.rows else { Issue.record("no rows"); return }
+    #expect(rows.map(\.preview) == [.fromThem(.hidden)])
+  }
+
   /// A body of one block of text is laid out as it always was: no blocks.
   @Test func aBodyOfOneTextIsNoLayout() {
     let row = Translate.message(MessageView(key: "m", id: "m", author: mira, own: false, atMs: 0, text: "hello", startsGroup: true), on: Cast.midgard.host, days: days)
@@ -126,9 +135,14 @@ import Testing
     #expect(content(view(one, state: .failed(reason: .open, code: "E_FORBIDDEN", canRetry: false))) == .failed(.couldNotLoad(canTryAgain: false)))
     #expect(content(view(one, state: .failed(reason: .feedRefused, code: "", canRetry: true))) == .failed(.refused))
     #expect(content(view(one, state: .failed(reason: .feedInvalid, code: "", canRetry: true))) == .failed(.didNotPass))
-    #expect(content(view(state: .joining)) == .loading(slow: true))
+    // Waiting says it takes longer only once the session found it slow (after Motion.slowConnectionAfter).
+    #expect(content(view(state: .joining)) == .loading(slow: false))
+    #expect(Translate.content(view(state: .joining), instance: Cast.midgard.host, days: days, slow: true) == .loading(slow: true))
+    #expect(Translate.waits(view(state: .joining)) && !Translate.waits(view(one, state: .joining)) && Translate.waits(nil))
     #expect(content(view(nil ?? [], state: .ready)) == .rows(ConversationRows([], older: .none, startAt: .newest, joinedLater: false)))
-    for state: PageState in [.joining, .notAMember(rejoin: false), .notAMember(rejoin: true), .unsupported] {
+    // As on Android: a channel this app cannot understand yet shows none of its rows, and says what it waits for.
+    #expect(content(view(one, state: .unsupported)) == .waitsForUpdate(instance: Cast.midgard.host, old: .app))
+    for state: PageState in [.joining, .notAMember(rejoin: false), .notAMember(rejoin: true)] {
       guard case .rows(let shown) = content(view(one, state: state)) else { Issue.record("no rows: \(state)"); continue }
       #expect(shown.rows.map(\.id) == [.message("a")], "the rows stand: \(state)")
     }

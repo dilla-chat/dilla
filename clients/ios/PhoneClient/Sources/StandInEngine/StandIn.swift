@@ -125,6 +125,12 @@ public final class StandIn: Engine, @unchecked Sendable {
     }
   }
 
+  /// Every conversation is still being joined, with nothing to show yet. For tests.
+  public var stillJoining: Bool {
+    get { world.lock.withLock { world.stillJoining } }
+    set { world.lock.withLock { world.stillJoining = newValue } }
+  }
+
   /// Opening a conversation fails, and its page says it could not be loaded, as the engine's does. For tests.
   public var refusesOpens: Bool {
     get { world.lock.withLock { world.refusesOpens } }
@@ -211,6 +217,7 @@ public final class StandIn: Engine, @unchecked Sendable {
     var number = 100
     var refusesSends = false
     var refusesOpens = false
+    var stillJoining = false
     var restore = RestoreView()
     var lastDay = DayHint.today
     var owesPasskey = false
@@ -317,6 +324,10 @@ public final class StandIn: Engine, @unchecked Sendable {
             state: .failed(reason: .open, code: "E_TIMEOUT", canRetry: true), rows: [])
         }
         guard opened == conversationId, let said = world.said[conversationId] else { return nil }
+        if world.stillJoining {
+          return ConversationView(
+            id: conversationId, isDm: conversationId == StandIn.dm, title: StandIn.mira.name, serverId: nil, serverName: nil, people: [StandIn.mira], state: .joining, rows: [])
+        }
         let isDm = conversationId == StandIn.dm
         var rows: [RowView] = []
         var last: World.Said?

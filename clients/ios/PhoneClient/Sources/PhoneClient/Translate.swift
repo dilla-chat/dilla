@@ -79,7 +79,8 @@ public enum Translate {
     case .file: MessageBody.text([]).excerpt(holds: .files(1))
     case .other: MessageBody.text([]).excerpt(holds: .other)
     case .deleted: MessageBody.deleted.excerpt()
-    case .cannotRead: MessageBody.unreadable.excerpt()
+    // As on Android: a line this phone cannot read stands as hidden, not as no messages at all.
+    case .cannotRead: .hidden
     case .blocked: MessageBody.blocked(shown: nil).excerpt()
     }
   }
@@ -243,15 +244,25 @@ public enum Translate {
 
   public static func fieldPlace(_ view: ConversationView) -> FieldPlace { view.isDm ? .dm(view.title) : .channel(view.title) }
 
+  /// Whether the page waits with nothing to show.
+  public static func waits(_ view: ConversationView?) -> Bool {
+    guard let view else { return true }
+    if case .joining = view.state { return view.rows.isEmpty }
+    return false
+  }
+
   /// What the page shows, as the engine's state says: a failure has no rows and never waits; joining waits only while nothing stands.
-  public static func content(_ view: ConversationView?, instance: String, days: Days) -> ConversationContent {
-    guard let view else { return .loading(slow: false) }
+  /// `slow`: it has waited longer than the design's slow-connection-after (the session keeps that time).
+  public static func content(_ view: ConversationView?, instance: String, days: Days, slow: Bool = false) -> ConversationContent {
+    guard let view else { return .loading(slow: slow) }
     switch view.state {
     case .failed(.feedRefused, _, _): return .failed(.refused)
     case .failed(.feedInvalid, _, _): return .failed(.didNotPass)
     case .failed(.open, _, let canRetry): return .failed(.couldNotLoad(canTryAgain: canRetry))
-    case .joining where view.rows.isEmpty: return .loading(slow: true)
-    case .ready, .joining, .notAMember, .unsupported: break
+    case .joining where view.rows.isEmpty: return .loading(slow: slow)
+    // As on Android: an instance this app does not understand yet. The engine says so of the app, not of the instance.
+    case .unsupported: return .waitsForUpdate(instance: host(instance).shown, old: .app)
+    case .ready, .joining, .notAMember: break
     }
     var rows: [ConversationRow] = []
     for row in view.rows {

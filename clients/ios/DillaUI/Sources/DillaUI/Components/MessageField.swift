@@ -6,12 +6,14 @@ struct MessageField: View {
   let state: FieldState
   /// A sheet is open: the field keeps its words and takes no letters.
   var isHeld = false
+  /// The page already says why nothing can be written: the field says only when one can again.
+  var isWhySaid = false
   let onAction: (FieldAction) -> Void
 
   var body: some View {
     switch state {
     case .open(let field): OpenFieldView(field: field, isHeld: isHeld, onAction: onAction)
-    case .closed(let reason): FieldNotice(text: reason.words).padding(.horizontal, Sizes.marginBanner).padding(.bottom, Sizes.composerPadding)
+    case .closed(let reason): FieldNotice(text: isWhySaid && reason == .waitsForUpdate ? Words.s43YouCanWriteHereAgain() : reason.words).padding(.horizontal, Sizes.marginBanner).padding(.bottom, Sizes.composerPadding)
       .fixedSize(horizontal: false, vertical: true) // whole: what is above gives way
     }
   }

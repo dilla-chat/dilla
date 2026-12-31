@@ -282,6 +282,23 @@ import Testing
     #expect(rows().first { $0.id == id }?.body == .blocked(shown: nil), "an edit closes it again")
   }
 
+  /// A page that waits with nothing to show says it takes longer only after a while (Motion.slowConnectionAfter), as on Android.
+  @Test func takingLongerIsSaidOnlyAfterAWhile() async throws {
+    for (after, slow) in [(Duration.seconds(60), false), (.zero, true)] {
+      let keys = KeysInMemory(), engine = StandIn(keys: keys, answerAfter: nil)
+      let session = Session(engine: engine, deviceName: "iPhone", days: days, remembered: RememberedInMemory(), slowAfter: after)
+      try await signIn(session)
+      session.home.send(.tab(.messages))
+      try await until("the DM") { if case .ready(let dms) = session.messages.state.rows { !dms.isEmpty } else { false } }
+      guard case .ready(let dms) = session.messages.state.rows, let mira = dms.first else { return }
+      engine.stillJoining = true
+      session.messages.send(.open(id: mira.id))
+      try await until("the page") { session.place == .conversation }
+      await session.refresh()
+      #expect(session.conversation?.state.content == .loading(slow: slow), "after \(after)")
+    }
+  }
+
   @Test func aPhoneIsAddedSendsAndReceivesAndStaysSignedIn() async throws {
     let keys = KeysInMemory(), engine = StandIn(keys: keys)
     let session = try await signedIn(keys, engine: engine)
