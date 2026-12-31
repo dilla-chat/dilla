@@ -407,7 +407,7 @@ test('each section of a component sheet is an entry of its own, and the first is
 
 test('the card of the history is written the same on every page', () => {
   const cards = list.flatMap(({ id, spoken = [] }) => spoken.filter((stop) => typeof stop === 'string' && stop.startsWith('Restoring your history')).map((stop) => `${id}: ${stop}`));
-  assert.deepEqual(cards, ['Added: Restoring your history · 3 of 10', 'A-7.2: Restoring your history · 3 of 10']);
+  assert.deepEqual(cards, ['Added: Restoring your history · 3 of 10', 'A-7.2: Restoring your history · 3 of 10', 'R5-4-restoring: Restoring your history · 3 of 10']);
 });
 
 test('what no artboard draws is marked as ours, and says from what it is made', () => {
@@ -553,10 +553,12 @@ test('every family has a large-text look, a small one and a reading order', () =
   }
   for (const { id, kind, looks } of list) if (kind === 'screen') for (const look of ['normal', 'large', 'small']) assert.ok(looks.includes(look), `${id}: ${look}`);
   const contrast = list.filter(({ looks }) => looks.includes('contrast')).map(({ id }) => id);
+  // Round 5's boards of a conversation with increased contrast (R5-1-conversation-hc-*), once they are screens.
+  const roundFiveContrast = list.filter(({ id, kind }) => kind === 'screen' && /^R5-1-conversation-hc-/.test(id)).map(({ id }) => id);
   const sheets = list.filter((entry) => built(entry) && /^K-[1-5]-\w+(?::part=|$)/.test(entry.id)).map(({ id }) => id);
   const joining = list.filter((entry) => built(entry) && ['join', 'home'].includes(entry.family)).map(({ id }) => id);
   // Which, not in which order: a later round's boards stand at the end of the list, in their families.
-  assert.deepEqual([...contrast].sort(), [...sheets, ...joining, 'Channel:call=none', 'Channel:call=voice', 'Channel:messageType=mono', '414-1.2'].sort());
+  assert.deepEqual([...contrast].sort(), [...sheets, ...joining, 'Channel:call=none', 'Channel:call=voice', 'Channel:messageType=mono', '414-1.2', ...roundFiveContrast].sort());
   // Both phones are held to the orders of the families that are built. What one of them says otherwise in joining is one of these.
   assert.deepEqual(list.filter((entry) => built(entry) && ['signin', 'components', 'join', 'home', 'conversation', 'people', 'voice', 'call', 'you'].includes(entry.family) && !entry.spoken).map(({ id }) => id), []);
   const other = list.filter(({ family }) => family === 'join').flatMap(({ spoken }) => spoken.filter((stop) => typeof stop !== 'string'));

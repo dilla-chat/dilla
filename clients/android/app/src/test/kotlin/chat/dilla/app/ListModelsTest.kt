@@ -372,6 +372,44 @@ class ListModelsTest {
         assertEquals(setOf(1), row("m2").opened.hidden)
     }
 
+    /** An edit that comes while the page shows no rows (loading again, or failed) still closes what was opened in the old words. */
+    @Test fun anEditWhileThePageHasNoRowsClosesWhatWasOpened() = runTest {
+        fun spoiled(words: String) = message("m1").copy(text = "x ||$words||", body = listOf(BlockView.Text(listOf(SpanView("x "), SpanView(words, spoiler = 0)))))
+        fun view(state: PageState, vararg rows: MessageView) = ConversationView("c1", false, "general", "s1", "Dilla", emptyList(), state, Earlier.NoMore, true, rows.map { RowView.Message(it) }, null)
+        client.conversations["c1"] = view(PageState.Ready, spoiled("the butler"))
+        val model = ConversationModel(session, "c1", FakeTexts, nav, backgroundScope, io())
+        runCurrent()
+        fun row() = (model.state.value.content as Content.Rows).rows.filterIsInstance<ConversationRow.Message>().single().message
+        model.send(ConversationAction.Act("m1", MessageAction.ShowHidden(1)))
+        runCurrent()
+        assertEquals(setOf(1), row().opened.hidden)
+        // The page loads again, with no rows, and m1 is edited meanwhile.
+        client.conversations["c1"] = view(PageState.Joining)
+        aChange()
+        client.conversations["c1"] = view(PageState.Ready, spoiled("the gardener").copy(edited = true))
+        aChange()
+        assertEquals("the new words are hidden", emptySet<Int>(), row().opened.hidden)
+    }
+
+    /** A blocked author's words, once shown, are hidden again by an edit; all the reactions stay open (as the iPhone). */
+    @Test fun anEditHidesABlockedAuthorsWordsAgain() = runTest {
+        fun view(state: PageState, vararg rows: MessageView) = ConversationView("c1", false, "general", "s1", "Dilla", emptyList(), state, Earlier.NoMore, true, rows.map { RowView.Message(it) }, null)
+        client.conversations["c1"] = view(PageState.Ready, message("m1").copy(blocked = true))
+        val model = ConversationModel(session, "c1", FakeTexts, nav, backgroundScope, io())
+        runCurrent()
+        fun row() = (model.state.value.content as Content.Rows).rows.filterIsInstance<ConversationRow.Message>().single().message
+        model.send(ConversationAction.Act("m1", MessageAction.ShowBlocked))
+        model.send(ConversationAction.Act("m1", MessageAction.ShowReactions))
+        runCurrent()
+        assertTrue("shown once asked for", (row().body as MessageBody.Blocked).shown != null)
+        client.conversations["c1"] = view(PageState.Joining)
+        aChange()
+        client.conversations["c1"] = view(PageState.Ready, message("m1").copy(blocked = true, text = "other words", edited = true))
+        aChange()
+        assertEquals("hidden again after the edit", null, (row().body as MessageBody.Blocked).shown)
+        assertTrue("all the reactions stay open", row().opened.reactions)
+    }
+
     @Test fun aMessagesSpoilerStaysHidden() = runTest {
         client.conversations["c1"] = ConversationView("c1", false, "general", "s1", "Dilla", emptyList(), PageState.Ready, Earlier.NoMore, true,
             listOf(RowView.Message(message("m1").copy(text = "it was ||the butler||", body = listOf(BlockView.Text(listOf(SpanView("it was "), SpanView("the butler", spoiler = 0))))))), null)

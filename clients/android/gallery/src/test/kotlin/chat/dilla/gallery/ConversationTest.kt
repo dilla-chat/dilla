@@ -280,6 +280,55 @@ class ConversationTest : OnPhone(conversation) {
         }
     }
 
+    /**
+     * Round 5 (R5-1 xxxl, rail-folds-above): up to the large text (1.3) the avatar stands in the rail and the body hangs 68 from the
+     * edge; above it the avatar goes into the name's line, its top the top of that line, and the body takes the whole width from the side padding.
+     */
+    @Test fun aboveTheLargeTextTheAvatarGoesIntoTheNamesLine() {
+        fun drawn(words: String) = parts().first { node -> SemanticsActions.GetTextLayoutResult in node.config && node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == words } == true }.inDp()
+        for ((text, folds) in listOf(1.3f to false, 1.5f to true, 2f to true)) open("R5-1-conversation-dark-xxxl", text = text) {
+            val (name, avatar, body) = listOf(mira.name, "MI", Cast.Messages.packingList).map(::drawn)
+            assertTrue("the avatar before the name at text $text: $avatar, $name", avatar.right <= name.left)
+            if (folds) {
+                assertEquals("the body takes the whole width at text $text", Sizes.listSide.value, body.left, 1f)
+                assertEquals("the avatar in the name's line, its top the line's top, at text $text", name.top + Sizes.railAvatarLarge.value / 2, avatar.center.y, 2f)
+            } else {
+                assertEquals("the body hangs from the rail at text $text", Sizes.railIndentLarge.value, body.left, 1f)
+                assertEquals("the name stands over the body", body.left, name.left, 1f)
+            }
+        }
+    }
+
+    /** R5-1-group-measured, at the normal text: the board's nine measures, in dp. */
+    @Test fun theMessageGroupHasTheBoardsMeasures() = open("R5-1-group-measured") {
+        fun all(words: String) = parts().filter { node -> SemanticsActions.GetTextLayoutResult in node.config && node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == words } == true }.map { it.inDp() }.sortedBy { it.top }
+        val name = all(Cast.bjorn.name).first()
+        // The quote's text is its tallest line; the quoted name stands in the middle of it.
+        val (raid, quoted) = all(Cast.Messages.raidQuestion).let { it.first() to it.last() }
+        val troll = all(Cast.Messages.trollTookEverything).single()
+        assertEquals("the avatar, 32 round, in the rail", Sizes.listSide.value + Sizes.railAvatar.value / 2, all("BJ").first().center.x, 0.5f)
+        assertEquals("the body hangs 58 from the edge", Sizes.railIndent.value, raid.left, 0.5f)
+        assertEquals("the time 8 after the name", Sizes.messageNameTime.value, all("19:52").first().left - name.right, 0.5f)
+        assertEquals("the body 2 under the name's line", Sizes.messageNameBody.value, raid.top - name.bottom, 0.5f)
+        assertEquals("the next message of the group 6 under", Sizes.messageWithinGroup.value, troll.top - raid.bottom, 0.5f)
+        assertEquals("the next group a line of the body under", Sizes.messageBetweenGroups.value, all("You").single().top - troll.bottom, 0.5f)
+        assertEquals("the quote 3 under the name", Sizes.quoteAbove.value, quoted.top - all(mira.name).single().bottom, 0.5f)
+        assertEquals("“Shared by” 4 under the group", Sizes.sharedByAbove.value, all("Shared by ${mira.name}").single().top - all(Cast.Messages.keyUnderTheMat).single().bottom, 0.5f)
+    }
+
+    /** R5-2-reply-quotes: a quote stands under the author's name in one line, a long one ends in "…"; a deleted original says so; the strip says what is answered. */
+    @Test fun aReplyQuoteStandsUnderTheNameInOneLine() = open("R5-2-reply-quotes") {
+        fun laid(words: String) = parts().first { node -> SemanticsActions.GetTextLayoutResult in node.config && node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == words } == true }
+        val quote = laid(Cast.Messages.raidTonight)
+        val drawn = quote.layout()
+        assertEquals("one line, shortened", 1 to true, drawn.lineCount to drawn.isLineEllipsized(0))
+        val (name, body) = laid(mira.name).inDp() to laid(Cast.Messages.packingList).inDp()
+        assertTrue("under the name, above the body", name.bottom <= quote.inDp().top && quote.inDp().bottom <= body.top)
+        assertEquals("a long name in one line", 1, laid(Cast.kariNordmann.name).layout().lineCount)
+        compose.onNode(hasText("the original message was deleted")).assertExists()
+        assertTrue("${said()}", "Replying to ${Cast.bjorn.name}" in said())
+    }
+
     @Test fun aLongTitleKeepsToOneLine() {
         val name = Cast.Channels.longName
         for ((place, about) in listOf(Place.Channel(name, "Midgard Crew", 5) to "Midgard Crew · 5 members", Place.Group(name, 4) to "4 people")) page(state(rows(1..3)).copy(place = place), 360, 640, text = 2f) {

@@ -56,6 +56,11 @@ class SweepTest {
             ("R5-A-own-messages-l" to "R5-A-own-messages-xs") to "round 5 draws one page at two text sizes: the sweep's looks hold the sizes",
             ("R5-A-own-messages-l" to "R5-A-own-messages-no-colour") to "round 5 draws it again without colour: the sweep's looks hold that",
             ("R5-B-top-of-a-conversation-l" to "R5-B-top-of-a-conversation-xs") to "round 5 draws one page at two text sizes: the sweep's looks hold the sizes",
+            ("R5-1-conversation-dark-l" to "R5-1-conversation-dark-xs") to "round 5 draws who wrote what at three text sizes and with more contrast: the sweep's looks hold them",
+            ("R5-1-conversation-dark-l" to "R5-1-conversation-dark-xxxl") to "round 5 draws who wrote what at three text sizes and with more contrast: the sweep's looks hold them",
+            ("R5-1-conversation-dark-l" to "R5-1-conversation-hc-l") to "round 5 draws who wrote what at three text sizes and with more contrast: the sweep's looks hold them",
+            ("R5-1-conversation-dark-l" to "R5-1-conversation-hc-xs") to "round 5 draws who wrote what at three text sizes and with more contrast: the sweep's looks hold them",
+            ("R5-1-conversation-dark-l" to "R5-1-conversation-hc-xxxl") to "round 5 draws who wrote what at three text sizes and with more contrast: the sweep's looks hold them",
             ("DM:start=actions" to "D-4.3") to "one board stands on the other",
             ("Call:start=live" to "410-1.3") to "the board of the largest text draws the call as it starts",
             ("You" to "410-2.1") to "the board of the largest text draws You as it is",
@@ -140,7 +145,7 @@ class SweepTest {
 
         /** By id, the texts that keep their size at every text size, such as initials: what a view marks with fixedSize(). */
         val DO_NOT_GROW: Map<String, Set<String>> = listOf("Start", "A-1.1", "A-1.2", "A-1.3", "Join", "Start:state=noaccount", "Start:state=unknown", "Start:state=otherinstance", "Start:state=wait", "Start:state=madeinvite", "Start:state=unfinished", "Start:state=unknowninvite", "Start:state=forget").associateWith { setOf("D") } + mapOf(
-            "Main" to setOf("MI", "SA", "BJ"), "R5-4-no-archive" to setOf("MI", "SA", "BJ"), "Servers" to setOf("MI", "SA", "BJ", "MC", "VA", "BW"), "C-5.1" to setOf("MI", "SA", "BJ", "MC", "VA", "BW"),
+            "Main" to setOf("MI", "SA", "BJ"), "R5-4-no-archive" to setOf("MI", "SA", "BJ"), "R5-4-restoring" to setOf("MI", "SA", "BJ"), "R5-4-restored" to setOf("MI", "SA", "BJ"), "R5-4-some-could-not-be-restored" to setOf("MI", "SA", "BJ"), "Servers" to setOf("MI", "SA", "BJ", "MC", "VA", "BW"), "C-5.1" to setOf("MI", "SA", "BJ", "MC", "VA", "BW"),
             "C-3.1" to setOf("MI", "SA", "BJ"), "C-3.2" to setOf("MI", "SA", "BJ"), "C-4.1" to setOf("MI", "SA", "BJ"), "C-4.2" to setOf("MI", "SA", "BJ"), "C-5.2" to setOf("MI", "SA", "BJ"),
             "K-1-navigation:part=headers" to setOf("MI"), "K-1-navigation:part=servers" to setOf("MC", "VA", "BW"),
             "K-2-rows:part=categories" to setOf("MI", "SA", "BJ", "LI", "AD"), "K-2-rows:part=dms" to setOf("MI", "BJ", "KA", "SA", "LI", "MV"),
@@ -156,7 +161,7 @@ class SweepTest {
             "E-1.3" to setOf("MI"), "E-2.1" to setOf("MI"), "E-2.2" to setOf("MI"), "E-2.3" to setOf("MI"), "E-3.2" to setOf("MI"), "44-2.1" to setOf("MI"), "48-1.1" to setOf("KA", "MI"), "States-D-3:message=unknown" to setOf("BJ", "LI", "MI"),
             "41-1.1" to setOf("MI"), "41-2.2" to setOf("BJ", "MI"), "48-1.2" to setOf("BJ", "MI"), "410-1.2" to setOf("BJ", "MI"),
             "414-1.1" to setOf("BJ", "MI"), "414-1.2" to setOf("BJ", "MI"), "D-1.1" to setOf("BJ", "MI"), "D-2.2" to setOf("BJ", "LI", "MI", "SA"),
-            "D-3.1" to setOf("BJ", "LI", "MI"), "D-6.1" to setOf("LI", "MI"), "R5-C-markdown-l" to setOf("BJ", "MI"), "R5-C-markdown-xs" to setOf("BJ", "MI"), "R5-A-own-messages-l" to setOf("SA"), "R5-A-own-messages-xs" to setOf("SA"), "R5-A-own-messages-no-colour" to setOf("SA"), "R5-B-top-of-a-conversation-l" to setOf("SA"), "R5-B-top-of-a-conversation-xs" to setOf("SA"), "I-3.2" to setOf("BJ", "LI", "MI"), "D-6.2" to setOf("BJ", "LI", "MI"), "F-1.1" to setOf("MI", "BJ", "LI"), "K-4.2" to setOf("SA"),
+            "D-3.1" to setOf("BJ", "LI", "MI"), "D-6.1" to setOf("LI", "MI"), "R5-C-markdown-l" to setOf("BJ", "MI"), "R5-C-markdown-xs" to setOf("BJ", "MI"), "R5-A-own-messages-l" to setOf("SA"), "R5-A-own-messages-xs" to setOf("SA"), "R5-A-own-messages-no-colour" to setOf("SA"), "R5-B-top-of-a-conversation-l" to setOf("SA"), "R5-B-top-of-a-conversation-xs" to setOf("SA"), "R5-1-conversation-dark-l" to setOf("BJ", "MI"), "R5-1-conversation-dark-xs" to setOf("BJ", "MI"), "R5-1-conversation-dark-xxxl" to setOf("BJ", "MI"), "R5-1-conversation-hc-l" to setOf("BJ", "MI"), "R5-1-conversation-hc-xs" to setOf("BJ", "MI"), "R5-1-conversation-hc-xxxl" to setOf("BJ", "MI"), "R5-1-direct-conversation" to setOf("MI"), "R5-1-channel-all-parts" to setOf("BJ", "MI"), "R5-1-group-measured" to setOf("BJ", "LI", "MI"), "R5-2-reply-quotes" to setOf("LI", "MI", "SA"), "I-3.2" to setOf("BJ", "LI", "MI"), "D-6.2" to setOf("BJ", "LI", "MI"), "F-1.1" to setOf("MI", "BJ", "LI"), "K-4.2" to setOf("SA"),
             "AN1-1.2" to setOf("BJ", "MI"), "AN1-1.3" to setOf("BJ", "MI"), "DM:state=group" to setOf("LI", "SA"), "States-I-3:where=channel" to setOf("LI", "MI"),
             "D-5.3" to setOf("LI"), "44-2.2" to setOf("LI"), "Open2-1.2" to setOf("LI"), "States-D-5:viewer=failed" to setOf("LI"), "States-D-5:media=playing" to setOf("BJ"),
             "41-3.2" to setOf("BJ", "LI", "MI"), "D-3.2" to setOf("BJ", "LI", "MI"), "States-D-3:message=unchecked" to setOf("BJ"), "I-3.1" to setOf("BJ", "LI"),
