@@ -22,6 +22,8 @@ struct EmptyNote: View {
   var isWaiting = false
   let title: String
   var text: String?
+  /// A paragraph of its own under the text, heard apart from it.
+  var more: String?
   var button: (title: String, action: () -> Void)?
 
   var body: some View {
@@ -29,7 +31,9 @@ struct EmptyNote: View {
       if let icon { RoundMark(icon: icon, ink: ink ?? look.colors.textQuiet).padding(.bottom, Sizes.emptyMarkBelow) }
       if isWaiting { Spinner().padding(.bottom, Sizes.marginRow) }
       Text(ours: title).type(Type.medium).foregroundStyle(Colors.text).accessibilityAddTraits(.isHeader)
-      if let text { Text(verbatim: text).type(Type.interfaceLarge).foregroundStyle(look.colors.textQuiet).padding(.top, Sizes.sheetTitleGap) }
+      ForEach([text, more].compactMap(\.self), id: \.self) { paragraph in
+        Text(ours: paragraph).type(Type.interfaceLarge).foregroundStyle(look.colors.textQuiet).padding(.top, Sizes.sheetTitleGap)
+      }
       if let button { WideButton(title: button.title, action: button.action).padding(.top, Sizes.formButtonTop) }
     }
     .multilineTextAlignment(.center).padding(.horizontal, Sizes.emptyPadding).frame(maxWidth: .infinity)

@@ -8,6 +8,12 @@ extension Fixtures {
   static let conversation: [Fixture] = [
     page("Channel:call=none", channel),
     page("R5-C-markdown-l", general([today] + markdown.map { .message($0) })),
+    // The same page at the smallest text: what -l shows.
+    page("R5-C-markdown-xs", general([today] + markdown.map { .message($0) })),
+    page("R5-3-refused", general(.failed(.refused))),
+    page("R5-3-did-not-pass", general(.failed(.didNotPass))),
+    page("R5-3-could-not-be-loaded", general(.failed(.couldNotLoad(canTryAgain: true)))),
+    page("R5-3-waiting-to-be-let-back-in", with(general([])) { $0.field = .closed(.waitsToBeLetIn) }),
     page("Channel:call=voice", with(channel) { $0.callBar = CallBar(place: .room(name: Cast.Rooms.lounge, server: Cast.midgard.name), state: .connected) }),
     page("Channel:messageType=mono", channel),
     page("DM:start=none", miraDm),
