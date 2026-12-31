@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AAD_ASSET_MLS, AAD_AVATAR, AAD_CALL_STATE_MLS, AAD_EMOJI, AAD_ICON, AAD_PLAY_MLS, AAD_SOUND, ASSET_ID_CONTEXT, AssetVectorError, SIG_CONTEXT, assetVectors, checkCallState, checkEnvelope, checkPlay, checkRecordAssetId, deriveAssetId, nameProblem,
-  NAME_24_EMOJI, NAME_96_RAW_BYTES, NAME_97_RAW_BYTES, emojiProblem, openPicture, openSound, pictureProblem } from './assets.ts';
+  EDIT_CONTEXT, EDIT_SEALED_LEN, NAME_24_EMOJI, NAME_96_RAW_BYTES, NAME_97_RAW_BYTES, editSigningBytes, emojiProblem, openEdit, openPicture, openSound, pictureProblem } from './assets.ts';
 import { decode, encode, type CborValue } from './cbor.ts';
 import { keyFromSeed, verify } from './ed25519.ts';
 import { sha256 } from './hmac.ts';
@@ -13,16 +13,21 @@ import { VECTORS_DIR } from './generate.ts';
 type Rec = { name: string; community_id: string; dsk_seed: string; dsk_pub: string; record_cbor: string; signing_bytes: string; sig: string };
 type Env = { name: string; op: number; cbor: string; length: number };
 type Play = { name: string; op: number; class: number; cbor: string };
-type CallState = { name: string; class: number; cbor: string; kind: number; height?: number; fps?: number; streams?: string[]; seq: number };
+type CallState = { name: string; class: number; cbor: string; kind: number; height?: number; fps?: number; streams?: string[]; line?: string; text?: string; seq: number };
 type Reject = { name: string; target: 'envelope' | 'play' | 'call_state' | 'record'; community_id?: string; cbor: string; error: string };
+type EditGiven = { name: string; community_id: string; asset_id: string; key: string; rev: number; editor_device: string; dsk_pub: string; sealed: string };
+type Edit = EditGiven & { nonce: string; label: string; icon: string; dsk_seed: string; signing_bytes: string; sig: string };
 const file = JSON.parse(readFileSync(join(VECTORS_DIR, 'assets.json'), 'utf8')) as {
   version: number; aad_asset_mls: string; aad_play_mls: string; aad_call_state_mls: string;
   binding_kind4: { community_id: string; target_id: string; kind: number; media_version: number; e2ee_version: number; cbor: string };
   records: Rec[]; envelopes: Env[]; plays: Play[]; call_states: CallState[];
   sound_blob: { aad: string; clip: string; key: string; nonce: string; stored: string; blob_id: string; size: number };
   picture_blobs: { name: string; aad: string; plain: string; key: string; nonce: string; stored: string; blob_id: string; size: number }[];
+  asset_edits: Edit[];
+  edit_rejects: (EditGiven & { error: string })[];
   rejects: Reject[];
 };
+const openGiven = (e: EditGiven) => openEdit(fromHex(e.key), { communityId: fromHex(e.community_id), assetId: fromHex(e.asset_id), rev: e.rev }, fromHex(e.editor_device), fromHex(e.dsk_pub), fromHex(e.sealed));
 
 function codeOf(f: () => unknown): string {
   try { f(); return 'accepted'; } catch (e) { if (e instanceof AssetVectorError) return e.code; throw e; }
@@ -101,7 +106,7 @@ describe('wire 8 assets (protocol/vectors/assets.json)', () => {
   });
 
   it('carries a call state of class 6, a versioned array (wire 10)', () => {
-    assert.deepStrictEqual(file.call_states.map((c) => [c.class, c.kind]), [[6, 1], [6, 2]]);
+    assert.deepStrictEqual(file.call_states.map((c) => [c.class, c.kind]), [[6, 1], [6, 2], [6, 3], [6, 3]]);
     for (const c of file.call_states) {
       const got = checkCallState(fromHex(c.cbor));
       const v = decode(fromHex(c.cbor)) as CborValue[];
@@ -109,16 +114,19 @@ describe('wire 8 assets (protocol/vectors/assets.json)', () => {
       if (got.kind === 1) {
         assert.deepStrictEqual([got.height, got.fps, got.seq], [c.height, c.fps, c.seq], c.name);
         assert.deepStrictEqual([v.length, v[0], v[1]], [6, 1, 1]);
-      } else {
+      } else if (got.kind === 2) {
         assert.deepStrictEqual([got.streams.map(hex), got.seq], [c.streams, c.seq], c.name);
         assert.deepStrictEqual([v.length, v[0], v[1]], [4, 1, 2]);
+      } else {
+        assert.deepStrictEqual([hex(got.line), got.text, got.seq], [c.line, c.text, c.seq], c.name);
+        assert.deepStrictEqual([v.length, v[0], v[1]], [5, 1, 3]);
       }
     }
   });
 
-  it('refuses a bad watched set (wire 10, call-state kind 2)', () => {
+  it('refuses a bad watched set and a bad line (wire 10, call-state kinds 2 and 3)', () => {
     const names = file.rejects.filter((r) => r.target === 'call_state').map((r) => r.name);
-    for (const n of ['a watched set of 17 streams', 'a watched set naming a stream twice', 'a watched set out of order', 'a watched set with a stream of 15 bytes', 'a watched set of five elements', 'a call state of seven elements', 'a call state of kind 3']) {
+    for (const n of ['a watched set of 17 streams', 'a watched set naming a stream twice', 'a watched set out of order', 'a watched set with a stream of 15 bytes', 'a watched set of five elements', 'a call state of seven elements', 'a call state of kind 3 in six elements', 'a call state of kind 4', 'a line with an empty text', 'a line of white space only', 'a line of invisible characters only', 'a line of 641 bytes', 'a line with a NUL', 'a line with an id of 15 bytes']) {
       assert.ok(names.includes(n), `no call_state reject named "${n}" among: ${names.join(', ')}`);
     }
   });
@@ -189,6 +197,37 @@ describe('wire 8 assets (protocol/vectors/assets.json)', () => {
     assert.deepStrictEqual([utf8(NAME_97_RAW_BYTES).length, [...NAME_97_RAW_BYTES.normalize('NFC')].length], [97, 24]);
     assert.strictEqual(nameProblem(NAME_97_RAW_BYTES), 'name over 96 bytes');
     assert.notStrictEqual(nameProblem('  '), null);
+  });
+
+  it('an asset edit opens in its place alone, signed by its device (04 § Asset edit)', async () => {
+    assert.strictEqual(EDIT_CONTEXT, 'dilla asset edit v1');
+    const record = decode(fromHex(file.records[0]!.record_cbor)) as CborValue[];
+    assert.deepStrictEqual(file.asset_edits.map((e) => [e.label, e.rev]), [['Rimshot', 7], [NAME_24_EMOJI, 2 ** 40]]);
+    for (const e of file.asset_edits) {
+      // Sealed under the first record's key, whatever the length of the name.
+      assert.deepStrictEqual([hex(record[0] as Uint8Array), hex(record[3] as Uint8Array)], [e.asset_id, e.key], e.name);
+      assert.strictEqual(fromHex(e.sealed).length, EDIT_SEALED_LEN, e.name);
+      assert.strictEqual(e.sealed.slice(0, 24), e.nonce, e.name);
+      assert.deepStrictEqual(await openGiven(e), { name: e.label, icon: e.icon }, e.name);
+      const place = { communityId: fromHex(e.community_id), assetId: fromHex(e.asset_id), rev: e.rev };
+      const signed = editSigningBytes(place, e.label, e.icon, fromHex(e.editor_device));
+      assert.strictEqual(hex(signed), e.signing_bytes, e.name);
+      assert.deepStrictEqual(decode(signed), [EDIT_CONTEXT, place.communityId, place.assetId, e.rev, e.label, e.icon, fromHex(e.editor_device)], e.name);
+      const pub = (await keyFromSeed(fromHex(e.dsk_seed))).publicKey;
+      assert.strictEqual(hex(pub), e.dsk_pub, e.name);
+      assert.strictEqual(await verify(pub, signed, fromHex(e.sig)), true, e.name);
+      // Another place, another key: it does not open. Another device: the signature is not its own.
+      const zero16 = '00'.repeat(16);
+      for (const patch of [{ rev: e.rev + 1 }, { community_id: zero16 }, { asset_id: zero16 }, { key: '00'.repeat(32) }, { sealed: e.sealed.slice(2) }]) {
+        assert.strictEqual(await codeOfAsync(() => openGiven({ ...e, ...patch })), 'E_BLOB_OPEN', `${e.name}: ${Object.keys(patch)[0]}`);
+      }
+      assert.strictEqual(await codeOfAsync(() => openGiven({ ...e, editor_device: zero16 })), 'E_ASSET_SIG', e.name);
+    }
+  });
+
+  it('every edit reject is refused with its code', async () => {
+    assert.deepStrictEqual(file.edit_rejects.map((r) => r.error), ['E_BLOB_OPEN', 'E_ASSET_STRUCTURE', 'E_ASSET_META', 'E_ASSET_SIG']);
+    for (const r of file.edit_rejects) assert.strictEqual(await codeOfAsync(() => openGiven(r)), r.error, r.name);
   });
 
   it('every reject names its code', async () => {

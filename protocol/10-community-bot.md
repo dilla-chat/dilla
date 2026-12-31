@@ -179,7 +179,7 @@ They use catalog entries of `handler_kind` 1, which the picker never shows:
   (feature Welcome, `manage_community`, which the handler checks again), and moderation evidence `161`
   `[0, receipt_id, reason, excerpt]` (any moderation feature). The Bot admits evidence from any current member, whatever
   permissions they hold, because the instance already decided the action the evidence is about. It stores the reason,
-  never the excerpt, and only when the instance's receipt for `receipt_id` (an accepted removal or warning) names this community and exactly the
+  never the excerpt, and only when the instance's receipt for `receipt_id` (an accepted removal of a message or of files, or a warning) names this community and exactly the
   sending user and device as the actor. A request with no such receipt is refused
   `503 E_UNAVAILABLE`, the same answer whoever sends it and whether or not a receipt exists for somebody else. The app's
   device sends it itself when it resumes evidence after a reload, under the request id its protected outbox reserved;
@@ -190,7 +190,10 @@ They use catalog entries of `handler_kind` 1, which the picker never shows:
   20 music starts, oldest first, as `[first_frame_ms, cold(0|1)]`.
 
 The moderation log reads its two pages as the app operations `160` (`moderation.cases`) and `164`
-(`moderation.evidence.list`), `[cursor bstr(1..256)|null]`, offered to members with `view_audit_log`.
+(`moderation.evidence.list`), `[cursor bstr(1..256)|null]`, offered to members with `view_audit_log`. The app operation
+`166` (`moderation.manual`, v1 operation `66`) takes the same argument, is offered to the same members and answers the
+manual cases of `164` with more about each (operation 66 below). A Bot that predates it answers `404 E_BOT_UNSUPPORTED`,
+and the client then reads `164`.
 
 Its voice page (batch 4) is the app operation `165` (`moderation.voice`, v1 operation `65`), `[cursor bstr(1..256)|null]`,
 offered whatever the features to members with `view_audit_log`, which its reader checks again, fresh, on every page
@@ -787,9 +790,10 @@ Operation, arguments, channel requirement, mutation:
 - 51 announcements.put: [schedule_id|null, document bstr(1..2200)], no channel, mutation; request revision is the expected scheduler document revision, while the document carries its own per-schedule revision
 - 52 announcements.delete: [schedule_id, expected_schedule_revision], no channel, mutation; request revision is the expected scheduler document revision and the argument's positive revision must match the stored schedule
 - 60 moderation.cases: [cursor bstr(1..256)|null], no channel, read; null requests the first page
-- 61 moderation.evidence: `[action_request_id, reason tstr(1..1024 UTF8 bytes), excerpt tstr(0..512 UTF8 bytes)]`, for a removal and for a manual warning (whose excerpt is empty); no channel, mutation. The excerpt is what an older app sends of the removed message: the Bot bounds it, stores none of it, and a retry that differs only in it is the same request. An app sends it empty. The tuple names no action: the one accepted human receipt with that request ID, a removal's or a warning's, says which it is, and without exactly one the write is refused.
+- 61 moderation.evidence: `[action_request_id, reason tstr(1..1024 UTF8 bytes), excerpt tstr(0..512 UTF8 bytes)]`, for a removal of a message, a removal of files and a manual warning (the last two with an empty excerpt); no channel, mutation. The excerpt is what an older app sends of the removed message: the Bot bounds it, stores none of it, and a retry that differs only in it is the same request. An app sends it empty. The tuple names no action: the one accepted human receipt of this member's device with that request ID, a message removal's, a file removal's or a warning's, says which it is, and without exactly one the write is refused.
 - 62, 63: retired (AutoModeration, § Retired v1 surfaces)
 - 64 moderation.evidence.list: [cursor bstr(1..256)|null], no channel, read; null requests the first page
+- 66 moderation.manual: [cursor bstr(1..256)|null], no channel, read; null requests the first page
 - 3: retired (the capabilities report, § Retired v1 surfaces)
 - 70 poll.create: [payload bstr(1..2200)], no channel, mutation with revision 0. Payload is canonical CBOR `[1, channel_id, thread_id|null, question, answers, multi, duration_seconds]`; channel_id is required bstr16, question is 1..300 Unicode scalar values, answers are 2..10 unique nonblank strings of 1..100 Unicode scalar values, multi is 0 or 1, and duration is one of 3600, 14400, 28800, 86400, 259200, 604800 seconds. The encoded payload is capped at 1800 bytes so a result fits the response cap.
 - 71 poll.get: [poll_id], no channel, read
@@ -843,12 +847,18 @@ prefix. Leases expire when their read context is forgotten. A stale or mismatche
 lease is rejected. Reads keep their normal live authorization checks; a cached
 response is not new evidence of current permissions or provider state.
 
-Operation 61 uses revision `0` and the standard mutation expiry (at most 30 seconds). For a removal it resolves `action_request_id` against an accepted, signed human message-removal receipt, checks its community and authenticated actor/device, and stores the reason, and no message text, in the Bot's encrypted state. For a warning (an empty excerpt) it resolves the request against the persisted human warning receipt and checks its community, target user, and authenticated actor/device before saving a manual warning case. A missing or conflicting receipt refuses the write. Both use the immutable action request ID as the evidence key; the revision is checked by this handler rather than against a shared settings revision. Evidence is encrypted in Bot state and retained for 90 days. The intake's `E_FORBIDDEN` (a sender who is timed out) says nothing about the evidence and passes: a client keeps a warning's reason and sends it again later. Only `E_INVALID` is final.
+Operation 61 uses revision `0` and the standard mutation expiry (at most 30 seconds). For a removal it resolves `action_request_id` against an accepted, signed human receipt, a message removal's or (with an empty excerpt) that of a removal of files, checks its community and authenticated actor/device, and stores the reason, and no message text, in the Bot's encrypted state. For a warning (an empty excerpt) it resolves the request against the persisted human warning receipt and checks its community, target user, and authenticated actor/device before saving a manual warning case. A missing or conflicting receipt refuses the write. A message removal uses the immutable action request ID as the evidence key. A removal of files and a warning use the instance's action id: their request ID may be one that somebody's message removal has too, and must not take the place of that one's reason. A released Bot kept a warning under its request ID; such a case stays where it is, is listed as before, and is not stored again when its reason is sent again. In all three the revision is checked by this handler rather than against a shared settings revision. Evidence is encrypted in Bot state and retained for 90 days. The intake's `E_FORBIDDEN` (a sender who is timed out) says nothing about the evidence and passes: a client keeps a warning's reason and sends it again later. Only `E_INVALID` is final.
 
 Operation 64 returns `[version=1, rows, cursor|null]`, where each row is
 `[evidence_id, action, reason, excerpt, accepted_at_unix]`; `excerpt` is always
 empty, also for a case stored with one, which the helper clears at its next open
 (§ What the Bot keeps of its channels).
+`action` is `remove` or `warn`. A removal of files is
+answered here as `remove`, until a wire version that every app has to have: a client of
+an earlier version refuses the whole page for a word it does not know. A client reads
+`remove_file` here as well. The Bot also stores the case as `remove`, which every
+released Bot reads: a removal of files is the one removal whose evidence key is its own
+action id.
 The server checks
 the requesting actor's current `view_audit_log` permission before every page,
 scans no more than 100 encrypted state entries per page, and returns at most
@@ -856,6 +866,16 @@ one manual case so the deterministic CBOR response remains below 2400 bytes.
 The opaque cursor is bound to the installation and community. Expired and
 tombstoned entries are skipped while advancing the cursor; a page with no
 visible rows can still carry a continuation cursor.
+
+Operation 66 returns `[version=1, rows, cursor|null]` with the manual cases, the checks,
+the bounds and the cursor of operation 64, and each row is `[evidence_id, action, reason,
+accepted_at_unix, moderator(bstr16), group_id(bstr16)|null, target_seq(uint)|null]`.
+`action` is `remove`, `remove_file` or `warn`. The group and the message's `seq` are there
+for both removals and null for a warning. The Bot knows a channel here only by its group, so a
+client names the channel whose `text_group_id` that is (`09`), and says that it cannot
+name it when it knows none: the channel is gone, or its reader may not view it. A client
+shows a row whose `action` it does not know without naming the action, and ignores
+elements after the seventh.
 
 For no-channel operations channel MUST be null. For reads revision/expires MUST
 be null. For mutations both MUST be uint; expiry must satisfy now < expires <=
@@ -926,8 +946,8 @@ and a client of this version neither offer nor accept any of it:
   state) and the Bot's automatic moderation action route;
 - the capabilities report (operation 3) and the v1 due-reminders request (operation 84).
 
-The moderation log reads its pages, operations 60 and 64, as sealed app operations 160
-and 164 (§ App surfaces on sealed commands), for members with `view_audit_log`; batch 4 adds
+The moderation log reads its pages, operations 60, 64 and 66, as sealed app operations 160,
+164 and 166 (§ App surfaces on sealed commands), for members with `view_audit_log`; batch 4 adds
 its voice page, operation 65 as app operation 165.
 
 Nonempty data is strict deterministic CBOR array. Empty data allowed. status:
@@ -1079,6 +1099,29 @@ preimage with its device key; the server verifies it against the authenticated
 session and current authority.
 Accepted stored proofs remain evidence after expiry; decoding never applies time.
 
+## Signed file removal
+
+A moderator can remove files of a message and leave the message. The proof is the canonical CBOR array of nine
+elements
+
+`[1, request_id, actor_user, actor_device, community_id, group_id, target_seq, [blob_id, ...], expires]`
+
+- The five ids are bstr16 and a `blob_id` is bstr32 (`09` § Blobs). None of them, a `blob_id` included, is all zeros.
+- `target_seq` is the message's `seq` in the group. It and `expires` are uints from 1 to 2^63 - 1.
+- The list holds 1 to 10 `blob_id`s, strictly ascending as unsigned bytes, so none repeats.
+- The proof is at most 446 bytes, which ten files reach at the largest `target_seq` and `expires`:
+  1 (array) + 1 (version) + 5 × 17 (ids) + 9 + 1 (list) + 10 × 34 (files) + 9.
+
+A proof that breaks one of these rules does not decode. The signature is Ed25519, 64 bytes, by the actor's
+registered device key, over the 32 ASCII bytes `dilla moderation file removal v1` (no NUL) followed by the
+encoded proof. The text is not the message removal's, so neither signature can be used as the other. The
+acceptance window is the message removal's, `now < expires <= now+30`; a client signs `expires` 25 seconds ahead
+of the instance's time. An accepted proof stays evidence after it expires.
+
+A client names only files that the message at `target_seq` holds, as its own store has it: the instance cannot check
+that. It draws a new `request_id` for each removal, of either kind. Only a fresh proof for the same files after
+`E_REMOVAL_PROOF_EXPIRED` may keep it.
+
 ## Durable structural event
 
 `[1, event_id, sequence uint>0, community_id, timestamp uint, kind uint1..8, data]`.
@@ -1168,7 +1211,7 @@ never contain database, provider or decrypted-message error text.
 
 | Op | Request payload | Successful response |
 | --- | --- | --- |
-| 1 open | `[instance_id, community_id, installation_id, database_key32]` | `[store_version, identity_info_body]` |
+| 1 open | `[instance_id, community_id, installation_id, database_key32]` | `[store_version, identity_info_body]`, or `[store_version, identity_info_body, 1]`, below |
 | 2 bootstrap | `[instance_id, community_id, installation_id, external_sender_key32]` | `[umk_pub32, ssk_pub32, sig_umk_ssk64, device]` |
 | 3 enroll_complete | `[bot_user, username, now]` | `[final_credential, signed_device_list_body]` |
 | 4 session | `[suboperation, ...arguments]`, below | core body or void |
@@ -1185,6 +1228,19 @@ never contain database, provider or decrypted-message error text.
 | 15 shutdown | `[]` | `[]`, then close |
 | 16 group_transfer | `[suboperation, ...arguments]`, below | transfer result |
 | 17, 18 | reserved | status 1 |
+
+Open also blanks the text of removed messages that an earlier Bot stored: the
+excerpt of every manual and automatic case. It does so at every open, because an
+earlier Bot that was put back may have stored new ones. One transaction empties
+the excerpts and deletes the receipt of the write that stored each, whose digest
+would confirm a guessed message. The helper then writes the database file anew
+and truncates the WAL, so that no file of the store holds a piece of the text; a
+mark in the store makes the next open finish this if the helper stopped before.
+An open that finds no excerpt and no mark does none of it. When any of it cannot
+be done, open succeeds with a third element, `1`, the Bot logs
+`excerpts_not_blanked`, and the next open tries again. The limit: only an open
+blanks. A Bot that is stopped or disabled, or whose instance never answers, keeps
+the old text until it runs again, and so does every backup of its state.
 
 Bootstrap is repeatable across restarts and returns the same pending identity.
 It fixes Bot/Native/Native together and cannot adopt a human identity or overwrite
@@ -1515,6 +1571,27 @@ The room's absolute 30-minute connection lifetime still applies.
 A single non-removed installation exists per community; repeat enable with the
 same request id and payload returns the original result. Removed installations
 are never reactivated; a new enable creates a new identity and installation id.
+
+**What the Bot keeps of a removed installation.** With `removed=1`, `GET
+/v1/bot-runtime/installations` answers instead the runtime's own installations
+that cannot come back, as `[installation_id, removed_at]` (unix seconds) and
+nothing else, in the same order and paged the same way: those that were removed,
+and those whose community was deleted. The instance names each for at least 60
+days (dillad: for good). An installation that is on the list proper is not
+removed, whatever this answer says. A server that predates `removed` ignores it
+and answers installation tuples, which the Bot takes as no statement.
+
+The Bot deletes its local state of such an installation, the store's key first,
+seven days after it first saw the instance name it as removed, if the instance
+still names it then, with the same instance id and restore generation and for
+the same runtime credential. After a restore or with a new credential the seven
+days start anew. Absence from the list says nothing: the state stays while the
+instance does not name the installation, as with a new runtime, with an instance
+restored from a backup older than the installation, and with a server that
+predates `removed`. An answer counts only when it was read to the last page, all
+pages name the same `X-Dilla-Generation`, and `GET /v1/instance` then confirms
+the instance id and that generation. While state waits, the Bot asks once a day.
+
 Soft disable retains the installation ID. Who may DJ is not installation
 state: it is the `control_music` role permission (09 § Permissions), so it
 survives disable, re-enable and replacing the installation.
@@ -1547,7 +1624,7 @@ restore that right. The music publisher also disables automatic subscriptions.
 | `DELETE /v1/communities/{community}/bot` | E, manage_community | `[request_id, expected_revision]` | 204 |
 | `POST /v1/communities/{community}/bot/restart` | E, manage_community | `[installation_id]` | `[restart_requested, restart_handled]`; 409 for another, disabled or runtime-less installation |
 | `PUT /v1/communities/{community}/bot/music-settings` | E, manage_community | `[installation_id, volume, idle_minutes]` | widened installation; 400 off the options, 409 for another installation |
-| `GET /v1/bot-runtime/installations` | R | — | array of installation tuples, at most 100; `after` is last returned installation id; `v=2` asks for the widened tuple |
+| `GET /v1/bot-runtime/installations` | R | — | array of installation tuples, at most 100; `after` is last returned installation id; `v=2` asks for the widened tuple; `removed=1` asks instead for `[installation_id, removed_at]` of the runtime's installations that cannot come back |
 | `PUT /v1/bot-runtime/installations/{installation}/status` | R, owning runtime | `[version|null, restart_handled]` | 204; 404 for an installation this runtime does not own |
 | `POST /v1/bot-runtime/installations/{installation}/claim` | R | `[request_id]` | `[installation_id, claim_id, claim_expires]` |
 | `POST /v1/bot-runtime/installations/{installation}/enroll` | R, matching claim | `[request_id, claim_id, umk_pub32, ssk_pub32, sig_umk_ssk64, device]` | `[bot_user, bot_device, username]` |
@@ -1593,8 +1670,8 @@ snapshot. Claiming does not change the installation state or revision. Runtime
 discovery supplies the current installation tuple after lifecycle changes.
 
 Runtime discovery filters to that runtime's assigned installations and unassigned
-pending installations before applying the page limit. Removed installations are
-excluded. The response is the direct array of installation tuples, with no extra
+pending installations before applying the page limit. Removed installations, and
+those of a deleted community, are excluded; `removed=1` names them. The response is the direct array of installation tuples, with no extra
 outer tuple; an empty page means no further visible installation after the cursor.
 Bot enrollment refuses a device signing key already registered to any device.
 Subsequent device registration also refuses reuse of an existing bot's signing
@@ -1895,7 +1972,10 @@ meanings. Owners and administrators are exempt from automatic moderation.
 | `POST /v1/communities/{community}/members/{member}/warning` | E, moderate_members and actor outranks target | `[request_id]` | `[request_id, action_id, community_revision, accepted_at]` |
 | `POST /v1/groups/{group}/moderation/removals` | E (a Bot session is refused 403) | `[proof_bstr, signature64]` | `[action_id, removal_revision]` |
 | `GET /v1/bot-runtime/installations/{installation}/moderation/removals/{request}` | B, ready installation with removal capability | — | `[action_id,community_id,group_id,actor_user_id,actor_device_id,target_seq,removal_revision,accepted_at]`; authoritative accepted-action lookup for encrypted case attachment |
+| `GET /v1/bot-runtime/installations/{installation}/moderation/file-removals/{request}` | B, ready installation with removal capability | — | the same eight elements for a removal of files (§ Removing files of a message) |
 | `GET /v1/groups/{group}/moderation/removals?after=N&limit=L` | E, group access (a Bot session is refused 403) | — | `[removal_rows, next_revision]` |
+| `POST /v1/groups/{group}/moderation/file-removals` | E (a Bot session is refused 403) | `[proof_bstr, signature64]` | `[action_id, revision]` (§ Removing files of a message) |
+| `GET /v1/groups/{group}/moderation/file-removals?after=N&limit=L` | E, group access (a Bot session is refused 403) | — | `[file_removal_rows, next_revision]` (§ Removing files of a message) |
 
 A removal acts in the channel the group is the text group of. The session's user
 must be able to view that channel, with its overwrites applied (`09` § Permissions;
@@ -1917,7 +1997,9 @@ checking proof expiry, the permission or the rank. If no receipt exists and the
 proof is outside its acceptance window, the server returns
 `400 E_REMOVAL_PROOF_EXPIRED`; the signer may create a fresh proof with the same
 request ID. Clients must preserve the exact proof after any unknown network
-outcome and must not infer expiry from transport errors.
+outcome and must not infer expiry from transport errors. With the query
+`receipt_only=1` the route accepts nothing new: where it would go on to check the
+expiry it answers `404 E_NOT_FOUND`.
 
 A client reads the recovery feed in order and verifies each entry. Two kinds of fault
 have two answers:
@@ -1953,7 +2035,7 @@ has tried for ten minutes for a signer in a group, it applies that signer's entr
 as unverified, also when an older list it has would vouch for the signer, and goes on to
 do so until a request for the list is answered. It asks for the list again before each of
 them, also while the backlog is unread; an answer ends this, and a later failure has its
-own ten minutes. Entries applied so stay unverified. So a
+own ten minutes. Entries applied so get a second look (below). So a
 channel stays closed for ten minutes per signer and group, in practice 10 to 15, since
 only a new try ends the wait. Time in which the backlog is unread is not meant to count,
 but up to five minutes of each such gap can, for a signer whose user key is not pinned.
@@ -1971,9 +2053,59 @@ for the same target follows, or the author's own delete does, that one applies i
 the client then wipes the text it set aside of the message and of its edits. A delete
 that does not count, for example one the instance dropped, ends nothing. The instance's
 own `message.deleted`, or its deleted row in catch-up, wipes a hidden message like any
-other; who removed it is still unknown. The client does not go back to an unverified
-entry by itself. When it starts, it does apply the author's own delete that an older client
-stored for the hidden message without applying it.
+other; who removed it is still unknown. When it starts, a client does apply the author's own delete that an
+older client stored for the hidden message without applying it.
+
+A client says that a moderator removed a message only when it verified such an entry for
+it itself, whichever came first, the entry or the author's delete. It stores that it did,
+with the target. What an older client stored without it counts as not known. Without a
+verified entry a client names nobody: it says that the message was deleted, or, while an
+unverified entry hides it, that it could not check who removed it.
+
+Verified says who signed the entry, not that they were allowed to remove the message: for
+that the client has the instance's word. One case it sees itself. The remover must rank
+above the author, so a client does not name a moderator for an entry that the message's
+own sender signed. It removes the message as for any verified entry and says that it was
+deleted. A moderator's entry for the same message, before it or after it, names one. A
+client that got no more than the deleted row from the instance does not know the sender,
+and says that a moderator removed the message.
+
+**The second look.** An entry of either feed, of messages or of files, never stops hiding
+because time has passed, and no choice of the reader, the community's owner or the
+instance's operator ends it. After each good read of a feed that brought entries, and
+after the first one of each connection, the client asks for the newest device list of
+each signer of its stored unverified entries. It asks until it has an answer, a refusal
+included, and then not again on that connection, unless it meets a later entry of the
+signer without taking their list. When it has taken such an answer, or gets a signer's
+list or their missing pinned key in another way, it judges their stored entries again,
+once for each answer and group:
+
+- An entry that **proves valid** applies as a verified one, in full.
+- An entry that **proves invalid** hides nothing any more. That is one whose device the
+  list names, and whose signature the listed key did not make. The message is back as it
+  was, with the edits that came meanwhile, unless another entry still hides it or it was
+  deleted for good since. The client remembers that the entry was refused, and a replay
+  of it changes nothing.
+- **Every other entry stays unverified**, since nothing proves that the person it names
+  did not remove the message. A good signature by a device that the list calls revoked by
+  the acceptance time, or added later, is one that only that device can have made, and
+  the times in a list are written unchecked (`03` § Device list): undoing it would bring
+  removed messages back to people who were away. A device that the list does not name
+  proves nothing, since a newer list can drop a device instead of revoking it, and the
+  client keeps no older ones. So a moderator's removals stay when their account is
+  deleted or gets a new user key. A good signature on a proof for another place or time
+  proves nothing against the signer either.
+
+An answer that was not taken settles nothing, nor does a list that was taken before the
+client met an entry of the signer without taking their list, nor an older list than the
+newest one the client holds, nor any list while a changed user key of the signer waits
+to be verified. An older list that would have vouched does not count, or a device revoked
+as stolen could still remove messages. When a request gets no answer for now, or a commit
+of the group is pending, the client looks again after a pause that starts at 5 seconds
+and doubles up to five minutes. The second look closes no channel and withholds no files.
+A copy that the archive or a member's shared history brought while the message was hidden
+was skipped, and does not come by the second look; nor does a delivery to a Bot that was
+withdrawn. A client from before this rule keeps such entries unverified.
 
 Some text can outlast a deletion in the device's encrypted store. None of it is shown, but for
 the known gaps named last.
@@ -2013,7 +2145,8 @@ What waits, as in the last two points of the list, stays on the device: neither 
 history reads it.
 
 An instance that forges entries can therefore hide messages one by one, one entry for
-each, and the client marks every message it hides so as unverified. If one such entry closed the
+each, and the client marks every message it hides so as unverified. Only an entry that
+names a device of the person's newest list is ever proved forged. If one such entry closed the
 channel, a single forged entry would hide all of its messages. The rule does not help an
 instance to keep a removed message visible: for that it must withhold the newest
 entries, which a client cannot detect, or break the feed, which closes the channel.
@@ -2105,13 +2238,29 @@ Action uses the structural-event moderation enum. Normal current permissions,
 hierarchy and step-up apply; manual UI requests use the initiating human session.
 The human warning endpoint above accepts no reason and stores none in plaintext;
 the client seals the reason to the Bot afterwards, with operation 61.
-Timeout defaults ten minutes for automation, maximum28 days per request. Expiry
+Timeout defaults ten minutes for automation, maximum 28 days per request (more is
+`400 E_INVALID_REQUEST`; the instance lets 60 seconds pass on top, for an app whose
+clock is ahead). Expiry
 is evaluated at request time without a cleanup dependency. Timeout blocks text,
 reactions, edits and pins before encrypted class-1 shortcuts and on readable
 routes; reading, DMs, voice, MLS/sync and self-deletion remain available. Private
 music interactions are allowed when DJ authorization holds.
 
-Evidence is an encrypted bot outbox item keyed by action request id. Attach details
+A timeout stands until its end or until it is lifted, whatever happens to the
+membership: after a leave or a kick it runs on, and whoever joins again before its
+end, by any way in, is in it at once. Somebody who left stands below every role, as
+for a removal (§ Removing files of a message). Only the target's rank counts, not
+that of who gave the timeout: any moderator who holds a role above the target's
+can change or lift it, also when somebody senior to them gave it, and so any who
+holds a role at all, once the person has left. The same routes read, change
+and lift their timeout; `PUT` on somebody who is neither a member nor in a running
+timeout is `404`. They are sent no `community_changed` for it, and the Bot hears of
+the change when they come back. A ban ends a timeout, also that of somebody who had
+left, and lifting the ban does not bring it back. Being handed the community ends
+it, as nobody may lift the owner's. A timeout goes with the account, which gets no new
+one, and with the community. An ended one is deleted by the instance's hourly sweep.
+
+Evidence is an encrypted bot outbox item, keyed as operation 61 says. Attach details
 only after matching a successful authoritative action record; forged/failed
 requests cannot create completed cases. Default encrypted evidence retention90d,
 no message excerpt. Structural rows never carry reason/excerpt. The bot checks
@@ -2141,6 +2290,130 @@ An author's `DELETE` reaches a device by the replayable `message.deleted` frame,
 device that has not acknowledged the message also gets the tombstone on catch-up. A
 device that acknowledged the message and then missed the frame gets neither: it still
 shows the message until it reads the removal from the recovery feed.
+
+### Removing files of a message
+
+The two `file-removals` routes take and list signed file removals (§ Signed file removal). What this section says of
+a message removal holds for them too: who sees the group, the permission and the rank, the order of the checks, the
+replay and `receipt_only`, the refusal of a Bot, `E_REMOVAL_PROOF_EXPIRED`, a target that retention has pruned, and
+the comparisons with the signed device list. The rest of this part is what differs.
+
+**Acceptance.** The request body is at most 516 bytes; the instance reads at most 768. A `request_id` that this route has
+accepted with another proof is `409 E_COMMIT_CONFLICT`. The request ids of the two kinds of removal live apart, since
+their signed texts differ: an id used for a message removal is unused here. The target may be a message that is already
+deleted or removed.
+
+The files are checked after all of these, the device list included, in the same transaction. The instance looks for each
+named file's reference in the group's channel (`09` § Blobs), pending or confirmed:
+
+- The caller must outrank the target's author. Somebody who is no longer a member, or whose account is deleted, stands
+  below everybody; a message removal ranks its target's author in the same way.
+- A file whose uploader is not the author of the target is passed over: it stays, whatever the rank of its uploader. Both
+  are users, not devices, and both come from the instance's own records of the target and of the upload; the request names
+  neither. An uploader the instance has no record of is not the author. Without this rule somebody could post a message
+  that names a file of a third person, whose id everybody in the channel can read, and a moderator who removes that message
+  would delete the third person's file.
+- A file without a reference there is passed over.
+- If nothing is left, nothing is recorded. The answer is `403 E_NOT_UPLOADER` when a named file is somebody else's, and
+  `404 E_NOT_FOUND` when no named file has a reference.
+- A part of a history bundle (`06` § History bundle) goes by the same rules; its uploader is the member who shared it. So a
+  moderator can remove it from a message of that member that names it, and it stays when somebody else's names it.
+- Otherwise the instance deletes the references and writes the entry. From then on nobody can fetch the removed files
+  through this channel, in whatever message they are named, until someone uploads the same bytes there again. The bytes
+  follow the deletion rule of `09` § Blobs.
+
+The instance cannot read the message, so it does not check that the message holds the files, only whose they are. The
+entry carries the signed proof as it came, so it can name a file that the instance passed over. A client hides that one in
+the target message like the others, and in no other message. A file that the message does not hold is hidden by no
+client. A message can be the target of several file removals. The instance writes no structural event: none of its
+moderation actions means the removal of a file.
+
+The cost of the rule: a file that somebody uploaded from a second account and named in a message of the first stays on the
+instance when that message is removed. No message shows it then, but whoever kept its key can fetch it until retention
+takes it. The message itself can always be removed.
+
+The instance does not refuse the same bytes when they are uploaded again. A client that has read the entry keeps them
+removed from the message it names; an older client can open them there again. In a new message they are a file of that
+message, which a moderator can remove again.
+
+The instance has one copy of a file for a channel, and cannot know which messages show it. So a client signs no removal of a
+file that another message by the same author, which it shows in the channel, still names. A message by anybody else does not
+count: the file is the author's, and an app that names somebody else's cannot keep it that way. A message whose own entry
+removed the file does not count either, and one that an unverified removal only hides does. For one file it says so, and a
+repeat (below) of the target does not count, since the entry removes the file there too. Of a removed message's files it
+leaves that one out for as long as the other message shows it, and the time it goes on asking (seven days in Dilla) starts
+when no message holds the file any more. After `403 E_NOT_UPLOADER` it says that somebody else uploaded the file, so it
+stays, and that the whole message can be removed; nothing is left to try. After a `404` a moderator can still remove the
+whole message; the client says so, too.
+
+**The feed.** Each group has a feed of file removals beside the recovery feed of message removals, with revisions of its
+own that start at 1. A file removal changes nothing in the recovery feed. Each of `file_removal_rows` is
+`[revision, proof_bstr, signature64, accepted_at]`, in revision order; `next_revision` is the last row's revision, or
+`after` when there is none. `limit` is 1 to 250, and 100 without it. The instance returns fewer rows than `limit` only at
+the end of the feed; such a page is how a client knows the end. After the commit the instance sends op 23
+`files_removed` to the group (`02` § Gateway frames).
+
+A client reads the feed on that frame, after each `ready`, and when a group becomes active on the device (joined, joined
+again, or back after a resync). After a `ready` it reads the recovery feeds first; a file feed never holds up a message.
+It has at most one read of a group's feed running; frames that arrive meanwhile cause one more read, together.
+
+**What a client refuses.** The faults are those listed for the recovery feed above, in their two kinds, and what is said
+there of a signer's history and of the wait for a signer's list holds here. A proof that breaks a rule of § Signed file
+removal does not decode. This feed speaks only about files, so it only holds files up. Three things differ:
+
+- Where the recovery feed closes the channel, this feed **withholds the files**: the client shows the channel's messages,
+  and every file in them as one that could not be checked. That is so when the feed does not hold together and when it
+  cannot be read.
+- While the client waits for a signer's list, it withholds the files without saying that they could not be checked. A
+  signer has one wait of ten minutes in a group, for both feeds.
+- An unverified entry hides only the files that it removes (below).
+
+A withheld file is not opened, saved or loaded, also from a copy the client fetched before, and its small picture is
+not shown. Nothing is wiped. The client reads the feed again from its cursor, the last revision that was good: whenever
+it reads the feed anyway (above), and by itself after a pause that starts at 5 seconds and doubles up to five minutes. A
+failed read never shortens the pause, whatever caused it. The first read that reaches the end of the feed ends the
+withholding.
+
+The client withholds the files of a community channel until it has read that channel's feed once since the start and since
+the group last became active, as it shows no messages there before it has read the recovery feed. What it knew before is
+not enough, also while it is offline. It waits so, too, while it does not know the instance's `features`; without bit
+`2` there is no feed to wait for. This wait is no fault, and the client does not say that the files could not be checked.
+While it reads again after a reconnect, the files on the screen stay and no other file is loaded. Entries the client has
+read keep their effect when the bit is gone.
+
+**The second look** at unverified entries is the one of the recovery feed (above), by the same rule and at the same time. A
+file whose entry proves invalid is shown and opened again, unless another entry removes it.
+
+**What an entry does.** A **repeat** of a message is another type-0 envelope of the group with the same `msg_id`, whether
+its `seq` is lower or higher, and whether the client holds it live, restored from the archive or shared by a member,
+shown, hidden or deleted. An entry removes the files it names from the message at its `target_seq` and from every repeat
+of it with the same sender: the `user_id` in the MLS credential, or for a restored or shared copy the sender that its
+row names. The order in which the entry and the copies arrive does not matter. An entry removes nothing from any other
+message, whoever sent it: it can name a file that the instance passed over, because somebody else uploaded it. While a
+client does not hold the message at `target_seq`, the entry waits. A client that holds only a repeat goes on showing the
+file's name and small picture there. A moderator who wants those gone removes the repeat as a message.
+
+- Of a verified entry's file, the client shows only that a moderator removed it. It does not open the file, and it
+  deletes the copies it fetched, unless another message it shows names the same file. A copy that a person saved
+  elsewhere stays.
+- Of an unverified entry's file, the client shows that it could not check who removed it. It does not open the file and
+  wipes nothing. If a verified entry removes the same file later, that one applies in full.
+
+The stored envelope does not change in either case, so it still holds the file's name, key and small picture. Without
+them its commitment would no longer match (`04` § Franking), and the message could not be reported. The same envelope
+goes into the account's archive and into history that a member shares. A file removal therefore takes the file from the
+instance and from what clients show. It does not take the name, the key or the small picture from members who have the
+message or are given it later. Removing the whole message keeps it out of history shared afterwards by a client that has
+applied the removal. A report keeps what the reporter handed over. The client shows the name and small picture of a
+removed file there only when the person asks for it.
+
+**Older software.** Bit `2` of `features` (`09` § Instance) says that an instance has all of this.
+
+| Which side is older | What happens |
+| --- | --- |
+| A client | It never asks for the feed and ignores op 23, an unknown opcode. The file's card and small picture stay, and it opens a copy it has fetched. Otherwise the file cannot be opened, until someone uploads the same bytes again. Its feed of message removals is as before. |
+| The instance | The bit is not set. A client then offers no removal of a file and asks for no feed. |
+| The Bot | It would end its connection on an opcode it does not know, so op 23 goes to no Bot connection. A Bot does not read this feed. |
 
 ## Native helper call-join operations
 

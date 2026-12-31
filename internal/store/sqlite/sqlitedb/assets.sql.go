@@ -233,6 +233,88 @@ func (q *Queries) GetUserAvatarRef(ctx context.Context, arg GetUserAvatarRefPara
 	return i, err
 }
 
+const insertAssetEdit = `-- name: InsertAssetEdit :execrows
+
+INSERT INTO community_asset_edits (community_id, blob_id, rev, editor_user, editor_device, edited_at, sealed)
+VALUES (?1, ?2, 1, ?3, ?4,
+        ?5, ?6)
+ON CONFLICT (community_id, blob_id) DO NOTHING
+`
+
+type InsertAssetEditParams struct {
+	CommunityID  id.ID
+	BlobID       []byte
+	EditorUser   id.ID
+	EditorDevice id.ID
+	EditedAt     int64
+	Sealed       []byte
+}
+
+// Asset edits (00072_asset_edits.sql): the sealed name and icon a sound is shown with.
+// A reference's first edit; zero rows when it already has one.
+func (q *Queries) InsertAssetEdit(ctx context.Context, arg InsertAssetEditParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, insertAssetEdit,
+		arg.CommunityID,
+		arg.BlobID,
+		arg.EditorUser,
+		arg.EditorDevice,
+		arg.EditedAt,
+		arg.Sealed,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const listAssetEdits = `-- name: ListAssetEdits :many
+SELECT community_asset_edits.community_id, community_asset_edits.blob_id, community_asset_edits.rev,
+       community_asset_edits.editor_user, community_asset_edits.editor_device, community_asset_edits.edited_at,
+       community_asset_edits.sealed
+FROM community_asset_edits
+JOIN community_blob_refs ON community_blob_refs.community_id = community_asset_edits.community_id
+  AND community_blob_refs.blob_id = community_asset_edits.blob_id
+WHERE community_asset_edits.community_id = ?1 AND community_blob_refs.kind = ?2
+ORDER BY community_asset_edits.blob_id
+`
+
+type ListAssetEditsParams struct {
+	CommunityID id.ID
+	Kind        int64
+}
+
+// GET /v1/communities/{id}/asset-edits?kind=: the edits of the community's references of one kind, by blob_id.
+func (q *Queries) ListAssetEdits(ctx context.Context, arg ListAssetEditsParams) ([]CommunityAssetEdits, error) {
+	rows, err := q.db.QueryContext(ctx, listAssetEdits, arg.CommunityID, arg.Kind)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CommunityAssetEdits{}
+	for rows.Next() {
+		var i CommunityAssetEdits
+		if err := rows.Scan(
+			&i.CommunityID,
+			&i.BlobID,
+			&i.Rev,
+			&i.EditorUser,
+			&i.EditorDevice,
+			&i.EditedAt,
+			&i.Sealed,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listCommunityBlobRefs = `-- name: ListCommunityBlobRefs :many
 SELECT blob_id, community_id, kind, uploader_user, uploader_device, size, created_at, confirmed_at
 FROM community_blob_refs
@@ -629,6 +711,41 @@ func (q *Queries) PutUserAvatarRef(ctx context.Context, arg PutUserAvatarRefPara
 		arg.UploaderDevice,
 		arg.Size,
 		arg.CreatedAt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const replaceAssetEdit = `-- name: ReplaceAssetEdit :execrows
+UPDATE community_asset_edits
+SET rev = community_asset_edits.rev + 1, editor_user = ?1, editor_device = ?2,
+    edited_at = ?3, sealed = ?4
+WHERE community_asset_edits.community_id = ?5 AND community_asset_edits.blob_id = ?6
+  AND community_asset_edits.rev = ?7
+`
+
+type ReplaceAssetEditParams struct {
+	EditorUser   id.ID
+	EditorDevice id.ID
+	EditedAt     int64
+	Sealed       []byte
+	CommunityID  id.ID
+	BlobID       []byte
+	Base         int64
+}
+
+// An edit made on rev base; zero rows when base is not the stored rev.
+func (q *Queries) ReplaceAssetEdit(ctx context.Context, arg ReplaceAssetEditParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, replaceAssetEdit,
+		arg.EditorUser,
+		arg.EditorDevice,
+		arg.EditedAt,
+		arg.Sealed,
+		arg.CommunityID,
+		arg.BlobID,
+		arg.Base,
 	)
 	if err != nil {
 		return 0, err

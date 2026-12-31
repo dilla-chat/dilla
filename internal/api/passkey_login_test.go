@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pquerna/otp/totp"
 
@@ -321,10 +322,10 @@ func TestAPresenceOnlyPasskeyLoginDoesNotClearTheLockout(t *testing.T) {
 		c.Limits.Rate.LoginFailedBurst = 100
 	})
 	u, _, token := seedAPISession(t, deps)
-	pw := seedPassword(t, deps, u, "correct horse battery staple")
+	seedPassword(t, deps, u, "correct horse battery staple")
 	enrolTOTP(t, h, deps, token)
 	device := newVirtualAuthenticator(t, deps.Domain, true)
-	enrolPasskeyWith(t, h, token, device, stepUp(t, h, token, stepUpPassword, pw))
+	enrolPasskeyWith(t, h, token, device, codeStepUp(t, h, deps, token))
 
 	for i := 0; i <= deps.Config.Auth.Lockout.FreeAttempts; i++ {
 		login(t, h, u.Username, "not the password")
@@ -363,10 +364,11 @@ func TestAPresenceOnlyPasskeyLoginCannotOutguessTheLockout(t *testing.T) {
 	})
 	setup := func() (string, *virtualAuthenticator) {
 		u, _, token := seedAPISession(t, deps)
-		pw := seedPassword(t, deps, u, "correct horse battery staple")
+		seedPassword(t, deps, u, "correct horse battery staple")
 		secret, _ := enrolTOTP(t, h, deps, token)
 		device := newVirtualAuthenticator(t, deps.Domain, true)
-		enrolPasskeyWith(t, h, token, device, stepUp(t, h, token, stepUpPassword, pw))
+		enrolPasskeyWith(t, h, token, device, codeStepUp(t, h, deps, token))
+		advance(t, deps, 30*time.Second) // the step-up spent the code of this moment
 		device.userVerified = false
 		return secret, device
 	}

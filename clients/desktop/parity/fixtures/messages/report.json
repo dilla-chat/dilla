@@ -1,0 +1,154 @@
+{
+ "name": "messages/report",
+ "window": [
+  1440,
+  900
+ ],
+ "viewer": "mira",
+ "route": "/c/{midgard}/{midgard/general}",
+ "clock": 1798197360,
+ "world": {
+  "people": [
+   {
+    "id": "ada",
+    "display": "Ada"
+   },
+   {
+    "id": "mira",
+    "display": "Mira"
+   },
+   {
+    "id": "bjorn",
+    "display": "Björn"
+   },
+   {
+    "id": "lin",
+    "display": "Lin"
+   },
+   {
+    "id": "helper",
+    "display": "Bot",
+    "bot": true
+   }
+  ],
+  "servers": [
+   {
+    "id": "midgard",
+    "name": "Midgard Crew",
+    "owner": "ada",
+    "members": [
+     "ada",
+     "mira",
+     "bjorn",
+     "lin",
+     "helper"
+    ],
+    "channels": [
+     {
+      "id": "general",
+      "kind": "text",
+      "name": "general"
+     }
+    ]
+   }
+  ],
+  "messages": [
+   {
+    "key": "m1",
+    "channel": "midgard/general",
+    "sender": "ada",
+    "ts": 1798196520,
+    "body": "raid tonight at 20:00? bring the good shields"
+   },
+   {
+    "key": "m2",
+    "channel": "midgard/general",
+    "sender": "mira",
+    "ts": 1798196700,
+    "body": "I’m in. packing rope and torches"
+   },
+   {
+    "key": "m3",
+    "channel": "midgard/general",
+    "sender": "bjorn",
+    "ts": 1798196880,
+    "body": "nobody asked you, Mira. stay home, you ruin every raid"
+   },
+   {
+    "key": "m4",
+    "channel": "midgard/general",
+    "sender": "helper",
+    "ts": 1798196920,
+    "body": "Now playing: a song"
+   },
+   {
+    "key": "m5",
+    "channel": "midgard/general",
+    "sender": "bjorn",
+    "ts": 1798196940,
+    "body": "look what I found about Mira https://midgard.example/raids",
+    "reply_to": "m2",
+    "attachments": [
+     {
+      "name": "map-saturday.png",
+      "mime": "image/png",
+      "size": 182000,
+      "width": 640,
+      "height": 360
+     },
+     {
+      "name": "loot-list.txt",
+      "mime": "text/plain",
+      "size": 1400
+     }
+    ],
+    "previews": [
+     {
+      "url": "https://midgard.example/raids",
+      "title": "Raids",
+      "description": "When and where"
+     }
+    ]
+   },
+   {
+    "key": "m6",
+    "channel": "midgard/general",
+    "sender": "bjorn",
+    "ts": 1798197000,
+    "body": "the new caption",
+    "edited": true,
+    "attachments": [
+     {
+      "name": "loot-list.txt",
+      "mime": "text/plain",
+      "size": 1400
+     }
+    ]
+   },
+   {
+    "key": "m7",
+    "channel": "midgard/general",
+    "sender": "bjorn",
+    "ts": 1798197060,
+    "body": "late again, ||as always||",
+    "edited": true
+   },
+   {
+    "key": "m8",
+    "channel": "midgard/general",
+    "sender": "lin",
+    "ts": 1798197120,
+    "body": "gone",
+    "deleted": true
+   }
+  ],
+  "report": {
+   "ends": "Offline"
+  }
+ },
+ "steps": [
+  {
+   "do": "settle"
+  }
+ ]
+}

@@ -534,7 +534,7 @@ func newInstanceAdmin(t *testing.T, e *env) (id.ID, string) {
 		t.Fatalf("CreateDevice: %v", err)
 	}
 	tok := uid.String()
-	e.sess[tok] = auth.Session{UserID: uid, DeviceID: did, Scope: auth.ScopeEnrolled}
+	e.signIn(tok, uid, did)
 	return uid, tok
 }
 

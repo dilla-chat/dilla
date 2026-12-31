@@ -118,6 +118,12 @@ func newRemovalFixture(t *testing.T, repo store.Repository) *removalFixture {
 // newRemovalFixtureWired is newRemovalFixture with one more hook into the routes' dependencies.
 func newRemovalFixtureWired(t *testing.T, repo store.Repository, wire func(*api.Deps)) *removalFixture {
 	t.Helper()
+	return newRemovalFixtureIn(t, repo, id.New(), wire)
+}
+
+// newRemovalFixtureIn is newRemovalFixtureWired for a community of a given id.
+func newRemovalFixtureIn(t *testing.T, repo store.Repository, cid id.ID, wire func(*api.Deps)) *removalFixture {
+	t.Helper()
 	notified := new(int)
 	h, deps := newTestAPIFullWithRepo(t, repo, nil, func(d *api.Deps) {
 		d.MessageDeleted = func(id.ID, uint64, int64) { *notified++ }
@@ -125,7 +131,7 @@ func newRemovalFixtureWired(t *testing.T, repo store.Repository, wire func(*api.
 			wire(d)
 		}
 	})
-	f := &removalFixture{h: h, deps: deps, cid: id.New(), everyone: id.New(), notified: notified}
+	f := &removalFixture{h: h, deps: deps, cid: cid, everyone: id.New(), notified: notified}
 	ctx, now := t.Context(), deps.Clock.Now().Unix()
 	f.owner = f.account(t)
 	if err := repo.CreateCommunity(ctx, store.CommunityRow{ID: f.cid, Owner: f.owner.user.ID, Name: "c",

@@ -57,6 +57,19 @@ pub struct ScreenFixture {
     /// `docs/design/settings-redesign/shots/states.png`); none is a settled screen. The web shooter has no counterpart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<SettingsStateSpec>,
+    /// Who of the servers is there has not been read, as a GPUI-only fixture holds it (the member list's own states).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub members_read: Option<MembersRead>,
+}
+
+/// How far the read of a server's people came (GPUI-only).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MembersRead {
+    /// It is under way.
+    Loading,
+    /// It failed, and so does every other.
+    Failed,
 }
 
 /// A settings screen caught mid-way (GPUI-only): a read still on its way, or writes that are refused.
@@ -107,6 +120,8 @@ pub enum Phase {
     /// The key that opens this device's store is gone (Boot.tsx `store-lost`): the browser's key wrapper is deleted, and
     /// the device starts again.
     StoreLost,
+    /// The instance said that the account was deleted. GPUI fixtures only.
+    AccountDeleted,
 }
 
 /// One action of a fixture, replayed on both sides.
@@ -177,6 +192,86 @@ pub struct WorldSpec {
     /// The people the viewer blocked on this device (batch 4). The GPUI side only; the web shooter has no counterpart.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocked: Vec<String>,
+    /// The viewer runs the host. The GPUI side only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub host_admin: bool,
+    /// The host can remove single files. The GPUI side only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub file_removals: bool,
+    /// The [`crate::features::moderation::Evidence`] that every removal here ends with, by its name; it is refused as not
+    /// allowed with `Refused`, and nothing is sent when absent. `Sending`: the reason is on its way for good. `NoLog`: no
+    /// server keeps one. `Unconfirmed`: none either, and the end is not known. `Kept`: files of it stay. `Changed`: the
+    /// message was edited meanwhile. `ShownElsewhere`: another message shows the file. The GPUI side only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removal: Option<String>,
+    /// How the host takes a report of a message here. The GPUI side only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<ReportSpec>,
+    /// The host's queue of reports. The GPUI side only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue: Option<QueueSpec>,
+    /// The reasons of the manual cases in the moderation log, a minute apart. The GPUI side only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cases: Vec<String>,
+}
+
+/// The reports a host answers with.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct QueueSpec {
+    /// The code every answer of the host fails with, or `wait`: it never answers.
+    pub fails: Option<String>,
+    /// The same for every change of a report.
+    pub changes_fail: Option<String>,
+    /// Newest first; answered a hundred at a time.
+    pub reports: Vec<QueuedSpec>,
+    /// The reports are all of this many, over and over.
+    pub times: Option<usize>,
+}
+
+/// One report of [`QueueSpec`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct QueuedSpec {
+    /// Who filed it; absent: somebody who has left.
+    pub by: Option<String>,
+    /// Unix seconds.
+    pub at: u64,
+    /// Absent: it does not read as a message.
+    pub body: Option<String>,
+    /// The host's word for its finding; `verified` when absent.
+    pub finding: Option<String>,
+    /// 0 open, 1 resolved, 2 dismissed.
+    pub status: u64,
+    /// The name of the channel this device shows it in; absent: it is not in that conversation.
+    pub shown: Option<String>,
+    /// It was removed there since.
+    pub removed: bool,
+    /// It was edited there since.
+    pub edited: bool,
+    /// The names of its files, each with what fetching it fails with after a `|`.
+    pub files: Vec<String>,
+    pub link: bool,
+    /// It answers a message, in a thread.
+    pub answers: bool,
+    /// The author, channel and server, in the host's words.
+    pub place: Option<[String; 3]>,
+}
+
+/// How a report of a message ends in a drawn world.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReportSpec {
+    /// The [`crate::features::reports::Filing`] of each press by its name, with spaces between; the last one is that of
+    /// every later press. It never ends when absent.
+    #[serde(default)]
+    pub ends: Option<String>,
+    /// When the viewer first reported the message, in unix seconds.
+    #[serde(default)]
+    pub earlier: Option<u64>,
+    /// The host withholds a report from the admin it is about.
+    #[serde(default)]
+    pub withholds: bool,
 }
 
 /// A read marker: everything after the message `after` is unread.
@@ -211,6 +306,33 @@ pub struct PersonSpec {
     /// no pictures, and a Bot never shows one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar: Option<String>,
+    /// Their presence, for a GPUI-only fixture. Absent, the viewer and a running Bot are idle and everyone else offline,
+    /// as in the parity world.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presence: Option<PresenceSpec>,
+    /// The person wrote the world's messages and is gone since: no member list has them. GPUI fixtures only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gone: Option<Gone>,
+}
+
+/// A person's presence in a GPUI-only fixture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PresenceSpec {
+    Online,
+    Idle,
+    Dnd,
+    Offline,
+}
+
+/// How a [`PersonSpec`] is gone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Gone {
+    /// Out of every server; the account is there.
+    Left,
+    /// The account is deleted: the instance marks it in the DMs.
+    Deleted,
 }
 
 /// The patterns a fixture's `avatar` and `icon` may name: each is made in code (`dilla-desktop`'s `fixture::avatars`), so no
@@ -397,6 +519,10 @@ pub struct RoleSpec {
     pub permissions: Vec<String>,
     #[serde(default)]
     pub members: Vec<String>,
+    /// Its members have a section of their own in the members list: the web's world has no such role, so a world with one
+    /// is a GPUI-only fixture.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hoist: bool,
     /// The community approves the role for self-service, as a GPUI fixture holds it (Task 29: `/rolepanel create` offers
     /// the approved roles): the web's world approves none, so a world with one is a GPUI-only fixture.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -491,6 +617,9 @@ pub struct MessageSpec {
     /// Part C wave 4: the person who shared this row with the viewer (provenance "shared"); live when absent.
     #[serde(default)]
     pub shared_by: Option<String>,
+    /// The row came back from the viewer's history backup.
+    #[serde(default)]
+    pub restored: bool,
     /// Part C wave 4: the history gap marker the core puts where a shared range left rows out; `sender` and `body` are
     /// then only placeholders (the marker has neither).
     #[serde(default)]
@@ -498,6 +627,9 @@ pub struct MessageSpec {
     /// The message was deleted: the core's `deleted` row, with no body. A thread root can be one.
     #[serde(default)]
     pub deleted: bool,
+    /// Who deleted it, when it was not its author: `moderator`, or `unchecked` when that could not be checked. The GPUI side only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted_by: Option<String>,
     /// Wire 10: the link previews its sender's app made (at most two), as they ride in the envelope. GPUI fixtures only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub previews: Vec<PreviewSpec>,
@@ -558,6 +690,10 @@ pub struct AttachmentSpec {
     pub width: Option<u32>,
     #[serde(default)]
     pub height: Option<u32>,
+    /// `removed` by a moderator, `unchecked` by whom, or `hidden` as nobody could check; it is there when absent. The GPUI
+    /// side only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gone: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -593,6 +729,38 @@ pub struct CallSpec {
     /// A voice channel (`<server>/<channel>`) or a DM (`dm/<id>`).
     pub channel: String,
     pub participants: Vec<ParticipantSpec>,
+    /// The call is paused: its error stands. The GPUI side only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
+    /// The chat of the viewer's call. The GPUI side only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chat: Vec<ChatLineSpec>,
+    /// Others were in the viewer's call first.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub joined_late: bool,
+}
+
+/// One line of a call's chat.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatLineSpec {
+    pub person: String,
+    pub text: String,
+    /// Unix seconds.
+    pub ts: u64,
+    #[serde(default)]
+    pub state: ChatLineState,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatLineState {
+    #[default]
+    Sent,
+    Pending,
+    Failed,
+    /// Failed, and the instance may have it all the same.
+    Unsure,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -1309,6 +1477,9 @@ impl WorldSpec {
             for p in &call.participants {
                 self.person(&p.person, "call participant")?;
             }
+            for l in &call.chat {
+                self.person(&l.person, "call chat line")?;
+            }
         }
         for p in &self.blocked {
             self.person(p, "blocked person")?;
@@ -1418,6 +1589,39 @@ mod tests {
         );
         assert!(ScreenFixture::parse(&with(r#"{"loading": ["profile"]}"#)).is_err());
         assert!(ScreenFixture::parse(&with(r#"{"refuse": true}"#)).is_err());
+    }
+
+    /// A person's presence and how far the read of the people came round-trip, are absent when unset, and refuse a word they
+    /// do not know.
+    #[test]
+    fn a_person_s_presence_and_the_members_read_round_trip() {
+        let person = |presence: &str| {
+            MINIMAL.replacen(
+                r#""display": "Mira""#,
+                &format!(r#""display": "Mira", "presence": "{presence}""#),
+                1,
+            )
+        };
+        let read = |read: &str| {
+            MINIMAL.replacen(
+                r#""steps":"#,
+                &format!(r#""members_read": "{read}", "steps":"#),
+                1,
+            )
+        };
+        let dnd = ScreenFixture::parse(&person("dnd")).unwrap();
+        assert_eq!(dnd.world.people[1].presence, Some(PresenceSpec::Dnd));
+        let failed = ScreenFixture::parse(&read("failed")).unwrap();
+        assert_eq!(failed.members_read, Some(MembersRead::Failed));
+        for f in [dnd, failed] {
+            let back: ScreenFixture =
+                serde_json::from_str(&serde_json::to_string(&f).unwrap()).unwrap();
+            assert_eq!(back, f);
+        }
+        let plain = serde_json::to_string(&fixture()).unwrap();
+        assert!(!plain.contains("presence") && !plain.contains("members_read"));
+        assert!(ScreenFixture::parse(&person("away")).is_err());
+        assert!(ScreenFixture::parse(&read("slow")).is_err());
     }
 
     /// Decision D9: a server may carry a Bot, whose capabilities are known names and whose Bot channels are text channels

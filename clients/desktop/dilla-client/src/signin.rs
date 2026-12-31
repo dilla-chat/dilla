@@ -59,6 +59,13 @@ pub enum SignInError {
     /// The held assertion ran out before the key step registered this device (enrol.ts E_SIGNIN_EXPIRED).
     #[error("the sign-in ran out")]
     Expired,
+    /// The password was one that the host made: a new one is chosen first ([`SignIn::new_password`]), then the key step
+    /// goes on (409 `E_NEW_PASSWORD`). Nothing is spent, and the login is still held.
+    #[error("choose a new password first")]
+    NewPassword,
+    /// The new password is the one that the host made.
+    #[error("that is the one-time password")]
+    SamePassword,
     /// The account has no sealed backup on the instance (enrol.ts E_NO_BACKUP).
     #[error("the account has no recovery data on this instance")]
     NoBackup,
@@ -161,6 +168,8 @@ impl SignInError {
             Self::Browser(_) => "E_PASSKEY".into(),
             Self::DeviceCap => "E_FORBIDDEN".into(),
             Self::Expired => "E_SIGNIN_EXPIRED".into(),
+            Self::NewPassword => "E_NEW_PASSWORD".into(),
+            Self::SamePassword => "E_INVALID_REQUEST".into(),
             Self::NoBackup => "E_NO_BACKUP".into(),
             Self::NoBackupState => "E_NO_BACKUP_STATE".into(),
             Self::WrongKey => "E_RECOVERY_KEY".into(),
@@ -301,6 +310,8 @@ pub struct SignIn {
     /// The held assertion is a first-factor login's (password or OIDC, still owing a factor): a passkey finish carries
     /// it (enrol.ts `boundFirstFactor`).
     bound_first_factor: bool,
+    /// The login was made with a password, and the instance has not asked for a new one yet: it may, once.
+    may_ask_password: bool,
     /// Feature `testing`: what goes wrong with this ceremony's own list PUT.
     #[cfg(feature = "testing")]
     list_put_fault: Option<ListPutFault>,
@@ -389,6 +400,7 @@ impl SignIn {
             used_passkey: false,
             held_at: None,
             bound_first_factor: false,
+            may_ask_password: false,
             #[cfg(feature = "testing")]
             list_put_fault: None,
         })
@@ -446,6 +458,7 @@ impl SignIn {
         self.assertion = None;
         self.held_at = None;
         self.bound_first_factor = false;
+        self.may_ask_password = false;
         self.used_passkey = false;
         if self.core.is_some() {
             let _ = self.with_core(drop_enrolment);
@@ -506,6 +519,7 @@ impl SignIn {
             Owed::Nothing
         };
         self.used_passkey = true;
+        self.may_ask_password &= bound.is_some();
         // The passkey names the account: the typed username is not kept.
         self.username.clear();
         self.hold(assertion, owes);
@@ -522,6 +536,7 @@ impl SignIn {
         };
         self.hold(assertion, owes);
         self.bound_first_factor = owes != Owed::Nothing;
+        self.may_ask_password = false;
         self.username.clear();
         owes
     }
@@ -632,6 +647,7 @@ impl SignIn {
         self.holds_passkey = answer.passkey;
         self.hold(answer.assertion, owes);
         self.bound_first_factor = owes != Owed::Nothing;
+        self.may_ask_password = true;
         username.clone_into(&mut self.username);
         Ok(owes)
     }
@@ -728,6 +744,37 @@ impl SignIn {
         }
     }
 
+    /// `POST /v1/auth/password/new` `[assertion, new]`: the new password after [`SignInError::NewPassword`]; the login
+    /// that comes back takes the place of the held one. The held one stays when nothing was written, so the person can
+    /// try again. [`SignInError::Expired`]: it ran out, or the one-time password is over or used up; it may have been by
+    /// this very request, when its first answer was lost.
+    pub async fn new_password(&mut self, password: &str) -> Result<(), SignInError> {
+        let Some(Assertion {
+            value,
+            owes: Owed::Nothing,
+        }) = &self.assertion
+        else {
+            return Err(SignInError::NoAssertion);
+        };
+        let body = secret_body(&[Part::Text(value), Part::Text(password)]);
+        let raw = match self.http.call::<r::PasswordNew>(&[], body).await {
+            Ok(Raw(raw)) => raw,
+            Err(e) => {
+                return Err(match refused(&e) {
+                    Some((401, _)) => {
+                        self.assertion = None;
+                        SignInError::Expired
+                    }
+                    Some((400, _)) => SignInError::SamePassword,
+                    _ => http_error(&e),
+                });
+            }
+        };
+        let (assertion, _) = decode_assertion(&raw, false)?;
+        self.hold(assertion, Owed::Nothing);
+        Ok(())
+    }
+
     /// The core holds the enrolled identity (`enrol_complete` ran: phase 2, the ready identity with its user id).
     fn enrolment_written(&mut self) -> Result<bool, SignInError> {
         let identity = self.with_core(|c| c.identity())?;
@@ -756,6 +803,61 @@ impl SignIn {
             }) => return Err(SignInError::PasskeyOnly),
             _ => return Err(SignInError::NoAssertion),
         };
+        let held = |value| {
+            Some(Assertion {
+                value,
+                owes: Owed::Nothing,
+            })
+        };
+        let (device_id, nonce) = match self.challenged().await {
+            Ok(asked) => asked,
+            Err(e) => {
+                // The login was not sent yet, so it is as good as before.
+                self.assertion = held(assertion);
+                return Err(e);
+            }
+        };
+        let device_hex = hex(&device_id);
+        let login = Zeroizing::new(assertion.as_bytes().to_vec());
+        let body = self.with_core(|c| c.enrol_session_sign(&nonce, &login))?;
+        let session = match self
+            .http
+            .call::<r::PostSession>(&[&device_hex], Raw(body))
+            .await
+        {
+            Ok(s) => s,
+            Err(e) if refused(&e).is_some_and(|(_, code)| code == "E_NEW_PASSWORD") => {
+                // An instance that says it again, or after no password, only collects what people type.
+                if !std::mem::take(&mut self.may_ask_password) {
+                    return Err(SignInError::Other("E_NEW_PASSWORD".into()));
+                }
+                self.assertion = held(assertion);
+                return Err(SignInError::NewPassword);
+            }
+            // REGISTRATION-DEVICES-02: the registration's other 403 is the device cap.
+            Err(HttpError::Status { status: 403, .. }) => return Err(SignInError::DeviceCap),
+            Err(HttpError::Status { status: 401, .. }) if expired => {
+                return Err(SignInError::Expired);
+            }
+            Err(HttpError::Status { status: 401, .. }) => return Err(SignInError::LoginFailed),
+            Err(e) => return Err(http_error(&e)),
+        };
+        if session.scope != 1 {
+            return Err(SignInError::Other("E_SESSION_SCOPE".into()));
+        }
+        let token = session.token.clone();
+        let (expires, idle) = (session.expires, session.idle_expires);
+        let user_id = session.user_id;
+        self.with_core(|c| {
+            c.session_store(&token, expires, idle)?;
+            c.enrol_registered(&user_id)
+        })?;
+        self.auth.set(token.as_str());
+        Ok(user_id)
+    }
+
+    /// The keys of the device that is about to be added, and the instance's challenge for them.
+    async fn challenged(&mut self) -> Result<([u8; 16], [u8; 32]), SignInError> {
         let instance = self.instance().await?;
         let device_id = self
             .with_core(|c| {
@@ -777,34 +879,7 @@ impl SignIn {
             .call::<r::PostChallenge>(&[&device_hex], Raw::empty_list())
             .await
             .map_err(|e| http_error(&e))?;
-        let login = Zeroizing::new(assertion.as_bytes().to_vec());
-        let body = self.with_core(|c| c.enrol_session_sign(&challenge.nonce, &login))?;
-        let session = match self
-            .http
-            .call::<r::PostSession>(&[&device_hex], Raw(body))
-            .await
-        {
-            Ok(s) => s,
-            // REGISTRATION-DEVICES-02: the registration's 403 is the device cap.
-            Err(HttpError::Status { status: 403, .. }) => return Err(SignInError::DeviceCap),
-            Err(HttpError::Status { status: 401, .. }) if expired => {
-                return Err(SignInError::Expired);
-            }
-            Err(HttpError::Status { status: 401, .. }) => return Err(SignInError::LoginFailed),
-            Err(e) => return Err(http_error(&e)),
-        };
-        if session.scope != 1 {
-            return Err(SignInError::Other("E_SESSION_SCOPE".into()));
-        }
-        let token = session.token.clone();
-        let (expires, idle) = (session.expires, session.idle_expires);
-        let user_id = session.user_id;
-        self.with_core(|c| {
-            c.session_store(&token, expires, idle)?;
-            c.enrol_registered(&user_id)
-        })?;
-        self.auth.set(token.as_str());
-        Ok(user_id)
+        Ok((device_id, challenge.nonce))
     }
 
     async fn fetch(&mut self, user_id: &[u8; 16]) -> Result<Fetched, SignInError> {
@@ -1241,6 +1316,106 @@ mod tests {
         assert_eq!(e, Err(SignInError::Other("E_CORE_STATE".into())));
     }
 
+    /// A sign-in against a host that takes a new password, answers `sessions` in turn (then drops the line), and loses the
+    /// first `lost` readings of its own document.
+    async fn asked_for_a_password(
+        sessions: Vec<Vec<u8>>,
+        lost: usize,
+    ) -> (SignIn, crate::testing::scratch::ScratchDir) {
+        use crate::client::tests::{challenge_answer, http_host};
+        let left = Mutex::new((sessions.into_iter(), lost));
+        let mut document = dilla_core::cbor::Encoder::new();
+        document.array(11).null().null().null().bytes(&[1; 16]);
+        document.uint(1).text("home").uint(1).array(1).uint(0);
+        document.uint(1).null();
+        document.bytes(&crate::client::tests::seed_signer());
+        let document = document.into_vec();
+        let server = http_host(move |r| {
+            let mut left = left.lock().unwrap();
+            match r.path.as_str() {
+                "/v1/instance" if left.1 > 0 => {
+                    left.1 -= 1;
+                    (502, Vec::new())
+                }
+                "/v1/instance" => (200, document.clone()),
+                "/v1/auth/password/login" => (
+                    200,
+                    cbor(|e| {
+                        e.array(2).text("login").uint(0);
+                    }),
+                ),
+                "/v1/auth/passkey/login/finish" => (
+                    200,
+                    cbor(|e| {
+                        e.array(2).text("passkey").uint(0);
+                    }),
+                ),
+                "/v1/auth/password/new" => (
+                    200,
+                    cbor(|e| {
+                        e.array(1).text("next");
+                    }),
+                ),
+                p if p.ends_with("/sessions/challenge") => (200, challenge_answer()),
+                _ => left.0.next().map_or((502, Vec::new()), |body| (409, body)),
+            }
+        })
+        .await;
+        // The temp folder's real path, as the app's root is (`instances::real_root`): the store opens through no link, and
+        // a runner's temp folder may be behind one.
+        let dir = crate::testing::scratch::ScratchDir::in_temp("new-password");
+        let cfg = crate::instances::Instances::load(&dir)
+            .unwrap()
+            .add(server)
+            .unwrap();
+        let kc = Arc::new(crate::keychain::MemoryKeychain::new());
+        (SignIn::new(cfg, kc).unwrap(), dir)
+    }
+
+    fn new_password_first() -> Vec<u8> {
+        cbor(|e| {
+            e.array(3).text("E_NEW_PASSWORD").text("").null();
+        })
+    }
+
+    /// Nothing was sent with the login before the session is asked for, so a line that breaks before costs no sign-in: the
+    /// new password already stands, and the person would have to guess which one is theirs.
+    #[tokio::test]
+    async fn a_line_that_breaks_before_the_session_keeps_the_login() {
+        let (mut flow, _dir) = asked_for_a_password(vec![new_password_first()], 1).await;
+        flow.login("ada", "one-time").await.unwrap();
+        assert!(flow.register().await.is_err());
+        assert_eq!(flow.owes(), Some(Owed::Nothing), "still held");
+        assert_eq!(flow.register().await, Err(SignInError::NewPassword));
+    }
+
+    /// A right instance says it once in a sign-in, and only after a password. Another one could ask for passwords for ever.
+    #[tokio::test]
+    async fn a_new_password_is_asked_for_once_and_only_after_a_password() {
+        let refused = || Err(SignInError::Other("E_NEW_PASSWORD".into()));
+        let twice = vec![new_password_first(), new_password_first()];
+        let (mut flow, _dir) =
+            asked_for_a_password([twice, vec![new_password_first()]].concat(), 0).await;
+        flow.login("ada", "one-time").await.unwrap();
+        assert_eq!(flow.register().await, Err(SignInError::NewPassword));
+        flow.new_password("a new password").await.unwrap();
+        assert_eq!(flow.register().await, refused());
+        assert_eq!(flow.owes(), None, "over");
+        // The next sign-in may be asked again: the host reset it once more.
+        flow.login("ada", "one-time").await.unwrap();
+        assert_eq!(flow.register().await, Err(SignInError::NewPassword));
+
+        let (mut flow, _dir) = asked_for_a_password(vec![new_password_first()], 0).await;
+        flow.login("ada", "one-time").await.unwrap();
+        flow.oidc(Zeroizing::new("provider".into()), 0);
+        assert_eq!(flow.register().await, refused());
+        // A passkey on its own, after a password login that was given up.
+        let (mut flow, _dir) = asked_for_a_password(vec![new_password_first()], 0).await;
+        flow.login("ada", "one-time").await.unwrap();
+        flow.passkey_finish([1; 16], "{}").await.unwrap();
+        assert_eq!(flow.register().await, refused());
+    }
+
     /// The app was closed at the recovery key, with the device registered: the next sign-in registers it afresh at once.
     #[tokio::test]
     async fn a_sign_in_that_was_cut_short_starts_again() {
@@ -1419,5 +1594,55 @@ mod tests {
         assert_eq!(flow.owes(), Some(Owed::Code));
         flow.code("123456").await.unwrap();
         assert_eq!(flow.owes(), Some(Owed::Nothing));
+    }
+
+    /// Whatever the instance answers to a new password, the person can go on: the login is held until it is over.
+    #[tokio::test]
+    async fn a_new_password_keeps_the_login_until_it_is_over() {
+        let code = |code: &str| {
+            cbor(|e| {
+                e.array(3).text(code).text("").null();
+            })
+        };
+        let one = |text: &str| {
+            cbor(|e| {
+                e.array(1).text(text);
+            })
+        };
+        let server = script(vec![
+            Some((
+                200,
+                cbor(|e| {
+                    e.array(2).text("login-assertion").uint(0);
+                }),
+            )),
+            None,
+            Some((400, code("E_INVALID_REQUEST"))),
+            Some((200, one("next-assertion"))),
+            Some((401, code("E_UNAUTHENTICATED"))),
+        ])
+        .await;
+        let cfg = InstanceConfig {
+            id: crate::seams::InstanceId(0),
+            server,
+            data_dir: std::env::temp_dir().join(format!("5b-signin-{}", std::process::id())),
+        };
+        let mut flow = SignIn::new(cfg, Arc::new(crate::keychain::MemoryKeychain::new())).unwrap();
+        let none = flow.new_password("a new password").await;
+        assert_eq!(none.unwrap_err(), SignInError::NoAssertion);
+        assert_eq!(flow.login("ada", "one-time").await.unwrap(), Owed::Nothing);
+        let lost = flow.new_password("a new password").await.unwrap_err();
+        assert!(matches!(lost, SignInError::Network(_)), "{lost:?}");
+        let same = flow.new_password("one-time").await;
+        assert_eq!(same.unwrap_err(), SignInError::SamePassword);
+        assert_eq!(flow.owes(), Some(Owed::Nothing), "still held");
+        flow.new_password("a new password").await.unwrap();
+        assert_eq!(
+            flow.assertion.as_ref().map(|a| a.value.as_str()),
+            Some("next-assertion")
+        );
+        let over = flow.new_password("another password").await;
+        assert_eq!(over.unwrap_err(), SignInError::Expired);
+        assert_eq!(flow.owes(), None);
     }
 }

@@ -219,6 +219,12 @@ pub fn work_area_height(cx: &App) -> f32 {
         .map_or(1080.0, |d| f32::from(d.bounds().size.height))
 }
 
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    /// Tests: the next window of this thread does not open.
+    pub static REFUSE_WINDOW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Opens the shipping window in `mode`: the shape of `window_shape`, and for the workspace the bounds the app kept
 /// (`restore_bounds`).
 pub fn open_window_in(
@@ -227,6 +233,10 @@ pub fn open_window_in(
     mode: WindowMode,
 ) -> Result<WindowHandle<AppView>> {
     install(cx);
+    #[cfg(feature = "test-hooks")]
+    if REFUSE_WINDOW.take() {
+        return Err(anyhow::anyhow!("a test refuses this window"));
+    }
     use_device_keys(&launch, cx);
     let shape = window_shape(mode, None, work_area_height(cx));
     let screens: Vec<Screen> = cx

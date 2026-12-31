@@ -20,6 +20,11 @@ const HEIGHT: f32 = 28.0;
 const PAD: f32 = 8.0;
 const GAP: f32 = 6.0;
 const GLYPH: f32 = 14.0;
+const DOT: f32 = 6.0;
+/// The warning's triangle (board E1).
+const WARNING: f32 = 12.0;
+/// The dot stands this much closer than the gap.
+const DOT_CLOSER: f32 = 2.0;
 
 #[derive(IntoElement)]
 pub struct BarButton {
@@ -32,6 +37,9 @@ pub struct BarButton {
     a11y_label: Option<SharedString>,
     /// The handle a caller keeps to give the button the focus again (closing the pane it opened).
     focus: Option<gpui::FocusHandle>,
+    /// Something behind the button is new.
+    dot: bool,
+    warns: bool,
 }
 
 impl BarButton {
@@ -44,7 +52,21 @@ impl BarButton {
             on_click: None,
             a11y_label: None,
             focus: None,
+            dot: false,
+            warns: false,
         }
+    }
+
+    /// Draws a small triangle at the end, after the dot. It says nothing by itself: the name has to.
+    pub fn warns(mut self, warns: bool) -> Self {
+        self.warns = warns;
+        self
+    }
+
+    /// Draws a dot at the end. It says nothing by itself: the name has to.
+    pub fn dot(mut self, dot: bool) -> Self {
+        self.dot = dot;
+        self
     }
 
     /// The button's own focus handle, so its caller can return the focus to it.
@@ -111,15 +133,34 @@ impl RenderOnce for BarButton {
             .hover(move |s| s.text_color(hover_fg))
             .focus_visible(|s| s.shadow(focus_ring()))
             .child(Icon::new(self.icon).size(Pixels::from(GLYPH)).color(fg))
-            .child(
+            .children((!self.label.is_empty()).then(|| {
                 line(
                     self.label,
                     text::XS,
                     crate::text::root_line_height(text::XS),
                     fg,
                 )
-                .weight(font::WEIGHT_BTN),
-            );
+                .weight(font::WEIGHT_BTN)
+            }))
+            .children(self.dot.then(|| {
+                div()
+                    .debug_selector(|| "bar-button-dot".to_owned())
+                    .flex_none()
+                    .ml(-Pixels::from(DOT_CLOSER))
+                    .size(Pixels::from(DOT))
+                    .rounded_full()
+                    .bg(color::ACCENT)
+            }))
+            .children(self.warns.then(|| {
+                div()
+                    .debug_selector(|| "bar-button-warning".to_owned())
+                    .flex_none()
+                    .child(
+                        Icon::new(IconName::TriangleAlert)
+                            .size(Pixels::from(WARNING))
+                            .color(color::WARN),
+                    )
+            }));
         let base = match &self.focus {
             Some(handle) => base.track_focus(handle).tab_stop(true),
             None => base.tab_index(0),

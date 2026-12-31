@@ -4,6 +4,10 @@ export const stage = {
   // Signal task 8 (README §5.6), the prototype's copy and case: the focused tile's Grid, the call bar's words, its stats line,
   // the tiles' own and bot names, and the not-joined preview.
   'callStage.grid': 'Grid',
+  // Voice room (Members beside the stage): the grid scrolls and these are under its lower edge.
+  'callStage.tiles': 'tiles',
+  'callStage.otherTiles': 'other tiles',
+  'callStage.below': '{n} more below',
   'callStage.bar.mute': 'Mute',
   'callStage.bar.unmute': 'Unmute',
   'callStage.bar.deafen': 'Deafen',
@@ -23,14 +27,11 @@ export const stage = {
   'callStage.preview.and': ' and ',
   'callStage.preview.nobody': 'Nobody is here yet',
   // Fix round 1 (Jonas): the person menu of a voice occupant or a stage tile, and the call code in a voice row's menu.
-  'callStage.menu.label': 'actions for {name}',
   'callStage.menu.where': 'in {room}',
   'callStage.menu.volume': 'User volume',
   'callStage.menu.streamVolume': 'Stream volume',
   'callStage.menu.value': '{n}%',
   'callStage.menu.muteForMe': 'Mute for me',
-  'callStage.menu.copy': 'Copy username',
-  'callStage.menu.copied': '@{name} copied',
   // Wave B task 4: your own menu in a call (the prototype's): Mute and Deafen are the call bar's words with their shortcuts.
   'callStage.menu.moveTo': 'Move to',
   'callStage.menu.leave': 'Leave voice',

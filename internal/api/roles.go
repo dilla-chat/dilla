@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/dilla-chat/dilla/internal/auth"
 	botaccess "github.com/dilla-chat/dilla/internal/bot/access"
@@ -361,7 +363,9 @@ type overwriteResp struct {
 // listOverwrites is GET /v1/communities/{id}/overwrites: the overwrites of every
 // live channel (categories included) the caller may view, ordered by channel_id,
 // kind, target_id, with bits outside the vocabulary cleared. Any member may read
-// it; a non-member and an unknown community are 404.
+// it, but for the overwrites of people who left, which only a holder of
+// manage_roles in the channel is shown; a non-member and an unknown community
+// are 404.
 func (h *Roles) listOverwrites(w http.ResponseWriter, r *http.Request) {
 	s, err := enrolledSession(r)
 	if err != nil {
@@ -388,7 +392,7 @@ func (h *Roles) listOverwrites(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, "list overwrites", err)
 		return
 	}
-	out := make([]overwriteResp, 0)
+	out, present := make([]overwriteResp, 0), map[id.ID]bool{}
 	for _, ch := range channels {
 		rows, err := h.repo.ListOverwrites(ctx, ch.ID)
 		if err != nil {
@@ -396,10 +400,25 @@ func (h *Roles) listOverwrites(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		snap.Overwrite = rows
-		if !snap.ResolveChannel(s.UserID).Has(PermViewChannel) {
+		bits := snap.ResolveChannel(s.UserID)
+		if !bits.Has(PermViewChannel) {
 			continue
 		}
 		for _, o := range rows {
+			// An overwrite may name somebody who left: only those who may change it learn that they were here.
+			if o.TargetKind == overwriteUser && !bits.Has(PermManageRoles) {
+				here, known := present[o.TargetID]
+				if !known {
+					if here, err = isMember(ctx, h.repo, cid, o.TargetID); err != nil {
+						h.fail(w, r, "list overwrites", err)
+						return
+					}
+					present[o.TargetID] = here
+				}
+				if !here {
+					continue
+				}
+			}
 			out = append(out, overwriteResp{
 				ChannelID: ch.ID, Kind: uint64(o.TargetKind), TargetID: o.TargetID,
 				Allow: o.Allow & uint64(PermAll), Deny: o.Deny & uint64(PermAll),
@@ -1010,19 +1029,21 @@ func (h *Roles) revoke(w http.ResponseWriter, r *http.Request) {
 
 // overwritePath is the parsed path of the two overwrite routes, checked: the
 // channel is one the actor may manage roles in, and the target is a role of the
-// channel's community (kind 0) or a member of it (kind 1).
+// channel's community (kind 0) or a user (kind 1), who may have left: what the
+// route does about that is its own to say.
 type overwritePath struct {
 	s    auth.Session
 	ch   store.ChannelRow
 	kind uint8
 	tgt  id.ID
 	have Bits // the actor's bits IN this channel
+	gone bool // the target is a user and no member (isMember)
 }
 
 // overwriteTarget parses and checks the path of the two overwrite routes. Every read goes through
 // repo: the handler calls it once before the transaction, for the
 // refusal's precedence, and again inside it under the community row lock.
-func (h *Roles) overwriteTarget(r *http.Request, repo store.Repository, deleting bool) (overwritePath, error) {
+func (h *Roles) overwriteTarget(r *http.Request, repo store.Repository) (overwritePath, error) {
 	s, err := enrolledSession(r)
 	if err != nil {
 		return overwritePath{}, err
@@ -1090,16 +1111,12 @@ func (h *Roles) overwriteTarget(r *http.Request, repo store.Repository, deleting
 		}
 		targetPos = role.Position
 	case overwriteUser:
-		if _, err := repo.GetMember(r.Context(), cid, o.tgt); err != nil {
-			if !errors.Is(err, store.ErrNotFound) {
-				return overwritePath{}, err
-			}
-			if !deleting {
-				return overwritePath{}, server.Errorf(server.CodeNotFound, "not a member")
-			}
-			// A user overwrite that outlived its member (one written before a
-			// kick, ban or leave dropped them with the membership) can still be
-			// deleted: a non-member holds no role, so their rank is 0.
+		member, err := isMember(r.Context(), repo, cid, o.tgt)
+		if err != nil {
+			return overwritePath{}, err
+		}
+		if !member {
+			o.gone = true // a non-member holds no role, so their rank is 0
 			break
 		}
 		target, err := LoadSnapshot(r.Context(), repo, cid, o.tgt, nil)
@@ -1115,6 +1132,53 @@ func (h *Roles) overwriteTarget(r *http.Request, repo store.Repository, deleting
 	return o, nil
 }
 
+// overwriteMasks are the masks of an overwrite that a write was worked out from; nil where the request names none.
+type overwriteMasks struct{ allow, deny uint64 }
+
+// expectedOverwrite reads ?expect=<allow>,<deny> of the two overwrite routes, "0,0" for no overwrite. A value that is
+// not that is refused, since the caller counts on it.
+func expectedOverwrite(r *http.Request) (*overwriteMasks, error) {
+	values, present := r.URL.Query()["expect"]
+	if !present {
+		return nil, nil
+	}
+	bad := server.Errorf(server.CodeInvalidRequest, "expect is <allow>,<deny>")
+	if len(values) != 1 {
+		return nil, bad
+	}
+	first, second, found := strings.Cut(values[0], ",")
+	allow, errAllow := strconv.ParseUint(first, 10, 64)
+	deny, errDeny := strconv.ParseUint(second, 10, 64)
+	if !found || errAllow != nil || errDeny != nil {
+		return nil, bad
+	}
+	return &overwriteMasks{allow, deny}, nil
+}
+
+// holds refuses 409 a write whose overwrite is no longer the one it was worked out from: it would undo what
+// somebody else did. Of a user who is no member any more only the denies count, as leaving takes the allows away
+// (EndUserAllows). o is as read in repo, the transaction that holds the community row lock.
+func (m *overwriteMasks) holds(ctx context.Context, repo store.Repository, o overwritePath) error {
+	if m == nil {
+		return nil
+	}
+	rows, err := repo.ListOverwrites(ctx, o.ch.ID)
+	if err != nil {
+		return err
+	}
+	var now overwriteMasks
+	for _, row := range rows {
+		if row.TargetKind == o.kind && row.TargetID == o.tgt {
+			// As listOverwrites tells it, which is all that the caller can know.
+			now = overwriteMasks{row.Allow & uint64(PermAll), row.Deny & uint64(PermAll)}
+		}
+	}
+	if now.deny != m.deny || now.allow != m.allow && !o.gone {
+		return server.Errorf(server.CodeConflict, "the overwrite has changed")
+	}
+	return nil
+}
+
 type putOverwriteReq struct {
 	_     struct{} `cbor:",toarray"`
 	Allow uint64
@@ -1124,11 +1188,17 @@ type putOverwriteReq struct {
 // putOverwrite is PUT /v1/channels/{id}/overwrites/{kind}/{target_id} with
 // [allow, deny]: 204. The actor holds PermManageRoles in the channel; allow and
 // deny name only defined, channel-scoped bits the actor holds in the channel,
-// and never the same bit twice.
+// and never the same bit twice. The overwrite of a user who is no member can
+// only lose denies (losesDenies), and goes when none is left. ?expect= makes it 409 E_CONFLICT over another overwrite.
 func (h *Roles) putOverwrite(w http.ResponseWriter, r *http.Request) {
-	o, err := h.overwriteTarget(r, h.repo, false)
+	o, err := h.overwriteTarget(r, h.repo)
 	if err != nil {
 		h.fail(w, r, "put overwrite", err)
+		return
+	}
+	expect, err := expectedOverwrite(r)
+	if err != nil {
+		server.WriteError(w, err)
 		return
 	}
 	var req putOverwriteReq
@@ -1158,9 +1228,11 @@ func (h *Roles) putOverwrite(w http.ResponseWriter, r *http.Request) {
 			"a channel overwrite cannot carry a community-wide permission (%#x)", uint64(scoped)))
 		return
 	}
-	if err := checkBits(o.have, allow, deny); err != nil {
-		server.WriteError(w, err)
-		return
+	if !o.gone { // for somebody who left, what is stored decides, under the lock
+		if err := checkBits(o.have, allow, deny); err != nil {
+			server.WriteError(w, err)
+			return
+		}
 	}
 	put := store.OverwriteRow{
 		ChannelID: o.ch.ID, TargetKind: o.kind, TargetID: o.tgt,
@@ -1173,11 +1245,21 @@ func (h *Roles) putOverwrite(w http.ResponseWriter, r *http.Request) {
 		if err := tx.LockCommunity(r.Context(), *o.ch.CommunityID); err != nil {
 			return notFound(err)
 		}
-		locked, err := h.overwriteTarget(r, tx, false)
+		locked, err := h.overwriteTarget(r, tx)
 		if err != nil {
 			return err
 		}
-		if err := checkBits(locked.have, allow, deny); err != nil {
+		named := allow | deny
+		if locked.gone {
+			if named, err = losesDenies(r.Context(), tx, put); err != nil {
+				return err
+			}
+		}
+		// After losesDenies: what cannot be set for somebody who left is 404 and no conflict.
+		if err := expect.holds(r.Context(), tx, locked); err != nil {
+			return err
+		}
+		if err := checkBits(locked.have, 0, named); err != nil {
 			return err
 		}
 		if err := releasesSendBitsFixed(r.Context(), tx, locked.ch, o.kind, o.tgt, &put); err != nil {
@@ -1191,11 +1273,18 @@ func (h *Roles) putOverwrite(w http.ResponseWriter, r *http.Request) {
 		if err := requireCommunityWire(r.Context(), tx, locked.s.WireVersion, locked.ch.CommunityID); err != nil {
 			return err
 		}
-		if err := tx.PutOverwrite(r.Context(), put); err != nil {
+		action := "channel.overwrite.put"
+		if locked.gone && deny == 0 {
+			action = "channel.overwrite.delete"
+			err = tx.DeleteOverwrite(r.Context(), o.ch.ID, o.kind, o.tgt)
+		} else {
+			err = tx.PutOverwrite(r.Context(), put)
+		}
+		if err != nil {
 			return err
 		}
 		return tx.Audit(r.Context(), store.AuditRow{
-			Actor: &o.s.UserID, Action: "channel.overwrite.put", Target: o.ch.ID.String(),
+			Actor: &o.s.UserID, Action: action, Target: o.ch.ID.String(),
 			Detail: fmt.Sprintf("%d:%s", o.kind, o.tgt), At: now,
 		})
 	}); err != nil {
@@ -1210,12 +1299,35 @@ func (h *Roles) putOverwrite(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// losesDenies refuses 404 a put for a user who is no member, unless all it does is take denies out of the overwrite
+// that is stored for them (EndUserAllows keeps the denies of somebody who leaves). It returns the denies taken out: the
+// actor must hold those, and not the ones that stay, as a DELETE of the whole overwrite asks for none. Desktop apps up to 0.2.0-alpha.49
+// send that when "Except" loses a person who left, before the write that closes the channel to everyone, and stop at
+// the first refusal: the channel would stay open. repo is the transaction that holds the community row lock.
+func losesDenies(ctx context.Context, repo store.Repository, put store.OverwriteRow) (Bits, error) {
+	rows, err := repo.ListOverwrites(ctx, put.ChannelID)
+	if err != nil {
+		return 0, err
+	}
+	for _, row := range rows {
+		if row.TargetKind == put.TargetKind && row.TargetID == put.TargetID && put.Allow == 0 && put.Deny&^row.Deny == 0 {
+			return Bits(row.Deny&^put.Deny) & PermAll, nil
+		}
+	}
+	return 0, server.Errorf(server.CodeNotFound, "not a member")
+}
+
 // deleteOverwrite is DELETE /v1/channels/{id}/overwrites/{kind}/{target_id}:
-// 204, or 404 when there is no such overwrite.
+// 204, or 404 when there is no such overwrite. ?expect= as for the PUT.
 func (h *Roles) deleteOverwrite(w http.ResponseWriter, r *http.Request) {
-	o, err := h.overwriteTarget(r, h.repo, true)
+	o, err := h.overwriteTarget(r, h.repo)
 	if err != nil {
 		h.fail(w, r, "delete overwrite", err)
+		return
+	}
+	expect, err := expectedOverwrite(r)
+	if err != nil {
+		server.WriteError(w, err)
 		return
 	}
 	now := h.clk.Now().Unix()
@@ -1225,8 +1337,11 @@ func (h *Roles) deleteOverwrite(w http.ResponseWriter, r *http.Request) {
 		if err := tx.LockCommunity(r.Context(), *o.ch.CommunityID); err != nil {
 			return notFound(err)
 		}
-		locked, err := h.overwriteTarget(r, tx, true)
+		locked, err := h.overwriteTarget(r, tx)
 		if err != nil {
+			return err
+		}
+		if err := expect.holds(r.Context(), tx, locked); err != nil {
 			return err
 		}
 		if err := releasesSendBitsFixed(r.Context(), tx, locked.ch, o.kind, o.tgt, nil); err != nil {

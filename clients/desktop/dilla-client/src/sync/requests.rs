@@ -58,6 +58,9 @@ tokio::task_local! {
     /// request that was written again after a lost answer: there the 503 can mean that the first write still runs
     /// (`internal/api/socket_dispatch.go`), and the caller would take it for one that ended.
     pub(crate) static FIRST_UNAVAILABLE: ();
+    /// Set around a request that must not outlive its caller: once the caller stopped waiting it is not written, nor
+    /// written again. Without it a request goes on after its caller, and may be sent when the connection is back.
+    pub(crate) static ENDS_WITH_CALLER: ();
 }
 
 /// Whether the running task is inside [`DIALOG_WAIT`]'s scope.
@@ -90,6 +93,8 @@ struct Pending {
     timed_out: u32,
     /// [`FIRST_UNAVAILABLE`].
     first_unavailable: bool,
+    /// [`ENDS_WITH_CALLER`].
+    ends_with_caller: bool,
     /// It was written and that write's answer was lost.
     answer_lost: bool,
     written: bool,
@@ -400,6 +405,7 @@ impl SocketRequests {
                 unavailable: 0,
                 timed_out: 0,
                 first_unavailable: FIRST_UNAVAILABLE.try_with(|()| ()).is_ok(),
+                ends_with_caller: ENDS_WITH_CALLER.try_with(|()| ()).is_ok(),
                 answer_lost: false,
                 written: false,
                 first_written_at: Instant::now(),
@@ -575,6 +581,12 @@ impl SocketRequests {
             return;
         };
         while !inner.queue.is_empty() && inner.in_flight.len() < MAX_IN_FLIGHT {
+            let first = &inner.queue[0];
+            if first.ends_with_caller && first.tx.as_ref().is_none_or(|tx| tx.is_closed()) {
+                let mut p = inner.queue.remove(0);
+                p.settle(Err(ApiError::local(0, "E_NETWORK", "nobody waits for it")));
+                continue;
+            }
             if let Some(why) = stale_reason(&inner, &inner.queue[0]) {
                 let mut p = inner.queue.remove(0);
                 p.settle(Err(ApiError::local(0, "E_OUTCOME_UNKNOWN", why)));

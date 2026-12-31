@@ -1292,7 +1292,8 @@ func (h *Calls) callFull(ctx context.Context, room string, dev id.ID) bool {
 // "<call_id hex>-<unix>-<8 hex>", equal to voice_sessions.livekit_room with the call not ended — device a
 // current leaf of the call group that room was opened on, neither it nor its user may be barred
 // (barred: revoked, quarantined, disabled or deleted), its user must hold view_channel and connect
-// in the call's channel now, and no cut or demotion of it may be pending in the call. It answers the
+// in the call's channel now, no cut or demotion of it may be pending in the call, and no moderator may have moved or
+// disconnected it since its token was minted (cutSinceMint). It answers the
 // device's current base permission — the microphone when it holds speak, never a camera or screen
 // source, exactly what a token is minted with — which the gate compares the token's grants against,
 // so a token can never confer more at admission than the device holds now (a microphone after speak
@@ -1327,50 +1328,64 @@ func (h *Calls) AdmitRoom(ctx context.Context, room string, device id.ID) (*live
 		}
 		return nil, err
 	}
+	if h.cutSinceMint(room, device) {
+		return nil, server.Errorf(server.CodeForbidden, "a moderator took your device out of this call; start the call again")
+	}
 	// A device whose cut or demotion has not landed in the SFU does not rejoin until it has. The gate
 	// retries that device's own repair only, waiting at most callLockWait for the call's lock and
 	// holding it at most callHoldRequest; every other repair is the retry loop's.
 	if err := h.retryOwn(ctx, callID, device); err != nil {
 		return nil, err
 	}
-	if h.leases.isPending(callID, device) {
-		return nil, server.Errorf(server.CodeForbidden, "your device's access to this call is being revoked")
-	}
-	dev, err := h.repo.GetDevice(ctx, device)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil, notLeaf
-	}
+	bits, err := h.mayBeIn(ctx, row, device)
 	if err != nil {
 		return nil, err
 	}
+	return h.admitGrant(ctx, bits, row, device)
+}
+
+// mayBeIn answers the bits of device's user in the call's channel, or why the device may not be in the
+// call: a cut or demotion of it is pending, it is barred, or its user lost the channel or connect.
+func (h *Calls) mayBeIn(ctx context.Context, row store.VoiceSessionRow, device id.ID) (Bits, error) {
+	notLeaf := server.Errorf(server.CodeLeafNotCurrent, "your device is not a current leaf of this call")
+	if h.leases.isPending(row.CallID, device) {
+		return 0, server.Errorf(server.CodeForbidden, "your device's access to this call is being revoked")
+	}
+	dev, err := h.repo.GetDevice(ctx, device)
+	if errors.Is(err, store.ErrNotFound) {
+		return 0, notLeaf
+	}
+	if err != nil {
+		return 0, err
+	}
 	if bar, err := barred(ctx, h.repo, dev); err != nil {
-		return nil, err
+		return 0, err
 	} else if bar {
-		return nil, errBarred()
+		return 0, errBarred()
 	}
 	ch, err := h.repo.GetChannel(ctx, row.ChannelID)
 	if errors.Is(err, store.ErrNotFound) {
 		// The channel is deleted: its call is over, whatever the record still says (CALLS-1).
-		return nil, notLeaf
+		return 0, notLeaf
 	}
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
 	if err := h.botCanUseChannel(ctx, dev.UserID, ch); err != nil {
-		return nil, err
+		return 0, err
 	}
 	bits, err := h.res.Resolve(ctx, dev.UserID, ch)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
 	if !bits.Has(PermViewChannel) || !bits.Has(PermConnect) {
-		return nil, server.Errorf(server.CodeForbidden, "your device may no longer join this call")
+		return 0, server.Errorf(server.CodeForbidden, "your device may no longer join this call")
 	}
 	// R-AW1: a token minted for the AFK channel before it stopped hosting calls admits nobody.
 	if h.isAFKChannel(ctx, ch) {
-		return nil, errAFKCall()
+		return 0, errAFKCall()
 	}
-	return h.admitGrant(ctx, bits, row, device)
+	return bits, nil
 }
 
 // Admitted records that the /rtc proxy let device's join of room through: the gate (AdmitRoom)
@@ -1394,12 +1409,23 @@ func (h *Calls) Admitted(ctx context.Context, room string, device id.ID, resume 
 	if err != nil || row.Ended != nil || row.LivekitRoom != room {
 		return
 	}
-	h.noteAdmission(ctx, row, device, resume)
+	// A moderator's cut that came after the gate's check: the join is made with a token from before it. Nothing is
+	// recorded and the reason stays, so the join is cut again when it lands (reconcileJoiner). The time is taken before
+	// the check, so that a cut after the check is newer than the record and keeps its reason too.
+	at := h.clk.Now()
+	if h.cutSinceMint(room, device) {
+		return
+	}
+	h.noteAdmissionAt(ctx, row, device, resume, at)
+	h.afkStage("admitted")
 	dv, devErr := h.repo.GetDevice(ctx, device)
 	// Any admission of the device answers a pending AFK move (R33): it joined somewhere. It is also
-	// recorded for the away mark (R-AW7) before the user's away rows are cleared below.
+	// recorded for the away mark (R-AW7) before the user's away rows are cleared below. A moderator's cut newer than this
+	// admission stays: it came while the join was on its way.
 	h.afkMu.Lock()
-	delete(h.afkPending, device)
+	if p, ok := h.afkPending[device]; !ok || !isModeratorCut(p.reason) || !p.at.After(at) {
+		delete(h.afkPending, device)
+	}
 	if devErr == nil {
 		h.noteAFKAdmissionLocked(dv.UserID, device)
 		if !resume {

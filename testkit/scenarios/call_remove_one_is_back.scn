@@ -1,0 +1,23 @@
+# protocol/02 invariant 6: two devices drop out of a call, and one of them comes back. The first mark_revoked has the
+# instance propose the Removes of both. After their TTL, alice is back: the second mark_revoked ends hers as the
+# delivery service does. Bob's still holds the call, and alice, who is the only one left, can commit it. The commit
+# leaves her own out. Then carol joins, and both are current members of a call that nothing holds: a plain send is
+# refused for its class alone, which is asked after the freeze and the leaf (call_remove_redrive.scn).
+instance dilla
+client alice
+client bob
+client carol
+group call kind=call target=e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6 community=none creator=alice
+join bob call via=external
+sync alice
+mark_revoked alice
+expect_425 send alice call both removals hold the call
+mark_revoked alice
+expect_425 send alice call the removal of bob holds the call
+commit alice call
+expect_reject E_LEAF_NOT_CURRENT send bob call am I still in the call
+expect_reject E_FORBIDDEN send alice call alice is in the call
+join carol call via=external
+sync alice
+expect_reject E_FORBIDDEN send carol call carol is in the call
+expect_reject E_FORBIDDEN send alice call alice is still in the call

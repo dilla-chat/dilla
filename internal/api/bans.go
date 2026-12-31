@@ -7,9 +7,9 @@ import (
 	"net/http"
 
 	"github.com/dilla-chat/dilla/internal/auth"
-	"github.com/dilla-chat/dilla/internal/bot/protocol"
 	"github.com/dilla-chat/dilla/internal/clock"
 	"github.com/dilla-chat/dilla/internal/id"
+	"github.com/dilla-chat/dilla/internal/ops"
 	"github.com/dilla-chat/dilla/internal/server"
 	"github.com/dilla-chat/dilla/internal/store"
 )
@@ -130,26 +130,13 @@ func (b *Bans) put(w http.ResponseWriter, r *http.Request) {
 		}); err != nil {
 			return err
 		}
-		member, memberErr := tx.GetMember(r.Context(), m.community, m.target)
-		if memberErr == nil {
-			if err := appendMemberEpisodeEvent(r.Context(), tx, protocol.EventMemberLeave, m.community, m.target, member.EpisodeID, now); err != nil {
-				return err
-			}
-			if err := tx.DeleteMember(r.Context(), m.community, m.target); err != nil {
-				return err
-			}
-			removed = true
-		} else if !errors.Is(memberErr, store.ErrNotFound) {
-			return memberErr
-		}
-		// The user's own channel overwrites and channel_members rows go with the
-		// membership: an overwrite must not reopen a channel on a later rejoin, and
-		// no channel may still list a banned user (the readable audience, GET
-		// channel members, the sync).
-		if _, err := tx.DeleteUserOverwrites(r.Context(), m.community, m.target); err != nil {
+		// The membership goes with the ban, and leftovers of an earlier one too.
+		var err error
+		if removed, err = ops.EndMembership(r.Context(), tx, m.community, m.target, now); err != nil {
 			return err
 		}
-		if _, err := tx.DeleteCommunityChannelMembers(r.Context(), m.community, m.target); err != nil {
+		// The ban takes the place of a timeout, also one they had left with: after it is lifted they come back without.
+		if err := tx.DeleteMemberTimeout(r.Context(), m.community, m.target); err != nil && !errors.Is(err, store.ErrNotFound) {
 			return err
 		}
 		return tx.Audit(r.Context(), store.AuditRow{
@@ -230,7 +217,7 @@ type banResp struct {
 	ByUser  id.ID
 	Created int64
 	Expires *int64
-	// Username and Display are "" when the account no longer exists.
+	// Username and Display are "" for a deleted account.
 	Username string
 	Display  string
 }
@@ -257,7 +244,7 @@ func (b *Bans) list(w http.ResponseWriter, r *http.Request) {
 		case err != nil:
 			b.fail(w, r, "list bans", err)
 			return
-		default:
+		case u.DeletedAt == nil: // the username of a deleted account stays taken, and is nobody's business any more
 			username, display = u.Username, u.Display
 		}
 		out = append(out, banResp{

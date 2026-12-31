@@ -3,7 +3,6 @@ package ds_test
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -15,7 +14,6 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/fxamacker/cbor/v2"
-	"golang.org/x/crypto/chacha20"
 
 	"github.com/dilla-chat/dilla/internal/auth"
 	"github.com/dilla-chat/dilla/internal/cborx"
@@ -34,7 +32,7 @@ import (
 //
 //   - An instance proposal CAN be issued end to end. The fixture's `external_senders` extension
 //     carries the testkit's deterministic instance key (testkit/src/fixtures.rs:106-126), so
-//     `fixtureExternalSenderKey` below re-derives it and `ProposeAdd`/`ProposeRemove` produce
+//     `dstest.FixtureSenderKey` re-derives it and `ProposeAdd`/`ProposeRemove` produce
 //     proposals the guest's `queue_proposal` actually accepts — signature, sender resolution and
 //     all.
 //   - No commit can be ACCEPTED (commit_test.go's two named skips: the fixture ships one
@@ -1038,37 +1036,6 @@ func TestAnOutstandingAddForADeviceDroppedFromItsSignedListIsVoided(t *testing.T
 // (Ruling C(5)); join_test.go asserts the freeze's half that needs no accepted commit.
 
 // ---------------------------------------------------------------- the helpers
-
-// fixtureExternalSenderKey re-derives the instance signing key the committed fixture put in the
-// group's `external_senders` extension. Without it no proposal this package builds would be
-// ACCEPTED by the guest: `queue_proposal` resolves an external proposal's sender through that
-// extension and verifies the signature (core/dilla-core/src/public_group/state.rs:260-285), so a
-// key of the test's own invention would refuse every ProposeAdd and ProposeRemove and leave the
-// whole issuing path untested.
-//
-// The derivation is testkit/src/client.rs:57-80 in Go: the seed's big-endian bytes and
-// seed*0x9e3779b9's fill the first sixteen of a 32-byte ChaCha20 seed, the rest is zero, and the
-// first 32 bytes of that stream are the Ed25519 secret. testkit/src/fixtures.rs:116 makes the
-// instance's seed `spec.seed ^ 0x0d15_0d15`, and the fixture was generated with the CLI's default
-// seed 0x5eed (testkit/src/bin/dilla-testkit.rs:33).
-//
-// It is not a hardcoded constant on purpose: a regenerated fixture with a different seed must
-// change ONE number here, and the tests that use the key fail loudly rather than silently
-// skipping the accept path.
-func fixtureExternalSenderKey() [32]byte {
-	const seed = uint64(0x5eed) ^ 0x0d15_0d15
-	var material [32]byte
-	binary.BigEndian.PutUint64(material[0:8], seed)
-	binary.BigEndian.PutUint64(material[8:16], seed*0x9e37_79b9)
-	var nonce [12]byte
-	c, err := chacha20.NewUnauthenticatedCipher(material[:], nonce[:])
-	if err != nil {
-		panic(err)
-	}
-	var out [32]byte
-	c.XORKeyStream(out[:], out[:])
-	return out
-}
 
 // putDSProposalWithTTL is putDSProposal with the TTL the caller's group kind implies, which is
 // what the sweep reads.

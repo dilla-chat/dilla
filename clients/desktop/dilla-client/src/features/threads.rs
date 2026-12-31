@@ -66,6 +66,9 @@ pub(crate) struct PerClient {
     /// beside the loop's, so an older one ending late would put back what a newer one saw gone (a deleted reply), and
     /// the loop would not read it again (its [`Signature`] does not move).
     thread_order: Mutex<ReadOrder>,
+    /// [`crate::sync::file_removals::FileGate::shown`] as the open thread's earlier pages were read: once it moved, what
+    /// they show of files may be out of date, and they are let go.
+    files_shown: Mutex<Option<u64>>,
     /// Tests and feature `testing`: the hold armed for the next read of the open thread from one origin
     /// ([`Threads::hold_next_read`]).
     #[cfg(any(test, feature = "testing"))]
@@ -163,10 +166,13 @@ struct Signature {
     outbox: Vec<(Id, bool)>,
     /// The removal gate's releases ([`Inner::removals_released`]): a group skipped while it waited is read on release.
     released: u64,
+    /// Moves when what is shown of files may have changed ([`crate::sync::file_removals::FileGate::shown`]).
+    files: u64,
 }
 
-/// One tracked channel: its group's (next seq, state) and how many rows its timeline shows.
-type ChannelLook = (ChannelId, Option<(u64, u8)>, usize);
+/// One tracked channel: its group's (next seq, state, changes reported: a removal moves no seq) and how many rows its
+/// timeline shows.
+type ChannelLook = (ChannelId, Option<(u64, u8, u64)>, usize);
 
 impl PerClient {
     fn hold(&self, open: OpenThread) {
@@ -472,9 +478,10 @@ impl Threads {
         }
     }
 
-    /// The page of replies before the oldest one read of the open thread, prepended to it.
+    /// The page of replies before the oldest one read of the open thread, prepended to it. One that was read before what is
+    /// shown of files changed is dropped, and the next call reads it again.
     pub fn load_earlier(&self) -> Done<()> {
-        let (inner, me) = (self.inner.clone(), self.me.clone());
+        let (inner, me, again) = (self.inner.clone(), self.me.clone(), self.clone());
         self.inner.spawn(async move {
             let snap = inner.snapshot();
             let Some(open) = snap.threads.open else {
@@ -486,14 +493,27 @@ impl Threads {
             let Some(oldest) = current.replies.iter().find_map(|r| r.seq) else {
                 return Ok(());
             };
-            let (older, _) = read_thread(&inner, &me, open, Some(oldest)).await?;
+            let files = inner.engine().files().shown();
             let rows = channel_rows(&inner, open.channel).await;
             let group = rows.first().map(|r| r.group_id);
-            inner.publish_checked(rows, move |s, readable| {
+            let changes = inner.stored_changes().clone();
+            let seen = group.map(|g| changes.of(&g));
+            let (older, _) = read_thread(&inner, &me, open, Some(oldest)).await?;
+            inner.clone().publish_checked(rows, move |s, readable| {
                 if s.threads.open != Some(open) || !group.is_some_and(|g| readable(&g)) {
                     return;
                 }
+                if group.map(|g| changes.of(&g)) != seen {
+                    // It may hold a message that was removed since, and no later read would look at it: once more.
+                    drop(again.load_earlier());
+                    return;
+                }
                 if let Some(now) = s.threads.threads.get_mut(&open.root) {
+                    if let Ok(mut shown) = me.files_shown.lock()
+                        && *shown.get_or_insert(files) != files
+                    {
+                        return;
+                    }
                     let mut replies = older.replies;
                     replies.extend(std::mem::take(&mut now.replies));
                     now.replies = replies;
@@ -688,6 +708,9 @@ impl Threads {
                     if let Ok(mut last) = me.last.lock() {
                         *last = Some(now);
                     }
+                    // A change is counted before the snapshot of its batch is sent: an earlier page shown in the same
+                    // batch is in the snapshot only after this.
+                    inner.publish_settled(|_| ()).await?;
                     refresh(&inner, &me, None, ReadFrom::Loop).await;
                 }
             }
@@ -768,7 +791,7 @@ async fn signature(inner: &Arc<Inner>, me: &PerClient) -> Signature {
                 let group = groups
                     .iter()
                     .find(|g| g.kind == 0 && g.target_id == c.0 && g.state != 4)
-                    .map(|g| (g.next_seq, g.state));
+                    .map(|g| (g.next_seq, g.state, inner.stored_changes().of(&g.group_id)));
                 (
                     c,
                     group,
@@ -780,6 +803,7 @@ async fn signature(inner: &Arc<Inner>, me: &PerClient) -> Signature {
         pending: me.sends.lock().map_or(0, |s| s.len()),
         outbox,
         released: inner.removals_released(),
+        files: inner.engine().files().shown(),
     }
 }
 
@@ -909,16 +933,16 @@ async fn prepare(
 }
 
 /// What one read of the open thread answered.
-struct ThreadRead {
-    root: Option<TimelineRow>,
+pub(crate) struct ThreadRead {
+    pub root: Option<TimelineRow>,
     /// The root row's reply count (its 19th column).
     count: u32,
     /// Newest first, as the core answers.
-    rows: Vec<TimelineRow>,
+    pub rows: Vec<TimelineRow>,
 }
 
 /// core-port.ts `threadTimeline`'s answer: `[root_row|null, [row...]]`, rows in the 21-column timeline shape (R56).
-fn decode_thread(raw: &[u8]) -> Result<ThreadRead, DecodeError> {
+pub(crate) fn decode_thread(raw: &[u8]) -> Result<ThreadRead, DecodeError> {
     let v = value::decode(raw)?;
     let a = arr(&v, 2)?;
     let rows = a[1].as_array().ok_or(DecodeError("thread rows"))?;
@@ -982,13 +1006,24 @@ fn decode_list(raw: &[u8]) -> Result<Vec<ThreadListEntry>, DecodeError> {
 }
 
 /// Publishes `list` as `channel`'s when it changed, unless the channel is no longer tracked: a read that answers after
-/// [`Threads::untrack`] must not bring the list back.
-fn publish_list(inner: &Arc<Inner>, row: GroupRow, channel: ChannelId, list: Vec<ThreadListEntry>) {
+/// [`Threads::untrack`] must not bring the list back. Nor is it published when the group changed since `seen`, its count of
+/// changes from before the read: the list may have a removed message's words, and the loop reads it again for that change.
+fn publish_list(
+    inner: &Arc<Inner>,
+    row: GroupRow,
+    channel: ChannelId,
+    seen: u64,
+    list: Vec<ThreadListEntry>,
+) {
     let snap = inner.snapshot();
     if snap.threads.tracked.contains(&channel) && snap.threads.list.get(&channel) != Some(&list) {
         let group = row.group_id;
+        let changes = inner.stored_changes().clone();
         inner.publish_checked(vec![row], move |s, readable| {
-            if s.threads.tracked.contains(&channel) && readable(&group) {
+            if s.threads.tracked.contains(&channel)
+                && changes.of(&group) == seen
+                && readable(&group)
+            {
                 s.threads.list.insert(channel, list);
             }
         });
@@ -1003,6 +1038,7 @@ async fn read_list(inner: &Arc<Inner>, channel: ChannelId) {
         Err(_) => return,
     };
     let group = row.group_id;
+    let seen = inner.stored_changes().of(&group);
     let Ok(Ok(Ok(list))) = try_core(inner.engine().core(), move |c| {
         c.threads(&group).map(|raw| decode_list(&raw))
     })
@@ -1010,7 +1046,7 @@ async fn read_list(inner: &Arc<Inner>, channel: ChannelId) {
     else {
         return;
     };
-    publish_list(inner, row, channel, list);
+    publish_list(inner, row, channel, seen, list);
 }
 
 /// core-port `threadActivity`: `[[root, unread, mentions, last_read_seq]...]`, the threads with an unread reply.
@@ -1113,13 +1149,16 @@ async fn read_thread(
     open: OpenThread,
     before: Option<u64>,
 ) -> Result<(ThreadData, Vec<AimedFold>), ClientError> {
-    let group = readable_group_of(inner, open.channel)
+    let row = readable_row_of(inner, open.channel)
         .await
         .map_err(|why| match why {
             Unreadable::Unknown => ClientError::UnknownChannel,
             Unreadable::Wait => ClientError::Sync(REMOVALS_WAIT.into()),
             Unreadable::Held => ClientError::Sync(REMOVALS_HELD.into()),
         })?;
+    let group = row.group_id;
+    // Taken before the rows are read: a file they show was not removed when the feed was last read to its end.
+    let files = inner.engine().files().access(&row);
     let root = open.root.0;
     let before = before.unwrap_or(0);
     client.reads.fetch_add(1, Ordering::AcqRel);
@@ -1161,6 +1200,7 @@ async fn read_thread(
     if let Some(r) = read.root {
         rows.insert(0, r);
     }
+    crate::state::messages::withhold_files(&mut rows, files);
     let group_state = snap
         .channel(open.channel)
         .map_or(ChannelGroupState::Active, |c| c.group);
@@ -1187,6 +1227,26 @@ async fn read_thread(
         count: read.count,
     };
     Ok((data, pending_folds(&pending)))
+}
+
+/// [`read_thread`]'s newest page and the earlier ones that `held` has: what changed on those is seen, too.
+async fn read_as_far(
+    inner: &Inner,
+    client: &PerClient,
+    open: OpenThread,
+    held: Option<&ThreadData>,
+) -> Result<(ThreadData, Vec<AimedFold>), ClientError> {
+    let first = |d: &ThreadData| d.replies.iter().find_map(|r| r.seq);
+    let (mut all, folds) = read_thread(inner, client, open, None).await?;
+    let far = held.and_then(first);
+    while let (true, Some(at), Some(far)) = (all.has_earlier, first(&all), far)
+        && far < at
+    {
+        let (mut older, _) = read_thread(inner, client, open, Some(at)).await?;
+        older.replies.append(&mut all.replies);
+        (all.replies, all.has_earlier) = (older.replies, older.has_earlier);
+    }
+    Ok((all, folds))
 }
 
 /// Reads the tracked channels' summaries and the open thread again (a block changed what the core counts).
@@ -1230,6 +1290,7 @@ async fn refresh(
         me.reads.fetch_add(1, Ordering::AcqRel);
         // The list is a GROUP BY over every reply: only a channel whose list a window shows is read, in this same trip.
         let want_list = snap.threads.listing.contains(&channel);
+        let seen = inner.stored_changes().of(&group);
         let read = try_core(inner.engine().core(), move |c| {
             (
                 c.timeline(&group, 0, TIMELINE_PAGE),
@@ -1246,7 +1307,7 @@ async fn refresh(
             .and_then(|raw| raw.ok())
             .and_then(|raw| decode_list(&raw).ok())
         {
-            publish_list(inner, row.clone(), channel, list);
+            publish_list(inner, row.clone(), channel, seen, list);
         }
         if let Some(outbox) = outbox.ok().and_then(|raw| decode_outbox(&raw).ok()) {
             me.settle(group, &outbox.iter().map(|r| r.msg_id).collect());
@@ -1290,7 +1351,10 @@ async fn refresh(
     if let Some(open) = snap.threads.open
         && let Some(order) = me.start_read(from)
     {
-        let read = read_thread(inner, me, open, None).await;
+        let files = inner.engine().files().shown();
+        let shown = me.clone();
+        let held = snap.threads.threads.get(&open.root);
+        let read = read_as_far(inner, me, open, held).await;
         if readable_group_of(inner, open.channel).await == Err(Unreadable::Held) {
             // Held (checked again after the read): the pane shows nothing of it.
             take_down(inner, open.channel);
@@ -1310,8 +1374,11 @@ async fn refresh(
                         if s.threads.open != Some(open) || !group.is_some_and(|g| readable(&g)) {
                             return;
                         }
-                        let merged =
-                            with_earlier(newest, s.threads.threads.get(&open.root), &folds);
+                        let same = shown.files_shown.lock().map_or(true, |mut seen| {
+                            seen.replace(files).is_none_or(|before| before == files)
+                        });
+                        let current = s.threads.threads.get(&open.root).filter(|_| same);
+                        let merged = with_earlier(newest, current, &folds);
                         if s.threads.threads.get(&open.root) != Some(&merged) {
                             s.threads.threads.insert(open.root, merged);
                         }
@@ -1853,6 +1920,76 @@ mod tests {
         assert_eq!(shown.replies[0].state, TimelineItemState::Ok);
     }
 
+    /// An open thread shows a file only once its feed allows it. What was read of the earlier pages before that changed goes,
+    /// also when it comes late.
+    #[tokio::test]
+    async fn a_thread_shows_no_file_that_is_withheld() {
+        use crate::client::tests::{
+            SEED_CHANNEL, SEED_GROUP, offline_inner_on, open_removals, request_with_file,
+            seeded_community_store, seeded_state, send_own_request, state_of,
+        };
+        use crate::state::messages::FileState;
+        let (store, root) = seeded_community_store();
+        let mut core = dilla_core::client::ClientCore::open(store.clone()).unwrap();
+        let request = request_with_file("a picture", Some(root));
+        send_own_request(&mut core, SEED_GROUP, 3, &request);
+        let (channel, root) = (ChannelId(SEED_CHANNEL), MessageId(root));
+        let mut state = seeded_state();
+        state.threads.tracked.insert(channel);
+        state.threads.open = Some(OpenThread { channel, root });
+        let (state_tx, state_rx) = watch::channel(Arc::new(state.clone()));
+        let (inner, mut published, _dir) = offline_inner_on(store, state_rx);
+        open_removals(&inner);
+        let me = per_client(&inner);
+        me.set_shown(state.threads.open);
+        let threads = Threads {
+            inner: inner.clone(),
+            state: state_of(&inner),
+            me: me.clone(),
+        };
+        let gate = inner.engine().files();
+        let file = |s: &AppState| {
+            let replies = &s.threads.threads[&root].replies;
+            let shown = &replies.last().unwrap().attachments[0];
+            (replies.len(), shown.state, shown.name.clone())
+        };
+        refresh(&inner, &me, None, ReadFrom::Loop).await;
+        published.apply(&mut state);
+        assert_eq!(file(&state), (2, FileState::Waiting, String::new()));
+
+        // The pane as a long thread leaves it: the first reply is on an earlier page.
+        let first = |s: &mut AppState| {
+            let shown = s.threads.threads.get_mut(&root).unwrap();
+            shown.has_earlier = true;
+            shown.replies.remove(0)
+        };
+        first(&mut state);
+        state_tx.send_replace(Arc::new(state.clone()));
+        threads.load_earlier().await.unwrap().unwrap();
+        // The gate moves, and the loop's read lands before that page does.
+        gate.host(false);
+        *me.files_shown.lock().unwrap() = Some(gate.shown());
+        published.apply(&mut state);
+        assert_eq!(state.threads.threads[&root].replies.len(), 1, "dropped");
+        threads.load_earlier().await.unwrap().unwrap();
+        published.apply(&mut state);
+        assert_eq!(state.threads.threads[&root].replies.len(), 2);
+
+        // An earlier page that is shown goes with the next change.
+        let mut old = first(&mut state);
+        old.seq = Some(1);
+        let shown = state.threads.threads.get_mut(&root).unwrap();
+        shown.replies.insert(0, old);
+        state_tx.send_replace(Arc::new(state.clone()));
+        refresh(&inner, &me, None, ReadFrom::Loop).await;
+        published.apply(&mut state);
+        assert_eq!(file(&state), (3, FileState::Present, "a.png".into()));
+        gate.host(true);
+        refresh(&inner, &me, None, ReadFrom::Loop).await;
+        published.apply(&mut state);
+        assert_eq!(file(&state), (2, FileState::Waiting, String::new()));
+    }
+
     /// Task 1c: a thread opened while a ready's feed read is in flight stays loading (nothing is published for it), and
     /// the gate's release moves the loop's signature, whose refresh fills the pane with no user action.
     #[tokio::test]
@@ -1907,5 +2044,103 @@ mod tests {
             state.threads.summaries.contains_key(&channel),
             "the summaries too"
         );
+    }
+
+    /// An earlier page is shown and a message on it removed in one go: the loop hears of the change while the snapshot it reads
+    /// from does not have that page yet. It reads that page again all the same.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_earlier_page_shown_with_a_change_is_read_again() {
+        use crate::client::tests::{
+            SEED_CHANNEL, SEED_GROUP, offline_inner_on, open_removals, seeded_community_store,
+            seeded_state, send_own,
+        };
+        let (store, root) = seeded_community_store();
+        {
+            let mut core = dilla_core::client::ClientCore::open(store.clone()).unwrap();
+            for seq in 3..=u64::from(THREAD_PAGE) + 4 {
+                send_own(&mut core, SEED_GROUP, seq, "as stored", Some(root));
+            }
+        }
+        let (channel, root) = (ChannelId(SEED_CHANNEL), MessageId(root));
+        let open = OpenThread { channel, root };
+        let mut state = seeded_state();
+        state.threads.open = Some(open);
+        state.threads.tracked.insert(channel);
+        let (tx, rx) = watch::channel(Arc::new(state.clone()));
+        let (inner, mut published, _dir) = offline_inner_on(store, rx.clone());
+        open_removals(&inner);
+        let me = per_client(&inner);
+        me.set_shown(Some(open));
+        let (newest, _) = read_thread(&inner, &me, open, None).await.unwrap();
+        let first = newest.replies[0].seq.unwrap();
+        let (mut older, _) = read_thread(&inner, &me, open, Some(first)).await.unwrap();
+        assert!(newest.has_earlier && !older.replies.is_empty());
+        state.threads.threads.insert(root, newest.clone());
+        tx.send_replace(Arc::new(state.clone()));
+        *me.last.lock().unwrap() = Some(signature(&inner, &me).await);
+        let threads = Threads {
+            inner: inner.clone(),
+            state: rx,
+            me: me.clone(),
+        };
+        threads.start_loop();
+        for reply in &mut older.replies {
+            reply.body = "removed since".into();
+        }
+        older.replies.extend(newest.replies);
+        state.threads.threads.insert(root, older);
+        // The change is counted before the snapshot is sent, and an earlier snapshot wakes the loop.
+        let change = crate::features::stored::Change::Group(SEED_GROUP);
+        crate::features::stored::changed(&inner, &state, change);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        tx.send_modify(|_| ());
+        tokio::time::sleep(DEBOUNCE * 2).await;
+        let gone = |s: &AppState| {
+            let shown = &s.threads.threads[&root].replies;
+            shown.iter().all(|r| r.body != "removed since")
+        };
+        let lag = Duration::from_millis(20);
+        assert!(
+            published.publish(&mut state, &tx, lag, gone).await,
+            "the earlier page keeps what it had"
+        );
+        let all = state.threads.threads[&root].replies.len();
+        assert_eq!(all, THREAD_PAGE as usize + 3);
+    }
+
+    /// A channel's list that was read before a removal does not go over what is read after it: it still has the words of a
+    /// removed root. Both who read it, the Threads button and a refresh, leave it to the loop's next read.
+    #[tokio::test]
+    async fn a_list_read_before_a_change_is_not_shown() {
+        use crate::client::tests::{
+            SEED_CHANNEL, SEED_GROUP, offline_inner, open_removals, seeded_community_store,
+            seeded_state,
+        };
+        let channel = ChannelId(SEED_CHANNEL);
+        for by_refresh in [false, true] {
+            for change in [false, true] {
+                let mut state = seeded_state();
+                state.threads.tracked.insert(channel);
+                state.threads.listing.insert(channel);
+                let (inner, mut published, _dir) =
+                    offline_inner(seeded_community_store().0, state.clone());
+                open_removals(&inner);
+                if by_refresh {
+                    refresh(&inner, &per_client(&inner), None, ReadFrom::Other).await;
+                } else {
+                    read_list(&inner, channel).await;
+                }
+                if change {
+                    let change = crate::features::stored::Change::Group(SEED_GROUP);
+                    crate::features::stored::changed(&inner, &state, change);
+                }
+                published.apply(&mut state);
+                assert_eq!(
+                    state.threads.list.contains_key(&channel),
+                    !change,
+                    "by a refresh: {by_refresh}"
+                );
+            }
+        }
     }
 }

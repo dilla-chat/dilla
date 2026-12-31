@@ -249,10 +249,41 @@ pub fn parse_markdown(
     let ctx = Resolve {
         pill: resolve,
         emoji,
-        links: parsed.links,
         spoilers: std::cell::Cell::new(0),
     };
     resolve_tree(&parsed.tree, &ctx)
+}
+
+/// Makes every pill of `parts` words only: none opens a person's card or a channel.
+pub fn still(parts: &mut [Body]) {
+    let item = |i: &mut BodyItem| {
+        still(&mut i.children);
+        if let Some(nested) = i.nested.as_deref_mut() {
+            still(std::slice::from_mut(nested));
+        }
+    };
+    for part in parts {
+        match part {
+            Body::Mention(pill) => (pill.user, pill.channel) = (None, None),
+            Body::Spoiler { children, .. }
+            | Body::Heading { children, .. }
+            | Body::Strong(children)
+            | Body::Em(children)
+            | Body::Strike(children)
+            | Body::Quote(children) => still(children),
+            Body::NamedLink { text, .. } => still(text),
+            Body::List { items, .. } => items.iter_mut().for_each(item),
+            Body::Table { head, rows } => head
+                .iter_mut()
+                .chain(rows.iter_mut().flatten())
+                .for_each(|cell| still(cell)),
+            Body::Text(_)
+            | Body::Emoji(_)
+            | Body::Code(_)
+            | Body::CodeBlock { .. }
+            | Body::Link { .. } => {}
+        }
+    }
 }
 
 /// The emoji resolver of a caller with no catalog (a test, a fixture): every token is a [`Fallback::Elsewhere`].
@@ -307,12 +338,11 @@ pub fn links_outside_spoilers(body: &str) -> Vec<String> {
 struct Resolve<'a> {
     pill: &'a dyn Fn(&str) -> Pill,
     emoji: &'a dyn Fn(&str, &str) -> EmojiRef,
-    links: bool,
     spoilers: std::cell::Cell<u16>,
 }
 
 fn resolve_tree(tree: &[Tree], ctx: &Resolve<'_>) -> Vec<Body> {
-    let (resolve, links) = (ctx.pill, ctx.links);
+    let resolve = ctx.pill;
     tree.iter()
         .map(|p| match p {
             Tree::Text(t) => Body::Text(t.clone()),
@@ -320,9 +350,7 @@ fn resolve_tree(tree: &[Tree], ctx: &Resolve<'_>) -> Vec<Body> {
                 let mut pill = resolve(target);
                 // A label is one line: a name with a line break in it must not break the row's text.
                 pill.label = pill.label.replace(['\n', '\r'], " ");
-                if links {
-                    pill.label = unbidi(&pill.label);
-                }
+                pill.label = unbidi(&pill.label);
                 Body::Mention(pill)
             }
             Tree::Channel(id) => {
@@ -337,9 +365,7 @@ fn resolve_tree(tree: &[Tree], ctx: &Resolve<'_>) -> Vec<Body> {
                     };
                 }
                 pill.label = pill.label.replace(['\n', '\r'], " ");
-                if links {
-                    pill.label = unbidi(&pill.label);
-                }
+                pill.label = unbidi(&pill.label);
                 Body::Mention(pill)
             }
             Tree::Emoji { name, id } => {
@@ -940,11 +966,32 @@ mod tests {
             tree(body),
             vec![t(" "), link("https://evil.example/?moc.elgoog//:sptth")]
         );
-        // A body with no link keeps them.
+        // A body with no link loses them too, as the phones' do ("Trojan source"): its text, inline code, a code block and its
+        // language, a mention's label.
+        assert_eq!(tree("abc \u{200f} def \u{61c}"), vec![t("abc  def ")]);
         assert_eq!(
-            tree("abc \u{200f} def \u{61c}"),
-            vec![t("abc \u{200f} def \u{61c}")]
+            tree("a\u{202e}b `\u{2066}c\u{2069}`"),
+            vec![t("ab "), Tree::Code("c".into())]
         );
+        assert_eq!(
+            tree("```rs\nlet a = \"\u{202e}\u{2066}\";\n```"),
+            vec![Tree::CodeBlock {
+                text: "let a = \"\";".into(),
+                lang: Some("rs".into()),
+            }]
+        );
+        let parts = parse_markdown(
+            &format!("<@{ID}> no link"),
+            &|_| Pill {
+                label: "\u{202e}@bob".into(),
+                me: false,
+                broadcast: false,
+                user: None,
+                channel: None,
+            },
+            &no_emoji,
+        );
+        assert!(matches!(&parts[0], Body::Mention(p) if p.label == "@bob"));
         // Pill labels lose them in a body that holds a link.
         let parts = parse_markdown(
             &format!("<@{ID}> https://example.com"),

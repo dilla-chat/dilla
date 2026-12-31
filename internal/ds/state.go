@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 
 	"github.com/fxamacker/cbor/v2"
@@ -113,12 +114,23 @@ func newStateCache(w *mlswasi.Runtime) *stateCache {
 	return &stateCache{wasm: w, capacity: capacity, groups: map[id.ID]*liveGroup{}}
 }
 
+// logStateRefusal says when the guest refused a stored state for two keys that are one key, and that no step frees the
+// group: a heal imports the same state and is refused, and a reseed is only for a group with no state. Neither the key
+// nor the group is named.
+func logStateRefusal(log *slog.Logger, err error) {
+	var refusal *mlswasi.ABIError
+	if errors.As(err, &refusal) && refusal.Code == mlswasi.CodeStateKeys {
+		log.Error("a stored group state holds one key in two forms and cannot be loaded; no command frees the group: report it")
+	}
+}
+
 // withGroup runs fn against the group's live PublicGroup, importing the stored blob on first use.
 // The import is lazy and per group: a restart with 10,000 groups costs nothing until a request
 // arrives for one of them.
 func (d *DS) withGroup(ctx context.Context, groupID id.ID, fn func(*mlswasi.PublicGroup) error) error {
 	live, err := d.states.acquire(ctx, groupID, func() ([]byte, error) { return d.storedState(ctx, groupID) })
 	if err != nil {
+		logStateRefusal(d.log(), err)
 		return err
 	}
 	// mlswasi.Instance is not safe for concurrent use (internal/mlswasi/pool.go:21-23) and the

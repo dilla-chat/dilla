@@ -1,0 +1,10 @@
+Forget this device?
+This deletes Dilla’s data for chat.example.org from this device.
+Close
+Forget
+DILLA
+D
+›
+This account was deleted
+The account ada on chat.example.org was	deleted. It cannot be brought back, and nobody	can sign in to it. To clear Dilla’s data for	this host from this device, forget this	device.
+Forget this device

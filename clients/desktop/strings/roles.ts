@@ -68,7 +68,7 @@ export const roles = {
   'roles.deleted': '{name} deleted.',
   'roles.error.delete': 'Could not delete {name} ({code}). Try again.',
   'roles.menu.assign': 'roles',
-  'roles.assign.title': 'Roles of {name}',
+  'roles.assign.title': 'Roles of {name} in {server}',
   'roles.assign.body': 'Tick a role to give it to {name}, untick it to take it away. Each change applies at once.',
   'roles.assign.locked': '{role} is at or above your highest role.',
   'roles.assign.none': 'There are no roles you can give yet. Make one in Server settings, under roles.',

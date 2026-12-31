@@ -1002,6 +1002,7 @@ impl ClientCore {
                                     u,
                                     &mut group,
                                     id,
+                                    plays_community.is_some(),
                                     m,
                                 )?;
                                 mls_failed = failed;

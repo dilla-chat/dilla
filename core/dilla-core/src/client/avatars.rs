@@ -21,7 +21,8 @@
 //! it (Jonas, 2026-12-15): the server admits the picture to a DM member only then.
 
 use super::assets::{
-    KeyVerdict, assets_group, attested_bot, count_dropped, current_icon_entry, key_verdict,
+    KeyVerdict, assets_group, attested_bot, count_dropped, current_icon_entry, judged_key,
+    key_verdict,
 };
 use super::error::{E_CORE_INPUT, E_CORE_LIMIT, E_CORE_MLS, E_CORE_NOT_FOUND, E_CORE_STORAGE};
 use super::groups::checked;
@@ -176,9 +177,10 @@ fn own_identity(
         .and_then(|raw| super::identity::IdentityRecord::decode(&raw).ok()))
 }
 
-/// The device list `owner`'s records are judged against without a history: this account's own
-/// accepted list for its own records, the cached signed list for everyone else's.
-fn owner_list(
+/// The device list `owner`'s records are judged against without a history, and a sound's edit by its
+/// editor (`assets::edits`): this account's own accepted list for its own, the cached signed list
+/// for everyone else's.
+pub(super) fn owner_list(
     c: &rusqlite::Connection,
     owner: &[u8; 16],
 ) -> Result<Option<DeviceList>, StorageError> {
@@ -312,16 +314,11 @@ fn judge(
             .iter()
             .find(|r| r.blob_id == record.blob_id)
             .map_or(0, |r| r.created_ts);
-        let verdict = match history {
-            Some(lists) => match key_verdict(lists, &AssetScope::User, record, created_ts) {
-                KeyVerdict::Unlisted => KeyVerdict::Invalid,
-                v => v,
-            },
-            None => match owner_list(c, &owner)? {
-                Some(list) => key_verdict([&list], &AssetScope::User, record, created_ts),
-                None => KeyVerdict::Unlisted,
-            },
-        };
+        let verdict = judged_key(
+            history,
+            || owner_list(c, &owner),
+            |lists| key_verdict(lists, &AssetScope::User, record, created_ts),
+        )?;
         match verdict {
             KeyVerdict::Invalid => return Ok(Outcome::Dropped),
             KeyVerdict::Unlisted => return Ok(Outcome::ParkHistory),

@@ -451,6 +451,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, reload <-chan os.
 		gateways.httpClient, gateways.launch = cfg.httpClient(0), cfg.launch
 	}
 	defer gateways.Close()
+	gateways.removed = watchRemovedInstallations(cfg, api, runtime, credential, logger)
 	statuses := newRuntimeStatusTracker(Version)
 	// Bot v2 task 14: no reconcile interval. A pass runs at start and then on an event (event_loop.go).
 	loop := botLoop{
@@ -461,7 +462,8 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, reload <-chan os.
 		passes: gateways.Pass(), take: gateways.takePassTargets, reload: reload,
 		wake: gateways.Wake(), poll: gateways.PollText,
 		maintain: func(maintainCtx context.Context) error {
-			return gateways.maintainDue(client.WithBackground(maintainCtx))
+			background := client.WithBackground(maintainCtx)
+			return errors.Join(gateways.maintainDue(background), gateways.removed.maintain(background))
 		},
 		due: dueInterval,
 	}
@@ -497,6 +499,7 @@ func reconcile(ctx context.Context, cfg config, api *client.Client, runtime *cli
 		logger.Error("stale bot music runtime cleanup incomplete", "error", err.Error())
 	}
 	statuses.RetainOnly(activeInstallations)
+	gateways.removed.observe(ctx, installations)
 	maintained := make(map[id.ID]bool)
 	maintenanceErr := gateways.maintain(ctx, maintained)
 	var eligible, succeeded, failed int
@@ -818,9 +821,10 @@ func reconcile(ctx context.Context, cfg config, api *client.Client, runtime *cli
 														service.AnnouncementInteractions{Scheduler: scheduler, Authority: announcementAuthority, CommunityID: installation.CommunityID},
 														service.ModerationInteractions{Reader: caseReader, CommunityID: installation.CommunityID,
 															InstallationID: installation.ID, ManualRemovalLookup: manualRemovalLookup{Session: result.Session},
-															EvidenceWriter:      moderation.NewEvidenceWriter(nativeClient),
-															EvidenceReader:      moderation.NewEvidenceReader(nativeClient, result.Session),
-															ManualWarningLookup: manualWarningLookup{Session: result.Session}}.WithVoice(voiceReader),
+															ManualFileRemovalLookup: manualFileRemovalLookup{Session: result.Session},
+															EvidenceWriter:          moderation.NewEvidenceWriter(nativeClient),
+															EvidenceReader:          moderation.NewEvidenceReader(nativeClient, result.Session),
+															ManualWarningLookup:     manualWarningLookup{Session: result.Session}}.WithVoice(voiceReader),
 														musicInteractions,
 														nativeClient,
 														musicProviderStatus,

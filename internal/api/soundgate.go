@@ -136,6 +136,15 @@ func soundNotBot(ctx context.Context, repo store.Repository, user id.ID) error {
 	return nil
 }
 
+// soundNotTimedOut refuses a user under a timeout in the community, for every class a timeout stops (3,
+// 5 and 6); a failed read refuses too. Neither says which it was.
+func soundNotTimedOut(ctx context.Context, repo store.Repository, community, user id.ID, nowMs int64) error {
+	if err := requireNotTimedOut(ctx, repo, community, user, nowMs/1000); err != nil {
+		return soundForbidden()
+	}
+	return nil
+}
+
 // soundCallChannel is the community voice channel of the call group g: a group that is not a call
 // group, a call that cannot be read, and the call of a DM or group DM are all refused.
 func soundCallChannel(ctx context.Context, repo store.Repository, g store.GroupRow) (id.ID, store.ChannelRow, error) {
@@ -176,8 +185,8 @@ func (h *Calls) CheckPlay(ctx context.Context, repo store.Repository, g store.Gr
 		return nil, soundForbidden()
 	}
 	nowMs := h.clk.Now().UnixMilli()
-	if err := requireNotTimedOut(ctx, repo, *ch.CommunityID, user, nowMs/1000); err != nil {
-		return nil, soundForbidden()
+	if err := soundNotTimedOut(ctx, repo, *ch.CommunityID, user, nowMs); err != nil {
+		return nil, err
 	}
 	key := [2]id.ID{callID, user}
 	h.soundMu.Lock()
@@ -235,8 +244,8 @@ func (h *Calls) CheckAsset(ctx context.Context, repo store.Repository, g store.G
 		return err
 	}
 	nowMs := h.clk.Now().UnixMilli()
-	if err := requireNotTimedOut(ctx, repo, *g.CommunityID, user, nowMs/1000); err != nil {
-		return soundForbidden()
+	if err := soundNotTimedOut(ctx, repo, *g.CommunityID, user, nowMs); err != nil {
+		return err
 	}
 	h.soundMu.Lock()
 	defer h.soundMu.Unlock()
@@ -247,9 +256,11 @@ func (h *Calls) CheckAsset(ctx context.Context, repo store.Repository, g store.G
 }
 
 // CheckCallState is class 6 (wire 10): the group is the call group of a live call, a community voice
-// channel's, a DM's or a group DM's alike; the uploader is not a Bot; and the device's bucket (4 per
-// 10 s). It reads no content: whether the sender owns the stream it describes is the receivers' rule.
-// Mute, deafen and timeout do not apply: the message describes a share, it is not sound.
+// channel's, a DM's or a group DM's alike; the uploader is not a Bot and, in a community's call, not
+// under a timeout; and the device's bucket (4 per 10 s), which a refusal leaves as it was. It reads no
+// content: whether the sender owns the stream it describes is the receivers' rule. So it cannot tell a
+// line of the call's chat, which a timeout must stop, from a share's quality or a watched set, and stops
+// them all. Mute and deafen do not apply: no call state is sound.
 func (h *Calls) CheckCallState(ctx context.Context, repo store.Repository, g store.GroupRow, user, device id.ID) error {
 	if g.Kind != GroupCall {
 		return soundForbidden()
@@ -262,6 +273,12 @@ func (h *Calls) CheckCallState(ctx context.Context, repo store.Repository, g sto
 		return soundForbidden()
 	}
 	nowMs := h.clk.Now().UnixMilli()
+	// The group's community is its channel's: the registration holds the one to the other.
+	if g.CommunityID != nil {
+		if err := soundNotTimedOut(ctx, repo, *g.CommunityID, user, nowMs); err != nil {
+			return err
+		}
+	}
 	h.soundMu.Lock()
 	defer h.soundMu.Unlock()
 	if ok, retry := h.soundLocked().states.take(device, nowMs); !ok {

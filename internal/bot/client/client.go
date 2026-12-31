@@ -41,6 +41,7 @@ var (
 	ErrInstanceChanged = errors.New("bot client: instance identity changed")
 	ErrProtocol        = errors.New("bot client: invalid protocol response")
 	ErrPageLimit       = errors.New("bot client: aggregate page limit exceeded; continue with page methods")
+	ErrNoRemovedList   = errors.New("bot client: the host does not say which installations were removed")
 )
 
 // Config pins the instance identity. AllowLoopbackHTTP is intended for an
@@ -665,11 +666,11 @@ func expectedStatus(method, path string) (int, bool) {
 		if len(parts) == 5 && parts[3] == "moderation" && parts[4] == "actions" && method == http.MethodPost {
 			return 200, true
 		}
-		if len(parts) == 6 && parts[3] == "moderation" && parts[4] == "removals" && method == http.MethodGet {
-			return 200, true
-		}
-		if len(parts) == 6 && parts[3] == "moderation" && parts[4] == "warnings" && method == http.MethodGet {
-			return 200, true
+		if len(parts) == 6 && parts[3] == "moderation" && method == http.MethodGet {
+			switch parts[4] {
+			case "removals", "file-removals", "warnings":
+				return 200, true
+			}
 		}
 		if len(parts) == 4 && parts[3] == "keypackages" && method == http.MethodGet {
 			return 200, true

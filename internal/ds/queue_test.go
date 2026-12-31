@@ -110,6 +110,16 @@ func (h *dsHarness) liveAddOf(t *testing.T, groupID, device id.ID) *store.Propos
 	return nil
 }
 
+// waits reports whether the device is queued to be added to the group.
+func (h *dsHarness) waits(t *testing.T, groupID, device id.ID) bool {
+	t.Helper()
+	queued, err := h.repo.ListPendingJoins(context.Background(), groupID, 64)
+	if err != nil {
+		t.Fatalf("ListPendingJoins: %v", err)
+	}
+	return slices.Contains(queued, device)
+}
+
 // stock is the device's directory: how many ordinary packages, and whether a last-resort one.
 func (h *dsHarness) stock(t *testing.T, device id.ID) (int64, bool) {
 	t.Helper()
@@ -173,9 +183,10 @@ func TestOnlyAnAddThatMembersCanCommitIsQueued(t *testing.T) {
 					}
 					return
 				}
-				var dsErr *ds.Error
-				if !errors.As(err, &dsErr) || dsErr.Code != "E_INVALID_REQUEST" || h.liveAddOf(t, reg.GroupID, s.Device) != nil {
-					t.Fatalf("got %v, want E_INVALID_REQUEST and no Add", err)
+				// One that is no good by itself is refused; one that only this group cannot add makes its device wait.
+				if want := map[bool]string{true: "E_INVALID_REQUEST"}[c.alone]; dsErrCode(err) != want || (err == nil) == c.alone ||
+					h.waits(t, reg.GroupID, s.Device) == c.alone || h.liveAddOf(t, reg.GroupID, s.Device) != nil {
+					t.Fatalf("got %v, want %q and no Add", err, want)
 				}
 				if now := len(h.handshakes(t, reg.GroupID)); now != handshakes {
 					t.Fatalf("%d handshakes were stored for a refused Add", now-handshakes)
@@ -194,8 +205,8 @@ func TestOnlyAnAddThatMembersCanCommitIsQueued(t *testing.T) {
 					return // the device's key itself is the first's
 				}
 				h.putDirectoryPackage(t, s.Device, s.Bytes(), 1, 48*time.Hour) // served last
-				if err := h.ds.ProposeAdd(ctx, reg.GroupID, s.Device, id.New()); err == nil {
-					t.Error("the last-resort package was proposed")
+				if err := h.ds.ProposeAdd(ctx, reg.GroupID, s.Device, id.New()); (err == nil) == c.alone || h.liveAddOf(t, reg.GroupID, s.Device) != nil {
+					t.Errorf("the last-resort package: %v, want no Add", err)
 				}
 				if _, lastResort := h.stock(t, s.Device); lastResort != (kept == 1) {
 					t.Errorf("the last-resort package is there: %v, want %v", lastResort, kept == 1)
@@ -359,8 +370,8 @@ func TestAWithdrawnAddCountsUntilTheEpochEnds(t *testing.T) {
 			t.Fatalf("the first Add: %v", err)
 		}
 		h.withdrawAdd(t, reg.GroupID, first)
-		if err := h.ds.ProposeAdd(ctx, reg.GroupID, second.Device, id.New()); dsErrCode(err) != "E_INVALID_REQUEST" {
-			t.Fatalf("got %v, want E_INVALID_REQUEST", err)
+		if err := h.ds.ProposeAdd(ctx, reg.GroupID, second.Device, id.New()); err != nil || !h.waits(t, reg.GroupID, second.Device) {
+			t.Fatalf("got %v, want the device to wait", err)
 		}
 		if n := h.distinctHandshakes(t, reg.GroupID); n != 1 {
 			t.Errorf("the members were handed %d Adds", n)
@@ -425,11 +436,19 @@ func TestADeviceTakenInWithoutAWelcomeStaysQueued(t *testing.T) {
 	}
 	for i := range members {
 		if members[i].LeafIndex == 3 {
-			members[i].DeviceID = device
+			members[i].DeviceID, members[i].AddedEpoch = device, 6
 		}
 	}
 	if err := h.repo.ReplaceMembers(ctx, reg.GroupID, 6, members); err != nil {
 		t.Fatalf("ReplaceMembers: %v", err)
+	}
+	now := h.clk.Now().Unix()
+	if err := h.repo.PutProposal(ctx, store.ProposalRow{GroupID: reg.GroupID, Ref: []byte("the withdrawn Add"), Epoch: 5,
+		Kind: uint8(mlswasi.ProposalAdd), TargetDevice: &device, ActionID: id.New(), IssuedAt: now, VoidAt: &now}); err != nil {
+		t.Fatalf("PutProposal: %v", err)
+	}
+	if err := h.repo.QueuePendingJoins(ctx, reg.GroupID, []id.ID{device}, now); err != nil {
+		t.Fatalf("QueuePendingJoins: %v", err)
 	}
 	drain := func() {
 		t.Helper()
@@ -447,13 +466,14 @@ func TestADeviceTakenInWithoutAWelcomeStaysQueued(t *testing.T) {
 		}
 	}
 	h.repo.failNext("AppendHandshake")
-	if err := ds.RemoveBarredForTest(h.ds, ctx, reg.GroupID, device); err == nil {
+	if err := ds.RemoveUnwelcomedForTest(h.ds, ctx, reg.GroupID); err == nil {
 		t.Fatal("a Remove that was not stored is reported as stored")
 	}
 	waits("after the commit", 0)
 	h.repo.failNext("AppendHandshake")
 	drain()
 	waits("after a drain in which it fails again", 0)
+	h.restartDS()
 	drain()
 	waits("after the next", 1)
 	drain()
@@ -467,6 +487,108 @@ func TestADeviceTakenInWithoutAWelcomeStaysQueued(t *testing.T) {
 	if adds := h.outstandingAdds(t, reg.GroupID); len(adds) != 1 || *adds[0].TargetDevice != device {
 		t.Errorf("Adds %+v, want the device's", adds)
 	}
+}
+
+// What is kept of a withdrawn Add for a device taken in without a Welcome goes with the sweep once the device's leaf is
+// gone, or its group is closed; while the leaf stands it stays.
+func TestTheRowOfARemoveThatIsNoLongerOwedIsDeleted(t *testing.T) {
+	h := newDSHarness(t)
+	ctx := context.Background()
+	reg, _ := h.mustRegister(t)
+	device := h.eligibleDeviceWithKeyPackage(t)
+	members, err := h.repo.ListMembers(ctx, reg.GroupID)
+	if err != nil {
+		t.Fatalf("ListMembers: %v", err)
+	}
+	for i := range members {
+		if members[i].LeafIndex == 3 {
+			members[i].DeviceID, members[i].AddedEpoch = device, 6
+		}
+	}
+	if err := h.repo.ReplaceMembers(ctx, reg.GroupID, 6, members); err != nil {
+		t.Fatalf("ReplaceMembers: %v", err)
+	}
+	now := h.clk.Now().Unix()
+	if err := h.repo.PutProposal(ctx, store.ProposalRow{GroupID: reg.GroupID, Ref: []byte("the withdrawn Add"), Epoch: 5,
+		Kind: uint8(mlswasi.ProposalAdd), TargetDevice: &device, ActionID: id.New(), IssuedAt: now, VoidAt: &now}); err != nil {
+		t.Fatalf("PutProposal: %v", err)
+	}
+	kept := func(when string, want int) {
+		t.Helper()
+		if _, err := h.ds.Sweep(ctx); err != nil {
+			t.Fatalf("Sweep: %v", err)
+		}
+		if got := len(h.proposalsAt(t, reg.GroupID, 5, true)); got != want {
+			t.Fatalf("%s: %d rows of the withdrawn Add, want %d", when, got, want)
+		}
+	}
+	kept("while the device holds its leaf", 1)
+	h.dropMember(t, reg.GroupID, 3)
+	kept("once its leaf is gone", 0)
+
+	other, session := h.mustRegisterOneLeaf(t, "one-leaf-0")
+	row := h.groupRow(t, other.GroupID)
+	one, err := h.repo.ListMembers(ctx, other.GroupID)
+	if err != nil || len(one) != 1 {
+		t.Fatalf("ListMembers = %v, %v", one, err)
+	}
+	one[0].AddedEpoch = row.Epoch + 1
+	if err := h.repo.ReplaceMembers(ctx, other.GroupID, row.Epoch, one); err != nil {
+		t.Fatalf("ReplaceMembers: %v", err)
+	}
+	if err := h.repo.PutProposal(ctx, store.ProposalRow{GroupID: other.GroupID, Ref: []byte("another withdrawn Add"), Epoch: row.Epoch,
+		Kind: uint8(mlswasi.ProposalAdd), TargetDevice: &session.DeviceID, ActionID: id.New(), IssuedAt: now, VoidAt: &now}); err != nil {
+		t.Fatalf("PutProposal: %v", err)
+	}
+	inOther := func(when string, want int) {
+		t.Helper()
+		if _, err := h.ds.Sweep(ctx); err != nil {
+			t.Fatalf("Sweep: %v", err)
+		}
+		if got := len(h.proposalsAt(t, other.GroupID, row.Epoch, true)); got != want {
+			t.Fatalf("%s: %d rows of the withdrawn Add, want %d", when, got, want)
+		}
+	}
+	inOther("while the other group is open", 1)
+	if err := h.repo.CloseGroup(ctx, other.GroupID, now); err != nil {
+		t.Fatal(err)
+	}
+	inOther("once it is closed", 0)
+}
+
+// A device taken in without a Welcome holds no secret of the group, so a commit that it signs proves nothing: it is still
+// owed its Remove.
+func TestADeviceThatCommitsIsStillOwedItsRemove(t *testing.T) {
+	onEachEngine(t, func(t *testing.T, h *dsHarness) {
+		ctx := context.Background()
+		g := h.enrolledGroup(t)
+		members, err := h.repo.ListMembers(ctx, g.id)
+		if err != nil {
+			t.Fatalf("ListMembers: %v", err)
+		}
+		for i := range members {
+			members[i].AddedEpoch = 1
+		}
+		if err := h.repo.ReplaceMembers(ctx, g.id, g.epoch, members); err != nil {
+			t.Fatalf("ReplaceMembers: %v", err)
+		}
+		now := h.clk.Now().Unix()
+		if err := h.repo.PutProposal(ctx, store.ProposalRow{GroupID: g.id, Ref: []byte("the withdrawn Add"), Epoch: 0,
+			Kind: uint8(mlswasi.ProposalAdd), TargetDevice: &g.device, ActionID: id.New(), IssuedAt: now, VoidAt: &now}); err != nil {
+			t.Fatalf("PutProposal: %v", err)
+		}
+		if owed, err := h.repo.ListUnwelcomedMembers(ctx, g.id); err != nil || len(owed) != 1 {
+			t.Fatalf("before the commit %d are owed a Remove (%v), want the device", len(owed), err)
+		}
+		if _, err := h.ds.Commit(ctx, g.session, g.id, ds.CommitRequest{
+			Epoch: g.epoch, Commit: g.own.nextCommit, GroupInfo: g.own.nextGroupInfo,
+		}); err != nil {
+			t.Fatalf("Commit: %v", err)
+		}
+		if owed, err := h.repo.ListUnwelcomedMembers(ctx, g.id); err != nil || len(owed) != 1 {
+			t.Errorf("after it %d are (%v), want the device still", len(owed), err)
+		}
+	})
 }
 
 // While the clock is behind, an outstanding Add is not judged by its KeyPackage's life, but by the rest: two that no
@@ -577,11 +699,71 @@ func TestAnAddLooksAtABoundedNumberOfKeyPackages(t *testing.T) {
 			s.EncryptionKey = dstest.NewHPKEKey()
 			h.putDirectoryPackage(t, s.Device, s.Bytes(), 0, 48*time.Hour)
 		}
-		if err := h.ds.ProposeAdd(context.Background(), reg.GroupID, s.Device, id.New()); err == nil {
-			t.Fatal("an Add that members cannot commit was issued")
+		if err := h.ds.ProposeAdd(context.Background(), reg.GroupID, s.Device, id.New()); err != nil || h.liveAddOf(t, reg.GroupID, s.Device) != nil {
+			t.Fatalf("got %v, want no Add that members cannot commit", err)
 		}
 		if n, _ := h.stock(t, s.Device); n != stocked {
 			t.Fatalf("the directory holds %d of %d", n, stocked)
+		}
+		// The next look takes no more of them, though those it knows do not fit are not judged again.
+		before := h.repo.takes.Load()
+		if err := h.ds.ProposeAdd(context.Background(), reg.GroupID, s.Device, id.New()); err != nil || h.liveAddOf(t, reg.GroupID, s.Device) != nil {
+			t.Fatalf("the second look: %v, want no Add that members cannot commit", err)
+		}
+		if took := h.repo.takes.Load() - before; took > ds.MaxKeyPackageTriesForTest {
+			t.Errorf("the second look took %d packages, want at most %d", took, ds.MaxKeyPackageTriesForTest)
+		}
+		if n, _ := h.stock(t, s.Device); n != stocked {
+			t.Fatalf("after it the directory holds %d of %d", n, stocked)
+		}
+	})
+}
+
+// A device whose KeyPackages the group cannot add as it is now stays queued, and each of them is judged once in an
+// epoch. The next epoch, or a package that fits, brings it in.
+func TestADeviceWhosePackagesDoNotFitStaysQueued(t *testing.T) {
+	onEachEngine(t, func(t *testing.T, h *dsHarness) {
+		ctx := context.Background()
+		reg, _ := h.mustRegister(t)
+		s := dstest.NewKeyPackageSpec(h.clk.Now())
+		h.enrolSpec(t, s)
+		fits := s.Bytes()
+		s.InitKey = memberEncryptionKey(t, h, reg.GroupID, 3)
+		const stocked = 3
+		for range stocked {
+			s.EncryptionKey = dstest.NewHPKEKey()
+			h.putDirectoryPackage(t, s.Device, s.Bytes(), 0, 48*time.Hour)
+		}
+		if err := h.ds.ProposeAddBatch(ctx, reg.GroupID, []id.ID{s.Device}); err != nil {
+			t.Fatalf("ProposeAddBatch: %v", err)
+		}
+		waits := func(when string) {
+			t.Helper()
+			if !h.waits(t, reg.GroupID, s.Device) {
+				t.Fatalf("%s: the device does not wait to be added", when)
+			}
+			if n, _ := h.stock(t, s.Device); n != stocked {
+				t.Fatalf("%s: the directory holds %d of %d", when, n, stocked)
+			}
+		}
+		waits("after the first look")
+		judged := h.wasmCalls("public_group_queue_judge")
+		if _, err := ds.DrainPendingJoinsForTest(ctx, h.ds, reg.GroupID); err != nil {
+			t.Fatalf("DrainPendingJoins: %v", err)
+		}
+		waits("after the second")
+		if again := h.wasmCalls("public_group_queue_judge") - judged; again != 0 {
+			t.Errorf("%d of the same packages were judged again in the same epoch", again)
+		}
+		h.putDirectoryPackage(t, s.Device, fits, 0, 72*time.Hour)
+		if _, err := ds.DrainPendingJoinsForTest(ctx, h.ds, reg.GroupID); err != nil {
+			t.Fatalf("DrainPendingJoins: %v", err)
+		}
+		if row := h.liveAddOf(t, reg.GroupID, s.Device); row == nil || !bytes.Equal(row.KeyPackage, fits) {
+			t.Fatalf("the package that fits is not the one proposed: %v", row)
+		}
+		if h.waits(t, reg.GroupID, s.Device) {
+			t.Error("the device waits still")
 		}
 	})
 }
@@ -714,7 +896,7 @@ func TestTheCoreRefusesWhateverAMemberCanSend(t *testing.T) {
 	}
 	for code, refused := range map[string]bool{
 		"E_KEY_PACKAGE": true, "E_CREDENTIAL": true, "E_BINDING": true, "E_COMMIT_INVALID": true,
-		"E_ABI_SHAPE": false, "E_ABI_STATE": false, "E_ABI_HANDLE": false, "E_ABI_VERSION": false,
+		"E_ABI_SHAPE": false, "E_ABI_STATE": false, mlswasi.CodeStateKeys: false, "E_ABI_HANDLE": false, "E_ABI_VERSION": false,
 	} {
 		if got := ds.CoreRefusedForTest(&mlswasi.ABIError{Code: code}); got != refused {
 			t.Errorf("%s: refused = %v, want %v", code, got, refused)

@@ -13,8 +13,8 @@
 // assigned, so a test the source scan missed cannot silently run nowhere.
 //
 // A set may take only some tests of a package: the ones that read an environment variable (an entry's `reads`,
-// testsReading). go-postgres takes the tests of internal/api, internal/ds and internal/dillad that way: the ones with a
-// Postgres leg read DILLA_TEST_PG. Such a package is always run by test name, never whole.
+// testsReading). go-postgres takes the tests of internal/api, internal/ds, internal/dillad, internal/auth and cmd/dillad
+// that way: the ones with a Postgres leg read DILLA_TEST_PG. Such a package is always run by test name, never whole.
 //
 //   node scripts/go-shard.mjs plan [SET...]                        the shards of each set with their expected seconds
 //   node scripts/go-shard.mjs run SET SHARD [--dry-run] -- FLAGS   run shard SHARD (1-based) of SET with go test FLAGS
@@ -38,9 +38,9 @@ export const POSTGRES_ENV = 'DILLA_TEST_PG';
  * the module minus exactly internal/ds and internal/api (go-ds and go-api run them; the union is the whole module).
  * An entry's `reads` keeps only the tests that read that environment variable (testsReading).
  *
- * go-postgres runs internal/store and internal/ops whole, and of internal/api, internal/ds and internal/dillad the tests
- * with a Postgres leg: the ones that read POSTGRES_ENV, themselves or through the package's test helpers (policyEngines
- * and the like). go-api, go-ds and go run those packages with no POSTGRES_ENV, so a leg go-postgres does not run runs
+ * go-postgres runs internal/store and internal/ops whole, and of internal/api, internal/ds, internal/dillad, internal/auth
+ * and cmd/dillad the tests with a Postgres leg: the ones that read POSTGRES_ENV, themselves or through the package's
+ * test helpers (policyEngines and the like). go-api, go-ds and go run those packages with no POSTGRES_ENV, so a leg go-postgres does not run runs
  * nowhere. The tests used to be named by one -run pattern of name fragments, which nobody extended for about a hundred
  * of them; they are read from the source now, so a new test needs no list. Three shards: with every leg the job's two
  * would pass 15 minutes.
@@ -55,6 +55,7 @@ export const SETS = {
     packages: [
       { pattern: './internal/store/...' }, { pattern: './internal/ops/...' },
       { pattern: './internal/api/...', reads: POSTGRES_ENV }, { pattern: './internal/ds/...', reads: POSTGRES_ENV }, { pattern: './internal/dillad/...', reads: POSTGRES_ENV },
+      { pattern: './internal/auth/...', reads: POSTGRES_ENV }, { pattern: './cmd/dillad/...', reads: POSTGRES_ENV },
     ],
   },
 };

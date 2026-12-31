@@ -3,11 +3,13 @@
 //! payload's codec. Wire 9 adds pictures (`picture`): server icons (kind 1) and profile pictures
 //! (kind 2), ops 4 and 5, and the rules that pick the current picture. Wire 10 adds custom emoji
 //! (`emoji`, kind 3), a named picture of the community's, and the call-state payload (`call_state`)
-//! a screen share's quality travels in. Pure codec and
+//! a screen share's quality travels in. An edit of a sound's name and icon (`edit`) is no envelope:
+//! the instance keeps it, sealed. Pure codec and
 //! cryptography: the catalog and the receiver rules are the client's (`client::assets`,
 //! `client::avatars`), which has the store and the reference lists.
 
 mod call_state;
+mod edit;
 mod emoji;
 mod meta;
 mod picture;
@@ -15,9 +17,13 @@ mod play;
 mod record;
 
 pub use call_state::{
-    CALL_STATE_SHARE_QUALITY, CALL_STATE_V, CALL_STATE_WATCHING, CallState, MAX_SHARE_FPS,
-    MAX_SHARE_HEIGHT, MAX_WATCHED_STREAMS, ShareQuality, Watching, decode_call_state,
-    encode_call_state, watched_set_ok,
+    CALL_STATE_CHAT, CALL_STATE_SHARE_QUALITY, CALL_STATE_V, CALL_STATE_WATCHING, CallState,
+    ChatLine, MAX_CHAT_BYTES, MAX_SHARE_FPS, MAX_SHARE_HEIGHT, MAX_WATCHED_STREAMS, ShareQuality,
+    Watching, chat_text_ok, decode_call_state, encode_call_state, watched_set_ok,
+};
+pub use edit::{
+    AssetEdit, EDIT_CONTEXT, EDIT_SEALED_LEN, EditPlace, MAX_EDIT_REV, edit_row_in_range,
+    edit_signing_bytes, edit_verifies, open_edit, seal_edit,
 };
 pub use emoji::{
     AAD_EMOJI, ASSET_KIND_EMOJI, EMOJI_SIDE, EmojiMeta, MAX_EMOJI_PER_COMMUNITY, MAX_EMOJI_STORED,
@@ -69,7 +75,8 @@ pub enum AssetError {
     Kind,
     /// `E_ASSET_SNAPSHOT`: a snapshot's part bounds.
     Snapshot,
-    /// `E_ASSET_SIG`: a record whose signature does not verify (a receiver rule; never on the wire).
+    /// `E_ASSET_SIG`: a record or an edit whose signature does not verify (a receiver rule; never on
+    /// the wire).
     Sig,
     /// `E_PLAY_STRUCTURE`: a play payload of the wrong shape.
     Play,
@@ -77,7 +84,8 @@ pub enum AssetError {
     CallState,
     /// `E_BLOB_HASH`: stored bytes whose SHA-256 is not the record's `blob_id`.
     BlobHash,
-    /// `E_BLOB_OPEN`: stored bytes that do not open under the record's key, nonce and size.
+    /// `E_BLOB_OPEN`: stored bytes that do not open under the record's key, nonce and size, or a
+    /// sealed edit that does not open in its place.
     BlobOpen,
 }
 

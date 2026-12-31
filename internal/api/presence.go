@@ -36,7 +36,7 @@ type PresenceService struct {
 	profilePending  map[id.ID]map[id.ID]struct{}
 	profileEdits    map[id.ID][]time.Time
 	profileSweep    time.Time
-	profileWork     inFlight
+	profileWork     InFlight
 	profileCtx      context.Context
 	profileCancel   context.CancelFunc
 	profileFlush    chan struct{}
@@ -172,7 +172,7 @@ func (p *PresenceService) Drain(ctx context.Context) error {
 		close(p.profileFlush)
 	}
 	p.profileMu.Unlock()
-	err := p.profileWork.wait(ctx)
+	err := p.profileWork.Wait(ctx)
 	p.profileCancel()
 	return err
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"flag"
@@ -31,7 +32,7 @@ import (
 const adminUsage = `usage: dillad admin <noun> <verb> [flags]
 
 nouns and verbs:
-  user      list | show | disable | enable | delete | reset-factors
+  user      list | show | disable | enable | delete | reset-factors | reset-password
   invite    create | list | revoke
   community list | show
   device    revoke
@@ -62,7 +63,9 @@ var nounUsage = map[string]string{
   disable  --id=ID | --username=NAME   sets disabled_at and deletes every session
   enable   --id=ID | --username=NAME   clears disabled_at
   delete   --id=ID | --username=NAME --yes   tombstones the account; the handle stays reserved
-  reset-factors  --id=ID | --username=NAME --yes   removes every second factor; the person sets one up at their next sign-in
+  reset-factors  --id=ID | --username=NAME --yes   removes every second factor; the person sets one up at their next sign-in;
+          revoke a lost or stolen device first (device revoke --id)
+  reset-password --id=ID | --username=NAME --yes   prints a one-time password and ends the old one; be sure first who asks
 `,
 	"invite": `usage: dillad admin invite <verb> [flags]
 
@@ -587,16 +590,42 @@ func adminUser(verb string, args []string, stdout, stderr io.Writer) error {
 						return err
 					}
 					if !*yes {
-						return usageError(stderr, name, "removing a person's second factors cannot be undone; pass --yes to confirm")
+						return usageError(stderr, name, "removing a person's second factors cannot be undone; pass --yes to confirm\n%s", resetKeepsDevices("--username=NAME", "before the reset"))
 					}
 					return nil
 				},
 				run: func(ctx context.Context, e *adminEnv) error { return resetUserFactors(ctx, e, sel) },
 			}
 		})
+	case "reset-password":
+		return runVerb(name, args, stdout, stderr, func(fs *flag.FlagSet) adminAction {
+			sel := userSelector{}.register(fs)
+			yes := fs.Bool("yes", false, "confirm: the account's password stops working")
+			return adminAction{
+				check: func() error {
+					if err := sel.check(stderr, name); err != nil {
+						return err
+					}
+					if !*yes {
+						return usageError(stderr, name, "the account's password stops working at once; be sure that the person asks for it, in some other way than a dilla message, and pass --yes to confirm")
+					}
+					return nil
+				},
+				run: func(ctx context.Context, e *adminEnv) error { return resetUserPassword(ctx, e, sel) },
+			}
+		})
 	default:
 		return unknownVerb("user", verb, stderr)
 	}
+}
+
+// resetKeepsDevices is what the operator hears before and after a reset. Deleting the sessions would not help: a device
+// makes itself a new one with its key.
+func resetKeepsDevices(user, when string) string {
+	return "a device that is still signed in can set up the new factor without the password: if one is lost or stolen, revoke it " + when + "\n" +
+		"  its id: dillad admin user show " + user + " (no names there: compare with the first six characters that the person sees under Settings, Devices & sync; an account that owes a factor cannot open that page)\n" +
+		"  then:   dillad admin device revoke --id=DEVICE\n" +
+		"a device revoked after a reset may have set up a factor already: run the reset again"
 }
 
 // resetUserFactors is `dillad admin user reset-factors` (web3.6 S3, protocol/09 § Admin): the
@@ -623,9 +652,72 @@ func resetUserFactors(ctx context.Context, e *adminEnv, sel userSelector) error 
 		return fmt.Errorf("reset the second factors of %s: %w: %w", u.ID, err, exit.Software)
 	}
 	e.log.Info("second factors reset", "user", u.ID.String())
-	fmt.Fprintf(e.out, "reset the second factors of user %s (%s); sessions are kept, and live connections close within one heartbeat interval; the person sets up a factor at their next sign-in\n",
-		u.ID, printable(u.Username))
+	fmt.Fprintf(e.out, "reset the second factors of user %s (%s); sessions are kept, and live connections close within one heartbeat interval; the person sets up a factor at their next sign-in\n%s\n",
+		u.ID, printable(u.Username), resetKeepsDevices("--id="+u.ID.String(), "now"))
 	return nil
+}
+
+// resetUserPassword is `dillad admin user reset-password` (protocol/09 § Admin): the way back for somebody who forgot the
+// password, which nobody can read out of the database. The one-time password is on stdout and nowhere else: the database
+// holds its hash, the log and the audit row that there was a reset. The sessions stay (ops.ResetPassword), and the running
+// instance tells the person's devices at their next heartbeat.
+func resetUserPassword(ctx context.Context, e *adminEnv, sel userSelector) error {
+	u, err := sel.resolve(ctx, e.repo)
+	if err != nil {
+		return err
+	}
+	if u.DeletedAt != nil {
+		return fmt.Errorf("user %s is deleted: %w", u.ID, exit.Data)
+	}
+	if u.Kind != 0 {
+		return fmt.Errorf("user %s is a bot account and has no password: %w", u.ID, exit.Data)
+	}
+	password := oneTimePassword()
+	phc, err := auth.NewHasher(auth.ParamsFromConfig(e.cfg.Auth.Password), 1).Hash(ctx, password)
+	if err != nil {
+		return fmt.Errorf("hash the one-time password: %w: %w", err, exit.Software)
+	}
+	switch err := ops.ResetPassword(ctx, e.repo, u.ID, phc, e.now()); {
+	case errors.Is(err, ops.ErrNoPassword):
+		return fmt.Errorf("user %s signs in through an outside provider or with a passkey, and has no password: %w", u.ID, exit.Data)
+	case err != nil:
+		return fmt.Errorf("reset the password of %s: %w: %w", u.ID, err, exit.Software)
+	}
+	e.log.Info("password reset", "user", u.ID.String())
+	user := "--id=" + u.ID.String()
+	fmt.Fprintf(e.out, `one-time password of user %s (%s): %s
+
+It is shown once, but it stays in this terminal's scrollback, and in a recording of the session.
+- Give it to the person yourself, not in a dilla message.
+- It works for %d hours and signs in once: dilla asks for the second factor and the recovery key as always, and for a new
+  password before anything else. The old password has stopped working. The person needs desktop 0.2.0-alpha.53 or newer.
+- After too many wrong passwords the account waits a while; a reset does not shorten that.
+- Devices that are signed in stay signed in, and are told of this reset.
+  one is lost or stolen: dillad admin user show %s, then dillad admin device revoke --id=DEVICE
+  you doubt who asked:   dillad admin user disable %s
+`, u.ID, printable(u.Username), password, int(ops.PasswordResetLife/time.Hour), user, user)
+	if u.DisabledAt != nil {
+		fmt.Fprintf(e.out, "\nThis account is disabled: it cannot sign in until you enable it: dillad admin user enable %s\n", user)
+	}
+	return nil
+}
+
+// oneTimePassword is 100 random bits as 20 letters and digits in groups of four, without the letters that are taken for
+// another (i, l, o, u), so that it can be read out.
+func oneTimePassword() string {
+	const letters = "0123456789abcdefghjkmnpqrstvwxyz" // 32: a byte's low five bits choose one evenly
+	raw := make([]byte, 20)
+	if _, err := rand.Read(raw); err != nil {
+		panic("dillad: crypto/rand failed: " + err.Error())
+	}
+	var out strings.Builder
+	for i, b := range raw {
+		if i > 0 && i%4 == 0 {
+			out.WriteByte('-')
+		}
+		out.WriteByte(letters[b&31])
+	}
+	return out.String()
 }
 
 // setUserDisabled is protocol/02 §2.2 point 6 from the operator's side: `disable` sets
@@ -681,51 +773,36 @@ func verbOf(disable bool) string {
 	return "enable"
 }
 
-// deleteUser is the tombstone of DELETE /v1/accounts/me, run by the operator: the row keeps its
-// username so the handle can never be registered again (R36), the store zeroes the key columns,
-// and in the same transaction the account is disabled, every session is deleted and every device
-// is revoked.
+// deleteUser deletes an account as DELETE /v1/accounts/me does, with two differences. It asks for no proof: the operator
+// is not the person. And it deletes an owner too, and names the communities left without one: no command hands a
+// community over, so a refusal would leave the operator with nothing to do. On an account that is already deleted it
+// finishes what is left.
+//
+// The command is a process of its own, so the running instance proposes the Removes from the encrypted groups in its
+// next sweep, which begins with the groups of the devices revoked last. The other members are not told (op 54).
 func deleteUser(ctx context.Context, e *adminEnv, sel userSelector) error {
 	u, err := sel.resolve(ctx, e.repo)
 	if err != nil {
 		return err
 	}
-	if u.DeletedAt != nil {
-		fmt.Fprintf(e.out, "user %s (%s) is already deleted\n", u.ID, printable(u.Username))
-		return nil
+	res, err := ops.DeleteAccount(ctx, e.repo, u.ID, e.now(), ops.DeleteAccountOptions{LeaveOwned: true})
+	if errors.Is(err, ops.ErrBotAccount) {
+		return fmt.Errorf("%s is a Bot's account, which goes when the Bot is removed from its community: %w", u.ID, exit.Data)
 	}
-	devices, err := e.repo.ListDevicesByUser(ctx, u.ID)
 	if err != nil {
-		return fmt.Errorf("list devices: %w: %w", err, exit.Software)
-	}
-	now := e.now()
-	revoked := 0
-	if err := e.repo.Tx(ctx, func(tx store.Repository) error {
-		if err := tx.TombstoneUser(ctx, u.ID, now); err != nil {
-			return err
-		}
-		if err := tx.SetUserDisabled(ctx, u.ID, &now); err != nil {
-			return err
-		}
-		if _, err := tx.DeleteSessionsByUser(ctx, u.ID); err != nil {
-			return err
-		}
-		for _, d := range devices {
-			if d.RevokedAt != nil {
-				continue
-			}
-			if err := tx.RevokeDevice(ctx, d.ID, now); err != nil {
-				return err
-			}
-			revoked++
-		}
-		return tx.Audit(ctx, store.AuditRow{Action: "user.delete", Target: u.ID.String(), At: now})
-	}); err != nil {
 		return fmt.Errorf("delete %s: %w: %w", u.ID, err, exit.Software)
 	}
-	e.log.Info("user deleted", "user", u.ID.String(), "devices_revoked", revoked)
-	fmt.Fprintf(e.out, "deleted user %s (%s); the handle stays reserved; %d devices revoked, every session deleted\n",
-		u.ID, printable(u.Username), revoked)
+	e.log.Info("user deleted", "user", u.ID.String(), "devices_revoked", len(res.Revoked), "communities_left", len(res.Communities))
+	if u.DeletedAt != nil {
+		fmt.Fprintf(e.out, "user %s (%s) was already deleted; ", u.ID, printable(u.Username))
+	} else {
+		fmt.Fprintf(e.out, "deleted user %s (%s); the handle stays reserved, ", u.ID, printable(u.Username))
+	}
+	fmt.Fprintf(e.out, "%d devices revoked, %d communities left, every session and sign-in secret deleted\n",
+		len(res.Revoked), len(res.Communities))
+	for _, community := range res.Owned {
+		fmt.Fprintf(e.out, "community %s has no owner any more\n", community)
+	}
 	return nil
 }
 

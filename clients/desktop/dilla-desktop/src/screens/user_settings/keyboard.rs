@@ -101,6 +101,8 @@ pub struct Row {
     pub voice: Option<VoiceAction>,
     /// The row's key is not its default (Reset shows).
     pub changed: bool,
+    /// The voice action that the person has on the row's chord, for a shortcut that stands back for it.
+    pub taken: Option<VoiceAction>,
 }
 
 /// The search anchor of the row whose action is the key `action` (`settings_index`: `keyboard-<action>`).
@@ -116,6 +118,8 @@ fn anchor_of(action: &str) -> &'static str {
         "signalSettings.keyboard.close" => "keyboard-close",
         "signalSettings.keyboard.jump" => "keyboard-jump",
         "keyboard.dmCallAction" => "keyboard-dm-call",
+        "signalSettings.keyboard.members" => "keyboard-members",
+        "signalSettings.keyboard.threads" => "keyboard-threads",
         _ => "keyboard-jump-unread",
     }
 }
@@ -128,6 +132,7 @@ fn voice_row(action: VoiceAction, apple: bool, keys: &VoiceKeys) -> Row {
         keys: key.map_or_else(Vec::new, |k| chord_keys(k, apple)),
         voice: Some(action),
         changed: key != VoiceKeys::default_of(action),
+        taken: None,
     }
 }
 
@@ -139,8 +144,8 @@ pub fn voice_rows(apple: bool, keys: &VoiceKeys) -> Vec<Row> {
         .collect()
 }
 
-/// The rows of Fixed shortcuts, in the order of [`SHORTCUTS`].
-pub fn fixed_rows(apple: bool) -> Vec<Row> {
+/// The rows of Fixed shortcuts, in the order of [`SHORTCUTS`], beside the voice keys `keys`.
+pub fn fixed_rows(apple: bool, keys: &VoiceKeys) -> Vec<Row> {
     SHORTCUTS
         .iter()
         .filter(|s: &&Shortcut| s.voice.is_none())
@@ -150,6 +155,10 @@ pub fn fixed_rows(apple: bool) -> Vec<Row> {
             keys: platform_keys(t(s.chord), apple),
             voice: None,
             changed: false,
+            taken: s
+                .stands_back
+                .then(|| voice_keys::taken_by(s.keystroke, keys))
+                .flatten(),
         })
         .collect()
 }
@@ -157,7 +166,7 @@ pub fn fixed_rows(apple: bool) -> Vec<Row> {
 /// Every row of the table, in the order the section draws them: the voice rows, then the fixed ones.
 pub fn rows(apple: bool, keys: &VoiceKeys) -> Vec<Row> {
     let mut out = voice_rows(apple, keys);
-    out.extend(fixed_rows(apple));
+    out.extend(fixed_rows(apple, keys));
     out
 }
 
@@ -679,14 +688,18 @@ impl Render for KeyboardSection {
         ));
 
         // ---- Fixed shortcuts
-        let fixed: Vec<AnyElement> = fixed_rows(apple)
+        let fixed: Vec<AnyElement> = fixed_rows(apple, &keys)
             .iter()
             .enumerate()
             .map(|(i, row)| {
+                let mut settings_row = SettingsRow::new(("keyboard-fixed", i), row.action);
+                if let Some(action) = row.taken {
+                    let by = Refusal::UsedBy(voice_keys::action_name(action));
+                    settings_row = settings_row.hint(refusal_text(by));
+                }
                 crate::screens::settings_reveal::anchored(
                     row.anchor,
-                    SettingsRow::new(("keyboard-fixed", i), row.action)
-                        .child(keycaps(("keyboard-keys", i), &row.keys)),
+                    settings_row.child(keycaps(("keyboard-keys", i), &row.keys)),
                 )
             })
             .collect();
@@ -829,9 +842,39 @@ mod tests {
                 "Close a window",
                 "Jump to present",
                 "Call the open direct message",
+                "Show or hide members",
+                "Show or hide threads, or a call’s chat",
                 "Jump to the first unread message",
             ]
         );
+    }
+
+    /// The row of a pane's shortcut says who has its keys, when it is one of the person's own.
+    #[test]
+    fn a_shortcut_that_stands_back_says_so() {
+        let taken = |anchor: &str, keys: &VoiceKeys| {
+            let rows = rows(false, keys);
+            let taken = rows.iter().filter(|r| r.taken.is_some()).count();
+            let row = rows.iter().find(|r| r.anchor == anchor);
+            (row.expect("the row").taken, taken)
+        };
+        let members = |keys: &VoiceKeys| taken("keyboard-members", keys);
+        let threads = |keys: &VoiceKeys| taken("keyboard-threads", keys);
+        let mine = |mute: &str, ptt: Option<&str>| VoiceKeys {
+            mute: mute.into(),
+            ptt: ptt.map(Into::into),
+            ..VoiceKeys::default()
+        };
+        assert_eq!(members(&VoiceKeys::default()), (None, 0));
+        assert_eq!(
+            members(&mine("cmd-shift-p", None)),
+            (Some(VoiceAction::Mute), 1)
+        );
+        let ptt = mine(VoiceKeys::DEFAULT_MUTE, Some("ctrl-shift-p"));
+        assert_eq!(members(&ptt), (Some(VoiceAction::PushToTalk), 1));
+        assert_eq!(threads(&ptt), (None, 1));
+        let ptt = mine(VoiceKeys::DEFAULT_MUTE, Some("cmd-shift-t"));
+        assert_eq!(threads(&ptt), (Some(VoiceAction::PushToTalk), 1));
     }
 
     /// A rebound key prints through `platform_keys`, as the fixed ones do, and shows Reset.

@@ -24,13 +24,14 @@ use dilla_client::features::attachments::{
     ATTACHMENT_CAP, AttachmentKind, NewFile, SendCancel, Tray, attachment_kind, safe_name,
 };
 use dilla_client::features::gifs::{GifItem, GifVariant};
-use dilla_client::state::{ChannelId, CommunityId};
+use dilla_client::state::{ChannelId, CommunityId, TimelineItem};
 use gpui::{
     App, AppContext as _, FocusHandle, Global, Image, ImageFormat, SharedString, Window, WindowId,
 };
 
 use super::media::{self, MediaDecoder, MediaError, Playback};
 use super::video::{self, VideoPlayback};
+use crate::screens::messages::anew::shown_message;
 use crate::strings::{t, tf};
 
 /// Which opened picture: a message's attachment, its thumbnail or the whole file, as one client opened it (review M2:
@@ -145,6 +146,12 @@ pub struct LightboxState {
     pub images: Vec<(u32, String, u64)>,
     pub at: usize,
     pub close_focus: FocusHandle,
+    /// The button of the picture's menu.
+    pub more_focus: FocusHandle,
+    /// What has the focus once it is closed: the picture in the conversation, or its message when the picture is gone.
+    pub back: Option<FocusHandle>,
+    /// The picture shown went while it was open.
+    pub gone: bool,
     /// The client whose message it shows (`None` in a drawn fixture, whose whole pictures are already in `images`), and
     /// the window it is drawn in (multi-instance: never another window's).
     pub client: Option<Rc<Client>>,
@@ -1770,7 +1777,7 @@ pub fn save_from(
     .detach();
 }
 
-fn dirs_home() -> PathBuf {
+pub(crate) fn dirs_home() -> PathBuf {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map_or_else(|| PathBuf::from("."), PathBuf::from)
@@ -2189,7 +2196,8 @@ pub fn open_lightbox(
         .map(|l| l.owner)
         .filter(|w| *w != owner);
     let at = images.iter().position(|(i, _, _)| *i == index).unwrap_or(0);
-    let close_focus = cx.focus_handle();
+    let (close_focus, more_focus) = (cx.focus_handle(), cx.focus_handle());
+    let back = window.focused(cx);
     window.focus(&close_focus, cx);
     ui(cx).lightbox = Some(LightboxState {
         channel,
@@ -2197,6 +2205,9 @@ pub fn open_lightbox(
         images,
         at,
         close_focus,
+        more_focus,
+        back,
+        gone: false,
         client,
         owner,
     });
@@ -2213,6 +2224,7 @@ pub fn step_lightbox(delta: isize, cx: &mut App) {
         let to = l.at as isize + delta;
         if to >= 0 && (to as usize) < l.images.len() {
             l.at = to as usize;
+            l.gone = false;
         }
     }
     cx.refresh_windows();
@@ -2303,6 +2315,148 @@ fn lightbox_showing_with(
         }
         hold_whole(key, Holder::Lightbox, cx);
         open(key, cx);
+    }
+}
+
+/// [`close_lightbox`], and the focus goes back to where the picture was opened.
+pub fn leave_lightbox(window: &mut Window, cx: &mut App) {
+    let here = window_id(window);
+    let shown = ui(cx).lightbox.as_ref().filter(|l| l.owner == here);
+    let back = shown.and_then(|l| l.back.clone());
+    close_lightbox(cx);
+    if let Some(back) = back {
+        window.focus(&back, cx);
+    }
+}
+
+/// Whether the menu of the picture in the large view is open.
+pub(super) fn lightbox_menu_open(window: &Window, cx: &App) -> bool {
+    let messages = crate::screens::messages::ui::handle(window, cx);
+    messages.is_some_and(|m| (m.read(cx).file_menu.as_ref()).is_some_and(|m| m.large))
+}
+
+/// That menu goes, when the picture has none any more or the view closes: the keys are the view's again.
+pub(super) fn end_lightbox_menu(window: &Window, cx: &mut App) {
+    if !lightbox_menu_open(window, cx) {
+        return;
+    }
+    if let Some(messages) = crate::screens::messages::ui::handle(window, cx) {
+        messages.update(cx, |u, _| u.file_menu = None);
+    }
+}
+
+/// The window `owner` turns to another page: a picture that is large there closes, whatever that page draws.
+pub fn page_left(owner: WindowId, cx: &mut App) {
+    if ui(cx).lightbox.as_ref().is_none_or(|l| l.owner != owner) {
+        return;
+    }
+    let of = |w: &gpui::AnyWindowHandle| w.window_id() == owner;
+    if let Some(window) = cx.windows().into_iter().find(of) {
+        // The page is turned while its window is being updated.
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, cx| lightbox_left_behind(window, cx));
+        });
+    }
+}
+
+/// Another conversation is open than that of the picture: the large view closes, and the log takes the focus it had.
+pub(super) fn lightbox_left_behind(window: &mut Window, cx: &mut App) {
+    let l = ui(cx).lightbox.as_ref();
+    let had = l.is_some_and(|l| {
+        [&l.close_focus, &l.more_focus]
+            .iter()
+            .any(|h| h.is_focused(window))
+    });
+    let in_menu = lightbox_menu_open(window, cx);
+    end_lightbox_menu(window, cx);
+    close_lightbox(cx);
+    if had || in_menu {
+        let messages = crate::screens::messages::ui::handle(window, cx);
+        window.defer(cx, move |window, cx| {
+            if let Some(log) = messages.and_then(|m| m.read(cx).log_focus.clone()) {
+                window.focus(&log, cx);
+            }
+        });
+    }
+}
+
+/// The focus of the large view's menu button.
+pub fn lightbox_more(cx: &mut App) -> Option<FocusHandle> {
+    ui(cx).lightbox.as_ref().map(|l| l.more_focus.clone())
+}
+
+/// The picture that the lightbox shows is gone from `item`: Close, the one thing left in it, takes the focus, and closing
+/// goes to the message's row.
+pub fn lightbox_gone(item: &TimelineItem, window: &mut Window, cx: &mut App) {
+    let messages = crate::screens::messages::ui::handle(window, cx);
+    let row = messages.and_then(|m| m.read(cx).row_focus.get(&item.key).cloned());
+    let Some(l) = ui(cx).lightbox.as_mut().filter(|l| !l.gone) else {
+        return;
+    };
+    l.gone = true;
+    l.back = row;
+    let close = l.close_focus.clone();
+    window.defer(cx, move |window, cx| window.focus(&close, cx));
+}
+
+/// The file of the card `key` was removed: what plays it stops, wherever it does, and its pictures go.
+pub fn forget_file(key: CardKey, cx: &mut App) {
+    if !cx.has_global::<AttachmentsUi>() {
+        return;
+    }
+    let whole = whole_of(key);
+    let thumb = ImageKey {
+        thumb: true,
+        ..whole
+    };
+    let u = ui(cx);
+    let known = u.players.contains_key(&key)
+        || u.cards.contains_key(&key)
+        || u.media_owners.contains_key(&MediaKey::Player(key))
+        || [whole, thumb]
+            .iter()
+            .any(|k| u.images.contains_key(k) || u.media_owners.contains_key(&MediaKey::Image(*k)));
+    if !known {
+        return;
+    }
+    if u.pip.as_ref().is_some_and(|p| p.key == key) {
+        close_pip(cx);
+    }
+    if ui(cx).fullscreen.as_ref().is_some_and(|f| f.key == key) {
+        end_video_fullscreen(cx);
+    }
+    let u = ui(cx);
+    u.players.remove(&key);
+    u.media_owners.remove(&MediaKey::Player(key));
+    u.cards.remove(&key);
+    u.gif_plays.remove(&key);
+    u.gif_visible_in.remove(&key);
+    u.gif_cards.remove(&whole);
+    u.holders.remove(&whole);
+    u.lightbox_current = u.lightbox_current.filter(|k| *k != whole);
+    u.lightbox_unfit.remove(&whole);
+    u.sharp_queue.retain(|o| o.thumb != thumb);
+    u.thumb_lru.retain(|k| *k != thumb);
+    let mut pictures = u.drop_slot(whole);
+    pictures.extend(u.drop_slot(thumb));
+    release_unshared(pictures, cx);
+    cx.refresh_windows();
+}
+
+/// Stops what plays a file that is gone from its message, as far as the app's conversations say.
+pub(super) fn stop_removed(ctx: &crate::slots::SlotCx, cx: &mut App) {
+    if !cx.has_global::<AttachmentsUi>() {
+        return;
+    }
+    let owner = ctx.client.as_deref().map_or(0, owner_of);
+    let gone = |k: &CardKey| {
+        let item = shown_message(&ctx.state, k.channel, |i| i.seq == Some(k.seq));
+        super::file_menu::picture_now(item, k.index) != super::Picture::Here
+    };
+    let playing = ui(cx).players.keys().filter(|k| k.client == owner);
+    let gone: Vec<CardKey> = playing.filter(|k| gone(k)).copied().collect();
+    for key in gone {
+        forget_file(key, cx);
     }
 }
 

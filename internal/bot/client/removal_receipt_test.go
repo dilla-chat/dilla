@@ -10,8 +10,17 @@ import (
 )
 
 func TestAcceptedModerationRemovalUsesBoundReadAndRejectsMalformedReceipt(t *testing.T) {
+	for kind, lookUp := range map[string]func(*Session, context.Context, id.ID, id.ID) (AcceptedModerationRemovalReceipt, error){
+		"removals":      (*Session).AcceptedModerationRemoval,
+		"file-removals": (*Session).AcceptedModerationFileRemoval,
+	} {
+		t.Run(kind, func(t *testing.T) { receiptIsReadStrictly(t, kind, lookUp) })
+	}
+}
+
+func receiptIsReadStrictly(t *testing.T, kind string, lookUp func(*Session, context.Context, id.ID, id.ID) (AcceptedModerationRemovalReceipt, error)) {
 	installation, request := testID(1), testID(2)
-	path := "/v1/bot-runtime/installations/" + installation.String() + "/moderation/removals/" + request.String()
+	path := "/v1/bot-runtime/installations/" + installation.String() + "/moderation/" + kind + "/" + request.String()
 	for _, tc := range []struct {
 		name  string
 		wire  []any
@@ -33,7 +42,7 @@ func TestAcceptedModerationRemovalUsesBoundReadAndRejectsMalformedReceipt(t *tes
 				reply(w, http.StatusOK, tc.wire)
 			}, 0)
 			s, _ := c.Session("bot-session")
-			got, err := s.AcceptedModerationRemoval(context.Background(), installation, request)
+			got, err := lookUp(s, context.Background(), installation, request)
 			if tc.valid && (err != nil || got.ActorUserID != testID(6) || got.Revision != 9) {
 				t.Fatalf("receipt=%+v err=%v", got, err)
 			}

@@ -49,7 +49,8 @@ text channel `general` and a voice channel `lounge`.
 
 ## 3. Join a call
 
-1. Select `lounge`: the channel row says "lounge, connected" once joined.
+1. Select `lounge`: the channel row says "lounge, 1 in voice, connected" once joined. Somebody else joins or leaves while the
+   reader is on the row: read again, the row says the new number; with the reader elsewhere nothing is spoken.
 2. On joining the reader announces "You joined lounge." Leaving: "You left lounge."
 3. Toggle mute in the panel (or its key): "Microphone muted." / "Microphone on."; deafen: "Sound off." / "Sound on."
 4. The call bar is a region "call controls"; each control is a button named by its word ("mute", "camera", "share

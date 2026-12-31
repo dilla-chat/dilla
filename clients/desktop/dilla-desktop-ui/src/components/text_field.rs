@@ -44,6 +44,7 @@ pub fn edge(error: bool, focused: bool, hovered: bool) -> gpui::Hsla {
 pub struct TextField {
     id: ElementId,
     label: SharedString,
+    name: Option<SharedString>,
     control: Control,
     hint: Option<SharedString>,
     hint_width: Option<f32>,
@@ -188,6 +189,7 @@ impl TextField {
         Self {
             id: id.into(),
             label: label.into(),
+            name: None,
             control,
             hint: None,
             hint_width: None,
@@ -199,6 +201,12 @@ impl TextField {
             overlay: None,
             resizable: false,
         }
+    }
+
+    /// What a screen reader calls the field instead of its label.
+    pub fn named(mut self, name: impl Into<SharedString>) -> Self {
+        self.name = Some(name.into());
+        self
     }
 
     /// The host's own frame size (see [`Frame`]).
@@ -258,6 +266,7 @@ impl TextField {
 impl RenderOnce for TextField {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let invalid = self.error.is_some();
+        let name = self.name.unwrap_or_else(|| self.label.clone());
         let focused = match &self.control {
             Control::Single(input) => input.focus_handle(cx).contains_focused(window, cx),
             Control::Multi(input) => input.focus_handle(cx).contains_focused(window, cx),
@@ -307,7 +316,7 @@ impl RenderOnce for TextField {
             // (gpui-component's 14px `text_sm`) and its inner padding would set the text larger and further in.
             Control::Single(input) => {
                 let field = Input::new(input)
-                    .aria_label(self.label.clone())
+                    .aria_label(name.clone())
                     .appearance(false)
                     .text_size(text::INPUT)
                     .px_0()
@@ -330,7 +339,7 @@ impl RenderOnce for TextField {
                     .min_h(px(34.0 + 20.0 * (self.rows.saturating_sub(1)) as f32))
                     .child(
                         Textarea::new(input)
-                            .aria_label(self.label.clone())
+                            .aria_label(name.clone())
                             .appearance(false),
                     ),
                 // A fixed frame holds its text from the top, as a `<textarea>` does: the text box is the frame's content
@@ -362,7 +371,7 @@ impl RenderOnce for TextField {
                                         .bottom(px(-f.line))
                                         .child(
                                             Textarea::new(input)
-                                                .aria_label(self.label.clone())
+                                                .aria_label(name.clone())
                                                 .appearance(false)
                                                 .text_size(text::INPUT)
                                                 .line_height(px(f.line))

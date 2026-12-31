@@ -1548,11 +1548,16 @@ async fn told_to_a_newcomer(tag: &str, deleted: bool) -> Vec<String> {
     } else {
         ("POST", format!("/v1/communities/{}/leave", hex(&c.0)))
     };
-    let gone = d.history().socket_request(method, path, None).await;
+    let body = if deleted {
+        Some(deletion_proofs(&d, &pd).await)
+    } else {
+        None
+    };
+    let gone = d.history().socket_request(method, path, body).await;
     assert_eq!(gone.unwrap().expect("an answer").0, 204, "Dag goes");
-    if !deleted {
-        epoch_past(&a, general, epoch).await;
-    }
+    // A leave and, from server 0.7.0, a deletion both have the instance propose the Remove of Dag's device: Bea comes after
+    // it is committed.
+    epoch_past(&a, general, epoch).await;
 
     join_later(&host, &pa, &pb, c).await;
     let b = start(&pb).await;
@@ -1588,13 +1593,14 @@ async fn a_newcomer_is_told_of_what_somebody_who_left_the_server_wrote() {
     assert_eq!(told, ["said by ada", "E_HISTORY_GAP", "said after"]);
 }
 
-/// The same with an account that was deleted. The instance goes on serving its signed list, and its device stays in the
-/// group until a member removes it, so what Dag wrote can be checked, and shows.
+/// The same with an account that was deleted. From server 0.7.0 a deletion proposes the Remove of each of its devices, as a
+/// leave does (protocol/09 § Accounts and devices): Bea meets Dag nowhere either, and is told of what was not shared. Before,
+/// Dag's device stayed in the group until a member removed it, and Bea read its list there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
-async fn a_newcomer_sees_what_a_deleted_account_wrote() {
+async fn a_newcomer_is_told_of_what_a_deleted_account_wrote() {
     let told = told_to_a_newcomer("n3-deleted", true).await;
-    assert_eq!(told, ["said by ada", "said by dag", "said after"]);
+    assert_eq!(told, ["said by ada", "E_HISTORY_GAP", "said after"]);
 }
 
 /// Where `channel` tells of messages that were not shared.
@@ -1784,4 +1790,33 @@ async fn a_restart_after_a_superseded_import_reads_nothing_again() {
         ),
         "no failure over the completed import"
     );
+}
+
+/// What a deletion of `who`'s account sends (protocol/09 § Accounts, from server 0.7.0): the password and a backup code,
+/// each proved for this one act (`act` 1) on the session `client` holds, the one the deletion goes on.
+async fn deletion_proofs(client: &Client, who: &Person) -> Vec<u8> {
+    use dilla_client::testing::host::PASSWORD;
+    use dilla_core::cbor::{Encoder, decode_strict};
+    let mut proofs = Vec::new();
+    for (method, secret) in [(0, PASSWORD), (2, who.backup_codes[0].as_str())] {
+        let mut e = Encoder::new();
+        e.array(3).uint(method).text(secret).uint(1);
+        let path = "/v1/auth/stepup".to_owned();
+        let answer = client
+            .history()
+            .socket_request("POST", path, Some(e.into_vec()))
+            .await;
+        let (status, answer) = answer.unwrap().expect("an answer");
+        assert_eq!(status, 201, "the step-up by method {method}");
+        let proof = decode_strict(&answer, |d| {
+            d.array(2)?;
+            let proof = d.text()?.to_owned();
+            d.uint()?;
+            Ok(proof)
+        });
+        proofs.push(proof.expect("a step-up"));
+    }
+    let mut e = Encoder::new();
+    e.array(1).array(2).text(&proofs[0]).text(&proofs[1]);
+    e.into_vec()
 }

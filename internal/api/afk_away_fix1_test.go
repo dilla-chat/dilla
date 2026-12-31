@@ -14,6 +14,7 @@ import (
 	"github.com/dilla-chat/dilla/internal/api"
 	"github.com/dilla-chat/dilla/internal/clock"
 	"github.com/dilla-chat/dilla/internal/id"
+	"github.com/dilla-chat/dilla/internal/ops"
 	"github.com/dilla-chat/dilla/internal/store"
 )
 
@@ -332,7 +333,7 @@ func TestAFKBootClearDoesNotHoldTheLockAcrossTheWalk(t *testing.T) {
 	}
 }
 
-// M6: a kick, a leave or a ban drops the away row by cascade and tells the remaining audience with
+// M6: a kick, a leave, a ban or a deleted account drops the away row by cascade and tells the remaining audience with
 // op 55 since 0.
 func TestAFKRemovalOfAnAwayMemberIsAnnounced(t *testing.T) {
 	for _, tc := range []struct {
@@ -347,6 +348,13 @@ func TestAFKRemovalOfAnAwayMemberIsAnnounced(t *testing.T) {
 		}},
 		{"ban", func(a *awayEnv) (int, []byte) {
 			return a.e.Do(http.MethodPut, "/v1/communities/"+a.cid.String()+"/bans/"+a.member.String(), a.ownerTok, []any{"spam", nil})
+		}},
+		{"the member's account is deleted", func(a *awayEnv) (int, []byte) {
+			if _, err := ops.DeleteAccount(context.Background(), a.e.Repo, a.member, a.e.Clk.Now().Unix(), ops.DeleteAccountOptions{}); err != nil {
+				return http.StatusInternalServerError, []byte(err.Error())
+			}
+			api.AfterMembershipEnded(context.Background(), a.calls, nil, a.cid, a.member)
+			return http.StatusNoContent, nil
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

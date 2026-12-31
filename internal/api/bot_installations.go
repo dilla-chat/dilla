@@ -16,6 +16,7 @@ import (
 	botprotocol "github.com/dilla-chat/dilla/internal/bot/protocol"
 	"github.com/dilla-chat/dilla/internal/cborx"
 	"github.com/dilla-chat/dilla/internal/id"
+	"github.com/dilla-chat/dilla/internal/ops"
 	"github.com/dilla-chat/dilla/internal/server"
 	"github.com/dilla-chat/dilla/internal/store"
 )
@@ -304,6 +305,11 @@ func (d Deps) ConfigureBotInstallation(w http.ResponseWriter, r *http.Request) {
 	var result store.BotInstallationRow
 	created := false
 	err = d.Repo.Tx(r.Context(), func(tx store.Repository) error {
+		// Before the community, as a deletion does (ops.DeleteAccount). The step-up below is measured against how the person
+		// signs in, which must not change until this commits.
+		if err := auth.HoldCaller(r.Context(), tx, s, now); err != nil {
+			return err
+		}
 		if err := tx.LockBotCommunity(r.Context(), cid); err != nil {
 			return notFound(err)
 		}
@@ -342,7 +348,7 @@ func (d Deps) ConfigureBotInstallation(w http.ResponseWriter, r *http.Request) {
 			current = store.BotInstallationRow{ID: id.New(), CommunityID: cid, State: store.BotInstallationPending, Revision: 1,
 				Capabilities: capabilities, ApprovedBy: s.UserID, ApprovedAt: now, Created: now, Updated: now}
 			created = true
-			if err := d.spendBotStepUp(req.StepUp, s); err != nil {
+			if err := d.spendBotStepUp(r.Context(), tx, req.StepUp, s); err != nil {
 				return err
 			}
 			if err := tx.CreateBotInstallation(r.Context(), current); err != nil {
@@ -402,7 +408,7 @@ func (d Deps) ConfigureBotInstallation(w http.ResponseWriter, r *http.Request) {
 			if err := requireBotWire(s.WireVersion); err != nil {
 				return err
 			}
-			if err := d.spendBotStepUp(req.StepUp, s); err != nil {
+			if err := d.spendBotStepUp(r.Context(), tx, req.StepUp, s); err != nil {
 				return err
 			}
 			if managedRole != nil {
@@ -472,11 +478,15 @@ func checkBotCapabilityAuthority(have Bits, caps uint64) error {
 	return nil
 }
 
-func (d Deps) spendBotStepUp(token string, s auth.Session) error {
+func (d Deps) spendBotStepUp(ctx context.Context, tx store.Repository, token string, s auth.Session) error {
 	if token == "" || d.StepUps == nil {
 		return server.Errorf(server.CodeStepUp, "a fresh step-up is required")
 	}
-	user, ok := d.StepUps.Spend(token, s.TokenHash)
+	now, err := d.signIn(ctx, tx, s.UserID)
+	if err != nil {
+		return err
+	}
+	user, ok := d.StepUps.Spend(token, s.TokenHash, now.account.SignIn)
 	if !ok || user != s.UserID {
 		return server.Errorf(server.CodeStepUp, "a fresh step-up is required")
 	}
@@ -738,7 +748,7 @@ func (d Deps) setBotDisabled(w http.ResponseWriter, r *http.Request, remove bool
 					}
 					member, err := tx.GetMember(r.Context(), cid, *row.UserID)
 					if err == nil {
-						if err := appendMemberEpisodeEvent(r.Context(), tx, botprotocol.EventMemberLeave, cid, *row.UserID, member.EpisodeID, now); err != nil {
+						if err := ops.AppendMemberEvent(r.Context(), tx, botprotocol.EventMemberLeave, cid, *row.UserID, member.EpisodeID, now); err != nil {
 							return err
 						}
 						if err := tx.DeleteMember(r.Context(), cid, *row.UserID); err != nil {
@@ -855,6 +865,26 @@ func (d Deps) ListRuntimeInstallations(w http.ResponseWriter, r *http.Request) {
 			server.WriteError(w, server.Errorf(server.CodeInvalidRequest, "after must be a lowercase id"))
 			return
 		}
+	}
+	// removed=1 asks instead for the runtime's installations that cannot come back, so that the Bot can delete what it
+	// keeps of them: the id and the time, and nothing about the community or who removed it.
+	if r.URL.Query().Get("removed") == "1" {
+		rows, err := d.Repo.ListRemovedBotInstallationsForRuntime(r.Context(), runtimeID, after, 100)
+		if err != nil {
+			server.WriteError(w, d.storeError(r, err))
+			return
+		}
+		items := make([]any, len(rows))
+		for i, row := range rows {
+			at, ok := checkedUint64(row.RemovedAt)
+			if !ok {
+				server.WriteError(w, d.storeError(r, store.ErrConflict))
+				return
+			}
+			items[i] = []any{row.ID, at}
+		}
+		d.write(w, r, http.StatusOK, items)
+		return
 	}
 	// v=2 (Task 10c) asks for the widened installation: the full capability mask plus the restart
 	// counters, the reported version and the music defaults. Without it a runtime gets the eight

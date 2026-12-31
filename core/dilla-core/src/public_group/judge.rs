@@ -25,6 +25,8 @@ pub enum QueueVerdict {
     Fits,
     /// No member can. The text names the rule, never a person or a key.
     Refused(&'static str),
+    /// None can now, as its KeyPackage's lifetime has ended or not begun by the core's clock.
+    OutOfLife,
     /// The queue holds no proposal with that reference, so there is nothing to judge.
     Missing,
 }
@@ -50,6 +52,21 @@ impl Keys {
             keys.signature.clone(),
             [keys.encryption.clone(), keys.init.clone()],
         );
+    }
+
+    /// Takes back one `add_package` of the same keys.
+    fn remove_package(&mut self, keys: &PackageKeys) {
+        fn one_less(counts: &mut BTreeMap<Vec<u8>, usize>, key: &[u8]) {
+            if let Some(count) = counts.get_mut(key) {
+                *count -= 1;
+                if *count == 0 {
+                    counts.remove(key);
+                }
+            }
+        }
+        one_less(&mut self.signature, &keys.signature);
+        one_less(&mut self.hpke, &keys.encryption);
+        one_less(&mut self.hpke, &keys.init);
     }
 
     fn signatures(&self, key: &[u8]) -> usize {
@@ -104,8 +121,12 @@ pub(super) struct KnownKeys {
     tree: Option<(u64, Vec<u8>, Keys)>,
     /// By reference, which is a hash of the proposal; `None` for one that is not an Add.
     queued: BTreeMap<Vec<u8>, Option<PackageKeys>>,
+    /// The count of all keys in `queued`.
+    queue: Keys,
     #[cfg(feature = "test-hooks")]
     decoded: usize,
+    #[cfg(feature = "test-hooks")]
+    trees_read: usize,
 }
 
 /// The KeyPackage rules that need no group: suite, version and a leaf that supports what every dilla
@@ -206,7 +227,13 @@ impl DillaPublicGroup {
         let (epoch, tree_hash) = (self.epoch(), self.tree_hash());
         let tree = match known.tree.take() {
             Some((e, hash, keys)) if e == epoch && hash == tree_hash => keys,
-            _ => self.tree_keys(),
+            _ => {
+                #[cfg(feature = "test-hooks")]
+                {
+                    known.trees_read += 1;
+                }
+                self.tree_keys()
+            }
         };
         let (_, _, tree) = known.tree.insert((epoch, tree_hash, tree));
 
@@ -216,7 +243,14 @@ impl DillaPublicGroup {
             .into_iter()
             .map(|reference| (reference.as_slice().to_vec(), reference))
             .collect();
-        known.queued.retain(|held, _| references.contains_key(held));
+        let queue = &mut known.queue;
+        known.queued.retain(|held, keys| {
+            let stays = references.contains_key(held);
+            if let (false, Some(keys)) = (stays, keys) {
+                queue.remove_package(keys);
+            }
+            stays
+        });
         let mut decoded: BTreeMap<&[u8], QueuedProposal> = BTreeMap::new();
         let asked: BTreeSet<&[u8]> = judged.iter().map(|item| item.reference).collect();
         for (held, reference) in &references {
@@ -231,40 +265,44 @@ impl DillaPublicGroup {
             {
                 known.decoded += 1;
             }
-            let keys = match queued.proposal() {
-                Proposal::Add(add) => Some(PackageKeys::of(add.key_package())),
-                _ => None,
-            };
-            known.queued.insert(held.clone(), keys);
+            if !known.queued.contains_key(held) {
+                let keys = match queued.proposal() {
+                    Proposal::Add(add) => Some(PackageKeys::of(add.key_package())),
+                    _ => None,
+                };
+                if let Some(keys) = &keys {
+                    known.queue.add_package(keys);
+                }
+                known.queued.insert(held.clone(), keys);
+            }
             decoded.insert(held, queued);
         }
 
-        let mut queue = Keys::default();
-        if against_queue {
-            for keys in known.queued.values().flatten() {
-                queue.add_package(keys);
-            }
-        }
+        let nothing = Keys::default();
+        let queue = if against_queue {
+            &known.queue
+        } else {
+            &nothing
+        };
         judged
             .iter()
             .map(|item| {
                 let Some(queued) = decoded.get(item.reference) else {
                     return Ok(QueueVerdict::Missing);
                 };
-                let verdict = match queued.proposal() {
+                Ok(match queued.proposal() {
                     Proposal::Add(add) => {
                         let kp = add.key_package();
-                        match PackageKeys::of(kp).fit(tree, &queue, against_queue) {
+                        match PackageKeys::of(kp).fit(tree, queue, against_queue) {
                             Ok(()) => self.judge_package(kp, item.rehearsed)?,
-                            refused => refused,
+                            Err(rule) => QueueVerdict::Refused(rule),
                         }
                     }
                     // A member rotates its leaf by a commit. An Update is optional to a commit, so it
                     // never stands in the way of an Add.
-                    Proposal::Update(_) => Err("a member's Update is not taken"),
-                    _ => Ok(()),
-                };
-                Ok(verdict.map_or_else(QueueVerdict::Refused, |()| QueueVerdict::Fits))
+                    Proposal::Update(_) => QueueVerdict::Refused("a member's Update is not taken"),
+                    _ => QueueVerdict::Fits,
+                })
             })
             .collect()
     }
@@ -273,6 +311,15 @@ impl DillaPublicGroup {
     #[cfg(feature = "test-hooks")]
     pub fn judge_decodes(&self) -> usize {
         self.known.lock().unwrap_or_else(|e| e.into_inner()).decoded
+    }
+
+    /// How often `judge_queue` has read the keys of the whole tree since the group was loaded.
+    #[cfg(feature = "test-hooks")]
+    pub fn judge_trees_read(&self) -> usize {
+        self.known
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .trees_read
     }
 
     fn tree_keys(&self) -> Keys {
@@ -297,14 +344,21 @@ impl DillaPublicGroup {
         &self,
         kp: &KeyPackage,
         rehearsed: bool,
-    ) -> Result<Result<(), &'static str>, PublicGroupError> {
+    ) -> Result<QueueVerdict, PublicGroupError> {
+        if kp.life_time().validate().is_err() {
+            return Ok(QueueVerdict::OutOfLife);
+        }
         if self.group.validate_key_package_for_add(kp).is_err() {
-            return Ok(Err("the KeyPackage does not suit the group"));
+            return Ok(QueueVerdict::Refused(
+                "the KeyPackage does not suit the group",
+            ));
         }
         if !rehearsed && !self.rehearse_add(kp)? {
-            return Ok(Err("a commit cannot be built with the KeyPackage"));
+            return Ok(QueueVerdict::Refused(
+                "a commit cannot be built with the KeyPackage",
+            ));
         }
-        Ok(Ok(()))
+        Ok(QueueVerdict::Fits)
     }
 
     /// Builds, in a throwaway group of the same context, the commit that adds `kp` and the next one,

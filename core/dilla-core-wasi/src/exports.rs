@@ -639,7 +639,7 @@ fn public_group_proposal_list(req: &[u8], t: &mut Table) -> Result<Vec<u8>, AbiE
 
 /// ABI v12: `[abi, handle, against_queue, judged]` -> `[0, [[verdict, rule], ..]]`, one verdict for each of
 /// `judged` in its order: 0 a member can commit it, 1 none can (`rule` says why), 2 the queue does not
-/// hold it. `against_queue` is 0 or 1 and `judged` an array of `[reference, rehearsed]`;
+/// hold it, and since ABI v13 3 none can now, for its KeyPackage's lifetime. `against_queue` is 0 or 1 and `judged` an array of `[reference, rehearsed]`;
 /// `DillaPublicGroup::judge_queue` defines both.
 fn public_group_queue_judge(req: &[u8], t: &mut Table) -> Result<Vec<u8>, AbiError> {
     let mut d = abi::open(req, 4)?;
@@ -663,6 +663,7 @@ fn public_group_queue_judge(req: &[u8], t: &mut Table) -> Result<Vec<u8>, AbiErr
             QueueVerdict::Fits => (0, ""),
             QueueVerdict::Refused(rule) => (1, *rule),
             QueueVerdict::Missing => (2, ""),
+            QueueVerdict::OutOfLife => (3, "the KeyPackage is not valid at this time"),
         };
         e.array(2).uint(code).text(rule);
     }
@@ -1705,9 +1706,10 @@ mod tests {
     /// `public_group_roster_extract` was exported; 10 adds strict Welcome recipient-ref inspection; 11
     /// since `public_group_state` reports each leaf's `not_after`; 12 since
     /// `public_group_queue_judge`, `public_group_broken_nodes` and `public_group_group_info_serves`
-    /// were exported and the state grew the context's verdict.
+    /// were exported and the state grew the context's verdict; 13 since the queue judge tells a
+    /// KeyPackage out of its life from one that never fits.
     #[test]
-    fn dilla_abi_reports_version_twelve() {
+    fn dilla_abi_reports_version_thirteen() {
         let out = dispatch("dilla_abi", &version_only());
         let abi = decode_strict(&out, |d: &mut Decoder<'_>| {
             d.array(6)?;
@@ -1724,10 +1726,10 @@ mod tests {
         })
         .unwrap();
         assert_eq!(
-            abi, 12,
-            "ABI v12: the queue judge, broken_nodes, group_info_serves, and the context's verdict in the state"
+            abi, 13,
+            "ABI v13: the queue judge's verdict for a KeyPackage out of its life"
         );
-        assert_eq!(dilla_core::ABI_VERSION, 12);
+        assert_eq!(dilla_core::ABI_VERSION, 13);
     }
 
     /// An older ABI request must now be refused outright — there is no compatibility

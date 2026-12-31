@@ -31,6 +31,15 @@ UPDATE users SET deleted_at = $1, display = '', status_msg = '', bio = '', umk_p
                  sig_umk_ssk = '\x00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000'::bytea, flags = 0
 WHERE id = $2;
 
+-- name: ListUnfinishedDeletions :many
+SELECT id FROM users
+WHERE kind = 0 AND deleted_at IS NOT NULL AND deletion_finished_at IS NULL
+  AND id > sqlc.arg(after_id) AND deleted_at <= sqlc.arg(until)
+ORDER BY id LIMIT sqlc.arg(max_rows)::bigint;
+
+-- name: SetDeletionFinished :execrows
+UPDATE users SET deletion_finished_at = sqlc.arg(finished) WHERE id = sqlc.arg(id) AND deleted_at IS NOT NULL;
+
 -- name: SetFactorOwed :execrows
 UPDATE users SET factor_owed = $1 WHERE id = $2;
 
@@ -60,3 +69,11 @@ UPDATE users SET factor_owed = 0
 -- one started after it waits. Without it a reset could commit between the UPDATE's snapshot and
 -- its row lock, and the UPDATE would clear the mark from factors the reset had just deleted.
 SELECT id FROM users WHERE kind = 0 AND deleted_at IS NULL AND factor_owed = 1 FOR UPDATE;
+
+-- name: LockUser :one
+-- FOR NO KEY UPDATE, as LockCommunity: it waits for LockUserForDeviceRegistration and the reverse, but a
+-- transaction that only writes a row naming the user (a foreign-key check, FOR KEY SHARE) passes it.
+SELECT id FROM users WHERE id = $1 FOR NO KEY UPDATE;
+
+-- name: DeleteUserPresence :execrows
+DELETE FROM user_presence WHERE user_id = $1;

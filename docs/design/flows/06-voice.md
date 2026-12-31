@@ -399,3 +399,28 @@ Amended 2026-10-14 (controller ruling on WB a11y I4): mute, deafen, camera and s
 *Keyboard:*
 - `keyboard.mute='Control/⌘+Shift+M'`, `keyboard.deafen='Control/⌘+Shift+D'` (aligned 2026-10-13 to `keyboard.searchAll='Control/⌘+K'`, task-7 review M4)
 - `keyboard.muteAction='Mute or unmute'`, `keyboard.deafenAction='Deafen or undeafen'`
+
+*The call's chat* (the pane beside a voice channel's stage, and its Chat button; `clients/desktop/strings/callChat.ts`):
+- `callChat.title='Chat'`
+- `callChat.titleNew='Chat, {n} new'`
+- `callChat.titleUnsent='{title}, one of your lines may not have been sent'`
+- `callChat.region='call chat'`
+- `callChat.close='close chat'`
+- `callChat.closed='Chat closed'`
+- `callChat.note='Only people in this call, and the Bot, see this. It is gone when the call ends.'`
+- `callChat.late='Messages sent before you joined are not shown.'`
+- `callChat.empty='No messages in this call yet.'`
+- `callChat.composer='Message the call'`
+- `callChat.join='Join the call to use its chat.'`
+- `callChat.joinWho='Only people in the call see it.'`
+- `callChat.paused='Paused. Nothing is sent.'`
+- `callChat.notSent='Not sent.'`
+- `callChat.unsure='This may not have been sent.'`
+- `callChat.again='Send again'`
+- `callChat.tooLong='That is too long for the call’s chat.'`
+- `callChat.busy='Earlier messages are still being sent. Try again in a moment.'`
+- `callChat.more='Show more'`
+- `callChat.less='Show less'`
+- `callChat.spoken='{name}: {text}'`
+- `callChat.arrived='{n} new in chat'`
+- The Chat button carries a round dot for unread lines and a small triangle beside it for a line of one's own that may not have been sent. Both go when the pane is opened.

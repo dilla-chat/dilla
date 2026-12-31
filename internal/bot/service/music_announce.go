@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/dilla-chat/dilla/internal/bot/music"
@@ -31,21 +30,50 @@ const (
 // MusicAnnounceLimiter remembers each requester's last announced track, so a retry of that track resumes its send while
 // another track within a minute is refused. One per installation; the zero value is ready.
 type MusicAnnounceLimiter struct {
-	mu      sync.Mutex
-	last    map[id.ID]musicAnnounceRecord
-	waiting atomic.Bool
+	mu   sync.Mutex
+	last map[id.ID]musicAnnounceRecord
+	// waiting is true while a card waits for the Bot; waited is when each requester's card last began to.
+	waiting bool
+	waited  map[id.ID]time.Time
 }
 
-// mayWait reports whether a card may wait for the Bot to be in its group, and holds that place until done. There is one,
-// so that commands are answered meanwhile.
-func (l *MusicAnnounceLimiter) mayWait() (done func(), ok bool) {
+// wait takes the one place to wait for the Bot to be in a card's group, and holds it until done. There is one, so that
+// commands are answered meanwhile, and a requester gets it once a minute, so that it is there for others too. A retry of
+// the requester's last card gets it again: it goes through the attempts that were made.
+func (l *MusicAnnounceLimiter) wait(user id.ID, retry bool, now time.Time) (done func(), ok bool) {
 	if l == nil {
 		return func() {}, true
 	}
-	if !l.waiting.CompareAndSwap(false, true) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for key, at := range l.waited {
+		if now.Sub(at) >= musicAnnounceRequesterGap {
+			delete(l.waited, key)
+		}
+	}
+	if _, had := l.waited[user]; had && !retry || l.waiting {
 		return func() {}, false
 	}
-	return func() { l.waiting.Store(false) }, true
+	if l.waited == nil {
+		l.waited = map[id.ID]time.Time{}
+	}
+	l.waiting, l.waited[user] = true, now
+	return func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		l.waiting = false
+	}, true
+}
+
+// announced reports whether item is the requester's last announced track.
+func (l *MusicAnnounceLimiter) announced(user id.ID, item string) bool {
+	if l == nil {
+		return false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	record, had := l.last[user]
+	return had && record.item == item
 }
 
 type musicAnnounceRecord struct {
@@ -222,13 +250,16 @@ func (h MusicAnnouncements) announce(ctx context.Context, actor InteractionActor
 	// The existing request also registers the command's text destination before playback.
 	// Resolve the channel's MLS binding now, before remembering it or acknowledging registration.
 	wait, poll := joinTiming(h.JoinWait, h.JoinPoll)
-	done, waits := h.Limiter.mayWait()
-	defer done()
-	if !waits {
-		wait = 0
-	}
-	deadline := time.Now().Add(wait)
-	group, err := resolveJoinedGroup(ctx, h.Destination, "music", h.CommunityID, text, deadline, poll)
+	inTime := waitUntil(time.Now().Add(wait), poll)
+	// The place to wait is taken at the first need of it, and only once.
+	release, retry := func() {}, false
+	defer func() { release() }()
+	hasPlace := sync.OnceValue(func() (ok bool) {
+		release, ok = h.Limiter.wait(actor.User, retry, clock())
+		return ok
+	})
+	mayWait := func() bool { return hasPlace() && inTime() }
+	group, err := resolveJoinedGroup(ctx, h.Destination, "music", h.CommunityID, text, mayWait, poll)
 	if err != nil || group.IsZero() {
 		return InteractionResult{Status: interactionStatusUnavailable}, nil
 	}
@@ -266,6 +297,7 @@ func (h MusicAnnouncements) announce(ctx context.Context, actor InteractionActor
 	if state.PositionAtMS == 0 || music.PlayheadMS(state, asked.UnixMilli()) > musicAnnounceWindowMS {
 		return InteractionResult{Status: interactionStatusUnavailable}, nil
 	}
+	retry = h.Limiter.announced(actor.User, state.Current.ID)
 	settle, allowed := h.Limiter.reserve(actor.User, state.Current.ID, clock())
 	if !allowed {
 		return InteractionResult{Status: interactionStatusUnavailable}, nil
@@ -291,7 +323,7 @@ func (h MusicAnnouncements) announce(ctx context.Context, actor InteractionActor
 	operation, attempt := musicAnnounceIDs(h.CommunityID, voice, state.Current.ID)
 	receipt, err := sendUntilAccepted(ctx, h.Sender, h.Session, SendInput{OperationID: operation, AttemptID: attempt, GroupID: group,
 		RequestBody: body, OriginalNow: uint64(created), ExpectedGeneration: discovery.Generation}, h.CommunityID,
-		func(n uint64) id.ID { return sendSuccessorID("dilla music announce successor v1\x00", operation, n) }, deadline, poll)
+		func(n uint64) id.ID { return sendSuccessorID("dilla music announce successor v1\x00", operation, n) }, mayWait, poll)
 	if err != nil {
 		return InteractionResult{}, err
 	}

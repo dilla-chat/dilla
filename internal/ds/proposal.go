@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 
 	"github.com/dilla-chat/dilla/internal/auth"
 	"github.com/dilla-chat/dilla/internal/gateway"
@@ -38,12 +39,12 @@ func (d *DS) proposeOrQueueAdd(ctx context.Context, groupID, deviceID, actionID 
 	return err
 }
 
-// errWaitsForEpoch says that a device cannot be proposed before the group's epoch ends: members hold an
-// Add of it that the instance withdrew and cannot issue again.
+// errWaitsForEpoch says that a device cannot be proposed as the group is now: members hold an Add of it that the
+// instance withdrew and cannot issue again, or the group cannot add any of its KeyPackages that were looked at.
 var errWaitsForEpoch = errors.New("ds: the device waits for the group's next epoch")
 
 func (d *DS) proposeAddLocked(ctx context.Context, groupID, deviceID, actionID id.ID) error {
-	row, err := d.opts.Store.GetGroup(ctx, groupID)
+	row, err := d.opts.Store.GetGroupHead(ctx, groupID)
 	if errors.Is(err, store.ErrNotFound) {
 		return errNotFound("group")
 	}
@@ -57,24 +58,20 @@ func (d *DS) proposeAddLocked(ctx context.Context, groupID, deviceID, actionID i
 	// would spend a second KeyPackage. The check runs under the group lock, so two proposers
 	// racing for one device (a channel-membership sync and an admit, say) cannot both pass it;
 	// the second is a no-op, because the action it asks for is already in flight.
-	members, err := d.opts.Store.ListMembers(ctx, groupID)
-	if err != nil {
+	if _, err := d.opts.Store.GetLiveLeaf(ctx, groupID, deviceID); err == nil {
+		refusal := errInvalid("the device is already a member of the group")
+		refusal.cause = ErrAlreadyMember
+		return refusal
+	} else if !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
-	for _, m := range members {
-		if m.RemovedEpoch == nil && m.DeviceID == deviceID {
-			refusal := errInvalid("the device is already a member of the group")
-			refusal.cause = ErrAlreadyMember
-			return refusal
-		}
-	}
-	issued, err := d.opts.Store.ListProposals(ctx, groupID, row.Epoch, true)
+	issued, err := d.opts.Store.ListDeviceProposals(ctx, groupID, row.Epoch, deviceID)
 	if err != nil {
 		return err
 	}
 	var withdrawn *store.ProposalRow
 	for i, p := range issued {
-		if p.Origin != 0 || p.Kind != uint8(mlswasi.ProposalAdd) || p.TargetDevice == nil || *p.TargetDevice != deviceID {
+		if p.Origin != 0 || p.Kind != uint8(mlswasi.ProposalAdd) {
 			continue
 		}
 		if p.VoidAt == nil {
@@ -104,6 +101,7 @@ func (d *DS) proposeAddLocked(ctx context.Context, groupID, deviceID, actionID i
 	// Each pass takes a row out of the directory, so the next one sees another; what only this group
 	// has no use for goes back when the search is over.
 	var unused [][]byte
+	waits := false // a package stays that may serve later
 	defer func() {
 		for _, ref := range unused {
 			if err := d.opts.Store.ReturnKeyPackage(context.WithoutCancel(ctx), deviceID, ref); err != nil {
@@ -112,16 +110,29 @@ func (d *DS) proposeAddLocked(ctx context.Context, groupID, deviceID, actionID i
 			}
 		}
 	}()
-	for range maxKeyPackageTries {
+	for tries := 0; tries < maxKeyPackageTries; {
 		kp, err := d.opts.Store.TakeKeyPackage(ctx, deviceID, d.now(), store.KeyPackageTakeable(d.now()))
 		if errors.Is(err, store.ErrNotFound) {
-			return errInvalid("no usable KeyPackage for that device")
+			break
 		}
 		if err != nil {
 			return err
 		}
+		tries++ // a package known not to fit counts too: the pass holds the group's lock
+		if d.unfit.has(groupID, row.Epoch, kp.KPRef) {
+			waits = true
+			if kp.LastResort == 1 {
+				break
+			}
+			unused = append(unused, kp.KPRef)
+			continue
+		}
 		err = d.proposeAddOf(ctx, groupID, row, device, kp, actionID)
 		if errors.Is(err, errUnfitForGroup) {
+			waits = true
+			if kp.Created <= d.now() { // otherwise the clock is behind, and the refusal may be for the package's life
+				d.unfit.add(groupID, row.Epoch, kp.KPRef)
+			}
 			d.log().Warn("a directory KeyPackage does not fit the group; the device's next one is tried",
 				"group", groupID.String()[:8], "device", deviceID.String()[:8], "last_resort", kp.LastResort == 1)
 			if kp.LastResort == 1 { // never consumed, and served only when there is no other
@@ -136,6 +147,7 @@ func (d *DS) proposeAddLocked(ctx context.Context, groupID, deviceID, actionID i
 		if kp.Created > d.now() {
 			// The clock is behind the time at which the package was stored, as on a host that has not set its
 			// clock yet: the package may only look as if its life had not begun.
+			waits = true
 			d.log().Warn("the clock is behind the KeyPackage directory; a KeyPackage is kept and not used",
 				"device", deviceID.String()[:8])
 			if kp.LastResort == 1 {
@@ -149,6 +161,9 @@ func (d *DS) proposeAddLocked(ctx context.Context, groupID, deviceID, actionID i
 		if err := d.opts.Store.DeleteKeyPackage(ctx, deviceID, kp.KPRef); err != nil {
 			return err
 		}
+	}
+	if waits {
+		return errWaitsForEpoch
 	}
 	return errInvalid("no usable KeyPackage for that device")
 }
@@ -176,11 +191,51 @@ func (d *DS) reissueWithdrawnAdd(ctx context.Context, groupID id.ID, row store.G
 	return err
 }
 
-// maxKeyPackageTries bounds how many of a device's KeyPackages one Add looks at.
+// maxKeyPackageTries bounds how many of a device's KeyPackages one Add takes, those known not to fit included.
 const maxKeyPackageTries = 8
 
 // errUnfitForGroup says that the members of this group cannot add a KeyPackage that is good in itself.
 var errUnfitForGroup = errors.New("ds: the KeyPackage does not fit the group")
+
+// unfitPackages is the KeyPackages that a group could not add in its present epoch, so that a device which waits is
+// not judged again by the same ones at every sweep. The next epoch may take them. It is in memory.
+type unfitPackages struct {
+	mu     sync.Mutex
+	groups map[id.ID]unfitInEpoch
+}
+
+type unfitInEpoch struct {
+	epoch uint64
+	refs  map[string]bool
+}
+
+func (u *unfitPackages) add(groupID id.ID, epoch uint64, ref []byte) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.groups == nil {
+		u.groups = map[id.ID]unfitInEpoch{}
+	}
+	g := u.groups[groupID]
+	if g.refs == nil || g.epoch != epoch || len(g.refs) >= maxUnfitPackages {
+		g = unfitInEpoch{epoch: epoch, refs: map[string]bool{}}
+		u.groups[groupID] = g
+	}
+	g.refs[string(ref)] = true
+}
+
+func (u *unfitPackages) has(groupID id.ID, epoch uint64, ref []byte) bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	g := u.groups[groupID]
+	if g.epoch != epoch {
+		delete(u.groups, groupID)
+		return false
+	}
+	return g.refs[string(ref)]
+}
+
+// maxUnfitPackages bounds what is remembered of one group. Beyond it the packages are judged again.
+const maxUnfitPackages = 4096
 
 // proposeAddOf proposes the device with one of its directory KeyPackages. errLeafRefused says that the
 // package itself is not one a client would take, whoever stored it and whenever: the caller drops it.
@@ -280,11 +335,8 @@ func (d *DS) ProposeRemove(ctx context.Context, groupID id.ID, leaf uint32, acti
 	if err != nil {
 		return err
 	}
-	standing, err := d.instanceRemoveOutstanding(ctx, groupID, row.Epoch, leaf)
-	if err != nil || standing {
-		return err
-	}
-	return d.proposeRemoveLocked(ctx, groupID, leaf, actionID)
+	_, err = d.askRemoveLocked(ctx, groupID, row.Epoch, leaf, nil, actionID, nil)
+	return err
 }
 
 // ProposeRemoveOf is ProposeRemove for a caller that read the leaf outside the group lock and knows
@@ -303,11 +355,8 @@ func (d *DS) ProposeRemoveOf(ctx context.Context, groupID id.ID, leaf uint32, de
 	if err != nil {
 		return err
 	}
-	standing, err := d.instanceRemoveOutstanding(ctx, groupID, row.Epoch, leaf)
-	if err != nil || standing {
-		return err
-	}
-	return d.proposeRemoveOfLocked(ctx, groupID, leaf, &deviceID, actionID)
+	_, err = d.askRemoveLocked(ctx, groupID, row.Epoch, leaf, &deviceID, actionID, nil)
+	return err
 }
 
 // ProposeRemoveOfMember is ProposeRemoveOf bound to one MEMBERSHIP rather than one device: the
@@ -322,6 +371,9 @@ func (d *DS) ProposeRemoveOf(ctx context.Context, groupID id.ID, leaf uint32, de
 // commit puts its joiner on (an own-leaf resync or an external join), start at that commit's epoch
 // — at the device's old index or another one alike. So a Remove bound to the membership before a
 // resync is always refused, whatever the blank-leaf layout (R-3 of the DS re-review).
+//
+// The calls ask for it when a device is out of its call's room, so it is noted as an absence: once it
+// runs out, a device that is back in the room keeps its leaf (settleReturnedLocked).
 func (d *DS) ProposeRemoveOfMember(ctx context.Context, groupID id.ID, leaf uint32, deviceID id.ID, addedEpoch uint64, actionID id.ID) error {
 	unlock := d.lock(groupID)
 	defer unlock()
@@ -347,15 +399,35 @@ func (d *DS) ProposeRemoveOfMember(ctx context.Context, groupID id.ID, leaf uint
 		gone.cause = ErrRemoveTargetGone
 		return gone
 	}
-	standing, err := d.instanceRemoveOutstanding(ctx, groupID, row.Epoch, leaf)
-	if err != nil || standing {
-		return err
-	}
-	return d.proposeRemoveOfLocked(ctx, groupID, leaf, &deviceID, actionID)
+	_, err = d.askRemoveLocked(ctx, groupID, row.Epoch, leaf, &deviceID, actionID, &absence{device: deviceID, addedEpoch: addedEpoch})
+	return err
 }
 
-func (d *DS) proposeRemoveLocked(ctx context.Context, groupID id.ID, leaf uint32, actionID id.ID) error {
-	return d.proposeRemoveOfLocked(ctx, groupID, leaf, nil, actionID)
+// askRemoveLocked is every ask for a Remove of leaf, with the group's lock held: it proposes one unless an instance
+// Remove of the leaf stands already, and reports whether it did. away is set by ProposeRemoveOfMember alone. Any other
+// ask is a reason that a return to the call does not end, also when a Remove for an absence stands already.
+func (d *DS) askRemoveLocked(ctx context.Context, groupID id.ID, epoch uint64, leaf uint32, expect *id.ID, actionID id.ID, away *absence) (bool, error) {
+	if away == nil {
+		d.absences.drop(groupID, leaf)
+	}
+	rows, err := d.opts.Store.ListProposals(ctx, groupID, epoch, true)
+	if err != nil {
+		return false, err
+	}
+	standing, owed := false, false // owed counts one that ran out too, which is issued again
+	for _, r := range rows {
+		if isInstanceRemove(r) && *r.TargetLeaf == leaf {
+			standing = standing || r.VoidAt == nil
+			owed = owed || r.VoidAt == nil || r.TTL != 0
+		}
+	}
+	if away != nil && (!owed || d.absences.has(groupID, leaf)) {
+		d.absences.note(groupID, leaf, away.device, away.addedEpoch)
+	}
+	if standing {
+		return false, nil
+	}
+	return true, d.proposeRemoveOfLocked(ctx, groupID, leaf, expect, actionID)
 }
 
 // ErrRemoveTargetGone is the cause of the refusal of a Remove whose leaf no longer holds the device
@@ -364,11 +436,11 @@ func (d *DS) proposeRemoveLocked(ctx context.Context, groupID id.ID, leaf uint32
 // ProposeRemoveOf outside the package can read it the same way.
 var ErrRemoveTargetGone = errors.New("ds: the Remove target is no longer at its leaf")
 
-// proposeRemoveOfLocked proposes removing leaf with the group lock held. With expect set, the device
+// proposeRemoveOfLocked proposes removing leaf with the group lock held, for askRemoveLocked and for a re-issue. With expect set, the device
 // at leaf must be *expect or the Remove is refused (ErrRemoveTargetGone), never aimed at whoever
 // holds the leaf instead.
 func (d *DS) proposeRemoveOfLocked(ctx context.Context, groupID id.ID, leaf uint32, expect *id.ID, actionID id.ID) error {
-	row, err := d.opts.Store.GetGroup(ctx, groupID)
+	row, err := d.opts.Store.GetGroupHead(ctx, groupID)
 	if errors.Is(err, store.ErrNotFound) {
 		return errNotFound("group")
 	}
@@ -459,7 +531,8 @@ func (d *DS) removeStillTargets(ctx context.Context, groupID id.ID, old store.Pr
 
 // ProposeRemoveDevice proposes removing deviceID's leaf (DEV-45). The leaf is resolved under the
 // group lock — a leaf read outside it can name another device once its index is reused — and the
-// action is dropped, answering nil, when the device holds no leaf or when a non-void INSTANCE
+// action is dropped, answering nil, when the group is closed or its epoch unknown, when the device
+// holds no leaf or when a non-void INSTANCE
 // Remove of that leaf already stands: OpenMLS keeps only the later of two Removes of one leaf, so a
 // second instance Remove would leave the first unreferenced and invariant 4's clause 1 would refuse
 // every commit until its TTL. A member's own Remove of the leaf never stands in for the instance's:
@@ -478,6 +551,9 @@ func (d *DS) ProposeRemoveDevice(ctx context.Context, groupID, deviceID, actionI
 	if err != nil {
 		return err
 	}
+	if row.ClosedAt != nil || row.EpochUnknown {
+		return nil // nobody commits in a closed group; the other heals first, and then the sweep proposes the Remove
+	}
 	leaf, err := d.leafOf(ctx, groupID, deviceID)
 	if err != nil {
 		var dsErr *Error
@@ -486,11 +562,7 @@ func (d *DS) ProposeRemoveDevice(ctx context.Context, groupID, deviceID, actionI
 		}
 		return err
 	}
-	standing, err := d.instanceRemoveOutstanding(ctx, groupID, row.Epoch, leaf)
-	if err != nil || standing {
-		return err
-	}
-	if err := d.proposeRemoveOfLocked(ctx, groupID, leaf, &deviceID, actionID); err != nil {
+	if _, err := d.askRemoveLocked(ctx, groupID, row.Epoch, leaf, &deviceID, actionID, nil); err != nil {
 		if errors.Is(err, ErrRemoveTargetGone) {
 			return nil // the device left the leaf: there is nothing to remove
 		}
@@ -517,8 +589,7 @@ func (d *DS) instanceRemoveOutstanding(ctx context.Context, groupID id.ID, epoch
 
 // isInstanceRemoveOf is a non-void instance Remove of leaf.
 func isInstanceRemoveOf(r store.ProposalRow, leaf uint32) bool {
-	return r.Origin == 0 && r.VoidAt == nil && mlswasi.ProposalKind(r.Kind) == mlswasi.ProposalRemove &&
-		r.TargetLeaf != nil && *r.TargetLeaf == leaf
+	return isInstanceRemove(r) && r.VoidAt == nil && *r.TargetLeaf == leaf
 }
 
 // redriveCallRemovesLocked re-issues, keeping its action_id, every voided instance Remove at
@@ -548,9 +619,11 @@ func (d *DS) redriveCallRemovesLocked(ctx context.Context, groupID id.ID, fromEp
 		}
 	}
 	for _, r := range from {
-		if r.VoidAt == nil || r.Origin != 0 || mlswasi.ProposalKind(r.Kind) != mlswasi.ProposalRemove ||
-			r.TargetLeaf == nil || live[*r.TargetLeaf] {
+		if r.VoidAt == nil || !isInstanceRemove(r) || live[*r.TargetLeaf] {
 			continue
+		}
+		if r.TTL == 0 {
+			continue // its device is back in the call (settleReturnedLocked)
 		}
 		// reissue drops (deletes) a Remove whose device no longer holds the leaf, and re-issues the
 		// rest onto the device they were issued for.
@@ -628,15 +701,13 @@ func (d *DS) ProposeAddBatch(ctx context.Context, groupID id.ID, devices []id.ID
 // applied this epoch's Adds is followed by ONE mls.commit_needed for the next slice, never by one
 // per Add.
 func (d *DS) drainPendingJoins(ctx context.Context, groupID id.ID) (int, error) {
-	if devices := d.unwelcomed.take(groupID); len(devices) > 0 {
-		if err := d.removeBarredLocked(ctx, groupID, devices); err != nil {
-			d.log().Error("proposing the Remove of a device whose Add was withdrawn failed again",
-				"group", groupID.String()[:8], "err", err)
-		}
-	}
 	queued, err := d.opts.Store.CountPendingJoins(ctx, groupID)
 	if err != nil || queued == 0 {
 		return 0, err
+	}
+	if err := d.removeUnwelcomedLocked(ctx, groupID); err != nil {
+		d.log().Error("proposing the Remove of a device whose Add was withdrawn failed",
+			"group", groupID.String()[:8], "err", err)
 	}
 	release := d.suppressElections(groupID)
 	issued, err := d.drainSlice(ctx, groupID)
@@ -659,6 +730,10 @@ func (d *DS) drainPendingJoins(ctx context.Context, groupID id.ID) (int, error) 
 func (d *DS) drainSlice(ctx context.Context, groupID id.ID) (int, error) {
 	now := d.now()
 	issued := 0
+	unwelcomed, err := d.opts.Store.ListUnwelcomedMembers(ctx, groupID)
+	if err != nil {
+		return 0, err
+	}
 	kept := map[id.ID]bool{} // looked at, and still queued
 	var unanswered []error
 	for {
@@ -679,7 +754,7 @@ func (d *DS) drainSlice(ctx context.Context, groupID id.ID) (int, error) {
 			return issued, errors.Join(unanswered...)
 		}
 		for _, device := range queued {
-			if snap.leaving[device] || snap.live[device] && d.unwelcomed.has(groupID, device) {
+			if snap.leaving[device] || slices.ContainsFunc(unwelcomed, func(m store.MemberRow) bool { return m.DeviceID == device }) {
 				kept[device] = true // the commit of its Remove drains the queue again
 				continue
 			}
@@ -803,7 +878,7 @@ func (d *DS) storeInstanceProposal(ctx context.Context, groupID id.ID, row store
 			if err := tx.LockGroup(ctx, groupID); err != nil {
 				return err
 			}
-			lockedGroup, err := tx.GetGroup(ctx, groupID)
+			lockedGroup, err := tx.GetGroupHead(ctx, groupID)
 			if err != nil {
 				return err
 			}
@@ -852,7 +927,11 @@ func (d *DS) storeInstanceProposal(ctx context.Context, groupID id.ID, row store
 					return err
 				}
 			}
-			return persistState(ctx, tx, groupID, g, row.GroupInfoBlob)
+			state, err := g.ExportState(ctx)
+			if err != nil {
+				return err
+			}
+			return tx.PutQueuedState(ctx, groupID, state)
 		}); err != nil {
 			return err
 		}
@@ -1348,16 +1427,27 @@ func (d *DS) sweepCallProposals(ctx context.Context) (int, error) {
 	return voided, nil
 }
 
-// sweepCallGroup voids one call group's expired proposals and re-drives its voided Removes, under the
-// group lock — the lock order of every other writer: the group lock, then the guest's handle lock
-// inside storeInstanceProposal. The one-minute Sweep and the call sweeper can meet here, and the
-// re-drive must read the voids it re-drives. The epoch is read under the lock: a commit that landed
-// meanwhile has already re-driven what it left behind (commitLocked step 9), and re-driving an older
-// epoch's voids again would stack a second Remove of one leaf at the new epoch. more reports whether
-// the group still has a non-void instance proposal, so the call sweeper keeps visiting it.
+// sweepCallGroup voids one call group's expired proposals and re-drives its voided Removes, except
+// those of devices that were only absent and are back in the call. That question is asked before the
+// group lock is taken; the rest is under it — the lock order of every other writer: the group lock,
+// then the guest's handle lock inside storeInstanceProposal. The one-minute Sweep and the call sweeper
+// can meet here, and the re-drive must read the voids it re-drives. The epoch is read under the lock: a
+// commit that landed meanwhile has already re-driven what it left behind (commitLocked step 9), and
+// re-driving an older epoch's voids again would stack a second Remove of one leaf at the new epoch. more
+// reports whether the group still has a non-void instance proposal, so the call sweeper keeps visiting
+// it.
 func (d *DS) sweepCallGroup(ctx context.Context, groupID id.ID) (voided int, more bool, err error) {
+	back, err := d.returned(ctx, groupID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return 0, true, err
+	}
 	unlock := d.lock(groupID)
 	defer unlock()
+	defer func() {
+		if !more {
+			d.absences.dropGroup(groupID)
+		}
+	}()
 	row, err := d.opts.Store.GetGroup(ctx, groupID)
 	if errors.Is(err, store.ErrNotFound) {
 		return 0, false, nil
@@ -1370,6 +1460,9 @@ func (d *DS) sweepCallGroup(ctx context.Context, groupID id.ID) (voided int, mor
 	}
 	voided, err = d.voidExpired(ctx, groupID, row.Epoch)
 	if err != nil {
+		return voided, true, err
+	}
+	if err := d.settleReturnedLocked(ctx, groupID, row.Epoch, back); err != nil {
 		return voided, true, err
 	}
 	if rerr := d.redriveCallRemovesLocked(ctx, groupID, row.Epoch, row.Epoch); rerr != nil {
@@ -1467,7 +1560,7 @@ func (d *DS) voidExpired(ctx context.Context, groupID id.ID, epoch uint64) (int,
 	}
 	n := 0
 	for _, r := range rows {
-		if r.VoidAt != nil || now < r.IssuedAt+int64(r.TTL) { //nolint:gosec // G115: a proposal TTL in seconds, at most a few days
+		if r.VoidAt != nil || !d.ranOut(r) {
 			continue
 		}
 		if err := d.opts.Store.VoidProposal(ctx, groupID, r.Ref, now); err != nil {

@@ -2,9 +2,10 @@
 
 use super::bot_identity;
 use super::error::{E_CORE_INPUT, E_CORE_NO_IDENTITY, E_CORE_STATE};
+use super::groups::checked;
 use super::identity::IdentityRecord;
-use super::{ClientCore, ClientError, groups, schema};
-use crate::bot::RemovalProof;
+use super::{ClientCore, ClientError, Own, groups, schema};
+use crate::bot::{CodecError, FileRemovalProof, RemovalProof};
 use crate::cbor::Encoder;
 use crate::identity::DeviceList;
 use crate::ids::{CommunityId, DeviceId, MsgId, UserId};
@@ -27,6 +28,9 @@ pub struct ManualRemovalEvidence {
     pub channel_id: [u8; 16],
     pub message_id: [u8; 16],
     pub target_sequence: u64,
+    /// Whether the person was told that the moderation log keeps the reason. When it does not, `reason` is empty: it is not
+    /// stored.
+    pub logged: bool,
     pub reason: String,
     pub signed_body: Vec<u8>,
     pub state: u8,
@@ -46,6 +50,8 @@ pub struct ManualWarningEvidence {
     pub actor_device_id: [u8; 16],
     pub community_id: [u8; 16],
     pub target_user_id: [u8; 16],
+    /// As [`ManualRemovalEvidence::logged`].
+    pub logged: bool,
     pub reason: String,
     pub state: u8,
     pub created_at: u64,
@@ -53,6 +59,51 @@ pub struct ManualWarningEvidence {
     pub revision: u64,
     pub accepted_at: u64,
     pub evidence_expires: u64,
+}
+
+/// The removal of one file whose answer is not known, or whose reason the moderation log is still owed.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ManualFileRemoval {
+    pub proof_request_id: [u8; 16],
+    pub evidence_request_id: [u8; 16],
+    pub community_id: [u8; 16],
+    pub group_id: [u8; 16],
+    pub target_sequence: u64,
+    pub blob_id: [u8; 32],
+    /// `None` when the person was told that no moderation log keeps it.
+    pub reason: Option<String>,
+    pub signed_body: Vec<u8>,
+    /// Whether the instance has accepted it.
+    pub accepted: bool,
+    pub created_at: u64,
+}
+
+/// What it is and how far it is, nothing of the file, the message or the reason.
+impl std::fmt::Debug for ManualFileRemoval {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ManualFileRemoval")
+            .field("logged", &self.reason.is_some())
+            .field("accepted", &self.accepted)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The actions of a moderator whose reason goes to the moderation log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ManualCase {
+    Removal,
+    File,
+    Warning,
+}
+
+impl ManualCase {
+    fn outbox(self) -> &'static EvidenceOutbox {
+        match self {
+            Self::Removal => &REMOVALS,
+            Self::File => &FILES,
+            Self::Warning => &WARNINGS,
+        }
+    }
 }
 
 /// This device's signed list says that it was added after the time of the removal it is asked to sign: its clock ran ahead
@@ -74,6 +125,9 @@ const MANUAL_EVIDENCE_TOTAL_MAX: i64 = 256;
 const MANUAL_EVIDENCE_RETENTION_SECS: u64 = 30 * 24 * 60 * 60;
 /// How long after a warning was accepted the Bot takes its case (`protocol/10`, operation 61).
 const WARNING_CASE_LIFETIME_SECS: u64 = 90 * 24 * 60 * 60;
+
+/// In the column of a reason that is not kept, which may not be empty.
+const NOT_KEPT: &str = "-";
 
 /// An outbox of manual evidence: its table, the column of a row's own request id, and the state of a settled row. In the
 /// state before it the instance has accepted the action and only the copy for the moderation log is owed.
@@ -103,7 +157,114 @@ const WARNINGS: EvidenceOutbox = EvidenceOutbox {
     full: None,
 };
 
+/// A file's row goes when it is settled, so none has the state 2.
+const FILES: EvidenceOutbox = EvidenceOutbox {
+    table: "app_manual_file_evidence",
+    key: "proof_request_id",
+    settled: 2,
+    accepted_order: "created_at",
+    full: None,
+};
+
 impl EvidenceOutbox {
+    /// What the person was told last of the reason of row `id` holds from here on, whatever was said before. `None`: no log
+    /// keeps it, and it leaves this device. Another reason replaces one that was not kept, or that was
+    /// never sent; one the log may have stays, as the log takes no other for the same action.
+    fn say(
+        &self,
+        c: &rusqlite::Connection,
+        id: &[u8; 16],
+        reason: Option<&str>,
+    ) -> Result<(), ClientError> {
+        let Self {
+            table,
+            key,
+            settled,
+            ..
+        } = self;
+        let excerpt = if self.table == REMOVALS.table {
+            ",excerpt=''"
+        } else {
+            ""
+        };
+        let sql = match reason {
+            None => format!(
+                "UPDATE {table} SET logged=0,reason=?2{excerpt} WHERE {key}=?1 AND state<={settled}"
+            ),
+            Some(_) => format!(
+                "UPDATE {table} SET logged=1,reason=?2 WHERE {key}=?1 AND state<{settled} AND (logged=0 OR evidence_expires=0)"
+            ),
+        };
+        c.execute(
+            &sql,
+            rusqlite::params![id.as_slice(), reason.unwrap_or(NOT_KEPT)],
+        )
+        .map_err(StorageError::from)?;
+        Ok(())
+    }
+
+    /// The request id under which the reason of the accepted row `id` is uploaded, and until when: the reserved one while
+    /// it is valid, else `candidate`.
+    fn reserve(
+        &self,
+        c: &rusqlite::Connection,
+        id: &[u8; 16],
+        candidate: &[u8; 16],
+        now: u64,
+    ) -> Result<([u8; 16], u64), ClientError> {
+        let Self {
+            table,
+            key,
+            settled,
+            ..
+        } = self;
+        if *candidate == [0; 16] {
+            return Err(ClientError::new(
+                E_CORE_INPUT,
+                "evidence request id is invalid",
+            ));
+        }
+        let range = || ClientError::new(E_CORE_INPUT, "evidence expiry is out of range");
+        let expires = now.checked_add(30).ok_or_else(range)?;
+        let expires_sql = i64::try_from(expires).map_err(|_| range())?;
+        let row: Option<([u8; 16], i64, i64)> = c
+            .query_row(
+                &format!(
+                    "SELECT evidence_request_id,evidence_expires,state FROM {table} WHERE {key}=?1"
+                ),
+                [id.as_slice()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(StorageError::from)?;
+        let Some((current, until, state)) = row else {
+            return Err(ClientError::new(
+                super::error::E_CORE_NOT_FOUND,
+                "manual evidence not found",
+            ));
+        };
+        if state != settled - 1 {
+            return Err(ClientError::new(
+                E_CORE_STATE,
+                "acceptance is required before evidence upload",
+            ));
+        }
+        // The column holds nothing below 0.
+        let until = u64::try_from(until).unwrap_or_default();
+        if until > now {
+            return Ok((current, until));
+        }
+        let request = if until == 0 { &current } else { candidate };
+        c.execute(
+            &format!(
+                "UPDATE {table} SET evidence_request_id=?2,evidence_expires=?3 WHERE {key}=?1"
+            ),
+            rusqlite::params![id.as_slice(), request.as_slice(), expires_sql],
+        )
+        .map_err(StorageError::from)?;
+        Ok((*request, expires))
+    }
+
     /// Makes room for one more row. At the limit of unsettled rows the one accepted first goes: its action stands, and what
     /// nobody took from it in that time (no Bot, or one that keeps no such log) must not stop the next action. When none
     /// is accepted, a removal is refused, as each row holds the signed proof that settles it, but the oldest warning gives way.
@@ -168,6 +329,7 @@ fn manual_evidence_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ManualRemova
         })
     };
     let state: i64 = row.get(11)?;
+    let logged: bool = row.get(15)?;
     Ok(ManualRemovalEvidence {
         proof_request_id: id(0, "proof request id")?,
         evidence_request_id: id(1, "evidence request id")?,
@@ -178,7 +340,8 @@ fn manual_evidence_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ManualRemova
         channel_id: id(6, "channel id")?,
         message_id: id(7, "message id")?,
         target_sequence: uint(8, "target sequence")?,
-        reason: row.get(9)?,
+        logged,
+        reason: if logged { row.get(9)? } else { String::new() },
         signed_body: row.get(10)?,
         state: u8::try_from(state).map_err(|_| {
             rusqlite::Error::FromSqlConversionFailure(
@@ -253,6 +416,7 @@ fn manual_warning_evidence_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Manu
         })
     };
     let state: i64 = row.get(7)?;
+    let logged: bool = row.get(13)?;
     Ok(ManualWarningEvidence {
         request_id: id(0, "warning request id")?,
         evidence_request_id: id(1, "warning evidence request id")?,
@@ -260,7 +424,8 @@ fn manual_warning_evidence_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Manu
         actor_device_id: id(3, "warning actor device id")?,
         community_id: id(4, "warning community id")?,
         target_user_id: id(5, "warning target user id")?,
-        reason: row.get(6)?,
+        logged,
+        reason: if logged { row.get(6)? } else { String::new() },
         state: u8::try_from(state).map_err(|_| {
             rusqlite::Error::FromSqlConversionFailure(
                 7,
@@ -284,6 +449,7 @@ impl ClientCore {
     /// Repeating the same proof request is idempotent only when every input matches.
     /// `now` is the instance's clock as the caller knows it: until it is a few seconds past the time this device was
     /// added, nothing is signed or kept (`E_REMOVAL_CLOCK`).
+    /// `reason` is `None` when the person was told that no moderation log keeps it: then it is not stored either.
     #[allow(clippy::too_many_arguments)]
     pub fn prepare_manual_removal_evidence(
         &mut self,
@@ -294,7 +460,7 @@ impl ClientCore {
         channel_id: &[u8; 16],
         message_id: &[u8; 16],
         target_sequence: u64,
-        reason: &str,
+        reason: Option<&str>,
         created_at: u64,
         expires: u64,
         now: u64,
@@ -309,9 +475,7 @@ impl ClientCore {
         ]
         .iter()
         .any(|id| **id == [0; 16])
-            || reason.trim().is_empty()
-            || reason.len() > 1024
-            || reason.is_empty()
+            || reason.is_some_and(|r| r.trim().is_empty() || r.len() > 1024)
             || target_sequence == 0
         {
             return Err(ClientError::new(
@@ -341,13 +505,13 @@ impl ClientCore {
                     c.execute("DELETE FROM app_manual_removal_evidence WHERE state=3 AND created_at<=?1",
                         [created.saturating_sub(MANUAL_EVIDENCE_RETENTION_SECS as i64)]).map_err(StorageError::from)?;
                     let prior: Option<ManualRemovalEvidence> = c.query_row(
-                        "SELECT proof_request_id,evidence_request_id,actor_user_id,actor_device_id,community_id,group_id,channel_id,message_id,target_sequence,reason,signed_body,state,created_at,expires,evidence_expires FROM app_manual_removal_evidence WHERE proof_request_id=?1",
+                        "SELECT proof_request_id,evidence_request_id,actor_user_id,actor_device_id,community_id,group_id,channel_id,message_id,target_sequence,reason,signed_body,state,created_at,expires,evidence_expires,logged FROM app_manual_removal_evidence WHERE proof_request_id=?1",
                         [proof_request_id.as_slice()], manual_evidence_row,
                     ).optional().map_err(StorageError::from)?;
                     if let Some(prior) = prior {
                         if prior.evidence_request_id == *evidence_request_id && prior.actor_user_id == own.user_id && prior.actor_device_id == own.device_id && prior.community_id == *community_id
                             && prior.group_id == *group_id && prior.channel_id == *channel_id && prior.message_id == *message_id
-                            && prior.target_sequence == target_sequence && prior.reason == reason
+                            && prior.target_sequence == target_sequence && prior.logged == reason.is_some() && prior.reason == reason.unwrap_or_default()
                             && prior.signed_body == signed_body { return Ok(()); }
                         return Err(ClientError::new(E_CORE_STATE, "proof request id is already bound to other evidence"));
                     }
@@ -355,9 +519,10 @@ impl ClientCore {
                     // group's own (app_removal_entries, _cursor and _tombstones).
                     REMOVALS.make_room(c)?;
                     c.execute(
-                        "INSERT INTO app_manual_removal_evidence(proof_request_id,evidence_request_id,actor_user_id,actor_device_id,community_id,group_id,channel_id,message_id,target_sequence,reason,excerpt,signed_body,state,created_at,expires,evidence_expires) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'',?11,0,?12,?13,0)",
-                        rusqlite::params![proof_request_id.as_slice(), evidence_request_id.as_slice(), own.user_id.as_slice(), own.device_id.as_slice(), community_id.as_slice(), group_id.as_slice(), channel_id.as_slice(), message_id.as_slice(), target_sql, reason, signed_body, created, expires_sql],
+                        "INSERT INTO app_manual_removal_evidence(proof_request_id,evidence_request_id,actor_user_id,actor_device_id,community_id,group_id,channel_id,message_id,target_sequence,reason,excerpt,signed_body,state,created_at,expires,evidence_expires,logged) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'',?11,0,?12,?13,0,?14)",
+                        rusqlite::params![proof_request_id.as_slice(), evidence_request_id.as_slice(), own.user_id.as_slice(), own.device_id.as_slice(), community_id.as_slice(), group_id.as_slice(), channel_id.as_slice(), message_id.as_slice(), target_sql, reason.unwrap_or(NOT_KEPT), signed_body, created, expires_sql, reason.is_some()],
                     ).map_err(StorageError::from)?;
+                    super::file_queue::note(c, group_id, target_sql)?;
                     Ok(())
                 })();
                 Ok(result)
@@ -369,63 +534,8 @@ impl ClientCore {
     /// Unresolved records survive reload. Completed records are retained for a bounded period.
     pub fn manual_removal_evidence(&self) -> Result<Vec<ManualRemovalEvidence>, ClientError> {
         self.read(|c| {
-            let mut q = c.prepare("SELECT proof_request_id,evidence_request_id,actor_user_id,actor_device_id,community_id,group_id,channel_id,message_id,target_sequence,reason,signed_body,state,created_at,expires,evidence_expires FROM app_manual_removal_evidence WHERE state<3 ORDER BY created_at,proof_request_id")?;
+            let mut q = c.prepare("SELECT proof_request_id,evidence_request_id,actor_user_id,actor_device_id,community_id,group_id,channel_id,message_id,target_sequence,reason,signed_body,state,created_at,expires,evidence_expires,logged FROM app_manual_removal_evidence WHERE state<3 ORDER BY created_at,proof_request_id")?;
             q.query_map([], manual_evidence_row)?.collect::<Result<Vec<_>, _>>().map_err(Into::into)
-        })
-    }
-
-    /// Atomically reserve a fresh op61 envelope ID and expiry before request-body construction.
-    /// Reuses the current reservation while it is valid; rotates it after expiry, keeping proof ID
-    /// and the exact evidence bytes stable across safe server-side duplicates.
-    #[expect(
-        clippy::let_and_return,
-        reason = "The transaction wrapper preserves the existing nested error mapping."
-    )]
-    pub fn ensure_manual_removal_evidence_request(
-        &mut self,
-        proof_request_id: &[u8; 16],
-        candidate_request_id: &[u8; 16],
-        now: u64,
-    ) -> Result<([u8; 16], u64), ClientError> {
-        if *candidate_request_id == [0; 16] {
-            return Err(ClientError::new(
-                E_CORE_INPUT,
-                "evidence request id is invalid",
-            ));
-        }
-        let now_sql = i64::try_from(now)
-            .map_err(|_| ClientError::new(E_CORE_INPUT, "now is out of range"))?;
-        let expires = now
-            .checked_add(30)
-            .ok_or_else(|| ClientError::new(E_CORE_INPUT, "evidence expiry is out of range"))?;
-        let expires_sql = i64::try_from(expires)
-            .map_err(|_| ClientError::new(E_CORE_INPUT, "evidence expiry is out of range"))?;
-        self.write(|_, unit| {
-            let result = unit.with_conn(|c| {
-                let result = (|| -> Result<([u8; 16], u64), ClientError> {
-                    let row: Option<([u8; 16], i64, i64)> = c.query_row(
-                        "SELECT evidence_request_id,evidence_expires,state FROM app_manual_removal_evidence WHERE proof_request_id=?1",
-                        [proof_request_id.as_slice()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                    ).optional().map_err(StorageError::from)?;
-                    let Some((current, current_expiry, state)) = row else {
-                        return Err(ClientError::new(super::error::E_CORE_NOT_FOUND, "manual removal evidence not found"));
-                    };
-                    if state != 2 { return Err(ClientError::new(E_CORE_STATE, "removal acceptance is required before evidence upload")); }
-                    if current_expiry == 0 {
-                        c.execute("UPDATE app_manual_removal_evidence SET evidence_expires=?2 WHERE proof_request_id=?1 AND state=2",
-                            rusqlite::params![proof_request_id.as_slice(), expires_sql]).map_err(StorageError::from)?;
-                        return Ok((current, expires));
-                    }
-                    if current_expiry > now_sql {
-                        return Ok((current, u64::try_from(current_expiry).map_err(|_| ClientError::new(E_CORE_STATE, "stored evidence expiry is invalid"))?));
-                    }
-                    c.execute("UPDATE app_manual_removal_evidence SET evidence_request_id=?2,evidence_expires=?3 WHERE proof_request_id=?1 AND state=2",
-                        rusqlite::params![proof_request_id.as_slice(), candidate_request_id.as_slice(), expires_sql]).map_err(StorageError::from)?;
-                    Ok((*candidate_request_id, expires))
-                })();
-                Ok(result)
-            })?;
-            result
         })
     }
 
@@ -477,6 +587,116 @@ impl ClientCore {
                 Ok(result)
             })?;
             result
+        })
+    }
+
+    /// What the person was told last of the reason of action `id` holds, whatever was said before: `None` when no moderation
+    /// log keeps it, and then it leaves this device. The action itself has nothing to do with it.
+    pub fn say_manual_reason(
+        &mut self,
+        case: ManualCase,
+        id: &[u8; 16],
+        reason: Option<&str>,
+    ) -> Result<(), ClientError> {
+        if reason.is_some_and(|r| r.trim().is_empty() || r.len() > 1024) {
+            return Err(ClientError::new(
+                E_CORE_INPUT,
+                "the reason is outside its bounds",
+            ));
+        }
+        self.write(|_, unit| unit.with_conn(|c| Ok(case.outbox().say(c, id, reason)))?)
+    }
+
+    /// Atomically reserve a fresh op61 envelope ID and expiry before request-body construction.
+    /// Reuses the current reservation while it is valid; rotates it after expiry, keeping the action's ID
+    /// and the exact evidence bytes stable across safe server-side duplicates.
+    pub fn reserve_manual_evidence(
+        &mut self,
+        case: ManualCase,
+        id: &[u8; 16],
+        candidate_request_id: &[u8; 16],
+        now: u64,
+    ) -> Result<([u8; 16], u64), ClientError> {
+        self.write(|_, unit| {
+            unit.with_conn(|c| Ok(case.outbox().reserve(c, id, candidate_request_id, now)))?
+        })
+    }
+
+    /// Keeps the signed removal of one file before it is posted. The oldest gives way at the limit: a removal stands or
+    /// falls without its row.
+    pub fn keep_file_removal(&mut self, row: &ManualFileRemoval) -> Result<(), ClientError> {
+        let reason = row.reason.as_deref();
+        if row.target_sequence == 0 || reason.is_some_and(|r| r.trim().is_empty() || r.len() > 1024)
+        {
+            return Err(ClientError::new(
+                E_CORE_INPUT,
+                "the file removal is outside its bounds",
+            ));
+        }
+        self.own()?;
+        let seq = checked("target sequence", row.target_sequence)?;
+        let created = checked("created_at", row.created_at)?;
+        self.write(|_, unit| unit.with_conn(|c| Ok((|| {
+            FILES.make_room(c)?;
+            c.execute(
+                "INSERT INTO app_manual_file_evidence(proof_request_id,evidence_request_id,community_id,group_id,target_sequence,blob_id,reason,signed_body,state,created_at,logged) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                rusqlite::params![row.proof_request_id.as_slice(), row.evidence_request_id.as_slice(), row.community_id.as_slice(), row.group_id.as_slice(), seq, row.blob_id.as_slice(), reason.unwrap_or(NOT_KEPT), row.signed_body, row.accepted, created, reason.is_some()],
+            ).map_err(StorageError::from)?;
+            Ok(())
+        })()))?)
+    }
+
+    /// The removals of single files that wait for an answer or for the moderation log.
+    pub fn file_removals_held(&self) -> Result<Vec<ManualFileRemoval>, ClientError> {
+        self.read(|c| {
+            let mut q = c.prepare("SELECT proof_request_id,evidence_request_id,community_id,group_id,target_sequence,blob_id,reason,signed_body,state,created_at,logged FROM app_manual_file_evidence ORDER BY created_at,proof_request_id")?;
+            // The columns hold nothing below 0.
+            let count = |n: i64| u64::try_from(n).unwrap_or_default();
+            let row = |r: &rusqlite::Row<'_>| {
+                let logged: bool = r.get(10)?;
+                Ok(ManualFileRemoval {
+                    proof_request_id: r.get(0)?,
+                    evidence_request_id: r.get(1)?,
+                    community_id: r.get(2)?,
+                    group_id: r.get(3)?,
+                    target_sequence: count(r.get(4)?),
+                    blob_id: r.get(5)?,
+                    reason: if logged { Some(r.get(6)?) } else { None },
+                    signed_body: r.get(7)?,
+                    accepted: r.get(8)?,
+                    created_at: count(r.get(9)?),
+                })
+            };
+            q.query_map([], row)?.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+        })
+    }
+
+    /// The instance has accepted the removal of the file.
+    pub fn mark_file_removal_accepted(
+        &mut self,
+        proof_request_id: &[u8; 16],
+    ) -> Result<(), ClientError> {
+        self.change_file_removal(
+            proof_request_id,
+            "UPDATE app_manual_file_evidence SET state=1 WHERE proof_request_id=?1",
+        )
+    }
+
+    /// Nothing more comes of it: the instance refused it, or the moderation log has the reason or never gets it.
+    pub fn drop_file_removal(&mut self, proof_request_id: &[u8; 16]) -> Result<(), ClientError> {
+        self.change_file_removal(
+            proof_request_id,
+            "DELETE FROM app_manual_file_evidence WHERE proof_request_id=?1",
+        )
+    }
+
+    fn change_file_removal(&mut self, proof: &[u8; 16], sql: &str) -> Result<(), ClientError> {
+        self.write(|_, unit| {
+            Ok(unit.with_conn(|c| {
+                c.execute(sql, [proof.as_slice()])
+                    .map_err(StorageError::from)?;
+                Ok(())
+            })?)
         })
     }
 
@@ -542,6 +762,7 @@ impl ClientCore {
 
     /// Persist a manual warning reason before POST. Reusing a request id is
     /// allowed only for the exact same actor, target, reason and evidence id.
+    /// `reason` is `None` when the person was told that no moderation log keeps it: then it is not stored either.
     #[expect(
         clippy::too_many_arguments,
         reason = "The persisted warning evidence binds each field independently."
@@ -552,7 +773,7 @@ impl ClientCore {
         evidence_request_id: &[u8; 16],
         community_id: &[u8; 16],
         target_user_id: &[u8; 16],
-        reason: &str,
+        reason: Option<&str>,
         created_at: u64,
         now: u64,
     ) -> Result<(), ClientError> {
@@ -564,8 +785,7 @@ impl ClientCore {
         ]
         .iter()
         .any(|v| **v == [0; 16])
-            || reason.trim().is_empty()
-            || reason.len() > 1024
+            || reason.is_some_and(|r| r.trim().is_empty() || r.len() > 1024)
             || created_at == 0
             || created_at > now.saturating_add(300)
             || now > i64::MAX as u64
@@ -590,20 +810,20 @@ impl ClientCore {
                     c.execute("DELETE FROM app_manual_warning_evidence WHERE state=2 AND created_at<=?1",
                         [created.saturating_sub(MANUAL_EVIDENCE_RETENTION_SECS as i64)]).map_err(StorageError::from)?;
                     let prior: Option<ManualWarningEvidence> = c.query_row(
-                        "SELECT request_id,evidence_request_id,actor_user_id,actor_device_id,community_id,target_user_id,reason,state,created_at,action_id,revision,accepted_at,evidence_expires FROM app_manual_warning_evidence WHERE request_id=?1",
+                        "SELECT request_id,evidence_request_id,actor_user_id,actor_device_id,community_id,target_user_id,reason,state,created_at,action_id,revision,accepted_at,evidence_expires,logged FROM app_manual_warning_evidence WHERE request_id=?1",
                         [request_id.as_slice()], manual_warning_evidence_row,
                     ).optional().map_err(StorageError::from)?;
                     if let Some(prior) = prior {
                         if prior.evidence_request_id == *evidence_request_id && prior.actor_user_id == own.user_id &&
                             prior.actor_device_id == own.device_id && prior.community_id == *community_id &&
-                            prior.target_user_id == *target_user_id && prior.reason == reason {
+                            prior.target_user_id == *target_user_id && prior.logged == reason.is_some() && prior.reason == reason.unwrap_or_default() {
                             return Ok(());
                         }
                         return Err(ClientError::new(E_CORE_STATE, "warning request id is already bound to other evidence"));
                     }
                     WARNINGS.make_room(c)?;
-                    c.execute("INSERT INTO app_manual_warning_evidence(request_id,evidence_request_id,actor_user_id,actor_device_id,community_id,target_user_id,reason,state,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,0,?8)",
-                        rusqlite::params![request_id.as_slice(), evidence_request_id.as_slice(), own.user_id.as_slice(), own.device_id.as_slice(), community_id.as_slice(), target_user_id.as_slice(), reason, created]).map_err(StorageError::from)?;
+                    c.execute("INSERT INTO app_manual_warning_evidence(request_id,evidence_request_id,actor_user_id,actor_device_id,community_id,target_user_id,reason,state,created_at,logged) VALUES(?1,?2,?3,?4,?5,?6,?7,0,?8,?9)",
+                        rusqlite::params![request_id.as_slice(), evidence_request_id.as_slice(), own.user_id.as_slice(), own.device_id.as_slice(), community_id.as_slice(), target_user_id.as_slice(), reason.unwrap_or(NOT_KEPT), created, reason.is_some()]).map_err(StorageError::from)?;
                     Ok(())
                 })();
                 Ok(result)
@@ -613,7 +833,7 @@ impl ClientCore {
 
     pub fn manual_warning_evidence(&self) -> Result<Vec<ManualWarningEvidence>, ClientError> {
         self.read(|c| {
-            let mut q = c.prepare("SELECT request_id,evidence_request_id,actor_user_id,actor_device_id,community_id,target_user_id,reason,state,created_at,action_id,revision,accepted_at,evidence_expires FROM app_manual_warning_evidence WHERE state<2 ORDER BY created_at,request_id")?;
+            let mut q = c.prepare("SELECT request_id,evidence_request_id,actor_user_id,actor_device_id,community_id,target_user_id,reason,state,created_at,action_id,revision,accepted_at,evidence_expires,logged FROM app_manual_warning_evidence WHERE state<2 ORDER BY created_at,request_id")?;
             q.query_map([], manual_warning_evidence_row)?.collect::<Result<Vec<_>, _>>().map_err(Into::into)
         })
     }
@@ -643,7 +863,7 @@ impl ClientCore {
         self.write(|_, unit| unit.with_conn(|c| {
             let result = (|| -> Result<(), ClientError> {
                 let row: Option<ManualWarningEvidence> = c.query_row(
-                    "SELECT request_id,evidence_request_id,actor_user_id,actor_device_id,community_id,target_user_id,reason,state,created_at,action_id,revision,accepted_at,evidence_expires FROM app_manual_warning_evidence WHERE request_id=?1",
+                    "SELECT request_id,evidence_request_id,actor_user_id,actor_device_id,community_id,target_user_id,reason,state,created_at,action_id,revision,accepted_at,evidence_expires,logged FROM app_manual_warning_evidence WHERE request_id=?1",
                     [request_id.as_slice()], manual_warning_evidence_row,
                 ).optional().map_err(StorageError::from)?;
                 let Some(row) = row else { return Err(ClientError::new(super::error::E_CORE_NOT_FOUND, "manual warning evidence not found")); };
@@ -654,50 +874,6 @@ impl ClientCore {
                 c.execute("UPDATE app_manual_warning_evidence SET state=1,action_id=?2,revision=?3,accepted_at=?4 WHERE request_id=?1 AND state=0",
                     rusqlite::params![request_id.as_slice(), action_id.as_slice(), revision_sql, accepted_sql]).map_err(StorageError::from)?;
                 Ok(())
-            })();
-            Ok(result)
-        })?)
-    }
-
-    /// Reserve a stable op61 request id; a stale envelope may rotate while the warning receipt and reason stay fixed.
-    pub fn ensure_manual_warning_evidence_request(
-        &mut self,
-        request_id: &[u8; 16],
-        candidate_request_id: &[u8; 16],
-        now: u64,
-    ) -> Result<([u8; 16], u64), ClientError> {
-        if *request_id == [0; 16] || *candidate_request_id == [0; 16] {
-            return Err(ClientError::new(
-                E_CORE_INPUT,
-                "warning evidence request id is invalid",
-            ));
-        }
-        let now_sql = i64::try_from(now)
-            .map_err(|_| ClientError::new(E_CORE_INPUT, "now is out of range"))?;
-        let expires = now
-            .checked_add(30)
-            .ok_or_else(|| ClientError::new(E_CORE_INPUT, "evidence expiry is out of range"))?;
-        let expires_sql = i64::try_from(expires)
-            .map_err(|_| ClientError::new(E_CORE_INPUT, "evidence expiry is out of range"))?;
-        self.write(|_, unit| unit.with_conn(|c| {
-            let result = (|| -> Result<([u8; 16], u64), ClientError> {
-                let row: Option<([u8; 16], i64, i64)> = c.query_row(
-                    "SELECT evidence_request_id,evidence_expires,state FROM app_manual_warning_evidence WHERE request_id=?1",
-                    [request_id.as_slice()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                ).optional().map_err(StorageError::from)?;
-                let Some((current, current_expiry, state)) = row else { return Err(ClientError::new(super::error::E_CORE_NOT_FOUND, "manual warning evidence not found")); };
-                if state != 1 { return Err(ClientError::new(E_CORE_STATE, "warning acceptance is required before evidence upload")); }
-                if current_expiry == 0 {
-                    c.execute("UPDATE app_manual_warning_evidence SET evidence_expires=?2 WHERE request_id=?1 AND state=1",
-                        rusqlite::params![request_id.as_slice(), expires_sql]).map_err(StorageError::from)?;
-                    return Ok((current, expires));
-                }
-                if current_expiry > now_sql {
-                    return Ok((current, u64::try_from(current_expiry).map_err(|_| ClientError::new(E_CORE_STATE, "stored evidence expiry is invalid"))?));
-                }
-                c.execute("UPDATE app_manual_warning_evidence SET evidence_request_id=?2,evidence_expires=?3 WHERE request_id=?1 AND state=1",
-                    rusqlite::params![request_id.as_slice(), candidate_request_id.as_slice(), expires_sql]).map_err(StorageError::from)?;
-                Ok((*candidate_request_id, expires))
             })();
             Ok(result)
         })?)
@@ -794,6 +970,7 @@ impl ClientCore {
                         let exists: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM app_manual_removal_evidence WHERE proof_request_id=?1)", [request_id.as_slice()], |r| r.get(0)).map_err(StorageError::from)?;
                         if !exists { return Err(ClientError::new(super::error::E_CORE_NOT_FOUND, "manual removal evidence not found")); }
                     }
+                    super::file_queue::accepted(c, request_id)?;
                     Ok(())
                 })();
                 Ok(result)
@@ -835,6 +1012,91 @@ impl ClientCore {
         expires: u64,
         now: u64,
     ) -> Result<Vec<u8>, ClientError> {
+        let (own, community) =
+            self.removal_signer(request_id, group_id, target_sequence, expires, now)?;
+        let proof = RemovalProof {
+            request_id: MsgId::from_bytes(*request_id),
+            actor_user: UserId::from_bytes(own.user_id),
+            actor_device: DeviceId::from_bytes(own.device_id),
+            community_id: CommunityId::from_bytes(community),
+            group_id: MsgId::from_bytes(*group_id),
+            target_seq: target_sequence,
+            expires,
+        };
+        proof
+            .validate_context(
+                CommunityId::from_bytes(community),
+                MsgId::from_bytes(*group_id),
+                UserId::from_bytes(own.user_id),
+                DeviceId::from_bytes(own.device_id),
+                now,
+            )
+            .map_err(|_| ClientError::new(E_CORE_INPUT, "removal proof context is invalid"))?;
+        self.sign_proof(proof.encode(), proof.signature_preimage())
+    }
+
+    /// Signs the removal of `files` (blob ids, in any order) of the message at `target_sequence`, with the checks and the
+    /// answer of [`Self::sign_removal`]: `[proof_bstr, signature64]`.
+    pub fn sign_file_removal(
+        &mut self,
+        request_id: &[u8; 16],
+        group_id: &[u8; 16],
+        target_sequence: u64,
+        files: &[[u8; 32]],
+        expires: u64,
+        now: u64,
+    ) -> Result<Vec<u8>, ClientError> {
+        let (own, community) =
+            self.removal_signer(request_id, group_id, target_sequence, expires, now)?;
+        let mut blob_ids = files.to_vec();
+        blob_ids.sort_unstable();
+        blob_ids.dedup();
+        let proof = FileRemovalProof {
+            request_id: MsgId::from_bytes(*request_id),
+            actor_user: UserId::from_bytes(own.user_id),
+            actor_device: DeviceId::from_bytes(own.device_id),
+            community_id: CommunityId::from_bytes(community),
+            group_id: MsgId::from_bytes(*group_id),
+            target_seq: target_sequence,
+            blob_ids,
+            expires,
+        };
+        self.sign_proof(proof.encode(), proof.signature_preimage())
+    }
+
+    /// `[proof_bstr, signature64]` of a removal's proof and the text its signature is over.
+    fn sign_proof(
+        &self,
+        proof: Result<Vec<u8>, CodecError>,
+        preimage: Result<Vec<u8>, CodecError>,
+    ) -> Result<Vec<u8>, ClientError> {
+        let invalid = |_| ClientError::new(E_CORE_INPUT, "removal proof is invalid");
+        let (proof, preimage) = (proof.map_err(invalid)?, preimage.map_err(invalid)?);
+        let signature = self
+            .signer()?
+            .sign(&preimage)
+            .map_err(|_| ClientError::new(super::error::E_CORE_MLS, "removal signing failed"))?;
+        let signature: [u8; 64] = signature.try_into().map_err(|_| {
+            ClientError::new(
+                super::error::E_CORE_MLS,
+                "removal signature length is invalid",
+            )
+        })?;
+        let mut e = Encoder::new();
+        e.array(2).bytes(&proof).bytes(&signature);
+        Ok(e.into_vec())
+    }
+
+    /// Who signs a removal in `group_id`, and the group's community: this device, a current member of an active community
+    /// group that no member would refuse.
+    fn removal_signer(
+        &mut self,
+        request_id: &[u8; 16],
+        group_id: &[u8; 16],
+        target_sequence: u64,
+        expires: u64,
+        now: u64,
+    ) -> Result<(Own, [u8; 16]), ClientError> {
         if *request_id == [0; 16] || *group_id == [0; 16] {
             return Err(ClientError::new(
                 E_CORE_INPUT,
@@ -916,42 +1178,6 @@ impl ClientCore {
             ));
         }
 
-        let proof = RemovalProof {
-            request_id: MsgId::from_bytes(*request_id),
-            actor_user: UserId::from_bytes(own.user_id),
-            actor_device: DeviceId::from_bytes(own.device_id),
-            community_id: CommunityId::from_bytes(community),
-            group_id: MsgId::from_bytes(*group_id),
-            target_seq: target_sequence,
-            expires,
-        };
-        proof
-            .validate_context(
-                CommunityId::from_bytes(community),
-                MsgId::from_bytes(*group_id),
-                UserId::from_bytes(own.user_id),
-                DeviceId::from_bytes(own.device_id),
-                now,
-            )
-            .map_err(|_| ClientError::new(E_CORE_INPUT, "removal proof context is invalid"))?;
-        let proof_bytes = proof
-            .encode()
-            .map_err(|_| ClientError::new(E_CORE_INPUT, "removal proof is invalid"))?;
-        let preimage = proof
-            .signature_preimage()
-            .map_err(|_| ClientError::new(E_CORE_INPUT, "removal proof is invalid"))?;
-        let signature = self
-            .signer()?
-            .sign(&preimage)
-            .map_err(|_| ClientError::new(super::error::E_CORE_MLS, "removal signing failed"))?;
-        let signature: [u8; 64] = signature.try_into().map_err(|_| {
-            ClientError::new(
-                super::error::E_CORE_MLS,
-                "removal signature length is invalid",
-            )
-        })?;
-        let mut e = Encoder::new();
-        e.array(2).bytes(&proof_bytes).bytes(&signature);
-        Ok(e.into_vec())
+        Ok((own, community))
     }
 }

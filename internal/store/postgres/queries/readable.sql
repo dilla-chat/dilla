@@ -62,3 +62,6 @@ SET last_read_seq = GREATEST(read_state.last_read_seq, excluded.last_read_seq);
 
 -- name: GetReadState :one
 SELECT last_read_seq FROM read_state WHERE user_id = $1 AND channel_id = $2;
+
+-- name: DeleteReadStateByUser :execrows
+DELETE FROM read_state WHERE user_id = $1;

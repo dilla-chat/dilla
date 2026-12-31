@@ -147,6 +147,8 @@ pub struct Slider {
     on_change: Option<ChangeHandler>,
     /// The draft is let go once a commit's handler returned ([`Slider::reverts_on_commit`]).
     reverts: bool,
+    /// Up and Down are its host's ([`Slider::in_a_menu`]).
+    in_menu: bool,
     /// The range's accessible name (the label beside it on the web, `aria-labelledby`).
     label: SharedString,
 }
@@ -164,6 +166,7 @@ impl Slider {
             focus: None,
             on_change: None,
             reverts: false,
+            in_menu: false,
             label: SharedString::default(),
         }
     }
@@ -202,6 +205,12 @@ impl Slider {
         self
     }
 
+    /// The range stands in a menu, whose Up and Down go from stop to stop: only Left and Right step it.
+    pub fn in_a_menu(mut self) -> Self {
+        self.in_menu = true;
+        self
+    }
+
     pub fn on_change(
         mut self,
         handler: impl Fn(i32, bool, &mut Window, &mut App) + 'static,
@@ -237,7 +246,7 @@ impl RenderOnce for Slider {
         let (min, max, step, page) = (self.min, self.max, self.step, self.page);
         let disabled = self.disabled;
         let on_change = self.on_change;
-        let reverts = self.reverts;
+        let (reverts, in_menu) = (self.reverts, self.in_menu);
 
         let set: SetFn = {
             let (draft, on_change, memory) = (draft.clone(), on_change.clone(), memory.clone());
@@ -350,6 +359,9 @@ impl RenderOnce for Slider {
                     },
                 )
                 .on_key_down(move |event, window, cx| {
+                    if in_menu && matches!(event.keystroke.key.as_str(), "up" | "down") {
+                        return;
+                    }
                     let current = shown;
                     if let Some(next) =
                         value_for_key(event.keystroke.key.as_str(), current, min, max, step, page)

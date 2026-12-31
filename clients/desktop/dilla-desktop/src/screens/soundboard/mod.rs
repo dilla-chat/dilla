@@ -5,14 +5,19 @@
 //! - [`picker`]: the voice panel's third button, its picker (search, favourites, the server's sounds, the footer), the
 //!   tile menu and the remove dialog.
 //! - [`add`]: the add dialog (choose a file, trim, icon and name, adding).
+//! - [`edit`]: the edit dialog (a new icon and name).
+//! - [`fields`]: the name and icon of a sound's dialog.
 //! - [`waveform`]: the add dialog's waveform with its two handles.
 //!
-//! Each window keeps its own [`SoundboardUi`]. What the picker shows is read from the window's voice area
-//! ([`crate::screens::voice::ui_of`]): the call's community, its catalog, who plays what, the press notice and the slider.
-//! What it does goes through the window's client ([`Via`]); nothing here logs a name, an icon, an id or a clip.
+//! Each window keeps its own [`SoundboardUi`] for as long as its voice area lives ([`forget_window`]). What the picker
+//! shows is read from the window's voice area ([`crate::screens::voice::ui_of`]): the call's community, its catalog,
+//! who plays what, the press notice and the slider. What it does goes through the window's client ([`Via`]); nothing
+//! here logs a name, an icon, an id or a clip.
 
 pub mod add;
 pub mod clip;
+pub mod edit;
+pub mod fields;
 pub mod picker;
 pub mod player;
 pub mod waveform;
@@ -23,12 +28,18 @@ use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use dilla_client::features::soundboard::{AddError, AssetId, NewSound, RemoveError, Soundboard};
+use dilla_client::features::soundboard::{
+    AddError, AssetId, EditError, NewSound, RemoveError, Soundboard,
+};
 use dilla_client::state::soundboard::SoundEntry;
-use dilla_client::state::{AppState, CommunityId};
-use gpui::{App, Bounds, Entity, FocusHandle, Focusable, Global, Pixels, Subscription, WindowId};
+use dilla_client::state::{AppState, CommunityId, UserId};
+use gpui::{
+    AnyElement, App, Bounds, Entity, FocusHandle, Focusable, Pixels, Subscription, Task, Window,
+    WindowId,
+};
 use gpui_component::input::InputState;
 
 use crate::screens::voice;
@@ -118,6 +129,30 @@ pub mod m {
     /// The handles move 0.1 s a key press, 1 s with Shift.
     pub const STEP_MS: u32 = 100;
     pub const STEP_SHIFT_MS: u32 = 1_000;
+    /// The tile menu.
+    pub const MENU_W: f32 = 200.0;
+    /// The edit dialog (Sound-Edit): 12px between its parts.
+    pub const EDIT_GAP: f32 = 12.0;
+    /// Its clip's row: a 28px round button (an 11px glyph), 10px gaps, 28 bars 2px wide and 2px apart, 3 to 22px tall.
+    pub const CLIP_BTN: f32 = 28.0;
+    pub const CLIP_GLYPH: f32 = 11.0;
+    pub const CLIP_GAP: f32 = 10.0;
+    pub const CLIP_BARS: usize = 28;
+    pub const CLIP_BAR_GAP: f32 = 2.0;
+    pub const CLIP_BAR_MIN: f32 = 3.0;
+    pub const CLIP_H: f32 = 22.0;
+    /// Why it was not saved: 9px above and below, 10px at the sides, a 13px glyph 8px before the words and 2px down, on
+    /// 17px lines.
+    pub const ALERT_PAD_Y: f32 = 9.0;
+    pub const ALERT_PAD_X: f32 = 10.0;
+    pub const ALERT_GLYPH: f32 = 13.0;
+    pub const ALERT_GAP: f32 = 8.0;
+    pub const ALERT_LH: f32 = 17.0;
+    pub const GLYPH_DROP: f32 = 2.0;
+    /// The line under its fields: 16px.
+    pub const HINT_LH: f32 = 16.0;
+    /// The fields while nothing can be changed.
+    pub const FIELDS_OFF: f32 = 0.5;
 }
 
 /// The most sounds a server holds (spec § Limits): at this many live references "Add sound" is disabled.
@@ -149,12 +184,18 @@ pub struct SoundboardUi {
     pub remove: Option<picker::RemoveDialog>,
     /// The add dialog, while open.
     pub add: Option<add::AddDialog>,
+    /// The edit dialog, while open.
+    pub edit: Option<edit::EditDialog>,
+    /// Where the focus goes at the next draw, now that the edit dialog closed.
+    pub(crate) back: Option<edit::Back>,
+    /// The tile the focus came back to: it stays the selected one while the list changes, until another is picked.
+    pub(crate) held: Option<edit::Back>,
     /// The sound just added: its tile flashes once (`sFlash`).
     pub flash: Option<(AssetId, Instant)>,
     /// The picker takes the focus at its next draw (it opened again after an add, not by a press).
     pub(crate) focus_picker: bool,
-    /// Counts the previews: every press of one, every stop and every close of the picker raises it, so a clip read for an
-    /// older press starts nothing ([`preview_read`]).
+    /// The newest preview's number: every press of one, every stop and every close of the picker takes a new one, so a clip
+    /// read for an older press starts nothing ([`preview_read`]).
     previews: u64,
     /// The press notice a wake-up is already set for.
     pub(crate) notice_wake: Option<Instant>,
@@ -167,31 +208,124 @@ impl SoundboardUi {
     pub(crate) fn shut(&mut self) {
         self.open = false;
         self.menu = None;
-        self.previews += 1;
+        self.previews = next_number();
+    }
+
+    /// As [`Self::shut`], with the remove dialog, and the focus goes to no tile.
+    fn close_all(&mut self) {
+        self.shut();
+        self.remove = None;
+        (self.back, self.held) = (None, None);
     }
 }
 
-#[derive(Default)]
-struct Areas {
-    windows: HashMap<WindowId, SoundboardUi>,
+/// A number no dialog and no preview of any window had before. An answer finds what asked for it by its number, also in a
+/// window that forgot everything in between ([`forget_window`]) and belongs to another account now.
+fn next_number() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-impl Global for Areas {}
+/// Whose soundboard a window shows: its client, by the number no other client gets, and the account.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Owner {
+    client: Option<u64>,
+    user: Option<UserId>,
+}
+
+/// Whose soundboard `window` shows now; nobody's without a voice area (signed out, or closed).
+fn owner_of(window: WindowId, cx: &App) -> Option<Owner> {
+    let ui = voice::ui_of(window, cx)?;
+    Some(Owner {
+        client: voice::client_of(window, cx).map(|c| c.serial()),
+        user: ui.state.account.user_id,
+    })
+}
+
+/// `window`'s voice area goes (its client was released, or it closed): so does everything of its soundboard. What plays
+/// from a dialog stops, the add dialog's samples are zeroized, and nothing typed or searched is left for the next account.
+pub(crate) fn forget_window(window: WindowId, cx: &mut App) {
+    if ui_of(window, cx).is_none() {
+        return;
+    }
+    stop_preview(window, cx);
+    crate::per_window::set::<SoundboardUi>(window, None, cx);
+}
+
+/// The second lock behind [`forget_window`]: an add or edit dialog that is not of the account and client `window` shows
+/// now goes, with what is in it and the picker under it. Asked before one is drawn or sent, and at every new state.
+fn drop_foreign(window: WindowId, cx: &mut App) {
+    let now = owner_of(window, cx);
+    let Some(ui) = ui_of(window, cx) else {
+        return;
+    };
+    let foreign = |owner: Option<Owner>| owner.is_some() && owner != now;
+    let add = foreign(ui.add.as_ref().map(|d| d.owner));
+    let edit = foreign(ui.edit.as_ref().map(|d| d.owner));
+    if add || edit {
+        let ui = ui_mut(window, cx);
+        ui.add.take_if(|_| add);
+        ui.edit.take_if(|_| edit);
+        // The picker under it was the other account's.
+        ui.close_all();
+        cx.refresh_windows();
+    }
+}
 
 /// `window`'s soundboard, once it drew.
 pub fn ui_of(window: WindowId, cx: &App) -> Option<&SoundboardUi> {
-    cx.try_global::<Areas>()?.windows.get(&window)
+    crate::per_window::get(window, cx)
 }
 
 /// `window`'s soundboard, made on first use.
 pub fn ui_mut(window: WindowId, cx: &mut App) -> &mut SoundboardUi {
-    cx.default_global::<Areas>()
-        .windows
-        .entry(window)
-        .or_default()
+    crate::per_window::get_mut(window, cx)
 }
 
-/// Tests: the focus handles of `window`'s button, search field, grid and the add dialog's name field.
+/// `window` shows `state` from now on. In no community call, which is also so for a moment while this device moves to
+/// another channel, the picker, its menu and the remove dialog close.
+///
+/// The add and the edit dialog need no call to finish: one with something unsaved in it, or with its save under way,
+/// stays open when its call ends or becomes another one. One without closes. Either way none comes back in a later call,
+/// and none stays for another account ([`drop_foreign`]).
+pub(crate) fn follow_call(window: WindowId, state: &AppState, cx: &mut App) {
+    if ui_of(window, cx).is_none() {
+        return;
+    }
+    drop_foreign(window, cx);
+    if call_community(state).is_none() {
+        let ui = ui_mut(window, cx);
+        ui.close_all();
+    }
+    add::follow_call(window, state, cx);
+    edit::follow_call(window, state, cx);
+}
+
+/// `state` shows this device in the call `call_id` of `community`, which a dialog was opened in.
+fn in_call(state: &AppState, community: CommunityId, call_id: Option<[u8; 16]>) -> bool {
+    let call = &state.voice.call;
+    let same_id = match (call.call_id, call_id) {
+        (Some(now), Some(then)) => now == then,
+        _ => true,
+    };
+    call.community == Some(community) && same_id
+}
+
+/// The add and the edit dialog of `window`, among the window's modal surfaces: they are drawn without the voice panel
+/// too, since they may outlive the call.
+pub fn dialogs(window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
+    let w = voice::wid(window);
+    drop_foreign(w, cx);
+    let Some(state) = voice::ui_of(w, cx).map(|u| u.state.clone()) else {
+        return Vec::new();
+    };
+    let add = add::draw(w, &state, window, cx);
+    add.into_iter()
+        .chain(edit::draw(w, &state, window, cx))
+        .collect()
+}
+
+/// Tests: the focus handles of `window`'s button, search field and grid, and of the open dialog's controls.
 #[derive(Clone, Default)]
 pub struct Handles {
     pub button: Option<FocusHandle>,
@@ -202,6 +336,8 @@ pub struct Handles {
     pub start: Option<FocusHandle>,
     pub end: Option<FocusHandle>,
     pub wave: Option<FocusHandle>,
+    /// The edit dialog's "Save", "Try again" or "Close".
+    pub act: Option<FocusHandle>,
 }
 
 /// The focus handles of `window`'s soundboard (what holds the focus is checked against these).
@@ -210,15 +346,17 @@ pub fn handles(window: WindowId, cx: &App) -> Handles {
         return Handles::default();
     };
     let add = ui.add.as_ref();
+    let fields = fields::fields_of(window, cx);
     Handles {
         button: ui.button_focus.clone(),
         search: ui.search.as_ref().map(|s| s.read(cx).focus_handle(cx)),
         grid: ui.grid_focus.clone(),
-        name: add.map(|a| a.name.read(cx).focus_handle(cx)),
-        icon: add.map(|a| a.focus.icon.clone()),
+        name: fields.map(|f| f.name.read(cx).focus_handle(cx)),
+        icon: fields.map(|f| f.icon_focus.clone()),
         start: add.map(|a| a.focus.start.clone()),
         end: add.map(|a| a.focus.end.clone()),
         wave: add.map(|a| a.focus.wave.clone()),
+        act: ui.edit.as_ref().map(|d| d.act.clone()),
     }
 }
 
@@ -256,16 +394,32 @@ pub fn can_play(s: &AppState) -> bool {
         .is_none_or(|bits| bits & bit != 0)
 }
 
-/// "Add sound" shows, and "Remove sound" shows on every tile: `manage_sounds` (bit 27) in the community.
+/// Whether this account is in `community` still. While it is, `name` is brought up to the server's name; a dialog that
+/// outlives the membership keeps the last one.
+fn still_in(s: &AppState, community: CommunityId, name: &mut String) -> bool {
+    let found = s.communities.iter().find(|c| c.id == community);
+    if let Some(c) = found {
+        name.clone_from(&c.name);
+    }
+    found.is_some()
+}
+
+/// "Add sound" shows, and every sound may be changed: `manage_sounds` (bit 27) in the community.
 pub fn can_manage(s: &AppState, community: CommunityId) -> bool {
     crate::screens::members::my_bits(s, community)
         & dilla_client::features::roles::perm::MANAGE_SOUNDS
         != 0
 }
 
-/// "Remove sound" shows on `e`'s tile: to its uploader and to holders of `manage_sounds`.
-pub fn can_remove(s: &AppState, community: CommunityId, e: &SoundEntry) -> bool {
+/// Who may edit and remove `e`: its uploader and holders of `manage_sounds`.
+pub(super) fn can_change(s: &AppState, community: CommunityId, e: &SoundEntry) -> bool {
     s.account.user_id == Some(e.uploader) || can_manage(s, community)
+}
+
+/// "Edit sound" is there for `e`: to those who may change it, on an instance that takes edits.
+pub(super) fn can_edit(s: &AppState, community: CommunityId, e: &SoundEntry) -> bool {
+    let takes = s.soundboard.catalogs.get(&community);
+    takes.is_some_and(|c| c.editable) && can_change(s, community, e)
 }
 
 // ---- what the picker does: the window's client, or a test's recorder -----------------------------------------------
@@ -284,6 +438,12 @@ pub enum Op {
         duration_ms: u32,
     },
     Remove(AssetId),
+    Edit {
+        asset: AssetId,
+        base_rev: u64,
+        name: String,
+        icon: String,
+    },
     /// A catalog sound previewed (to this device only).
     PreviewSound(AssetId),
     /// A catalog sound's preview started once its clip was read, this many samples long.
@@ -298,14 +458,21 @@ pub enum Op {
 #[cfg(feature = "test-hooks")]
 pub type TestClips = Arc<dyn Fn(AssetId) -> Option<Arc<[i16]>> + Send + Sync>;
 
-/// Tests (feature `test-hooks`): the soundboard's client stands in here. Every command is recorded; an add and a remove
-/// answer what is set, and a preview reads its clip from `clips` (none is held until a test sets it).
+/// Tests (feature `test-hooks`): the soundboard's client stands in here. Every command is recorded; an add, an
+/// edit and a remove answer what is set, and a preview reads its clip from `clips` (none is held until a test sets it).
 #[cfg(feature = "test-hooks")]
 pub struct TestSounds {
     pub ops: RefCell<Vec<Op>>,
     pub clips: RefCell<TestClips>,
     pub add: Cell<Result<AssetId, AddError>>,
+    /// The next add answers what is sent here, when it is sent.
+    pub add_held: RefCell<Option<tokio::sync::oneshot::Receiver<Result<AssetId, AddError>>>>,
     pub remove: Cell<Result<(), RemoveError>>,
+    /// The next remove answers what is sent here, when it is sent.
+    pub remove_held: RefCell<Option<tokio::sync::oneshot::Receiver<Result<(), RemoveError>>>>,
+    pub edit: Cell<Result<(), EditError>>,
+    /// The next edit answers what is sent here, when it is sent.
+    pub edit_held: RefCell<Option<tokio::sync::oneshot::Receiver<Result<(), EditError>>>>,
 }
 
 #[cfg(feature = "test-hooks")]
@@ -315,7 +482,11 @@ impl Default for TestSounds {
             ops: RefCell::new(Vec::new()),
             clips: RefCell::new(Arc::new(|_| None)),
             add: Cell::new(Err(AddError::Other)),
+            add_held: RefCell::new(None),
             remove: Cell::new(Ok(())),
+            remove_held: RefCell::new(None),
+            edit: Cell::new(Ok(())),
+            edit_held: RefCell::new(None),
         }
     }
 }
@@ -487,7 +658,7 @@ fn preview_read(window: WindowId, clips: Clips, asset: AssetId, play: PlayClip, 
 /// A preview is pressed or stopped: every clip still being read for an older press starts nothing. Answers its number.
 fn next_preview(window: WindowId, cx: &mut App) -> u64 {
     let ui = ui_mut(window, cx);
-    ui.previews += 1;
+    ui.previews = next_number();
     ui.previews
 }
 
@@ -546,8 +717,10 @@ pub(crate) fn add_sound(
                 icon: sound.icon.clone(),
                 duration_ms: sound.duration_ms,
             });
-            let answer = t.add.get();
-            Box::pin(std::future::ready(answer))
+            match t.add_held.borrow_mut().take() {
+                Some(held) => Box::pin(async move { held.await.unwrap_or(Err(AddError::Other)) }),
+                None => Box::pin(std::future::ready(t.add.get())),
+            }
         }
         None => Box::pin(std::future::ready(Err(AddError::Other))),
     }
@@ -569,15 +742,70 @@ pub(crate) fn remove_sound(
         Some(Via::Test(t)) => {
             t.ops.borrow_mut().push(Op::Remove(asset));
             let answer = t.remove.get();
-            Box::pin(std::future::ready(answer))
+            match t.remove_held.borrow_mut().take() {
+                Some(held) => Box::pin(async move { held.await.unwrap_or(answer) }),
+                None => Box::pin(std::future::ready(answer)),
+            }
         }
         None => Box::pin(std::future::ready(Err(RemoveError::Other))),
     }
 }
 
+/// Gives `asset` of `community` a new name and icon, over its version `base_rev`; the answer comes back on the UI thread.
+pub(crate) fn edit_sound(
+    window: WindowId,
+    community: CommunityId,
+    asset: AssetId,
+    base_rev: u64,
+    (name, icon): (String, String),
+    cx: &App,
+) -> Answer<Result<(), EditError>> {
+    match via(window, cx) {
+        Some(Via::Client(c)) => {
+            let sb = c.soundboard();
+            Box::pin(async move { sb.edit(community, asset, base_rev, name, icon).await })
+        }
+        #[cfg(feature = "test-hooks")]
+        Some(Via::Test(t)) => {
+            t.ops.borrow_mut().push(Op::Edit {
+                asset,
+                base_rev,
+                name,
+                icon,
+            });
+            let answer = t.edit.get();
+            match t.edit_held.borrow_mut().take() {
+                Some(held) => Box::pin(async move { held.await.unwrap_or(answer) }),
+                None => Box::pin(std::future::ready(answer)),
+            }
+        }
+        None => Box::pin(std::future::ready(Err(EditError::Other))),
+    }
+}
+
+/// The loudest sample of each of `parts` equal parts of `asset`'s clip against its loudest, 0.0 to 1.0; `None` when this
+/// device does not hold the clip. Read and reckoned off the UI thread, as a preview's clip is.
+pub(crate) fn clip_bars(
+    window: WindowId,
+    asset: AssetId,
+    parts: usize,
+    cx: &App,
+) -> Task<Option<Vec<f32>>> {
+    let clips = match via(window, cx) {
+        Some(Via::Client(c)) => Clips::Client(c.soundboard()),
+        #[cfg(feature = "test-hooks")]
+        Some(Via::Test(t)) => Clips::Test(t.clips.borrow().clone()),
+        None => return Task::ready(None),
+    };
+    cx.background_executor()
+        .spawn(async move { Some(clip::bars(&clips.read(asset)?, parts)) })
+}
+
 /// The automation build's `sound-sim <what>` (feature `test-hooks`): `open` presses the soundboard button; `add` presses
 /// "Add sound" and chooses a twelve-second test tone called `vuvuzela.wav` as a picked file would be; `trim` then sets the
-/// selection to 2.4 s to 6.0 s, where a person drags the two handles.
+/// selection to 2.4 s to 6.0 s, where a person drags the two handles. `menu` opens the tile menu of "ba dum tss",
+/// `menu-other` the one of "boing", and `edit` the edit dialog of "ba dum tss", which `edit-<state>` puts in one of
+/// [`edit::simulate`]'s states.
 #[cfg(feature = "test-hooks")]
 pub fn simulate(
     w: WindowId,
@@ -609,6 +837,34 @@ pub fn simulate(
                 .map_err(|_| format!("`{hover}` names no tile index"))?;
             picker::open(w, window, cx);
             ui_mut(w, cx).hovered = Some(index);
+        }
+        "menu" | "menu-other" => {
+            picker::open(w, window, cx);
+            let name = if what == "menu" {
+                edit::SAMPLE
+            } else {
+                "boing"
+            };
+            let (index, _) = edit::sample(w, name, cx)?;
+            let at = gpui::point(
+                gpui::px(m::PICKER_W / 2.0),
+                window.viewport_size().height / 2.0,
+            );
+            picker::open_menu(w, index, Some(at), cx);
+        }
+        edit if edit == "edit" || edit.starts_with("edit-") => {
+            if ui_mut(w, cx).edit.is_none() {
+                picker::open(w, window, cx);
+                let (index, asset) = edit::sample(w, edit::SAMPLE, cx)?;
+                ui_mut(w, cx).selected = index;
+                edit::open(w, community, asset, window, cx);
+            }
+            edit::simulate(
+                w,
+                edit.trim_start_matches("edit").trim_matches('-'),
+                window,
+                cx,
+            )?;
         }
         "trim" => {
             let d = ui_mut(w, cx)

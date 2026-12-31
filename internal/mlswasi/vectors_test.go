@@ -99,20 +99,26 @@ const envelopeVectors = "../../protocol/vectors/envelope.json"
 // Its watched set (call-state kind 2) adds a call state (2 fields) and six rejects: assets 126 -> 134, total
 // 529 -> 537.
 // The final fix wave adds the seven-element call-state reject (S6): assets 134 -> 135, total 537 -> 538.
+// The asset edits (voice room Task 2.2) add assets.json's two edits (4 fields each) and four edit rejects:
+// assets 135 -> 147, total 538 -> 550.
+// A line of a call's chat (call-state kind 3) adds two call states (2 fields each) and six rejects:
+// assets 147 -> 157, total 550 -> 560. A line of invisible characters only (Task 3.2) is one reject more:
+// assets 157 -> 158, total 560 -> 561.
+// The removal of files adds the files_removed (op 23) frame case: frames 45 -> 46, total 561 -> 562.
 var wantSuiteCases = map[string]int{
 	"envelope":   35,
 	"franking":   4,
 	"sframe":     176,
 	"identity":   17,
-	"frames":     45,
+	"frames":     46,
 	"attachment": 14,
 	"rejects":    112,
-	"assets":     135,
+	"assets":     158,
 }
 
 // wantTotalCases is the sum of the table above: the whole cross-target
 // conformance surface in one number.
-const wantTotalCases = 538
+const wantTotalCases = 562
 
 // The four case names run_identity emits, one per sub-object of identity.json.
 var wantIdentityCases = []string{"account_kind", "credential_identity", "recovery_key", "safety_number", "sas"}

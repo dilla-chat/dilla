@@ -115,6 +115,10 @@ Dismiss](screenshots/commands-private-result.png)
 moderation log; the result says where it went, also when the server has no Bot to
 keep it. See [Server settings](getting-started.md#server-settings).
 
+**/modlog** shows the moderation log over the conversation. A case says what was done, the reason and when. One
+that the Bot opened by itself also names the person and the channel, and has **Go to message**. No case has the
+words of a removed message or the name of a removed file. You need **view audit log**.
+
 **/kick** and **/ban** ask you to confirm, with the person’s avatar and a Logged row.
 Ban also shows Duration and Reason; Kick has neither. **Cancel** adds a private
 **Not confirmed** row only for Kick and Ban. Closing another command’s dialog

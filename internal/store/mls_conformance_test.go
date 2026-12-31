@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -151,6 +152,199 @@ func TestMLSMessagesAndCursorsConformance(t *testing.T) {
 					barred[1].DeviceID != revoked || barred[1].LeafIndex != 2 ||
 					barred[2].DeviceID != left || barred[2].LeafIndex != 4 {
 					t.Fatalf("ListBarredMembers = %+v, %v; want the quarantined leaf 1, the revoked leaf 2 and the deleted account's leaf 4", barred, err)
+				}
+			})
+
+			t.Run("ListUnwelcomedMembers is the live leaves whose own Add the commit kept", func(t *testing.T) {
+				g := seedGroup(ctx, t, repo, 1_000)
+				user := seedUser(ctx, t, repo).ID
+				void := int64(1_500)
+				var want id.ID
+				var rows []store.MemberRow
+				removed := uint64(5)
+				for leaf, c := range []struct {
+					added, epoch, ttl uint64
+					origin            uint8
+					removed           *uint64
+					void              bool
+				}{
+					{added: 4, epoch: 3, void: true},                    // owed its Remove
+					{added: 5, epoch: 3, void: true},                    // taken again since
+					{added: 4, epoch: 3, ttl: 60, void: true},           // an Add that ran out, and a join of its own
+					{added: 4, epoch: 3, origin: 1, void: true},         // no Add of the instance
+					{added: 4, epoch: 3},                                // not withdrawn
+					{added: 4, epoch: 3, void: true, removed: &removed}, // out
+				} {
+					d := seedDevice(ctx, t, repo, user)
+					if leaf == 0 {
+						want = d
+					}
+					rows = append(rows, store.MemberRow{GroupID: g.GroupID, LeafIndex: uint32(leaf), UserID: user, DeviceID: d,
+						SignatureKey: make([]byte, 32), AddedEpoch: c.added, RemovedEpoch: c.removed})
+					p := store.ProposalRow{GroupID: g.GroupID, Ref: d[:], Epoch: c.epoch, Kind: 1, TargetDevice: &d,
+						Origin: c.origin, ActionID: id.New(), IssuedAt: 1_000, TTL: c.ttl}
+					if c.void {
+						p.VoidAt = &void
+					}
+					if err := repo.PutProposal(ctx, p); err != nil {
+						t.Fatalf("PutProposal: %v", err)
+					}
+				}
+				if err := repo.ReplaceMembers(ctx, g.GroupID, 5, rows); err != nil {
+					t.Fatalf("ReplaceMembers: %v", err)
+				}
+				got, err := repo.ListUnwelcomedMembers(ctx, g.GroupID)
+				if err != nil || len(got) != 1 || got[0].DeviceID != want {
+					t.Fatalf("ListUnwelcomedMembers = %+v, %v; want leaf 0 alone", got, err)
+				}
+			})
+
+			t.Run("what an Add reads of its group is what the whole reads answer", func(t *testing.T) {
+				g := seedGroup(ctx, t, repo, 1_000)
+				if err := repo.PutGroupState(ctx, g.GroupID, 4, []byte("state"), []byte("info"), []byte("tree")); err != nil {
+					t.Fatalf("PutGroupState: %v", err)
+				}
+				if err := repo.MarkAllGroupsEpochUnknown(ctx, 2_000); err != nil {
+					t.Fatalf("MarkAllGroupsEpochUnknown: %v", err)
+				}
+				if err := repo.PutQueuedState(ctx, g.GroupID, []byte("queued")); err != nil {
+					t.Fatalf("PutQueuedState: %v", err)
+				}
+				whole, err := repo.GetGroup(ctx, g.GroupID)
+				if err != nil || string(whole.PublicGroupState) != "queued" || string(whole.GroupInfoBlob) != "info" ||
+					whole.Epoch != 4 || !whole.EpochUnknown {
+					t.Fatalf("GetGroup = %+v, %v; want the new state and all else as it was", whole, err)
+				}
+				whole.PublicGroupState, whole.GroupInfoBlob = nil, nil
+				if head, err := repo.GetGroupHead(ctx, g.GroupID); err != nil || !reflect.DeepEqual(head, whole) {
+					t.Errorf("GetGroupHead = %+v, %v; want %+v", head, err, whole)
+				}
+
+				user := seedUser(ctx, t, repo).ID
+				d, other := seedDevice(ctx, t, repo, user), seedDevice(ctx, t, repo, user)
+				removed := uint64(4)
+				rows := []store.MemberRow{
+					{GroupID: g.GroupID, LeafIndex: 0, UserID: user, DeviceID: d, SignatureKey: make([]byte, 32), AddedEpoch: 1, RemovedEpoch: &removed},
+					{GroupID: g.GroupID, LeafIndex: 1, UserID: user, DeviceID: d, SignatureKey: make([]byte, 32), AddedEpoch: 4},
+					{GroupID: g.GroupID, LeafIndex: 2, UserID: user, DeviceID: other, SignatureKey: make([]byte, 32), AddedEpoch: 1, RemovedEpoch: &removed},
+				}
+				if err := repo.ReplaceMembers(ctx, g.GroupID, 4, rows); err != nil {
+					t.Fatalf("ReplaceMembers: %v", err)
+				}
+				if m, err := repo.GetLiveLeaf(ctx, g.GroupID, d); err != nil || m.LeafIndex != 1 || m.AddedEpoch != 4 {
+					t.Errorf("GetLiveLeaf = %+v, %v; want leaf 1", m, err)
+				}
+				if _, err := repo.GetLiveLeaf(ctx, g.GroupID, other); !errors.Is(err, store.ErrNotFound) {
+					t.Errorf("GetLiveLeaf of a device that is out: %v, want ErrNotFound", err)
+				}
+
+				put := func(ref string, epoch uint64, target id.ID) store.ProposalRow {
+					p := store.ProposalRow{GroupID: g.GroupID, Ref: []byte(ref), Epoch: epoch, Kind: 1, TargetDevice: &target,
+						KeyPackage: []byte("kp"), ActionID: id.New(), IssuedAt: 1_000, TTL: 60}
+					if err := repo.PutProposal(ctx, p); err != nil {
+						t.Fatalf("PutProposal: %v", err)
+					}
+					return p
+				}
+				put("old", 3, d)
+				want := []store.ProposalRow{put("live", 4, d), put("void", 4, d)}
+				put("other", 4, other)
+				at := int64(1_100)
+				if err := repo.VoidProposal(ctx, g.GroupID, []byte("void"), at); err != nil {
+					t.Fatalf("VoidProposal: %v", err)
+				}
+				want[1].VoidAt = &at
+				if got, err := repo.ListDeviceProposals(ctx, g.GroupID, 4, d); err != nil || !reflect.DeepEqual(got, want) {
+					t.Errorf("ListDeviceProposals = %+v, %v; want %+v", got, err, want)
+				}
+				if got, err := repo.GetProposal(ctx, g.GroupID, []byte("void")); err != nil || !reflect.DeepEqual(got, want[1]) {
+					t.Errorf("GetProposal = %+v, %v; want %+v", got, err, want[1])
+				}
+				if _, err := repo.GetProposal(ctx, g.GroupID, []byte("none")); !errors.Is(err, store.ErrNotFound) {
+					t.Errorf("GetProposal of no row: %v, want ErrNotFound", err)
+				}
+			})
+
+			t.Run("ListGroupsOwedARemove is the open groups with a revoked device that no Remove stands for, deleted accounts first, then newest first", func(t *testing.T) {
+				user, deleted := seedUser(ctx, t, repo).ID, seedUser(ctx, t, repo).ID
+				if err := repo.TombstoneUser(ctx, deleted, 1); err != nil {
+					t.Fatalf("TombstoneUser: %v", err)
+				}
+				leaf, live := uint32(0), int64(0)
+				// at is when the device was revoked: far in the future, so that no other subtest's device comes between.
+				owner := user
+				group := func(at int64, change func(g *store.GroupRow)) (store.GroupRow, id.ID) {
+					t.Helper()
+					g := store.GroupRow{GroupID: id.New(), Binding: []byte{0x80}, TargetID: id.New(), Ciphersuite: 1, Epoch: 3,
+						ExternalSenderKeyID: id.New(), E2EEVersion: 1, MediaVersion: 1, PolicyVersion: 1, Created: 1}
+					if change != nil {
+						change(&g)
+					}
+					if err := repo.CreateGroup(ctx, g); err != nil {
+						t.Fatalf("CreateGroup: %v", err)
+					}
+					d := seedDevice(ctx, t, repo, owner)
+					if at != live {
+						if err := repo.RevokeDevice(ctx, d, at); err != nil {
+							t.Fatalf("RevokeDevice: %v", err)
+						}
+					}
+					if err := repo.ReplaceMembers(ctx, g.GroupID, 3, []store.MemberRow{{GroupID: g.GroupID, LeafIndex: leaf, UserID: owner,
+						DeviceID: d, SignatureKey: make([]byte, 32), AddedEpoch: 1}}); err != nil {
+						t.Fatalf("ReplaceMembers: %v", err)
+					}
+					return g, d
+				}
+				remove := func(g store.GroupRow, change func(p *store.ProposalRow)) {
+					t.Helper()
+					p := store.ProposalRow{GroupID: g.GroupID, Ref: []byte("remove"), Epoch: 3, Kind: 3, TargetLeaf: &leaf, ActionID: id.New(), IssuedAt: 1, TTL: 60} // 3: a Remove (mlswasi.ProposalRemove)
+					if change != nil {
+						change(&p)
+					}
+					if err := repo.PutProposal(ctx, p); err != nil {
+						t.Fatalf("PutProposal: %v", err)
+					}
+				}
+				const late = int64(4_000_000_000)
+				older, _ := group(late, nil)
+				newer, _ := group(late+9, func(g *store.GroupRow) { g.Kind = 1 })
+				assets, _ := group(late+8, func(g *store.GroupRow) { g.Kind = 4 })
+				void, _ := group(late+7, nil)
+				remove(void, func(p *store.ProposalRow) { at := int64(5); p.VoidAt = &at })
+				members, _ := group(late+6, nil)
+				remove(members, func(p *store.ProposalRow) { p.Origin = 1 })
+				lastEpoch, _ := group(late+5, nil)
+				remove(lastEpoch, func(p *store.ProposalRow) { p.Epoch = 2 })
+				otherLeaf, _ := group(late+4, nil)
+				remove(otherLeaf, func(p *store.ProposalRow) { l := uint32(7); p.TargetLeaf = &l })
+				owner = deleted
+				goneFirst, _ := group(1, nil) // revoked before all the others
+				goneNewer, _ := group(2, nil)
+				owner = user
+				want := []id.ID{goneNewer.GroupID, goneFirst.GroupID, newer.GroupID, assets.GroupID, void.GroupID, members.GroupID, lastEpoch.GroupID, otherLeaf.GroupID, older.GroupID}
+
+				// None of these is owed one: a live device, a Remove that stands, a closed group, a group that has to heal
+				// first, the two kinds the instance does not govern, a device that has left.
+				group(live, nil)
+				standing, _ := group(late+20, nil)
+				remove(standing, nil)
+				closed, _ := group(late+20, nil)
+				if err := repo.CloseGroup(ctx, closed.GroupID, 1); err != nil {
+					t.Fatalf("CloseGroup: %v", err)
+				}
+				group(late+20, func(g *store.GroupRow) { g.EpochUnknown = true })
+				group(late+20, func(g *store.GroupRow) { g.Kind = 2 })
+				group(late+20, func(g *store.GroupRow) { g.Kind = 3 })
+				left, _ := group(late+20, nil)
+				if err := repo.ReplaceMembers(ctx, left.GroupID, 4, nil); err != nil {
+					t.Fatalf("ReplaceMembers: %v", err)
+				}
+
+				if got, err := repo.ListGroupsOwedARemove(ctx, 9); err != nil || !slices.Equal(got, want) {
+					t.Fatalf("ListGroupsOwedARemove = %v, %v; want %v", got, err, want)
+				}
+				if got, err := repo.ListGroupsOwedARemove(ctx, 2); err != nil || !slices.Equal(got, want[:2]) {
+					t.Fatalf("ListGroupsOwedARemove(2) = %v, %v; want those of the deleted account", got, err)
 				}
 			})
 

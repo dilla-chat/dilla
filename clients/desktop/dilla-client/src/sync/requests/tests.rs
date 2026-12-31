@@ -500,6 +500,7 @@ async fn kept_lists_permit_only_what_does_not_act_on_them() {
             "passkey_register_begin",
             "passkey_register_finish",
             "password_login",
+            "password_new",
             "patch_device",
             "patch_me",
             "post_account",
@@ -527,6 +528,7 @@ async fn kept_lists_permit_only_what_does_not_act_on_them() {
             "set_presence_choice",
             "share_call",
             "step_up",
+            "step_up_first",
             "step_up_passkey_begin",
             "step_up_passkey_finish",
             "totp_confirm",
@@ -566,4 +568,37 @@ async fn kept_lists_permit_only_what_does_not_act_on_them() {
     assert!(!of_no_server(b"\x80") && !of_no_server(b""));
     socket.lists_confirmed();
     assert!(free("POST", &format!("/v1/channels/{id}/calls")));
+}
+
+/// Inside [`ENDS_WITH_CALLER`] a request whose caller stopped waiting is not written when the socket is back, neither
+/// for the first time nor again. Outside it goes on, as it always did.
+#[tokio::test(start_paused = true)]
+async fn a_request_that_ends_with_its_caller_is_not_written_later() {
+    for (scoped, was_written) in [(true, false), (true, true), (false, false), (false, true)] {
+        let script = Arc::new(Script::default());
+        let socket = up(&script);
+        if !was_written {
+            socket.on_down();
+        }
+        let s = socket.clone();
+        let request = async move {
+            let body = Zeroizing::new(vec![0x80]);
+            s.request("POST", "/v1/groups".into(), body, Some(vec![7; 16]))
+                .await
+        };
+        let call = if scoped {
+            tokio::spawn(ENDS_WITH_CALLER.scope((), request))
+        } else {
+            tokio::spawn(request)
+        };
+        run_ready().await;
+        assert_eq!(script.written(), usize::from(was_written));
+        socket.on_down();
+        call.abort();
+        run_ready().await;
+        socket.on_ready("incarnation".into());
+        run_ready().await;
+        let again = usize::from(was_written) + usize::from(!scoped);
+        assert_eq!(script.written(), again, "{scoped} {was_written}");
+    }
 }

@@ -1,5 +1,5 @@
 //! Task 12's components (`components/attachments/`): the ports of `packages/ui/src/{AttachmentCard, AttachmentTray,
-//! DropOverlay, Lightbox, MediaPlayer, GifPicker}`. They draw what they are given; the app's `screens::attachments`
+//! DropOverlay, Lightbox, MediaPlayer, GifPicker}`, and what Signal adds: a file's menu button and the place of a removed one. They draw what they are given; the app's `screens::attachments`
 //! holds the state and does the work. Every size is the ui CSS's, through the tokens; a constant without a token names
 //! the CSS it comes from.
 
@@ -8,7 +8,9 @@ pub mod drop_overlay;
 pub mod gif_picker;
 pub mod lightbox;
 pub mod link_card;
+pub mod more_button;
 pub mod player;
+pub mod removed;
 pub mod tray;
 pub mod video;
 

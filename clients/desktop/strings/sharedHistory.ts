@@ -2,6 +2,7 @@
 // per-channel and per-conversation sharing settings. strings.rs is generated from en.ts, so the desktop table gets all of it.
 export const sharedHistory = {
   'history.sharedBy': 'Shared by {name}',
+  'history.sharedBy.upTo': 'Up to here: shared by {name}',
   'history.gap': 'Some earlier messages weren’t shared',
   'history.unchecked': 'Some messages could not be checked yet.',
   'history.attachmentExpired': 'This file is no longer available.',

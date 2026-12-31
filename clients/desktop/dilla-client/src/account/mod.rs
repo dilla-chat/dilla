@@ -84,6 +84,9 @@ pub(crate) struct Upkeep {
     device: [u8; 16],
     #[cfg(test)]
     panic_next: AtomicBool,
+    /// How often [`Upkeep::sync_fetch`] was asked for.
+    #[cfg(test)]
+    fetches: Arc<AtomicUsize>,
     /// A ready was seen: a later one is a reconnect, whose key-package count is read from the server (controller.ts
     /// `keyPackagesRecheck`).
     seen_ready: AtomicBool,
@@ -169,6 +172,8 @@ impl Upkeep {
             kp: Mutex::default(),
             confirmed_root: Mutex::default(),
             root_mismatch: AtomicBool::new(false),
+            #[cfg(test)]
+            fetches: Arc::default(),
             seen_ready: AtomicBool::new(false),
             sign_outs: Default::default(),
             search: Default::default(),
@@ -479,8 +484,15 @@ impl Upkeep {
         self.sync_report.subscribe()
     }
 
+    #[cfg(test)]
+    pub(crate) fn count_fetches(&self) -> Arc<AtomicUsize> {
+        self.fetches.clone()
+    }
+
     /// op 13 `account_changed`: another device of the account wrote a section; the engine fetches.
     pub(crate) fn sync_fetch(&self) {
+        #[cfg(test)]
+        self.fetches.fetch_add(1, Ordering::SeqCst);
         if let Some(engine) = lock(&self.sync).as_ref() {
             engine.fetch();
         }

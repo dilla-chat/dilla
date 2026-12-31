@@ -328,9 +328,9 @@ fn ids(core: &Core) -> Vec<[u8; 16]> {
         let n = d.array_len()?;
         let mut out = Vec::with_capacity(n);
         for _ in 0..n {
-            d.array(11)?;
+            d.array(13)?;
             out.push(d.bytes_exact::<16>()?);
-            for _ in 0..10 {
+            for _ in 0..12 {
                 d.skip()?;
             }
         }

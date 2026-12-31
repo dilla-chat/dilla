@@ -3,7 +3,6 @@ package api_test
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -14,7 +13,6 @@ import (
 	"time"
 
 	"github.com/fxamacker/cbor/v2"
-	"golang.org/x/crypto/chacha20"
 
 	"github.com/dilla-chat/dilla/internal/api"
 	"github.com/dilla-chat/dilla/internal/cborx"
@@ -476,23 +474,31 @@ func TestBanListNamesEachAccount(t *testing.T) {
 	}
 }
 
-// A deleted account is tombstoned: it keeps its username (R36) and its display name is blanked, so
-// its ban row reads [username, ""]. Both are "" only when the account row itself is gone.
-func TestBanListNamesATombstonedAccountByUsernameOnly(t *testing.T) {
+// A deleted account keeps its username, so that nobody else can take it (R36). The moderators are not told it: the row
+// has the seven elements that every app reads, with both names empty, which apps show as "a deleted account". A disabled
+// account is not deleted, and its row still has its name.
+func TestBanListDoesNotNameADeletedAccount(t *testing.T) {
 	e, cid, ownerTok := channelEnv(t)
 	api.NewBans(e.Repo, &recordingDS{}, e.Clk, slog.New(slog.DiscardHandler)).Register(e.Mux)
-	banned, _ := e.NewUser("bertil")
-	user, err := e.Repo.GetUser(t.Context(), banned)
+	deleted, _ := e.NewUser("bertil")
+	disabled, _ := e.NewUser("cleo")
+	owner := ownerOf(t, e, cid)
+	now := e.Clk.Now().Unix()
+	for i, u := range []id.ID{deleted, disabled} {
+		if err := e.Repo.PutBan(t.Context(), store.BanRow{CommunityID: cid, UserID: u, Reason: "spam", ByUser: owner, Created: now - int64(i)}); err != nil {
+			t.Fatalf("PutBan: %v", err)
+		}
+	}
+	// The name is still in the account's row.
+	if err := errors.Join(e.Repo.TombstoneUser(t.Context(), deleted, now), e.Repo.SetUserDisabled(t.Context(), disabled, &now)); err != nil {
+		t.Fatalf("the two accounts: %v", err)
+	}
+	if u, err := e.Repo.GetUser(t.Context(), deleted); err != nil || u.Username == "" {
+		t.Fatalf("the username is not kept (%v)", err)
+	}
+	kept, err := e.Repo.GetUser(t.Context(), disabled)
 	if err != nil {
 		t.Fatalf("GetUser: %v", err)
-	}
-	owner := ownerOf(t, e, cid)
-	if err := e.Repo.PutBan(t.Context(), store.BanRow{CommunityID: cid, UserID: banned, ByUser: owner,
-		Created: e.Clk.Now().Unix()}); err != nil {
-		t.Fatalf("PutBan: %v", err)
-	}
-	if err := e.Repo.TombstoneUser(t.Context(), banned, e.Clk.Now().Unix()); err != nil {
-		t.Fatalf("TombstoneUser: %v", err)
 	}
 	status, body := e.Do(http.MethodGet, "/v1/communities/"+cid.String()+"/bans", ownerTok, nil)
 	if status != http.StatusOK {
@@ -509,11 +515,22 @@ func TestBanListNamesATombstonedAccountByUsernameOnly(t *testing.T) {
 		Display  string
 	}
 	mustUnmarshalBody(t, body, &rows)
-	if len(rows) != 1 || rows[0].UserID != banned {
-		t.Fatalf("bans = %+v, want the one tombstoned account", rows)
+	if len(rows) != 2 || rows[0].UserID != deleted || rows[0].Reason != "spam" || rows[1].UserID != disabled {
+		t.Fatalf("%d bans, want the deleted account's and then the disabled one's", len(rows))
 	}
-	if rows[0].Username != user.Username || rows[0].Display != "" {
-		t.Fatalf("tombstoned account names = %q, %q, want %q, \"\"", rows[0].Username, rows[0].Display, user.Username)
+	if rows[0].Username != "" || rows[0].Display != "" {
+		t.Errorf("the deleted account is named %q, %q, want no name", rows[0].Username, rows[0].Display)
+	}
+	// Lifting it names nobody either.
+	path := "/v1/communities/" + cid.String() + "/bans/" + deleted.String()
+	if status, body := e.Do(http.MethodDelete, path, ownerTok, nil); status != http.StatusNoContent || len(body) != 0 {
+		t.Errorf("lifting the deleted account's ban = %d (%x), want 204 and no body", status, body)
+	}
+	if status, body := e.Do(http.MethodDelete, path, ownerTok, nil); status != http.StatusNotFound || bytes.Contains(body, []byte("bertil")) {
+		t.Errorf("lifting it again = %d (%x), want 404 without a name", status, body)
+	}
+	if rows[1].Username != kept.Username || rows[1].Display != kept.Display {
+		t.Errorf("the disabled account is named %q, %q, want %q, %q", rows[1].Username, rows[1].Display, kept.Username, kept.Display)
 	}
 }
 
@@ -904,7 +921,7 @@ func newRealDS(t *testing.T, e *env) (*ds.DS, id.ID) {
 	for i := range keys.InstanceID {
 		keys.InstanceID[i] = 0x11 // testkit/src/fixtures.rs:98
 	}
-	keys.ExternalSenderPriv = fixtureExternalSenderKey()
+	keys.ExternalSenderPriv = dstest.FixtureSenderKey()
 	d, err := ds.New(ds.Options{
 		Store: e.Repo, Wasm: wasm, Gateway: gw, Clock: e.Clk,
 		Policy: ds.DefaultPolicy(), Keys: keys, Channels: openChannels{},
@@ -922,25 +939,6 @@ func newRealDS(t *testing.T, e *env) (*ds.DS, id.ID) {
 		t.Fatalf("seed the fixture group: %v", err)
 	}
 	return d, f.groupID
-}
-
-// fixtureExternalSenderKey is the committed fixture's external-sender signing
-// key, re-derived exactly as internal/ds/proposal_test.go derives it: the
-// guest verifies an external proposal against the group's external_senders, so
-// a key of the test's own invention would fail every Remove at the guest.
-func fixtureExternalSenderKey() [32]byte {
-	const seed = uint64(0x5eed) ^ 0x0d15_0d15
-	var material [32]byte
-	binary.BigEndian.PutUint64(material[0:8], seed)
-	binary.BigEndian.PutUint64(material[8:16], seed*0x9e37_79b9)
-	var nonce [12]byte
-	c, err := chacha20.NewUnauthenticatedCipher(material[:], nonce[:])
-	if err != nil {
-		panic(err)
-	}
-	var out [32]byte
-	c.XORKeyStream(out[:], out[:])
-	return out
 }
 
 // banRacer is the Communities handler's repository with a ban that lands the

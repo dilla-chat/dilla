@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -73,6 +74,11 @@ type leafRemoval struct {
 // A store failure records nothing: the leave then proposes nothing and the sweep decides. resume is
 // a signal resume of the session already in the room.
 func (h *Calls) noteAdmission(ctx context.Context, row store.VoiceSessionRow, dev id.ID, resume bool) {
+	h.noteAdmissionAt(ctx, row, dev, resume, h.clk.Now())
+}
+
+// noteAdmissionAt is noteAdmission with the instance time the admission is recorded at.
+func (h *Calls) noteAdmissionAt(ctx context.Context, row store.VoiceSessionRow, dev id.ID, resume bool, at time.Time) {
 	if row.GroupID == nil {
 		return
 	}
@@ -86,7 +92,7 @@ func (h *Calls) noteAdmission(ctx context.Context, row store.VoiceSessionRow, de
 			continue
 		}
 		k := admitKey{room: row.LivekitRoom, dev: dev}
-		a := admission{membership: membership{leaf: m.LeafIndex, added: m.AddedEpoch}, at: h.clk.Now(), sfuAt: h.sfuNow().Truncate(time.Millisecond), resume: resume}
+		a := admission{membership: membership{leaf: m.LeafIndex, added: m.AddedEpoch}, at: at, sfuAt: h.sfuNow().Truncate(time.Millisecond), resume: resume}
 		h.memMu.Lock()
 		if h.admissions == nil {
 			h.admissions = map[admitKey][]admission{}
@@ -114,6 +120,18 @@ func (h *Calls) admittedAs(room string, dev id.ID, joinedAt time.Time) (admissio
 		}
 	}
 	return admission{}, false
+}
+
+// latestAdmission is dev's latest admission to room of any kind, and whether one is remembered: the list keeps the
+// newest, however many came.
+func (h *Calls) latestAdmission(room string, dev id.ID) (admission, bool) {
+	h.memMu.Lock()
+	defer h.memMu.Unlock()
+	list := h.admissions[admitKey{room: room, dev: dev}]
+	if len(list) == 0 {
+		return admission{}, false
+	}
+	return list[len(list)-1], true
 }
 
 // latestFreshAdmission is dev's latest admission to room by a fresh join (a signal resume is no new
@@ -204,6 +222,41 @@ func (h *Calls) currentMembershipOut(ctx context.Context, row store.VoiceSession
 		return membership{}, false
 	}
 	return cur, true
+}
+
+// BackInCall answers which of absent are certain to be back in the call of groupID (ds.BackInCall): the
+// SFU lists the device in the call's room, it was last admitted there on the membership the row names,
+// and it may be in the call now. Whatever cannot be read answers for nobody.
+func (h *Calls) BackInCall(ctx context.Context, groupID id.ID, absent []store.MemberRow) []id.ID {
+	if h.sfu == nil {
+		return nil
+	}
+	g, err := h.repo.GetGroup(ctx, groupID)
+	if err != nil || g.ClosedAt != nil || g.EpochUnknown {
+		return nil
+	}
+	row, err := h.repo.GetVoiceSession(ctx, callIDOfGroup(g))
+	if err != nil || row.Ended != nil || row.GroupID == nil || *row.GroupID != groupID {
+		return nil
+	}
+	lctx, cancel := sfuCtx(ctx)
+	parts, err := h.sfu.Participants(lctx, row.LivekitRoom)
+	cancel()
+	if err != nil {
+		return nil
+	}
+	var back []id.ID
+	for _, m := range absent {
+		inRoom := slices.ContainsFunc(parts, func(p *livekit.ParticipantInfo) bool { return p.GetIdentity() == m.DeviceID.String() })
+		a, known := h.admittedAs(row.LivekitRoom, m.DeviceID, time.Time{})
+		if !inRoom || !known || a.membership != (membership{leaf: m.LeafIndex, added: m.AddedEpoch}) {
+			continue
+		}
+		if _, err := h.mayBeIn(ctx, row, m.DeviceID); err == nil {
+			back = append(back, m.DeviceID)
+		}
+	}
+	return back
 }
 
 // forgetMembers drops what is remembered for call's room: its admissions and the absences its

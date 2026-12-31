@@ -23,11 +23,12 @@ use dilla_client::state::{
     AccountPhase, AccountState, AppState, Channel, ChannelGroupState, ChannelId, Community,
     CommunityId, ConnectionState, ConnectionStatus, Member, Timeline, TimelineItem,
     TimelineItemState, UserId,
-    messages::{Attachment, Reaction, ReplyRef},
+    messages::{Quoted, Reaction, ReplyRef},
 };
 use dilla_client::testing::spec::{self, ChannelKind, Phase, ScreenFixture, Shot, WorldSpec};
 
 use crate::router::Route;
+use crate::slots::SectionId;
 
 mod activity;
 mod announcements;
@@ -41,9 +42,10 @@ mod dms;
 pub mod emoji;
 pub mod factors;
 mod gifs;
+pub(crate) mod host_reports;
 mod invites;
-mod members;
-mod messages;
+pub(crate) mod members;
+pub(crate) mod messages;
 mod music;
 mod notify;
 mod polls;
@@ -74,16 +76,17 @@ pub enum FixtureScreen {
     Welcome(pre_account::PreAccount),
     /// The shell with no route of its own (`/`): the first server, or the empty view of an account in no server.
     Home,
-    /// The user settings host, on this section (`/settings/<section>`).
-    Settings { section: crate::router::UserSection },
+    /// The user settings host, on this section of You (`/settings/<section>`) or of the Host side
+    /// (`/settings/host/<section>`).
+    Settings { section: SectionId },
     /// A server's settings (Task 15): `section` is the route's, `None` its first.
     ServerSettings {
         community: CommunityId,
         section: Option<crate::router::ServerSection>,
     },
-    /// A device whose start was refused (Package 10d): the revoked device's or the lost store's splash, whatever the
-    /// route (the boot never reaches it).
-    Boot { store_lost: bool },
+    /// A device whose start was refused (Package 10d): the splash of its phase (revoked, account deleted, store lost),
+    /// whatever the route (the boot never reaches it).
+    Boot(Phase),
 }
 
 /// A loaded fixture: the state to draw, the route it opens and the clock it is drawn at.
@@ -197,8 +200,9 @@ impl Fixture {
 /// Wave 1 area that has not landed: the shell is never drawn in its place).
 pub fn screen_of(route: &Route, phase: Phase) -> Result<FixtureScreen, String> {
     match (route, phase) {
-        (_, Phase::Revoked) => Ok(FixtureScreen::Boot { store_lost: false }),
-        (_, Phase::StoreLost) => Ok(FixtureScreen::Boot { store_lost: true }),
+        (_, Phase::Revoked | Phase::AccountDeleted | Phase::StoreLost) => {
+            Ok(FixtureScreen::Boot(phase))
+        }
         (
             Route::Channel {
                 channel: Some(channel),
@@ -222,9 +226,12 @@ pub fn screen_of(route: &Route, phase: Phase) -> Result<FixtureScreen, String> {
             Ok(FixtureScreen::Welcome(pre_account::PreAccount::SignUp))
         }
         (Route::Root, Phase::Ready) => Ok(FixtureScreen::Home),
-        (Route::Settings(Some(section)), Phase::Ready) => {
-            Ok(FixtureScreen::Settings { section: *section })
-        }
+        (Route::Settings(Some(section)), Phase::Ready) => Ok(FixtureScreen::Settings {
+            section: SectionId::User(*section),
+        }),
+        (Route::HostSettings(section), Phase::Ready) => Ok(FixtureScreen::Settings {
+            section: SectionId::Host(*section),
+        }),
         (Route::ServerSettings { community, section }, Phase::Ready) => {
             Ok(FixtureScreen::ServerSettings {
                 community: *community,
@@ -277,7 +284,7 @@ pub fn build_state(
             server
                 .members
                 .iter()
-                .filter_map(|m| world.people.iter().find(|p| p.id == *m))
+                .filter_map(|m| world.people.iter().find(|p| p.id == *m && p.gone.is_none()))
                 .map(|p| Member {
                     user_id: ids.user(&p.id),
                     username: p.username().to_owned(),
@@ -343,6 +350,7 @@ pub fn build_state(
             username,
             sync: Default::default(),
             failure: None,
+            ended: None,
         },
         connection: ConnectionState {
             status: ConnectionStatus::Online,
@@ -376,8 +384,9 @@ pub fn build_state(
     // After the DMs: a DM's call is placed in the DM the dms facet made.
     calls::apply(world, viewer, ids, &mut state);
     calls::apply_block(fixture, ids, &mut state);
-    members::apply(world, viewer, ids, fixture.clock + shift, &mut state);
+    members::apply(fixture, ids, fixture.clock + shift, &mut state);
     messages::apply(world, viewer, ids, fixture.clock + shift, &mut state);
+    state.reports.host_admin = world.host_admin;
     music::apply(world, ids, &mut state);
     notify::apply(fixture, ids, &mut state);
     // After the notify facet: it sets the unread mention counts the inbox's rows are.
@@ -452,7 +461,7 @@ fn items_of(
                 let original = messages.iter().find(|o| &o.key == target)?;
                 Some(ReplyRef {
                     msg_id: ids.message(&original.key),
-                    state: 0,
+                    state: Quoted::Shown,
                     sender_user: Some(ids.user(&original.sender)),
                     excerpt: excerpt(&original.body, EXCERPT_CHARS),
                     seq: None,
@@ -464,6 +473,7 @@ fn items_of(
                 (Some(by), false) => Provenance::Shared {
                     by: Some(ids.user(by)),
                 },
+                (None, false) if m.restored => Provenance::Archive,
                 (None, false) => Provenance::Live,
             };
             TimelineItem {
@@ -480,7 +490,7 @@ fn items_of(
                 reason: if m.gap {
                     HISTORY_GAP.to_owned()
                 } else {
-                    String::new()
+                    messages::removed_by(m.deleted_by.as_deref()).to_owned()
                 },
                 sender_user: (!m.gap).then(|| ids.user(&m.sender)),
                 sender_device: None,
@@ -520,12 +530,7 @@ fn items_of(
                     .attachments
                     .iter()
                     .enumerate()
-                    .map(|(index, a)| Attachment {
-                        index: index as u32,
-                        size: a.size,
-                        mime: a.mime.clone(),
-                        name: a.name.clone(),
-                    })
+                    .map(|(index, a)| messages::file(index as u32, a))
                     .collect(),
                 mention: false,
                 actions: Vec::new(),

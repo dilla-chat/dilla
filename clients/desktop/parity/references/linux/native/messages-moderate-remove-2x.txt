@@ -17,32 +17,35 @@ Ada
 AD
 idle
 AFK
-The message is removed from this community channel for everyone.	Copies someone already saved stay with them. This cannot be undone.
+The message is removed from #general for everyone.
 MC
 OFFLINE — 2
+Copies someone already saved stay with them. This cannot be undone.
 Björn
 BJ
+Reason (required)
 offline
 Welcom
-Reason (required)
 Mira
+What was wrong with it
 MI
 This is
 offline
-Message excerpt: see you at the bridge
 TODAY
-Cancel
-Remove
+Kept in the moderation log for 90 days, for people with View audit log.	The message’s words are not kept.
 AD
 11:08
-Björn
+The message, so you can see it is the right one
+see you at the bridge
 BJ
 11:08
-in. last time the bridge troll took everything we had
-Mira
+Shown here only.
 MI
 11:08
-I'm in too. Packing list:	rope	torches	snacks for Björn
+Add a reason to remove.
+Cancel
+Remove
+snacks for Björn
 Ada
 AD
 11:08

@@ -70,6 +70,12 @@ export const signalSettings = {
   'signalSettings.keyboard.searchSlash': 'Open search',
   'signalSettings.keyboard.searchSlashKeys': 'Ctrl+/',
   'signalSettings.keyboard.dmCallKeys': '⌘+⇧+Enter',
+  // The member list from the keyboard (voice room, Task 1.6).
+  'signalSettings.keyboard.members': 'Show or hide members',
+  'signalSettings.keyboard.membersKeys': '⌘+⇧+P',
+  // The pane of the button left of Members (voice room, Task 3.5).
+  'signalSettings.keyboard.threads': 'Show or hide threads, or a call’s chat',
+  'signalSettings.keyboard.threadsKeys': '⌘+⇧+T',
   // Desktop polish 1 (D5, D6): the desktop's Keyboard page rebinds mute, deafen and push to talk.
   'signalSettings.keyboard.ptt': 'Push to talk',
   'signalSettings.keyboard.change': 'Change',

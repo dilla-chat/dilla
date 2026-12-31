@@ -16,52 +16,55 @@ Lounge
 Ada
 AD
 idle
-MI
-Mira
+M
 MC
-OFFLINE — 4
-S
 Mira
+OFFLINE — 4
 MI
+S
+@mira · in Lounge
 Björn
-in Lounge
-BJ
 B
+BJ
 offline
-L
 User volume
 100%
+L
 Lin
 LI
 A
 offline
+Profile
 g
 Mira
-Message
 MI
 offline
+Message
 A
-Mute for me
 Sam
 SA
+Mention
 offline
+Mute for me
 Copy username
+Edit roles
 Block
 Server mute
 Server deafen
 MOVE TO
-Move to AFK
+AFK
 0
+lcome to #general
 Disconnect
-Welcome to #general
-This is the start of #general.
-Voice connected
-Lounge
-nothing here yet. Messages sent before this device joined are not shown.
-›
+is is the start of #general.
+V
+L
+Warn member
+thing here yet. Messages sent before this device joined are not shown.
+Text timeout
 Message #general
 send ↵
-Ada
+Kick Mira
 AD
 ⇧↵ new line
-in Lounge
+Ban Mira

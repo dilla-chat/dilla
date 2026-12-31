@@ -95,7 +95,9 @@ When the person is removed from a server (kicked, banned or its owner deleted it
 Every key below is one string of `packages/web/src/strings/en.ts`, byte for byte.
 
 *Members:*
-- `members.toggle='Members'`, `members.region='members of {server}'`, `members.group='{name} — {count}'`
+- `members.toggle='Members'`, `members.region='members'`, `members.group='{name} — {count}'`
+- `members.failed='Couldn’t load the rest of the server.'`, `members.failedNote='Dilla keeps trying.'`, `members.retry='Try again'` (beside a stage, under the people of the call; beside a text channel, where nothing is shown, the first is `settingsRedesign.state.couldNotLoad.members`, `docs/design/flows/19-settings-redesign.md`)
+- `members.sharing='sharing'`, `members.closed='Members closed'`
 - `members.groupMembers='members'`, `members.groupOffline='Offline'`
 - `members.menu.message='Message'`, `members.menu.compare='compare safety numbers'`
 - Signal (task 9), the row's person menu and the status line: `members.menu.profile='Profile'`, `members.menu.mention='Mention'`, `members.menu.copy='Copy username'`,
@@ -317,19 +319,20 @@ Every key below is one string of `packages/web/src/strings/en.ts`, byte for byte
 - `admin.bot.music.title='Music services'`
 - `admin.bot.music.commands='Music commands'`
 - `admin.bot.moderationLog.title='Moderation log'`
-- `admin.bot.moderationLog.load='Load manual evidence'`
+- `admin.bot.moderationLog.load='Load manual cases'`
 - `admin.bot.moderationLog.loadAutomatic='Load automatic cases'`
 - `admin.bot.moderationLog.loading='Sending request…'`
 - `admin.bot.moderationLog.denied='Reading the moderation log needs View audit log. The Bot refused.'`
-- `admin.bot.moderationLog.error='Could not load manual moderation evidence. Try again.'`
-- `admin.bot.moderationLog.responseUnavailable='The bot could not load manual moderation evidence. Try again.'`
-- `admin.bot.moderationLog.empty='No manual moderation evidence was returned.'`
+- `admin.bot.moderationLog.error='Could not load the cases. Try again.'`
+- `admin.bot.moderationLog.responseUnavailable='The Bot could not load the cases. Try again.'`
+- `admin.bot.moderationLog.empty='No cases.'`
 - `admin.bot.moderationLog.caseMeta='{action} · {reason} · {date}'`
+- `admin.bot.moderationLog.caseWhere='{person} in {channel}'`, `admin.bot.moderationLog.goTo='Go to message'`, `admin.bot.moderationLog.goToNamed='Go to the message by {person} in {channel}'`, `admin.bot.moderationLog.unknownPerson='Somebody'` (an automatic case names whose message it was about, and leads to it)
 - `admin.bot.moderationLog.unknownDate='Date unavailable'`
 - `admin.bot.moderationLog.more='Load more'`
 - `admin.bot.moderationLog.automaticMore='More automatic cases are available.'`
 - `admin.bot.moderationLog.loadVoice='Load voice actions'`, `admin.bot.moderationLog.voiceEmpty='No voice actions were returned.'`, `admin.bot.moderationLog.voiceError='Could not load voice actions. Try again.'`, `admin.bot.moderationLog.voiceUnavailable='The bot could not load voice actions. Try again.'` (Batch 4: the log's voice actions button, beside the automatic and manual ones)
-- `admin.bot.moderationLog.voiceMute='{actor} server-muted {target}'`, `admin.bot.moderationLog.voiceUnmute='{actor} undid the server mute of {target}'`, `admin.bot.moderationLog.voiceDeafen='{actor} server-deafened {target}'`, `admin.bot.moderationLog.voiceUndeafen='{actor} undid the server deafen of {target}'`, `admin.bot.moderationLog.voiceMove='{actor} moved {target} from {from} to {to}'`, `admin.bot.moderationLog.voiceDisconnect='{actor} disconnected {target} from {channel}'`, `admin.bot.moderationLog.unknownChannel='a deleted channel'` (a channel name arrives as `#name`; a channel that is gone reads as this)
+- `admin.bot.moderationLog.voiceMute='{actor} server-muted {target}'`, `admin.bot.moderationLog.voiceUnmute='{actor} undid the server mute of {target}'`, `admin.bot.moderationLog.voiceDeafen='{actor} server-deafened {target}'`, `admin.bot.moderationLog.voiceUndeafen='{actor} undid the server deafen of {target}'`, `admin.bot.moderationLog.voiceMove='{actor} moved {target} from {from} to {to}'`, `admin.bot.moderationLog.voiceDisconnect='{actor} disconnected {target} from {channel}'`, `admin.bot.moderationLog.unknownChannel='a hidden or deleted channel'` (a channel name arrives as `#name`; a channel this account cannot see, or that is gone, reads as this: the app cannot tell which)
 - `mod.timeout.title='Text timeout for {name}'`
 - `mod.timeout.menu='Text timeout'`
 - `mod.timeout.body='{name} can still read, join voice, and use direct messages. They cannot post, react, edit, or pin in {server} while timed out.'`

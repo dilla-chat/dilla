@@ -49,14 +49,9 @@ func (c *Client) DiscoverObserved(ctx context.Context) (Discovery, ResponseObser
 	if err != nil {
 		return Discovery{}, observation, err
 	}
-	// Wire 8's twelfth element, upload_classes, is information only; a document without it still decodes.
-	if len(a) == 12 {
-		if _, ok := a[11].([]any); !ok {
-			return Discovery{}, observation, ErrProtocol
-		}
-		a = a[:11]
-	}
-	if len(a) != 11 {
+	// The Bot reads the first eleven elements. What an instance adds after them (upload_classes, features) is
+	// information a client may skip (protocol/09 § Instance).
+	if len(a) < 11 {
 		return Discovery{}, observation, ErrProtocol
 	}
 	var d Discovery
@@ -243,6 +238,70 @@ func (r *Runtime) ListInstallations(ctx context.Context) ([]Installation, error)
 		cursor = &last
 	}
 }
+
+// EachRemovedInstallation hands visit the runtime's own installations that the host says cannot come back, page by page
+// up to the last, and answers the host's restore generation: 0 when a page named none, or two pages different ones. The
+// host names them for good, so there is no cap on them, and the time limit is each request's, not that of all. What
+// visit was given counts only without an error: ErrNoRemovedList is that of a host that predates the question.
+func (r *Runtime) EachRemovedInstallation(ctx context.Context, visit func(RemovedInstallation)) (uint64, error) {
+	var cursor *id.ID
+	var generation uint64
+	for {
+		page, observed, err := r.listRemovedInstallationsPage(ctx, cursor)
+		if err != nil {
+			return 0, err
+		}
+		if cursor == nil {
+			generation = observed.Generation
+		} else if observed.Generation != generation {
+			generation = 0
+		}
+		for _, x := range page {
+			visit(x)
+		}
+		if len(page) < 100 {
+			return generation, nil
+		}
+		cursor = &page[len(page)-1].ID // each page starts after it, so the pages end
+	}
+}
+
+func (r *Runtime) listRemovedInstallationsPage(ctx context.Context, after *id.ID) ([]RemovedInstallation, ResponseObservation, error) {
+	q := url.Values{"removed": {"1"}}
+	if after != nil {
+		q.Set("after", after.String())
+	}
+	raw, _, observed, err := r.c.doObserved(ctx, r.token, http.MethodGet, "bot-runtime/installations", q, nil, MaxSmallBody, false)
+	if err != nil {
+		return nil, observed, err
+	}
+	a, err := decode(raw, -1)
+	if err != nil {
+		return nil, observed, err
+	}
+	if len(a) > 100 {
+		return nil, observed, ErrProtocol
+	}
+	out := make([]RemovedInstallation, len(a))
+	for i, v := range a {
+		row, ok := v.([]any)
+		if ok && len(row) == 8 && after == nil {
+			// A host that does not know removed=1 answers the list itself, from the first page on.
+			return nil, observed, ErrNoRemovedList
+		}
+		if !ok || len(row) != 2 {
+			return nil, observed, ErrProtocol
+		}
+		var idOK, atOK bool
+		out[i].ID, idOK = asID(row[0])
+		out[i].RemovedAt, atOK = asUint(row[1])
+		if !idOK || !atOK || i > 0 && strings.Compare(out[i-1].ID.String(), out[i].ID.String()) >= 0 || after != nil && strings.Compare(after.String(), out[i].ID.String()) >= 0 {
+			return nil, observed, ErrProtocol
+		}
+	}
+	return out, observed, nil
+}
+
 func parseInstallation(a []any) (Installation, error) {
 	var x Installation
 	var ok bool

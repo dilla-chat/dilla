@@ -340,14 +340,30 @@ func TestEveryMutatingVerbWritesAnAuditRow(t *testing.T) {
 	}
 }
 
-// Deleting an account is the tombstone the API's DELETE /v1/accounts/me writes, plus what the
-// operator can add: the handle stays reserved (R36), every session goes, every device is revoked,
+// join makes user a member of a community and returns the community.
+func (h *cliHarness) join(t *testing.T, owner, user id.ID) id.ID {
+	t.Helper()
+	community := h.SeedCommunity(t, owner)
+	for _, u := range []id.ID{owner, user} {
+		if err := h.Repo(t).PutMember(t.Context(), store.MemberOfCommunityRow{CommunityID: community, UserID: u, Joined: h.Now()}); err != nil {
+			t.Fatalf("PutMember: %v", err)
+		}
+	}
+	return community
+}
+
+// Deleting an account does what the API's DELETE /v1/accounts/me does: the handle stays reserved
+// (R36), every session goes, every device is revoked, the memberships and the password go,
 // and the account cannot be brought back with `user enable`, because its keys are zeroed.
 func TestUserDeleteTombstonesRevokesAndKeepsTheHandleReserved(t *testing.T) {
 	h := newCLIHarness(t)
 	uid := h.SeedUser(t, "mallory")
 	tok := h.SeedSession(t, uid)
 	did := h.SeedDevice(t, uid)
+	community := h.join(t, h.SeedUser(t, "owner"), uid)
+	if err := h.Repo(t).PutPasswordCredential(t.Context(), uid, "phc", h.Now()); err != nil {
+		t.Fatalf("PutPasswordCredential: %v", err)
+	}
 
 	code, out := h.Run(t, "admin", "user", "delete", "--username=mallory", "--config="+h.ConfigPath)
 	if exit.Code(code) != exit.Usage || !strings.Contains(out, "--yes") {
@@ -376,11 +392,77 @@ func TestUserDeleteTombstonesRevokesAndKeepsTheHandleReserved(t *testing.T) {
 			t.Fatalf("device %s was not revoked: %+v %v", d, row, err)
 		}
 	}
+	if _, err := h.Repo(t).GetMember(t.Context(), community, uid); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("the membership survived the delete: %v", err)
+	}
+	if _, err := h.Repo(t).GetPasswordCredential(t.Context(), uid); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("the password survived the delete: %v", err)
+	}
 	if code, out := h.Run(t, "admin", "user", "enable", "--id="+uid.String(), "--config="+h.ConfigPath); exit.Code(code) != exit.Data {
 		t.Fatalf("enable of a deleted account: exit %d, want 65: %s", code, out)
 	}
 	if code, out := h.Run(t, "admin", "user", "show", "--id="+uid.String(), "--config="+h.ConfigPath); code != 0 || !strings.Contains(out, "deleted") {
 		t.Fatalf("show of a deleted account: %d %s", code, out)
+	}
+}
+
+// The operator has no command to hand a community over, so an owner's account goes too, and the output says which
+// communities are left without an owner.
+func TestUserDeleteNamesServersLeftWithoutAnOwner(t *testing.T) {
+	h := newCLIHarness(t)
+	uid, other := h.SeedUser(t, "mallory"), h.SeedUser(t, "other")
+	owned, joined := h.join(t, uid, other), h.join(t, other, uid)
+	code, out := h.Run(t, "admin", "user", "delete", "--username=mallory", "--yes", "--config="+h.ConfigPath)
+	if code != 0 {
+		t.Fatalf("delete: %d %s", code, out)
+	}
+	if !strings.Contains(out, "2 communities left") || !strings.Contains(out, "community "+owned.String()+" has no owner any more") {
+		t.Errorf("the output does not name the community without an owner: %s", out)
+	}
+	if strings.Contains(out, joined.String()) {
+		t.Errorf("the output names a community that has its owner: %s", out)
+	}
+}
+
+// 0.6.0 marked the account and left the password and the memberships. Running the command again finishes such an account;
+// the time of the deletion stays.
+func TestUserDeleteFinishesAnEarlierDeletion(t *testing.T) {
+	h := newCLIHarness(t)
+	uid := h.SeedUser(t, "mallory")
+	community, deleted := h.join(t, h.SeedUser(t, "owner"), uid), h.Now()
+	if err := errors.Join(h.Repo(t).PutPasswordCredential(t.Context(), uid, "phc", deleted), h.Repo(t).TombstoneUser(t.Context(), uid, deleted)); err != nil {
+		t.Fatal(err)
+	}
+	h.clk.Advance(time.Hour)
+	for run, want := range []string{"was already deleted; 0 devices revoked, 1 communities left", "was already deleted; 0 devices revoked, 0 communities left"} {
+		if code, out := h.Run(t, "admin", "user", "delete", "--username=mallory", "--yes", "--config="+h.ConfigPath); code != 0 || !strings.Contains(out, want) {
+			t.Fatalf("run %d: %d %s, want %q", run+1, code, out, want)
+		}
+		if _, err := h.Repo(t).GetMember(t.Context(), community, uid); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("run %d left the membership: %v", run+1, err)
+		}
+		if _, err := h.Repo(t).GetPasswordCredential(t.Context(), uid); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("run %d left the password: %v", run+1, err)
+		}
+	}
+	if u, err := h.Repo(t).GetUser(t.Context(), uid); err != nil || u.DeletedAt == nil || *u.DeletedAt != deleted {
+		t.Errorf("the time of the deletion moved: %+v (%v)", u, err)
+	}
+}
+
+func TestUserDeleteRefusesABot(t *testing.T) {
+	h := newCLIHarness(t)
+	bot := store.UserRow{ID: id.New(), Username: "a-bot", Display: "Bot", Kind: 1, UMKPub: make([]byte, 32), SSKPub: make([]byte, 32),
+		SigUMKSSK: make([]byte, 64), Created: h.Now()}
+	if err := h.Repo(t).CreateUser(t.Context(), bot); err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	code, out := h.Run(t, "admin", "user", "delete", "--username=a-bot", "--yes", "--config="+h.ConfigPath)
+	if exit.Code(code) != exit.Data || !strings.Contains(out, "a Bot's account") {
+		t.Errorf("delete of a Bot: exit %d: %s, want 65 and the reason", code, out)
+	}
+	if u, err := h.Repo(t).GetUser(t.Context(), bot.ID); err != nil || u.DeletedAt != nil {
+		t.Errorf("the refused delete changed the Bot (%v)", err)
 	}
 }
 

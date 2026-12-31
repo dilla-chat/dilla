@@ -5,6 +5,7 @@
 //! another area's view.
 
 pub mod actions;
+pub(crate) mod anew;
 pub mod body;
 pub mod cache;
 pub mod composing;
@@ -13,10 +14,12 @@ pub mod editor;
 pub mod highlight;
 pub mod keys;
 pub mod links;
+pub mod log_said;
 pub mod markdown;
 pub mod mentions;
-pub mod moderation;
 pub mod previews;
+pub mod removal;
+pub mod report;
 pub mod row_menu;
 pub mod selection;
 pub mod send_state;
@@ -29,7 +32,7 @@ pub mod ui;
 
 use crate::slots::MessageAction;
 use dilla_client::state::TimelineItem;
-use gpui::{AnyElement, App, Window};
+use gpui::{AnyElement, App, IntoElement, ParentElement, Window};
 
 pub use ui::open_pins;
 
@@ -65,6 +68,50 @@ pub fn textarea_origin(child: impl gpui::IntoElement) -> gpui::Div {
         .child(child)
 }
 
+/// The colour and weight of a run of text.
+pub type RunStyle = (gpui::Hsla, gpui::FontWeight);
+
+/// `words` wrapped at `width` in `plain`, the characters of `strong` in `strong_style`: one paragraph.
+pub fn bold_paragraph(
+    words: &str,
+    strong: std::ops::Range<usize>,
+    plain: RunStyle,
+    strong_style: RunStyle,
+    line_height: f32,
+    width: f32,
+) -> gpui::AnyElement {
+    use dilla_desktop_ui::text::{line, next_group, wrap_ranges};
+    use dilla_desktop_ui::tokens::text::UI;
+    use gpui::{IntoElement, ParentElement, Styled};
+    let chars: Vec<char> = words.chars().collect();
+    let group = next_group();
+    let lines = wrap_ranges(words, UI, width).into_iter().map(|l| {
+        let (from, to) = (
+            strong.start.clamp(l.start, l.end),
+            strong.end.clamp(l.start, l.end),
+        );
+        let runs = [
+            (l.start..from, plain),
+            (from..to, strong_style),
+            (to..l.end, plain),
+        ];
+        let runs = runs.into_iter().filter(|(r, _)| !r.is_empty());
+        gpui::div()
+            .flex()
+            .min_h(gpui::px(line_height))
+            .children(runs.map(|(r, (color, weight))| {
+                line(chars[r].iter().collect::<String>(), UI, line_height, color)
+                    .weight(weight)
+                    .group(group)
+            }))
+    });
+    gpui::div()
+        .flex()
+        .flex_col()
+        .children(lines)
+        .into_any_element()
+}
+
 /// The stylesheet's own lengths. Every length this area draws is written in the CSS it ports (MessageRow.css,
 /// Composer.css, CodeBlock.css, MentionList.css, MessageToolbar.css, MessageEditor.css, PinsDialog.css), so it is a named
 /// CSS value read from the stylesheet, never a window coordinate measured from a screenshot (R21).
@@ -81,11 +128,15 @@ pub mod css {
 /// A `'static` id for a numbered element (`message-row-3`): the automation interface looks ids up by name, so the few
 /// that are numbered are kept once. At most one per row of the open log.
 pub fn id_of(prefix: &str, n: usize) -> &'static str {
+    interned(format!("{prefix}-{n}"))
+}
+
+/// `key`, kept once for the app's life.
+pub(crate) fn interned(key: String) -> &'static str {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
     // App-wide by design (final review sweep): interned automation ids (element names, never a client handle).
     static IDS: OnceLock<Mutex<HashMap<String, &'static str>>> = OnceLock::new();
-    let key = format!("{prefix}-{n}");
     let mut ids = IDS
         .get_or_init(Mutex::default)
         .lock()
@@ -116,26 +167,54 @@ pub fn message_actions(
     actions::message_actions(item, viewer, bits, copyable)
 }
 
+/// Report, which stands under every area's entries.
+pub fn report_action(item: &TimelineItem, ctx: &crate::slots::SlotCx) -> Option<MessageAction> {
+    actions::report_action(item, ctx)
+}
+
 /// A moderated removal's result that the dialog was closed on before it settled, with its retry (the composer's leading
-/// slot, under the log); `None` otherwise.
+/// slot, under the log), and that a file of a removed message stays; `None` otherwise.
 pub fn moderation_status(
     ctx: &crate::slots::SlotCx,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<AnyElement> {
     let ui = ui::handle(window, cx)?;
-    let channel = ui.read(cx).moderating.as_ref().map(|m| m.channel);
-    if channel.is_none() || channel != ctx.channel {
+    let channel = ctx.channel?;
+    let status = removal::status_line(&ui, channel, cx);
+    let kept = removal::kept_line(&ui, &ctx.state, channel, cx);
+    if status.is_none() && kept.is_none() {
         return None;
     }
-    moderation::status_line(&ui, cx)
+    Some(
+        gpui::div()
+            .children(status)
+            .children(kept)
+            .into_any_element(),
+    )
+}
+
+/// The messages removed here whose reasons did not reach the moderation log, over the composer's box; `None` otherwise.
+pub fn reasons_box(
+    ctx: &crate::slots::SlotCx,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyElement> {
+    let ui = ui::handle(window, cx)?;
+    removal::reasons_box(&ui, ctx.channel?, window, cx)
 }
 
 /// The delete confirmation, the moderated removal and the pins dialog, over the whole window, and the profile card a
-/// mention or an author name opened (`members::open_card_for`). `slots::overlays` adds them to the shell's other overlays.
-pub fn overlays(window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
-    let mut out = dialogs::overlays(window, cx);
+/// mention or an author name opened (`members::open_card_for`), and the question a person menu asks (`members::ask`).
+/// `slots::overlays` adds them to the shell's other overlays.
+pub fn overlays(
+    state: &std::sync::Arc<dilla_client::state::AppState>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Vec<AnyElement> {
+    let mut out = dialogs::overlays(state, window, cx);
     out.extend(crate::screens::members::floating_card(window, cx));
+    out.extend(crate::screens::members::floating_question(window, cx));
     out
 }
 

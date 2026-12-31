@@ -77,14 +77,27 @@ fn bound_modifiers(m: &gpui::Modifiers) -> HeldModifiers {
     }
 }
 
-/// Whether `chord` may be `for_action`'s key with the voice keys `keys` (D6): it must not type text, and nothing else may
-/// use it or its Ctrl/Cmd twin: a fixed row of Settings -> Keyboard (named by its row), another voice action's key, or
-/// any other binding of the app's keymap in any context, a text field's editing keys included (the first key of a
-/// sequence counts: pressing it would wait for the rest).
+/// Whether `chord` may be chosen now as `for_action`'s key with the voice keys `keys` (D6): it must not type text, and
+/// nothing else may use it or its Ctrl/Cmd twin: a fixed row of Settings -> Keyboard (named by its row), another voice
+/// action's key, or any other binding of the app's keymap in any context, a text field's editing keys included (the first
+/// key of a sequence counts: pressing it would wait for the rest).
 pub fn check_chord(
     chord: &str,
     keys: &VoiceKeys,
     for_action: VoiceAction,
+    cx: &App,
+) -> Result<(), Refusal> {
+    judge(chord, keys, for_action, false, cx)
+}
+
+/// [`check_chord`] for a key that the person `has` already, stored here or set on another device: a shortcut that
+/// stands back ([`Shortcut::stands_back`](crate::screens::user_settings::keys::Shortcut::stands_back)) does not take it
+/// from them.
+fn judge(
+    chord: &str,
+    keys: &VoiceKeys,
+    for_action: VoiceAction,
+    has: bool,
     cx: &App,
 ) -> Result<(), Refusal> {
     let chord = Chord::parse(chord).ok_or(Refusal::TypesText)?;
@@ -94,7 +107,7 @@ pub fn check_chord(
     let taken = |other: &str| Chord::parse(other).is_some_and(|o| chord.same_keys(&o));
     if let Some(fixed) = SHORTCUTS
         .iter()
-        .find(|s| s.voice.is_none() && taken(s.keystroke))
+        .find(|s| s.voice.is_none() && !(has && s.stands_back) && taken(s.keystroke))
     {
         return Err(Refusal::UsedBy(fixed.action));
     }
@@ -111,6 +124,7 @@ pub fn check_chord(
         .bindings()
         .filter(|b| {
             !is_voice_binding(b)
+                && !(has && crate::screens::shell::keys::stands_back(b))
                 && b.keystrokes().first().is_some_and(|k| {
                     let k = k.inner();
                     chord.same_keys(&Chord::of(&k.key, bound_modifiers(&k.modifiers)))
@@ -123,6 +137,24 @@ pub fn check_chord(
         Some(name) => Err(Refusal::UsedBy(name)),
         None => Ok(()),
     }
+}
+
+/// Whether the person chose `chord`, or its Ctrl/Cmd twin, for one of window `w`'s voice keys. A binding of the shell is
+/// deeper than mute's and deafen's, and an action comes before push to talk's listener: it asks here and stands back.
+pub fn chord_is_taken(w: WindowId, chord: &str, cx: &App) -> bool {
+    let ptt = super::ptt_chord(w, cx).map(|c| c.keystroke());
+    let keys = VoiceKeys { ptt, ..bound(cx) };
+    taken_by(chord, &keys).is_some()
+}
+
+/// The voice action that has `chord`, or its Ctrl/Cmd twin, in `keys`.
+pub fn taken_by(chord: &str, keys: &VoiceKeys) -> Option<VoiceAction> {
+    let chord = Chord::parse(chord)?;
+    let has = |a: &VoiceAction| {
+        let key = keys.get(*a).and_then(Chord::parse);
+        key.is_some_and(|key| chord.same_keys(&key))
+    };
+    VoiceAction::ALL.into_iter().find(has)
 }
 
 const TEXT_EDITING: &str = "signalSettings.keyboard.textEditing";
@@ -277,7 +309,7 @@ pub fn set_key(action: VoiceAction, chord: Option<&str>, cx: &mut App) -> Result
 
 /// A mute or deafen key another device of the account set (account sync, ruling R20; `None`: its default), bound here
 /// as [`set_key`] binds one, written to the device's prefs and never recorded again. It passes the same D6 check as a key
-/// set here ([`check_chord`], against the keys bound now and this instance's push-to-talk key `ptt`): a refused chord is
+/// set here ([`judge`], against the keys bound now and this instance's push-to-talk key `ptt`): a refused chord is
 /// not bound, and the device keeps its key.
 pub fn apply_synced(
     action: VoiceAction,
@@ -291,7 +323,7 @@ pub fn apply_synced(
     let now = VoiceKeys { ptt, ..bound(cx) };
     let next = now.with(action, chord).map_err(|_| Refusal::TypesText)?;
     let key = next.get(action).unwrap_or_default().to_owned();
-    check_chord(&key, &now, action, cx)?;
+    judge(&key, &now, action, true, cx)?;
     if bound(cx).get(action) == Some(key.as_str()) {
         return Ok(());
     }
@@ -412,7 +444,7 @@ pub fn ptt_allowed(chord: &str, cx: &mut App) -> bool {
     if let Some(ok) = checked.verdicts.get(chord) {
         return *ok;
     }
-    let ok = check_chord(chord, &bound_now, VoiceAction::PushToTalk, cx).is_ok();
+    let ok = judge(chord, &bound_now, VoiceAction::PushToTalk, true, cx).is_ok();
     if !ok {
         log::warn!("keyboard: the push-to-talk key is in use here and does not listen");
     }
@@ -588,6 +620,15 @@ mod tests {
                 "{editing}"
             );
         }
+        // The panes', by their names.
+        for (chord, name) in [
+            ("ctrl-shift-p", "signalSettings.keyboard.members"),
+            ("cmd-shift-p", "signalSettings.keyboard.members"),
+            ("ctrl-shift-t", "signalSettings.keyboard.threads"),
+            ("cmd-shift-t", "signalSettings.keyboard.threads"),
+        ] {
+            assert_eq!(used(chord, VoiceAction::Mute), Err(Refusal::UsedBy(name)));
+        }
         // An action's own chord is no conflict, and a free chord passes.
         assert_eq!(used("ctrl-shift-m", VoiceAction::Mute), Ok(()));
         assert_eq!(used("ctrl-alt-f9", VoiceAction::Mute), Ok(()));
@@ -620,6 +661,34 @@ mod tests {
             check("f5", &with_ptt, VoiceAction::Mute, cx),
             Err(Refusal::UsedBy("signalSettings.keyboard.ptt"))
         );
+    }
+
+    /// Ctrl+Shift+P and Ctrl+Shift+T were free before the panes had them. Whoever has one of them for a voice key keeps it, stored here or set on
+    /// another device; only a new choice is refused, and the other fixed shortcuts take it from nobody.
+    #[gpui::test]
+    fn a_key_they_have_stays_theirs(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::install);
+        for chord in ["ctrl-shift-p", "cmd-shift-p", "ctrl-shift-t", "cmd-shift-t"] {
+            assert!(cx.update(|cx| ptt_allowed(chord, cx)), "{chord}");
+            for action in [VoiceAction::Mute, VoiceAction::Deafen] {
+                let synced = cx.update(|cx| apply_synced(action, Some(chord), None, cx));
+                assert_eq!(synced, Ok(()));
+                assert_eq!(cx.update(|cx| taken_by(chord, &bound(cx))), Some(action));
+                // Two voice keys cannot share it.
+                assert!(!cx.update(|cx| ptt_allowed(chord, cx)));
+                cx.update(|cx| sync(VoiceKeys::default(), cx));
+            }
+        }
+        assert!(!cx.update(|cx| ptt_allowed("ctrl-k", cx)));
+        let synced = cx.update(|cx| apply_synced(VoiceAction::Mute, Some("ctrl-k"), None, cx));
+        assert!(synced.is_err());
+        for (chord, name) in [
+            ("ctrl-shift-p", "signalSettings.keyboard.members"),
+            ("ctrl-shift-t", "signalSettings.keyboard.threads"),
+        ] {
+            let new = check(chord, &VoiceKeys::default(), VoiceAction::PushToTalk, cx);
+            assert_eq!(new, Err(Refusal::UsedBy(name)));
+        }
     }
 
     /// An older build's `voice.pttChord` (`Insert`, `F13`) still binds push to talk, as the same key.

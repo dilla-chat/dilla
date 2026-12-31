@@ -119,15 +119,23 @@ impl SoundMeta {
     /// protocol/04 § Asset envelope, sound meta: the name rule (`normalise_name`), an icon of at
     /// most 32 bytes, a `duration_ms` of 1 to 10 000 and format 0.
     pub fn check(&self) -> Result<(), AssetError> {
-        if normalise_name(&self.name).is_none()
-            || self.icon.len() > MAX_ICON_BYTES
-            || !(1..=MAX_DURATION_MS).contains(&self.duration_ms)
+        check_label(&self.name, &self.icon)?;
+        if !(1..=MAX_DURATION_MS).contains(&self.duration_ms)
             || self.format != FORMAT_WAV_PCM16_MONO_48K
         {
             return Err(AssetError::Meta);
         }
         Ok(())
     }
+}
+
+/// The limits of a sound's name (`normalise_name`) and icon (at most 32 bytes), as its record gives
+/// them and as an edit does (`E_ASSET_META`).
+pub(super) fn check_label(name: &str, icon: &str) -> Result<(), AssetError> {
+    if normalise_name(name).is_none() || icon.len() > MAX_ICON_BYTES {
+        return Err(AssetError::Meta);
+    }
+    Ok(())
 }
 
 /// A record's meta as it is decoded, by the record's kind; a kind wire 10 does not know has its meta

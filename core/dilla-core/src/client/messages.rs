@@ -157,10 +157,8 @@ fn encode_bot_send_output(message: &[u8; 16], upload: &[u8]) -> Vec<u8> {
 /// summary. The summary is read on a thread root
 /// only (the first type-0 row with its msg id, carrying no `thread_id`): the count and latest
 /// `recv_ts` of the shown type-0 replies naming it that come after it, through
-/// `app_messages_by_thread`. A deleted row has a reason only when this device could not check who removed it.
-pub(super) const TIMELINE_SELECT: &str = "SELECT m.seq,m.epoch,m.recv_ts,m.status, \
-     CASE WHEN m.status=2 AND EXISTS (SELECT 1 FROM app_removal_unverified u WHERE u.group_id=m.group_id AND u.seq=m.seq) \
-     THEN 'E_REMOVAL_UNVERIFIED' ELSE m.reason END,m.sender_user,m.sender_device, \
+/// `app_messages_by_thread`. [`view_of`] adds a deleted row's reason (`removals::who_removed`).
+pub(super) const TIMELINE_SELECT: &str = "SELECT m.seq,m.epoch,m.recv_ts,m.status,m.reason,m.sender_user,m.sender_device, \
      m.sender_kind,m.sender_tier,m.msg_id,m.type,m.body,m.edit_body,m.edit_seq,m.reply_to,m.envelope,m.mention, \
      NOT EXISTS (SELECT 1 FROM app_messages e INDEXED BY app_messages_by_msg WHERE e.group_id=m.group_id AND e.msg_id=m.msg_id \
      AND e.type=0 AND e.status IN (0,2) AND e.seq<m.seq AND e.provenance<=m.provenance) \
@@ -193,6 +191,11 @@ pub(super) fn timeline_sql() -> String {
         "{TIMELINE_SELECT}WHERE m.group_id=?1 AND (m.type IS NULL OR m.type=0) \
          AND (m.thread_id IS NULL OR NOT {HELD_ROOT}) AND (?2=0 OR m.seq<?2) ORDER BY m.seq DESC LIMIT ?3"
     )
+}
+
+/// The message stored at `?2`, wherever it is shown: a thread's reply too, which [`timeline_sql`] leaves out.
+fn message_sql() -> String {
+    format!("{TIMELINE_SELECT}WHERE m.group_id=?1 AND m.seq=?2 AND m.type=0")
 }
 
 /// A thread's replies (web3.7): the type-0 rows naming `?2` after its root's seq `?3` (0 when the
@@ -1428,9 +1431,15 @@ fn view_of(
                         .as_ref()
                         .filter(|t| t.status == STATUS_OK)
                         .map_or_else(String::new, |t| excerpt(&t.shown_body, EXCERPT_CHARS)),
-                    state: target
-                        .as_ref()
-                        .map_or(1, |t| if t.status == STATUS_OK { 0 } else { 2 }),
+                    state: match &target {
+                        None => 1,
+                        Some(t) if t.status == STATUS_OK => 0,
+                        Some(t) => match super::removals::who_removed(c, id, t.seq)? {
+                            super::removals::BY_MODERATOR => 3,
+                            super::removals::UNVERIFIED => 4,
+                            _ => 2,
+                        },
+                    },
                     thread_root: match &target {
                         Some(t) => shown_thread_root(c, id, t.seq)?,
                         None => None,
@@ -1510,27 +1519,17 @@ fn view_of(
     }
     // A shown post's files and, since wire 10, its link previews, both from its stored envelope.
     let (attachments, previews) = if r.status == STATUS_OK && r.ty == Some(0) {
-        r.envelope
+        let envelope = r
+            .envelope
             .as_deref()
-            .and_then(|bytes| Envelope::decode(bytes).ok())
-            .map_or_else(
-                || (Vec::new(), Vec::new()),
-                |env| {
-                    let files = env
-                        .attachments
-                        .into_iter()
-                        .map(|a| wire::AttachmentView {
-                            size: a.size,
-                            mime: a.mime,
-                            w: a.w,
-                            h: a.h,
-                            has_thumb: a.thumb.is_some(),
-                            name: a.name,
-                        })
-                        .collect();
-                    (files, env.previews)
-                },
-            )
+            .and_then(|bytes| Envelope::decode(bytes).ok());
+        match envelope {
+            Some(env) => (
+                file_views(c, id, r.seq as u64, env.attachments)?,
+                env.previews,
+            ),
+            None => (Vec::new(), Vec::new()),
+        }
     } else {
         (Vec::new(), Vec::new())
     };
@@ -1556,7 +1555,11 @@ fn view_of(
         epoch: r.epoch as u64,
         recv_ts: r.recv_ts as u64,
         status: r.status as u64,
-        reason: r.reason,
+        reason: if r.status == STATUS_DELETED {
+            super::removals::who_removed(c, id, r.seq as u64)?.to_owned()
+        } else {
+            r.reason
+        },
         sender_user: r.sender_user,
         sender_device: r.sender_device,
         sender_kind,
@@ -1576,6 +1579,42 @@ fn view_of(
         shared_by: r.shared_by.filter(|_| r.provenance == 2),
         previews,
     })
+}
+
+/// The files of the message at `seq`. Of a removed one only that it was removed.
+fn file_views(
+    c: &rusqlite::Connection,
+    id: &[u8; 16],
+    seq: u64,
+    files: Vec<crate::envelope::Attachment>,
+) -> Result<Vec<wire::AttachmentView>, StorageError> {
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let removed = super::file_removals::removed_files(c, id, seq)?;
+    Ok(files
+        .into_iter()
+        .map(|a| match removed.get(&a.blob_id) {
+            Some(how) => wire::AttachmentView {
+                size: 0,
+                mime: String::new(),
+                w: None,
+                h: None,
+                has_thumb: false,
+                name: String::new(),
+                removed: *how as u64,
+            },
+            None => wire::AttachmentView {
+                size: a.size,
+                mime: a.mime,
+                w: a.w,
+                h: a.h,
+                has_thumb: a.thumb.is_some(),
+                name: a.name,
+                removed: 0,
+            },
+        })
+        .collect())
 }
 
 fn outbox_state(s: i64) -> ClientError {
@@ -2837,7 +2876,8 @@ impl ClientCore {
     }
     /// Phase 2. The attachment element (L-CORE-30, nine elements, key and nonce included) at
     /// `index` of the envelope of the status-0 type-0 row at (group_id, seq). E_CORE_NOT_FOUND
-    /// "no such attachment" for any other row or an index past the list (L-CORE-38).
+    /// "no such attachment" for any other row or an index past the list (L-CORE-38). `E_FILE_REMOVED` for a file that was
+    /// removed from the message (`file_removals`): no key leaves the core, so no copy of it opens either.
     pub fn attachment_get(
         &self,
         group_id: &[u8; 16],
@@ -2863,6 +2903,7 @@ impl ClientCore {
             .attachments
             .get(index as usize)
             .ok_or_else(no_attachment)?;
+        self.check_file(group_id, seq as u64, &a.blob_id)?;
         Ok(wire::encode_attachment(a))
     }
 
@@ -2949,6 +2990,19 @@ impl ClientCore {
             }
             views.reverse();
             Ok(views)
+        })?;
+        Ok(wire::encode_timeline(&rows))
+    }
+
+    /// The message stored at `seq`, in the timeline's shape: one row, or none when no message is there. Unlike
+    /// [`Self::timeline`] it finds a reply in a thread.
+    pub fn message_at(&self, id: &[u8; 16], seq: u64) -> Result<Vec<u8>, ClientError> {
+        let own = self.own()?;
+        let at = checked("seq", seq)?;
+        self.read(|c| group_row(c, id))?.ok_or_else(not_found)?;
+        let rows = self.read_one(|c| {
+            let at = params![id.as_slice(), at];
+            timeline_views(c, &message_sql(), at, id, &own.user_id)
         })?;
         Ok(wire::encode_timeline(&rows))
     }

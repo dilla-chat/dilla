@@ -6,9 +6,11 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::gateway::frames::Value;
+use crate::sync::file_removals::FileAccess;
 use crate::sync::value::{DecodeError, Rows, arr, bin16, bin32, bytes, opt, text, u53, uint};
 
 use super::{ChannelGroupState, ChannelId, DeviceId, MessageId, Redacted, UserId, hex};
+use crate::features::moderation::Evidence;
 pub use crate::features::preview::LinkPreview;
 
 /// types.ts `TIMELINE_PAGE`: the rows read for an open timeline.
@@ -28,11 +30,18 @@ pub enum TimelineItemState {
 #[derive(Clone, PartialEq, Eq)]
 pub struct ReplyRef {
     pub msg_id: MessageId,
-    /// 0 ok, 1 missing, 2 deleted.
-    pub state: u8,
+    pub state: Quoted,
     pub sender_user: Option<UserId>,
     pub excerpt: String,
     pub seq: Option<u64>,
+}
+
+/// What the original of a reply is here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Quoted {
+    Shown,
+    Missing,
+    Gone(Gone),
 }
 
 /// `ReactionSummary`. Its Debug prints the emoji's length only: a reaction is message content.
@@ -46,6 +55,44 @@ pub struct Reaction {
     pub reactors: Vec<UserId>,
 }
 
+/// Whether a file of a message is there. Only a [`FileState::Present`] one is opened, and any other has no name, size or
+/// small picture here (protocol/10 § Removing files of a message).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FileState {
+    #[default]
+    Present,
+    /// A moderator removed it.
+    Removed,
+    /// An entry removes it, and this device could not check who made it.
+    RemovalUnchecked,
+    /// Withheld until this device read which files were removed: it is loading, and nobody removed it. Its type is
+    /// known, so that a picture can wait as one.
+    Waiting,
+    /// Withheld: this device cannot read which files were removed, so it could not check this one.
+    Unchecked,
+}
+
+impl FileState {
+    /// By the core's number of how a file was removed.
+    pub(crate) fn removed(how: u64) -> Option<Self> {
+        Some(match how {
+            0 => Self::Present,
+            1 => Self::Removed,
+            2 => Self::RemovalUnchecked,
+            _ => return None,
+        })
+    }
+
+    /// What is said of a file that is there while its removals cannot be known.
+    pub(crate) fn withheld(access: FileAccess) -> Option<Self> {
+        match access {
+            FileAccess::Open | FileAccess::Rereading => None,
+            FileAccess::Waiting => Some(Self::Waiting),
+            FileAccess::Unchecked => Some(Self::Unchecked),
+        }
+    }
+}
+
 /// What the UI may know of an attachment: never its key, nonce or blob id.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Attachment {
@@ -53,6 +100,23 @@ pub struct Attachment {
     pub size: u64,
     pub mime: String,
     pub name: String,
+    pub state: FileState,
+}
+
+/// Withholds the files of `rows` that no entry removes, as `access` says. An entry that was read keeps its effect.
+pub(crate) fn withhold_files(rows: &mut [TimelineRow], access: FileAccess) {
+    let Some(state) = FileState::withheld(access) else {
+        return;
+    };
+    for file in rows.iter_mut().flat_map(|r| &mut r.attachments) {
+        if file.state == FileState::Present {
+            (file.state, file.size) = (state, 0);
+            file.name.clear();
+            if state == FileState::Unchecked {
+                file.mime.clear();
+            }
+        }
+    }
 }
 
 /// types.ts `PendingAction`: an edit, delete, reaction or pin still in the outbox, shown on the message it aims at
@@ -70,12 +134,12 @@ pub struct PendingAction {
 }
 
 /// Where a stored message came from (ruling R56; protocol/06 § Archive): received live by this device, restored from
-/// this account's history archive, or history another member shared. The UI says so on the row; it never changes trust.
+/// this account's history archive, or history another member shared. The UI says so; it never changes trust.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Provenance {
     #[default]
     Live,
-    /// Restored from this account's archive ("From your archive").
+    /// Restored from this account's archive.
     Archive,
     /// Shared by another member; `by` is the sharer (`None` only when the store recorded none).
     Shared { by: Option<UserId> },
@@ -90,6 +154,19 @@ pub const HISTORY_GAP: &str = "E_HISTORY_GAP";
 pub const HISTORY_UNCHECKED: &str = "E_HISTORY_UNCHECKED";
 /// The reason of a deleted row whose removal this device could not check: it is hidden, and nothing of it was wiped.
 pub const REMOVAL_UNVERIFIED: &str = "E_REMOVAL_UNVERIFIED";
+/// The reason of a deleted row that a moderator removed, as this device checked.
+pub const REMOVED_BY_MODERATOR: &str = "E_REMOVED_BY_MODERATOR";
+
+/// Who took a deleted message away, as far as this device knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gone {
+    /// Its author, or nobody says who: the instance alone calls it deleted.
+    ByAuthor,
+    /// A moderator, whose signed removal this device checked.
+    ByModerator,
+    /// Somebody, by a removal this device could not check.
+    Unverified,
+}
 
 /// Part C wave 4, Task 26: a newcomer's import of the history a member shared with it, per channel
 /// ([`crate::features::history::receive`]). Codes and counts only: what the UI renders (Task 29 owns the labels).
@@ -109,7 +186,7 @@ pub struct TimelineItem {
     /// `o<msg id hex>` for an outbox row and an own stored row with a known message id; [`stored_key`] otherwise.
     pub key: String,
     pub state: TimelineItemState,
-    /// The raw code for `CannotRead` and `Failed`, [`REMOVAL_UNVERIFIED`] or empty for `Deleted`, else empty.
+    /// The raw code for `CannotRead` and `Failed`, [`REMOVAL_UNVERIFIED`], [`REMOVED_BY_MODERATOR`] or empty for `Deleted`, else empty.
     pub reason: String,
     pub sender_user: Option<UserId>,
     pub sender_device: Option<DeviceId>,
@@ -158,9 +235,18 @@ impl TimelineItem {
         self.is_history_gap() && self.reason == HISTORY_UNCHECKED
     }
 
+    /// Who removed it; `None` unless it is deleted.
+    pub fn gone(&self) -> Option<Gone> {
+        (self.state == TimelineItemState::Deleted).then_some(match self.reason.as_str() {
+            REMOVED_BY_MODERATOR => Gone::ByModerator,
+            REMOVAL_UNVERIFIED => Gone::Unverified,
+            _ => Gone::ByAuthor,
+        })
+    }
+
     /// A message removed by someone this device could not check.
     pub fn is_unverified_removal(&self) -> bool {
-        self.state == TimelineItemState::Deleted && self.reason == REMOVAL_UNVERIFIED
+        self.gone() == Some(Gone::Unverified)
     }
 
     /// The member who shared this row (ruling R79: the type 7's authenticated sender); `None` for any other row.
@@ -264,6 +350,7 @@ impl std::fmt::Debug for Attachment {
             .field("size", &self.size)
             .field("mime", &self.mime)
             .field("name", &Redacted(&self.name))
+            .field("state", &self.state)
             .finish()
     }
 }
@@ -347,16 +434,20 @@ fn reply(v: &Value) -> Result<ReplyRef, DecodeError> {
     if a.len() != 5 && a.len() != 6 {
         return Err(DecodeError("a reply has 5 or 6 elements"));
     }
-    let state = u53(&a[4])?;
-    if state > 2 {
-        return Err(DecodeError("reply state"));
-    }
+    let state = match u53(&a[4])? {
+        0 => Quoted::Shown,
+        1 => Quoted::Missing,
+        2 => Quoted::Gone(Gone::ByAuthor),
+        3 => Quoted::Gone(Gone::ByModerator),
+        4 => Quoted::Gone(Gone::Unverified),
+        _ => return Err(DecodeError("reply state")),
+    };
     Ok(ReplyRef {
         msg_id: MessageId(bin16(&a[0])?),
         seq: opt(&a[1], uint)?,
         sender_user: opt(&a[2], bin16)?.map(UserId),
         excerpt: text(&a[3])?,
-        state: state as u8,
+        state,
     })
 }
 
@@ -382,14 +473,16 @@ fn reaction(v: &Value) -> Result<Reaction, DecodeError> {
     })
 }
 
-/// `[index, size, mime, w|null, h|null, has_thumb, name]`.
+/// `[index, size, mime, w|null, h|null, has_thumb, name, removed]`, the last 0 for a file that is there, 1 for one a
+/// moderator removed and 2 for one whose removal this device could not check.
 fn attachment_info(v: &Value) -> Result<Attachment, DecodeError> {
-    let a = arr(v, 7)?;
+    let a = arr(v, 8)?;
     Ok(Attachment {
         index: u32::try_from(u53(&a[0])?).unwrap_or(u32::MAX),
         size: u53(&a[1])?,
         mime: text(&a[2])?,
         name: text(&a[6])?,
+        state: FileState::removed(u53(&a[7])?).ok_or(DecodeError("how a file was removed"))?,
     })
 }
 
@@ -487,6 +580,7 @@ pub(crate) fn decode_outbox(raw: &[u8]) -> Result<Vec<OutboxRow>, DecodeError> {
                         size: u53(&b[1])?,
                         mime: text(&b[2])?,
                         name: text(&b[3])?,
+                        state: FileState::Present,
                     })
                 })?
                 .into_iter()
@@ -764,6 +858,68 @@ mod tests {
         assert!(rows[0].reactions[0].reactors.is_empty());
     }
 
+    /// A row whose one file is the first `length` values of a file's element, its last one `removed`.
+    fn row_with_file(length: usize, removed: Value) -> Result<Vec<TimelineRow>, DecodeError> {
+        let file = [
+            Value::Uint(0),
+            Value::Uint(5),
+            Value::Text("a/b".into()),
+            Value::Null,
+            Value::Null,
+            Value::Uint(0),
+            Value::Text("f".into()),
+            removed,
+            Value::Uint(0),
+        ];
+        let Value::Array(mut row) = wire_row(1, Vec::new()) else {
+            unreachable!()
+        };
+        row[16] = Value::Array(vec![Value::Array(file[..length].to_vec())]);
+        decode_timeline(&Value::Array(vec![Value::Array(row)]).encode())
+    }
+
+    /// A file says whether it was removed. One that does not, or in a word this client does not know, is refused: it is
+    /// never taken for one that is there.
+    #[test]
+    fn a_file_decodes_only_with_its_removal() {
+        for (removed, state) in [
+            (0, FileState::Present),
+            (1, FileState::Removed),
+            (2, FileState::RemovalUnchecked),
+        ] {
+            let rows = row_with_file(8, Value::Uint(removed)).unwrap();
+            assert_eq!(rows[0].attachments[0].state, state);
+        }
+        for length in [6, 7, 9] {
+            assert!(row_with_file(length, Value::Uint(0)).is_err(), "{length}");
+        }
+        for odd in [Value::Uint(3), Value::Null, Value::Text("0".into())] {
+            assert!(row_with_file(8, odd).is_err());
+        }
+    }
+
+    #[test]
+    fn a_withheld_file_keeps_nothing_of_itself() {
+        for (removed, access, state, mime) in [
+            (0, FileAccess::Open, FileState::Present, "a/b"),
+            (0, FileAccess::Rereading, FileState::Present, "a/b"),
+            (0, FileAccess::Waiting, FileState::Waiting, "a/b"),
+            (0, FileAccess::Unchecked, FileState::Unchecked, ""),
+            (1, FileAccess::Waiting, FileState::Removed, "a/b"),
+            (2, FileAccess::Unchecked, FileState::RemovalUnchecked, "a/b"),
+        ] {
+            let mut rows = row_with_file(8, Value::Uint(removed)).unwrap();
+            withhold_files(&mut rows, access);
+            let file = &rows[0].attachments[0];
+            assert_eq!((file.state, file.mime.as_str()), (state, mime));
+            let kept = removed != 0 || !access.withheld();
+            assert_eq!(
+                (file.size, file.name.is_empty()),
+                (5 * u64::from(kept), !kept)
+            );
+        }
+    }
+
     #[test]
     fn a_malformed_reactor_list_fails_closed() {
         let short = vec![Value::Bytes(vec![7; 15])];
@@ -894,16 +1050,21 @@ mod tests {
             row[11] = Value::Text(String::new());
             Value::Array(row)
         };
-        let rows = Value::Array(vec![deleted(3, ""), deleted(5, REMOVAL_UNVERIFIED)]);
+        let rows = Value::Array(vec![
+            deleted(3, ""),
+            deleted(5, REMOVAL_UNVERIFIED),
+            deleted(7, REMOVED_BY_MODERATOR),
+        ]);
         let rows = decode_timeline(&rows.encode()).expect("decodes");
         let (at, group) = (ChannelId([9; 16]), ChannelGroupState::Active);
         let t = build_timeline(at, group, &rows, &[], [1; 16], [1; 16], 100);
         let of = |n: usize| {
             let i: &TimelineItem = &t.items[n];
-            (i.state, i.is_unverified_removal(), i.body.is_empty())
+            (i.gone(), i.is_unverified_removal(), i.body.is_empty())
         };
-        assert_eq!(of(0), (TimelineItemState::Deleted, false, true));
-        assert_eq!(of(1), (TimelineItemState::Deleted, true, true));
+        assert_eq!(of(0), (Some(Gone::ByAuthor), false, true));
+        assert_eq!(of(1), (Some(Gone::Unverified), true, true));
+        assert_eq!(of(2), (Some(Gone::ByModerator), false, true));
     }
 
     fn queued(msg: u8, body: &str) -> OutboxRow {
@@ -930,7 +1091,7 @@ mod tests {
         let mut row = stored(1, 1, Some(5), &format!("{SECRET} stored"));
         row.reply = Some(ReplyRef {
             msg_id: MessageId([4; 16]),
-            state: 0,
+            state: Quoted::Shown,
             sender_user: None,
             excerpt: format!("{SECRET} excerpt"),
             seq: Some(1),
@@ -940,6 +1101,7 @@ mod tests {
             size: 3,
             mime: "image/png".into(),
             name: format!("{SECRET}.png"),
+            state: FileState::Present,
         }];
         let out = queued(7, &format!("{SECRET} outbox"));
         let t = build_timeline(
@@ -1308,6 +1470,49 @@ pub struct MessagesState {
     /// The messages this device sends that no outbox holds yet, in the order they were sent
     /// ([`crate::features::sending`]).
     pub sending: Vec<Sending>,
+    /// The messages that this app removed as a moderator and that left a file on the host, until the person was told
+    /// ([`crate::features::moderation::Moderation::told_of_files`]).
+    pub files_kept: Vec<KeptFiles>,
+    /// What became of the reasons of this app's removals, newest last: a removal is answered before its reason is, when the
+    /// Bot's catalog is slow. Bounded.
+    pub reasons: Vec<ReasonEnd>,
+}
+
+/// What became of the reason of a removal of this app's, by the id of its proof.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ReasonEnd {
+    pub proof: [u8; 16],
+    pub evidence: Evidence,
+}
+
+/// The verdict only.
+impl std::fmt::Debug for ReasonEnd {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReasonEnd")
+            .field("evidence", &self.evidence)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A removed message whose files did not all go, and why.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct KeptFiles {
+    pub channel: ChannelId,
+    pub seq: u64,
+    /// Another message of the same person still shows one. It goes when that message is gone too.
+    pub shown_elsewhere: bool,
+    /// Somebody else uploaded one. It stays.
+    pub anothers: bool,
+}
+
+/// The reasons only.
+impl std::fmt::Debug for KeptFiles {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KeptFiles")
+            .field("shown_elsewhere", &self.shown_elsewhere)
+            .field("anothers", &self.anothers)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A message on its way to the outbox.

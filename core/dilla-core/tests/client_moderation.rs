@@ -2,7 +2,7 @@
 
 use dilla_core::bot::RemovalProof;
 use dilla_core::cbor::decode_strict;
-use dilla_core::client::{ClientCore, ClientError};
+use dilla_core::client::{ClientCore, ClientError, ManualCase, ManualFileRemoval};
 use dilla_core::ids::{CommunityId, DeviceId, MsgId, UserId};
 use dilla_core::mls::ConnHandle;
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
@@ -113,7 +113,7 @@ fn no_removal_is_signed_from_before_the_device_was_added() {
                 &CHANNEL,
                 &[0x73; 16],
                 TARGET_SEQUENCE,
-                "reason",
+                Some("reason"),
                 at,
                 at + 25,
                 at,
@@ -152,7 +152,7 @@ fn manual_removal_evidence_is_durable_and_follows_the_acceptance_state() {
             &CHANNEL,
             &[0x73; 16],
             TARGET_SEQUENCE,
-            "reviewed by moderator",
+            Some("reviewed by moderator"),
             NOW,
             NOW + 30,
             NOW,
@@ -179,12 +179,12 @@ fn manual_removal_evidence_is_durable_and_follows_the_acceptance_state() {
     assert_eq!(core.core.manual_removal_evidence().unwrap()[0].state, 2);
     let first = core
         .core
-        .ensure_manual_removal_evidence_request(&REQUEST, &[0x74; 16], NOW)
+        .reserve_manual_evidence(ManualCase::Removal, &REQUEST, &[0x74; 16], NOW)
         .unwrap();
     assert_eq!(first, (evidence_id, NOW + 30));
     let rotated = core
         .core
-        .ensure_manual_removal_evidence_request(&REQUEST, &[0x75; 16], NOW + 31)
+        .reserve_manual_evidence(ManualCase::Removal, &REQUEST, &[0x75; 16], NOW + 31)
         .unwrap();
     assert_eq!(rotated, ([0x75; 16], NOW + 61));
     let persisted = &core.core.manual_removal_evidence().unwrap()[0];
@@ -192,7 +192,7 @@ fn manual_removal_evidence_is_durable_and_follows_the_acceptance_state() {
     assert_eq!(persisted.evidence_expires, NOW + 61);
     let stable = core
         .core
-        .ensure_manual_removal_evidence_request(&REQUEST, &[0x76; 16], NOW + 32)
+        .reserve_manual_evidence(ManualCase::Removal, &REQUEST, &[0x76; 16], NOW + 32)
         .unwrap();
     assert_eq!(stable, rotated);
     core.core
@@ -210,7 +210,7 @@ fn manual_removal_evidence_is_durable_and_follows_the_acceptance_state() {
             &CHANNEL,
             &[0x83; 16],
             TARGET_SEQUENCE + 1,
-            "refused request",
+            Some("refused request"),
             NOW + 2,
             NOW + 32,
             NOW + 2,
@@ -247,7 +247,7 @@ fn settled_removals_make_room_and_unanswered_ones_do_not() {
                 &CHANNEL,
                 &[0x92; 16],
                 TARGET_SEQUENCE,
-                reason,
+                Some(reason),
                 at,
                 at + 30,
                 at,
@@ -299,7 +299,7 @@ fn a_verdict_on_one_removal_makes_room_for_the_next() {
                 &CHANNEL,
                 &member,
                 TARGET_SEQUENCE,
-                "reason",
+                Some("reason"),
                 at,
                 at + 30,
                 at,
@@ -345,7 +345,7 @@ fn settled_warnings_make_room_before_unanswered_ones() {
                 &[0x91; 16],
                 &COMMUNITY,
                 &member,
-                reason,
+                Some(reason),
                 at,
                 at,
             )
@@ -399,7 +399,7 @@ fn an_accepted_removal_whose_evidence_is_owed_makes_room() {
             &CHANNEL,
             &[0x92; 16],
             TARGET_SEQUENCE,
-            "reason",
+            Some("reason"),
             at,
             at + 30,
             at,
@@ -464,7 +464,7 @@ fn stage_warnings(core: &mut client_support::Core, rows: &[(u8, Option<u64>)]) {
                 &[0x91; 16],
                 &COMMUNITY,
                 &[0x73; 16],
-                "reason",
+                Some("reason"),
                 at,
                 at,
             )
@@ -555,7 +555,7 @@ fn a_refused_warning_leaves_nothing_behind() {
         &[0x92; 16],
         &COMMUNITY,
         &[0x73; 16],
-        "another reason",
+        Some("another reason"),
         NOW,
         NOW,
     );
@@ -572,7 +572,7 @@ fn manual_warning_reason_is_durable_before_action_and_follows_its_receipt() {
             &evidence_id,
             &COMMUNITY,
             &[0x73; 16],
-            "reason saved before the action",
+            Some("reason saved before the action"),
             NOW,
             NOW,
         )
@@ -596,7 +596,7 @@ fn manual_warning_reason_is_durable_before_action_and_follows_its_receipt() {
     assert_eq!(accepted.revision, 9);
     let (request, expires) = core
         .core
-        .ensure_manual_warning_evidence_request(&REQUEST, &[0x75; 16], NOW + 2)
+        .reserve_manual_evidence(ManualCase::Warning, &REQUEST, &[0x75; 16], NOW + 2)
         .unwrap();
     assert_eq!((request, expires), (evidence_id, NOW + 32));
     core.core
@@ -667,4 +667,265 @@ fn bot_removal_signing_refuses_another_community() {
         err(core.sign_removal(&REQUEST, &GROUP, 1, NOW + 1, NOW)).code,
         "E_CORE_STATE"
     );
+}
+
+/// A reason that no log keeps is not on this device either, and the proof goes on without it.
+#[test]
+fn a_reason_that_no_log_keeps_is_not_stored() {
+    let (mut core, _) = ready_core_with_key(0x53, "moderator");
+    let instance = Instance::generate();
+    core.core
+        .group_create(&GROUP, Some(&COMMUNITY), &CHANNEL, 1, &instance.public())
+        .expect("create group");
+    core.core.group_registered(&GROUP, 1).expect("active group");
+    let prepare = |core: &mut client_support::Core, n: u8, reason: Option<&str>| {
+        core.core
+            .prepare_manual_removal_evidence(
+                &[n; 16],
+                &[0x91; 16],
+                &COMMUNITY,
+                &GROUP,
+                &CHANNEL,
+                &[0x92; 16],
+                TARGET_SEQUENCE,
+                reason,
+                NOW,
+                NOW + 30,
+                NOW,
+            )
+            .expect("a signed proof")
+    };
+    let stored = |core: &client_support::Core| -> Vec<(String, String)> {
+        let c = core.probe.lock().unwrap();
+        let mut q = c
+            .prepare(
+                "SELECT reason,excerpt FROM app_manual_removal_evidence ORDER BY proof_request_id",
+            )
+            .unwrap();
+        let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        rows.collect::<Result<_, _>>().unwrap()
+    };
+    let none = || ("-".to_owned(), String::new());
+    let proof = prepare(&mut core, 1, None);
+    assert_eq!(prepare(&mut core, 1, None), proof, "the same request again");
+    prepare(&mut core, 2, Some("reason"));
+    assert_eq!(
+        stored(&core),
+        [none(), ("reason".to_owned(), String::new())]
+    );
+    let held = core.core.manual_removal_evidence().unwrap();
+    let said = |n: usize| (held[n].logged, held[n].reason.as_str());
+    assert_eq!((said(0), said(1)), ((false, ""), (true, "reason")));
+
+    core.core.mark_manual_removal_submitted(&[2; 16]).unwrap();
+    core.core
+        .say_manual_reason(ManualCase::Removal, &[2; 16], None)
+        .unwrap();
+    assert_eq!(stored(&core), [none(), none()]);
+    let held = core.core.manual_removal_evidence().unwrap();
+    assert_eq!((held[1].state, held[1].logged), (1, false));
+}
+
+/// The four things a person can be told one after the other, of a removal, a file and a warning: the last one holds, in the
+/// table itself. A reason the log may have already is not replaced, as the log takes no other for the same action.
+#[test]
+fn what_was_said_last_of_a_reason_holds_for_every_case() {
+    let (mut core, _) = ready_core_with_key(0x54, "moderator");
+    let instance = Instance::generate();
+    core.core
+        .group_create(&GROUP, Some(&COMMUNITY), &CHANNEL, 1, &instance.public())
+        .expect("create group");
+    core.core.group_registered(&GROUP, 1).expect("active group");
+    let prepare = |core: &mut client_support::Core, case, reason: Option<&str>| match case {
+        ManualCase::Removal => {
+            core.core
+                .prepare_manual_removal_evidence(
+                    &REQUEST,
+                    &[0x91; 16],
+                    &COMMUNITY,
+                    &GROUP,
+                    &CHANNEL,
+                    &[0x92; 16],
+                    TARGET_SEQUENCE,
+                    reason,
+                    NOW,
+                    NOW + 30,
+                    NOW,
+                )
+                .map(drop)
+                .unwrap();
+        }
+        ManualCase::File => core
+            .core
+            .keep_file_removal(&file_removal(REQUEST, reason, NOW))
+            .unwrap(),
+        ManualCase::Warning => core
+            .core
+            .prepare_manual_warning_evidence(
+                &REQUEST,
+                &[0x91; 16],
+                &COMMUNITY,
+                &[0x73; 16],
+                reason,
+                NOW,
+                NOW,
+            )
+            .unwrap(),
+    };
+    let accept = |core: &mut client_support::Core, case| {
+        match case {
+            ManualCase::Removal => core.core.mark_manual_removal_accepted(&REQUEST),
+            ManualCase::File => core.core.mark_file_removal_accepted(&REQUEST),
+            ManualCase::Warning => {
+                let action = [0x74; 16];
+                (core.core).mark_manual_warning_accepted(&REQUEST, &action, 9, NOW)
+            }
+        }
+        .unwrap();
+    };
+    for (case, table) in [
+        (ManualCase::Removal, "app_manual_removal_evidence"),
+        (ManualCase::File, "app_manual_file_evidence"),
+        (ManualCase::Warning, "app_manual_warning_evidence"),
+    ] {
+        let stored = |core: &client_support::Core| -> (String, bool) {
+            let c = core.probe.lock().unwrap();
+            let sql = format!("SELECT reason,logged FROM {table}");
+            c.query_row(&sql, [], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+        };
+        let is = |reason: &str, logged| (reason.to_owned(), logged);
+        let say = |core: &mut client_support::Core, reason| {
+            core.core.say_manual_reason(case, &REQUEST, reason).unwrap();
+        };
+        prepare(&mut core, case, None);
+        assert_eq!(stored(&core), is("-", false), "{case:?}");
+        say(&mut core, Some("first"));
+        assert_eq!(stored(&core), is("first", true), "{case:?}");
+        say(&mut core, None);
+        assert_eq!(stored(&core), is("-", false), "{case:?}");
+        say(&mut core, Some("second"));
+        say(&mut core, Some("third"));
+        assert_eq!(stored(&core), is("third", true), "{case:?}: not sent");
+        accept(&mut core, case);
+        let now = NOW + 1;
+        let sent = core
+            .core
+            .reserve_manual_evidence(case, &REQUEST, &[0x75; 16], now)
+            .unwrap();
+        assert_eq!(sent, ([0x91; 16], now + 30), "{case:?}");
+        say(&mut core, Some("fourth"));
+        assert_eq!(stored(&core), is("third", true), "{case:?}: it may be sent");
+        say(&mut core, None);
+        assert_eq!(stored(&core), is("-", false), "{case:?}");
+        for reason in ["", " ", &"x".repeat(1025)] {
+            let refused = core.core.say_manual_reason(case, &REQUEST, Some(reason));
+            assert_eq!(err(refused).code, "E_CORE_INPUT");
+        }
+    }
+}
+
+fn file_removal(proof: [u8; 16], reason: Option<&str>, created_at: u64) -> ManualFileRemoval {
+    ManualFileRemoval {
+        proof_request_id: proof,
+        evidence_request_id: [0x91; 16],
+        community_id: COMMUNITY,
+        group_id: GROUP,
+        target_sequence: TARGET_SEQUENCE,
+        blob_id: [0x93; 32],
+        reason: reason.map(str::to_owned),
+        signed_body: vec![1, 2, 3],
+        accepted: false,
+        created_at,
+    }
+}
+
+/// The dialog says that a file's reason is kept, so a restart does not lose it.
+#[test]
+fn a_files_removal_and_its_reason_outlive_a_restart() {
+    let (mut core, _) = ready_core_with_key(0x55, "moderator");
+    let kept = file_removal([1; 16], Some("reason"), NOW);
+    let silent = file_removal([2; 16], None, NOW + 1);
+    core.core.keep_file_removal(&kept).unwrap();
+    core.core.keep_file_removal(&silent).unwrap();
+    core.core.mark_file_removal_accepted(&[1; 16]).unwrap();
+    let mut core = core.reopen();
+    let accepted = ManualFileRemoval {
+        accepted: true,
+        ..kept
+    };
+    assert_eq!(
+        core.core.file_removals_held().unwrap(),
+        [accepted.clone(), silent]
+    );
+    let said = format!("{accepted:?}");
+    assert_eq!(
+        said,
+        "ManualFileRemoval { logged: true, accepted: true, .. }"
+    );
+    core.core.drop_file_removal(&[1; 16]).unwrap();
+    assert_eq!(core.core.file_removals_held().unwrap().len(), 1);
+    // At the limit the one accepted first gives way, else the oldest.
+    for n in 3..=33 {
+        let next = file_removal([n; 16], Some("reason"), NOW + u64::from(n));
+        core.core.keep_file_removal(&next).unwrap();
+    }
+    core.core.mark_file_removal_accepted(&[9; 16]).unwrap();
+    for n in [34, 35] {
+        let next = file_removal([n; 16], Some("reason"), NOW + u64::from(n));
+        core.core.keep_file_removal(&next).unwrap();
+    }
+    let held = core.core.file_removals_held().unwrap();
+    assert_eq!(held.len(), 32);
+    let gone = |n: u8| !held.iter().any(|r| r.proof_request_id == [n; 16]);
+    assert!(gone(9) && gone(2) && !gone(3) && !gone(35));
+}
+
+/// A store of an older app: what waits in it was meant for the log.
+#[test]
+fn a_reason_an_older_app_stored_is_still_for_the_log() {
+    let (mut core, _) = ready_core_with_key(0x56, "moderator");
+    let instance = Instance::generate();
+    core.core
+        .group_create(&GROUP, Some(&COMMUNITY), &CHANNEL, 1, &instance.public())
+        .expect("create group");
+    core.core.group_registered(&GROUP, 1).expect("active group");
+    core.core
+        .prepare_manual_removal_evidence(
+            &REQUEST,
+            &[0x91; 16],
+            &COMMUNITY,
+            &GROUP,
+            &CHANNEL,
+            &[0x73; 16],
+            TARGET_SEQUENCE,
+            Some("reason"),
+            NOW,
+            NOW + 25,
+            NOW,
+        )
+        .unwrap();
+    core.core
+        .prepare_manual_warning_evidence(
+            &REQUEST,
+            &[0x91; 16],
+            &COMMUNITY,
+            &[0x73; 16],
+            Some("reason"),
+            NOW,
+            NOW,
+        )
+        .unwrap();
+    {
+        let c = core.probe.lock().unwrap();
+        for table in ["app_manual_removal_evidence", "app_manual_warning_evidence"] {
+            c.execute_batch(&format!("ALTER TABLE {table} DROP COLUMN logged"))
+                .unwrap();
+        }
+    }
+    let core = core.reopen();
+    let held = core.core.manual_warning_evidence().unwrap();
+    assert_eq!((held[0].logged, held[0].reason.as_str()), (true, "reason"));
+    let held = core.core.manual_removal_evidence().unwrap();
+    assert_eq!((held[0].logged, held[0].reason.as_str()), (true, "reason"));
 }

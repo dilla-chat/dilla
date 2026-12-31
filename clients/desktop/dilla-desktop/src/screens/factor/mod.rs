@@ -6,6 +6,7 @@
 //! app calls when a window shows a client. The instance's address (the system-browser ceremony) is the client's own
 //! (`Client::instance`).
 
+pub mod changes;
 pub mod code;
 pub mod forced;
 pub mod frame;
@@ -164,24 +165,80 @@ pub fn settings_section(
             s
         }
     };
+    on_screen(&section, ctx, window, cx);
     section.into_any_element()
+}
+
+/// Exists as long as a section is drawn.
+struct Shown;
+
+/// Each frame of `section`: it follows the state, hears when it comes on the screen, and when it has left it.
+fn on_screen(
+    section: &Entity<settings::SignInSection>,
+    ctx: &SlotCx,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let mut arrived = false;
+    let shown = window.use_keyed_state("signin-shown", cx, |_, _| {
+        arrived = true;
+        Shown
+    });
+    if arrived {
+        let (section, window) = (section.downgrade(), window.window_handle());
+        cx.observe_release(&shown, move |_, cx| {
+            // After the frame that no longer draws it, when the window is free again.
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, window, cx| {
+                    let _ = section.update(cx, |s, cx| s.left(window, cx));
+                });
+            });
+        })
+        .detach();
+    }
+    if let Some(change) = changes::take_not_me(window.window_handle().window_id(), cx) {
+        changes::answer(ctx.client.as_ref(), change, false, cx);
+    }
+    section.update(cx, |s, cx| {
+        if arrived {
+            s.arrived(window, cx);
+        }
+        s.follow(&ctx.state);
+    });
 }
 
 /// Automation: a fixture window's Sign-in section (no client), kept per window as the live one is.
 #[cfg(feature = "automation")]
 fn fixture_section(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> AnyElement {
-    let state = ctx.state.clone();
-    window
-        .use_keyed_state("fixture-signin-section", cx, move |window, cx| {
+    let slot = (window.window_handle().window_id(), 0);
+    let kept = cx.default_global::<SignInSections>().0.get(&slot).cloned();
+    let section = kept.unwrap_or_else(|| {
+        let section = cx.new(|cx| {
             settings::SignInSection::fixture(
-                &state,
+                &ctx.state,
                 crate::fixture::factors::instance_doc(),
                 crate::fixture::factors::server(),
                 window,
                 cx,
             )
-        })
-        .into_any_element()
+        });
+        cx.default_global::<SignInSections>()
+            .0
+            .insert(slot, section.clone());
+        section
+    });
+    on_screen(&section, ctx, window, cx);
+    section.into_any_element()
+}
+
+/// Tests: the Sign-in section of a fixture's window, once it was shown.
+#[cfg(feature = "automation")]
+pub fn fixture_section_of(
+    window: &Window,
+    cx: &mut App,
+) -> Option<Entity<settings::SignInSection>> {
+    let slot = (window.window_handle().window_id(), 0);
+    cx.default_global::<SignInSections>().0.get(&slot).cloned()
 }
 
 /// Each window's Sign-in section, by window and client.
@@ -212,14 +269,11 @@ pub fn ask_step_up(then: StepUpThen, window: &mut Window, cx: &mut App) {
     let Some((client, server)) = window_client(window, cx) else {
         return;
     };
-    let proof = match client.state().borrow().factors.factors.as_ref() {
-        Some(f) if !f.has_password && !f.passkeys.is_empty() => step_up::Proof::Passkey,
-        Some(f) if !f.has_password => step_up::Proof::Code,
-        _ => step_up::Proof::Password,
-    };
+    let held = client.state().borrow().factors.factors.clone();
     let id = window.window_handle().window_id();
+    let factors = Some(client.factors());
     let dialog =
-        cx.new(|cx| step_up::StepUpDialog::new(client.factors(), server, proof, None, window, cx));
+        cx.new(|cx| step_up::StepUpDialog::new(factors, server, held.as_ref(), None, window, cx));
     let mut then = Some(then);
     let subscription = window.subscribe(
         &dialog,

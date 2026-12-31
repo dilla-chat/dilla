@@ -1,0 +1,92 @@
+{
+  "name": "messages/removed",
+  "window": [
+    1280,
+    800
+  ],
+  "viewer": "ada",
+  "route": "/c/{midgard}/{midgard/general}",
+  "clock": 1798197660,
+  "world": {
+    "people": [
+      {
+        "id": "ada",
+        "display": "Ada"
+      },
+      {
+        "id": "mira",
+        "display": "Mira"
+      },
+      {
+        "id": "bjorn",
+        "display": "Björn"
+      }
+    ],
+    "servers": [
+      {
+        "id": "midgard",
+        "name": "Midgard Crew",
+        "owner": "ada",
+        "members": [
+          "ada",
+          "mira",
+          "bjorn"
+        ],
+        "channels": [
+          {
+            "id": "general",
+            "kind": "text",
+            "name": "general"
+          }
+        ]
+      }
+    ],
+    "messages": [
+      {
+        "channel": "midgard/general",
+        "key": "m1",
+        "sender": "ada",
+        "ts": 1798196520,
+        "body": "raid tonight at 20:00? bring the good shields"
+      },
+      {
+        "channel": "midgard/general",
+        "key": "m2",
+        "sender": "bjorn",
+        "ts": 1798196700,
+        "body": "",
+        "deleted": true
+      },
+      {
+        "channel": "midgard/general",
+        "key": "m3",
+        "sender": "mira",
+        "ts": 1798196880,
+        "body": "",
+        "deleted": true,
+        "deleted_by": "moderator"
+      },
+      {
+        "channel": "midgard/general",
+        "key": "m4",
+        "sender": "bjorn",
+        "ts": 1798197060,
+        "body": "",
+        "deleted": true,
+        "deleted_by": "unchecked"
+      },
+      {
+        "channel": "midgard/general",
+        "key": "m5",
+        "sender": "mira",
+        "ts": 1798197240,
+        "body": "see you at 20:00"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "do": "settle"
+    }
+  ]
+}

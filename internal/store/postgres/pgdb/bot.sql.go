@@ -517,9 +517,10 @@ func (q *Queries) ListBotInstallationsByDevice(ctx context.Context, arg ListBotI
 
 const listBotInstallationsForRuntime = `-- name: ListBotInstallationsForRuntime :many
 SELECT id, community_id, runtime_id, user_id, device_id, role_id, state, revision, capabilities, approved_by, approved_at, credential_verified_at, created, updated, removed_at, feature_capabilities, music_volume, music_idle_minutes, restart_requested, restart_handled, runtime_version FROM bot_installations
-WHERE id > $1 AND removed_at IS NULL
+WHERE bot_installations.id > $1 AND removed_at IS NULL
   AND (runtime_id = $2 OR (state = 0 AND runtime_id IS NULL))
-ORDER BY id LIMIT $3::bigint
+  AND NOT EXISTS (SELECT 1 FROM communities c WHERE c.id = bot_installations.community_id AND c.deleted_at IS NOT NULL)
+ORDER BY bot_installations.id LIMIT $3::bigint
 `
 
 type ListBotInstallationsForRuntimeParams struct {
@@ -598,6 +599,49 @@ func (q *Queries) ListBotRuntimes(ctx context.Context, arg ListBotRuntimesParams
 			&i.Rotated,
 			&i.RevokedAt,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRemovedBotInstallationsForRuntime = `-- name: ListRemovedBotInstallationsForRuntime :many
+SELECT i.id, COALESCE(i.removed_at, c.deleted_at)::bigint AS removed_at
+FROM bot_installations i JOIN communities c ON c.id = i.community_id
+WHERE i.id > $1 AND i.runtime_id = $2 AND (i.removed_at IS NOT NULL OR c.deleted_at IS NOT NULL)
+ORDER BY i.id LIMIT $3::bigint
+`
+
+type ListRemovedBotInstallationsForRuntimeParams struct {
+	ID        id.ID
+	RuntimeID *id.ID
+	MaxRows   int64
+}
+
+type ListRemovedBotInstallationsForRuntimeRow struct {
+	ID        id.ID
+	RemovedAt int64
+}
+
+// The installations of this runtime that cannot come back: removed, or of a deleted community, whose installation row
+// the soft delete leaves as it was. The rows stay for good.
+func (q *Queries) ListRemovedBotInstallationsForRuntime(ctx context.Context, arg ListRemovedBotInstallationsForRuntimeParams) ([]ListRemovedBotInstallationsForRuntimeRow, error) {
+	rows, err := q.db.QueryContext(ctx, listRemovedBotInstallationsForRuntime, arg.ID, arg.RuntimeID, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListRemovedBotInstallationsForRuntimeRow{}
+	for rows.Next() {
+		var i ListRemovedBotInstallationsForRuntimeRow
+		if err := rows.Scan(&i.ID, &i.RemovedAt); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

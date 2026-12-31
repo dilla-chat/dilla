@@ -4,7 +4,7 @@
 //! tab stop (the last focused item, else the current one, else the first); Up and Down move focus without selecting, Home
 //! and End jump, Enter and Space choose. While the search field has text, its results replace the list.
 //!
-//! The side column's other blocks live here too: the [`IdentityBlock`], the [`AudienceSwitch`] ("You | {Server}", a
+//! The side column's other blocks live here too: the [`IdentityBlock`], the [`AudienceSwitch`] ("You | Server | Host", a
 //! tablist) and the [`NavSearch`] field.
 
 use std::cell::RefCell;
@@ -89,6 +89,8 @@ pub struct NavItem {
     pub group: Option<SharedString>,
     /// A danger item (Ownership, Leave server): a rule before it, label and icon in `--danger`.
     pub danger: bool,
+    /// A number at the row's end, and what a screen reader hears instead of the label.
+    pub count: Option<(usize, SharedString)>,
 }
 
 /// An item's label (and icon) colour: `--danger` for a danger item, else `--fg` when current and `--fg-2` otherwise.
@@ -110,7 +112,14 @@ impl NavItem {
             icon: None,
             group: None,
             danger: false,
+            count: None,
         }
+    }
+
+    /// Shows `n` at the row's end; a screen reader hears `said` ("Reports, 9 open") in the label's place.
+    pub fn count(mut self, n: usize, said: impl Into<SharedString>) -> Self {
+        self.count = Some((n, said.into()));
+        self
     }
 
     /// Marks the item as a danger item: a rule before it, its label and icon `--danger`.
@@ -549,7 +558,12 @@ impl RenderOnce for SettingsNav {
                 .id((self.id.clone(), format!("item-{}", item.id)))
                 .debug_selector(move || selector.clone())
                 // A section link; the current one is `aria-current="page"`.
-                .a11y(Role::Link, item.label.clone())
+                .a11y(
+                    Role::Link,
+                    item.count
+                        .as_ref()
+                        .map_or_else(|| item.label.clone(), |(_, said)| said.clone()),
+                )
                 .aria_selected(current)
                 // The handle's own flag decides the tab stop of a tracked element.
                 .track_focus(&handles[i].clone().tab_stop(i == stop))
@@ -653,6 +667,21 @@ impl RenderOnce for SettingsNav {
                     );
             }
             row = row.child(label);
+            if let Some((n, _)) = &item.count {
+                let count_sel = format!("nav-count-{}", item.id);
+                row = row.child(
+                    div()
+                        .debug_selector(move || count_sel.clone())
+                        .flex_none()
+                        .ml_auto()
+                        .child(line(
+                            n.to_string(),
+                            text::META,
+                            line_height(text::META, 1.5),
+                            color::FG_2,
+                        )),
+                );
+            }
             if let Some(handler) = self.on_select.clone() {
                 let id = item.id.clone();
                 row = row.on_click(move |_, window, cx| handler(&id, window, cx));
@@ -663,24 +692,40 @@ impl RenderOnce for SettingsNav {
     }
 }
 
-/// Whose settings are shown: the person's own, or the open server's.
+/// Whose settings are shown: the person's own, the open server's, or the host's (for the people who run it).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Audience {
     You,
     Server,
+    Host,
 }
 
 type AudienceHandler = Rc<dyn Fn(Audience, &mut Window, &mut App) + 'static>;
 
-/// The audience switch at the top of the side column (METRICS.md "Audience switch"): "You | {Server}" as a tablist named
-/// by [`AudienceSwitch::label`] ("Whose settings"). One tab stop, on the chosen tab; Left and Right (and Home and End)
-/// move between the tabs without choosing, Enter and Space choose. With no server open (ruling R7) only "You" is drawn,
-/// and the tablist has one tab.
+/// The windows whose next [`AudienceSwitch`] takes the keyboard to its chosen tab.
+#[derive(Default)]
+struct FocusChosen(std::collections::HashSet<gpui::WindowId>);
+
+impl gpui::Global for FocusChosen {}
+
+/// The switch of `window` opened other settings, which draw a switch of their own: the keyboard goes to its chosen tab.
+/// Call it once those settings are on show.
+pub fn focus_chosen_side(window: &Window, cx: &mut App) {
+    cx.default_global::<FocusChosen>()
+        .0
+        .insert(window.window_handle().window_id());
+}
+
+/// The audience switch at the top of the side column (METRICS.md "Audience switch"): "You | Server | Host" as a tablist
+/// named by [`AudienceSwitch::label`] ("Whose settings"). One tab stop, on the chosen tab; Left and Right (and Home and
+/// End) move between the tabs without choosing, Enter and Space choose. A side without a label is not drawn: the server's
+/// with no server open (ruling R7), the host's for everybody who does not run it.
 #[derive(IntoElement)]
 pub struct AudienceSwitch {
     id: ElementId,
     you: SharedString,
     server: Option<SharedString>,
+    host: Option<SharedString>,
     chosen: Audience,
     label: SharedString,
     on_change: Option<AudienceHandler>,
@@ -691,12 +736,14 @@ impl AudienceSwitch {
         id: impl Into<ElementId>,
         you_label: impl Into<SharedString>,
         server_label: Option<SharedString>,
+        host_label: Option<SharedString>,
         chosen: Audience,
     ) -> Self {
         Self {
             id: id.into(),
             you: you_label.into(),
             server: server_label,
+            host: host_label,
             chosen,
             label: SharedString::default(),
             on_change: None,
@@ -721,18 +768,45 @@ impl AudienceSwitch {
 
 impl RenderOnce for AudienceSwitch {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let mut tabs = vec![(Audience::You, self.you.clone(), "audience-you")];
-        if let Some(server) = self.server.clone() {
-            tabs.push((Audience::Server, server, "audience-server"));
+        // Each side keeps its own focus handle, so one that comes or goes never moves the focus of another. The focus of
+        // one that went goes to the chosen tab.
+        let own = focus_handles((self.id.clone(), "tab-focus"), 3, window, cx);
+        let sides = [
+            (Audience::You, Some(self.you.clone()), "audience-you"),
+            (Audience::Server, self.server.clone(), "audience-server"),
+            (Audience::Host, self.host.clone(), "audience-host"),
+        ];
+        let lost = sides
+            .iter()
+            .zip(&own)
+            .any(|((_, label, _), handle)| label.is_none() && handle.is_focused(window));
+        let (tabs, handles): (Vec<_>, Vec<_>) = sides
+            .into_iter()
+            .zip(own)
+            .filter_map(|((side, label, selector), handle)| {
+                Some(((side, label?, selector), handle))
+            })
+            .unzip();
+        // A side that is not there cannot be the chosen one.
+        let chosen = tabs
+            .iter()
+            .map(|(side, ..)| *side)
+            .find(|side| *side == self.chosen)
+            .unwrap_or(Audience::You);
+        let asked = cx
+            .default_global::<FocusChosen>()
+            .0
+            .remove(&window.window_handle().window_id());
+        if (lost || asked)
+            && let Some(i) = tabs.iter().position(|(side, ..)| *side == chosen)
+        {
+            handles[i].focus(window, cx);
+            // Again after the frame: settings that open take the focus to themselves then (`dialog::sync_open_focus`).
+            if asked {
+                let tab = handles[i].clone();
+                window.defer(cx, move |window, cx| tab.focus(window, cx));
+            }
         }
-        // With no server the chosen tab can only be "You".
-        let chosen = if self.server.is_none() {
-            Audience::You
-        } else {
-            self.chosen
-        };
-        let count = tabs.len();
-        let handles = focus_handles((self.id.clone(), "tab-focus"), count, window, cx);
         let key_handles = handles.clone();
         div()
             .id(self.id.clone())
@@ -786,7 +860,7 @@ impl RenderOnce for AudienceSwitch {
                             .h(px(side::SWITCH_BUTTON_H))
                             .rounded(px(side::SWITCH_BUTTON_RADIUS))
                             .cursor_pointer()
-                            // Both tabs keep a 1px edge (clear when not chosen), so the two stay equal.
+                            // Every tab keeps a 1px edge (clear when not chosen), so they stay equal.
                             .border_1()
                             .border_color(gpui::transparent_black())
                             .when(on, |d| {
@@ -995,10 +1069,11 @@ impl RenderOnce for NavSearch {
 
 /// The identity block at the top of the side column (METRICS.md "Identity"): min height 36, padding 0 / 6, a 32px
 /// picture, a 10 gap, then the name over a second line. A person's picture is a circle, name 13 / 600 over the handle 11
-/// `--fg-2`; a server's picture has radius 9 on `--accent`, its name DM Serif Display Italic 17 over its role line.
+/// `--fg-2`; a server's picture has radius 9 on `--accent`, its name DM Serif Display Italic 17 over its role line; the
+/// host's (moderation boards, q02) is the server glyph on `--surface-hi`, its name as a person's.
 #[derive(IntoElement)]
 pub struct IdentityBlock {
-    server: bool,
+    of: Audience,
     picture: AnyElement,
     name: SharedString,
     second: SharedString,
@@ -1012,7 +1087,7 @@ impl IdentityBlock {
         handle: impl Into<SharedString>,
     ) -> Self {
         Self {
-            server: false,
+            of: Audience::You,
             picture: avatar.into_any_element(),
             name: name.into(),
             second: handle.into(),
@@ -1026,8 +1101,21 @@ impl IdentityBlock {
         role_line: impl Into<SharedString>,
     ) -> Self {
         Self {
-            server: true,
+            of: Audience::Server,
             picture: icon.into_any_element(),
+            name: name.into(),
+            second: role_line.into(),
+        }
+    }
+
+    /// The host: its name and what the person is there ("This host · Host admin").
+    pub fn host(name: impl Into<SharedString>, role_line: impl Into<SharedString>) -> Self {
+        Self {
+            of: Audience::Host,
+            picture: Icon::new(IconName::Server)
+                .size(px(side::ICON))
+                .color(color::FG_STRONG)
+                .into_any_element(),
             name: name.into(),
             second: role_line.into(),
         }
@@ -1036,7 +1124,11 @@ impl IdentityBlock {
 
 impl RenderOnce for IdentityBlock {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let kind = if self.server { "server" } else { "person" };
+        let kind = match self.of {
+            Audience::You => "person",
+            Audience::Server => "server",
+            Audience::Host => "host",
+        };
         let (outer, picture, name_sel) = (
             format!("settings-identity-{kind}"),
             format!("settings-identity-picture-{kind}"),
@@ -1050,16 +1142,19 @@ impl RenderOnce for IdentityBlock {
             .justify_center()
             .size(px(side::IDENTITY_PICTURE))
             .overflow_hidden()
-            .map(|d| {
-                if self.server {
-                    d.rounded(px(side::IDENTITY_SERVER_RADIUS))
-                        .bg(color::ACCENT)
-                } else {
-                    d.rounded(radius::AVATAR)
-                }
+            .map(|d| match self.of {
+                Audience::You => d.rounded(radius::AVATAR),
+                Audience::Server => d
+                    .rounded(px(side::IDENTITY_SERVER_RADIUS))
+                    .bg(color::ACCENT),
+                Audience::Host => d
+                    .rounded(px(side::IDENTITY_SERVER_RADIUS))
+                    .bg(color::SURFACE_HI)
+                    .border_1()
+                    .border_color(color::HAIRLINE_2),
             })
             .child(self.picture);
-        let name = if self.server {
+        let name = if self.of == Audience::Server {
             line(self.name, text::LG, line_height(text::LG, 1.2), color::FG)
                 .face(Face::SerifItalic)
                 .ellipsis()

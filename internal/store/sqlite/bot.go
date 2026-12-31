@@ -195,6 +195,23 @@ func (r *Repo) ListBotInstallationsForRuntime(ctx context.Context, runtimeID, af
 	return out, nil
 }
 
+func (r *Repo) ListRemovedBotInstallationsForRuntime(ctx context.Context, runtimeID, after id.ID, limit int32) ([]store.RemovedBotInstallationRow, error) {
+	if limit <= 0 || limit > 100 {
+		return nil, store.ErrConflict
+	}
+	rows, err := r.r.ListRemovedBotInstallationsForRuntime(ctx, sqlitedb.ListRemovedBotInstallationsForRuntimeParams{
+		ID: after, RuntimeID: &runtimeID, MaxRows: int64(limit),
+	})
+	if err != nil {
+		return nil, wrap(err)
+	}
+	out := make([]store.RemovedBotInstallationRow, len(rows))
+	for i, row := range rows {
+		out[i] = store.RemovedBotInstallationRow{ID: row.ID, RemovedAt: row.RemovedAt}
+	}
+	return out, nil
+}
+
 func (r *Repo) ListBotInstallationsByDevice(ctx context.Context, deviceID, after id.ID, limit int32) ([]store.BotInstallationRow, error) {
 	if limit <= 0 || limit > 100 {
 		return nil, store.ErrConflict

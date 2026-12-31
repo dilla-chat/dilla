@@ -10,10 +10,10 @@ import (
 	"github.com/dilla-chat/dilla/internal/store"
 )
 
-// I2 (fix wave): a user's channel overwrites end with their membership. DeleteUserOverwrites
-// removes the user's kind-1 overwrites in every channel of one community and nothing else: not a
-// role overwrite with the same id, not another user's, not another community's.
-func TestDeleteUserOverwritesIsScopedToOneUserAndCommunity(t *testing.T) {
+// EndUserAllows keeps what a person was denied in the channels of one community and drops what they were allowed;
+// an overwrite with nothing left goes. A role overwrite with the same id, another person's and another community's
+// stay. The person's account takes all of theirs, and the community those of every person in it, with no role's.
+func TestAPersonsOverwritesEnd(t *testing.T) {
 	for engine, repo := range engines(t) {
 		t.Run(engine, func(t *testing.T) {
 			ctx := context.Background()
@@ -24,30 +24,45 @@ func TestDeleteUserOverwritesIsScopedToOneUserAndCommunity(t *testing.T) {
 					t.Fatalf("CreateChannel: %v", err)
 				}
 			}
-			u, v := id.New(), id.New()
+			u, v := seedUser(ctx, t, repo).ID, seedUser(ctx, t, repo).ID
+			role := store.OverwriteRow{ChannelID: a1.ID, TargetKind: 0, TargetID: u, Allow: 4}
+			others := store.OverwriteRow{ChannelID: a2.ID, TargetKind: 1, TargetID: v, Allow: 1}
+			elsewhere := store.OverwriteRow{ChannelID: b1.ID, TargetKind: 1, TargetID: u, Allow: 1}
 			for _, o := range []store.OverwriteRow{
-				{ChannelID: a1.ID, TargetKind: 1, TargetID: u, Allow: 1},
-				{ChannelID: a2.ID, TargetKind: 1, TargetID: u, Deny: 2},
-				{ChannelID: a1.ID, TargetKind: 0, TargetID: u, Allow: 4}, // a role row with the same id
-				{ChannelID: a1.ID, TargetKind: 1, TargetID: v, Allow: 1},
-				{ChannelID: b1.ID, TargetKind: 1, TargetID: u, Allow: 1},
+				{ChannelID: a1.ID, TargetKind: 1, TargetID: u, Allow: 1, Deny: 2},
+				{ChannelID: a2.ID, TargetKind: 1, TargetID: u, Allow: 1},
+				role, others, elsewhere,
 			} {
 				if err := repo.PutOverwrite(ctx, o); err != nil {
 					t.Fatalf("PutOverwrite: %v", err)
 				}
 			}
-			n, err := repo.DeleteUserOverwrites(ctx, a, u)
-			if err != nil || n != 2 {
-				t.Fatalf("DeleteUserOverwrites = %d, %v; want 2", n, err)
-			}
-			for _, c := range []struct {
-				ch   id.ID
-				want int
-			}{{a1.ID, 2}, {a2.ID, 0}, {b1.ID, 1}} {
-				if got, err := repo.ListOverwrites(ctx, c.ch); err != nil || len(got) != c.want {
-					t.Fatalf("ListOverwrites(%s) = %+v, %v; want %d rows", c.ch, got, err, c.want)
+			holds := func(when string, want map[id.ID][]store.OverwriteRow) {
+				t.Helper()
+				for _, ch := range []id.ID{a1.ID, a2.ID, b1.ID} {
+					if got, err := repo.ListOverwrites(ctx, ch); err != nil || !slices.Equal(got, want[ch]) {
+						t.Fatalf("%s: a channel holds %+v, %v; want %+v", when, got, err, want[ch])
+					}
 				}
 			}
+			if err := repo.EndUserAllows(ctx, a, u); err != nil {
+				t.Fatal(err)
+			}
+			denied := store.OverwriteRow{ChannelID: a1.ID, TargetKind: 1, TargetID: u, Deny: 2}
+			holds("after they left", map[id.ID][]store.OverwriteRow{a1.ID: {role, denied}, a2.ID: {others}, b1.ID: {elsewhere}})
+			if err := repo.TombstoneUser(ctx, u, 5); err != nil {
+				t.Fatal(err)
+			}
+			holds("after the account", map[id.ID][]store.OverwriteRow{a1.ID: {role}, a2.ID: {others}})
+			// One that a race left for the deleted account goes with its membership there, and no other.
+			if err := errors.Join(repo.PutOverwrite(ctx, denied), repo.PutOverwrite(ctx, elsewhere), repo.EndUserAllows(ctx, a, u)); err != nil {
+				t.Fatal(err)
+			}
+			holds("after the deleted account's membership", map[id.ID][]store.OverwriteRow{a1.ID: {role}, a2.ID: {others}, b1.ID: {elsewhere}})
+			if err := repo.SoftDeleteCommunity(ctx, a, 5); err != nil {
+				t.Fatal(err)
+			}
+			holds("after the community", map[id.ID][]store.OverwriteRow{a1.ID: {role}, b1.ID: {elsewhere}})
 		})
 	}
 }

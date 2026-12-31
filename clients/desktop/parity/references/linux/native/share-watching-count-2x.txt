@@ -4,6 +4,8 @@ Ctrl K
 D
 Lounge
 5 in voice
+Chat
+5
 Midgard Crew
 1 online
 ·

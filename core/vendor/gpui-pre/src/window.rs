@@ -3173,6 +3173,13 @@ impl Window {
         })
     }
 
+    /// DILLA PATCH (the screen reader action change), test support only: what a platform adapter does with an action a
+    /// screen reader asks for on a node of [`Self::a11y_tree_update`].
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn a11y_action_for_test(&mut self, request: accesskit::ActionRequest, cx: &mut App) {
+        self.handle_a11y_action(request, cx);
+    }
+
     /// DILLA PATCH (the fifth change): the accessibility tree the most recent frame built (every node: GPUI sends the
     /// whole tree each frame), or `None` before a frame with accessibility active.
     #[cfg(any(test, feature = "test-support"))]

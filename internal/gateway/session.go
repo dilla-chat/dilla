@@ -45,7 +45,10 @@ type conn struct {
 	isBot        bool
 	pairingGroup *id.ID // ScopeProvisional only; see interfaces §2.2 point 4
 	tokenHash    []byte
-	resume       []byte // 32 CSPRNG bytes, rotated on every resumed
+	// passwordReset is store.SessionRow's as the device last heard of it: at identify, when it reads its account, or by
+	// op 13 (tellPasswordReset). A resume keeps it, because a resumed client does not read again.
+	passwordReset *int64
+	resume        []byte // 32 CSPRNG bytes, rotated on every resumed
 	// noResume is set when this connection was closed with a code protocol/02 marks as NOT
 	// resumable (4004 session_revoked, 4009 session_timeout). suspend refuses to park such a
 	// connection in the resume window, so its token dies with the socket.

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"sync"
 	"time"
 
 	"github.com/dilla-chat/dilla/internal/auth"
@@ -460,7 +459,7 @@ func (d *DS) commitLocked(ctx context.Context, s Session, groupID id.ID, c Commi
 				refs = append(refs, a.ProposalRef)
 			}
 			refs = append(refs, satisfied...)
-			if err := tx.DeleteProposals(ctx, groupID, refs); err != nil {
+			if err := d.keepUnwelcomedTx(ctx, tx, groupID, row.Epoch, barred, refs); err != nil {
 				return err
 			}
 			// The addressed Welcomes are stored HERE, in this same transaction: a Welcome row
@@ -557,12 +556,11 @@ func (d *DS) commitLocked(ctx context.Context, s Session, groupID id.ID, c Commi
 				"group", groupID, "err", rerr)
 		}
 	}
-	d.unwelcomed.drop(groupID, s.DeviceID)
 	// The Removes of the devices that a withdrawn Add brought in, before the group's lock is given up: the
 	// freeze then holds, and no message is sent in an epoch such a device is in. Behind it are the next
 	// sweep's reconcile and the access that a resync is asked for (resyncLocked).
 	if len(withdrawn) > 0 {
-		if rerr := d.removeBarredLocked(context.WithoutCancel(ctx), groupID, withdrawn); rerr != nil {
+		if rerr := d.removeUnwelcomedLocked(context.WithoutCancel(ctx), groupID); rerr != nil {
 			d.log().Error("proposing the Remove of a device whose Add was withdrawn failed; the sweeper retries it",
 				"group", groupID.String()[:8], "err", rerr)
 		}
@@ -695,7 +693,7 @@ func (d *DS) checkAppliedProposals(ctx context.Context, g LeafVerifier, groupID 
 				// AN ADD THAT WENT OUT STAYS COMMITTABLE for its whole epoch, whatever became of its device,
 				// account, list or access since. It is in the queue of every client that read it, and a client
 				// cannot leave it out, so the commit is taken. To withdraw it means no Welcome, and the Remove
-				// right after (removeBarredLocked).
+				// right after (removeUnwelcomedLocked).
 				issued, ierr := d.isInstanceAdd(ctx, groupID, row.Epoch, a.ProposalRef)
 				if ierr != nil {
 					return nil, nil, ierr
@@ -1032,99 +1030,67 @@ func (d *DS) isInstanceAdd(ctx context.Context, groupID id.ID, epoch uint64, ref
 	return row != nil && row.Origin == 0 && row.Kind == uint8(mlswasi.ProposalAdd), err
 }
 
-// removeBarredLocked proposes the Removes of the devices that a commit added though they may not be in the
-// group, with the group's lock held. They are queued to be added again as well: one that regained its place
-// before its Remove lands is a member without a Welcome, and nothing else would bring it back. The drain
-// after the Remove's commit drops those that may still not come in. Whose Remove fails is noted in unwelcomed, and
-// the next drain tries it again.
-func (d *DS) removeBarredLocked(ctx context.Context, groupID id.ID, barred []id.ID) error {
-	d.unwelcomed.add(groupID, barred...)
-	failed := []error{d.opts.Store.QueuePendingJoins(ctx, groupID, barred, d.now())}
-	leaves, going, err := d.barredLeaves(ctx, groupID)
-	if err != nil {
-		return errors.Join(append(failed, err)...)
-	}
-	release := d.suppressElections(groupID)
-	for _, device := range barred {
-		if leaf, ok := leaves[device]; ok && !going[device] {
-			if err := d.proposeRemoveOfLocked(ctx, groupID, leaf, &device, id.New()); err != nil {
-				failed = append(failed, err)
-				continue
+// keepUnwelcomedTx deletes the proposals that a commit of epoch is done with, and leaves behind what is owed for
+// barred, the devices it brought in with a withdrawn Add: the Add's row, with a TTL of 0 (ListUnwelcomedMembers), and
+// a place in the queue. One that regained its access before its Remove lands is a member without a Welcome, and
+// nothing else would bring it back.
+func (d *DS) keepUnwelcomedTx(ctx context.Context, tx store.Repository, groupID id.ID, epoch uint64, barred []id.ID, refs [][]byte) error {
+	var owed []store.ProposalRow
+	if len(barred) > 0 {
+		rows, err := tx.ListProposals(ctx, groupID, epoch, true)
+		if err != nil {
+			return err
+		}
+		for _, r := range rows {
+			if r.Origin == 0 && r.Kind == uint8(mlswasi.ProposalAdd) && r.TargetDevice != nil && slices.Contains(barred, *r.TargetDevice) {
+				owed = append(owed, r)
 			}
 		}
-		d.unwelcomed.drop(groupID, device)
 	}
-	release()
-	return errors.Join(append(failed, d.RequestCommit(ctx, groupID))...)
+	if err := tx.DeleteProposals(ctx, groupID, refs); err != nil {
+		return err
+	}
+	now := d.now()
+	for _, r := range owed {
+		r.TTL = 0
+		if r.VoidAt == nil {
+			r.VoidAt = &now
+		}
+		if err := tx.ReissueProposal(ctx, r.Ref, r); err != nil {
+			return err
+		}
+	}
+	return tx.QueuePendingJoins(ctx, groupID, barred, now)
 }
 
-// barredLeaves is the group's members with their leaves, and those of them that an instance Remove takes out.
-func (d *DS) barredLeaves(ctx context.Context, groupID id.ID) (leaves map[id.ID]uint32, going map[id.ID]bool, err error) {
+// removeUnwelcomedLocked proposes the Removes of the devices that a commit brought in without a Welcome and that no
+// Remove takes out yet, with the group's lock held. The drain after the Remove's commit adds them again, or drops
+// those that may still not come in. One whose Remove fails is still owed it, and the next drain tries again.
+func (d *DS) removeUnwelcomedLocked(ctx context.Context, groupID id.ID) error {
+	unwelcomed, err := d.opts.Store.ListUnwelcomedMembers(ctx, groupID)
+	if err != nil || len(unwelcomed) == 0 {
+		return err
+	}
 	row, err := d.opts.Store.GetGroup(ctx, groupID)
 	if err != nil {
-		return nil, nil, err
+		return err
 	}
-	members, err := d.opts.Store.ListMembers(ctx, groupID)
-	if err != nil {
-		return nil, nil, err
-	}
-	outstanding, err := d.opts.Store.ListProposals(ctx, groupID, row.Epoch, false)
-	if err != nil {
-		return nil, nil, err
-	}
-	leaves = make(map[id.ID]uint32, len(members))
-	for _, m := range members {
-		if m.RemovedEpoch == nil {
-			leaves[m.DeviceID] = m.LeafIndex
+	proposed := false
+	var failed []error
+	release := d.suppressElections(groupID)
+	for _, m := range unwelcomed {
+		asked, err := d.askRemoveLocked(ctx, groupID, row.Epoch, m.LeafIndex, &m.DeviceID, id.New(), nil)
+		if err != nil {
+			failed = append(failed, err)
+			continue
 		}
+		proposed = proposed || asked
 	}
-	going, _ = leaving(outstanding)
-	return leaves, going, nil
-}
-
-// unwelcomedDevices is, by group, the devices that a commit took in without a Welcome and whose Remove could not be
-// stored. A commit of its own shows that a device is in after all. It is in memory.
-type unwelcomedDevices struct {
-	mu     sync.Mutex
-	groups map[id.ID][]id.ID
-}
-
-func (u *unwelcomedDevices) add(groupID id.ID, devices ...id.ID) {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	if u.groups == nil {
-		u.groups = map[id.ID][]id.ID{}
+	release()
+	if proposed {
+		failed = append(failed, d.RequestCommit(ctx, groupID))
 	}
-	for _, device := range devices {
-		if !slices.Contains(u.groups[groupID], device) {
-			u.groups[groupID] = append(u.groups[groupID], device)
-		}
-	}
-}
-
-func (u *unwelcomedDevices) drop(groupID, device id.ID) {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	left := slices.DeleteFunc(u.groups[groupID], func(d id.ID) bool { return d == device })
-	if len(left) == 0 {
-		delete(u.groups, groupID)
-		return
-	}
-	u.groups[groupID] = left
-}
-
-func (u *unwelcomedDevices) has(groupID, device id.ID) bool {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	return slices.Contains(u.groups[groupID], device)
-}
-
-func (u *unwelcomedDevices) take(groupID id.ID) []id.ID {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	devices := u.groups[groupID]
-	delete(u.groups, groupID)
-	return devices
+	return errors.Join(failed...)
 }
 
 // checkGroupInfoServes refuses a GroupInfo that no device could join by. The instance hands the stored
@@ -1542,16 +1508,14 @@ func (d *DS) proposalRowExists(ctx context.Context, groupID id.ID, epoch uint64,
 
 // proposalRowAt is proposalRowExists' row, or nil.
 func (d *DS) proposalRowAt(ctx context.Context, groupID id.ID, epoch uint64, ref []byte) (*store.ProposalRow, error) {
-	rows, err := d.opts.Store.ListProposals(ctx, groupID, epoch, true)
+	row, err := d.opts.Store.GetProposal(ctx, groupID, ref)
+	if errors.Is(err, store.ErrNotFound) || err == nil && row.Epoch != epoch {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
-	for i := range rows {
-		if bytes.Equal(rows[i].Ref, ref) {
-			return &rows[i], nil
-		}
-	}
-	return nil, nil
+	return &row, nil
 }
 
 // leafOf is invariant 8's "current leaf" check, shared by Commit, Proposal and Upload.

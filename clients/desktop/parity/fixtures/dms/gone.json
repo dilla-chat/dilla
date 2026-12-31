@@ -1,0 +1,97 @@
+{
+  "name": "dms/gone",
+  "window": [
+    1280,
+    800
+  ],
+  "viewer": "ada",
+  "route": "/dm/{dm/mira}",
+  "clock": 1794481738,
+  "world": {
+    "people": [
+      {
+        "id": "ada",
+        "display": "Ada"
+      },
+      {
+        "id": "mira",
+        "display": "Mira",
+        "gone": "deleted"
+      },
+      {
+        "id": "bjorn",
+        "display": "Björn"
+      },
+      {
+        "id": "sol",
+        "display": "Sol",
+        "gone": "left"
+      }
+    ],
+    "servers": [
+      {
+        "id": "midgard",
+        "name": "Midgard Crew",
+        "owner": "ada",
+        "members": [
+          "ada",
+          "mira",
+          "bjorn",
+          "sol"
+        ],
+        "channels": [
+          {
+            "id": "general",
+            "kind": "text",
+            "name": "general"
+          },
+          {
+            "id": "afk",
+            "kind": "voice",
+            "name": "AFK",
+            "system": true,
+            "position": 1073741824
+          }
+        ]
+      }
+    ],
+    "dms": [
+      {
+        "id": "mira",
+        "members": [
+          "ada",
+          "mira"
+        ]
+      },
+      {
+        "id": "crew",
+        "members": [
+          "ada",
+          "bjorn",
+          "mira"
+        ]
+      }
+    ],
+    "messages": [
+      {
+        "key": "d1",
+        "channel": "dm/mira",
+        "sender": "mira",
+        "ts": 1794481598,
+        "body": "can you look at the sealed-command retry?"
+      },
+      {
+        "key": "d2",
+        "channel": "dm/mira",
+        "sender": "ada",
+        "ts": 1794481648,
+        "body": "on it after standup"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "do": "settle"
+    }
+  ]
+}

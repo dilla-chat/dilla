@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/dilla-chat/dilla/internal/auth"
 	"github.com/dilla-chat/dilla/internal/clock"
 	"github.com/dilla-chat/dilla/internal/ds"
 	"github.com/dilla-chat/dilla/internal/id"
@@ -167,11 +168,14 @@ func (d *DMs) open(w http.ResponseWriter, r *http.Request) {
 		Name: "", Topic: "", SettingsJSON: []byte("{}"), HostPolicyVersion: 1, Created: now,
 	}
 	err = d.repo.Tx(r.Context(), func(tx store.Repository) error {
+		if err := auth.HoldCaller(r.Context(), tx, s, now); err != nil {
+			return err
+		}
 		if err := tx.CreateChannel(r.Context(), row); err != nil {
 			return err
 		}
 		for _, u := range users {
-			if err := tx.PutChannelMember(r.Context(), chID, u, now); err != nil {
+			if err := putDMMember(r.Context(), tx, chID, u, now); err != nil {
 				return err
 			}
 		}
@@ -211,6 +215,15 @@ func mayReceiveDM(ctx context.Context, repo store.Repository, userID id.ID) erro
 	return nil
 }
 
+// putDMMember writes user's row in a DM inside tx, or refuses as mayReceiveDM does. The refusal comes after the row,
+// because the row waits for a deletion of that account that is under way: only then is its outcome known.
+func putDMMember(ctx context.Context, tx store.Repository, dm, user id.ID, now int64) error {
+	if err := tx.PutChannelMember(ctx, dm, user, now); err != nil {
+		return err
+	}
+	return mayReceiveDM(ctx, tx, user)
+}
+
 func (d *DMs) answer(w http.ResponseWriter, status int, chID id.ID) {
 	if err := server.EncodeBody(w, status, []id.ID{chID}); err != nil {
 		d.log.Error("encode dm", "err", err)
@@ -222,6 +235,9 @@ type dmResp struct {
 	ChannelID id.ID
 	Kind      uint64
 	Members   []id.ID
+	// Deleted is the part of Members whose accounts are deleted. Only the participants of the conversation are told, and
+	// not under which name: a disabled account is not among them.
+	Deleted []id.ID
 }
 
 func (d *DMs) list(w http.ResponseWriter, r *http.Request) {
@@ -235,6 +251,11 @@ func (d *DMs) list(w http.ResponseWriter, r *http.Request) {
 		d.fail(w, r, "list dms", err)
 		return
 	}
+	gone, err := d.repo.ListDeletedDMParticipants(r.Context(), s.UserID)
+	if err != nil {
+		d.fail(w, r, "list dms", err)
+		return
+	}
 	out := make([]dmResp, 0, len(rows))
 	for _, ch := range rows {
 		members, err := d.repo.ListChannelMembers(r.Context(), ch.ID)
@@ -242,7 +263,13 @@ func (d *DMs) list(w http.ResponseWriter, r *http.Request) {
 			d.fail(w, r, "list dms", err)
 			return
 		}
-		out = append(out, dmResp{ChannelID: ch.ID, Kind: uint64(ch.Kind), Members: members})
+		deleted := make([]id.ID, 0) // [] and never null
+		for _, m := range members {
+			if slices.Contains(gone, m) {
+				deleted = append(deleted, m)
+			}
+		}
+		out = append(out, dmResp{ChannelID: ch.ID, Kind: uint64(ch.Kind), Members: members, Deleted: deleted})
 	}
 	if err := server.EncodeBody(w, http.StatusOK, out); err != nil {
 		d.log.Error("encode dms", "err", err)

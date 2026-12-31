@@ -99,6 +99,8 @@ fn sound_entry_carries_its_uploader() {
         duration_ms: 1_500,
         uploader: BOB,
         suffix: 2,
+        edit_rev: 0,
+        editor: None,
     }];
     let cached: HashSet<AssetId> = [AssetId([7; 16])].into();
     let entries = entries_of(&rows, &cached, &HashSet::new(), |_| true);
@@ -126,6 +128,8 @@ fn catalog_rows_decode_the_core_answer() {
         Value::Bytes(BOB.0.to_vec()),
         Value::Uint(1_700_000_000),
         Value::Uint(0),
+        Value::Uint(3),
+        Value::Null,
     ])])
     .encode();
     let rows = catalog_rows(&raw).unwrap();
@@ -734,6 +738,8 @@ fn offline_listing(
         duration_ms: 1_500,
         uploader: BOB,
         suffix: 0,
+        edit_rev: 0,
+        editor: None,
     }];
     let mut state = crate::state::AppState::default();
     state.soundboard.catalogs.insert(
@@ -742,6 +748,8 @@ fn offline_listing(
             entries: entries_of(&rows, &HashSet::new(), &HashSet::new(), |_| false),
             complete: true,
             live_refs: 1,
+            editable: false,
+            removed: Default::default(),
         },
     );
     let store = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
@@ -1072,4 +1080,346 @@ async fn a_refused_list_is_not_retried() {
     .await;
     assert_eq!(done, Read::Final);
     assert_eq!(reads.load(Ordering::SeqCst), 1);
+}
+
+/// A signed-up client over a scripted socket (up) in a community of its own, whose reads the test answers.
+fn scripted() -> Scripted {
+    scripted_as(crate::state::AppState::default())
+}
+
+type Scripted = (
+    Arc<Inner>,
+    crate::client::tests::Published,
+    Arc<crate::sync::requests::script::Script>,
+    CommunityId,
+    tempfile::TempDir,
+);
+
+/// [`scripted`], showing `state`.
+fn scripted_as(state: crate::state::AppState) -> Scripted {
+    let (store, _) = crate::client::tests::seeded_community_store();
+    let (inner, published, dir) = crate::client::tests::offline_inner(store, state);
+    let script = Arc::new(crate::sync::requests::script::Script::default());
+    // The offline client's API has a socket of its own.
+    let socket = inner.api().socket().clone();
+    socket.attach_sink(Some(
+        script.clone() as Arc<dyn crate::sync::requests::RequestSink>
+    ));
+    socket.on_ready("one".into());
+    let community = CommunityId(crate::client::tests::SEED_COMMUNITY);
+    (inner, published, script, community, dir)
+}
+
+/// Answers the `n`th request of `script`, which asks for the list `path`.
+async fn answer(
+    inner: &Arc<Inner>,
+    script: &crate::sync::requests::script::Script,
+    n: usize,
+    path: &str,
+    status: u16,
+    body: &[u8],
+) {
+    let (id, _) = script.request(n).await;
+    assert!(script.route(n).ends_with(path), "request {n} asks {path}");
+    inner
+        .api()
+        .socket()
+        .on_response(&crate::sync::requests::script::response(id, status, body));
+}
+
+/// `[]`, an empty list.
+const EMPTY: &[u8] = &[0x80];
+
+/// The number of lines about an instance without the edit routes in the log so far. Only
+/// [`an_older_host_has_no_edits`] causes any.
+fn too_old_lines() -> usize {
+    let logs = crate::features::avatars::tests::capture();
+    let lines = logs.0.lock().unwrap();
+    lines
+        .iter()
+        .filter(|l| l.contains("too old for edits"))
+        .count()
+}
+
+/// An instance older than the edit routes answers `404` without an error body: no sound can be edited, which is said in
+/// the log once and not at every read, and the sounds are there as before. The instance's own `404` (no such community,
+/// or not a member) says nothing about its age.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_older_host_has_no_edits() {
+    let _ = too_old_lines();
+    let (inner, mut published, script, c, _dir) = scripted();
+    let mut state = crate::state::AppState::default();
+    // One reference, whose record is still on its way.
+    let refs = Value::Array(vec![Value::Array(vec![
+        Value::Bytes(vec![8; 32]),
+        Value::Bytes(vec![0xb0; 16]),
+        Value::Bytes(vec![0xd0; 16]),
+        Value::Uint(1_800_000_000),
+        Value::Uint(4_016),
+        Value::Uint(1),
+    ])])
+    .encode();
+    let not_found = crate::sync::requests::script::refusal("E_NOT_FOUND", None);
+    let rounds: [(u16, &[u8], bool, usize); 6] = [
+        (404, b"404 page not found\n", false, 1),
+        (404, b"404 page not found\n", false, 1),
+        (404, &not_found, false, 1),
+        // The instance was upgraded.
+        (200, EMPTY, true, 1),
+        (404, &not_found, true, 1),
+        // An answer the core refuses whole holds up nothing either.
+        (200, b"no list", true, 1),
+    ];
+    for (round, (status, body, editable, lines)) in rounds.into_iter().enumerate() {
+        let read = {
+            let inner = inner.clone();
+            tokio::spawn(async move { refresh_list(&inner, c).await })
+        };
+        let n = round * 4;
+        answer(&inner, &script, n, "/assets?kind=1", 200, EMPTY).await;
+        answer(&inner, &script, n + 1, "/assets?kind=3", 200, EMPTY).await;
+        answer(&inner, &script, n + 2, "/assets?kind=0", 200, &refs).await;
+        answer(&inner, &script, n + 3, "/asset-edits?kind=0", status, body).await;
+        assert_eq!(read.await.unwrap(), Read::Done, "round {round}");
+        published.apply(&mut state);
+        let catalog = &state.soundboard.catalogs[&c];
+        assert_eq!(catalog.live_refs, 1, "round {round}: the sounds");
+        assert_eq!(catalog.editable, editable, "round {round}");
+        assert_eq!(too_old_lines(), lines, "round {round}: said once");
+    }
+}
+
+/// Reads of one list run beside each other: an answer asked for earlier does not go in over a later one, for the
+/// references and for the edits, and one the core refused does not stand in an earlier one's way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_older_list_never_goes_in_over_a_newer_one() {
+    let rt = Runtime::new(ClipStore::memory());
+    for list in [SoundList::References, SoundList::Edits] {
+        let (first, second) = (rt.list_asked(C, list), rt.list_asked(C, list));
+        let other = rt.list_asked(CommunityId([2; 16]), list);
+        assert_eq!(
+            rt.list_in(C, list, second, || Err::<(), _>("bad")),
+            Err("bad")
+        );
+        let third = rt.list_asked(C, list);
+        assert_eq!(rt.list_in(C, list, first, || Ok::<_, ()>(1)), Ok(Some(1)));
+        assert_eq!(rt.list_in(C, list, third, || Ok::<_, ()>(3)), Ok(Some(3)));
+        assert_eq!(
+            rt.list_in(C, list, second, || -> Result<i32, ()> {
+                panic!("an older answer went in")
+            }),
+            Ok(None)
+        );
+        assert_eq!(
+            rt.list_in(CommunityId([2; 16]), list, other, || Ok::<_, ()>(4)),
+            Ok(Some(4)),
+            "another community's reads are its own"
+        );
+    }
+    // And through the reads themselves: the edit list asked for last is answered first.
+    let (inner, _published, script, c, _dir) = scripted();
+    let read = |inner: &Arc<Inner>| {
+        let inner = inner.clone();
+        tokio::spawn(async move { read_edits(&inner, c).await })
+    };
+    let older = read(&inner);
+    script.request(0).await;
+    let newer = read(&inner);
+    script.request(1).await;
+    answer(&inner, &script, 1, "/asset-edits?kind=0", 200, EMPTY).await;
+    assert!(newer.await.unwrap().is_ok());
+    // Not even decoded: it would be refused.
+    answer(&inner, &script, 0, "/asset-edits?kind=0", 200, b"older").await;
+    assert!(older.await.unwrap().is_ok());
+}
+
+/// Who removed a sound: a hint counts once the list no longer names the sound, the first one, and is forgotten when the
+/// sound is listed again.
+#[test]
+fn a_remove_hint_names_somebody_only_for_a_sound_that_is_gone() {
+    let rt = Runtime::new(ClipStore::memory());
+    let (a, b) = (AssetId([1; 16]), AssetId([2; 16]));
+    assert!(!rt.hinted(C, &[(a.0, ALICE.0)]), "still listed");
+    let none = HashSet::new();
+    rt.sounds_listed(C, &none, &[a, b]);
+    assert_eq!(rt.gone(C, a), Some(None), "the hint before was not kept");
+    assert!(rt.hinted(C, &[(a.0, ALICE.0), (a.0, BOB.0)]));
+    assert!(!rt.hinted(C, &[(a.0, BOB.0)]), "the first one says it");
+    assert_eq!(rt.gone(C, a), Some(Some(ALICE)));
+    assert_eq!(rt.gone(C, b), Some(None));
+    // This device's own remove names its account, also when the list was read first.
+    let before = rt.list_asked(C, SoundList::References);
+    rt.removed_here(C, b, Some(BOB));
+    assert_eq!(rt.gone(C, b), Some(Some(BOB)));
+    // A list asked for before the remove can still name the sound: it does not go in.
+    let older = rt.list_in(C, SoundList::References, before, || Ok::<_, ()>(()));
+    assert_eq!(older, Ok(None));
+    // A list without them says nothing new, another community's says nothing here, and one with the sound does.
+    rt.sounds_listed(C, &none, &[]);
+    rt.sounds_listed(CommunityId([2; 16]), &[a, b].into(), &[]);
+    assert_eq!(rt.removers(C), BTreeMap::from([(a, ALICE), (b, BOB)]));
+    rt.sounds_listed(C, &[b].into(), &[]);
+    assert_eq!((rt.gone(C, b), rt.gone(C, a)), (None, Some(Some(ALICE))));
+    assert_eq!(rt.gone(CommunityId([2; 16]), a), None);
+    rt.forget_community(C, &[], || {});
+    assert_eq!(rt.gone(C, a), None);
+}
+
+/// An edit is saved only when the lists show it, whatever the instance answered; a refusal is told only when they do
+/// not, and "offline" never once the edit went out.
+#[test]
+fn what_became_of_an_edit_is_what_the_lists_say() {
+    use EditError::*;
+    let row = |edit_rev, editor| {
+        Ok(CatalogRow {
+            asset: AssetId([7; 16]),
+            blob: [8; 32],
+            size: 100,
+            name: "airhorn".into(),
+            icon: "📯".into(),
+            duration_ms: 1_500,
+            uploader: BOB,
+            suffix: 0,
+            edit_rev,
+            editor,
+        })
+    };
+    let (me, bob) = (Some(ALICE), Some(BOB));
+    // `(PUT, the sound listed since, this edit's words by this account, the outcome)`, of an edit made on 4.
+    let cases = [
+        (Ok(5), row(5, me), true, Ok(())),
+        // The first answer was lost, or nothing answers but the lists; the second try was refused.
+        (Err(409), row(5, me), true, Ok(())),
+        (Err(0), row(5, me), true, Ok(())),
+        (Err(429), row(5, me), true, Ok(())),
+        (Err(403), row(5, me), true, Ok(())),
+        // The words were there before: nothing was saved.
+        (Err(500), row(4, me), true, Err(Other)),
+        (Ok(5), row(4, me), true, Err(Other)),
+        // A 200 for an edit nobody takes, one whose number is somebody else's edit, one for nothing at all.
+        (Ok(5), row(5, None), false, Err(Other)),
+        (Ok(5), row(5, bob), false, Err(Changed { by: bob })),
+        (Ok(1), row(4, None), false, Err(Other)),
+        (Ok(0), row(4, bob), false, Err(Other)),
+        // Another edit came first, or at once after this one; it may wait for its editor's history.
+        (Err(409), row(5, bob), false, Err(Changed { by: bob })),
+        (Err(409), row(5, None), false, Err(Changed { by: None })),
+        (Ok(5), row(6, bob), false, Err(Changed { by: bob })),
+        (Err(403), row(5, bob), false, Err(Forbidden)),
+        (Err(429), row(4, None), false, Err(Other)),
+        (Err(403), Err(Offline), false, Err(Forbidden)),
+        (
+            Err(404),
+            Err(Removed { by: bob }),
+            false,
+            Err(Removed { by: bob }),
+        ),
+        (Ok(5), Err(Offline), false, Err(Other)),
+    ];
+    for (n, (put, after, own, want)) in cases.into_iter().enumerate() {
+        let told = put_outcome(4, put, after, own);
+        assert!(told == want, "case {n}: {told:?}");
+    }
+}
+
+/// Whose history is fetched: each user once in a run, and one it was in vain for only with another list of theirs. The
+/// one worker looks at a community once more if it was named meanwhile, however often.
+#[test]
+fn a_history_in_vain_is_not_fetched_again_with_the_same_list() {
+    let other = CommunityId([2; 16]);
+    let mut h = Histories::default();
+    assert!(h.want(C), "the worker starts");
+    assert_eq!(h.next(), Some(C));
+    for _ in 0..3 {
+        assert!(!h.want(C), "it runs");
+    }
+    assert!(!h.want(other));
+    assert_eq!((h.next(), h.next(), h.next()), (Some(C), Some(other), None));
+    assert!(h.want(C), "it had ended");
+
+    let (alice, bob) = (ALICE.0, BOB.0);
+    let mut tried = HashSet::new();
+    let due = [(alice, None), (bob, Some(3))];
+    assert_eq!(h.pick(&due, &tried), Some(due[0]));
+    // A failure of this device's own store says nothing about the history.
+    h.refused(alice, None, "E_CORE_STORAGE");
+    assert_eq!(h.pick(&due, &tried), Some(due[0]));
+    h.refused(alice, None, "E_DEVICE_LIST_STALE");
+    assert_eq!(h.pick(&due, &tried), Some(due[1]));
+    tried.insert(bob);
+    assert_eq!(h.pick(&due, &tried), None);
+    // A list of Alice's came.
+    let due = [(alice, Some(1)), (bob, Some(3))];
+    assert_eq!(h.pick(&due, &tried), Some(due[0]));
+    h.refused(alice, Some(1), "E_CREDENTIAL");
+    assert_eq!(h.pick(&due, &tried), None);
+    assert_eq!(h.pick(&[(alice, Some(2))], &tried), Some((alice, Some(2))));
+}
+
+/// An edit list the instance is too busy or too broken to give is read again; one it has not is not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_edit_list_that_fails_for_now_is_read_again() {
+    let (inner, _published, script, c, _dir) = scripted();
+    let coded = |code| crate::sync::requests::script::refusal(code, None);
+    let mut n = 0;
+    for (status, body, told) in [
+        (502, b"bad gateway".to_vec(), Read::Retry),
+        (500, coded("E_INTERNAL"), Read::Retry),
+        (429, b"slow down".to_vec(), Read::Retry),
+        (404, coded("E_NOT_FOUND"), Read::Done),
+    ] {
+        let read = {
+            let inner = inner.clone();
+            tokio::spawn(async move { refresh_list(&inner, c).await })
+        };
+        for (list, answered) in [("kind=1", EMPTY), ("kind=3", EMPTY), ("kind=0", EMPTY)] {
+            answer(
+                &inner,
+                &script,
+                n,
+                &format!("/assets?{list}"),
+                200,
+                answered,
+            )
+            .await;
+            n += 1;
+        }
+        // However often the socket layer asks by itself before it gives up.
+        while !read.is_finished() {
+            let asked = tokio::time::timeout(Duration::from_millis(200), script.request(n)).await;
+            if asked.is_ok() {
+                answer(&inner, &script, n, "/asset-edits?kind=0", status, &body).await;
+                n += 1;
+            }
+        }
+        assert_eq!(read.await.unwrap(), told, "{status}");
+    }
+}
+
+/// An edit whose lists the instance does not answer in time ends without a `PUT`, and is "offline" only if this device
+/// is.
+#[tokio::test(start_paused = true)]
+async fn a_slow_instance_is_not_offline() {
+    let mut state = crate::state::AppState::default();
+    state.connection.status = crate::state::ConnectionStatus::Online;
+    let (inner, _published, _script, c, _dir) = scripted_as(state);
+    let started = tokio::time::Instant::now();
+    let told = edit_flow(&inner, c, AssetId([7; 16]), 0, "Rimshot", "🥁".into()).await;
+    assert_eq!(told, Err(EditError::Other));
+    assert!(
+        started.elapsed() >= EDIT_READ_MAX,
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+/// Neither an error nor what is logged of it says who.
+#[test]
+fn an_edit_error_names_nobody() {
+    let shown = format!(
+        "{:?} {:?}",
+        EditError::Changed { by: Some(ALICE) },
+        EditError::Removed { by: None }
+    );
+    assert_eq!(shown, "Changed { known: true } Removed { known: false }");
 }

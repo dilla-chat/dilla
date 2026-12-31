@@ -26,17 +26,16 @@ BJ
 @bjorn
 Profile
 Message
-Mention
 Copy username
 Edit roles
 Block
 Warn member
+Text timeout
 Welcome to #general
 This is the start of #general.
-Text timeout
 Kick Björn
-TODAY
 Ban Björn
+TODAY
 Mira
 MI
 11:07

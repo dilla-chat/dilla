@@ -33,8 +33,8 @@ const ACTIVE: u8 = 2;
 /// The rows a run asks for one after the other; each one after them waits [`PAUSE`] first. The requests share the
 /// device's write budget at the instance (a burst of 20, then two a second) with everything the person does, and the
 /// first run after an update may find years of deletes.
-const AT_ONCE: usize = 8;
-const PAUSE: Duration = Duration::from_secs(1);
+pub(super) const AT_ONCE: usize = 8;
+pub(super) const PAUSE: Duration = Duration::from_secs(1);
 
 /// What one run did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

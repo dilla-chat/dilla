@@ -279,6 +279,29 @@ fn parity_commands_modlog_dialog() {
     .unwrap_or_else(|e| panic!("commands/modlog-dialog differs from its golden shot: {e}"));
 }
 
+/// The log's manual cases: what was done, the reason and when, and nothing of the messages. Two of them read alike but for the minute.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_commands_modlog_cases() {
+    dilla_parity::screen::assert_native_screen(
+        &fixture("commands/modlog-cases.json"),
+        "commands-modlog-cases",
+        |app| {
+            app.click("header-members");
+            app.type_text("composer", "/modlog");
+            app.press("enter");
+            app.press("enter");
+            app.wait_idle();
+            app.click("modlog-manual");
+            app.wait_idle();
+        },
+    )
+    .unwrap_or_else(|e| panic!("commands/modlog-cases differs from its golden shot: {e}"));
+}
+
 /// `/delete` of Ada's own message asks first (builtin.ts:142, CommandHost.tsx's `ConfirmDialog`): "Delete this message?"
 /// over the channel, its row working under the log.
 #[test]
@@ -2658,7 +2681,7 @@ fn an_uncertain_timeout_or_warn_resend_reconciles_under_its_request(cx: &mut gpu
     let warn = format!("/warn user:{} reason:spam", bea_id.hex());
     let request = [0x31; 16];
     let first = rt
-        .block_on(client.moderation().warn(c, bea_id, request, "spam"))
+        .block_on(client.moderation().warn(c, bea_id, request, "spam", true))
         .expect("the first send");
     commands::with_memory(&client, |m| m.uncertain(at, &warn, request, &key(&warn)));
     assert_eq!(
@@ -2695,7 +2718,7 @@ fn an_uncertain_timeout_or_warn_resend_reconciles_under_its_request(cx: &mut gpu
     // This host runs no Bot: the row says that the warning was recorded, not that its case is in a log.
     assert!(text.starts_with("Warning recorded for "), "{text}");
     let again = rt
-        .block_on(client.moderation().warn(c, bea_id, request, "spam"))
+        .block_on(client.moderation().warn(c, bea_id, request, "spam", true))
         .expect("the same request");
     assert_eq!(
         again.action_id, first.action_id,

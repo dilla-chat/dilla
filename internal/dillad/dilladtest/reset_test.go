@@ -138,6 +138,29 @@ func TestTheClearPasswordRouteTakesThePasswordAndNothingElse(t *testing.T) {
 	}
 }
 
+func TestTheResetPasswordRouteMakesAOneTimePassword(t *testing.T) {
+	h := sfuHost(t, false)
+	control := httptest.NewServer(ControlHandler(h))
+	t.Cleanup(control.Close)
+	alice, _, _ := seedPerson(t, h, "alice")
+	repo := h.Server().Repo()
+	if err := repo.PutPasswordCredential(t.Context(), alice, "phc", h.Clock().Now().Unix()); err != nil {
+		t.Fatalf("PutPasswordCredential: %v", err)
+	}
+	reset := func(name string) int {
+		return controlPost(t, control.URL, "/debug/reset-password", map[string]string{"username": name, "password": "one-time"})
+	}
+	if status := reset("nobody"); status != http.StatusNotFound {
+		t.Fatalf("an unknown username = %d, want 404", status)
+	}
+	if status := reset("alice"); status != http.StatusNoContent {
+		t.Fatalf("POST /debug/reset-password = %d, want 204", status)
+	}
+	if row, err := repo.GetPassword(t.Context(), alice); err != nil || row.ResetExpires == nil || row.PHC == "phc" || row.PHC == "one-time" {
+		t.Errorf("alice's password is no one-time one (%v)", err)
+	}
+}
+
 func TestTheResetRouteRemovesTheFactorsKeepsTheSessionAndRefusesAnUnknownName(t *testing.T) {
 	h := sfuHost(t, false)
 	control := httptest.NewServer(ControlHandler(h))

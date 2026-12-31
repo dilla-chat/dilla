@@ -34,10 +34,15 @@ func notInYet(err error) bool {
 	return errors.Is(err, ErrBotNotJoined) || errors.Is(err, ErrBotChannelsUnknown)
 }
 
-// resolveJoinedGroup resolves the channel's group for a feature, waiting (until deadline) while the refusal is
+// waitUntil answers whether another poll still ends before the deadline.
+func waitUntil(deadline time.Time, poll time.Duration) (mayWait func() bool) {
+	return func() bool { return time.Now().Add(poll).Before(deadline) }
+}
+
+// resolveJoinedGroup resolves the channel's group for a feature, waiting (as long as mayWait) while the refusal is
 // temporary. The post is then sent as soon as the Bot is in.
 func resolveJoinedGroup(ctx context.Context, destination rolePanelDestination, feature string, community, channel id.ID,
-	until time.Time, poll time.Duration) (id.ID, error) {
+	mayWait func() bool, poll time.Duration) (id.ID, error) {
 	for logged := false; ; {
 		group, err := destination.ResolveTextGroup(ctx, community, channel)
 		if !notInYet(err) {
@@ -47,7 +52,7 @@ func resolveJoinedGroup(ctx context.Context, destination rolePanelDestination, f
 			logRefusal(ctx, feature, channel, err)
 			logged = true
 		}
-		if !time.Now().Add(poll).Before(until) {
+		if !mayWait() {
 			return id.ID{}, err
 		}
 		if err := pause(ctx, poll); err != nil {
@@ -56,8 +61,8 @@ func resolveJoinedGroup(ctx context.Context, destination rolePanelDestination, f
 	}
 }
 
-// sendUntilAccepted sends in, and after an attempt that was closed its successor, until one is accepted or the
-// deadline passes; the last receipt then says closed.
+// sendUntilAccepted sends in, and after an attempt that was closed its successor, until one is accepted or it
+// may not wait any more; the last receipt then says closed.
 //
 // A Bot that has just joined from its kept Welcome sits at that Welcome's epoch until it has applied the
 // commits since, and one that is being added again after its leaf ended has none for a moment. A post sealed
@@ -65,10 +70,10 @@ func resolveJoinedGroup(ctx context.Context, destination rolePanelDestination, f
 // resolution"). successor names the n-th one, n >= 1. It must follow from the operation alone, so that a
 // replayed request walks the same chain and posts at most once.
 func sendUntilAccepted(ctx context.Context, sender rolePanelSender, session *client.Session, in SendInput, community id.ID,
-	successor func(n uint64) id.ID, deadline time.Time, poll time.Duration) (protocol.SendReceipt, error) {
+	successor func(n uint64) id.ID, mayWait func() bool, poll time.Duration) (protocol.SendReceipt, error) {
 	for n := uint64(1); ; {
 		receipt, err := sender.Send(ctx, session, in)
-		if errors.Is(err, errSendGroupLeft) && time.Now().Add(poll).Before(deadline) {
+		if errors.Is(err, errSendGroupLeft) && mayWait() {
 			if err := pause(ctx, poll); err != nil {
 				return protocol.SendReceipt{}, err
 			}
@@ -81,7 +86,7 @@ func sendUntilAccepted(ctx context.Context, sender rolePanelSender, session *cli
 			receipt.GroupID != in.GroupID || receipt.ExpectedGeneration != in.ExpectedGeneration {
 			return protocol.SendReceipt{}, client.ErrProtocol
 		}
-		if receipt.Outcome != protocol.ReceiptClosedNotAccepted || n >= sendMaxAttempts || !time.Now().Add(poll).Before(deadline) {
+		if receipt.Outcome != protocol.ReceiptClosedNotAccepted || n >= sendMaxAttempts || !mayWait() {
 			return receipt, nil
 		}
 		slog.InfoContext(ctx, "bot send attempt closed; sending a successor", "attempt", n)

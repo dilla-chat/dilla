@@ -59,8 +59,9 @@ func (p PostPolicy) CheckHistoryTx(ctx context.Context, tx store.Repository, g s
 
 // CheckCallStateTx is the delivery service's ds.CallStatePolicy (wire 10, protocol/02 § Upload
 // class): the rule for a class-6 upload, a call-state message, by deviceID of userID into g. The
-// class table holds it to call groups, and Sounds decides it (a live call, not a Bot, the device's
-// limit). Every refusal is 403 but the limit's 429, fail closed.
+// class table holds it to call groups, and Sounds decides it (a live call, not a Bot, nobody in a
+// timeout in a community's call, the device's limit). Every refusal is 403 but the limit's 429, fail
+// closed.
 func (p PostPolicy) CheckCallStateTx(ctx context.Context, tx store.Repository, g store.GroupRow, userID, deviceID id.ID, _ int64) error {
 	if !ds.ClassAllowed(g.Kind, ds.UploadClassCallState) || p.Sounds == nil {
 		return server.Errorf(server.CodeForbidden, "missing permission")

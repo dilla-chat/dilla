@@ -632,6 +632,16 @@ func listAPI(t *testing.T, hook func(ctx context.Context, user id.ID, revoked []
 
 func listAPIOver(t *testing.T, repo store.Repository, hook func(ctx context.Context, user id.ID, revoked []id.ID)) (http.Handler, api.Deps) {
 	t.Helper()
+	rt := wasiCore(t)
+	return newTestAPIWithRepository(t, repo, func(d *api.Deps) {
+		d.DeviceLists = ds.NewDeviceLists(d.Repo, rt)
+		d.AfterDeviceList = hook
+	})
+}
+
+// wasiCore is the committed wasi core, closed with the test.
+func wasiCore(t *testing.T) *mlswasi.Runtime {
+	t.Helper()
 	wasm, err := os.ReadFile(filepath.Join("..", "mlswasi", "testdata", "dilla_core_wasi.wasm"))
 	if err != nil {
 		t.Fatalf("read the wasi core: %v", err)
@@ -641,10 +651,7 @@ func listAPIOver(t *testing.T, repo store.Repository, hook func(ctx context.Cont
 		t.Fatalf("mlswasi.New: %v", err)
 	}
 	t.Cleanup(func() { _ = rt.Close(context.Background()) })
-	return newTestAPIWithRepository(t, repo, func(d *api.Deps) {
-		d.DeviceLists = ds.NewDeviceLists(d.Repo, rt)
-		d.AfterDeviceList = hook
-	})
+	return rt
 }
 
 // wantListRefusal requires status and the CBOR error [code, detail, …].

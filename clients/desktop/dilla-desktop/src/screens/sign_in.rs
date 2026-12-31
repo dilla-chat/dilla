@@ -57,6 +57,8 @@ enum Field {
     Code,
     Backup,
     Key,
+    New,
+    Again,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,6 +68,8 @@ enum Shown {
     Passkey,
     Backup,
     Key,
+    /// The password was one that the host made: a new one, before the device is added.
+    NewPassword,
     NoBackup,
     Done,
 }
@@ -77,6 +81,7 @@ enum Command {
     Totp,
     Passkey,
     Key,
+    NewPassword,
     Back,
 }
 
@@ -97,8 +102,13 @@ pub struct SignInView {
     code: Entity<CodeField>,
     backup: Entity<InputState>,
     key: Entity<InputState>,
+    /// The new password, typed twice.
+    new: Entity<InputState>,
+    again: Entity<InputState>,
     /// The backup code the factor step took, waiting for the key.
     backup_held: Option<Zeroizing<String>>,
+    /// The instance took a new password in this ceremony.
+    renewed: bool,
     /// R7: a factor step was shown in this ceremony, so the key is step 3.
     factor_shown: bool,
     /// The key field rested long enough to name a backup code.
@@ -157,9 +167,25 @@ fn refusal(e: &SignInError, command: Command, instance: &str) -> Refusal {
             back_to_login: false,
             no_backup: None,
         },
+        // The new password may stand all the same, when the first answer was lost.
+        SignInError::Expired | SignInError::NoAssertion if command == Command::NewPassword => {
+            Refusal {
+                back_to_login: true,
+                ..banner(
+                    BannerTone::Warn,
+                    t("factorSignin.newPassword.over").to_owned(),
+                )
+            }
+        }
         SignInError::Expired => Refusal {
             back_to_login: true,
             ..banner(BannerTone::Warn, t("enrol.expired").to_owned())
+        },
+        SignInError::SamePassword => Refusal {
+            field: Some((Field::New, t("factor.password.same").to_owned())),
+            banner: None,
+            back_to_login: false,
+            no_backup: None,
         },
         SignInError::PasskeyOtherAccount => banner(
             BannerTone::Danger,
@@ -169,12 +195,15 @@ fn refusal(e: &SignInError, command: Command, instance: &str) -> Refusal {
             BannerTone::Danger,
             tf("factorSignin.passkey.unknown", &inst),
         ),
-        SignInError::BackupFailed | SignInError::NoAssertion if command == Command::Key => {
-            Refusal {
-                back_to_login: true,
-                ..banner(BannerTone::Warn, t("factorSignin.backup.failed").to_owned())
-            }
-        }
+        SignInError::BackupFailed if command == Command::Key => Refusal {
+            back_to_login: true,
+            ..banner(BannerTone::Warn, t("factorSignin.backup.failed").to_owned())
+        },
+        // The try before this one lost the login: a new one is needed, and no backup code was at fault.
+        SignInError::NoAssertion if command == Command::Key => Refusal {
+            back_to_login: true,
+            ..banner(BannerTone::Warn, other_error(&e.code()))
+        },
         SignInError::CodeFailed | SignInError::NoAssertion if command == Command::Totp => Refusal {
             back_to_login: true,
             ..banner(BannerTone::Warn, t("signin.error.totpFailed").to_owned())
@@ -259,6 +288,8 @@ impl SignInView {
         let password = field("", true, window, cx);
         let backup = field("", false, window, cx);
         let key = field(t("signin.key.placeholder"), false, window, cx);
+        let new = field("", true, window, cx);
+        let again = field("", true, window, cx);
         let code = cx.new(|cx| CodeField::new("signin-code-field", cx));
         let mut subscriptions = Vec::new();
         for (input, field) in [
@@ -267,6 +298,8 @@ impl SignInView {
             (&password, Field::Password),
             (&backup, Field::Backup),
             (&key, Field::Key),
+            (&new, Field::New),
+            (&again, Field::Again),
         ] {
             subscriptions.push(cx.subscribe_in(
                 input,
@@ -322,6 +355,9 @@ impl SignInView {
             code,
             backup,
             key,
+            new,
+            again,
+            renewed: false,
             backup_held: None,
             factor_shown: false,
             note_settled: false,
@@ -376,6 +412,13 @@ impl SignInView {
             None => self.focus(Field::Username, window, cx),
         }
         cx.notify();
+    }
+
+    /// Automation (`fixture::pre_account`): the instance answered the recovery key with "a new password first".
+    #[cfg(feature = "automation")]
+    pub fn fixture_new_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.factor_shown = true;
+        self.go(Shown::NewPassword, window, cx);
     }
 
     /// Automation (parity fixtures, `fixture::pre_account`): the sign-in's last step, as an account that owed a factor
@@ -516,6 +559,8 @@ impl SignInView {
             Field::Password => self.password.update(cx, |s, cx| s.focus(window, cx)),
             Field::Backup => self.backup.update(cx, |s, cx| s.focus(window, cx)),
             Field::Key => self.key.update(cx, |s, cx| s.focus(window, cx)),
+            Field::New => self.new.update(cx, |s, cx| s.focus(window, cx)),
+            Field::Again => self.again.update(cx, |s, cx| s.focus(window, cx)),
             Field::Code => self.code.update(cx, |c, cx| c.focus(window, cx)),
         }
     }
@@ -527,8 +572,15 @@ impl SignInView {
         }
         self.shown = Shown::Login;
         self.factor_shown = false;
+        self.renewed = false;
         self.backup_held = None;
-        for input in [&self.password, &self.key, &self.backup] {
+        for input in [
+            &self.password,
+            &self.key,
+            &self.backup,
+            &self.new,
+            &self.again,
+        ] {
             input.update(cx, |s, cx| s.set_value("", window, cx));
         }
         self.code.update(cx, |c, cx| c.clear(cx));
@@ -545,6 +597,7 @@ impl SignInView {
             Shown::Totp => self.focus(Field::Code, window, cx),
             Shown::Backup => self.focus(Field::Backup, window, cx),
             Shown::Key => self.focus(Field::Key, window, cx),
+            Shown::NewPassword => self.focus(Field::New, window, cx),
             Shown::Passkey | Shown::NoBackup | Shown::Done => window.focus(&self.screen_focus, cx),
             Shown::Login => {}
         }
@@ -581,6 +634,7 @@ impl SignInView {
             Shown::Passkey => self.passkey(window, cx),
             Shown::Backup => self.hold_backup(window, cx),
             Shown::Key => self.submit_key(window, cx),
+            Shown::NewPassword => self.submit_new_password(window, cx),
             Shown::NoBackup => {}
             Shown::Done => {
                 if let Some(cfg) = self.signed_in.take() {
@@ -884,26 +938,88 @@ impl SignInView {
                 Some(code) => rt.block_on(f.add_device_with_backup(&code, &key)),
                 None => rt.block_on(f.add_device(&key)),
             },
-            |this, result, window, cx| match result {
-                Ok(Enrolled::Ready) => {
-                    this.key.update(cx, |s, cx| s.set_value("", window, cx));
-                    this.signed_in = this.flow.as_ref().map(|f| f.config().clone());
-                    this.go(Shown::Done, window, cx);
-                }
-                // controller.ts `enrolWithKey`: the core wrote the enrolment and a later step failed. Nothing is left
-                // for this screen to retry; the client's start finishes it (or refuses it, closed), as the web goes on
-                // to `enterReady`.
-                Ok(Enrolled::FinishAtStart(_)) => {
-                    this.key.update(cx, |s, cx| s.set_value("", window, cx));
-                    if let Some(cfg) = this.flow.as_ref().map(|f| f.config().clone()) {
-                        cx.emit(SignedIn(cfg));
-                    }
-                }
-                Err(e) => this.apply(&e, Command::Key, window, cx),
-            },
+            Self::key_answered,
             window,
             cx,
         );
+    }
+
+    fn key_answered(
+        &mut self,
+        result: Result<Enrolled, SignInError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(Enrolled::Ready) => {
+                self.key.update(cx, |s, cx| s.set_value("", window, cx));
+                self.signed_in = self.flow.as_ref().map(|f| f.config().clone());
+                self.go(Shown::Done, window, cx);
+            }
+            // controller.ts `enrolWithKey`: the core wrote the enrolment and a later step failed. Nothing is left
+            // for this screen to retry; the client's start finishes it (or refuses it, closed), as the web goes on
+            // to `enterReady`.
+            Ok(Enrolled::FinishAtStart(_)) => {
+                self.key.update(cx, |s, cx| s.set_value("", window, cx));
+                if let Some(cfg) = self.flow.as_ref().map(|f| f.config().clone()) {
+                    cx.emit(SignedIn(cfg));
+                }
+            }
+            // The key stays in its field: it goes again once the new password is chosen.
+            Err(SignInError::NewPassword) => self.go(Shown::NewPassword, window, cx),
+            // Which password to sign in with is what the person has to know now.
+            Err(e @ (SignInError::Expired | SignInError::NoAssertion)) if self.renewed => {
+                self.apply(&e, Command::NewPassword, window, cx);
+            }
+            Err(e) => self.apply(&e, Command::Key, window, cx),
+        }
+    }
+
+    /// The new password in the place of the one that the host made, then the key again. What was typed stays while
+    /// nothing was written.
+    fn submit_new_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::screens::factor::settings::new_password_problem;
+        let new = Zeroizing::new(self.new.read(cx).value().to_string());
+        let again = Zeroizing::new(self.again.read(cx).value().to_string());
+        if let Some(problem) = new_password_problem(&new, &again) {
+            let field = if problem == "settings.password.error.mismatch" {
+                Field::Again
+            } else {
+                Field::New
+            };
+            self.errors.insert(field, t(problem).to_owned());
+            self.focus(field, window, cx);
+            cx.notify();
+            return;
+        }
+        let Some(flow) = self.flow.take() else { return };
+        self.run(
+            flow,
+            Command::NewPassword,
+            move |f, rt| rt.block_on(f.new_password(&new)),
+            Self::new_password_answered,
+            window,
+            cx,
+        );
+    }
+
+    fn new_password_answered(
+        &mut self,
+        result: Result<(), SignInError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(()) => {
+                self.renewed = true;
+                for input in [&self.new, &self.again] {
+                    input.update(cx, |s, cx| s.set_value("", window, cx));
+                }
+                self.go(Shown::Key, window, cx);
+                self.submit_key(window, cx);
+            }
+            Err(e) => self.apply(&e, Command::NewPassword, window, cx),
+        }
     }
 
     /// Ends a system-browser ceremony under way; true when there was one (its step answers Cancelled and stays).
@@ -966,6 +1082,8 @@ impl SignInView {
                 Field::Code => "signin-code-error",
                 Field::Backup => "signin-backup-error",
                 Field::Key => "signin-key-error",
+                Field::New => "signin-new-error",
+                Field::Again => "signin-again-error",
             }))
         } else {
             f
@@ -984,14 +1102,18 @@ impl SignInView {
         .into_any_element()
     }
 
+    fn back_link(&self, cx: &mut Context<Self>) -> AnyElement {
+        link(
+            "signin-back",
+            t("factor.back"),
+            true,
+            cx.listener(|this, _: &ClickEvent, window, cx| this.back(window, cx)),
+        )
+    }
+
     fn nav(&self, cx: &mut Context<Self>) -> AnyElement {
         nav_row(
-            link(
-                "signin-back",
-                t("factor.back"),
-                true,
-                cx.listener(|this, _: &ClickEvent, window, cx| this.back(window, cx)),
-            ),
+            self.back_link(cx),
             Some(link(
                 "signin-create",
                 t("signin.login.createInstead"),
@@ -1302,6 +1424,40 @@ impl Render for SignInView {
                     ))
                     .below(self.nav(cx))
             }
+            Shown::NewPassword => AuthFrame::new(t("factorSignin.newPassword.title"))
+                .step(step(key_step))
+                .progress(key_step, total)
+                .child(body_para(tf(
+                    "factor.password.newBody",
+                    &[("instance", &instance)],
+                )))
+                .child(self.field(
+                    cx,
+                    "signin-new",
+                    t("settings.password.new"),
+                    &self.new,
+                    Field::New,
+                ))
+                .child(self.field(
+                    cx,
+                    "signin-again",
+                    t("settings.password.confirm"),
+                    &self.again,
+                    Field::Again,
+                ))
+                .child(note(t("settings.password.newHint")))
+                .action(submit(
+                    "signin-new-save",
+                    t(if busy == Some(Command::NewPassword) {
+                        "settings.password.busy"
+                    } else {
+                        "factorSignin.newPassword.submit"
+                    }),
+                    busy.is_none(),
+                    cx,
+                ))
+                // No way to a new account: whoever is here has one.
+                .below(self.back_link(cx)),
             Shown::NoBackup => AuthFrame::new(t("signin.key.title"))
                 .step(step(key_step))
                 .progress(key_step, total)
@@ -1563,6 +1719,98 @@ mod tests {
         });
     }
 
+    /// A password that cannot be one is said at its field and sent nowhere; Back leaves nothing typed behind.
+    #[gpui::test]
+    fn a_new_password_is_checked_and_not_left_behind(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::install);
+        let (view, vcx) = cx.add_window_view(|window, cx| {
+            SignInView::new(
+                None,
+                Arc::new(dilla_client::keychain::MemoryKeychain::new()),
+                None,
+                None,
+                window,
+                cx,
+            )
+        });
+        vcx.update(|window, cx| view.update(cx, |v, cx| v.go(Shown::NewPassword, window, cx)));
+        vcx.run_until_parked();
+        // Who chooses a password here has an account: a press on "Have an invite?" would only throw the sign-in away.
+        assert!(vcx.debug_bounds("signin-back").is_some());
+        assert!(vcx.debug_bounds("signin-create").is_none());
+        let mut said = |new: &str, again: &str| {
+            let (new, again) = (new.to_owned(), again.to_owned());
+            vcx.update(|window, cx| {
+                view.update(cx, |v, cx| {
+                    v.errors.clear();
+                    v.new.update(cx, |s, cx| s.set_value(new, window, cx));
+                    v.again.update(cx, |s, cx| s.set_value(again, window, cx));
+                    v.submit(window, cx);
+                    assert!(v.busy.is_none());
+                    [Field::New, Field::Again].map(|f| v.errors.get(&f).cloned())
+                })
+            })
+        };
+        let short = Some(t("settings.password.error.short").to_owned());
+        let differ = Some(t("settings.password.error.mismatch").to_owned());
+        assert_eq!(said("too short", "too short"), [short, None]);
+        assert_eq!(said("twelve letters", "twelve lettres"), [None, differ]);
+        assert_eq!(said("twelve letters", "twelve letters"), [None, None]);
+        // The instance asks for it after the key, and the key goes again by itself once it is chosen: this one is too short,
+        // which only a second try says.
+        vcx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.errors.clear();
+                v.go(Shown::Key, window, cx);
+                v.key
+                    .update(cx, |s, cx| s.set_value("too short", window, cx));
+                v.key_answered(Err(SignInError::NewPassword), window, cx);
+                assert_eq!(v.shown, Shown::NewPassword);
+                assert!(v.errors.is_empty());
+                v.new
+                    .update(cx, |s, cx| s.set_value("twelve letters", window, cx));
+                v.new_password_answered(Ok(()), window, cx);
+                assert_eq!(v.shown, Shown::Key);
+                assert_eq!(v.key.read(cx).value(), "too short");
+                assert!(v.new.read(cx).value().is_empty());
+                let short = t("signin.error.keyLength");
+                assert_eq!(v.errors.get(&Field::Key).map(String::as_str), Some(short));
+                v.go(Shown::NewPassword, window, cx);
+                v.new
+                    .update(cx, |s, cx| s.set_value("twelve letters", window, cx));
+            })
+        });
+        // The login was lost on the way to the device. The new password stands, or may stand; no backup code was at fault.
+        let said = |renewed: bool, vcx: &mut gpui::VisualTestContext| {
+            vcx.update(|window, cx| {
+                view.update(cx, |v, cx| {
+                    v.renewed = renewed;
+                    v.go(Shown::Key, window, cx);
+                    v.key_answered(Err(SignInError::NoAssertion), window, cx);
+                    assert_eq!(v.shown, Shown::Login);
+                    v.banner.take().map(|(_, text)| text)
+                })
+            })
+        };
+        assert_eq!(
+            said(true, vcx).as_deref(),
+            Some(
+                "That did not go through. Sign in again: with your new password, or with the one-time password if that does not work."
+            )
+        );
+        assert_eq!(said(false, vcx), Some(other_error("E_NO_ASSERTION")));
+        vcx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.go(Shown::NewPassword, window, cx);
+                v.new
+                    .update(cx, |s, cx| s.set_value("twelve letters", window, cx));
+                v.back(window, cx);
+                assert_eq!(v.shown, Shown::Login);
+                assert!(v.new.read(cx).value().is_empty() && v.again.read(cx).value().is_empty());
+            })
+        });
+    }
+
     /// SignIn.tsx `signInRefusal`: the step a refusal shows on and what it says, by kind only.
     #[test]
     fn refusals_follow_the_web_table() {
@@ -1576,6 +1824,13 @@ mod tests {
         assert_eq!(r.banner.unwrap().1, t("factorSignin.backup.failed"));
         let r = refusal(&SignInError::Expired, Command::Key, "Team");
         assert_eq!(r.banner.unwrap().1, t("enrol.expired"));
+        for e in [SignInError::Expired, SignInError::NoAssertion] {
+            let r = refusal(&e, Command::NewPassword, "Team");
+            assert!(r.back_to_login);
+            assert_eq!(r.banner.unwrap().1, t("factorSignin.newPassword.over"));
+        }
+        let r = refusal(&SignInError::SamePassword, Command::NewPassword, "Team");
+        assert!(r.field.unwrap().0 == Field::New && !r.back_to_login);
         let r = refusal(&SignInError::DeviceCap, Command::Key, "Team");
         assert!(r.banner.unwrap().1.contains("Team"));
         let r = refusal(&SignInError::PasskeyUnknown, Command::Passkey, "Team");
@@ -1604,13 +1859,14 @@ mod tests {
     /// Whatever a transport, the core, the store or a browser page says stays out of what a person reads.
     #[test]
     fn no_refusal_shows_an_errors_own_text() {
-        const COMMANDS: [Command; 6] = [
+        const COMMANDS: [Command; 7] = [
             Command::Login,
             Command::Totp,
             Command::Passkey,
             Command::Oidc,
             Command::Back,
             Command::Key,
+            Command::NewPassword,
         ];
         let own = || "ClientError { path: /home/ada/x, host: 192.0.2.7 }".to_owned();
         let all = [
@@ -1628,6 +1884,8 @@ mod tests {
             SignInError::Browser(BrowserAuthError::Opener(own())),
             SignInError::DeviceCap,
             SignInError::Expired,
+            SignInError::NewPassword,
+            SignInError::SamePassword,
             SignInError::NoBackup,
             SignInError::NoBackupState,
             SignInError::WrongKey,

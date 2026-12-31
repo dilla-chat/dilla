@@ -204,7 +204,11 @@ pub fn model_chip(chip: &AccessChip, members: &[Member], except: bool) -> Picker
     };
     picker_chip(ChipWords {
         target: chip.target,
-        label: &chip.label,
+        label: if chip.left {
+            t("chperm.left.name")
+        } else {
+            &chip.label
+        },
         count,
         cant_see,
         names,

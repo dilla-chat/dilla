@@ -67,12 +67,18 @@ func RemoveRevokedDevices(ctx context.Context, repo store.Repository, dsvc DS, d
 	}
 	var errs []error
 	for _, device := range devices {
+		if ctx.Err() != nil {
+			return errors.Join(append(errs, ctx.Err())...)
+		}
 		groups, err := repo.GroupsForDevice(ctx, device)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("groups of revoked device %s: %w", device, err))
 			continue
 		}
 		for _, group := range groups {
+			if ctx.Err() != nil {
+				return errors.Join(append(errs, ctx.Err())...)
+			}
 			if err := dsvc.ProposeRemoveDevice(ctx, group, device, id.New()); err != nil {
 				errs = append(errs, &RevokedRemoveError{Group: group, Device: device, Err: err})
 			}

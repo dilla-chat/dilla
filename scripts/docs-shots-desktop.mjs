@@ -2,7 +2,7 @@
 // Re-shoots the desktop docs screenshots from the parity tests named in docs/user/screenshots/manifest.json.
 //   node scripts/docs-shots-desktop.mjs [<name>.png ...]   (no names = all)
 //   node scripts/docs-shots-desktop.mjs --list
-// DOCS_SHOTS_ROOT overrides the repository root (the tests use it).
+// DOCS_SHOTS_ROOT overrides the repository root (the tests use it); CARGO_TARGET_DIR the build folder, as cargo's own.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
@@ -10,7 +10,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = process.env.DOCS_SHOTS_ROOT ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const shotsDir = path.join(root, 'docs/user/screenshots');
-const framesDir = path.join(root, 'target/screen-parity');
+const targetDir = process.env.CARGO_TARGET_DIR ? path.resolve(root, process.env.CARGO_TARGET_DIR) : path.join(root, 'target');
+const framesDir = path.join(targetDir, 'screen-parity');
 const goldensDir = path.join(root, 'clients/desktop/parity/references/linux/native');
 
 function fail(message) {
@@ -67,7 +68,7 @@ function main() {
 
   const env = {
     ...process.env,
-    CARGO_TARGET_DIR: path.join(root, 'target'),
+    CARGO_TARGET_DIR: targetDir,
     CC: 'clang',
     CXX: 'clang++',
     CARGO_BUILD_JOBS: '4',
@@ -99,7 +100,7 @@ function main() {
       execFileSync('magick', [src, '-crop', `${w}x${h}+${x}+${y}`, '+repage', '-define', 'png:exclude-chunks=date,time', dest]);
     }
   } finally {
-    rmSync(path.join(root, 'target/debug/incremental'), { recursive: true, force: true });
+    rmSync(path.join(targetDir, 'debug/incremental'), { recursive: true, force: true });
   }
   console.log(`shot ${names.length} screenshot(s)`);
 }

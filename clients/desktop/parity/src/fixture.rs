@@ -152,9 +152,11 @@ impl Variant {
             serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", source.display()));
         edit(&mut json);
         let dir = tempfile::tempdir().expect("a directory for the fixture variant");
-        let path = dir
-            .path()
-            .join(source.file_name().expect("the fixture's file name"));
+        // In a folder of its area's name, which its own name must match ([`load`]).
+        let area = source.parent().and_then(Path::file_name);
+        let area = dir.path().join(area.expect("the fixture's area"));
+        std::fs::create_dir(&area).expect("a folder for the fixture variant");
+        let path = area.join(source.file_name().expect("the fixture's file name"));
         let bytes = serde_json::to_vec_pretty(&json).expect("the variant is JSON");
         std::fs::write(&path, bytes).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         Self { path, _dir: dir }
@@ -197,6 +199,10 @@ mod tests {
         let fixture = load_unchecked(variant.path()).expect("the copy is a fixture");
         assert_eq!(fixture.name, "reactions/emoji-grid");
         assert_eq!(fixture.window, (900, 600));
+        assert!(
+            load(variant.path(), Os::current()).is_ok(),
+            "and it is where its name says"
+        );
     }
 
     #[test]

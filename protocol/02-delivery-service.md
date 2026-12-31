@@ -176,9 +176,11 @@ Every endpoint in this document requires a **device session**. A device session 
    refuses a `pending` session (close 4003).
 
 Refusals: `401 E_UNAUTHENTICATED` for an absent, replayed or expired nonce, a bad signature, an
-unknown or revoked device without a registration assertion, an unknown or spent assertion, or a user
+unknown device without a registration assertion, a revoked device, an unknown or spent assertion, or a user
 with no list on registration; `400 E_INVALID_REQUEST` for a malformed registration array or a tier
-other than `browser`, unless a live device's own key signed the request; `403 E_FORBIDDEN` for a disabled account or a
+other than `browser`, unless the device's own registered key signed the request; `401 E_ACCOUNT_DELETED`, after the
+signature has verified under that key and only then, when the account was deleted, except for a device that was revoked
+before the deletion (`E_UNAUTHENTICATED`, as for any revoked device) and for a Bot's device; `403 E_FORBIDDEN` for a disabled account or a
 cap of entirely listed devices; `429 E_RATE_LIMITED` per source address and per `device_id` (the
 per-user enrolment rate replaces a row and never refuses); `503 E_UNAVAILABLE` for a list the
 instance cannot verify, whatever the cause; `500 E_INTERNAL` for a failing database. A client signs
@@ -295,7 +297,7 @@ closed before a byte is read. The socket serves the same `GET /gateway` upgrade 
 the HTTP routes the Bot calls before its gateway connection exists: `GET /v1/instance` and
 `/v1/instance/limits`, the session ceremony (`POST /v1/devices/{device_id}/sessions/challenge` and
 `…/sessions`) and `POST /v1/sessions/negotiate`, its own device list (`GET` and `PUT
-/v1/users/{user_id}/device-list`), and its enrollment (`GET /v1/bot-runtime/installations`, `…/claim`,
+/v1/users/{user_id}/device-list`), and its enrollment (`GET /v1/bot-runtime/installations`, also with `removed=1`, `…/claim`,
 `…/enroll`, `…/credential`, `…/status`). Every other path is `404` there; every other route the Bot
 calls is a request frame on its gateway connection. There are two differences on the upgrade: the session is the upgrade's
 `Authorization: Bearer` and must be a managed Bot session, and the first `identify` of each Bot start
@@ -333,7 +335,7 @@ does.
 | 10 | `subscribe` | C→S | `[group_ids([bstr 16])]` |
 | 11 | `unsubscribe` | C→S | `[group_ids([bstr 16])]` |
 | 12 | `commit_ack` | C→S | `[round(uint)]`, `group_id` set — the acknowledgement invariant 7 counts lost rounds against |
-| 13 | `account_changed` | S→C | `[kind(uint), version(uint)]` — after a committed `PUT` of a backup kind `3`–`7` (`09` § Backups), to every connection of the user's other devices, never the writing device's. Not replayed and not persisted: a device that was not connected reads `GET /v1/backups/index` after its next `ready` and fetches each kind whose version is newer than its own. An older client ignores it (an unknown opcode with any payload) |
+| 13 | `account_changed` | S→C | `[kind(uint), version(uint)]` — after a committed `PUT` of a backup kind `3`–`7` (`09` § Backups), to every connection of the user's other devices, never the writing device's. Kind `255` is no backup: how the account signs in changed, `version` is the id of the change (0 when the operator reset the password, which the instance finds at its next tick, `09` § Admin), and the device reads `GET /v1/auth/factors` (`09` § Second factors). Not replayed and not persisted: a device that was not connected reads `GET /v1/backups/index` after its next `ready` and fetches each kind whose version is newer than its own. An older client ignores it (an unknown opcode with any payload) |
 
 On a successful resume, the server sends the new `resumed` frame before the
 replayed frames. If the requested durable acknowledgement is `last_n`, its range
@@ -367,6 +369,7 @@ the new token with its last durable acknowledgement.
 | 20 | `mls.welcome` | ≠ 0 | `[welcome_id(uint), epoch(uint), commit_seq(uint), blob(bstr), ratchet_tree(bstr), tree_hash(bstr 32)]` |
 | 21 | `message.deleted` | ≠ 0 | `[seq(uint), deleted_at(uint)]` |
 | 22 | `history_wanted` | 0 | `[request_id(bstr 16), channel_id(bstr 16), joiner_user(bstr 16), joiner_device(bstr 16), join_epoch(uint)]` — S→C, the one frame of this range with `group_id = null`. Not replayed and not persisted |
+| 23 | `files_removed` | ≠ 0 | `[revision(uint)]` — S→C, never to a Bot's connection |
 
 `mls.commit_needed` carries `deadline_ms` **relative to the moment the frame is handed to the
 connection's writer**; the instance re-bases it at that moment and the client starts its timer on
@@ -396,6 +399,9 @@ nothing more. At most one request exists per channel, device and membership. Aft
 who may answer — in a community channel those who hold `share_history` there, in a DM or group DM
 every other participant — never to the joiner's own; it is never replayed, and a member that was
 away reads `GET /v1/history/requests`. An older client ignores it (an unknown opcode).
+
+`files_removed` says that the group's feed of file removals has reached `revision`, and nothing else: the client reads
+the feed (`10` § Removing files of a message). It goes to the group after the removal is committed.
 
 `mls.welcome` is a convenience, not the delivery: every Welcome is durably queued and served by
 `GET /v1/welcomes`. The instance sends the frame only when the Welcome blob and the welcoming
@@ -610,7 +616,8 @@ sends it, after the change commits, to every live connection of every member of 
 when a channel of it is created, updated or deleted (`09` § Channels) and when the community is
 patched (`09` § Communities). It is also sent after a member joins, leaves, is kicked or is
 banned; after a role is created, changed, deleted, granted or revoked; after a channel overwrite is
-put or deleted; after a member's display name, status message or bio changed; and after a community
+put or deleted; after a member's display name, status message or bio changed; after a community
+asset reference is confirmed, edited or deleted (`09` § Server assets); and after a community
 is deleted (to its members at that moment). The user a leave, kick or ban removed is sent it once,
 after the commit, to every live connection; a ban of a non-member sends nothing to that user. No one else is sent it. It names the
 community and nothing else: a client that lists the community reads its channels and members
@@ -690,8 +697,8 @@ it is emitted only after the change committed. The kinds:
 | 6 | `snapshot_begin` | `[community_id]` |
 | 7 | `snapshot_end` | `[community_id]` |
 | 8 | `community` | `[community_id, owner_user_id]`: the owner, who holds every permission |
-| 9 | `channel_overwrites` | `[community_id, channel_id, [[target_kind(uint 0 @everyone, 1 role, 2 member), target_id, allow(uint), deny(uint)]…], deleted(uint 0\|1)]`: the permission overwrites of a Bot channel or a voice channel, and of no other channel, so the Bot authorises a sealed command in its channel as the instance resolves it. Sent when the overwrites change and when a channel becomes a Bot or voice channel; `deleted = 1` (no entries) when it is deleted or stops being one. |
-| 10 | `member_timeout` | `[community_id, user_id, until_unix(uint) \| 0]`: a member's timeout end, `0` once cleared. The Bot refuses a timed-out member's commands (not its sealed reads) until then. |
+| 9 | `channel_overwrites` | `[community_id, channel_id, [[target_kind(uint 0 @everyone, 1 role, 2 member), target_id, allow(uint), deny(uint)]…], deleted(uint 0\|1)]`: the permission overwrites of a Bot channel or a voice channel, and of no other channel, so the Bot authorises a sealed command in its channel as the instance resolves it. Sent when the overwrites change and when a channel becomes a Bot or voice channel; `deleted = 1` (no entries) when it is deleted or stops being one. A member entry may name somebody who left, whose denies stand when they join again (`09` § Roles); nobody but a member holds any permission. |
+| 10 | `member_timeout` | `[community_id, user_id, until_unix(uint) \| 0]`: a member's timeout end, `0` once cleared. The Bot refuses a timed-out member's commands (not its sealed reads) until then. It stands through a leave: nothing is sent about somebody who left, and a change made meanwhile is sent when they join again. |
 | 11 | `voice_moderation` | `[community_id, event_id(bstr 16), actor, target, action(uint 1..6), channel_id, to_channel_id(bstr 16)\|null, at(uint unix s)]`: one voice moderation action (`09` § Voice moderation), from the instance's event table: action 1 mute, 2 unmute, 3 deafen, 4 undeafen, 5 move, 6 disconnect; `channel_id` is all zero for the community-wide mute and deafen; `to_channel_id` is set for a move only. Ids and the action only, never a name or content. Sent live after each action, the events after the last one the Bot was told of, and replayed in the snapshot, so an action taken while the Bot was offline still reaches it. The Bot seals each into a voice moderation case (`10` § App surfaces on sealed commands) and de-duplicates by `event_id`. |
 | 12 | `release` | `[community_id, channel_id, event(uint 0 published, 1 running), kind(uint 0 server, 1 desktop), tag(tstr), title(tstr), body(tstr)]`: one post the Bot owes the community's releases channel (`10` § Release posts). Sent for a pending post only: live whenever the community's pending posts change (one queued, a verified feed arriving, a post confirmed) and again in every snapshot, until the Bot confirms it, as posted or as given up, with `POST /v1/bot-runtime/communities/{community}/release-posts`, so the same post can arrive many times and the Bot posts it once, under an operation id over `(community_id, channel_id, tag, event)`. A published post is sent only while the instance's verified feed lists its tag, with the feed's title and body; a running post waits while the published post of the same channel and tag is pending, and carries an empty title and body when the feed does not list its tag. Only the community's live releases channel is named. The payload stays within 192 KiB (a body is at most 64 KiB); a larger one is left out and logged. |
 
@@ -735,7 +742,8 @@ sender's URL. An op 67 whose payload is not a 16-byte `delivery_id` and a uint `
 the Bot posted makes the POST a `503`, and a sender that retries posts the text again.
 
 Opcodes 68–127 are reserved for future `wire_version`s; 128 and above are never used. An opcode
-outside the negotiated `wire_version` is a hard error (`E_FRAME_TYPE`), never ignored. A frame of
+outside the negotiated `wire_version` is a hard error (`E_FRAME_TYPE`) for the instance, never ignored. A
+client ignores a server-to-client opcode it does not know; the Bot does not, so none is sent to it. A frame of
 the wrong element count for its opcode is `E_FRAME_SHAPE`; a frame that fails the deterministic
 decoder is `E_FRAME_CBOR`; a frame over `max_frame_bytes` is `E_FRAME_LIMIT`. A client frame whose
 opcode is not group-scoped but that carries a non-null `group_id` is `E_FRAME_SHAPE`, and so is a
@@ -878,11 +886,15 @@ current-leaf check, and stores and relays nothing it refuses:
   a live call, of a community voice channel, a DM or a group DM; the uploader is not a Bot (`403
   E_FORBIDDEN`); its ciphertext is at most 1024 bytes (`413 E_TOO_LARGE`, before any other check);
   a per-device limiter of 4 messages per 10 s answers `429 E_RATE_LIMITED` past it, with
-  `retry_after_ms`. Mute, deafen and timeout do not apply: the message describes a share, or
-  which shares a device watches, it is not sound. A share's quality and a watched set share the
-  one limiter. Whether the sender owns the stream it describes is the receivers' rule; the
-  instance reads no content, so it never learns who watches. Migration 00071 lets the store hold
-  it.
+  `retry_after_ms`. In the call of a community voice channel the uploader's user is not under a
+  timeout, a failed read failing closed: `403 E_FORBIDDEN`, the same answer as class 3's, before the
+  limiter and without spending from it. The instance cannot tell a line of the call's chat, which a
+  timeout must stop, from a share's quality or a watched set, so it stops all three: while in a
+  timeout, a person's share shows no quality and their watching is not counted. The share itself goes
+  on. A call of a DM or group DM is in no community and knows no timeout. Mute and deafen do not
+  apply, since no kind is sound. All kinds share the one limiter. Whether the sender owns the stream it describes is the receivers' rule; the
+  instance reads no content, so it never learns who watches or what a line says. Migration 00071
+  lets the store hold it.
 
 Class-3 and class-4 rows are stored like any call-group message and go with the call group;
 receivers never play a stale one (`04` § Play payload). Receivers drop a play payload whose class
@@ -1018,7 +1030,9 @@ Each invariant has a chaos scenario in `dilla-testkit` named after it.
    upload: its credential names the device and the device's user and its leaf `signature_key` is
    the device's registered key — a directory package that is not, one stored before that binding,
    is deleted from the directory unspent and the device's next package is taken, and a device left
-   with none gets the same refusal as a device whose directory is empty) and a Remove target (leaf
+   with none gets the same refusal as a device whose directory is empty. A package that is good but
+   that the group cannot add as it is now goes back to the directory, and its device waits to be
+   added until it has another or the group's epoch ends) and a Remove target (leaf
    still present). A DS proposal older
    than its TTL — 30 seconds in `call` groups, 24 hours in `text` groups — is marked **void**; a
    Commit MAY omit void proposals. In `call` groups the DS sweeps the call groups that have DS
@@ -1027,7 +1041,9 @@ Each invariant has a chaos scenario in `dilla-testkit` named after it.
    work; a group whose sweep fails is retried on the next sweep and holds up no other), and a voided DS `Remove` whose
    target leaf is still present is re-issued with the same `action_id` instead of being dropped: in
    a call group a void lifts the freeze but leaves the member decrypting media, and only a commit
-   removes it. A DS `Remove` records the device holding its leaf when it is issued, and is re-issued
+   removes it. A `Remove` made only because the device was out of the call's room is not re-issued
+   while the device is certain to be back in it, on the same membership and still allowed there: it
+   stays void, and the device keeps its leaf. A DS `Remove` records the device holding its leaf when it is issued, and is re-issued
    only while that same device still holds the leaf: MLS reuses blank leaves, and a `Remove` re-aimed
    by index alone would remove whoever joined there since. A DS `Remove` that recorded no device
    (one written before devices were recorded) is re-issued only within the epoch it was issued in,
@@ -1135,7 +1151,8 @@ Each invariant has a chaos scenario in `dilla-testkit` named after it.
      device that only a member's Remove is outstanding for is not counted as the member that commits;
    - sends a device that is connected when the commit removes its ended leaf `mls.commit_needed`
      without refs once more, for that commit does not go to it: its GET of the proposals answers
-     `404`, and it comes back by external commit;
+     `404`, and it comes back by external commit. A person's device that a heal's tree no longer
+     holds, and that may still be a member, is sent the same;
    - removes a Bot device, which does not answer elections, 7 days before its leaf ends and adds it
      again, while it has a KeyPackage good for two days more.
    Of a device's KeyPackages the DS hands out the one that ends last.
@@ -1191,7 +1208,9 @@ Each invariant has a chaos scenario in `dilla-testkit` named after it.
     deletion never does. `expires` need not grow with `seq` (a community that shortens its policy
     makes newer messages expire before older ones), so a high-water raised to an expired `seq`
     would stand above messages that still exist and refuse a catch-up the instance can serve. A
-    catch-up across an archivally deleted message simply does not return it. Neither half, nor a
+    catch-up across an archivally deleted message simply does not return it. The messages of a
+    **call** group (kind 1) end with the call: none is served once its group is closed, and the
+    instance deletes them (§ Retention). Neither half, nor a
     delete, removes a message's **fingerprint row** `(seq, epoch, uploader_user, uploader_device, C,
     T, recv_ts)`:
     the instance writes it with the upload of every message in a text group whose channel (a text
@@ -1361,8 +1380,8 @@ error = [
 ```
 
 served as `Content-Type: application/cbor`. Codes are stable strings and are the only thing a
-client switches on. Six refusals carry additional fixed-position elements appended after
-`retry_after_ms`, and only those six:
+client switches on. Seven refusals carry additional fixed-position elements appended after
+`retry_after_ms`, and only those seven:
 
 ```
 E_COMMIT_CONFLICT : [code, detail, null, winning_commit(bstr), proposals([bstr])]
@@ -1371,6 +1390,7 @@ E_COMMIT_INVALID  : [code, detail, null, rule(tstr)]
 E_VERSION         : [code, detail, null, wire([uint]), e2ee([uint]), media([uint])]
 E_BACKUP_CONFLICT : [code, detail, null, current_version(uint)]
 E_STORAGE_FULL    : [code, detail, null, used(uint), quota(uint)]
+E_FACTOR_TOO_NEW  : [code, detail, null, counts_from(uint)]
 ```
 
 `E_STORAGE_FULL` carries its two elements only when an archive `PUT` (backup kinds `2` and `3`)
@@ -1387,6 +1407,7 @@ three-element array.
 | 400 | `E_ENVELOPE_TYPE` | the type byte names no envelope type this version knows | do not retry unchanged |
 | 400 | `E_ENVELOPE_LIMIT` | a field or list exceeds a `protocol/04` § Limits bound | shrink the field and resend |
 | 401 | `E_UNAUTHENTICATED` | no device session, or an expired or revoked one | establish a session (`§ Device sessions`) |
+| 401 | `E_ACCOUNT_DELETED` | the device proved its key, and its account was deleted; only `POST /v1/devices/{device_id}/sessions` answers it | stop asking for a session and say so; delete nothing on the device unasked |
 | 401 | `E_PASSKEY_UNKNOWN` | the passkey is not registered on this instance | use another sign-in |
 | 403 | `E_FORBIDDEN` | the session is authenticated but not permitted | none |
 | 403 | `E_PASSKEY_OTHER_ACCOUNT` | a passkey login bound to a password or OIDC login's assertion used another account's passkey | use that account's passkey, its code, or a backup code |
@@ -1397,6 +1418,9 @@ three-element array.
 | 403 | `E_NOT_UPLOADER` | only the uploading user may delete this object | none |
 | 403 | `E_PROVISIONAL_OUTSIDE_PAIRING` | a `provisional` session reached anything but its one `pairing` group | finish enrolment, then establish an `enrolled` session |
 | 403 | `E_STEP_UP` | the step-up token is missing, spent, expired, another session's, or its secret was wrong | confirm again |
+| 403 | `E_STEP_UP_FACTOR` | a change to how the account signs in was to be confirmed with the password, or a changed password came without a step-up token; the same whether the password is right or wrong | confirm with a passkey, a code or a backup code |
+| 409 | `E_NEW_PASSWORD` | the password was right, and it is a one-time password that the host made | choose a new password (`09` § Second factors) and go on |
+| 403 | `E_FACTOR_TOO_NEW` | both proofs for deleting the account are right, but the second factor was added less than 72 hours ago; or, at the step-up for a deletion, a right backup code of a set that new, which is not used up; `counts_from` is the unix time from which it counts | use an older factor, or try again from that time |
 | 403 | `E_TARGET_NO_FACTOR` | the user the request names holds no second factor and the community requires one | none; tell the actor |
 | 404 | `E_NOT_FOUND` | no such group, device, message or blob | none |
 | 404 | `E_KEYPACKAGES_EXHAUSTED` | the device exists, is neither revoked nor quarantined and is named by its owner's newest signed device list, but its directory holds no ordinary and no last-resort KeyPackage | wait for the device to publish more; an unknown, revoked or quarantined device, or one its owner's list does not name, is `E_NOT_FOUND` instead |
@@ -1413,7 +1437,8 @@ three-element array.
 | 409 | `E_ASSET_LIMIT` | a community asset reference `PUT` (`09` § Server assets) at its kind's count cap: 48 live sound references (pending or confirmed) in the community | remove a sound first; the add dialog says "This server already has 48 sounds." |
 | 409 | `E_RELEASES_UNAVAILABLE` | turning the releases channel on (`PUT /v1/communities/{community}/releases`) while the instance runs no Bot, its releases feed is off, or the community's Bot is not installed and ready | read the availability from `GET …/releases`; install the Bot first |
 | 409 | `E_BACKUP_CONFLICT` | a compare-and-swap `PUT` of a backup kind `3`–`7` (`09` § Backups) whose `If-Match` or `If-None-Match` does not hold; the extra element is the stored version, `0` when none is stored | fetch that version, merge, reseal and send it again with `If-Match` naming it |
-| 409 | `E_CONFLICT` | a history request (`09` § History) another device holds a live claim on, or one that is done or expired; or a `done` of a claim that lapsed | read the request again; another sharer has it, or nobody needs it |
+| 409 | `E_CONFLICT` | a history request (`09` § History) another device holds a live claim on, or one that is done or expired; or a `done` of a claim that lapsed. Also an asset edit (`09` § Server assets) whose `base_rev` is not the stored one | a history request: read the request again; another sharer has it, or nobody needs it. An asset edit: read the edit list again; someone else changed the sound first |
+| 409 | `E_REPORT_CHANGED` | a `PATCH` of a report (`09` § Reports) whose `seen` is not the status the report has: another instance admin decided first. Nothing changed | read the list again and show what was decided |
 | 410 | `E_PRUNED` | delivery retention has deleted a row of the requested stream at or above `from` (`from` is the first `seq` wanted; the instance records the highest `seq` delivery retention deleted from each stream, so the answer is exact; an archival deletion is not recorded, invariant 10) | resync; mark older messages "undecryptable (too old)" |
 | 410 | `E_INVITE_INVALID` | the invite is expired, exhausted or revoked | none |
 | 410 | `E_BOT_KEY_STALE` | a sealed Bot command names a `key_id` that is neither the community's published command key nor, for 24 hours after a rotation, the key it replaced | read the catalog once (the new publication) and resend the same `request_id` sealed to it |
@@ -1459,7 +1484,12 @@ distinct, so a client tells the three apart by code, never by detail. `E_PASSKEY
 came with them: a passkey login whose credential this instance does not hold (`09` § Second
 factors), distinct from `E_UNAUTHENTICATED` so the client can say which. `E_PASSKEY_OTHER_ACCOUNT`
 (403) came with wave B task 3: a passkey login bound to a password or OIDC login (`09` § Second factors)
-whose passkey belongs to another account. None is a delivery-service code. Bot v2's sealed
+whose passkey belongs to another account. `E_FACTOR_TOO_NEW` (403) came with the proofs for deleting
+an account (`09` § Second factors), and `E_STEP_UP_FACTOR` (403) when the password stopped confirming a
+change to how the account signs in. `E_NEW_PASSWORD` (409) came with `dillad admin user reset-password`; it is no
+403, because the desktop up to 0.2.0-alpha.51 takes every 403 of a new device's first session for the device limit. `E_ACCOUNT_DELETED` (401) tells a device of a deleted account why it gets no session. A
+client that does not know it reads the status and takes the device for a removed one. Whoever cannot sign with the device's
+key gets the `E_UNAUTHENTICATED` of an unknown device. None is a delivery-service code. Bot v2's sealed
 command relay (`10` § Sealed request, § Reply and § State hints) adds two: `E_BOT_DUPLICATE`
 (409), a command `request_id` another device sent within five minutes, and `E_BOT_OFFLINE` (503),
 a command with no Bot runtime connection to relay to or carry for (§ Bot runtime). Task 21b adds `E_BOT_KEY_STALE` (410), a
@@ -1517,6 +1547,17 @@ lengthening client-side past-epoch retention, which this version does not allow.
 indefinite) and never the 30-day window, because a device restoring an archive needs attachments
 far older than that.
 
+From server 0.7.0 the application messages of a `call` group (kind 1) end with the call. Once its
+group is closed none of them is served: a catch-up answers an empty list, never `E_PRUNED`, and no
+high-water moves, so a client that missed them has nothing to resync for. The transaction that
+closes the group deletes the oldest 500 of them. The retention sweep deletes the rest, and the
+messages of the calls that a restore ended or that ended before 0.7.0: at most 50,000 in one sweep,
+500 in one transaction, and only of the calls that still hold some. The handshakes of the group keep
+their 30 days. For a closed call `GET /heal` and `GET /heal-state` answer as `next_seq` and as
+`need_from_seq` the `seq` after its last stored handshake, and `needs_heal` 0, so a client that has
+read the handshakes has read everything; `GET /info` keeps the group's own `next_seq`. An instance
+before 0.7.0 keeps the messages of an ended call as those of any other group.
+
 `assets` groups (kind 4, wire 8) are exempt from the community's archival retention: a community
 policy never deletes their messages, so it never deletes the asset catalog. Delivery retention is
 unchanged for them: a row stays until every cursor has passed it, or 30 days. The catalog's source
@@ -1534,8 +1575,9 @@ deletion (rows stored before Part C wave 4 Task 21 took their device's user at m
 the all-zero id when the device was already gone). It outlives the ciphertext. Neither retention half nor a delete
 (`DELETE /v1/groups/{id}/messages/{seq}`) touches it; it is kept until the channel is removed (deleted, or its community deleted), and goes with it.
 A newcomer's shared history is checked against these rows after the ciphertext has expired. Once a
-message's own row is pruned, three routes answer from its fingerprint row: a report (`09` § Reports), a
-moderator's removal (`10` § Role delegation and human moderation API) and the author's delete.
+message's own row is pruned, four routes answer from its fingerprint row: a report (`09` § Reports), a
+moderator's removal of the message (`10` § Role delegation and human moderation API) or of its files (`10`
+§ Removing files of a message), and the author's delete.
 
 Cursors: a device's cursor advances only on an **explicit client acknowledgement**, never on
 fan-out — a frame put on a writer queue is not a delivery. The prune floor of a group is the lowest

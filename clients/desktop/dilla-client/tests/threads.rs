@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use dilla_client::Client;
 use dilla_client::features::threads::ReadFrom;
+use dilla_client::state::messages::Quoted;
 use dilla_client::state::threads::OpenThread;
 use dilla_client::state::{AppState, ChannelId, CommunityId, MessageId, TimelineItemState, UserId};
 use dilla_client::testing::host::{
@@ -652,7 +653,7 @@ async fn reply_chip_jumps_to_original() {
     let answer = item_with(&s, general, "noon").unwrap();
     let reply = answer.reply.as_ref().unwrap();
     assert_eq!(reply.msg_id, sent, "the reply line names the original");
-    assert_eq!(reply.state, 0, "the original is held");
+    assert_eq!(reply.state, Quoted::Shown, "the original is held");
     assert_eq!(reply.sender_user, Some(UserId(pa.user_id)));
     assert_eq!(reply.excerpt, "what time is it");
     assert!(reply.seq.is_some(), "the jump knows the row to scroll to");

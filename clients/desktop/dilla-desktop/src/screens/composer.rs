@@ -94,6 +94,108 @@ fn max_rows() -> usize {
     ((FIELD_MAX - 2.0 * FIELD_PAD) / FIELD_LINE).floor() as usize
 }
 
+/// What differs between the fields of the channel's composer, a thread's and a call's chat.
+pub(crate) struct PlainField {
+    /// Of its focus wrapper.
+    pub id: &'static str,
+    /// What a screen reader calls it.
+    pub name: SharedString,
+    pub placeholder: SharedString,
+    /// Nothing can be typed.
+    pub off: bool,
+}
+
+/// A composer's field: `input` as high as its lines (20px each), up to the cap, in a 30px minimum; soft-wrapped lines are
+/// not counted.
+pub(crate) fn plain_field(
+    field: PlainField,
+    input: &Entity<TextareaState>,
+    cx: &gpui::App,
+) -> gpui::Div {
+    let state = input.read(cx);
+    let value = state.value();
+    let rows = value.split('\n').count().clamp(1, max_rows());
+    div()
+        .relative()
+        .flex_1()
+        .min_w_0()
+        .min_h(px(FIELD_LINE + 2.0 * FIELD_PAD))
+        .py(px(FIELD_PAD))
+        .text_size(text::INPUT)
+        .line_height(px(FIELD_LINE))
+        .font_family(font::MONO)
+        .text_color(if field.off { color::FG_3 } else { color::FG })
+        .child(tracked_focus(
+            field.id,
+            &state.focus_handle(cx),
+            typed_text(
+                div()
+                    .relative()
+                    .w_full()
+                    .h(px(rows as f32 * FIELD_LINE))
+                    .child(crate::screens::messages::textarea_origin(
+                        // The textarea's own size sets 14px text; the field's 13px on its lines are set on it, which wins.
+                        Textarea::new(input)
+                            .aria_label(field.name)
+                            .appearance(false)
+                            .disabled(field.off)
+                            .text_size(text::INPUT)
+                            .line_height(px(FIELD_LINE))
+                            .h(px(rows as f32 * FIELD_LINE)),
+                    )),
+                &value,
+                FIELD_LINE,
+            ),
+        ))
+        .children(value.is_empty().then(|| {
+            let words = field.placeholder.clone();
+            div()
+                .debug_selector(move || words.to_string())
+                .absolute()
+                .left_0()
+                .top(px(FIELD_PAD))
+                .right_0()
+                .flex()
+                .child(line(field.placeholder, text::INPUT, FIELD_LINE, color::FG_FAINT).ellipsis())
+        }))
+}
+
+/// The `send` at the end of a composer's row. Without a draft it is the disabled one (`--surface-hi`, `--fg-4`); a draft
+/// that can be sent lights it up.
+pub(crate) fn send_chip(id: &'static str, lit: bool) -> gpui::Stateful<gpui::Div> {
+    let (bg, fg) = if lit {
+        (color::ACCENT, color::ACCENT_INK)
+    } else {
+        (color::SURFACE_HI, color::FG_4)
+    };
+    div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .a11y(Role::Button, t("shell.composer.send"))
+        .aria_keyshortcuts("Enter")
+        // A `<button>` on the web: the keyboard reaches it too.
+        .tab_index(0)
+        .focus_visible(|s| s.shadow(dilla_desktop_ui::metrics::focus_ring()))
+        .flex_none()
+        .h(len(28.))
+        .px(len(10.))
+        .rounded(radius::ROW)
+        .bg(bg)
+        .flex()
+        .items_center()
+        .child(
+            // JetBrains Mono has no ↵: Chromium draws it from fontconfig's fallback face, DejaVu Sans (0.838em).
+            line(
+                "send ↵",
+                text::BTN,
+                dilla_desktop_ui::text::root_line_height(text::BTN),
+                fg,
+            )
+            .weight(font::WEIGHT_DISPLAY)
+            .fallback(SYMBOL_FALLBACK),
+        )
+}
+
 /// Emitted when the person sends the draft: its text, as it is posted (mentions encoded, a leading `//` folded), and the
 /// attachments taken from the channel's tray (Task 12's `take_for_send`; empty when there are none).
 pub struct Sent {
@@ -584,7 +686,7 @@ fn column_probe(composer: gpui::WeakEntity<Composer>, known: Option<gpui::Pixels
 }
 
 /// Sets `input`'s text and, when asked, the caret (in characters).
-fn set_input_text(
+pub(crate) fn set_input_text(
     input: &Entity<TextareaState>,
     text: &str,
     caret: Option<usize>,
@@ -1457,6 +1559,15 @@ fn paused_line(blocked: Blocked, name: &str, clock: crate::screens::shell::Clock
             &[("time", &crate::screens::threads::time_of(expires, clock))],
         ),
         Blocked::Trust(key) => t(key).to_owned(),
+        Blocked::Deleted => t("shell.composer.accountDeleted").to_owned(),
+    }
+}
+
+/// What an empty field says.
+fn placeholder(blocked: Option<Blocked>, target: &str) -> String {
+    match blocked {
+        Some(Blocked::Deleted) => t("shell.composer.accountDeleted").to_owned(),
+        _ => format!("Message {target}"),
     }
 }
 
@@ -1530,6 +1641,7 @@ impl Render for Composer {
         let empty = value.is_empty();
         let ctx = self.slots.clone();
         // ComposerArea.tsx `top`: the reply bar, then the attachment tray, both above the box.
+        let told = slots::composer_told(&ctx, window, cx);
         let reply_bar = slots::composer_reply_bar(&ctx, window, cx);
         let tray = slots::composer_tray(&ctx, window, cx);
         let draft_cards = {
@@ -1584,8 +1696,6 @@ impl Render for Composer {
         let sweep = self.sweep_strip(typing_text.is_some(), cx);
         let options = self.open_options(cx);
         let active = self.mentions.shown(options.len());
-        // The field is as high as the draft's lines (20px each), up to the cap; soft-wrapped lines are not counted.
-        let rows = value.split('\n').count().clamp(1, max_rows());
         let unconfirmed = crate::screens::diagnostics::banner::sending_waits(&ctx, window, cx)
             .filter(|_| blocked.is_none());
         let mut said_in_field = false;
@@ -1602,90 +1712,24 @@ impl Render for Composer {
             )
         } else {
             (
-                format!("Message {}", self.target),
+                placeholder(blocked, &self.target),
                 composer_label(&self.target),
             )
         };
         let off = blocked.is_some() || (tray.is_some() && self.files_wait());
         let sendable = send_is_lit(&value, chips.is_some(), tray.is_some(), off);
-        let field = div()
-            .debug_selector(|| "composer-field".to_owned())
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .min_h(px(FIELD_LINE + 2.0 * FIELD_PAD))
-            .py(px(FIELD_PAD))
-            .text_size(text::INPUT)
-            .line_height(px(FIELD_LINE))
-            .font_family(font::MONO)
-            .text_color(if blocked.is_some() {
-                color::FG_3
-            } else {
-                color::FG
-            })
-            .child(tracked_focus(
-                "composer",
-                &self.input.read(cx).focus_handle(cx),
-                typed_text(
-                    div()
-                        .relative()
-                        .w_full()
-                        .h(px(rows as f32 * FIELD_LINE))
-                        .child(crate::screens::messages::textarea_origin(
-                            // The textarea's own size sets 14px text; the field's 13px on its lines are set on it, which
-                            // wins.
-                            Textarea::new(&self.input)
-                                .aria_label(label)
-                                .appearance(false)
-                                .disabled(blocked.is_some())
-                                .text_size(text::INPUT)
-                                .line_height(px(FIELD_LINE))
-                                .h(px(rows as f32 * FIELD_LINE)),
-                        )),
-                    &value,
-                    FIELD_LINE,
-                ),
-            ))
-            .children(empty.then(|| {
-                div()
-                    .absolute()
-                    .left_0()
-                    .top(px(FIELD_PAD))
-                    .right_0()
-                    .flex()
-                    .child(line(placeholder, text::INPUT, FIELD_LINE, color::FG_FAINT).ellipsis())
-            }));
-        // An empty draft's `send` is the disabled one (`--surface-hi`, `--fg-4`); a draft lights it up.
-        let (send_bg, send_fg) = if sendable {
-            (color::ACCENT, color::ACCENT_INK)
-        } else {
-            (color::SURFACE_HI, color::FG_4)
-        };
-        let send = div()
-            .id("composer-send")
-            .a11y(Role::Button, t("shell.composer.send"))
-            .aria_keyshortcuts("Enter")
-            // A `<button>` on the web: the keyboard reaches it too.
-            .tab_index(0)
-            .focus_visible(|s| s.shadow(dilla_desktop_ui::metrics::focus_ring()))
-            .flex_none()
-            .h(len(28.))
-            .px(len(10.))
-            .rounded(radius::ROW)
-            .bg(send_bg)
-            .flex()
-            .items_center()
-            .child(
-                // JetBrains Mono has no ↵: Chromium draws it from fontconfig's fallback face, DejaVu Sans (0.838em).
-                line(
-                    "send ↵",
-                    text::BTN,
-                    dilla_desktop_ui::text::root_line_height(text::BTN),
-                    send_fg,
-                )
-                .weight(font::WEIGHT_DISPLAY)
-                .fallback(SYMBOL_FALLBACK),
-            )
+        let field = plain_field(
+            PlainField {
+                id: "composer",
+                name: label.into(),
+                placeholder: placeholder.into(),
+                off: blocked.is_some(),
+            },
+            &self.input,
+            cx,
+        )
+        .debug_selector(|| "composer-field".to_owned());
+        let send = send_chip("composer-send", sendable)
             .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)));
         let row = div()
             .flex()
@@ -1783,8 +1827,10 @@ impl Render for Composer {
             _ => None,
         };
         let name = self.channel().map(|c| c.name.clone()).unwrap_or_default();
+        // An empty field says itself that the account was deleted.
         let reason = blocked
             .filter(|_| !said_in_field)
+            .filter(|b| *b != Blocked::Deleted || !value.is_empty())
             .map(|b| paused_line(b, &name, ctx.clock));
         // The budget used is worked out when the text changes (compared in place, no copy), not on every draw.
         if self.used_for != value {
@@ -1876,6 +1922,7 @@ impl Render for Composer {
             // Measures the column: a card's lines are cut when it is built, so its width is needed a frame early.
             .child(column_probe(cx.weak_entity(), self.column))
             // ComposerArea.tsx `top`: the command's bar, then the reply bar and the tray.
+            .children(told)
             .children(chips_bar)
             .children(reply_bar)
             .children(tray.map(|t| div().debug_selector(|| "composer-tray".to_owned()).child(t)))
@@ -2300,7 +2347,7 @@ mod tests {
             id: a,
             kind: 0,
             members: Vec::new(),
-            name: "Bo".into(),
+            deleted: Vec::new(),
             group: dilla_client::state::ChannelGroupState::Active,
         }]);
         assert!(!waits(vcx, &dm), "a direct message");
@@ -2774,6 +2821,18 @@ mod tests {
         assert_eq!(loaded_draft(None, String::new), "");
     }
 
+    /// Board L10: the field itself says why it is closed, and invites nobody to write.
+    #[test]
+    fn a_dm_with_a_deleted_account_says_so_in_the_field() {
+        assert_eq!(placeholder(None, "@Mira"), "Message @Mira");
+        let changed = Some(Blocked::Trust("privacy.changed"));
+        assert_eq!(placeholder(changed, "@Mira"), "Message @Mira");
+        assert_eq!(
+            placeholder(Some(Blocked::Deleted), "@a deleted account"),
+            "This account was deleted."
+        );
+    }
+
     /// Task 2c: a DM with a member whose identity changed (the core's gate holds `E_UMK_CHANGED`): the composer is paused
     /// on `composer_block`'s key, draws the paused line with its text, and neither Send nor Enter sends the draft. The
     /// same composer with the gate lifted sends it (the control).
@@ -2790,7 +2849,7 @@ mod tests {
             id: dm,
             kind: DM_KIND_PAIR,
             members: vec![me, mira],
-            name: "Mira".into(),
+            deleted: Vec::new(),
             group: ChannelGroupState::Active,
         }]);
         state.trust.loaded = true;

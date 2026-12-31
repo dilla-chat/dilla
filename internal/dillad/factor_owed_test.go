@@ -112,7 +112,9 @@ func docRoutes(t *testing.T, name string) []docRoute {
 			}
 			auth = s[1]
 		}
-		out = append(out, docRoute{doc: name, method: m[1], path: m[2], auth: auth})
+		// An optional query is written in brackets after the path (`…/{target_id}[?expect=…]`): no part of the route.
+		path, _, _ := strings.Cut(m[2], "[?")
+		out = append(out, docRoute{doc: name, method: m[1], path: path, auth: auth})
 	}
 	return out
 }
@@ -232,7 +234,7 @@ func TestTheSweepReadsTheDocumentedRoutes(t *testing.T) {
 		"GET /v1/users/" + x + "/device-list", "GET /v1/backups", "GET /v1/backups/0/0",
 		"POST /v1/auth/totp/enroll", "POST /v1/auth/totp/confirm",
 		"POST /v1/auth/passkey/register/begin", "POST /v1/auth/passkey/register/finish",
-		"GET /v1/auth/factors",
+		"GET /v1/auth/factors", "POST /v1/auth/stepup/first",
 	} {
 		if !allowed[want] {
 			t.Errorf("the sweep does not admit %s", want)
@@ -303,29 +305,17 @@ func TestHumanSessionIsNotABotSession(t *testing.T) {
 	}
 }
 
-// sweep sends every documented route with the bearer and an empty body, in a fixed order with
-// DELETE /v1/accounts/me last (an empty body is a valid one for it, and it ends the account), and
-// returns the routes that answered E_FACTOR_REQUIRED. alive asks that every route before that last
-// one find the session still valid (no 401), so a sweep whose session died part-way cannot pass
-// vacuously.
+// sweep sends every documented route with the bearer and an empty body, in a fixed order, and
+// returns the routes that answered E_FACTOR_REQUIRED. alive asks that every route finds the
+// session still valid (no 401), so a sweep whose session died part-way cannot pass vacuously.
 func sweep(t *testing.T, h http.Handler, token string, alive bool) map[docRoute]bool {
 	t.Helper()
 	routes := slices.Collect(maps.Keys(sweepRoutes(t)))
-	last := func(r docRoute) bool { return r.method == http.MethodDelete && r.path == "/v1/accounts/me" }
 	slices.SortFunc(routes, func(a, b docRoute) int {
-		if last(a) != last(b) {
-			if last(a) {
-				return 1
-			}
-			return -1
-		}
 		return strings.Compare(a.method+" "+a.path+" "+a.doc, b.method+" "+b.path+" "+b.doc)
 	})
-	if !last(routes[len(routes)-1]) {
-		t.Fatal("DELETE /v1/accounts/me is not among the swept routes")
-	}
 	factor := map[docRoute]bool{}
-	for i, r := range routes {
+	for _, r := range routes {
 		rec := call(t, h, r.method, concrete(t, r), token, nil)
 		if errorCode(rec) == "E_FACTOR_REQUIRED" {
 			if rec.Code != http.StatusForbidden {
@@ -333,7 +323,7 @@ func sweep(t *testing.T, h http.Handler, token string, alive bool) map[docRoute]
 			}
 			factor[r] = true
 		}
-		if alive && i < len(routes)-1 && rec.Code == http.StatusUnauthorized {
+		if alive && rec.Code == http.StatusUnauthorized {
 			t.Fatalf("%s %s answered 401 %q: the session died before the sweep finished", r.method, r.path, errorCode(rec))
 		}
 	}

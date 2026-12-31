@@ -623,10 +623,10 @@ jobs:
       - name: Build the Bot's native helper before the test that starts it
         run: cargo build -p dilla-bot-core --bin dilla-bot-core
       # Only what has a Postgres leg: internal/store (every query, both engines), internal/ops (the Postgres backup,
-      # LoadPostgres, identity reset and heal-rollback tests) and, of internal/api, internal/ds and internal/dillad, every
-      # test that reads the Postgres variable, itself or through the package's test helpers (scripts/go-shard.mjs finds
-      # them in the source, so a new test needs no list; the rest of those packages reads SQLite only and is go-api's,
-      # go-ds's and go's). Three shards: with every leg, two would pass 15 minutes. Every shard gets its own database
+      # LoadPostgres, identity reset and heal-rollback tests) and, of internal/api, internal/ds, internal/dillad,
+      # internal/auth and cmd/dillad, every test that reads the Postgres variable, itself or through the package's test
+      # helpers (scripts/go-shard.mjs finds them in the source, so a new test needs no list; the rest of those packages
+      # reads SQLite only and is go-api's, go-ds's and go's). Three shards: with every leg, two would pass 15 minutes. Every shard gets its own database
       # service.
       - name: The store and ops tests, and every API, delivery service and composition test with a Postgres leg, against Postgres
         run: node scripts/go-shard.mjs run go-postgres ${{ matrix.shard }} -- -race -shuffle=on -timeout 20m

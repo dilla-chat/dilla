@@ -28,6 +28,8 @@ impl Op {
     /// Part C wave 4: a newcomer's device wants a channel's history (`[request_id, channel_id, joiner_user,
     /// joiner_device, join_epoch]`, no group id, n = 0).
     pub const HISTORY_WANTED: u8 = 22;
+    /// A moderator removed files of a message: `[revision]`, where the group's feed of file removals now ends.
+    pub const FILES_REMOVED: u8 = 23;
     pub const PRESENCE: u8 = 48;
     pub const TYPING: u8 = 49;
     pub const VOICE_STATE: u8 = 50;
@@ -708,6 +710,9 @@ pub fn call_ring_of(f: &Frame) -> Result<CallRingFrame, FrameError> {
         _ => Err(FrameError::Shape),
     }
 }
+
+/// The `kind` of op 13 that names no section: how the account signs in changed, and `version` is the change's id.
+pub const ACCOUNT_CHANGED_SIGN_IN: u8 = 255;
 
 /// op 13 `[kind, version, ...]`: the section kind another device wrote and the version it stored.
 pub fn account_changed_of(f: &Frame) -> Result<(u8, u64), FrameError> {

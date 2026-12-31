@@ -53,7 +53,9 @@
 //!                                                                state: `screens::share_picker::simulate`)
 //! sound-sim <what>        -> ok | err <why>                     (the soundboard: `open` the picker, `hover-<n>` it with tile
 //!                                                                n under the pointer, `add` a file in the add dialog, `trim`
-//!                                                                its selection: `screens::soundboard::simulate`)
+//!                                                                its selection, `menu` or `edit`, `edit-<state>` for
+//!                                                                the tile menu and the edit dialog:
+//!                                                                `screens::soundboard::simulate`)
 //! emoji-sim pick          -> ok | err <why>                     (the open server settings' Emoji section adds a generated
 //!                                                                128 px PNG, `cheers.png`: its add dialog opens on it,
 //!                                                                `screens::server_settings::simulate_emoji_pick`)

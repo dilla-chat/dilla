@@ -641,6 +641,10 @@ fn ids(groups: &[dilla_client::features::members::MemberGroup]) -> Vec<(GroupKin
         .collect()
 }
 
+fn online(presence: &HashMap<UserId, Presence>) -> impl Fn(UserId) -> Option<bool> + '_ {
+    move |user| presence.get(&user).map(|p| *p != Presence::Offline)
+}
+
 #[test]
 fn member_groups_by_highest_hoisted_role_then_the_rest_bots_and_offline() {
     let w = world();
@@ -656,7 +660,7 @@ fn member_groups_by_highest_hoisted_role_then_the_rest_bots_and_offline() {
         &w.roles,
         UserId(hid(OWNER)),
         Some(UserId(hid(ME))),
-        Some(&presence),
+        Some(&online(&presence)),
     );
     assert_eq!(
         ids(&groups),
@@ -689,7 +693,9 @@ fn member_groups_by_highest_hoisted_role_then_the_rest_bots_and_offline() {
     let mut some = presence.clone();
     some.retain(|u, _| ![CAL, OWNER, BOT].contains(&u.0[0]));
     let (owner, me) = (UserId(hid(OWNER)), UserId(hid(ME)));
-    let groups_of = |p| member_groups(&w.members, &w.roles, owner, Some(me), Some(p));
+    let groups_of = |p: &HashMap<UserId, Presence>| {
+        member_groups(&w.members, &w.roles, owner, Some(me), Some(&online(p)))
+    };
     assert_eq!(
         ids(&groups_of(&some)),
         vec![
@@ -786,7 +792,13 @@ fn a_private_channel_lists_only_who_can_see_it() {
         (UserId(hid(on)), Presence::Online),
         (UserId(hid(off)), Presence::Offline),
     ]);
-    let groups = member_groups(&owned, &[hoisted], UserId(hid(oli)), None, Some(&presence));
+    let groups = member_groups(
+        &owned,
+        &[hoisted],
+        UserId(hid(oli)),
+        None,
+        Some(&online(&presence)),
+    );
     assert_eq!(
         ids(&groups),
         vec![
@@ -2241,7 +2253,7 @@ mod live {
             let request = request_id();
             let receipt = owner
                 .moderation()
-                .warn(c, ada, request, "be kind")
+                .warn(c, ada, request, "be kind", true)
                 .await
                 .unwrap_or_else(|e| panic!("warning {n}: {e}"));
             assert_eq!(receipt.request_id, request);
@@ -2250,7 +2262,7 @@ mod live {
         }
         let empty = owner
             .moderation()
-            .warn(c, ada, request_id(), "  ")
+            .warn(c, ada, request_id(), "  ", true)
             .await
             .unwrap_err();
         assert_eq!(empty.code, "E_BAD_INPUT");
@@ -2330,11 +2342,14 @@ mod removal {
     use std::time::{Duration, Instant};
 
     use dilla_client::Client;
+    use dilla_client::features::attachments::NewFile;
     use dilla_client::features::moderation::{
         Evidence, Refusal, Removal, RemovalOutcome, may_remove_for_everyone,
     };
     use dilla_client::features::roles::{perm, viewer_channel_bits};
+    use dilla_client::state::attachments::TrayPhase;
     use dilla_client::state::bot_admin::{MODERATION_EVIDENCE, ModerationCase};
+    use dilla_client::state::messages::{FileState, Gone};
     use dilla_client::state::{
         AppState, ChannelId, CommunityId, MessageId, TimelineItem, TimelineItemState, UserId,
     };
@@ -2478,7 +2493,7 @@ mod removal {
         Ok(rows)
     }
 
-    /// "Retry evidence" until the Bot stored it (its catalog may still be on its way to this device).
+    /// "Try again" until the Bot stored it (its catalog may still be on its way to this device).
     async fn evidence_stored(bea: &Client, mut outcome: RemovalOutcome) -> RemovalOutcome {
         for _ in 0..20 {
             if outcome.evidence == Evidence::Accepted {
@@ -2687,9 +2702,12 @@ mod removal {
     }
 
     /// Half an hour into the life of Ada's second device it removes a message of Bea's, who is away; half an hour later
-    /// Ada takes that device out of her account, with a list that says so at `stamped` seconds from now. Bea comes back,
-    /// reads the channel, and neither sees nor finds the message. Answers whether her device could not check the removal.
-    async fn removed_then_revoked(tag: &str, stamped: i64) -> bool {
+    /// Ada takes that device out of her account, with a list that says so at `stamped` seconds from now. Bea comes back and
+    /// reads the channel: her app, and the message's channel and seq.
+    async fn removed_then_revoked(
+        tag: &str,
+        stamped: i64,
+    ) -> (std::sync::Arc<Host>, Client, ChannelId, u64) {
         const HALF: u64 = 1800;
         let (host, mut ada, bea, c) = pair(tag, 0).await;
         let host = std::sync::Arc::new(host);
@@ -2749,28 +2767,36 @@ mod removal {
             panic!("{}", closed(&b, ch, format!("{e:?}")).await);
         }
         still_reads(&b, ch, "after the revocation").await;
-        removed_for(&b, ch, seq, "bea").await;
-        found_nowhere(&b).await;
-        let s = b.state().borrow().clone();
-        let row = s.timelines[&ch].items.iter().find(|i| i.seq == Some(seq));
-        let unverified = row.expect("the removed row").is_unverified_removal();
         second.stop();
-        unverified
+        (host, b, ch, seq)
     }
 
     /// The removal was made while the device was Ada's, and the list says so.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
     async fn a_removal_outlives_the_later_revocation_of_its_device() {
-        assert!(!removed_then_revoked("r2-revoked", 3600).await);
+        let (_host, b, ch, seq) = removed_then_revoked("r2-revoked", 3600).await;
+        removed_for(&b, ch, seq, "bea").await;
+        found_nowhere(&b).await;
+        let s = b.state().borrow().clone();
+        let row = s.timelines[&ch].items.iter().find(|i| i.seq == Some(seq));
+        let gone = row.expect("the removed row").gone();
+        assert_eq!(gone, Some(Gone::ByModerator));
     }
 
-    /// The list says that the device was revoked before the removal the instance accepted, as a slow clock stamps it: a
-    /// list published later disowns an entry of the feed. The removal hides its message, and closes nothing.
+    /// The list says that the device was revoked before the removal the instance accepted, as a slow clock stamps it. The
+    /// removal cannot be checked by that list, and it is not undone: Ada's device did sign it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
-    async fn a_removal_a_later_list_disowns_hides_only_its_message() {
-        assert!(removed_then_revoked("r3-disowned", 1200).await);
+    async fn a_removal_a_later_list_disowns_stays() {
+        let (_host, b, ch, seq) = removed_then_revoked("r3-disowned", 1200).await;
+        removed_for(&b, ch, seq, "bea").await;
+        // Long enough for the second look, which comes after the feed was read.
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let s = b.state().borrow().clone();
+        let row = s.timelines[&ch].items.iter().find(|i| i.seq == Some(seq));
+        assert!(row.expect("the removed row").is_unverified_removal());
+        found_nowhere(&b).await;
     }
 
     /// `client` finds the removed message by none of its words.
@@ -2860,7 +2886,7 @@ mod removal {
         ] {
             removed_for(client, ch, seq, who).await;
         }
-        // The core's outbox is settled, and a late "Check or retry" still hears that it was removed.
+        // The core's outbox is settled, and a late "Check again" still hears that it was removed.
         wait_settled(&bea, outcome.proof_request_id).await;
         // Asked again for the message it took away, she hears that verdict; nothing new is signed.
         let again = bea
@@ -2886,7 +2912,8 @@ mod removal {
                 rows[0].reason.as_str(),
                 rows[0].excerpt.as_str()
             ),
-            ("remove", REASON, "")
+            ("remove", REASON, ""),
+            "the log keeps no text of the message"
         );
         for (client, who) in [(&bea, "bea"), (&cato, "cato"), (&dara, "dara")] {
             assert!(
@@ -2896,13 +2923,74 @@ mod removal {
         }
     }
 
-    /// controller.ts `resumeManualRemovalEvidence`: with no Bot yet, the removal lands and its evidence is owed (pending);
-    /// the owner then enables the Bot, and Bea's next start (its ready) sends the same evidence from the core's durable
-    /// outbox, which the owner then reads. Before that start there is none to read.
+    /// Bea removes one file of Cato's message. The reason reaches the moderation log as that of a message does, and nothing in
+    /// the log says what the file was.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs dillad with its Bot: target/dilla-testhost, target/dillabot, dilla-bot-core and the wasi core"]
+    async fn the_reason_for_removing_a_file_reaches_the_moderation_log() {
+        const WAIT: Duration = Duration::from_secs(60);
+        let (_host, ps, c) = lab("w2a-file").await;
+        let (ada, bea) = (start(&ps[0]).await, start(&ps[1]).await);
+        let cato = start(&ps[2]).await;
+        let ch = general(&ada, c).await;
+        for client in [&ada, &bea, &cato] {
+            general(client, c).await;
+            client.open_channel(ch).await.unwrap().unwrap();
+        }
+        moderator(&ada, c, &ps[1]).await;
+        enable_bot(&ada, c.0, cap::REMOVAL).await;
+        wait_for_catalog(&bea, c.0, Duration::from_secs(90)).await;
+
+        let tray = cato.attachments().tray(ch);
+        let file = NewFile::from_bytes("secret.bin", "application/octet-stream", vec![7; 64]);
+        tray.add(vec![file]).await.expect("the tray takes it");
+        wait_for(&cato, WAIT, "the uploaded file", |s| {
+            let t = s.attachments.tray(ch);
+            t.len() == 1 && t.iter().all(|f| f.phase == TrayPhase::Ready)
+        })
+        .await;
+        let files = tray.take_all().expect("ready");
+        cato.attachments()
+            .send(ch, BODY.into(), files, None)
+            .await
+            .unwrap()
+            .expect("queued");
+        let (msg, seq) = stored(&bea, ch).await;
+        bits_until(&bea, c, ch, |b| b & MANAGE != 0).await;
+        let place = (seq, 0);
+        let outcome = bea
+            .moderation()
+            .remove_file(ch, msg, place, REASON, true)
+            .await;
+        let outcome = outcome.expect("an answer");
+        assert_eq!(outcome.removal, Removal::Accepted, "{outcome:?}");
+        let outcome = evidence_stored(&bea, outcome).await;
+        // Settled: asked for again, it answers the same and sends nothing.
+        let proof = outcome.proof_request_id;
+        let settled = bea.moderation().resolve_removal(proof).await;
+        assert_eq!(settled.expect("an answer"), outcome);
+
+        let rows = evidence_of(&ada, c).await.expect("the owner reads it");
+        let said: Vec<_> = rows
+            .iter()
+            .map(|r| (r.reason.as_str(), r.excerpt.as_str()))
+            .collect();
+        assert_eq!(said, [(REASON, "")]);
+        wait_for(&cato, WAIT, "the placeholder", |s| {
+            let items = s.timelines.get(&ch).map(|t| &t.items);
+            let mine = items.and_then(|i| i.iter().find(|i| i.seq == Some(seq)));
+            mine.is_some_and(|i| i.body == BODY && i.attachments[0].state == FileState::Removed)
+        })
+        .await;
+    }
+
+    /// A removal without a Bot: the reason is not kept, and not sent to the Bot that the owner enables afterwards. With the
+    /// Bot stopped (controller.ts `resumeManualRemovalEvidence`) the removal lands and its evidence is owed: Bea's next
+    /// start (its ready) sends it from the core's durable outbox, and the owner reads that one only.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     #[ignore = "needs dillad with its Bot: target/dilla-testhost, target/dillabot, dilla-bot-core and the wasi core"]
     async fn evidence_owed_while_the_bot_is_away_is_sent_at_the_next_ready() {
-        let (_host, ps, c) = lab("w2a-resume").await;
+        let (host, ps, c) = lab("w2a-resume").await;
         let ada = start(&ps[0]).await;
         let bea = start(&ps[1]).await;
         let cato = start(&ps[2]).await;
@@ -2927,19 +3015,46 @@ mod removal {
             .await
             .expect("the removal");
         assert_eq!(outcome.removal, Removal::Accepted, "{outcome:?}");
-        assert_eq!(outcome.evidence, Evidence::Pending, "no Bot takes it yet");
+        assert_eq!(outcome.evidence, Evidence::NoBot);
         removed_for(&cato, ch, seq, "cato").await;
 
         enable_bot(&ada, c.0, cap::REMOVAL).await;
         wait_for_catalog(&bea, c.0, Duration::from_secs(90)).await;
-        assert_eq!(
-            evidence_of(&ada, c).await,
-            Ok(Vec::new()),
-            "nothing was sent yet"
-        );
+        let host = tokio::task::spawn_blocking(move || {
+            host.stop_bot();
+            host
+        })
+        .await
+        .unwrap();
+        const AWAY: &str = "while the Bot is away";
+        cato.send_text(ch, AWAY.into())
+            .await
+            .unwrap()
+            .expect("queued");
+        let state = wait_for(&bea, Duration::from_secs(60), "the second message", |s| {
+            let items = s.timelines.get(&ch).map(|t| &t.items);
+            items.is_some_and(|i| i.iter().any(|i| i.body == AWAY && i.seq.is_some()))
+        })
+        .await;
+        let mut items = state.timelines[&ch].items.iter();
+        let second = items.find(|i| i.body == AWAY).expect("it is there");
+        let place = (second.msg_id.expect("an id"), second.seq.expect("a place"));
+        let (msg, seq) = place;
+        let outcome = bea.moderation().remove_message(ch, msg, seq, OWED).await;
+        let outcome = outcome.expect("the removal");
+        assert_eq!(outcome.removal, Removal::Accepted, "{outcome:?}");
+        // Unknown while the host has not noticed yet that the Bot is away.
+        let owed = matches!(outcome.evidence, Evidence::Pending | Evidence::Unknown);
+        assert!(owed, "{outcome:?}");
 
         // Bea's next start: its ready resumes the owed evidence.
         bea.stop();
+        let _host = tokio::task::spawn_blocking(move || {
+            host.start_bot();
+            host
+        })
+        .await
+        .unwrap();
         let bea = start(&ps[1]).await;
         let deadline = Instant::now() + Duration::from_secs(90);
         let rows = loop {
@@ -2962,12 +3077,14 @@ mod removal {
                 rows[0].reason.as_str(),
                 rows[0].excerpt.as_str()
             ),
-            ("remove", REASON, "")
+            ("remove", OWED, ""),
+            "the log keeps no text of the message"
         );
         // And the person who checks now hears that it is done.
         wait_settled(&bea, outcome.proof_request_id).await;
     }
 
+    const OWED: &str = "the same again";
     const WARNED: &str = "third time this week";
     const WARNED_LATER: &str = "said while the Bot was away";
 
@@ -3019,7 +3136,10 @@ mod removal {
         }
         let target = UserId(ps[2].user_id);
         let warn = async |bea: &Client, request, reason: &str| {
-            let receipt = bea.moderation().warn(c, target, request, reason).await;
+            let receipt = bea
+                .moderation()
+                .warn(c, target, request, reason, true)
+                .await;
             receipt.expect("the warning")
         };
 
@@ -3080,6 +3200,7 @@ mod removal {
     /// CORE-C1: that device cannot check the removal, so it hides the removal's message and nothing else: it reads the
     /// channel, sends to it, and neither sees nor finds what was removed.
     mod departed {
+        use std::collections::BTreeMap;
         use std::sync::Arc;
 
         use dilla_client::instances::Instances;
@@ -3095,7 +3216,9 @@ mod removal {
         use dilla_client::testing::host::PASSWORD;
         use dilla_client::testing::scratch::ScratchDir;
 
-        use super::super::world::{Socket, hex, stop};
+        use dilla_core::cbor::decode_strict;
+
+        use super::super::world::{Socket, cbor, hex, stop};
         use super::*;
 
         /// What becomes of the moderator after the removal.
@@ -3297,6 +3420,57 @@ mod removal {
             );
         }
 
+        /// `who`'s group of the channel or DM `target`, as their device's store has it.
+        fn group_of(who: &Person, target: ChannelId) -> GroupRow {
+            let core = open_store(&who.cfg, who.kc.as_ref()).unwrap();
+            let rows = GroupRow::decode_all(&core.groups().unwrap()).unwrap();
+            let row = rows.into_iter().find(|r| r.target_id == target.0);
+            row.expect("the conversation's group")
+        }
+
+        /// `who` deletes the account: the password and a backup code, each proved for this one act on this one session, then
+        /// the deletion with both. Answers its status.
+        async fn deletes(host: &Host, who: &Person) -> u16 {
+            let socket = Socket::connect(&host.public, &who.token).await;
+            let mut proofs = Vec::new();
+            for (method, secret) in [(0, PASSWORD), (2, who.backup_codes[0].as_str())] {
+                let body = cbor(|e| {
+                    e.array(3).uint(method).text(secret).uint(1);
+                });
+                let path = "/v1/auth/stepup".to_owned();
+                let (status, answer) = socket.request("POST", path, body).await;
+                assert_eq!(status, 201, "the step-up by method {method}");
+                let proof = decode_strict(&answer, |d| {
+                    d.array(2)?;
+                    let proof = d.text()?.to_owned();
+                    d.uint()?;
+                    Ok(proof)
+                });
+                proofs.push(proof.expect("a step-up"));
+            }
+            let body = cbor(|e| {
+                e.array(1).array(2).text(&proofs[0]).text(&proofs[1]);
+            });
+            let path = "/v1/accounts/me".to_owned();
+            socket.request("DELETE", path, body).await.0
+        }
+
+        /// Until no leaf of `gone` is left in the group's tree, as `ada` is told it.
+        async fn leaves_the_tree(host: &Host, ada: &Person, gone: &Person, group: [u8; 16]) {
+            let as_ada = Socket::connect(&host.public, &ada.token).await;
+            let deadline = Instant::now() + Duration::from_secs(60);
+            loop {
+                let path = format!("/v1/groups/{}/tree", hex(&group));
+                let (status, tree) = as_ada.request("GET", path, Vec::new()).await;
+                assert_eq!(status, 200, "the group's tree");
+                if !tree.windows(16).any(|w| w == gone.user_id) {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "the leaf stays");
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        }
+
         /// What becomes of `cato`, whose client is stopped, in `ada`'s server `c`; answers once no leaf of a moderator who
         /// is gone is left in the group of `ch`.
         async fn departs(
@@ -3307,14 +3481,7 @@ mod removal {
             ch: ChannelId,
             then: Then,
         ) {
-            let group = {
-                let core = open_store(&cato.cfg, cato.kc.as_ref()).unwrap();
-                let rows = GroupRow::decode_all(&core.groups().unwrap()).unwrap();
-                rows.iter()
-                    .find(|r| r.kind == 0 && r.target_id == ch.0)
-                    .expect("the channel's group")
-                    .group_id
-            };
+            let group = group_of(cato, ch).group_id;
             let as_cato = Socket::connect(&host.public, &cato.token).await;
             let done = match then {
                 Then::Stays => 204,
@@ -3327,27 +3494,12 @@ mod removal {
                     kicked.expect("the kick");
                     204
                 }
-                Then::Deletes => {
-                    let path = "/v1/accounts/me".to_owned();
-                    as_cato.request("DELETE", path, Vec::new()).await.0
-                }
+                Then::Deletes => deletes(host, cato).await,
             };
             assert_eq!(done, 204, "what happens to the moderator");
             drop(as_cato);
-            // The instance takes a deleted account out of no group: its leaf stays, and vouches for the removal.
-            if matches!(then, Then::Leaves | Then::Kicked) {
-                let as_ada = Socket::connect(&host.public, &ada.token).await;
-                let deadline = Instant::now() + Duration::from_secs(60);
-                loop {
-                    let path = format!("/v1/groups/{}/tree", hex(&group));
-                    let (status, tree) = as_ada.request("GET", path, Vec::new()).await;
-                    assert_eq!(status, 200, "the group's tree");
-                    if !tree.windows(16).any(|w| w == cato.user_id) {
-                        break;
-                    }
-                    assert!(Instant::now() < deadline, "the moderator's leaf stays");
-                    tokio::time::sleep(Duration::from_millis(500)).await;
-                }
+            if then != Then::Stays {
+                leaves_the_tree(host, ada, cato, group).await;
             }
         }
 
@@ -3587,26 +3739,237 @@ mod removal {
         #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
         async fn a_known_moderators_newer_list_is_waited_for_as_long() {
             for (tag, answered) in [("c1-known", false), ("c1-known9", true)] {
-                let (_host, ada, bea, c) = pair(tag, 0).await;
-                let (a, b) = (start(&ada).await, start(&bea).await);
-                let ch = general(&a, c).await;
-                general(&b, c).await;
-                joined(&a, ch).await;
-                joined(&b, ch).await;
-                b.send_text(ch, BODY.into()).await.unwrap().expect("queued");
-                let (msg, seq) = stored(&b, ch).await;
-                assert_eq!(stored(&a, ch).await, (msg, seq));
-                stop(b).await;
-                bits_until(&a, c, ch, |b| b & MANAGE != 0).await;
-                let removed = a.moderation().remove_message(ch, msg, seq, REASON).await;
-                assert_eq!(removed.expect("an answer").removal, Removal::Accepted);
+                let (_host, a, ada, bea, c, ch, seq) = removed_by_a_known_one(tag).await;
                 waits_ten_minutes(&bea, ada.user_id, c, (ch, seq), answered).await;
                 stop(a).await;
             }
         }
 
+        /// Ada, whose list Bea's device has, removed a message while Bea was away: the host, Ada's app, both people, and
+        /// the message's place.
+        async fn removed_by_a_known_one(
+            tag: &str,
+        ) -> (Host, Client, Person, Person, CommunityId, ChannelId, u64) {
+            let (host, ada, bea, c) = pair(tag, 0).await;
+            let (a, b) = (start(&ada).await, start(&bea).await);
+            let ch = general(&a, c).await;
+            general(&b, c).await;
+            joined(&a, ch).await;
+            joined(&b, ch).await;
+            b.send_text(ch, BODY.into()).await.unwrap().expect("queued");
+            let (msg, seq) = stored(&b, ch).await;
+            assert_eq!(stored(&a, ch).await, (msg, seq));
+            stop(b).await;
+            bits_until(&a, c, ch, |b| b & MANAGE != 0).await;
+            let removed = a.moderation().remove_message(ch, msg, seq, REASON).await;
+            assert_eq!(removed.expect("an answer").removal, Removal::Accepted);
+            (host, a, ada, bea, c, ch, seq)
+        }
+
+        /// Bea's app hid the message at `seq` after ten minutes without the list of `by`, which still fails.
+        async fn hidden_without_a_list(
+            bea: &Person,
+            by: [u8; 16],
+            c: CommunityId,
+            (ch, seq): (ChannelId, u64),
+        ) -> (Client, dilla_client::sync::trust::faults::DeviceListFault) {
+            use dilla_client::client::read_faults::age_list_waits;
+            let fault = fail_device_list_reads(bea.device_id, by);
+            let b = start(bea).await;
+            general(&b, c).await;
+            let deadline = std::time::Instant::now() + Duration::from_secs(60);
+            while !age_list_waits(&b, Duration::from_secs(600)).await {
+                assert!(std::time::Instant::now() < deadline, "no try");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            b.disconnect();
+            b.reconnect();
+            assert!(hidden(&b, ch, seq).await);
+            assert_eq!(aside(bea, seq).as_deref(), Some(BODY));
+            (b, fault)
+        }
+
+        /// The removed message at `seq` is one that a moderator removed.
+        async fn checked(client: &Client, ch: ChannelId, seq: u64) {
+            wait_for(client, Duration::from_secs(90), "a checked removal", |s| {
+                let t = s.timelines.get(&ch);
+                t.is_some_and(|t| {
+                    let row = t.items.iter().find(|i| i.seq == Some(seq));
+                    row.is_some_and(|i| i.gone() == Some(Gone::ByModerator))
+                })
+            })
+            .await;
+        }
+
+        /// The older list would vouch, and no request gets the newest one: the message stays hidden and kept, over
+        /// reconnects too. Once the list is answered the app settles it without another reconnect.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+        async fn an_unanswered_list_settles_nothing() {
+            let (_host, a, ada, bea, c, ch, seq) = removed_by_a_known_one("b-unanswered").await;
+            let (b, fault) = hidden_without_a_list(&bea, ada.user_id, c, (ch, seq)).await;
+            for n in 0..2 {
+                let refused = fault.refused();
+                b.disconnect();
+                b.reconnect();
+                let deadline = std::time::Instant::now() + Duration::from_secs(60);
+                while fault.refused() == refused {
+                    assert!(std::time::Instant::now() < deadline, "{n}: nobody asked");
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                // Not [`hidden`] again: it leaves the message's words in the search field.
+                let s = b.state().borrow().clone();
+                let row = s.timelines[&ch].items.iter().find(|i| i.seq == Some(seq));
+                assert!(row.unwrap().is_unverified_removal(), "{n}");
+                assert_eq!(aside(&bea, seq).as_deref(), Some(BODY), "{n}");
+            }
+            fault.lift();
+            checked(&b, ch, seq).await;
+            assert_eq!(aside(&bea, seq), None);
+            found_nowhere(&b).await;
+            stop(b).await;
+            stop(a).await;
+        }
+
+        /// While a second look waits, the channel shows its timeline and sends.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+        async fn a_second_look_never_holds_the_channel() {
+            use dilla_client::client::read_faults::hold_second_look;
+            let (_host, a, ada, bea, c, ch, seq) = removed_by_a_known_one("b-held").await;
+            let (b, fault) = hidden_without_a_list(&bea, ada.user_id, c, (ch, seq)).await;
+            stop(b).await;
+            fault.lift();
+            let mut look = hold_second_look(bea.device_id);
+            let b = start(&bea).await;
+            general(&b, c).await;
+            let engaged = tokio::time::timeout(Duration::from_secs(60), look.engaged());
+            engaged.await.expect("a second look");
+            assert!(hidden(&b, ch, seq).await);
+            still_reads(&b, ch, "while a second look waits").await;
+            assert_eq!(aside(&bea, seq).as_deref(), Some(BODY), "not settled yet");
+            drop(look);
+            checked(&b, ch, seq).await;
+            assert_eq!(aside(&bea, seq), None);
+            stop(b).await;
+            stop(a).await;
+        }
+
+        /// A moderator left before this device had their list, and comes back: once it has the list, the removal is checked.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+        async fn a_moderator_met_later_is_checked_then() {
+            let (host, bea, cato, c, ch, seq) =
+                removed_while_away("b-met", Then::Leaves, true).await;
+            let unread = fail_device_list_reads(bea.device_id, cato.user_id);
+            let b = start(&bea).await;
+            general(&b, c).await;
+            assert!(hidden(&b, ch, seq).await);
+            unread.lift();
+            let (host, bea, cato) = tokio::task::spawn_blocking(move || {
+                invited(&host, &bea, &cato, c);
+                clear_session(&cato);
+                (host, bea, cato)
+            })
+            .await
+            .unwrap();
+            let m = start(&cato).await;
+            general(&m, c).await;
+            joined(&m, ch).await;
+            checked(&b, ch, seq).await;
+            assert_eq!(aside(&bea, seq), None);
+            stop(m).await;
+            stop(b).await;
+            drop(host);
+        }
+
+        /// An entry in Ada's name by a device that her list does not name can never be checked. It costs one request for her
+        /// list a connection, whatever else arrives. Each count waits for the ready's job: its pass of every member reads
+        /// Ada's list too, once the page is shown or after `PAGE_WAIT` (five seconds), and it is the
+        /// connection's, not the messages'.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+        async fn a_forged_removal_costs_one_request_a_connection() {
+            use dilla_client::client::read_faults::ready_job_done;
+            use dilla_client::sync::trust::faults::count_device_list_reads;
+            use dilla_core::bot::RemovalProof;
+            use dilla_core::client::RemovalFeedEntry;
+            use dilla_core::ids::{DeviceId, MsgId};
+            let (_host, a, ada, bea, c, ch, seq) = removed_by_a_known_one("b-forged").await;
+            // Without the entry: what the rest of the app asks for.
+            let connected = async |reads: &dilla_client::sync::trust::faults::DeviceListFault| {
+                let b = start(&bea).await;
+                general(&b, c).await;
+                joined(&b, ch).await;
+                still_reads(&b, ch, "here").await;
+                let deadline = std::time::Instant::now() + Duration::from_secs(60);
+                while !ready_job_done(&b) {
+                    assert!(std::time::Instant::now() < deadline, "the ready's job");
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                (b, reads.passed())
+            };
+            let reads = count_device_list_reads(bea.device_id, ada.user_id);
+            let (b, _) = connected(&reads).await;
+            checked(&b, ch, seq).await;
+            stop(b).await;
+            let reads = count_device_list_reads(bea.device_id, ada.user_id);
+            let (b, others) = connected(&reads).await;
+            stop(b).await;
+
+            {
+                let mut core = open_store(&bea.cfg, bea.kc.as_ref()).unwrap();
+                let rows = GroupRow::decode_all(&core.groups().unwrap()).unwrap();
+                let row = rows.iter().find(|r| r.kind == 0 && r.target_id == ch.0);
+                let group = row.unwrap().group_id;
+                let revision = core.ingest_removals(&group, &[]).unwrap() + 1;
+                let proof = RemovalProof {
+                    request_id: MsgId::from_bytes([1; 16]),
+                    actor_user: dilla_core::ids::UserId::from_bytes(ada.user_id),
+                    actor_device: DeviceId::from_bytes([2; 16]),
+                    community_id: dilla_core::ids::CommunityId::from_bytes(c.0),
+                    group_id: MsgId::from_bytes(group),
+                    target_seq: seq + 500,
+                    expires: 1_800_000_030,
+                };
+                let entry = RemovalFeedEntry {
+                    revision,
+                    proof: proof.encode().unwrap(),
+                    signature: [0; 64],
+                    accepted_at: 1_800_000_000,
+                };
+                core.ingest_removals(&group, &[entry]).unwrap();
+                assert_eq!(core.unverified_removals(&group, 0, 9).unwrap().len(), 1);
+            }
+            for n in 0..2 {
+                let reads = count_device_list_reads(bea.device_id, ada.user_id);
+                let (b, asked) = connected(&reads).await;
+                // One question reads the list's head before and after its history. It is saved where a trust pass took the
+                // list first.
+                assert!(
+                    [others, others + 2].contains(&asked),
+                    "connection {n}: {asked}, and {others} without the entry"
+                );
+                for said in ["one", "two"] {
+                    a.send_text(ch, said.into()).await.unwrap().expect("queued");
+                    assert!(shows(&b, ch, said).await);
+                }
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                assert_eq!(
+                    reads.passed(),
+                    asked,
+                    "connection {n}: no more for messages"
+                );
+                stop(b).await;
+            }
+            stop(a).await;
+        }
+
         /// A moderator whose list never answers removes a message every four minutes: the wait is theirs, not each entry's, so
-        /// the channel opens after the tenth minute and stays open. The list ends that state when it is answered.
+        /// the channel opens after the tenth minute and stays open. The list ends that state when it is answered, and every
+        /// removal that nobody could check is one by the moderator then.
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
         async fn steady_removals_under_an_unread_list_do_not_close_the_channel_again() {
@@ -3677,9 +4040,13 @@ mod removal {
             fault.lift();
             remove(8).await;
             b.reconnect();
-            let mut expected = vec![true; 8];
-            expected.push(false);
-            assert_eq!(rows(9).await, expected);
+            rows(9).await;
+            wait_for(&b, Duration::from_secs(30), "every removal checked", |s| {
+                let items = &s.timelines[&ch].items;
+                let removed = items.iter().filter(|i| i.gone() == Some(Gone::ByModerator));
+                removed.count() == 9
+            })
+            .await;
             stop(b).await;
             stop(a).await;
         }
@@ -3721,7 +4088,7 @@ mod removal {
             a_later_device_reads("c1-kicked", Then::Kicked, Later::Member).await;
         }
 
-        /// The moderator deleted the account, whose leaf stays in the group.
+        /// The moderator deleted the account.
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
         async fn a_new_member_reads_past_a_moderator_whose_account_is_gone() {
@@ -3740,6 +4107,202 @@ mod removal {
         #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
         async fn a_new_member_who_knows_the_departed_moderator_reads_on() {
             a_later_device_reads("c1-shared", Then::Leaves, Later::Acquaintance).await;
+        }
+
+        const BEFORE: &str = "said before the account went";
+        const AFTER: &str = "said after the account went";
+
+        /// What the instance holds of the group from the device's next row on, read from its database: by sequence number,
+        /// whether it is a handshake, and the row in the shape of the pages it answers.
+        fn held_rows(host: &Host, group: &GroupRow) -> BTreeMap<u64, (bool, Vec<u8>)> {
+            let db = rusqlite::Connection::open(host.database()).unwrap();
+            db.busy_timeout(Duration::from_secs(10)).unwrap();
+            let from = i64::try_from(group.next_seq).unwrap();
+            let at = rusqlite::params![group.group_id.as_slice(), from];
+            let uint =
+                |r: &rusqlite::Row<'_>, i: usize| r.get::<_, i64>(i).unwrap().cast_unsigned();
+            let mut rows = BTreeMap::new();
+            let sql = "SELECT seq, epoch, kind, sender_leaf, blob FROM mls_handshakes WHERE group_id=?1 AND seq>=?2";
+            let mut handshakes = db.prepare(sql).unwrap();
+            let mut found = handshakes.query(at).unwrap();
+            while let Some(r) = found.next().unwrap() {
+                let row = cbor(|e| {
+                    e.array(1).array(5);
+                    e.uint(uint(r, 0)).uint(uint(r, 1)).uint(uint(r, 2));
+                    match r.get::<_, Option<i64>>(3).unwrap() {
+                        Some(leaf) => e.uint(leaf.cast_unsigned()),
+                        None => e.null(),
+                    };
+                    e.bytes(&r.get::<_, Vec<u8>>(4).unwrap());
+                });
+                rows.insert(uint(r, 0), (true, row));
+            }
+            let sql = "SELECT seq, epoch, uploader_device, blob, commitment_c, franking_tag, created, deleted_at, class
+                       FROM mls_app_messages WHERE group_id=?1 AND seq>=?2";
+            let mut messages = db.prepare(sql).unwrap();
+            let mut found = messages.query(at).unwrap();
+            while let Some(r) = found.next().unwrap() {
+                let row = cbor(|e| {
+                    e.array(1).array(9).uint(uint(r, 0)).uint(uint(r, 1));
+                    e.bytes(&r.get::<_, Vec<u8>>(2).unwrap());
+                    for i in [3, 4] {
+                        match r.get::<_, Option<Vec<u8>>>(i).unwrap() {
+                            Some(bytes) => e.bytes(&bytes),
+                            None => e.null(),
+                        };
+                    }
+                    e.bytes(&r.get::<_, Vec<u8>>(5).unwrap()).uint(uint(r, 6));
+                    e.uint(r.get::<_, Option<i64>>(7).unwrap().is_some().into());
+                    match r.get::<_, Option<i64>>(8).unwrap() {
+                        Some(class) => e.uint(class.cast_unsigned()),
+                        None => e.null(),
+                    };
+                });
+                rows.insert(uint(r, 0), (false, row));
+            }
+            rows
+        }
+
+        /// The instance hands `rows` to `who`'s device, one by one, whatever the device may still ask for.
+        fn hand_over(who: &Person, group: &GroupRow, rows: BTreeMap<u64, (bool, Vec<u8>)>) {
+            let none = cbor(|e| {
+                e.array(0);
+            });
+            let mut core = open_store(&who.cfg, who.kc.as_ref()).unwrap();
+            for (seq, (handshake, row)) in rows {
+                let (h, m) = if handshake {
+                    (&row, &none)
+                } else {
+                    (&none, &row)
+                };
+                // The device may refuse a row: what it kept is what the test looks at.
+                let _ = core.group_apply(&group.group_id, h, m, seq);
+            }
+        }
+
+        /// The tables of `who`'s store that hold `said` in any column.
+        fn kept(who: &Person, said: &str) -> Vec<&'static str> {
+            let conn = dilla_client::store::open_connection(&who.cfg, who.kc.as_ref()).unwrap();
+            let conn = conn.lock().unwrap();
+            let holds = |table: &&str| {
+                let mut all = conn.prepare(&format!("SELECT * FROM {table}")).unwrap();
+                let columns = all.column_count();
+                let mut rows = all.query([]).unwrap();
+                while let Some(row) = rows.next().unwrap() {
+                    for i in 0..columns {
+                        use rusqlite::types::ValueRef::{Blob, Text};
+                        if let Text(v) | Blob(v) = row.get_ref(i).unwrap()
+                            && v.windows(said.len()).any(|w| w == said.as_bytes())
+                        {
+                            return true;
+                        }
+                    }
+                }
+                false
+            };
+            let tables = ["app_messages", "app_pending_history", "app_search_rows"];
+            tables.into_iter().filter(holds).collect()
+        }
+
+        /// The account is gone from the conversation's group, not only from the server's list: with everything the instance
+        /// holds in hand, its device reads what was said while it was a member and nothing later.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+        async fn a_deleted_account_opens_nothing_sent_after_it_left() {
+            let (host, ada, bea, c) = pair("a8-channel", 0).await;
+            let (a, b) = (start(&ada).await, start(&bea).await);
+            let ch = general(&a, c).await;
+            for client in [&a, &b] {
+                general(client, c).await;
+                joined(client, ch).await;
+            }
+            // Bea's device has to know Ada's: it opens nothing of a sender whose device list it has not read.
+            a.send_text(ch, "hello".into()).await.unwrap().unwrap();
+            assert!(shows(&b, ch, "hello").await);
+            stop(b).await;
+            let group = group_of(&bea, ch);
+            a.send_text(ch, BEFORE.into()).await.unwrap().unwrap();
+            assert!(shows(&a, ch, BEFORE).await);
+            // The instance may drop a delivered message once the account is gone. A dishonest one keeps it.
+            let mut rows = held_rows(&host, &group);
+
+            departs(&host, &a, (&ada, &bea), c, ch, Then::Deletes).await;
+            a.send_text(ch, AFTER.into()).await.unwrap().unwrap();
+            assert!(shows(&a, ch, AFTER).await);
+
+            rows.extend(held_rows(&host, &group));
+            let messages = rows.values().filter(|(handshake, _)| !handshake).count();
+            assert_eq!(messages, 2, "what was said before and after");
+            assert!(rows.len() > 2, "and the removal");
+            tokio::task::block_in_place(|| hand_over(&bea, &group, rows));
+            assert!(
+                kept(&bea, BEFORE).contains(&"app_messages"),
+                "the hand-over works"
+            );
+            assert_eq!(
+                kept(&bea, AFTER),
+                Vec::<&str>::new(),
+                "sent after the account went"
+            );
+
+            let s = wait_for(&a, Duration::from_secs(30), "a list without Bea", |s| {
+                let members = s.members.get(&c);
+                members
+                    .is_some_and(|m| !m.is_empty() && m.iter().all(|m| m.user_id.0 != bea.user_id))
+            })
+            .await;
+            assert!(s.timelines[&ch].items.iter().any(|i| i.body == BEFORE));
+            stop(a).await;
+        }
+
+        /// A DM outlives the account of the other person, who is marked as deleted there; their own device is told why it
+        /// cannot come back.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+        async fn the_other_person_keeps_the_conversation() {
+            let (host, ada, bea, _) = pair("a8-dm", 0).await;
+            let (a, b) = (start(&ada).await, start(&bea).await);
+            a.dms().start();
+            b.dms().start();
+            let peer = UserId(bea.user_id);
+            let dm = a.dms().open_dm(peer).await.unwrap().expect("the DM opens");
+            a.dms().open(dm).await.unwrap().expect("the DM's group");
+            let within = Duration::from_secs(60);
+            wait_for(&b, within, "Bea in the DM", |s| {
+                let d = s.dms.get(dm);
+                d.is_some_and(|d| d.group == ChannelGroupState::Active)
+            })
+            .await;
+            a.dms().send_text(dm, BEFORE.into()).await.unwrap().unwrap();
+            assert!(shows(&b, dm, BEFORE).await);
+            assert!(a.state().borrow().dms.get(dm).unwrap().deleted.is_empty());
+            stop(b).await;
+
+            let group = group_of(&bea, dm).group_id;
+            assert_eq!(deletes(&host, &bea).await, 204);
+            leaves_the_tree(&host, &ada, &bea, group).await;
+            let s = wait_for(&a, within, "the mark of a deleted account", |s| {
+                s.dms.get(dm).is_some_and(|d| !d.deleted.is_empty())
+            })
+            .await;
+            let row = s.dms.get(dm).unwrap();
+            assert_eq!(row.deleted, [peer]);
+            assert!(
+                row.members.contains(&peer),
+                "the conversation is still with Bea"
+            );
+            assert!(shows(&a, dm, BEFORE).await);
+
+            // The device's next start signs a session request.
+            clear_session(&bea);
+            let (cfg, kc) = (bea.cfg.clone(), bea.kc.clone());
+            let again = tokio::task::spawn_blocking(move || Client::start(cfg, kc).err());
+            let refused = again.await.unwrap().expect("no session");
+            assert!(
+                matches!(refused, dilla_client::ClientError::AccountDeleted { .. }),
+                "{refused:?}"
+            );
+            stop(a).await;
         }
     }
 }

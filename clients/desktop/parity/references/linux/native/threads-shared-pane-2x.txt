@@ -1,0 +1,63 @@
+DILLA
+Search or jump to…
+Ctrl K
+D
+general
+Threads
+3
+Thread
+Midgard Crew
+#general
+1 online
+·
+0 in voice
+Shared by Mira
+general
+Ada
+11:08
+AD
+release plan: cut on friday, voice	e2e on all three platforms first
+AFK
+MC
+3 REPLIES
+Björn
+11:08
+BJ
+friday works for me, I will watch	the macos run
+Ada
+11:08
+AD
+**bold** start, then a	[link](https://example.com/docs) and	`inline code` too	second line with more words so it	wraps in the pane	```	let x = 1;	```
+Welcome to #general
+This is the start of #general.
+Up to here: shared by Mira
+TODAY
+Mira
+11:08
+MI
+Ada
+Shared by Mira
+AD
+shipped 👩‍💻 on time, see you  all	there
+11:08
+release plan: cut on friday, voice e2e on all three platforms first
+3 replies
+· last 11:08
+Mira
+Shared by Mira
+MI
+11:08
+I pushed the fix for the sealed-command retry
+Björn
+BJ
+11:08
+on it, give me ten minutes
+›
+Message #general
+send ↵
+Ada
+⇧↵ new line
+›
+Reply in thread
+AD
+idle

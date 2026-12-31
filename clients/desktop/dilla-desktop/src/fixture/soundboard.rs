@@ -1,8 +1,8 @@
-//! The soundboard facet of a fixture: `AppState::soundboard`, for `voice/soundboard` and `voice/soundboard-long` only (the
-//! spec's world has no word for sounds). The catalog is what a client holds after the server's sounds were added and read:
+//! The soundboard facet of a fixture: `AppState::soundboard`, for `voice/soundboard`, `voice/soundboard-long` and
+//! `voice/soundboard-uploader` only (the spec's world has no word for sounds). The catalog is what a client holds after the server's sounds were added and read:
 //! twelve entries, complete, three of them favourites, added by another member, and the slider at 80 %. In
-//! `voice/soundboard-long` the favourite "airhorn" has a name of the most characters a name may hold ([`LONG_NAME`]). Every
-//! other fixture has no sounds.
+//! `voice/soundboard-long` the favourite "airhorn" has a name of the most characters a name may hold ([`LONG_NAME`]). In
+//! `voice/soundboard-uploader` Mira owns the server, Ada may only play, and "ba dum tss" is hers. Every other fixture has no sounds.
 
 use dilla_client::features::soundboard::AssetId;
 use dilla_client::state::AppState;
@@ -33,14 +33,15 @@ const LONG_NAME: &str = "Alla ska lyda på mig nu!";
 /// The sounds' uploader is mira, resolved only here: the other worlds need not hold her (dms conversation-b does not).
 pub(super) fn apply(name: &str, ids: Ids<'_>, state: &mut AppState) {
     let long = match name {
-        "voice/soundboard" => false,
+        "voice/soundboard" | "voice/soundboard-uploader" => false,
         "voice/soundboard-long" => true,
         _ => return,
     };
-    let uploader = ids.user("mira");
+    let mira = ids.user("mira");
     let Some(community) = state.communities.first().map(|c| c.id) else {
         return;
     };
+    let own = name == "voice/soundboard-uploader";
     let entries: Vec<SoundEntry> = SOUNDS
         .iter()
         .enumerate()
@@ -54,8 +55,14 @@ pub(super) fn apply(name: &str, ids: Ids<'_>, state: &mut AppState) {
             .to_owned(),
             icon: (*icon).to_owned(),
             duration_ms: 2_000,
-            uploader,
+            uploader: if own && *name == "ba dum tss" {
+                ids.user("ada")
+            } else {
+                mira
+            },
             suffix: 0,
+            edit_rev: 0,
+            editor: None,
             cached: true,
             bad: false,
             favourite: *favourite,
@@ -68,6 +75,8 @@ pub(super) fn apply(name: &str, ids: Ids<'_>, state: &mut AppState) {
             entries,
             complete: true,
             live_refs,
+            editable: true,
+            removed: Default::default(),
         },
     );
     state.soundboard.volume = 80;

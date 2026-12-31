@@ -9,6 +9,8 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, canvas, div, hsla, px, quad,
 };
 
+use crate::icon::Icon;
+use crate::icon_names::IconName;
 use crate::ledge::{self, LedgeKind, LedgeShape};
 use crate::metrics::Density;
 use crate::picture::rounded_picture;
@@ -53,6 +55,17 @@ pub fn initials_of(name: &str) -> String {
             .collect::<String>()
             .to_uppercase(),
     }
+}
+
+/// The disc of somebody who is gone: the palette's lightness, no hue.
+pub(crate) fn gone_disc() -> Hsla {
+    hsl(0, 0, 42)
+}
+
+/// What stands on [`gone_disc`] in a disc of `side`.
+pub(crate) fn gone_icon(side: Pixels) -> Icon {
+    let size = (side * 0.6).round();
+    Icon::new(IconName::User).size(size).color(color::BRAND_INK)
 }
 
 fn hsl(h: u16, s: u8, l: u8) -> Hsla {
@@ -319,6 +332,8 @@ pub enum AvatarSize {
     Preview,
     /// A call stage tile's face (CallTile.css `.d-call-tile__avatar`: `--d-face` 4rem, `--text-title`).
     Stage,
+    /// The face of a stage tile under 230px wide (44px, `--text-md`).
+    StageSmall,
     /// A focused stage tile's face (CallStage.css `[data-focused] .d-call-tile__avatar`: 7.5rem, `--text-face`).
     StageFocused,
     /// The not-joined preview's faces (CallStage.css `.d-call-stage__face .d-avatar`: 3rem, `--text-md`).
@@ -345,6 +360,7 @@ impl AvatarSize {
             Self::Preview => (px(48.0), text::UI),
             Self::Lg => (px(64.0), text::LG),
             Self::Stage => (px(64.0), text::TITLE),
+            Self::StageSmall => (px(44.0), text::MD),
             Self::StageFocused => (px(120.0), text::FACE),
             Self::StagePreview => (px(48.0), text::MD),
             Self::NpStage => (px(28.0), text::BADGE),
@@ -401,6 +417,7 @@ pub struct Avatar {
     fill: Option<Hsla>,
     picture: Option<AvatarPicture>,
     animate: Animate,
+    gone: bool,
     /// Seasonal effects: the avatar's top edge is a ledge of this kind, with this much room above it.
     ledge: Option<(LedgeKind, Pixels)>,
 }
@@ -420,8 +437,25 @@ impl Avatar {
             fill: None,
             picture: None,
             animate: Animate::OnHover,
+            gone: false,
             ledge: None,
         }
+    }
+
+    /// Somebody who is gone (a deleted account, a former member): the grey disc with the person icon. Their name here is
+    /// the app's own words, so neither initials nor a colour are made from it, and a picture kept from before is not shown.
+    pub fn gone(mut self, gone: bool) -> Self {
+        self.gone = gone;
+        self
+    }
+
+    /// What the disc holds when no picture does: the initials, or `None` for the person icon.
+    fn letters(&self) -> Option<SharedString> {
+        if self.gone {
+            return None;
+        }
+        let initials = self.initials.clone();
+        Some(initials.unwrap_or_else(|| initials_of(&self.name).into()))
     }
 
     /// The avatar's top edge is a ledge snow settles on (seasonal effects); `room` is the free space above it.
@@ -504,13 +538,12 @@ impl RenderOnce for Avatar {
                 .unwrap_or_else(|| Density::of(window, cx))
                 .avatar();
         }
-        let initials = self
-            .initials
-            .unwrap_or_else(|| initials_of(&self.name).into());
-        let disc = match (self.fill, self.hue) {
-            (Some(fill), _) => fill,
-            (None, Some(h)) => hsl(h, 45, 42),
-            (None, None) => {
+        let letters = self.letters();
+        let disc = match (self.gone, self.fill, self.hue) {
+            (true, _, _) => gone_disc(),
+            (_, Some(fill), _) => fill,
+            (_, None, Some(h)) => hsl(h, 45, 42),
+            (_, None, None) => {
                 let (h, s, l) = colour_of(&self.name);
                 hsl(h, s, l)
             }
@@ -521,7 +554,8 @@ impl RenderOnce for Avatar {
             AvatarShape::Server => (disc, server_corner(side)),
         };
         // A Bot never shows a picture.
-        let picture = self.picture.filter(|_| self.shape != AvatarShape::Bot);
+        let shows = self.shape != AvatarShape::Bot && !self.gone;
+        let picture = self.picture.filter(|_| shows);
         let id = self.id;
         let mut root = div()
             .id(id.clone())
@@ -549,15 +583,17 @@ impl RenderOnce for Avatar {
                 .id((id, "avatar-picture")),
             );
         } else {
-            root = root.bg(bg).child(
-                line(
-                    initials,
+            root = root.bg(bg).child(match letters {
+                Some(letters) => line(
+                    letters,
                     initials_size,
                     crate::text::root_line_height(initials_size),
                     color::BRAND_INK,
                 )
-                .weight(font::WEIGHT_DISPLAY),
-            );
+                .weight(font::WEIGHT_DISPLAY)
+                .into_any_element(),
+                None => gone_icon(side).into_any_element(),
+            });
         }
         if let Some((kind, room)) = self.ledge {
             let shape = match self.shape {
@@ -752,6 +788,30 @@ mod tests {
         assert!(avatar.0[0].contains("Some("), "filled: {}", avatar.0[0]);
         assert_eq!(avatar.1, 0, "no picture sprite");
         assert_eq!(avatar, by_hand);
+    }
+
+    /// Two people who are gone look the same whatever the app calls them, and like nobody who is here.
+    #[gpui::test]
+    fn somebody_who_is_gone_has_no_initials_and_no_colour(cx: &mut gpui::TestAppContext) {
+        let words = ["a deleted account", "a former member"];
+        for name in words {
+            assert_eq!(Avatar::new("a", name).gone(true).letters(), None, "{name}");
+        }
+        assert_eq!(Avatar::new("a", "Ada").letters().as_deref(), Some("AD"));
+        let kept = still_picture(cx);
+        let [deleted, former] = words.map(|name| {
+            let kept = kept.clone();
+            painted(cx, move |_, _| {
+                let avatar = Avatar::new("a", name)
+                    .gone(true)
+                    .picture(Some(kept.clone()));
+                avatar.into_any_element()
+            })
+        });
+        assert_eq!(deleted, former);
+        assert_eq!((deleted.0.len(), deleted.1), (1, 0), "a disc, no picture");
+        let ada = painted(cx, |_, _| Avatar::new("a", "Ada").into_any_element());
+        assert_ne!(deleted, ada);
     }
 
     fn ringed(image: Arc<RenderImage>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyElement {

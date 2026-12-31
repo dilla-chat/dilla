@@ -41,6 +41,13 @@ WHERE g.kind = 1 AND g.closed_at IS NULL AND g.created <= ?
   )
 ORDER BY g.created, g.group_id LIMIT sqlc.arg(max_rows);
 
+-- name: GetGroupHead :one
+-- GetGroup without its two large columns, the group's state and its GroupInfo.
+SELECT group_id, binding, kind, community_id, target_id, call_id, ciphersuite, epoch, seq, tree_hash,
+       external_sender_key_id, e2ee_version, media_version, policy_version, epoch_unknown, heal_deadline,
+       created, closed_at, pruned_below, handshakes_pruned_through
+FROM mls_groups WHERE group_id = ?;
+
 -- name: CloseGroup :exec
 UPDATE mls_groups SET closed_at = ? WHERE group_id = ?;
 
@@ -51,6 +58,10 @@ UPDATE mls_groups SET seq = seq + 1 WHERE group_id = ? RETURNING seq;
 UPDATE mls_groups
 SET epoch = ?, public_group_state = ?, group_info_blob = ?, tree_hash = ?, epoch_unknown = 0
 WHERE group_id = ?;
+
+-- name: PutQueuedState :exec
+-- The state after a proposal was queued: the epoch, the tree and the GroupInfo are what they were.
+UPDATE mls_groups SET public_group_state = ? WHERE group_id = ?;
 
 -- name: SetGroupHealing :exec
 UPDATE mls_groups SET epoch_unknown = ?, heal_deadline = ? WHERE group_id = ?;
@@ -87,6 +98,10 @@ ORDER BY seq LIMIT sqlc.arg(max_rows);
 -- name: OldestHandshakeSeq :one
 SELECT seq FROM mls_handshakes WHERE group_id = ? ORDER BY seq LIMIT 1;
 
+-- name: LastHandshakeSeq :one
+-- The highest seq of the group's stored handshakes, or 0.
+SELECT CAST(COALESCE(MAX(seq), 0) AS BIGINT) AS seq FROM mls_handshakes WHERE group_id = sqlc.arg(group_id);
+
 -- name: GetCommitAtEpoch :one
 SELECT * FROM mls_handshakes
 WHERE group_id = ? AND epoch = ? AND kind IN (1, 2)
@@ -113,6 +128,10 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- name: GetProposal :one
 SELECT * FROM mls_pending_proposals WHERE group_id = ? AND ref = ?;
+
+-- name: ListDeviceProposals :many
+SELECT * FROM mls_pending_proposals WHERE group_id = ? AND epoch = ? AND target_device = ?
+ORDER BY issued_at, ref;
 
 -- name: ListLiveProposals :many
 SELECT * FROM mls_pending_proposals WHERE group_id = ? AND epoch = ? AND void_at IS NULL
@@ -162,6 +181,51 @@ WHERE m.group_id = ? AND m.removed_epoch IS NULL
   AND (d.quarantined_at IS NOT NULL OR d.revoked_at IS NOT NULL OR u.deleted_at IS NOT NULL)
 ORDER BY m.leaf_index;
 
+-- name: ListUnwelcomedMembers :many
+-- The live leaves that a commit brought in with a withdrawn Add, so without a Welcome. The commit keeps the
+-- Add's row, with a TTL of 0 that no other row has (ds.keepUnwelcomedTx); a leaf taken later has another added_epoch.
+SELECT m.* FROM mls_members m JOIN mls_pending_proposals p
+  ON p.group_id = m.group_id AND p.target_device = m.device_id AND p.epoch = m.added_epoch - 1
+WHERE m.group_id = ? AND m.removed_epoch IS NULL AND p.kind = 1 AND p.origin = 0 AND p.ttl = 0
+  AND p.void_at IS NOT NULL
+ORDER BY m.leaf_index;
+
+-- name: DeleteSettledOwedAdds :execrows
+-- The rows ListUnwelcomedMembers reads (an instance Add of TTL 0) that owe nothing any more: the device holds no
+-- leaf of that membership, or the group is closed. At most max_rows of them.
+DELETE FROM mls_pending_proposals
+ WHERE (group_id, ref) IN (
+   SELECT p.group_id, p.ref FROM mls_pending_proposals p
+    WHERE p.kind = 1 AND p.origin = 0 AND p.ttl = 0 AND p.void_at IS NOT NULL
+      AND (NOT EXISTS (SELECT 1 FROM mls_members m
+                        WHERE m.group_id = p.group_id AND m.device_id = p.target_device
+                          AND m.added_epoch = p.epoch + 1 AND m.removed_epoch IS NULL)
+           OR EXISTS (SELECT 1 FROM mls_groups g WHERE g.group_id = p.group_id AND g.closed_at IS NOT NULL))
+    LIMIT sqlc.arg(max_rows));
+
+-- name: GetLiveLeaf :one
+SELECT * FROM mls_members WHERE group_id = ? AND device_id = ? AND removed_epoch IS NULL
+ORDER BY leaf_index LIMIT 1;
+
+-- name: ListGroupsOwedARemove :many
+-- Where the reconcile sweep starts: the open groups in which a revoked device holds a live leaf and no instance Remove of
+-- that leaf (origin 0, kind 3: a Remove) stands at the current epoch. The groups of deleted accounts come first, so that
+-- nobody pushes them back by revoking devices of their own; then those of the device revoked last. A group in
+-- which the Remove stands is not in it, so the list empties as the sweep works. Kinds 0, 1 and 4 are the ones the instance
+-- governs (isGovernedGroupKind in internal/ds), and a group of an unknown epoch heals first.
+-- CROSS JOIN keeps SQLite to this order, from the few revoked devices to their groups; by itself it reads every group.
+SELECT g.group_id FROM devices d
+CROSS JOIN mls_members m
+CROSS JOIN mls_groups g
+CROSS JOIN users u
+WHERE u.id = d.user_id AND m.device_id = d.id AND m.removed_epoch IS NULL AND g.group_id = m.group_id
+  AND d.revoked_at IS NOT NULL AND g.closed_at IS NULL AND g.epoch_unknown = 0 AND g.kind IN (0, 1, 4)
+  AND NOT EXISTS (SELECT 1 FROM mls_pending_proposals p
+                  WHERE p.group_id = m.group_id AND p.epoch = g.epoch AND p.void_at IS NULL
+                    AND p.origin = 0 AND p.kind = 3 AND p.target_leaf = m.leaf_index)
+GROUP BY g.group_id
+ORDER BY MAX(CASE WHEN u.deleted_at IS NULL THEN 0 ELSE 1 END) DESC, MAX(d.revoked_at) DESC, g.group_id LIMIT sqlc.arg(max_rows);
+
 -- name: GroupsForDevice :many
 SELECT DISTINCT group_id FROM mls_members WHERE device_id = ? AND removed_epoch IS NULL
 ORDER BY group_id;
@@ -174,6 +238,9 @@ ON CONFLICT (device_id, kp_ref) DO NOTHING;
 -- name: DeleteOtherLastResortKeyPackages :exec
 DELETE FROM key_packages
 WHERE device_id = ? AND last_resort = 1 AND kp_ref <> ?;
+
+-- name: DeleteKeyPackagesByUser :execrows
+DELETE FROM key_packages WHERE device_id IN (SELECT d.id FROM devices d WHERE d.user_id = sqlc.arg(user_id));
 
 -- name: DeleteKeyPackage :exec
 DELETE FROM key_packages WHERE device_id = ? AND kp_ref = ?;

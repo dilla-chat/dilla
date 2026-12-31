@@ -20,14 +20,16 @@ const BODY: &str = "zebra crossing";
 const EDITED: &str = "zebra finch";
 const PEER_EDIT: &str = "peer finch";
 const UNVERIFIED: &str = "E_REMOVAL_UNVERIFIED";
+const MODERATOR: &str = "E_REMOVED_BY_MODERATOR";
 /// A device of the moderator that only the tests' lists name.
 const PHONE: [u8; 16] = [0xb7; 16];
 
-/// Alice, who wrote two messages with a file each (the first one edited), and Mod, a moderator whose list she holds.
+/// Alice, who wrote two messages with a file each (the first one edited), and Mod and Eir, moderators whose lists she holds.
 struct Lab {
     relay: Relay,
     a: Core,
     m: RawPeer,
+    eir: RawPeer,
     /// The two messages.
     seqs: [u64; 2],
     phone: SigningKey,
@@ -38,10 +40,15 @@ fn lab() -> Lab {
     let mut relay = Relay::new(GROUP);
     let mut a = ready_core(0xa1, "alice");
     a.create_and_register(&mut relay, &instance);
+    // Eir first: they send nothing, so they need not follow Mod's join.
+    let mut eir = RawPeer::new(0xe1, 0xe2);
+    eir.join_external(&mut relay);
     let mut m = RawPeer::new(0xb2, 0xb3);
     m.join_external(&mut relay);
     a.sync(&relay);
-    ingest_list_body(&mut a, &relay, m.user, m.device, &m.device_list_body());
+    for of in [&m, &eir] {
+        ingest_list_body(&mut a, &relay, of.user, of.device, &of.device_list_body());
+    }
     let own = a.core.device_list_body().expect("her own list");
     let (user, device) = (a.user, a.device);
     ingest_list_body(&mut a, &relay, user, device, &own);
@@ -60,6 +67,7 @@ fn lab() -> Lab {
         relay,
         a,
         m,
+        eir,
         seqs: [one, two],
         phone: SigningKey::from_bytes(&[0xc7; 32]),
     }
@@ -151,8 +159,29 @@ impl Lab {
         row.expect("the evidence").state == 2
     }
 
-    /// Alice's own removal of `seq`: she is a moderator her device can check.
-    fn verified(&mut self, revision: u64, seq: u64) -> RemovalFeedEntry {
+    /// Eir's removal of `seq`, whom Alice's device can check.
+    fn verified(&self, revision: u64, seq: u64) -> RemovalFeedEntry {
+        let proof = RemovalProof {
+            request_id: MsgId::from_bytes([0x50 + revision as u8; 16]),
+            actor_user: UserId::from_bytes(self.eir.user),
+            actor_device: DeviceId::from_bytes(self.eir.device),
+            community_id: CommunityId::from_bytes(COMMUNITY),
+            group_id: MsgId::from_bytes(GROUP),
+            target_seq: seq,
+            expires: NOW + 29,
+        };
+        let preimage = proof.signature_preimage().expect("preimage");
+        let signature = openmls_traits::signatures::Signer::sign(&self.eir.signer, &preimage);
+        RemovalFeedEntry {
+            revision,
+            proof: proof.encode().expect("proof"),
+            signature: signature.expect("sign").try_into().expect("64 bytes"),
+            accepted_at: NOW + 1,
+        }
+    }
+
+    /// Alice's own removal of `seq`, which no honest instance accepts for a message of hers.
+    fn signed_by_alice(&mut self, revision: u64, seq: u64) -> RemovalFeedEntry {
         let id = [0x50 + revision as u8; 16];
         let signed = self
             .a
@@ -248,7 +277,7 @@ fn only_hides(mut lab: Lab, entry: &RemovalFeedEntry) {
         );
         assert!(!lab.evidence_settled(entry));
         let other = lab.a.row_at(&GROUP, two);
-        assert_eq!((other.status, other.reason.as_str()), (2, ""));
+        assert_eq!((other.status, other.reason.as_str()), (2, MODERATOR));
         assert_eq!(lab.count("app_removal_unverified"), 1);
         assert_eq!(lab.count("app_removal_held WHERE body LIKE 'another%'"), 0);
         assert_eq!(lab.a.core.ingest_removals(&GROUP, &page).unwrap(), 2);
@@ -355,7 +384,7 @@ fn the_same_removal_with_nothing_wrong_is_verified() {
     lab.owe_evidence(&entry);
     let page = std::slice::from_ref(&entry);
     assert_eq!(lab.a.core.ingest_removals(&GROUP, page).unwrap(), 1);
-    assert_eq!(lab.a.row_at(&GROUP, lab.seqs[0]).reason, "");
+    assert_eq!(lab.a.row_at(&GROUP, lab.seqs[0]).reason, MODERATOR);
     assert_eq!(lab.purged(), [lab.seqs[0]]);
     assert!(lab.evidence_settled(&entry));
     assert_eq!(lab.count("app_removal_held"), 0);
@@ -429,7 +458,7 @@ fn a_verified_removal_of_a_hidden_message_applies_in_full() {
     lab.owe_evidence(&entry);
     let page = std::slice::from_ref(&entry);
     assert_eq!(lab.a.core.ingest_removals(&GROUP, page).unwrap(), 2);
-    gone(&lab, "");
+    gone(&lab, MODERATOR);
     assert!(lab.evidence_settled(&entry));
     assert_eq!(lab.count("app_removal_unverified"), 0);
 }
@@ -442,7 +471,7 @@ fn a_verified_removal_stays_verified() {
     lab.a.core.ingest_removals(&GROUP, &[entry]).unwrap();
     let again = lab.entry(2, lab.seqs[0], &lab.phone, |_| ());
     assert_eq!(lab.a.core.ingest_removals(&GROUP, &[again]).unwrap(), 2);
-    gone(&lab, "");
+    gone(&lab, MODERATOR);
 }
 
 /// The author deletes their hidden message: that deletion is one this device can check.
@@ -755,7 +784,7 @@ fn an_older_store_opens_and_reads_past_an_unverified_entry() {
     }
     lab.a = lab.a.reopen();
     let kept = lab.a.row_at(&GROUP, lab.seqs[1]);
-    assert_eq!((kept.status, kept.reason.as_str()), (2, ""));
+    assert_eq!((kept.status, kept.reason.as_str()), (2, MODERATOR));
     assert_eq!(lab.a.core.ingest_removals(&GROUP, &[]).unwrap(), 1);
     let next = lab.entry(2, lab.seqs[0], &lab.phone, |_| ());
     assert_eq!(lab.a.core.ingest_removals(&GROUP, &[next]).unwrap(), 2);
@@ -796,4 +825,521 @@ fn a_hidden_message_stays_hidden_and_kept_at_open() {
     assert!(lab.a.core.removal_verifies(&GROUP, &entry).unwrap());
     lab.a = lab.a.reopen();
     lab.hidden_and_kept(lab.seqs[0]);
+}
+
+/// The message at `seq` as its row, and as a reply to it, says who removed it.
+fn who(lab: &Lab, seq: u64, reply: u64) -> (String, u64) {
+    let row = lab.a.row_at(&GROUP, seq);
+    assert_eq!(row.status, 2);
+    let reply = lab.a.row_at(&GROUP, reply).reply.expect("a reply");
+    (row.reason, reply.state)
+}
+
+/// The row, and the quote over a reply to it, say the same, for each of the three; and a verified removal stays one when
+/// the author deletes the message afterwards.
+#[test]
+fn an_author_who_deletes_after_the_moderator_changes_nothing() {
+    let mut lab = lab();
+    let mut send = |id: u8, to: Option<u8>, body: &str| {
+        let kind = EnvelopeType::Message;
+        let env = fold_envelope([id; 16], kind, to.map(|to| [to; 16]), body);
+        lab.m.send_envelope(&mut lab.relay, &env)
+    };
+    let seqs = [0x61, 0x62, 0x63].map(|id| send(id, None, "peer zebra"));
+    let replies = [0x61, 0x62, 0x63].map(|to| send(to + 0x10, Some(to), "yes"));
+    lab.a.sync(&lab.relay);
+    let state = |lab: &Lab, n: usize| who(lab, seqs[n], replies[n]);
+    let removed = lab.verified(1, seqs[0]);
+    let hidden = lab.entry(2, seqs[1], &lab.phone, |_| ());
+    let feed = [removed, hidden];
+    lab.a.core.ingest_removals(&GROUP, &feed).unwrap();
+    let delete = |lab: &mut Lab, id: u8| {
+        let kind = EnvelopeType::Delete;
+        let env = fold_envelope([id + 0x20; 16], kind, Some([id; 16]), "");
+        lab.m.send_envelope(&mut lab.relay, &env);
+        lab.a.sync(&lab.relay);
+    };
+    delete(&mut lab, 0x63);
+    assert_eq!(state(&lab, 0), (MODERATOR.into(), 3));
+    assert_eq!(state(&lab, 1), (UNVERIFIED.into(), 4));
+    assert_eq!(state(&lab, 2), (String::new(), 2));
+    delete(&mut lab, 0x61);
+    delete(&mut lab, 0x62);
+    assert_eq!(state(&lab, 0), (MODERATOR.into(), 3));
+    assert_eq!(state(&lab, 1), (String::new(), 2));
+    lab.a = lab.a.reopen();
+    assert_eq!(state(&lab, 0), (MODERATOR.into(), 3));
+    assert_eq!(state(&lab, 1), (String::new(), 2));
+}
+
+/// The other way round: the author deletes the message, and a moderator's removal comes after. A device that gets the two
+/// in the other order says the same.
+#[test]
+fn a_checked_removal_after_the_authors_delete_names_the_moderator() {
+    let mut lab = lab();
+    let mut send = |id: u8, kind: EnvelopeType, to: Option<u8>, body: &str| {
+        let env = fold_envelope([id; 16], kind, to.map(|to| [to; 16]), body);
+        lab.m.send_envelope(&mut lab.relay, &env)
+    };
+    let seqs = [0x61, 0x62].map(|id| send(id, EnvelopeType::Message, None, "peer zebra"));
+    let replies = [0x61, 0x62].map(|to| send(to + 0x10, EnvelopeType::Message, Some(to), "yes"));
+    for id in [0x61, 0x62] {
+        send(id + 0x20, EnvelopeType::Delete, Some(id), "");
+    }
+    lab.a.sync(&lab.relay);
+    for n in 0..2 {
+        assert_eq!(who(&lab, seqs[n], replies[n]), (String::new(), 2));
+    }
+    let removed = lab.verified(1, seqs[0]);
+    let unchecked = lab.entry(2, seqs[1], &lab.phone, |_| ());
+    let feed = [removed, unchecked];
+    lab.a.core.ingest_removals(&GROUP, &feed).unwrap();
+    for _ in 0..2 {
+        assert_eq!(who(&lab, seqs[0], replies[0]), (MODERATOR.into(), 3));
+        let (said, _) = who(&lab, seqs[1], replies[1]);
+        assert_ne!(said, MODERATOR);
+        lab.a = lab.a.reopen();
+    }
+}
+
+/// The remover must rank above the author, so an entry that the author signed names no moderator. Nothing of the message is
+/// left all the same, and a moderator's own entry after it names one.
+#[test]
+fn an_entry_that_the_author_signed_names_no_moderator() {
+    let mut lab = lab();
+    let seq = lab.seqs[0];
+    let own = lab.signed_by_alice(1, seq);
+    lab.a.core.ingest_removals(&GROUP, &[own]).unwrap();
+    gone(&lab, "");
+    lab.a = lab.a.reopen();
+    gone(&lab, "");
+    let moderators = lab.verified(2, seq);
+    lab.a.core.ingest_removals(&GROUP, &[moderators]).unwrap();
+    gone(&lab, MODERATOR);
+}
+
+/// A store from before a tombstone said whether its removal was checked, and who signed it: it names nobody. One that is not checked stays
+/// so, and a second look at it that finds it good names the moderator.
+#[test]
+fn an_older_stores_tombstones_name_nobody() {
+    let mut lab = lab();
+    let removed = lab.verified(1, lab.seqs[1]);
+    let unchecked = lab.entry(2, lab.seqs[0], &lab.phone, |_| ());
+    let feed = [removed, unchecked];
+    lab.a.core.ingest_removals(&GROUP, &feed).unwrap();
+    assert_eq!(lab.a.row_at(&GROUP, lab.seqs[1]).reason, MODERATOR);
+    {
+        let c = lab.a.probe.lock().unwrap();
+        let older = "ALTER TABLE app_removal_tombstones DROP COLUMN signer;
+                     ALTER TABLE app_removal_tombstones DROP COLUMN verified;";
+        c.execute_batch(older).unwrap();
+    }
+    for _ in 0..2 {
+        lab.a = lab.a.reopen();
+        let said = |seq| lab.a.row_at(&GROUP, seq).reason;
+        assert_eq!(said(lab.seqs[1]), "");
+        assert_eq!(said(lab.seqs[0]), UNVERIFIED);
+    }
+    let removed = lab.verified(3, lab.seqs[0]);
+    lab.a.core.ingest_removals(&GROUP, &[removed]).unwrap();
+    assert_eq!(lab.a.row_at(&GROUP, lab.seqs[0]).reason, MODERATOR);
+    assert_eq!(lab.a.row_at(&GROUP, lab.seqs[1]).reason, "");
+}
+
+/// Looks again at what Mod signed, and answers how many entries that settled.
+fn recheck(lab: &mut Lab) -> u64 {
+    let user = lab.m.user;
+    let (mut settled, mut after) = (0, Some(0));
+    while let Some(from) = after {
+        let page = lab.a.core.recheck_removals(&GROUP, &user, from, u64::MAX);
+        let page = page.unwrap();
+        settled += page.settled;
+        after = page.next;
+    }
+    settled
+}
+
+/// The hidden message is as if no entry had named it: shown with its edit and its file, found, and in the archive's queue
+/// as it was.
+fn back(lab: &Lab) {
+    let row = lab.a.row_at(&GROUP, lab.seqs[0]);
+    assert_eq!((row.status, row.reason.as_str()), (0, ""));
+    assert_eq!(row.body, EDITED);
+    assert_eq!(lab.finds("finch"), 1);
+    assert!(lab.a.core.attachment_get(&GROUP, lab.seqs[0], 0).is_ok());
+    assert!(lab.purged().is_empty(), "no file is deleted");
+    for table in [
+        "app_removal_held",
+        "app_removal_unverified",
+        "app_removal_tombstones",
+    ] {
+        assert_eq!(lab.count(table), 0, "{table}");
+    }
+}
+
+/// The signer's list arrives and vouches: the message is deleted as by any other removal, once.
+#[test]
+fn a_hidden_message_is_removed_once_its_entry_proves_valid() {
+    let mut lab = lab();
+    let entry = lab.entry(1, lab.seqs[0], &lab.phone, |_| ());
+    lab.owe_evidence(&entry);
+    lab.a
+        .core
+        .ingest_removals(&GROUP, std::slice::from_ref(&entry))
+        .unwrap();
+    lab.list_phone(&lab.phone, NOW, None);
+    assert_eq!(recheck(&mut lab), 1);
+    gone(&lab, MODERATOR);
+    assert!(lab.evidence_settled(&entry));
+    assert_eq!(lab.count("app_removal_unverified"), 0);
+    assert_eq!(recheck(&mut lab), 0);
+    lab.a = lab.a.reopen();
+    gone(&lab, MODERATOR);
+}
+
+/// What proves that Mod did not sign it: the list names the phone, and the signature is not by its key. The message comes
+/// back, and stays when the page is read again and the store is opened again.
+#[test]
+fn a_hidden_message_comes_back_once_its_entry_proves_invalid() {
+    let other = SigningKey::from_bytes(&[0xc8; 32]);
+    for (what, revoked) in [("a phone in use", None), ("a revoked one", Some(NOW + 1))] {
+        let mut lab = lab();
+        let before = lab.count("app_messages WHERE archived=0");
+        let entry = lab.entry(1, lab.seqs[0], &other, |_| ());
+        lab.owe_evidence(&entry);
+        lab.a
+            .core
+            .ingest_removals(&GROUP, std::slice::from_ref(&entry))
+            .unwrap();
+        lab.hidden_and_kept(lab.seqs[0]);
+        assert_eq!(recheck(&mut lab), 0, "{what}: no list names the phone yet");
+        lab.list_phone(&lab.phone, NOW, revoked);
+        assert_eq!(recheck(&mut lab), 1, "{what}");
+        back(&lab);
+        assert_eq!(lab.count("app_messages WHERE archived=0"), before, "{what}");
+        assert!(!lab.evidence_settled(&entry), "{what}");
+        assert_eq!(recheck(&mut lab), 0, "{what}: settled");
+        assert_eq!(lab.a.core.ingest_removals(&GROUP, &[entry]), Ok(1));
+        lab.a = lab.a.reopen();
+        back(&lab);
+        // The feed goes on, and a removal that can be checked still applies.
+        let next = lab.verified(2, lab.seqs[0]);
+        lab.a.core.ingest_removals(&GROUP, &[next]).unwrap();
+        gone(&lab, MODERATOR);
+    }
+}
+
+/// What a list does not settle: it says that the phone was added after the removal, or revoked before it. No one but the
+/// phone can have signed it, the instance took it, and the times in a list are written unchecked: a rightful removal is
+/// not undone, and nothing is wiped.
+#[test]
+fn an_entry_that_still_cannot_be_checked_stays_hidden() {
+    let mut lab = hidden();
+    for (added, revoked) in [
+        (NOW + 2, None),
+        (NOW, Some(NOW + 1)),
+        (NOW - 9, Some(NOW - 1)),
+    ] {
+        lab.list_phone(&lab.phone, added, revoked);
+        assert_eq!(recheck(&mut lab), 0, "{added} {revoked:?}");
+        lab.hidden_and_kept(lab.seqs[0]);
+    }
+    // Nor does somebody else's list, or one of a person whose key is no longer pinned.
+    lab.list_phone(&lab.phone, NOW, None);
+    let alice = lab.a.user;
+    let other = lab.a.core.recheck_removals(&GROUP, &alice, 0, 9).unwrap();
+    assert_eq!((other.settled, other.next), (0, None));
+    lab.sql(
+        "DELETE FROM app_trust_pins WHERE user_id=?1",
+        params![lab.m.user.as_slice()],
+    );
+    assert_eq!(recheck(&mut lab), 0);
+    lab.hidden_and_kept(lab.seqs[0]);
+}
+
+/// A proof for another place or time that the phone did sign says nothing against Mod: the message stays hidden.
+#[test]
+fn a_good_signature_for_another_place_or_time_brings_nothing_back() {
+    type Change = fn(&mut RemovalProof);
+    let cases: [(&str, Change); 3] = [
+        ("another group", |p| {
+            p.group_id = MsgId::from_bytes(OTHER_GROUP);
+        }),
+        ("another community", |p| {
+            p.community_id = CommunityId::from_bytes([0x99; 16]);
+        }),
+        ("out of time", |p| p.expires = NOW + 1),
+    ];
+    for (what, change) in cases {
+        let mut lab = lab();
+        let entry = lab.entry(1, lab.seqs[0], &lab.phone, change);
+        lab.a.core.ingest_removals(&GROUP, &[entry]).unwrap();
+        lab.list_phone(&lab.phone, NOW, None);
+        assert_eq!(recheck(&mut lab), 0, "{what}");
+        lab.hidden_and_kept(lab.seqs[0]);
+    }
+}
+
+/// A list can drop a device instead of revoking it, and only the newest one is kept. So a device it does not name may have
+/// been Mod's: nothing that a moderator removed comes back because their account went or was made anew.
+#[test]
+fn a_list_that_does_not_name_the_device_brings_nothing_back() {
+    let other = SigningKey::from_bytes(&[0xc8; 32]);
+    type Then = fn(&Lab, &SigningKey);
+    let cases: [(&str, Then); 5] = [
+        ("a device that no list ever named", |_, _| ()),
+        ("the account was deleted, and no list is left", |lab, _| {
+            lab.sql(
+                "DELETE FROM app_device_lists WHERE user_id=?1",
+                params![lab.m.user.as_slice()],
+            );
+        }),
+        ("another root waits to be verified", |lab, key| {
+            lab.list_phone(key, NOW, None);
+            lab.sql(
+                "UPDATE app_trust_pins SET changed_umk=zeroblob(32) WHERE user_id=?1",
+                params![lab.m.user.as_slice()],
+            );
+        }),
+        ("another root was verified", |lab, key| {
+            lab.list_phone(key, NOW, None);
+            lab.sql(
+                "UPDATE app_trust_pins SET umk_pub=zeroblob(32) WHERE user_id=?1",
+                params![lab.m.user.as_slice()],
+            );
+        }),
+        ("a list that does not continue the known one", |lab, _| {
+            let old: DeviceList = list_of(&lab.m.device_list_body());
+            let seed = lab.m.user[0].wrapping_add(0x40);
+            let skipped = sec_next(&old, Vec::new(), seed);
+            let next = sec_next(&skipped, old.unsigned.entries.clone(), seed);
+            lab.sql(
+                "UPDATE app_device_lists SET version=3,list=?2 WHERE user_id=?1",
+                params![lab.m.user.as_slice(), next.encode()],
+            );
+        }),
+    ];
+    for (what, then) in cases {
+        let mut lab = hidden();
+        then(&lab, &other);
+        assert_eq!(recheck(&mut lab), 0, "{what}");
+        lab.hidden_and_kept(lab.seqs[0]);
+    }
+}
+
+/// One call judges one page and says where to go on, and never an entry past the one the caller read before it asked for
+/// the list.
+#[test]
+fn a_second_look_goes_page_by_page_and_no_further_than_asked() {
+    let other = SigningKey::from_bytes(&[0xc8; 32]);
+    let mut lab = lab();
+    let page: Vec<_> = (1..=300)
+        .map(|revision| RemovalFeedEntry {
+            revision,
+            ..lab.entry(1, 10_000 + revision, &other, |_| ())
+        })
+        .collect();
+    lab.a.core.ingest_removals(&GROUP, &page).unwrap();
+    lab.list_phone(&lab.phone, NOW, None);
+    let user = lab.m.user;
+    let mut look = |after, upto| {
+        let done = lab.a.core.recheck_removals(&GROUP, &user, after, upto);
+        let done = done.unwrap();
+        (done.settled, done.next)
+    };
+    assert_eq!(look(0, 2), (2, None));
+    assert_eq!(look(2, 2), (0, None));
+    // 298 are left.
+    assert_eq!(look(0, 299), (256, Some(258)));
+    assert_eq!(look(258, 299), (41, None));
+    assert_eq!(look(0, u64::MAX), (1, None));
+}
+
+/// A newer list of Mod's is here that this device cannot anchor. The older one, which would vouch, settles nothing.
+#[test]
+fn a_list_older_than_the_newest_one_held_settles_nothing() {
+    for revoked in [None, Some(NOW + 1)] {
+        let mut lab = hidden();
+        lab.list_phone(&lab.phone, NOW, revoked);
+        lab.sql(
+            "INSERT INTO app_removal_actor_lists(user_id,version,list,credential) \
+             SELECT user_id,version,list,credential FROM app_device_lists WHERE user_id=?1",
+            params![lab.m.user.as_slice()],
+        );
+        lab.sql(
+            "UPDATE app_device_lists SET version=3,credential=NULL WHERE user_id=?1",
+            params![lab.m.user.as_slice()],
+        );
+        assert_eq!(recheck(&mut lab), 0);
+        lab.hidden_and_kept(lab.seqs[0]);
+    }
+}
+
+/// Two entries hide one message. It comes back only when both prove invalid, and one that proves valid removes it,
+/// whatever the other is.
+#[test]
+fn a_message_that_two_entries_hide_waits_for_both() {
+    let other = SigningKey::from_bytes(&[0xc8; 32]);
+    for good_first in [false, true] {
+        let mut lab = lab();
+        let seq = lab.seqs[0];
+        let keys = if good_first {
+            [&lab.phone, &other]
+        } else {
+            [&other, &lab.phone]
+        };
+        let page = [
+            lab.entry(1, seq, keys[0], |_| ()),
+            lab.entry(2, seq, keys[1], |_| ()),
+        ];
+        lab.a.core.ingest_removals(&GROUP, &page).unwrap();
+        lab.list_phone(&lab.phone, NOW, None);
+        assert_eq!(recheck(&mut lab), 2);
+        gone(&lab, MODERATOR);
+    }
+    // The second entry is by a person whose list never comes.
+    for unknown_first in [false, true] {
+        let mut lab = lab();
+        let (seq, stranger) = (lab.seqs[0], UserId::from_bytes([0x77; 16]));
+        let mut entries = Vec::new();
+        for revision in 1..=2 {
+            let unknown = (revision == 1) == unknown_first;
+            entries.push(lab.entry(revision, seq, &other, |p| {
+                if unknown {
+                    p.actor_user = stranger;
+                }
+            }));
+        }
+        lab.a.core.ingest_removals(&GROUP, &entries).unwrap();
+        lab.list_phone(&lab.phone, NOW, None);
+        assert_eq!(recheck(&mut lab), 1);
+        lab.hidden_and_kept(seq);
+        assert_eq!(
+            recheck(&mut lab),
+            0,
+            "the settled entry is not judged again"
+        );
+        let owed = lab.a.core.unverified_removals(&GROUP, 0, 9).unwrap();
+        assert_eq!(owed, [entries[usize::from(!unknown_first)].clone()]);
+    }
+}
+
+/// What came while the message was hidden is there when it comes back: a later edit, and the message itself.
+#[test]
+fn what_came_while_a_message_was_hidden_comes_back_with_it() {
+    let other = SigningKey::from_bytes(&[0xc8; 32]);
+    let mut lab = lab();
+    let seq = lab.m.send(&mut lab.relay, "peer zebra");
+    let entry = lab.entry(1, seq, &other, |_| ());
+    lab.a.core.ingest_removals(&GROUP, &[entry]).unwrap();
+    lab.a.sync(&lab.relay);
+    let edit = fold_envelope([0x5d; 16], EnvelopeType::Edit, Some([0x5a; 16]), PEER_EDIT);
+    lab.m.send_envelope(&mut lab.relay, &edit);
+    lab.a.sync(&lab.relay);
+    assert_eq!(lab.a.row_at(&GROUP, seq).reason, UNVERIFIED);
+    lab.list_phone(&lab.phone, NOW, None);
+    assert_eq!(recheck(&mut lab), 1);
+    let row = lab.a.row_at(&GROUP, seq);
+    assert_eq!((row.status, row.body.as_str()), (0, PEER_EDIT));
+    assert_eq!(holds(&lab, "peer zebra"), 1);
+}
+
+/// A message that was deleted for good while it was hidden does not come back with an entry that proves invalid.
+#[test]
+fn a_message_deleted_meanwhile_does_not_come_back() {
+    let other = SigningKey::from_bytes(&[0xc8; 32]);
+    let mut lab = lab();
+    let seq = lab.seqs[0];
+    let entry = lab.entry(1, seq, &other, |_| ());
+    lab.a.core.ingest_removals(&GROUP, &[entry]).unwrap();
+    lab.a.core.message_deleted(&GROUP, seq).unwrap();
+    lab.list_phone(&lab.phone, NOW, None);
+    assert_eq!(recheck(&mut lab), 1);
+    gone(&lab, "");
+}
+
+/// A message hidden while it waited for its sender's list waits on when its entry proves invalid.
+#[test]
+fn a_waiting_message_waits_on() {
+    let (mut lab, peer, seq) = hidden_while_waiting();
+    let forged = SigningKey::from_bytes(&[0xc8; 32]);
+    lab.list_phone(&forged, NOW, None);
+    assert_eq!(recheck(&mut lab), 1);
+    assert_eq!(lab.a.row_at(&GROUP, seq).reason, "E_DEVICE_LIST_STALE");
+    list_arrives(&mut lab, &peer);
+    let row = lab.a.row_at(&GROUP, seq);
+    assert_eq!((row.status, row.body.as_str()), (0, "waiting zebra"));
+}
+
+/// More entries than one page holds.
+#[test]
+fn every_entry_of_the_person_is_looked_at() {
+    let mut lab = lab();
+    let page: Vec<_> = (1..=600)
+        .map(|revision| RemovalFeedEntry {
+            revision,
+            ..lab.entry(1, 1000 + revision, &lab.phone, |_| ())
+        })
+        .collect();
+    lab.a.core.ingest_removals(&GROUP, &page).unwrap();
+    lab.list_phone(&lab.phone, NOW, None);
+    assert_eq!(recheck(&mut lab), 600);
+    assert_eq!(lab.count("app_removal_unverified"), 0);
+    assert_eq!(lab.count("app_removal_tombstones"), 600);
+}
+
+/// Whether the message `msg`, which somebody says is at `seq`, was removed.
+fn was_removed(lab: &Lab, seq: u64, msg: [u8; 16]) -> bool {
+    lab.a.core.was_removed(&GROUP, seq, &msg).unwrap()
+}
+
+/// A message that was removed before this device stored it has no row that names it: the feed's entry tells. A row that
+/// comes later and names its message speaks of that one alone.
+#[test]
+fn a_message_removed_before_it_was_stored_was_removed() {
+    let named = [0x77; 16];
+    for checked in [true, false] {
+        let mut lab = lab();
+        let seq = lab.m.send(&mut lab.relay, "late zebra");
+        assert!(!was_removed(&lab, seq, named), "nothing is known of it yet");
+        let entry = match checked {
+            true => lab.verified(1, seq),
+            false => lab.entry(1, seq, &lab.phone, |_| ()),
+        };
+        lab.a.core.ingest_removals(&GROUP, &[entry]).unwrap();
+        assert!(was_removed(&lab, seq, named), "by the feed, {checked}");
+        lab.a.sync(&lab.relay);
+        let row = lab.a.row_at(&GROUP, seq);
+        assert_eq!(row.status, 2);
+        let id = row.msg_id.expect("its id");
+        assert!(was_removed(&lab, seq, id), "by the row, {checked}");
+        assert!(!was_removed(&lab, seq, named), "of another, {checked}");
+    }
+}
+
+/// The instance serves a deleted message as deleted, whoever deleted it: nothing of it came here.
+#[test]
+fn a_message_served_as_deleted_was_removed() {
+    let mut lab = lab();
+    let seq = lab.m.send(&mut lab.relay, "late zebra");
+    lab.relay.delete_message(seq);
+    lab.a.sync(&lab.relay);
+    assert_eq!(lab.count("app_removal_tombstones"), 0);
+    assert!(was_removed(&lab, seq, [0x77; 16]));
+}
+
+/// The seq is the instance's word: a row that names another message says nothing of the one that was asked for.
+#[test]
+fn another_message_at_the_place_says_nothing() {
+    let mut lab = lab();
+    let [one, two] = lab.seqs;
+    let id = lab.a.row_at(&GROUP, one).msg_id.expect("its id");
+    assert!(!was_removed(&lab, one, id), "it is there");
+    let entry = lab.verified(1, one);
+    lab.a.core.ingest_removals(&GROUP, &[entry]).unwrap();
+    assert!(was_removed(&lab, one, id));
+    assert!(!was_removed(&lab, one, [0x77; 16]), "another was removed");
+    assert!(!was_removed(&lab, two, [0x77; 16]));
+    assert!(!was_removed(&lab, 9_999, id), "nothing is there");
+    assert!(lab.a.core.was_removed(&[9; 16], one, &id).is_ok_and(|r| !r));
 }

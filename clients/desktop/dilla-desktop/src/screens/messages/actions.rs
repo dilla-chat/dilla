@@ -12,9 +12,9 @@ use dilla_client::features::moderation::may_remove_for_everyone;
 use dilla_client::features::sending::Held;
 use dilla_client::state::{TimelineItem, TimelineItemState, UserId};
 use gpui::SharedString;
-use zeroize::Zeroizing;
 
 use dilla_desktop_ui::IconName;
+use dilla_desktop_ui::components::action_menu::MenuItem;
 use dilla_desktop_ui::components::toast::{self, ToastAction, ToastKind};
 
 use super::ui;
@@ -22,7 +22,7 @@ use crate::slots::MessageAction;
 use crate::strings::{t, tf};
 
 /// The code of a failed client command, `None` for success: the client's own refusal code (`Sync`), and per variant
-/// `E_NETWORK` (`Network`), `E_STOPPED` (`Stopped`, or the client went away before it answered), `E_REVOKED`,
+/// `E_NETWORK` (`Network`), `E_STOPPED` (`Stopped`, or the client went away before it answered), `E_REVOKED`, `E_ACCOUNT_DELETED`,
 /// `E_FACTOR_REQUIRED`, `E_NO_IDENTITY`, `E_UNKNOWN_CHANNEL`, `E_STORE` and `E_RUNTIME`, so a local failure never reads as
 /// an unreachable server (the one mapping of Shell.tsx's `report`, shared by the load-earlier read and every command that
 /// tells its person it failed).
@@ -33,6 +33,9 @@ pub fn failure_code<T, E>(r: &Result<Result<T, dilla_client::ClientError>, E>) -
         Ok(Err(dilla_client::ClientError::Network(_))) => Some("E_NETWORK".to_owned()),
         Ok(Err(dilla_client::ClientError::Stopped)) => Some("E_STOPPED".to_owned()),
         Ok(Err(dilla_client::ClientError::Revoked)) => Some("E_REVOKED".to_owned()),
+        Ok(Err(dilla_client::ClientError::AccountDeleted { .. })) => {
+            Some("E_ACCOUNT_DELETED".to_owned())
+        }
         Ok(Err(dilla_client::ClientError::ServerRestored)) => Some("E_SERVER_RESTORED".to_owned()),
         Ok(Err(dilla_client::ClientError::FactorRequired)) => Some("E_FACTOR_REQUIRED".to_owned()),
         Ok(Err(dilla_client::ClientError::NoIdentity)) => Some("E_NO_IDENTITY".to_owned()),
@@ -295,7 +298,10 @@ pub fn message_actions(
             label: "shell.message.moderateRemove",
             icon: IconName::Trash2,
             area: Area::Messages,
-            run: Rc::new(move |ctx, window, cx| ask_moderate_remove(ctx, &item, window, cx)),
+            run: Rc::new(move |ctx, window, cx| {
+                let row = row_of(&item, window, cx);
+                ask_moderate_remove(ctx, &item, row, window, cx);
+            }),
         });
     }
     // Mark unread, last in the menu: the channel's read marker goes to just before this message (own messages included), and the channel is
@@ -317,28 +323,60 @@ pub fn message_actions(
 }
 
 /// Remove for everyone on `item` of `ctx`'s channel (the channel's log, or the thread pane's): the messages area's
-/// dialog opens with the message's plain text (its mentions as the log's labels) for the excerpt.
+/// dialog opens. `back` is the message's row, which gets the focus when it closes.
 pub fn ask_moderate_remove(
     ctx: &crate::slots::SlotCx,
     item: &TimelineItem,
+    back: Option<gpui::FocusHandle>,
     window: &mut gpui::Window,
     cx: &mut gpui::App,
 ) {
     let Some(h) = ui::handle(window, cx) else {
         return;
     };
-    // The shared preview text: names, "@unknown user", no bidi or control characters.
-    let plain = Zeroizing::new(super::mentions::preview_text(
-        &ctx.state,
-        ctx.channel,
-        None,
-        &item.body,
-    ));
-    h.update(cx, |ui, cx| ui.ask_moderate(ctx, item, &plain, window, cx));
+    h.update(cx, |ui, cx| ui.ask_moderate(ctx, item, back, window, cx));
 }
 
 /// The moderated removal's action id (a danger entry of the menu, as delete is).
 pub const MODERATE_REMOVE: &str = "moderateRemove";
+/// The id of "report", which is under a rule and not red: it does nothing to the message.
+pub const REPORT: &str = "report";
+
+/// The menu's entry for the action `id`, in the row's menu and in the toolbar's.
+pub fn menu_item(id: &str, label: &str) -> MenuItem {
+    let item = MenuItem::new(id.to_owned(), t(label));
+    match id {
+        "delete" | MODERATE_REMOVE => item.danger(),
+        REPORT => item.sep(),
+        _ => item,
+    }
+}
+
+/// The row of `item` in the log. The toolbar's button goes when its menu closes, so a dialog gives the focus to this.
+fn row_of(item: &TimelineItem, window: &gpui::Window, cx: &gpui::App) -> Option<gpui::FocusHandle> {
+    ui::handle(window, cx)?
+        .read(cx)
+        .row_focus
+        .get(&item.key)
+        .cloned()
+}
+
+/// Report, the last entry of all ([`crate::slots::message_actions`]), where the message can be reported.
+pub fn report_action(item: &TimelineItem, ctx: &crate::slots::SlotCx) -> Option<MessageAction> {
+    super::report::may_report(item, ctx).then(|| {
+        let item = item.clone();
+        MessageAction {
+            id: SharedString::from(REPORT),
+            label: "report.menu",
+            icon: IconName::Flag,
+            area: Area::Messages,
+            run: Rc::new(move |ctx, window, cx| {
+                let row = row_of(&item, window, cx);
+                super::report::ask_report(ctx, &item, row, window, cx);
+            }),
+        }
+    })
+}
 
 #[cfg(test)]
 mod tests {
@@ -590,7 +628,7 @@ mod tests {
                 .collect();
             let pane: Vec<String> = crate::screens::threads::pane_entries(item, &ctx, None)
                 .iter()
-                .map(|e| e.id.to_string())
+                .map(|e| e.item.id.to_string())
                 .collect();
             [log, pane]
                 .map(|ids| ["edit", "delete", MODERATE_REMOVE].map(|a| ids.iter().any(|i| i == a)))
@@ -750,7 +788,7 @@ mod tests {
                 .any(|a| a.id == MODERATE_REMOVE);
             let pane = crate::screens::threads::pane_entries(&item, &ctx, None)
                 .iter()
-                .any(|e| e.id == MODERATE_REMOVE);
+                .any(|e| e.item.id == MODERATE_REMOVE);
             [log, pane]
         };
         assert_eq!(offered(Vec::new()), [true, true], "above the author");

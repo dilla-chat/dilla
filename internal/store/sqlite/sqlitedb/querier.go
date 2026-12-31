@@ -14,6 +14,7 @@ import (
 type Querier interface {
 	AFKAwayExists(ctx context.Context, arg AFKAwayExistsParams) (int64, error)
 	AFKAwayExistsUser(ctx context.Context, arg AFKAwayExistsUserParams) (int64, error)
+	AddSignInChange(ctx context.Context, arg AddSignInChangeParams) (int64, error)
 	AppendHandshake(ctx context.Context, arg AppendHandshakeParams) error
 	// COUNT, not EXISTS, for the reason GetBlobTombstone gives.
 	BackupRefersToBlob(ctx context.Context, arg BackupRefersToBlobParams) (int64, error)
@@ -27,7 +28,10 @@ type Querier interface {
 	ClaimHistoryRequest(ctx context.Context, arg ClaimHistoryRequestParams) (int64, error)
 	ClearAFKAway(ctx context.Context, arg ClearAFKAwayParams) (int64, error)
 	ClearAFKAwayUser(ctx context.Context, arg ClearAFKAwayUserParams) ([]id.ID, error)
+	// A deleted account has nobody left to withhold a row from.
+	ClearAuditAbout(ctx context.Context, arg ClearAuditAboutParams) error
 	ClearBlobUnreferenced(ctx context.Context, arg ClearBlobUnreferencedParams) error
+	ClearDeviceLabelsByUser(ctx context.Context, arg ClearDeviceLabelsByUserParams) (int64, error)
 	// An adopted heal. The deadline goes with the flag: closeUnhealedGroups reads the pair, and a
 	// healed group that kept its deadline would be one restart away from looking overdue again.
 	ClearEpochUnknown(ctx context.Context, arg ClearEpochUnknownParams) error
@@ -39,6 +43,9 @@ type Querier interface {
 	// leaves a row this clears.
 	ClearFactorOwedWithFactor(ctx context.Context, arg ClearFactorOwedWithFactorParams) (int64, error)
 	ClearLoginFailures(ctx context.Context, arg ClearLoginFailuresParams) error
+	// EndUserAllows: a kick, a ban or a leave takes away what the person was allowed in the channels of the community,
+	// in the transaction that removes the membership. What they were denied stays for when they come back.
+	ClearUserAllows(ctx context.Context, arg ClearUserAllowsParams) error
 	CloseGroup(ctx context.Context, arg CloseGroupParams) error
 	ConfirmBlobRef(ctx context.Context, arg ConfirmBlobRefParams) (int64, error)
 	// Idempotent: a confirmed reference keeps its first confirmation time.
@@ -115,12 +122,14 @@ type Querier interface {
 	DeleteBotWebhook(ctx context.Context, arg DeleteBotWebhookParams) (int64, error)
 	DeleteBotWebhooksOfChannel(ctx context.Context, arg DeleteBotWebhooksOfChannelParams) error
 	DeleteBotWebhooksOfCommunity(ctx context.Context, arg DeleteBotWebhooksOfCommunityParams) error
+	DeleteCeremoniesByUser(ctx context.Context, arg DeleteCeremoniesByUserParams) (int64, error)
 	DeleteCeremony(ctx context.Context, arg DeleteCeremonyParams) (int64, error)
 	DeleteChannel(ctx context.Context, arg DeleteChannelParams) (int64, error)
 	// The explicit delete in the transaction that soft-deletes a channel: the tombstone keeps the
 	// channels row, so the ON DELETE CASCADE never fires.
 	DeleteChannelFingerprints(ctx context.Context, arg DeleteChannelFingerprintsParams) error
 	DeleteChannelMember(ctx context.Context, arg DeleteChannelMemberParams) (int64, error)
+	DeleteChannelRowsInDeletedCommunities(ctx context.Context, arg DeleteChannelRowsInDeletedCommunitiesParams) (int64, error)
 	DeleteChannelsOfCommunity(ctx context.Context, arg DeleteChannelsOfCommunityParams) (int64, error)
 	DeleteCommunityBlobRef(ctx context.Context, arg DeleteCommunityBlobRefParams) error
 	// Fix wave C3: a kick, ban or leave drops the user from every channel of the community, in the
@@ -128,32 +137,59 @@ type Querier interface {
 	DeleteCommunityChannelMembers(ctx context.Context, arg DeleteCommunityChannelMembersParams) (int64, error)
 	// The same for every channel of a community being deleted.
 	DeleteCommunityFingerprints(ctx context.Context, arg DeleteCommunityFingerprintsParams) error
+	DeleteCursorsByUser(ctx context.Context, arg DeleteCursorsByUserParams) (int64, error)
+	// A deleted account does not come back, so nothing is kept for it.
+	DeleteEmptyUserOverwrites(ctx context.Context, arg DeleteEmptyUserOverwritesParams) error
+	// Invariant 10: the messages of a call are not kept once its group (kind 1) is closed. At most max_rows of them,
+	// oldest first.
+	DeleteEndedCallMessages(ctx context.Context, arg DeleteEndedCallMessagesParams) (int64, error)
+	// Member timeouts (00031, 00073): one outlasts the membership, so its ends are written out.
+	DeleteEndedMemberTimeouts(ctx context.Context, arg DeleteEndedMemberTimeoutsParams) error
+	DeleteInviteSignupsByUser(ctx context.Context, arg DeleteInviteSignupsByUserParams) (int64, error)
 	DeleteKeyPackage(ctx context.Context, arg DeleteKeyPackageParams) error
+	DeleteKeyPackagesByUser(ctx context.Context, arg DeleteKeyPackagesByUserParams) (int64, error)
+	DeleteLoginAttemptsByUser(ctx context.Context, arg DeleteLoginAttemptsByUserParams) (int64, error)
 	DeleteMember(ctx context.Context, arg DeleteMemberParams) (int64, error)
 	DeleteMemberRole(ctx context.Context, arg DeleteMemberRoleParams) (int64, error)
 	DeleteMembers(ctx context.Context, arg DeleteMembersParams) error
+	DeleteMembershipsInDeletedCommunities(ctx context.Context, arg DeleteMembershipsInDeletedCommunitiesParams) (int64, error)
+	DeleteOIDCIdentitiesByUser(ctx context.Context, arg DeleteOIDCIdentitiesByUserParams) (int64, error)
 	DeleteOldestSessionForDevice(ctx context.Context, arg DeleteOldestSessionForDeviceParams) error
 	DeleteOtherLastResortKeyPackages(ctx context.Context, arg DeleteOtherLastResortKeyPackagesParams) error
 	DeleteOverwrite(ctx context.Context, arg DeleteOverwriteParams) (int64, error)
+	DeleteOverwritesInDeletedCommunities(ctx context.Context, arg DeleteOverwritesInDeletedCommunitiesParams) (int64, error)
+	DeleteOverwritesOfUser(ctx context.Context, arg DeleteOverwritesOfUserParams) (int64, error)
+	DeletePasswordCredential(ctx context.Context, arg DeletePasswordCredentialParams) (int64, error)
 	DeletePendingJoin(ctx context.Context, arg DeletePendingJoinParams) error
 	DeleteProposal(ctx context.Context, arg DeleteProposalParams) error
+	DeleteReadStateByUser(ctx context.Context, arg DeleteReadStateByUserParams) (int64, error)
 	// A zero-length envelope, not an empty CBOR array: the column holds CBOR and a delete leaves none.
 	// The body is emptied so the row leaves the FTS index through the _au trigger, while the franking
 	// tuple (franking_tag, franking_key_id, sender, created) survives for the report path.
 	DeleteReadableMessage(ctx context.Context, arg DeleteReadableMessageParams) (int64, error)
-	DeleteRecoveryCodes(ctx context.Context, arg DeleteRecoveryCodesParams) error
+	DeleteRecoveryCodes(ctx context.Context, arg DeleteRecoveryCodesParams) (int64, error)
+	// One report of the sweep, envelope and key included, if it is still closed at or before the given time: one that was
+	// opened again meanwhile stays.
+	DeleteReportClosedBefore(ctx context.Context, arg DeleteReportClosedBeforeParams) (int64, error)
 	DeleteRole(ctx context.Context, arg DeleteRoleParams) (int64, error)
 	DeleteSession(ctx context.Context, arg DeleteSessionParams) error
 	DeleteSessionsByDevice(ctx context.Context, arg DeleteSessionsByDeviceParams) (int64, error)
 	DeleteSessionsByUser(ctx context.Context, arg DeleteSessionsByUserParams) (int64, error)
-	DeleteTOTP(ctx context.Context, arg DeleteTOTPParams) error
+	// The rows ListUnwelcomedMembers reads (an instance Add of TTL 0) that owe nothing any more: the device holds no
+	// leaf of that membership, or the group is closed. At most max_rows of them.
+	DeleteSettledOwedAdds(ctx context.Context, arg DeleteSettledOwedAddsParams) (int64, error)
+	DeleteSignInChangesByUser(ctx context.Context, arg DeleteSignInChangesByUserParams) (int64, error)
+	DeleteSlowmodeMarksByUser(ctx context.Context, arg DeleteSlowmodeMarksByUserParams) (int64, error)
+	DeleteTOTP(ctx context.Context, arg DeleteTOTPParams) (int64, error)
+	DeleteTimeoutsOfCommunity(ctx context.Context, arg DeleteTimeoutsOfCommunityParams) error
+	DeleteTimeoutsOfUser(ctx context.Context, arg DeleteTimeoutsOfUserParams) (int64, error)
 	DeleteUserAvatarRef(ctx context.Context, arg DeleteUserAvatarRefParams) error
-	// Fix wave I2: a kick, ban or leave drops the user's own (kind 1) overwrites in every channel of
-	// the community, in the transaction that removes the membership.
-	DeleteUserOverwrites(ctx context.Context, arg DeleteUserOverwritesParams) (int64, error)
+	DeleteUserOverwritesOfCommunity(ctx context.Context, arg DeleteUserOverwritesOfCommunityParams) error
+	DeleteUserPresence(ctx context.Context, arg DeleteUserPresenceParams) (int64, error)
 	// Only the caller's own row: a credential id another account holds deletes nothing.
 	DeleteWebauthnCredential(ctx context.Context, arg DeleteWebauthnCredentialParams) (int64, error)
-	DeleteWebauthnCredentialsByUser(ctx context.Context, arg DeleteWebauthnCredentialsByUserParams) error
+	DeleteWebauthnCredentialsByUser(ctx context.Context, arg DeleteWebauthnCredentialsByUserParams) (int64, error)
+	DeleteWebauthnUsersByUser(ctx context.Context, arg DeleteWebauthnUsersByUserParams) (int64, error)
 	DeleteWelcome(ctx context.Context, arg DeleteWelcomeParams) error
 	DeviceDSKConflictCount(ctx context.Context, arg DeviceDSKConflictCountParams) (int64, error)
 	// Whether the device holds a session of the scope that is still good.
@@ -165,6 +201,8 @@ type Querier interface {
 	// instance no longer stores could never verify. Plan 2 task 17 moves the rest of the tuple too: the
 	// editing device and the new C, which a report against the edited message is checked against.
 	EditReadableMessage(ctx context.Context, arg EditReadableMessageParams) (int64, error)
+	// The notes about a deleted report go with it: free text about a private message. Who, when and what stay.
+	EmptyReportNotes(ctx context.Context, arg EmptyReportNotesParams) error
 	// Invariant 11's "Live calls end", the voice_sessions half of store.MLS.EndAllVoiceSessions
 	// (P2-D19): the call-group half is mls.sql's EndAllVoiceSessions.
 	EndAllVoiceSessionRows(ctx context.Context, arg EndAllVoiceSessionRowsParams) error
@@ -214,22 +252,30 @@ type Querier interface {
 	GetDevice(ctx context.Context, arg GetDeviceParams) (Devices, error)
 	GetDeviceList(ctx context.Context, arg GetDeviceListParams) (DeviceLists, error)
 	GetGroup(ctx context.Context, arg GetGroupParams) (MlsGroups, error)
+	// GetGroup without its two large columns, the group's state and its GroupInfo.
+	GetGroupHead(ctx context.Context, arg GetGroupHeadParams) (GetGroupHeadRow, error)
 	GetHistoryRequest(ctx context.Context, arg GetHistoryRequestParams) (HistoryRequests, error)
 	GetInstance(ctx context.Context) (Instances, error)
 	GetInviteByHash(ctx context.Context, arg GetInviteByHashParams) (Invites, error)
 	GetLastResortKeyPackage(ctx context.Context, arg GetLastResortKeyPackageParams) (KeyPackages, error)
 	// Task 21: the device's oldest claim in the channel that has not lapsed at now.
 	GetLiveHistoryClaim(ctx context.Context, arg GetLiveHistoryClaimParams) (HistoryRequests, error)
+	GetLiveLeaf(ctx context.Context, arg GetLiveLeafParams) (MlsMembers, error)
 	GetMember(ctx context.Context, arg GetMemberParams) (Members, error)
 	GetOIDCIdentity(ctx context.Context, arg GetOIDCIdentityParams) (id.ID, error)
+	// The open report a new one with the same reporter, message and result is folded into.
+	GetOpenReport(ctx context.Context, arg GetOpenReportParams) (id.ID, error)
+	GetPassword(ctx context.Context, arg GetPasswordParams) (GetPasswordRow, error)
 	GetPasswordChangedAt(ctx context.Context, arg GetPasswordChangedAtParams) (sql.NullInt64, error)
 	GetPasswordCredential(ctx context.Context, arg GetPasswordCredentialParams) (string, error)
 	GetProposal(ctx context.Context, arg GetProposalParams) (MlsPendingProposals, error)
 	GetReadState(ctx context.Context, arg GetReadStateParams) (int64, error)
+	// One report, unless the reader wrote the reported message: then there is none, as for an unknown id.
 	GetReport(ctx context.Context, arg GetReportParams) (Reports, error)
 	GetRole(ctx context.Context, arg GetRoleParams) (Roles, error)
 	// The account's factor_owed rides along on the one primary-key join, so Sessions.Resolve learns
-	// whether the account owes a second factor without a second query (web3.6 S1).
+	// whether the account owes a second factor without a second query (web3.6 S1). So does the end of a password that the
+	// host reset, which the gateway watches.
 	GetSessionByHash(ctx context.Context, arg GetSessionByHashParams) (GetSessionByHashRow, error)
 	GetSetting(ctx context.Context, arg GetSettingParams) ([]byte, error)
 	GetTOTP(ctx context.Context, arg GetTOTPParams) (TotpSecrets, error)
@@ -249,6 +295,9 @@ type Querier interface {
 	// Task 21: the bytes are what the instance measured and charged to the claims (history_claims.bytes),
 	// never the parts_bytes a claimant reported done.
 	HistoryShareUsage(ctx context.Context, arg HistoryShareUsageParams) (HistoryShareUsageRow, error)
+	// Asset edits (00072_asset_edits.sql): the sealed name and icon a sound is shown with.
+	// A reference's first edit; zero rows when it already has one.
+	InsertAssetEdit(ctx context.Context, arg InsertAssetEditParams) (int64, error)
 	InsertAudit(ctx context.Context, arg InsertAuditParams) error
 	// dilla-web-2a (L-SQL-21, F3, Q27): the root object is written once. No ON CONFLICT: a taken
 	// (user_id, kind, device_id, chunk_seq) is a unique violation, which the adapters map to ErrConflict.
@@ -260,6 +309,8 @@ type Querier interface {
 	// channel, the time of their last accepted class-0 upload into any of its text groups from any
 	// device. Neither a tombstone nor a retention prune moves it.
 	LastClassZeroUploadAt(ctx context.Context, arg LastClassZeroUploadAtParams) (int64, error)
+	// The highest seq of the group's stored handshakes, or 0.
+	LastHandshakeSeq(ctx context.Context, arg LastHandshakeSeqParams) (int64, error)
 	// The slowmode gate's read. A deleted message still counts: deleting the last message must not
 	// reset the gate, or delete-and-repost would bypass slowmode.
 	LastReadableMessageAt(ctx context.Context, arg LastReadableMessageAtParams) (int64, error)
@@ -267,7 +318,10 @@ type Querier interface {
 	ListAFKAwayFirst(ctx context.Context, arg ListAFKAwayFirstParams) ([]ListAFKAwayFirstRow, error)
 	ListAllProposals(ctx context.Context, arg ListAllProposalsParams) ([]MlsPendingProposals, error)
 	ListAppMessages(ctx context.Context, arg ListAppMessagesParams) ([]MlsAppMessages, error)
-	ListAudit(ctx context.Context, arg ListAuditParams) ([]AuditLog, error)
+	// GET /v1/communities/{id}/asset-edits?kind=: the edits of the community's references of one kind, by blob_id.
+	ListAssetEdits(ctx context.Context, arg ListAssetEditsParams) ([]CommunityAssetEdits, error)
+	// The audit log without the rows about the reader's own messages; the zero id reads all of it.
+	ListAudit(ctx context.Context, arg ListAuditParams) ([]ListAuditRow, error)
 	// Part C: GET /v1/backups/index, one page of the user's kinds 2 to 7 by kind, device and chunk,
 	// strictly after the cursor (after_kind, after_device, after_seq), each with its blob's size. A
 	// first page passes kind 1, which every row of kinds 2 to 7 is after. LEFT JOIN: a row whose blob
@@ -314,13 +368,18 @@ type Querier interface {
 	// deleted community's references itself.
 	ListCommunityBlobRefsOfDeletedCommunities(ctx context.Context, arg ListCommunityBlobRefsOfDeletedCommunitiesParams) ([]CommunityBlobRefs, error)
 	ListCommunityMemberRoles(ctx context.Context, arg ListCommunityMemberRolesParams) ([]ListCommunityMemberRolesRow, error)
+	// The deleted accounts among the participants of the user's live DMs and group DMs, each once.
+	ListDeletedDMParticipants(ctx context.Context, arg ListDeletedDMParticipantsParams) ([]id.ID, error)
 	// dilla-web-2a (L-SQL-21, Q04): the enrolment rate counts every enrolment, revoked devices
 	// included, so enrol-revoke-enrol inside the hour still counts twice.
 	ListDeviceCreationsSince(ctx context.Context, arg ListDeviceCreationsSinceParams) ([]int64, error)
 	// dilla-web-2a (L-SQL-21, L-HTTP-56): the history a client walks from the version it holds.
 	ListDeviceListsAfter(ctx context.Context, arg ListDeviceListsAfterParams) ([]DeviceLists, error)
+	ListDeviceProposals(ctx context.Context, arg ListDeviceProposalsParams) ([]MlsPendingProposals, error)
 	ListDevicesByUser(ctx context.Context, arg ListDevicesByUserParams) ([]Devices, error)
 	ListEnabledReleaseCommunities(ctx context.Context) ([]CommunityReleases, error)
+	// The closed call groups (kind 1) after `after` that still hold a message, in group order.
+	ListEndedCallsWithMessages(ctx context.Context, arg ListEndedCallsWithMessagesParams) ([]id.ID, error)
 	// A community's references created strictly before the retention cutoff, oldest first.
 	ListExpiredBlobRefs(ctx context.Context, arg ListExpiredBlobRefsParams) ([]ListExpiredBlobRefsRow, error)
 	// Task 21: the history blob references that expired at or before now, the oldest expiry first.
@@ -334,6 +393,13 @@ type Querier interface {
 	// and no other path reclaims them, so the promise inverts into "kept forever" at exactly the
 	// moment the group stops being useful.
 	ListGroupsForRetention(ctx context.Context, arg ListGroupsForRetentionParams) ([]MlsGroups, error)
+	// Where the reconcile sweep starts: the open groups in which a revoked device holds a live leaf and no instance Remove of
+	// that leaf (origin 0, kind 3: a Remove) stands at the current epoch. The groups of deleted accounts come first, so that
+	// nobody pushes them back by revoking devices of their own; then those of the device revoked last. A group in
+	// which the Remove stands is not in it, so the list empties as the sweep works. Kinds 0, 1 and 4 are the ones the instance
+	// governs (isGovernedGroupKind in internal/ds), and a group of an unknown epoch heals first.
+	// CROSS JOIN keeps SQLite to this order, from the few revoked devices to their groups; by itself it reads every group.
+	ListGroupsOwedARemove(ctx context.Context, arg ListGroupsOwedARemoveParams) ([]id.ID, error)
 	ListHandshakes(ctx context.Context, arg ListHandshakesParams) ([]MlsHandshakes, error)
 	// Part C wave 4 (Task 21): what the history fingerprint route serves of a group, its rows from
 	// from_seq on, received at or after since, in an epoch below below_epoch, oldest first, and never a
@@ -378,9 +444,28 @@ type Querier interface {
 	// community, so a kicked, banned or departed user drops out before any re-materialisation.
 	ListReadableAudience(ctx context.Context, arg ListReadableAudienceParams) ([]id.ID, error)
 	ListReadableMessages(ctx context.Context, arg ListReadableMessagesParams) ([]ReadableMessages, error)
-	// GET /v1/reports (Plan 2 task 17): the queue, newest first, ties broken by id.
-	ListReports(ctx context.Context, arg ListReportsParams) ([]Reports, error)
+	ListRecoveryCodes(ctx context.Context, arg ListRecoveryCodesParams) ([]ListRecoveryCodesRow, error)
+	// The installations of this runtime that cannot come back: removed, or of a deleted community, whose installation row
+	// the soft delete leaves as it was. The rows stay for good.
+	ListRemovedBotInstallationsForRuntime(ctx context.Context, arg ListRemovedBotInstallationsForRuntimeParams) ([]ListRemovedBotInstallationsForRuntimeRow, error)
+	// The size of each envelope on the page ListReports would answer, in its order: the page is cut at its byte
+	// budget before an envelope is read.
+	ListReportSizes(ctx context.Context, arg ListReportSizesParams) ([]int64, error)
+	// GET /v1/reports: the queue without the reports about the reader's own messages, newest first, ties broken by
+	// id. A name is '' when there is none: a deleted account, an unknown author, a DM, a deleted channel or
+	// community. group_id is an MLS group's, whose target is the channel, or a readable channel's own.
+	ListReports(ctx context.Context, arg ListReportsParams) ([]ListReportsRow, error)
+	// The sweep's next reports: at most max_rows of those closed at or before the given time, the oldest closing first,
+	// with whom each is about. It reads outside a transaction; DeleteReportClosedBefore asks the time again.
+	ListReportsClosedBefore(ctx context.Context, arg ListReportsClosedBeforeParams) ([]ListReportsClosedBeforeRow, error)
 	ListRoles(ctx context.Context, arg ListRolesParams) ([]Roles, error)
+	// New backup codes (kind 4) take the places that the other kinds leave: one old code buys a whole set of new ones, so a
+	// hundred such rows are cheap and would push the passkey that somebody added out of the list.
+	ListSignInChanges(ctx context.Context, arg ListSignInChangesParams) ([]SignInChanges, error)
+	ListUnfinishedDeletions(ctx context.Context, arg ListUnfinishedDeletionsParams) ([]id.ID, error)
+	// The live leaves that a commit brought in with a withdrawn Add, so without a Welcome. The commit keeps the
+	// Add's row, with a TTL of 0 that no other row has (ds.keepUnwelcomedTx); a leaf taken later has another added_epoch.
+	ListUnwelcomedMembers(ctx context.Context, arg ListUnwelcomedMembersParams) ([]MlsMembers, error)
 	// GET /v1/users/{user_id}/avatar for anyone but the owner: the confirmed references, by confirmed_at, then blob_id.
 	ListUserAvatarRefs(ctx context.Context, arg ListUserAvatarRefsParams) ([]UserAvatarRefs, error)
 	// Accounts are tombstoned or disabled, not removed, and user_id has no foreign key: the sweeper drops the
@@ -409,6 +494,8 @@ type Querier interface {
 	// writer, so the UPDATE alone is atomic against an operator reset and nothing calls this here; it
 	// exists so the two engines' Querier interfaces stay identical (schema_test.go).
 	LockOwedHumans(ctx context.Context) ([]id.ID, error)
+	// SQLite serialises writers already (one write connection, immediate transactions): only the row's existence is read.
+	LockUser(ctx context.Context, arg LockUserParams) (id.ID, error)
 	// User avatar references (profile pictures, 00069_user_avatar_refs.sql): a user's reference to the blob
 	// that holds their sealed picture. At most two live per user, counted under LockUserAvatars.
 	// SQLite has no row locks and needs none: every write transaction is BEGIN IMMEDIATE on a one-connection
@@ -503,7 +590,13 @@ type Querier interface {
 	PruneCeremonies(ctx context.Context, arg PruneCeremoniesParams) (int64, error)
 	PruneHandshakes(ctx context.Context, arg PruneHandshakesParams) (int64, error)
 	PruneHistoryClaims(ctx context.Context, arg PruneHistoryClaimsParams) (int64, error)
+	// Among the max_rows oldest rows alone, which the primary key finds: rows get their ids in the order of time. So the sweep
+	// never reads the table, and needs no index on `at`. A row from after `later` was written by a clock that ran ahead; it
+	// goes too, because it would stand before all that comes after it.
+	PruneLoginAttempts(ctx context.Context, arg PruneLoginAttemptsParams) (int64, error)
 	PruneSessions(ctx context.Context, arg PruneSessionsParams) (int64, error)
+	// It reads the whole table, once an hour. Nothing limits how many rows an account makes, but each is a confirmed request.
+	PruneSignInChanges(ctx context.Context, arg PruneSignInChangesParams) (int64, error)
 	PruneWelcomes(ctx context.Context, arg PruneWelcomesParams) (int64, error)
 	PurgeAllKeyPackages(ctx context.Context) (int64, error)
 	PurgeKeyPackagesKeepingLastResort(ctx context.Context) (int64, error)
@@ -529,6 +622,7 @@ type Querier interface {
 	PutBotCommandKey(ctx context.Context, arg PutBotCommandKeyParams) error
 	PutCeremony(ctx context.Context, arg PutCeremonyParams) error
 	// Channel members (Plan 2 task 6, 00008_channel_members.sql).
+	// Nobody whose account is deleted gets a row: who belongs in a channel may have been worked out before the deletion.
 	PutChannelMember(ctx context.Context, arg PutChannelMemberParams) error
 	// Community blob references (the soundboard, 00065_community_blob_refs.sql): a community's reference
 	// to a blob, of one asset kind (0 sound). Every column in a statement with a subquery is qualified, as
@@ -564,6 +658,8 @@ type Querier interface {
 	// keeps the first row, pending or confirmed.
 	PutPendingBlobRef(ctx context.Context, arg PutPendingBlobRefParams) error
 	PutProposal(ctx context.Context, arg PutProposalParams) error
+	// The state after a proposal was queued: the epoch, the tree and the GroupInfo are what they were.
+	PutQueuedState(ctx context.Context, arg PutQueuedStateParams) error
 	// Monotone: a stale tab that reports an older position must not un-read the channel.
 	PutReadState(ctx context.Context, arg PutReadStateParams) error
 	// Server-readable channels (Plan 2 task 8, 00009_readable.sql). Search is NOT here: sqlc can type
@@ -575,7 +671,8 @@ type Querier interface {
 	PutReadableMessage(ctx context.Context, arg PutReadableMessageParams) (int64, error)
 	PutRecoveryCode(ctx context.Context, arg PutRecoveryCodeParams) error
 	PutReleasePost(ctx context.Context, arg PutReleasePostParams) (int64, error)
-	PutReport(ctx context.Context, arg PutReportParams) error
+	// No row when the reporter has an open report of the same message and result (reports_open_once).
+	PutReport(ctx context.Context, arg PutReportParams) (int64, error)
 	PutRole(ctx context.Context, arg PutRoleParams) error
 	PutSetting(ctx context.Context, arg PutSettingParams) error
 	// Upload's write of the mark, in the upload's own transaction. Monotone: an older time never
@@ -614,14 +711,20 @@ type Querier interface {
 	// disabled user, or neither seen nor acknowledging for 90 days, so the floor falls back to 0)
 	// must not walk the high-water back down and un-say a deletion that happened.
 	RaisePrunedBelow(ctx context.Context, arg RaisePrunedBelowParams) error
+	// An attempt that ends after the account was deleted counts for the address alone, as one for a name nobody has.
 	RecordLoginAttempt(ctx context.Context, arg RecordLoginAttemptParams) error
 	RedeemInvite(ctx context.Context, arg RedeemInviteParams) (Invites, error)
 	// Final review I1: a part its device PUTs again under a later claim is that claim's part, stored
 	// now and expiring 30 days on.
 	RenewHistoryBlobRef(ctx context.Context, arg RenewHistoryBlobRefParams) (int64, error)
 	ReopenLapsedHistoryClaims(ctx context.Context, arg ReopenLapsedHistoryClaimsParams) (int64, error)
+	// An edit made on rev base; zero rows when base is not the stored rev.
+	ReplaceAssetEdit(ctx context.Context, arg ReplaceAssetEditParams) (int64, error)
 	RequestBotRestart(ctx context.Context, arg RequestBotRestartParams) (int64, error)
+	// Only for an account that has a password.
+	ResetPasswordCredential(ctx context.Context, arg ResetPasswordCredentialParams) (int64, error)
 	ReturnKeyPackage(ctx context.Context, arg ReturnKeyPackageParams) error
+	RevokeAdminInvitesBy(ctx context.Context, arg RevokeAdminInvitesByParams) (int64, error)
 	RevokeBotRuntime(ctx context.Context, arg RevokeBotRuntimeParams) (int64, error)
 	RevokeDevice(ctx context.Context, arg RevokeDeviceParams) error
 	RevokeInvite(ctx context.Context, arg RevokeInviteParams) error
@@ -634,6 +737,7 @@ type Querier interface {
 	SetCommunityAFK(ctx context.Context, arg SetCommunityAFKParams) error
 	// POST /v1/communities/{id}/owner (dilla-web-3-4 S5): the hand-over, under LockCommunity.
 	SetCommunityOwner(ctx context.Context, arg SetCommunityOwnerParams) error
+	SetDeletionFinished(ctx context.Context, arg SetDeletionFinishedParams) (int64, error)
 	SetDeviceLabel(ctx context.Context, arg SetDeviceLabelParams) (int64, error)
 	SetFactorOwed(ctx context.Context, arg SetFactorOwedParams) (int64, error)
 	// Invariant 11's restore half, and MONOTONE. `dillad restore` names the generation it read out of
@@ -667,7 +771,9 @@ type Querier interface {
 	UpdateDeviceCredential(ctx context.Context, arg UpdateDeviceCredentialParams) (int64, error)
 	// A NULL argument leaves that column as it is, so a write names only the fields it changes.
 	UpdateProfile(ctx context.Context, arg UpdateProfileParams) (int64, error)
-	UpdateReportStatus(ctx context.Context, arg UpdateReportStatusParams) error
+	// Moves a report the reader is shown from the status seen, and none that has another by now. closing is the time of a closing status and NULL
+	// for the open one: the first closing keeps its time, and opening clears it.
+	UpdateReportStatus(ctx context.Context, arg UpdateReportStatusParams) (int64, error)
 	UpdateWebauthnCredential(ctx context.Context, arg UpdateWebauthnCredentialParams) error
 	// What backups.archive_quota_bytes_per_user bounds: each distinct blob the user's archive rows
 	// (kind 2 chunks of every device, the kind 3 manifest) name, counted once. A range of the

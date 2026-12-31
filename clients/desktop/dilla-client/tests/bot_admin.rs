@@ -198,7 +198,7 @@ async fn bot_owner(tag: &str) -> (Host, Person, [u8; 16]) {
 }
 
 /// e2e/web/bot-runtime.spec.ts "a bot enabled through server settings reaches ready through the native runtime": no
-/// installation at first; the owner enables the Bot (an empty capability mask) behind a password step-up; the operator
+/// installation at first; the owner enables the Bot (an empty capability mask) behind a step-up by code; the operator
 /// runtime lists the one installation ready (state 3), and the owner's read says ready ("admin.bot.status.ready").
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs dillad with its Bot: target/dilla-testhost, target/dillabot, dilla-bot-core and the wasi core"]

@@ -251,8 +251,8 @@ func TestAClockThatIsBehindCostsNoKeyPackage(t *testing.T) {
 			t.Fatalf("ProposeAdd: %v", err)
 		}
 		h.clk.Advance(-2 * day)
-		if err := h.ds.ProposeAdd(ctx, reg.GroupID, next.Device, id.New()); err == nil {
-			t.Error("a package that is not valid yet was proposed")
+		if err := h.ds.ProposeAdd(ctx, reg.GroupID, next.Device, id.New()); err != nil || h.liveAddOf(t, reg.GroupID, next.Device) != nil {
+			t.Errorf("got %v, want no Add with a package that is not valid yet", err)
 		}
 		if _, err := ds.SweepProposalsForTest(h.ds, ctx); err != nil {
 			t.Fatalf("SweepProposals: %v", err)
@@ -264,8 +264,8 @@ func TestAClockThatIsBehindCostsNoKeyPackage(t *testing.T) {
 		if n, lastResort := h.stock(t, next.Device); n != 1 || !lastResort {
 			t.Errorf("the directory holds (%d, %v) afterwards, want (1, true)", n, lastResort)
 		}
-		if err := h.ds.ProposeAdd(ctx, reg.GroupID, next.Device, id.New()); err != nil {
-			t.Errorf("ProposeAdd with the clock set: %v", err)
+		if err := h.ds.ProposeAdd(ctx, reg.GroupID, next.Device, id.New()); err != nil || h.liveAddOf(t, reg.GroupID, next.Device) == nil {
+			t.Errorf("ProposeAdd with the clock set: %v, want the Add", err)
 		}
 	})
 }

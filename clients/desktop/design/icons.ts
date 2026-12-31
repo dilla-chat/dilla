@@ -36,6 +36,7 @@
  *   icons/megaphone.svg  279096a06626ec84f76a6358cf25b919d77d6fa53e82892397c0f2a907602850
  *   icons/messages-square.svg  97733c58b74f8beddd569927f8453c86bca4afa394e6aad606db1acff4bd8355
  *   icons/file.svg  499039795d7412d67664ff79d2eb6b7412e746b24c18c8fd8aba383c24ddada0
+ *   icons/file-x.svg  dd234d8b00858df8dbc3dc89849f961e89151bdb54576a0f54f5e9c823d25445
  *   icons/play.svg  d7c34786135922a92b6896f6c2384ceeb0346afbf6041dc79982011411409833
  *   icons/eye.svg  5bf90197dd7629cad64a2e48d1186a71559deb6121207d10e3dc5b19ebaffdcf
  *   icons/settings.svg  0ae27fd0f81999229e3127ac96c5b32edfea448e291d509e76212b917551d66b
@@ -118,6 +119,7 @@
  *   icons/trophy.svg  3bf871e1d260b710ab892208e32b26d92879a7ecc6746dc6d92ddcad9f2e2e1d
  *   icons/thumbs-up.svg  f4025dfc71a6f90483809813f47afffacc088513a5dfd22398d5b050aa8ae431
  *   icons/thumbs-down.svg  119c8fe76c22741080b64412e57983e66c5fa9f943eb4a9eeeb2ece50ebe3e63
+ *   icons/history.svg  9c74c04b7b95c556a61fe3c3661746fc48b6a0cf98a5a49ac03af31cd7f11c2c
  *   icons/clock.svg  0d31d21e71012e06d06705940c2df922c8975021c58c48433bb0a2a2da9d3070
  *   icons/gift.svg  d7a7d0acd23c8fe6e9026908db6a17cdbfd9e79a30ccd7c48fd41d62b3a14edb
  *   icons/bug.svg  a253547c738012b1dcd0e85772914003fdd45f7e986f1edbce66eacd1c24082b
@@ -327,6 +329,12 @@ export const ICONS = {
     ['path', { d: 'M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z' }],
     ['path', { d: 'M14 2v5a1 1 0 0 0 1 1h5' }],
   ],
+  'file-x': [
+    ['path', { d: 'M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z' }],
+    ['path', { d: 'M14 2v5a1 1 0 0 0 1 1h5' }],
+    ['path', { d: 'm14.5 12.5-5 5' }],
+    ['path', { d: 'm9.5 12.5 5 5' }],
+  ],
   'play': [
     ['path', { d: 'M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z' }],
   ],
@@ -454,6 +462,12 @@ export const ICONS = {
     ['path', { d: 'M12 15V3' }],
     ['path', { d: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4' }],
     ['path', { d: 'm7 10 5 5 5-5' }],
+  ],
+  'refresh-cw': [
+    ['path', { d: 'M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8' }],
+    ['path', { d: 'M21 3v5h-5' }],
+    ['path', { d: 'M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16' }],
+    ['path', { d: 'M8 16H3v5' }],
   ],
   'loader': [
     ['path', { d: 'M12 2v4' }],
@@ -928,6 +942,27 @@ export const ICONS = {
     ['path', { d: 'M7 4h.01' }],
     ['path', { d: 'M12 4h.01' }],
     ['path', { d: 'M17 4h.01' }],
+  ],
+  // Lucide's circle-dashed and arrow-up-right (the reports queue: not confirmed, and Go to message).
+  'circle-dashed': [
+    ['path', { d: 'M10.1 2.18a9.93 9.93 0 0 1 3.8 0' }],
+    ['path', { d: 'M17.6 3.71a10 10 0 0 1 2.69 2.7' }],
+    ['path', { d: 'M21.82 10.1a9.93 9.93 0 0 1 0 3.8' }],
+    ['path', { d: 'M20.29 17.6a10 10 0 0 1-2.7 2.69' }],
+    ['path', { d: 'M13.9 21.82a9.94 9.94 0 0 1-3.8 0' }],
+    ['path', { d: 'M6.4 20.29a10 10 0 0 1-2.69-2.7' }],
+    ['path', { d: 'M2.18 13.9a9.93 9.93 0 0 1 0-3.8' }],
+    ['path', { d: 'M3.71 6.4a10 10 0 0 1 2.7-2.69' }],
+  ],
+  'arrow-up-right': [
+    ['path', { d: 'M7 7h10v10' }],
+    ['path', { d: 'M7 17 17 7' }],
+  ],
+  // Lucide's history (restored history, and what is still on its way).
+  'history': [
+    ['path', { d: 'M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8' }],
+    ['path', { d: 'M3 3v5h5' }],
+    ['path', { d: 'M12 7v5l4 2' }],
   ],
   // Dilla's own window-control glyphs (Jonas, 2026-12-18: standard minimize, maximize and restore), not from Lucide:
   // a line, a square, and two stacked squares, on the same 24 × 24 grid and stroke as the rest.

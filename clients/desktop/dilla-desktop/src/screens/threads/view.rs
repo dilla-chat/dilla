@@ -16,10 +16,10 @@ use dilla_desktop_ui::components::button::{Button, ButtonVariant};
 use dilla_desktop_ui::components::empty_state::EmptyState;
 use dilla_desktop_ui::components::icon_button::{IconButton, IconButtonSize};
 use dilla_desktop_ui::components::threads::{
-    ListParts, PaneParts, ThreadRow, ThreadRowKind, list_pane, pane, thread_row,
+    ListParts, PaneParts, ThreadRow, ThreadRowKind, composer_box, list_pane, pane, thread_row,
 };
 use dilla_desktop_ui::text::{line, line_height};
-use dilla_desktop_ui::tokens::{color, font, radius, text};
+use dilla_desktop_ui::tokens::{color, font, text};
 use gpui::StatefulInteractiveElement as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -27,15 +27,16 @@ use gpui::{
     InteractiveElement, IntoElement, MouseButton, ParentElement, Render, ScrollHandle,
     SharedString, Styled, Subscription, Window, div, px,
 };
-use gpui_component::input::{Enter, InputEvent, MoveDown, MoveUp, Textarea, TextareaState};
+use gpui_component::input::{Enter, InputEvent, MoveDown, MoveUp, TextareaState};
 
-use super::{close_thread, current, name_of, open_of, time_of};
+use super::{close_thread, current, open_of, time_of};
 use crate::screens::FocusNext;
 use crate::screens::composer::{MentionPicker, mention_list};
 use crate::screens::messages::composing::{self, Blocked};
 use crate::screens::messages::mentions::{ChannelLink, MentionOption, SpoilerMode, SpoilerPill};
 use crate::screens::messages::row_menu;
 use crate::screens::messages::selection::{self, LogSelection, Pane, TextMap};
+use crate::screens::restored;
 use crate::screens::timeline::{UnreadAt, unread_among};
 use crate::strings::{t, tf};
 use crate::{tracked_box, tracked_focus};
@@ -47,6 +48,12 @@ pub(super) enum ThreadBlock {
     Composer(Blocked),
     /// The channel's bits deny sending: `chperm.cannotSend`.
     CannotSend,
+}
+
+/// Who wrote `item`, a thread's root or a reply.
+fn author_of(ctx: &crate::slots::SlotCx, item: &TimelineItem) -> String {
+    let name = |user| crate::screens::dms::names::name_in(&ctx.state, ctx.channel, user);
+    item.sender_user.map_or_else(String::new, name)
 }
 
 /// ThreadView `blocked` at `now_s`: the viewer's own timeout in the community first, then the channel's bits, then the
@@ -68,16 +75,9 @@ pub(super) fn thread_block(
     composing::trust_block(state, channel).map(ThreadBlock::Composer)
 }
 
-/// The thread composer's field: the CSS's `.d-composer__input` lines (20px) in a 30px minimum, at most 13.75rem.
-const FIELD_LINE: f32 = 20.0;
-const FIELD_PAD: f32 = 5.0;
-const FIELD_MAX: f32 = 220.0;
-/// `.d-thread-pane__composer .d-composer` padding 8px 12px 12px; `.d-composer__row` gap 8px, padding 4px 4px 4px 10px.
+/// `.d-thread-pane__composer .d-composer` padding 8px 12px 12px.
 const COMPOSER_TOP: f32 = 8.0;
 const COMPOSER_BOTTOM: f32 = 12.0;
-const ROW_GAP: f32 = 8.0;
-const ROW_LEFT: f32 = 10.0;
-const ROW_PAD: f32 = 4.0;
 /// Extra space between the list and the composer's top edge. No CSS rule of the web gives it: ThreadPane.css:44 pads the
 /// composer 8px and CommandPicker.css:71 lifts the list 6px (`bottom: calc(100% + 6px)`), which the list's own gap and the
 /// padding above already draw; the web frame still has the list 4px higher (the reference of `threads/command-list`).
@@ -110,10 +110,6 @@ fn after_send(sent: bool, field_now: &str) -> AfterSend {
     } else {
         AfterSend::Keep
     }
-}
-
-fn max_rows() -> usize {
-    ((FIELD_MAX - 2.0 * FIELD_PAD) / FIELD_LINE).floor() as usize
 }
 
 /// Whether the pane draws its "load earlier" button, and whether it can be pressed: `None` without one (no thread read, or
@@ -735,14 +731,17 @@ impl PaneView {
             let reveal_key = format!("{THREAD_REVEAL}{}", item.key);
             return collapsed_row(item, spaced, ui, reveal_key, window, cx);
         }
-        let author = name_of(&ctx.state, ctx.community, item.sender_user);
+        let author = author_of(ctx, item);
         let bot = is_bot_row(ctx, item);
+        let gone = |user| crate::screens::dms::names::is_gone_in(&ctx.state, ctx.channel, user);
         let revealed = revealed_of(thread, &item.key, cx);
         let (kind, body, links, spoilers) =
             row_text_spoilers(item, ctx, thread, &SpoilerMode::Reveal(&revealed));
         let spoken_body = body.clone();
         let time = time_of(item.ts, ctx.clock);
         let spoken = crate::screens::timeline::spoken_row(&author, &time, &body);
+        let members = crate::screens::timeline::author_book_in(&ctx.state, ctx.community);
+        let spoken = crate::screens::timeline::with_origin(&ctx.state, &members, item, spoken);
         // The pane's width as drawn (the aside's): the rows wrap their bodies in it, and so does their text map.
         let pane_width = crate::screens::threads::pane_width(window, cx);
         // Task 11: a row with text to select draws the selection behind its body, records where its glyphs are and takes
@@ -831,7 +830,8 @@ impl PaneView {
         // ThreadView.tsx passes no `grouped` to MessageItem: every thread message keeps its avatar and head.
         .spaced(spaced)
         .kind(kind)
-        .bot(bot);
+        .bot(bot)
+        .gone(!bot && item.sender_user.is_some_and(gone));
         if let Some(underlay) = underlay {
             row = row.underlay(underlay);
         }
@@ -940,6 +940,7 @@ impl PaneView {
             }
             if actions.contains(&crate::screens::messages::actions::MODERATE_REMOVE) {
                 let (moderate_item, moderate_ctx) = (item.clone(), ctx.clone());
+                let row = handle.clone();
                 let moderate = format!("thread-moderate-{}", item.key);
                 toolbar = toolbar.child(tool(
                     moderate.clone(),
@@ -954,6 +955,7 @@ impl PaneView {
                         crate::screens::messages::actions::ask_moderate_remove(
                             &moderate_ctx,
                             &moderate_item,
+                            Some(row.clone()),
                             window,
                             cx,
                         )
@@ -1407,7 +1409,7 @@ fn pane_selection_text(
             .chain(data.replies.iter())
             .find(|i| i.key == key)?;
         Some(selection::RowSource {
-            author: name_of(&ctx.state, ctx.community, item.sender_user),
+            author: author_of(ctx, item),
             when: time_of(item.ts, ctx.clock),
             day: crate::screens::timeline::day_label(item.ts, ctx.clock),
             text: super::pane_copy_text(
@@ -1424,7 +1426,7 @@ fn pane_selection_text(
 /// the channel's log, and the pane forgets them when its thread closes.
 pub(super) const THREAD_REVEAL: &str = "thread:";
 
-/// A blocked person's thread row (T15): the one line `block.collapsed`, under the avatar's column; a press or Enter shows it.
+/// A blocked person's thread row (T15): the one line `block.collapsed`; a press or Enter shows it.
 fn collapsed_row(
     item: &TimelineItem,
     spaced: bool,
@@ -1433,37 +1435,46 @@ fn collapsed_row(
     window: &mut Window,
     cx: &mut gpui::App,
 ) -> gpui::AnyElement {
-    use dilla_desktop_ui::components::threads::thread_row::{AVATAR, COLUMN_GAP, ROW_GAP};
+    let show = move |window: &mut Window, cx: &mut gpui::App| {
+        ui.update(cx, |u, cx| {
+            u.revealed.insert(reveal_key.clone());
+            cx.notify();
+        });
+        window.refresh();
+    };
+    let id = format!("thread-row-{}", item.key);
+    collapsed_line(id, thread_row::THREAD, spaced, Rc::new(show), window, cx)
+}
+
+/// What a press does.
+pub(crate) type Act = Rc<dyn Fn(&mut Window, &mut gpui::App)>;
+
+/// The line `block.collapsed` in the place of what a blocked person wrote, under the avatars' column: a button that says
+/// nothing of the text or of who wrote it. `show` is its press.
+pub(crate) fn collapsed_line(
+    id: String,
+    sizes: thread_row::RowSizes,
+    spaced: bool,
+    show: Act,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) -> gpui::AnyElement {
     let handle = window
-        .use_keyed_state(
-            format!("thread-collapsed-focus-{}", item.key),
-            cx,
-            |_, cx| cx.focus_handle().tab_stop(true),
-        )
+        .use_keyed_state(format!("collapsed-focus-{id}"), cx, |_, cx| {
+            cx.focus_handle().tab_stop(true)
+        })
         .read(cx)
         .clone();
-    let show = {
-        let (ui, key) = (ui, reveal_key);
-        move |window: &mut Window, cx: &mut gpui::App| {
-            ui.update(cx, |u, cx| {
-                u.revealed.insert(key.clone());
-                cx.notify();
-            });
-            window.refresh();
-        }
-    };
     let on_key = show.clone();
+    let selector = id.clone();
     let mut row = div()
-        .id(SharedString::from(format!("thread-row-{}", item.key)))
-        .debug_selector({
-            let selector = format!("thread-row-{}", item.key);
-            move || selector.clone()
-        })
+        .id(SharedString::from(id))
+        .debug_selector(move || selector.clone())
         .a11y(Role::Button, t("block.collapsed"))
         .track_focus(&handle)
         .cursor_pointer()
         .flex()
-        .gap(px(COLUMN_GAP))
+        .gap(px(sizes.column_gap))
         .min_w_0()
         .focus_visible(|s| s.bg(color::BG_3))
         .on_click(move |_, window, cx| show(window, cx))
@@ -1475,7 +1486,7 @@ fn collapsed_row(
                 on_key(window, cx);
             }
         })
-        .child(div().w(px(AVATAR)).flex_none())
+        .child(div().w(px(sizes.avatar)).flex_none())
         .child(line(
             t("block.collapsed"),
             text::SM,
@@ -1483,7 +1494,7 @@ fn collapsed_row(
             color::FG_3,
         ));
     if spaced {
-        row = row.mt(px(ROW_GAP));
+        row = row.mt(px(sizes.row_gap));
     }
     row.into_any_element()
 }
@@ -1639,10 +1650,22 @@ impl Render for PaneView {
             dilla_desktop_ui::motion::remount_log(cx, window_id, THREAD_SCOPE);
             forget_revealed(window, cx);
         }
+        // What came back from the history backup and what was shared, over the root and the replies.
+        let held: Vec<&TimelineItem> = data
+            .map(|d| d.root.iter().chain(&d.replies).collect())
+            .unwrap_or_default();
+        let members = crate::screens::timeline::author_book_in(&ctx.state, ctx.community);
+        let mut lines = restored::pane_lines(&held, |item| {
+            crate::screens::timeline::shared_name(&ctx.state, &members, item)
+        });
+        let first = usize::from(data.is_some_and(|d| d.root.is_some()));
         let root = data.map(|d| match &d.root {
             // The web passes the root's id for the root row too (ThreadView `rootMsgId`): a channel poll that is a thread's root
             // is no card in the pane, its record is the log's.
-            Some(root) => self.row(root, false, Some(open.root), &ctx, &rows, window, cx),
+            Some(root) => {
+                let row = self.row(root, false, Some(open.root), &ctx, &rows, window, cx);
+                restored::over_row(std::mem::take(&mut lines[0]), row)
+            }
             None => line(
                 t("thread.rootMissing"),
                 text::SM,
@@ -1658,11 +1681,12 @@ impl Render for PaneView {
                     .enumerate()
                     .map(|(n, item)| {
                         let row = self.row(item, n > 0, Some(open.root), &ctx, &rows, window, cx);
-                        if unread_at == UnreadAt::Row(n) {
+                        let row = if unread_at == UnreadAt::Row(n) {
                             new_divider(row)
                         } else {
                             row
-                        }
+                        };
+                        restored::over_row(std::mem::take(&mut lines[first + n]), row)
                     })
                     .collect()
             })
@@ -1869,18 +1893,11 @@ impl Render for PaneView {
             )
             .into_any_element()
         });
-        let rows = self
-            .input
-            .read(cx)
-            .value()
-            .split('\n')
-            .count()
-            .clamp(1, max_rows());
         let focus = self.focus_handle(cx);
         let focused = focus.is_focused(window);
-        let value_empty = self.input.read(cx).value().is_empty();
         // ThreadView `blocked`: the viewer's own timeout in the community first (Shell.tsx `timeoutReason`), the channel's
         // bits, then the trust gate (the channel composer's pause, `composing::Blocked::Trust`).
+        let value_empty = self.input.read(cx).value().is_empty();
         let block = thread_block(&ctx.state, open.channel, ctx.clock.now());
         let blocked = block.is_some();
         let placeholder = match block {
@@ -1891,6 +1908,9 @@ impl Render for PaneView {
                     &crate::screens::threads::time_of(expires, ctx.clock),
                 )],
             ),
+            Some(ThreadBlock::Composer(Blocked::Deleted)) => {
+                t("shell.composer.accountDeleted").to_owned()
+            }
             Some(ThreadBlock::CannotSend) => tf(
                 "chperm.cannotSend",
                 &[(
@@ -1918,6 +1938,10 @@ impl Render for PaneView {
         // The trust gate's paused line under the box, as under the channel's composer.
         let paused = match block {
             Some(ThreadBlock::Composer(Blocked::Trust(key))) => Some(t(key)),
+            // The field says it itself, until a draft stands in it.
+            Some(ThreadBlock::Composer(Blocked::Deleted)) if !value_empty => {
+                Some(t("shell.composer.accountDeleted"))
+            }
             _ => None,
         };
         let paused_width =
@@ -1935,48 +1959,16 @@ impl Render for PaneView {
             Some(v) => (Some(v.bar), Some(v.row)),
             None => (None, None),
         };
-        let field = div()
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .min_h(px(FIELD_LINE + 2.0 * FIELD_PAD))
-            .py(px(FIELD_PAD))
-            .text_size(text::INPUT)
-            .line_height(px(FIELD_LINE))
-            .font_family(font::MONO)
-            .text_color(color::FG)
-            .child(tracked_focus(
-                "thread-composer",
-                &focus,
-                crate::screens::composer::typed_text(
-                    div()
-                        .relative()
-                        .w_full()
-                        .h(px(rows as f32 * FIELD_LINE))
-                        .child(crate::screens::messages::textarea_origin(
-                            // The textarea's own size sets 14px text; the field's 13px on its lines are set on it, which
-                            // wins.
-                            Textarea::new(&self.input)
-                                .aria_label(label)
-                                .appearance(false)
-                                .disabled(blocked)
-                                .text_size(text::INPUT)
-                                .line_height(px(FIELD_LINE))
-                                .h(px(rows as f32 * FIELD_LINE)),
-                        )),
-                    &self.input.read(cx).value(),
-                    FIELD_LINE,
-                ),
-            ))
-            .children(value_empty.then(|| {
-                div()
-                    .absolute()
-                    .left_0()
-                    .top(px(FIELD_PAD))
-                    .right_0()
-                    .flex()
-                    .child(line(placeholder, text::INPUT, FIELD_LINE, color::FG_FAINT).ellipsis())
-            }));
+        let field = crate::screens::composer::plain_field(
+            crate::screens::composer::PlainField {
+                id: "thread-composer",
+                name: label.into(),
+                placeholder: placeholder.into(),
+                off: blocked,
+            },
+            &self.input,
+            cx,
+        );
         // `.d-thread-pane__composer .d-composer`: 8px 12px 12px around a --bg-3 box in the hairline, 8px corners; the accent
         // line while the field is focused; `.d-composer__row` 4px 4px 4px 10px, the accent `›` and no send button.
         let composer = div()
@@ -2009,38 +2001,22 @@ impl Render for PaneView {
             .pb(px(COMPOSER_BOTTOM))
             // The picked command's bar sits over the box, as in the channel's composer (ComposerArea.tsx `top`).
             .children(chips_bar)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(ROW_GAP))
-                    .pl(px(ROW_LEFT))
-                    .pr(px(ROW_PAD))
-                    .py(px(ROW_PAD))
-                    .bg(color::BG_3)
-                    .border_1()
-                    .border_color(if focused {
-                        color::ACCENT
-                    } else {
-                        color::HAIRLINE_2
-                    })
-                    .rounded(radius::LG)
-                    .child(
-                        line("›", text::BASE, line_height(text::BASE, 1.5), color::ACCENT)
-                            .weight(font::WEIGHT_DISPLAY),
-                    )
-                    .child(match chips {
-                        // The textarea stays in the tree, empty-sized: it keeps the focus and its Enter sends the chips.
-                        Some(chips) => div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .child(chips)
-                            .child(div().w_0().h_0().overflow_hidden().child(field))
-                            .into_any_element(),
-                        None => field.into_any_element(),
-                    }),
-            )
+            .child(composer_box(
+                focused,
+                !blocked,
+                match chips {
+                    // The textarea stays in the tree, empty-sized: it keeps the focus and its Enter sends the chips.
+                    Some(chips) => div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .child(chips)
+                        .child(div().w_0().h_0().overflow_hidden().child(field))
+                        .into_any_element(),
+                    None => field.into_any_element(),
+                },
+                None,
+            ))
             .children(paused.map(|reason| {
                 div()
                     .debug_selector(|| "thread-composer-paused".to_owned())
@@ -2349,6 +2325,7 @@ impl Render for ListView {
         };
         let close_focus = self.close_focus.clone();
         let parts = ListParts {
+            icon: Some(IconName::MessagesSquare),
             title: t("layout.header.threads").into(),
             sub: ctx
                 .state
@@ -2419,7 +2396,8 @@ fn list_row(
     let excerpt = if missing {
         t("thread.rootMissing").to_owned()
     } else {
-        super::excerpt_line(&ctx.state, ctx.channel, ctx.community, &entry.excerpt)
+        let place = crate::screens::dms::names::place_of(&ctx.state, Some(channel));
+        super::excerpt_line(&ctx.state, Some(channel), place, &entry.excerpt)
     };
     let author = ctx
         .state
@@ -2428,7 +2406,7 @@ fn list_row(
         .and_then(|t| t.items.iter().find(|m| m.msg_id == Some(root)))
         .filter(|m| m.state == TimelineItemState::Ok)
         .and_then(|m| m.sender_user)
-        .map(|u| name_of(&ctx.state, ctx.community, Some(u)));
+        .map(|u| crate::screens::dms::names::name_in(&ctx.state, Some(channel), u));
     let count = if entry.count == 1 {
         t("thread.summary.one").to_owned()
     } else {
@@ -2619,9 +2597,9 @@ mod tests {
         assert_eq!(plain, text);
     }
 
-    /// A deleted row says so, and also that this device could not check who removed it when it could not.
+    /// A deleted row says so, that a moderator removed it, or that this device could not check who did.
     #[test]
-    fn a_deleted_row_says_when_its_removal_was_not_checked() {
+    fn a_deleted_row_says_who_removed_it() {
         let ctx = crate::slots::SlotCx::default();
         let mut gone = post(1, false, 2, "");
         gone.state = TimelineItemState::Deleted;
@@ -2630,6 +2608,10 @@ mod tests {
             (
                 dilla_client::state::messages::REMOVAL_UNVERIFIED,
                 "shell.message.deletedUnverified",
+            ),
+            (
+                dilla_client::state::messages::REMOVED_BY_MODERATOR,
+                "shell.message.deletedByModerator",
             ),
         ] {
             gone.reason = reason.into();
@@ -3517,5 +3499,24 @@ mod tests {
                 .is_none(),
             "taken once"
         );
+    }
+
+    /// Review of A7, I-1: the people of a DM are not looked up in the server that was looked at before it.
+    #[test]
+    fn a_thread_in_a_dm_names_its_people() {
+        use crate::screens::dms::names::tests::dm_from_another_server;
+        let dm = dm_from_another_server();
+        let open = OpenThread {
+            channel: dm.channel.unwrap(),
+            root: MessageId([1; 16]),
+        };
+        let ctx = at_thread(&dm, open);
+        for (user, want) in [(2, "Mira"), (1, "Ada"), (5, "a deleted account")] {
+            let row = TimelineItem {
+                sender_user: Some(dilla_client::state::UserId([user; 16])),
+                ..post(1, false, 2, "hi")
+            };
+            assert_eq!(author_of(&ctx, &row), want);
+        }
     }
 }

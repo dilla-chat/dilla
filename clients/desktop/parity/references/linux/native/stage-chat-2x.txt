@@ -1,0 +1,79 @@
+DILLA
+Search or jump to…
+Ctrl K
+D
+Lounge
+5 in voice
+Chat
+9
+Chat
+Midgard Crew
+7 online
+·
+5 in voice
+Only people in this call, and the Bot, see this. It	is gone when the call ends.
+Lounge
+5
+MI
+Mira
+MC
+SA
+Sam
+BJ
+Björn
+LI
+Lin
+AD
+Ada
+general
+MI
+SA
+Upstairs
+AFK
+Mira
+Sam
+BJ
+LI
+Björn
+Lin
+opus 48k
+AD
+Mira
+11:04
+MI
+anyone have the parity diff from this
+Ada (you)
+morning?
+Sam
+11:05
+SA
+https://git.midgard.example/dilla/pull
+s/310
+frames are under
+Voice connected
+Lounge
+ · 3 ms
+parity/references/linux
+Ada
+11:06
+AD
+got it, sharing in a sec
+Ada
+Lounge
+AD
+Mute
+Ctrl
+⇧
+M
+Deafen
+Ctrl
+⇧
+D
+Camera
+Share
+Leave
+›
+Message the call
+send ↵
+in Lounge
+3 ms · ↑ 2 ↓ 56 kb/s

@@ -22,6 +22,7 @@ import (
 	"github.com/dilla-chat/dilla/internal/desktopauth"
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/obs"
+	"github.com/dilla-chat/dilla/internal/ops"
 	"github.com/dilla-chat/dilla/internal/server"
 	"github.com/dilla-chat/dilla/internal/store"
 	"github.com/dilla-chat/dilla/internal/webhookavatar"
@@ -83,6 +84,10 @@ type Deps struct {
 	// moderation removal commits its durable marker and ciphertext tombstone.
 	MessageDeleted func(groupID id.ID, sequence uint64, at int64)
 
+	// FilesRemoved tells a group's members, after a signed removal of files is committed, how far
+	// the group's feed of file removals reaches.
+	FilesRemoved func(groupID id.ID, revision uint64)
+
 	// Hasher is the Argon2id password hasher. It is an interface for the same
 	// reason GatewayTickets is: the concrete *auth.Hasher is task 9's, and a
 	// struct cannot name a type that does not exist yet. Nil until then, and a
@@ -136,6 +141,11 @@ type Deps struct {
 	// SyncUserDMs; a failure is the hook's to log. revoked is the devices this publish revoked
 	// (nil when none).
 	AfterDeviceList func(ctx context.Context, userID id.ID, revoked []id.ID)
+
+	// AfterAccountDeleted, when set, runs after DELETE /v1/accounts/me has committed, on a context the caller's
+	// disconnect does not end. Over the socket the answer goes out when the handler returns, so the hook puts slow work
+	// on a goroutine of its own. A failure is the hook's to log.
+	AfterAccountDeleted func(ctx context.Context, user id.ID, res ops.DeleteAccountResult)
 
 	// Blobs is the content-addressed store the backup routes (protocol/09 § Backups) write the
 	// sealed header objects to: the instance's one blob store, shared with Plan 2's attachment
@@ -334,6 +344,7 @@ func Register(m *server.Mux, d Deps) {
 	m.Handle("POST /v1/auth/password/login", http.HandlerFunc(d.PasswordLogin))
 	m.Handle("POST /v1/auth/totp/verify", http.HandlerFunc(d.VerifyTOTP))
 	m.Handle("POST /v1/auth/recovery/verify", http.HandlerFunc(d.VerifyRecovery))
+	m.Handle("POST /v1/auth/password/new", http.HandlerFunc(d.NewPassword))
 	m.SocketAuthed("POST /v1/auth/password", d.socketChain(auth.ScopeEnrolled, ""), http.HandlerFunc(d.ChangePassword))
 	m.Handle("POST /v1/auth/totp/enroll", d.owedOK(d.EnrollTOTP))
 	m.Handle("POST /v1/auth/totp/confirm", d.owedOK(d.ConfirmTOTP))
@@ -356,9 +367,10 @@ func Register(m *server.Mux, d Deps) {
 	m.Handle("GET /v1/auth/oidc/callback", http.HandlerFunc(d.CallbackOIDC))
 
 	// Second factors (protocol/09 § Second factors). The list is `E, F`: an owed account reads
-	// what it has while it sets one up. Step-up, removal and fresh backup codes are `E`: an owed
+	// what it has while it sets one up, and may prove its password for that. Step-up, removal and fresh backup codes are `E`: an owed
 	// account holds nothing to step up with or remove.
 	m.Handle("GET /v1/auth/factors", d.owedOK(d.Factors))
+	m.Handle("POST /v1/auth/stepup/first", d.owedOK(d.StepUpFirstFactor))
 	m.SocketAuthed("POST /v1/auth/stepup", d.socketChain(auth.ScopeEnrolled, ""), http.HandlerFunc(d.StepUp))
 	m.SocketAuthed("POST /v1/auth/stepup/passkey/begin", d.socketChain(auth.ScopeEnrolled, ""), http.HandlerFunc(d.BeginPasskeyStepUp))
 	m.SocketAuthed("POST /v1/auth/stepup/passkey/finish", d.socketChain(auth.ScopeEnrolled, ""), http.HandlerFunc(d.FinishPasskeyStepUp))

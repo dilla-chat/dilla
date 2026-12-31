@@ -38,6 +38,8 @@ pub struct Person {
     pub initials: Option<SharedString>,
     /// The person's profile picture, once decoded (a group has none).
     pub picture: Option<AvatarPicture>,
+    /// The person, or everybody else in the group, is gone ([`Avatar::gone`]).
+    pub gone: bool,
 }
 
 /// The person row's height: 42px (`2.625rem`).
@@ -70,6 +72,8 @@ pub struct Row {
     /// A voice row (VoiceChannelRow.css): the people in its call (the count at the right) and whether this device is in it.
     voice_count: usize,
     joined: bool,
+    /// Hovering this group hides the count: the join stands in its place.
+    count_group: Option<SharedString>,
     on_click: Option<ClickHandler>,
 }
 
@@ -91,8 +95,15 @@ impl Row {
             person: None,
             voice_count: 0,
             joined: false,
+            count_group: None,
             on_click: None,
         }
+    }
+
+    /// While `group` is hovered a count in the trailing slot gives its place to the join.
+    pub fn join_over_count(mut self, group: SharedString) -> Self {
+        self.count_group = Some(group);
+        self
     }
 
     /// A voice row's call: `count` people in it (shown at the right when any), and whether this device is in it (the
@@ -310,17 +321,25 @@ impl RenderOnce for Row {
         }
         row = row.child(div().flex_1());
         // A voice row's occupant count: 10.5px, `--fg-3` (`--fg-2` on the selected fill); it is never cut.
-        if self.voice_count > 0 {
-            row = row.child(div().flex_none().child(line(
-                self.voice_count.to_string(),
-                text::META,
-                line_height(text::META, lh),
-                if self.active {
-                    color::FG_2
-                } else {
-                    color::FG_3
-                },
-            )));
+        let mut count = (self.voice_count > 0).then(|| {
+            let selector = format!("{id}-count");
+            div()
+                .debug_selector(move || selector)
+                .flex_none()
+                .child(line(
+                    self.voice_count.to_string(),
+                    text::META,
+                    line_height(text::META, lh),
+                    if self.active {
+                        color::FG_2
+                    } else {
+                        color::FG_3
+                    },
+                ))
+        });
+        // Beside a badge it stands before the slot, else at the slot's end: the counts of all rows are in one column.
+        if self.joined || self.mentions > 0 || unread > 0 {
+            row = row.children(count.take());
         }
         // The voice row this device is in has no trailing slot (VoiceChannelRow.tsx: the slot holds the join, which a
         // joined row does not offer), so its count ends at the row's padding edge.
@@ -350,7 +369,13 @@ impl RenderOnce for Row {
                 None => badge,
             })
         } else {
-            slot
+            match count {
+                Some(count) => slot.child(match self.count_group {
+                    Some(group) => count.group_hover(group, |s| s.invisible()),
+                    None => count,
+                }),
+                None => slot,
+            }
         });
         match self.on_click {
             Some(handler) => row.on_click(handler).into_any_element(),
@@ -365,7 +390,8 @@ impl Row {
         let id = self.id.clone();
         let mut avatar = Avatar::new((id.clone(), "avatar"), self.name.clone())
             .size(AvatarSize::Member)
-            .picture(person.picture.clone());
+            .picture(person.picture.clone())
+            .gone(person.gone);
         if let Some(initials) = person.initials.clone() {
             avatar = avatar.initials(initials);
         }

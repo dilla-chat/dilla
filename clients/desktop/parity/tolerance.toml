@@ -116,6 +116,20 @@ colour_max_pct = 1.26
 colour_max_pct = 1.27
 [macos_screens."native/members-profile-card-picture"]
 colour_max_pct = 1.27
+# GPUI-only goldens (made on Linux) of the voice room (server 0.7.0, desktop alpha.53): Edit sound's icon grid, the sound
+# menus, and the stage at 900 points with the members beside it and with twelve tiles. Their sound glyphs and tile
+# avatars, which Metal rasterises otherwise than the Linux renderer; Linux scores 0.0000 % against them. Honest colour
+# scores 0.3453, 0.3088, 0.3056, 0.3260 and 0.3239 % on macos-15 (run 52943514096, PR #334); the limits are twice those.
+[macos_screens."native/sound-edit-icons"]
+colour_max_pct = 0.70
+[macos_screens."native/sound-menu"]
+colour_max_pct = 0.62
+[macos_screens."native/sound-menu-other"]
+colour_max_pct = 0.62
+[macos_screens."native/stage-900-members"]
+colour_max_pct = 0.66
+[macos_screens."native/stage-900-twelve"]
+colour_max_pct = 0.65
 
 # Per-screen Linux limits: twice the screen's honest Linux score (TOLERANCES.md "Linux per-screen"). The picture screens
 # scale a thumbnail bilinearly where Skia filters bicubically; the emoji screens draw the colour bitmap face scaled

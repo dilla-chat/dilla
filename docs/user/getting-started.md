@@ -322,8 +322,8 @@ over the screen: focus moves into it, and **close members**, Escape or a click o
 ![The member list beside #general with Björn's profile card open: his name, "@bjorn · offline", Message and the
 buttons beside it](screenshots/members-profile-card-native.png)
 
-A whole row is one button. Click it, press Enter on it, right-click it, or press Shift+F10 or the ContextMenu key with the
-row focused, and it opens that person's **profile card**. The card is a popover beside the row; it closes on a click outside it or on Escape, and its banner follows the round corners. A long name wraps and a long bio scrolls. **Message** opens the direct message and the shield button opens the safety-number comparison. The card shows a large avatar, the name, the @username, the status ("online", "idle", "do not
+A whole row is one button. Click it or press Enter on it, and it opens that person's **profile card**. Right-click it, or
+press Shift+F10 or the Menu key with the row focused, for the person's menu. The card is a popover beside the row; it closes on a click outside it or on Escape, and its banner follows the round corners. A long name wraps and a long bio scrolls. **Message** opens the direct message and the shield button opens the safety-number comparison. The card shows a large avatar, the name, the @username, the status ("online", "idle", "do not
 disturb" or "offline", then the person's status message if they set one), their bio under it, "owner" and "you" where they apply (these two words are only in
 the card, never in the list), the person's roles as coloured chips, and the actions. Escape or **close** shuts the card and
 puts focus back on the row; Tab stays inside it. Only one card is open at a time.
@@ -341,6 +341,9 @@ opens nothing. Role mentions and @everyone are not clickable. In direct messages
 **Kick** and **Ban** ask you to confirm. For a ban, choose its length and, if needed, a reason. A kicked person
 can join again with an invite; a banned person must wait until the ban ends or is lifted. Messages they already
 received stay on their devices. The server checks your permission and rank again.
+
+A **timeout** lasts 28 days at most, and runs until its end or until a moderator lifts it. Leaving the server and joining again does not end it,
+and neither does a kick. A ban does: when the ban is over, the person comes back without the timeout.
 
 The **/kick** and **/ban** commands have a confirmation with the person’s avatar and a Logged row; Ban also shows
 Duration and Reason. Cancelling one of those command confirmations adds a private **Not confirmed** row. Actions
@@ -464,7 +467,10 @@ Moderation:
 - **manage server**: rename the server, and open **Overview**, **Emoji & GIFs**, **Bot**, **New members** and
   **Music** in the server settings.
 - **view audit log**: read **Moderation log** in the server settings: the Bot's sealed log of moderation cases, with
-  voice actions. A case shows the reason, whatever channel it was about, and no words of a removed message. Its
+  voice actions. A case shows the reason, whatever channel it was about, and no words of a removed message. **/modlog**
+  shows the same log over the conversation: an automatic case names the person and the channel there, and **Go to
+  message** opens the conversation at the message, or says that the message is not in it. A channel that you cannot see,
+  or that was deleted, reads "a hidden or deleted channel". Its
   entries come from the Bot, so a server without the Bot has none. The instance's own audit log is for the instance's
   admins.
 - **administrator**: every permission in every channel, whatever the channel's settings say. Give it only to people
@@ -506,7 +512,7 @@ is tried again for up to 24 hours.
 
 ### Give roles to people
 
-Open the member list, open the person's profile card and press **edit roles**. The dialog "Roles of {name}" says "Tick a
+Open the member list, open the person's profile card and press **edit roles**. The dialog "Roles of {name} in {server}" says "Tick a
 role to give it to {name}, untick it to take it away. Each change applies at once." A role at or above your highest
 role is switched off: "{role} is at or above your highest role." Each change is announced: "{role} given to
 {name}." or "{role} taken from {name}." If there is nothing you can give, it says "There are no roles you can give
@@ -552,7 +558,23 @@ Advanced permissions](screenshots/server-settings-channel-access-private.png)
 - In server settings, under **channels**, a private channel carries the tag "private". In the sidebar channel list it
   shows a lock after its name. The AFK channel is open to everyone and cannot be changed: it has no add.
 - **A change that would hide the channel from you** is refused unless you are the owner or an administrator. The
-  edit view says "Saving this would hide #{name} from you. Add a role you hold first." and Save waits.
+  edit view says "Saving this would hide #{name} from you. Add a role you hold first." and Save waits. It also waits if
+  you would keep the channel only through a role you are adding now, and somebody with that role cannot see the channel
+  yet: let the role in first and save, then make the other changes.
+- **A save that is interrupted** never shows the channel to anybody who may not see it before or after the change. Whoever
+  sees the channel and stays keeps it. What closes the channel is saved first, then its name, topic and other settings, and
+  what opens it last, so a new topic does not reach somebody the same save shuts out. In a few cases somebody who stays
+  loses the channel for a moment and gets it back: when only a role lets them in that also lets in somebody new. The dialog
+  stays open and says what was saved and what was not, and Save tries the rest again. If the connection was lost, the app
+  looks at the channel again, and says so if it could not find out whether something was saved.
+- **Two people change the permissions of one channel.** If somebody else changed them while your dialog was open, Save
+  changes nothing and says "Somebody else changed this channel’s permissions. Look at them again before you save." **Show
+  the changes** shows them as they are now, with what you changed on top, so your save cannot let somebody back in whom the
+  other person took out. If the change comes while your save runs, the save stops and says what is saved already (this needs
+  server 0.7.0). If one of your changes can’t be kept, because the other person gave a right that you do not have, the
+  dialog names it. It also says when a role was deleted whose exception took something away: that no longer applies to its
+  people. After every save the app looks once more, and tells you if somebody changed the permissions
+  meanwhile. A new name or topic alone is saved at once.
 
 People who lose a channel keep the messages they already have. Someone who gains one gets its recent past from a
 member's device, as the channel's setting allows ([History for new members](#history-for-new-members)). A channel that
@@ -563,10 +585,34 @@ is hidden from you or deleted leaves your list without a message.
 Under **Advanced permissions**, a channel's settings have a list, "Custom permissions": the entries that change what
 the channel's defaults allow, each a role (or "@everyone") or a person ("member"). **add a role or person** ("Role or
 person") adds an entry; **remove** drops it ("No role or person has settings of their own here yet."). For each
-permission an entry chooses **allow**, **default** or **deny**. Each role or person row opens with a chevron. It saves
+permission an entry chooses **allow**, **default** or **deny**; default leaves the permission to the server's roles and to
+the channel's other entries. Each role or person row opens with a chevron. Where a choice would do nothing, the row says so:
+
+- **mute members** has only **default** and **deny**, marked "deny only". When an entry that counts before this one denies it
+  (a lower role's, or for a person one of their roles'), there is an **allow** too: it lifts that deny, and gives nothing to
+  somebody whose roles do not have the permission.
+- **create invites** has no choices, marked "not per channel": an invite is to the whole server. **Set in Roles** opens the
+  server's roles, and asks first if something in the dialog is not saved.
+- A choice of that kind that was stored earlier shows "A stored Allow does nothing here." with **clear it**.
+- A permission you do not hold in the channel is locked, and the row says why. If something is stored for it, you can only
+  put it back to **default**. Until you do, the entry's other rows are locked too: the server takes an entry as a whole. If
+  there are two such permissions, put both back to default, or remove the entry.
+- In the releases channel **send messages** is locked for everybody: only the Bot posts there.
+- An entry for the owner, for administrators or for the Bot says above its rows what they keep, or cannot be given.
+- Permissions for messages are folded in a voice channel, and those for calls and music in a text channel. Press the
+  heading to open them. The heading counts what is set inside ("2 set"). Music is folded in a Bot channel too: set it in the
+  voice channel where the music plays.
+
+It saves
 with "Saving…", then "Permissions of #{name} saved." A refusal shows in the section: "You cannot change this. The role
 or person is at or above your highest role, or the change names a permission you do not hold here.", "This channel no
 longer exists." or "Could not read who can see this channel. Close this and open it again."
+
+When a person leaves, or is kicked or banned, what an entry **denied** them stays for when they come back, and what it
+**allowed** them is gone. Until then only people who may manage the channel's permissions see the entry, as "Somebody who
+left". They can **remove** it, or take the person out of **Except**, but cannot change its choices. Anyone who may manage the channel's permissions and has a role can do
+that, whoever set the deny and whatever role the person had. A role the person held does not come back, and neither does
+what that role denied. To keep somebody from writing, deny it to the person.
 
 ### Moderation permissions in a channel
 
@@ -587,8 +633,8 @@ server answers as if the channel did not exist.
 **mute members** is different, because a server mute or deafen follows the person into every channel of the server.
 Only a role gives it. A channel's **deny** takes it away while the person sits in that voice channel: the moderator
 can then neither mute nor unmute them there. The deny counts only in a channel the moderator can see. A channel hidden
-from them is not asked at all, so that the server's answer never tells them where a person is. A channel's **allow**
-gives nothing, although the row offers it.
+from them is not asked at all, so that the server's answer never tells them where a person is. A channel cannot give it:
+an **allow** is offered only where it lifts another entry's deny.
 
 The owner and administrators keep every permission in every channel. The rank applies everywhere: a moderator acts
 only on people whose highest role is below their own. The app offers **remove for everyone**, **Server mute**,
@@ -596,12 +642,13 @@ only on people whose highest role is below their own. The app offers **remove fo
 
 ### History for new members
 
-![#general for a new member: Björn's two earlier messages each carry "Shared by Mira", followed by the note "Some earlier messages weren’t shared"](screenshots/messages-shared-history.png)
+![#general: yesterday says "restored" and a line reads "Up to here: restored from your history backup"; under Today Björn's two messages each carry "Shared by Mira", followed by the note "Some earlier messages weren’t shared"](screenshots/messages-shared-history.png)
 
 Someone who gains a channel, by joining the server, by getting a role that opens a private channel or by being
 added to a conversation, is shown the channel's recent past. A member's device sends it to them, so the messages come
 from a person and not from the server. They appear in the timeline with the line "Shared by {name}", and while they
-arrive the channel says "Getting earlier messages…". A message from a member who has since left says it was shared too,
+arrive the channel says "Getting earlier messages…". In an open thread the line stands once, over the first of the replies
+that one person shared, and "Up to here: shared by {name}" where they end. A message from a member who has since left says it was shared too,
 under a former member's name. A file in shared history that the server no longer keeps says "This file is no longer
 available."
 
@@ -837,22 +884,82 @@ Changing any of these asks you to confirm it is you first."):
   once, so it asks "Make new backup codes?" first; the new list is shown once. When none are left it says "No backup
   codes left. Make new ones so you are not locked out."
 
-Every change asks "Confirm it is you": type your password (or use a passkey, on an account without a password).
-Adding or removing a factor asks it first; making new backup codes asks it after you said yes. **remove** is disabled while it is your only second factor: "This is your only second factor. Add another
-one before you remove it." The instance refuses it as well.
+- **Recent changes**, when there are any: what changed in how you sign in during the last 90 days, when, and on which of
+  your devices ("the host" is whoever runs the instance). A change that you have not answered on this device has **Not
+  me** and **It was me** beside it. After **Not me** it says "You said this was not you." until you have dealt with it on
+  this device, for example removed the passkey. A password that was reset or changed keeps the mark until you change your
+  password on this device: one chosen at a sign-in does not count, since that could have been somebody else. If you do not
+  know the password any more, [ask for a reset](#you-forgot-your-password) first. The last row, **Not you?**, says what to do about a change
+  that you did not make, and leads to **Devices & sync**.
+
+![Settings → Sign-in, further down: Recent changes, with a passkey added by another device, Not me and It was me beside it, and
+"Not you?" with Devices & sync](screenshots/user-settings-sign-in-changes.png)
+
+Every change asks "Confirm it is you" first: **Use passkey**, or **Use a code instead** with a code from your
+authenticator app or a backup code. Your password is not enough, so somebody who knows it cannot change how you sign in.
+Changing the password asks the same, and for the old password too. **Remove** is disabled while it is your only second
+factor: "This is your only second factor. Add another one before you remove it." The instance refuses it as well.
+
+!["Confirm it is you" with Use passkey and Use a code instead](screenshots/user-settings-sign-in-confirm.png)
+
+### When your sign-in changes
+
+![The line at the top of the window: The passkey “Work laptop” was added to your account, with Not me and It was
+me](screenshots/shell-sign-in-changed.png)
+
+After a change all your devices say so in a line at the top of the window, for example "The passkey “Work laptop” was
+added to your account" with the day and the time. If you use more than one instance, it says on which one. If it was you,
+press **It was me**: the line goes on this device, and stays on the others until you answer it there.
+
+If it was not you, press **Not me**. That opens **Recent changes**, and the line goes; the change stays marked there.
+Remove the factor you do not know, make new backup codes, change your password, and sign out devices you do not know.
+
+When there is more than one change, the line names the one to look at first and counts the others, and **See the
+changes** opens the list, where you answer each of them.
+
+![The line with three changes: it names the passkey, says "and 2 more changes to your sign-in", and has See the
+changes](screenshots/shell-sign-in-changed-several.png)
+
+The device you made a change on tells you as well, the next time it connects, with **OK** in place of **It was me**.
 
 ### A lost phone or passkey
 
+**Keep the backup codes.** Without them and without your phone or passkey, only whoever runs the instance can help you:
+your password alone does not let you add a new factor.
+
 There are three ways back, in this order of ease:
 
-1. **A device that is still set up.** Open Settings → Sign-in there, add a new authenticator app or passkey, then
-   remove the old one.
+1. **A device that is still set up**, with a passkey, your authenticator app or a backup code at hand. Open
+   Settings → Sign-in there, add a new authenticator app or passkey, then remove the old one.
 2. **A backup code.** On the new device, step 2 of the sign-in has **Use a backup code**. Then add a new
-   factor in Settings → Sign-in and make new backup codes.
+   factor in Settings → Sign-in, which takes a second backup code, and make new backup codes.
 3. **The operator.** Ask whoever runs {instance} to reset your second factor. They check that it is you before they
    do (by a means other than dilla), and the reset removes your authenticator app, passkeys and backup codes.
    You stay signed in where you were, and every device then asks for a new factor before anything else. A new
    app still needs your password and your recovery key.
+
+### You forgot your password
+
+Ask whoever runs {instance} to reset it. They check that it is you before they do (by a means other than dilla), and
+give you a **one-time password**. It works for 24 hours, for one sign-in, and your old password stops at once. Your other
+devices stay signed in. You need version 0.2.0-alpha.53 of the app or a newer one.
+
+Sign in with it as with any password. You still need your second factor and your recovery key: whoever runs the instance
+knows the one-time password, and gets no further with it. After the recovery key the app asks you to choose a new
+password, before the device is added.
+
+![The sign-in with a one-time password: "Choose a new password", who reset it, New password and New password again, and Save
+and go on](screenshots/sign-in-new-password.png)
+
+"That is the one-time password. Choose another one." means what it says. "That did not go through. Sign in again: with your new
+password, or with the one-time password if that does not work." means that the app got no clear answer.
+
+All your devices say "Your password was reset by whoever runs {instance}" at the top of the window. If you did not ask
+for it, press **Not me** and talk to them: somebody else may have been given your one-time password, and yours has stopped
+working. Once they are sure that it is you, they reset it again and give you a new one-time password. Enter that as the
+current password in **Settings → Sign-in → Change password** on this device, with your second factor. The newest reset ends
+the ones before it, and the change takes the mark "You said this was not you." away. Then look through **Devices & sync**
+for a device that you do not know.
 
 ## 1. Open the invite
 
@@ -1011,6 +1118,9 @@ What follows from that:
   itself does not know the newest devices either. See [Devices](#7-devices). It says so while you use it too, and
   leaves the call you are in. **Forget this device** deletes dilla's data for this instance here; if you
   wrote something that was not sent, **Copy unsent text** copies it first.
+- **The account was deleted.** "This account was deleted" means that the server said so. The account cannot be brought
+  back, and nobody can sign in to it. What dilla keeps for this instance on this device stays until you press **Forget
+  this device**, and **Copy unsent text** is there too.
 - **The server was restored.** "This host does not know this device" means that the server was put back to an older
   backup, from before you added this device. Nobody need have removed it, and it may hold the only copy of your newer
   messages, so ask the people who run the host first. **Try again** asks the server once more.
@@ -1066,6 +1176,14 @@ The first tile of the rail (the messages glyph) opens your direct messages. The 
 your direct messages instead of a server's channels, and the tile stays selected until you pick a server. A direct
 message with unread messages has a dot in that list. A link to a direct message opens it with that tile selected too.
 The **@** tile under it is your mentions inbox ([Catching up](#catching-up)).
+
+Nothing you were sent goes away when its writer does, but the name does. A person whose account was deleted reads "a
+deleted account", in direct messages and in a server's old messages. In a server, any other person who is not in it any
+more reads "a former member". Both have a grey picture with a person on it, without initials. Somebody who joined a
+moment ago can read "a former member" until the app has read the list of members again, which it does by itself.
+
+In a direct message with a deleted account, the message box says "This account was deleted." and takes nothing: nobody
+is left to read it. A group goes on as long as another account in it is there.
 
 ![Home: the messages tile selected and the list of direct messages, Mira with an unread dot and Björn](screenshots/dms-home.png)
 
@@ -1159,6 +1277,8 @@ and deafen](screenshots/voice-dock.png)
 | Control+K (⌘+K on a Mac) | Opens search across everything this device holds |
 | Control+/ | Opens the same search (Control on a Mac too) |
 | Control+F (⌘+F on a Mac) | Opens search on the open channel only |
+| Control/⌘+Shift+P | Opens or closes the member list, beside a channel or a call's stage (unless you chose that key for Mute, Deafen or push to talk) |
+| Control/⌘+Shift+T | Opens or closes the threads beside a channel, or the call's chat beside its stage (unless you chose that key for Mute, Deafen or push to talk) |
 | Control/⌘+Shift+M, Control/⌘+Shift+D | Mute or unmute, deafen or undeafen: in a call, or before one to set how the next call starts ([Voice, calls and media files](voice.md#mute-deafen-and-push-to-talk)) |
 
 Settings uses Arrow Up, Arrow Down, Home and End to move between sections; Escape closes it.
@@ -1452,7 +1572,8 @@ actions](screenshots/messages-conversation-actions.png)
 
 Point at a message, or move to it with the keyboard, and its toolbar appears ("actions for this message"): **react**,
 **reply**, **reply in thread** and **more actions** (⋯), which holds **pin** (**unpin** on a pinned message) and, on
-your own messages, **edit** and **delete**. A change shows once it has gone through; until then the message says
+your own messages, **edit** and **delete**, and last on other people's messages **report** ([Reporting a
+message](#reporting-a-message)). A change shows once it has gone through; until then the message says
 "saving…", and a change that could not be made says "not saved" with **retry** and **discard**. All of this works in
 direct messages and in threads too, except that a thread reply has no **pin** and no **reply**.
 
@@ -1482,24 +1603,72 @@ unless that device was signed out in between.
 Only the author can delete a message this way. In a server channel, a person who holds **manage messages** in that
 channel, from a role or from the channel's own settings ([Moderation permissions in a
 channel](#moderation-permissions-in-a-channel)), can remove someone else's message: **remove for everyone**, among the
-message's actions, asks "Remove this message for everyone?" and for a reason. "The message is removed from this
-community channel for everyone. Copies someone already saved stay with them. This cannot be undone." The app offers it
-only on messages whose author's highest role is below the remover's, and the **/delete** command refuses the others
-too. The server checks both the permission in that channel and the roles again. The message is hidden for everyone at
-once; its files leave the server when the author's app next connects, if the author can still see the channel. If the
-author was kicked or banned, left, or signed that device out before then, the encrypted files stay on the server. They
-also stay for a removal that the author's app already knew of before it was updated to a version that does this, and
-when the message was removed before the author's app had learned that it was sent (the connection was lost just then).
-The reason goes to the moderation log when the server has the Bot. The app holds the reasons of the newest 32 removals
-until the Bot has taken them; an older one is lost. If the server refuses, nothing is removed: the question stays open
-with your reason in it and says why, such as "This message is already gone, or you can no longer see the channel."
+message's actions, asks "Remove this message for everyone?" and for a reason, which it needs. The dialog says what
+happens to the message's files. "Copies someone already saved stay with them. This cannot be undone." It also shows the
+start of the message, so that you see it is the right one. If the message is removed meanwhile, its words leave the
+dialog, and nothing is left to remove. Those words are shown there only: they are not sent to the moderation log. If
+the author edits the message while the dialog is open, **Remove** removes nothing the first time: the dialog shows how
+the message reads now and asks again. The app offers it only on messages whose author's highest role is below the
+remover's, and the **/delete** command refuses the others too. The server checks both the permission in that channel
+and the roles again. The message is hidden for everyone at once, and the remover's app then takes its files off the
+server too. If the connection is lost in between, or the server refuses it, the app tries again each time it connects,
+for seven days. After that, or if the remover signs out or loses the channel before it is done, the files stay on the
+server until the author's app connects and removes them. If it never does, they stay. A file that somebody other than
+the author uploaded stays. One that another message of the same person in the channel still shows waits until that
+message is gone too, and the seven days start then. On a server older than 0.7.0 the files leave when the author's app
+next connects, if the author can still see the channel. If the author was kicked or banned, left, or signed that device
+out before then, the encrypted files stay on such a server. They also stay for a removal that the author's app already
+knew of before it was updated to a version that does this, and when the message was removed before the author's app had
+learned that it was sent (the connection was lost just then). The reason goes to the moderation log when the server has
+the Bot. Without one a reason would not be kept anywhere: the dialog says so and asks for none. What it said when you
+pressed **Remove** holds, even if a Bot comes later. A reason holds about a thousand letters; the dialog says how much
+room is left when little is. Once the message is removed the dialog says so at once, and then, on a line below, when your
+reason is in the moderation log. You need not wait for that: press **Done** and the app goes on sending it. The app holds the reasons of the newest 32 removals until the Bot has taken them; an
+older one is lost.
+
+![The box between the conversation and the message field: "Your reasons for 4 removals are not confirmed in the moderation log", and a row for each message or its files with Try again, and Dismiss where Dilla does not know](screenshots/messages-remove-reasons.png)
+
+If a reason has not arrived when you have closed the dialog, a box between the conversation and the message field says
+so while the app stays open. Dilla goes on sending the reason also after a restart, when the box is gone. The box names
+each message by its author and time; a removed file is "A file in {author}’s message from {time}", without its name.
+**Try again** sends the reason once more, and a second copy is not kept. When the answer was lost on the way, the row
+says "Dilla does not know whether it arrived" and also has **Dismiss**, which puts away that line only: the message
+stays removed, and Dilla still sends the reason when it can. When there is nothing more to try, because the log did not
+take the reason or the server keeps no log, the row says why and has **Done**.
+
+Removed for everyone is not gone everywhere. Copies someone saved stay with them. And if somebody reported the message
+before you removed it, the report keeps the message as it was reported, and the people who run the host can still read
+it there. An open report stays. From server 0.7.0 a closed one is deleted 90 days after it was closed. See [If you run
+the host: Reports](#if-you-run-the-host-reports).
+
+If the server refuses, nothing is removed: the question stays open with your reason in it and says
+why. When the message is already gone, there is nothing left to ask, and it only closes.
+
+Where the message was, everybody then sees "message removed by a moderator", and a reply to it says the same of the
+original. The app says so only when this device checked the signed removal: it knows who signed it, and has the server's
+word that they were allowed to. If it could not check who signed, it says "message removed. This device could not check
+who removed it." and names no moderator. A message that its author deleted says "message deleted", and so does one that a
+moderator removed when the app does not know that: when the server did not pass the removal on, or when this device learned
+of it with a version of the app from before this one.
+
+![The dialog "Remove this file for everyone?" over #general: the file's name and size, that saved copies stay, the field "Reason (required)", what the moderation log keeps, Cancel and Remove](screenshots/messages-remove-file.png)
+
+**One file.** Whoever can remove a message for everyone can also remove one of its files and leave the rest (server
+0.7.0 or later). Press **more actions** (`⋯`) on the file, right-click it, or focus it and press the menu key or
+Shift+F10, and choose **remove for everyone**. In an image's full-size view the button is beside **Save**. The app asks
+"Remove this file for everyone?" and handles the reason the same way as a message's; the file's name is not in
+the moderation log. The file is then deleted from the server, stops playing wherever it plays, and the message says "file
+removed by a moderator" in its place, for everyone, also on devices that come online later. If a device could not check
+who removed it, it says so and names no moderator. While a device cannot tell whether a file was removed, it does not
+show it. A file that somebody other than the author uploaded, or that another message of the author in the channel still
+shows, cannot be removed by itself, and the app says which of the two it is.
 
 If the app cannot tell what the server did (the answer was lost on the way, the server was too busy or had an error,
-or it wants your second factor first), the app says "The removal outcome could not be confirmed." and offers **Check
-or retry removal**. That sends the same removal again, so nothing is removed twice. If it went through, now or the
+or it wants your second factor first), the app says "Dilla could not confirm whether the message was removed."
+and offers **Check again**. That sends the same removal again, so nothing is removed twice. If it went through, now or the
 first time, the app says so and sends the reason on. If the server refuses it, the question comes back and says why,
-and you can remove the message again. The app also checks by itself the next time it connects, and **Check or retry
-removal** then tells you what it found. If too many of your removals still wait for an answer, the app sends no more:
+and you can remove the message again. The app also checks by itself the next time it connects, and **Check again**
+then tells you what it found. If too many of your removals still wait for an answer, the app sends no more:
 "Too many of your removals still wait for the server’s answer, so this one was not sent. Dilla checks them each time
 it connects. Try again after that."
 
@@ -1701,7 +1870,7 @@ you open it, and a GIF that is standing still carries a small "GIF" mark.
 
 Opening an image shows it full size: **previous image** and **next image** (Arrow Left and Arrow Right) move between
 the images of the same message, **Save** saves it, **Close**, Escape or a click outside the picture closes it. A
-received file over 25 MB shows "too large to open here"; one that could not be opened shows "could not open ({code})".
+received file over 25 MB shows "too large to open here"; one that could not be opened shows "Could not open this file. Try again.".
 The app downloads a file each time you open or save it (and an image of up to 10 MB when its card first shows) and
 keeps no copy of opened files on disk; the small previews come with the message. When a message with files is deleted,
 its files are deleted from the instance too, as long as its author's app can still ask for it ([Delete for
@@ -1823,6 +1992,9 @@ a conversation with:
 - "This device is not on the contact’s list.": a device of this person is not on their list, or their list could
   not be read yet. Its messages are not shown, and there is no **Compare** until the list is read.
 
+A contact whose account was deleted reads "a deleted account" in this list, and one who is in no server with you any
+more reads "a former member". Two such people read alike.
+
 Verification belongs to this device: a second device of your account keeps its own list and starts again at
 "Not compared yet".
 
@@ -1889,6 +2061,81 @@ Settings → **Privacy**, under "Blocked people".
   list; without sync, the list stays on this device and another device of yours has its own.
 
 ![Settings → Privacy with the Blocked people list](screenshots/user-settings-privacy-blocked.png)
+
+### Reporting a message
+
+**report** is the last entry in the menu of somebody else's message, in channels, threads and direct messages. It sends
+that one message to the people who run your host. Your own messages, the Bot's posts and removed messages have no such
+entry.
+
+![The report dialog on a message of Björn's, with who can read the report and what is sent](screenshots/messages-report.png)
+
+The dialog says everything that is sent before it is sent, and opens on **Cancel**, so one press of Enter never reports.
+
+- **Who reads it:** only the people who run the host. A server's moderators are not told and cannot read it. A person who
+  helps run the host can read a report about their own message too, with your name, unless the host says that it does not
+  show them those; the dialog tells you which.
+- **What is sent:** the whole message as it reads now, also when the dialog shows only the first lines of a long one; its
+  files' names, types, sizes and small previews, with the keys, so that the people who run the host can open the files
+  for as long as the host still has them; its link previews; and where the message is. If the message was edited and has
+  files or link previews, its first version is sent too, because those belong to it. Your account and the time are
+  recorded with the report.
+- **What is not sent:** any other message, also not the one it answers or the rest of its thread, reactions, and who is in
+  the conversation. A report has no field for a note.
+- **What the host knows by itself:** the people who run it can also see who wrote the message, and the names of the
+  channel and the server, or that it is a direct message.
+
+A report cannot be taken back. Dilla does not tell you what the host decides, and nothing about your report is shown in
+the conversation.
+
+If the message was edited while the dialog was open, that press sends nothing: the dialog shows how it reads now, and you
+decide again. "Couldn’t reach the server" means that this press sent nothing. "Dilla can’t tell if the report was sent"
+means that the answer was lost: the report may have arrived, or may still be sent in the next few minutes. You can try
+again, but the host may then have it twice. Whatever a later try says, the dialog adds "An earlier try may have arrived."
+If this device has reported the message before, the dialog says when. A message that was removed cannot be reported any
+more. You can also [block](#blocking) the person.
+
+### If you run the host: Reports
+
+People who run the host have a third side in Settings, **Host**, with one page: **Reports**. The number beside it counts
+the open ones, and nobody is notified of a new one. **Open**, **Resolved**, **Dismissed** and **All** choose what is
+listed, newest first, 100 at a time. With a server older than 0.7.0 you reach at most the newest 1 000.
+
+The account made with the invite from `dillad init` is one of these people. For another person, make an invite on the host
+with `dillad admin invite create --grants-admin`. It counts only when a new account is made with it: an account that exists
+already cannot be changed.
+
+![Lin's report on the Reports page: the message with a picture, a text file and a link preview, where it was written with Go to message, and the note with Resolve and Dismiss](screenshots/host-reports.png)
+
+A row opens the report: who filed it and when, the message with what came with it, where it was written, and whether the
+host could confirm it. From server 0.7.0 it also says who wrote the message. **Confirmed as sent** means that the host compared the message with what it recorded
+when it was sent. **Not confirmed** comes with the reason, which is often nobody's fault.
+
+- **Show it.** The words of a message show at once only when the host could check them and this device shows the message
+  in its conversation, word for word as it came with the report. Words that the host could not check, and a message that
+  was removed or edited, or that this device does not have, has otherwise or cannot check, wait behind a button, with a
+  line that says why: **Show it**, **Show the earlier words** of an edited message, or **Show the reported words** when
+  this device is not in the conversation. Press it again to hide them. That is so in closed reports too, and the list
+  never shows such words.
+- **Go to message** opens the conversation at the message, when this device shows it there. For an edited message it
+  leads to the text as it reads now.
+- **Files.** A picture opens over the window, any other file is saved where you choose. Both come from the host, for as
+  long as it still has them. A file that a moderator removed since, or that this device cannot check, waits
+  behind **Show files**, with a line that says why. The button for the words does not show such a file.
+- **Resolve**, **Dismiss** and **Open again** change the report's status and nothing else: no message is removed and
+  nobody is told. The note is optional and goes to the host's audit trail with your name. If somebody else decided first,
+  your choice is not saved and the page says so. From server 0.7.0 a report is deleted 90 days after it was closed, and the
+  audit trail then keeps who decided and when, without the note. An open report stays.
+
+Who can read what:
+
+- Everybody who runs the host sees every report, from every server and from direct messages, with one exception: from
+  server 0.7.0 nobody is shown a report about a message they wrote themselves. The person who filed it
+  is not told when that is so.
+- A message that somebody made the Bot or a webhook post counts as the Bot's. If a person who runs the host did that, they
+  are shown a report about it. The same goes for a few old messages whose author the host no longer knows.
+- **Anyone with access to the server's disk can read every report**, those about themselves too. A report is a readable
+  copy of one message; it is not end-to-end encrypted.
 
 ### Search
 
@@ -1973,8 +2220,10 @@ does not back up. The backup runs in the background, about once a day or sooner 
 
 **On a new device.** Sign in with your recovery key. When the sign-in is done the app shows "Restoring your history"
 with a count ("3 of 10"), and you can use the app meanwhile: newest messages come back first. Restored messages are
-history, not news: they never count as unread, never count as a mention and never make a notification. Screen readers
-read "From your archive" on restored messages. A visible marker comes later.
+history, not news: they never count as unread, never count as a mention and never make a notification. The line above a day
+that came back says "restored", and "Up to here: restored from your history backup" stands where restored messages end.
+Press either one to read what it means and to open the backup's settings. An open thread has such lines of its own. Screen
+readers say "restored" on each message.
 
 **If some of it cannot come back.** A piece of the backup can be missing or unreadable, for example when another device
 never finished uploading it. The app says so once, in a message: "Some of your history couldn’t be restored." The rest
@@ -2008,7 +2257,9 @@ audio** button (the key is set only there, with its release delay); and last **W
 "Shortcuts work in other apps").
 **Fixed shortcuts**: **Open search** (Control/⌘+K), **Open search (alternate key)** (Control+/), **Search this
 channel** (Control/⌘+F), **Open settings** (Control+, or ⌘+, on a Mac), then closing a window, jumping to the present,
-calling the open direct message and jumping to the first unread message. There are no single-key shortcuts.
+calling the open direct message, opening the members (Control/⌘+Shift+P), opening the threads or a call's chat
+(Control/⌘+Shift+T) and jumping to the first unread message. A row
+whose key you chose for Mute, Deafen or push to talk says so: your choice wins. There are no single-key shortcuts.
 
 ### Diagnostics
 

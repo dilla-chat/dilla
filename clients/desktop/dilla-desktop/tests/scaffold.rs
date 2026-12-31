@@ -7,7 +7,7 @@ use dilla_client::Area;
 use dilla_client::state::{
     Channel, ChannelGroupState, ChannelId, CommunityId, TimelineItem, TimelineItemState,
 };
-use dilla_desktop::router::{Route, ServerSection, UserSection};
+use dilla_desktop::router::{HostSection, Route, ServerSection, UserSection};
 use dilla_desktop::slots::{self, SectionId, SlotCx};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -113,6 +113,7 @@ fn settings_registry_covers_every_section_once() {
         .iter()
         .map(|&s| SectionId::User(s))
         .chain(ServerSection::ALL.iter().map(|&s| SectionId::Server(s)))
+        .chain(HostSection::ALL.iter().map(|&s| SectionId::Host(s)))
         .collect();
     assert_eq!(ids, want);
     let owner = |id: SectionId| sections.iter().find(|s| s.id == id).map(|s| s.area);

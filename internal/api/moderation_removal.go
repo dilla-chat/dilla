@@ -10,6 +10,7 @@ import (
 	"strconv"
 
 	"github.com/dilla-chat/dilla/internal/bot/protocol"
+	"github.com/dilla-chat/dilla/internal/cborx"
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/server"
 	"github.com/dilla-chat/dilla/internal/store"
@@ -17,12 +18,94 @@ import (
 
 const moderationRemovalPageLimit = 250
 
-type moderationRemovalAPI struct{ deps Deps }
+// moderationRemovalAPI serves one kind of signed removal: it accepts them and lists its feed.
+type moderationRemovalAPI struct {
+	deps Deps
+	kind removalKind
+}
+
+// removalKind is what sets the two signed removals apart, a message's (messageRemoval) and that of files of a message
+// (fileRemoval). Everything else, the checks and their order above all, is the same code for both.
+type removalKind struct {
+	maxBody int64
+	decode  func(proof []byte) (signedRemoval, error)
+	// ofDeleted allows a target that is already deleted or removed.
+	ofDeleted bool
+	// apply does the removal and writes row to the kind's feed, in the transaction that made every shared check.
+	apply    func(ctx context.Context, tx store.Repository, target removalTarget, proof signedRemoval, row store.ModerationRemovalRow) (store.ModerationRemovalRow, error)
+	announce func(d Deps, row store.ModerationRemovalRow)
+	get      func(repo store.ModerationRemovals, ctx context.Context, groupID, requestID id.ID) (store.ModerationRemovalRow, error)
+	receipt  func(repo store.ModerationRemovals, ctx context.Context, requestID id.ID) (store.ModerationRemovalRow, error)
+	page     func(repo store.ModerationRemovals, ctx context.Context, groupID id.ID, after uint64, limit int32) (store.ModerationRemovalPage, error)
+}
+
+// signedRemoval is a decoded proof of either kind: what both name, the bytes the device signed and, for a removal of
+// files, their ids in ascending order.
+type signedRemoval struct {
+	protocol.RemovalProof
+	preimage []byte
+	files    [][]byte
+}
+
+// removalTarget is what a removal was allowed on: the channel, and whose message it is by the instance's own record.
+type removalTarget struct {
+	channel id.ID
+	author  id.ID
+}
+
+var messageRemoval = removalKind{
+	maxBody:  512,
+	decode:   decodeMessageRemoval,
+	apply:    applyMessageRemoval,
+	announce: announceMessageRemoval,
+	get:      store.ModerationRemovals.GetModerationRemoval,
+	receipt:  store.ModerationRemovals.GetModerationRemovalByRequest,
+	page:     store.ModerationRemovals.ListModerationRemovals,
+}
+
+func decodeMessageRemoval(raw []byte) (signedRemoval, error) {
+	proof, err := protocol.DecodeRemovalProof(raw)
+	if err != nil {
+		return signedRemoval{}, err
+	}
+	preimage, err := protocol.RemovalPreimage(proof)
+	return signedRemoval{RemovalProof: proof, preimage: preimage}, err
+}
+
+func applyMessageRemoval(ctx context.Context, tx store.Repository, target removalTarget, proof signedRemoval, row store.ModerationRemovalRow) (store.ModerationRemovalRow, error) {
+	accepted, err := tx.AcceptModerationRemoval(ctx, row)
+	if err != nil {
+		return accepted, notFound(err)
+	}
+	at, ok := checkedUint64(row.AcceptedAt)
+	if !ok {
+		return accepted, clockInvalid()
+	}
+	_, err = tx.AppendBotStructuralEvent(ctx, protocol.Event{ID: row.ActionID, CommunityID: row.CommunityID, Timestamp: at, Kind: protocol.EventModeration,
+		Data: []any{row.ActionID, proof.RequestID, proof.ActorUser, proof.ActorDevice, target.author, row.GroupID, proof.TargetSequence, uint64(4), nil}})
+	return accepted, err
+}
+
+func announceMessageRemoval(d Deps, row store.ModerationRemovalRow) {
+	if d.MessageDeleted != nil {
+		d.MessageDeleted(row.GroupID, row.TargetSequence, row.AcceptedAt)
+	}
+}
 
 type moderationRemovalRequest struct {
 	_         struct{} `cbor:",toarray"`
-	Proof     []byte
-	Signature []byte
+	Proof     byteString
+	Signature byteString
+}
+
+// byteString is a []byte that only a CBOR byte string decodes into, not an array of numbers or null.
+type byteString []byte
+
+func (b *byteString) UnmarshalCBOR(data []byte) error {
+	if err := cborx.ExpectMajor(data, cborx.MajorBytes); err != nil {
+		return err
+	}
+	return cborx.Unmarshal(data, (*[]byte)(b))
 }
 
 type moderationRemovalResponse struct {
@@ -38,9 +121,12 @@ type moderationRemovalPageResponse struct {
 }
 
 func registerModerationRemovals(mux *server.Mux, d Deps) {
-	h := &moderationRemovalAPI{deps: d}
-	mux.SocketAuthed("POST /v1/groups/{group}/moderation/removals", socketMeter(d.Sessions, d.Limiter, dsClassWrite), http.HandlerFunc(h.accept))
-	mux.SocketAuthed("GET /v1/groups/{group}/moderation/removals", socketMeter(d.Sessions, d.Limiter, dsClassRead), http.HandlerFunc(h.list))
+	messages := &moderationRemovalAPI{deps: d, kind: messageRemoval}
+	mux.SocketAuthed("POST /v1/groups/{group}/moderation/removals", socketMeter(d.Sessions, d.Limiter, dsClassWrite), http.HandlerFunc(messages.accept))
+	mux.SocketAuthed("GET /v1/groups/{group}/moderation/removals", socketMeter(d.Sessions, d.Limiter, dsClassRead), http.HandlerFunc(messages.list))
+	files := &moderationRemovalAPI{deps: d, kind: fileRemoval}
+	mux.SocketAuthed("POST /v1/groups/{group}/moderation/file-removals", socketMeter(d.Sessions, d.Limiter, dsClassWrite), http.HandlerFunc(files.accept))
+	mux.SocketAuthed("GET /v1/groups/{group}/moderation/file-removals", socketMeter(d.Sessions, d.Limiter, dsClassRead), http.HandlerFunc(files.list))
 }
 
 func (h *moderationRemovalAPI) accept(w http.ResponseWriter, r *http.Request) {
@@ -51,7 +137,7 @@ func (h *moderationRemovalAPI) accept(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body moderationRemovalRequest
-	if err := server.DecodeBody(w, r, 512, &body); err != nil {
+	if err := server.DecodeBody(w, r, h.kind.maxBody, &body); err != nil {
 		server.WriteError(w, err)
 		return
 	}
@@ -59,7 +145,7 @@ func (h *moderationRemovalAPI) accept(w http.ResponseWriter, r *http.Request) {
 		server.WriteError(w, server.Errorf(server.CodeInvalidRequest, "signature must be 64 bytes"))
 		return
 	}
-	proof, err := protocol.DecodeRemovalProof(body.Proof)
+	proof, err := h.kind.decode(body.Proof)
 	if err != nil {
 		server.WriteError(w, server.Errorf(server.CodeInvalidRequest, "invalid removal proof"))
 		return
@@ -94,7 +180,7 @@ func (h *moderationRemovalAPI) accept(w http.ResponseWriter, r *http.Request) {
 		server.WriteError(w, err)
 		return
 	}
-	if err := protocol.ValidateRemovalContext(proof, communityID, groupID, s.UserID, s.DeviceID, requestNowUnix); errors.Is(err, protocol.ErrContext) {
+	if err := protocol.ValidateRemovalContext(proof.RemovalProof, communityID, groupID, s.UserID, s.DeviceID, requestNowUnix); errors.Is(err, protocol.ErrContext) {
 		server.WriteError(w, server.Errorf(server.CodeForbidden, "removal proof does not match this session and group"))
 		return
 	} else if err != nil && !errors.Is(err, protocol.ErrExpired) {
@@ -107,15 +193,14 @@ func (h *moderationRemovalAPI) accept(w http.ResponseWriter, r *http.Request) {
 		server.WriteError(w, h.deps.storeError(r, err))
 		return
 	}
-	preimage, err := protocol.RemovalPreimage(proof)
-	if err != nil || !protocol.VerifyRemovalSignature(device.DSKPub, preimage, body.Signature) {
+	if !protocol.VerifyRemovalSignature(device.DSKPub, proof.preimage, body.Signature) {
 		server.WriteError(w, server.Errorf(server.CodeUnauthenticated, "invalid removal signature"))
 		return
 	}
 	// An exact replay returns the immutable original receipt even after the
 	// acceptance window has expired or the actor's role has since changed. The
 	// actor still has to see the channel (removalChannel above).
-	prior, priorErr := h.deps.Repo.GetModerationRemoval(r.Context(), groupID, proof.RequestID)
+	prior, priorErr := h.kind.get(h.deps.Repo, r.Context(), groupID, proof.RequestID)
 	if priorErr == nil {
 		if bytes.Equal(prior.Proof, body.Proof) && bytes.Equal(prior.Signature, body.Signature) {
 			writeRemovalResult(w, prior)
@@ -137,7 +222,7 @@ func (h *moderationRemovalAPI) accept(w http.ResponseWriter, r *http.Request) {
 		server.WriteError(w, err)
 		return
 	}
-	if protocol.ValidateRemovalContext(proof, communityID, groupID, s.UserID, s.DeviceID, nowUnix) != nil {
+	if protocol.ValidateRemovalContext(proof.RemovalProof, communityID, groupID, s.UserID, s.DeviceID, nowUnix) != nil {
 		server.WriteError(w, server.Errorf(server.CodeRemovalProofExpired, "removal proof has expired or exceeds the acceptance window"))
 		return
 	}
@@ -149,7 +234,6 @@ func (h *moderationRemovalAPI) accept(w http.ResponseWriter, r *http.Request) {
 		server.WriteError(w, botRemovalRefused())
 		return
 	}
-	actionID := id.New()
 	var accepted store.ModerationRemovalRow
 	created := false
 	err = h.deps.Repo.Tx(r.Context(), func(tx store.Repository) error {
@@ -163,7 +247,7 @@ func (h *moderationRemovalAPI) accept(w http.ResponseWriter, r *http.Request) {
 		if lockedGroup.ClosedAt != nil || lockedGroup.Kind != GroupText || lockedGroup.CommunityID == nil || *lockedGroup.CommunityID != communityID {
 			return notFound(store.ErrNotFound)
 		}
-		prior, err := tx.GetModerationRemoval(r.Context(), groupID, proof.RequestID)
+		prior, err := h.kind.get(tx, r.Context(), groupID, proof.RequestID)
 		if err == nil {
 			if !bytes.Equal(prior.Proof, body.Proof) || !bytes.Equal(prior.Signature, body.Signature) {
 				return removalConflict()
@@ -176,7 +260,7 @@ func (h *moderationRemovalAPI) accept(w http.ResponseWriter, r *http.Request) {
 		}
 		lockedDevice, err := tx.GetDevice(r.Context(), s.DeviceID)
 		if err := refuseRow(err, lockedDevice.UserID != s.UserID || lockedDevice.RevokedAt != nil || lockedDevice.QuarantinedAt != nil ||
-			!bytes.Equal(lockedDevice.DSKPub, device.DSKPub) || !protocol.VerifyRemovalSignature(lockedDevice.DSKPub, preimage, body.Signature),
+			!bytes.Equal(lockedDevice.DSKPub, device.DSKPub) || !protocol.VerifyRemovalSignature(lockedDevice.DSKPub, proof.preimage, body.Signature),
 			server.Errorf(server.CodeUnauthenticated, "registered session device unavailable")); err != nil {
 			return err
 		}
@@ -187,7 +271,7 @@ func (h *moderationRemovalAPI) accept(w http.ResponseWriter, r *http.Request) {
 		if actorUser.Kind == 1 {
 			return botRemovalRefused()
 		}
-		targetUser, err := authorizeMessageRemoval(r, tx, communityID, lockedGroup, s.UserID, proof.TargetSequence)
+		target, err := authorizeRemoval(r.Context(), tx, communityID, lockedGroup, s.UserID, proof.TargetSequence, h.kind.ofDeleted)
 		if err != nil {
 			return err
 		}
@@ -195,32 +279,26 @@ func (h *moderationRemovalAPI) accept(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		if protocol.ValidateRemovalContext(proof, communityID, groupID, s.UserID, s.DeviceID, nowUnix) != nil {
+		if protocol.ValidateRemovalContext(proof.RemovalProof, communityID, groupID, s.UserID, s.DeviceID, nowUnix) != nil {
 			return server.Errorf(server.CodeRemovalProofExpired, "removal proof has expired or exceeds the acceptance window")
 		}
 		if err := requireListedSigner(r.Context(), tx, lockedDevice, nowUnix); err != nil {
 			return err
 		}
-		accepted, err = tx.AcceptModerationRemoval(r.Context(), store.ModerationRemovalRow{
-			RequestID: proof.RequestID, ActionID: actionID, CommunityID: communityID, GroupID: groupID,
+		accepted, err = h.kind.apply(r.Context(), tx, target, proof, store.ModerationRemovalRow{
+			RequestID: proof.RequestID, ActionID: id.New(), CommunityID: communityID, GroupID: groupID,
 			TargetSequence: proof.TargetSequence, Proof: append([]byte(nil), body.Proof...),
 			Signature: append([]byte(nil), body.Signature...), AcceptedAt: now,
 		})
-		if err != nil {
-			return notFound(err)
-		}
-		created = true
-		event := protocol.Event{ID: actionID, CommunityID: communityID, Timestamp: nowUnix, Kind: protocol.EventModeration,
-			Data: []any{actionID, proof.RequestID, s.UserID, s.DeviceID, targetUser, groupID, proof.TargetSequence, uint64(4), nil}}
-		_, err = tx.AppendBotStructuralEvent(r.Context(), event)
+		created = err == nil
 		return err
 	})
 	if err != nil {
 		server.WriteError(w, h.deps.storeError(r, err))
 		return
 	}
-	if created && h.deps.MessageDeleted != nil {
-		h.deps.MessageDeleted(groupID, proof.TargetSequence, accepted.AcceptedAt)
+	if created {
+		h.kind.announce(h.deps, accepted)
 	}
 	writeRemovalResult(w, accepted)
 }
@@ -231,9 +309,13 @@ func (h *moderationRemovalAPI) clockNow() (int64, uint64, error) {
 	now := h.deps.Clock.Now().Unix()
 	unsigned, ok := checkedUint64(now)
 	if !ok || now == 0 {
-		return 0, 0, server.Errorf(server.CodeUnavailable, "server clock is invalid")
+		return 0, 0, clockInvalid()
 	}
 	return now, unsigned, nil
+}
+
+func clockInvalid() error {
+	return server.Errorf(server.CodeUnavailable, "server clock is invalid")
 }
 
 // removalChannel is the channel g's messages are in, for an actor who may see it: g's target, a live channel of g's
@@ -252,54 +334,72 @@ func removalChannel(ctx context.Context, repo store.Repository, g store.GroupRow
 	return ch, notFound(NewResolver(repo).Require(ctx, actor, ch, PermViewChannel))
 }
 
-// authorizeMessageRemoval decides one removal inside the transaction that holds the community lock, and answers the
-// user whose message it is. The actor must still see the group's channel (removalChannel: 404 otherwise, for someone
-// who is not a member too) and hold manage_messages in that channel, as ResolveChannel resolves it: a channel's deny
-// removes the right there, its allow grants it there, and the owner and an administrator hold it everywhere (403
-// otherwise). The rank rule is the community's: the uploader's highest role is below the actor's. A message that
-// retention has pruned is decided the same way, from what its fingerprint row says of it (store.FindMessage); a message
-// whose uploader is not known any more is 404, never accepted without the rank rule.
-func authorizeMessageRemoval(r *http.Request, repo store.Repository, communityID id.ID, group store.GroupRow, actorID id.ID, targetSeq uint64) (id.ID, error) {
-	ch, err := removalChannel(r.Context(), repo, group, actorID)
+// authorizeRemoval decides one removal of a message or of its files inside the transaction that holds the community
+// lock, and answers what it was allowed on. The actor must still see the group's channel (removalChannel: 404
+// otherwise, for someone who is not a member too) and hold manage_messages in that channel, as ResolveChannel resolves
+// it: a channel's deny removes the right there, its allow grants it there, and the owner and an administrator hold it
+// everywhere (403 otherwise). The actor stands above the message's author (removalRank). A message that is already
+// deleted is 404 unless ofDeleted. One that retention has pruned is decided the same way, from what its fingerprint row
+// says of it (store.FindMessage); a message whose uploader is not known any more is 404, never accepted without the
+// rank rule.
+func authorizeRemoval(ctx context.Context, repo store.Repository, communityID id.ID, group store.GroupRow, actorID id.ID, targetSeq uint64, ofDeleted bool) (removalTarget, error) {
+	ch, err := removalChannel(ctx, repo, group, actorID)
 	if err != nil {
-		return id.ID{}, err
+		return removalTarget{}, err
 	}
 	if targetSeq == 0 || targetSeq > math.MaxInt64 {
-		return id.ID{}, server.Errorf(server.CodeInvalidRequest, "invalid target sequence")
+		return removalTarget{}, server.Errorf(server.CodeInvalidRequest, "invalid target sequence")
 	}
-	actor, err := LoadSnapshot(r.Context(), repo, communityID, actorID, &ch.ID)
+	actor, err := LoadSnapshot(ctx, repo, communityID, actorID, &ch.ID)
 	if err != nil {
-		return id.ID{}, err
+		return removalTarget{}, err
 	}
 	if !actor.ResolveChannel(actorID).Has(PermManageMessages) {
-		return id.ID{}, server.Errorf(server.CodeForbidden, "manage messages permission required")
+		return removalTarget{}, server.Errorf(server.CodeForbidden, "manage messages permission required")
 	}
-	message, err := store.FindMessage(r.Context(), repo, group.GroupID, targetSeq)
+	message, err := store.FindMessage(ctx, repo, group.GroupID, targetSeq)
 	if err != nil {
-		return id.ID{}, notFound(err)
+		return removalTarget{}, notFound(err)
 	}
-	if message.DeletedAt != nil {
-		return id.ID{}, notFound(store.ErrNotFound)
+	if message.DeletedAt != nil && !ofDeleted {
+		return removalTarget{}, notFound(store.ErrNotFound)
 	}
-	author, err := message.Author(r.Context(), repo)
+	author, err := message.Author(ctx, repo)
 	if err != nil {
-		return id.ID{}, notFound(err)
+		return removalTarget{}, notFound(err)
 	}
-	actorTop, _ := actor.Highest(actorID)
-	targetTop := uint64(0)
-	if _, memberErr := repo.GetMember(r.Context(), communityID, author); memberErr == nil {
-		target, err := LoadSnapshot(r.Context(), repo, communityID, author, nil)
-		if err != nil {
-			return id.ID{}, err
-		}
-		targetTop, _ = target.Highest(author)
-	} else if !errors.Is(memberErr, store.ErrNotFound) {
-		return id.ID{}, memberErr
+	authorTop, err := removalRank(ctx, repo, communityID, author)
+	if err != nil {
+		return removalTarget{}, notFound(err)
 	}
-	if actorTop <= targetTop {
-		return id.ID{}, server.Errorf(server.CodeForbidden, "target is not below the moderator in the community hierarchy")
+	if actorTop, _ := actor.Highest(actorID); actorTop <= authorTop {
+		return removalTarget{}, server.Errorf(server.CodeForbidden, "target is not below the moderator in the community hierarchy")
 	}
-	return author, nil
+	return removalTarget{channel: ch.ID, author: author}, nil
+}
+
+// removalRank is where user stands for the rank rule of both removals: the position of their highest role, the owner
+// above every role. Somebody whose account is deleted, who may still have the member row and its roles, and somebody
+// who is no member stand below everybody, at 0.
+func removalRank(ctx context.Context, repo store.Repository, communityID, user id.ID) (uint64, error) {
+	account, err := repo.GetUser(ctx, user)
+	if err != nil {
+		return 0, err
+	}
+	if account.DeletedAt != nil {
+		return 0, nil
+	}
+	if _, err := repo.GetMember(ctx, communityID, user); errors.Is(err, store.ErrNotFound) {
+		return 0, nil
+	} else if err != nil {
+		return 0, err
+	}
+	snap, err := LoadSnapshot(ctx, repo, communityID, user, nil)
+	if err != nil {
+		return 0, err
+	}
+	top, _ := snap.Highest(user)
+	return top, nil
 }
 
 func botRemovalRefused() error {
@@ -353,7 +453,7 @@ func (h *moderationRemovalAPI) list(w http.ResponseWriter, r *http.Request) {
 	// Every current group member needs the proof feed to recover permanent local
 	// tombstones. The group leaf check above is the same authorization boundary as
 	// message history; bot capability gates remain on accepting removals.
-	page, err := h.deps.Repo.ListModerationRemovals(r.Context(), groupID, after, limit)
+	page, err := h.kind.page(h.deps.Repo, r.Context(), groupID, after, limit)
 	if err != nil {
 		server.WriteError(w, h.deps.storeError(r, err))
 		return

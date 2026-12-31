@@ -213,6 +213,7 @@ var commands = []Command{
 	// Task 23: the moderation log's pages, for those who view the audit log (the readers check it again, fresh).
 	app(FeatureModeration, "moderation log", protocol.OpAppModerationCases, permViewAuditLog, ScopeCommunity),
 	app(FeatureModeration, "moderation evidence log", protocol.OpAppModerationEvidenceList, permViewAuditLog, ScopeCommunity),
+	app(FeatureModeration, "moderation manual log", protocol.OpAppModerationManual, permViewAuditLog, ScopeCommunity),
 	// Batch 4: the voice moderation page, offered whatever the features (the server's voice actions are not a Bot
 	// feature); its reader checks view_audit_log again, fresh.
 	app(FeatureExisting, "voice moderation log", protocol.OpAppModerationVoice, permViewAuditLog, ScopeCommunity),

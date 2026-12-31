@@ -218,6 +218,39 @@ func TestSourceSyncShortEmptyPagesAdvanceAcrossArchivalHoles(t *testing.T) {
 	}
 }
 
+// The messages of a call are deleted when it ends, its last ones too. The Bot reads what is left of the handshakes and
+// goes past the gap to the head in one run, and has nothing to read after that.
+func TestSourceSyncOfAnEndedCallGoesPastItsDeletedMessages(t *testing.T) {
+	binding := native.Binding{Instance: sid(1), Community: sid(2), Installation: sid(3)}
+	group, target := sid(4), sid(5)
+	info := sourceGroupInfo(binding, group, target, 2)
+	info.Kind = 1
+	n := &fakeSourceSyncNative{binding: binding, group: info}
+	s := &fakeSourceSyncSession{info: client.GroupInfo{Epoch: 3, NextSequence: 9}, pages: map[sourcePageKey]client.Page{
+		{kind: "handshakes", from: 2}: {Rows: [][]any{sourceHandshake(4)}, Next: 5},
+		{kind: "messages", from: 2}:   {Rows: nil, Next: 2},
+	}}
+	syncer, err := newSourceSync(n, sourceSyncOptions{PageLimit: 2, PageBudget: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := sourceExpected(group, binding.Community, target)
+	expected.Kind = 1
+	for run := range 2 {
+		got, err := syncer.sync(context.Background(), s, expected)
+		if err != nil {
+			t.Fatalf("run %d: %v", run, err)
+		}
+		if got.More || got.AppliedThrough != 8 {
+			t.Fatalf("run %d ended at %d (more: %v), want 8 and no more", run, got.AppliedThrough, got.More)
+		}
+	}
+	if !reflect.DeepEqual(n.applyThrough, []uint64{8}) || len(n.applyHandshakes[0]) != 1 || len(n.applyMessages[0]) != 0 {
+		t.Fatalf("applied through %v with %d handshakes and %d messages, want 8 with the one handshake",
+			n.applyThrough, len(n.applyHandshakes[0]), len(n.applyMessages[0]))
+	}
+}
+
 func TestSourceSyncRefusesWrongGroupBeforeReadingSources(t *testing.T) {
 	binding := native.Binding{Instance: sid(1), Community: sid(2), Installation: sid(3)}
 	group, target := sid(4), sid(5)

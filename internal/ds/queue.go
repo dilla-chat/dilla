@@ -117,9 +117,9 @@ func (d *DS) judgeOutstanding(ctx context.Context, groupID id.ID, rows []store.P
 }
 
 // refuses reports whether no member can commit r, by its verdict. While the clock is behind the time at which r was
-// issued, a refusal that may be for its KeyPackage's life says nothing.
+// issued, a refusal for its KeyPackage's life says nothing.
 func (d *DS) refuses(r store.ProposalRow, v mlswasi.QueueVerdict) bool {
-	return !v.Fits && !v.Missing && (r.IssuedAt <= d.now() || !v.MayBeLife())
+	return !v.Fits && !v.Missing && (r.IssuedAt <= d.now() || !v.OutOfLife)
 }
 
 func (d *DS) judgeOneByOne(ctx context.Context, groupID id.ID, rows []store.ProposalRow) ([]store.ProposalRow, error) {

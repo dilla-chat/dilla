@@ -23,7 +23,6 @@ import (
 	"time"
 
 	"github.com/dilla-chat/dilla/internal/api"
-	"github.com/dilla-chat/dilla/internal/auth"
 	"github.com/dilla-chat/dilla/internal/blob"
 	"github.com/dilla-chat/dilla/internal/config"
 	"github.com/dilla-chat/dilla/internal/id"
@@ -125,7 +124,7 @@ func TestConcurrentStateReplacementsAndAnAttachmentOfTheOldBytes(t *testing.T) {
 		t.Fatalf("CreateDevice: %v", err)
 	}
 	tok2 := "second-" + second.String()
-	e.sess[tok2] = auth.Session{UserID: user, DeviceID: second, Scope: auth.ScopeEnrolled}
+	e.signIn(tok2, user, second)
 
 	exists := func(object []byte) (row, file bool) {
 		sum := sha256.Sum256(object)
@@ -293,7 +292,7 @@ func TestAnAttachmentAndABackupOfTheSameBytesNeverBothWin(t *testing.T) {
 		t.Fatalf("CreateDevice: %v", err)
 	}
 	tok2 := "second-" + second.String()
-	e.sess[tok2] = auth.Session{UserID: user, DeviceID: second, Scope: auth.ScopeEnrolled}
+	e.signIn(tok2, user, second)
 	ok := func(status int) bool { return status == http.StatusOK || status == http.StatusCreated }
 	for round := 0; round < 100; round++ {
 		e.Clk.Advance(time.Minute) // the attachment route's 20 uploads a minute

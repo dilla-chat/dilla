@@ -14,7 +14,7 @@ use crate::features::attachments::Descriptor;
 use crate::features::drafts::{CHANNEL, Drafts, channel_key};
 use crate::features::messages::Messages;
 use crate::features::notify::{EXCERPT_CHARS, excerpt};
-use crate::state::messages::{Attachment, ReplyRef, Sending};
+use crate::state::messages::{Attachment, FileState, Quoted, ReplyRef, Sending};
 use crate::state::{AppState, ChannelId, MessageId, TimelineItem, TimelineItemState};
 
 /// What the keys of this area begin with.
@@ -201,7 +201,11 @@ fn row_of(id: u64, post: &Post<'_>, state: &AppState) -> Sending {
         let there = timeline.and_then(|t| t.items.iter().find(|i| i.msg_id == Some(to)));
         ReplyRef {
             msg_id: to,
-            state: u8::from(there.is_none()),
+            state: if there.is_some() {
+                Quoted::Shown
+            } else {
+                Quoted::Missing
+            },
             sender_user: there.and_then(|i| i.sender_user),
             excerpt: there.map_or_else(String::new, |i| excerpt(&i.body, EXCERPT_CHARS)),
             seq: there.and_then(|i| i.seq),
@@ -212,6 +216,7 @@ fn row_of(id: u64, post: &Post<'_>, state: &AppState) -> Sending {
         size: file.size,
         mime: file.mime.clone(),
         name: file.name.clone(),
+        state: FileState::Present,
     });
     let item = TimelineItem {
         key: format!("{ROW}{id}"),

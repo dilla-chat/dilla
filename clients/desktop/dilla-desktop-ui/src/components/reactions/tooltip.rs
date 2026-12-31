@@ -10,7 +10,7 @@ use gpui::{
     Window, div, hsla, px,
 };
 
-use super::super::avatar::{colour_of, initials_of};
+use super::super::avatar::{colour_of, gone_disc, gone_icon, initials_of};
 use crate::text::{line, line_height};
 use crate::tokens::{color, font, radius, text};
 
@@ -32,14 +32,14 @@ pub const EMOJI: f32 = 28.0;
 pub struct ReactionTooltip {
     emoji: SharedString,
     text: SharedString,
-    names: Vec<SharedString>,
+    names: Vec<Option<SharedString>>,
 }
 
 impl ReactionTooltip {
     pub fn new(
         emoji: impl Into<SharedString>,
         text: impl Into<SharedString>,
-        names: Vec<SharedString>,
+        names: Vec<Option<SharedString>>,
     ) -> Self {
         Self {
             emoji: emoji.into(),
@@ -48,22 +48,24 @@ impl ReactionTooltip {
         }
     }
 
-    /// The faces the tooltip draws: the first [`MAX_FACES`] names.
-    pub fn faces(&self) -> &[SharedString] {
+    /// The faces the tooltip draws: the first [`MAX_FACES`] names, `None` for somebody who is gone.
+    pub fn faces(&self) -> &[Option<SharedString>] {
         &self.names[..self.names.len().min(MAX_FACES)]
     }
 }
 
 /// A 16px face: the name's colour with its initials, ringed in the tooltip's colour by a 2px spread shadow (the ring takes
 /// no room), each overlapping the next by 4px.
-fn face(name: &str) -> impl IntoElement + use<> {
-    let (h, s, l) = colour_of(name);
-    let disc = hsla(
-        f32::from(h) / 360.0,
-        f32::from(s) / 100.0,
-        f32::from(l) / 100.0,
-        1.0,
-    );
+fn face(name: Option<&str>) -> impl IntoElement + use<> {
+    let disc = name.map_or_else(gone_disc, |name| {
+        let (h, s, l) = colour_of(name);
+        hsla(
+            f32::from(h) / 360.0,
+            f32::from(s) / 100.0,
+            f32::from(l) / 100.0,
+            1.0,
+        )
+    });
     div()
         .flex()
         .flex_none()
@@ -80,15 +82,17 @@ fn face(name: &str) -> impl IntoElement + use<> {
             spread_radius: px(FACE_RING),
             inset: false,
         }])
-        .child(
-            line(
+        .child(match name {
+            Some(name) => line(
                 initials_of(name),
                 px(FACE_INITIALS),
                 line_height(px(FACE_INITIALS), 1.5),
                 color::BRAND_INK,
             )
-            .weight(font::WEIGHT_DISPLAY),
-        )
+            .weight(font::WEIGHT_DISPLAY)
+            .into_any_element(),
+            None => gone_icon(px(FACE)).into_any_element(),
+        })
 }
 
 impl Render for ReactionTooltip {
@@ -97,7 +101,7 @@ impl Render for ReactionTooltip {
             .flex()
             .items_center()
             .h(px(FACE))
-            .children(self.faces().iter().map(|n| face(n)));
+            .children(self.faces().iter().map(|n| face(n.as_deref())));
         let body = div()
             .flex()
             .flex_col()
@@ -137,11 +141,11 @@ impl Render for ReactionTooltip {
 }
 
 /// The builder `tooltip(...)` takes: a who-reacted tooltip for `emoji`, with the caller's sentence and the names of the
-/// reactors it knows.
+/// reactors it knows (`None`: somebody who is gone).
 pub fn tooltip(
     emoji: impl Into<SharedString>,
     text: impl Into<SharedString>,
-    names: Vec<SharedString>,
+    names: Vec<Option<SharedString>>,
 ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let (emoji, text) = (emoji.into(), text.into());
     move |_window, cx| {
@@ -156,7 +160,7 @@ mod tests {
 
     #[test]
     fn at_most_six_faces_are_drawn() {
-        let names: Vec<SharedString> = (0..9).map(|i| format!("p{i}").into()).collect();
+        let names = (0..9).map(|i| Some(format!("p{i}").into())).collect();
         let tip = ReactionTooltip::new("👍", "9 people", names);
         assert_eq!(tip.faces().len(), 6);
         assert_eq!(ReactionTooltip::new("👍", "x", Vec::new()).faces().len(), 0);

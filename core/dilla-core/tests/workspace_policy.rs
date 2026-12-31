@@ -50,6 +50,7 @@ fn version_constants_are_the_wire_values() {
     // 10 since 2026-10-22 (DILLA-BOT): strict Welcome recipient-ref inspection.
     // 11 since 2026-12-29: each leaf's `not_after` in `public_group_state`. 12: `public_group_queue_judge`,
     // `public_group_broken_nodes`, `public_group_group_info_serves` and the context's verdict in the state.
-    assert_eq!(dilla_core::ABI_VERSION, 12);
+    // 13: the queue judge's verdict for a KeyPackage out of its life.
+    assert_eq!(dilla_core::ABI_VERSION, 13);
     assert_eq!(dilla_core::CORE_VERSION, "0.1.0");
 }

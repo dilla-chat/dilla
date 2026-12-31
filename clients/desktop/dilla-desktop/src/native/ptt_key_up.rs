@@ -15,11 +15,27 @@ use gpui::App;
 thread_local! {
     /// The key code of the last key-down the monitor saw on this thread, until the window's push-to-talk press takes it.
     static LAST_DOWN: Cell<Option<u16>> = const { Cell::new(None) };
+    /// The same key, whoever takes it, and how many times it was let go with Cmd held.
+    static HELD: Cell<Option<u16>> = const { Cell::new(None) };
+    static LET_GO: Cell<u64> = const { Cell::new(0) };
 }
 
 /// The monitor saw a key-down: the window's handlers see it next.
 pub fn note_key_down(code: u16) {
     LAST_DOWN.with(|c| c.set(Some(code)));
+    HELD.with(|c| c.set(Some(code)));
+}
+
+/// The monitor saw a key-up made with Cmd held.
+pub fn note_key_up(code: u16) {
+    if HELD.with(Cell::get) == Some(code) {
+        LET_GO.with(|c| c.set(c.get() + 1));
+    }
+}
+
+/// Grows each time the last key pressed is let go with Cmd held: a chord pressed again since is no held key's repeat.
+pub fn let_go() -> u64 {
+    LET_GO.with(Cell::get)
 }
 
 /// The key code of the key-down being handled now, taken so a later press the monitor did not see gets none.
@@ -53,6 +69,7 @@ mod macos {
             match e.r#type() {
                 NSEventType::KeyDown => super::note_key_down(e.keyCode()),
                 NSEventType::KeyUp if e.modifierFlags().contains(NSEventModifierFlags::Command) => {
+                    super::note_key_up(e.keyCode());
                     let _ = ups.send(e.keyCode());
                 }
                 _ => {}

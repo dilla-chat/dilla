@@ -410,6 +410,10 @@ func (h *Invites) create(w http.ResponseWriter, r *http.Request) {
 		row.ExpiresAt = store.InviteNeverExpires
 	}
 	if err := h.repo.Tx(r.Context(), func(tx store.Repository) error {
+		// The deletion of an account revokes its admin invites, so none may be made after it.
+		if err := auth.HoldCaller(r.Context(), tx, m.session, now); err != nil {
+			return err
+		}
 		if err := tx.CreateInvite(r.Context(), row); err != nil {
 			return err
 		}

@@ -12,6 +12,22 @@ import (
 	id "github.com/dilla-chat/dilla/internal/id"
 )
 
+const deleteReadStateByUser = `-- name: DeleteReadStateByUser :execrows
+DELETE FROM read_state WHERE user_id = $1
+`
+
+type DeleteReadStateByUserParams struct {
+	UserID id.ID
+}
+
+func (q *Queries) DeleteReadStateByUser(ctx context.Context, arg DeleteReadStateByUserParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteReadStateByUser, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const deleteReadableMessage = `-- name: DeleteReadableMessage :execrows
 UPDATE readable_messages SET envelope = ''::bytea, body = '', deleted = $1
 WHERE channel_id = $2 AND seq = $3 AND deleted IS NULL

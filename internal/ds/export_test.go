@@ -3,6 +3,7 @@ package ds
 import (
 	"context"
 	"encoding/binary"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -97,11 +98,11 @@ func ACLForTest(d *DS) ACL { return d.opts.ACL }
 
 func DeviceListsForTest(d *DS) DeviceLists { return d.opts.DeviceLists }
 
-// RemoveBarredForTest is removeBarredLocked under the group's lock.
-func RemoveBarredForTest(d *DS, ctx context.Context, groupID id.ID, barred ...id.ID) error {
+// RemoveUnwelcomedForTest is removeUnwelcomedLocked under the group's lock.
+func RemoveUnwelcomedForTest(d *DS, ctx context.Context, groupID id.ID) error {
 	unlock := d.lock(groupID)
 	defer unlock()
-	return d.removeBarredLocked(ctx, groupID, barred)
+	return d.removeUnwelcomedLocked(ctx, groupID)
 }
 
 // CheckAddedMemberForTest is invariant 4's Add clause on its own, verified in the group's own
@@ -518,3 +519,16 @@ func DrainPendingJoinsForTest(ctx context.Context, d *DS, groupID id.ID) (int, e
 
 // LockGroupForTest takes the group's lock and answers its unlock.
 func LockGroupForTest(d *DS, groupID id.ID) func() { return d.lock(groupID) }
+
+// SetEndedCallLimitsForTest makes the sweep's limits of deleteEndedCall small; the answer puts them back.
+func SetEndedCallLimitsForTest(portion, rows int64) (restore func()) {
+	p, r := endedCallPortion, endedCallRows
+	endedCallPortion, endedCallRows = portion, rows
+	return func() { endedCallPortion, endedCallRows = p, r }
+}
+
+// MaxKeyPackageTriesForTest is how many of a device's KeyPackages one Add takes at most.
+const MaxKeyPackageTriesForTest = maxKeyPackageTries
+
+// LogStateRefusalForTest is logStateRefusal.
+func LogStateRefusalForTest(log *slog.Logger, err error) { logStateRefusal(log, err) }

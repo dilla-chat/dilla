@@ -66,6 +66,32 @@ fn native_thread(state: &str, prepare: impl FnOnce(&mut Driver)) {
     );
 }
 
+/// The root and two replies came back from the history backup: one line over the first that did not.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_threads_restored_pane() {
+    native_thread("restored-pane", |app| {
+        app.click("thread-chip");
+        app.wait_idle();
+    });
+}
+
+/// Mira shared the root and two replies: one line over them, one where they end, and nothing on the rows.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_threads_shared_pane() {
+    native_thread("shared-pane", |app| {
+        app.click("thread-chip");
+        app.wait_idle();
+    });
+}
+
 #[test]
 #[cfg_attr(
     not(any(target_os = "linux", target_os = "macos")),

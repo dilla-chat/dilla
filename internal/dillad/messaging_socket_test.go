@@ -33,6 +33,8 @@ var messagingSocketRoutes = []struct{ pattern, path string }{
 	{"POST /v1/groups/{group}/bot/messages", "/v1/groups/" + anID + "/bot/messages"},
 	{"GET /v1/communities/{community}/bot/receipts/{operation}", "/v1/communities/" + anID + "/bot/receipts/" + anID},
 	{"POST /v1/communities/{community}/bot/receipts/{operation}/resolve", "/v1/communities/" + anID + "/bot/receipts/" + anID + "/resolve"},
+	{"POST /v1/groups/{group}/moderation/file-removals", "/v1/groups/" + anID + "/moderation/file-removals"},
+	{"GET /v1/groups/{group}/moderation/file-removals", "/v1/groups/" + anID + "/moderation/file-removals"},
 	{"POST /v1/groups/{group}/moderation/removals", "/v1/groups/" + anID + "/moderation/removals"},
 	{"GET /v1/groups/{group}/moderation/removals", "/v1/groups/" + anID + "/moderation/removals"},
 	{"POST /v1/dms", "/v1/dms"},

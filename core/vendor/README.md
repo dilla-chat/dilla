@@ -761,6 +761,13 @@ reads it for a test window, at the pointer's last position. Both live in the tes
 `test-support` does not compile. Test: `the_titlebar_is_a_drag_area_but_its_controls_are_not` in
 `clients/desktop/dilla-desktop/tests/shell.rs`. Keep it until upstream's test window exposes the hit test.
 
+A screen reader action change (voice room, 2026-12-28), marked `DILLA PATCH`, test support only:
+`Window::a11y_action_for_test` (`src/window.rs`) runs an action a screen reader asks for, as the platform adapter's action
+callback does; `handle_a11y_action` is private to the crate, so no client test could press a node. Without a listener of the
+element's own, GPUI answers a click by a mouse press at the centre of its box, which for a tile that is scrolled away is
+another control. Test: `a_screen_reader_s_press_stays_on_its_tile` in `clients/desktop/dilla-desktop/tests/voice.rs`. Keep it
+until upstream's test window takes accessibility actions.
+
 A reused-paint change (Windows title-bar drag areas, 2026-12-18), marked `DILLA PATCH` in `src/window.rs`: `PaintIndex`
 gains `window_control_hitboxes_index`, filled by `paint_index()`, and `reuse_paint` copies that range of the rendered frame's
 `window_control_hitboxes` into the next frame (it copied the scene, listeners, cursors and tab stops, but not these, and

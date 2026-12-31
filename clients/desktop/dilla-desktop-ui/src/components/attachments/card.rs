@@ -4,11 +4,12 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, Image, ImageFormat, InteractiveElement, IntoElement, ObjectFit, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, StyledImage, div, img, px,
+    AnyElement, FocusHandle, Image, ImageFormat, InteractiveElement, IntoElement, ObjectFit,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledImage, div, img, px,
 };
 
 use super::OnClick;
+use super::more_button::MoreButton;
 use crate::a11y::{Accessible, Role};
 use crate::icon::Icon;
 use crate::icon_names::IconName;
@@ -138,8 +139,9 @@ pub fn image_tile(
     badge: Option<SharedString>,
     // A GIF that plays: its picture gets an id, which keeps GPUI's frame clock (`Img` animates only with one).
     moving: bool,
-    // What it opens, named for a screen reader (`shell.attachment.open`), and the open itself.
-    on_open: Option<(SharedString, OnClick)>,
+    // What it opens, named for a screen reader (`shell.attachment.open`), the open itself, and its focus where the
+    // caller has to know of it.
+    on_open: Option<(SharedString, OnClick, Option<FocusHandle>)>,
 ) -> AnyElement {
     let h = tile_height(width);
     let id: SharedString = id.into();
@@ -205,10 +207,13 @@ pub fn image_tile(
                 ),
         );
     }
-    if let Some((label, on_open)) = on_open {
+    if let Some((label, on_open, focus)) = on_open {
+        tile = match focus {
+            Some(focus) => tile.track_focus(&focus.tab_stop(true)),
+            None => tile.tab_index(0),
+        };
         tile = tile
             .a11y(Role::Button, label)
-            .tab_index(0)
             .cursor_pointer()
             .focus_visible(|s| s.shadow(focus_ring()))
             .on_click(move |e, w, cx| on_open(e, w, cx));
@@ -237,6 +242,8 @@ pub fn file_card(
     meta: impl Into<SharedString>,
     // The download, named for a screen reader (`shell.attachment.save`), and the save itself.
     on_save: Option<(SharedString, OnClick)>,
+    // The button of the file's menu, for whom there is one.
+    more: Option<MoreButton>,
     height: f32,
     // How long the card has been entering (`d-up` over `--duration-slow`, AttachmentCard.css:14); `None` draws it as it is.
     entered: Option<std::time::Duration>,
@@ -315,6 +322,7 @@ pub fn file_card(
                 ),
         );
     }
+    card = card.children(more.map(MoreButton::on_card));
     if let Some(elapsed) = entered.filter(|e| *e < motion::SLOW) {
         let (opacity, offset) = crate::motion::rise_at(elapsed, motion::SLOW, crate::motion::EASE);
         card = card.relative().top(px(offset)).opacity(opacity);

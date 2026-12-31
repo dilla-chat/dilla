@@ -549,7 +549,7 @@ jobs:
           cargo test -p dilla-client --test sync --locked -- --ignored
           cargo test -p dilla-client --test http_sign_in --locked -- --ignored
           cargo test -p dilla-client --test calls --locked -- --ignored
-          cargo test -p dilla-client --test removals --test purges --test keypackages --test backups --test lifecycle --test readmit --test send_after_new_device --locked -- --ignored
+          cargo test -p dilla-client --test removals --test file_removals --test purges --test reports --test keypackages --test backups --test lifecycle --test readmit --test send_after_new_device --locked -- --ignored
           cargo test -p dilla-client --test notify --locked -- --ignored
           cargo test -p dilla-client --test unread --locked -- --ignored
           cargo test -p dilla-client --test account_sync --locked -- --ignored
@@ -591,7 +591,7 @@ jobs:
         run: |
           export ALSA_CONFIG_PATH="$RUNNER_TEMP/asound-null.conf"
           cargo clippy -p dilla-desktop --all-targets --features automation --locked -- -D warnings
-          cargo test -p dilla-desktop --features automation --lib --bins --test a11y --test a11y_components --test about_theme --test afk_row --test attachments --test call_sounds --test component_layout --test components --test density --test diagnostics --test dms --test effects --test effects_christmas --test effects_midnight --test effects_new_year --test factors --test global_menu_bus --test hidden_start --test instances --test integration --test links --test messages --test notify --test onboarding --test people --test quit --test reactions --test ring --test scaffold --test seasonal --test selection --test settings_copy_anchors --test settings_redesign --test share --test slice --test soundboard --test soundboard_e2e --test threads --test toasts --test vendored_patches --test video_player_shot --test voice --test voice_settings --test voice_stats --test window --locked
+          cargo test -p dilla-desktop --features automation --lib --bins --test a11y --test a11y_components --test about_theme --test afk_row --test attachments --test call_sounds --test component_layout --test components --test density --test diagnostics --test dms --test effects --test effects_christmas --test effects_midnight --test effects_new_year --test factors --test global_menu_bus --test hidden_start --test host_reports --test instances --test integration --test links --test messages --test notify --test onboarding --test people --test quit --test reactions --test ring --test scaffold --test seasonal --test selection --test settings_copy_anchors --test settings_redesign --test share --test slice --test soundboard --test soundboard_e2e --test threads --test toasts --test vendored_patches --test video_player_shot --test voice --test voice_settings --test voice_stats --test window --locked
           cargo test -p dilla-desktop --features automation --doc --locked
       - name: Run the ignored tests (Linux, desktop)
         if: matrix.shard == 'desktop' && !cancelled()
@@ -615,7 +615,7 @@ jobs:
             fi
           fi
           cargo test -p dilla-desktop --test share --locked -- --ignored --exact --test-threads=1 --show-output a_60_fps_share_reaches_the_viewer_at_60_fps || echo "::warning title=Share frame rate::the 60 fps share budget was missed on this runner; the numbers are in the test output"
-          cargo test -p dilla-desktop --features automation --locked --test members -- --ignored --skip parity_
+          cargo test -p dilla-desktop --features automation --locked --test members --test host_reports -- --ignored --skip parity_
           cargo test -p dilla-desktop --features automation --test integration --locked -- --ignored
           cargo test -p dilla-desktop --features testing --test soundboard_e2e --locked -- --ignored
           cargo test -p dilla-desktop --test slice --locked -- --ignored

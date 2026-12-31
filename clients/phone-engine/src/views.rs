@@ -1425,9 +1425,9 @@ pub fn copy_text(body: &[BlockView], revealed: &[u32]) -> String {
     lines.join("\n")
 }
 
-/// A body's text without its bidi controls ("Trojan source"): the desktop's own `unbidi`. The desktop removes them in a
-/// body with a link, in pills and in previews, and its text shaping reorders nothing elsewhere; a phone's text engine does
-/// reorder, so every text the body carries to the phones is cleaned, code included, for drawing and for copying.
+/// A body's text without its bidi controls ("Trojan source"): the desktop's own `unbidi`. The parse removes them from every
+/// body already; a phone's text engine reorders, so every text the body carries to the phones is cleaned again here, code
+/// included, for drawing and for copying.
 fn clean(text: &str) -> String {
     dilla_client::features::markdown::unbidi(text)
 }

@@ -142,7 +142,7 @@ pub async fn read_device_list_history(
 /// Why a device-list read failed: the served rows did not hold together, or the instance refused or never answered a
 /// request (its code and any `retry_after_ms` kept, so the trust pass can wait a rate limit out).
 #[derive(Debug, Clone)]
-pub(super) enum ReadFailure {
+pub(crate) enum ReadFailure {
     Stale,
     Api(super::api::ApiError),
 }
@@ -155,7 +155,7 @@ impl From<Stale> for ReadFailure {
 
 impl ReadFailure {
     /// The outcome code only (`E_DEVICE_LIST_STALE`, or the instance's code), never an id.
-    fn code(&self) -> &str {
+    pub(crate) fn code(&self) -> &str {
         match self {
             Self::Stale => "E_DEVICE_LIST_STALE",
             Self::Api(e) => &e.code,
@@ -171,11 +171,13 @@ impl ReadFailure {
 }
 
 /// [`read_device_list_history`], keeping why a read failed.
-pub(super) async fn read_history(
+pub(crate) async fn read_history(
     api: &Api,
     user: &[u8; 16],
     cached_version: u64,
 ) -> Result<(Vec<u8>, Vec<u8>), ReadFailure> {
+    #[cfg(any(test, feature = "testing"))]
+    api.faults.history_read(*user).await;
     let mut budget_bytes = 0usize;
     let mut budget_rows = 0u64;
     for _ in 0..2 {
@@ -319,7 +321,15 @@ pub struct TrustMemory {
     /// Users answered since [`Self::take_answered_feeds`], and the feeds that wait for a moderator's list: by group and
     /// moderator, so that one who goes on removing messages does not close the channel again and again.
     answered: HashSet<[u8; 16]>,
+    /// Users whose served list the store took since [`Self::take_ingested`].
+    ingested: HashSet<[u8; 16]>,
     list_waits: HashMap<([u8; 16], [u8; 16]), ListWait>,
+    /// By group and moderator: a feed met entries of theirs that no request got the list for, and none was taken since. An
+    /// answer that is not taken ends the wait, not this.
+    /// The value is when it met the last of them, in ticks of `clock`.
+    lists_missed: HashMap<([u8; 16], [u8; 16]), u64>,
+    /// Orders the entries that met no list and the requests for one.
+    clock: u64,
     unlisted: HashSet<[u8; 16]>,
     history_failed: HashSet<[u8; 16]>,
     pending: HashSet<[u8; 16]>,
@@ -502,6 +512,7 @@ impl TrustMemory {
         now: tokio::time::Instant,
         counts: bool,
     ) -> bool {
+        self.list_older(group, user);
         let wait = self.list_waits.entry((group, user)).or_insert(ListWait {
             last_try: now,
             waited: std::time::Duration::ZERO,
@@ -511,6 +522,22 @@ impl TrustMemory {
         }
         wait.last_try = now;
         wait.is_over(now)
+    }
+
+    /// `group`'s feed met an entry of `user`, and this device did not take their list then.
+    pub(super) fn list_older(&mut self, group: [u8; 16], user: [u8; 16]) {
+        let now = self.tick();
+        self.lists_missed.insert((group, user), now);
+    }
+
+    fn tick(&mut self) -> u64 {
+        self.clock += 1;
+        self.clock
+    }
+
+    /// Someone's list is asked for now: what [`Self::list_newest`] needs to know of the answer.
+    pub(super) fn list_asked(&mut self) -> u64 {
+        self.tick()
     }
 
     /// The lists `group`'s feed would no longer wait for at its next try are asked for once more by the next pass,
@@ -533,6 +560,25 @@ impl TrustMemory {
         self.list_waits.retain(|(_, u), _| u != user);
     }
 
+    /// Whether `group`'s feed met an entry of `user` without taking their list, and this device took none since: what it holds
+    /// may be older than the entry.
+    pub(super) fn list_missed(&self, group: [u8; 16], user: [u8; 16]) -> bool {
+        self.lists_missed.contains_key(&(group, user))
+    }
+
+    /// This device took the list of `user` that was asked for at `asked` ([`Self::list_asked`]): it is newer than every
+    /// entry of theirs met before that.
+    pub(super) fn list_newest(&mut self, user: &[u8; 16], asked: u64) {
+        self.lists_missed
+            .retain(|(_, u), met| u != user || *met > asked);
+    }
+
+    /// [`Self::list_newest`], for those who ask [`Self::take_ingested`].
+    pub(super) fn list_taken(&mut self, user: [u8; 16], asked: u64) {
+        self.list_newest(&user, asked);
+        self.ingested.insert(user);
+    }
+
     /// Ends the waits for the lists a pass was answered since this was last asked, and names their groups.
     pub(super) fn take_answered_feeds(&mut self) -> HashSet<[u8; 16]> {
         let answered = std::mem::take(&mut self.answered);
@@ -547,6 +593,11 @@ impl TrustMemory {
             !ended
         });
         feeds
+    }
+
+    /// The users whose served list the store took since this was last asked.
+    pub(super) fn take_ingested(&mut self) -> HashSet<[u8; 16]> {
+        std::mem::take(&mut self.ingested)
     }
 
     /// Every wait has lasted `by` longer. Answers whether there is one.
@@ -1053,6 +1104,7 @@ pub async fn refresh_once(
         let from = oldest.get(&user).copied().unwrap_or(first.cached_version);
         one_done = true;
         let read_at = memory.lock().await.reading();
+        let asked = memory.lock().await.list_asked();
         #[cfg(feature = "testing")]
         faults::trust_read_gate(core, &user).await;
         let read = read_history(api, &user, from).await;
@@ -1164,6 +1216,7 @@ pub async fn refresh_once(
                 let mut m = memory.lock().await;
                 m.settled(key, read_at);
                 m.unlisted.remove(&user);
+                m.list_taken(user, asked);
                 m.own_refused.remove(&(g, index));
             }
             unknown.remove(&user);
@@ -1291,6 +1344,8 @@ pub mod faults {
         lift_after_trust_failure: bool,
         /// Reads go through again.
         lifted: bool,
+        /// Reads that went through.
+        passed: u32,
     }
 
     /// The reading device and the read user.
@@ -1317,7 +1372,8 @@ pub mod faults {
         fail_device_list_reads_with(device, user, 429, "E_RATE_LIMITED")
     }
 
-    /// [`fail_device_list_reads`] with another `status` and `code` (0 for a local failure).
+    /// [`fail_device_list_reads`] with another `status` and `code` (0 for a local failure; 404 `E_NOT_FOUND` is the
+    /// instance's answer that there is no list).
     pub fn fail_device_list_reads_with(
         device: [u8; 16],
         user: [u8; 16],
@@ -1334,6 +1390,13 @@ pub mod faults {
             .insert((device, user), seen);
         changed();
         DeviceListFault { device, user }
+    }
+
+    /// No read of `user`'s device list by `device` fails; they are counted ([`DeviceListFault::passed`]).
+    pub fn count_device_list_reads(device: [u8; 16], user: [u8; 16]) -> DeviceListFault {
+        let guard = fail_device_list_reads(device, user);
+        guard.update(|s| s.lifted = true);
+        guard
     }
 
     /// An armed [`fail_device_list_reads`]: dropping it (a test that panics included) lifts it.
@@ -1370,6 +1433,11 @@ pub mod faults {
         /// How many reads it refused so far.
         pub fn refused(&self) -> u32 {
             self.seen().refused
+        }
+
+        /// How many reads went through since the fault ended by itself, or was none.
+        pub fn passed(&self) -> u32 {
+            self.seen().passed
         }
 
         /// How many trust passes failed to read the list so far.
@@ -1489,6 +1557,7 @@ pub mod faults {
             let mut fail = faults();
             let seen = fail.as_mut()?.get_mut(&(device, *user))?;
             if seen.lifted {
+                seen.passed += 1;
                 return None;
             }
             seen.refused += 1;
@@ -2069,6 +2138,48 @@ mod tests {
         assert_eq!(m.take_answered_feeds(), HashSet::from([g]));
         assert!(m.take_answered_feeds().is_empty());
         assert_eq!(m.list_waits.len(), 1, "the other goes on");
+    }
+
+    /// An answer ends the wait for a list. Only a list this device took is newer than the entries that met none.
+    #[test]
+    fn an_answer_that_is_not_taken_leaves_the_older_list_older() {
+        let (g, h, user, other) = ([7; 16], [6; 16], [9; 16], [8; 16]);
+        let now = tokio::time::Instant::now();
+        let mut m = TrustMemory::default();
+        assert!(!m.list_missed(g, user));
+        for (group, who) in [(g, user), (h, user), (g, other)] {
+            m.list_wait_over(group, who, now, true);
+        }
+        m.answered.insert(user);
+        assert_eq!(m.take_answered_feeds(), HashSet::from([g, h]));
+        m.list_answered(&other);
+        assert!(m.list_waits.is_empty());
+        assert!(m.list_missed(g, user) && m.list_missed(h, user) && m.list_missed(g, other));
+        let asked = m.list_asked();
+        m.list_taken(user, asked);
+        assert!(!m.list_missed(g, user) && !m.list_missed(h, user));
+        assert!(m.list_missed(g, other), "another one's");
+        assert_eq!(m.take_ingested(), HashSet::from([user]));
+    }
+
+    /// A list was asked for, and an entry met none before the answer came: that list is no newer than the entry.
+    #[test]
+    fn a_list_that_was_asked_for_before_the_entry_is_older() {
+        let (g, h, user) = ([7; 16], [6; 16], [9; 16]);
+        let mut m = TrustMemory::default();
+        m.list_older(g, user);
+        let asked = m.list_asked();
+        m.list_older(h, user);
+        m.list_taken(user, asked);
+        assert!(!m.list_missed(g, user), "met before");
+        assert!(m.list_missed(h, user), "met since");
+        // Met again: the last time counts.
+        m.list_older(g, user);
+        let asked = m.list_asked();
+        m.list_older(g, user);
+        m.list_newest(&user, asked);
+        assert!(m.list_missed(g, user));
+        assert!(!m.list_missed(h, user));
     }
 
     /// A leaf verdict's refusal (the list was read and judged) backs off to 30 min; a failed or stale read to 5 min.

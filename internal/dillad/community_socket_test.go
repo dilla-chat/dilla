@@ -146,6 +146,7 @@ var stayOnHTTP = []string{
 	"POST /v1/auth/password/login",
 	"POST /v1/auth/recovery/verify",
 	"POST /v1/auth/totp/verify",
+	"POST /v1/auth/password/new",
 	"POST /v1/devices/{device_id}/sessions/challenge",
 	"POST /v1/devices/{device_id}/sessions",
 	"POST /v1/gateway/ticket",
@@ -154,6 +155,7 @@ var stayOnHTTP = []string{
 	// Ruling: what an owed account, or a tab with no gateway yet, calls (`preGateway` in protocol/socket-routes.json).
 	"GET /v1/accounts/me",
 	"GET /v1/auth/factors",
+	"POST /v1/auth/stepup/first", // the password, for the first of these
 	"POST /v1/auth/totp/enroll",
 	"POST /v1/auth/totp/confirm",
 	"POST /v1/auth/passkey/register/begin",
@@ -184,6 +186,7 @@ var stayOnHTTP = []string{
 	"PUT /v1/communities/{id}/assets/{blob_id}",
 	"DELETE /v1/communities/{id}/assets/{blob_id}",
 	"POST /v1/communities/{id}/assets/{blob_id}/confirm",
+	"PUT /v1/communities/{id}/assets/{blob_id}/edit", // a sound's sealed name and icon, beside the bodies
 	// A user's profile picture bodies (wire 9); their reference list is a socket route.
 	"PUT /v1/accounts/me/avatar/{blob_id}",
 	"DELETE /v1/accounts/me/avatar/{blob_id}",

@@ -72,6 +72,8 @@ struct Package {
     init: Vec<u8>,
     encryption: Vec<u8>,
     suites: Vec<u16>,
+    /// Seconds from now.
+    life: (i64, i64),
     credentials: Vec<u16>,
 }
 
@@ -83,6 +85,7 @@ impl Package {
             init: hpke_key(),
             encryption: hpke_key(),
             suites: vec![1],
+            life: (-60, 86_400 * 30),
             credentials: vec![1],
         }
     }
@@ -114,8 +117,9 @@ impl Package {
             );
         }
         leaf.push(1);
-        leaf.extend((now - 60).to_be_bytes());
-        leaf.extend((now + 86_400 * 30).to_be_bytes());
+        for at in [self.life.0, self.life.1] {
+            leaf.extend(now.saturating_add_signed(at).to_be_bytes());
+        }
         vector(&mut leaf, &[]);
         let signature = self.sign("LeafNodeTBS", &leaf);
         vector(&mut leaf, &signature);
@@ -384,6 +388,30 @@ fn of_two_queued_adds_that_share_a_key_neither_fits() {
             "{name}: the control: a member commits both"
         );
     }
+}
+
+/// A package whose life has ended since it was queued is told from one that never fits.
+#[test]
+fn a_package_out_of_its_life_has_a_verdict_of_its_own() {
+    let mut with = room();
+    let mut package = Package::honest(0xc1);
+    package.life = (-60, 5);
+    let add = with.add(&package);
+    let reference = with.queue(&add);
+    std::thread::sleep(std::time::Duration::from_secs(6));
+    let judged = [QueuedRef {
+        reference: &reference,
+        rehearsed: false,
+    }];
+    assert_eq!(
+        with.ds.judge_queue(true, &judged).expect("judge_queue"),
+        [QueueVerdict::OutOfLife]
+    );
+    let mut room = room();
+    let mut package = Package::honest(0xc1);
+    package.suites = vec![2];
+    let add = room.add(&package);
+    assert!(matches!(room.judge(&[add])[0], QueueVerdict::Refused(_)));
 }
 
 /// An Add that the instance withdrew and issues again has the same bytes: the instance and a member hold
@@ -1005,7 +1033,8 @@ impl Changing {
         else {
             panic!("the instance takes the commit");
         };
-        room.ds.merge_commit(*staged).expect("merge");
+        self.agree(); // the commit is read and not yet merged
+        self.room.ds.merge_commit(*staged).expect("merge");
         self.held.clear();
         self.agree();
         if !lands {
@@ -1165,7 +1194,9 @@ fn a_judge_that_has_kept_keys_answers_as_one_that_reads_them_all() {
         };
         for _ in 0..40 {
             changing.step();
-            changing.agree();
+            if changing.numbers.below(3) > 0 {
+                changing.agree();
+            }
         }
         refused += changing.refused;
         merged += changing.merged;
@@ -1242,7 +1273,7 @@ fn a_commit_that_is_staged_and_dropped_changes_no_answer() {
 }
 
 /// Every Add is judged when it is queued, against all that are queued before it. That takes one decoding
-/// for each, so twice the Adds are twice the decodings.
+/// for each, so twice the Adds are twice the decodings, and the tree is read once in the epoch.
 #[cfg(feature = "test-hooks")]
 #[test]
 fn an_add_is_decoded_once_however_many_are_queued() {
@@ -1261,5 +1292,6 @@ fn an_add_is_decoded_once_however_many_are_queued() {
             );
         }
         assert_eq!(room.ds.judge_decodes(), adds);
+        assert_eq!(room.ds.judge_trees_read(), 1);
     }
 }

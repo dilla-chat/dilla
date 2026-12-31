@@ -4,6 +4,8 @@ For: Claude Design. From: Jonas (dilla's author). State described: branch `fix/w
 **No published release behaves like this yet.** What is described here ships with desktop 0.2.0-alpha.49 and server 0.6.0. With the latest published app, desktop 0.2.0-alpha.48, and the servers published so far, a refused removal says nothing, "remove for everyone" also shows on messages where it will be refused, a message everyone has fetched can no longer be removed, a removed message's files stay on the host, and the hints for Manage messages, Move members and Mute members (2.9) read "Has no effect in this version."
 This document and the images in `shots/` are everything you get. It is self-contained; where it names a source file and a line it is only citing evidence, you never need to open it. Where the code did not settle something, it says "not established".
 
+The design came back on 2026-12-25: `return-2026-12-25/`, with what was decided.
+
 **There is no verbatim ask from Jonas for this one.** It opens with four problems, each with its evidence. Treat the four problems as the brief. For the first two the obvious assumption about how the app works is wrong; those places are marked **as built**, because several of your decisions hang on them.
 
 ---

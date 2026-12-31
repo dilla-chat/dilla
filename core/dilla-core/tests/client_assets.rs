@@ -246,6 +246,8 @@ struct Assets {
     requests: Vec<[u8; 16]>,
     snapshot_seen_epoch: Option<u64>,
     needs_history: Vec<[u8; 16]>,
+    /// `(asset_id, sender_user)` of each remove hint of a sound.
+    removes: Vec<([u8; 16], [u8; 16])>,
 }
 
 fn apply(alice: &mut Core, relay: &Relay) -> Assets {
@@ -267,7 +269,7 @@ fn apply(alice: &mut Core, relay: &Relay) -> Assets {
         d.skip()?;
         d.uint()?;
         d.uint()?;
-        d.array(6)?;
+        d.array(7)?;
         assert_eq!(d.bytes_exact::<16>()?, COMMUNITY);
         let n = d.array_len()?;
         let added = (0..n)
@@ -283,12 +285,20 @@ fn apply(alice: &mut Core, relay: &Relay) -> Assets {
         let needs_history = (0..n)
             .map(|_| d.bytes_exact::<16>())
             .collect::<Result<_, _>>()?;
+        let n = d.array_len()?;
+        let removes = (0..n)
+            .map(|_| {
+                d.array(2)?;
+                Ok((d.bytes_exact::<16>()?, d.bytes_exact::<16>()?))
+            })
+            .collect::<Result<_, _>>()?;
         Ok(Assets {
             added,
             hint_remove,
             requests,
             snapshot_seen_epoch,
             needs_history,
+            removes,
         })
     })
     .expect("a seven-element apply result")
@@ -313,7 +323,7 @@ fn catalog(alice: &Core) -> Vec<Entry> {
         let n = d.array_len()?;
         let mut out = Vec::with_capacity(n);
         for _ in 0..n {
-            d.array(11)?;
+            d.array(13)?;
             let asset_id = d.bytes_exact::<16>()?;
             let blob_id = d.bytes_exact::<32>()?;
             d.bytes_exact::<32>()?;
@@ -325,6 +335,9 @@ fn catalog(alice: &Core) -> Vec<Entry> {
             let uploader_user = d.bytes_exact::<16>()?;
             let created_ts = d.uint()?;
             let suffix = d.uint()?;
+            // No edit is listed in these tests.
+            assert_eq!(d.uint()?, 0);
+            d.null()?;
             out.push(Entry {
                 asset_id,
                 blob_id,
@@ -617,6 +630,7 @@ fn forged_remove_removes_nothing() {
     );
     let out = apply(&mut alice, &relay);
     assert!(out.hint_remove);
+    assert_eq!(out.removes, vec![(aid(1), bob.user)], "who says it is gone");
     assert_eq!(ids(&alice), vec![aid(1)], "the hint alone removes nothing");
     let report = ingest_refs(&mut alice, &[live(&bob, 1, NOW + 10)]);
     assert!(report.dropped.is_empty());
@@ -624,6 +638,24 @@ fn forged_remove_removes_nothing() {
     let report = ingest_refs(&mut alice, &[]);
     assert_eq!(report.dropped, vec![aid(1)]);
     assert!(ids(&alice).is_empty());
+}
+
+/// The caller names a sound's remover from the hint, so only a sound's hint is named: an emoji's says no more than
+/// that the lists are to be read again.
+#[test]
+fn a_remove_hint_of_another_kind_names_nobody() {
+    let (_, mut relay, mut alice, mut bob, _) = trusted();
+    send_op(
+        &mut bob,
+        &mut relay,
+        &AssetOp::Remove {
+            asset_id: aid(1),
+            kind: dilla_core::assets::ASSET_KIND_EMOJI,
+            user: None,
+        },
+    );
+    let out = apply(&mut alice, &relay);
+    assert!(out.hint_remove && out.removes.is_empty());
 }
 
 #[test]

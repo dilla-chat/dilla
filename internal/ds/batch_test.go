@@ -99,6 +99,30 @@ func (h *dsHarness) fillTheCommit(t *testing.T, groupID id.ID) [][]byte {
 	return refs
 }
 
+// A slice may hold 256 Adds, so none of them reads all of the group again.
+func TestTheReadsOfAWholeGroupDoNotGrowWithTheSlice(t *testing.T) {
+	reads := func(n int) int64 {
+		h := newDSHarness(t)
+		reg, _ := h.mustRegister(t)
+		devices := make([]id.ID, n)
+		for i := range devices {
+			devices[i] = h.eligibleDeviceWithKeyPackage(t)
+		}
+		before := h.repo.wholeReads.Load()
+		if err := h.ds.ProposeAddBatch(context.Background(), reg.GroupID, devices); err != nil {
+			t.Fatalf("ProposeAddBatch: %v", err)
+		}
+		read := h.repo.wholeReads.Load() - before
+		if got := len(h.outstandingAdds(t, reg.GroupID)); got != n {
+			t.Fatalf("%d Adds outstanding, want %d", got, n)
+		}
+		return read
+	}
+	if two, six := reads(2), reads(6); two != six {
+		t.Errorf("a slice of 2 reads the group %d times and one of 6 %d times", two, six)
+	}
+}
+
 // Plan 1 follow-up card 8: the tail of a join storm is a row, not an entry in a map, so a restart
 // between two slices of a 1,000-device storm loses nothing.
 func TestAJoinStormTailSurvivesARestart(t *testing.T) {

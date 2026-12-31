@@ -2210,7 +2210,7 @@ dependencies = [
 
 [[package]]
 name = "dilla-desktop"
-version = "0.2.0-alpha.52"
+version = "0.2.0-alpha.53"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -2258,6 +2258,7 @@ dependencies = [
  "sys-locale",
  "tokio",
  "tray-icon",
+ "unicode-properties",
  "unicode-segmentation",
  "url",
  "wayland-client",

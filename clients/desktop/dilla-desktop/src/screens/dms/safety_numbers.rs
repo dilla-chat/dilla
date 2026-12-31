@@ -28,8 +28,8 @@ use crate::screens::settings_map;
 use crate::slots::{SectionId, SlotCx};
 use crate::strings::{t, tf};
 
-use super::compare;
 use super::privacy::{compare_handle, row_text};
+use super::{compare, names};
 
 struct Heading(gpui::FocusHandle);
 
@@ -102,7 +102,7 @@ pub fn section(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> AnyElement {
         .into_iter()
         .enumerate()
         .map(|(i, record)| {
-            let text = row_text(&record);
+            let text = row_text(&ctx.state, &record);
             let picture = crate::screens::avatars::user_picture(
                 wid,
                 record.user_id,
@@ -116,7 +116,8 @@ pub fn section(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> AnyElement {
                             .debug_selector(move || format!("trust-{i}-avatar"))
                             .child(
                                 Avatar::new(("trust-avatar", i), text.name.clone())
-                                    .picture(picture),
+                                    .picture(picture)
+                                    .gone(names::contact_is_gone(&ctx.state, &record)),
                             )
                             .into_any_element(),
                     ));

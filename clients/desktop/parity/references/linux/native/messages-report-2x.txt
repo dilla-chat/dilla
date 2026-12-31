@@ -1,0 +1,93 @@
+DILLA
+Search or jump to…
+Ctrl K
+D
+general
+Threads
+5
+Members
+Midgard Crew
+1 online
+·
+0 in voice
+Mira
+MI
+ONLINE — 1
+11:05
+I’m in.
+Report this message to the host?
+general
+Mira
+MI
+idle
+Björn
+BJ
+MC
+11:08
+nobody a
+This shows one message to the people who run this host. The report	lets them read nothing else in #general.
+BOTS — 1
+Bot
+Bot
+BOT
+BOT
+BO
+BO
+WHO CAN READ IT
+offline
+11:08
+Now play
+Only the people who run this host. The moderators of Midgard Crew	are not told and cannot read it. If the person who wrote the	message helps run this host, they can read the report too, with	your name.
+OFFLINE — 3
+Mira
+I’
+MI
+Ada
+Björn
+AD
+BJ
+offline
+11:09
+look wha
+Björn
+WHAT IS SENT
+BJ
+offline
+The message
+look what I found about Mira	https://midgard.example/raids
+Lin
+LI
+offline
+Its 2 files
+map-saturday.png and loot-list.txt, each with its	name, type, size and key, and its width, height and	small preview if it has them. They can open both	files while the host still has them.
+Its link	preview
+The address, title and description of	midgard.example/raids, and its picture, if any.
+To find and	check it
+Which conversation and which message, as numbers	the host already has; that it answers another	message, not that message; and a check that this is	exactly what was sent.
+midgard
+Raids
+When an
+edited
+You
+Your account and the time, recorded with the	report.
+the new
+l
+WHAT IS NOT SENT
+1.
+Any other message, reactions, who is in the channel. There is	nothing to type: a report has no note. The people who run this host	can also see who wrote the message, and the names of the channel	and the server.
+edited
+late aga
+Lin
+LI
+11:12
+message
+A report cannot be taken back.
+›
+Message #genera
+send ↵
+Cancel
+Report
+Mira
+MI
+⇧↵ new line
+idle

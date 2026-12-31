@@ -32,11 +32,12 @@ use dilla_desktop_ui::text::{line, root_line_height};
 use dilla_desktop_ui::tokens::{color, settings, text};
 
 use super::{
-    ModDialog, ModKind, SlotCx, assign_dialog, ban_details_in, card_overlay, dialog_overlay,
-    ensure_loaded, failure, groups, load_log, log_date, members_not_loaded, menu_overlay, modlog,
-    people_failed, person_menu, person_menu_select, request_id, retry, ui, user_of,
+    ModDialog, ModKind, SlotCx, ban_details_in, card_overlay, ensure_loaded, failure,
+    floating_question, groups, load_log, log_date, members_not_loaded, modlog, open_profile,
+    people_failed, request_id, retry, ui, user_of,
 };
 use crate::router::ServerSection;
+use crate::screens::person_menu::{self, Origin, PersonAt};
 use crate::screens::settings_map;
 use crate::slots::SectionId;
 use crate::strings::{t, tf};
@@ -116,19 +117,12 @@ fn with_overlays(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let w = window.window_handle().window_id();
     let mut root = div().id(id).relative().flex().flex_col().child(page);
     if let Some(card) = card_overlay(ctx, community, window, cx) {
         root = root.child(card);
     }
-    if let Some(menu) = menu_overlay(w, ctx, community, cx) {
-        root = root.child(menu);
-    }
-    if let Some(dialog) = dialog_overlay(ctx, window, cx) {
-        root = root.child(dialog);
-    }
-    if let Some(dialog) = assign_dialog(w, ctx, cx) {
-        root = root.child(dialog);
+    if let Some(question) = floating_question(window, cx) {
+        root = root.child(question);
     }
     root.into_any_element()
 }
@@ -151,9 +145,15 @@ pub(super) fn members_page(
         tf("settingsRedesign.members.intro", &[("server", &server)]),
     );
     let (input, query) = search(w, Search::Members, window, cx);
-    let listed = groups(&state, community, None, &mut |u, bot| {
-        crate::screens::avatars::person_picture(w, u, bot, FetchPriority::Visible, cx)
-    });
+    let listed = groups(
+        &state,
+        community,
+        None,
+        &super::roster_of(&state, community),
+        &mut |u, bot| {
+            crate::screens::avatars::person_picture(w, u, bot, FetchPriority::Visible, cx)
+        },
+    );
     let mut section = Section::new(head);
     // Loading while a client reads the members and their presence. Without one (a fixture) nothing is coming: the list
     // is drawn from what the state holds, and the skeleton (which says "Loading members…") never shows.
@@ -213,6 +213,7 @@ pub(super) fn members_page(
                     )
                 });
             }
+            let own = crate::screens::voice::own_switches(w, &state, cx);
             let mut blocks = div().flex().flex_col().gap(settings::GROUP_GAP);
             for group in shown {
                 let heading = if group.kind == GroupKind::Unknown {
@@ -233,15 +234,8 @@ pub(super) fn members_page(
                     };
                     let name = m.name.to_string();
                     let label = tf("settingsRedesign.row.actions", &[("name", &name)]);
-                    let items = person_menu(ctx, community, user, true)
-                        .map(|(items, _)| items)
-                        .unwrap_or_default();
-                    let username = state
-                        .members
-                        .get(&community)
-                        .and_then(|all| all.iter().find(|x| x.user_id == user))
-                        .map(|x| x.username.clone())
-                        .unwrap_or_default();
+                    let at = PersonAt::listed(&state, community, user, Origin::Settings);
+                    let items = person_menu::items(ctx, community, &at, own).unwrap_or_default();
                     let opening = ctx.clone();
                     // Where the menu opened and what opened it (the `⋯` button, or the row for Shift+F10 and a right
                     // click): the profile card anchors there and gives the focus back to it. It is kept in the
@@ -270,13 +264,16 @@ pub(super) fn members_page(
                         items,
                         Some(&label),
                         move |id, window, cx| {
-                            let (at, opener) = ui(w, cx)
+                            let opened = ui(w, cx)
                                 .menu_opened
                                 .remove(&user)
                                 .unwrap_or_else(|| (window.mouse_position(), window.focused(cx)));
-                            person_menu_select(
-                                w, &opening, community, user, &username, id, at, opener, window, cx,
-                            );
+                            let ctx = &opening;
+                            if id == "profile" {
+                                open_profile(w, ctx, community, &at, opened, window, cx);
+                            } else {
+                                person_menu::choose(w, ctx, community, &at, id, window, cx);
+                            }
                         },
                     );
                     if m.is_owner {
@@ -619,7 +616,7 @@ pub(super) fn moderation_log_page(
         let state = &ctx.state;
         let name = |hex: &str| {
             user_of(hex).map_or_else(String::new, |u| {
-                crate::screens::threads::name_of(state, Some(community), Some(u))
+                crate::screens::dms::names::name_at(state, Some(community), u)
             })
         };
         let mut rows = vec![table_row(
@@ -629,7 +626,7 @@ pub(super) fn moderation_log_page(
         )];
         if log.source == modlog::Source::Voice {
             for row in &log.voice {
-                let channel = |c| modlog::channel_label(state.channel(c).map(|c| c.name.as_str()));
+                let channel = |c| modlog::channel_named(state, community, c);
                 let to = row.to_channel.map(channel).unwrap_or_default();
                 rows.push(table_row(
                     rows.len(),

@@ -23,14 +23,14 @@ use std::sync::Arc;
 use dilla_client::features::utilities::polls;
 use dilla_client::state::bot::PollCheck;
 use dilla_client::state::bot_admin::{MusicMarker, music_marker};
-use dilla_client::state::messages::TimelineUnavailable;
+use dilla_client::state::messages::{Gone, TimelineUnavailable};
 use dilla_client::state::{
     AppState, Channel, ChannelId, CommunityId, ConnectionStatus, Member, Timeline, TimelineItem,
     TimelineItemState, UserId,
 };
 use gpui::{
     AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, ScrollHandle,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use dilla_desktop_ui::a11y::{Accessible, Role};
@@ -49,6 +49,7 @@ use dilla_desktop_ui::{Icon, IconName};
 use crate::format;
 use crate::screens::LABEL_TRACKING_WIDE;
 use crate::screens::channel_list::keyboard_menu_at;
+use crate::screens::dms::names::{absent_name, absent_words, gone_name};
 use crate::screens::emoji_images;
 use crate::screens::messages::body::{self, Laid};
 use crate::screens::messages::css::len;
@@ -56,6 +57,7 @@ use crate::screens::messages::markdown::{self, Body, Pill};
 use crate::screens::messages::selection::{self, LogSelection, Pane, PaneGeom, RowGeom};
 use crate::screens::messages::ui::{self, MessageUi};
 use crate::screens::messages::{actions, editor, links, row_menu, toolbar};
+use crate::screens::restored::{self, Mark, Placed, restored_marks};
 use crate::screens::shell::Clock;
 use crate::slots::{self, SlotCx};
 use crate::strings::{t, tf};
@@ -101,6 +103,11 @@ const WELCOME_TILE: f32 = 42.0;
 const WELCOME_TITLE_GAP: f32 = 10.0;
 const DIVIDER_PAD: f32 = 4.0;
 const DIVIDER_GAP: f32 = 10.0;
+/// The button on the divider of a restored day: its padding and its height.
+const DAY_BUTTON_X: f32 = 6.0;
+const DAY_BUTTON: f32 = 24.0;
+/// How far the button of a line of restored history begins before the messages' text.
+const RESTORED_LINE_X: f32 = 8.0;
 /// The "jump to first unread" pill's distance from the log's top edge.
 const PILL_TOP: f32 = 8.0;
 /// MessageLog.css `.d-message-log__earlier`: the 32px button (Button.css `.d-btn`); its `margin-bottom:
@@ -253,6 +260,8 @@ struct Shown<'a> {
     divider: Option<String>,
     /// The "new messages" divider is above this row.
     new_divider: bool,
+    /// What is said above it of restored history.
+    mark: Mark,
     last: bool,
     /// The body: its height now (from the memo), its elements only when the row is drawn.
     body: Plan,
@@ -271,6 +280,24 @@ struct Shown<'a> {
 }
 
 impl Shown<'_> {
+    /// What stands above the row, whose top is `top`: from the row up the new messages, where restored history begins, the
+    /// day, and where restored history ended. The bar of its [`Mark`], and the top of its day.
+    fn above(&self, top: f32, d: Density) -> ((f32, f32), f32) {
+        let day = divider_height(d);
+        let mut y = top - if self.new_divider { day } else { 0.0 };
+        let mut bar = (y - restored::LINE, y);
+        if self.mark == Mark::From {
+            y = bar.0;
+        }
+        y -= if self.divider.is_some() { day } else { 0.0 };
+        match self.mark {
+            Mark::Day => bar = (y, y + day),
+            Mark::UpTo => bar = (y - restored::LINE, y),
+            Mark::From | Mark::None => {}
+        }
+        (bar, y)
+    }
+
     fn shape(&self) -> RowShape {
         RowShape {
             grouped: self.grouped,
@@ -281,6 +308,7 @@ impl Shown<'_> {
             extras: self.extras_height,
             divider: self.divider.is_some(),
             new_divider: self.new_divider,
+            restored_line: matches!(self.mark, Mark::UpTo | Mark::From),
             collapsed: self.collapsed,
         }
     }
@@ -347,6 +375,8 @@ struct RowShape {
     divider: bool,
     /// The "new messages" divider above the row (the day divider, when both, sits above it).
     new_divider: bool,
+    /// The line above the row where restored history begins or ends ([`restored::LINE`]).
+    restored_line: bool,
     /// A blocked person's message shown as one line ([`collapsed_height`]).
     collapsed: bool,
 }
@@ -361,6 +391,9 @@ fn row_tops(start: f32, rows: &[RowShape], d: Density) -> (Vec<f32>, f32) {
         }
         if r.new_divider {
             y += divider_height(d);
+        }
+        if r.restored_line {
+            y += restored::LINE;
         }
         tops.push(y);
         y += r.height(d);
@@ -431,12 +464,17 @@ pub fn day_label(ts: u64, clock: Clock) -> String {
 /// built again only when `set_state` brings a new state. A book is kept by its state's pointer with a `Weak` to it, which
 /// keeps the allocation (so no later state can take that address) but not the state.
 pub fn author_book(state: &Arc<AppState>, channel: &Channel) -> Arc<[Member]> {
-    // `None` is a DM's book (every server's members), else the channel's server's.
-    let place = state
-        .dms
-        .get(channel.id)
-        .is_none()
-        .then_some(channel.community_id);
+    author_book_in(state, book_place(state, channel))
+}
+
+/// The server whose members `channel`'s book holds; `None` for a DM, whose book holds every server's.
+fn book_place(state: &AppState, channel: &Channel) -> Option<CommunityId> {
+    let dm = state.dms.get(channel.id).is_some();
+    (!dm).then_some(channel.community_id)
+}
+
+/// [`author_book`] by its place ([`book_place`]): the state has no [`Channel`] for a DM.
+pub fn author_book_in(state: &Arc<AppState>, place: Option<CommunityId>) -> Arc<[Member]> {
     BOOKS.with(|books| {
         let mut books = books.borrow_mut();
         books.retain(|b| b.state.strong_count() > 0);
@@ -446,7 +484,7 @@ pub fn author_book(state: &Arc<AppState>, channel: &Channel) -> Arc<[Member]> {
         {
             return b.members.clone();
         }
-        let members = build_book(state, channel);
+        let members = build_book(state, place);
         if books.len() >= BOOKS_KEPT {
             books.remove(0);
         }
@@ -472,13 +510,13 @@ thread_local! {
     static BOOKS: std::cell::RefCell<Vec<Book>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-fn build_book(state: &AppState, channel: &Channel) -> Arc<[Member]> {
+fn build_book(state: &AppState, place: Option<CommunityId>) -> Arc<[Member]> {
     #[cfg(test)]
     BOOK_BUILDS.with(|n| n.set(n.get() + 1));
-    if state.dms.get(channel.id).is_none() {
+    if let Some(community) = place {
         return state
             .members
-            .get(&channel.community_id)
+            .get(&community)
             .map_or(&[][..], Vec::as_slice)
             .into();
     }
@@ -507,8 +545,13 @@ pub fn forget_books() {
 }
 
 /// webhook.ts and shell-model.ts `authorName`: the member's display name, else the username, else the viewer's own,
-/// else the first eight digits of the id.
-fn author(state: &AppState, members: &[Member], item: &TimelineItem) -> String {
+/// else [`absent_name`]. `place` is the server the log is in, `None` for a DM.
+pub(crate) fn author(
+    state: &AppState,
+    members: &[Member],
+    place: Option<CommunityId>,
+    item: &TimelineItem,
+) -> String {
     let Some(user) = item.sender_user else {
         let device = item.sender_device.map(|d| d.hex()).unwrap_or_default();
         return tf(
@@ -516,13 +559,18 @@ fn author(state: &AppState, members: &[Member], item: &TimelineItem) -> String {
             &[("id", &device[..device.len().min(8)])],
         );
     };
-    user_name(state, members, user)
+    user_name(state, members, place, user)
 }
 
 /// [`author`] of a user with no message of their own to name: the requester a "started music" line names (the web's
 /// `authorName` with `senderDevice: null`).
-pub fn user_name(state: &AppState, members: &[Member], user: UserId) -> String {
-    named_user(state, members, user).unwrap_or_else(|| user.hex()[..8].to_owned())
+pub fn user_name(
+    state: &AppState,
+    members: &[Member],
+    place: Option<CommunityId>,
+    user: UserId,
+) -> String {
+    named_user(state, members, user).unwrap_or_else(|| absent_name(state, place, user))
 }
 
 /// The name [`user_name`] gives `user`, or `None` when nothing names them (the caller decides what to show).
@@ -809,7 +857,7 @@ pub fn poll_body_in(
         if poll.thread != thread {
             return PollBody::Fallback(poll_fallback(&item.body, zone));
         }
-        return PollBody::Asked(user_name(state, members, poll.creator));
+        return PollBody::Asked(user_name(state, members, community, poll.creator));
     }
     // `Retry` is a given-up post being read again: it still shows as given up until the read succeeds.
     let gave_up = item
@@ -940,12 +988,35 @@ fn plain_body(
     (parts, named.get())
 }
 
-/// What a deleted message's row says: also that this device could not check who removed it, when it could not.
+/// The parts of a message this device's store does not hold (a reported one, from the report itself), written in
+/// `community` if this device is there. Its names are this device's own; none of its pills opens anything.
+pub(crate) fn foreign_parts(
+    state: &Arc<AppState>,
+    community: Option<CommunityId>,
+    body: &str,
+) -> Vec<Body> {
+    // No server has this id, so nothing in it is named.
+    let place = community.unwrap_or(CommunityId([0; 16]));
+    let members = match community {
+        Some(_) => author_book_in(state, community),
+        None => Arc::default(),
+    };
+    let emoji = crate::screens::emoji_images::catalog(state, place);
+    let mut parts = markdown::parse_markdown(
+        body,
+        &|target| pill_of(state, &members, place, target, false),
+        &emoji,
+    );
+    markdown::still(&mut parts);
+    parts
+}
+
+/// What a deleted message's row says: that a moderator removed it, or that this device could not check who did.
 pub(super) fn deleted_key(item: &TimelineItem) -> &'static str {
-    if item.is_unverified_removal() {
-        "shell.message.deletedUnverified"
-    } else {
-        "shell.message.deleted"
+    match item.gone() {
+        Some(Gone::ByModerator) => "shell.message.deletedByModerator",
+        Some(Gone::Unverified) => "shell.message.deletedUnverified",
+        Some(Gone::ByAuthor) | None => "shell.message.deleted",
     }
 }
 
@@ -990,7 +1061,7 @@ fn special_body(
                     .iter()
                     .find(|c| c.id == marker.voice_channel && c.community_id == community)
                     .map_or_else(|| t("music.someRoom").to_owned(), |c| c.name.clone());
-                let name = user_name(state, members, marker.requester);
+                let name = user_name(state, members, Some(community), marker.requester);
                 return Some(vec![Body::Text(tf(
                     "music.started",
                     &[("name", name.as_str()), ("room", room.as_str())],
@@ -1091,7 +1162,7 @@ fn spoken_item_of(
     if item.is_history_gap() {
         return gap_sentence(item).to_owned();
     }
-    let name = author(state, members, item);
+    let name = author(state, members, Some(community), item);
     let zone = |secs: i64| zone_of(clock, secs);
     let time = format::time_in(item.ts, &zone);
     let zone = zone_for(clock);
@@ -1107,8 +1178,21 @@ fn spoken_item_of(
             revealed,
         ),
     };
-    let said = spoken_row(&name, &time, &body);
-    // The details of a row restored from the account's archive say so (R56); the painted row carries no label.
+    let mut said = spoken_row(&name, &time, &body);
+    if let Some(gone) = crate::screens::attachments::file_menu::places_said(item) {
+        said = format!("{said} {gone}");
+    }
+    with_origin(state, members, item, said)
+}
+
+/// `said` of a row, with where the row came from when this device did not get it live. The log and the thread pane.
+pub(crate) fn with_origin(
+    state: &AppState,
+    members: &[Member],
+    item: &TimelineItem,
+    said: String,
+) -> String {
+    // A row restored from the history backup says so in its name (R56). What is painted is by the day, not on the row.
     if matches!(item.provenance, dilla_client::state::Provenance::Archive) {
         return format!("{said} ({})", t("archive.label"));
     }
@@ -1161,7 +1245,7 @@ pub fn arrival(
         }
         Some(_) => {
             // Built once per new arrival, not per draw.
-            let members = build_book(state, channel);
+            let members = build_book(state, book_place(state, channel));
             // Only the running shell announces arrivals, so a poll's card can verify.
             let text = spoken_item(state, &members, channel.community_id, last, clock, true);
             Some((key, Some(text)))
@@ -1515,20 +1599,91 @@ impl Placer {
         self.rule(top, width, label, color::ACCENT, color::ACCENT);
     }
 
+    /// The divider of a day that was restored: its label, then the word that says so, a button.
+    fn restored_day(
+        &mut self,
+        width: f32,
+        label: String,
+        buttons: &restored::Buttons,
+        placed: &Placed,
+        cx: &mut App,
+    ) {
+        let top = placed.top;
+        let word = t("archive.restored.word");
+        let said = format!("{label}, {word}");
+        let height = divider_height(self.density);
+        self.block(
+            WELCOME_X,
+            top,
+            div()
+                .id(SharedString::from(format!(
+                    "restored-divider-{}",
+                    placed.place.row.as_deref().unwrap_or_default()
+                )))
+                .a11y(Role::Splitter, said)
+                .w(px((width - 2.0 * WELCOME_X).max(1.0)))
+                .h(px(height)),
+        );
+        let ink = color::FG_3;
+        let x = self.label(WELCOME_X, top, label, ink) + DIVIDER_GAP;
+        let x = self.label(x, top, "\u{b7}".to_owned(), ink) + DIVIDER_GAP;
+        let (word, own) = self.tracked(word, ink);
+        let button = buttons.day(placed, word, own + 2.0 * DAY_BUTTON_X, cx);
+        // As exact as the label, so that both stand on one line.
+        self.block_exact(x - DAY_BUTTON_X, top + (height - DAY_BUTTON) / 2.0, button);
+        self.after(x + own, top, width, color::HAIRLINE);
+    }
+
+    /// The line where restored history begins or ends.
+    fn restored_line(
+        &mut self,
+        width: f32,
+        buttons: &restored::Buttons,
+        placed: &Placed,
+        cx: &mut App,
+    ) {
+        let (x, top) = (CONTENT_X - RESTORED_LINE_X, placed.top);
+        let (button, own) = buttons.line(placed, (width - x - WELCOME_X).max(1.0), cx);
+        self.block(x, top + 4.0, button);
+        let from = x + own + DIVIDER_GAP;
+        self.block(
+            from,
+            top + restored::LINE / 2.0 - 0.5,
+            div()
+                .w(px((width - WELCOME_X - from).max(0.0)))
+                .h(len(1.))
+                .bg(color::HAIRLINE),
+        );
+    }
+
     fn rule(&mut self, top: f32, width: f32, label: String, ink: gpui::Hsla, rule: gpui::Hsla) {
+        let end = self.label(WELCOME_X, top, label, ink);
+        self.after(end, top, width, rule);
+    }
+
+    /// A divider's words, and how wide they are.
+    fn tracked(&self, label: &str, ink: gpui::Hsla) -> (Line, f32) {
         let label = label.to_uppercase();
         let size = text::MICRO;
-        let label_width =
+        let width =
             label.chars().count() as f32 * f32::from(size) * (MONO_ADVANCE + LABEL_TRACKING_WIDE);
         let lh = line_height(size, self.density.line_height());
-        self.line(
-            line(label, size, lh, ink)
-                .weight(font::WEIGHT_LABEL)
-                .tracking(LABEL_TRACKING_WIDE),
-            WELCOME_X,
-            top + DIVIDER_PAD,
-        );
-        let rule_x = WELCOME_X + label_width + DIVIDER_GAP;
+        let line = line(label, size, lh, ink)
+            .weight(font::WEIGHT_LABEL)
+            .tracking(LABEL_TRACKING_WIDE);
+        (line, width)
+    }
+
+    /// Words of the divider at `top`; answers where they end.
+    fn label(&mut self, x: f32, top: f32, label: String, ink: gpui::Hsla) -> f32 {
+        let (line, width) = self.tracked(&label, ink);
+        self.line(line, x, top + DIVIDER_PAD);
+        x + width
+    }
+
+    /// The rule after a divider's words, which end at `end`.
+    fn after(&mut self, end: f32, top: f32, width: f32, rule: gpui::Hsla) {
+        let rule_x = end + DIVIDER_GAP;
         self.block(
             rule_x,
             top + divider_height(self.density) / 2.0 - 0.5,
@@ -1558,19 +1713,13 @@ fn head_marks(item: &TimelineItem) -> Vec<String> {
 }
 
 /// Part C wave 4 (Task 29): the caption of a row another member shared, "Shared by <name>", else nothing. The sharer is
-/// named as an author is ([`named_user`]); one the book does not hold (they left) reads "a former member", never an id.
+/// named as an author is ([`named_user`]); one the book does not hold (they left) is [`gone_name`], never an id.
 pub(crate) fn shared_mark(
     state: &AppState,
     members: &[Member],
     item: &TimelineItem,
 ) -> Option<String> {
-    if !is_shared(item) {
-        return None;
-    }
-    let name = item
-        .shared_by()
-        .and_then(|by| named_user(state, members, by))
-        .unwrap_or_else(|| t("admin.member.former").to_owned());
+    let name = shared_name(state, members, item)?;
     Some(tf("history.sharedBy", &[("name", &name)]))
 }
 
@@ -1581,6 +1730,18 @@ fn gap_sentence(item: &TimelineItem) -> &'static str {
     } else {
         t("history.gap")
     }
+}
+
+/// The name in [`shared_mark`].
+pub(crate) fn shared_name(
+    state: &AppState,
+    members: &[Member],
+    item: &TimelineItem,
+) -> Option<String> {
+    let name =
+        |by| named_user(state, members, by).unwrap_or_else(|| gone_name(state, by).to_owned());
+    let name = || item.shared_by().map(name);
+    is_shared(item).then(|| name().unwrap_or_else(|| t("admin.member.former").to_owned()))
 }
 
 /// Whether `item` is a row another member shared: any provenance-2 row but the gap marker. A row whose store recorded no
@@ -1868,7 +2029,11 @@ fn draw_row(
     } else if !shown.grouped {
         let head = local + ROW_TOP + shift;
         let row_top = local + ROW_TOP + avatar_shift;
-        let name = author(cx_row.state, cx_row.members, item);
+        let name = author(cx_row.state, cx_row.members, Some(cx_row.community), item);
+        let gone = |user| {
+            named_user(cx_row.state, cx_row.members, user).is_none()
+                && absent_words(cx_row.state, Some(cx_row.community), user).is_some()
+        };
         let zone = |secs: i64| zone_of(cx_row.clock, secs);
         let time = format::time_in(item.ts, &zone);
         // The time is right-aligned in the gutter, by its advance.
@@ -1921,6 +2086,7 @@ fn draw_row(
                         cx,
                     )
                 }))
+                .gone(!bot && item.sender_user.is_some_and(gone))
                 .shape(if bot {
                     AvatarShape::Bot
                 } else {
@@ -2443,6 +2609,13 @@ pub fn render(
     let ui = ui::ui(window, cx);
     let density = Density::of(window, cx);
     ui.update(cx, |u, _| u.ctx = Some(ctx.clone()));
+    if ui.read(cx).follows_the_log() {
+        // Not in this frame: the dialogs of this one are drawn already.
+        let ui = ui.clone();
+        window.defer(cx, move |window, cx| {
+            ui.update(cx, |u, cx| u.read_anew(window, cx));
+        });
+    }
     // Release lets go of this window's message state's client at once (review M5), not when the window next draws.
     if let Some(client) = &ctx.client {
         crate::release::hold(
@@ -2496,8 +2669,10 @@ pub fn render(
         ui.update(cx, |u, _| {
             // A shown blocked message stays shown until its view closes (T15).
             u.revealed.clear();
-            // A menu is of one message and closes with its conversation.
+            // A menu is of one message, and the next conversation has another at its place. The large view closes its own.
             (u.menu, u.row_menu) = (None, None);
+            u.file_menu.take_if(|m| !m.large);
+            u.restored.clear(window);
             u.mounting = true;
         });
         // For the frame that mounts the log: [`MessageUi::keep_focus`].
@@ -2520,6 +2695,7 @@ pub fn render(
         })
         .copied();
     let tint_after = marker.or(opened.map(|(_, seq)| seq));
+    let (marks, ends_restored) = restored_marks(&items, clock);
     let mut shown = Vec::with_capacity(items.len());
     let revealed_blocked = ui.read(cx).revealed.clone();
     for (n, item) in items.iter().enumerate() {
@@ -2533,6 +2709,7 @@ pub fn render(
                 marks: false,
                 divider: starts_day(prev, item, clock).then(|| day_label(item.ts, clock)),
                 new_divider: unread == UnreadAt::Row(n),
+                mark: marks[n],
                 last: false,
                 body: Plan::Text {
                     parts: Rc::new(Vec::new()),
@@ -2599,6 +2776,7 @@ pub fn render(
             marks: grouped && marks_head(state, channel.community_id, item),
             divider: starts_day(prev, item, clock).then(|| day_label(item.ts, clock)),
             new_divider: unread == UnreadAt::Row(n),
+            mark: marks[n],
             last,
             body: laid,
             extras: Some(extras),
@@ -2655,7 +2833,9 @@ pub fn render(
     let shapes: Vec<RowShape> = shown.iter().map(Shown::shape).collect();
     let (_, rows_end) = row_tops(0.0, &shapes, density);
     let privates_height: f32 = privates.iter().map(|(_, h)| *h).sum();
-    let content = LOG_TOP + head_height + LOG_BOTTOM + rows_end + privates_height + waiting_height;
+    let end_line = if ends_restored { restored::LINE } else { 0.0 };
+    let content =
+        LOG_TOP + head_height + LOG_BOTTOM + rows_end + end_line + privates_height + waiting_height;
     // Chromium's scroll range is whole pixels: the content's height rounds, and at the end that rounding sits below the
     // last row. A log shorter than its viewport keeps to the viewport's bottom (`margin-top: auto`).
     let viewport = f32::from(scroll.bounds().size.height);
@@ -2791,6 +2971,10 @@ pub fn render(
         {
             u.row_menu = None;
         }
+        u.file_focus.retain(|(k, _), _| order.contains(k));
+        if (u.file_menu.as_ref()).is_some_and(|m| !m.stands_in(&items)) {
+            u.file_menu = None;
+        }
         u.active
             .clone()
             .filter(|k| order.contains(k))
@@ -2811,12 +2995,34 @@ pub fn render(
     if entering.running {
         window.request_animation_frame();
     }
+    // Where restored history is marked: over its row, from the row up under or over the day, and under the last row.
+    let mut placed: Vec<Placed> = (shown.iter().enumerate())
+        .filter(|(_, s)| s.mark != Mark::None)
+        .map(|(n, s)| Placed::new(&items, n, s.mark, s.above(tops[n], density).0))
+        .collect();
+    if ends_restored {
+        let bar = (rows_bottom, rows_bottom + end_line);
+        placed.push(Placed::new(&items, items.len(), Mark::UpTo, bar));
+    }
+    let now_at = -f32::from(scroll.offset().y);
+    let (lost, show) = ui.update(cx, |u, _| {
+        let lost = u.restored.keep(&placed, window);
+        let view = (now_at, now_at + viewport);
+        let show = (u.restored.to_show(&placed, view)).filter(|_| viewport > 0.0);
+        (lost, show.map(|p| (p.top, p.bottom, p.place.row.is_none())))
+    });
+    if lost && let Some(log) = ui.read(cx).log_focus.clone() {
+        // The focus went with a mark. Not on to the message field: an Enter that was meant for the mark would send the draft.
+        window.defer(cx, move |window, cx| log.focus(window, cx));
+    }
     let reveal = ui.update(cx, |u, _| u.reveal.take());
-    let revealed = reveal.as_deref().and_then(|key| {
+    let row = reveal.as_deref().and_then(|key| {
         let i = shown.iter().position(|s| s.item.key == key)?;
-        let r = &shapes[i];
-        let (top, bottom) = (tops[i], tops[i] + r.height(density));
-        let now = -f32::from(scroll.offset().y);
+        let bottom = tops[i] + shapes[i].height(density);
+        Some((tops[i], bottom, i + 1 == shown.len()))
+    });
+    let revealed = row.or(show).map(|(top, bottom, last)| {
+        let now = now_at;
         let max = (inner - viewport).max(0.0);
         let to = if top < now {
             Some((top - REVEAL_MARGIN).max(0.0))
@@ -2825,7 +3031,7 @@ pub fn render(
         } else {
             None
         };
-        Some((to, i + 1 == shown.len()))
+        (to, last)
     });
     if let Some((to, last)) = revealed {
         if let Some(to) = to {
@@ -2916,14 +3122,26 @@ pub fn render(
     // The voice channels of the "started music" cards that intersect the viewport (not the screen above and below it,
     // which is only drawn): the player is read for these while the Bot is in the room (Decision D10).
     let mut cards_on_screen = std::collections::BTreeSet::new();
+    let buttons = restored::Buttons::new(&ui, (at, at + viewport.max(1.0)));
+    // A mark is drawn as a row is, near the viewport; the one that has the focus or the popover always is.
+    let near = |p: &Placed, cx: &App| {
+        viewport <= 0.0 || (p.bottom >= from && p.top <= to) || ui.read(cx).restored.holds(&p.place)
+    };
+    let mut marks = placed.iter().peekable();
     for (s, top) in shown.into_iter().zip(tops) {
-        let below_new = if s.new_divider {
-            divider_height(density)
+        let own = marks.next_if(|p| p.place.row.as_ref() == Some(&s.item.key));
+        let own = own.filter(|p| near(p, cx));
+        if s.mark == Mark::Day {
+            if let (Some(own), Some(label)) = (own, s.divider.clone()) {
+                placer.restored_day(width, label, &buttons, own, cx);
+            }
         } else {
-            0.0
-        };
-        if let Some(label) = s.divider.clone() {
-            placer.divider(top - below_new - divider_height(density), width, label);
+            if let Some(own) = own {
+                placer.restored_line(width, &buttons, own, cx);
+            }
+            if let Some(label) = s.divider.clone() {
+                placer.divider(s.above(top, density).1, width, label);
+            }
         }
         if s.new_divider {
             placer.new_divider(
@@ -2957,7 +3175,10 @@ pub fn render(
         crate::screens::bot_admin::player::clock_ms(ctx.clock),
         cx,
     );
-    let mut private_top = rows_bottom;
+    if let Some(end) = marks.next().filter(|p| near(p, cx)) {
+        placer.restored_line(width, &buttons, end, cx);
+    }
+    let mut private_top = rows_bottom + end_line;
     for (n, (el, h)) in privates.into_iter().enumerate() {
         let id: &'static str = PRIVATE_RESULT_IDS
             .get(n)
@@ -2989,6 +3210,10 @@ pub fn render(
     }
     if let Some(note) = waiting {
         placer.out.push(draw_waiting(note, private_top, width));
+    }
+    if let Some(own) = (placed.iter()).find(|p| ui.read(cx).restored.is_open(&p.place)) {
+        // Over all that the log draws.
+        placer.out.push(buttons.note(own, width, cx));
     }
     let pager = scroll.clone();
     let focus = ui.update(cx, |u, cx| {
@@ -3285,9 +3510,7 @@ fn log_entries(item: &TimelineItem, ctx: &SlotCx) -> Vec<row_menu::Entry> {
         .map(|a| {
             let (run, ctx) = (a.run.clone(), ctx.clone());
             row_menu::Entry {
-                danger: a.id == "delete" || a.id == actions::MODERATE_REMOVE,
-                label: t(a.label).into(),
-                id: a.id,
+                item: actions::menu_item(&a.id, a.label),
                 run: std::rc::Rc::new(move |window, cx| run(&ctx, window, cx)),
             }
         })
@@ -3316,7 +3539,7 @@ pub(crate) fn selection_text(
         let item = items.iter().find(|i| i.key == key)?;
         let parts = body_parts(state, members, community, item, live, &zone);
         Some(selection::RowSource {
-            author: author(state, members, item),
+            author: author(state, members, Some(community), item),
             when: format::time_in(item.ts, &at),
             day: day_label(item.ts, clock),
             text: body::copy_text_revealed(&parts, revealed(key)),
@@ -3344,7 +3567,7 @@ fn page(scroll: &ScrollHandle, direction: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dilla_client::state::messages::REMOVAL_UNVERIFIED;
+    use dilla_client::state::messages::{REMOVAL_UNVERIFIED, REMOVED_BY_MODERATOR};
     use dilla_client::state::{DeviceId, TimelineItemState, UserId};
 
     /// The focus ring shows only for focus in the row that the keyboard put there (`:focus-visible`).
@@ -3530,6 +3753,69 @@ mod tests {
         );
     }
 
+    /// What a person who left wrote, pinned, answered and reacted with stands under words in every place, and a deleted
+    /// account's under its own.
+    #[test]
+    fn no_old_message_shows_an_id() {
+        use crate::screens::dms::names::tests::world;
+        let here = CommunityId([10; 16]);
+        let mut s = world();
+        let channel = Channel {
+            id: ChannelId([20; 16]),
+            community_id: here,
+            kind: 0,
+            mode: 0,
+            name: "general".into(),
+            topic: String::new(),
+            parent_id: None,
+            position: 0,
+            slowmode: 0,
+            text_group_id: None,
+            group: Default::default(),
+            private: false,
+        };
+        s.channels = vec![channel.clone()];
+        let s = Arc::new(s);
+        let book = author_book(&s, &channel);
+        for (user, want) in [
+            (7, "a former member"),
+            (5, "a deleted account"),
+            (3, "Cleo"),
+        ] {
+            let id = UserId([user; 16]);
+            let row = item(user, 5);
+            assert_eq!(author(&s, &book, Some(here), &row), want, "the log");
+            let clock = Clock::Fixed { now: 30, utc: true };
+            let said = spoken_item(&s, &book, here, &row, clock, false);
+            assert!(
+                said.contains(want) && !said.contains(&id.hex()[..8]),
+                "{said}"
+            );
+            let ctx = crate::slots::SlotCx {
+                state: s.clone(),
+                community: Some(here),
+                channel: Some(channel.id),
+                ..Default::default()
+            };
+            let reactors = crate::screens::reactions::reactor_names(&ctx, &[id]);
+            assert_eq!(reactors, [want], "a reaction");
+            let thread = crate::screens::dms::names::name_in(&s, Some(channel.id), id);
+            let in_a_dm = crate::screens::dms::names::name_in(&s, None, id);
+            match user {
+                5 | 3 => assert_eq!(in_a_dm, want, "a reply in a DM"),
+                _ => assert_eq!(in_a_dm, id.hex()[..8], "nothing is known in a DM"),
+            }
+            assert_eq!(thread, want, "a thread");
+            let pin = crate::screens::messages::dialogs::name_of(&s, channel.id, Some(id));
+            assert_eq!(pin, want, "a pin");
+            let shared = shared_mark(&s, &book, &shared_row(3, 10, Some(user))).unwrap();
+            assert_eq!(shared, tf("history.sharedBy", &[("name", want)]));
+        }
+        // Two people who left are two blocks, though they read alike.
+        let clock = Clock::Fixed { now: 30, utc: true };
+        assert!(!grouped_with_above(Some(&item(7, 5)), &item(8, 6), clock));
+    }
+
     /// A shared row whose store recorded no sharer is still a shared row: the caption and the announcement say "Shared by
     /// a former member", the existing string, never an id.
     #[test]
@@ -3610,6 +3896,7 @@ mod tests {
             extras: 0.0,
             divider: false,
             new_divider: false,
+            restored_line: false,
             collapsed: true,
         };
         assert_eq!(shape.height(Density::Regular), collapsed_height());
@@ -3692,6 +3979,7 @@ mod tests {
             extras: 60.0,
             divider: false,
             new_divider: false,
+            restored_line: false,
             collapsed,
         };
         assert_eq!(shape(true).height(Density::Regular), collapsed_height());
@@ -3850,7 +4138,7 @@ mod tests {
         let mut reply = item(1, 1_794_470_010);
         reply.reply = Some(dilla_client::state::messages::ReplyRef {
             msg_id: dilla_client::state::MessageId([3; 16]),
-            state: 0,
+            state: dilla_client::state::messages::Quoted::Shown,
             sender_user: None,
             excerpt: String::new(),
             seq: None,
@@ -3924,6 +4212,7 @@ mod tests {
 
     #[test]
     fn authors_are_named_like_the_web() {
+        const HERE: CommunityId = CommunityId([1; 16]);
         let mut s = AppState::default();
         s.account.user_id = Some(UserId([9; 16]));
         s.account.username = "me".into();
@@ -3937,16 +4226,22 @@ mod tests {
             bio: String::new(),
         };
         let members = [member];
-        assert_eq!(author(&s, &members, &item(1, 5)), "Ada L");
-        assert_eq!(author(&s, &members, &item(9, 5)), "me");
+        assert_eq!(author(&s, &members, Some(HERE), &item(1, 5)), "Ada L");
+        assert_eq!(author(&s, &members, Some(HERE), &item(9, 5)), "me");
         assert_eq!(
-            author(&s, &members, &item(7, 5)),
-            UserId([7; 16]).hex()[..8]
+            author(&s, &members, Some(HERE), &item(7, 5)),
+            UserId([7; 16]).hex()[..8],
+            "the list of this server is not read"
+        );
+        s.members.insert(HERE, members.to_vec());
+        assert_eq!(
+            author(&s, &members, Some(HERE), &item(7, 5)),
+            "a former member"
         );
         let mut anon = item(1, 5);
         anon.sender_user = None;
         assert_eq!(
-            author(&s, &members, &anon),
+            author(&s, &members, Some(HERE), &anon),
             tf("shell.message.unknownAuthor", &[("id", "01010101")])
         );
     }
@@ -4583,6 +4878,7 @@ mod tests {
             extras,
             divider: false,
             new_divider: false,
+            restored_line: false,
             collapsed: false,
         };
         let follow = RowShape {
@@ -4594,6 +4890,7 @@ mod tests {
             extras: 0.0,
             divider: true,
             new_divider: false,
+            restored_line: false,
             collapsed: false,
         };
         let (plain, plain_end) = row_tops(
@@ -4628,6 +4925,7 @@ mod tests {
             extras: 0.0,
             divider: false,
             new_divider: false,
+            restored_line: false,
             collapsed: false,
         };
         let tall = RowShape {
@@ -4725,13 +5023,14 @@ mod tests {
         assert!(!log_busy(LogHead::Loading, true, false));
     }
 
-    /// A deleted row says so, and also that this device could not check who removed it when it could not.
+    /// A deleted row says so, that a moderator removed it, or that this device could not check who did.
     #[test]
-    fn a_deleted_row_says_when_its_removal_was_not_checked() {
+    fn a_deleted_row_says_who_removed_it() {
         let (s, community, _) = poll_world(false);
         for (reason, key) in [
             ("", "shell.message.deleted"),
             (REMOVAL_UNVERIFIED, "shell.message.deletedUnverified"),
+            (REMOVED_BY_MODERATOR, "shell.message.deletedByModerator"),
         ] {
             let mut gone = item(7, 10);
             gone.state = TimelineItemState::Deleted;
@@ -4891,7 +5190,7 @@ mod tests {
 
     /// A row as a fresh parse and layout gives it, with no memo.
     fn fresh(s: &AppState, i: &TimelineItem, width: f32) -> (Vec<Body>, f32) {
-        let book = build_book(s, &s.channels[0]);
+        let book = build_book(s, book_place(s, &s.channels[0]));
         let parts = body_parts(s, &book, s.channels[0].community_id, i, false, &UTC);
         let height = if parts.is_empty() {
             body_line()
@@ -5058,7 +5357,7 @@ mod tests {
             id: dm,
             kind: dilla_client::state::dms::DM_KIND_PAIR,
             members: vec![UserId([1; 16]), UserId([9; 16])],
-            name: "Ada".into(),
+            deleted: Vec::new(),
             group: Default::default(),
         }]);
         let channel = Channel {
@@ -5217,6 +5516,7 @@ mod tests {
             extras: 0.0,
             divider: false,
             new_divider: false,
+            restored_line: false,
             collapsed: false,
         };
         let marked = RowShape {

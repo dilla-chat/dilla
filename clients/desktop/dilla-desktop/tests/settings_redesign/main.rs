@@ -50,6 +50,14 @@ mod overview_invites;
 #[cfg(feature = "automation")]
 mod channels_emoji;
 
+// Moderation, task 2.1: the permission grid of a channel.
+#[cfg(feature = "automation")]
+mod channel_grid;
+
+// Moderation, task 2.1: a Save of a channel's permissions that stops half way, and somebody who left.
+#[cfg(feature = "automation")]
+mod channel_save;
+
 // Task 16: New members.
 #[cfg(feature = "automation")]
 mod new_members;

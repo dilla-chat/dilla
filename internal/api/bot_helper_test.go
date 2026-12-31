@@ -111,7 +111,7 @@ func testManagedBotReachesReady(t *testing.T, repo store.Repository) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	step, _ := deps.StepUps.Issue(owner.ID, ownerSession.TokenHash)
+	step := issueStepUp(t, deps, owner.ID, ownerSession.TokenHash)
 	const removalCapability = uint64(1 << 5)
 	configureBody, _ := cborx.Marshal([]any{id.New(), nil, removalCapability, step})
 	enabled := putCBORAuth(h, "/v1/communities/"+cid.String()+"/bot", configureBody, humanToken)

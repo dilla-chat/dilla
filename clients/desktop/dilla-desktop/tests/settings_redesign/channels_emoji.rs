@@ -8,7 +8,9 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use dilla_client::features::server_admin::{Direction, Tri, perm};
+use dilla_client::features::channel_access::{ChannelDraft, ChipTarget};
+use dilla_client::features::channel_save::{ChannelSaved, Part};
+use dilla_client::features::server_admin::{AdminError, Direction, Tri, perm};
 use dilla_client::state::server_admin::{GifRating, GifSettings};
 use dilla_client::state::{AppState, ChannelId, CommunityId};
 use dilla_desktop::router::ServerSection;
@@ -26,7 +28,7 @@ use crate::support::{centre_of, click_node, says, tree_now};
 
 // ---- helpers ----
 
-fn fixture(name: &str) -> AppState {
+pub(crate) fn fixture(name: &str) -> AppState {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(format!("../parity/fixtures/server-settings/{name}.json"));
     dilla_desktop::fixture::Fixture::load(&path, None)
@@ -34,13 +36,13 @@ fn fixture(name: &str) -> AppState {
         .state
 }
 
-fn channel(state: &AppState, name: &str) -> ChannelId {
+pub(crate) fn channel(state: &AppState, name: &str) -> ChannelId {
     let community = state.communities[0].id;
     state.channel_named(community, name).expect(name).id
 }
 
 /// The server settings of fixture `name` on `section`, their server admin calls recorded instead of sent.
-fn open<'a>(
+pub(crate) fn open<'a>(
     cx: &'a mut TestAppContext,
     name: &str,
     section: ServerSection,
@@ -67,7 +69,10 @@ fn open<'a>(
     (view, vcx, test, state)
 }
 
-fn body_of(view: &Entity<ServerSettingsView>, vcx: &mut VisualTestContext) -> Entity<Body> {
+pub(crate) fn body_of(
+    view: &Entity<ServerSettingsView>,
+    vcx: &mut VisualTestContext,
+) -> Entity<Body> {
     view.read_with(vcx, |v, _| v.body())
 }
 
@@ -80,7 +85,7 @@ fn button_bounds(vcx: &mut VisualTestContext, name: &str) -> [f64; 4] {
 }
 
 /// The node named `name` of `role` inside an open dialog (the dialog is drawn last).
-fn click_in_dialog(vcx: &mut VisualTestContext, role: &str, name: &str) {
+pub(crate) fn click_in_dialog(vcx: &mut VisualTestContext, role: &str, name: &str) {
     let tree = tree_now(vcx);
     let node = tree
         .nodes
@@ -99,7 +104,7 @@ fn click_in_dialog(vcx: &mut VisualTestContext, role: &str, name: &str) {
 }
 
 /// Whether some node's label or description (a row's hint) is `text`.
-fn described(vcx: &mut VisualTestContext, text: &str) -> bool {
+pub(crate) fn described(vcx: &mut VisualTestContext, text: &str) -> bool {
     let _ = tree_now(vcx);
     vcx.update(|window, _| {
         window
@@ -195,7 +200,13 @@ fn edit_dialog_saves_bot_channel_and_permissions_only_on_save(cx: &mut TestAppCo
     redraw(vcx);
     assert_eq!(
         *test.calls.borrow(),
-        vec![AdminCall::MarkBotChannel(general, true)]
+        vec![AdminCall::SaveChannel(
+            general,
+            ChannelDraft {
+                bot: Some(true),
+                ..ChannelDraft::default()
+            }
+        )]
     );
 
     let (view, vcx, test, state) = open(cx, "channel-permissions", ServerSection::Channels, |_| {});
@@ -230,9 +241,9 @@ fn edit_dialog_saves_bot_channel_and_permissions_only_on_save(cx: &mut TestAppCo
     let calls = test.calls.borrow().clone();
     assert_eq!(calls.len(), 1, "one write: {calls:?}");
     assert!(matches!(
-        calls[0],
-        AdminCall::SetOverwrite { channel, kind: 0, target, deny, .. }
-            if channel == dev && target == everyone && deny & perm::SEND_MESSAGES != 0
+        &calls[0],
+        AdminCall::SaveChannel(channel, draft)
+            if *channel == dev && draft.access.is_none() && sent_deny(draft, everyone)
     ));
 }
 
@@ -278,24 +289,25 @@ fn picker_private_and_grid_edit_both_land(cx: &mut TestAppContext) {
     click_in_dialog(vcx, "Button", t("admin.channel.save"));
     redraw(vcx);
     let calls = test.calls.borrow().clone();
-    let grid = calls
-        .iter()
-        .position(|c| matches!(c, AdminCall::SetOverwrite { .. }))
-        .expect("the grid's entry");
-    let access = calls
-        .iter()
-        .position(|c| *c == AdminCall::SaveAccess(dev))
-        .expect("the access");
-    assert!(grid < access, "the grid first, then the access: {calls:?}");
-    // The outcome, not only the order: the @everyone entry sent carries the Send deny.
+    assert_eq!(calls.len(), 1, "one Save of both: {calls:?}");
     assert!(
-        calls.iter().any(|c| matches!(
-            c,
-            AdminCall::SetOverwrite { channel, kind: 0, target, deny, .. }
-                if *channel == dev && *target == everyone && deny & perm::SEND_MESSAGES != 0
-        )),
+        matches!(
+            &calls[0],
+            AdminCall::SaveChannel(channel, draft)
+                if *channel == dev
+                    && draft.access.as_ref().is_some_and(|a| a.private)
+                    && sent_deny(draft, everyone)
+        ),
         "{calls:?}"
     );
+}
+
+/// Whether `draft` gives the role `target` a Send deny.
+fn sent_deny(draft: &ChannelDraft, target: [u8; 16]) -> bool {
+    draft
+        .entries
+        .iter()
+        .any(|(entry, (_, deny))| *entry == (0, target) && deny & perm::SEND_MESSAGES != 0)
 }
 
 /// Review ruling: the access picker owns View channel, and the grid has no View channel row to disagree with it
@@ -361,8 +373,8 @@ fn the_grid_has_no_view_channel_row(cx: &mut TestAppContext) {
     assert_eq!(rows(vcx), before, "no row appears or goes with the draft");
 }
 
-/// Review round 2: a Save refused part-way keeps only what did not land, and the next Save sends that remainder:
-/// the second overwrite onward, then the access, then the Bot channel mark.
+/// Review round 2: a Save refused part-way keeps what did not land, and the next Save sends it: the same permissions, of
+/// which the client writes the rest, without the Bot channel mark, which landed.
 #[gpui::test]
 fn a_save_refused_part_way_retries_only_the_rest(cx: &mut TestAppContext) {
     let (view, vcx, test, state) = open(cx, "channel-permissions", ServerSection::Channels, |_| {});
@@ -400,22 +412,38 @@ fn a_save_refused_part_way_retries_only_the_rest(cx: &mut TestAppContext) {
     });
     redraw(vcx);
     test.calls.borrow_mut().clear();
-    test.fail_after.set(Some(1));
+    // @everyone landed, the other did not: the client answers so (`ChannelSaved`), and its next Save writes the rest.
+    *test.channel_saved.borrow_mut() = Some(ChannelSaved {
+        saved: vec![Part::Access(ChipTarget::Everyone), Part::Bot],
+        left: vec![Part::Access(ChipTarget::Role(other))],
+        stopped: Some((
+            Part::Access(ChipTarget::Role(other)),
+            refusal(403, "E_FORBIDDEN"),
+        )),
+        ..ChannelSaved::default()
+    });
     click_in_dialog(vcx, "Button", t("admin.channel.save"));
     redraw(vcx);
-    let first: Vec<_> = test.calls.borrow().clone();
-    assert_eq!(first.len(), 2, "one landed, the second refused: {first:?}");
-    assert!(matches!(first[0], AdminCall::SetOverwrite { target, .. } if target == everyone));
-    assert!(matches!(first[1], AdminCall::SetOverwrite { target, .. } if target == other));
+    click_in_dialog(vcx, "Button", t("admin.channel.save"));
+    redraw(vcx);
+    let calls = test.calls.borrow().clone();
+    let [
+        AdminCall::SaveChannel(_, first),
+        AdminCall::SaveChannel(_, second),
+    ] = calls.as_slice()
+    else {
+        panic!("one call a Save: {calls:?}");
+    };
+    assert_eq!((first.bot, second.bot), (Some(true), None));
+    let permissions = |d: &ChannelDraft| (d.access.clone(), d.entries.clone());
+    assert_eq!(permissions(first), permissions(second));
+}
 
-    test.calls.borrow_mut().clear();
-    click_in_dialog(vcx, "Button", t("admin.channel.save"));
-    redraw(vcx);
-    let again = test.calls.borrow().clone();
-    assert_eq!(again.len(), 3, "{again:?}");
-    assert!(matches!(again[0], AdminCall::SetOverwrite { target, .. } if target == other));
-    assert_eq!(again[1], AdminCall::SaveAccess(dev));
-    assert_eq!(again[2], AdminCall::MarkBotChannel(dev, true));
+pub(crate) fn refusal(status: u16, code: &str) -> AdminError {
+    AdminError {
+        status,
+        code: code.into(),
+    }
 }
 
 /// The Releases channel left Channels for Bot.
@@ -750,4 +778,41 @@ fn releases_row_draws_the_switch_its_confirm_and_its_refusal(cx: &mut TestAppCon
             .any(|n| n.role == "Alert" && n.name() == Some(said.as_str())),
         "the refusal is an alert"
     );
+}
+
+fn read_out(vcx: &mut VisualTestContext, words: &str) -> bool {
+    let tree = tree_now(vcx);
+    let mut alerts = tree.nodes.iter().filter(|n| n.role == "Alert");
+    alerts.any(|n| n.name() == Some(words))
+}
+
+/// A refusal on the page is read out as it arrives.
+#[gpui::test]
+fn a_refused_move_is_read_out(cx: &mut TestAppContext) {
+    let (_view, vcx, test, _state) =
+        open(cx, "channel-permissions-b", ServerSection::Channels, |_| {});
+    test.fail.set(true);
+    let up = tf(
+        "settingsRedesign.channels.upNamed",
+        &[("name", "Daily standup")],
+    );
+    click_node(vcx, "Button", &up);
+    redraw(vcx);
+    let refused = tf(
+        "admin.channels.error.move",
+        &[("name", "Daily standup"), ("code", "E_NETWORK")],
+    );
+    assert!(read_out(vcx, &refused));
+}
+
+/// And so is one in a dialog.
+#[gpui::test]
+fn a_category_without_a_name_is_read_out(cx: &mut TestAppContext) {
+    let (_view, vcx, _test, _state) =
+        open(cx, "channel-permissions-b", ServerSection::Channels, |_| {});
+    click_node(vcx, "Button", t("admin.channels.newCategory"));
+    redraw(vcx);
+    click_in_dialog(vcx, "Button", t("admin.category.submit"));
+    redraw(vcx);
+    assert!(read_out(vcx, t("admin.category.error.empty")));
 }

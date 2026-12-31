@@ -362,6 +362,8 @@ pub struct AttachmentSummary {
     pub h: Option<u64>,
     pub has_thumb: u64,
     pub name: String,
+    /// 0 there, 1 removed by a moderator, 2 removed by nobody this device could check.
+    pub removed: u64,
 }
 
 /// The row of L-CORE-34 (web-2b task 2), 22 elements since wire 10: the 19th is the thread summary (web3.7), the 20th
@@ -470,7 +472,7 @@ pub fn decode_timeline_row(
             let k = d.array_len()?;
             let mut attachments = Vec::with_capacity(k);
             for _ in 0..k {
-                d.array(7)?;
+                d.array(8)?;
                 let index = d.uint()?;
                 let size = d.uint()?;
                 let mime = d.text()?.to_owned();
@@ -478,6 +480,7 @@ pub fn decode_timeline_row(
                 let h = d.opt_uint()?;
                 let has_thumb = d.uint()?;
                 let name = d.text()?.to_owned();
+                let removed = d.uint()?;
                 attachments.push(AttachmentSummary {
                     index,
                     size,
@@ -486,6 +489,7 @@ pub fn decode_timeline_row(
                     h,
                     has_thumb,
                     name,
+                    removed,
                 });
             }
             let mention = d.uint()?;

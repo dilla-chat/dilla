@@ -57,7 +57,7 @@ type Groups struct {
 	AfterKeyPackages func(ctx context.Context, userID, deviceID id.ID)
 
 	// afterRegister counts the AfterRegister and AfterKeyPackages runs still in flight, for Drain.
-	afterRegister inFlight
+	afterRegister InFlight
 
 	// commitsInFlight holds the devices with a POST /commit upload in progress (commitguard.go).
 	commitsInFlight sync.Map
@@ -198,32 +198,36 @@ func (h *Groups) create(w http.ResponseWriter, r *http.Request) {
 // the request's cancellation does not reach.
 func (h *Groups) runAfter(w http.ResponseWriter, r *http.Request, hook func(ctx context.Context)) {
 	_ = http.NewResponseController(w).Flush()
-	ctx := context.WithoutCancel(r.Context())
-	h.afterRegister.start()
-	go func() {
-		defer h.afterRegister.done()
-		hook(ctx)
-	}()
+	h.afterRegister.Go(context.WithoutCancel(r.Context()), hook)
 }
 
-// Drain waits until every AfterRegister and AfterKeyPackages run the handler started has returned, or until ctx ends,
+// Drain waits until every AfterRegister and AfterKeyPackages run has returned, or until ctx ends,
 // whichever is first; it answers ctx's error in the second case. Shutdown calls it after the HTTP
 // server has stopped taking requests (so no new run can start) and before the delivery service
 // stops, because a run is still issuing that service's proposals.
 func (h *Groups) Drain(ctx context.Context) error {
-	return h.afterRegister.wait(ctx)
+	return h.afterRegister.Wait(ctx)
 }
 
-// inFlight counts running goroutines and lets a caller wait for none. It is not a sync.WaitGroup
+// InFlight counts running goroutines and lets a caller wait for none. It is not a sync.WaitGroup
 // because a handler that outlives the HTTP server's graceful stop (the Close fallback) may start
 // one while Drain is waiting, which a WaitGroup forbids.
-type inFlight struct {
+type InFlight struct {
 	mu   sync.Mutex
 	n    int
 	idle chan struct{} // closed when n returns to zero; nil while n is zero
 }
 
-func (f *inFlight) start() {
+// Go runs hook on a goroutine that Wait waits for.
+func (f *InFlight) Go(ctx context.Context, hook func(ctx context.Context)) {
+	f.start()
+	go func() {
+		defer f.done()
+		hook(ctx)
+	}()
+}
+
+func (f *InFlight) start() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.n == 0 {
@@ -232,7 +236,7 @@ func (f *inFlight) start() {
 	f.n++
 }
 
-func (f *inFlight) done() {
+func (f *InFlight) done() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.n--
@@ -242,7 +246,8 @@ func (f *inFlight) done() {
 	}
 }
 
-func (f *inFlight) wait(ctx context.Context) error {
+// Wait returns when no goroutine runs, or with ctx's error when it ends first.
+func (f *InFlight) Wait(ctx context.Context) error {
 	f.mu.Lock()
 	idle := f.idle
 	f.mu.Unlock()

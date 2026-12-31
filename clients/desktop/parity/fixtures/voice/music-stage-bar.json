@@ -100,10 +100,21 @@
         "channel": "midgard/lounge",
         "participants": [
           {
-            "person": "ada"
+            "person": "glenn"
           },
           {
-            "person": "glenn"
+            "person": "mira"
+          },
+          {
+            "person": "ada"
+          }
+        ],
+        "chat": [
+          {
+            "person": "mira",
+            "text": "louder please",
+            "ts": 1794481440,
+            "state": "sent"
           }
         ]
       }

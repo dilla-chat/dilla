@@ -11,6 +11,7 @@ import (
 	"github.com/dilla-chat/dilla/internal/config"
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/server"
+	"github.com/dilla-chat/dilla/internal/store"
 )
 
 // newPasskeyAPI is newTestAPI with the relying party the composition root will
@@ -50,7 +51,13 @@ func newPasskeyAPIFull(t *testing.T, uv string, hooked bool) (http.Handler, api.
 // newTestAPIWithConfig has.
 func newPasskeyAPITuned(t *testing.T, uv string, hooked bool, tune func(*config.Config)) (http.Handler, api.Deps, *beforeTx) {
 	t.Helper()
-	_, d := newTestAPIWithConfig(t, tune)
+	return newPasskeyAPIOn(t, newAPIRepo(t), uv, hooked, tune)
+}
+
+// newPasskeyAPIOn is newPasskeyAPITuned on a repository of the caller's.
+func newPasskeyAPIOn(t *testing.T, repo store.Repository, uv string, hooked bool, tune func(*config.Config)) (http.Handler, api.Deps, *beforeTx) {
+	t.Helper()
+	_, d := newTestAPIFullWithRepo(t, repo, tune, nil)
 	c := &d.Config.Auth.WebAuthn
 	c.RPID = d.Domain
 	c.RPDisplayName = d.Domain
@@ -64,6 +71,7 @@ func newPasskeyAPITuned(t *testing.T, uv string, hooked bool, tune func(*config.
 	}
 	pk.SetLimits(c.MaxOpenLogins, c.MaxOpenPerUser)
 	d.Passkeys = pk
+	d.StepUps = api.NewStepUps(d.Clock, api.StepUpTTL) // the tests read it; Register would make one of its own
 	var hook *beforeTx
 	if hooked {
 		hook = &beforeTx{Repository: d.Repo}

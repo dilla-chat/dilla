@@ -68,6 +68,8 @@ export function frameVectors() {
     frame('message.ct with a null class', 19, 9, GROUP, [4130, 42, DEVICE, new Uint8Array([1, 2, 3]), TAG, 1758659700, null]),
     frame('mls.welcome', 20, 10, GROUP, [7, 42, 4129, new Uint8Array([4, 5]), new Uint8Array([6, 7]), TAG]),
     frame('message.deleted', 21, 11, GROUP, [4130, 1758659800]),
+    // A group's feed of file removals has reached revision 3 (S->C, never to a Bot).
+    frame('files_removed', 23, 12, GROUP, [3]),
     frame('message.plain', 32, 12, null, [GROUP, 12, USER, new Uint8Array([8]), TAG, 0, 0]),
     frame('interaction', 33, 13, null, [GROUP, USER, 1, new Uint8Array([9])]),
     frame('presence', 48, 0, null, [USER, 1, 1758659000, 'at the forge']),

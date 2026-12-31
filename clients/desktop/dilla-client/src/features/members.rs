@@ -72,7 +72,7 @@ impl Members {
 
     /// Reads the member list of `community` again.
     pub async fn reload(&self, community: CommunityId) -> Result<(), ApiError> {
-        reload_members(&self.inner, community).await
+        reload_members(&self.inner, community).await.map(drop)
     }
 
     /// Everything the members pane and the settings sections of `community` read: the presence, and the caller's access
@@ -136,6 +136,30 @@ pub fn shown_presence(
     })
 }
 
+/// Whether `user` counts as online in `community`: whoever the member list does not put under Offline. `None` while it is
+/// not known: the presence there is not read under the last ready, or does not name them.
+pub fn is_online(
+    state: &crate::state::AppState,
+    community: CommunityId,
+    user: UserId,
+) -> Option<bool> {
+    shown_presence(state, community, user).map(|p| p != Presence::Offline)
+}
+
+/// How many people are online in `community`, by [`is_online`], Bots not counted. `None` while this device cannot know:
+/// not connected, or the presence there not read.
+pub fn online_count(state: &crate::state::AppState, community: CommunityId) -> Option<usize> {
+    let connected = state.connection.status == crate::state::ConnectionStatus::Online;
+    let current = connected && state.presence_in(community).is_some();
+    let members = state.members.get(&community).filter(|_| current)?;
+    let people = members.iter().filter(|m| m.kind != 1);
+    Some(
+        people
+            .filter(|m| is_online(state, community, m.user_id) == Some(true))
+            .count(),
+    )
+}
+
 /// App.tsx's activity sampling: one report per 5 s of input at most (gateway.ts keeps the same 5 s).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ActivityThrottle {
@@ -196,6 +220,65 @@ mod activity_tests {
         assert_eq!(shown_presence(&s, c, me), Some(Presence::Online));
         s.profile.presence_choice = Some(PresenceChoice::Dnd);
         assert_eq!(shown_presence(&s, c, ada), Some(Presence::Idle));
+    }
+
+    /// Someone online, idle, do not disturb, offline, without a row, a Bot, and this account by its own choice.
+    #[test]
+    fn online_is_what_the_list_says() {
+        use super::{GroupKind, is_online, member_groups, online_count};
+        use crate::state::members::Presence;
+        use crate::state::profile::PresenceChoice;
+        use crate::state::{AppState, CommunityId, ConnectionStatus, UserId};
+        let (c, me) = (CommunityId([1; 16]), UserId([0; 16]));
+        let mut s = AppState::default();
+        s.connection.status = ConnectionStatus::Online;
+        s.account.user_id = Some(me);
+        let person = |n: u8| crate::state::members::Member {
+            user_id: UserId([n; 16]),
+            username: format!("person{n}"),
+            display: String::new(),
+            kind: u8::from(n == 6),
+            role_ids: Vec::new(),
+            status_msg: String::new(),
+            bio: String::new(),
+        };
+        s.members.insert(c, (0..7).map(person).collect());
+        assert_eq!(online_count(&s, c), None, "not read");
+        let read = [
+            (0, Presence::Online),
+            (1, Presence::Online),
+            (2, Presence::Idle),
+            (3, Presence::Dnd),
+            (4, Presence::Offline),
+            // 5 has no row: not known, and not counted.
+            (6, Presence::Online),
+        ];
+        let read = read.into_iter().map(|(n, p)| (UserId([n; 16]), p));
+        s.people.presence.insert(c, read.collect());
+        let listed = |s: &AppState| {
+            let known = |user| is_online(s, c, user);
+            member_groups(&s.members[&c], &[], me, Some(me), Some(&known))
+                .iter()
+                .filter(|g| matches!(g.kind, GroupKind::Online | GroupKind::Role))
+                .map(|g| g.members.len())
+                .sum::<usize>()
+        };
+        for (choice, n) in [
+            (None, 4),
+            (Some(PresenceChoice::Online), 4),
+            (Some(PresenceChoice::Invisible), 3),
+        ] {
+            s.profile.presence_choice = choice;
+            assert_eq!(online_count(&s, c), Some(n), "{choice:?}");
+            assert_eq!(listed(&s), n, "{choice:?}");
+        }
+        let there = s.people.presence.get_mut(&c).expect("read");
+        there.insert(UserId([1; 16]), Presence::Offline);
+        assert_eq!((online_count(&s, c), listed(&s)), (Some(2), 2));
+        // Another server, and no connection.
+        assert_eq!(online_count(&s, CommunityId([2; 16])), None);
+        s.connection.status = ConnectionStatus::Connecting;
+        assert_eq!(online_count(&s, c), None);
     }
 
     #[test]
@@ -400,11 +483,16 @@ async fn read_presence(
 }
 
 /// The worker's `reloadMembers`: the member list of `community` read again, every page, and the role counts with it.
-pub(crate) async fn reload_members(inner: &Inner, community: CommunityId) -> Result<(), ApiError> {
+/// Answers the list, which the window has only once this is published.
+pub(crate) async fn reload_members(
+    inner: &Inner,
+    community: CommunityId,
+) -> Result<Vec<Member>, ApiError> {
     let mut all = Vec::new();
     for page in inner.api().list_members(&community.0).await? {
         all.extend(decode_members(&page).map_err(|e| ApiError::local(0, "E_DECODE", e.0))?);
     }
+    let read = all.clone();
     inner.publish(move |s| {
         if !s.communities.iter().any(|c| c.id == community) {
             return;
@@ -416,7 +504,15 @@ pub(crate) async fn reload_members(inner: &Inner, community: CommunityId) -> Res
         }
         s.set_members(community, all);
     });
-    Ok(())
+    Ok(read)
+}
+
+/// When this account's timeout in `community` ends, if one this device has read (`people.timeouts`, advisory: the
+/// instance decides) still lasts at `now_s`, in Unix seconds.
+pub fn own_timeout(state: &AppState, community: CommunityId, now_s: u64) -> Option<u64> {
+    let me = state.account.user_id?;
+    let expires = *state.people.timeouts.get(&community)?.get(&me)?;
+    (expires > now_s).then_some(expires)
 }
 
 // ---- members-model.ts ----
@@ -512,14 +608,14 @@ pub fn channel_viewers<'a>(
 }
 
 /// members-model.ts `memberGroups`: by each member's highest hoisted role (highest first), then everyone else, then the
-/// Bots, then (with presence) the offline people. Names sort as `localeCompare` does; each row is tagged owner, you or
+/// Bots, then (with `online`, whether somebody is, `None` for somebody not known) the offline people and those not known. Names sort as `localeCompare` does; each row is tagged owner, you or
 /// bot. Empty groups stay in the answer (the view draws only non-empty ones).
 pub fn member_groups(
     members: &[Member],
     roles: &[RoleSummary],
     owner: UserId,
     me: Option<UserId>,
-    presence: Option<&HashMap<UserId, Presence>>,
+    online: Option<&dyn Fn(UserId) -> Option<bool>>,
 ) -> Vec<MemberGroup> {
     let mut hoisted: Vec<&RoleSummary> = roles.iter().filter(|r| r.hoist).collect();
     hoisted.sort_by_key(|r| std::cmp::Reverse(r.position));
@@ -548,12 +644,12 @@ pub fn member_groups(
             tags,
             color: colour_of(m, roles),
         };
-        let of_them = presence.map(|p| p.get(&m.user_id));
+        let of_them = online.map(|online| online(m.user_id));
         if m.kind == 1 {
             bots.push(row);
         } else if of_them == Some(None) {
             unknown.push(row);
-        } else if of_them == Some(Some(&Presence::Offline)) {
+        } else if of_them == Some(Some(false)) {
             offline.push(row);
         } else if let Some(best) = best {
             buckets.entry(best.id).or_default().push(row);
@@ -585,7 +681,7 @@ pub fn member_groups(
         role: None,
         members: sort(bots),
     });
-    if presence.is_some() {
+    if online.is_some() {
         groups.push(MemberGroup {
             kind: GroupKind::Offline,
             role: None,

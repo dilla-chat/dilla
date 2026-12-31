@@ -941,7 +941,7 @@ pub fn music_card(
     let members = state.members.get(&community).map_or(&[][..], Vec::as_slice);
     let bot = item
         .sender_user
-        .map(|u| crate::screens::timeline::user_name(state, members, u))
+        .map(|u| crate::screens::timeline::user_name(state, members, Some(community), u))
         .unwrap_or_default();
     let name_of = |user: UserId| member_name(state, community, user);
     let call = &state.voice.call;

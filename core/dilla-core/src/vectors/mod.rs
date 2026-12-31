@@ -1117,13 +1117,16 @@ pub fn run_attachment() -> SuiteReport {
 /// each play (`cbor`, and the `class` its op travels as); wire 10: each call state (`cbor`, and
 /// its `class`); the sound blob (`stored`, `blob_id`,
 /// `open` and `aad`); the three MLS `authenticated_data` strings; and every `rejects` entry, refused
-/// by its `target` decoder with its `error` (`record`: the receiver's `asset_id` check).
+/// by its `target` decoder with its `error` (`record`: the receiver's `asset_id` check). § Asset edit:
+/// each edit (`signing_bytes`, `sig`, `sealed` re-derived from its seed and nonce, `open` with its
+/// signature checked), and every `edit_rejects` entry refused with its `error`.
 pub fn run_assets() -> SuiteReport {
     use crate::assets::{
         AAD_ASSET_MLS, AAD_AVATAR, AAD_CALL_STATE_MLS, AAD_ICON, AAD_PLAY_MLS, AAD_SOUND,
-        AssetRecord, AssetScope, UPLOAD_CLASS_CALL_STATE, check_asset_id, decode_call_state,
-        decode_op, decode_play, derive_asset_id_in, encode_call_state, encode_op, encode_play,
-        open_picture, open_sound, record_verifies_in, seal_picture, seal_sound, signing_bytes_in,
+        AssetEdit, AssetRecord, AssetScope, EditPlace, UPLOAD_CLASS_CALL_STATE, check_asset_id,
+        decode_call_state, decode_op, decode_play, derive_asset_id_in, edit_signing_bytes,
+        edit_verifies, encode_call_state, encode_op, encode_play, open_edit, open_picture,
+        open_sound, record_verifies_in, seal_edit, seal_picture, seal_sound, signing_bytes_in,
     };
     use crate::mls::{DillaBinding, GroupKind};
     let mut cases = Vec::new();
@@ -1393,6 +1396,77 @@ pub fn run_assets() -> SuiteReport {
         expect_str(&doc["aad_call_state_mls"]),
         hex(AAD_CALL_STATE_MLS),
     ));
+
+    let edit_place = |e: &Value| EditPlace {
+        community: unhex_n::<16>(&text(&e["community_id"])),
+        asset_id: unhex_n::<16>(&text(&e["asset_id"])),
+        rev: int(&e["rev"]),
+    };
+    // A receiver of `e`: it opens in its place, then the signature is checked under `dsk_pub`.
+    let opened = |e: &Value| {
+        let place = edit_place(e);
+        let device = unhex_n::<16>(&text(&e["editor_device"]));
+        let dsk_pub = unhex_n::<32>(&text(&e["dsk_pub"]));
+        let key = unhex_n::<32>(&text(&e["key"]));
+        match open_edit(&key, &place, &unhex(&text(&e["sealed"]))) {
+            Ok(edit) if edit_verifies(&place, &edit, &device, &dsk_pub) => {
+                format!("{} / {}", edit.name, edit.icon)
+            }
+            Ok(_) => code(crate::assets::AssetError::Sig),
+            Err(e) => code(e),
+        }
+    };
+    for e in doc["asset_edits"].as_array().unwrap_or(&Vec::new()) {
+        use ed25519_dalek::Signer as _;
+        let name = e["name"].as_str().unwrap_or("?");
+        let place = edit_place(e);
+        let (label, icon) = (text(&e["label"]), text(&e["icon"]));
+        let signed = edit_signing_bytes(
+            &place,
+            &label,
+            &icon,
+            &unhex_n::<16>(&text(&e["editor_device"])),
+        );
+        let sig = ed25519_dalek::SigningKey::from_bytes(&unhex_n::<32>(&text(&e["dsk_seed"])))
+            .sign(&signed)
+            .to_bytes();
+        let mut push = |field: &'static str, expected: &str, actual: String| {
+            cases.push(CaseReport::compare(name, field, expected, actual));
+        };
+        push(
+            "signing_bytes",
+            expect_str(&e["signing_bytes"]),
+            hex(&signed),
+        );
+        push("sig", expect_str(&e["sig"]), hex(&sig));
+        push("open", &format!("{label} / {icon}"), opened(e));
+        push(
+            "sealed",
+            expect_str(&e["sealed"]),
+            seal_edit(
+                &unhex_n::<32>(&text(&e["key"])),
+                &unhex_n::<12>(&text(&e["nonce"])),
+                &place,
+                &AssetEdit {
+                    name: label,
+                    icon,
+                    sig,
+                },
+            )
+            .map_or_else(code, |s| hex(&s)),
+        );
+    }
+    for reject in doc["edit_rejects"].as_array().unwrap_or(&Vec::new()) {
+        cases.push(CaseReport::compare(
+            format!(
+                "asset edit reject: {}",
+                reject["name"].as_str().unwrap_or("?")
+            ),
+            "error",
+            expect_str(&reject["error"]),
+            opened(reject),
+        ));
+    }
 
     for reject in doc["rejects"].as_array().unwrap_or(&Vec::new()) {
         let name = format!("assets reject: {}", reject["name"].as_str().unwrap_or("?"));

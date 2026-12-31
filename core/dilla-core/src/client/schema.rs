@@ -347,14 +347,20 @@ CREATE TABLE IF NOT EXISTS app_trust_audit (
 
 /// The removal feed. `app_removal_unverified` names the tombstones whose signer this device could not check, and
 /// `app_removal_held` keeps what their messages held (`removals::hide`). Both are additive, with no schema bump: an older
-/// client meets the tombstone and the blanked row of any other removal.
+/// client meets the tombstone and the blanked row of any other removal. `app_removal_refused` names the entries that a
+/// second look proved invalid (`removals::recheck`), while another entry may still hide the same message; additive, too.
+///
+/// The `app_file_*` tables are those of the feed of removed files (`file_removals`), additive as well: what each entry
+/// names, and whether this device could check who signed it. `app_file_removal_queue` holds the files of messages that this
+/// device removed itself (`file_queue`), additive too.
 pub(super) const REMOVALS_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS app_removal_cursor (
   group_id BLOB PRIMARY KEY CHECK(length(group_id)=16), revision INTEGER NOT NULL CHECK(revision>=0)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS app_removal_tombstones (
   group_id BLOB NOT NULL CHECK(length(group_id)=16), seq INTEGER NOT NULL CHECK(seq>0),
-  revision INTEGER NOT NULL CHECK(revision>0), PRIMARY KEY(group_id,seq)
+  revision INTEGER NOT NULL CHECK(revision>0), verified INTEGER NOT NULL DEFAULT 0 CHECK(verified IN (0,1)),
+  signer BLOB CHECK(length(signer)=16), PRIMARY KEY(group_id,seq)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS app_removal_entries (
   group_id BLOB NOT NULL CHECK(length(group_id)=16), revision INTEGER NOT NULL CHECK(revision>0),
@@ -370,6 +376,30 @@ CREATE TABLE IF NOT EXISTS app_removal_held (
   target INTEGER NOT NULL CHECK(target>0), status INTEGER NOT NULL, reason TEXT NOT NULL, body TEXT NOT NULL,
   edit_body TEXT, edit_seq INTEGER NOT NULL, envelope BLOB, archived INTEGER NOT NULL,
   PRIMARY KEY(group_id,seq)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS app_removal_refused (
+  group_id BLOB NOT NULL CHECK(length(group_id)=16), revision INTEGER NOT NULL CHECK(revision>0),
+  PRIMARY KEY(group_id,revision)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS app_removal_entries_by_target ON app_removal_entries(group_id,seq);
+CREATE TABLE IF NOT EXISTS app_file_removal_cursor (
+  group_id BLOB PRIMARY KEY CHECK(length(group_id)=16), revision INTEGER NOT NULL CHECK(revision>=0)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS app_file_removal_entries (
+  group_id BLOB NOT NULL CHECK(length(group_id)=16), revision INTEGER NOT NULL CHECK(revision>0),
+  seq INTEGER NOT NULL CHECK(seq>0), proof BLOB NOT NULL, signature BLOB NOT NULL CHECK(length(signature)=64),
+  accepted_at INTEGER NOT NULL CHECK(accepted_at>0), PRIMARY KEY(group_id,revision)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS app_file_removals (
+  group_id BLOB NOT NULL CHECK(length(group_id)=16), blob_id BLOB NOT NULL CHECK(length(blob_id)=32),
+  target_seq INTEGER NOT NULL CHECK(target_seq>0), revision INTEGER NOT NULL CHECK(revision>0),
+  verified INTEGER NOT NULL CHECK(verified IN (0,1)), PRIMARY KEY(group_id,blob_id,revision)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS app_file_removals_by_target ON app_file_removals(group_id,target_seq);
+CREATE TABLE IF NOT EXISTS app_file_removal_queue (
+  group_id BLOB NOT NULL CHECK(length(group_id)=16), seq INTEGER NOT NULL CHECK(seq>0),
+  blob_id BLOB NOT NULL CHECK(length(blob_id)=32), tries_from INTEGER NOT NULL CHECK(tries_from>=-1),
+  PRIMARY KEY(group_id,seq,blob_id)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS app_removal_actor_lists (
   user_id BLOB PRIMARY KEY CHECK(length(user_id)=16), version INTEGER NOT NULL CHECK(version>0),
@@ -410,6 +440,20 @@ CREATE TABLE IF NOT EXISTS app_manual_warning_evidence (
   evidence_expires INTEGER NOT NULL DEFAULT 0 CHECK(evidence_expires>=0)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS app_manual_warning_evidence_pending ON app_manual_warning_evidence(state,created_at);
+CREATE TABLE IF NOT EXISTS app_manual_file_evidence (
+  proof_request_id BLOB PRIMARY KEY CHECK(length(proof_request_id)=16 AND proof_request_id != zeroblob(16)),
+  evidence_request_id BLOB NOT NULL CHECK(length(evidence_request_id)=16 AND evidence_request_id != zeroblob(16)),
+  community_id BLOB NOT NULL CHECK(length(community_id)=16 AND community_id != zeroblob(16)),
+  group_id BLOB NOT NULL CHECK(length(group_id)=16 AND group_id != zeroblob(16)),
+  target_sequence INTEGER NOT NULL CHECK(target_sequence>0),
+  blob_id BLOB NOT NULL CHECK(length(blob_id)=32),
+  reason TEXT NOT NULL CHECK(length(CAST(reason AS BLOB)) BETWEEN 1 AND 1024),
+  signed_body BLOB NOT NULL CHECK(length(signed_body)>0),
+  state INTEGER NOT NULL CHECK(state IN (0,1)),
+  created_at INTEGER NOT NULL CHECK(created_at>=0),
+  evidence_expires INTEGER NOT NULL DEFAULT 0 CHECK(evidence_expires>=0),
+  logged INTEGER NOT NULL CHECK(logged IN (0,1))
+) WITHOUT ROWID;
 ";
 
 /// Schema 5 (web3.7 public threads): the thread column, added to a store found at schema 4 or
@@ -650,6 +694,18 @@ pub(super) const BLOCKED_USERS_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS app_blocked_users (
   user_id BLOB    PRIMARY KEY CHECK (length(user_id) = 16),
   since   INTEGER NOT NULL
+) WITHOUT ROWID;
+";
+
+/// The messages this device reported (`reports.rs`), by the seq of the message, never of an edit, and when (unix
+/// seconds). It stays here: no archive, history bundle, account record or snapshot reads it. Additive, with no schema
+/// bump: an older client ignores the table.
+pub(super) const REPORTS_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS app_reports_filed (
+  group_id BLOB    NOT NULL CHECK (length(group_id) = 16),
+  seq      INTEGER NOT NULL CHECK (seq > 0),
+  at       INTEGER NOT NULL CHECK (at >= 0),
+  PRIMARY KEY (group_id, seq)
 ) WITHOUT ROWID;
 ";
 
@@ -924,6 +980,25 @@ pub(crate) fn migrate_conn(c: &rusqlite::Connection) -> Result<u64, StorageError
         meta_put(c, SCHEMA, &[8])?;
     }
     c.execute_batch(REMOVALS_SCHEMA)?;
+    // Additive. What an older client stored does not say whether it checked the removal: it names nobody.
+    if !has_column(c, "app_removal_tombstones", "verified")? {
+        c.execute_batch(
+            "ALTER TABLE app_removal_tombstones ADD COLUMN verified INTEGER NOT NULL DEFAULT 0 CHECK(verified IN (0,1));",
+        )?;
+    }
+    // Who signed what this device checked; none where several did.
+    if !has_column(c, "app_removal_tombstones", "signer")? {
+        c.execute_batch(
+            "ALTER TABLE app_removal_tombstones ADD COLUMN signer BLOB CHECK(length(signer)=16);",
+        )?;
+    }
+    // Additive. The reason of a row that an older client stored was meant for the log. An older client that opens this store
+    // does not know the column: it sends the "-" of a reason that is not kept, which says nothing.
+    for table in ["app_manual_removal_evidence", "app_manual_warning_evidence"] {
+        if !has_column(c, table, "logged")? {
+            c.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN logged INTEGER NOT NULL DEFAULT 1 CHECK(logged IN (0,1))"))?;
+        }
+    }
     if !has_column(c, "app_device_lists", "credential")? {
         c.execute_batch("ALTER TABLE app_device_lists ADD COLUMN credential BLOB CHECK(credential IS NULL OR length(credential)>0)")?;
     }
@@ -985,6 +1060,12 @@ pub(crate) fn migrate_conn(c: &rusqlite::Connection) -> Result<u64, StorageError
     // Wire 8: the server assets catalog (`assets.rs`). Additive, with no schema bump: an older
     // client ignores the tables.
     c.execute_batch(super::assets::ASSETS_SCHEMA)?;
+    // The sounds' edits as the instance lists them (`assets/edits.rs`), additive the same way. A development store of
+    // before the table was final lacks a column: made again, for the next list read fills it.
+    if !has_column(c, "app_asset_edits", "judged_version")? {
+        c.execute_batch("DROP TABLE IF EXISTS app_asset_edits;")?;
+    }
+    c.execute_batch(super::assets::edits::EDITS_SCHEMA)?;
     // Wire 8: each community's snapshot, request and re-announce timers (`assets/snapshot.rs`),
     // additive the same way. Wire 10 (ruling R1): a wire-9 `app_asset_list_read`, whose CHECK
     // refuses kind 3, is dropped first and recreated here.
@@ -993,6 +1074,8 @@ pub(crate) fn migrate_conn(c: &rusqlite::Connection) -> Result<u64, StorageError
     // Wire 9: profile pictures (`avatars.rs`): owners' lists, held and parked records, the own
     // record's outbox and delivery, the changes for the caller. Additive the same way.
     c.execute_batch(super::avatars::AVATARS_SCHEMA)?;
+    // The reports this device filed (`REPORTS_SCHEMA`), additive the same way.
+    c.execute_batch(REPORTS_SCHEMA)?;
     // The outbox's insertion order (`app_outbox.queue_seq`): additive, no schema bump, no index (a group's outbox
     // is a few rows, found by `app_outbox_by_group`). Older rows keep 0 and sort first.
     if !has_column(c, "app_outbox", "queue_seq")? {

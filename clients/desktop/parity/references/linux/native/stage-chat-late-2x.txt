@@ -1,0 +1,66 @@
+DILLA
+Search or jump to…
+Ctrl K
+D
+Lounge
+2 in voice
+Chat
+9
+Chat
+Midgard Crew
+7 online
+·
+3 in voice
+Only people in this call, and the Bot, see this. It	is gone when the call ends.
+Lounge
+2
+Messages sent before you joined are not shown.
+MI
+Mira
+MC
+AD
+Ada
+general
+Upstairs
+1
+BJ
+Björn
+AFK
+opus 48k
+MI
+AD
+Mira
+Ada (you)
+Sam
+11:04
+SA
+https://git.midgard.example/dilla/pull
+s/310
+frames are under
+Voice connected
+Lounge
+ · 3 ms
+parity/references/linux
+Ada
+11:05
+AD
+got it, sharing in a sec
+Ada
+Lounge
+AD
+Mute
+Ctrl
+⇧
+M
+Deafen
+Ctrl
+⇧
+D
+Camera
+Share
+Leave
+›
+Message the call
+send ↵
+in Lounge
+3 ms · ↑ 2 ↓ 56 kb/s

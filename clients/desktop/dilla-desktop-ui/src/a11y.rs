@@ -174,7 +174,8 @@ pub fn announce_once(text: impl Into<SharedString>, window: &mut Window, cx: &mu
     once(text.into(), Live::Assertive, window, cx);
 }
 
-/// [`announce_once`] that waits its turn (`aria-live="polite"`): a notice.
+/// [`announce_once`] that waits its turn (`aria-live="polite"`): a notice, or what somebody else wrote, which may be edited
+/// or removed the next moment, so no copy of it stays here.
 pub fn announce_once_polite(text: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
     once(text.into(), Live::Polite, window, cx);
 }

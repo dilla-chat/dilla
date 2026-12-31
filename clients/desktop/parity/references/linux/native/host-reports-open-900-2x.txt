@@ -1,0 +1,44 @@
+dilla.test
+HOST
+This host · Host admin
+Reports
+ESC
+Messages that members chose to show to the people who run this host. A report	holds one message and nothing else from its conversation.
+You
+Host
+Search settings
+Reports
+Report of Dec 25, 2026, 10:41
+OPEN
+HOST
+Reported by
+Lin
+Reports
+9
+WHERE
+Conversation bcbcbcbc · message 1 907. On this device that is
+#general
+ in
+Midgard Crew
+. The report does not say who wrote the message.
+Go to message
+CONFIRMED AS SENT
+The host checked this message against what it recorded when the message was	first sent. It is exactly what was sent.
+THE MESSAGE
+https://midgard.example/log
+map-saturday.png
+Open
+1.2 MB · PNG · 1600 × 1200
+loot-list.txt
+Open
+39 B · TXT
+Raid ledger, week 51
+Who took what, and who still owes the healers.
+midgard.example/log
+It answers another message and is in a thread. Those are not part of the report.
+Note (optional)
+0 of 1 024 bytes
+Why you are closing or opening it
+The note goes to the host’s audit trail with your name. It is not shown here	again.
+Resolve
+Dismiss

@@ -156,11 +156,26 @@ ON CONFLICT (channel_id, target_kind, target_id) DO UPDATE SET
 -- name: DeleteOverwrite :execrows
 DELETE FROM channel_overwrites WHERE channel_id = $1 AND target_kind = $2 AND target_id = $3;
 
--- name: DeleteUserOverwrites :execrows
--- Fix wave I2: a kick, ban or leave drops the user's own (kind 1) overwrites in every channel of
--- the community, in the transaction that removes the membership.
-DELETE FROM channel_overwrites
+-- name: ClearUserAllows :exec
+-- EndUserAllows: a kick, a ban or a leave takes away what the person was allowed in the channels of the community,
+-- in the transaction that removes the membership. What they were denied stays for when they come back.
+UPDATE channel_overwrites SET allow = 0
 WHERE target_kind = 1 AND target_id = sqlc.arg(user_id)
+  AND channel_id IN (SELECT id FROM channels WHERE community_id = sqlc.arg(community_id));
+
+-- name: DeleteEmptyUserOverwrites :exec
+-- A deleted account does not come back, so nothing is kept for it.
+DELETE FROM channel_overwrites
+WHERE target_kind = 1 AND target_id = sqlc.arg(user_id) AND allow = 0
+  AND (deny = 0 OR EXISTS (SELECT 1 FROM users WHERE id = sqlc.arg(user_id) AND deleted_at IS NOT NULL))
+  AND channel_id IN (SELECT id FROM channels WHERE community_id = sqlc.arg(community_id));
+
+-- name: DeleteOverwritesOfUser :execrows
+DELETE FROM channel_overwrites WHERE target_kind = 1 AND target_id = sqlc.arg(user_id);
+
+-- name: DeleteUserOverwritesOfCommunity :exec
+DELETE FROM channel_overwrites
+WHERE target_kind = 1
   AND channel_id IN (SELECT id FROM channels WHERE community_id = sqlc.arg(community_id));
 
 -- name: ListOverwrites :many
@@ -187,14 +202,43 @@ FROM bans WHERE community_id = $1 ORDER BY created DESC, user_id;
 -- name: DeleteBan :execrows
 DELETE FROM bans WHERE community_id = $1 AND user_id = $2;
 
+-- Member timeouts (00031, 00073): one outlasts the membership, so its ends are written out.
+
+-- name: DeleteEndedMemberTimeouts :exec
+DELETE FROM community_member_timeouts WHERE expires <= sqlc.arg(now);
+
+-- name: DeleteTimeoutsOfUser :execrows
+DELETE FROM community_member_timeouts WHERE user_id = sqlc.arg(user_id);
+
+-- name: DeleteTimeoutsOfCommunity :exec
+DELETE FROM community_member_timeouts WHERE community_id = sqlc.arg(community_id);
+
 -- Channel members (Plan 2 task 6, 00008_channel_members.sql).
 
 -- name: PutChannelMember :exec
+-- Nobody whose account is deleted gets a row: who belongs in a channel may have been worked out before the deletion.
+-- FOR KEY SHARE waits for a deletion that is under way, and then sees it.
 INSERT INTO channel_members (channel_id, user_id, added)
-VALUES ($1, $2, $3) ON CONFLICT (channel_id, user_id) DO NOTHING;
+SELECT sqlc.arg(channel_id), u.id, sqlc.arg(added)
+FROM users u WHERE u.id = sqlc.arg(user_id) AND u.deleted_at IS NULL FOR KEY SHARE
+ON CONFLICT (channel_id, user_id) DO NOTHING;
 
 -- name: DeleteChannelMember :execrows
 DELETE FROM channel_members WHERE channel_id = $1 AND user_id = $2;
+
+-- name: DeleteOverwritesInDeletedCommunities :execrows
+DELETE FROM channel_overwrites
+WHERE target_kind = 1 AND target_id = sqlc.arg(user_id)
+  AND channel_id IN (SELECT ch.id FROM channels ch JOIN communities c ON c.id = ch.community_id WHERE c.deleted_at IS NOT NULL);
+
+-- name: DeleteChannelRowsInDeletedCommunities :execrows
+DELETE FROM channel_members
+WHERE user_id = sqlc.arg(user_id)
+  AND channel_id IN (SELECT ch.id FROM channels ch JOIN communities c ON c.id = ch.community_id WHERE c.deleted_at IS NOT NULL);
+
+-- name: DeleteMembershipsInDeletedCommunities :execrows
+DELETE FROM members
+WHERE user_id = sqlc.arg(user_id) AND community_id IN (SELECT c.id FROM communities c WHERE c.deleted_at IS NOT NULL);
 
 -- name: DeleteCommunityChannelMembers :execrows
 -- Fix wave C3: a kick, ban or leave drops the user from every channel of the community, in the
@@ -216,6 +260,16 @@ FROM channels c
 JOIN channel_members m ON m.channel_id = c.id
 WHERE m.user_id = $1 AND c.kind IN (3, 4) AND c.deleted_at IS NULL
 ORDER BY c.created DESC, c.id;
+
+-- name: ListDeletedDMParticipants :many
+-- The deleted accounts among the participants of the user's live DMs and group DMs, each once.
+SELECT DISTINCT u.id
+FROM channel_members mine
+JOIN channels c ON c.id = mine.channel_id AND c.kind IN (3, 4) AND c.deleted_at IS NULL
+JOIN channel_members other ON other.channel_id = c.id
+JOIN users u ON u.id = other.user_id AND u.deleted_at IS NOT NULL
+WHERE mine.user_id = $1
+ORDER BY u.id;
 
 -- Voice sessions (Plan 2 task 16, P2-D22, 00011_voice.sql).
 

@@ -494,6 +494,21 @@ impl std::fmt::Debug for Descriptor {
 }
 
 impl Descriptor {
+    /// A file that opens nothing, for fixtures and tests of what is drawn.
+    pub fn fixture(name: &str, mime: &str, size: u64, sides: Option<(u32, u32)>) -> Self {
+        Self {
+            blob_id: [0; 32],
+            key: [0; 32].into(),
+            nonce: [0; 12],
+            size,
+            mime: mime.to_owned(),
+            w: sides.map(|s| s.0),
+            h: sides.map(|s| s.1),
+            thumb: sides.map(|_| Vec::new()),
+            name: name.to_owned(),
+        }
+    }
+
     /// Whether the descriptor carries a sealed thumbnail.
     pub fn has_thumb(&self) -> bool {
         self.thumb.is_some()
@@ -674,6 +689,19 @@ pub async fn fetch(
     open_stored(d, stored.as_ref().map(|s| s.as_slice()))
 }
 
+/// [`fetch`] of the whole file, with the name and the type its author gave it.
+async fn open_described(
+    routes: &dyn BlobRoutes,
+    channel: ChannelId,
+    d: &Descriptor,
+) -> Result<Opened, AttachmentError> {
+    Ok(Opened {
+        bytes: fetch(routes, channel, d).await?,
+        name: safe_name(&d.name, ""),
+        mime: d.mime.clone(),
+    })
+}
+
 /// download.ts after the fetch: a stored object longer than `size + 16` is refused before it is hashed or opened
 /// (FACTS-SECURITY-13), then `open_blob` checks the hash, the AEAD and the size.
 pub fn open_stored(
@@ -805,7 +833,23 @@ impl BlobCache {
         self.state().kept.get(&key).cloned()
     }
 
-    fn forget(&self, key: BlobKey) {
+    pub(super) fn is_empty(&self) -> bool {
+        self.state().kept.is_empty()
+    }
+
+    #[cfg(feature = "testing")]
+    pub(super) fn kept(&self) -> usize {
+        self.state().kept.len()
+    }
+
+    /// The objects of `channel` that are kept.
+    pub(super) fn held_of(&self, channel: ChannelId) -> Vec<[u8; 32]> {
+        let s = self.state();
+        let of = s.kept.keys().filter(|(c, _)| *c == channel);
+        of.map(|(_, blob)| *blob).collect()
+    }
+
+    pub(super) fn forget(&self, key: BlobKey) {
         let mut s = self.state();
         if let Some(gone) = s.kept.remove(&key) {
             s.bytes -= gone.len() as u64;
@@ -1438,11 +1482,11 @@ pub struct Attachments {
 
 /// The active text group (kind 0) of `channel` among `groups`. A voice channel's call group has the channel as its
 /// target too, and takes no message (wire 8's class table), so it is never the one.
-fn text_group_of(groups: &[GroupRow], channel: ChannelId) -> Result<[u8; 16], AttachmentError> {
+fn text_group_of(groups: &[GroupRow], channel: ChannelId) -> Result<GroupRow, AttachmentError> {
     groups
         .iter()
         .find(|g| g.kind == 0 && g.target_id == channel.0 && g.state == 2)
-        .map(|g| g.group_id)
+        .cloned()
         .ok_or(AttachmentError::NoGroup)
 }
 
@@ -1467,7 +1511,7 @@ impl Attachments {
 
     /// The text group of `channel` this device holds, active (the worker's `timelineGroup`).
     async fn group_of(inner: &Inner, channel: ChannelId) -> Result<[u8; 16], AttachmentError> {
-        text_group_of(&inner.engine().groups().await, channel)
+        text_group_of(&inner.engine().groups().await, channel).map(|row| row.group_id)
     }
 
     /// A new, empty tray for `channel` that publishes its entries in `AppState::attachments.trays`. The caller keeps
@@ -1538,6 +1582,20 @@ impl Attachments {
         self.open_through(routes, channel, seq, index, false)
     }
 
+    /// A file by its own descriptor, which a report brought: fetched from `channel` and opened like any other. It is
+    /// asked of the host every time, never of this session's [`BlobCache`], so a file that a moderator removed does not
+    /// open. A host that deleted the bytes cannot answer with them, so the removals this device knows of are not asked.
+    pub fn open_reported(
+        &self,
+        channel: ChannelId,
+        file: &Descriptor,
+    ) -> tokio::sync::oneshot::Receiver<Result<Opened, ClientError>> {
+        let routes = InstanceBlobs(self.inner.api().clone());
+        let d = file.clone();
+        self.inner
+            .spawn(async move { Ok(open_described(&routes, channel, &d).await?) })
+    }
+
     fn open_through(
         &self,
         routes: Arc<dyn BlobRoutes>,
@@ -1548,7 +1606,9 @@ impl Attachments {
     ) -> tokio::sync::oneshot::Receiver<Result<Opened, ClientError>> {
         let inner = self.inner.clone();
         self.inner.spawn(async move {
-            let g = Self::group_of(&inner, channel).await?;
+            let row = text_group_of(&inner.engine().groups().await, channel)?;
+            let g = row.group_id;
+            let routes = super::removed_files::guarded(&inner, routes, &row, seq, index).await?;
             // The core's answer holds the file's key: it is wiped when dropped.
             let raw = Zeroizing::new(
                 with_core(inner.engine().core(), move |c| {
@@ -1559,14 +1619,14 @@ impl Attachments {
             );
             let d = Descriptor::decode(&raw)?;
             drop(raw);
-            let name = safe_name(&d.name, "");
-            let mime = d.mime.clone();
-            let bytes = if thumb {
-                open_thumbnail(&d)?
-            } else {
-                fetch(&*routes, channel, &d).await?
-            };
-            Ok(Opened { bytes, name, mime })
+            if thumb {
+                return Ok(Opened {
+                    bytes: open_thumbnail(&d)?,
+                    name: safe_name(&d.name, ""),
+                    mime: d.mime.clone(),
+                });
+            }
+            Ok(open_described(&*routes, channel, &d).await?)
         })
     }
 
@@ -1628,6 +1688,22 @@ impl Attachments {
             .await
             .map_err(|e| ClientError::Sync(e.code()))?;
         Ok(MessageId(msg))
+    }
+
+    /// Test-only (feature `testing`): [`Self::send`] of an app that is not ours, which asks nobody whose the files are.
+    #[cfg(feature = "testing")]
+    pub async fn send_unasked(
+        &self,
+        channel: ChannelId,
+        body: &str,
+        attachments: &[Descriptor],
+    ) -> Result<(), ClientError> {
+        let g = Self::group_of(&self.inner, channel).await?;
+        let (request, _) = encode_send(body, attachments, None);
+        let sent = self.inner.engine().send_with_trust_retry(g, request);
+        sent.await
+            .map(drop)
+            .map_err(|e| ClientError::Sync(e.code()))
     }
 
     /// Sends `file` at once as its own message, with no text (a picked GIF): it is sealed and uploaded in a tray of its
@@ -1727,7 +1803,7 @@ mod tests {
         let channel = ChannelId([9; 16]);
         // The call group (kind 1) comes first and is active: the text group is still the one.
         let groups = [row(1, 1, 2), row(2, 0, 3), row(3, 0, 2)];
-        assert_eq!(text_group_of(&groups, channel).unwrap(), [3; 16]);
+        assert_eq!(text_group_of(&groups, channel).unwrap().group_id, [3; 16]);
         // Only a call group: no attachment group.
         assert!(matches!(
             text_group_of(&groups[..2], channel),
@@ -2171,6 +2247,35 @@ mod tests {
         let s = cache.state();
         assert_eq!(s.kept.len(), 1, "only the gif is kept");
         assert!(s.kept.contains_key(&(channel, gif.blob_id)));
+    }
+
+    /// The host decides each time whether a reported file is there: what this session kept of it does not count.
+    #[tokio::test]
+    async fn a_reported_file_the_host_no_longer_has_does_not_open_from_the_cache() {
+        use crate::client::tests::{offline_inner_at, seeded_community_store, seeded_state};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = asked.clone();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let _ = stream.read(&mut [0; 4096]).await;
+                let head =
+                    "HTTP/1.1 404 Not Found\r\nconnection: close\r\ncontent-length: 0\r\n\r\n";
+                let _ = stream.write_all(head.as_bytes()).await;
+            }
+        });
+        let (_state, shown) = tokio::sync::watch::channel(Arc::new(seeded_state()));
+        let (inner, _published, _dir) = offline_inner_at(&base, seeded_community_store().0, shown);
+        let channel = ChannelId([7; 16]);
+        let (d, stored) = descriptor(b"removed since");
+        inner.blobs().keep((channel, d.blob_id), &Arc::new(stored));
+        let answer = Attachments { inner }.open_reported(channel, &d).await;
+        let code = answer.unwrap().map(|_| "opened").map_err(|e| e.to_string());
+        assert_eq!(code, Err("E_ATTACHMENT_MISSING".to_owned()));
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     /// A failed or missing fetch is not kept: the next open asks again.

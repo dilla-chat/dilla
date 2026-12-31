@@ -169,6 +169,8 @@ test('discovery keeps test packages, applies the exclusions, takes only the test
     './internal/ops/...': [{ importPath: 'm/internal/ops', dir: `${ROOT}/internal/ops`, files: ['a_test.go'] }],
     './internal/ds/...': [{ importPath: 'm/internal/ds', dir: `${ROOT}/internal/ds`, files: ['a_test.go', 'b_test.go'] }],
     './internal/dillad/...': [{ importPath: 'm/internal/dillad', dir: `${ROOT}/internal/dillad`, files: ['a_test.go', 'b_test.go'] }, { importPath: 'm/internal/dillad/dilladtest', dir: `${ROOT}/internal/dillad/dilladtest`, files: ['a_test.go'] }],
+    './internal/auth/...': [{ importPath: 'm/internal/auth', dir: `${ROOT}/internal/auth`, files: ['a_test.go', 'b_test.go'] }],
+    './cmd/dillad/...': [{ importPath: 'm/cmd/dillad', dir: `${ROOT}/cmd/dillad`, files: ['a_test.go', 'b_test.go'] }],
   };
   const ENGINES = 'func engines(t *testing.T) []string {\n\tif os.Getenv("DILLA_TEST_PG") == "" {\n\t\treturn []string{"sqlite"}\n\t}\n\treturn []string{"sqlite", "postgres"}\n}\n';
   const read = (file) => (file.endsWith('b_test.go')
@@ -179,8 +181,11 @@ test('discovery keeps test packages, applies the exclusions, takes only the test
   assert.deepEqual(discover('go', { list, read, readdir, root: '/r' }).map((p) => p.pkg), ['./internal/x']);
   const pg = discover('go-postgres', { list, read, readdir, root: '/r' });
   assert.deepEqual(pg.map((p) => [p.pkg, p.reads, p.tests]), [
+    // cmd/dillad and internal/auth the same way as internal/api below.
+    ['./cmd/dillad', POSTGRES_ENV, ['TestOnBothEngines', 'TestPostgresOnly']],
     // a_test.go's two tests are the package's too, and go-api's alone: they read no DILLA_TEST_PG.
     ['./internal/api', POSTGRES_ENV, ['TestOnBothEngines', 'TestPostgresOnly']],
+    ['./internal/auth', POSTGRES_ENV, ['TestOnBothEngines', 'TestPostgresOnly']],
     // internal/dillad and internal/ds the same way: their other tests are the go and go-ds jobs' alone, and a
     // package under the pattern with no such test (dilladtest here) is left out.
     ['./internal/dillad', POSTGRES_ENV, ['TestOnBothEngines', 'TestPostgresOnly']],
@@ -199,7 +204,7 @@ test('discovery keeps test packages, applies the exclusions, takes only the test
   // quietly runs nothing.
   const noLegs = (file) => (file.endsWith('b_test.go') ? 'func TestB(t *testing.T) {}\n' : read(file));
   const two = { ...rows, './internal/api/...': [...rows['./internal/api/...'], { importPath: 'm/internal/api/sub', dir: `${ROOT}/internal/api/sub`, files: ['a_test.go'] }] };
-  assert.deepEqual(discover('go-postgres', { list: (pattern) => two[pattern], read, readdir, root: '/r' }).map((p) => p.pkg), ['./internal/api', './internal/dillad', './internal/ds', './internal/ops', './internal/store']);
+  assert.deepEqual(discover('go-postgres', { list: (pattern) => two[pattern], read, readdir, root: '/r' }).map((p) => p.pkg), ['./cmd/dillad', './internal/api', './internal/auth', './internal/dillad', './internal/ds', './internal/ops', './internal/store']);
   assert.throws(() => discover('go-postgres', { list, read: noLegs, readdir, root: '/r' }), /go-postgres: no test of \.\/internal\/api\/\.\.\. reads DILLA_TEST_PG/);
   // Each such entry by itself: internal/ds or internal/dillad with no test left that reads the variable fails too.
   for (const pkg of ['ds', 'dillad']) {
@@ -454,10 +459,11 @@ test('the sets keep the module covered: go is ./... minus exactly internal/ds an
   assert.deepEqual(SETS['go-api'].packages, [{ pattern: './internal/api/...' }]);
   assert.deepEqual(SETS['go-ds'].packages, [{ pattern: './internal/ds/...' }]);
   assert.deepEqual(SETS['go-harness'].packages, [{ pattern: './internal/testkit/...' }]);
-  // go-postgres: two packages whole, and of three more the tests that read DILLA_TEST_PG.
+  // go-postgres: two packages whole, and of five more the tests that read DILLA_TEST_PG.
   assert.deepEqual(SETS['go-postgres'].packages, [
     { pattern: './internal/store/...' }, { pattern: './internal/ops/...' },
     { pattern: './internal/api/...', reads: POSTGRES_ENV }, { pattern: './internal/ds/...', reads: POSTGRES_ENV }, { pattern: './internal/dillad/...', reads: POSTGRES_ENV },
+    { pattern: './internal/auth/...', reads: POSTGRES_ENV }, { pattern: './cmd/dillad/...', reads: POSTGRES_ENV },
   ]);
 });
 

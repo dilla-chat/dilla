@@ -261,7 +261,7 @@ impl std::fmt::Debug for Tree {
     }
 }
 
-/// The parse and whether it holds a link (a body with a link has its bidi controls removed).
+/// The parse and whether it holds a link. Its text has no bidi controls ([`unbidi`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Parsed {
     pub tree: Vec<Tree>,
@@ -369,12 +369,12 @@ fn hostile(c: char) -> bool {
         )
 }
 
-/// Bidi controls: removed from the text around a link so they cannot reorder the link's characters.
+/// Bidi controls: removed from every body, so they cannot reorder a link's characters or what code shows.
 fn bidi(c: char) -> bool {
     matches!(c as u32, 0x61c | 0x200e | 0x200f | 0x202a..=0x202e | 0x2066..=0x2069)
 }
 
-/// `s` without its bidi controls (a body with a link has them removed, and so does what a pill or a preview shows).
+/// `s` without its bidi controls (every parsed body has them removed, and so does what a pill or a preview shows).
 pub fn unbidi(s: &str) -> String {
     s.chars().filter(|c| !bidi(*c)).collect()
 }
@@ -1284,12 +1284,10 @@ pub fn parse(body: &str) -> Parsed {
     }
     flush(&mut out, &mut para);
     let links = has_link(&out);
+    // Every body loses its bidi controls ("Trojan source"), not only one with a link: the phones' engine does the same, and
+    // what is copied must not reorder either.
     Parsed {
-        tree: if links {
-            out.into_iter().map(strip).collect()
-        } else {
-            out
-        },
+        tree: out.into_iter().map(strip).collect(),
         links,
     }
 }
@@ -1320,7 +1318,7 @@ fn strip(p: Tree) -> Tree {
         Tree::Code(t) => Tree::Code(unbidi(&t)),
         Tree::CodeBlock { text, lang } => Tree::CodeBlock {
             text: unbidi(&text),
-            lang,
+            lang: lang.as_deref().map(unbidi),
         },
         Tree::Strong(c) => Tree::Strong(c.into_iter().map(strip).collect()),
         Tree::Em(c) => Tree::Em(c.into_iter().map(strip).collect()),

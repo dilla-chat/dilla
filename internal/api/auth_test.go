@@ -570,9 +570,9 @@ const (
 	stepUpBackup   uint64 = 2
 )
 
-// stepUpRaw posts POST /v1/auth/stepup [method, secret] for the session token holds.
-func stepUpRaw(h http.Handler, token string, method uint64, secret string) *httptest.ResponseRecorder {
-	body, err := cborx.Marshal([]any{method, secret})
+// stepUpRaw posts POST /v1/auth/stepup [method, secret, act?] for the session token holds.
+func stepUpRaw(h http.Handler, token string, method uint64, secret string, act ...any) *httptest.ResponseRecorder {
+	body, err := cborx.Marshal(append([]any{method, secret}, act...))
 	if err != nil {
 		panic("marshal step-up body: " + err.Error())
 	}
@@ -632,8 +632,8 @@ func getFactors(t *testing.T, h http.Handler, token string) []any {
 	if err := cborx.Unmarshal(res.Body.Bytes(), &out); err != nil {
 		t.Fatalf("decode factors: %v", err)
 	}
-	if len(out) != 6 {
-		t.Fatalf("factors returned %d elements, want 6", len(out))
+	if len(out) != 7 {
+		t.Fatalf("factors returned %d elements, want 7", len(out))
 	}
 	return out
 }
@@ -768,7 +768,8 @@ func TestANeedsTwoAssertionTakesABackupCodeAndNotATOTPCode(t *testing.T) {
 	h, deps := newPasskeyAPI(t)
 	u, _, token := seedAPISession(t, deps)
 	pw := seedPassword(t, deps, u, "correct horse battery staple")
-	_, codes := enrolPasskeyWith(t, h, token, newVirtualAuthenticator(t, deps.Domain, true), nil)
+	device := newVirtualAuthenticator(t, deps.Domain, true)
+	_, codes := enrolPasskeyWith(t, h, token, device, nil)
 	if len(codes) != 10 {
 		t.Fatalf("the first factor minted %d backup codes, want 10", len(codes))
 	}
@@ -795,7 +796,7 @@ func TestANeedsTwoAssertionTakesABackupCodeAndNotATOTPCode(t *testing.T) {
 
 	// The account confirms a TOTP after the login; its right code still does
 	// not clear the needs-2 assertion.
-	secret, _ := enrolTOTPWith(t, h, deps, token, stepUp(t, h, token, stepUpPassword, pw))
+	secret, _ := enrolTOTPWith(t, h, deps, token, stepUpToken(t, passkeyStepUp(t, h, token, device)))
 	code, err := totp.GenerateCode(secret, deps.Clock.Now())
 	if err != nil {
 		t.Fatalf("GenerateCode: %v", err)
@@ -809,16 +810,16 @@ func TestANeedsTwoAssertionTakesABackupCodeAndNotATOTPCode(t *testing.T) {
 // An account holding a factor adds another only behind a step-up.
 func TestEnrollingWhileAFactorExistsNeedsAStepUp(t *testing.T) {
 	h, deps := newPasskeyAPI(t)
-	u, _, token := seedAPISession(t, deps)
-	pw := seedPassword(t, deps, u, "correct horse battery staple")
-	enrolPasskey(t, h, token, newVirtualAuthenticator(t, deps.Domain, true))
+	_, _, token := seedAPISession(t, deps)
+	device := newVirtualAuthenticator(t, deps.Domain, true)
+	enrolPasskey(t, h, token, device)
 
 	body, _ := cborx.Marshal([]any{nil})
 	res := postCBORAuth(h, "/v1/auth/totp/enroll", body, token)
 	if res.Code != http.StatusForbidden || errorCode(t, res) != "E_STEP_UP" {
 		t.Fatalf("enroll without a step-up = %d, want 403 E_STEP_UP", res.Code)
 	}
-	body, _ = cborx.Marshal([]any{stepUp(t, h, token, stepUpPassword, pw)})
+	body, _ = cborx.Marshal([]any{stepUpToken(t, passkeyStepUp(t, h, token, device))})
 	if res := postCBORAuth(h, "/v1/auth/totp/enroll", body, token); res.Code != http.StatusOK {
 		t.Fatalf("enroll with a valid step-up = %d (%x), want 200", res.Code, res.Body.Bytes())
 	}
@@ -828,9 +829,9 @@ func TestEnrollingWhileAFactorExistsNeedsAStepUp(t *testing.T) {
 func TestAStepUpTokenIsSpentOnce(t *testing.T) {
 	h, deps := newTestAPI(t)
 	u, _, token := seedAPISession(t, deps)
-	pw := seedPassword(t, deps, u, "correct horse battery staple")
+	seedPassword(t, deps, u, "correct horse battery staple")
 	enrolTOTP(t, h, deps, token)
-	tok := stepUp(t, h, token, stepUpPassword, pw)
+	tok := codeStepUp(t, h, deps, token)
 	codesOf(t, newCodes(h, token, tok))
 	res := newCodes(h, token, tok)
 	if res.Code != http.StatusForbidden || errorCode(t, res) != "E_STEP_UP" {
@@ -843,9 +844,9 @@ func TestAStepUpTokenIsBoundToItsSession(t *testing.T) {
 	h, deps := newTestAPI(t)
 	u, _, token := seedAPISession(t, deps)
 	other := secondSession(t, deps, u)
-	pw := seedPassword(t, deps, u, "correct horse battery staple")
+	seedPassword(t, deps, u, "correct horse battery staple")
 	enrolTOTP(t, h, deps, token)
-	tok := stepUp(t, h, token, stepUpPassword, pw)
+	tok := codeStepUp(t, h, deps, token)
 
 	res := newCodes(h, other, tok)
 	if res.Code != http.StatusForbidden || errorCode(t, res) != "E_STEP_UP" {
@@ -862,7 +863,7 @@ func TestTheFirstFactorMintsBackupCodesAndClearsTheDebt(t *testing.T) {
 	h, deps := newPasskeyAPI(t)
 	u, _, token := seedAPISession(t, deps)
 	owe(t, deps, u.ID)
-	pw := seedPassword(t, deps, u, "correct horse battery staple")
+	seedPassword(t, deps, u, "correct horse battery staple")
 
 	_, codes := enrolTOTP(t, h, deps, token)
 	if len(codes) != 10 {
@@ -873,7 +874,7 @@ func TestTheFirstFactorMintsBackupCodesAndClearsTheDebt(t *testing.T) {
 	}
 
 	_, second := enrolPasskeyWith(t, h, token, newVirtualAuthenticator(t, deps.Domain, true),
-		stepUp(t, h, token, stepUpPassword, pw))
+		codeStepUp(t, h, deps, token))
 	if len(second) != 0 {
 		t.Fatalf("a second factor's finish minted %d codes, want []", len(second))
 	}
@@ -990,16 +991,16 @@ func TestPasskeyFinishRechecksTheStepUpUnderTheLock(t *testing.T) {
 func TestRemovingTheLastFactorIsRefused(t *testing.T) {
 	h, deps := newPasskeyAPI(t)
 	u, _, token := seedAPISession(t, deps)
-	pw := seedPassword(t, deps, u, "correct horse battery staple")
+	seedPassword(t, deps, u, "correct horse battery staple")
 	enrolTOTP(t, h, deps, token)
-	res := removeFactor(h, token, stepUp(t, h, token, stepUpPassword, pw), 0, nil)
+	res := removeFactor(h, token, codeStepUp(t, h, deps, token), 0, nil)
 	if res.Code != http.StatusConflict || errorCode(t, res) != "E_INVALID_REQUEST" {
 		t.Fatalf("removing the only factor = %d, want 409 E_INVALID_REQUEST", res.Code)
 	}
 
 	credID, _ := enrolPasskeyWith(t, h, token, newVirtualAuthenticator(t, deps.Domain, true),
-		stepUp(t, h, token, stepUpPassword, pw))
-	if res := removeFactor(h, token, stepUp(t, h, token, stepUpPassword, pw), 1, credID); res.Code != http.StatusNoContent {
+		codeStepUp(t, h, deps, token))
+	if res := removeFactor(h, token, codeStepUp(t, h, deps, token), 1, credID); res.Code != http.StatusNoContent {
 		t.Fatalf("removing one of two = %d (%x), want 204", res.Code, res.Body.Bytes())
 	}
 	f := getFactors(t, h, token)
@@ -1010,28 +1011,29 @@ func TestRemovingTheLastFactorIsRefused(t *testing.T) {
 
 // Two devices removing the two last factors at once: the second remove commits
 // between the first's checks and its transaction, and the first is refused
-// under the user lock, leaving exactly one factor.
+// under the user lock, leaving exactly one factor. The account signs in
+// otherwise than when the first was confirmed, so the refusal asks for that anew.
 func TestTwoRemovesCannotTakeTheLastTwoFactors(t *testing.T) {
 	h, deps, hook := newPasskeyAPIHooked(t)
-	setup := func() (store.UserRow, string, []byte, string) {
+	setup := func() (store.UserRow, string, []byte) {
 		u, _, token := seedAPISession(t, deps)
-		pw := seedPassword(t, deps, u, "correct horse battery staple")
 		enrolTOTP(t, h, deps, token)
 		credID, _ := enrolPasskeyWith(t, h, token, newVirtualAuthenticator(t, deps.Domain, true),
-			stepUp(t, h, token, stepUpPassword, pw))
-		return u, token, credID, pw
+			codeStepUp(t, h, deps, token))
+		return u, token, credID
 	}
 
-	u, token, credID, pw := setup()
-	first, second := stepUp(t, h, token, stepUpPassword, pw), stepUp(t, h, token, stepUpPassword, pw)
+	u, token, credID := setup()
+	first, second := codeStepUp(t, h, deps, token), codeStepUp(t, h, deps, token)
 	hook.arm(func() {
 		if res := removeFactor(h, token, second, 1, credID); res.Code != http.StatusNoContent {
 			t.Errorf("the concurrent remove = %d, want 204", res.Code)
 		}
 	})
 	res := removeFactor(h, token, first, 0, nil)
-	if res.Code != http.StatusConflict {
-		t.Fatalf("the first remove = %d, want 409", res.Code)
+	refusedStepUp(t, "the first remove", res)
+	if res := removeFactor(h, token, codeStepUp(t, h, deps, token), 0, nil); res.Code != http.StatusConflict {
+		t.Fatalf("the first remove, confirmed anew = %d, want 409", res.Code)
 	}
 	if ok, err := deps.Repo.GetTOTP(t.Context(), u.ID); err != nil || ok.ConfirmedAt == nil {
 		t.Fatalf("the TOTP = %+v, %v; want it kept", ok, err)
@@ -1040,8 +1042,8 @@ func TestTwoRemovesCannotTakeTheLastTwoFactors(t *testing.T) {
 		t.Fatalf("%d passkeys left, want 0: exactly one factor remains", len(creds))
 	}
 
-	_, vToken, _, vpw := setup()
-	if res := removeFactor(h, vToken, stepUp(t, h, vToken, stepUpPassword, vpw), 0, nil); res.Code != http.StatusNoContent {
+	_, vToken, _ := setup()
+	if res := removeFactor(h, vToken, codeStepUp(t, h, deps, vToken), 0, nil); res.Code != http.StatusNoContent {
 		t.Fatalf("the undisturbed remove = %d, want 204", res.Code)
 	}
 }
@@ -1052,7 +1054,7 @@ func TestRegeneratingBackupCodesRetiresTheOldOnes(t *testing.T) {
 	u, _, token := seedAPISession(t, deps)
 	pw := seedPassword(t, deps, u, "correct horse battery staple")
 	_, old := enrolTOTP(t, h, deps, token)
-	fresh := codesOf(t, newCodes(h, token, stepUp(t, h, token, stepUpPassword, pw)))
+	fresh := codesOf(t, newCodes(h, token, codeStepUp(t, h, deps, token)))
 	if len(fresh) != 10 {
 		t.Fatalf("regenerate made %d codes, want 10", len(fresh))
 	}
@@ -1090,7 +1092,7 @@ func TestStepUpFailuresLockOnlyTheStepUpLedger(t *testing.T) {
 	pw := seedPassword(t, deps, u, "correct horse battery staple")
 	free := deps.Config.Auth.Lockout.FreeAttempts
 	for i := 1; i <= free+1; i++ {
-		res := stepUpRaw(h, token, stepUpPassword, "not the password")
+		res := stepUpRaw(h, token, stepUpPassword, "not the password", actDeletion)
 		want, code := http.StatusForbidden, "E_STEP_UP"
 		if i == free+1 {
 			want, code = http.StatusTooManyRequests, "E_RATE_LIMITED"
@@ -1146,10 +1148,10 @@ func TestTheFactorsListDescribesTheAccount(t *testing.T) {
 		t.Fatalf("an owed account's factors = %#v, want [1, null, [], 0, 0]", f)
 	}
 
-	pw := seedPassword(t, deps, u, "correct horse battery staple")
+	seedPassword(t, deps, u, "correct horse battery staple")
 	enrolTOTP(t, h, deps, token)
 	credID, _ := enrolPasskeyWith(t, h, token, newVirtualAuthenticator(t, deps.Domain, true),
-		stepUp(t, h, token, stepUpPassword, pw))
+		codeStepUp(t, h, deps, token))
 	f = getFactors(t, h, token)
 	if f[0] != uint64(0) || f[1] == nil || f[3] != uint64(10) || f[4] != uint64(1) {
 		t.Fatalf("factors = %#v, want [0, confirmed_at, [one], 10, 1]", f)
@@ -1209,8 +1211,8 @@ func TestAnOwedSessionReadsTheInstanceDocumentUnderSessionDiscovery(t *testing.T
 // --- web3.6 S2 review fix round 1 ---
 
 // stepUpFrom posts POST /v1/auth/stepup from a given client address.
-func stepUpFrom(h http.Handler, token string, method uint64, secret, addr string) *httptest.ResponseRecorder {
-	body, err := cborx.Marshal([]any{method, secret})
+func stepUpFrom(h http.Handler, token string, method uint64, secret, addr string, act ...any) *httptest.ResponseRecorder {
+	body, err := cborx.Marshal(append([]any{method, secret}, act...))
 	if err != nil {
 		panic("marshal step-up body: " + err.Error())
 	}
@@ -1228,17 +1230,17 @@ func stepUpFrom(h http.Handler, token string, method uint64, secret, addr string
 func TestAStepUpTokenExpires(t *testing.T) {
 	h, deps := newTestAPI(t)
 	u, _, token := seedAPISession(t, deps)
-	pw := seedPassword(t, deps, u, "correct horse battery staple")
+	seedPassword(t, deps, u, "correct horse battery staple")
 	enrolTOTP(t, h, deps, token)
 
-	late := stepUp(t, h, token, stepUpPassword, pw)
+	late := codeStepUp(t, h, deps, token)
 	advance(t, deps, api.StepUpTTL+time.Second)
 	res := newCodes(h, token, late)
 	if res.Code != http.StatusForbidden || errorCode(t, res) != "E_STEP_UP" {
 		t.Fatalf("a token spent %s after it was minted = %d, want 403 E_STEP_UP", api.StepUpTTL+time.Second, res.Code)
 	}
 
-	inTime := stepUp(t, h, token, stepUpPassword, pw)
+	inTime := codeStepUp(t, h, deps, token)
 	advance(t, deps, api.StepUpTTL-time.Second)
 	if got := codesOf(t, newCodes(h, token, inTime)); len(got) != 10 {
 		t.Fatalf("a token spent inside its lifetime made %d codes, want 10", len(got))
@@ -1273,21 +1275,21 @@ func TestConfirmingAConfirmedAuthenticatorIsNotFound(t *testing.T) {
 func TestRemovingAnotherAccountsPasskeyIsNotFound(t *testing.T) {
 	h, deps := newPasskeyAPI(t)
 	a, _, aToken := seedAPISession(t, deps)
-	pw := seedPassword(t, deps, a, "correct horse battery staple")
+	seedPassword(t, deps, a, "correct horse battery staple")
 	enrolTOTP(t, h, deps, aToken)
 	own, _ := enrolPasskeyWith(t, h, aToken, newVirtualAuthenticator(t, deps.Domain, true),
-		stepUp(t, h, aToken, stepUpPassword, pw))
+		codeStepUp(t, h, deps, aToken))
 	b, _, bToken := seedAPISession(t, deps)
 	theirs := enrolPasskey(t, h, bToken, newVirtualAuthenticator(t, deps.Domain, true))
 
-	res := removeFactor(h, aToken, stepUp(t, h, aToken, stepUpPassword, pw), 1, theirs)
+	res := removeFactor(h, aToken, codeStepUp(t, h, deps, aToken), 1, theirs)
 	if res.Code != http.StatusNotFound || errorCode(t, res) != "E_NOT_FOUND" {
 		t.Fatalf("removing another account's passkey = %d, want 404 E_NOT_FOUND", res.Code)
 	}
 	if row, err := deps.Repo.GetWebauthnCredential(t.Context(), theirs); err != nil || row.UserID != b.ID {
 		t.Fatalf("the other account's passkey = %+v, %v; want it untouched", row, err)
 	}
-	if res := removeFactor(h, aToken, stepUp(t, h, aToken, stepUpPassword, pw), 1, own); res.Code != http.StatusNoContent {
+	if res := removeFactor(h, aToken, codeStepUp(t, h, deps, aToken), 1, own); res.Code != http.StatusNoContent {
 		t.Fatalf("removing the caller's own passkey = %d, want 204", res.Code)
 	}
 }
@@ -1302,9 +1304,9 @@ func TestAConfirmInheritsAStepUpOnlyForItsOwnSecret(t *testing.T) {
 	const other = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
 	setup := func() (store.UserRow, string, string) {
 		u, _, token := seedAPISession(t, deps)
-		pw := seedPassword(t, deps, u, "correct horse battery staple")
-		enrolPasskey(t, h, token, newVirtualAuthenticator(t, deps.Domain, true))
-		body, _ := cborx.Marshal([]any{stepUp(t, h, token, stepUpPassword, pw)})
+		device := newVirtualAuthenticator(t, deps.Domain, true)
+		enrolPasskey(t, h, token, device)
+		body, _ := cborx.Marshal([]any{stepUpToken(t, passkeyStepUp(t, h, token, device))})
 		res := postCBORAuth(h, "/v1/auth/totp/enroll", body, token)
 		if res.Code != http.StatusOK {
 			t.Fatalf("a stepped-up enroll = %d", res.Code)
@@ -1360,14 +1362,14 @@ func TestAnOwnersStepUpElsewhereDoesNotResetAThiefsCount(t *testing.T) {
 		owner := secondSession(t, deps, u)
 		pw := seedPassword(t, deps, u, "correct horse battery staple")
 		for i := 1; i < free; i++ {
-			if res := stepUpFrom(h, thief, stepUpPassword, "not it", thiefAddr); res.Code != http.StatusForbidden {
+			if res := stepUpFrom(h, thief, stepUpPassword, "not it", thiefAddr, actDeletion); res.Code != http.StatusForbidden {
 				t.Fatalf("thief failure %d = %d, want 403", i, res.Code)
 			}
 		}
-		stepUpToken(t, stepUpFrom(h, owner, stepUpPassword, pw, ownerFrom))
+		stepUpToken(t, stepUpFrom(h, owner, stepUpPassword, pw, ownerFrom, actDeletion))
 		code := 0
 		for range more {
-			code = stepUpFrom(h, thief, stepUpPassword, "not it", thiefAddr).Code
+			code = stepUpFrom(h, thief, stepUpPassword, "not it", thiefAddr, actDeletion).Code
 		}
 		return code
 	}
@@ -1400,10 +1402,10 @@ func TestAStepUpRespectsTheAddressFailureBudget(t *testing.T) {
 			t.Fatalf("failed login %d = %d, want 401", i+1, res.Code)
 		}
 	}
-	if res := stepUpFrom(h, token, stepUpPassword, pw, spent); res.Code != http.StatusTooManyRequests {
+	if res := stepUpFrom(h, token, stepUpPassword, pw, spent, actDeletion); res.Code != http.StatusTooManyRequests {
 		t.Fatalf("a step-up from an address with no failure budget = %d, want 429", res.Code)
 	}
-	stepUpToken(t, stepUpFrom(h, token, stepUpPassword, pw, fresh))
+	stepUpToken(t, stepUpFrom(h, token, stepUpPassword, pw, fresh, actDeletion))
 }
 
 // Wire 7: an account holds at most 1024 passkeys (the client's decode bound).
@@ -1411,10 +1413,10 @@ func TestAStepUpRespectsTheAddressFailureBudget(t *testing.T) {
 func TestAnAccountHoldsAtMost1024Passkeys(t *testing.T) {
 	h, deps := newPasskeyAPI(t)
 	u, _, token := seedAPISession(t, deps)
-	pw := seedPassword(t, deps, u, "correct horse battery staple")
+	enrolTOTP(t, h, deps, token)
 	seedCredentials(t, deps, u.ID, 1024)
 	begin := func() *httptest.ResponseRecorder {
-		body, _ := cborx.Marshal([]any{stepUp(t, h, token, stepUpPassword, pw)})
+		body, _ := cborx.Marshal([]any{codeStepUp(t, h, deps, token)})
 		return postCBORAuth(h, "/v1/auth/passkey/register/begin", body, token)
 	}
 	res := begin()
@@ -1435,9 +1437,9 @@ func TestThePasskeyCapIsRecheckedUnderTheLock(t *testing.T) {
 	h, deps, hook := newPasskeyAPIHooked(t)
 	finish := func(arm func(store.UserRow)) (store.UserRow, *httptest.ResponseRecorder) {
 		u, _, token := seedAPISession(t, deps)
-		pw := seedPassword(t, deps, u, "correct horse battery staple")
+		enrolTOTP(t, h, deps, token)
 		seedCredentials(t, deps, u.ID, 1023)
-		body, _ := cborx.Marshal([]any{stepUp(t, h, token, stepUpPassword, pw)})
+		body, _ := cborx.Marshal([]any{codeStepUp(t, h, deps, token)})
 		res := postCBORAuth(h, "/v1/auth/passkey/register/begin", body, token)
 		if res.Code != http.StatusOK {
 			t.Fatalf("register/begin = %d", res.Code)
@@ -1570,7 +1572,7 @@ func TestConcurrentStepUpGuessesAreCountedBeforeTheyAreChecked(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			stepUpRaw(h, token, stepUpPassword, "not the password")
+			stepUpRaw(h, token, stepUpPassword, "not the password", actDeletion)
 		}()
 	}
 	wg.Wait()
@@ -1714,21 +1716,21 @@ func TestAnUndecidedStepUpNeitherCountsNorRefunds(t *testing.T) {
 	seedPassword(t, deps, u, "correct horse battery staple")
 	free := deps.Config.Auth.Lockout.FreeAttempts
 	for i := 1; i < free; i++ {
-		if res := stepUpRaw(h, token, stepUpPassword, "not it"); res.Code != http.StatusForbidden {
+		if res := stepUpRaw(h, token, stepUpPassword, "not it", actDeletion); res.Code != http.StatusForbidden {
 			t.Fatalf("wrong guess %d = %d, want 403", i, res.Code)
 		}
 	}
 	fail.Store(true)
 	for i := 0; i < 3; i++ {
-		if res := stepUpRaw(h, token, stepUpPassword, "not it"); res.Code != http.StatusTooManyRequests {
+		if res := stepUpRaw(h, token, stepUpPassword, "not it", actDeletion); res.Code != http.StatusTooManyRequests {
 			t.Fatalf("undecided step-up %d = %d, want the hasher's 429", i, res.Code)
 		}
 	}
 	fail.Store(false)
-	if res := stepUpRaw(h, token, stepUpPassword, "not it"); res.Code != http.StatusForbidden {
+	if res := stepUpRaw(h, token, stepUpPassword, "not it", actDeletion); res.Code != http.StatusForbidden {
 		t.Fatalf("wrong guess %d (the undecided ones not counted) = %d, want 403", free, res.Code)
 	}
-	if res := stepUpRaw(h, token, stepUpPassword, "not it"); res.Code != http.StatusTooManyRequests {
+	if res := stepUpRaw(h, token, stepUpPassword, "not it", actDeletion); res.Code != http.StatusTooManyRequests {
 		t.Fatalf("wrong guess %d (none of the earlier ones refunded) = %d, want 429", free+1, res.Code)
 	}
 }
@@ -1862,16 +1864,16 @@ func TestABadStepUpCostsNoHash(t *testing.T) {
 func TestValidDoesNotSpend(t *testing.T) {
 	s := api.NewStepUps(clock.NewFake(time.Date(2026, 10, 16, 12, 0, 0, 0, time.UTC)), api.StepUpTTL)
 	uid, sess := id.New(), []byte("the session's token hash")
-	tok, _ := s.Issue(uid, sess)
+	tok, _ := s.Issue(uid, sess, [32]byte{})
 	for i := range 2 {
-		if got, ok := s.Valid(tok, sess); !ok || got != uid {
+		if got, ok := s.Valid(tok, sess, [32]byte{}); !ok || got != uid {
 			t.Fatalf("Valid #%d = %s, %v; want %s, true", i+1, got, ok, uid)
 		}
 	}
-	if got, ok := s.Spend(tok, sess); !ok || got != uid {
+	if got, ok := s.Spend(tok, sess, [32]byte{}); !ok || got != uid {
 		t.Fatalf("Spend after two Valids = %s, %v; want %s, true", got, ok, uid)
 	}
-	if _, ok := s.Valid(tok, sess); ok {
+	if _, ok := s.Valid(tok, sess, [32]byte{}); ok {
 		t.Fatal("Valid after the Spend = true; want false")
 	}
 }
@@ -1978,7 +1980,7 @@ func TestASuccessClearsTheAccountLedger(t *testing.T) {
 func TestOneStepUpTokenIsSpentOnce(t *testing.T) {
 	s := api.NewStepUps(clock.NewFake(time.Date(2026, 10, 16, 12, 0, 0, 0, time.UTC)), api.StepUpTTL)
 	uid, sess := id.New(), []byte("the session's token hash")
-	tok, _ := s.Issue(uid, sess)
+	tok, _ := s.Issue(uid, sess, [32]byte{})
 	const n = 16
 	var spent atomic.Int64
 	var wg sync.WaitGroup
@@ -1988,7 +1990,7 @@ func TestOneStepUpTokenIsSpentOnce(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			if _, ok := s.Spend(tok, sess); ok {
+			if _, ok := s.Spend(tok, sess, [32]byte{}); ok {
 				spent.Add(1)
 			}
 		}()

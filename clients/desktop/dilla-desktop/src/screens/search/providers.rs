@@ -195,8 +195,8 @@ pub fn settings_access(state: &AppState, community: CommunityId) -> Access {
 const PALETTE_CAP: usize = 8;
 
 /// Settings: up to 8 sections or rows whose words hold the query, from the settings frame's own search
-/// ([`settings_index::search_both`]): the person's own and the selected server's allowed ones, "You / {section}" or
-/// "{server} / {section}" under each; nothing while the query is empty.
+/// ([`settings_index::search_all`]): the person's own, the selected server's allowed ones and, for the people who run it,
+/// the host's, each with its breadcrumb; nothing while the query is empty.
 fn settings(inputs: &Inputs<'_>, q: &str) -> Option<Group> {
     if q.is_empty() {
         return None;
@@ -210,17 +210,21 @@ fn settings(inputs: &Inputs<'_>, q: &str) -> Option<Group> {
             .map(|c| c.name.clone())?;
         Some((community, name, settings_access(inputs.state, community)))
     });
-    let mut items: Vec<Item> =
-        settings_index::search_both(q, server.as_ref().map(|(_, name, a)| (name.as_str(), a)))
-            .into_iter()
-            .map(|f| {
-                let (scope, community) = match f.section {
-                    Section::User(_) => ("user", inputs.community),
-                    Section::Server(_) => ("server", server.as_ref().map(|(c, ..)| *c)),
-                };
-                settings_item(scope, &f, f.breadcrumb.clone(), community)
-            })
-            .collect();
+    let mut items: Vec<Item> = settings_index::search_all(
+        q,
+        server.as_ref().map(|(_, name, a)| (name.as_str(), a)),
+        inputs.state.reports.host_admin,
+    )
+    .into_iter()
+    .map(|f| {
+        let (scope, community) = match f.section {
+            Section::User(_) => ("user", inputs.community),
+            Section::Server(_) => ("server", server.as_ref().map(|(c, ..)| *c)),
+            Section::Host(_) => ("host", None),
+        };
+        settings_item(scope, &f, f.breadcrumb.clone(), community)
+    })
+    .collect();
     items.truncate(PALETTE_CAP);
     Some(Group {
         id: "settings",
@@ -237,6 +241,7 @@ fn settings_item(
 ) -> Item {
     let (section, target) = match f.section {
         Section::User(s) => (s.id(), Navigate::Settings(s)),
+        Section::Host(s) => (s.id(), Navigate::HostSettings(s)),
         Section::Server(s) => (
             s.id(),
             Navigate::ServerSettings {

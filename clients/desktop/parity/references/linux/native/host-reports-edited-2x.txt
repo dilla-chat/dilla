@@ -1,0 +1,50 @@
+dilla.test
+HOST
+This host · Host admin
+Reports
+ESC
+You
+Host
+Messages that members chose to show to the people who run this host. A report	holds one message and nothing else from its conversation.
+Search settings
+Open · 3
+Resolved
+Dismissed
+All
+Newest first
+HOST
+Reports
+3
+Mira
+Today 11:09
+Report of Dec 25, 2026, 11:09
+OPEN
+edited; the report has the earlier words
+Lin
+Today 10:41
+Reported by
+Mira
+https://midgard.example/log · 2 files, 1 link
+WHERE
+Björn
+Thu 21:17
+Conversation bcbcbcbc · message 1 907. On this device that is
+this device is not in the conversation
+#general
+ in
+Midgard Crew
+. The report does not say who wrote the
+message.
+Go to message
+CONFIRMED AS SENT
+The host checked this message against what it recorded when the	message was first sent. It is exactly what was sent.
+THE MESSAGE
+This message was edited. The	report has the earlier words,	which are hidden until you	ask.
+Show the earlier words
+Note (optional)
+0 of 1 024 bytes
+Why you are closing or opening it
+The note goes to the host’s audit trail with your name. It is not shown	here again.
+Resolve
+Dismiss
+Nothing here removes a message or acts on a person.

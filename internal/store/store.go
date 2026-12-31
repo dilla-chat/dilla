@@ -144,7 +144,20 @@ type CommunityBlobRef struct {
 	ConfirmedAt    *int64
 }
 
-// CommunityAssets is the community blob references (00065_community_blob_refs.sql). The channel
+// AssetEdit is the one edit a community blob reference may have (00072_asset_edits.sql, protocol/04 § Asset
+// edit): the sealed name and icon a sound is shown with, which the instance cannot read. Rev counts the
+// reference's edits from 1; EditedAt is unix milliseconds.
+type AssetEdit struct {
+	Community    id.ID
+	Blob         [32]byte
+	Rev          uint64
+	EditorUser   id.ID
+	EditorDevice id.ID
+	EditedAt     int64
+	Sealed       []byte
+}
+
+// CommunityAssets is the community blob references and their edits (00065_community_blob_refs.sql). The channel
 // references' queries count them too: CountBlobRefs, MarkBlobUnreferenced, ListCollectableBlobs,
 // UserBlobBytes (a deleted account's references excluded), UserReferencesBlob and DeleteAllBlobRefs.
 type CommunityAssets interface {
@@ -167,6 +180,11 @@ type CommunityAssets interface {
 	// ListCommunityBlobRefsOfDeletedCommunities returns at most limit references of tombstoned
 	// communities, oldest first.
 	ListCommunityBlobRefsOfDeletedCommunities(ctx context.Context, limit int32) ([]CommunityBlobRef, error)
+	// PutAssetEdit writes e as rev base+1 over the stored edit at rev base (0: no edit yet) and answers the new
+	// rev; any other base is ErrConflict. e.Rev is not read. The reference must be there.
+	PutAssetEdit(ctx context.Context, e AssetEdit, base uint64) (rev uint64, err error)
+	// ListAssetEdits is the edits of the community's references of one kind, by blob_id.
+	ListAssetEdits(ctx context.Context, community id.ID, kind uint8) ([]AssetEdit, error)
 }
 
 // VoiceModeration is a member's server mute and deafen per community and the voice moderation feed
@@ -262,6 +280,14 @@ type ModerationRemovals interface {
 	// There is at most one.
 	GetModerationRemovalOfMessage(ctx context.Context, groupID id.ID, seq uint64) (ModerationRemovalRow, error)
 	ListModerationRemovals(context.Context, id.ID, uint64, int32) (ModerationRemovalPage, error)
+
+	// The feed of file removals: rows of the same shape, with revisions of their own. Accept only
+	// writes the row, in the caller's transaction, which checks and deletes the references; a request
+	// id that any group's row already has is ErrConflict.
+	AcceptModerationFileRemoval(context.Context, ModerationRemovalRow) (ModerationRemovalRow, error)
+	GetModerationFileRemoval(ctx context.Context, groupID, requestID id.ID) (ModerationRemovalRow, error)
+	GetModerationFileRemovalByRequest(ctx context.Context, requestID id.ID) (ModerationRemovalRow, error)
+	ListModerationFileRemovals(ctx context.Context, groupID id.ID, after uint64, limit int32) (ModerationRemovalPage, error)
 }
 
 // BotStructuralEventPage is a bounded snapshot of the community event stream.
@@ -405,7 +431,18 @@ type Accounts interface {
 	GetUserByUsername(ctx context.Context, username string) (UserRow, error)
 	ListUsers(ctx context.Context, after id.ID, limit int32) ([]UserRow, error)
 	SetUserDisabled(ctx context.Context, userID id.ID, at *int64) error
-	TombstoneUser(ctx context.Context, userID id.ID, at int64) error // keeps username (R36)
+	// TombstoneUser keeps the username (R36) and clears audit_log.about_user where it names the user.
+	TombstoneUser(ctx context.Context, userID id.ID, at int64) error
+	// ListUnfinishedDeletions is a page, by id, of the accounts deleted at until or before that SetDeletionFinished has
+	// not marked. Bots are left out: a Bot's account ends with its installation.
+	ListUnfinishedDeletions(ctx context.Context, until int64, after id.ID, limit int64) ([]id.ID, error)
+	// SetDeletionFinished marks a deleted account as one with nothing left to delete; ErrNotFound for any other.
+	SetDeletionFinished(ctx context.Context, userID id.ID, at int64) error
+	// LockUser holds the user's row until the Tx ends, deleted accounts included; ErrNotFound for an unknown one. On
+	// Postgres it and LockUserForDeviceRegistration wait for each other, but unlike that lock it lets another
+	// transaction write a row that names the user: a ban or a join does so while it holds its community's lock. So a
+	// caller may go on to wait for a community (LockCommunity) under this lock, and never under the other one.
+	LockUser(ctx context.Context, userID id.ID) error
 	// UpdateProfile writes the display name, status message and bio in one statement (EOD E6); the
 	// caller has validated them. A nil field is left as it is (COALESCE in SQL, so two writers that
 	// change different fields never overwrite each other); "" clears one. ErrNotFound for an unknown
@@ -441,6 +478,7 @@ type Devices interface {
 	TouchDevice(ctx context.Context, deviceID id.ID, lastSeen int64) error
 	// SetDeviceLabel names a device of userID (nil clears it); ErrNotFound unless the device is the user's.
 	SetDeviceLabel(ctx context.Context, userID, deviceID id.ID, label *string) error
+	// RevokeDevice keeps the time of a first revocation: what the device is told of a deleted account hangs on it.
 	RevokeDevice(ctx context.Context, deviceID id.ID, at int64) error
 	PutDeviceList(ctx context.Context, l DeviceListRow) error
 	GetDeviceList(ctx context.Context, userID id.ID) (DeviceListRow, error)
@@ -452,7 +490,14 @@ type Devices interface {
 	CountLiveDevicesByUser(ctx context.Context, userID id.ID) (int64, error)
 	// ListDeviceCreationsSince lists the creation times of the user's devices since a cutoff, revoked ones included (the enrolment rate, Q04).
 	ListDeviceCreationsSince(ctx context.Context, userID id.ID, since int64) ([]int64, error)
-	// LockUserForDeviceRegistration serializes a user's count and insert within Tx.
+	// LockUserForDeviceRegistration locks the user's row until Tx ends. It serializes a user's count and insert, and
+	// whatever else must not run beside the deletion of the account.
+	//
+	// The order of locks on Postgres, for a transaction that touches reports or their audit rows: the user's row, then
+	// the report's, then the audit rows. A deletion (ops.DeleteAccount) takes the person (LockUser), their communities,
+	// this lock, their devices, and then in TombstoneUser the audit rows about them. A status change of a report takes
+	// its author (LockUser), the report, and adds an audit row; the sweep of closed reports takes one report a
+	// transaction, its author first. SQLite runs one write transaction at a time and has no such order.
 	LockUserForDeviceRegistration(ctx context.Context, userID id.ID) error
 	// CountLiveUnlistedDevicesByUser excludes listed, revoked, and expired unlisted rows.
 	CountLiveUnlistedDevicesByUser(ctx context.Context, userID id.ID, listed []id.ID, unlistedCutoff int64) (int64, error)
@@ -478,6 +523,10 @@ type Sessions interface {
 type Auth interface {
 	PutPasswordCredential(ctx context.Context, userID id.ID, phc string, updated int64) error
 	GetPasswordCredential(ctx context.Context, userID id.ID) (string, error)
+	GetPassword(ctx context.Context, userID id.ID) (PasswordRow, error)
+	// ResetPasswordCredential puts a password of the host in the place of the account's own, until expires;
+	// PutPasswordCredential and ChangePasswordCredential end it. ErrNotFound for an account without a password.
+	ResetPasswordCredential(ctx context.Context, userID id.ID, phc string, now, expires int64) error
 	// ChangePasswordCredential stores a changed password and records when it changed (Task 11, Q7), in one statement, so the
 	// hash is never written without its change time (fix round 2, security L1).
 	ChangePasswordCredential(ctx context.Context, userID id.ID, phc string, at int64) error
@@ -493,6 +542,8 @@ type Auth interface {
 	// DeleteRecoveryCodes drops every recovery code of the user, used or not.
 	DeleteRecoveryCodes(ctx context.Context, userID id.ID) error
 	ConsumeRecoveryCode(ctx context.Context, userID id.ID, hash []byte, at int64) error
+	// ListRecoveryCodes is every code of the user, used or not, by hash.
+	ListRecoveryCodes(ctx context.Context, userID id.ID) ([]RecoveryCodeRow, error)
 	CountRecoveryCodes(ctx context.Context, userID id.ID) (int64, error)
 	// PutWebauthnUser is INSERT ... ON CONFLICT (rp_id, user_id) DO NOTHING: a
 	// handle is minted once and never rotated, because the authenticator keeps
@@ -511,6 +562,16 @@ type Auth interface {
 	DeleteWebauthnCredential(ctx context.Context, userID id.ID, credID []byte) (int64, error)
 	// DeleteWebauthnCredentialsByUser deletes every credential of the user, under every rp_id.
 	DeleteWebauthnCredentialsByUser(ctx context.Context, userID id.ID) error
+	// DeleteSignInSecrets deletes all the user could sign in with, in one transaction: password, TOTP secret, backup
+	// codes, passkeys and passkey handles under every rp_id, open passkey ceremonies and OIDC identities. It returns
+	// how many rows went.
+	DeleteSignInSecrets(ctx context.Context, userID id.ID) (int64, error)
+	// DeletePersonalTraces deletes what the instance noted about the user beside what they wrote, in one transaction:
+	// sign-in attempts with their addresses, the changes to how they sign in, what they and their devices have read, their last posts in slow channels,
+	// the chosen presence, the invite they came with, their devices' key packages, and their membership rows in
+	// communities that are deleted, where no membership can be ended. It empties the names of their devices. It returns
+	// how many rows it changed.
+	DeletePersonalTraces(ctx context.Context, userID id.ID) (int64, error)
 	PutCeremony(ctx context.Context, c CeremonyRow) error
 	TakeCeremony(ctx context.Context, ceremonyID id.ID, now int64) (CeremonyRow, error) // single use
 	PruneCeremonies(ctx context.Context, now int64) (int64, error)
@@ -523,9 +584,22 @@ type Auth interface {
 	PutCeremonyCapped(ctx context.Context, c CeremonyRow, limit int, now int64) (int64, error)
 	PutOIDCIdentity(ctx context.Context, issuer, subject string, userID id.ID, created int64) error
 	GetOIDCIdentity(ctx context.Context, issuer, subject string) (id.ID, error)
+	// RecordLoginAttempt stores the attempt without the user when nobody has that id or the account is deleted.
 	RecordLoginAttempt(ctx context.Context, a LoginAttemptRow) error
 	CountLoginFailures(ctx context.Context, userID id.ID, since int64) (int64, error)
 	ClearLoginFailures(ctx context.Context, userID id.ID) error
+	// PruneLoginAttempts looks at the limit attempts that were stored first, of known and unknown accounts, and deletes
+	// those from before the one time or after the other. Fewer than limit deleted means that no more of them are left.
+	PruneLoginAttempts(ctx context.Context, before, after, limit int64) (int64, error)
+	// AddSignInChange writes c, whose ID is ignored, and returns the id it got. The caller holds the user's lock
+	// (LockUser), so one person's changes get their ids in the order in which they become visible.
+	AddSignInChange(ctx context.Context, c SignInChangeRow) (int64, error)
+	// ListSignInChanges is at most limit changes of the user, the newest first. When there are more, SignInNewCodes are
+	// left out before any other kind.
+	ListSignInChanges(ctx context.Context, userID id.ID, limit int64) ([]SignInChangeRow, error)
+	// PruneSignInChanges deletes the changes from before that time, of everybody. A later change gets a
+	// higher id than any that was deleted, but not after a dump and a load: ids go on from the highest one left then.
+	PruneSignInChanges(ctx context.Context, before int64) (int64, error)
 }
 
 type Invites interface {
@@ -535,6 +609,9 @@ type Invites interface {
 	// AND expires_at > now; ErrExhausted unless RowsAffected == 1.
 	RedeemInvite(ctx context.Context, codeHash []byte, now int64) (InviteRow, error)
 	RevokeInvite(ctx context.Context, inviteID id.ID, at int64) error
+	// RevokeAdminInvitesBy revokes the invites of creator that make an instance admin and are not revoked yet, and
+	// returns how many.
+	RevokeAdminInvitesBy(ctx context.Context, creator id.ID, at int64) (int64, error)
 	ListInvites(ctx context.Context, communityID *id.ID) ([]InviteRow, error)
 	// PutInviteSignup remembers that userID registered with the community invite
 	// inviteID, so that person's join with it spends no second use (protocol/09
@@ -551,6 +628,8 @@ type Invites interface {
 type MLS interface {
 	CreateGroup(ctx context.Context, g GroupRow) error
 	GetGroup(ctx context.Context, groupID id.ID) (GroupRow, error)
+	// GetGroupHead is GetGroup without PublicGroupState and GroupInfoBlob, which grow with the group.
+	GetGroupHead(ctx context.Context, groupID id.ID) (GroupRow, error)
 	// LockGroup serializes message acceptance against every mutation of this group's
 	// epoch, membership, freeze state and sequence. It must run inside Tx before
 	// reading policy or allocating the next sequence.
@@ -564,6 +643,8 @@ type MLS interface {
 	// indefinitely" at the moment a group stops being useful. Deviation ID1 fixes
 	// the method set once, so it is declared here rather than invented per caller.
 	ListGroupsForRetention(ctx context.Context, after id.ID, limit int32) ([]GroupRow, error)
+	// CloseGroup closes the group. The oldest messages of a call (kind 1) go in the same transaction, up to
+	// EndedCallPortion; the retention sweep deletes the rest.
 	CloseGroup(ctx context.Context, groupID id.ID, at int64) error
 	// The three statements invariant 11 runs, added by deviation B13. Plan 2
 	// records the first two as P2-D19 for the same work, so they are declared
@@ -587,8 +668,13 @@ type MLS interface {
 	EndAllVoiceSessions(ctx context.Context, at int64) error
 	NextSeq(ctx context.Context, groupID id.ID) (uint64, error) // one space, both streams
 	PutGroupState(ctx context.Context, groupID id.ID, epoch uint64, state, groupInfo, treeHash []byte) error
+	// PutQueuedState writes the state blob alone, for a queued proposal: the epoch stays, and with it the tree hash
+	// and the GroupInfo.
+	PutQueuedState(ctx context.Context, groupID id.ID, state []byte) error
 	AppendHandshake(ctx context.Context, h HandshakeRow) error
 	ListHandshakes(ctx context.Context, groupID id.ID, fromSeq uint64, limit int32) ([]HandshakeRow, error)
+	// LastHandshakeSeq is the highest seq of the group's stored handshakes, or 0.
+	LastHandshakeSeq(ctx context.Context, groupID id.ID) (uint64, error)
 	OldestHandshakeSeq(ctx context.Context, groupID id.ID) (uint64, error)
 	// GetCommitAtEpoch is the ONE handshake that carried a group into `epoch`:
 	// the lowest-seq row of kind 1 (commit) or 2 (external_commit) at that
@@ -604,6 +690,9 @@ type MLS interface {
 	PruneHandshakes(ctx context.Context, before int64) (int64, error)
 	PutProposal(ctx context.Context, p ProposalRow) error
 	ListProposals(ctx context.Context, groupID id.ID, epoch uint64, includeVoid bool) ([]ProposalRow, error)
+	GetProposal(ctx context.Context, groupID id.ID, ref []byte) (ProposalRow, error)
+	// ListDeviceProposals is ListProposals for the proposals that target deviceID, void ones included.
+	ListDeviceProposals(ctx context.Context, groupID id.ID, epoch uint64, deviceID id.ID) ([]ProposalRow, error)
 	VoidProposal(ctx context.Context, groupID id.ID, ref []byte, at int64) error
 	// ListClosedGroupLiveProposals is up to limit non-void proposals, of any epoch, of closed
 	// groups, ordered by group and ref: the sweep voids them, since no commit lands in a closed
@@ -616,9 +705,21 @@ type MLS interface {
 	ReissueProposal(ctx context.Context, oldRef []byte, p ProposalRow) error // keeps action_id
 	ReplaceMembers(ctx context.Context, groupID id.ID, epoch uint64, m []MemberRow) error
 	ListMembers(ctx context.Context, groupID id.ID) ([]MemberRow, error)
+	// GetLiveLeaf is the leaf that deviceID holds in the group now, or ErrNotFound.
+	GetLiveLeaf(ctx context.Context, groupID, deviceID id.ID) (MemberRow, error)
 	// ListBarredMembers is the group's live leaves whose device is quarantined or revoked, or whose
 	// account is deleted: the reconcile sweeper's one query per group for the Removes they are owed.
 	ListBarredMembers(ctx context.Context, groupID id.ID) ([]MemberRow, error)
+	// DeleteSettledOwedAdds deletes up to limit of the rows ListUnwelcomedMembers reads that owe nothing any more: the
+	// device holds no leaf of that membership, or the group is closed.
+	DeleteSettledOwedAdds(ctx context.Context, limit int64) (int64, error)
+	// ListUnwelcomedMembers is the group's live leaves that a commit brought in with a withdrawn Add. They hold no
+	// Welcome, and are owed a Remove whatever became of their access since.
+	ListUnwelcomedMembers(ctx context.Context, groupID id.ID) ([]MemberRow, error)
+	// ListGroupsOwedARemove is where the reconcile sweeper starts: at most limit open groups in which a revoked device
+	// holds a live leaf and no instance Remove of it stands, those of deleted accounts first and then
+	// those of the device revoked last.
+	ListGroupsOwedARemove(ctx context.Context, limit int32) ([]id.ID, error)
 	GroupsForDevice(ctx context.Context, deviceID id.ID) ([]id.ID, error)
 	// GroupsForTarget is Plan 2's P2-D3: the OPEN groups of one kind bound to one
 	// target (a channel's text and call groups), oldest first, over
@@ -672,6 +773,10 @@ type MLS interface {
 	ListPendingJoinGroups(ctx context.Context, after id.ID, limit int32) ([]id.ID, error)
 }
 
+// EndedCallPortion is how many messages of an ended call one transaction deletes: CloseGroup the oldest, the sweep the
+// rest, so that no other write waits for the deletion of a long call.
+const EndedCallPortion = 500
+
 // Messages is 005_messages.sql, implemented from task 23 onward.
 type Messages interface {
 	PutAppMessage(ctx context.Context, m AppMessageRow) error
@@ -690,6 +795,12 @@ type Messages interface {
 	// monotone in seq, so a mark raised to an expired seq could stand above surviving messages
 	// and turn a servable catch-up into E_PRUNED.
 	PruneAppMessages(ctx context.Context, groupID id.ID, cursorFloor uint64, deliveryFloor, now int64) (int64, error)
+	// DeleteEndedCallMessages deletes up to limit messages of the group if it is a closed call's, oldest first: what
+	// CloseGroup left, and the messages of calls closed otherwise. PrunedBelow stays: there is nothing to resync for.
+	DeleteEndedCallMessages(ctx context.Context, groupID id.ID, limit int64) (int64, error)
+	// ListEndedCallsWithMessages lists up to limit closed call groups after `after` that still hold a message, in
+	// group order: the sweep asks no group whose messages are gone.
+	ListEndedCallsWithMessages(ctx context.Context, after id.ID, limit int32) ([]id.ID, error)
 	// RaisePrunedBelow raises the group's MONOTONE message high-water (`mls_groups.pruned_below`)
 	// to `below`; a lower value is ignored. PruneAppMessages calls it itself with the exact seq it
 	// deletes; it stays on the interface for a caller that must record a deletion it made some
@@ -791,7 +902,8 @@ type VoiceSessions interface {
 // for a community channel they are what the permission resolver derives.
 type ChannelMembers interface {
 	// PutChannelMember is idempotent: a second call for the same pair keeps the
-	// first row and its added time.
+	// first row and its added time. For an account that is unknown, deleted or being deleted it writes nothing and
+	// answers no error: a caller to whom that matters reads the account afterwards, in the same transaction.
 	PutChannelMember(ctx context.Context, channelID, userID id.ID, at int64) error
 	// DeleteChannelMember answers ErrNotFound when the user was not a member.
 	DeleteChannelMember(ctx context.Context, channelID, userID id.ID) error
@@ -806,6 +918,9 @@ type ChannelMembers interface {
 	// user is a participant of, newest first, ties broken by channel id. A
 	// community channel is never listed, whatever channel_members says.
 	ListChannelsForUser(ctx context.Context, userID id.ID) ([]ChannelRow, error)
+	// ListDeletedDMParticipants is the deleted accounts among the participants of the user's live DMs and group DMs,
+	// each once.
+	ListDeletedDMParticipants(ctx context.Context, userID id.ID) ([]id.ID, error)
 }
 
 // Communities is the part of Structure whose tables are 00004_structure.sql:
@@ -972,18 +1087,21 @@ type Overwrites interface {
 	// DeleteOverwrite is P2-D9: DELETE /v1/channels/{id}/overwrites/{kind}/{target_id}.
 	// ErrNotFound when there was no such overwrite.
 	DeleteOverwrite(ctx context.Context, channelID id.ID, targetKind uint8, targetID id.ID) error
-	// DeleteUserOverwrites removes userID's own (kind 1) overwrites in every channel of
-	// communityID and answers how many went: a kick, ban or leave runs it with the membership
-	// delete, so a user overwrite never outlives the membership it was written for (fix wave I2).
-	DeleteUserOverwrites(ctx context.Context, communityID, userID id.ID) (int64, error)
+	// EndUserAllows ends what userID's own (kind 1) overwrites allow in every channel of communityID, and deletes
+	// those that deny nothing, or all of them if the account is deleted: a kick, a ban or a leave runs it with the
+	// membership delete, so rejoining opens nothing and escapes nothing. An overwrite may so name somebody who is no
+	// member. TombstoneUser and SoftDeleteCommunity delete those of the account and of everybody in the community.
+	EndUserAllows(ctx context.Context, communityID, userID id.ID) error
 }
 
-// MemberTimeouts is the part of Structure whose table is 00007_bans.sql (Plan 2 task 4):
-// §4.1's three ban methods plus P2-D10's listing.
+// MemberTimeouts is community_member_timeouts (00031, 00073). A timeout outlasts the membership: a row may be about
+// somebody who left, so it proves no membership. TombstoneUser and SoftDeleteCommunity delete the rows of theirs.
 type MemberTimeouts interface {
 	PutMemberTimeout(context.Context, MemberTimeoutRow) error
 	GetMemberTimeout(context.Context, id.ID, id.ID, int64) (MemberTimeoutRow, error)
 	DeleteMemberTimeout(context.Context, id.ID, id.ID) error
+	// DeleteEndedMemberTimeouts deletes every timeout that has ended at now.
+	DeleteEndedMemberTimeouts(ctx context.Context, now int64) error
 }
 
 type Bans interface {
@@ -1143,14 +1261,31 @@ type Blobs interface {
 }
 
 type Ops interface {
-	PutReport(ctx context.Context, r ReportRow) error
-	GetReport(ctx context.Context, reportID id.ID) (ReportRow, error)
-	// ListReports is GET /v1/reports (Plan 2 task 17): newest first, ties
-	// broken by id descending, at most limit.
-	ListReports(ctx context.Context, limit int32) ([]ReportRow, error)
-	UpdateReportStatus(ctx context.Context, reportID id.ID, status int32, result string) error
+	// PutReport files r and answers its id. While the same reporter has an open report of the same message and result,
+	// it stores nothing and answers that one's id: at most one is open (reports_open_once).
+	PutReport(ctx context.Context, r ReportRow) (id.ID, error)
+	// The reads and the status change of a report take their reader: a report about a message the reader wrote is
+	// ErrNotFound or left out, as if there were none (protocol/09 § Reports). id.Zero is nobody, who is shown all.
+	GetReport(ctx context.Context, reportID, reader id.ID) (ReportRow, error)
+	// ListReportSizes is the envelope sizes of the page ListReports would answer, in its order.
+	ListReportSizes(ctx context.Context, p ReportPage) ([]int64, error)
+	// ListReports is GET /v1/reports: newest first, ties broken by id descending, at most the page's limit.
+	ListReports(ctx context.Context, p ReportPage) ([]ReportListing, error)
+	// UpdateReportStatus moves a report from the status seen to status; ErrNotFound when it has another by now. closing
+	// is the unix time of a closing status, kept only when the report was open, and nil for the open one.
+	UpdateReportStatus(ctx context.Context, reportID, reader id.ID, seen, status int32, closing *int64) error
+	// ListReportsClosedBefore is at most limit of the reports closed at or before at, the oldest closing first, with whom
+	// each is about (nil when the instance does not know).
+	ListReportsClosedBefore(ctx context.Context, at int64, limit int32) ([]ReportDue, error)
+	// DeleteReportClosedBefore deletes the report if it is still closed at or before at, and says whether it did.
+	DeleteReportClosedBefore(ctx context.Context, reportID id.ID, at int64) (bool, error)
+	// EmptyReportNotes empties the detail of the audit rows about one report.
+	EmptyReportNotes(ctx context.Context, reportID id.ID) error
 	Audit(ctx context.Context, a AuditRow) error
+	// ListAudit is the whole audit log at or after since, newest first: the operator's own view (`dillad admin
+	// audit`). A route answers ListAuditFor, which leaves out the rows about the reader's own messages.
 	ListAudit(ctx context.Context, since int64, limit int32) ([]AuditRow, error)
+	ListAuditFor(ctx context.Context, reader id.ID, since int64, limit int32) ([]AuditRow, error)
 	SchemaVersion(ctx context.Context) (int64, error)
 }
 

@@ -163,6 +163,143 @@ pub(crate) async fn reload(inner: &Arc<Inner>) -> Result<(), ClientError> {
     }
 }
 
+/// The groups whose rows in the inbox are to be looked at again ([`stored_changed`]).
+#[derive(Default)]
+pub(crate) struct Checks {
+    asked: Mutex<HashSet<[u8; 16]>>,
+    /// The channels of the rows that the inbox showed when one was asked, which the snapshot may not carry yet.
+    shown: Mutex<HashSet<ChannelId>>,
+    /// Held by the check under way, so that they land in order.
+    one: tokio::sync::Mutex<()>,
+}
+
+/// Stored messages changed ([`crate::features::stored`]): the rows the inbox shows of that group say what the core says now,
+/// and those it no longer lists go. Nothing is added and the inbox stays as long as it was read; a release reads it
+/// from the top, as it may bring rows back. An inbox nobody opened holds no rows.
+pub(crate) fn stored_changed(
+    inner: &Arc<Inner>,
+    state: &crate::state::AppState,
+    what: crate::features::stored::Change,
+) {
+    match what {
+        crate::features::stored::Change::Released => {
+            let inner = inner.clone();
+            drop(inner.clone().spawn(async move { reload(&inner).await }));
+        }
+        crate::features::stored::Change::Group(g) if !state.mentions.rows.is_empty() => {
+            ask_check(inner, [g], state.mentions.rows.iter().map(|r| r.channel));
+        }
+        crate::features::stored::Change::Group(_) => {}
+    }
+}
+
+/// Asks for a check of the rows of `groups`. One waits at a time: what is asked before it starts is in it.
+fn ask_check(
+    inner: &Arc<Inner>,
+    groups: impl IntoIterator<Item = [u8; 16]>,
+    shown: impl IntoIterator<Item = ChannelId>,
+) {
+    if let Ok(mut known) = inner.mention_checks().shown.lock() {
+        known.extend(shown);
+    }
+    let Ok(mut asked) = inner.mention_checks().asked.lock() else {
+        return;
+    };
+    let waits = !asked.is_empty();
+    asked.extend(groups);
+    if waits || asked.is_empty() {
+        return;
+    }
+    drop(asked);
+    let inner = inner.clone();
+    drop(inner.clone().spawn(async move { check(&inner).await }));
+}
+
+async fn check(inner: &Arc<Inner>) -> Result<(), ClientError> {
+    let _one = inner.mention_checks().one.lock().await;
+    let changed = match inner.mention_checks().asked.lock() {
+        Ok(mut asked) => std::mem::take(&mut *asked),
+        Err(_) => return Err(ClientError::Stopped),
+    };
+    let mut shown_then = match inner.mention_checks().shown.lock() {
+        Ok(mut shown) => std::mem::take(&mut *shown),
+        Err(_) => return Err(ClientError::Stopped),
+    };
+    // An unread list is no answer: `groups()` reads an empty one then, which would say no changed group shows a row. A
+    // read that failed for a moment is tried again; one that keeps failing leaves the rows as they are.
+    let mut groups = None;
+    for _ in 0..5 {
+        groups = inner.engine().try_groups().await;
+        if groups.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let Some(groups) = groups else {
+        return Err(ClientError::Sync("E_STORE".into()));
+    };
+    // No row of a changed group is shown, nor was when it was asked: nothing to look at. A row on its way with a read is
+    // looked at by that read, as the change moved the count it compares.
+    shown_then.extend(inner.snapshot().mentions.rows.iter().map(|r| r.channel));
+    let of_changed = |g: &&GroupRow| g.kind == 0 && changed.contains(&g.group_id);
+    if !groups
+        .iter()
+        .filter(of_changed)
+        .any(|g| shown_then.contains(&ChannelId(g.target_id)))
+    {
+        return Ok(());
+    }
+    // What the publisher had applied when it was asked is in the snapshot then. After `asked` is taken: who asks from here on
+    // starts a check of their own.
+    inner.publish_settled(|_| ()).await?;
+    let snapshot = inner.snapshot();
+    let shown = &snapshot.mentions.rows;
+    // A group that waits for its removal feed keeps what it shows, and a held one shows nothing: both are read on release.
+    let readable: HashMap<ChannelId, [u8; 16]> = groups
+        .iter()
+        .filter(|g| g.kind == 0 && changed.contains(&g.group_id))
+        .filter(|g| inner.stored_access(g) == crate::client::StoredAccess::Read)
+        .map(|g| (ChannelId(g.target_id), g.group_id))
+        .collect();
+    let place = |r: &MentionRow| (r.channel, r.seq);
+    let mine = shown.iter().filter(|r| readable.contains_key(&r.channel));
+    let asked: HashSet<(ChannelId, u64)> = mine.clone().map(place).collect();
+    let Some(end) = mine.map(|r| (r.ts, readable[&r.channel], r.seq)).min() else {
+        return Ok(());
+    };
+    // From the newest one to the last one shown.
+    let mut now: HashMap<(ChannelId, u64), String> = HashMap::new();
+    let mut cursor = None;
+    loop {
+        let page = fetch(inner, cursor).await?;
+        now.extend(page.rows.into_iter().map(|r| (place(&r), r.excerpt)));
+        cursor = page.cursor;
+        if !page.more || cursor.is_none_or(|at| at <= end) {
+            break;
+        }
+    }
+    let none_left = shown.iter().all(|r| {
+        let at = place(r);
+        asked.contains(&at) && !now.contains_key(&at)
+    });
+    inner.publish(move |s| {
+        s.mentions.rows.retain_mut(|r| {
+            let at = place(r);
+            match now.get(&at) {
+                Some(excerpt) if asked.contains(&at) => r.excerpt.clone_from(excerpt),
+                None if asked.contains(&at) => return false,
+                _ => {}
+            }
+            true
+        });
+    });
+    // Older ones are no more than one press away otherwise, and an empty inbox has no such press.
+    if none_left && snapshot.mentions.more {
+        return reload(inner).await;
+    }
+    Ok(())
+}
+
 impl Mentions {
     /// The handle over `inner` (a test without a [`Client`]).
     #[cfg(test)]
@@ -204,11 +341,19 @@ impl Mentions {
             let Some(cursor) = claim.lock().ok().and_then(|mut t| t.take()) else {
                 return Ok(());
             };
+            let changes = inner.stored_changes().clone();
+            let seen = changes.total();
             let read = fetch(&inner, cursor).await;
             let failed = read.as_ref().err().cloned();
             let again: Arc<Mutex<bool>> = Arc::default();
             let again_in = again.clone();
             let check = inner.stored_check();
+            let overtaken: Arc<Mutex<bool>> = Arc::default();
+            let overtaken_in = overtaken.clone();
+            let ids: Vec<[u8; 16]> = read
+                .as_ref()
+                .map(|p| p.groups.iter().map(|g| g.group_id).collect())
+                .unwrap_or_default();
             inner
                 .publish_settled(move |s| {
                     let mut inbox = std::mem::take(&mut s.mentions);
@@ -234,6 +379,12 @@ impl Mentions {
                             inbox.loaded = true;
                             inbox.more = more;
                             inbox.cursor = cursor.or(inbox.cursor);
+                            // A removal that was reported while the page was read found none of its rows to look at.
+                            if changes.total() != seen
+                                && let Ok(mut o) = overtaken_in.lock()
+                            {
+                                *o = true;
+                            }
                         }
                         Err(e) => inbox.error = Some(e.to_string()),
                     }
@@ -243,6 +394,9 @@ impl Mentions {
                     }
                 })
                 .await?;
+            if overtaken.lock().is_ok_and(|o| *o) {
+                ask_check(&inner, ids, []);
+            }
             // A block changed while this read was out (it may hold the blocked sender's rows), or a feed was read. One
             // more, from the top.
             if again.lock().is_ok_and(|a| *a) {
@@ -638,5 +792,89 @@ mod tests {
         let page = fetch(&inner, None).await.unwrap();
         assert_eq!(page.rows.len(), 1, "after it");
         assert_eq!(page.rows[0].excerpt, "the root message");
+    }
+
+    type Seeded = (
+        Arc<Inner>,
+        crate::client::tests::Published,
+        tempfile::TempDir,
+        tokio::sync::watch::Sender<Arc<crate::state::AppState>>,
+        Arc<Mutex<rusqlite::Connection>>,
+    );
+
+    /// The root of the seeded store as another member's mention of this account, and the snapshots' sender.
+    fn with_a_mention() -> Seeded {
+        use crate::client::tests::{
+            offline_inner_on, open_removals, seeded_community_store, seeded_state,
+        };
+        let (store, _) = seeded_community_store();
+        mark_the_root(&store, 1);
+        let (tx, rx) = tokio::sync::watch::channel(Arc::new(seeded_state()));
+        let (inner, published, dir) = offline_inner_on(store.clone(), rx);
+        open_removals(&inner);
+        (inner, published, dir, tx, store)
+    }
+
+    fn mark_the_root(store: &Mutex<rusqlite::Connection>, mention: i64) {
+        store
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE app_messages SET sender_user=?2, mention=?3 WHERE group_id=?1 AND thread_id IS NULL",
+                rusqlite::params![
+                    crate::client::tests::SEED_GROUP.as_slice(),
+                    [5u8; 16].as_slice(),
+                    mention
+                ],
+            )
+            .unwrap();
+    }
+
+    /// How long the snapshot comes after the state it carries.
+    const LAG: std::time::Duration = std::time::Duration::from_millis(150);
+
+    /// The message is removed after the page was read and before it is shown.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_page_that_a_removal_overtook_keeps_no_removed_message() {
+        use crate::client::tests::{SEED_GROUP, seeded_state};
+        let (inner, mut published, _dir, tx, store) = with_a_mention();
+        let mut state = seeded_state();
+        let read = Mentions::of(inner.clone()).load();
+        let claimed = |s: &crate::state::AppState| s.mentions.loading;
+        let zero = std::time::Duration::ZERO;
+        assert!(published.publish(&mut state, &tx, zero, claimed).await);
+        // The page is read, and waits to be shown.
+        tokio::time::sleep(LAG).await;
+        mark_the_root(&store, 0);
+        let change = crate::features::stored::Change::Group(SEED_GROUP);
+        crate::features::stored::changed(&inner, &state, change);
+        let shown = |s: &crate::state::AppState| s.mentions.loaded && !s.mentions.rows.is_empty();
+        assert!(published.publish(&mut state, &tx, LAG, shown).await);
+        let gone = |s: &crate::state::AppState| s.mentions.rows.is_empty();
+        assert!(
+            published.publish(&mut state, &tx, LAG, gone).await,
+            "a removed message stays"
+        );
+        read.await.unwrap().unwrap();
+    }
+
+    /// The page and the change are applied in one go: whoever looks at once sees a snapshot without the page's rows.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_change_reported_with_the_page_is_seen_in_its_rows() {
+        use crate::client::tests::{SEED_GROUP, seeded_state};
+        let (inner, mut published, _dir, tx, store) = with_a_mention();
+        let mut state = seeded_state();
+        state.mentions.rows = fetch(&inner, None).await.unwrap().rows;
+        assert_eq!(state.mentions.rows.len(), 1);
+        mark_the_root(&store, 0);
+        let change = crate::features::stored::Change::Group(SEED_GROUP);
+        crate::features::stored::changed(&inner, &state, change);
+        tokio::time::sleep(LAG).await;
+        tx.send_replace(Arc::new(state.clone()));
+        let gone = |s: &crate::state::AppState| s.mentions.rows.is_empty();
+        assert!(
+            published.publish(&mut state, &tx, LAG, gone).await,
+            "a removed message stays"
+        );
     }
 }

@@ -126,7 +126,7 @@ func corruptDSKPub(repo store.Repository, device id.ID, n int) error {
 
 // fakeAssertions is the enrolment-assertion store Sessions spends on the
 // pending path. The concrete type lives in internal/api (task 9); Sessions
-// takes the one-method interface, so a test needs no import cycle.
+// takes the interface, so a test needs no import cycle.
 type fakeAssertions struct {
 	items map[string]id.ID
 	needs map[string]bool // tokens still waiting for their second factor
@@ -148,6 +148,12 @@ func (f *fakeAssertions) issueNeedingSecondFactor(user id.ID) string {
 	token := f.issue(user)
 	f.needs[token] = true
 	return token
+}
+
+// PasswordOf answers a login without a password: internal/api tests those with one.
+func (f *fakeAssertions) PasswordOf(token string) (id.ID, []byte, bool, bool) {
+	user, ok := f.items[token]
+	return user, nil, f.needs[token], ok
 }
 
 func (f *fakeAssertions) Spend(token string) (id.ID, bool, bool) {

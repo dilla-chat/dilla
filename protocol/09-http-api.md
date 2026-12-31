@@ -48,15 +48,16 @@ passkey legs, `POST /v1/auth/factors/remove` and `POST /v1/auth/recovery/codes`;
 service's `GET /v1/devices/{device_id}/keypackage`, `GET /v1/welcomes` and
 `DELETE /v1/welcomes/{welcome_id}` are socket routes too. So is the messaging area: every `/v1/groups/…` route (create, info, tree, handshakes, commit,
 proposal, proposals, resync, fork-report, heal, heal-state, message, messages, cursor, the managed
-Bot send and its receipts, the moderation removals), `/v1/dms`, `/v1/reports`, the readable channel routes (`POST`/`GET
+Bot send and its receipts, the moderation removals of messages and of files), `/v1/dms`, `/v1/reports`, the readable channel routes (`POST`/`GET
 /v1/channels/{id}/messages`, `PATCH`/`DELETE …/messages/{seq}`, `GET …/search`, `PUT …/read-state`),
 the call routes (`POST /v1/channels/{id}/calls`, `GET /v1/channels/{id}/call`,
 `GET /v1/communities/{id}/calls`, `DELETE /v1/calls/{call_id}`, `…/share`, `…/rtt`, `…/decline`,
 `…/stats`), and the history requests (`GET /v1/history/requests`, `GET /v1/history/requests/{id}`,
 `POST …/claim`, `POST …/done`; § History), and the soundboard's reference list and assets group id (`GET
-/v1/communities/{id}/assets?kind=`, `GET /v1/communities/{id}/assets-group`, wire 8; § Server assets). The blob routes
+/v1/communities/{id}/assets?kind=`, `GET /v1/communities/{id}/assets-group`, wire 8; § Server assets) and its edit list
+(`GET /v1/communities/{id}/asset-edits?kind=0`). The blob routes
 (`/v1/channels/{id}/blobs/…`) carry binary bodies above a frame and stay on HTTP, and so do the community asset body
-routes (`/v1/communities/{id}/assets/{blob_id}` and its `…/confirm`). A message send's idempotency key derives from its message id and its ciphertext, so a
+routes (`/v1/communities/{id}/assets/{blob_id}`, its `…/confirm` and its `…/edit`). A message send's idempotency key derives from its message id and its ciphertext, so a
 send written again after a reconnect to the same dillad process within four minutes of its first write
 is answered from the instance's five-minute in-memory replay record and stores one message. Past four
 minutes, or when the socket reaches another incarnation (another instance id, restore generation or
@@ -83,8 +84,8 @@ installation is still enrolling, which the gateway does not admit. The retired `
   recovery legs, device enrollment, and `POST /v1/gateway/ticket` (the one-time ticket a browser's
   socket upgrade spends). There is no socket yet to carry them.
 - *Large binary bodies.* Blob upload and download (`/v1/channels/{id}/blobs/…`), the community
-  asset body routes (`/v1/communities/{id}/assets/{blob_id}` and its `…/confirm`, § Server assets; the reference list
-  and `…/assets-group` are socket routes), GIF media bytes
+  asset body routes (`/v1/communities/{id}/assets/{blob_id}`, its `…/confirm` and its `…/edit`, § Server assets; the
+  reference list, the edit list and `…/assets-group` are socket routes), GIF media bytes
   (`GET …/gifs/media/{gif_id}`), the webhook avatars the instance fetched (`GET
   /v1/communities/{community}/bot/webhook-avatars/{avatar_id}`) and the backup chunks
   (`/v1/backups/…`, bodies up to 4 MiB + 1 KiB, above the 197120-byte frame; their small index,
@@ -159,7 +160,7 @@ before it ("every route below is `E`").
 | `PATCH /v1/accounts/me/presence` | E | `[choice(uint)]` | `204`; choice: 1 Online, 2 Idle, 3 Do Not Disturb, 4 Invisible |
 | `POST /v1/accounts/me/presence/activity` | E | — | `204`; refreshes this live device's activity time |
 | `PATCH /v1/accounts/me` | E | `[display(tstr\|null), status_msg(tstr\|null), bio(tstr\|null)]` | `204`; a `null` leaves that field as it is and `""` clears it; `400` when a given field is refused, and then nothing is written (below) |
-| `DELETE /v1/accounts/me` | E (step-up) | `[]` | `204` — credential purge, Removes from every group, tombstone keeping `username` |
+| `DELETE /v1/accounts/me` | E (step-up for deletion) | `[stepups([tstr])]`, at most 2 | `204`; the account is deleted (below). `403 E_FORBIDDEN` for the owner of a community and for a Bot's account, before the tokens are looked at; `403 E_STEP_UP` when the tokens do not prove enough and `403 E_FACTOR_TOO_NEW` when the factor is too new (§ Second factors); a refusal spends no token |
 | `POST /v1/devices` | E | `[device_id, dsk_pub, tier, signer_tier, credential, nonce(bstr32), sig(bstr64)]` | `[device_id]`; `403 E_FORBIDDEN` when `sig` does not prove possession of `dsk_pub` (`02` § Device sessions item 7) and, `device cap reached`, at 8 live devices; `429 E_RATE_LIMITED` with `retry_after_ms` past 3 live rows created in the hour; it never evicts; `409 E_INVALID_REQUEST` when `device_id` exists or a live device of the user holds `dsk_pub` |
 | `GET /v1/devices` | E | — | `[[device_id, tier, signer_tier, verified_at, revoked_at, last_seen, label\|null]]` |
 | `PATCH /v1/devices/{device_id}` | E | `[label\|null]` | `204` names the device (null clears the name); the label is under the shared text rule below (NFC, trimmed, 1 to 64 characters, one line, no control, bidirectional or other invisible character), and the label is not part of the signed device list, so the server can see and change it; else `400 E_INVALID_REQUEST`; the device may be the caller's own or another live device of the same user; `404 E_NOT_FOUND` for another user's, an unknown or a removed (revoked) device; `403 E_FACTOR_REQUIRED` while the session owes a second factor; spends the device session's write bucket |
@@ -260,15 +261,59 @@ name: it is not end-to-end encrypted, and anyone who shares a community with the
 is not here: it is end-to-end encrypted and travels as user avatar references (below). `GET /v1/accounts/me` and each row of the member list answer `status_msg` and `bio` as the last two elements (`""`
 when unset). A client written for the seven-element `me` row or the seven-element member row reads the extra elements as absent.
 
-One row above describes more than any released instance does. It is recorded here so a client
-plans against what an instance answers, not against what the table would otherwise promise:
+`DELETE /v1/accounts/me` does this in one transaction: it empties the profile and keeps the `username` taken, disables
+the account, revokes every device, ends every session, takes the person out of every community, and deletes the
+password, the authenticator secret, the backup codes, the passkeys and the OIDC identity. After the answer the
+connection that carried the request closes like every other of the account. The other members of its communities get op
+54, and a Remove of each device is proposed to every text, call and assets group it was in, direct messages included. An
+owner hands each community over or deletes it first.
 
-- `DELETE /v1/accounts/me` tombstones the account keeping its `username`, disables it, and deletes
-  every session of every device with their sockets closed. It does **not** yet purge the credential
-  rows (password PHC, TOTP secret, recovery-code hashes, WebAuthn credentials, OIDC identity) or
-  remove the user from its MLS groups. The tombstone stops every one of those credentials
-  authenticating immediately; the stored secrets survive until the credential deletes and the
-  group-removal path land, and this paragraph goes when they do.
+The same transaction deletes the record of sign-ins with their addresses, the read positions and the presence, empties the
+names of the devices, and revokes the person's open invites that make an instance admin.
+
+**What stays after a deletion:**
+
+| What | Why, and who can see it |
+|---|---|
+| The account's row: its id, its username and when it was deleted | Nobody else can take the name and pass for the person |
+| Messages, in communities and in direct messages | They belong to the conversation. An encrypted message stays readable for those who hold its key; the instance keeps who sent it and when. The other people in a direct message keep it, with the deleted account among its members |
+| Files, sounds and emoji sent or uploaded | As the messages they came with. Somebody who may remove them still can |
+| The encrypted backups | The instance cannot read them, and nobody can sign in to fetch them |
+| The devices, without their names: each one's id, public key, times and when it was revoked. And the account's signed device lists, which stay readable | What the devices signed must still check: a removal, a sound |
+| Bans, warnings, and that a moderator muted the person in voice, with what a moderator wrote about the person | The community's record of what was done to a member. A timeout and the person's own channel overwrites go with the account, also where the person was no member any more |
+| Reports the person made, and the audit log | The record of who reported or decided something. An audit row about a report no longer names the person as the one it was about |
+| Reports about a message the person wrote, with the person as its author | Still withheld from that account; deleted 90 days after the report is closed, as every report |
+| The edits of sounds the person made, with the editor | As the sounds themselves |
+| Invites the person made, except those that make an instance admin | They belong to the community, as after a kick |
+| Requests for older messages: who asked, who answered and when | No content is in them |
+| Which encrypted groups the devices were in, and the handshakes they sent there | The group needs them until the devices are out, and keeps them as its history |
+| That the Bot gave the person a role for joining | Nothing reads it any more |
+| The person as the owner of a community, when the operator deleted an owner | A community always has an owner in the database |
+
+**In the encrypted groups** three things happen one after the other:
+
+1. From the deletion on the instance opens no session for the account's devices and answers none of their requests. A
+   connection that is still open gets new messages until it is closed: `DELETE /v1/accounts/me` closes the account's
+   connections right after its answer. After `dillad admin user delete`, a process of its own, they close within one
+   heartbeat interval.
+2. The instance proposes the `Remove`s. `DELETE /v1/accounts/me` proposes them at once. After `dillad admin user delete`
+   the instance's sweep does. It runs every minute and begins with the groups of deleted accounts, at most 32 of them a
+   minute, so it comes to the groups of one person in its first run or, with more than 32, in the next ones. The hourly
+   pass that finishes deleted accounts proposes what is still missing, also for an account that an earlier version
+   deleted. A group that has to heal first waits for that. Until the proposal the group takes messages as before.
+3. A member commits, which needs one of the group's members online. From the proposal until the commit the group takes
+   no new messages (`02` invariant 5). In a `text` group a proposal is void after 24 hours, which lifts that stop until
+   the sweep proposes the `Remove` again (`02` invariant 6).
+
+What is sent before the commit is sent under a key that the deleted account's devices hold. They could read it if they
+got it: from the connection of step 1, or from an instance that does not keep to this. What is sent after the commit
+they cannot read.
+
+The profile picture is served to nobody from the deletion on. Its file is not part of the transaction: an hourly pass drops the
+reference, and the file goes after `blobs.gc_grace` (§ Profile pictures). Copies on other people's devices stay there.
+
+A backup that the operator made of the instance holds the account as it was then, and restoring one from before the
+deletion brings the account back.
 
 `blob` is the full six-element signed list of `03` § Device list. The instance verifies it and acts
 on its revocations (`02` § Device sessions item 6).
@@ -367,7 +412,7 @@ a second factor.
 | `DELETE /v1/communities/{community}/bot` | E (human, manage_community) | `[request_id,expected_revision]` | 204 |
 | `POST /v1/communities/{community}/bot/restart` | E (human, manage_community, wire v3) | `[installation_id]` | `[restart_requested,restart_handled]`; coalesces while a request is pending; audited (protocol/10 § Restart) |
 | `PUT /v1/communities/{community}/bot/music-settings` | E (human, manage_community, wire v3) | `[installation_id,volume,idle_minutes]` | widened installation; volume 25/50/75/100, idle 5/15/30 minutes |
-| `GET /v1/bot-runtime/installations` | R | — | `[installations]`; at most 100, after cursor is an installation id; `v=2` returns the widened installation (protocol/10) |
+| `GET /v1/bot-runtime/installations` | R | — | `[installations]`; at most 100, after cursor is an installation id; `v=2` returns the widened installation; `removed=1` returns instead `[installation_id, removed_at]` of the runtime's installations that cannot come back (protocol/10) |
 | `PUT /v1/bot-runtime/installations/{installation}/status` | R (owning runtime) | `[version\|null,restart_handled]` | 204 |
 | `POST /v1/bot-runtime/installations/{installation}/claim` | R | `[request_id]` | `[installation,claim_id,claim_expires]` |
 | `POST /v1/bot-runtime/installations/{installation}/enroll` | R | `[request_id,claim_id,umk_pub,ssk_pub,sig_umk_ssk,device]` | `[bot_user,bot_device,username]`; no bearer token |
@@ -378,7 +423,8 @@ a second factor.
 | `GET /v1/bot-runtime/installations/{installation}/keypackages/{operation}` | B (joining/ready) | — | `[expected_generation,upload_sha256,count]` or 404 |
 | `POST /v1/bot-runtime/installations/{installation}/groups` | B (joining/ready) | `[operation_id,expected_generation,registration_body]` | `201` new / `200` exact replay: registration receipt |
 | `GET /v1/bot-runtime/installations/{installation}/groups/{operation}` | B (joining/ready) | — | registration receipt or 404 |
-| `GET /v1/bot-runtime/installations/{installation}/moderation/removals/{request}` | B (ready, removal capability, owning installation) | — | `[action_id,community_id,group_id,actor_user_id,actor_device_id,target_seq,removal_revision,accepted_at]`; accepted signed removal only |
+| `GET /v1/bot-runtime/installations/{installation}/moderation/removals/{request}` | B (ready, removal capability, owning installation) | — | `[action_id,community_id,group_id,actor_user_id,actor_device_id,target_seq,removal_revision,accepted_at]`; accepted signed removal only; a removal in another community is `404 E_NOT_FOUND`, as an unused id is |
+| `GET /v1/bot-runtime/installations/{installation}/moderation/file-removals/{request}` | B (ready, removal capability, owning installation) | — | the same eight elements and refusals for an accepted signed removal of files; the revision is that of the feed of file removals |
 
 Bot v2 removed the private kind-3 interaction groups with their admission, context,
 synchronization and heal routes, the AutoModeration grant routes and the Bot's automatic
@@ -475,6 +521,8 @@ permission checks still apply.
 | `PUT /v1/bot-runtime/health` | B (ready, own community), socket | `[probe_ok(0\|1), probe_at, queue_depth, oldest_wait_ms, music_start_p95_ms, failing_since\|null]`, then optionally `failed_commands` and `stored_text_kept(0\|1)` (`10` § Health) | `204`; `400` for another shape |
 | `POST /v1/groups/{group}/moderation/removals` | E (a Bot is refused 403) | `[proof_bstr, signature64]` | `[action_id, removal_revision]`, also for a message that retention has pruned; `403 E_FORBIDDEN` without `manage_messages` in the channel or when the author does not rank below the caller; `404 E_NOT_FOUND` for a channel the caller cannot view, a message already deleted or removed, one the instance holds no record of and one whose author is no longer known; `400 E_REMOVAL_PROOF_EXPIRED` for a proof outside its acceptance window; `400 E_INVALID_REQUEST` when the caller's newest signed device list does not name the device, with its key, as valid at the acceptance time; `401 E_UNAUTHENTICATED` for a signature that does not verify, or whose public key or `R` has small order (`10` § Role delegation and human moderation API) |
 | `GET /v1/groups/{group}/moderation/removals?after=N&limit=L` | E (a Bot is refused 403) | — | `[removal_rows, next_revision]` |
+| `POST /v1/groups/{group}/moderation/file-removals` | E (a Bot is refused 403) | `[proof_bstr, signature64]` | `[action_id, revision]`; the refusals of `POST …/moderation/removals`, but the message may already be deleted or removed; a file that somebody other than the message's author uploaded stays; also `403 E_NOT_UPLOADER` when the channel references only such files, `404 E_NOT_FOUND` when the channel references none of the files, and `409 E_COMMIT_CONFLICT` for a `request_id` accepted with another proof (`10` § Removing files of a message) |
+| `GET /v1/groups/{group}/moderation/file-removals?after=N&limit=L` | E (a Bot is refused 403) | — | `[file_removal_rows, next_revision]` (`10` § Removing files of a message) |
 | `GET /v1/communities/{id}/self-roles` | E (community member) | — | `[[role_id, role_name, position, selected(uint)]]` |
 | `PUT /v1/communities/{id}/self-roles/policy` | E (manage_roles) | `[request_id, role_ids]` | `[request_id, accepted_count]` |
 | `PUT /v1/communities/{id}/self-roles/{role_id}` | E (community member) | `[request_id, enabled(uint 0 or 1)]` | `204` |
@@ -485,7 +533,7 @@ permission checks still apply.
 | `POST /v1/communities/{community}/bot/join-role-grants` | E (ready Bot session, wire v3, roles capability) | `[request_id, member_id, episode_id]` | `[request_id, installation_id, community_id, member_id, episode_id, role_id]` immutable grant receipt; 204 when the episode is current but no join role is configured; 404 for a stale episode; repeated identical requests return the same receipt |
 | `PUT /v1/communities/{id}/role-panels` | E (current manage_roles session; ready Roles-capable Bot) | `[request_id, channel_id, accepted_message_seq, [[emoji, role_id]...]]` | `[request_id, accepted_option_count]`; requires an accepted Bot send receipt for the channel and every role must remain approved and eligible; readable rows, when present, must match the receipt |
 | `POST /v1/communities/{id}/role-panels/{channel_id}/{message_seq}/reaction` | E (current human channel member; after an accepted encrypted event) | `[group_id, event_seq, emoji, enabled(uint 0 or 1)]` | `204`; actor is the session user, and only the exact approved mapping for this registered panel may change that actor's reaction grant source; an event that retention has pruned still counts, from its fingerprint row (`10` § Role delegation and human moderation API) |
-| `PUT /v1/communities/{id}/members/{user_id}/timeout` | E (moderate_members) | `[request_id, expires_unix]` | `[request_id, expires_unix]` |
+| `PUT /v1/communities/{id}/members/{user_id}/timeout` | E (moderate_members) | `[request_id, expires_unix]` | `[request_id, expires_unix]`; `400` for an end more than 28 days away (`10`) |
 | `DELETE /v1/communities/{id}/members/{user_id}/timeout` | E (moderate_members) | `[request_id]` | `204` |
 | `GET /v1/communities/{id}/members/{user_id}/timeout` | E (member or moderate_members) | — | `[expires_unix|null]` |
 | `POST /v1/communities/{id}/members/{user_id}/warning` | E (moderate_members; actor must outrank target) | `[request_id]` | `[request_id, action_id, community_revision, accepted_at]` |
@@ -586,7 +634,8 @@ Errors: `410 E_INVITE_INVALID` when the invite is expired, exhausted or revoked.
 | Method and path | Auth | Request | Response |
 |---|---|---|---|
 | `POST /v1/auth/password/login` | — | `[username(tstr), password(tstr)]` | `[assertion(tstr), needs(uint)]`, or `[assertion(tstr), needs(uint), passkey(uint)]` when `needs` is not 0 (`needs`, `passkey`: § Second factors) |
-| `POST /v1/auth/password` | E (step-up) | `[old(tstr\|null), new(tstr), stepup(tstr\|null)]`; the third element may be left out (a null `stepup`) | `204`; a `new` shorter than 12 characters (Unicode code points) is `400 E_INVALID_REQUEST`, answered before `old` or `stepup` is checked; a stored password set before this minimum still logs in; a wrong `old` is `403 E_FORBIDDEN`, counted on the step-up ledgers (§ Second factors), so past their free attempts every attempt, the right one included, is `429 E_RATE_LIMITED`; `429` too, before any guess, while the client address's login failure budget is spent. A **first** password (the account has none, `old` is null) needs a session established within `auth.session.reauth_window` (`403 E_FORBIDDEN` otherwise) and, when the account holds a second factor, a step-up token, checked after the window check and before the new password is hashed (`403 E_STEP_UP` without a valid one) and spent once it is hashed, so a failed hash leaves it unspent; `stepup` is ignored when a password exists, where `old` is the step-up |
+| `POST /v1/auth/password` | E (step-up) | `[old(tstr\|null), new(tstr), stepup(tstr\|null)]`; the third element may be left out (a null `stepup`) | `204`; a `new` shorter than 12 characters (Unicode code points) is `400 E_INVALID_REQUEST`, answered before `old` or `stepup` is checked; a stored password set before this minimum still logs in; a wrong `old` is `403 E_FORBIDDEN`, counted on the step-up ledgers (§ Second factors), so past their free attempts every attempt, the right one included, is `429 E_RATE_LIMITED`; `429` too, before any guess, while the client address's login failure budget is spent. A **first** password (the account has none, `old` is null) needs a session established within `auth.session.reauth_window` (`403 E_FORBIDDEN` otherwise) and, when the account holds a second factor, a step-up token, checked after the window check and before the new password is hashed (`403 E_STEP_UP` without a valid one) and spent once it is hashed, so a failed hash leaves it unspent. A **changed** password needs `old` and, when the account holds a second factor, a step-up token too, checked before `old` is looked at: without any it is `403 E_STEP_UP_FACTOR`, the same whether `old` is right or wrong, and one that is not valid is `403 E_STEP_UP`; it is spent as for a first password, so a wrong `old` leaves it |
+| `POST /v1/auth/password/new` | — | `[assertion(tstr), new(tstr)]` | `[assertion(tstr)]`: the step after a sign-in with a one-time password (§ Second factors, "A password that the operator made"). `new` as for `POST /v1/auth/password`, and not the one-time password itself (`400 E_INVALID_REQUEST`); `401 E_UNAUTHENTICATED` for an assertion that is unknown, expired, spent, still owes a factor or was not made with a one-time password, and when that password is over or was replaced meanwhile; it spends the assertion only when it writes, and the tokens of the second step's limit |
 | `POST /v1/auth/totp/enroll` | E, F | `[stepup(tstr\|null)]` | `[secret(tstr), otpauth_url(tstr)]` (§ Second factors) |
 | `POST /v1/auth/totp/confirm` | E, F | `[code(tstr)]` | `[backup_codes([tstr])]` (§ Second factors) |
 | `POST /v1/auth/totp/verify` | — | `[assertion(tstr), code(tstr)]` | `[assertion(tstr)]`; accepts an assertion owing `needs` 1 only; `429 E_RATE_LIMITED` while the account is locked out (the assertion is spent) |
@@ -618,10 +667,11 @@ full contract.
 | `POST /v1/auth/passkey/register/begin` | E, F | `[stepup(tstr\|null)]` | `[ceremony_id(bstr16), options(tstr)]`; the user's credentials are excluded; `409 E_INVALID_REQUEST` when the account already holds 1024 passkeys (checked before the step-up token is spent) |
 | `POST /v1/auth/passkey/register/finish` | E, F | `[ceremony_id, response(tstr), name(tstr)]` | `[cred_id(bstr), backup_codes([tstr])]`; `name` is 1–64 bytes of UTF-8 without control characters (`400` otherwise, the ceremony kept); an unknown, spent or expired ceremony, another account's, or a response that does not verify is `400 E_INVALID_REQUEST` (another account's ceremony is not spent); clears `factor_owed`; `403 E_STEP_UP` as for confirm; `409 E_INVALID_REQUEST` at 1024 passkeys |
 | `POST /v1/auth/passkey/login/finish` | — | `[ceremony_id, response]` or `[ceremony_id, response, assertion(tstr)]` | `[assertion(tstr), needs(uint 0\|1)]`: 0 when the authenticator verified the user, else 1; `401 E_PASSKEY_UNKNOWN` for a passkey this instance does not hold. The optional third element binds the passkey to a first-factor login: it must be a live assertion that `/password/login` or the OIDC callback (browser or desktop) issued and that still owes a factor, else `401 E_UNAUTHENTICATED` before the ceremony runs, alike for unknown, expired, spent, complete and other assertions; a passkey of another account than that assertion's is `403 E_PASSKEY_OTHER_ACCOUNT` and issues nothing (counted as a failed login); a matching one spends the bound assertion. Without it nothing changes, so older clients are unaffected; a finish whose ceremony is absent (expired, evicted, spent or unknown) is `401 E_UNAUTHENTICATED` and is not counted on the address's login failure budget, while a present ceremony with an assertion that does not verify is; `429 E_RATE_LIMITED`, and no assertion, when it would owe 1 while the account is locked out. Each finish spends one `login` token, and a refused one is recorded on the address's login failure budget as a wrong password is, so a passkey is no way around the login throttle |
-| `GET /v1/auth/factors` | E, F | — | `[owed(uint), totp(uint\|null), passkeys([[cred_id(bstr), name(tstr), created(uint), last_used(uint\|null)]]), backup_codes_left(uint), password(uint), password_changed(uint\|null)]`: `password_changed` is when the password was last changed (`POST /v1/auth/password`), null when unknown (set before migration 00052) or there is none; an account marked as owing that holds a factor is cleared first and answers `owed` 0 (§ Second factors) |
-| `POST /v1/auth/stepup` | E | `[method(uint 0 password\|1 totp\|2 backup code), secret(tstr)]` | `201 [stepup(tstr), expires(uint)]`; a wrong secret is `403 E_STEP_UP`; `429 E_RATE_LIMITED` with `retry_after_ms` from the failure that crosses the step-up ledger's free attempts on, or while the client address's login failure budget is spent; `400 E_INVALID_REQUEST` for another method |
-| `POST /v1/auth/stepup/passkey/begin` | E | `[]` | `[ceremony_id, options]` (this user's credentials only; UV required); `400 E_INVALID_REQUEST` for an account that holds no passkey |
-| `POST /v1/auth/stepup/passkey/finish` | E | `[ceremony_id, response]` | `201 [stepup, expires]`; `403 E_STEP_UP` for a login's ceremony, another account's, or an assertion that does not verify; `429` as for `/stepup` |
+| `GET /v1/auth/factors` | E, F | — | `[owed(uint), totp(uint\|null), passkeys([[cred_id(bstr), name(tstr), created(uint), last_used(uint\|null)]]), backup_codes_left(uint), password(uint), password_changed(uint\|null), changes([[id(uint), kind(uint), name(tstr\|null), device_id(bstr16\|null), at(uint), passkey(bstr\|null)]])]`: `changes` are the changes to how the account signs in (§ Second factors), `password_changed` is when the password was last changed (`POST /v1/auth/password`), null when unknown (set before migration 00052) or there is none; an account marked as owing that holds a factor is cleared first and answers `owed` 0 (§ Second factors) |
+| `POST /v1/auth/stepup` | E | `[method(uint 0 password\|1 totp\|2 backup code), secret(tstr), act(uint 0 sign-in\|1 deletion)]`; `act` may be left out (0) | `201 [stepup(tstr), expires(uint)]`; a wrong secret is `403 E_STEP_UP`; method 0 with `act` 0 is always `403 E_STEP_UP_FACTOR`, before the password is looked at and without counting a guess (the password confirms a deletion only); `429 E_RATE_LIMITED` with `retry_after_ms` from the failure that crosses the step-up ledger's free attempts on, or while the client address's login failure budget is spent; `400 E_INVALID_REQUEST` for another method or `act`; with `act` 1 `403 E_FORBIDDEN` for the owner of a community, before the secret is looked at, so that no backup code is used up. With `act` 1 a right backup code of a set that is too new (§ below) is `403 E_FACTOR_TOO_NEW`; the code stays good and no guess is counted |
+| `POST /v1/auth/stepup/first` | E, F | `[password(tstr)]` or `[password(tstr), new(tstr)]` | `201 [stepup(tstr), expires(uint)]`: a token that begins the enrolment of the account's first factor and opens nothing else. `403 E_STEP_UP_FACTOR` when the account holds a factor, whatever the password, before it is looked at; `400 E_INVALID_REQUEST` for an account without a password; a wrong password is `403 E_STEP_UP` and counts as a step-up guess, with the `429` of the row above; more than one a second for the account is `429 E_RATE_LIMITED`, a right password too. `new` goes with a one-time password that the operator made and only with that: without it such a password is `409 E_NEW_PASSWORD`, with it `new` is written in its place first; beside any other password `new` is `400 E_INVALID_REQUEST`. It stays on HTTP, since an account that owes a factor has no socket |
+| `POST /v1/auth/stepup/passkey/begin` | E | `[]` | `[ceremony_id, options]` (this user's credentials only; UV required; it does not name the act, only `finish` does); `400 E_INVALID_REQUEST` for an account that holds no passkey |
+| `POST /v1/auth/stepup/passkey/finish` | E | `[ceremony_id, response, act(uint)]`; `act` as for `/stepup` | `201 [stepup, expires]`; `403 E_STEP_UP` for a login's ceremony, another account's, or an assertion that does not verify; `429` and the owner's `403 E_FORBIDDEN` as for `/stepup` |
 | `POST /v1/auth/factors/remove` | E | `[stepup(tstr), kind(uint 0 totp\|1 passkey), cred_id(bstr\|null)]` | `204`; `409 E_INVALID_REQUEST` when it is the account's last factor; `404 E_NOT_FOUND` for a credential that isn't the caller's; `403 E_STEP_UP` |
 | `POST /v1/auth/recovery/codes` | E | `[stepup(tstr)]` | `[backup_codes([tstr])]`; every earlier code stops working |
 
@@ -640,12 +690,19 @@ full contract.
   account holds a factor (checked and written in one transaction under the account's lock). An
   operator reset deletes the factors and sets the mark in one transaction under that lock, so
   neither clears a mark a reset set.
-- **Step-up:** required by enroll, register/begin, remove and codes, and by a first password
-  (`POST /v1/auth/password` with no password on the account), exactly when the caller's account
+- **Step-up:** required by enroll, register/begin, remove and codes, and by a first or a changed password
+  (`POST /v1/auth/password`), exactly when the caller's account
   holds a factor; a token is single-use, bound to the session that minted it, and lives 300 s;
-  only these routes spend one. A first password needs it because a browser can establish a fresh
+  only these routes spend one, and the installation of the Bot in a community (`10`). It is made with a factor: a code,
+  a backup code or a passkey, never the password. It ends when the password, the authenticator, the passkeys or the
+  set of backup codes change, from whichever session, so each change needs its own; using a backup code is no such
+  change. An account that holds no factor may give enroll and register/begin a token of
+  `POST /v1/auth/stepup/first`, which they use up; the confirm and finish are then refused (`403 E_STEP_UP`) when the
+  sign-in changed since. A token that is used up, expired or of another session or kind is `403 E_STEP_UP`. Without one
+  (`null`) they work as well. A later version will require it of an account that has a
+  password. A first password needs it because a browser can establish a fresh
   session from its device key at will: the session's freshness alone would let a stolen browser
-  set a password and then step up with it (method 0). The confirm and finish re-check the rule under the
+  set a password, and with it half the proof for a deletion. The confirm and finish re-check the rule under the
   account's lock: when a factor appeared since a begin that carried no valid step-up, they write
   nothing and answer `403 E_STEP_UP`. The record of what a begin carried lives in memory, so after
   a restart the person confirms again. Step-up guesses (the step-up routes and the old password of
@@ -656,6 +713,64 @@ full contract.
   account-wide count ages out over `auth.lockout.observation_window`, so no success, the owner's
   included, resets a thief's guesses. A step-up also respects the address's login failure budget
   (§ Rate limits), which its failures spend.
+- **Changes to the sign-in.** Each one is a row, written in the transaction that makes it and kept 90 days: `kind`
+  0 authenticator app added, 1 app removed, 2 passkey added, 3 passkey removed, 4 new backup codes, 5 password set or
+  changed, 6 every factor removed by the operator, 7 the password reset by the operator. `name` is the passkey's and null for the other kinds, `device_id` is
+  the device that made it and null for the operator and for a password that was chosen at a sign-in, which has no session yet, `at` is unix seconds.
+  `passkey` is the first 16 bytes of the passkey's `cred_id` and null for the other kinds: a name is free, so only `passkey`
+  tells which one a removal means. Two passkeys can share it, so a client takes none for gone while `passkeys` lists one
+  whose `cred_id` starts with it. The answer has the newest first, at most 100;
+  new codes take only the places that the other kinds leave. A first factor has its row too. A client keeps a kind it
+  does not know and says that something changed. The account's other devices hear of a change at once
+  (`account_changed`, `02` § Control); each device reads the list after every `ready`, and remembers by itself what it
+  has shown: no request puts a notice away for another device.
+  - `id` grows, and is counted over the whole instance. Whoever sees two of their own rows can estimate how many changes
+    the instance had between them, but learns no name and no account. After a restore the numbers may come again, so a
+    client compares `at` as well.
+  - A passkey's name is chosen by whoever added it, perhaps the one the notice warns of. A client shows it as a quotation
+    that can end neither its marks nor its line.
+  - An instance that lies can leave rows out. It decides who signs in anyway, so that gives it nothing new.
+- **A password that the operator made** (§ Admin, `reset-password`) takes the place of the account's own, works for 24
+  hours and lets the person do one thing: choose a new one.
+  - `/password/login` takes it and answers as for any password, and the second factor is owed as always. Then
+    `POST /v1/devices/{device_id}/sessions` gives no session but `409 E_NEW_PASSWORD`, and leaves the assertion good.
+    `POST /v1/auth/password/new` writes the new password and answers the assertion that makes the session. The one-time
+    password ends in that write and not at its first use, so a broken connection strands nobody; of two sign-ins that
+    both hold it, the second is `401`.
+  - `/recovery/verify` only checks a backup code after such a password, and `/password/new` spends it, in the one write
+    with the new password. So an app that does not know `E_NEW_PASSWORD` spends no code by trying again. The code works
+    once in the end: if it was used or replaced in between, `/password/new` answers `401` and changes nothing. A wrong
+    code counts as always, and a right one that is not spent takes no earlier wrong one off the count; the new password
+    does, as every finished sign-in.
+  - After a login with a password that is no longer the account's, `/recovery/verify` answers `401` without a look at the
+    code: a right one is not spent, and a wrong one is not counted.
+  - An assertion remembers the password it was made with. A sign-in that began with a password that is no longer the
+    account's gets no session (`401`). This holds after a reset, a later reset and a change alike.
+  - Whoever is still signed in gives it to `/stepup/first` with `new`, or to `POST /v1/auth/password` as `old`, beside
+    the step-up token.
+  - It is no proof for a deletion: `/stepup` answers `403 E_STEP_UP`, as for a wrong password.
+  - After 24 hours it is answered like a wrong password. The account still counts as one that has a password.
+- **Step-up for deletion:** `DELETE /v1/accounts/me` takes only tokens made with `act` 1, and no other
+  route takes those. An account with a password gives two: one made with the password and one made
+  with a factor (a code, a backup code or a passkey). An account without a password gives the factor.
+  All are of the session that sends the request. They stop counting when the password, the
+  authenticator, the passkeys or the set of backup codes change, from whichever session; using a
+  backup code is no such change.
+  The instance reads all this once more inside the deletion's transaction, while it holds the account. A
+  change that comes after the proofs were taken and before that deletes nothing: `403 E_STEP_UP` when
+  the sign-in changed, `401 E_UNAUTHENTICATED` when the session ended or the account was disabled,
+  `403 E_FORBIDDEN` when the person has become an owner. Only then does a refusal spend the tokens.
+- **What the proof for a deletion does not show:** an account that signs in through an outside provider and
+  has no password proves its second factor only. The provider is not asked again.
+- **A factor counts for a deletion 72 hours after it was added** (the authenticator's confirmation,
+  the passkey's registration, the making of the set of codes). After an operator reset any session
+  that the account still has sets up the first factor, and nothing is asked for it; without the wait
+  whoever sits there and knows the password would have both halves of the proof. On an account younger than 72 hours every factor counts; an
+  account whose date of creation lies in the future, because the server's clock was or is wrong, does
+  not count as young. When the tokens prove everything and only this is missing, the answer is
+  `403 E_FACTOR_TOO_NEW` with the time from which the factor counts; every other lack is
+  `403 E_STEP_UP`. A backup code works once, so for one the step-up itself gives this answer, to who
+  has a right code, and does not use it up.
 - **Limits:** an account holds at most 1024 passkeys for this `rp_id`, and
   `auth.totp.recovery_codes` is 1–16 (the client's decode bounds).
 - **TOTP codes.** A code is accepted at the lowest unused counter within the skew window
@@ -723,7 +838,7 @@ community answers `404` to everyone.
 | `DELETE /v1/communities/{id}/members/{user_id}` | — | `204` |
 | `POST /v1/communities/{id}/join` | `[invite(tstr\|null)]` | `[community_id]` |
 | `POST /v1/communities/{id}/leave` | `[]` | `204` |
-| `POST /v1/communities/{id}/owner` | `[user_id(bstr16)]` | `204`; `403` for anyone but the owner, `404` when the target is not a member, `400` for the caller themself, a bot account, or a disabled or deleted account |
+| `POST /v1/communities/{id}/owner` | `[user_id(bstr16)]` | `204`, and the new owner's timeout, if any, ends; `403` for anyone but the owner, `404` when the target is not a member, `400` for the caller themself, a bot account, or a disabled or deleted account |
 | `PUT /v1/communities/{id}/members/{user_id}/roles/{role_id}` | `[]` | `204` |
 
 - The creator is the **owner** and the first member, and the community starts with one role,
@@ -900,14 +1015,14 @@ community answers `404 E_NOT_FOUND`.
 | Method and path | Request | Response |
 |---|---|---|
 | `GET /v1/communities/{id}/roles` | — | `[[role_id(bstr16), name(tstr), color(uint), position(uint), allow(uint), deny(uint), hoist(uint), mentionable(uint)]]`: every role ordered by `position` then `role_id`, `@everyone` first; bits outside § Permissions are cleared |
-| `GET /v1/communities/{id}/overwrites` | — | `[[channel_id, kind, target_id, allow, deny]]`: every overwrite of every channel (categories included) the caller may view, ordered by `channel_id`, `kind`, `target_id`; bits outside § Permissions are cleared |
+| `GET /v1/communities/{id}/overwrites` | — | `[[channel_id, kind, target_id, allow, deny]]`: every overwrite of every channel (categories included) the caller may view, ordered by `channel_id`, `kind`, `target_id`; bits outside § Permissions are cleared. An overwrite of somebody who is no member is listed only to a caller who holds `manage_roles` in the channel |
 | `POST /v1/communities/{id}/roles` | `[name(tstr), color(uint), position(uint), allow(uint), deny(uint), hoist(uint), mentionable(uint)]` | `201 [role_id(bstr16)]` |
 | `PATCH /v1/roles/{id}` | the same seven fields, each `\|null`; null leaves a field alone | `204` |
 | `DELETE /v1/roles/{id}` | — | `204` |
 | `PUT /v1/communities/{id}/members/{user_id}/roles/{role_id}` | `[]` | `204` |
 | `DELETE /v1/communities/{id}/members/{user_id}/roles/{role_id}` | — | `204`; `404` when the member does not hold the role |
-| `PUT /v1/channels/{id}/overwrites/{kind}/{target_id}` | `[allow(uint), deny(uint)]` | `204`; a change that would hide the channel from its author, unless the author is the owner or holds `administrator`, is `400` |
-| `DELETE /v1/channels/{id}/overwrites/{kind}/{target_id}` | — | `204`; `404` when there is no such overwrite; a change that would hide the channel from its author, unless the author is the owner or holds `administrator`, is `400` |
+| `PUT /v1/channels/{id}/overwrites/{kind}/{target_id}[?expect=<allow>,<deny>]` | `[allow(uint), deny(uint)]` | `204`; `409 E_CONFLICT` over another overwrite than the expected one; a change that would hide the channel from its author, unless the author is the owner or holds `administrator`, is `400` |
+| `DELETE /v1/channels/{id}/overwrites/{kind}/{target_id}[?expect=<allow>,<deny>]` | — | `204`; `404` when there is no such overwrite; `409 E_CONFLICT` over another overwrite than the expected one; a change that would hide the channel from its author, unless the author is the owner or holds `administrator`, is `400` |
 
 - **Rank.** A role's `position` orders it; higher is more senior. The owner is above every role;
   anyone else acts only on roles strictly below their own highest role. Creating, changing,
@@ -928,9 +1043,25 @@ community answers `404 E_NOT_FOUND`.
 - **Overwrites.** `{kind}` is `0` (the target is a role of the channel's community) or `1` (the
   target is a member of it); anything else is `400`, and an unknown target is `404`. An overwrite
   may not allow and deny the same bit, nor carry a community-wide bit (§ Permissions), both `400`.
-  A second `PUT` for the same target replaces the pair. A member's own overwrites (kind `1`) in
-  every channel of the community are deleted with the membership, in the same transaction as a
-  kick, a ban or a leave, so a member who rejoins starts without them.
+  A second `PUT` for the same target replaces the pair.
+- **`expect`** names the two masks, in decimal, that a `PUT` or a `DELETE` was worked out from, as `GET …/overwrites` lists
+  them; `0,0` is no overwrite. When the stored pair is another one, the answer is `409 E_CONFLICT` and nothing is written. The
+  instance compares in the transaction that writes. A value of any other form, or two of them, is `400`. Without `expect`
+  the last write wins. An instance older than this ignores it, so a client that sends it still compares the list with what
+  it started from before its first write, and once more after its last. After a `409` it reads the list and goes on only if
+  every overwrite of the channel is as its writes leave them. For somebody who is no longer a member only the second mask
+  is compared, as leaving clears the first (below), and what cannot be set for them is `404` before it is a `409`.
+- **Overwrites and the end of a membership.** In the transaction of a kick, a ban or a leave, the
+  person's own overwrites (kind `1`) in every channel of the community lose their `allow` and keep
+  their `deny`; one that denies nothing is deleted. So rejoining opens no channel again and escapes
+  no deny, after a lifted ban too. While the person is away, `DELETE` removes the overwrite, and
+  `PUT` may only take denies out of it: an `allow`, a deny it does not hold, or a person without an
+  overwrite is `404`. The caller must hold the bits it takes out, not those that stay
+  denied. A `PUT` that leaves no deny deletes the overwrite. The person ranks below every role
+  while away, whoever set the deny. A deny that came from a role ends with the
+  membership, as the role does. All of a person's overwrites are deleted with their account, and
+  everybody's with the community; a deleted account is no member here, and gets no new overwrite.
+  (Before server 0.7.0 the denies went too.)
 - **No self-lockout.** A `PUT` or `DELETE` after which its author, neither the owner nor a holder
   of `administrator`, would no longer hold `view_channel` in the channel is `400`. It is checked
   after every rule above, so their `403` comes first, and an overwrite on oneself is no exception
@@ -947,7 +1078,7 @@ the kick needs `kick_members` (§ Permissions); `403 E_FORBIDDEN` otherwise.
 |---|---|---|
 | `PUT /v1/communities/{id}/bans/{user_id}` | `[reason(tstr), expires(uint\|null)]` | `204` |
 | `DELETE /v1/communities/{id}/bans/{user_id}` | — | `204`; `404` when there is no such ban |
-| `GET /v1/communities/{id}/bans` | — | `[[user_id, reason, by_user, created, expires(uint\|null), username(tstr), display(tstr)]]`, newest first; `display` is `""` for a deleted account, whose `username` stays (§ Accounts); both are `""` only if the account row is gone |
+| `GET /v1/communities/{id}/bans` | — | `[[user_id, reason, by_user, created, expires(uint\|null), username(tstr), display(tstr)]]`, newest first; `username` and `display` are both `""` for a deleted account, and a client says so in words |
 | `DELETE /v1/communities/{id}/members/{user_id}` (kick) | — | `204`; `404` when the target is not a member |
 
 - **Rank.** Nobody may ban or kick the owner, and anyone but the owner acts only on a user whose
@@ -961,6 +1092,8 @@ the kick needs `kick_members` (§ Permissions); `403 E_FORBIDDEN` otherwise.
   null for a ban that stands until it is lifted; anything else is `400 E_INVALID_REQUEST`. A ban
   whose `expires` has passed no longer refuses a join but stays listed, as the moderation history,
   until it is lifted.
+- A ban ends the target's timeout, whether they are a member or had left. A leave or a kick does
+  not: it stands when they join again (`10` § Role delegation and human moderation API).
 - A **kick** removes the membership and writes no ban: the user may join again at once. A kick,
   or a ban of a member, removes the membership and, after the commit, the instance sends
   `community_changed` (`02`) to the remaining members and once to the removed user.
@@ -970,8 +1103,8 @@ the kick needs `kick_members` (§ Permissions); `403 E_FORBIDDEN` otherwise.
   group of the community's channels. Each freezes its group (`02` invariant 5) until a member
   commits it, so a user kicked while offline cannot read past the epoch that removes them; a
   `Remove` whose leaf is already gone is dropped (`02` invariant 6). The user's channel membership
-  rows and their own (kind 1) channel overwrites for the community go in the same transaction as
-  the membership, so a later rejoin starts from the roles and `@everyone` alone. A kind-1
+  rows and what their own (kind 1) channel overwrites allow go in the same transaction as
+  the membership, so a later rejoin starts from `@everyone` and the person's own denies. A kind-1
   overwrite whose target is not a member can still be deleted (the target's rank counts as 0);
   writing one still needs a member. The `Remove`s do not depend
   on the request: a client that disconnects after the `204` (or before it) does not cut them short,
@@ -1044,8 +1177,17 @@ and are out of scope. Every route below is `E`; a caller who is not a member of 
   its removal from the room with its `#` shadows, a removal that fails puts back the reason it had,
   and then its relay is revoked and op 54 `community_changed` goes to the member's live connections.
   A moved device's client joins `moved_to`; a disconnected one stays out until its user joins again.
-  Nothing stops that rejoin: a stored server mute or deafen is untouched by either action and still
-  applies to the new grant. A move into the built-in AFK channel is the sweep's move: that channel
+  Nothing stops that rejoin with a token minted after the action: a stored server mute or deafen is
+  untouched by either action and still applies to the new grant. A token minted before it, by
+  instance time, no longer admits the device to that call (from server 0.7.0): the `/rtc` admission
+  refuses it with `403 E_FORBIDDEN`, a resume too, and a join that the admission let through just
+  before the action is cut again when the SFU reports it joined. So a client's own retry with the old
+  token does not bring the device back; starting the call again does. Three limits: the mark is the
+  device's, not the call's, so until it ends (a new start, any admission, or 24 hours) a token for
+  another call minted before the action is refused too; a start whose read of the call group's members
+  failed, or an instance clock that stepped back, can make a new token count as an old one until the
+  next start; and a device of the member that the SFU did not list at the action is not marked; a
+  moderator who sees it there can cut it like any device. A move into the built-in AFK channel is the sweep's move: that channel
   hosts no call (`POST …/calls` there stays `403`), so the user is marked away in the community as
   the sweep marks one (§ Voice), and a client whose `moved_to` is the snapshot's `channel_id` joins
   nothing and shows the user in AFK. The managed Bot can be disconnected and muted like any member,
@@ -1076,7 +1218,7 @@ route is `E`.
 | Method and path | Request | Response |
 |---|---|---|
 | `POST /v1/dms` | `[recipients([bstr16])]` | `201 [channel_id(bstr16)]` new; `200 [channel_id]` the existing 1:1 DM |
-| `GET /v1/dms` | — | `[[channel_id, kind(uint), members([bstr16])]]`, newest first, ties broken by `channel_id` |
+| `GET /v1/dms` | — | `[[channel_id, kind(uint), members([bstr16]), deleted([bstr16])]]`, newest first, ties broken by `channel_id`; `deleted` is the part of `members` whose accounts are deleted, in the same order, `[]` for none. A client that reads three elements is unaffected, and an older instance sends three. A participant who shares no community with the caller and is not marked has no name here |
 | `GET /v1/channels/{id}/members` | — | `[[user_id(bstr16)]]`, ordered by `user_id` (bytewise) |
 | `PUT /v1/channels/{id}/members/{user_id}` | — | `204` |
 | `DELETE /v1/channels/{id}/members/{user_id}` | — | `204`; `404` when the user is not a participant |
@@ -1085,7 +1227,9 @@ route is `E`.
   than two (no recipient but the caller) is `400 E_INVALID_REQUEST`, and so is more than the
   instance's group-DM cap, `livekit.max_voice_participants` (so that every participant fits in the
   DM's call). An unknown account is `404`; a disabled or deleted one is `403 E_FORBIDDEN`
-  (a disabled account is v1's block).
+  (a disabled account is v1's block). `GET /v1/dms` marks only deleted accounts, but this does not
+  keep a disabled one secret: who gets that `403` for somebody who is not marked can tell that the
+  operator disabled the account.
 - A **1:1 DM** is idempotent: its `channel_id` is derived, not random, as the first 16 bytes of
   `SHA-256("dilla dm v1" || lo || hi)`, where `lo` and `hi` are the two user ids sorted bytewise
   and the label is its 11 ASCII bytes. Either participant opening it again, from either side, gets
@@ -1258,11 +1402,12 @@ are CBOR as everywhere else.
   `Last-Modified`. `Range`, `If-Range`, `If-Match` and `If-None-Match` follow RFC 9110; an
   unsatisfiable range is `416` with a plain-text body, without the `ETag` and `Cache-Control`.
   A blob an instance administrator purged is `410 E_PRUNED` on `GET` and `HEAD` too.
-- **Confirming.** `POST /v1/channels/{id}/blobs/{blob_id}/confirm` reads no body and answers `204`; confirming a confirmed reference is `204` again. No reference in this channel is `404 E_NOT_FOUND`; a reference another user's device made is `403 E_NOT_UPLOADER`; bytes an instance administrator purged are `410 E_PRUNED`. A pending reference older than `blobs.pending_ttl` (default 24 h; `0` turns this off) is removed by the instance as retention removes one, and the blob then follows the deletion rule below; references stored before this rule existed count as confirmed. The instance still never learns which message names a blob.
+- **Confirming.** `POST /v1/channels/{id}/blobs/{blob_id}/confirm` reads no body and answers `204`; confirming a confirmed reference is `204` again. No reference in this channel is `404 E_NOT_FOUND`; a reference another user's device made is `403 E_NOT_UPLOADER`; bytes an instance administrator purged are `410 E_PRUNED`. A pending reference older than `blobs.pending_ttl` (default 24 h; `0` turns this off) is removed by the instance as retention removes one, and the blob then follows the deletion rule below; references stored before this rule existed count as confirmed. What the instance learns of which message names a blob is in `08` § Residual trust.
 - **Deleting.** `DELETE` removes this channel's **reference**, never the bytes. Only the user
   whose device made the reference may delete it, from any of their devices; anyone else —
-  including a holder of `manage_messages` and the community owner — is `403 E_NOT_UPLOADER`,
-  because moderator deletion needs a signed moderation event this version does not have. Deleting
+  including a holder of `manage_messages` and the community owner — is `403 E_NOT_UPLOADER`.
+  In a community's end-to-end encrypted text channel a moderator removes a file with a signed file
+  removal instead (`10` § Removing files of a message). Deleting
   a reference that is already gone is `204`, so a retry is harmless. When the last reference to a
   blob anywhere goes, the instance marks the blob unreferenced, and unlinks the file once
   `blobs.gc_grace` (default 24 h) has passed with no reference created in between; a `PUT` that
@@ -1304,9 +1449,10 @@ reference**, which belongs to a community instead of a channel. Keys and metadat
 instance: they travel in the community's `assets` group (`01` § The assets group, `04` § Asset
 envelope). Every route is `E`. The body routes (`PUT`, `GET` and `DELETE …/assets/{blob_id}` and
 `POST …/confirm`) stay on HTTP, as the channel blob routes do (§ Socket requests): the upload and
-download carry binary bodies above a frame. The reference list (`GET …/assets?kind=`) and the
+download carry binary bodies above a frame. `PUT …/assets/{blob_id}/edit` stays beside them. The reference
+list (`GET …/assets?kind=`), the edit list (`GET …/asset-edits?kind=0`) and the
 assets-group route are socket routes, as every list the app reads with its socket up. Bodies are raw
-octets as in § Blobs.
+octets as in § Blobs, except the edit's, which is CBOR.
 
 The **asset kind** is shared with the asset records of `04`: `0` is a sound, `1` a server icon
 (wire 9) and `3` a custom emoji (wire 10). Kind `2`, a profile picture, is user-authored and lives
@@ -1328,6 +1474,8 @@ kind adds a row, not a route:
 | `HEAD /v1/communities/{id}/assets/{blob_id}` | — | as `GET`, no body | community membership, not a Bot |
 | `DELETE /v1/communities/{id}/assets/{blob_id}` | — | `204`, also when already gone | the uploading user, or the kind's bit (kind 0: `manage_sounds`, kind 1: `manage_community`); kind 3: `manage_community` only; either way not under a timeout |
 | `GET /v1/communities/{id}/assets?kind=0` | — | `200 [[blob_id(bstr32), uploader_user(bstr16), uploader_device(bstr16), created_ts(uint), size(uint), confirmed(uint)]]`, sorted by `created_ts` then `blob_id` | community membership, not a Bot |
+| `PUT /v1/communities/{id}/assets/{blob_id}/edit` | `[base_rev(uint), sealed(bstr)]` | `200 [rev(uint)]`, `rev = base_rev + 1`; `404 E_NOT_FOUND` no confirmed reference; `400 E_INVALID_REQUEST` a reference of kind 1 or 3; `409 E_CONFLICT` `base_rev` is not the stored one; `413 E_TOO_LARGE` `sealed` over 512 bytes; `429 E_RATE_LIMITED` | the uploading user, or `manage_sounds`; not under a timeout |
+| `GET /v1/communities/{id}/asset-edits?kind=0` | — | `200 [[blob_id(bstr32), rev(uint), editor_user(bstr16), editor_device(bstr16), edited_ts(uint), sealed(bstr)]]`, sorted by `blob_id`; `400 E_INVALID_REQUEST` for any other kind | community membership, not a Bot |
 | `GET /v1/communities/{id}/assets-group` | — | `200 [group_id(bstr16)\|null]`: the community's open `assets` group, or `null` when it has none | community membership, not a Bot |
 
 The routes follow § Blobs (the body, the headers, the hash, the quota, the upload rate and `Range`)
@@ -1348,7 +1496,7 @@ unless stated here:
   one**: an uploader who has lost the bit cannot delete their own (`403 E_FORBIDDEN`). Every
   accepted delete writes the audit row `community.emoji`. The list is `GET …/assets?kind=3`.
   Everything else below holds for emoji as for sounds.
-- **Timeouts.** A member under a timeout cannot add or remove sounds: `PUT`, confirm and `DELETE`
+- **Timeouts.** A member under a timeout cannot add, edit or remove sounds: `PUT`, confirm, `…/edit` and `DELETE`
   answer `403 E_FORBIDDEN`, as class 5 does (`02` § Upload class). Reading stays open to them.
   Server mute and deafen are voice penalties: they gate plays, not adds or removes.
 - **One reference per blob.** A community holds one reference per `blob_id`, as a channel does, and
@@ -1366,6 +1514,35 @@ unless stated here:
   `sound.delete` naming the actor and the uploader, and no id. After a delete the instance sends op 54
   `community_changed` to the community's members, so a client that missed the remove envelope still
   reconciles.
+- **Editing** (migration 00072). The instance keeps at most **one edit per confirmed kind-0 reference**: a
+  sealed new name and icon (`04` § Asset edit), which it cannot read. It checks only that `sealed` is 1 to 512
+  bytes; an empty one is `400 E_INVALID_REQUEST`.
+  - `base_rev` is the stored `rev` the editor saw in the list, `0` when there was no edit. If it is not the
+    stored one, the answer is `409 E_CONFLICT` and nothing changes; else the new bytes replace the old ones
+    under `rev = base_rev + 1`. The check and the write happen under the community lock, so of several edits
+    made on one `base_rev` exactly one is stored.
+  - The refusals come in this order, after those of the session and of a malformed path: `404` for a non-member
+    and for a Bot, exactly as for an unknown community; `429`; the body's, which are `415` for a content type
+    other than `application/cbor`, `408` for a body that stalls, `413` and `400`; `404` for no confirmed
+    reference; `400` for a reference of another kind; `403 E_FORBIDDEN` for a member who is neither the uploader
+    nor a `manage_sounds` holder, or who is under a timeout; `426 E_UPGRADE_REQUIRED` for a session below the
+    wire version the community needs; `409`. So the uploader of a sound that was removed reads `404`, not `403`.
+    The list answers the same `404` and `426`, and `400` for another kind.
+  - Edit requests come out of a bucket per user, over all communities and devices: at most 20 at once, and one
+    more every 3 seconds. A refused request counts too, except the `404` for a non-member.
+  - An accepted edit writes an audit row `sound.edit` naming the actor and the uploader, and no id, and sends
+    op 54 `community_changed`.
+  - The list is one answer, never paged, with at most 48 rows in strictly ascending `blob_id`. A receiver refuses
+    any other whole (`04` § Asset edit, which also says when it reads the list).
+  - `edited_ts` is the instance's time of the edit, in seconds as `created_ts` is, and is the time a receiver
+    judges the editor's key at. The instance reads its clock under the community lock, not when the request
+    begins. `editor_user` and `editor_device` are those of the session.
+  - An edit goes with its reference: a delete, a purge and the community's deletion remove it. It stays when its
+    editor leaves or deletes their account; a device that joins after that cannot check it and shows the
+    record's name until the sound is edited again (`04` § Asset edit). A backup holds it.
+  - An instance from before the edits answers both routes `404` without a CBOR error body. A client then offers
+    no editing. As after every status other than `200` it keeps what it held (`04` § Asset edit), which is
+    nothing if the instance never had edits: then it shows the records' names.
 - **The reference list is the authority.** Receivers accept a catalog entry only while its
   `blob_id` has a live, confirmed reference of the right kind (`04`), so a removal is final even if
   a remove envelope is lost, and a snapshot cannot bring back a removed sound. `created_ts` is the
@@ -2186,8 +2363,8 @@ status are instance-admin only (§ Flags), `403 E_FORBIDDEN` for anyone else.
 | Method and path | Request | Response |
 |---|---|---|
 | `POST /v1/reports` | `[group_id(bstr 16), seq(uint), envelope(bstr), k_f(bstr 32)]` | `201 [report_id(bstr 16), verification_result(tstr)]` |
-| `GET /v1/reports?limit=` | — | `[[report_id(bstr 16), reporter(bstr 16), group_id(bstr 16), seq(uint), revealed_envelope(bstr), verification_result(tstr), status(uint), created(uint)]]` |
-| `PATCH /v1/reports/{id}` | `[status(uint), result(tstr)]` | `204` |
+| `GET /v1/reports?limit=&before=` | — | `[[report_id(bstr 16), reporter(bstr 16), group_id(bstr 16), seq(uint), revealed_envelope(bstr), verification_result(tstr), status(uint), created(uint), reporter_name(tstr)\|null, author_name(tstr)\|null, channel_id(bstr 16)\|null, [channel_name(tstr), community_name(tstr)]\|null]]` |
+| `PATCH /v1/reports/{id}` | `[status(uint), result(tstr), seen(uint)]` | `204` |
 
 - **The target.** A `group_id` that names a registered MLS group is a ciphertext message of that
   group; any other is read as a server-readable channel's `channel_id`, whose messages carry the
@@ -2207,6 +2384,14 @@ status are instance-admin only (§ Flags), `403 E_FORBIDDEN` for anyone else.
   exists, and nothing is stored, so the answer tells an outsider nothing about a channel's messages.
   The instance computes `C` from the submitted bytes before it looks the message up, for every
   caller, so that the time of the answer does not depend on the message by more than a row read or two.
+- **The same report again.** There is at most one open report with the same reporter, `group_id`, `seq`
+  and `verification_result`. A second request that would file another answers `201` with the first
+  one's `report_id` and result, and stores nothing, also not its own `envelope`; so a client whose
+  answer was lost sends it again and makes no second row. Of two at the same moment one is stored and
+  both get its answer. Once that report is closed, the next request files a new one, so the reporter can
+  tell from the id that the first was closed. One limit: a message in a server-readable channel keeps its
+  `seq` when it is edited, so when the same person reports it before and after an edit, the second report is
+  folded into the first while that is open, and the host has only the text of the first.
 - **Verification.** The instance recomputes `04`'s `C` from the submitted `envelope` and `k_f` and
   compares it with the `C` it stored at upload, then recomputes `T` from its own stored `(group_id,
   epoch, seq, uploader_device, recv_ts)` and that `C` under the franking key the message records
@@ -2220,16 +2405,46 @@ status are instance-admin only (§ Flags), `403 E_FORBIDDEN` for anyone else.
   (a message stored before its key was recorded, and no retained key made its tag) and
   `tag_mismatch` (`C` matches but the stored tag does not).
 - **What is kept and shown.** The report stores exactly the submitted `envelope` bytes, `k_f`, the
-  id of the key the message was franked with, the result and the reporter. The queue shows the
-  eight elements above and nothing else about the group: no other message and no member list.
-  Authorship rests on the instance's session-to-device record, an operator attestation that is
-  deniable to third parties.
-- **The queue.** Newest first (ties by `report_id`), at most `limit` (default 100, at most 1000).
+  id of the key the message was franked with, the result, the reporter and the message's author: the
+  user who uploaded it, as the instance recorded it. The queue shows the twelve elements above and
+  nothing else about the group: no other message and no member list. Authorship rests on the
+  instance's session-to-device record, an operator attestation that is deniable to third parties.
+- **Names.** `reporter_name` and `author_name` are the account's display name, or its username when
+  that is empty; `null` when the account is deleted, and for an author the instance does not know.
+  `channel_id` is the channel the message was sent in, `null` when the instance has none on record.
+  The last element is `null` for a DM or group DM and once the channel or its community is deleted.
+  A reader takes at least the first eight elements and skips any after the twelfth.
+- **Withheld from the author.** An instance admin is never shown a report about a message they
+  wrote. The instance leaves it out before it counts a page, so a short page, `limit` and the byte
+  budget tell them nothing; as a `before` or in a `PATCH` its id answers exactly as an unknown one;
+  and its audit rows are left out of `GET /v1/admin/audit` (§ Admin). The reporter is told nothing of
+  this: the answer to `POST` is the same whoever wrote the message, also when nobody else can read
+  the report. It is listed as soon as another instance admin asks. A report whose author the
+  instance does not know is shown to every instance admin. The author is the account that uploaded the
+  message: one that somebody made the Bot or a webhook post counts as the Bot's, so an instance admin
+  who did that is shown a report about it.
+- **The queue.** Newest first by `(created, report_id)`. `before` is a report id in hex, and the
+  page holds the reports older than it; a value that is not the id of a report the caller is shown
+  is `400 E_INVALID_REQUEST`, and the client starts again without it. A page ends after `limit`
+  reports (default 100, at most 1000), or before the report whose envelope would take the page's
+  envelopes past 8 MiB (8,388,608 bytes), but always holds at least one report when there is one. So
+  a page shorter than `limit` is not the last: only an empty page is.
 - **Status.** `0` open (the state a report is filed in), `1` resolved, `2` dismissed; any other
   value is `400 E_INVALID_REQUEST`, and so is a `result` over 1 024 bytes or with a NUL. An unknown
-  report is `404`. `PATCH` never changes `verification_result`, which is the instance's finding and
+  report is `404`. A `PATCH` that would open a closed report while its reporter has another open one of the
+  same message and result is `409 E_CONFLICT` and changes nothing. `seen` is the status the admin decided
+  on (`0`, `1` or `2`, else `400 E_INVALID_REQUEST`): when the report has another by now, somebody else decided first, and the
+  answer is `409 E_REPORT_CHANGED`, with no change and no audit row, also when both decided the same. The client reads the
+  list again. An instance whose `features` lack bit `1` (§ Instance) takes `[status, result]`. `PATCH` never changes `verification_result`, which is the instance's finding and
   not a moderator's; `result` becomes the detail of an audit row whose action is `report.reopen`,
   `report.resolve` or `report.dismiss` and whose target is the report id in hex.
+- **How long.** A report is closed when a `PATCH` first moves it from `0` to `1` or `2`; a change
+  between those two keeps that time, and `0` clears it. A report that has been closed for 90 days
+  (7,776,000 s) is deleted with its envelope and `k_f` by the instance's maintenance pass, which looks
+  once an hour, and from then on answers as an unknown one. Its audit rows stay, with an empty detail:
+  who decided, when and what, without the note. An open report is never deleted. Reports that were
+  closed before the instance kept the time count from its upgrade. That upgrade dismisses all but the
+  first of several open reports of one reporter, message and result.
 
 ### Admin
 
@@ -2265,7 +2480,10 @@ The instance-admin routes. Every one is `E` and needs a user whose `users.flags`
   hex. A purge removes **bytes, not content**: every attachment is encrypted under its own random
   key, so the same file sent again by anyone has a different `blob_id`.
 - **Audit.** The rows whose `at` is at or after `since` (unix seconds, default 0), newest first, at
-  most `limit` (default 100, at most 1000). An empty log is an empty array.
+  most `limit` (default 100, at most 1000). An empty log is an empty array. A `report.*` row about a
+  message the caller wrote is left out, before `limit` counts (§ Reports), and stays out after the
+  report itself is deleted: the row keeps the author's user id until that account is deleted. The id is
+  not in the answer. `dillad admin audit` shows every row.
 - **Disable.** `[1]` sets the user's `disabled_at` and, in the same transaction, deletes every
   session of every device of that user; `[0]` clears `disabled_at`. Any other value is
   `400 E_INVALID_REQUEST`, an unknown user `404 E_NOT_FOUND`. The audit action is `user.disable`
@@ -2287,19 +2505,30 @@ The instance-admin routes. Every one is `E` and needs a user whose `users.flags`
   after the admin check.
 
 - **Reset factors.** `dillad admin user reset-factors` removes a person's second factors and backup codes and marks the account owing one (`§ Second factors`); sessions stay, and every device sets up a factor before it is used again.
+- **Reset a password.** `dillad admin user reset-password` puts a random one-time password of 100 bits in the place of the
+  person's own and prints it once; the database has its hash, and neither the log nor the audit row has more than that
+  there was a reset. The old password ends at once, and of several resets only the newest works. What the one-time password
+  does is in `§ Second factors`. Sessions stay: a forgotten password says nothing against the devices, and a device makes
+  itself a new session with its key anyway. An account without a password, a Bot's and a deleted one are refused.
+  `dillad serve` finds the reset at its next tick over the connections (one heartbeat interval) and tells the person's
+  devices (`account_changed`, kind 255, version 0).
 
 Informative: the operator's own surface is `dillad admin <noun> <verb>`, run at a shell on the
 instance's host and acting as the operator, who is not a `users` row. `user list|show|disable|
-enable|delete|reset-factors`, `invite create|list|revoke`, `community list|show`, `device revoke`, `blob purge`
+enable|delete|reset-factors|reset-password`, `invite create|list|revoke`, `community list|show`, `device revoke`, `blob purge`
 and `audit` read and write the same tables as the routes above. Every verb that changes state
 writes an audit row with a null `actor` (and the same `action` names: `user.disable`, `user.enable`,
 `user.delete`, `invite.create`, `invite.revoke`, `device.revoke`, `blob.purge`); a read-only verb
 writes none. `invite create` prints the link once and stores only its hash; the audit row and the
 log carry the 8-hex reference. The command is a separate process from `dillad serve` and cannot
 close a gateway connection; the running instance ends the connections of a disabled user or a
-revoked device within one heartbeat interval (`02` § Device sessions, item 6). `user delete` is the
-tombstone of `DELETE /v1/accounts/me`: the handle stays reserved. The command refuses a database
-whose schema is not the one the binary embeds (exit 78).
+revoked device within one heartbeat interval (`02` § Device sessions, item 6). `user delete` does
+what `DELETE /v1/accounts/me` does and asks for no proof. It also deletes the account of an owner and
+names the communities that then have none; on an account that is already deleted it finishes what is
+left. `dillad serve` does the same by itself, from an hour after a deletion on, for every deleted account that is not
+finished, also those that an earlier version deleted, and proposes their `Remove`s. After the command the sweep proposes
+them (§ Accounts), and the other members get no op 54: a member list that is open shows the person until it is read
+again. The command refuses a database whose schema is not the one the binary embeds (exit 78).
 
 ## Permissions
 
@@ -2355,7 +2584,7 @@ whatever its roles, overwrites or approved capabilities say: the instance clears
 resolved permissions (R74). An older client masks the bit out
 when it reads a role, so an older admin client that saves a role drops it.
 
-`manage_sounds` ("Manage sounds", wire 8) lets a member add and remove the server's sounds, any
+`manage_sounds` ("Manage sounds", wire 8) lets a member add, edit and remove the server's sounds, any
 uploader's (§ Server assets). It is a community bit, so channel overwrites cannot grant or remove it.
 `use_soundboard` ("Use soundboard", wire 8) lets a member play sounds in a voice channel's call
 (`02` § Upload class, class 3). It is channel-scoped like `connect`, `speak` and `control_music`, so
@@ -2365,7 +2594,8 @@ all-bits value becomes `536870911` (2^29 − 1). A Bot account never holds eithe
 roles, overwrites or approved capabilities say. An older client masks the bits out when it reads a
 role.
 
-`moderate_members` allows warning a member and applying or removing a text timeout. It is a
+`moderate_members` allows warning a member and applying or removing a text timeout, also that of
+somebody who left while it runs. It is a
 community permission, so channel overwrites cannot grant or remove it. In a community that
 requires moderator second factors, a role grant carrying this bit requires the target to hold a
 confirmed TOTP secret or a passkey.
@@ -2436,7 +2666,8 @@ on every other CBOR route;
 | `GET /v1/instance` | — or E, F (`instance.discovery`) | — | the discovery document below | `401` |
 | `GET /v1/instance/limits` | — | — | the limits array below | — |
 
-The discovery document is a twelve-element array, in this order:
+The discovery document is a thirteen-element array, in this order. A client reads the elements it knows
+and skips any after them:
 
 ```
 [
@@ -2451,7 +2682,8 @@ The discovery document is a twelve-element array, in this order:
   policy_version,          ; uint
   external_sender_key_id,  ; bstr 16
   external_sender_pub,     ; bstr 32
-  upload_classes           ; [[group_kind(uint), [class(uint)]]], wire 8
+  upload_classes,          ; [[group_kind(uint), [class(uint)]]], wire 8
+  features                 ; uint, a bit field
 ]
 ```
 
@@ -2460,6 +2692,11 @@ version (`02` § Gateway frames, op 0; `10` § Session capability and compatibil
 `upload_classes` (wire 8) is the classes each group kind takes, the table of `02` § Upload class:
 `[[0,[0,1,2]],[1,[3,4,6]],[2,[0,1,2]],[4,[5]]]` (class 6 since wire 10). This document is the only place it is advertised
 (`hello` stays at nine elements). A client reads it as information only.
+
+`features` says what this instance does beyond its wire version. Bit `1`: reports are withheld from
+their author, and `GET /v1/reports` takes `before` and ends a page at its byte budget (§ Reports). Bit
+`2` (the value 2, as bit `1` is the value 1): a moderator can remove files of a message (`10` § Removing files of a
+message). A client ignores bits it does not know, and reads a document without the element as `0`.
 
 `external_sender_key_id` and `external_sender_pub` are the key id and the Ed25519 public key of the
 instance's current external-sender signing key (`03-identity.md` § Instance keys): the entry of

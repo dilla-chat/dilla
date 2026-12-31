@@ -120,7 +120,10 @@ async fn a_second_refusal_before_the_next_ready_renews_again() {
     assert_eq!(renewed_after(&mut gate), 1);
     // The device's own refusal, confirmed, still signs out.
     gate.refused();
-    assert_eq!(gate.done(Renewal::SignedOut, false), AfterRenewal::SignOut);
+    assert_eq!(
+        gate.done(Renewal::SignedOut(Ended::Refused), false),
+        AfterRenewal::SignOut(Ended::Refused)
+    );
 }
 
 #[test]
@@ -233,6 +236,7 @@ fn parts_at(
         generation: 1,
         policy_version: 1,
         external_sender_pub: [0; 32],
+        features: Default::default(),
     };
     let engine = Engine::new(
         core.clone(),
@@ -1063,7 +1067,10 @@ fn renewed_token_after_ready_does_not_restart() {
     let mut gate = RenewGate::default();
     gate.refused();
     gate.ready();
-    assert_eq!(gate.done(Renewal::SignedOut, false), AfterRenewal::SignOut);
+    assert_eq!(
+        gate.done(Renewal::SignedOut(Ended::Refused), false),
+        AfterRenewal::SignOut(Ended::Refused)
+    );
 }
 
 /// A publisher of a `Ready` account on the offline parts, its update queue and its published state.
@@ -1155,6 +1162,7 @@ fn publisher_at(
         inner: Arc::default(),
         removals_due: false,
         read_since: HashMap::new(),
+        files_run: FilesRun::None,
         structure: ReadOrder::default(),
         structure_retry: StructureRetry::default(),
         kept: None,
@@ -1169,7 +1177,8 @@ fn publisher_at(
 /// (controller.ts `if (!own.listed) return this.enterRevoked()`), and the connection goes down.
 #[tokio::test]
 async fn an_unlisted_device_is_signed_out() {
-    let (publisher, rx, mut state_rx, _core, _engine) = offline_publisher();
+    let (mut publisher, rx, mut state_rx, _core, _engine) = offline_publisher();
+    publisher.state.reports.host_admin = true;
     let updates = publisher.updates.clone();
     let link = publisher.link.clone();
     link.connect();
@@ -1186,6 +1195,7 @@ async fn an_unlisted_device_is_signed_out() {
     .await
     .expect("the account is reported Revoked");
     assert!(!has_gateway(&link), "the gateway is down");
+    assert!(!state_rx.borrow().reports.host_admin);
 }
 
 /// Final review I1 (controller.ts `failInstanceSignerPin`): a session established again over HTTP whose instance fails
@@ -1193,7 +1203,8 @@ async fn an_unlisted_device_is_signed_out() {
 /// the Api's refusal and the hook `client_api` (what `Client::start` builds) wires to it.
 #[tokio::test]
 async fn an_http_pin_refusal_stops_the_gateway_and_fails_the_account() {
-    let (publisher, rx, mut state_rx, _core, _engine) = offline_publisher();
+    let (mut publisher, rx, mut state_rx, _core, _engine) = offline_publisher();
+    publisher.state.reports.host_admin = true;
     let (api, link) = (publisher.api.clone(), publisher.link.clone());
     link.connect();
     assert!(has_gateway(&link));
@@ -1215,6 +1226,7 @@ async fn an_http_pin_refusal_stops_the_gateway_and_fails_the_account() {
         ConnectionStatus::Offline
     );
     assert!(!has_gateway(&link), "the gateway is down");
+    assert!(!state_rx.borrow().reports.host_admin);
 }
 
 /// What only this session could use goes with it, whichever way it ended.
@@ -1222,7 +1234,11 @@ async fn an_http_pin_refusal_stops_the_gateway_and_fails_the_account() {
 async fn an_ended_session_takes_the_bot_secrets_with_it() {
     use crate::features::bot::sealed::{Sealed, tests::Fake};
     use crate::state::bot::Conversation;
-    for ended in [Renewal::SignedOut, Renewal::Restored, Renewal::OtherHost] {
+    for ended in [
+        Renewal::SignedOut(Ended::Refused),
+        Renewal::Restored,
+        Renewal::OtherHost,
+    ] {
         let what = format!("{ended:?}");
         let (publisher, rx, state_rx, _core, _engine) = offline_publisher();
         let updates = publisher.updates.clone();
@@ -1403,7 +1419,10 @@ fn refused_session() -> Update {
 /// still comes in connects it again.
 #[tokio::test]
 async fn a_removed_device_is_signed_out_by_the_second_refusal() {
-    for code in ["E_UNAUTHENTICATED", "E_ACCOUNT_DELETED"] {
+    for (code, why) in [
+        ("E_UNAUTHENTICATED", Ended::Refused),
+        ("E_ACCOUNT_DELETED", Ended::Deleted),
+    ] {
         let attempts = Arc::new(Mutex::new(Vec::new()));
         let seen = attempts.clone();
         let base = http_host(move |r| {
@@ -1435,6 +1454,7 @@ async fn a_removed_device_is_signed_out_by_the_second_refusal() {
         })
         .await;
         assert_eq!(out.account.phase, AccountPhase::Revoked, "{code}");
+        assert_eq!(out.account.ended, Some(why), "{code}");
         assert_eq!(out.account.failure, None);
         {
             // An establishment asks twice by itself (a nonce may be lost): the confirmation is a second one.
@@ -1453,6 +1473,7 @@ async fn a_removed_device_is_signed_out_by_the_second_refusal() {
         assert!(!has_gateway(&link), "nothing connects a removed device");
         let after = state_rx.borrow().clone();
         assert_eq!(after.account.phase, AccountPhase::Revoked);
+        assert_eq!(after.account.ended, Some(why), "{code}");
         assert_eq!(after.connection.status, ConnectionStatus::Offline);
     }
 }
@@ -1461,7 +1482,13 @@ async fn a_removed_device_is_signed_out_by_the_second_refusal() {
 /// it asks (the factor screen's own requests). Elsewhere the gateway says it, and a refused request alone does not.
 #[tokio::test]
 async fn a_removal_is_noticed_while_a_factor_is_owed() {
-    for (owed, removed) in [(true, true), (true, false), (false, true)] {
+    let (gone, deleted) = ("E_UNAUTHENTICATED", "E_ACCOUNT_DELETED");
+    for (owed, removed, code) in [
+        (true, true, gone),
+        (true, true, deleted),
+        (true, false, gone),
+        (false, true, gone),
+    ] {
         let refused = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let sessions = refused.clone();
         let base = http_host(move |r| match r.path.as_str() {
@@ -1470,7 +1497,7 @@ async fn a_removal_is_noticed_while_a_factor_is_owed() {
             p if p.ends_with("/sessions")
                 && (removed || sessions.fetch_add(1, Ordering::SeqCst) < 2) =>
             {
-                (401, refusal("E_UNAUTHENTICATED"))
+                (401, refusal(code))
             }
             p if p.ends_with("/sessions") => (201, session_answer()),
             "/v1/instance" => (200, instance_document([1; 16], seed_signer())),
@@ -1479,7 +1506,7 @@ async fn a_removal_is_noticed_while_a_factor_is_owed() {
                 e.array(5).uint(1).uint(0).uint(0).uint(0).uint(0);
                 (200, e.into_vec())
             }
-            _ => (401, refusal("E_UNAUTHENTICATED")),
+            _ => (401, refusal(code)),
         })
         .await;
         let (store, _) = seeded_community_store();
@@ -1495,10 +1522,15 @@ async fn a_removal_is_noticed_while_a_factor_is_owed() {
         assert!(answer.is_err(), "{answer:?}");
         applied(&updates).await;
         if owed && removed {
-            until(&mut state_rx, "removed", |s| {
+            let out = until(&mut state_rx, "removed", |s| {
                 s.account.phase == AccountPhase::Revoked
             })
             .await;
+            let why = match code == deleted {
+                true => Ended::Deleted,
+                false => Ended::Refused,
+            };
+            assert_eq!(out.account.ended, Some(why), "{code}");
             continue;
         }
         if owed {
@@ -1592,7 +1624,14 @@ async fn a_removed_device_is_told_at_the_start_by_the_second_refusal() {
                 (stored || step == Step::Session).then(|| (401, refusal(code)))
             })
             .await;
-            assert!(matches!(ended, Err(ClientError::Revoked)), "{ended:?}");
+            let as_said = match &ended {
+                Err(ClientError::Revoked) => code == "E_UNAUTHENTICATED",
+                Err(ClientError::AccountDeleted { username }) => {
+                    code == "E_ACCOUNT_DELETED" && username.0 == "dag"
+                }
+                _ => false,
+            };
+            assert!(as_said, "{code}: {ended:?}");
             // The last two establishments ask twice each.
             let n = at.len();
             assert!(n >= 4, "{code}, stored {stored}: asked {n} times");
@@ -1600,6 +1639,35 @@ async fn a_removed_device_is_told_at_the_start_by_the_second_refusal() {
             assert!(at[n - 1] - at[0] < REVOKE_CONFIRM * 2, "{code}, {stored}");
         }
     }
+}
+
+/// "Deleted" is the host's last word about the device, or it is not said: a first answer that a second does not repeat is not
+/// enough, and a proxy that uses the code with another status says nothing.
+#[tokio::test]
+async fn an_account_is_called_deleted_only_on_the_hosts_last_word() {
+    let (deleted, refused) = ("E_ACCOUNT_DELETED", "E_UNAUTHENTICATED");
+    for (codes, says_deleted) in [
+        ([deleted, deleted, deleted, refused], false),
+        ([refused, refused, refused, deleted], true),
+    ] {
+        let (ended, _) = started_against(false, move |step, n| {
+            (step == Step::Session).then(|| (401, refusal(codes[n.min(3)])))
+        })
+        .await;
+        match (&ended, says_deleted) {
+            (Err(ClientError::AccountDeleted { .. }), true)
+            | (Err(ClientError::Revoked), false) => {}
+            _ => panic!("{codes:?}: {ended:?}"),
+        }
+    }
+    let (ended, _) = started_against(false, move |step, n| {
+        (step == Step::Session && n == 0).then(|| (403, refusal(deleted)))
+    })
+    .await;
+    assert!(
+        !matches!(ended, Err(ClientError::AccountDeleted { .. })),
+        "{ended:?}"
+    );
 }
 
 /// Two quick refusals are one establishment: a host that has just started can give them. The start goes on when the
@@ -1887,7 +1955,7 @@ async fn a_refusal_of_an_unread_host_is_no_removal() {
     let revoked = || Err(SessionError::Revoked);
     let unread = || answered(503, "E_UNAVAILABLE");
     for (found, outcome) in [
-        (Ok(()), Renewal::SignedOut),
+        (Ok(()), Renewal::SignedOut(Ended::Refused)),
         (Err(SessionError::Restored), Renewal::Restored),
         (Err(SessionError::OtherHost), Renewal::OtherHost),
     ] {
@@ -1949,7 +2017,12 @@ async fn a_fresh_session_is_held_to_the_known_host() {
         let (mut publisher, rx, state_rx, core, engine) = publisher_at(base.as_str(), store);
         let link = Arc::new(Link {
             server: base,
-            pre_connect: Some(pin_check(publisher.api.clone(), core)),
+            pre_connect: Some(pin_check(
+                publisher.api.clone(),
+                core,
+                publisher.updates.clone(),
+                engine.files().clone(),
+            )),
             ..Arc::into_inner(offline_link(engine, publisher.updates.clone())).unwrap()
         });
         publisher.link = link.clone();
@@ -1970,6 +2043,171 @@ async fn a_fresh_session_is_held_to_the_known_host() {
             assert_eq!(sockets.available_permits(), 0, "nothing connects");
         }
     }
+}
+
+/// `GET /v1/auth/factors` of an account with a password and these changes, all by another device.
+fn factors_answer(changes: &[(u64, u64)]) -> Vec<u8> {
+    let mut e = dilla_core::cbor::Encoder::new();
+    e.array(7).uint(0).uint(5).array(0).uint(9).uint(1).null();
+    e.array(changes.len());
+    for (id, at) in changes {
+        e.array(5)
+            .uint(*id)
+            .uint(2)
+            .text("Laptop")
+            .bytes(&[9; 16])
+            .uint(*at);
+    }
+    e.into_vec()
+}
+
+/// The changes an instance lists, by number and time; `None` while it refuses to.
+type Listed = Arc<Mutex<Option<Vec<(u64, u64)>>>>;
+
+/// A signed-in client of an instance that lists `changes` (or refuses while there are none), its hooks, and how
+/// often the factors were read.
+struct Changing {
+    changes: Listed,
+    reads: Arc<std::sync::atomic::AtomicUsize>,
+    hooks: Hooks,
+    inner: Arc<Inner>,
+    state: watch::Receiver<Arc<AppState>>,
+    updates: mpsc::UnboundedSender<Update>,
+    _dir: tempfile::TempDir,
+}
+
+impl Changing {
+    async fn start(changes: Option<Vec<(u64, u64)>>) -> Self {
+        let changes = Arc::new(Mutex::new(changes));
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (listed, count) = (changes.clone(), reads.clone());
+        let base = http_host(move |r| match r.path.as_str() {
+            "/v1/auth/factors" => {
+                count.fetch_add(1, Ordering::SeqCst);
+                match listed.lock().unwrap().as_deref() {
+                    Some(c) => (200, factors_answer(c)),
+                    None => (404, refusal("E_NOT_FOUND")),
+                }
+            }
+            // Nothing else of a ready's work ends, the device's own list among it: without one the device is revoked.
+            _ => (SILENT, Vec::new()),
+        })
+        .await;
+        let (store, _) = seeded_community_store();
+        let (mut publisher, rx, state, _core, _engine) = publisher_at(base.as_str(), store);
+        publisher.state = seeded_state();
+        let updates = publisher.updates.clone();
+        let (inner, dir) = inner_of(&publisher, state.clone());
+        let hooks = Hooks {
+            tx: updates.clone(),
+            inner: publisher.inner.clone(),
+        };
+        tokio::spawn(publisher.run(rx));
+        Self {
+            changes,
+            reads,
+            hooks,
+            inner,
+            state,
+            updates,
+            _dir: dir,
+        }
+    }
+
+    fn ready(&self) {
+        let info = bare_ready();
+        self.updates
+            .send(Update::Connection(ConnectionEvent::Ready(Box::new(info))))
+            .unwrap();
+    }
+
+    fn list(&self, changes: &[(u64, u64)]) {
+        *self.changes.lock().unwrap() = Some(changes.to_vec());
+    }
+
+    fn told(s: &AppState) -> Option<u64> {
+        s.factors.notice(s.account.device_id).map(|n| n.named.id)
+    }
+
+    async fn tells(&mut self, id: Option<u64>) {
+        until(&mut self.state, "the notice", |s| {
+            s.factors.factors.is_some() && Self::told(s) == id
+        })
+        .await;
+    }
+}
+
+/// Op 13 comes only while a device is connected, and is not sent again.
+#[tokio::test]
+async fn every_ready_reads_the_factors() {
+    let mut c = Changing::start(None).await;
+    c.ready();
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while c.reads.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("a ready reads");
+    // A read that failed says nothing, and the next ready makes it again.
+    c.list(&[(1, 1000)]);
+    c.ready();
+    c.tells(Some(1)).await;
+    assert_eq!(c.state.borrow().factors.connected, [(1, 1000)]);
+    c.list(&[(2, 2000), (1, 1000)]);
+    c.ready();
+    c.tells(Some(2)).await;
+    assert_eq!(c.reads.load(Ordering::SeqCst), 3, "one read each");
+}
+
+/// Kind 255 is how the account signs in; the others are the account's records.
+#[tokio::test]
+async fn kind_255_reads_the_factors_and_not_the_records() {
+    let mut c = Changing::start(Some(vec![(1, 1000)])).await;
+    let fetches = c.inner.upkeep.count_fetches();
+    c.hooks.account_changed(5);
+    assert_eq!(fetches.load(Ordering::SeqCst), 1);
+    c.hooks.account_changed(255);
+    c.tells(Some(1)).await;
+    assert_eq!(fetches.load(Ordering::SeqCst), 1, "not the records");
+    assert_eq!(c.reads.load(Ordering::SeqCst), 1);
+    assert!(
+        c.state.borrow().factors.connected.is_empty(),
+        "that was no connect"
+    );
+}
+
+/// Put away on one device, over its restart; the other device has its own preferences and goes on.
+#[tokio::test]
+async fn a_notice_put_away_here_stays_on_the_other_device() {
+    let mut here = Changing::start(Some(vec![(1, 1000)])).await;
+    let mut there = Changing::start(Some(vec![(1, 1000)])).await;
+    for d in [&mut here, &mut there] {
+        d.ready();
+        d.tells(Some(1)).await;
+    }
+    let factors = crate::features::factors::Factors::of(here.inner.clone());
+    factors.answer_change((1, 1000), true);
+    here.tells(None).await;
+    here.ready();
+    let read = here.reads.clone();
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while read.load(Ordering::SeqCst) < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    here.tells(None).await;
+    // The file as the next start reads it.
+    let prefs = Prefs::open(here.inner.prefs.path().to_path_buf());
+    let kept: Option<crate::state::factors::Answers> = prefs.get("signin.answers");
+    assert_eq!(kept, here.state.borrow().factors.answers);
+    assert_ne!(kept, there.state.borrow().factors.answers);
+    there.ready();
+    there.tells(Some(1)).await;
+    // A sync of the settings does not carry it over.
+    assert!(!crate::features::sync::is_synced("signin.answers"));
 }
 
 /// A document that does not decode (a hotel's login page) is no other instance: it is asked for again, and until it is
@@ -2030,7 +2268,12 @@ async fn an_undecodable_instance_document_is_retried() {
             .unwrap();
         let link = Arc::new(Link {
             server: base,
-            pre_connect: Some(pin_check(publisher.api.clone(), core.clone())),
+            pre_connect: Some(pin_check(
+                publisher.api.clone(),
+                core.clone(),
+                publisher.updates.clone(),
+                engine.files().clone(),
+            )),
             ..Arc::into_inner(offline_link(engine, publisher.updates.clone())).unwrap()
         });
         publisher.link = link.clone();
@@ -2406,7 +2649,9 @@ async fn sign_out_marked(cases: &[SignOutCase]) {
         if case == LaterListed {
             assert!(!profile.signing_out && !profile.sign_out_unanswered);
             // Another device removes this one later, on the same connection: that is no sign-out made here.
-            updates.send(Update::Renewed(Renewal::SignedOut)).unwrap();
+            updates
+                .send(Update::Renewed(Renewal::SignedOut(Ended::Refused)))
+                .unwrap();
             applied(&updates).await;
             let state = state_rx.borrow().clone();
             assert_eq!(state.account.phase, AccountPhase::Revoked);
@@ -2433,7 +2678,9 @@ async fn an_unanswered_sign_out_is_settled_by_the_hosts_next_word() {
             unanswered(&mut publisher.state);
         }
         tokio::spawn(publisher.run(rx));
-        updates.send(Update::Renewed(Renewal::SignedOut)).unwrap();
+        updates
+            .send(Update::Renewed(Renewal::SignedOut(Ended::Refused)))
+            .unwrap();
         if refused_first {
             applied(&updates).await;
             assert!(!state_rx.borrow_and_update().profile.signed_out);
@@ -2452,7 +2699,9 @@ async fn an_unanswered_sign_out_is_settled_by_the_hosts_next_word() {
     let state = until(&mut state_rx, "taken back", |s| !s.profile.signing_out).await;
     assert!(!state.profile.sign_out_unanswered && !state.profile.signed_out);
     // Removed by another device later: no sign-out of the person's any more.
-    updates.send(Update::Renewed(Renewal::SignedOut)).unwrap();
+    updates
+        .send(Update::Renewed(Renewal::SignedOut(Ended::Refused)))
+        .unwrap();
     applied(&updates).await;
     let state = state_rx.borrow().clone();
     assert_eq!(state.account.phase, AccountPhase::Revoked);
@@ -2478,7 +2727,8 @@ async fn a_failed_client_is_not_signing_out() {
 /// the client reports `Failed`, as for a poisoned core, instead of answering `Stopped` with the account still `Ready`.
 #[tokio::test]
 async fn engine_panic_reports_failed_not_stopped() {
-    let (publisher, rx, mut state_rx, core, engine) = offline_publisher();
+    let (mut publisher, rx, mut state_rx, core, engine) = offline_publisher();
+    publisher.state.reports.host_admin = true;
     let running = tokio::spawn(publisher.run(rx));
     // A job on a lane, the way every frame, catch-up and commit runs.
     let job = engine.watched(async {
@@ -2498,6 +2748,7 @@ async fn engine_panic_reports_failed_not_stopped() {
     })
     .await
     .expect("the account is reported Failed");
+    assert!(!state_rx.borrow().reports.host_admin);
     // The publisher ends, as for a poisoned core.
     tokio::time::timeout(Duration::from_secs(5), running)
         .await
@@ -2668,14 +2919,14 @@ async fn one_refusal_is_asked_again_before_it_signs_out() {
     );
     assert_eq!(
         renew_over(vec![revoked(), revoked()]).await,
-        (Renewal::SignedOut, vec![3])
+        (Renewal::SignedOut(Ended::Refused), vec![3])
     );
     // No answer between the two is not the host taking its word back, nor is one that says only that somebody asked too
     // often: the removal is not put off by it.
     for between in [answered(0, "E_NETWORK"), answered(429, "E_RATE_LIMITED")] {
         assert_eq!(
             renew_over(vec![revoked(), between, revoked()]).await,
-            (Renewal::SignedOut, vec![3, 1])
+            (Renewal::SignedOut(Ended::Refused), vec![3, 1])
         );
     }
     // But a refusal does not wait for its second one for ever.
@@ -2684,7 +2935,10 @@ async fn one_refusal_is_asked_again_before_it_signs_out() {
     long.extend([revoked(), revoked()]);
     assert_eq!(
         renew_over(long).await,
-        (Renewal::SignedOut, vec![3, 1, 2, 4, 8, 16, 30, 3])
+        (
+            Renewal::SignedOut(Ended::Refused),
+            vec![3, 1, 2, 4, 8, 16, 30, 3]
+        )
     );
     // Another answer is: a host in trouble, or something in front of it. The count starts over.
     for other in [
@@ -2698,7 +2952,7 @@ async fn one_refusal_is_asked_again_before_it_signs_out() {
         );
         assert_eq!(
             renew_over(vec![revoked(), other, revoked(), revoked()]).await,
-            (Renewal::SignedOut, vec![3, 1, 3])
+            (Renewal::SignedOut(Ended::Refused), vec![3, 1, 3])
         );
     }
 }
@@ -2710,7 +2964,10 @@ async fn only_the_instances_refusal_signs_out() {
     for first in &refusals {
         for second in &refusals {
             let answers = vec![Err(first.clone()), Err(second.clone())];
-            assert_eq!(renew_over(answers).await.0, Renewal::SignedOut);
+            assert_eq!(
+                renew_over(answers).await.0,
+                Renewal::SignedOut(Ended::Refused)
+            );
         }
     }
     // This device's own store has no identity: no word of the instance, and asking again changes nothing.
@@ -2865,6 +3122,7 @@ async fn a_poisoned_core_stops_the_engine_and_is_never_used_again() {
         generation: 1,
         policy_version: 1,
         external_sender_pub: [0; 32],
+        features: Default::default(),
     };
     let engine = Engine::new(
         core,
@@ -3195,6 +3453,7 @@ async fn the_start_fails_closed_on_another_instance_signer_key() {
         generation: 1,
         policy_version: 1,
         external_sender_pub,
+        features: Default::default(),
     };
 
     check_instance_signer_pin(&core, &info(instance_id, PINNED))
@@ -3506,12 +3765,17 @@ async fn a_renames_answer_comes_with_the_renamed_channel_published() {
         avatars: Arc::default(),
         emoji: Arc::default(),
         previews: Arc::default(),
-        pins_waiting: Arc::default(),
+        pin_reads: Arc::default(),
         returned: Default::default(),
         searches: Arc::default(),
+        stored_changes: Default::default(),
+        mention_checks: Default::default(),
         purges: Default::default(),
+        file_removals: Default::default(),
         settled_removals: Default::default(),
+        factor_reads: Default::default(),
         session_warnings: Default::default(),
+        unsure_reports: Default::default(),
         taps: Taps::default(),
     });
     let client = Client {
@@ -3643,12 +3907,17 @@ fn offline_client_tapped(
             avatars: Arc::default(),
             emoji: Arc::default(),
             previews: Arc::default(),
-            pins_waiting: Arc::default(),
+            pin_reads: Arc::default(),
             returned: Default::default(),
             searches: Arc::default(),
+            stored_changes: Default::default(),
+            mention_checks: Default::default(),
             purges: Default::default(),
+            file_removals: Default::default(),
             settled_removals: Default::default(),
+            factor_reads: Default::default(),
             session_warnings: Default::default(),
+            unsure_reports: Default::default(),
             taps: Taps::default(),
         })
     };
@@ -3664,6 +3933,44 @@ fn offline_client_tapped(
         scratch: None,
     };
     (client, dir, rx)
+}
+
+/// A client over a scripted socket (up) whose snapshots the test sends itself.
+pub(crate) struct Watched {
+    pub(crate) client: Client,
+    pub(crate) state: watch::Sender<Arc<AppState>>,
+    pub(crate) script: Arc<crate::sync::requests::script::Script>,
+    pub(crate) socket: Arc<crate::sync::requests::SocketRequests>,
+    pub(crate) published: Published,
+    _dir: tempfile::TempDir,
+}
+
+/// [`Watched`], its first snapshot `initial`.
+pub(crate) fn watched_client(initial: AppState) -> Watched {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let conn = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
+    let (mut client, _dir, rx) = offline_client_tapped(runtime, conn);
+    let (state, state_rx) = watch::channel(Arc::new(initial));
+    Arc::get_mut(&mut client.inner).expect("held once").state = state_rx;
+    let script = Arc::new(crate::sync::requests::script::Script::default());
+    // The one the member list is asked on; an offline client's link has another.
+    let socket = client.inner.api.socket().clone();
+    socket.attach_sink(Some(
+        script.clone() as Arc<dyn crate::sync::requests::RequestSink>
+    ));
+    socket.on_ready("one".into());
+    Watched {
+        client,
+        state,
+        script,
+        socket,
+        published: Published(rx),
+        _dir,
+    }
 }
 
 /// `waited` reaches the task each of the client's spawns starts inside it, and only that task.
@@ -3785,6 +4092,61 @@ async fn a_ready_reads_every_held_afk_list_again() {
         shown.ring.afk_stale.is_empty(),
         "landed reads clear the stale marks"
     );
+}
+
+/// The op 48 frames sent while the gateway was down are lost: after a ready nobody is counted by a held presence until
+/// it was read again. An answer that is no presence does not make it current.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ready_counts_nobody_by_an_old_presence() {
+    use crate::features::members::online_count;
+    use crate::gateway::frames::Value;
+    use crate::state::UserId;
+    use crate::state::members::{Member, Presence};
+    use crate::sync::requests::script::{refusal, response};
+    let (mut p, _rx, _state_rx, _core, _engine) = offline_publisher();
+    let (inner, script, _, mut published, _dir) = afk_client();
+    let socket = inner.api().socket().clone();
+    socket.attach_sink(Some(script.clone()));
+    socket.on_ready("one".into());
+    let c = seeded_state().communities[0].id;
+    p.state.communities = seeded_state().communities;
+    let people = [UserId([31; 16]), UserId([32; 16])];
+    let member = |user_id| Member {
+        user_id,
+        username: "ada".into(),
+        display: String::new(),
+        kind: 0,
+        role_ids: Vec::new(),
+        status_msg: String::new(),
+        bio: String::new(),
+    };
+    p.state.members.insert(c, people.map(member).to_vec());
+    let held = people.map(|u| (u, Presence::Online));
+    p.state.people.presence.insert(c, held.into());
+    p.on_connection(ConnectionEvent::Ready(Box::new(bare_ready())));
+    // The client's own count of readies hears it too: a read is current under this ready only.
+    inner.presence_reads().ready();
+    assert_eq!(online_count(&p.state, c), None, "it may be an old one");
+    assert_eq!(
+        p.state.people.presence[&c].len(),
+        2,
+        "still drawn meanwhile"
+    );
+    let row = Value::Array(vec![Value::Bytes(people[0].0.to_vec()), Value::Uint(1)]);
+    let whole = Value::Array(vec![row]).encode();
+    for (n, status, body, counted) in [
+        (0, 500, refusal("E_INTERNAL", None), None),
+        (1, 200, whole, Some(1)),
+    ] {
+        let reading = inner.clone();
+        let read =
+            tokio::spawn(async move { crate::features::members::load_presence(&reading, c).await });
+        let (id, _) = script.request(n).await;
+        socket.on_response(&response(id, status, &body));
+        assert_eq!(read.await.unwrap().is_ok(), counted.is_some());
+        published.apply(&mut p.state);
+        assert_eq!(online_count(&p.state, c), counted, "{status}");
+    }
 }
 
 /// A server that is not listed any more takes its presence with it: joined again, nobody is counted by the old one.
@@ -5344,17 +5706,44 @@ pub(crate) fn send_own(
     body: &str,
     thread: Option<[u8; 16]>,
 ) -> [u8; 16] {
-    use dilla_core::cbor::Encoder;
-    let mut e = Encoder::new();
+    let mut e = dilla_core::cbor::Encoder::new();
     e.array(5)
         .uint(0)
         .opt_bytes(None)
         .text(body)
         .array(0)
         .opt_bytes(thread.as_ref().map(|t| t.as_slice()));
-    let prepared = core
-        .send_prepare(&group, &e.into_vec(), 1_800_000_000)
-        .unwrap();
+    send_own_request(core, group, seq, &e.into_vec())
+}
+
+/// The request of a message `body` with one file, `a.png` (a reply in `thread`), for [`send_own_request`].
+pub(crate) fn request_with_file(body: &str, thread: Option<[u8; 16]>) -> Vec<u8> {
+    let mut e = dilla_core::cbor::Encoder::new();
+    e.array(5).uint(0).opt_bytes(None).text(body);
+    e.array(1)
+        .array(9)
+        .bytes(&[0x51; 32])
+        .bytes(&[0x6b; 32])
+        .bytes(&[0x52; 12])
+        .uint(12)
+        .text("image/png")
+        .null()
+        .null()
+        .null()
+        .text("a.png")
+        .opt_bytes(thread.as_ref().map(|t| t.as_slice()));
+    e.into_vec()
+}
+
+/// [`send_own`] of any request `ClientCore::send_prepare` takes (an edit, a message with files).
+pub(crate) fn send_own_request(
+    core: &mut dilla_core::client::ClientCore,
+    group: [u8; 16],
+    seq: u64,
+    request: &[u8],
+) -> [u8; 16] {
+    use dilla_core::cbor::Encoder;
+    let prepared = core.send_prepare(&group, request, 1_800_000_000).unwrap();
     let msg = crate::sync::value::Rows::of(&prepared)
         .ok()
         .and_then(|rows| {
@@ -5390,6 +5779,57 @@ impl Published {
         self.apply_each(state, |_| ());
     }
 
+    /// Applies every change as it is published to what `state` shows, and answers who waits for it.
+    pub(crate) async fn serve(mut self, state: Arc<watch::Sender<Arc<AppState>>>) {
+        while let Some(u) = self.0.recv().await {
+            match u {
+                Update::Apply(f) => state.send_modify(|s| f(Arc::make_mut(s))),
+                Update::ApplyPublished(f, done) => {
+                    state.send_modify(|s| f(Arc::make_mut(s)));
+                    let _ = done.send(Ok(()));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Publishes as a client's loop does, until `done` or for 20 s: every change that waits is applied, and `lag` later the
+    /// snapshot is sent and those who waited for it are answered. Answers whether it was `done`.
+    pub(crate) async fn publish(
+        &mut self,
+        state: &mut AppState,
+        snapshots: &watch::Sender<Arc<AppState>>,
+        lag: std::time::Duration,
+        done: impl Fn(&AppState) -> bool,
+    ) -> bool {
+        let ends = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+        while tokio::time::Instant::now() < ends {
+            let mut waiting = Vec::new();
+            let mut any = false;
+            while let Ok(u) = self.0.try_recv() {
+                match u {
+                    Update::Apply(f) => f(state),
+                    Update::ApplyPublished(f, tx) => {
+                        f(state);
+                        waiting.push(tx);
+                    }
+                    _ => continue,
+                }
+                any = true;
+            }
+            if any {
+                tokio::time::sleep(lag).await;
+                snapshots.send_replace(Arc::new(state.clone()));
+                waiting.into_iter().for_each(|tx| drop(tx.send(Ok(()))));
+            }
+            if done(state) {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        false
+    }
+
     /// [`Self::apply`], showing `seen` the state after each change.
     pub(crate) fn apply_each(&mut self, state: &mut AppState, mut seen: impl FnMut(&AppState)) {
         while let Ok(u) = self.0.try_recv() {
@@ -5418,12 +5858,30 @@ pub(crate) fn offline_inner_closed(
     store: Arc<Mutex<rusqlite::Connection>>,
     initial: AppState,
 ) -> (Arc<Inner>, Published, tempfile::TempDir) {
-    let dir = tempfile::tempdir().unwrap();
-    let (tx, rx) = mpsc::unbounded_channel();
-    let (core, api, engine) = offline_parts_on(store, tx.clone());
     let (state_tx, state_rx) = watch::channel(Arc::new(initial));
     // Kept: a dropped sender leaves the receiver's value, but the snapshot is read through it.
     std::mem::forget(state_tx);
+    offline_inner_on(store, state_rx)
+}
+
+/// [`offline_inner_closed`] whose snapshots the test publishes itself. Its requests fail at once
+/// ([`crate::http::UNREACHABLE`]): a port nothing listens on is tried again for about two seconds on Windows.
+pub(crate) fn offline_inner_on(
+    store: Arc<Mutex<rusqlite::Connection>>,
+    state_rx: watch::Receiver<Arc<AppState>>,
+) -> (Arc<Inner>, Published, tempfile::TempDir) {
+    offline_inner_at(crate::http::UNREACHABLE, store, state_rx)
+}
+
+/// [`offline_inner_on`] whose HTTP requests go to `base`.
+pub(crate) fn offline_inner_at(
+    base: &str,
+    store: Arc<Mutex<rusqlite::Connection>>,
+    state_rx: watch::Receiver<Arc<AppState>>,
+) -> (Arc<Inner>, Published, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, rx) = mpsc::unbounded_channel();
+    let (core, api, engine) = parts_at(base, store, tx.clone());
     let inner = Arc::new(Inner {
         removals: Arc::new(Mutex::new(RemovalGate::with_owed(engine.removals_owed()))),
         link: offline_link(engine.clone(), tx.clone()),
@@ -5454,12 +5912,17 @@ pub(crate) fn offline_inner_closed(
         avatars: Arc::default(),
         emoji: Arc::default(),
         previews: Arc::default(),
-        pins_waiting: Arc::default(),
+        pin_reads: Arc::default(),
         returned: Default::default(),
         searches: Arc::default(),
+        stored_changes: Default::default(),
+        mention_checks: Default::default(),
         purges: Default::default(),
+        file_removals: Default::default(),
         settled_removals: Default::default(),
+        factor_reads: Default::default(),
         session_warnings: Default::default(),
+        unsure_reports: Default::default(),
         taps: Taps::default(),
     });
     (inner, Published(rx), dir)
@@ -6074,12 +6537,17 @@ fn inner_of(
         avatars: Arc::default(),
         emoji: Arc::default(),
         previews: Arc::default(),
-        pins_waiting: Arc::default(),
+        pin_reads: Arc::default(),
         returned: Default::default(),
         searches: Arc::default(),
+        stored_changes: Default::default(),
+        mention_checks: Default::default(),
         purges: Default::default(),
+        file_removals: Default::default(),
         settled_removals: Default::default(),
+        factor_reads: Default::default(),
         session_warnings: Default::default(),
+        unsure_reports: Default::default(),
         taps: Taps::default(),
     });
     let _ = p.inner.set(Arc::downgrade(&inner));
@@ -6987,12 +7455,15 @@ fn a_change_in_a_group_that_activity_lists_reads_it_again() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let handle = rt.handle().clone();
     let (client, _dir, mut asked) = offline_client_tapped(rt, store.clone());
-    for (update, reads) in [
+    for (n, (update, reads)) in [
         (Update::Group(SEED_GROUP), true),
         (Update::RemovalsCleared(SEED_GROUP, true), true),
         (Update::Group([0xee; 16]), false),
         (Update::RemovalsCleared([0xee; 16], true), false),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let _entered = handle.enter();
         let (mut p, rx, _state_rx, _core, _engine) = offline_publisher_on(store.clone());
         let _ = p.inner.set(Arc::downgrade(&client.inner));
@@ -7016,12 +7487,22 @@ fn a_change_in_a_group_that_activity_lists_reads_it_again() {
         let updates = p.updates.clone();
         let running = handle.spawn(p.run(rx));
         updates.send(update).unwrap();
-        std::thread::sleep(Duration::from_millis(300));
+        // The read is asked for on the publisher's task: waited for where it comes (a busy runner took over 300 ms), and
+        // where it must not, given the same 300 ms the first test gave both.
+        let deadline = std::time::Instant::now()
+            + if reads {
+                Duration::from_secs(10)
+            } else {
+                Duration::from_millis(300)
+            };
         let mut read = false;
-        while let Ok(update) = asked.try_recv() {
-            read |= matches!(update, Update::ApplyPublished(..));
+        while !read && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+            while let Ok(update) = asked.try_recv() {
+                read |= matches!(update, Update::ApplyPublished(..));
+            }
         }
-        assert_eq!(read, reads);
+        assert_eq!(read, reads, "update {n}");
         running.abort();
     }
 }

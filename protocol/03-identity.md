@@ -226,7 +226,9 @@ to** the rules of § Credential, the client judges every leaf of that user again
 A tombstoned account (`DELETE /v1/accounts/me`) is served no attestation (its wire-4 head is the
 four elements). A client that verified the account's attestation before the deletion keeps it, so
 the account's remaining leaves keep their verdict until the deletion's `Remove`s land; a client that
-never did leaves them pending.
+never did leaves them pending. The account's signed device lists stay served (§ Device list). They
+may still name the devices as live, because only the account's own keys can sign a new list; it is
+the `Remove` that takes a leaf out.
 
 `key_id` names the external-sender key that signed, for diagnostics; nothing the signature covers
 binds it, so it must not be trusted to select or rotate keys.
@@ -291,11 +293,13 @@ one this section's verifier already fetches (`GET /v1/users/{user_id}/device-lis
 deleted account's list is still served, so its records keep verifying. A receiver that cannot fetch
 the list refuses the record (fail closed); a "Manage sounds" holder can add the sound again, and
 can remove any sound. `08` § Residual trust states what the instance's `created_ts` lets it do.
+An **asset edit** (`04` § Asset edit) is judged by the same rule, with the edit list's `edited_ts` as the
+time and `editor_device` in the list of `editor_user`.
 
 **The two times are the instance's.** `added_at` and `revoked_at` are seconds since the epoch, written
-by the device that signs the list; the instance stores them unchecked. Two rules compare them with a
-time the instance stamps: asset records (above, with `created_ts`) and moderation removals (`10`
-§ Signed moderation removal, with `accepted_at`). A client therefore writes both from the instance's
+by the device that signs the list; the instance stores them unchecked. Three rules compare them with a
+time the instance stamps: asset records (above, with `created_ts`), asset edits (above, with
+`edited_ts`) and moderation removals (`10` § Signed moderation removal and § Signed file removal, with `accepted_at`). A client therefore writes both from the instance's
 clock:
 its own clock corrected by the offset of the `Date` header of the instance's HTTP answers, where an
 offset of more than a day is ignored as no clock reading. A list signed from a device's own wrong
