@@ -824,10 +824,11 @@ async fn removing_a_message_removes_its_files_from_the_host() {
     assert!(on_host(&w, sent.blobs[0]).await && on_host(&w, sent.blobs[1]).await);
     remove_message(&w, &a, BODY).await;
     off_host(&w, &sent.blobs).await;
-    assert_eq!(queued(&w, &a).await, 0);
-    // The second one finds nothing left: no file was somebody else's.
-    poll(WAIT, "the second request", async || {
-        (files_faults::asked(sent.group) == [false; 2]).then_some(())
+    // The second one finds nothing left: no file was somebody else's. Only its answer takes the row off the queue, so
+    // the files leave the host before the queue empties.
+    poll(WAIT, "the second request and the empty queue", async || {
+        let both = files_faults::asked(sent.group) == [false; 2];
+        (both && queued(&w, &a).await == 0).then_some(())
     })
     .await;
     tokio::time::sleep(Duration::from_secs(1)).await;
