@@ -84,7 +84,8 @@ sealed interface Span {
     data class Styled(val text: String, val strong: Boolean = false, val em: Boolean = false, val strike: Boolean = false) : Span { override fun toString() = printed(text, strong, em, strike) }
     /** The desktop's third ink: the host in brackets after a link's own words, "(git.midgard.example)". */
     data class Muted(val text: String) : Span { override fun toString() = printed(text) }
-    data class Spoiler(val text: String) : Span { override fun toString() = printed(text) }
+    /** [secret]: the spoiler's number in the message, where the engine gives one: its parts in other blocks are the same secret. */
+    data class Spoiler(val text: String, val secret: Int? = null) : Span { override fun toString() = printed(text) }
     data class Code(val text: String) : Span { override fun toString() = printed(text) }
     /** One of the server's own. */
     data class Emoji(val picture: PictureRef, val name: String) : Span { override fun toString() = printed(name) }
@@ -103,6 +104,12 @@ sealed interface Block {
     data class Table(val head: List<List<Span>>, val rows: List<List<List<Span>>>) : Block
 }
 data class Item(val spans: List<Span>, val nested: Block.Items? = null)
+
+/** The pieces that [hidden] opened, and every other part of the same spoilers: one number is one secret, wherever it stands (as on the iPhone). */
+fun List<Span>.openedOf(hidden: Set<Int>): Set<Int> {
+    val secrets = hidden.mapNotNull { (getOrNull(it) as? Span.Spoiler)?.secret }.toSet()
+    return hidden + indices.filter { (this[it] as? Span.Spoiler)?.secret?.let { secret -> secret in secrets } == true }
+}
 
 /** A text of [blocks], with all their words in a row in the order they are drawn: a code block's are its own. */
 fun textOf(blocks: List<Block>): MessageBody.Text = MessageBody.Text(blocks.flatMap { it.words() }, blocks)
@@ -137,7 +144,7 @@ enum class Enclosed { Picture, Gif, File, Poll, Other }
  * nothing to show of it. The whole message is needed: of one that was cut nobody can say what was hidden in it.
  */
 fun MessageBody.excerpt(opened: Opened = Opened(), holds: Excerpt.Holds? = null): Excerpt? = when (this) {
-    is MessageBody.Text -> if (spans.withIndex().any { (at, span) -> span is Span.Spoiler && at !in opened.hidden }) Excerpt.Hidden else spans.joinToString("") { it.words }.let { if (it.isBlank()) holds else Excerpt.Text(it) }
+    is MessageBody.Text -> if (spans.openedOf(opened.hidden).let { shown -> spans.withIndex().any { (at, span) -> span is Span.Spoiler && at !in shown } }) Excerpt.Hidden else spans.joinToString("") { it.words }.let { if (it.isBlank()) holds else Excerpt.Text(it) }
     is MessageBody.Blocked -> if (shown == null) Excerpt.Blocked else shown.excerpt(opened, holds)
     is MessageBody.Deleted, MessageBody.Unreadable -> null
 }

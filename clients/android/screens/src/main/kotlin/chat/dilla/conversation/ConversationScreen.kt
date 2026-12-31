@@ -57,12 +57,14 @@ import androidx.lifecycle.LifecycleOwner
 import chat.dilla.components.AboveField
 import chat.dilla.components.AttachSheet
 import chat.dilla.components.BannerBlock
+import chat.dilla.components.ButtonKind
 import chat.dilla.components.CallBarView
 import chat.dilla.components.CallLine
 import chat.dilla.components.CentredPage
 import chat.dilla.components.ConnectionLineView
 import chat.dilla.components.EmojiPicker
 import chat.dilla.components.EmptyPage
+import chat.dilla.components.WaitingPage
 import chat.dilla.components.FieldItself
 import chat.dilla.components.HeaderAction
 import chat.dilla.components.HeaderCall
@@ -219,10 +221,11 @@ private fun Conversation(given: ConversationState, writesNext: Boolean, onWrites
                 Column {
                     // What went wrong just now stands above the field, never over it. A failed save is a banner of its own, at the top.
                     state.notice?.takeIf { it != Notice.CouldNotSave }?.let { NoticeLine(it, { send(ConversationAction.DismissNotice) }) }
-                    AboveField(state.field, onField, Modifier.verticalScroll(rememberScrollState()), isShort)
+                    AboveField(state.field, onField, Modifier.verticalScroll(rememberScrollState()), isShort, saysOut = (state.content as? Content.Rows)?.rows?.isEmpty() != true)
                 }
             },
-            field = { FieldItself(state.field, writing, onField, isShort, isWhySaid = state.content is Content.WaitsForUpdate) },
+            // R5-3: where what came did not pass, or was refused, there is nothing to write into.
+            field = { if ((state.content as? Content.Failed)?.why?.let { it !is WhyFailed.Open } != true) FieldItself(state.field, writing, onField, isShort, isWhySaid = state.content is Content.WaitsForUpdate) },
             strips = (state.field as? FieldState.Open)?.run { listOf(holds, files.isNotEmpty()).count { it } } ?: 0, hold,
         )
     }
@@ -509,19 +512,39 @@ private fun Messages(state: ConversationState, once: Once<ConversationRow>, hold
     when (val content = state.content) {
         is Content.Loading -> CentredPage { if (content.slow) Waiting(Words.s41CheckingWithTheServer(), Words.s41ThisIsTakingLongerThan()) else OlderLine() }
         Content.WaitsForConnection -> CentredPage { EmptyPage(icon = null, Words.shellLogWaiting(), if (state.field is FieldState.Closed) Words.d1MessagesShowOnceChecked() else Words.d1MessagesShowAsSoonAs()) }
-        // No board draws it yet (v0's ruling, both phones): the error banner over an empty page, and Try again where trying again can help.
-        is Content.Failed -> Column(Modifier.fillMaxSize().padding(Sizes.marginRow)) {
-            BannerBlock(BannerKind.Error, Words.shellBannerUnreachable(), button = if (content.canRetry) Words.j1TryAgain() else null) { send(ConversationAction.OpenAgain) }
-        }
+        // Round 5 (R5-3): each failure in its own words, and only what can help is offered.
+        is Content.Failed -> CentredPage { Failed(content, state, send) }
         is Content.WaitsForUpdate -> CentredPage { EmptyPage(icon = null, Words.s43WaitingForAnUpdate(), if (content.old == Outdated.App) Words.s43YourDirectMessagesStayReadable() else Words.s43MessagesShowOnceInstanceIs(isolated(content.instance))) }
         is Content.Rows ->
-            if (content.rows.isEmpty() && content.joinedLater) CentredPage { EmptyPage(icon = null, Words.shellLogEmptyMade(), Words.d1MessagesSentBeforeThisDevice()) }
+            // R5-3-waiting-to-be-let-back-in: out of the conversation, with nothing of it here yet.
+            if (content.rows.isEmpty() && (state.field as? FieldState.Closed)?.reason == FieldClosed.WaitsToBeLetIn) CentredPage {
+                WaitingPage(Words.s42WaitingThisPhoneIsWaitingTo(), "${Words.s42WaitingItRejoinsByItselfNobody()} ${Words.d1WaitingMessagesShowWhenItIs()}")
+            }
+            else if (content.rows.isEmpty() && content.joinedLater) CentredPage { EmptyPage(icon = null, Words.shellLogEmptyMade(), Words.d1MessagesSentBeforeThisDevice()) }
             // Where the first message will come.
             else if (content.rows.isEmpty()) BoxWithConstraints { Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = maxHeight), Arrangement.Bottom) { Beginning(state.place, isAll = true) } }
             else MessageList(state.place, content, once, hold, hasNews = state.news != null, comesIn = waited, send)
     }
     NewsLine(state.news, send)
     ToastHost(if (hold.missed > hold.toldOf) Toast("${hold.missed}", Words.searchUnavailable()) else null, { hold.toldOf = hold.missed }, Modifier.align(Alignment.BottomCenter))
+}
+
+/** Why there are no messages, by R5-3: could not be loaded (the field stays), did not pass the check, refused. */
+@Composable
+private fun Failed(failed: Content.Failed, state: ConversationState, send: (ConversationAction) -> Unit) {
+    val (channel, server) = (state.place as? Place.Channel)?.let { it.name to it.server } ?: ("" to "")
+    val instance = isolated(state.id.instance.shown)
+    when (failed.why) {
+        is WhyFailed.Open -> EmptyPage(
+            Icons.messages, Words.d1NotLoadedTheMessagesCouldNotBe(), Words.d1NotLoadedYouCanWriteNowIt(),
+            button = Words.j1TryAgain().takeIf { failed.canRetry }, onButton = { send(ConversationAction.OpenAgain) }, kind = ButtonKind.Secondary,
+        )
+        WhyFailed.FeedInvalid -> EmptyPage(
+            Icons.report, Words.d1NotPassedTheseMessagesDidNotPass(), Words.d1NotPassedDillaChecksWhatInstance(instance, isolated(channel)), more = Words.d1NotPassedIfItStaysLikeThis(),
+            button = Words.j1ContactTheHost(), onButton = { send(ConversationAction.ContactHost) }, warns = true, kind = ButtonKind.Secondary,
+        )
+        WhyFailed.FeedRefused -> EmptyPage(Icons.refused, Words.d1RefusedInstanceRefusedTheMessages(instance), Words.d1RefusedTryingAgainDoesNotChange(isolated(server), isolated(channel)))
+    }
 }
 
 /** The line comes and goes at once, and its words softly. It waits while the list moves or a finger is on it. */

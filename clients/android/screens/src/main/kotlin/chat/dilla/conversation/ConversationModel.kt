@@ -186,6 +186,8 @@ sealed interface ConversationAction {
     data object LoadOlder : ConversationAction
     /** Of a page that could not be opened ([Content.Failed]). */
     data object OpenAgain : ConversationAction
+    /** "Contact the host", where what came did not pass Dilla's check. */
+    data object ContactHost : ConversationAction
     /**
      * Whether the person is at the end, where they see what comes. Told once as the list opens, and at each change. While they are not, no row may leave at
      * the other end: they may be reading it.

@@ -101,6 +101,7 @@ import chat.dilla.model.Reaction
 import chat.dilla.model.Reactor
 import chat.dilla.model.ReplyLine
 import chat.dilla.model.Span
+import chat.dilla.conversation.WhyFailed
 import chat.dilla.model.textOf
 import chat.dilla.model.Block
 import chat.dilla.model.Suggestion
@@ -436,6 +437,11 @@ internal val conversation = Built(
             message("guide", lin, "20:13", linkTo(Cast.Links.guide)).copy(preview = preview("wiki.midgard.example", Cast.Links.guideTitle, Cast.Links.guideText, picture = null)),
         ).toTypedArray()).copy(field = FieldState.Open(Cast.Drafts.shop, FieldPlace.Channel(Cast.Channels.general), fetchesPreview = true))),
         conversation("R5-C-markdown-l", states.with(today, *rows(*markdown.toTypedArray()).toTypedArray())),
+        conversation("R5-C-markdown-xs", states.with(today, *rows(*markdown.toTypedArray()).toTypedArray())),
+        conversation("R5-3-could-not-be-loaded", states.copy(content = Content.Failed(WhyFailed.Open("E_NETWORK"), canRetry = true))),
+        conversation("R5-3-did-not-pass", states.copy(content = Content.Failed(WhyFailed.FeedInvalid, canRetry = false))),
+        conversation("R5-3-refused", states.copy(content = Content.Failed(WhyFailed.FeedRefused, canRetry = false))),
+        conversation("R5-3-waiting-to-be-let-back-in", states.copy(content = Content.Rows(emptyList()), field = FieldState.Closed(FieldClosed.WaitsToBeLetIn))),
         conversation("D-6.2", pins(Loadable.Ready(listOf(Pin("rota", lin, "today 19:41", excerptOf(Cast.Messages.rotaIsUp)), Pin("rules", mira, "Mon 18:02", excerptOf(Cast.Messages.rules)))))),
         conversation("F-1.1", thread(ConversationRow.Message(shortMap), ConversationRow.Replies(2), *rows(stain, turnLeft).toTypedArray())),
         threads("F-1.2", Loadable.Ready(emptyList())),

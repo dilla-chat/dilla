@@ -514,5 +514,5 @@ fun Explainer(icon: Int, title: String, text: String, main: SheetAction, other: 
 
 /** A sign in a ring, over a few words. */
 @Composable
-internal fun Ring(icon: Int, color: Color, modifier: Modifier = Modifier) =
-    Box(modifier.size(Sizes.emptyMark).border(1.dp, Dilla.colors.controlEdge, CircleShape), Alignment.Center) { Sign(icon, Sizes.emptyIcon, color) }
+internal fun Ring(icon: Int, color: Color, modifier: Modifier = Modifier, edge: Color = Dilla.colors.controlEdge) =
+    Box(modifier.size(Sizes.emptyMark).border(1.dp, edge, CircleShape), Alignment.Center) { Sign(icon, Sizes.emptyIcon, color) }

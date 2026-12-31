@@ -117,7 +117,7 @@ class HomeModel(session: Session, nav: Navigator, scope: CoroutineScope, io: Cor
         // A finished restore goes after a while: the page reads again then, once.
         expiry?.cancel()
         expiry = history.endsIn?.let { left -> scope.launch { delay(left); read() } }
-        now.value = homeState(host, status, home, server, folded).copy(restored = history.progress, hasGaps = history.hasGaps)
+        now.value = homeState(host, status, home, server, folded).copy(restored = history.progress, hasGaps = history.hasGaps, noArchive = history.noArchive)
     }
 
     override fun send(action: HomeAction) {
@@ -127,7 +127,7 @@ class HomeModel(session: Session, nav: Navigator, scope: CoroutineScope, io: Cor
             is HomeAction.OpenServer -> { server = action.id.id; show() }
             is HomeAction.MarkRead -> ask({ session.client().markRead(action.id.id) }) {}
             is HomeAction.Tab -> if (action.tab == HomeTab.Messages) nav.reset(Page.Dms)
-            HomeAction.CloseHistory -> { session.closeHistory(); show() }
+            HomeAction.CloseHistory -> { last?.second?.restore?.let(session::closeHistory); show() }
             else -> Unit
         }
     }
@@ -392,7 +392,7 @@ internal fun bodyOf(host: Host, body: List<BlockView>): MessageBody.Text {
             if (hidden != null) {
                 var end = at
                 while (end < runs.size && runs[end].spoiler == hidden) end++
-                add(Span.Spoiler(runs.subList(at, end).joinToString("") { it.text }))
+                add(Span.Spoiler(runs.subList(at, end).joinToString("") { it.text }, secret = hidden))
                 at = end
                 continue
             }

@@ -128,6 +128,7 @@ import chat.dilla.model.MessageRow
 import chat.dilla.model.Person
 import chat.dilla.model.ReplyLine
 import chat.dilla.model.Span
+import chat.dilla.model.openedOf
 import chat.dilla.model.excerpt
 import chat.dilla.model.holds
 import chat.dilla.model.isUnknown
@@ -204,13 +205,14 @@ private class Held { var byPart = false }
 private fun MessageRow.parts(spans: List<Span>?, canReact: Boolean): List<Part> {
     val (hidden, original) = Words.d2HiddenTextTapToShow() to Words.shellMessageReplyJump()
     val above = if (replyTo is ReplyLine.To && spans != null) listOf(Part(original, MessageAction.OpenOriginal)) else emptyList()
+    val shown = spans.orEmpty().openedOf(opened.hidden)
     val inText = spans.orEmpty().mapIndexedNotNull { at, span ->
         when (span) {
             is Span.Mention -> if (span.you) null else Part("@${span.name}", MessageAction.OpenPerson(span.id))
             is Span.ChannelLink -> Part("#${span.name}", MessageAction.OpenChannel(span.id))
             // Named as it is drawn: a long address shortened, a worded link by its words.
             is Span.Link -> Part(span.shown ?: span.to.shown, MessageAction.OpenLink(span.to))
-            is Span.Spoiler -> if (at in opened.hidden) null else Part(hidden, MessageAction.ShowHidden(at))
+            is Span.Spoiler -> if (at in shown) null else Part(hidden, MessageAction.ShowHidden(at))
             is Span.Plain, is Span.Code, is Span.Emoji, is Span.Styled, is Span.Muted -> null
         }
     }
@@ -290,8 +292,9 @@ private fun Written(message: MessageRow, spans: List<Span>?, parts: List<Part>?,
             else {
                 val ink = if (isOnItsWay) Dilla.colors.textQuiet else Dilla.colors.textBody
                 val blocks = ((message.body as? MessageBody.Blocked)?.shown ?: message.body as? MessageBody.Text)?.blocks
-                if (blocks != null) MessageBlocks(blocks, onAction, ink, message.opened.hidden, parts != null)
-                else MessageText(spans, onAction, color = ink, opened = message.opened.hidden, isOne = parts != null)
+                val shown = spans.orEmpty().openedOf(message.opened.hidden)
+                if (blocks != null) MessageBlocks(blocks, onAction, ink, shown, parts != null)
+                else MessageText(spans, onAction, color = ink, opened = shown, isOne = parts != null)
             }
             Said(after)
         }

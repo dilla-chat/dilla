@@ -76,6 +76,9 @@ private class Preferences(context: Context) : Remembered {
     override var gapsTold: String?
         get() = preferences.getString("gapsTold", null)
         set(value) { preferences.edit().putString("gapsTold", value).apply() }
+    override var noArchiveTold: String?
+        get() = preferences.getString("noArchiveTold", null)
+        set(value) { preferences.edit().putString("noArchiveTold", value).apply() }
 }
 
 /** Times as the phone writes them; days as the design words them. */

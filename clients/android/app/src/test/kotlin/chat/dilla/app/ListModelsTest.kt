@@ -345,7 +345,7 @@ class ListModelsTest {
         val model = ConversationModel(session, "c1", FakeTexts, nav, backgroundScope, io())
         runCurrent()
         val body = (model.state.value.content as Content.Rows).rows.filterIsInstance<ConversationRow.Message>().single().message.body
-        assertEquals("the engine's body is drawn, not the text", MessageBody.Text(listOf(Span.Plain("it was "), Span.Spoiler("the butler")), listOf(Block.Paragraph(listOf(Span.Plain("it was "), Span.Spoiler("the butler"))))), body)
+        assertEquals("the engine's body is drawn, not the text", MessageBody.Text(listOf(Span.Plain("it was "), Span.Spoiler("the butler", 0)), listOf(Block.Paragraph(listOf(Span.Plain("it was "), Span.Spoiler("the butler", 0))))), body)
     }
 
     /**
@@ -372,7 +372,7 @@ class ListModelsTest {
         val view = ConversationView("c1", false, "general", "s1", "Dilla", emptyList(), PageState.Ready, Earlier.NoMore, true, listOf(RowView.Message(message)), null)
         val body = (conversationState(host, "c1", view, emptyList(), false, FakeTexts).content as Content.Rows).rows.filterIsInstance<ConversationRow.Message>().single().message.body
         val first = listOf(
-            Span.Plain("a "), Span.Styled("b", strong = true), Span.Styled("c", em = true, strike = true), Span.Code("x()"), Span.Spoiler("hidden"), Span.Plain(" "), Span.Spoiler("more"),
+            Span.Plain("a "), Span.Styled("b", strong = true), Span.Styled("c", em = true, strike = true), Span.Code("x()"), Span.Spoiler("hidden", 0), Span.Plain(" "), Span.Spoiler("more", 1),
             Span.Link(checkNotNull(Link.of("https://git.example/a/very/long/path/that/is/cut/here")), "git.example/a/very/long/path/that/is/cut/…"),
             Span.Link(checkNotNull(Link.of("https://docs.example/x")), "docs"), Span.Muted(" (docs.example)"),
             Span.Mention(RemoteId(host, "p1"), "Ben", you = false), Span.Mention(RemoteId(host, "me"), "Ada", you = true),
@@ -474,6 +474,27 @@ class ListModelsTest {
         val again = HomeModel(session, nav, backgroundScope, io())
         runCurrent()
         assertFalse("and on the next page too", again.state.value.hasGaps)
+    }
+
+    /** Round 5 (R5-4-no-archive): an account without any history backup is told so once, until the card is closed. */
+    @Test fun noHistoryBackupIsSaidOnceUntilClosed() = runTest {
+        client.homeView = HomeView(loaded = true, emptyList(), Badge(0, 0))
+        restoring(RestorePhase.NoArchive, 0, 0)
+        val home = HomeModel(session, nav, backgroundScope, io())
+        runCurrent()
+        assertTrue(home.state.value.noArchive)
+        assertFalse("no gaps of what is not there", home.state.value.hasGaps)
+        home.send(HomeAction.CloseHistory)
+        assertFalse(home.state.value.noArchive)
+        aChange()
+        assertFalse("closed, it stays closed", home.state.value.noArchive)
+        val again = HomeModel(session, nav, backgroundScope, io())
+        runCurrent()
+        assertFalse("and on the next page too", again.state.value.noArchive)
+        // A backup that turns up later is restored, and its gaps are still said.
+        restoring(RestorePhase.Done, 0, 0, gaps = 1)
+        aChange()
+        assertTrue(again.state.value.hasGaps)
     }
 
     @Test fun theMessagesAreReadAgainWhenTheDayTurns() = runTest {

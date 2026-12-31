@@ -555,7 +555,8 @@ test('every family has a large-text look, a small one and a reading order', () =
   const contrast = list.filter(({ looks }) => looks.includes('contrast')).map(({ id }) => id);
   const sheets = list.filter((entry) => built(entry) && /^K-[1-5]-\w+(?::part=|$)/.test(entry.id)).map(({ id }) => id);
   const joining = list.filter((entry) => built(entry) && ['join', 'home'].includes(entry.family)).map(({ id }) => id);
-  assert.deepEqual(contrast, [...sheets, ...joining, 'Channel:call=none', 'Channel:call=voice', 'Channel:messageType=mono', '414-1.2']);
+  // Which, not in which order: a later round's boards stand at the end of the list, in their families.
+  assert.deepEqual([...contrast].sort(), [...sheets, ...joining, 'Channel:call=none', 'Channel:call=voice', 'Channel:messageType=mono', '414-1.2'].sort());
   // Both phones are held to the orders of the families that are built. What one of them says otherwise in joining is one of these.
   assert.deepEqual(list.filter((entry) => built(entry) && ['signin', 'components', 'join', 'home', 'conversation', 'people', 'voice', 'call', 'you'].includes(entry.family) && !entry.spoken).map(({ id }) => id), []);
   const other = list.filter(({ family }) => family === 'join').flatMap(({ spoken }) => spoken.filter((stop) => typeof stop !== 'string'));

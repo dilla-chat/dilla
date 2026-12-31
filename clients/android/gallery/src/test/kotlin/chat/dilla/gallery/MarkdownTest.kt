@@ -114,6 +114,19 @@ class MarkdownTest : OnStage() {
         assertEquals("the second is the message's third piece", listOf(MessageAction.ShowHidden(0), MessageAction.ShowHidden(2)), acted)
     }
 
+    /** One number is one secret (as the iPhone): opening a part of it opens its parts in the other blocks too, and the others stay hidden. */
+    @Test fun aSpoilerOpensWhereverItsPartsStand() {
+        val body = chat.dilla.model.textOf(listOf(
+            Block.Paragraph(listOf(Span.Spoiler("the troll", secret = 0), Span.Plain(" and "), Span.Spoiler("the key", secret = 1))),
+            Block.Quote(listOf(Span.Spoiler("is asleep", secret = 0))),
+        ))
+        show { MessageView(rows[0].copy(body = body, opened = rows[0].opened.copy(hidden = setOf(0))), { acted += it }) }
+        assertTrue("the part that was pressed", drawn("the troll").isNotEmpty())
+        assertTrue("and the part in the quote, the same secret", drawn("is asleep").isNotEmpty())
+        assertTrue("another secret stays hidden", drawn("the key").isEmpty())
+        assertEquals("one left to open", 1, stops().sumOf { stop -> stop.config.getOrNull(androidx.compose.ui.semantics.SemanticsActions.CustomActions).orEmpty().count { it.label == HIDDEN } })
+    }
+
     /** With more parts than a stop's actions hold, each piece is a stop of its own, numbered as the message's words. */
     @Test fun aBodyWithManyPartsNumbersItsPiecesAcrossItsBlocks() {
         val links = (1..12).flatMap { listOf(Span.Link(checkNotNull(chat.dilla.model.Link.of("good.example/$it"))), Span.Plain(" ")) }

@@ -12,10 +12,12 @@ import java.util.concurrent.TimeUnit
 interface Remembered {
     var instance: String?
     var gapsTold: String?
+    /** The instance whose "No history backup was found." the person has closed. */
+    var noArchiveTold: String?
 }
 
 /** The restored history as Home says it (WayIn's card): [progress] while it comes and for a while after, [hasGaps] until closed. [endsIn]: when the finished progress goes. */
-data class History(val progress: Progress?, val hasGaps: Boolean, val endsIn: Long?)
+data class History(val progress: Progress?, val hasGaps: Boolean, val endsIn: Long?, val noArchive: Boolean = false)
 
 /**
  * The client of one account, while the app is seen and only then: [start] when it comes to the front, [stop] when it goes, so that no file of the
@@ -52,8 +54,8 @@ class Session(
     @Synchronized fun history(restore: RestoreView): History {
         val now = clock()
         return when (restore.phase) {
-            // NoArchive: its card comes with round 5's boards.
-            RestorePhase.None, RestorePhase.NoArchive -> History(null, hasGaps = false, endsIn = null)
+            RestorePhase.None -> History(null, hasGaps = false, endsIn = null)
+            RestorePhase.NoArchive -> History(null, hasGaps = false, endsIn = null, noArchive = remembered.noArchiveTold != instance)
             RestorePhase.Restoring -> { sawRestoring = true; History(Progress(restore.done, restore.total), hasGaps = false, endsIn = null) }
             RestorePhase.Done -> {
                 if (sawRestoring && doneAt == null) doneAt = now
@@ -63,8 +65,8 @@ class Session(
         }
     }
 
-    /** That some of the history could not be restored has been read: it is not said again for this instance. */
-    fun closeHistory() { remembered.gapsTold = instance }
+    /** That some of the history could not be restored, or that there is no backup of it, has been read: it is not said again for this instance. */
+    fun closeHistory(restore: RestoreView) { if (restore.phase == RestorePhase.NoArchive) remembered.noArchiveTold = instance else remembered.gapsTold = instance }
 
     /** The client that runs; E_STOPPED while none does. */
     fun client(): PhoneClient = running ?: throw EngineException("E_STOPPED")

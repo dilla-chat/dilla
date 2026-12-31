@@ -207,21 +207,40 @@ class ConversationTest : OnPhone(conversation) {
     }
 
     /** At the largest text the title has the header alone, in one line, and a reader still has all of it. */
-    /** v0's ruling, both phones: a page that could not be opened is the error banner over an empty page, never "nothing here yet" or a wait. */
+    /** Round 5 (R5-3): a page that could not be loaded says so, keeps its field, and offers to try again where that helps; never "nothing here yet" or a wait. */
     @Test fun aPageThatFailedSaysSoAndOffersToTryAgainWhereThatHelps() {
         page(channel.copy(typing = null, content = Content.Failed(WhyFailed.Open("E_NETWORK"), canRetry = true))) {
-            compose.onNode(hasText("reach the server", substring = true)).assertExists()
+            compose.onNode(hasText("The messages could not be loaded.")).assertExists()
+            compose.onNode(hasText("You can write now; it is sent later.")).assertExists()
             compose.onNode(hasText("nothing here yet", substring = true, ignoreCase = true)).assertDoesNotExist()
+            compose.onNode(hasText("Message #general", substring = true)).assertExists()
             compose.onNode(hasText("Try again") and hasClickAction()).performClick()
             assertEquals(listOf<ConversationAction>(ConversationAction.OpenAgain), sent)
         }
     }
 
-    /** Where trying again cannot help (the server's list of removed messages), the banner stands without the button. */
+    /** Where trying again cannot help, the page says why without the button, and there is no field to write into. */
     @Test fun aPageThatCannotBeReadHasNoTryAgain() {
         page(channel.copy(typing = null, content = Content.Failed(WhyFailed.FeedRefused, canRetry = false))) {
-            compose.onNode(hasText("reach the server", substring = true)).assertExists()
+            compose.onNode(hasText("chat.midgard.example refused this channel’s messages.", substring = true)).assertExists()
             compose.onNode(hasText("Try again")).assertDoesNotExist()
+            compose.onNode(hasText("Message #general", substring = true)).assertDoesNotExist()
+        }
+        page(channel.copy(typing = null, content = Content.Failed(WhyFailed.FeedInvalid, canRetry = false))) {
+            compose.onNode(hasText("These messages did not pass Dilla’s check.")).assertExists()
+            compose.onNode(hasText("If it stays like this when you open the channel again, tell the host.")).assertExists()
+            compose.onNode(hasText("Contact the host") and hasClickAction()).performClick()
+            assertEquals(listOf<ConversationAction>(ConversationAction.ContactHost), sent)
+            compose.onNode(hasText("Message #general", substring = true)).assertDoesNotExist()
+        }
+    }
+
+    /** R5-3-waiting-to-be-let-back-in: out of the conversation with nothing of it here, a turning ring and that it rejoins by itself. */
+    @Test fun aPhoneThatIsOutWaitsWithoutAnythingToDo() {
+        page(channel.copy(typing = null, content = Content.Rows(emptyList()), field = FieldState.Closed(FieldClosed.WaitsToBeLetIn))) {
+            compose.onNode(hasText("This phone is waiting to be let back into this conversation.")).assertExists()
+            compose.onNode(hasText("It rejoins by itself. Nobody has to add it. Messages show when it is back in.")).assertExists()
+            compose.onNode(hasClickAction() and hasText("Try again")).assertDoesNotExist()
         }
     }
 

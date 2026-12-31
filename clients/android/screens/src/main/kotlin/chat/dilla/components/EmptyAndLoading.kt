@@ -1,5 +1,7 @@
 package chat.dilla.components
 
+import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.border
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -45,15 +47,30 @@ internal fun CentredPage(content: @Composable () -> Unit) = BoxWithConstraints {
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = maxHeight), Arrangement.Center, Alignment.CenterHorizontally) { content() }
 }
 
-/** Where a list would be: a sign, what it is, one sentence, and at most one thing to do about it. */
+/**
+ * Where a list would be: a sign, what it is, one sentence, and at most one thing to do about it. [more]: a second sentence. [warns]: the
+ * sign and its ring in yellow (round 5's "did not pass"). [kind]: of the button.
+ */
 @Composable
-fun EmptyPage(icon: Int?, title: String, text: String?, modifier: Modifier = Modifier, button: String? = null, onButton: () -> Unit = {}) = Column(
+fun EmptyPage(
+    icon: Int?, title: String, text: String?, modifier: Modifier = Modifier, button: String? = null, onButton: () -> Unit = {},
+    more: String? = null, warns: Boolean = false, kind: ButtonKind = ButtonKind.Main,
+) = Column(
     modifier.fillMaxWidth().padding(Sizes.emptyPadding), horizontalAlignment = Alignment.CenterHorizontally,
 ) {
-    if (icon != null) Ring(icon, Dilla.colors.textQuiet, Modifier.padding(bottom = Sizes.emptyMarkBelow))
+    if (icon != null) Ring(icon, if (warns) Colors.warn else Dilla.colors.textQuiet, Modifier.padding(bottom = Sizes.emptyMarkBelow), edge = if (warns) Colors.warn else Dilla.colors.controlEdge)
     DillaText(title, Type.medium, Modifier.semantics { heading() }, Colors.text, TextAlign.Center)
     if (text != null) DillaText(text, Type.interfaceLarge, Modifier.padding(top = Sizes.fieldGap), Dilla.colors.textQuiet, TextAlign.Center)
-    if (button != null) DillaButton(button, onButton, Modifier.padding(top = Sizes.formButtonTop))
+    if (more != null) DillaText(more, Type.interfaceLarge, Modifier.padding(top = Sizes.fieldGap), Dilla.colors.textQuiet, TextAlign.Center)
+    if (button != null) DillaButton(button, onButton, Modifier.padding(top = Sizes.formButtonTop), kind = kind)
+}
+
+/** In the place of a conversation this phone is out of: a ring that turns, what it waits for, and that nobody has to do anything. */
+@Composable
+fun WaitingPage(title: String, text: String) = Column(Modifier.fillMaxWidth().padding(Sizes.emptyPadding), horizontalAlignment = Alignment.CenterHorizontally) {
+    Box(Modifier.padding(bottom = Sizes.emptyMarkBelow).size(Sizes.emptyMark).border(1.dp, Dilla.colors.controlEdge, CircleShape), Alignment.Center) { Spinner() }
+    DillaText(title, Type.medium, Modifier.semantics { heading() }, Colors.text, TextAlign.Center)
+    DillaText(text, Type.interfaceLarge, Modifier.padding(top = Sizes.fieldGap), Dilla.colors.textQuiet, TextAlign.Center)
 }
 
 /** In the place of a list that is on its way. */
