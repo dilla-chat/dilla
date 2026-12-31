@@ -31,6 +31,8 @@ data class HomeState(
     val notice: HomeNotice?,
     val restored: Progress? = null,
     val hasGaps: Boolean = false,
+    /** Round 5: the account has no history backup at all; said once, until the person closes it. */
+    val noArchive: Boolean = false,
     val removedFrom: String? = null,
     val lostChannel: String? = null,
     /** Something about the person's own account that pauses sending; it stands until the device is removed. */
@@ -44,7 +46,7 @@ data class HomeState(
     /** What went wrong just now, as a line above the tabs. */
     val line: Notice? = null,
 ) {
-    override fun toString() = printed(server, connection, rows, callBar, tabs, notice, restored, hasGaps, removedFrom, lostChannel, ownTrust, callLost, small, servers, sheet, line)
+    override fun toString() = printed(server, connection, rows, callBar, tabs, notice, restored, hasGaps, noArchive, removedFrom, lostChannel, ownTrust, callLost, small, servers, sheet, line)
 }
 
 /** [id]: which server, as two can have the same name. [mentionsElsewhere]: in the other servers of this phone. [writesAs]: the handle, for five seconds after the person came here from another instance. */

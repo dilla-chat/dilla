@@ -1,5 +1,6 @@
 package chat.dilla.app
 
+import chat.dilla.components.copyToClipboard
 import android.app.Application
 import android.content.pm.ApplicationInfo
 import android.content.Context
@@ -75,6 +76,9 @@ private class Preferences(context: Context) : Remembered {
     override var gapsTold: String?
         get() = preferences.getString("gapsTold", null)
         set(value) { preferences.edit().putString("gapsTold", value).apply() }
+    override var noArchiveTold: String?
+        get() = preferences.getString("noArchiveTold", null)
+        set(value) { preferences.edit().putString("noArchiveTold", value).apply() }
 }
 
 /** Times as the phone writes them; days as the design words them. */
@@ -173,7 +177,7 @@ private fun PageOf(page: Page, app: DillaApp, tab: PasskeyTab) {
         Page.Home -> { val m = model { HomeModel(session, nav, it, io) }; val s by m.state.collectAsState(); HomeScreen(s, m::send) }
         Page.Dms -> { val m = model { DmsModel(session, texts, nav, it, io) }; val s by m.state.collectAsState(); DmsScreen(s, m::send) }
         is Page.Conversation -> {
-            val m = model { ConversationModel(session, page.id, texts, nav, it, io) }
+            val m = model { ConversationModel(session, page.id, texts, nav, it, io, clipboard = { text -> copyToClipboard(app, text) }) }
             val s by m.state.collectAsState()
             ConversationScreen(s) { _, action -> m.send(action) }
         }

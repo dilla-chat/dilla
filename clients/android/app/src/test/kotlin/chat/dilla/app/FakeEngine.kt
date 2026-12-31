@@ -113,7 +113,7 @@ class FakeClient : PhoneClient {
     override fun stop() { calls += "stop"; stopped = true }
 }
 
-class Memory(override var instance: String? = null, override var gapsTold: String? = null) : Remembered
+class Memory(override var instance: String? = null, override var gapsTold: String? = null, override var noArchiveTold: String? = null) : Remembered
 
 object FakeTexts : Texts {
     override val utcOffsetMinutes = 60

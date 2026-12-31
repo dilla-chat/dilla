@@ -96,7 +96,12 @@ private fun ColumnScope.Channels(state: HomeState, send: (HomeAction) -> Unit) {
         button = Words.j1TryAgain().takeIf { failed }, onButton = { send(HomeAction.TryAgain) },
     ) else if (state.ownTrust != null) Column(Modifier.atMostHalf().verticalScroll(rememberScrollState())) { OwnTrustBanner(state.ownTrust, banner) { send(HomeAction.OpenDevices) } }
     else if (state.removedFrom != null || state.lostChannel != null) BannerBlock(BannerKind.News, state.removedFrom?.let { Words.removedNotice(isolated(it)) } ?: Words.cYouCanNoLongerSee(isolated(state.lostChannel.orEmpty())), banner, button = Words.shellBannerDismiss(), onButton = { send(HomeAction.CloseRemoved) })
-    if (state.hasGaps) WarningCard(Words.restoreGaps(), Words.b3YouCanUseDillaAs(), { send(HomeAction.CloseHistory) }, history)
+    // At most half of the page, as the banners: with the largest letters the list keeps its room.
+    if (state.hasGaps) Column(Modifier.atMostHalf().verticalScroll(rememberScrollState())) { WarningCard(Words.restoreGaps(), Words.b3YouCanUseDillaAs(), { send(HomeAction.CloseHistory) }, history) }
+    // R5-4-no-archive: news, not a warning, so without the yellow edge.
+    else if (state.noArchive) Column(Modifier.atMostHalf().verticalScroll(rememberScrollState())) {
+        WarningCard(Words.a4RestoreNoHistoryBackupWasFound(), Words.a4RestoreThisPhoneHasYourMessages(), { send(HomeAction.CloseHistory) }, history, warns = false)
+    }
     else if (state.restored != null) Restoring(state.restored, history, short = true)
     Box(Modifier.weight(1f).clipToBounds().semantics { isTraversalGroup = true }) {
         when (val rows = state.rows) {

@@ -48,6 +48,7 @@ class SweepTest {
         /** Ids of a family that show the same on purpose, the first of them first, each with the reason. */
         val SHOW_THE_SAME: Map<Pair<String, String>, String> = mapOf(
             ("Channel:call=none" to "Channel:messageType=mono") to "the letters that all have one width are the only ones we have",
+            ("R5-C-markdown-l" to "R5-C-markdown-xs") to "round 5 draws one page at two text sizes: the sweep's looks hold the sizes",
             ("DM:start=actions" to "D-4.3") to "one board stands on the other",
             ("Call:start=live" to "410-1.3") to "the board of the largest text draws the call as it starts",
             ("You" to "410-2.1") to "the board of the largest text draws You as it is",
@@ -127,7 +128,7 @@ class SweepTest {
 
         /** By id, the texts that keep their size at every text size, such as initials: what a view marks with fixedSize(). */
         val DO_NOT_GROW: Map<String, Set<String>> = listOf("Start", "A-1.1", "A-1.2", "A-1.3", "Join", "Start:state=noaccount", "Start:state=unknown", "Start:state=otherinstance", "Start:state=wait", "Start:state=madeinvite", "Start:state=unfinished", "Start:state=unknowninvite", "Start:state=forget").associateWith { setOf("D") } + mapOf(
-            "Main" to setOf("MI", "SA", "BJ"), "Servers" to setOf("MI", "SA", "BJ", "MC", "VA", "BW"), "C-5.1" to setOf("MI", "SA", "BJ", "MC", "VA", "BW"),
+            "Main" to setOf("MI", "SA", "BJ"), "R5-4-no-archive" to setOf("MI", "SA", "BJ"), "Servers" to setOf("MI", "SA", "BJ", "MC", "VA", "BW"), "C-5.1" to setOf("MI", "SA", "BJ", "MC", "VA", "BW"),
             "C-3.1" to setOf("MI", "SA", "BJ"), "C-3.2" to setOf("MI", "SA", "BJ"), "C-4.1" to setOf("MI", "SA", "BJ"), "C-4.2" to setOf("MI", "SA", "BJ"), "C-5.2" to setOf("MI", "SA", "BJ"),
             "K-1-navigation:part=headers" to setOf("MI"), "K-1-navigation:part=servers" to setOf("MC", "VA", "BW"),
             "K-2-rows:part=categories" to setOf("MI", "SA", "BJ", "LI", "AD"), "K-2-rows:part=dms" to setOf("MI", "BJ", "KA", "SA", "LI", "MV"),
@@ -143,7 +144,7 @@ class SweepTest {
             "E-1.3" to setOf("MI"), "E-2.1" to setOf("MI"), "E-2.2" to setOf("MI"), "E-2.3" to setOf("MI"), "E-3.2" to setOf("MI"), "44-2.1" to setOf("MI"), "48-1.1" to setOf("KA", "MI"), "States-D-3:message=unknown" to setOf("BJ", "LI", "MI"),
             "41-1.1" to setOf("MI"), "41-2.2" to setOf("BJ", "MI"), "48-1.2" to setOf("BJ", "MI"), "410-1.2" to setOf("BJ", "MI"),
             "414-1.1" to setOf("BJ", "MI"), "414-1.2" to setOf("BJ", "MI"), "D-1.1" to setOf("BJ", "MI"), "D-2.2" to setOf("BJ", "LI", "MI", "SA"),
-            "D-3.1" to setOf("BJ", "LI", "MI"), "D-6.1" to setOf("LI", "MI"), "R5-C-markdown-l" to setOf("BJ", "MI"), "I-3.2" to setOf("BJ", "LI", "MI"), "D-6.2" to setOf("BJ", "LI", "MI"), "F-1.1" to setOf("MI", "BJ", "LI"), "K-4.2" to setOf("SA"),
+            "D-3.1" to setOf("BJ", "LI", "MI"), "D-6.1" to setOf("LI", "MI"), "R5-C-markdown-l" to setOf("BJ", "MI"), "R5-C-markdown-xs" to setOf("BJ", "MI"), "I-3.2" to setOf("BJ", "LI", "MI"), "D-6.2" to setOf("BJ", "LI", "MI"), "F-1.1" to setOf("MI", "BJ", "LI"), "K-4.2" to setOf("SA"),
             "AN1-1.2" to setOf("BJ", "MI"), "AN1-1.3" to setOf("BJ", "MI"), "DM:state=group" to setOf("LI", "SA"), "States-I-3:where=channel" to setOf("LI", "MI"),
             "D-5.3" to setOf("LI"), "44-2.2" to setOf("LI"), "Open2-1.2" to setOf("LI"), "States-D-5:viewer=failed" to setOf("LI"), "States-D-5:media=playing" to setOf("BJ"),
             "41-3.2" to setOf("BJ", "LI", "MI"), "D-3.2" to setOf("BJ", "LI", "MI"), "States-D-3:message=unchecked" to setOf("BJ"), "I-3.1" to setOf("BJ", "LI"),

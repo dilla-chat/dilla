@@ -147,13 +147,13 @@ fun Card(modifier: Modifier = Modifier, around: PaddingValues = PaddingValues(Si
     Column(modifier.fillMaxWidth().background(Colors.surface, shape).border(1.dp, Dilla.colors.cardEdge, shape).padding(around), content = content)
 }
 
-/** A card that tells of something that went wrong, with a [text] on what it means. It stays until the person closes it. */
+/** A card that tells of something that went wrong, with a [text] on what it means. It stays until the person closes it. Without [warns], news: no yellow edge. */
 @Composable
-fun WarningCard(title: String, text: String, onClose: () -> Unit, modifier: Modifier = Modifier) {
+fun WarningCard(title: String, text: String, onClose: () -> Unit, modifier: Modifier = Modifier, warns: Boolean = true) {
     val shape = RoundedCornerShape(Sizes.radiusCard)
     Box(
         modifier.fillMaxWidth().clip(shape).background(Colors.surface).border(1.dp, Dilla.colors.cardEdge, shape)
-            .drawWithContent { drawContent(); drawRect(Colors.warn, size = Size(Sizes.bannerEdge.toPx(), size.height)) }.semantics { isTraversalGroup = true },
+            .drawWithContent { drawContent(); if (warns) drawRect(Colors.warn, size = Size(Sizes.bannerEdge.toPx(), size.height)) }.semantics { isTraversalGroup = true },
     ) {
         Column(Modifier.padding(Sizes.cardPadding).padding(end = Sizes.touchTarget - Sizes.cardPadding), Arrangement.spacedBy(Sizes.fieldGap)) {
             DillaText(title, Type.body.copy(weight = BOLD), Modifier.semantics { liveRegion = LiveRegionMode.Polite }, Colors.text)

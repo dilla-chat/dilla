@@ -33,6 +33,7 @@ import chat.dilla.model.FieldState
 import chat.dilla.model.Host
 import chat.dilla.model.Link
 import chat.dilla.model.Item
+import chat.dilla.model.MessageAction
 import chat.dilla.model.textOf
 import chat.dilla.model.Block
 import chat.dilla.model.Loadable
@@ -116,7 +117,7 @@ class HomeModel(session: Session, nav: Navigator, scope: CoroutineScope, io: Cor
         // A finished restore goes after a while: the page reads again then, once.
         expiry?.cancel()
         expiry = history.endsIn?.let { left -> scope.launch { delay(left); read() } }
-        now.value = homeState(host, status, home, server, folded).copy(restored = history.progress, hasGaps = history.hasGaps)
+        now.value = homeState(host, status, home, server, folded).copy(restored = history.progress, hasGaps = history.hasGaps, noArchive = history.noArchive)
     }
 
     override fun send(action: HomeAction) {
@@ -126,7 +127,7 @@ class HomeModel(session: Session, nav: Navigator, scope: CoroutineScope, io: Cor
             is HomeAction.OpenServer -> { server = action.id.id; show() }
             is HomeAction.MarkRead -> ask({ session.client().markRead(action.id.id) }) {}
             is HomeAction.Tab -> if (action.tab == HomeTab.Messages) nav.reset(Page.Dms)
-            HomeAction.CloseHistory -> { session.closeHistory(); show() }
+            HomeAction.CloseHistory -> { last?.second?.restore?.let(session::closeHistory); show() }
             else -> Unit
         }
     }
@@ -228,6 +229,8 @@ internal fun dmsState(host: Host, dms: DmsView, home: HomeView, texts: Texts): D
 class ConversationModel(
     session: Session, private val id: String, private val texts: Texts, nav: Navigator, scope: CoroutineScope, io: CoroutineDispatcher,
     private val clock: () -> Long = System::currentTimeMillis,
+    /** Where a copied text goes: the phone's clipboard, marked sensitive (copyToClipboard). */
+    private val clipboard: (String) -> Unit = {},
 ) : Watching<ConversationState, ConversationAction, Pair<Host, ConversationView?>>(
     ConversationState(RemoteId(nowhere, id), Place.Channel("", "", null), Content.Loading(slow = false), FieldState.Open("", FieldPlace.Channel(""))), session, nav, scope, io,
 ) {
@@ -259,6 +262,7 @@ class ConversationModel(
             // The engine keeps the older messages' state, and says when it changes.
             ConversationAction.LoadOlder -> if (last?.second?.earlier != Earlier.Loading) ask({ session.client().loadEarlier(id) }) {}
             ConversationAction.OpenAgain -> ask({ session.client().open(id) }) { read() }
+            is ConversationAction.Act -> copied(action)?.let(clipboard)
             is ConversationAction.AtNewest -> if (action.isThere) ask({ session.client().markRead(id) }) {}
             is ConversationAction.Field -> (action.action as? FieldAction.Send)?.written?.text?.takeIf { it.isNotBlank() }?.let { text ->
                 ask({ session.client().send(id, text, null) }) { result ->
@@ -274,6 +278,20 @@ class ConversationModel(
             else -> Unit
         }
     }
+
+    /**
+     * The text a copy asks for: "Copy text" the message's text, "copy" of a code block its code as the engine gives it, which is what is
+     * drawn. Nothing of a message that shows no text (removed, unreadable, of somebody this person blocked) or that is gone.
+     */
+    private fun copied(action: ConversationAction.Act): String? {
+        val message = last?.second?.rows.orEmpty().firstNotNullOfOrNull { (it as? RowView.Message)?.message?.takeIf { message -> message.key == action.id } } ?: return null
+        if (message.blocked || message.state == MessageState.Deleted || message.state == MessageState.CannotRead) return null
+        return when (val asked = action.action) {
+            is MessageAction.Do -> message.text.takeIf { asked.kind == MessageActionKind.CopyText }
+            is MessageAction.CopyCode -> (message.body.getOrNull(asked.at) as? BlockView.Code)?.text
+            else -> null
+        }
+    }
 }
 
 private val SLOW_MS = Motion.slowConnectionAfter.ms.toLong()
@@ -283,17 +301,14 @@ internal fun conversationState(host: Host, id: String, view: ConversationView?, 
     val field = FieldState.Open("", FieldPlace.Channel(""), returned = returned)
     if (view == null) return ConversationState(RemoteId(host, id), Place.Channel("", "", null), Content.Loading(slow), field)
     val rows = buildList {
-        var sharer: Origin? = null
         for (row in view.rows) when (row) {
             is RowView.Day -> add(ConversationRow.Day(row.key, texts.day(row.dayStartMs)))
             is RowView.HistoryGap -> add(ConversationRow.Gap(row.key, if (row.unchecked) WhyGap.Unchecked else WhyGap.NotShared))
             is RowView.Message -> {
                 if (row.message.key == view.newFromKey) add(ConversationRow.New)
-                // Before each run of messages that one member shared.
-                val origin = row.message.origin
-                if (origin is Origin.Shared && origin != sharer && origin.by != null) add(ConversationRow.SharedBy("shared-${row.message.key}", origin.by.name))
-                sharer = origin
                 add(ConversationRow.Message(messageRow(host, row.message, texts)))
+                // Under the run of messages that one member shared, once (round 5): the engine says where it ends.
+                row.message.sharedBelow?.let { add(ConversationRow.SharedBy("shared-${row.message.key}", it.name)) }
             }
         }
     }
@@ -377,7 +392,7 @@ internal fun bodyOf(host: Host, body: List<BlockView>): MessageBody.Text {
             if (hidden != null) {
                 var end = at
                 while (end < runs.size && runs[end].spoiler == hidden) end++
-                add(Span.Spoiler(runs.subList(at, end).joinToString("") { it.text }))
+                add(Span.Spoiler(runs.subList(at, end).joinToString("") { it.text }, secret = hidden))
                 at = end
                 continue
             }

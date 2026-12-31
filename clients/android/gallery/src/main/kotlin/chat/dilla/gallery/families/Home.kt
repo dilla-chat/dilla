@@ -101,7 +101,7 @@ internal fun afterOn(state: HomeState, action: HomeAction): HomeState = when (ac
     is HomeAction.AskRemoveInstance -> state.copy(sheet = HomeSheet.RemoveInstance(action.instance))
     is HomeAction.RemoveInstance -> state.copy(sheet = HomeSheet.RemoveInstance(action.instance, RemoveState.Removing))
     HomeAction.CloseRemoved -> state.copy(removedFrom = null, lostChannel = null)
-    HomeAction.CloseHistory -> state.copy(hasGaps = false)
+    HomeAction.CloseHistory -> state.copy(hasGaps = false, noArchive = false)
     else -> state
 }
 private fun serverOf(id: RemoteId) = Cast.servers.single { it.at == id }
@@ -115,6 +115,7 @@ private fun NotifyChoiceState.with(choice: NotifyChoice?) = when (this) {
 internal val home = Built(
     fixtures = listOf(
         home("Servers", main.copy(servers = servers)),
+        home("R5-4-no-archive", main.copy(noArchive = true)),
         home("41-3.1", catchingUp),
         home("C-2.1", vanaheim.copy(removedFrom = Cast.midgard.name)),
         home("States-C-2:lost=channel", vanaheim.copy(lostChannel = Cast.Channels.announcements)),

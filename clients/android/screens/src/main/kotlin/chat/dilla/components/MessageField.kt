@@ -127,8 +127,9 @@ private fun FieldNotice(text: String, modifier: Modifier) {
 
 /** What belongs to the message and stands over the field. [isShort]: the page has little room, and the files show small. */
 @Composable
-internal fun AboveField(state: FieldState, onAction: (FieldAction) -> Unit, modifier: Modifier = Modifier, isShort: Boolean = false) = Column(modifier.fillMaxWidth()) {
-    if (state is FieldState.Closed && state.reason == FieldClosed.WaitsToBeLetIn)
+internal fun AboveField(state: FieldState, onAction: (FieldAction) -> Unit, modifier: Modifier = Modifier, isShort: Boolean = false, saysOut: Boolean = true) = Column(modifier.fillMaxWidth()) {
+    // [saysOut]: false where the page itself says it, as R5-3-waiting-to-be-let-back-in.
+    if (saysOut && state is FieldState.Closed && state.reason == FieldClosed.WaitsToBeLetIn)
         BannerBlock(BannerKind.News, Words.s42WaitingThisPhoneIsWaitingTo(), Modifier.padding(start = Sizes.marginBanner, end = Sizes.marginBanner, bottom = Sizes.composerGap), second = Words.s42WaitingItRejoinsByItselfNobody(), isBusy = true)
     if (state !is FieldState.Open) return@Column
     val side = Modifier.padding(horizontal = Sizes.composerPadding)

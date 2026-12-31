@@ -27,6 +27,8 @@ import chat.dilla.model.Loadable
 import chat.dilla.model.Mark
 import chat.dilla.model.Progress
 import chat.dilla.model.MessageBody
+import chat.dilla.model.MessageActionKind
+import chat.dilla.model.MessageAction
 import chat.dilla.model.MessageMark
 import chat.dilla.model.ReplyLine
 import chat.dilla.model.Span
@@ -219,7 +221,7 @@ class ListModelsTest {
         fun from(key: String, origin: Origin) = RowView.Message(message(key).copy(origin = origin))
         client.conversations["c1"] = ConversationView(
             "c1", false, "general", "s1", "Dilla", emptyList(), PageState.Ready, Earlier.NoMore, true,
-            listOf(RowView.HistoryGap("g1", unchecked = false), from("m1", Origin.Shared(ben)), from("m2", Origin.Shared(ben)), RowView.HistoryGap("g2", unchecked = true),
+            listOf(RowView.HistoryGap("g1", unchecked = false), from("m1", Origin.Shared(ben)), RowView.Message(message("m2").copy(origin = Origin.Shared(ben), sharedBelow = ben)), RowView.HistoryGap("g2", unchecked = true),
                 from("m3", Origin.Archive), from("m4", Origin.Live)),
             null,
         )
@@ -233,7 +235,8 @@ class ListModelsTest {
                 else -> "other"
             }
         }
-        assertEquals(listOf("gap NotShared", "shared by Ben", "m1 SharedBy(3)", "m2 SharedBy(3)", "gap Unchecked", "m3 FromArchive", "m4"), kinds)
+        // Round 5: one line under the run, where the engine says (sharedBelow).
+        assertEquals(listOf("gap NotShared", "m1 SharedBy(3)", "m2 SharedBy(3)", "shared by Ben", "gap Unchecked", "m3 FromArchive", "m4"), kinds)
     }
 
     @Test fun aBlockedPersonsMessageShowsNothingOfItsText() = runTest {
@@ -317,13 +320,32 @@ class ListModelsTest {
         assertEquals(listOf("open c1", "loadEarlier c1", "loadEarlier c1", "markRead c1"), client.calls)
     }
 
+    /** "Copy text" copies the message's text; "copy" of a code block its code alone, as it is drawn. Of a blocked message nothing. */
+    @Test fun whatIsCopiedGoesToTheClipboard() = runTest {
+        val code = "fn retry() {\n    None\n}"
+        client.conversations["c1"] = ConversationView("c1", false, "general", "s1", "Dilla", emptyList(), PageState.Ready, Earlier.NoMore, true, listOf(
+            RowView.Message(message("m1").copy(text = "look:\n```rust\n$code\n```", body = listOf(BlockView.Text(listOf(SpanView("look:"))), BlockView.Code(code, "rust")))),
+            RowView.Message(message("m2").copy(text = "hidden words", blocked = true)),
+        ), null)
+        val copied = mutableListOf<String>()
+        val model = ConversationModel(session, "c1", FakeTexts, nav, backgroundScope, io(), clipboard = { copied += it })
+        runCurrent()
+        model.send(ConversationAction.Act("m1", MessageAction.Do(MessageActionKind.CopyText)))
+        model.send(ConversationAction.Act("m1", MessageAction.CopyCode(1)))
+        model.send(ConversationAction.Act("m1", MessageAction.CopyCode(0)))
+        model.send(ConversationAction.Act("m2", MessageAction.Do(MessageActionKind.CopyText)))
+        model.send(ConversationAction.Act("gone", MessageAction.Do(MessageActionKind.CopyText)))
+        runCurrent()
+        assertEquals(listOf("look:\n```rust\n$code\n```", code), copied)
+    }
+
     @Test fun aMessagesSpoilerStaysHidden() = runTest {
         client.conversations["c1"] = ConversationView("c1", false, "general", "s1", "Dilla", emptyList(), PageState.Ready, Earlier.NoMore, true,
             listOf(RowView.Message(message("m1").copy(text = "it was ||the butler||", body = listOf(BlockView.Text(listOf(SpanView("it was "), SpanView("the butler", spoiler = 0))))))), null)
         val model = ConversationModel(session, "c1", FakeTexts, nav, backgroundScope, io())
         runCurrent()
         val body = (model.state.value.content as Content.Rows).rows.filterIsInstance<ConversationRow.Message>().single().message.body
-        assertEquals("the engine's body is drawn, not the text", MessageBody.Text(listOf(Span.Plain("it was "), Span.Spoiler("the butler")), listOf(Block.Paragraph(listOf(Span.Plain("it was "), Span.Spoiler("the butler"))))), body)
+        assertEquals("the engine's body is drawn, not the text", MessageBody.Text(listOf(Span.Plain("it was "), Span.Spoiler("the butler", 0)), listOf(Block.Paragraph(listOf(Span.Plain("it was "), Span.Spoiler("the butler", 0))))), body)
     }
 
     /**
@@ -350,7 +372,7 @@ class ListModelsTest {
         val view = ConversationView("c1", false, "general", "s1", "Dilla", emptyList(), PageState.Ready, Earlier.NoMore, true, listOf(RowView.Message(message)), null)
         val body = (conversationState(host, "c1", view, emptyList(), false, FakeTexts).content as Content.Rows).rows.filterIsInstance<ConversationRow.Message>().single().message.body
         val first = listOf(
-            Span.Plain("a "), Span.Styled("b", strong = true), Span.Styled("c", em = true, strike = true), Span.Code("x()"), Span.Spoiler("hidden"), Span.Plain(" "), Span.Spoiler("more"),
+            Span.Plain("a "), Span.Styled("b", strong = true), Span.Styled("c", em = true, strike = true), Span.Code("x()"), Span.Spoiler("hidden", 0), Span.Plain(" "), Span.Spoiler("more", 1),
             Span.Link(checkNotNull(Link.of("https://git.example/a/very/long/path/that/is/cut/here")), "git.example/a/very/long/path/that/is/cut/…"),
             Span.Link(checkNotNull(Link.of("https://docs.example/x")), "docs"), Span.Muted(" (docs.example)"),
             Span.Mention(RemoteId(host, "p1"), "Ben", you = false), Span.Mention(RemoteId(host, "me"), "Ada", you = true),
@@ -452,6 +474,27 @@ class ListModelsTest {
         val again = HomeModel(session, nav, backgroundScope, io())
         runCurrent()
         assertFalse("and on the next page too", again.state.value.hasGaps)
+    }
+
+    /** Round 5 (R5-4-no-archive): an account without any history backup is told so once, until the card is closed. */
+    @Test fun noHistoryBackupIsSaidOnceUntilClosed() = runTest {
+        client.homeView = HomeView(loaded = true, emptyList(), Badge(0, 0))
+        restoring(RestorePhase.NoArchive, 0, 0)
+        val home = HomeModel(session, nav, backgroundScope, io())
+        runCurrent()
+        assertTrue(home.state.value.noArchive)
+        assertFalse("no gaps of what is not there", home.state.value.hasGaps)
+        home.send(HomeAction.CloseHistory)
+        assertFalse(home.state.value.noArchive)
+        aChange()
+        assertFalse("closed, it stays closed", home.state.value.noArchive)
+        val again = HomeModel(session, nav, backgroundScope, io())
+        runCurrent()
+        assertFalse("and on the next page too", again.state.value.noArchive)
+        // A backup that turns up later is restored, and its gaps are still said.
+        restoring(RestorePhase.Done, 0, 0, gaps = 1)
+        aChange()
+        assertTrue(again.state.value.hasGaps)
     }
 
     @Test fun theMessagesAreReadAgainWhenTheDayTurns() = runTest {
