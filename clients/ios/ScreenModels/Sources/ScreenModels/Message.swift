@@ -302,6 +302,12 @@ public struct OpenedParts: Equatable, Sendable {
     }
   }
 
+  /// As `take(_:of:)`, and a hidden text opens with every other place of its secret.
+  public mutating func take(_ action: MessageAction, of message: MessageRow) {
+    guard case .showHidden(let at) = action else { return take(action, of: message.id) }
+    parts[message.id, default: Opened()].hidden.formUnion(message.secrets.first { $0.contains(at) } ?? [at])
+  }
+
   /// Another text has other places in it, so what was hidden there is hidden again.
   public mutating func edited(_ message: String) { parts[message]?.hidden = [] }
 }
@@ -326,15 +332,18 @@ public struct MessageRow: Equatable, Identifiable, Sendable {
   public var opened: Opened
   /// How its text is laid out. None: all of it is one block of text.
   public let blocks: [MessageBlock]
+  /// The hidden texts that are one secret, by their places among the spans: opening one of them opens all of it. A secret of one
+  /// place is not listed.
+  public let secrets: [[Int]]
   /// Who shared the run that it ends: "Shared by {name}" stands under it.
   public let sharedBelow: String?
 
   public init(
     id: String, author: Person, own: Bool = false, time: String, startsGroup: Bool = true, body: MessageBody, replyTo: ReplyLine? = nil, files: [FileCard] = [],
     preview: LinkPreview? = nil, reactions: [Reaction] = [], thread: ThreadChip? = nil, marks: Set<MessageMark> = [], actions: [MessageActionKind] = [], opened: Opened = Opened(),
-    sharedBelow: String? = nil, blocks: [MessageBlock] = []
+    sharedBelow: String? = nil, blocks: [MessageBlock] = [], secrets: [[Int]] = []
   ) {
-    (self.blocks, self.sharedBelow) = (blocks, sharedBelow)
+    (self.blocks, self.sharedBelow, self.secrets) = (blocks, sharedBelow, secrets)
     self.id = id
     self.author = author
     self.own = own

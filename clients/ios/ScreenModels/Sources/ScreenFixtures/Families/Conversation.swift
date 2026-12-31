@@ -201,7 +201,7 @@ extension Fixtures {
       content.rows = content.rows.map { row in
         guard case .message(var message) = row, message.id == id else { return row }
         var parts = OpenedParts([id: message.opened])
-        parts.take(action, of: id)
+        parts.take(action, of: message)
         message.opened = parts[id]
         return .message(message)
       }

@@ -121,13 +121,20 @@ public enum Translate {
 
   /// The engine's body as the screens have it: the spans, in the order they are read, and the blocks as ranges of them. What lies
   /// between two blocks, items or cells is " · " of no block: so a reader hears them apart, as on Android. A body of one block of text has no blocks: it is laid out as it always was.
-  public static func laidOut(_ body: [Block], on instance: String) -> (spans: [Span], blocks: [MessageBlock]) {
+  /// `secrets`: the places of hidden texts that share the engine's number, across blocks, where there is more than one.
+  public static func laidOut(_ body: [Block], on instance: String) -> (spans: [Span], blocks: [MessageBlock], secrets: [[Int]]) {
     var spans: [Span] = []
+    var secret: [Int: [Int]] = [:]
     let host = host(instance)
     func add(_ runs: [Run]) -> Range<Int> {
       let start = spans.count
       var hidden: (number: Int, text: String)?
-      func hide() { if let shown = hidden { spans.append(.spoiler(shown.text)); hidden = nil } }
+      func hide() {
+        guard let shown = hidden else { return }
+        secret[shown.number, default: []].append(spans.count)
+        spans.append(.spoiler(shown.text))
+        hidden = nil
+      }
       for run in runs {
         if let number = run.spoiler {
           if hidden?.number != number { hide() }
@@ -170,7 +177,7 @@ public enum Translate {
       }
     }
     if blocks.count == 1, case .text = blocks[0] { blocks = [] }
-    return (spans, blocks)
+    return (spans, blocks, secret.values.filter { $0.count > 1 }.sorted { $0[0] < $1[0] })
   }
 
   /// One run as a span: what it leads to first, then how it is set.
@@ -209,7 +216,8 @@ public enum Translate {
       // A blocked message names nobody, and stands alone.
       id: message.key, author: person(message.blocked ? nobody : message.author ?? nobody, on: instance), own: message.own, time: days.time(message.atMs), startsGroup: message.startsGroup, body: body(message, on: instance), replyTo: reply(message.reply),
       reactions: message.reactions.map { Reaction(.sign($0.emoji, name: $0.emoji), count: Int($0.count), yours: $0.mine) }, marks: marks, actions: readable ? [.copyText] : [], sharedBelow: message.sharedBelow?.name,
-      blocks: readable && !message.blocked ? laidOut(message.body, on: instance).blocks : [])
+      blocks: readable && !message.blocked ? laidOut(message.body, on: instance).blocks : [],
+      secrets: readable && !message.blocked ? laidOut(message.body, on: instance).secrets : [])
   }
 
   /// What a message answers. A quote of somebody this person blocked names nobody and shows nothing of it; one with no words to show

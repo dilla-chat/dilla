@@ -69,6 +69,8 @@ import ScreenModels
   /// Of the conversation that is open: whether its list stands at the newest, and the newest row that was marked read.
   @ObservationIgnored private var atNewest = false
   @ObservationIgnored private var readUpTo: ConversationRow.Key?
+  /// What was opened in the messages of the conversation that is open: it stays open as its rows are read again, until it is left.
+  @ObservationIgnored private var opened = OpenedParts()
   @ObservationIgnored private let opens: @MainActor (URL) -> Void
   @ObservationIgnored private let copies: @MainActor (String) -> Void
 
@@ -198,6 +200,23 @@ import ScreenModels
     }
   }
 
+  /// The message of this id on the page, as it is shown.
+  private func row(_ id: String, of page: Page<ConversationState, InConversation>) -> MessageRow? {
+    guard case .rows(let rows) = page.state.content else { return nil }
+    return rows.rows.lazy.compactMap { if case .message(let row) = $0, row.id == id { row } else { nil } }.first
+  }
+
+  /// The rows with what was opened in them.
+  private func withOpened(_ content: ConversationContent) -> ConversationContent {
+    guard case .rows(var rows) = content else { return content }
+    rows.rows = rows.rows.map { row in
+      guard case .message(var message) = row else { return row }
+      message.opened = opened[message.id]
+      return .message(message)
+    }
+    return .rows(rows)
+  }
+
   /// The day has turned: what says "today" or "yesterday" is read again.
   public func dayTurned() async { await refresh() }
 
@@ -219,7 +238,7 @@ import ScreenModels
       let id = page.state.id.id, offset = days.utcOffsetMinutes
       let view = try? await calls.run { try client.conversation(conversationId: id, utcOffsetMinutes: offset) }
       guard conversation === page else { return }
-      page.state.content = Translate.content(view ?? nil, instance: instance.host, days: days)
+      page.state.content = withOpened(Translate.content(view ?? nil, instance: instance.host, days: days))
       page.state.field = Translate.field(view ?? nil, now: page.state.field)
       page.state.connection = Translate.connection(status)
       await markReadIfNewest(page)
@@ -491,7 +510,7 @@ import ScreenModels
         id: RemoteId(Translate.host(instance.host), view.id), place: Translate.place(view, instance: instance.host), content: Translate.content(view, instance: instance.host, days: days),
         field: Translate.field(view, now: .open(OpenField(place: Translate.fieldPlace(view))))))
       page.handle = { [weak self, unowned page] in self?.onConversation(page, $0) }
-      (atNewest, readUpTo) = (false, nil)
+      (atNewest, readUpTo, opened) = (false, nil, OpenedParts())
       conversation = page
       // It is read once its newest message was shown (`atNewest`), not when it opens.
       place = .conversation
@@ -549,10 +568,21 @@ import ScreenModels
       switch does {
       // Only an address that the link check let through opens: https, http or mailto.
       case .openLink(let link): if let url = URL(string: link.address) { opens(url) }
+      case .showHidden, .showBlocked, .showReactions:
+        guard let message = row(messageId, of: page) else { return }
+        opened.take(does, of: message)
+        page.state.content = withOpened(page.state.content)
+      case .act(.copyText):
+        // The engine's own text, as Android copies it: not the spans, which are laid out to be read.
+        guard row(messageId, of: page) != nil else { return }
+        let offset = days.utcOffsetMinutes
+        Task {
+          let view = try? await calls.run { try client.conversation(conversationId: id, utcOffsetMinutes: offset) }
+          let text = (view ?? nil)?.rows.lazy.compactMap { if case .message(let m) = $0, m.key == messageId, !m.blocked { m.text } else { nil } }.first
+          if let text, !text.isEmpty { copies(text) }
+        }
       case .copyCode(let at):
-        guard case .rows(let rows) = page.state.content,
-          let message = rows.rows.lazy.compactMap({ if case .message(let row) = $0, row.id == messageId { row } else { nil } }).first,
-          let spans = message.body.spans, spans.indices.contains(at), case .code(let code) = spans[at]
+        guard let message = row(messageId, of: page), let spans = message.body.spans, spans.indices.contains(at), case .code(let code) = spans[at]
         else { return }
         copies(code)
       default: break
