@@ -1122,3 +1122,29 @@ fn shared_by_stands_under_the_groups_run() {
         ]
     );
 }
+
+/// Bidi controls ("Trojan source") never reach a phone: not in a code block, its language, inline code or a plain run.
+#[test]
+fn a_body_carries_no_bidi_controls() {
+    let rlo = '\u{202E}';
+    let lri = '\u{2066}';
+    let body = body_of(&format!(
+        "a{rlo}b {lri}c `d{rlo}e`\n```rust\nlet x{rlo} = 1;{lri}\n```"
+    ));
+    let mut texts = Vec::new();
+    for block in &body {
+        match block {
+            BlockView::Text { spans } => texts.extend(spans.iter().map(|s| s.text.clone())),
+            BlockView::Code { text, lang } => {
+                texts.push(text.clone());
+                texts.extend(lang.clone());
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(texts.contains(&"rust".to_owned()), "a code block: {texts:?}");
+    for t in &texts {
+        assert!(!t.contains([rlo, lri]), "{t:?}");
+    }
+    assert!(texts.contains(&"let x = 1;".to_owned()), "{texts:?}");
+}
