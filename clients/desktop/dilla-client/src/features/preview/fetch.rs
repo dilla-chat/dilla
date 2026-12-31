@@ -34,11 +34,18 @@ pub(crate) struct TlsRoots(Arc<rustls::ClientConfig>);
 
 impl TlsRoots {
     /// The platform's trusted roots; a certificate rustls cannot parse is skipped, as the gateway skips it.
+    /// On a phone, the phone's trust ([`crate::tls`]).
     pub(crate) fn platform() -> Result<TlsRoots, rustls::Error> {
-        let mut roots = rustls::RootCertStore::empty();
-        let (_added, _skipped) =
-            roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
-        Self::with(roots)
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        let config = crate::tls::config()?;
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        let config = {
+            let mut roots = rustls::RootCertStore::empty();
+            let (_added, _skipped) =
+                roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
+            Self::config_with(roots)?
+        };
+        Ok(Self::of(config))
     }
 
     /// Exactly `certs` as the roots (the unit tests, and the end-to-end tests' loopback double).
@@ -50,17 +57,22 @@ impl TlsRoots {
         for cert in certs {
             roots.add(cert)?;
         }
-        Self::with(roots)
+        Ok(Self::of(Self::config_with(roots)?))
     }
 
-    fn with(roots: rustls::RootCertStore) -> Result<TlsRoots, rustls::Error> {
+    #[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+    fn config_with(roots: rustls::RootCertStore) -> Result<rustls::ClientConfig, rustls::Error> {
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-        let mut config = rustls::ClientConfig::builder_with_provider(provider)
+        Ok(rustls::ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()?
             .with_root_certificates(roots)
-            .with_no_client_auth();
+            .with_no_client_auth())
+    }
+
+    /// A fetch speaks HTTP/1.1 only.
+    fn of(mut config: rustls::ClientConfig) -> TlsRoots {
         config.alpn_protocols = vec![b"http/1.1".to_vec()];
-        Ok(TlsRoots(Arc::new(config)))
+        TlsRoots(Arc::new(config))
     }
 }
 

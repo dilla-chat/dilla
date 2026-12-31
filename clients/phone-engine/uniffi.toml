@@ -1,0 +1,7 @@
+[bindings.kotlin]
+package_name = "chat.dilla.engine"
+cdylib_name = "phone_engine"
+
+[bindings.swift]
+module_name = "PhoneEngine"
+ffi_module_name = "PhoneEngineFFI"

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Delete account, first version</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:inherit;text-decoration:none}
+button{font:inherit;color:inherit;background:none;border:0;padding:0}
+</style>
+</helmet>
+<div style="position: relative; width: 390px; height: 844px; box-sizing: border-box; padding-top: 54px; background: #08090B; color: #D5DAE1; font-family: 'JetBrains Mono', monospace; font-size: 15px; display: flex; flex-direction: column; overflow: hidden">
+<div aria-hidden="true" style="position: absolute; left: 0; top: 0; pointer-events: none; z-index: 5"><dc-import name="StatusBar" hint-size="390px,54px"></dc-import></div>
+<div aria-hidden="true" style="position: absolute; left: 128px; bottom: 8px; width: 134px; height: 5px; border-radius: 3px; background: #F2F4F7; pointer-events: none; z-index: 5"></div>
+<header style="flex: none; height: 48px; display: flex; align-items: center; border-bottom: 1px solid #1A1D23; padding: 0 4px">
+<a href="You.dc.html" aria-label="Back to You" style="width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; color: #5AA8E6; font-size: 24px">‹</a>
+<div style="flex: 1; color: #E4E8EE; font-weight: 700; font-size: 16px">Delete account</div>
+</header>
+<div style="flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 20px 20px 42px">
+<h1 style="margin: 0; font-size: 24px; line-height: 30px; color: #E4E8EE">Delete @ada?</h1>
+<p style="margin: 6px 0 0; font-size: 14px; line-height: 20px; color: #8C939E">on chat.midgard.example</p>
+<div style="margin-top: 14px; padding: 12px 14px; border: 1px solid #232831; border-radius: 8px; background: #0D1014"><div style="font-size: 11px; letter-spacing: 0.1em; color: #8C939E">WHAT GOES</div><ul style="margin: 8px 0 0; padding: 0; list-style: none; font-size: 14px; line-height: 20px; color: #D5DAE1"><li style="display: flex; gap: 8px; margin-top: 6px"><span aria-hidden="true" style="color: #5C636E">–</span><span>Your account @ada is removed.<span style="display: block; width: fit-content; margin-top: 4px; font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; color: #8C939E; border: 1px dashed #5C636E; border-radius: 3px; padding: 1px 6px">to be confirmed by the builders</span></span></li><li style="display: flex; gap: 8px; margin-top: 6px"><span aria-hidden="true" style="color: #5C636E">–</span><span>Its devices are removed, this phone included.<span style="display: block; width: fit-content; margin-top: 4px; font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; color: #8C939E; border: 1px dashed #5C636E; border-radius: 3px; padding: 1px 6px">to be confirmed by the builders</span></span></li></ul></div>
+<div style="margin-top: 14px; padding: 12px 14px; border: 1px solid #232831; border-radius: 8px; background: #0D1014"><div style="font-size: 11px; letter-spacing: 0.1em; color: #8C939E">WHAT STAYS</div><ul style="margin: 8px 0 0; padding: 0; list-style: none; font-size: 14px; line-height: 20px; color: #D5DAE1"><li style="display: flex; gap: 8px; margin-top: 6px"><span aria-hidden="true" style="color: #5C636E">–</span><span>The name @ada stays taken.<span style="display: block; width: fit-content; margin-top: 4px; font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; color: #8C939E; border: 1px dashed #5C636E; border-radius: 3px; padding: 1px 6px">to be confirmed by the builders</span></span></li></ul></div>
+<p style="margin: 14px 0 0; font-size: 13px; line-height: 19px; color: #8C939E">It is done on the instance’s own page. You sign in there once more. It cannot be undone.</p>
+<div style="flex: 1"></div>
+<a href="DeleteWeb.dc.html" style="height: 52px; border: 1px solid #FF6E6E; border-radius: 6px; color: #FF6E6E; font-weight: 700; font-size: 15px; display: flex; align-items: center; justify-content: center; gap: 8px">Continue on chat.midgard.example <span aria-hidden="true">↗</span></a>
+<a href="You.dc.html" style="height: 48px; margin-top: 4px; display: flex; align-items: center; justify-content: center; color: #B9BFC8">Cancel</a>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

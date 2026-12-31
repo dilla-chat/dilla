@@ -128,7 +128,8 @@ pub fn restore_line(restore: &RestoreState) -> Option<String> {
             "restore.progress",
             &[("done", &done.to_string()), ("total", &total.to_string())],
         )),
-        RestoreState::Done { .. } => Some(t("restore.done").to_owned()),
+        // As before: the desktop says "done" when there was nothing to restore.
+        RestoreState::Done { .. } | RestoreState::NoArchive => Some(t("restore.done").to_owned()),
     }
 }
 

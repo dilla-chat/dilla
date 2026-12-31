@@ -1,0 +1,92 @@
+[
+ {
+  "key": "d2_own.you",
+  "where": "D2 the name on your own messages, in place of your name and of “· you” after the time",
+  "text": "You",
+  "longest": "You"
+ },
+ {
+  "key": "d1_refused.instance_refused_the_messages",
+  "where": "D1 a channel whose messages the instance refused, the title",
+  "text": "{instance} refused this channel’s messages.",
+  "longest": "dilla.bridgewatch-and-harbour.example refused this channel’s messages."
+ },
+ {
+  "key": "d1_refused.trying_again_does_not_change",
+  "where": "D1 a channel whose messages the instance refused, the text",
+  "text": "Trying again does not change that. A moderator of {server} can check whether this account may read #{channel}.",
+  "longest": "Trying again does not change that. A moderator of The Midgard Raiding Company can check whether this account may read #screenshots-and-clips-from-saturday."
+ },
+ {
+  "key": "d1_not_passed.these_messages_did_not_pass",
+  "where": "D1 a channel whose messages did not pass the check, the title",
+  "text": "These messages did not pass Dilla’s check.",
+  "longest": "These messages did not pass Dilla’s check."
+ },
+ {
+  "key": "d1_not_passed.dilla_checks_what_instance",
+  "where": "D1 a channel whose messages did not pass the check, the text",
+  "text": "Dilla checks what {instance} sends before it shows any of it. What came for #{channel} did not pass, so nothing is shown.",
+  "longest": "Dilla checks what dilla.bridgewatch-and-harbour.example sends before it shows any of it. What came for #screenshots-and-clips-from-saturday did not pass, so nothing is shown."
+ },
+ {
+  "key": "d1_not_passed.if_it_stays_like_this",
+  "where": "D1 a channel whose messages did not pass the check, the second text",
+  "text": "If it stays like this when you open the channel again, tell the host.",
+  "longest": "If it stays like this when you open the channel again, tell the host."
+ },
+ {
+  "key": "d1_not_loaded.the_messages_could_not_be",
+  "where": "D1 a conversation that did not open, the title",
+  "text": "The messages could not be loaded.",
+  "longest": "The messages could not be loaded."
+ },
+ {
+  "key": "d1_not_loaded.you_can_write_now_it",
+  "where": "D1 a conversation that did not open, the text",
+  "text": "You can write now; it is sent later.",
+  "longest": "You can write now; it is sent later."
+ },
+ {
+  "key": "d1_waiting.messages_show_when_it_is",
+  "where": "D1 a channel this phone waits to be let back into, with nothing to show yet",
+  "text": "Messages show when it is back in.",
+  "longest": "Messages show when it is back in."
+ },
+ {
+  "key": "a4_restore.no_history_backup_was_found",
+  "where": "A4 Home’s restore card, when there is no archive at all",
+  "text": "No history backup was found.",
+  "longest": "No history backup was found."
+ },
+ {
+  "key": "a4_restore.this_phone_has_your_messages",
+  "where": "A4 Home’s restore card, when there is no archive at all, the text",
+  "text": "This phone has your messages from now on. Older ones come only from your own history backup: turn on Sync in Devices & sync on a device that still has them.",
+  "longest": "This phone has your messages from now on. Older ones come only from your own history backup: turn on Sync in Devices & sync on a device that still has them."
+ },
+ {
+  "key": "d2_code.copy",
+  "where": "D2 a code block in a message, the button in its top row",
+  "text": "copy",
+  "longest": "copy"
+ },
+ {
+  "key": "d2_code.copy_the_code",
+  "where": "D2 a code block, spoken for that button",
+  "text": "Copy the code",
+  "longest": "Copy the code"
+ },
+ {
+  "key": "d2_code.code_language_n_lines",
+  "where": "D2 a code block, spoken before the code",
+  "text": "Code, {language}, {n} lines",
+  "longest": "Code, typescript-react, 1,204 lines"
+ },
+ {
+  "key": "d2_code.code_n_lines",
+  "where": "D2 a code block without a language, spoken before the code",
+  "text": "Code, {n} lines",
+  "longest": "Code, 1,204 lines"
+ }
+]

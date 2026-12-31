@@ -144,6 +144,15 @@ async fn restored(client: &Client) -> Vec<(DeviceId, u64)> {
     }
 }
 
+/// Waits until `client`'s restore has finished on an account without an archive: it says so (`NoArchive`), and is not
+/// `Done` with nothing restored.
+async fn finds_no_archive(client: &Client) {
+    wait_for(client, WAIT, "the restore to find no archive", |s| {
+        s.restore == RestoreState::NoArchive
+    })
+    .await;
+}
+
 /// The spec's goal: Ada posts and reads in two channels on her only device, whose tick uploads the archive, and that
 /// device is switched off for good. Her new device, signed in with the recovery key, restores the history: once it
 /// joins the channels, its timelines hold her messages from the archive (it joined after they were sent, so its own
@@ -203,7 +212,8 @@ async fn two_devices_appending_chunks_at_once_both_land_in_the_manifest() {
     let tag = "archive-race";
     let (host, mut ada, c) = ada_alone(host(tag).await, tag).await;
     let a2 = second_device(&host, &mut ada, tag).await;
-    assert_eq!(restored(&a2).await, Vec::new(), "no archive yet");
+    // No archive yet: the restore finishes by saying so.
+    finds_no_archive(&a2).await;
     let a = start(&ada).await;
     syncing(&a).await;
     syncing(&a2).await;

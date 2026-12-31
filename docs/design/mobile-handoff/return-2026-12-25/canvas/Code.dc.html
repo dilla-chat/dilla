@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>New account, step 5: authenticator code</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:inherit;text-decoration:none}
+button{font:inherit;color:inherit;background:none;border:0;padding:0}
+</style>
+</helmet>
+<div style="width: 390px; height: 844px; box-sizing: border-box; padding: 54px 20px 42px; background: radial-gradient(130% 40% at 50% 0%, #071B2E 0%, rgba(8,9,11,0) 70%) #08090B; color: #D5DAE1; font-family: 'JetBrains Mono', monospace; font-size: 15px; display: flex; flex-direction: column; position: relative">
+<div aria-hidden="true" style="position: absolute; left: 0; top: 0; pointer-events: none; z-index: 5"><dc-import name="StatusBar" hint-size="390px,54px"></dc-import></div>
+<div aria-hidden="true" style="position: absolute; left: 128px; bottom: 8px; width: 134px; height: 5px; border-radius: 3px; background: #F2F4F7; pointer-events: none; z-index: 5"></div>
+<div style="height: 44px; margin-left: -12px; display: flex; align-items: center">
+<a href="SecondFactor.dc.html" aria-label="Back" style="width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; color: #5AA8E6; font-size: 24px">‹</a>
+<span style="font-size: 13px; color: #8C939E">chat.midgard.example · @ada</span>
+</div>
+<div style="margin-top: 20px; display: flex; align-items: center; gap: 10px; font-size: 11px; letter-spacing: 0.1em; color: #8C939E"><span style="flex: 1">NEW ACCOUNT · STEP 5 OF 6</span><span style="width: 6px; height: 4px; border-radius: 2px; background: #5AA8E6"></span><span style="width: 6px; height: 4px; border-radius: 2px; background: #5AA8E6"></span><span style="width: 6px; height: 4px; border-radius: 2px; background: #5AA8E6"></span><span style="width: 6px; height: 4px; border-radius: 2px; background: #5AA8E6"></span><span style="width: 18px; height: 4px; border-radius: 2px; background: #5AA8E6"></span><span style="width: 6px; height: 4px; border-radius: 2px; background: #2A303A"></span></div>
+<h1 style="margin: 16px 0 0; font-size: 24px; line-height: 30px; color: #E4E8EE">Enter your code</h1>
+<p style="margin: 8px 0 0; line-height: 22px; color: #8C939E">Add Dilla to your authenticator app, then come back and type the six digits it shows.</p>
+<div style="margin-top: 20px; border: 1px solid #232831; border-radius: 8px; background: #0D1014; padding: 16px">
+<button style="width: 100%; height: 48px; border: 1px solid #5AA8E6; border-radius: 6px; color: #8CC4F0; font-weight: 600">Open authenticator app</button>
+<div style="margin-top: 16px; font-size: 13px; color: #8C939E">Or add it by hand. Setup key</div>
+<div style="margin-top: 6px; display: flex; align-items: center; gap: 12px"><span style="flex: 1; font-size: 15px; line-height: 24px; font-weight: 600; letter-spacing: 0.04em; color: #E4E8EE">DILL AFIX TURE TOTP KEYF ORDO CSHO TSAA</span><button style="flex: none; height: 44px; padding: 0 14px; border: 1px solid #5C636E; border-radius: 6px; color: #E4E8EE">Copy</button></div>
+</div>
+<div style="margin-top: 24px; font-size: 13px; color: #8C939E">Six digits. The app shows a new one every 30 seconds.</div>
+<div role="group" aria-label="Six-digit code" style="margin-top: 10px; display: flex; gap: 8px">
+<sc-for list="{{ digits }}" as="d" hint-placeholder-count="6"><input aria-label="Digit" inputmode="numeric" maxlength="1" value="{{ d }}" style="flex: 1; min-width: 0; height: 56px; box-sizing: border-box; border: 1px solid #5C636E; border-radius: 6px; background: #0D1014; color: #E4E8EE; font: inherit; font-size: 22px; font-weight: 600; text-align: center; padding: 0"></sc-for>
+</div>
+<p style="margin: 12px 0 0; font-size: 13px; line-height: 19px; color: #8C939E">This step waits for you. Leaving to fetch the code loses nothing.</p>
+<div style="flex: 1"></div>
+<a href="Done.dc.html" style="height: 52px; border-radius: 6px; background: #5AA8E6; color: #03121E; font-weight: 700; font-size: 16px; display: flex; align-items: center; justify-content: center; gap: 8px">Verify <span aria-hidden="true">→</span></a>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+renderVals() { return { digits: ['4', '8', '1', '2', '0', '4'] }; }
+}
+</script>
+</body>
+</html>

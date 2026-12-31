@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>In a DM call</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:inherit;text-decoration:none}
+button{font:inherit;color:inherit;background:none;border:0;padding:0}
+</style>
+</helmet>
+<div style="position: relative; width: 390px; height: 844px; box-sizing: border-box; padding-top: 54px; background: {{ bg }}; color: #D5DAE1; font-family: 'JetBrains Mono', monospace; font-size: 15px; display: flex; flex-direction: column; overflow: hidden">
+<div aria-hidden="true" style="position: absolute; left: 0; top: 0; pointer-events: none; z-index: 5"><dc-import name="StatusBar" hint-size="390px,54px"></dc-import></div>
+<div aria-hidden="true" style="position: absolute; left: 128px; bottom: 8px; width: 134px; height: 5px; border-radius: 3px; background: #F2F4F7; pointer-events: none; z-index: 5"></div>
+<sc-if value="{{ live }}" hint-placeholder-val="{{ true }}">
+<header style="flex: none; height: 56px; display: flex; align-items: center; padding: 0 4px">
+<a href="DMInCall.dc.html" aria-label="To the conversation with Mira. The call goes on" style="height: 44px; display: flex; align-items: center; padding-right: 12px; color: #5AA8E6"><span aria-hidden="true" style="width: 40px; text-align: center; font-size: 24px">‹</span>Conversation</a>
+</header>
+<div style="flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; padding: 28px 24px 0">
+<span style="width: 132px; height: 132px; border-radius: 50%; background: #3F45A0; color: #fff; font-size: 40px; font-weight: 700; display: flex; align-items: center; justify-content: center; box-shadow: {{ ring }}">MI</span>
+<h1 style="margin: 30px 0 0; font-size: 30px; line-height: 36px; color: #E4E8EE">Mira</h1>
+<div style="margin-top: 6px; font-size: 14px; color: {{ subColor }}">{{ subline }}</div>
+<div style="margin-top: 22px; height: 36px; padding: 0 14px; border: 1px solid #232831; border-radius: 18px; background: #0D1014; display: flex; align-items: center; gap: 8px; font-size: 14px; color: {{ pillColor }}"><sc-if value="{{ connected }}" hint-placeholder-val="{{ true }}"><svg aria-hidden="true" width="14" height="12" viewBox="0 0 14 12" fill="#7CFF8E"><rect x="0" y="7" width="3" height="5" rx="1"/><rect x="5.5" y="4" width="3" height="8" rx="1"/><rect x="11" y="0" width="3" height="12" rx="1"/></svg></sc-if>{{ pillText }}<span style="color: #8C939E">{{ pillTime }}</span></div>
+<div style="flex: 1"></div>
+<p style="margin: 0 0 18px; font-size: 13px; line-height: 19px; color: #8C939E; text-align: center">{{ note }}</p>
+</div>
+<div style="flex: none; background: #0B0D10; border-top: 1px solid #1A1D23; padding: 16px 12px 44px; display: flex; justify-content: space-around; font-size: 12px; color: #B9BFC8">
+<button onClick="{{ toggle }}" aria-pressed="{{ muted }}" style="width: 76px; display: flex; flex-direction: column; align-items: center; gap: 8px"><span style="width: 60px; height: 60px; box-sizing: border-box; border-radius: 50%; border: 1px solid {{ muteBorder }}; background: {{ muteBg }}; color: {{ muteColor }}; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="display: {{ micOn }}"><path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5 11a7 7 0 0 0 14 0M12 18v3"/></svg><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="display: {{ micOff }}"><path d="M9 5a3 3 0 0 1 6 0v6M5 11a7 7 0 0 0 11 5M12 18v3M4 4l16 16"/></svg></span>{{ muteLabel }}</button>
+<button onClick="{{ route }}" aria-label="{{ routeAria }}" style="width: 76px; display: flex; flex-direction: column; align-items: center; gap: 8px"><span style="width: 60px; height: 60px; box-sizing: border-box; border-radius: 50%; border: 1px solid #767D89; background: #171B22; color: #E4E8EE; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="display: {{ earOn }}"><path d="M6 3h3l2 5-2 1a11 11 0 0 0 6 6l1-2 5 2v3a2 2 0 0 1-2 2A16 16 0 0 1 4 5a2 2 0 0 1 2-2z"/></svg><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="display: {{ spkOn }}"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/></svg></span>{{ routeLabel }}</button>
+<a href="DMInCall.dc.html" style="width: 76px; display: flex; flex-direction: column; align-items: center; gap: 8px"><span style="width: 60px; height: 60px; box-sizing: border-box; border-radius: 50%; border: 1px solid #767D89; background: #171B22; color: #E4E8EE; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v11H9l-5 4V5z"/></svg></span>Message</a>
+<button onClick="{{ end }}" style="width: 76px; display: flex; flex-direction: column; align-items: center; gap: 8px; color: #FF6E6E"><span style="width: 60px; height: 60px; border-radius: 50%; background: #FF6E6E; color: #03121E; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 13c5-5 13-5 18 0l-2 3-4-2v-3c-2-.7-4-.7-6 0v3l-4 2-2-3z"/></svg></span>End</button>
+</div>
+</sc-if>
+<sc-if value="{{ ended }}" hint-placeholder-val="{{ false }}">
+<div style="flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; padding: 84px 20px 42px">
+<span style="width: 132px; height: 132px; border-radius: 50%; background: #3F45A0; color: #fff; font-size: 40px; font-weight: 700; display: flex; align-items: center; justify-content: center; opacity: .6">MI</span>
+<h1 style="margin: 30px 0 0; font-size: 30px; line-height: 36px; color: #E4E8EE">Mira</h1>
+<div role="status" style="margin-top: 8px; font-size: 15px; color: #B9BFC8">{{ endText }}</div>
+<div style="flex: 1"></div>
+<sc-if value="{{ canRetry }}" hint-placeholder-val="{{ false }}"><button onClick="{{ again }}" style="width: 100%; height: 52px; margin-bottom: 8px; border: 1px solid #5C636E; border-radius: 6px; color: #E4E8EE; font-weight: 700; font-size: 16px">Call again</button></sc-if>
+<a href="DM.dc.html" style="width: 100%; height: 52px; border-radius: 6px; background: #5AA8E6; color: #03121E; font-weight: 700; font-size: 16px; display: flex; align-items: center; justify-content: center">Back to the conversation</a>
+</div>
+</sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"start":{"editor":"enum","options":["live","ringing","ended","noanswer","declined","notrung","offline"],"default":"live"},"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+renderVals() {
+const st = this.state || {};
+const phase = st.phase || (this.props.start ?? 'live');
+const muted = !!st.muted, speaker = !!st.speaker;
+const ringing = phase === 'ringing', ended = !['live', 'ringing'].includes(phase);
+const ends = { ended: 'Call ended · 00:42', cancelled: 'Call cancelled.', noanswer: 'No answer.', declined: 'Mira declined.', notrung: 'Mira not rung: called too recently.', offline: 'Mira’s devices are offline. Nothing rang.' };
+return {
+muted, ended, live: !ended, connected: !ringing,
+ring: ringing ? '0 0 0 4px #08090B, 0 0 0 5px #2A303A' : '0 0 0 4px #08090B, 0 0 0 7px #7CFF8E',
+subline: ringing ? 'ringing Mira' : 'speaking', subColor: ringing ? '#8C939E' : '#9EF5AC',
+pillText: ringing ? 'Rings for up to 30 seconds' : 'Voice connected', pillTime: ringing ? '' : '· 00:42', pillColor: ringing ? '#B9BFC8' : '#9EF5AC',
+note: ringing ? 'You hear no ringing tone. Mira’s devices are ringing.' : 'The call goes on while you read the conversation or lock the phone.',
+endText: ends[phase] || '', canRetry: ['noanswer', 'declined', 'offline', 'cancelled'].includes(phase),
+again: () => this.setState({ phase: 'ringing' }),
+bg: (ended || ringing) ? '#08090B' : 'radial-gradient(130% 34% at 50% 0%, rgba(124,255,142,.10) 0%, rgba(8,9,11,0) 70%) #08090B',
+toggle: () => this.setState({ muted: !muted }),
+route: () => this.setState({ speaker: !speaker }),
+end: () => this.setState({ phase: ringing ? 'cancelled' : 'ended' }),
+muteLabel: muted ? 'Unmute' : 'Mute',
+micOn: muted ? 'none' : 'block', micOff: muted ? 'block' : 'none',
+muteBorder: muted ? '#FF6E6E' : '#767D89',
+muteBg: muted ? 'rgba(255,110,110,.10)' : '#171B22',
+muteColor: muted ? '#FF6E6E' : '#E4E8EE',
+routeLabel: speaker ? 'Speaker' : 'Earpiece',
+routeAria: 'Sound output: ' + (speaker ? 'Speaker' : 'Earpiece') + '. Change',
+earOn: speaker ? 'none' : 'block', spkOn: speaker ? 'block' : 'none'
+};
+}
+}
+</script>
+</body>
+</html>

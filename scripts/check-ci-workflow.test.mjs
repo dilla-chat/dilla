@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 const TEST_ROOT = mkdtempSync(join(tmpdir(), 'dilla-ci-run-'));
 process.on('exit', () => rmSync(TEST_ROOT, { recursive: true, force: true }));
 import { areasFor, BOT_AREA, BOT_SHARDS, FORCES, gateExpression, gpuiLinuxShards, JOB_GATES, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
-import { audioFigureProblems, BOT_HELPER_BUILD, botShardProblems, GO_POSTGRES_DSN, desktopAutomationSuiteProblems, checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_ASK_FEED, GPUI_SIGN_WATCHDOG, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, DESKTOP_PUBLISH_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, GPUI_SIGN_JOBS, GPUI_SIGN_NEEDS, GPUI_SIGN_ENVIRONMENTS, GPUI_SIGN_FIRST_ATTEMPT_JOBS, GPUI_SIGN_RERUN_JOBS, GPUI_SIGN_PUBLISH_IF, GPUI_SIGN_PUBLISH_RECHECK, GPUI_SIGN_PUBLISH_RECHECK_ENV, GPUI_SIGN_GATE_OUTPUTS, GPUI_SIGN_PUBLISH_JOB_KEYS, GPUI_SIGN_PUBLISH_STEP_KEYS, GPUI_SIGN_RUNS_ON, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_RENDER_FONTS, GPUI_RENDER_FONT_LEFT_OUT, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkActionPins, unpinned, ARTIFACT_MAJORS, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, OK_NEEDS_RULE, OK_NEEDS_STEP, GPUI_SHARE_FPS_END, GPUI_SHARE_FPS_LINES, GPUI_SHARE_FPS_60, GPUI_SHARE_FPS_30, GPUI_SHARE_FPS_COMMENT, GPUI_NIGHTLY_REPORT_IF, GPUI_NIGHTLY_REPORT_STEP } from './check-ci-workflow.mjs';
+import { checkAndroidReleaseWorkflow, ANDROID_CERT_SHA256, checkMobileWorkflow, audioFigureProblems, BOT_HELPER_BUILD, botShardProblems, GO_POSTGRES_DSN, desktopAutomationSuiteProblems, checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_ASK_FEED, GPUI_SIGN_WATCHDOG, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, DESKTOP_PUBLISH_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, GPUI_SIGN_JOBS, GPUI_SIGN_NEEDS, GPUI_SIGN_ENVIRONMENTS, GPUI_SIGN_FIRST_ATTEMPT_JOBS, GPUI_SIGN_RERUN_JOBS, GPUI_SIGN_PUBLISH_IF, GPUI_SIGN_PUBLISH_RECHECK, GPUI_SIGN_PUBLISH_RECHECK_ENV, GPUI_SIGN_GATE_OUTPUTS, GPUI_SIGN_PUBLISH_JOB_KEYS, GPUI_SIGN_PUBLISH_STEP_KEYS, GPUI_SIGN_RUNS_ON, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_RENDER_FONTS, GPUI_RENDER_FONT_LEFT_OUT, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkActionPins, unpinned, ARTIFACT_MAJORS, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, OK_NEEDS_RULE, OK_NEEDS_STEP, GPUI_SHARE_FPS_END, GPUI_SHARE_FPS_LINES, GPUI_SHARE_FPS_60, GPUI_SHARE_FPS_30, GPUI_SHARE_FPS_COMMENT, GPUI_NIGHTLY_REPORT_IF, GPUI_NIGHTLY_REPORT_STEP } from './check-ci-workflow.mjs';
 import { SIGN_BUILD_JOBS, SIGN_CANCEL_STEP, SIGN_STARVED_MARKER, SIGN_WATCHDOG_JOB } from './ci-rerun-starved.mjs';
 import { conclusionOf, PASSING_RESULTS, resultsOfNeeds } from './ci-nightly-issue.mjs';
 import { POSTGRES_ENV, SETS as GO_SHARD_SETS } from './go-shard.mjs';
@@ -524,6 +524,8 @@ const CHANGES_JOB = `  changes:
       server: \${{ steps.areas.outputs.server }}
       shared: \${{ steps.areas.outputs.shared }}
       desktop: \${{ steps.areas.outputs.desktop }}
+      mobile: \${{ steps.areas.outputs.mobile }}
+      phone-engine: \${{ steps.areas.outputs.phone-engine }}
       server-contract: \${{ steps.areas.outputs.server-contract }}
       text: \${{ steps.areas.outputs.text }}
       lock: \${{ steps.areas.outputs.lock }}
@@ -637,7 +639,7 @@ function fixture(body, gated = GATED) {
   writeFileSync(join(dir, '.github', 'workflows', 'server-release.yml'), REAL_RELEASE);
   // ... and the other workflows the CLI checks.
   releaseRoots.push(dir);
-  for (const file of RELEASE_FILES.filter(path => !path.startsWith('.github/') || /ci-rerun-starved\.yml$|store-auth-check\.yml$|store-submit\.yml$|desktop-gpui\.yml$|desktop-(?:release|sign)\.yml$|releases-feed\.yml$|github-known-hosts$/.test(path))) {
+  for (const file of RELEASE_FILES.filter(path => !path.startsWith('.github/') || /ci-rerun-starved\.yml$|store-auth-check\.yml$|store-submit\.yml$|desktop-gpui\.yml$|mobile\.yml$|android-release\.yml$|desktop-(?:release|sign)\.yml$|releases-feed\.yml$|github-known-hosts$/.test(path))) {
     mkdirSync(dirname(join(dir, file)), { recursive: true });
     writeFileSync(join(dir, file), readFileSync(join(REPO_ROOT, file), 'utf8'));
   }
@@ -708,7 +710,7 @@ test('commit-specific concurrency groups cannot leave obsolete pull-request runs
 // A release gate counts main's push runs (server: the whole run; desktop: its Bot jobs), so the next merge must not cancel
 // one that has started. In one group with no cancelling, GitHub runs one at a time and keeps one more waiting.
 test('a_push_to_main_never_cancels_the_main_run_a_release_gate_may_be_counting', () => {
-  for (const [file, check] of [['server.yml', checkServerWorkflow], ['desktop-gpui.yml', checkDesktopGpuiWorkflow]]) {
+  for (const [file, check] of [['server.yml', checkServerWorkflow], ['desktop-gpui.yml', checkDesktopGpuiWorkflow], ['mobile.yml', checkMobileWorkflow]]) {
     const real = readFileSync(join(REPO_ROOT, '.github', 'workflows', file), 'utf8');
     assert.equal(yaml.load(real).concurrency['cancel-in-progress'], "${{ github.event_name != 'push' }}", file);
     for (const [what, to] of [
@@ -723,10 +725,11 @@ test('a_push_to_main_never_cancels_the_main_run_a_release_gate_may_be_counting',
 });
 
 // The workflow-level rule is worth nothing if one job cancels by itself, or if a second key changes how runs wait.
-test('no_job_of_the_two_ci_workflows_has_a_concurrency_group_of_its_own', () => {
+test('no_job_of_the_ci_workflows_has_a_concurrency_group_of_its_own', () => {
   const block = "    concurrency: { group: 'x-${{ github.ref }}', cancel-in-progress: true }\n";
   for (const [file, check, jobs] of [
     ['server.yml', checkServerWorkflow, ['rust-native', 'go', 'server-ok']], ['desktop-gpui.yml', checkDesktopGpuiWorkflow, ['gpui-linux', 'gpui', 'desktop-gpui-ok']],
+    ['mobile.yml', checkMobileWorkflow, ['changes', 'mobile-ok']],
   ]) {
     for (const job of jobs) {
       const root = workflowsRoot({ [file]: (text) => mustChange(text, `\n  ${job}:\n`, `\n  ${job}:\n${block}`) });
@@ -1934,16 +1937,16 @@ test('the re-run-starved workflow as committed has no problems', () => {
   assert.match(cli.stderr, /ci-rerun-starved\.yml/);
 });
 
-test('the CI workflows are server and desktop-gpui only', () => {
-  assert.deepEqual(Object.keys(WORKFLOWS), ['server', 'desktop-gpui']);
+test('the CI workflows are server, desktop-gpui and mobile only', () => {
+  assert.deepEqual(Object.keys(WORKFLOWS), ['server', 'desktop-gpui', 'mobile']);
   assert.equal(existsSync(join(REPO_ROOT, '.github/workflows/desktop-ci.yml')), false);
   assert.deepEqual(checkRerunStarvedWorkflow(REPO_ROOT), []);
-  assert.deepEqual(yaml.load(readFileSync(join(REPO_ROOT, RERUN), 'utf8')).on.workflow_run.workflows, ['server', 'desktop-gpui', 'desktop sign']);
+  assert.deepEqual(yaml.load(readFileSync(join(REPO_ROOT, RERUN), 'utf8')).on.workflow_run.workflows, ['server', 'desktop-gpui', 'mobile', 'desktop sign']);
 });
 
 // alpha.33 Task 2: a starved "desktop sign" run is dispatched afresh by the same workflow (its jobs refuse a re-run).
 test('the re-run-starved workflow also watches desktop sign, by its own name, and passes the default branch', () => {
-  assertReported(rerunProblems((t) => t.replace('workflows: [server, desktop-gpui, desktop sign]', 'workflows: [server, desktop-gpui]')), 'must trigger only on workflow_run of "server" and "desktop-gpui" and "desktop sign"');
+  assertReported(rerunProblems((t) => t.replace('workflows: [server, desktop-gpui, mobile, desktop sign]', 'workflows: [server, desktop-gpui, mobile]')), 'must trigger only on workflow_run of "server" and "desktop-gpui" and "mobile" and "desktop sign"');
   assertReported(rerunProblems((t) => t.replace('          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}\n', '')), 'DEFAULT_BRANCH');
   assertReported(rerunProblems((t) => t.replace('          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}\n', "          DEFAULT_BRANCH: ${{ github.event.workflow_run.head_branch }}\n")), 'DEFAULT_BRANCH');
   // Renaming the sign workflow cannot silently unhook it.
@@ -1953,7 +1956,7 @@ test('the re-run-starved workflow also watches desktop sign, by its own name, an
 });
 
 test('renaming a CI workflow cannot silently unhook the re-run-starved workflow', () => {
-  for (const [file, from] of [['.github/workflows/server.yml', 'name: server\n'], ['.github/workflows/desktop-gpui.yml', 'name: desktop-gpui\n']]) {
+  for (const [file, from] of [['.github/workflows/server.yml', 'name: server\n'], ['.github/workflows/desktop-gpui.yml', 'name: desktop-gpui\n'], ['.github/workflows/mobile.yml', 'name: mobile\n']]) {
     const root = releaseRoot({ [file]: (text) => text.replace(from, 'name: renamed\n') });
     assert.ok(checkRerunStarvedWorkflow(root).some((problem) => problem.includes('"renamed"')), file);
     rmSync(root, { recursive: true, force: true });
@@ -2107,6 +2110,75 @@ for (const [workflow, text] of [['server', REAL_SERVER]]) {
     assert.equal(okJobPasses(gutted, results({ [need]: 'failure' }), MAIN_PUSH), true);
   });
 }
+
+// mobile.yml (the phone screens plan, Tasks 1 and 2): the phones' own check. It has no watcher and no barrier; whatever a
+// change touches, mobile-ok reports, and it is green when the phones' area is off.
+const mobileProblems = (change) => checkMobileWorkflow(workflowsRoot({ 'mobile.yml': change }));
+
+test('mobile.yml holds its change filter and its ok check, and the checker is wired to it', () => {
+  assert.deepEqual(REQUIRED_JOBS.mobile, ['changes', 'design', 'android', 'engine', 'mobile-ok']);
+  assert.deepEqual(checkMobileWorkflow(REPO_ROOT), []);
+  const cli = spawnSync(process.execPath, [SCRIPT_PATH, workflowsRoot({ 'mobile.yml': (text) => mustChange(text, 'name: mobile\n', 'name: phones\n') })], { encoding: 'utf8' });
+  assert.notEqual(cli.status, 0);
+  assert.match(cli.stderr, /^mobile\.yml: the workflow must be named "mobile"/m);
+});
+
+test('mobile-ok reports on every change, and passes when no phone job had to run', () => {
+  const { jobs } = yaml.load(readFileSync(join(REPO_ROOT, '.github', 'workflows', 'mobile.yml'), 'utf8'));
+  const ok = jobs['mobile-ok'];
+  assert.equal(ok.if, 'always()');
+  assert.deepEqual(ok.needs, ['changes', 'design', 'android', 'engine']);
+  const of = (changes, design, android, engine = android) => ({ changes: { result: changes }, design: { result: design }, android: { result: android }, engine: { result: engine } });
+  for (const github of [SAME_REPO_PR, FORK_PR, MAIN_PUSH]) {
+    assert.equal(okJobPasses(ok, of('success', 'success', 'success'), github), true);
+    assert.equal(okJobPasses(ok, of('success', 'skipped', 'skipped'), github), true, 'the phone jobs skipped by their area');
+    for (const result of ['failure', 'cancelled', 'abandoned']) {
+      assert.equal(okJobPasses(ok, of(result, 'skipped', 'skipped'), github), false, `changes ${result}`);
+      assert.equal(okJobPasses(ok, of('success', result, 'success'), github), false, `changes green, design ${result}`);
+      assert.equal(okJobPasses(ok, of('success', 'success', result), github), false, `changes green, android ${result}`);
+      assert.equal(okJobPasses(ok, of('success', 'success', 'success', result), github), false, `changes green, engine ${result}`);
+    }
+  }
+  for (const [what, from, to, needle] of [
+    ['a paths filter on pull requests', '  pull_request:\n', "  pull_request:\n    paths: ['clients/ios/**']\n", 'with no paths'],
+    ['no pull request at all', '  pull_request:\n', '', 'with no paths'],
+    ['a schedule', '  pull_request:\n', "  pull_request:\n  schedule:\n    - cron: '17 2 * * *'\n", 'with no paths'],
+    ['an ok job that a failed need skips', '\n    if: always()\n', '\n', 'job "mobile-ok" must carry the job-level if: always()'],
+    ['an ok job that needs nothing', '    needs: [changes, design, android, engine]\n', '    needs: []\n', 'job "mobile-ok" must list every other job'],
+    ['an ok job that leaves a phone job out', '    needs: [changes, design, android, engine]\n', '    needs: [changes, design, android]\n', 'job "mobile-ok" must list every other job'],
+    ['a phone job without its gate', "    if: needs.changes.outputs.mobile != 'false'\n", '', 'job "design"'],
+    ['the Android job without its gate', " if: needs.changes.outputs.mobile != 'false' || needs.changes.outputs.phone-engine != 'false'\n", '\n', 'job "android" must carry the job-level if: needs.changes.outputs.mobile != \'false\' || needs.changes.outputs.phone-engine != \'false\''],
+    ['the Android job on another area', " if: needs.changes.outputs.mobile != 'false' || needs.changes.outputs.phone-engine != 'false'\n", " if: needs.changes.outputs.desktop != 'false'\n", 'job "android" must carry the job-level if:'],
+    ['the Android job on the phones alone', " if: needs.changes.outputs.mobile != 'false' || needs.changes.outputs.phone-engine != 'false'\n", " if: needs.changes.outputs.mobile != 'false'\n", 'job "android" must carry the job-level if:'],
+    ['the engine checks without their gate', "  engine:\n    needs: [changes]\n    if: needs.changes.outputs.mobile != 'false' || needs.changes.outputs.phone-engine != 'false'\n", '  engine:\n    needs: [changes]\n', 'job "engine" must carry the job-level if:'],
+    ['the engine checks on the phones alone', "  engine:\n    needs: [changes]\n    if: needs.changes.outputs.mobile != 'false' || needs.changes.outputs.phone-engine != 'false'\n", "  engine:\n    needs: [changes]\n    if: needs.changes.outputs.mobile != 'false'\n", 'job "engine" must carry the job-level if:'],
+    ['no format check', '        run: cargo fmt --check -p phone-engine -p phone-engine-bindgen\n', '        run: "true"\n', 'job "engine" is missing: working-directory: clients/phone-engine\n        run: cargo fmt --check -p phone-engine'],
+    ['clippy that warns', 'cargo clippy --locked --workspace --all-targets -- -D warnings', 'cargo clippy --locked --workspace --all-targets', 'job "engine" is missing: working-directory: clients/phone-engine\n        run: cargo clippy'],
+    ['no unit tests', '        run: cargo test --locked --workspace\n', '        run: "true"\n', 'job "engine" is missing: working-directory: clients/phone-engine\n        run: cargo test --locked --workspace'],
+    ['the live tests left out', ' --test live -- --ignored --test-threads=2', ' --test live --test-threads=2', 'job "engine" is missing: working-directory: clients/phone-engine\n        run: cargo test --locked --test live -- --ignored'],
+    ['the live tests in the root workspace', '      - name: Live tests against the test host\n        working-directory: clients/phone-engine\n', '      - name: Live tests against the test host\n', 'run: cargo test --locked --test live -- --ignored'],
+    ['no test host', '          go build -tags dilla_testhost -o target/dilla-testhost ./cmd/dilla-testhost\n', '', 'job "engine" is missing: go build -tags dilla_testhost'],
+    ['an old WASI core', '          cargo build -p dilla-core-wasi --target wasm32-wasip1 --release --locked\n', '', 'job "engine" is missing: cargo build -p dilla-core-wasi'],
+    ['the test host not handed on', '            echo "DILLA_TESTHOST=$GITHUB_WORKSPACE/target/dilla-testhost"\n', '', 'job "engine" is missing: echo "DILLA_TESTHOST='],
+    ['the engine\'s inputs missing from the filter', '      phone-engine: ${{ steps.areas.outputs.phone-engine }}\n', '', 'job "changes" is missing: phone-engine:'],
+    ['no engine before Gradle', '      - run: bash clients/phone-engine/build-android.sh x86_64\n', '', 'job "android" is missing: - run: bash clients/phone-engine/build-android.sh x86_64'],
+    ['the engine for both ABIs, without the Rust target of the phones', '      - run: rustup target add x86_64-linux-android\n', '', 'job "android" is missing: - run: rustup target add x86_64-linux-android'],
+    ['no NDK', " 'ndk;28.2.13676358'", '', "job \"android\" is missing: 'ndk;28.2.13676358'"],
+    ['Gradle without the verification metadata in force', ' --dependency-verification strict', ' --dependency-verification lenient', 'job "android" is missing: run: ./gradlew'],
+    ['a module left untested', ' :gallery:testDebugUnitTest', '', 'job "android" is missing: run: ./gradlew'],
+    ['a third-party Gradle action', '      - name: Unit tests of', '      - uses: gradle/actions/setup-gradle@0000000000000000000000000000000000000000 # v5\n      - name: Unit tests of', 'gradle/actions/setup-gradle@0000000000000000000000000000000000000000 is not a GitHub-owned action'],
+    ['the stale check gone', '      - run: npm run check:phone-design\n', '', 'job "design" is missing: - run: npm run check:phone-design'],
+    ['the source check gone', '      - run: node scripts/check-phone-sources.mjs\n', '', 'job "design" is missing: - run: node scripts/check-phone-sources.mjs'],
+    ['one test file gone', ' scripts/check-phone-sources.test.mjs\n', '\n', 'job "design" is missing: - run: node --test'],
+    ['the needs rule gone', NEW_OK_STEP, '', 'job "mobile-ok" must pass only when every needed job ended success or skipped'],
+    ['an area missing from the filter', '      mobile: ${{ steps.areas.outputs.mobile }}\n', '', 'job "changes" is missing: mobile:'],
+    ['no change filter', '\n  changes:\n', '\n  filter:\n', 'missing job "changes"'],
+    ['a job of another workflow', '\n  mobile-ok:\n', '\n  go-lint:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n\n  mobile-ok:\n', 'job "go-lint" does not belong to the mobile workflow'],
+    ['a token that can write', '  contents: read\n', '  contents: write\n', 'must be read-only'],
+  ]) assertReported(mobileProblems((text) => mustChange(text, from, to)), needle, what);
+  const byTag = workflowsRoot({ 'mobile.yml': (text) => mustChange(text, 'actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0', 'actions/setup-java@v6') });
+  assertReported(checkActionPins(byTag), 'actions/setup-java@v6 must be pinned to a full 40-digit commit', 'a Java action by tag');
+});
 
 const GPUI = '.github/workflows/desktop-gpui.yml';
 const gpuiProblems = (change) => {
@@ -2547,6 +2619,10 @@ const UNFOLLOWED = {
   'scripts/gen-gpui-strings.mjs': { calls: 5, starts: ['clients/desktop/strings/en.ts', 'clients/desktop/strings/settingsEditing.ts', 'clients/desktop/strings/desktopOverrides.ts'] },
   // The design tokens and icons, imported by a path built at run time.
   'scripts/gen-gpui-tokens.mjs': { calls: 2, starts: ['clients/desktop/design/tokens.ts', 'clients/desktop/design/icons.ts'] },
+  // The phones' scripts, each run by its own test as a command.
+  'scripts/gen-phone-design.test.mjs': { calls: 1, starts: ['scripts/gen-phone-design.mjs'] },
+  'scripts/check-phone-sources.test.mjs': { calls: 4, starts: ['scripts/check-phone-sources.mjs'] },
+  'scripts/phone-shots-list.test.mjs': { calls: 1, starts: ['scripts/phone-shots-list.mjs'] },
 };
 
 /**
@@ -4981,7 +5057,7 @@ test('msix_smoke_names_no_secret', () => {
 });
 
 // CI speed plan, Task 3: sccache on every Rust CI job, no target/ cache, and no sccache in a release build.
-const SCCACHE_FILES = ['desktop-gpui.yml', 'server.yml'];
+const SCCACHE_FILES = ['desktop-gpui.yml', 'server.yml', 'mobile.yml'];
 const RELEASE_BUILD_FILES = ['desktop-release.yml', 'desktop-sign.yml', 'server-release.yml'];
 /** The real workflows copied under a fresh root, `edits` ({ file: text => text }) applied. */
 function sccacheRoot(edits = {}) {
@@ -5005,6 +5081,13 @@ test('every Rust CI job uses sccache, and no release build does', () => {
   const action = /\n      - name: sccache\n(?:        if: [^\n]+\n)?        uses: mozilla-actions\/sccache-action@[^\n]+\n/;
   assert.ok(sccacheProblems({ 'server.yml': (t) => mustChange(t, action, '\n') }).some((p) => p.includes('server.yml') && p.includes('must run mozilla-actions/sccache-action')));
   assert.ok(sccacheProblems({ 'desktop-gpui.yml': (t) => mustChange(t, action, '\n') }).some((p) => p.includes('desktop-gpui.yml') && p.includes('must run mozilla-actions/sccache-action')));
+  assert.ok(sccacheProblems({ 'mobile.yml': (t) => mustChange(t, action, '\n') }).some((p) => p.includes('mobile.yml') && p.includes('"android" must run mozilla-actions/sccache-action')));
+  assert.ok(sccacheProblems({ 'mobile.yml': (t) => mustChange(t, '      RUSTC_WRAPPER: sccache\n', '') }).some((p) => p.includes('mobile.yml') && p.includes('"android" must set env RUSTC_WRAPPER')));
+  const engineJob = (t) => t.slice(t.indexOf('\n  engine:\n'), t.indexOf('\n  mobile-ok:\n'));
+  const inEngine = (from, to) => (t) => t.replace(engineJob(t), mustChange(engineJob(t), from, to));
+  assert.ok(sccacheProblems({ 'mobile.yml': inEngine(action, '\n') }).some((p) => p.includes('mobile.yml') && p.includes('"engine" must run mozilla-actions/sccache-action')));
+  assert.ok(sccacheProblems({ 'mobile.yml': inEngine('      RUSTC_WRAPPER: sccache\n', '') }).some((p) => p.includes('mobile.yml') && p.includes('"engine" must set env RUSTC_WRAPPER')));
+  assert.ok(sccacheProblems({ 'mobile.yml': inEngine('        run: sccache --show-stats\n', '        run: echo done\n') }).some((p) => p.includes('"engine" must end with a step')));
   assert.ok(sccacheProblems({ 'server.yml': (t) => mustChange(t, 'run: sccache --show-stats', 'run: true') }).some((p) => p.includes('must end with a step `if: always()`')));
   for (const file of RELEASE_BUILD_FILES) {
     const problems = sccacheProblems({ [file]: (t) => `${t}\n# RUSTC_WRAPPER: sccache\n` });
@@ -5333,4 +5416,69 @@ test('Store credentials: id-token only in the listed jobs, the secret only in on
   assertReported(checkStoreCredentialsReach(root), 'scripts/msstore-auth.mjs: missing');
   writeFileSync(join(root, 'scripts', 'msstore-auth.mjs'), readFileSync(join(REPO_ROOT, 'scripts', 'msstore-auth.mjs'), 'utf8').replace("'api://AzureADTokenExchange'", "'api://other'"));
   assertReported(checkStoreCredentialsReach(root), 'must request the OIDC audience api://AzureADTokenExchange');
+});
+
+// android-release.yml: the Android pre-release. The real file passes; each weakening of the key's reach, the split of
+// building from signing, the certificate checks or the build's inputs is reported.
+const ANDROID = 'android-release.yml';
+const androidProblems = (change, other = {}) => checkAndroidReleaseWorkflow(workflowsRoot({ [ANDROID]: change, ...other }));
+
+test('the Android pre-release builds without the key, signs on a runner of its own, and publishes what verifies', () => {
+  assert.deepEqual(checkAndroidReleaseWorkflow(REPO_ROOT), []);
+  assert.equal(ANDROID_CERT_SHA256, 'E8:5F:D2:36:A2:3D:93:7F:77:48:16:46:7A:A3:D2:49:FE:18:CD:8B:3E:B0:C7:E5:B7:B8:D6:F7:92:D6:47:34'.replaceAll(':', '').toLowerCase());
+  const { jobs } = yaml.load(readFileSync(join(REPO_ROOT, '.github', 'workflows', ANDROID), 'utf8'));
+  assert.deepEqual(Object.keys(jobs), ['build', 'sign', 'rehearse', 'publish']);
+  assert.equal(jobs.sign.environment, 'android-release');
+  for (const name of ['build', 'rehearse', 'publish']) assert.equal(jobs[name].environment, undefined, name);
+  for (const name of ['sign', 'publish']) assert.equal(jobs[name].env.ANDROID_CERT_SHA256, ANDROID_CERT_SHA256, name);
+  const key = '          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}\n';
+  const signJob = (text) => text.slice(text.indexOf('\n  sign:\n'), text.indexOf('\n  rehearse:\n'));
+  const inSign = (from, to) => (text) => { const job = signJob(text); return text.replace(job, mustChange(job, from, to)); };
+  const fetchUnsigned = '      - name: Fetch the unsigned APK\n';
+  for (const [what, change, needle] of [
+    ['no environment', inSign('    environment: android-release\n', ''), 'job "sign" must run in environment: android-release'],
+    ['another environment', inSign('    environment: android-release\n', '    environment: desktop-release\n'), 'job "sign" must run in environment: android-release'],
+    ['the key on a dispatch', inSign("    if: github.event_name == 'push'\n", ''), "job \"sign\" must have if: github.event_name == 'push'"],
+    ['the build in the environment', (t) => mustChange(t, '  build:\n    runs-on: ubuntu-24.04\n', '  build:\n    runs-on: ubuntu-24.04\n    environment: android-release\n'), 'job "build" must enter no environment'],
+    ['a checkout in sign', inSign(fetchUnsigned, `      - uses: ${use('actions/checkout')}\n${fetchUnsigned}`), 'job "sign" uses actions/checkout'],
+    ['Gradle in sign', inSign(fetchUnsigned, `      - run: ./gradlew :app:assembleRelease\n${fetchUnsigned}`), 'runs a build tool or a script'],
+    ['cargo in sign', inSign(fetchUnsigned, `      - run: cargo build -p phone-engine\n${fetchUnsigned}`), 'runs a build tool or a script'],
+    ['the engine script in sign', inSign(fetchUnsigned, `      - run: bash clients/phone-engine/build-android.sh x86_64\n${fetchUnsigned}`), 'runs a build tool or a script'],
+    ['a repository script in sign', inSign(fetchUnsigned, `      - run: node scripts/x.mjs\n${fetchUnsigned}`), 'runs a build tool or a script'],
+    ['the hash unchecked', inSign('        run: echo "$UNSIGNED  $RUNNER_TEMP/unsigned/app-release-unsigned.apk" | sha256sum -c\n', '        run: "true"\n'), 'job "sign" is missing: run: echo "$UNSIGNED'],
+    ['the tools from elsewhere', inSign('      BUILD_TOOLS: /usr/local/lib/android/sdk/build-tools/35.0.0\n', '      BUILD_TOOLS: ./tools\n'), 'job "sign" must call the SDK\'s tools at BUILD_TOOLS'],
+    ['another certificate', inSign(`ANDROID_CERT_SHA256: ${ANDROID_CERT_SHA256}`, `ANDROID_CERT_SHA256: ${'0'.repeat(64)}`), 'job "sign" must pin ANDROID_CERT_SHA256'],
+    ['no comparison with it', inSign('if [ "$got" != "$ANDROID_CERT_SHA256" ]; then', 'if false; then'), 'job "sign" is missing: if [ "$got" != "$ANDROID_CERT_SHA256" ]; then'],
+    ['no verification', inSign('"$BUILD_TOOLS/apksigner" verify --verbose --print-certs --min-sdk-version 24 "$apk" > "$RUNNER_TEMP/verify.txt"', 'true'), 'job "sign" is missing: "$BUILD_TOOLS/apksigner" verify'],
+    ['v2 not checked', inSign("grep -qx 'Verified using v2 scheme (APK Signature Scheme v2): true'", 'true'), 'Verified using v2 scheme'],
+    ['a second signer allowed', inSign("grep -qx 'Number of signers: 1'", 'true'), 'job "sign" is missing: grep -qx \'Number of signers: 1\''],
+    ['the keystore left behind', inSign(`trap 'rm -f "$ks"' EXIT`, 'true'), 'job "sign" is missing: trap'],
+    ['v3 off', inSign('--v3-signing-enabled true --v4', '--v3-signing-enabled false --v4'), 'job "sign" is missing: --v1-signing-enabled false'],
+    ['a sign job that writes', inSign('    permissions:\n      contents: read\n', '    permissions:\n      contents: write\n'), 'job "sign" must have permissions: contents: read'],
+    ['lenient verification', (t) => mustChange(t, ' --dependency-verification strict ', ' --dependency-verification lenient '), 'job "build" is missing: run: ./gradlew'],
+    ['one ABI', (t) => mustChange(t, 'build-android.sh arm64 x86_64', 'build-android.sh arm64'), 'job "build" is missing: - run: bash clients/phone-engine/build-android.sh arm64 x86_64'],
+    ['no debuggable check', (t) => mustChange(t, "if grep -q 'android:debuggable' <<<\"$manifest\"; then", 'if false; then'), 'android:debuggable'],
+    ['a tag off main', (t) => mustChange(t, 'git merge-base --is-ancestor "$GITHUB_SHA" origin/main', 'true'), 'git merge-base'],
+    ['a dry run with the real key', (t) => mustChange(t, "    if: github.event_name == 'workflow_dispatch'\n", "    if: github.event_name == 'workflow_dispatch'\n    environment: android-release\n"), 'job "rehearse" must enter no environment'],
+    ['a dry run that keeps what it signed', (t) => mustChange(t, '          echo "the dry run signs and verifies; nothing signed is kept"\n', `          echo "the dry run signs and verifies; nothing signed is kept"\n      - uses: ${use('actions/upload-artifact')}\n        with:\n          name: rehearsed\n          path: \${{ runner.temp }}/signed.apk\n          if-no-files-found: error\n`), 'job "rehearse" uploads'],
+    ['a dry run that compares with nothing', (t) => mustChange(t, 'if [ "$got" != "$want" ]; then', 'if false; then'), 'job "rehearse" is missing: if [ "$got" != "$want" ]; then'],
+    ['a dry run that publishes', (t) => mustChange(t, "    needs: [build, sign]\n    if: github.event_name == 'push'\n", '    needs: [build, sign]\n'), "job \"publish\" must have if: github.event_name == 'push'"],
+    ['a publish job in the environment', (t) => mustChange(t, '    needs: [build, sign]\n', '    needs: [build, sign]\n    environment: android-release\n'), 'job "publish" must enter no environment'],
+    ['a publish that skips its check', (t) => mustChange(t, '      - name: The APK is signed by the release certificate, once more\n', '      - name: unchecked\n        if: false\n'), 'job "publish" step "unchecked" has an if:'],
+    ['a publish that trusts the sums', (t) => mustChange(t, '          if [ "$got" != "$ANDROID_CERT_SHA256" ]; then echo "::error::the APK is not signed by the release certificate"; exit 1; fi\n      # One command', '      # One command'), 'job "publish" is missing: if [ "$got" != "$ANDROID_CERT_SHA256" ]; then'],
+    ['a release that is the latest', (t) => mustChange(t, ' --latest=false', ''), 'job "publish" is missing: gh release create'],
+    ['a cache', (t) => mustChange(t, '      - run: rustup target add', `      - uses: ${use('actions/cache')}\n        with:\n          path: ~/.gradle/caches\n          key: x\n      - run: rustup target add`), 'a build cache in the release workflow'],
+    ['a third-party action', (t) => mustChange(t, '      - run: rustup target add', '      - uses: gradle/actions/setup-gradle@0000000000000000000000000000000000000000 # v5\n      - run: rustup target add'), 'is not a GitHub-owned action'],
+    ['a pull request trigger', (t) => mustChange(t, '  workflow_dispatch:\n', '  pull_request:\n  workflow_dispatch:\n'), "must run on a push of tags 'android-v*'"],
+    ['the key in another step', inSign('      - name: SHA256SUMS\n        env:\n', `      - name: SHA256SUMS\n        env:\n${key}`), 'step "SHA256SUMS" names the Android release key'],
+    ['the key in the build', (t) => mustChange(t, '          CODE: ${{ steps.version.outputs.code }}\n', `          CODE: \${{ steps.version.outputs.code }}\n${key}`), 'job "build" names a secret'],
+    ['the key in the publish job', (t) => mustChange(t, '          GH_TOKEN: ${{ github.token }}\n', `          GH_TOKEN: \${{ github.token }}\n${key}`), 'job "publish" names a secret'],
+    ['the key at job level', inSign('      BUILD_TOOLS:', '      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}\n      BUILD_TOOLS:'), 'job "sign" names the Android release key outside a step'],
+  ]) assertReported(androidProblems(change), needle, what);
+  // Another workflow never names the key.
+  const elsewhere = { 'mobile.yml': (text) => mustChange(text, '        working-directory: clients/android\n', `        working-directory: clients/android\n        env:\n          ANDROID_KEYSTORE_PASSWORD: \${{ secrets.ANDROID_KEYSTORE_PASSWORD }}\n`) };
+  assertReported(checkAndroidReleaseWorkflow(workflowsRoot(elsewhere)), 'mobile.yml: job "android" step', 'the key in the CI workflow');
+  // Pinned like every action, and no sccache in a release build.
+  assertReported(checkActionPins(workflowsRoot({ [ANDROID]: (text) => mustChange(text, 'actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0', 'actions/setup-java@v6') })), 'actions/setup-java@v6 must be pinned', 'an action by tag');
+  assertReported(checkSccache(workflowsRoot({ [ANDROID]: (text) => mustChange(text, "      CARGO_INCREMENTAL: '0'\n", "      CARGO_INCREMENTAL: '0'\n      RUSTC_WRAPPER: sccache\n") })), 'android-release.yml: a release build starts clean', 'sccache');
 });

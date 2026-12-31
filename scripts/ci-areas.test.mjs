@@ -15,9 +15,9 @@ const SCRIPT = fileURLToPath(new URL('./ci-areas.mjs', import.meta.url));
 const REPO_ROOT = join(dirname(SCRIPT), '..');
 
 // `bot` is the Bot's own area (BOT_AREA): no part of "everything", on only for a change to the Bot's paths.
-const out = (on) => ({ server: false, shared: false, desktop: false, 'server-contract': false, text: false, lock: false, code: on.length > 0, bot: false, ...Object.fromEntries(on.map((area) => [area, true])) });
+const out = (on) => ({ server: false, shared: false, desktop: false, mobile: false, 'phone-engine': false, 'server-contract': false, text: false, lock: false, code: on.length > 0, bot: false, ...Object.fromEntries(on.map((area) => [area, true])) });
 const NONE = out([]);
-const ALL = out(['server', 'shared', 'desktop', 'server-contract', 'text', 'lock']);
+const ALL = out(['server', 'shared', 'desktop', 'mobile', 'phone-engine', 'server-contract', 'text', 'lock']);
 const ALL_SHARED = () => out(['server', 'shared', 'desktop', 'lock']);
 const WFS = Object.keys(WORKFLOWS);
 // The gated jobs of one workflow that run for a set of outputs.
@@ -59,6 +59,74 @@ test('Markdown that a test or a build reads is code of the area that reads it', 
   assert.deepEqual(areasFor(['core/vendor/README.md']), out(['server', 'shared', 'desktop']));
   // A flow doc next to docs-only files is still desktop.
   assert.equal(areasFor(['README.md', 'docs/design/flows/07-create.md']).desktop, true);
+});
+
+// The areas a change turns on, by name (`code`, which is no area, left out).
+const areaNames = (files) => Object.entries(areasFor(files)).filter(([name, on]) => on && name !== 'code').map(([name]) => name);
+
+test('a phone file runs the mobile area alone', () => {
+  for (const file of [
+    'clients/ios/x.swift', 'clients/android/x.kt', 'clients/phone-core/design/words.json', 'clients/phone-engine/src/views.rs',
+    'scripts/gen-phone-design.mjs', 'scripts/check-phone-sources.test.mjs', 'scripts/phone-shots.mjs',
+    'scripts/testdata/phone-drawn-texts.json',
+  ]) {
+    assert.deepEqual(areaNames([file]), ['mobile'], file);
+    for (const wf of ['server', 'desktop-gpui']) assert.deepEqual(ranJobs(wf, areasFor([file])), [], `${wf}: ${file}`);
+    assert.deepEqual(gpuiLinuxShards('pull_request', areasFor([file])), [], file);
+  }
+});
+
+// mobile.yml's Android job: run by a phone file, and skipped (so mobile-ok passes with it skipped) when no phone file changed.
+test('the Android job runs for a phone file and is skipped for any other change', () => {
+  const mobileJobs = (files) => Object.keys(JOB_GATES.mobile).filter((job) => jobRuns('mobile', job, areasFor(files)));
+  for (const file of ['clients/android/app/src/main/kotlin/x.kt', 'clients/phone-engine/src/engine.rs', 'clients/phone-core/design/words.json', 'clients/ios/x.swift']) {
+    assert.ok(mobileJobs([file]).includes('android') && mobileJobs([file]).includes('engine'), file);
+  }
+  for (const file of ['internal/api/messages.go', 'clients/desktop/dilla-desktop/src/app.rs', 'core/dilla-bot-core/src/main.rs', 'README.md', 'docs/user/x.md']) {
+    assert.deepEqual(mobileJobs([file]), [], file);
+  }
+  // What the engine builds from outside the phones' folders runs the Android job and the engine's own checks, never the phones'
+  // design job.
+  for (const file of ['clients/desktop/dilla-client/src/tls.rs', 'clients/desktop/dilla-emoji/src/lib.rs', 'core/dilla-core/src/lib.rs', 'core/vendor/libsqlite3-sys/build.rs', 'rust-toolchain.toml']) {
+    assert.ok(areasFor([file])['phone-engine'], file);
+    assert.equal(areasFor([file]).mobile, false, file);
+    assert.deepEqual(mobileJobs([file]), ['android', 'engine'], file);
+  }
+  // The root lock is not the engine's: it has its own (clients/phone-engine/Cargo.lock, a mobile path).
+  assert.equal(areasFor(['Cargo.lock'])['phone-engine'], false);
+  assert.ok(mobileJobs(['clients/phone-engine/Cargo.lock']).includes('android'));
+});
+
+test("the design return's data runs mobile, its artboards nothing", () => {
+  for (const dir of ['docs/design/mobile-handoff/return-2026-12-25', 'docs/design/mobile-handoff/return-2026-12-29-3']) {
+    const files = trackedFiles().filter((file) => file.startsWith(`${dir}/`));
+    const data = files.filter((file) => file.startsWith(`${dir}/data/`));
+    const rest = files.filter((file) => !file.startsWith(`${dir}/data/`));
+    assert.ok(data.length > 0 && rest.some((file) => file.startsWith(`${dir}/canvas/`)), 'the return is in the tree');
+    for (const file of data) assert.deepEqual(areaNames([file]), ['mobile'], file);
+    for (const file of rest) assert.deepEqual(areaNames([file]), [], file);
+  }
+});
+
+test('a desktop string runs desktop and mobile', () => {
+  // The phones take their shared words from the desktop's strings, through the generator that writes the desktop's.
+  for (const file of ['clients/desktop/strings/home.ts', 'scripts/gen-gpui-strings.mjs']) {
+    assert.deepEqual(areaNames([file]), ['desktop', 'mobile'], file);
+  }
+});
+
+test('a desktop font runs desktop and mobile', () => {
+  // The phones ship copies of the desktop's fonts and licences, and gen-phone-design.test.mjs compares them with the originals.
+  const dir = 'clients/desktop/dilla-desktop-ui/assets/fonts';
+  const fonts = trackedFiles().filter((file) => file.startsWith(`${dir}/`) && !file.endsWith('.md'));
+  assert.ok(fonts.length > 0, 'the fonts are in the tree');
+  for (const file of fonts) assert.deepEqual(areaNames([file]), ['desktop', 'mobile'], file);
+});
+
+test("what the phones' generator reads and runs on starts the mobile job", () => {
+  assert.deepEqual(areaNames(['clients/desktop/dilla-desktop-ui/src/components/avatar.rs']), ['desktop', 'mobile']);
+  assert.deepEqual(areaNames(['clients/desktop/dilla-desktop-ui/src/components/badge.rs']), ['desktop']);
+  for (const file of ['.nvmrc', 'package.json']) assert.ok(areaNames([file]).includes('mobile'), file);
 });
 
 test('a desktop-only PR runs no server job', () => {
@@ -143,7 +211,8 @@ test('a_bot_change_runs_the_bot_shard_in_a_pull_request', () => {
   }
   // The Bot's suites and the Bot side of the test host: desktop changes, which never ran the suite they changed.
   for (const file of BOT_DESKTOP) {
-    assert.deepEqual(areasFor([file]), out(['desktop', 'bot']), file);
+    const engine = file.startsWith('clients/desktop/dilla-client/') ? ['phone-engine'] : [];
+    assert.deepEqual(areasFor([file]), out(['desktop', ...engine, 'bot']), file);
     assert.deepEqual(pr([file]), ['client', ...BOT_SHARDS, 'desktop', 'media'], file);
   }
   for (const file of [...BOT_GO, ...BOT_BINARY, ...BOT_HELPER, ...BOT_DESKTOP]) {
@@ -200,13 +269,13 @@ test('a_desktop_only_change_runs_no_bot_shard', () => {
   // Linux shards and the same jobs.
   for (const [what, files, areas, shards, desktopJobs] of [
     ['a desktop-only change', ['clients/desktop/dilla-desktop/src/app.rs'], ['desktop'], ['client', 'desktop', 'media'], DESKTOP_JOBS],
-    ['the desktop app\'s own Bot screens and commands', ['clients/desktop/dilla-client/src/features/bot/run.rs', 'clients/desktop/dilla-desktop/src/screens/bot_admin/mod.rs'], ['desktop'], ['client', 'desktop', 'media'], DESKTOP_JOBS],
-    ['a suite the Bot shard runs that is not the Bot\'s', ['clients/desktop/dilla-client/tests/messages.rs'], ['desktop'], ['client', 'desktop', 'media'], DESKTOP_JOBS],
+    ['the desktop app\'s own Bot screens and commands', ['clients/desktop/dilla-client/src/features/bot/run.rs', 'clients/desktop/dilla-desktop/src/screens/bot_admin/mod.rs'], ['desktop', 'phone-engine'], ['client', 'desktop', 'media'], DESKTOP_JOBS],
+    ['a suite the Bot shard runs that is not the Bot\'s', ['clients/desktop/dilla-client/tests/messages.rs'], ['desktop', 'phone-engine'], ['client', 'desktop', 'media'], DESKTOP_JOBS],
     ['a server-only change the test host builds from', ['internal/api/messages.go'], ['server', 'server-contract'], ['client'], []],
     ['the server\'s Bot routes', ['internal/api/bot_installations.go'], ['server', 'server-contract'], ['client'], []],
     ['a server-only change outside the test host', ['cmd/dillad/main.go'], ['server'], [], []],
     ['the server\'s Bot installer', ['deploy/install-bot.sh'], ['server'], [], []],
-    ['a shared change', ['core/dilla-core/src/lib.rs'], ['server', 'shared', 'desktop'], ['client', 'desktop', 'media'], DESKTOP_JOBS],
+    ['a shared change', ['core/dilla-core/src/lib.rs'], ['server', 'shared', 'desktop', 'phone-engine'], ['client', 'desktop', 'media'], DESKTOP_JOBS],
     ['a docs change', ['docs/user/voice.md', 'README.md'], [], [], []],
     ['a docs change about the Bot', ['docs/deploy/bot-backup-restore-acceptance.md', 'internal/bot/music/youtube/README.md'], [], [], []],
   ]) {
@@ -295,7 +364,8 @@ test('a server-only PR turns no desktop area on except through shared', () => {
 
 test('a shared change runs both products', () => {
   for (const file of ['core/dilla-core/src/lib.rs', 'Cargo.lock', 'testkit/src/main.rs', 'protocol/vectors/groups.json', 'deny.toml', 'packages/protocol-vectors/src/x.ts']) {
-    assert.deepEqual(areasFor([file]), out(['server', 'shared', 'desktop', ...(file === 'Cargo.lock' ? ['lock'] : [])]), file);
+    const engine = file.startsWith('core/dilla-core/') ? ['phone-engine'] : [];
+    assert.deepEqual(areasFor([file]), out(['server', 'shared', 'desktop', ...engine, ...(file === 'Cargo.lock' ? ['lock'] : [])]), file);
     for (const job of ['vectors', 'deny', 'go', 'rust-native']) assert.ok(jobRuns('server', job, areasFor([file])), `${file}: ${job}`);
   }
 });
@@ -309,7 +379,7 @@ test('every file under scripts/ is named by a PATH_RULE', () => {
 });
 
 test('a desktop-only script runs the desktop jobs and no server job', () => {
-  for (const file of ['scripts/gen-gpui-tokens.test.mjs', 'scripts/gen-gpui-strings.mjs', 'scripts/desktop-gpui-package-win.ps1', 'scripts/check-ui-copy.mjs']) {
+  for (const file of ['scripts/gen-gpui-tokens.test.mjs', 'scripts/desktop-gpui-package-win.ps1', 'scripts/check-ui-copy.mjs']) {
     const outputs = areasFor([file]);
     assert.deepEqual(outputs, out(['desktop']), file);
     assert.deepEqual(ranJobs('server', outputs), [], file);
@@ -396,7 +466,7 @@ test('a gate fails safe: a job whose output is missing or empty runs', () => {
     for (const job of Object.keys(JOB_GATES[wf])) {
       assert.equal(jobRuns(wf, job, {}), true, job);
       assert.equal(jobRuns(wf, job, NONE), false, job);
-      assert.match(gateExpression(wf, job), /^needs\.changes\.outputs\.(server|shared|desktop|server-contract|text|lock|code) != 'false'( \|\| needs\.changes\.outputs\.(server|shared|desktop|server-contract|text|lock|code) != 'false')*$/, job);
+      assert.match(gateExpression(wf, job), /^needs\.changes\.outputs\.(server|shared|desktop|mobile|phone-engine|server-contract|text|lock|code) != 'false'( \|\| needs\.changes\.outputs\.(server|shared|desktop|mobile|phone-engine|server-contract|text|lock|code) != 'false')*$/, job);
     }
   }
 });
@@ -427,7 +497,7 @@ test("a docs-only PR runs every workflow's changes job and reports its ok job", 
     const { schedule, workflow_dispatch: dispatch, ...events } = on;
     assert.deepEqual(events, { push: { branches: ['main'] }, pull_request: null }, wf);
     if (WORKFLOWS[wf].nightly) assert.deepEqual(schedule, [{ cron: '17 2 * * *' }], wf);
-    assert.equal(schedule === undefined && dispatch === undefined, wf === 'server', wf);
+    assert.equal(schedule === undefined && dispatch === undefined, wf !== 'desktop-gpui', wf);
     assert.deepEqual(ranJobs(wf, outputs), [], wf);
     // A sharded job has no shard to run (gpui-linux skips on linux_shards == '[]').
     for (const job of WORKFLOWS[wf].sharded) assert.deepEqual(gpuiLinuxShards('pull_request', outputs), [], `${wf}: ${job}`);

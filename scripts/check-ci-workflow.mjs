@@ -64,10 +64,13 @@ export const REQUIRED_JOBS = {
   // desktop-gpui.yml (checkDesktopGpuiWorkflow, not checkCiWorkflow): the same-tree check and its named job, the areas,
   // the three OS builds, the Linux shards, the two package jobs, the aggregate check and the nightly issue.
   'desktop-gpui': ['check-tree', 'same-tree', 'changes', 'gpui', 'gpui-linux', 'gpui-mac-package', 'gpui-win-package', 'desktop-gpui-ok', 'nightly-report'],
+  // mobile.yml: the change filter, the design's generated code, the Android app over its engine and the ok check, with no
+  // watcher and no barrier. The jobs that build the phone apps join them with their code.
+  mobile: ['changes', 'design', 'android', 'engine', 'mobile-ok'],
 };
 
 /**
- * The one rule of both required checks (server-ok, desktop-gpui-ok): a check passes only when every job it needs ended
+ * The one rule of the ok checks (server-ok, desktop-gpui-ok, mobile-ok): a check passes only when every job it needs ended
  * `success` or `skipped` and at least one succeeded. It is conclusionOf's rule (scripts/ci-nightly-issue.mjs) in jq, built
  * from the same PASSING_RESULTS, so the two cannot drift. An allowlist fails closed: `failure`, `cancelled`, an empty
  * value and a word nobody has seen yet are all red, and so is `abandoned`, the result a job that never got a runner
@@ -94,7 +97,7 @@ export const OK_NEEDS_STEP = {
 const OK_WATCHDOG_STEP = { if: "needs.ci-watchdog.result == 'skipped' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)", run: 'exit 1' };
 /**
  * The problems with an ok job's steps (`job` is the parsed job): OK_NEEDS_STEP first, then `extra` (server-ok's watcher
- * rule), then `echo ok`, and nothing else. So the job stays cheap (no checkout, no action), both workflows carry the
+ * rule), then `echo ok`, and nothing else. So the job stays cheap (no checkout, no action), every CI workflow carries the
  * rule in the same words, and no other step can turn a red need green. The old two-word test is named when it is
  * found, alone or beside the new rule.
  */
@@ -111,10 +114,11 @@ function okStepProblems(job, name, file, extra = []) {
 }
 
 /**
- * The concurrency rule of server.yml and desktop-gpui.yml. A newer commit of a pull request cancels the run before it, but
- * a push to main never does: a release gate (scripts/server-release-gate.mjs) counts main's push runs, and one cancelled
- * by the next merge costs a re-run or a second full release run. All pushes to main share one group, so GitHub runs one
- * at a time and keeps only the newest waiting: they do not pile up on the Mac runners.
+ * The concurrency rule of the CI workflows (server.yml, desktop-gpui.yml and mobile.yml). A newer commit of a pull
+ * request cancels the run before it, but a push to main never does: a release gate (scripts/server-release-gate.mjs)
+ * counts main's push runs, and one cancelled by the next merge costs a re-run or a second full release run. All pushes
+ * to main share one group, so GitHub runs one at a time and keeps only the newest waiting: they do not pile up on the
+ * Mac runners.
  */
 export const CANCEL_IN_PROGRESS = "${{ github.event_name != 'push' }}";
 const CANCEL_RULE = `the workflow-level concurrency block must have cancel-in-progress: ${CANCEL_IN_PROGRESS}: a newer commit cancels a pull request's run, and a push to main waits for the one before it (a release gate may be counting that run)`;
@@ -125,7 +129,7 @@ function otherConcurrencyProblems(doc, file) {
   return [
     ...(others.length ? [`${file}: the workflow-level concurrency block may hold only group and cancel-in-progress (found ${others.join(', ')})`] : []),
     ...Object.entries(doc?.jobs ?? {}).filter(([, job]) => Object.hasOwn(job ?? {}, 'concurrency'))
-      .map(([name]) => `${file}: job "${name}" has a concurrency block; only the workflow has one, so a push to main cannot cancel a job a release gate is counting`),
+      .map(([name]) => `${file}: job "${name}" has a concurrency block; only the workflow has one, so a push to main cancels no job of the run before it (a release gate may be counting it)`),
   ];
 }
 
@@ -191,6 +195,32 @@ export function goShardMatrix(set) {
 
 /** One load-bearing command per job, so a silently gutted job is caught; a job carries them in either workflow. */
 const REQUIRED_STEPS = {
+  // mobile.yml: the phones' generated values, words and icons, and the check of their sources.
+  design: [
+    '- run: node --test scripts/gen-phone-design.test.mjs scripts/phone-shots-list.test.mjs scripts/phone-walk-mask.test.mjs scripts/check-phone-sources.test.mjs',
+    '- run: npm run check:phone-design',
+    '- run: node scripts/check-phone-sources.mjs',
+  ],
+  // mobile.yml: the engine for the emulator's ABI with the NDK the script links with, then the Android unit tests and the
+  // engine's library with every Gradle download checked against the verification metadata.
+  android: [
+    "'ndk;28.2.13676358'",
+    '- run: rustup target add x86_64-linux-android',
+    '- run: bash clients/phone-engine/build-android.sh x86_64',
+    'run: ./gradlew --no-daemon --dependency-verification strict :screens:testDebugUnitTest :gallery:testDebugUnitTest :app:testDebugUnitTest :engine:assembleDebug',
+  ],
+  // mobile.yml: the phone engine's own checks, in its own workspace, the live tests against a test host and the WASI core
+  // built in the job.
+  engine: [
+    'cargo build -p dilla-core-wasi --target wasm32-wasip1 --release --locked',
+    'go build -tags dilla_testhost -o target/dilla-testhost ./cmd/dilla-testhost',
+    'echo "DILLA_TESTHOST=$GITHUB_WORKSPACE/target/dilla-testhost"',
+    'echo "DILLA_CORE_WASI=$GITHUB_WORKSPACE/target/wasm32-wasip1/release/dilla_core_wasi.wasm"',
+    'working-directory: clients/phone-engine\n        run: cargo fmt --check -p phone-engine -p phone-engine-bindgen',
+    'working-directory: clients/phone-engine\n        run: cargo clippy --locked --workspace --all-targets -- -D warnings',
+    'working-directory: clients/phone-engine\n        run: cargo test --locked --workspace\n',
+    'working-directory: clients/phone-engine\n        run: cargo test --locked --test live -- --ignored --test-threads=2',
+  ],
   // The areas are computed by scripts/ci-areas.mjs (tested in ci-areas.test.mjs), which fails safe to everything.
   // fetch-depth: 0 gives it the base commit to diff against.
   changes: [
@@ -745,8 +775,8 @@ export function checkActionPins(root) {
 }
 
 /**
- * The CI workflow (server.yml) against its own job list, gates, watchdog barrier and ok
- * check. Each runs on every pull request and push to main, never filtered at the trigger, so a required check always
+ * A CI workflow (server.yml, mobile.yml) against its own job list, gates, watchdog barrier and ok
+ * check; mobile.yml has no watchdog and so no barrier. Each runs on every pull request and push to main, never filtered at the trigger, so a required check always
  * reports.
  */
 function checkCiWorkflow(root, workflow) {
@@ -758,6 +788,8 @@ function checkCiWorkflow(root, workflow) {
   const problems = [];
   const gates = JOB_GATES[workflow];
   const requiredJobs = REQUIRED_JOBS[workflow];
+  // By the table, not by the file: a server.yml that lost its watcher must still fail.
+  const watched = requiredJobs.includes('ci-watchdog');
 
   // The release gates and ci-rerun-starved.yml find this workflow by name; a paths filter would leave its required
   // check unreported on a pull request it skips.
@@ -867,10 +899,10 @@ function checkCiWorkflow(root, workflow) {
         problems.push(`${file}: job "${ok}" must list every other job of its workflow exactly once in its needs:`);
       }
       if (!body.split('\n').includes('    if: always()')) problems.push(`${file}: job "${ok}" must carry the job-level if: always(), or it is skipped when a job fails`);
-      if (!body.includes("      - if: needs.ci-watchdog.result == 'skipped' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)\n        run: exit 1")) {
+      if (watched && !body.includes("      - if: needs.ci-watchdog.result == 'skipped' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)\n        run: exit 1")) {
         problems.push(`${file}: job "${ok}" may accept a skipped watcher only for fork pull requests`);
       }
-      if (doc !== null) problems.push(...okStepProblems(doc?.jobs?.[ok], ok, file, [OK_WATCHDOG_STEP]));
+      if (doc !== null) problems.push(...okStepProblems(doc?.jobs?.[ok], ok, file, watched ? [OK_WATCHDOG_STEP] : []));
       for (const other of Object.keys(jobs)) {
         if (other !== ok && !needList.includes(other)) problems.push(`${file}: job "${ok}" must list "${other}" in its needs:`);
       }
@@ -950,6 +982,7 @@ function checkCiWorkflow(root, workflow) {
 }
 
 export const checkServerWorkflow = (root) => checkCiWorkflow(root, 'server');
+export const checkMobileWorkflow = (root) => checkCiWorkflow(root, 'mobile');
 
 /**
  * The server release workflow (install-release, 2026-10-14; server-release.yml since the release split): a server tag
@@ -4058,14 +4091,16 @@ export const SCCACHE_JOB_ENV = {
 };
 /** SCCACHE_JOB_ENV as the job-level env lines of a workflow file. */
 const SCCACHE_ENV_LINES = Object.entries(SCCACHE_JOB_ENV).map(([k, v]) => `      ${k}: ${/^\d+$|^true$/.test(v) ? `'${v}'` : v}`);
-const SCCACHE_CI_FILES = ['desktop-gpui.yml', 'server.yml'];
+const SCCACHE_CI_FILES = ['desktop-gpui.yml', 'server.yml', 'mobile.yml'];
 /** The step that starts the job's sccache server (scripts/ci-sccache-start.sh: a local-only fallback). */
 export const SCCACHE_START = 'bash scripts/ci-sccache-start.sh';
-const SCCACHE_CLEAN_FILES = ['desktop-release.yml', 'desktop-sign.yml', 'server-release.yml'];
+const SCCACHE_CLEAN_FILES = ['desktop-release.yml', 'desktop-sign.yml', 'server-release.yml', 'android-release.yml'];
 /** Jobs that run cargo without compiling the workspace: `cargo deny` downloads a prebuilt binary and reads manifests. */
 const SCCACHE_EXEMPT_JOBS = new Set(['server.yml:deny']);
-/** A step that compiles: cargo on a command line (the install-ci-tool.sh downloads are prebuilt binaries). */
-const compilesRust = (step) => String(step?.run ?? '').split('\n').some((l) => !/install-ci-tool\.sh/.test(l) && /(?:^|[\s;&|(])cargo\s/.test(l.replace(/#.*/, '')));
+/** Scripts a CI step runs that compile with cargo themselves. */
+const CARGO_SCRIPTS = /(?:^|\s)(?:bash\s+)?clients\/phone-engine\/build-android\.sh(?:\s|$)/;
+/** A step that compiles: cargo on a command line, or a script that runs it (the install-ci-tool.sh downloads are prebuilt binaries). */
+const compilesRust = (step) => String(step?.run ?? '').split('\n').some((l) => !/install-ci-tool\.sh/.test(l) && (/(?:^|[\s;&|(])cargo\s/.test(l.replace(/#.*/, '')) || CARGO_SCRIPTS.test(l.replace(/#.*/, ''))));
 
 export function checkSccache(root) {
   const problems = [];
@@ -4111,9 +4146,180 @@ export function checkSccache(root) {
   return problems;
 }
 
+/**
+ * android-release.yml: the Android app's pre-release, from a tag android-v<X.Y.Z>-alpha.<N> on main (a dispatch on main is
+ * the dry run). Pinned: the triggers, a read-only workflow token, the four jobs and their conditions and needs.
+ * - build: outside every environment and read-only, with the load-bearing commands (the version and main checks, the
+ *   engine for both ABIs, Gradle with strict verification, the debuggable check, the unsigned APK's SHA-256).
+ * - sign: a tag push only, in the environment android-release, read-only, with the release certificate's fingerprint.
+ *   It runs no build tool and no checkout: its actions are the two artifact actions, and no step runs Gradle, cargo,
+ *   rustup, a repository script, node, npm or go. It checks the unsigned APK's hash, signs with v2 and v3 by the SDK's
+ *   tools at their absolute path, and verifies against the fingerprint.
+ * - rehearse: a dispatch only, outside every environment, signing with a key it makes and throws away, uploading nothing.
+ * - publish: a tag push only, outside every environment, the only job with contents: write, naming no secret, verifying
+ *   the signature against the fingerprint once more before it publishes.
+ * The release key's three secrets are named only in sign's signing step, each as its own env, and in no other workflow.
+ * A release build starts clean: no cache (and checkSccache: no sccache).
+ */
+export const ANDROID_RELEASE_FILE = 'android-release.yml';
+export const ANDROID_RELEASE_ENVIRONMENT = 'android-release';
+/** SHA-256 of the release certificate's DER (lower-case hex), as the owner handed it over on 30 December 2026. */
+export const ANDROID_CERT_SHA256 = 'e85fd236a23d937f774816467aa3d249fe18cd8b3eb0c7e5b7b8d6f792d64734';
+export const ANDROID_KEY_SECRETS = ['ANDROID_KEYSTORE_B64', 'ANDROID_KEYSTORE_PASSWORD', 'ANDROID_KEY_ALIAS'];
+export const ANDROID_KEY_STEP = 'Sign the APK (the only step with the release key)';
+/** The SDK's build tools on the signing runners, where sdkmanager installs them: nothing a build placed. */
+export const ANDROID_BUILD_TOOLS = '/usr/local/lib/android/sdk/build-tools/35.0.0';
+const ANDROID_VERIFY = [
+  '"$BUILD_TOOLS/apksigner" verify --verbose --print-certs --min-sdk-version 24 "$apk" > "$RUNNER_TEMP/verify.txt"',
+  "grep -qx 'Number of signers: 1' \"$RUNNER_TEMP/verify.txt\"",
+];
+const ANDROID_SIGNING = '--v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true --v4-signing-enabled false';
+const ANDROID_SDK_INSTALL = "/usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager --install 'build-tools;35.0.0'";
+export const ANDROID_RELEASE_STEPS = {
+  build: [
+    'git merge-base --is-ancestor "$GITHUB_SHA" origin/main',
+    'test -f "docs/releases/android/$version.md"',
+    "'ndk;28.2.13676358'",
+    '- run: rustup target add aarch64-linux-android x86_64-linux-android',
+    '- run: bash clients/phone-engine/build-android.sh arm64 x86_64',
+    'run: ./gradlew --no-daemon --dependency-verification strict -PdillaVersionName="$VERSION" -PdillaVersionCode="$CODE" :app:assembleRelease',
+    "if grep -q 'android:debuggable' <<<\"$manifest\"; then",
+    'echo "sha256=$sum" >> "$GITHUB_OUTPUT"',
+    'name: android-unsigned',
+  ],
+  sign: [
+    ANDROID_SDK_INSTALL,
+    'run: echo "$UNSIGNED  $RUNNER_TEMP/unsigned/app-release-unsigned.apk" | sha256sum -c',
+    "trap 'rm -f \"$ks\"' EXIT",
+    'chmod 600 "$ks"',
+    ANDROID_SIGNING,
+    ...ANDROID_VERIFY,
+    "grep -qx 'Verified using v2 scheme (APK Signature Scheme v2): true'",
+    "grep -qx 'Verified using v3 scheme (APK Signature Scheme v3): true'",
+    'if [ "$got" != "$ANDROID_CERT_SHA256" ]; then',
+    'sha256sum "dilla-android-$VERSION.apk" > SHA256SUMS',
+    'name: android-release',
+  ],
+  rehearse: [
+    ANDROID_SDK_INSTALL,
+    'run: echo "$UNSIGNED  $RUNNER_TEMP/unsigned/app-release-unsigned.apk" | sha256sum -c',
+    'keytool -genkeypair -keystore "$ks"',
+    "trap 'rm -f \"$ks\" \"$apk\"' EXIT",
+    ANDROID_SIGNING,
+    ...ANDROID_VERIFY,
+    'if [ "$got" != "$want" ]; then',
+  ],
+  publish: [
+    ANDROID_SDK_INSTALL,
+    'sha256sum -c SHA256SUMS',
+    ...ANDROID_VERIFY,
+    'if [ "$got" != "$ANDROID_CERT_SHA256" ]; then',
+    'gh release create "$TAG" --verify-tag --prerelease --latest=false --title "$TAG"',
+    '--notes-file "docs/releases/android/$VERSION.md"',
+  ],
+};
+/** What a job that holds or rehearses the key never runs: a build tool, a package manager or a script of the repository. */
+const ANDROID_NO_BUILD = /gradlew|\bcargo\b|\brustup\b|build-android|\bnpm\b|\bnode\b|\bgo\s|\bmake\b|\bbash\s+\S|\bsh\s+\S|\.sh\b|\.\/\S/;
+const ANDROID_JOBS = {
+  build: { if: undefined, needs: undefined, environment: undefined, permissions: { contents: 'read' } },
+  sign: { if: "github.event_name == 'push'", needs: ['build'], environment: ANDROID_RELEASE_ENVIRONMENT, permissions: { contents: 'read' } },
+  rehearse: { if: "github.event_name == 'workflow_dispatch'", needs: ['build'], environment: undefined, permissions: { contents: 'read' } },
+  publish: { if: "github.event_name == 'push'", needs: ['build', 'sign'], environment: undefined, permissions: { contents: 'write' } },
+};
+
+export function checkAndroidReleaseWorkflow(root) {
+  const file = ANDROID_RELEASE_FILE;
+  const problems = [];
+  let text;
+  try { text = readFileSync(join(root, '.github', 'workflows', file), 'utf8'); } catch { return [`${file}: missing`]; }
+  let doc = null;
+  try { doc = yaml.load(text); } catch (error) { return [`${file}: invalid YAML (${error.message.split('\n')[0]})`]; }
+  text.split('\n').forEach((line, i) => {
+    checkActionReference(line, file, i + 1, problems);
+    for (const { re, what } of FORBIDDEN) {
+      if (re.test(line)) problems.push(`${file}:${i + 1}: forbidden "${what}" — a release is fail-closed (R22)`);
+    }
+    if (/^\s*cache:\s*(?!false\s*$)\S/.test(line) || /uses:\s*actions\/cache(?:\/[^@\s]+)?@/.test(line)) {
+      problems.push(`${file}:${i + 1}: a build cache in the release workflow; release builds start clean`);
+    }
+  });
+  if (doc?.name !== 'android release') problems.push(`${file}: the workflow must be named "android release"`);
+  const on = doc?.on;
+  if (!on || typeof on !== 'object' || !drSame(on.push, { tags: ['android-v*'] }) || Object.keys(on).sort().join() !== 'push,workflow_dispatch') {
+    problems.push(`${file}: must run on a push of tags 'android-v*' and on workflow_dispatch alone`);
+  }
+  if (!drSame(doc?.permissions, { contents: 'read' })) problems.push(`${file}: the workflow-level token must be read-only (permissions: contents: read)`);
+  const jobs = doc?.jobs ?? {};
+  if (Object.keys(jobs).join() !== Object.keys(ANDROID_JOBS).join()) problems.push(`${file}: must have the jobs ${Object.keys(ANDROID_JOBS).join(', ')}, in that order, and no other`);
+  for (const [name, want] of Object.entries(ANDROID_JOBS)) {
+    const job = jobs[name] ?? {};
+    if (job.if !== want.if) problems.push(`${file}: job "${name}" must have ${want.if === undefined ? 'no if:' : `if: ${want.if}`}`);
+    if (!drSame(job.needs, want.needs)) problems.push(`${file}: job "${name}" must need ${want.needs ? want.needs.join(', ') : 'nothing'}`);
+    if (job.environment !== want.environment) {
+      problems.push(want.environment ? `${file}: job "${name}" must run in environment: ${want.environment}, which holds the release key` : `${file}: job "${name}" must enter no environment`);
+    }
+    if (!drSame(job.permissions, want.permissions)) problems.push(`${file}: job "${name}" must have permissions: contents: ${want.permissions.contents}, and nothing else`);
+  }
+  // A step that may be skipped is a check that may be skipped.
+  for (const [name, job] of Object.entries(jobs)) {
+    for (const step of Array.isArray(job?.steps) ? job.steps : []) {
+      if (step && Object.hasOwn(step, 'if')) problems.push(`${file}: job "${name}" step "${step.name ?? step.run ?? step.uses}" has an if:; every step of a release runs`);
+    }
+  }
+  for (const name of ['sign', 'publish']) {
+    if (jobs[name]?.env?.ANDROID_CERT_SHA256 !== ANDROID_CERT_SHA256) problems.push(`${file}: job "${name}" must pin ANDROID_CERT_SHA256: ${ANDROID_CERT_SHA256}, the release certificate`);
+  }
+  for (const name of ['sign', 'rehearse', 'publish']) {
+    if (jobs[name]?.env?.BUILD_TOOLS !== ANDROID_BUILD_TOOLS) problems.push(`${file}: job "${name}" must call the SDK's tools at BUILD_TOOLS: ${ANDROID_BUILD_TOOLS}`);
+  }
+  for (const name of ['sign', 'rehearse']) {
+    for (const step of Array.isArray(jobs[name]?.steps) ? jobs[name].steps : []) {
+      const uses = typeof step?.uses === 'string' ? step.uses : '';
+      if (uses && !/^actions\/(?:download|upload)-artifact@/.test(uses)) problems.push(`${file}: job "${name}" uses ${uses}; it takes the build's APK and runs no checkout and no build tool`);
+      const run = String(step?.run ?? '').split('\n').filter((l) => !l.includes(ANDROID_SDK_INSTALL)).join('\n');
+      if (ANDROID_NO_BUILD.test(run)) problems.push(`${file}: job "${name}" step "${step?.name ?? run.split('\n')[0]}" runs a build tool or a script; signing runs none`);
+    }
+  }
+  if ((jobs.rehearse?.steps ?? []).some((step) => /upload-artifact/.test(String(step?.uses ?? '')))) problems.push(`${file}: job "rehearse" uploads; a dry run keeps nothing signed`);
+  for (const name of ['build', 'rehearse', 'publish']) {
+    if (/\bsecrets\b/i.test(JSON.stringify(jobs[name] ?? {}))) problems.push(`${file}: job "${name}" names a secret`);
+  }
+  const texts = splitJobs(text);
+  for (const [name, steps] of Object.entries(ANDROID_RELEASE_STEPS)) {
+    const body = unpinned(texts[name] ?? '');
+    for (const step of steps) if (!body.includes(step)) problems.push(`${file}: job "${name}" is missing: ${step}`);
+  }
+  assertEveryUploadFailsOnNoFiles(text, problems, file);
+  // The key: named in one step of one job of one workflow, each secret as its own env.
+  const dir = join(root, '.github', 'workflows');
+  let files = [];
+  try { files = readdirSync(dir).filter((f) => /\.ya?ml$/.test(f)).sort(); } catch { files = []; }
+  const keyName = new RegExp(ANDROID_KEY_SECRETS.join('|'), 'i');
+  for (const other of files) {
+    let otherDoc;
+    try { otherDoc = yaml.load(readFileSync(join(dir, other), 'utf8')); } catch { continue; }
+    if (keyName.test(JSON.stringify({ ...otherDoc, jobs: undefined }))) problems.push(`${other}: names the Android release key at workflow level`);
+    for (const [name, job] of Object.entries(otherDoc?.jobs ?? {})) {
+      if (keyName.test(JSON.stringify({ ...job, steps: undefined }))) problems.push(`${other}: job "${name}" names the Android release key outside a step`);
+      for (const step of Array.isArray(job?.steps) ? job.steps : []) {
+        if (!keyName.test(JSON.stringify(step ?? {}))) continue;
+        const holder = other === file && name === 'sign' && step?.name === ANDROID_KEY_STEP;
+        if (!holder) {
+          problems.push(`${other}: job "${name}" step "${step?.name ?? step?.run ?? step?.uses}" names the Android release key; only ${file} sign "${ANDROID_KEY_STEP}" may`);
+          continue;
+        }
+        for (const secret of ANDROID_KEY_SECRETS) {
+          if (step.env?.[secret] !== `\${{ secrets.${secret} }}`) problems.push(`${file}: the signing step must set ${secret}: \${{ secrets.${secret} }}`);
+        }
+      }
+    }
+  }
+  return problems;
+}
+
 if (import.meta.url === `file://${process.argv[1]}`) {
   const root = process.argv[2] ?? process.cwd();
-  const problems = [...checkActionPins(root), ...checkServerWorkflow(root), ...checkReleaseWorkflow(root), ...checkRerunStarvedWorkflow(root), ...checkStoreAuthCheckWorkflow(root), ...checkStoreSubmitWorkflow(root), ...checkStoreCredentialsReach(root), ...checkDesktopGpuiWorkflow(root), ...desktopAutomationSuiteProblems(root), ...audioFigureProblems(root), ...checkDesktopGpuiReleaseWorkflow(root), ...checkDesktopGpuiSignWorkflow(root), ...checkReleasesFeedWorkflow(root), ...checkPagesPushes(root), ...checkSecretsReach(root), ...checkSccache(root), ...checkLocalMirror(root)];
+  const problems = [...checkActionPins(root), ...checkServerWorkflow(root), ...checkMobileWorkflow(root), ...checkReleaseWorkflow(root), ...checkRerunStarvedWorkflow(root), ...checkStoreAuthCheckWorkflow(root), ...checkStoreSubmitWorkflow(root), ...checkStoreCredentialsReach(root), ...checkDesktopGpuiWorkflow(root), ...desktopAutomationSuiteProblems(root), ...audioFigureProblems(root), ...checkDesktopGpuiReleaseWorkflow(root), ...checkDesktopGpuiSignWorkflow(root), ...checkReleasesFeedWorkflow(root), ...checkPagesPushes(root), ...checkSecretsReach(root), ...checkSccache(root), ...checkLocalMirror(root), ...checkAndroidReleaseWorkflow(root)];
   for (const p of problems) console.error(p);
   process.exit(problems.length === 0 ? 0 : 1);
 }

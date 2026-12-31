@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Direct message with Mira: reply and send a photo</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:inherit;text-decoration:none}
+button{font:inherit;color:inherit;background:none;border:0;padding:0}
+</style>
+</helmet>
+<div style="position: relative; width: 390px; height: 844px; box-sizing: border-box; padding-top: 54px; background: #08090B; color: #D5DAE1; font-family: 'JetBrains Mono', monospace; font-size: 15px; display: flex; flex-direction: column; overflow: hidden">
+<div aria-hidden="true" style="position: absolute; left: 0; top: 0; pointer-events: none; z-index: 5"><dc-import name="StatusBar" hint-size="390px,54px"></dc-import></div>
+<div aria-hidden="true" style="position: absolute; left: 128px; bottom: 8px; width: 134px; height: 5px; border-radius: 3px; background: #F2F4F7; pointer-events: none; z-index: 5"></div>
+<header style="flex: none; height: 52px; display: flex; align-items: center; border-bottom: 1px solid #1A1D23; padding: 0 4px">
+<a href="DMs.dc.html" aria-label="Back to messages" style="width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; color: #5AA8E6; font-size: 24px">‹</a>
+<span style="position: relative; flex: none; width: 34px; height: 34px; border-radius: 50%; background: #3F45A0; color: #fff; font-size: 11px; font-weight: 700; display: flex; align-items: center; justify-content: center">MI<span style="position: absolute; right: -1px; bottom: -1px; width: 10px; height: 10px; border-radius: 50%; background: #7CFF8E; border: 2px solid #08090B"></span></span>
+<div style="flex: 1; min-width: 0; margin-left: 10px"><div style="color: #E4E8EE; font-weight: 700; font-size: 16px">Mira</div><div style="font-size: 12px; color: #8C939E; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">@mira · online</div></div>
+<a href="Calling.dc.html" aria-label="Call Mira" style="width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; color: #E4E8EE"><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"><path d="M6 3h3l2 5-2 1a11 11 0 0 0 6 6l1-2 5 2v3a2 2 0 0 1-2 2A16 16 0 0 1 4 5a2 2 0 0 1 2-2z"/></svg></a>
+<button aria-label="Conversation info" style="width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; color: #B9BFC8"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></svg></button>
+</header>
+<div style="flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; padding-bottom: 10px">
+<div style="padding: 0 16px; display: flex; align-items: center; gap: 10px; font-size: 11px; letter-spacing: 0.1em; color: #8C939E">TODAY<span style="flex: 1; height: 1px; background: #1A1D23"></span></div>
+<div style="padding: 10px 16px 6px">
+<div style="display: flex; align-items: center; gap: 8px"><span style="width: 28px; height: 28px; border-radius: 50%; background: #3F45A0; color: #fff; font-size: 10px; font-weight: 700; display: flex; align-items: center; justify-content: center">MI</span><span style="color: #E4E8EE; font-weight: 700; font-size: 14px">Mira</span><span style="font-size: 12px; color: #8C939E">19:58</span></div>
+<p style="margin: 6px 0 0; line-height: 22px">can you look at the sealed-command retry?</p>
+</div>
+<div style="padding: 10px 16px 6px">
+<div style="display: flex; align-items: center; gap: 8px"><span style="width: 28px; height: 28px; border-radius: 50%; background: #9A3C9A; color: #fff; font-size: 10px; font-weight: 700; display: flex; align-items: center; justify-content: center">AD</span><span style="color: #E4E8EE; font-weight: 700; font-size: 14px">Ada</span><span style="font-size: 12px; color: #8C939E">20:07 · you</span></div>
+<p style="margin: 6px 0 0; line-height: 22px">on it after standup</p>
+</div>
+<div style="padding: 8px 16px; display: flex; align-items: center; gap: 10px; font-size: 11px; font-weight: 700; letter-spacing: 0.1em; color: #5AA8E6">NEW MESSAGES<span style="flex: 1; height: 1px; background: #5AA8E6"></span></div>
+<button onClick="{{ openActions }}" aria-label="Messages from Mira. Open actions" style="display: block; width: 100%; text-align: left; padding: 10px 16px; background: rgba(90,168,230,.08)">
+<span style="display: flex; align-items: center; gap: 8px"><span style="width: 28px; height: 28px; border-radius: 50%; background: #3F45A0; color: #fff; font-size: 10px; font-weight: 700; display: flex; align-items: center; justify-content: center">MI</span><span style="color: #E4E8EE; font-weight: 700; font-size: 14px">Mira</span><span style="font-size: 12px; color: #8C939E">20:12</span></span>
+<span style="display: block; margin-top: 6px; line-height: 22px">thanks, the outbox keeps the order now</span>
+<span style="display: block; margin-top: 8px; line-height: 22px">send me the map when you’re home?</span>
+</button>
+<sc-for list="{{ sent }}" as="m" hint-placeholder-count="0">
+<div style="padding: 10px 16px 0">
+<div style="display: flex; align-items: center; gap: 8px"><span style="width: 28px; height: 28px; border-radius: 50%; background: #9A3C9A; color: #fff; font-size: 10px; font-weight: 700; display: flex; align-items: center; justify-content: center">AD</span><span style="color: #E4E8EE; font-weight: 700; font-size: 14px">Ada</span><span style="font-size: 12px; color: #8C939E">now · you</span></div>
+<sc-if value="{{ m.reply }}" hint-placeholder-val="{{ false }}"><div style="margin-top: 6px; padding-left: 10px; box-shadow: inset 2px 0 0 #2A303A; font-size: 13px; color: #8C939E; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">Mira: send me the map when you’re home?</div></sc-if>
+<sc-if value="{{ m.photo }}" hint-placeholder-val="{{ false }}"><div role="img" aria-label="Picture: map.jpg" style="margin-top: 8px; width: 240px; height: 160px; border-radius: 8px; border: 1px solid #232831; background: conic-gradient(#51416E 25%, #BF5FB9 0 50%, #9BAFB0 0 75%, #4459B3 0) 0 0 / 40px 40px"></div></sc-if>
+<sc-if value="{{ m.hasText }}" hint-placeholder-val="{{ true }}"><p style="margin: 6px 0 0; line-height: 22px">{{ m.text }}</p></sc-if>
+</div>
+</sc-for>
+</div>
+<sc-if value="{{ replying }}" hint-placeholder-val="{{ false }}">
+<div style="flex: none; margin: 0 12px; height: 44px; display: flex; align-items: center; gap: 8px; padding-left: 12px; border: 1px solid #5C636E; border-bottom: 0; border-radius: 6px 6px 0 0; background: #0F1216; font-size: 13px"><span style="flex: 1; min-width: 0; color: #8C939E; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">Replying to <span style="color: #E4E8EE; font-weight: 600">Mira</span></span><button onClick="{{ cancelReply }}" aria-label="Cancel reply" style="width: 44px; height: 44px; color: #B9BFC8; font-size: 18px">×</button></div>
+</sc-if>
+<sc-if value="{{ attached }}" hint-placeholder-val="{{ false }}">
+<div style="flex: none; margin: 0 12px 8px; padding: 10px; border: 1px solid #232831; border-radius: 8px; background: #0D1014">
+<div style="display: flex; align-items: center; gap: 12px"><span role="img" aria-label="map.jpg" style="flex: none; width: 56px; height: 56px; border-radius: 6px; background: conic-gradient(#51416E 25%, #BF5FB9 0 50%, #9BAFB0 0 75%, #4459B3 0) 0 0 / 20px 20px"></span><div style="flex: 1; min-width: 0"><div style="color: #E4E8EE; font-size: 14px">map.jpg</div><div style="margin-top: 3px; font-size: 12px; color: #8C939E">3.1 MB · ready to send</div><div style="margin-top: 8px; height: 2px; border-radius: 1px; background: #5AA8E6"></div></div><button onClick="{{ removePhoto }}" aria-label="Remove map.jpg" style="width: 44px; height: 44px; color: #B9BFC8; font-size: 18px">×</button></div>
+<div style="margin-top: 8px; font-size: 12px; line-height: 17px; color: #8C939E">The place it was taken and other hidden details are removed.</div>
+</div>
+</sc-if>
+<div style="flex: none; padding: 0 8px 42px; display: flex; align-items: flex-end; gap: 4px">
+<button onClick="{{ openAttach }}" aria-label="Attach a photo or file" style="width: 44px; height: 48px; color: #B9BFC8; font-size: 24px">+</button>
+<label style="flex: 1; min-height: 48px; box-sizing: border-box; border: 1px solid #5C636E; border-radius: 6px; background: #0D1014; display: flex; align-items: center; gap: 8px; padding: 0 12px"><span aria-hidden="true" style="color: #5AA8E6; font-weight: 700">›</span><input value="{{ draft }}" onChange="{{ type }}" aria-label="Message Mira" placeholder="Message Mira" style="flex: 1; min-width: 0; background: none; border: 0; outline: 0; color: #D5DAE1; font: inherit; font-size: 16px"></label>
+<button onClick="{{ send }}" aria-label="Send" style="width: 48px; height: 48px; border-radius: 6px; background: {{ sendBg }}; color: {{ sendColor }}; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
+</div>
+<sc-if value="{{ showScrim }}" hint-placeholder-val="{{ false }}">
+<button onClick="{{ close }}" aria-label="Close" style="position: absolute; inset: 0; width: 100%; background: rgba(3,4,6,.6)"></button>
+</sc-if>
+<sc-if value="{{ showActions }}" hint-placeholder-val="{{ false }}">
+<div role="dialog" aria-label="Message actions" style="position: absolute; left: 0; right: 0; bottom: 0; background: #0F1216; border-top: 1px solid #232831; border-radius: 16px 16px 0 0; box-shadow: 0 -20px 50px rgba(0,0,0,.55); padding: 8px 12px 34px">
+<div aria-hidden="true" style="margin: 0 auto; width: 36px; height: 4px; border-radius: 2px; background: #2A303A"></div>
+<div style="padding: 12px 4px 10px; font-size: 13px; color: #8C939E; white-space: nowrap; overflow: hidden; text-overflow: ellipsis"><span style="color: #B9BFC8; font-weight: 600">Mira</span> send me the map when you’re home?</div>
+<div style="display: flex; justify-content: space-between; padding: 0 2px 8px">
+<button aria-label="React with thumbs up" style="width: 50px; height: 50px; border-radius: 50%; background: #171B22; font-size: 22px">👍</button>
+<button aria-label="React with heart" style="width: 50px; height: 50px; border-radius: 50%; background: #171B22; font-size: 22px">❤️</button>
+<button aria-label="React with laughing" style="width: 50px; height: 50px; border-radius: 50%; background: #171B22; font-size: 22px">😂</button>
+<button aria-label="React with party" style="width: 50px; height: 50px; border-radius: 50%; background: #171B22; font-size: 22px">🎉</button>
+<button aria-label="React with eyes" style="width: 50px; height: 50px; border-radius: 50%; background: #171B22; font-size: 22px">👀</button>
+<button aria-label="More emoji" style="width: 50px; height: 50px; box-sizing: border-box; border-radius: 50%; border: 1px dashed #5C636E; color: #B9BFC8; font-size: 20px">+</button>
+</div>
+<button onClick="{{ doReply }}" style="width: 100%; height: 52px; padding: 0 8px; text-align: left; font-size: 16px; color: #E4E8EE; border-top: 1px solid #1A1D23">Reply</button>
+<button style="width: 100%; height: 52px; padding: 0 8px; text-align: left; font-size: 16px; color: #E4E8EE; border-top: 1px solid #1A1D23">Copy text</button>
+<button style="width: 100%; height: 52px; padding: 0 8px; text-align: left; font-size: 16px; color: #E4E8EE; border-top: 1px solid #1A1D23">Mark unread</button>
+<button style="width: 100%; height: 52px; padding: 0 8px; text-align: left; font-size: 16px; color: #E4E8EE; border-top: 1px solid #1A1D23">Pin</button>
+<button style="width: 100%; height: 52px; padding: 0 8px; text-align: left; font-size: 16px; color: #FF6E6E; border-top: 1px solid #1A1D23">Report this message</button>
+<button style="width: 100%; height: 52px; padding: 0 8px; text-align: left; font-size: 16px; color: #FF6E6E; border-top: 1px solid #1A1D23">Block Mira</button>
+</div>
+</sc-if>
+<sc-if value="{{ showAttach }}" hint-placeholder-val="{{ false }}">
+<div role="dialog" aria-label="Attach" style="position: absolute; left: 0; right: 0; bottom: 0; background: #0F1216; border-top: 1px solid #232831; border-radius: 16px 16px 0 0; box-shadow: 0 -20px 50px rgba(0,0,0,.55); padding: 8px 12px 34px">
+<div aria-hidden="true" style="margin: 0 auto; width: 36px; height: 4px; border-radius: 2px; background: #2A303A"></div>
+<div style="padding: 14px 8px 8px; font-size: 11px; letter-spacing: 0.1em; color: #8C939E">ATTACH · UP TO 10, 25 MB EACH</div>
+<button onClick="{{ openPicker }}" style="width: 100%; height: 60px; padding: 0 8px; text-align: left; display: flex; align-items: center"><span style="flex: 1; display: block"><span style="display: block; font-size: 16px; color: #E4E8EE">Photos</span><span style="display: block; margin-top: 3px; font-size: 13px; color: #8C939E">Pick from your library. Dilla sees only what you pick.</span></span><span aria-hidden="true" style="color: #5C636E">›</span></button>
+<button style="width: 100%; height: 60px; padding: 0 8px; text-align: left; display: flex; align-items: center; border-top: 1px solid #1A1D23"><span style="flex: 1; display: block"><span style="display: block; font-size: 16px; color: #E4E8EE">Camera</span><span style="display: block; margin-top: 3px; font-size: 13px; color: #8C939E">Take a photo now</span></span><span aria-hidden="true" style="color: #5C636E">›</span></button>
+<button style="width: 100%; height: 60px; padding: 0 8px; text-align: left; display: flex; align-items: center; border-top: 1px solid #1A1D23"><span style="flex: 1; display: block"><span style="display: block; font-size: 16px; color: #E4E8EE">Files</span><span style="display: block; margin-top: 3px; font-size: 13px; color: #8C939E">Any file on this phone or in the cloud</span></span><span aria-hidden="true" style="color: #5C636E">›</span></button>
+</div>
+</sc-if>
+<sc-if value="{{ showPicker }}" hint-placeholder-val="{{ false }}">
+<div role="dialog" aria-label="Photo picker, drawn by the system" style="position: absolute; left: 0; right: 0; bottom: 0; top: 96px; background: #1C1C1E; border-radius: 12px 12px 0 0; font-family: -apple-system, 'SF Pro Text', Inter, system-ui, sans-serif; color: #fff; overflow: hidden">
+<div style="height: 54px; display: flex; align-items: center; padding: 0 16px"><button onClick="{{ close }}" style="height: 44px; font-size: 17px; color: #4DA3FF">Cancel</button><span style="flex: 1; text-align: center; font-size: 17px; font-weight: 600">Photos</span><span style="font-size: 17px; color: #8E8E93">Add</span></div>
+<div style="padding: 0 16px 12px; font-size: 13px; color: #A1A1A8">This is the iPhone’s own picker. Dilla gets only the photos you choose.</div>
+<div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px">
+<sc-for list="{{ tiles }}" as="t" hint-placeholder-count="12"><button onClick="{{ t.pick }}" aria-label="{{ t.label }}" style="aspect-ratio: 1 / 1; background: {{ t.bg }}"></button></sc-for>
+</div>
+</div>
+</sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"start":{"editor":"enum","options":["none","actions","attach","picker","replying","photo"],"default":"none"},"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+renderVals() {
+const st = this.state || {};
+const start = this.props.start ?? 'none';
+const sheet = st.sheet !== undefined ? st.sheet : ({ actions: 'actions', attach: 'attach', picker: 'picker' }[start] || null);
+const sent = st.sent || [];
+const draft = st.draft !== undefined ? st.draft : (start === 'replying' ? 'found it, sending the map in a minute' : '');
+const replying = st.replying !== undefined ? !!st.replying : start === 'replying';
+const attached = st.attached !== undefined ? !!st.attached : start === 'photo';
+const canSend = draft.trim().length > 0 || attached;
+const pick = () => this.setState({ sheet: null, attached: true });
+const bgs = [
+'conic-gradient(#51416E 25%, #BF5FB9 0 50%, #9BAFB0 0 75%, #4459B3 0) 0 0 / 43px 43px',
+'radial-gradient(circle at 50% 62%, #FFE9A6 0 18%, transparent 19%), linear-gradient(#F2735F, #5B2E86)',
+'repeating-linear-gradient(135deg, #E9493F 0 12px, #F2A93B 12px 24px, #2EBFB3 24px 36px)',
+'repeating-radial-gradient(circle, #2E6BE6 0 12px, #9CC4FF 12px 24px)',
+'linear-gradient(#7FB6E6 58%, #3E7A4A 58%)',
+'radial-gradient(circle at 70% 30%, #E4E8EE 0 7%, transparent 8%), #0E1A33',
+'linear-gradient(135deg, #2B3A55, #6C8FB5)',
+'repeating-linear-gradient(0deg, #3A2C1E 0 14px, #5A4630 14px 28px)',
+'radial-gradient(circle at 30% 70%, #F2A93B 0 22%, transparent 23%), #7A2E2E',
+'linear-gradient(#C9D6DF 40%, #8FA3B0 40% 70%, #55636E 70%)',
+'conic-gradient(from 45deg, #2EBFB3, #2E6BE6, #BF5FB9, #2EBFB3)',
+'linear-gradient(160deg, #1E3B2B, #9BC58A)'
+];
+return {
+sent, draft, replying, attached,
+showScrim: sheet === 'actions' || sheet === 'attach' || sheet === 'picker',
+showActions: sheet === 'actions', showAttach: sheet === 'attach', showPicker: sheet === 'picker',
+sendBg: canSend ? '#5AA8E6' : '#171B22', sendColor: canSend ? '#03121E' : '#8C939E',
+tiles: bgs.map((bg, i) => ({ bg, pick, label: 'Photo ' + (i + 1) })),
+openActions: () => this.setState({ sheet: 'actions' }),
+openAttach: () => this.setState({ sheet: 'attach' }),
+openPicker: () => this.setState({ sheet: 'picker' }),
+close: () => this.setState({ sheet: null }),
+doReply: () => this.setState({ sheet: null, replying: true, draft: draft || 'found it, sending the map in a minute' }),
+cancelReply: () => this.setState({ replying: false }),
+removePhoto: () => this.setState({ attached: false }),
+type: (e) => this.setState({ draft: e.target.value }),
+send: () => {
+if (!canSend) return;
+const text = draft.trim();
+this.setState({ sent: sent.concat([{ text, hasText: text.length > 0, reply: replying, photo: attached }]), draft: '', replying: false, attached: false });
+}
+};
+}
+}
+</script>
+</body>
+</html>

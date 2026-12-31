@@ -23,6 +23,7 @@
     "test:docs-shots-check": "node --test scripts/check-docs-shots.test.mjs",
     "check:brief": "node scripts/check-design-brief.mjs",
     "test:brief-check": "node --test scripts/check-design-brief.test.mjs",
+    "check:phone-design": "node scripts/gen-phone-design.mjs --check",
     "check:copy": "node scripts/check-ui-copy.mjs",
     "check:log-privacy": "node scripts/check-log-privacy.mjs",
     "test:copy-check": "node --test scripts/check-ui-copy.test.mjs",

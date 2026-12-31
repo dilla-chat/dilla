@@ -1,0 +1,542 @@
+{
+ "families": {
+  "people": "system face: SF Pro on iPhone, Roboto on Android",
+  "dilla": "JetBrains Mono"
+ },
+ "sizes": {
+  "drawn": [
+   "smallest: iPhone xSmall, Android 0.85",
+   "default: iPhone Large, Android 1.0",
+   "large: iPhone xxxLarge, Android 1.3"
+  ],
+  "bodyLine": "size × 1.3, rounded",
+  "monoFloor": 11
+ },
+ "type": [
+  {
+   "role": "Message body",
+   "faceAndWeight": "system face 400",
+   "iphoneStyle": "Body",
+   "smallest": "14 / 18",
+   "default": "17 / 22",
+   "large": "23 / 30",
+   "androidAt1": "16 sp / 21",
+   "colour": "text-2; text-1 with increased contrast"
+  },
+  {
+   "role": "What is typed in the field, and its placeholder",
+   "faceAndWeight": "system face 400",
+   "iphoneStyle": "Body",
+   "smallest": "14",
+   "default": "17",
+   "large": "23",
+   "androidAt1": "16 sp",
+   "colour": "text-2; placeholder text-4"
+  },
+  {
+   "role": "Reply quote: the quoted text",
+   "faceAndWeight": "system face 400",
+   "iphoneStyle": "Subheadline",
+   "smallest": "12 / 16",
+   "default": "15 / 20",
+   "large": "21 / 28",
+   "androidAt1": "14 sp / 18",
+   "colour": "text-3"
+  },
+  {
+   "role": "Preview in the DM list and on Home",
+   "faceAndWeight": "system face 400",
+   "iphoneStyle": "Subheadline",
+   "smallest": "12 / 16",
+   "default": "15 / 20",
+   "large": "21 / 28",
+   "androidAt1": "14 sp / 18",
+   "colour": "text-2 unread, text-4 read"
+  },
+  {
+   "role": "Author’s name in a conversation",
+   "faceAndWeight": "JetBrains Mono 700",
+   "iphoneStyle": "Callout",
+   "smallest": "13 / 18",
+   "default": "16 / 22",
+   "large": "22 / 28",
+   "androidAt1": "15 sp",
+   "colour": "text-1"
+  },
+  {
+   "role": "Your own name, “You”; the sign “›” in the rail",
+   "faceAndWeight": "JetBrains Mono 700",
+   "iphoneStyle": "Callout; the sign half as large again",
+   "smallest": "13; 20",
+   "default": "16; 24",
+   "large": "22; 32",
+   "androidAt1": "15 sp; 22 sp",
+   "colour": "accent as text"
+  },
+  {
+   "role": "Name in the DM list",
+   "faceAndWeight": "JetBrains Mono 700 unread, 600 read",
+   "iphoneStyle": "Callout",
+   "smallest": "13",
+   "default": "16",
+   "large": "22",
+   "androidAt1": "15 sp",
+   "colour": "text-1 unread, text-3 read"
+  },
+  {
+   "role": "Time; “you”, “edited”",
+   "faceAndWeight": "JetBrains Mono 400",
+   "iphoneStyle": "Caption 1",
+   "smallest": "11",
+   "default": "12",
+   "large": "18",
+   "androidAt1": "12 sp",
+   "colour": "text-4"
+  },
+  {
+   "role": "Reply quote: the quoted name. A name before a preview",
+   "faceAndWeight": "JetBrains Mono 600",
+   "iphoneStyle": "Footnote",
+   "smallest": "12",
+   "default": "13",
+   "large": "19",
+   "androidAt1": "12 sp",
+   "colour": "as the text beside it"
+  },
+  {
+   "role": "“Shared by {name}”; notes under a message; “message deleted”",
+   "faceAndWeight": "JetBrains Mono 400; quiet lines italic",
+   "iphoneStyle": "Caption 1",
+   "smallest": "11 / 15",
+   "default": "12 / 16",
+   "large": "18 / 22",
+   "androidAt1": "12 sp",
+   "colour": "text-4"
+  },
+  {
+   "role": "Day line; “NEW MESSAGES”",
+   "faceAndWeight": "JetBrains Mono 400 and 700, capitals, letters 0.1 em apart",
+   "iphoneStyle": "Caption 2",
+   "smallest": "11",
+   "default": "11",
+   "large": "17",
+   "androidAt1": "11 sp",
+   "colour": "text-4; accent"
+  },
+  {
+   "role": "Unread count",
+   "faceAndWeight": "JetBrains Mono 700",
+   "iphoneStyle": "Caption 1",
+   "smallest": "11 in 18",
+   "default": "12 in 20",
+   "large": "18 in 26",
+   "androidAt1": "12 sp",
+   "colour": "ink on accent"
+  },
+  {
+   "role": "Header: title; line under it",
+   "faceAndWeight": "JetBrains Mono 700; 400",
+   "iphoneStyle": "Callout; Caption 1",
+   "smallest": "13; 11",
+   "default": "16; 12",
+   "large": "22; 17",
+   "androidAt1": "16 sp; 12 sp",
+   "colour": "text-1; text-4"
+  },
+  {
+   "role": "Code block: the code",
+   "faceAndWeight": "JetBrains Mono 400",
+   "iphoneStyle": "Footnote",
+   "smallest": "12 / 17",
+   "default": "13 / 19",
+   "large": "19 / 26",
+   "androidAt1": "12 sp / 17",
+   "colour": "text-2; text-1 with increased contrast"
+  },
+  {
+   "role": "Code block: its language; “copy”",
+   "faceAndWeight": "JetBrains Mono 400; 600",
+   "iphoneStyle": "Caption 1",
+   "smallest": "11",
+   "default": "12",
+   "large": "18",
+   "androidAt1": "12 sp",
+   "colour": "text-4; accent as text"
+  },
+  {
+   "role": "Inline code",
+   "faceAndWeight": "JetBrains Mono 400",
+   "iphoneStyle": "Body, 2 smaller",
+   "smallest": "12",
+   "default": "15",
+   "large": "21",
+   "androidAt1": "14 sp",
+   "colour": "text-1 on raised"
+  },
+  {
+   "role": "Link",
+   "faceAndWeight": "system face 400, underlined",
+   "iphoneStyle": "Body",
+   "smallest": "14 / 18",
+   "default": "17 / 22",
+   "large": "23 / 30",
+   "androidAt1": "16 sp / 21",
+   "colour": "accent as text"
+  },
+  {
+   "role": "The host after a link’s own words",
+   "faceAndWeight": "JetBrains Mono 400",
+   "iphoneStyle": "Footnote",
+   "smallest": "12",
+   "default": "13",
+   "large": "19",
+   "androidAt1": "12 sp",
+   "colour": "text-4"
+  },
+  {
+   "role": "Dilla’s own sentences: banners, cards, the states of point 3",
+   "faceAndWeight": "JetBrains Mono 400; titles 700",
+   "iphoneStyle": "as before, scaled by the system",
+   "smallest": "",
+   "default": "14 / 21; titles 18 / 24",
+   "large": "",
+   "androidAt1": "same",
+   "colour": "text-3; titles text-1"
+  }
+ ],
+ "spacing": [
+  {
+   "what": "Side padding of the list",
+   "smallest": "16",
+   "default": "16",
+   "large": "16",
+   "note": ""
+  },
+  {
+   "what": "Avatar in a conversation",
+   "smallest": "28",
+   "default": "32",
+   "large": "40",
+   "note": "Round. Its top is the top of the name’s line."
+  },
+  {
+   "what": "Avatar to text",
+   "smallest": "8",
+   "default": "10",
+   "large": "12",
+   "note": "So the body hangs 52, 58 or 68 from the list’s edge."
+  },
+  {
+   "what": "Name to time",
+   "smallest": "8",
+   "default": "8",
+   "large": "10",
+   "note": "On one baseline."
+  },
+  {
+   "what": "Name’s line to the first body line",
+   "smallest": "1",
+   "default": "2",
+   "large": "3",
+   "note": ""
+  },
+  {
+   "what": "Between two messages of one group",
+   "smallest": "4",
+   "default": "6",
+   "large": "8",
+   "note": "A quarter of the body’s line. No name, no avatar."
+  },
+  {
+   "what": "Above every group, every day line and “NEW MESSAGES”",
+   "smallest": "18",
+   "default": "22",
+   "large": "30",
+   "note": "One line of the body. Measured from the box of the last line of text to the box of the next."
+  },
+  {
+   "what": "From the header’s line to the first day line or group",
+   "smallest": "18",
+   "default": "22",
+   "large": "30",
+   "note": "The same line. It is the list’s top inset and scrolls away with the messages."
+  },
+  {
+   "what": "Under the last message, above the field",
+   "smallest": "10",
+   "default": "10",
+   "large": "10",
+   "note": ""
+  },
+  {
+   "what": "Reply quote: above it, under it",
+   "smallest": "2, 3",
+   "default": "3, 4",
+   "large": "4, 6",
+   "note": "Bar 2 wide in the control edge, 8 from bar to text, one line."
+  },
+  {
+   "what": "“Shared by”, and a note, above it",
+   "smallest": "3",
+   "default": "4",
+   "large": "6",
+   "note": ""
+  },
+  {
+   "what": "Reactions, the thread chip, a picture: above it",
+   "smallest": "8",
+   "default": "8",
+   "large": "8",
+   "note": "In the body’s column, as before."
+  },
+  {
+   "what": "A message that mentions you",
+   "smallest": "6",
+   "default": "6",
+   "large": "6",
+   "note": "Tint 6 above and below the message; bar 3 at the list’s edge."
+  },
+  {
+   "what": "Your own sign “›”: its place in the rail",
+   "smallest": "28 × 18",
+   "default": "32 × 22",
+   "large": "40 × 28",
+   "note": "Centred where the avatar would stand, in the name’s line."
+  },
+  {
+   "what": "Code block: above it; inside, top and side; corner",
+   "smallest": "6; 8, 12; 6",
+   "default": "8; 10, 12; 6",
+   "large": "10; 12, 12; 6",
+   "note": "Its top row is 32, 36 or 44 high, with “copy” 44 to the touch. Lines do not wrap; the right edge fades over 28."
+  },
+  {
+   "what": "Inline code: at each side; corner",
+   "smallest": "4; 3",
+   "default": "4; 3",
+   "large": "4; 3",
+   "note": "It wraps like a word."
+  },
+  {
+   "what": "Link: underline",
+   "smallest": "1",
+   "default": "1",
+   "large": "1",
+   "note": "2 under the baseline. An address shows 40 characters at most: the first 39 and “…”. The host is never cut."
+  },
+  {
+   "what": "Field: least height",
+   "smallest": "44",
+   "default": "48",
+   "large": "56",
+   "note": "Border 1; 2 with increased contrast."
+  },
+  {
+   "what": "Header: least height",
+   "smallest": "48",
+   "default": "52",
+   "large": "64",
+   "note": ""
+  },
+  {
+   "what": "DM row: least height; avatar",
+   "smallest": "60; 40",
+   "default": "72; 44",
+   "large": "96; 52",
+   "note": "Avatar to text 12. Name’s line to preview 2, 4, 6."
+  },
+  {
+   "what": "Unread count: height",
+   "smallest": "18",
+   "default": "20",
+   "large": "26",
+   "note": "Least width the same; round ends."
+  },
+  {
+   "what": "From the first accessibility size (iPhone AX1; Android above 1.3)",
+   "smallest": "",
+   "default": "",
+   "large": "",
+   "note": "The avatar moves into the name’s line and the body takes the full width, as the largest-text boards draw. Lines keep 1.3 times the size."
+  },
+  {
+   "what": "What makes a group",
+   "smallest": "",
+   "default": "",
+   "large": "",
+   "note": "The same person, less than 5 minutes after their message before, nothing between; a reply starts a new one."
+  }
+ ],
+ "steps": {
+  "xSmall": {
+   "body": 14,
+   "bl": 18,
+   "name": 13,
+   "nl": 18,
+   "time": 11,
+   "q": 12,
+   "ql": 16,
+   "qn": 12,
+   "day": 11,
+   "av": 28,
+   "avf": 10,
+   "gap": 8,
+   "within": 4,
+   "between": 18,
+   "hb": 1,
+   "qt": 2,
+   "qb": 3,
+   "sh": 3,
+   "ht": 13,
+   "hs": 11,
+   "hh": 48,
+   "field": 44,
+   "nt": 8,
+   "dav": 40,
+   "davf": 13,
+   "drow": 60,
+   "dgap": 2,
+   "badge": 18,
+   "serif": 26,
+   "pr": 20,
+   "code": 12,
+   "codel": 17,
+   "ic": 12,
+   "chead": 32,
+   "cm": 6
+  },
+  "Large": {
+   "body": 17,
+   "bl": 22,
+   "name": 16,
+   "nl": 22,
+   "time": 12,
+   "q": 15,
+   "ql": 20,
+   "qn": 13,
+   "day": 11,
+   "av": 32,
+   "avf": 11,
+   "gap": 10,
+   "within": 6,
+   "between": 22,
+   "hb": 2,
+   "qt": 3,
+   "qb": 4,
+   "sh": 4,
+   "ht": 16,
+   "hs": 12,
+   "hh": 52,
+   "field": 48,
+   "nt": 8,
+   "dav": 44,
+   "davf": 14,
+   "drow": 72,
+   "dgap": 4,
+   "badge": 20,
+   "serif": 30,
+   "pr": 24,
+   "code": 13,
+   "codel": 19,
+   "ic": 15,
+   "chead": 36,
+   "cm": 8
+  },
+  "xxxLarge": {
+   "body": 23,
+   "bl": 30,
+   "name": 22,
+   "nl": 28,
+   "time": 18,
+   "q": 21,
+   "ql": 28,
+   "qn": 19,
+   "day": 17,
+   "av": 40,
+   "avf": 14,
+   "gap": 12,
+   "within": 8,
+   "between": 30,
+   "hb": 3,
+   "qt": 4,
+   "qb": 6,
+   "sh": 6,
+   "ht": 22,
+   "hs": 17,
+   "hh": 64,
+   "field": 56,
+   "nt": 10,
+   "dav": 52,
+   "davf": 17,
+   "drow": 96,
+   "dgap": 6,
+   "badge": 26,
+   "serif": 36,
+   "pr": 32,
+   "code": 19,
+   "codel": 26,
+   "ic": 21,
+   "chead": 44,
+   "cm": 10
+  }
+ },
+ "colours": {
+  "dark": {
+   "g": "#08090B",
+   "g2": "#0B0D10",
+   "surf": "#0D1014",
+   "high": "#171B22",
+   "hair": "#1A1D23",
+   "hair2": "#232831",
+   "edge": "#5C636E",
+   "t1": "#E4E8EE",
+   "t2": "#D5DAE1",
+   "t3": "#B9BFC8",
+   "t4": "#8C939E",
+   "acctext": "#5AA8E6",
+   "fill": "#5AA8E6",
+   "ink": "#03121E",
+   "warn": "#FFD16A",
+   "warnbar": "#FFD16A",
+   "live": "#7CFF8E"
+  },
+  "increasedContrast": {
+   "g": "#08090B",
+   "g2": "#0B0D10",
+   "surf": "#0D1014",
+   "high": "#171B22",
+   "hair": "#5C636E",
+   "hair2": "#5C636E",
+   "edge": "#8C939E",
+   "t1": "#E4E8EE",
+   "t2": "#E4E8EE",
+   "t3": "#D5DAE1",
+   "t4": "#D5DAE1",
+   "acctext": "#8CC4F0",
+   "fill": "#5AA8E6",
+   "ink": "#03121E",
+   "warn": "#FFD16A",
+   "warnbar": "#FFD16A",
+   "live": "#7CFF8E"
+  },
+  "lightProposed": {
+   "g": "#F7F8FA",
+   "g2": "#FFFFFF",
+   "surf": "#FFFFFF",
+   "high": "#E9ECF0",
+   "hair": "#E2E5EA",
+   "hair2": "#D3D7DE",
+   "edge": "#7B828D",
+   "t1": "#0B0D10",
+   "t2": "#1D2229",
+   "t3": "#454C56",
+   "t4": "#5B626D",
+   "acctext": "#005799",
+   "fill": "#5AA8E6",
+   "ink": "#03121E",
+   "warn": "#6F4B00",
+   "warnbar": "#B37E00",
+   "live": "#167C3A"
+  }
+ }
+}

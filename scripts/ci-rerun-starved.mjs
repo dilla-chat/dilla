@@ -23,7 +23,7 @@ export function starvedJobs(jobs) {
 }
 
 /** Aggregate jobs fail because a starved job did, so they say nothing about whether the change is broken. */
-export const AGGREGATE_JOBS = ['server-ok', 'desktop-gpui-ok', 'ci-watchdog'];
+export const AGGREGATE_JOBS = ['server-ok', 'desktop-gpui-ok', 'mobile-ok', 'ci-watchdog'];
 
 /** The conclusions that are no failure (ci-watchdog.py's failure_state has the same three). */
 const GOOD = ['success', 'skipped', 'neutral'];

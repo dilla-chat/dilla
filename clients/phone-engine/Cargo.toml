@@ -1,0 +1,74 @@
+# The phones' engine: the desktop's dilla-client behind UniFFI, for Kotlin and Swift (SURFACE.md).
+# A workspace of its own with its own lock: the root workspace builds the desktop, and this one only the phones' library.
+[workspace]
+resolver = "3"
+members = [".", "bindgen"]
+
+[package]
+name = "phone-engine"
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[lib]
+name = "phone_engine"
+crate-type = ["lib", "cdylib", "staticlib"]
+
+[features]
+# The live tests' hooks (a store that reads as open, a crash before an erase): never in the shipped library. The
+# dev-dependency on this crate below turns it on for the tests.
+testing = []
+
+[dependencies]
+dilla-client = { path = "../desktop/dilla-client", default-features = false }
+uniffi = "=0.33.0"
+tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
+url = "2"
+zeroize = "1"
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+libc = "0.2"
+
+# keyring (in dilla-client) reaches apple-native-keyring-store on iOS, which builds there only with `protected`. Nothing of
+# the phones calls it: they keep their secrets through KeyStore (SURFACE.md).
+[target.'cfg(target_os = "ios")'.dependencies]
+apple-native-keyring-store = { version = "=1.0.3", default-features = false, features = ["protected"] }
+
+[dev-dependencies]
+phone-engine = { path = ".", features = ["testing"] }
+dilla-client = { path = "../desktop/dilla-client", default-features = false, features = ["testing-host"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util", "io-std", "signal"] }
+serde_json = "1"
+log = "0.4"
+
+# The phones' walk host (WALK.md): dev-only, it links the testing host.
+[[example]]
+name = "walk-host"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+# The phones' release, built for size (build-android.sh, build-ios.sh pass --profile phone). Not stripped here: the
+# Kotlin and Swift glue is generated from the symbols UniFFI leaves in the library. The scripts strip the copy that ships.
+[profile.phone]
+inherits = "release"
+opt-level = "s"
+
+# The iPhone's library (build-ios.sh): the static library alone, with whole-program LTO. Built with `cargo rustc --crate-type
+# staticlib`, since LTO does not apply where the crate types include lib or cdylib. Panics stay unwinding, so a panic remains an
+# error the app can show. The Swift glue still comes from a `phone` build.
+[profile.phone-lto]
+inherits = "phone"
+lto = "fat"
+
+# The root Cargo.toml's patches, for the crates this workspace reaches; the reasons are there.
+[patch.crates-io]
+libsqlite3-sys = { path = "../../core/vendor/libsqlite3-sys" }
+openmls = { git = "https://github.com/openmls/openmls", rev = "e0b21a70a55a9014b8de2772b36bf3d638adad51" }
+openmls_traits = { git = "https://github.com/openmls/openmls", rev = "e0b21a70a55a9014b8de2772b36bf3d638adad51" }
+openmls_memory_storage = { git = "https://github.com/openmls/openmls", rev = "e0b21a70a55a9014b8de2772b36bf3d638adad51" }
+openmls_serialization_helpers = { git = "https://github.com/openmls/openmls", rev = "e0b21a70a55a9014b8de2772b36bf3d638adad51" }
+openmls_rust_crypto = { git = "https://github.com/openmls/openmls", rev = "e0b21a70a55a9014b8de2772b36bf3d638adad51" }
+openmls_basic_credential = { git = "https://github.com/openmls/openmls", rev = "e0b21a70a55a9014b8de2772b36bf3d638adad51" }

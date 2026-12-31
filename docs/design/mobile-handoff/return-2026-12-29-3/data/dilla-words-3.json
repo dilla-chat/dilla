@@ -1,0 +1,62 @@
+[
+ {
+  "key": "f_threads_row.newest_reply",
+  "where": "F threads row, spoken before the newest reply",
+  "text": "Newest reply",
+  "longest": "Newest reply"
+ },
+ {
+  "key": "d7_pins.loading_pinned_messages",
+  "where": "D7 pins, while they load",
+  "text": "Loading pinned messages…",
+  "longest": "Loading pinned messages…"
+ },
+ {
+  "key": "d7_pins.pinned_messages_could_not_be",
+  "where": "D7 pins, when they could not be loaded",
+  "text": "Pinned messages could not be loaded.",
+  "longest": "Pinned messages could not be loaded."
+ },
+ {
+  "key": "f_threads_button.threads_n_with_new",
+  "where": "F Threads button in a channel’s header, spoken while threads hold unread replies",
+  "text": "Threads, {n} with new replies",
+  "longest": "Threads, 99 with new replies"
+ },
+ {
+  "key": "d2_change_row.add_reaction_emoji",
+  "where": "D2 change row, spoken for a reaction that was to be added",
+  "text": "Add reaction {emoji}",
+  "longest": "Add reaction 🧌"
+ },
+ {
+  "key": "d2_change_row.remove_reaction_emoji",
+  "where": "D2 change row, spoken for a reaction that was to be removed",
+  "text": "Remove reaction {emoji}",
+  "longest": "Remove reaction 🧌"
+ },
+ {
+  "key": "d2_change_row.copy_the_text",
+  "where": "D2 change row, an edit that cannot be sent again, button",
+  "text": "copy the text",
+  "longest": "copy the text"
+ },
+ {
+  "key": "d2_change_row.copied",
+  "where": "D2 change row, the same button for two seconds after copying",
+  "text": "copied",
+  "longest": "copied"
+ },
+ {
+  "key": "d2_change_row.the_message_has_changed_since",
+  "where": "D2 change row, under an edit that cannot be sent again",
+  "text": "The message has changed since you wrote this.",
+  "longest": "The message has changed since you wrote this."
+ },
+ {
+  "key": "d2_change_row.copy_the_unsaved_text",
+  "where": "D2 change row, as an action of the message for a screen reader",
+  "text": "Copy the unsaved text",
+  "longest": "Copy the unsaved text"
+ }
+]

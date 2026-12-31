@@ -24,6 +24,8 @@ pub mod store;
 pub mod sync;
 #[cfg(feature = "testing")]
 pub mod testing;
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+pub mod tls;
 
 pub use client::{Client, ClientError, ScreenName, StoreProbe, waited};
 pub use features::Area;

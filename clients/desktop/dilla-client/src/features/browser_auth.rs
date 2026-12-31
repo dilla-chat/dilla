@@ -300,7 +300,8 @@ impl BrowserAuth {
             .join("desktop-auth/")
             .map_err(|_| BrowserAuthError::Invalid("instance URL"))?;
         let deadline = Instant::now() + self.timeout;
-        let client = reqwest::Client::builder()
+        let client = crate::http::client_builder()
+            .map_err(|e| BrowserAuthError::Network(e.to_string()))?
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(15))
             .build()
