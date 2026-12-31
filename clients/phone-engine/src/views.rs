@@ -1005,9 +1005,15 @@ impl Reading<'_> {
         out: &mut Vec<SpanView>,
     ) {
         use dilla_client::features::markdown::Tree;
+        // Every text of the body without its bidi controls (`clean`): the runs, link words, labels, `shown`.
         let push = |out: &mut Vec<SpanView>, text: String, extra: SpanView| {
+            let text = clean(&text);
             if !text.is_empty() {
-                out.push(SpanView { text, ..extra });
+                out.push(SpanView {
+                    text,
+                    shown: extra.shown.as_deref().map(clean),
+                    ..extra
+                });
             }
         };
         for t in trees {
@@ -1175,8 +1181,8 @@ impl Reading<'_> {
         for t in trees {
             let block = match t {
                 Tree::CodeBlock { text, lang } => BlockView::Code {
-                    text: text.clone(),
-                    lang: lang.clone(),
+                    text: clean(text),
+                    lang: lang.as_deref().map(clean),
                 },
                 Tree::Quote(c) => BlockView::Quote {
                     spans: self.spans(c),
@@ -1258,6 +1264,13 @@ pub fn shown_link(href: &str) -> String {
     }
     let kept: String = rest.chars().take(LINK_KEPT).collect();
     format!("{kept}…")
+}
+
+/// A body's text without its bidi controls ("Trojan source"): the desktop's own `unbidi`. The desktop removes them in a
+/// body with a link, in pills and in previews, and its text shaping reorders nothing elsewhere; a phone's text engine does
+/// reorder, so every text the body carries to the phones is cleaned, code included, for drawing and for copying.
+fn clean(text: &str) -> String {
+    dilla_client::features::markdown::unbidi(text)
 }
 
 /// `body` as the desktop's markdown reads it, its mentions and channels as the desktop names them.

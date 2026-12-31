@@ -282,6 +282,9 @@ SpanView {                          // one run, one style
                                     //   Unknown "@" and 8 digits; Channel(id?) "#name", or "#unknown" with id null: opens nothing
   emoji: EmojiView?                 // { name, id }: a custom emoji; text ":name:" until the phones draw its picture
 }
+  // Every text the body carries (runs, link words, labels, shown, a code block's text and language) is already cleaned of
+  //   bidi controls (U+202A to U+202E, U+2066 to U+2069, U+200E, U+200F, U+061C: the desktop's unbidi), so a phone draws
+  //   and copies it as it is; no "Trojan source" reordering.
   // The desktop's rules: a link always shows the address it opens; [text](url) shows its text and then " (host)"; a channel
   // is named only when this person may see it; a mention of somebody no member list knows is "@" and 8 digits.
 ```
