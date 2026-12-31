@@ -230,7 +230,7 @@ class ConversationTest : OnPhone(conversation) {
             compose.onNode(hasText("These messages did not pass Dilla’s check.")).assertExists()
             compose.onNode(hasText("If it stays like this when you open the channel again, tell the host.")).assertExists()
             compose.onNode(hasText("Contact the host") and hasClickAction()).performClick()
-            assertEquals(listOf<ConversationAction>(ConversationAction.ContactHost), sent)
+            assertEquals("the info page, which names the host", listOf<ConversationAction>(ConversationAction.OpenInfo), sent)
             compose.onNode(hasText("Message #general", substring = true)).assertDoesNotExist()
         }
     }

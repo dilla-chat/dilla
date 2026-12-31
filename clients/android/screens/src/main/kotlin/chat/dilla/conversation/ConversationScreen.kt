@@ -541,7 +541,8 @@ private fun Failed(failed: Content.Failed, state: ConversationState, send: (Conv
         )
         WhyFailed.FeedInvalid -> EmptyPage(
             Icons.report, Words.d1NotPassedTheseMessagesDidNotPass(), Words.d1NotPassedDillaChecksWhatInstance(instance, isolated(channel)), more = Words.d1NotPassedIfItStaysLikeThis(),
-            button = Words.j1ContactTheHost(), onButton = { send(ConversationAction.ContactHost) }, warns = true, kind = ButtonKind.Secondary,
+            // The info page names the host (as the iPhone); a way to write to them is on the design list.
+            button = Words.j1ContactTheHost(), onButton = { send(ConversationAction.OpenInfo) }, warns = true, kind = ButtonKind.Secondary,
         )
         WhyFailed.FeedRefused -> EmptyPage(Icons.refused, Words.d1RefusedInstanceRefusedTheMessages(instance), Words.d1RefusedTryingAgainDoesNotChange(isolated(server), isolated(channel)))
     }
