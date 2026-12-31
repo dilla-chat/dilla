@@ -294,7 +294,7 @@ extension MessageRow {
   private var answers: String? {
     switch replyTo {
     case nil: nil
-    case .to(let author, let excerpt, _): excerpt.kind == .blocked ? Words.d2OriginalFromBlocked() : Words.s413ReplyToNameText(name: author, text: excerpt.words)
+    case .to(let author, let excerpt, let mine): excerpt.kind == .blocked ? Words.d2OriginalFromBlocked() : Words.s413ReplyToNameText(name: mine ? Words.d2OwnYou() : author, text: excerpt.words)
     case .deleted: Words.shellMessageReplyDeleted()
     case .missing: Words.shellMessageReplyMissing()
     }

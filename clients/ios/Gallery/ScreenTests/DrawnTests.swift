@@ -118,7 +118,7 @@ import UIKit
     #expect(theirs.places(of: Colors.accent, in: CGRect(x: 0, y: 0, width: 400, height: 80), within: 30).isEmpty)
   }
 
-  /// A quote of your own message names you "You" in the accent; a quote of another's does not, and both are heard with the author's name.
+  /// A quote of your own message names you "You" in the accent, and is heard so; a quote of another's names its author.
   @Test func aQuoteOfYourOwnMessageSaysYou() async throws {
     let mira = Person(id: "2", name: "Mira", handle: "mira", initials: "MI")
     func answer(mine: Bool) -> MessageView {
@@ -126,6 +126,19 @@ import UIKit
     }
     #expect(await !picture(answer(mine: true)).places(of: Colors.accent).isEmpty, "You, in the accent")
     #expect(await picture(answer(mine: false)).places(of: Colors.accent).isEmpty)
+    #expect(await Hosted(answer(mine: true)).spoken == ["Mira, 20:06 · x · reply to You: eight"])
+    #expect(await Hosted(answer(mine: false)).spoken == ["Mira, 20:06 · x · reply to Ada: eight"])
+  }
+
+  /// Round 5's DM rows: the name in the first ink while unread and quieter once read; the preview in the body ink while unread and quiet once read.
+  @Test func aDmRowIsQuieterOnceRead() async {
+    func row(_ mark: Mark) -> DmRowView {
+      DmRowView(row: DmRow(id: "1", people: [], title: "Mmmm", preview: .fromThem(MessageBody.text([.plain("mmmm mmmm")]).excerpt()!), time: "", mark: mark), open: {}, actions: {}, markRead: {})
+    }
+    let unread = await picture(row(.new(2))), read = await picture(row(.none))
+    #expect(!unread.places(of: Colors.text, within: 6).isEmpty && !unread.places(of: Colors.textBody, within: 6).isEmpty)
+    #expect(read.places(of: Colors.text, within: 6).isEmpty, "no first ink once read")
+    #expect(!read.places(of: Colors.textStrong, within: 6).isEmpty && !read.places(of: Colors.text2, within: 6).isEmpty)
   }
 
   /// Within a group: your own name and sign above it are in the accent, and only the way to send again is.
