@@ -642,7 +642,7 @@ mod tests {
                     id: ChannelId([n; 16]),
                     kind: 3,
                     members: vec![],
-                    name: format!("dm{n}"),
+                    deleted: Vec::new(),
                     group: ChannelGroupState::Active,
                 })
                 .collect(),

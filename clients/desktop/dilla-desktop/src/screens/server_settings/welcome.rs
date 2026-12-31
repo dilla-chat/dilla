@@ -25,7 +25,7 @@ use dilla_desktop_ui::tokens::{color, font, radius, settings, text};
 use gpui::SharedString;
 
 use super::body::Body;
-use super::body::draw::{act, act_click, act_value, alert, parse_id};
+use super::body::draw::{act, act_click, act_value, parse_id, refusal};
 use crate::strings::t;
 
 /// The template a server that never configured one starts from (`'Welcome {member} to {server}!'`, a literal in the panel).
@@ -723,7 +723,11 @@ impl Body {
         // A refused bar Save is the bar's failed state (README §4); a conflict (with its Reload), a Retry's outcome or a
         // reload's refusal is said here.
         if let (Some(key), false) = (d.error, d.bar_failure) {
-            block = block.child(div().mt(settings::NOTE_TO_CARD).child(alert(t(key))));
+            block = block.child(
+                div()
+                    .mt(settings::NOTE_TO_CARD)
+                    .child(refusal("welcome-refused", t(key))),
+            );
         }
         // A conflict says the settings changed: they must be read again before a save.
         if d.must_reload && d.pending.is_none() {

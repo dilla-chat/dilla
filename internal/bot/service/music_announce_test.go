@@ -45,6 +45,7 @@ type musicAnnounceFixture struct {
 	sender                                        *rolePanelSendFake
 	closing                                       *closingSender // instead of sender
 	joins                                         *joinDestination
+	sending                                       func() // runs ahead of every send
 	member                                        *musicAnnounceAuthorityFake
 }
 
@@ -79,6 +80,9 @@ func (f *musicAnnounceFixture) run(t *testing.T, actor id.ID) InteractionResult 
 		Session: &client.Session{}, CommunityID: f.community, Now: func() time.Time { return f.now }, JoinPoll: time.Millisecond}
 	if f.closing != nil {
 		h.Sender = f.closing
+	}
+	if f.sending != nil {
+		h.Sender = hookedSender{h.Sender, f.sending}
 	}
 	if f.joins != nil {
 		h.Destination, h.JoinWait = f.joins, 200*time.Millisecond
@@ -401,7 +405,7 @@ func TestMusicAnnounceWaitsUntilTheBotIsInTheGroup(t *testing.T) {
 // While one card waits for the Bot, another is sent only if the Bot is in its group already.
 func TestOneMusicAnnounceWaitsAtATime(t *testing.T) {
 	first := newMusicAnnounceFixture(id.New(), false)
-	done, waits := first.limiter.mayWait()
+	done, waits := first.limiter.wait(first.actor, false, first.now)
 	if !waits {
 		t.Fatal("the first card may not wait")
 	}
@@ -420,6 +424,57 @@ func TestOneMusicAnnounceWaitsAtATime(t *testing.T) {
 	again.limiter, again.joins = first.limiter, &joinDestination{group: again.group, refusals: 1}
 	if result := again.run(t, again.actor); result.Status != 0 || again.sender.calls != 1 {
 		t.Errorf("a card after the first: %+v after %d sends", result, again.sender.calls)
+	}
+}
+
+// hookedSender runs before ahead of every send.
+type hookedSender struct {
+	rolePanelSender
+	before func()
+}
+
+func (s hookedSender) Send(ctx context.Context, session *client.Session, in SendInput) (protocol.SendReceipt, error) {
+	s.before()
+	return s.rolePanelSender.Send(ctx, session, in)
+}
+
+// A card of a group that the Bot is in does not take the one place to wait, however long its send takes.
+func TestAMusicCardThatNeedNotWaitLeavesThePlace(t *testing.T) {
+	in, out := newMusicAnnounceFixture(id.New(), false), newMusicAnnounceFixture(id.New(), false)
+	out.limiter, out.joins = in.limiter, &joinDestination{group: out.group, refusals: 1}
+	in.sending = func() {
+		if result := out.run(t, out.actor); result.Status != 0 || out.sender.calls != 1 {
+			t.Errorf("a card that waits beside it: %+v after %d sends", result, out.sender.calls)
+		}
+	}
+	if result := in.run(t, in.actor); result.Status != 0 || in.sender.calls != 1 {
+		t.Fatalf("announce = %+v after %d sends", result, in.sender.calls)
+	}
+}
+
+// A person's card waits once a minute, also when it waited in vain. Another person's may wait after it.
+func TestAMusicCardWaitsOnceAMinutePerPerson(t *testing.T) {
+	first := newMusicAnnounceFixture(id.New(), false)
+	first.joins = &joinDestination{group: first.group, refusals: 1 << 30}
+	if result := first.run(t, first.actor); result.Status != interactionStatusUnavailable {
+		t.Fatalf("announce = %+v, want no card when the Bot stays out", result)
+	}
+	for _, c := range []struct {
+		name      string
+		requester id.ID
+		later     time.Duration
+		want      int
+	}{
+		{"the same person", first.actor, 0, 0},
+		{"another person", id.New(), 0, 1},
+		{"the same person after a minute", first.actor, time.Minute, 1},
+	} {
+		next := newMusicAnnounceFixture(c.requester, false)
+		next.limiter, next.joins, next.now = first.limiter, &joinDestination{group: next.group, refusals: 1}, next.now.Add(c.later)
+		next.store.snapshot.State.PositionAtMS += c.later.Milliseconds()
+		if result := next.run(t, next.actor); next.sender.calls != c.want {
+			t.Errorf("%s: %+v after %d sends, want %d", c.name, result, next.sender.calls, c.want)
+		}
 	}
 }
 

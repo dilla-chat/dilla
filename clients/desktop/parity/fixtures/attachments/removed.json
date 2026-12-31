@@ -1,0 +1,171 @@
+{
+  "name": "attachments/removed",
+  "window": [
+    1280,
+    800
+  ],
+  "viewer": "ada",
+  "route": "/c/{midgard}/{midgard/general}",
+  "clock": 1798197660,
+  "world": {
+    "people": [
+      {
+        "id": "ada",
+        "display": "Ada"
+      },
+      {
+        "id": "mira",
+        "display": "Mira"
+      },
+      {
+        "id": "bjorn",
+        "display": "Björn"
+      }
+    ],
+    "servers": [
+      {
+        "id": "midgard",
+        "name": "Midgard Crew",
+        "owner": "ada",
+        "members": [
+          "ada",
+          "mira",
+          "bjorn"
+        ],
+        "channels": [
+          {
+            "id": "general",
+            "kind": "text",
+            "name": "general"
+          }
+        ]
+      }
+    ],
+    "messages": [
+      {
+        "channel": "midgard/general",
+        "key": "m1",
+        "sender": "ada",
+        "ts": 1798196520,
+        "body": "raid tonight at 20:00? bring the good shields"
+      },
+      {
+        "channel": "midgard/general",
+        "key": "m2",
+        "sender": "bjorn",
+        "ts": 1798196700,
+        "body": "the map from saturday, and who gets what",
+        "attachments": [
+          {
+            "name": "map-saturday.png",
+            "mime": "image/png",
+            "size": 182000,
+            "width": 640,
+            "height": 360
+          },
+          {
+            "name": "loot-list.txt",
+            "mime": "text/plain",
+            "size": 1400,
+            "gone": "removed"
+          }
+        ]
+      },
+      {
+        "channel": "midgard/general",
+        "key": "m3",
+        "sender": "mira",
+        "ts": 1798196880,
+        "body": "everything from my other device",
+        "attachments": [
+          {
+            "name": "loot-list.txt",
+            "mime": "text/plain",
+            "size": 1400,
+            "gone": "removed"
+          },
+          {
+            "name": "loot-list.txt",
+            "mime": "text/plain",
+            "size": 1400,
+            "gone": "removed"
+          },
+          {
+            "name": "loot-list.txt",
+            "mime": "text/plain",
+            "size": 1400,
+            "gone": "removed"
+          },
+          {
+            "name": "loot-list.txt",
+            "mime": "text/plain",
+            "size": 1400,
+            "gone": "unchecked"
+          },
+          {
+            "name": "loot-list.txt",
+            "mime": "text/plain",
+            "size": 1400,
+            "gone": "unchecked"
+          },
+          {
+            "name": "loot-list.txt",
+            "mime": "text/plain",
+            "size": 1400,
+            "gone": "hidden"
+          },
+          {
+            "name": "loot-list.txt",
+            "mime": "text/plain",
+            "size": 1400,
+            "gone": "hidden"
+          },
+          {
+            "name": "loot-list.txt",
+            "mime": "text/plain",
+            "size": 1400,
+            "gone": "checking"
+          }
+        ]
+      },
+      {
+        "channel": "midgard/general",
+        "key": "m4",
+        "sender": "bjorn",
+        "ts": 1798197060,
+        "body": "and this one",
+        "attachments": [
+          {
+            "name": "loot-list.txt",
+            "mime": "text/plain",
+            "size": 1400,
+            "gone": "unchecked"
+          }
+        ]
+      },
+      {
+        "channel": "midgard/general",
+        "key": "m6",
+        "sender": "mira",
+        "ts": 1798197420,
+        "body": "the last one",
+        "attachments": [
+          {
+            "name": "map-saturday.png",
+            "mime": "image/png",
+            "size": 182000,
+            "width": 640,
+            "height": 360,
+            "gone": "hidden"
+          }
+        ]
+      }
+    ],
+    "file_removals": true
+  },
+  "steps": [
+    {
+      "do": "settle"
+    }
+  ]
+}

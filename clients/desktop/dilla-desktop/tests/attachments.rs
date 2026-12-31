@@ -8,6 +8,10 @@
 //! (`dilla-client/tests/attachments.rs`: `images_and_files_go_both_ways`, `file_cap_exact_passes_one_more_refused`);
 //! their app-level drive needs the composer's send to carry the tray (Task 9's composer), which goes to Task 28's list.
 
+#[path = "attachments/live.rs"]
+mod live;
+mod live_support;
+
 use std::path::PathBuf;
 
 use dilla_client::testing::spec::ScreenFixture;
@@ -139,6 +143,177 @@ fn gif_tall_corners_are_round() {
     let (t, b) = (1.5, tile.height - 1.5);
     assert_eq!(at(l, b), at(l, t), "the bottom-left corner is round");
     assert_eq!(at(r, b), at(r, t), "the bottom-right corner is round");
+}
+
+/// A moderator's menu of one file and the dialog behind it (`remove-file`), and what stands in place of the files that are
+/// gone (`removed`). GPUI references: no web client had them.
+mod removals {
+    use dilla_parity::Driver;
+
+    fn golden(fixture: &str, name: &str, steps: impl Fn(&mut Driver)) {
+        dilla_parity::screen::assert_native_screen_focused(
+            &super::fixture(fixture),
+            &format!("attachments-{name}"),
+            steps,
+        )
+        .unwrap_or_else(|e| panic!("attachments/{name} differs from its golden shot: {e}"));
+    }
+
+    /// Opens the menu of a file, by its message and its place there; for the dialog, picks its last entry.
+    fn menu(app: &mut Driver, (message, file): (&str, usize)) {
+        app.rest();
+        app.click(&format!("attachment-{message}-more-{file}"));
+        app.wait_idle();
+    }
+
+    fn dialog(app: &mut Driver, id: (&str, usize)) {
+        menu(app, id);
+        for key in ["end", "enter"] {
+            app.press(key);
+            app.wait_idle();
+        }
+    }
+
+    /// Opens the dialog for the whole message in the row `row`.
+    fn whole(app: &mut Driver, row: usize) {
+        app.rest();
+        app.hover(&format!("message-row-{row}"));
+        app.wait_idle();
+        app.click(&format!("message-more-{row}"));
+        app.wait_idle();
+        for key in ["end", "up", "up", "enter"] {
+            app.press(key);
+            app.wait_idle();
+        }
+    }
+
+    /// Types a reason and presses Remove.
+    fn remove(app: &mut Driver) {
+        app.type_focused("it has an address in it");
+        app.wait_idle();
+        app.click("message-moderate-confirm");
+        app.wait_idle();
+    }
+
+    /// A reason of `n` times 128 letters.
+    fn reason_of(app: &mut Driver, n: usize) {
+        dialog(app, ("m2", 1));
+        let words = "it has an address in it, and the door code. ".repeat(3);
+        app.type_focused(&words[..128]);
+        app.press("secondary-a");
+        app.press("secondary-c");
+        for _ in 0..n {
+            app.press("secondary-v");
+        }
+        app.wait_idle();
+    }
+
+    macro_rules! goldens {
+        ($($test:ident: $fixture:literal, $name:literal, $steps:expr);* $(;)?) => {$(
+            #[test]
+            #[cfg_attr(
+                not(any(target_os = "linux", target_os = "macos")),
+                ignore = "references are Linux and macOS only"
+            )]
+            fn $test() {
+                golden($fixture, $name, $steps);
+            }
+        )*};
+    }
+
+    goldens! {
+        native_file_menu_on_a_card: "remove-file", "file-menu-card", |app| menu(app, ("m2", 1));
+        native_file_menu_on_a_picture: "remove-file", "file-menu-picture", |app| menu(app, ("m2", 0));
+        native_file_menu_in_the_large_view: "remove-file", "file-menu-large", |app| {
+            app.rest();
+            app.click("attachment-m2-0");
+            app.wait_idle();
+            app.click("lightbox-more");
+            app.wait_idle();
+        };
+        native_remove_file: "remove-file", "remove-file", |app| dialog(app, ("m2", 1));
+        native_remove_file_long: "remove-file", "remove-file-long", |app| dialog(app, ("m4", 0));
+        native_remove_file_done: "remove-file", "remove-file-done", |app| {
+            dialog(app, ("m2", 1));
+            app.type_focused("it has an address in it");
+            app.wait_idle();
+            app.click("message-moderate-confirm");
+            app.wait_idle();
+        };
+        native_remove_file_stays: "remove-file-stays", "remove-file-stays", |app| {
+            dialog(app, ("m2", 1));
+            app.type_focused("it has an address in it");
+            app.wait_idle();
+            app.click("message-moderate-confirm");
+            app.wait_idle();
+        };
+        native_remove_no_log: "remove-no-log", "remove-no-log", |app| whole(app, 1);
+        native_remove_no_log_done: "remove-no-log", "remove-no-log-done", |app| {
+            whole(app, 1);
+            app.click("message-moderate-confirm");
+            app.wait_idle();
+        };
+        native_remove_changed: "remove-changed", "remove-changed", |app| {
+            whole(app, 1);
+            remove(app);
+        };
+        native_remove_sending: "remove-sending", "remove-sending", |app| {
+            whole(app, 3);
+            remove(app);
+        };
+        native_remove_kept: "remove-kept", "remove-kept", |app| {
+            whole(app, 3);
+            remove(app);
+        };
+        native_remove_reasons_missing: "remove-late", "remove-reasons-missing", |app| {
+            for row in [1, 3] {
+                whole(app, row);
+                remove(app);
+                app.press("escape");
+                app.wait_idle();
+            }
+        };
+        native_remove_reasons_many: "remove-late-many", "remove-reasons-many", |app| {
+            for row in 0..12 {
+                whole(app, row);
+                remove(app);
+                app.press("escape");
+                app.wait_idle();
+            }
+        };
+        native_remove_reasons_unsure: "remove-late-files", "remove-reasons-unsure", |app| {
+            let asks: [&dyn Fn(&mut Driver); 4] = [
+                &|app| dialog(app, ("m2", 0)),
+                &|app| dialog(app, ("m2", 1)),
+                &|app| whole(app, 2),
+                &|app| dialog(app, ("m4", 0)),
+            ];
+            for ask in asks {
+                ask(app);
+                remove(app);
+                app.press("escape");
+                app.wait_idle();
+            }
+        };
+        native_remove_reason_missing: "remove-late", "remove-reason-missing", |app| {
+            whole(app, 3);
+            remove(app);
+            app.press("escape");
+            app.wait_idle();
+        };
+        native_remove_unconfirmed: "remove-unconfirmed", "remove-unconfirmed", |app| {
+            whole(app, 1);
+            app.click("message-moderate-confirm");
+            app.wait_idle();
+        };
+        native_remove_reason_room: "remove-file", "remove-reason-room", |app| reason_of(app, 7);
+        native_remove_reason_full: "remove-file", "remove-reason-full", |app| reason_of(app, 8);
+        native_removed_files: "removed", "removed-files", |_| {};
+        native_removed_files_beside_a_pane: "removed-narrow", "removed-files-pane", |app| {
+            app.click("header-threads");
+            app.wait_idle();
+        };
+    }
 }
 
 mod behaviour {
@@ -1171,6 +1346,7 @@ fn a_playing_gif_still_shows_its_label(cx: &mut gpui::TestAppContext) {
             size: 1024,
             mime: "image/gif".into(),
             name: "tall.gif".into(),
+            state: Default::default(),
         }],
         mention: false,
         actions: Vec::new(),
@@ -1311,6 +1487,7 @@ fn a_gif_card_off_screen_lets_go_of_its_frames(cx: &mut gpui::TestAppContext) {
             size: 1024,
             mime: "image/gif".into(),
             name: "tall.gif".into(),
+            state: Default::default(),
         }],
         mention: false,
         actions: Vec::new(),

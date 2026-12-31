@@ -16,6 +16,8 @@ mod calls;
 mod emoji;
 mod error;
 mod excerpt;
+mod file_queue;
+mod file_removals;
 mod fold;
 mod groups;
 mod heal;
@@ -24,6 +26,7 @@ mod identity;
 mod messages;
 mod moderation;
 mod removals;
+mod reports;
 mod schema;
 mod search;
 mod search_refill;
@@ -42,17 +45,23 @@ pub use error::ClientError;
 pub use excerpt::{
     EXCERPT_CHARS, SNIPPET_CHARS, SPOILER_MARK, excerpt, final_poll_marker, spoiler_spans,
 };
+pub use file_queue::QueuedFiles;
 pub use history::{BUNDLE_MAX_ENTRIES, BUNDLE_MAX_PLAINTEXT};
 pub use identity::{recovery_key_check, session_preimage};
 pub use messages::{RENDERABLE_IMAGE, mentions_me, mentions_me_with_roles};
-pub use moderation::{ManualRemovalEvidence, ManualWarningEvidence, REMOVAL_PROOF_LIFETIME_SECS};
-pub use removals::RemovalFeedEntry;
+pub use moderation::{
+    ManualCase, ManualFileRemoval, ManualRemovalEvidence, ManualWarningEvidence,
+    REMOVAL_PROOF_LIFETIME_SECS,
+};
+pub use removals::{Rechecked, RemovalFeedEntry};
+pub use reports::{ReportBodies, ReportedHere};
 #[cfg(feature = "test-hooks")]
 pub use schema::test_force_missing_fts5;
 pub use schema::{APP_SCHEMA_SUPPORTED, HANDSHAKE_TAIL, migrate_app};
 pub use trust::{LeavesPage, PlacesJudged, PushedList};
 pub use unlinked::UnlinkedEdits;
 
+use crate::bot::RemovalProof;
 use crate::identity::CredentialIdentity;
 use crate::mls::{
     CIPHERSUITE, ConnHandle, DillaGroup, DillaProvider, DillaStorage, StorageError, UnitScope,
@@ -110,7 +119,7 @@ impl ClientCore {
         group_id: &[u8; 16],
         entries: &[RemovalFeedEntry],
     ) -> Result<u64, ClientError> {
-        removals::ingest(self, group_id, entries, true)
+        removals::ingest::<RemovalProof>(self, group_id, entries, true)
     }
 
     /// Ingest the next entry of the feed as one whose signer cannot be checked, whatever the lists this device has say: the
@@ -120,7 +129,7 @@ impl ClientCore {
         group_id: &[u8; 16],
         entry: &RemovalFeedEntry,
     ) -> Result<u64, ClientError> {
-        removals::ingest(self, group_id, std::slice::from_ref(entry), false)
+        removals::ingest::<RemovalProof>(self, group_id, std::slice::from_ref(entry), false)
     }
 
     /// Whether this device can check who made the removal of `entry`, a row of `group_id`'s feed, with what it trusts now.
@@ -130,7 +139,7 @@ impl ClientCore {
         group_id: &[u8; 16],
         entry: &RemovalFeedEntry,
     ) -> Result<bool, ClientError> {
-        removals::verifies(self, group_id, entry)
+        removals::verifies::<RemovalProof>(self, group_id, entry)
     }
 
     fn own(&self) -> Result<Own, ClientError> {
@@ -447,7 +456,13 @@ fn remove_interaction_groups(provider: &DillaProvider) -> Result<u64, ClientErro
                         "app_removal_entries",
                         "app_removal_unverified",
                         "app_removal_held",
+                        "app_removal_refused",
+                        "app_file_removal_cursor",
+                        "app_file_removal_entries",
+                        "app_file_removals",
+                        "app_file_removal_queue",
                         "app_manual_removal_evidence",
+                        "app_manual_file_evidence",
                         "app_proposals",
                         "app_handshake_tail",
                         "app_quarantine",

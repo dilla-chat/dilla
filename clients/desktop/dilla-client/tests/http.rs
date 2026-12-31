@@ -160,6 +160,10 @@ const NOT_CALLED: &[(&str, &str)] = &[
         "the Bot runtime's own",
     ),
     (
+        "GET /v1/bot-runtime/installations/{installation}/moderation/file-removals/{request}",
+        "the Bot runtime's own",
+    ),
+    (
         "GET /v1/bot-runtime/installations/{installation}/moderation/removals/{request}",
         "the Bot runtime's own",
     ),
@@ -267,9 +271,6 @@ const NOT_CALLED: &[(&str, &str)] = &[
         "GET /v1/groups/{id}/heal",
         "the app reads GET /v1/groups/{id}/heal-state",
     ),
-    ("GET /v1/reports", "the app has no message reports"),
-    ("POST /v1/reports", "the app has no message reports"),
-    ("PATCH /v1/reports/{id}", "the app has no message reports"),
     (
         "POST /hooks/{webhook_id}/{secret}",
         "incoming webhooks: called by other services",

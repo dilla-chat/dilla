@@ -63,7 +63,7 @@ type elections struct {
 // RequestCommit elects a committer and sends mls.commit_needed. It is called whenever an instance
 // proposal is issued and whenever the watchdog advances a round.
 func (d *DS) RequestCommit(ctx context.Context, groupID id.ID) error {
-	row, err := d.opts.Store.GetGroup(ctx, groupID)
+	row, err := d.opts.Store.GetGroupHead(ctx, groupID)
 	if err != nil {
 		return err
 	}

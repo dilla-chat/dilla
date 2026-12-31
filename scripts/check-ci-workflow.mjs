@@ -329,7 +329,8 @@ const REQUIRED_STEPS = {
     '--locale-provider=builtin --builtin-locale=C.UTF-8',
     // The step's env, and the helper built before it: goPostgresStepProblems.
     // I7 (fix wave): the packages with a Postgres leg, internal/ops's backup, restore and heal tests among them, and
-    // of internal/api, internal/ds and internal/dillad every test that has one (the ones that read DILLA_TEST_PG): the
+    // of internal/api, internal/ds, internal/dillad, internal/auth and cmd/dillad every test that has one (the ones that
+    // read DILLA_TEST_PG): the
     // go-postgres set of scripts/go-shard.mjs.
     goShardCommand('go-postgres'),
   ],
@@ -357,6 +358,7 @@ const EXPECTED_GO_SETS = {
   'go-postgres': [
     { pattern: './internal/store/...' }, { pattern: './internal/ops/...' },
     { pattern: './internal/api/...', reads: POSTGRES_ENV }, { pattern: './internal/ds/...', reads: POSTGRES_ENV }, { pattern: './internal/dillad/...', reads: POSTGRES_ENV },
+    { pattern: './internal/auth/...', reads: POSTGRES_ENV }, { pattern: './cmd/dillad/...', reads: POSTGRES_ENV },
   ],
 };
 
@@ -1444,7 +1446,7 @@ export const GPUI_PINNED_STEPS = {
     '    cargo test -p dilla-client --test sync --locked -- --ignored',
     '    cargo test -p dilla-client --test http_sign_in --locked -- --ignored',
     '    cargo test -p dilla-client --test calls --locked -- --ignored',
-    '    cargo test -p dilla-client --test removals --test purges --test keypackages --test backups --test lifecycle --test readmit --test send_after_new_device --locked -- --ignored',
+    '    cargo test -p dilla-client --test removals --test file_removals --test purges --test reports --test keypackages --test backups --test lifecycle --test readmit --test send_after_new_device --locked -- --ignored',
     '    cargo test -p dilla-client --test notify --locked -- --ignored',
     '    cargo test -p dilla-client --test unread --locked -- --ignored',
     '    cargo test -p dilla-client --test account_sync --locked -- --ignored',
@@ -1492,7 +1494,7 @@ export const GPUI_PINNED_STEPS = {
     '  run: |',
     '    export ALSA_CONFIG_PATH="$RUNNER_TEMP/asound-null.conf"',
     '    cargo clippy -p dilla-desktop --all-targets --features automation --locked -- -D warnings',
-    '    cargo test -p dilla-desktop --features automation --lib --bins --test a11y --test a11y_components --test about_theme --test afk_row --test attachments --test call_sounds --test component_layout --test components --test density --test diagnostics --test dms --test effects --test effects_christmas --test effects_midnight --test effects_new_year --test factors --test global_menu_bus --test hidden_start --test instances --test integration --test links --test messages --test notify --test onboarding --test people --test quit --test reactions --test ring --test scaffold --test seasonal --test selection --test settings_copy_anchors --test settings_redesign --test share --test slice --test soundboard --test soundboard_e2e --test threads --test toasts --test vendored_patches --test video_player_shot --test voice --test voice_settings --test voice_stats --test window --locked',
+    '    cargo test -p dilla-desktop --features automation --lib --bins --test a11y --test a11y_components --test about_theme --test afk_row --test attachments --test call_sounds --test component_layout --test components --test density --test diagnostics --test dms --test effects --test effects_christmas --test effects_midnight --test effects_new_year --test factors --test global_menu_bus --test hidden_start --test host_reports --test instances --test integration --test links --test messages --test notify --test onboarding --test people --test quit --test reactions --test ring --test scaffold --test seasonal --test selection --test settings_copy_anchors --test settings_redesign --test share --test slice --test soundboard --test soundboard_e2e --test threads --test toasts --test vendored_patches --test video_player_shot --test voice --test voice_settings --test voice_stats --test window --locked',
     '    cargo test -p dilla-desktop --features automation --doc --locked',
   ].join('\n'),
   ignoredDesktop: [
@@ -1505,7 +1507,7 @@ export const GPUI_PINNED_STEPS = {
     '    cargo test -p dilla-desktop --features automation --locked --test members',
     '    cargo test -p dilla-desktop --test attachments --test diagnostics --test factors --test hidden_start --test instances --test messages --test notify --test onboarding --test reactions --test search --test server_settings --test share --test shell --test threads --test user_settings --test voice --test voice_settings --locked -- --ignored --skip parity_ --skip a_60_fps_share_reaches_the_viewer_at_60_fps --skip a_30_fps_share_reaches_the_viewer_at_30_fps',
     ...[...GPUI_SHARE_FPS_COMMENT, ...GPUI_SHARE_FPS_LINES].map((line) => `    ${line}`),
-    '    cargo test -p dilla-desktop --features automation --locked --test members -- --ignored --skip parity_',
+    '    cargo test -p dilla-desktop --features automation --locked --test members --test host_reports -- --ignored --skip parity_',
     '    cargo test -p dilla-desktop --features automation --test integration --locked -- --ignored',
     '    cargo test -p dilla-desktop --features testing --test soundboard_e2e --locked -- --ignored',
     '    cargo test -p dilla-desktop --test slice --locked -- --ignored',

@@ -12,6 +12,7 @@ use gpui::{
 };
 
 use super::OnClick;
+use super::more_button::{MoreButton, ON_CARD};
 use crate::a11y::{Accessible, Role};
 use crate::icon::Icon;
 use crate::icon_names::IconName;
@@ -71,6 +72,8 @@ pub struct MediaCardProps {
     pub on_play: OnClick,
     pub on_toggle: OnClick,
     pub on_save: Option<OnClick>,
+    /// The button of the file's menu, after its save.
+    pub more: Option<MoreButton>,
     /// A ready video's picture and controls (with [`PlayerState::Ready`] on a video card).
     pub video_view: Option<super::video::VideoView>,
 }
@@ -111,7 +114,7 @@ pub fn media_card_height(video: bool, state: PlayerState, save: bool) -> f32 {
 
 /// A mono line's width as the web lays it out: the font's 0.6 em advance per character, ceiled onto Chromium's layout
 /// unit (as `text::Line` measures it, so a box this wide never cuts its text).
-fn mono_w(s: &str, size: gpui::Pixels) -> f32 {
+pub(super) fn mono_w(s: &str, size: gpui::Pixels) -> f32 {
     let w = s.chars().count() as f32 * f32::from(size) * crate::text::MONO_ADVANCE;
     (w * 64.0 - 1e-3).ceil() / 64.0
 }
@@ -129,6 +132,10 @@ fn control_w(label: &str, glyph: bool) -> f32 {
 /// The card's width: `.d-attachment-card__media` is `width: min(100%, 31.5rem)` in a row that sizes it to its content,
 /// so it fits its widest line (the meta, the player, save) inside its padding and edges, up to 31.5rem.
 pub fn media_card_width(p: &MediaCardProps) -> f32 {
+    let save_w = || {
+        let more = p.more.as_ref().map_or(0.0, |_| GAP + ON_CARD);
+        control_w(&p.save_text, false) + more
+    };
     let meta = mono_w(&p.name, text::SM) + META_GAP + mono_w(&p.size, text::XS);
     let player = match (p.video, p.state) {
         (true, PlayerState::Idle | PlayerState::Loading | PlayerState::Ready { .. }) => VIDEO_W,
@@ -137,16 +144,12 @@ pub fn media_card_width(p: &MediaCardProps) -> f32 {
         (_, PlayerState::Ready { .. }) => BAR_W,
         (_, PlayerState::Error) => {
             let line = GLYPH + ERROR_GAP + mono_w(&p.error_label, text::UI);
-            let save = if p.on_save.is_some() {
-                control_w(&p.save_text, false)
-            } else {
-                0.0
-            };
+            let save = if p.on_save.is_some() { save_w() } else { 0.0 };
             line.max(save)
         }
     };
     let save = if p.on_save.is_some() && p.state != PlayerState::Error {
-        control_w(&p.save_text, false)
+        save_w()
     } else {
         0.0
     };
@@ -191,6 +194,16 @@ fn control_button(id: SharedString, label: SharedString, glyph: bool, f: OnClick
         .ellipsis(),
     )
     .into_any_element()
+}
+
+/// The save, and the button of the file's menu after it.
+fn save_row(save: AnyElement, more: Option<MoreButton>) -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(GAP))
+        .child(save)
+        .children(more.map(MoreButton::on_card))
 }
 
 fn audio_bar(
@@ -265,6 +278,7 @@ pub fn media_card(mut p: MediaCardProps) -> (AnyElement, f32) {
     let w = media_card_width(&p);
     let ui_h = crate::text::root_line_height(text::UI);
     let view = p.video_view.take();
+    let mut more = p.more.take();
     let player: AnyElement = match (p.video, p.state) {
         (true, PlayerState::Ready { .. }) if view.is_some() => {
             super::video::video_frame(view.expect("checked"), VIDEO_W, VIDEO_W * 9.0 / 16.0)
@@ -326,12 +340,13 @@ pub fn media_card(mut p: MediaCardProps) -> (AnyElement, f32) {
                     .child(line(p.error_label.clone(), text::UI, ui_h, color::DANGER)),
             );
             if let Some(f) = save {
-                col = col.child(control_button(
+                let save = control_button(
                     format!("{}-error-save", p.id).into(),
                     p.save_text.clone(),
                     false,
                     f,
-                ));
+                );
+                col = col.child(save_row(save, more.take()));
             }
             col.into_any_element()
         }
@@ -361,12 +376,8 @@ pub fn media_card(mut p: MediaCardProps) -> (AnyElement, f32) {
         .child(player);
     if let (Some(f), false) = (p.on_save, p.state == PlayerState::Error) {
         // The save matches the player's buttons, 40px high (flow 06), not Button's 32px md size.
-        card = card.child(control_button(
-            format!("{}-save", p.id).into(),
-            p.save_text,
-            false,
-            f,
-        ));
+        let save = control_button(format!("{}-save", p.id).into(), p.save_text, false, f);
+        card = card.child(save_row(save, more));
     }
     (card.into_any_element(), h)
 }
@@ -399,6 +410,7 @@ mod tests {
             on_play: noop.clone(),
             on_toggle: noop.clone(),
             on_save: Some(noop),
+            more: None,
             video_view: None,
         };
         // 22 characters at 6.9px: 151.8, ceiled onto the 1/64px layout unit.

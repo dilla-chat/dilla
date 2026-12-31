@@ -498,7 +498,7 @@ fn server() -> AppState {
         id: DM,
         kind: dilla_client::state::dms::DM_KIND_PAIR,
         members: vec![BOB],
-        name: "Bob".into(),
+        deleted: Vec::new(),
         group: dilla_client::state::ChannelGroupState::Active,
     }]);
     s.ring.afk.insert(

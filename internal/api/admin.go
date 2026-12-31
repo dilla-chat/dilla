@@ -219,9 +219,11 @@ type auditItem struct {
 
 // audit is GET /v1/admin/audit?since=&limit=: the audit log's rows at or after
 // `since` (unix seconds, default 0), newest first, at most `limit` (default 100,
-// at most 1000), as `[[actor|null, action, target, detail, at]]`.
+// at most 1000), as `[[actor|null, action, target, detail, at]]`. The rows about
+// a report of the caller's own message are left out before the limit.
 func (a *Admin) audit(w http.ResponseWriter, r *http.Request) {
-	if _, err := a.adminSession(r); err != nil {
+	admin, err := a.adminSession(r)
+	if err != nil {
 		server.WriteError(w, err)
 		return
 	}
@@ -230,7 +232,7 @@ func (a *Admin) audit(w http.ResponseWriter, r *http.Request) {
 	if limit <= 0 {
 		limit = defaultAuditLimit
 	}
-	rows, err := a.repo.ListAudit(r.Context(), since, limit)
+	rows, err := a.repo.ListAuditFor(r.Context(), admin, since, limit)
 	if err != nil {
 		server.WriteError(w, err)
 		return

@@ -5,7 +5,6 @@
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui::prelude::FluentBuilder;
 use gpui::{
     Animation, AnimationExt, App, ElementId, InteractiveElement, IntoElement, ParentElement,
     RenderOnce, SharedString, Styled, Window, div, px,
@@ -118,7 +117,6 @@ pub struct CouldNotLoad {
     message: SharedString,
     retry_label: SharedString,
     on_retry: RetryHandler,
-    stacked: bool,
 }
 
 impl CouldNotLoad {
@@ -133,14 +131,7 @@ impl CouldNotLoad {
             message: message.into(),
             retry_label: retry_label.into(),
             on_retry: Rc::new(on_retry),
-            stacked: false,
         }
-    }
-
-    /// The button under the sentence instead of beside it, for a narrow column (the member list beside a channel).
-    pub fn stacked(mut self) -> Self {
-        self.stacked = true;
-        self
     }
 }
 
@@ -152,10 +143,7 @@ impl RenderOnce for CouldNotLoad {
             .a11y(Role::Alert, self.message.clone())
             .live(Live::Assertive)
             .flex()
-            .map(|body| match self.stacked {
-                true => body.flex_col().items_start(),
-                false => body.items_center(),
-            })
+            .items_center()
             .gap(settings::TEXT_GAP)
             .min_h(settings::ROW_MIN)
             .px(settings::ROW_PAD_X)
@@ -224,6 +212,109 @@ impl RenderOnce for EmptyCard {
                     .probe("settings-empty-text"),
             );
         card((self.id, "card"), vec![sentence.into_any_element()])
+    }
+}
+
+/// A card that stands for a whole page: a title, a sentence, and what to do about it, centred ("Could not load the
+/// reports").
+#[derive(IntoElement)]
+pub struct StateCard {
+    id: ElementId,
+    title: SharedString,
+    body: SharedString,
+    icon: Option<IconName>,
+    alert: bool,
+    action: Option<Button>,
+}
+
+impl StateCard {
+    pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            body: SharedString::default(),
+            icon: None,
+            alert: false,
+            action: None,
+        }
+    }
+
+    pub fn body(mut self, body: impl Into<SharedString>) -> Self {
+        self.body = body.into();
+        self
+    }
+
+    pub fn icon(mut self, icon: IconName) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// Something went wrong: it is read out as it appears.
+    pub fn alert(mut self) -> Self {
+        self.alert = true;
+        self
+    }
+
+    pub fn action(
+        mut self,
+        label: impl Into<SharedString>,
+        on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        let button = Button::new((self.id.clone(), "action"), label)
+            .size(ButtonSize::SettingsRow)
+            .on_click(on_click);
+        self.action = Some(button);
+        self
+    }
+}
+
+impl RenderOnce for StateCard {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let said = format!("{}. {}", self.title, self.body);
+        let words = div().id((self.id.clone(), "words"));
+        let words = match self.alert {
+            true => words.a11y(Role::Alert, said).live(Live::Assertive),
+            false => words.a11y(Role::Paragraph, said),
+        };
+        let content = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(10.0))
+            .w_full()
+            .px(px(16.0))
+            .py(px(28.0))
+            .text_center()
+            .children(
+                self.icon
+                    .map(|i| Icon::new(i).size(px(22.0)).color(color::FG_3)),
+            )
+            .child(
+                words
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(
+                        line(self.title, text::MD, 21.0, color::FG)
+                            .weight(crate::tokens::font::WEIGHT_LABEL),
+                    )
+                    .child(
+                        // Word by word, so that each line is centred.
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .justify_center()
+                            .gap_x(px(crate::text::mono_width(1, text::UI)))
+                            .children(
+                                self.body
+                                    .split(' ')
+                                    .map(|w| line(w.to_owned(), text::UI, 18.0, color::FG_2)),
+                            ),
+                    ),
+            )
+            .children(self.action);
+        card((self.id, "card"), vec![content.into_any_element()])
     }
 }
 

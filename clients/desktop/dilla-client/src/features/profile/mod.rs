@@ -133,13 +133,15 @@ fn apply_read_choice(s: &mut crate::state::AppState, writes: u64, choice: Presen
     }
 }
 
-/// controller.ts `refreshPresenceChoice`: reads the account's presence choice into the slice (at each ready, and when the
-/// instance tells this account's devices its presence changed). A failure keeps what is held: the next ready reads again.
+/// controller.ts `refreshPresenceChoice`: reads the account's presence choice, and whether it runs the host, into the state
+/// (at each ready, and when the instance tells this account's devices its presence changed). A failure keeps what is held:
+/// the next ready reads again.
 pub(crate) fn refresh_presence_choice(inner: &Arc<Inner>) {
     let reading = inner.clone();
     drop(inner.spawn(async move {
         let writes = reading.snapshot().profile.presence_writes;
         let raw = reading.api().get_account_me().await.map_err(refusal)?;
+        crate::features::reports::on_account_read(&reading, &raw);
         let choice = decode_presence_choice(&raw).map_err(refusal)?;
         reading.publish(move |s| apply_read_choice(s, writes, choice));
         Ok(())
@@ -155,6 +157,7 @@ impl Profile {
             let (saves, writes) = (snapshot.profile.saves, snapshot.profile.presence_writes);
             drop(snapshot);
             let raw = inner.api().get_account_me().await.map_err(refusal)?;
+            crate::features::reports::on_account_read(&inner, &raw);
             let me = decode_me(&raw).map_err(refusal)?;
             let choice = decode_presence_choice(&raw).map_err(refusal)?;
             inner.publish(move |s| {

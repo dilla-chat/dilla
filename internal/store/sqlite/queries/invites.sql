@@ -13,6 +13,10 @@ RETURNING *;
 -- name: RevokeInvite :exec
 UPDATE invites SET revoked_at = ? WHERE id = ?;
 
+-- name: RevokeAdminInvitesBy :execrows
+UPDATE invites SET revoked_at = sqlc.arg(at)
+WHERE created_by = sqlc.arg(created_by) AND grants_admin = 1 AND revoked_at IS NULL;
+
 -- name: ListInvites :many
 SELECT * FROM invites ORDER BY created DESC;
 
@@ -24,3 +28,6 @@ INSERT INTO invite_signups (user_id, invite_id, created) VALUES (?, ?, ?);
 
 -- name: TakeInviteSignup :execrows
 DELETE FROM invite_signups WHERE user_id = ? AND invite_id = ?;
+
+-- name: DeleteInviteSignupsByUser :execrows
+DELETE FROM invite_signups WHERE user_id = ?;

@@ -11,6 +11,7 @@ import (
 	"github.com/dilla-chat/dilla/internal/bot/identity"
 	"github.com/dilla-chat/dilla/internal/gateway"
 	"github.com/dilla-chat/dilla/internal/id"
+	"github.com/dilla-chat/dilla/internal/ops"
 	"github.com/dilla-chat/dilla/internal/server"
 	"github.com/dilla-chat/dilla/internal/store"
 )
@@ -366,68 +367,80 @@ func normalizeProfileField(name string, v *string, normalize func(string) (strin
 	return &out, nil
 }
 
-// DeleteMe tombstones the account: the row keeps its username so it can never
-// be re-registered (R36), every key column is zeroed by the store's own
-// TombstoneUser, the account is disabled and every session of every device is
-// deleted with the gateway told to close their sockets.
+// deleteMeRequest is the body of DELETE /v1/accounts/me: the step-up tokens made for deleting the account.
+type deleteMeRequest struct {
+	_       struct{} `cbor:",toarray"`
+	StepUps []string
+}
+
+// maxDeletionTokens: one for the password, one for the second factor.
+const maxDeletionTokens = 2
+
+// DeleteMe deletes the account (ops.DeleteAccount says what goes and what stays). It takes the password, if the account
+// has one, and a second factor that is old enough (DeletionFactorAge), each confirmed for this act; a session is not
+// enough, however new it is. When one of these changes before the deletion holds the account, nothing is deleted.
 //
-// It is a step-up route (interfaces.md §5.1), and the step-up this part of the
-// plan can enforce is the session's own freshness: the session must have been
-// established within auth.session.reauth_window. Re-verifying a credential —
-// the password, a passkey or a TOTP code — needs task 9's machinery and
-// replaces this check when it lands.
-//
-// Two halves of "delete" are NOT here, because part 1a has no table for either:
-// removing the user from every MLS group (task 19 onward) and purging the
-// credential rows (store.Auth declares no delete for a password, a TOTP secret,
-// a recovery code or a passkey). The tombstone disables the account, so every
-// one of those credentials stops authenticating immediately, but the rows stay
-// on disk — which is why protocol/09-http-api.md § Accounts and devices now
-// says so too, rather than promising a purge no instance performs.
+// The commit is the deletion. What follows it, the sockets, the calls and the encrypted groups, is not part of the
+// answer: a failure there is logged, and the sweeps finish it.
 func (d Deps) DeleteMe(w http.ResponseWriter, r *http.Request) {
 	sess, ok := session(r)
 	if !ok {
 		server.WriteError(w, server.Errorf(server.CodeUnauthenticated, ""))
 		return
 	}
+	if d.StepUps == nil {
+		d.logf(r, "api: DELETE /v1/accounts/me has no step-up tokens to check")
+		server.WriteError(w, server.Errorf(server.CodeInternal, "the step-up tokens are not wired"))
+		return
+	}
+	var req deleteMeRequest
+	if err := server.DecodeBody(w, r, maxCBORBody, &req); err != nil {
+		server.WriteError(w, err)
+		return
+	}
+	if len(req.StepUps) > maxDeletionTokens {
+		server.WriteError(w, server.Errorf(server.CodeInvalidRequest, "the body is [stepups], at most %d", maxDeletionTokens))
+		return
+	}
 	ctx := r.Context()
-	now := d.Clock.Now().Unix()
-	row, err := d.Repo.GetSessionByHash(ctx, sess.TokenHash, now)
+	// Before the proofs are spent: who has to hand a community over first should not have to give them twice.
+	if err := ops.MayDeleteAccount(ctx, d.Repo, sess.UserID); err != nil {
+		server.WriteError(w, d.deletionError(r, err))
+		return
+	}
+	still, err := d.ProveDeletion(ctx, sess, req.StepUps)
 	if err != nil {
-		server.WriteError(w, server.Errorf(server.CodeUnauthenticated, ""))
-		return
-	}
-	// Fail CLOSED on a missing Config. Skipping the freshness check because the
-	// dependency that carries the window is nil would let any live enrolled
-	// session, however old, tombstone the account and revoke every device —
-	// and a handler test that built Deps without a Config would pass while
-	// exercising no gate at all.
-	if d.Config == nil {
-		d.logf(r, "api: DELETE /v1/accounts/me has no config, so no step-up window")
-		server.WriteError(w, server.Errorf(server.CodeInternal, "the step-up window is not wired"))
-		return
-	}
-	if window := int64(d.Config.Auth.Session.ReauthWindow.Value().Seconds()); now-row.Created > window {
-		server.WriteError(w, server.Errorf(server.CodeForbidden,
-			"deleting an account needs a session established in the last %d seconds", window))
-		return
-	}
-	if err := d.Repo.Tx(ctx, func(tx store.Repository) error {
-		return tx.TombstoneUser(ctx, sess.UserID, now)
-	}); err != nil {
 		server.WriteError(w, d.storeError(r, err))
 		return
 	}
-	// RevokeUser disables the account, deletes every session and closes every
-	// socket; it runs after the tombstone so a failure leaves the account
-	// unusable rather than deleted-but-live.
-	// This request revokes the connection it arrived on: that connection closes after the 204 is written.
+	// This request revokes the connection it arrived on. With the mark, that connection closes after the answer.
 	gateway.SelfRevoking(ctx)
-	if err := d.Sessions.RevokeUser(ctx, sess.UserID); err != nil {
-		server.WriteError(w, d.storeError(r, err))
+	res, err := ops.DeleteAccount(ctx, d.Repo, sess.UserID, d.Clock.Now().Unix(), ops.DeleteAccountOptions{Actor: &sess.UserID, Check: still})
+	if err != nil {
+		server.WriteError(w, d.deletionError(r, err))
 		return
+	}
+	if d.Sessions.OnRevoke != nil {
+		for _, dev := range res.Revoked { // every one that was not revoked before, and those have no socket
+			d.Sessions.OnRevoke(dev)
+		}
 	}
 	d.noContent(w, r)
+	if d.AfterAccountDeleted != nil {
+		d.AfterAccountDeleted(context.WithoutCancel(ctx), sess.UserID, res)
+	}
+}
+
+// deletionError answers an account that cannot be deleted.
+func (d Deps) deletionError(r *http.Request, err error) error {
+	var owns *ops.OwnsCommunitiesError
+	switch {
+	case errors.As(err, &owns):
+		return ownerCannotGo()
+	case errors.Is(err, ops.ErrBotAccount):
+		return server.Errorf(server.CodeForbidden, "a Bot's account goes when the Bot is removed from its community")
+	}
+	return d.storeError(r, err)
 }
 
 // storeError maps a bare store failure. A not-found is 404; anything else is an

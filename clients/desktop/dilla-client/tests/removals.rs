@@ -10,7 +10,10 @@ mod world;
 use std::time::Duration;
 
 use dilla_client::Client;
-use dilla_client::state::{AppState, ChannelId, TimelineItemState};
+use dilla_client::features::moderation::Removal;
+use dilla_client::features::roles::{perm, viewer_channel_bits};
+use dilla_client::state::messages::Gone;
+use dilla_client::state::{AppState, ChannelId, CommunityId, MessageId, TimelineItemState};
 use dilla_client::store::open_store;
 use dilla_client::sync::GroupRow;
 use dilla_core::cbor::decode_strict;
@@ -124,6 +127,37 @@ async fn removal_reaches_live_client_as_tombstone() {
     })
     .await;
     body_nowhere(&s);
+    // Its signed entry says who removed it. Bob's own delete of a later message names nobody, also not on another device.
+    let who = |s: &AppState, msg| {
+        let row = s.timelines.get(&channel)?.items.iter();
+        row.clone().find(|i| i.msg_id == Some(msg))?.gone()
+    };
+    let at = |s: &AppState, seq| {
+        let row = s.timelines[&channel].items.iter();
+        row.clone().find(|i| i.seq == Some(seq)).unwrap().msg_id
+    };
+    let removed = at(&s, seq).unwrap();
+    wait_for(&b, Duration::from_secs(30), "who removed it", |s| {
+        who(s, removed) == Some(Gone::ByModerator)
+    })
+    .await;
+    let a = start(&alice).await;
+    let sent = b.send_text(channel, "a slip".into()).await.unwrap();
+    let own = sent.expect("queued");
+    for client in [&a, &b] {
+        wait_for(client, Duration::from_secs(30), "bob's own message", |s| {
+            let mut rows = s.timelines.get(&channel).into_iter().flat_map(|t| &t.items);
+            rows.any(|i| i.body == "a slip" && i.seq.is_some())
+        })
+        .await;
+    }
+    b.messages().delete(channel, own).await.unwrap().unwrap();
+    for client in [&a, &b] {
+        wait_for(client, Duration::from_secs(30), "bob's own delete", |s| {
+            who(s, own) == Some(Gone::ByAuthor) && who(s, removed) == Some(Gone::ByModerator)
+        })
+        .await;
+    }
 }
 
 #[cfg(feature = "testing")]
@@ -569,4 +603,191 @@ async fn a_resyncing_group_stays_hidden_until_its_feed_is_read() {
         "shown {:?} after the start",
         started.elapsed()
     );
+}
+
+/// Alice may remove other people's messages in `channel`, and her app knows it.
+async fn moderates(a: &Client, community: [u8; 16], channel: ChannelId) {
+    let ends = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let _ = a.roles().load_access(CommunityId(community)).await;
+        let bits = viewer_channel_bits(&a.state().borrow(), channel).unwrap_or(0);
+        if bits & u64::from(perm::MANAGE_MESSAGES) != 0 {
+            return;
+        }
+        assert!(tokio::time::Instant::now() < ends, "the rights");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// The replies of the open thread of `root`, and how many of them say [`BODY`].
+fn replies(s: &AppState, root: MessageId) -> (usize, usize) {
+    let shown = s.threads.threads.get(&root).map(|d| &d.replies);
+    let rows = shown.into_iter().flatten();
+    (
+        rows.clone().count(),
+        rows.filter(|i| i.body.contains(BODY)).count(),
+    )
+}
+
+/// The place of the message `msg` in its group, as `s` shows it.
+fn place(s: &AppState, channel: ChannelId, msg: MessageId) -> Option<u64> {
+    let log = s.timelines.get(&channel).into_iter().flat_map(|t| &t.items);
+    let threads = s.threads.threads.values().flat_map(|d| &d.replies);
+    log.chain(threads).find(|i| i.msg_id == Some(msg))?.seq
+}
+
+/// Bob's root, a reply in its thread and a message beside it. The last two mention Alice, are pinned, and say [`BODY`]; the
+/// thread, its channel's thread list, the pins and the mentions are open in both apps while `remove` takes them away.
+async fn words_leave_what_is_open(tag: &str, by_moderator: bool) {
+    let (host, alice, bob, c) = two_people(tag).await;
+    follow_wall_clock(&host).await;
+    let a = start(&alice).await;
+    let b = start(&bob).await;
+    let channel = general(&a, c).await;
+    general(&b, c).await;
+    both_in(&a, &b, channel).await;
+    let within = Duration::from_secs(30);
+    let sent = b.send_text(channel, "plan".into()).await.unwrap();
+    let root = sent.expect("queued");
+    for client in [&a, &b] {
+        let what = "the root";
+        wait_for(client, within, what, |s| place(s, channel, root).is_some()).await;
+        client.threads().open(channel, root).await.unwrap().unwrap();
+        client.threads().list(channel).await.unwrap().unwrap();
+    }
+    let words = format!("<@{}> {BODY}", hex(&alice.user_id));
+    let reply = b.threads().send_in_thread(channel, root, words.clone());
+    let reply = reply.await.unwrap().expect("queued");
+    let beside = b.send_text(channel, words).await.unwrap().expect("queued");
+    for client in [&a, &b] {
+        wait_for(client, within, "both messages", |s| {
+            [reply, beside]
+                .iter()
+                .all(|m| place(s, channel, *m).is_some())
+        })
+        .await;
+    }
+    for msg in [reply, beside] {
+        a.messages().pin(channel, msg, true).await.unwrap().unwrap();
+    }
+    // The dialog opens once both pins are there.
+    for client in [&a, &b] {
+        let ends = tokio::time::Instant::now() + within;
+        loop {
+            client.messages().load_pins(channel).await.unwrap().unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let s = client.state().borrow().clone();
+            if s.messages.pins.get(&channel).is_some_and(|p| p.len() == 2) {
+                break;
+            }
+            assert!(tokio::time::Instant::now() < ends, "the pins");
+        }
+    }
+    a.mentions().load().await.unwrap().unwrap();
+    assert_eq!(a.state().borrow().mentions.rows.len(), 2);
+    for client in [&a, &b] {
+        assert_eq!(replies(&client.state().borrow(), root), (1, 1));
+    }
+
+    moderates(&a, c, channel).await;
+    for msg in [reply, beside] {
+        if by_moderator {
+            let seq = place(&a.state().borrow(), channel, msg).unwrap();
+            let mo = a.moderation();
+            let gone = mo.remove_message(channel, msg, seq, "not here");
+            assert_eq!(gone.await.unwrap().removal, Removal::Accepted);
+        } else {
+            b.messages().delete(channel, msg).await.unwrap().unwrap();
+        }
+    }
+    // Nothing is opened, closed or pressed again. Activity looks at its rows after the rest: they are waited for too.
+    for (name, client) in [("alice", &a), ("bob", &b)] {
+        let s = wait_for(client, within, "the words to go", |s| {
+            !dilla_client::testing::holds_text(s, BODY) && s.mentions.rows.is_empty()
+        });
+        let s = s.await;
+        assert!(s.threads.open.is_some(), "{name}: the thread stays open");
+        assert_eq!(
+            s.messages.pins.get(&channel).map(Vec::len),
+            Some(0),
+            "{name}"
+        );
+        assert!(s.mentions.rows.is_empty(), "{name}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+async fn a_moderators_removal_takes_the_words_out_of_what_is_open() {
+    words_leave_what_is_open("rm-open-mod", true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+async fn an_authors_delete_takes_the_words_out_of_what_is_open() {
+    words_leave_what_is_open("rm-open-own", false).await;
+}
+
+/// A thread and a mentions inbox that were read further back than their first page: the removed message is on the last one. Its
+/// words go, and both stay as long as they were.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+async fn the_words_leave_the_earlier_pages_and_the_rest_stays() {
+    const ALL: usize = 203;
+    const MENTIONS: usize = 30;
+    let (host, alice, bob, c) = two_people("rm-open-far").await;
+    follow_wall_clock(&host).await;
+    let a = start(&alice).await;
+    let b = start(&bob).await;
+    let channel = general(&a, c).await;
+    general(&b, c).await;
+    both_in(&a, &b, channel).await;
+    let within = Duration::from_secs(60);
+    let sent = b.send_text(channel, "plan".into()).await.unwrap();
+    let root = sent.expect("queued");
+    let what = "the root";
+    wait_for(&a, within, what, |s| place(s, channel, root).is_some()).await;
+    a.threads().track(channel);
+    let me = hex(&alice.user_id);
+    let mut first = None;
+    for n in 0..ALL {
+        let words = match n {
+            0 => format!("<@{me}> {BODY}"),
+            n if n < MENTIONS => format!("<@{me}> n{n}"),
+            n => format!("n{n}"),
+        };
+        let sent = b.threads().send_in_thread(channel, root, words);
+        let sent = sent.await.unwrap().expect("queued");
+        first.get_or_insert(sent);
+    }
+    let first = first.unwrap();
+    wait_for(&a, within, "every reply", |s| {
+        s.threads
+            .summary(channel, root)
+            .is_some_and(|t| t.count as usize == ALL)
+    })
+    .await;
+    a.threads().open(channel, root).await.unwrap().unwrap();
+    wait_for(&a, within, "the newest page", |s| {
+        replies(s, root) == (200, 0)
+    })
+    .await;
+    a.threads().load_earlier().await.unwrap().unwrap();
+    wait_for(&a, within, "all of them", |s| replies(s, root) == (ALL, 1)).await;
+    a.mentions().load().await.unwrap().unwrap();
+    a.mentions().more().await.unwrap().unwrap();
+    assert_eq!(a.state().borrow().mentions.rows.len(), MENTIONS);
+
+    moderates(&a, c, channel).await;
+    let seq = place(&a.state().borrow(), channel, first).unwrap();
+    let mo = a.moderation();
+    let gone = mo.remove_message(channel, first, seq, "not here");
+    assert_eq!(gone.await.unwrap().removal, Removal::Accepted);
+    // Activity looks at its rows after the rest.
+    let s = wait_for(&a, within, "the words to go", |s| {
+        !dilla_client::testing::holds_text(s, BODY) && s.mentions.rows.len() < MENTIONS
+    })
+    .await;
+    assert_eq!(replies(&s, root), (ALL, 0), "its place in the thread stays");
+    assert_eq!(s.mentions.rows.len(), MENTIONS - 1);
 }

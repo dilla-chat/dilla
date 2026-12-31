@@ -1,0 +1,138 @@
+{
+  "name": "attachments/remove-late-many",
+  "window": [
+    1280,
+    800
+  ],
+  "viewer": "ada",
+  "route": "/c/{midgard}/{midgard/general}",
+  "clock": 1798197660,
+  "world": {
+    "people": [
+      {
+        "id": "ada",
+        "display": "Ada"
+      },
+      {
+        "id": "mira",
+        "display": "Mira"
+      },
+      {
+        "id": "bjorn",
+        "display": "Björn"
+      }
+    ],
+    "servers": [
+      {
+        "id": "midgard",
+        "name": "Midgard Crew",
+        "owner": "ada",
+        "members": [
+          "ada",
+          "mira",
+          "bjorn"
+        ],
+        "channels": [
+          {
+            "id": "general",
+            "kind": "text",
+            "name": "general"
+          }
+        ]
+      }
+    ],
+    "messages": [
+      {
+        "channel": "midgard/general",
+        "key": "m1",
+        "sender": "bjorn",
+        "ts": 1798196520,
+        "body": "raid tonight at 20:00?"
+      },
+      {
+        "channel": "midgard/general",
+        "key": "m2",
+        "sender": "mira",
+        "ts": 1798196580,
+        "body": "bring the good shields"
+      },
+      {
+        "channel": "midgard/general",
+        "key": "m3",
+        "sender": "mira",
+        "ts": 1798196640,
+        "body": "who has the map"
+      },
+      {
+        "channel": "midgard/general",
+        "key": "m4",
+        "sender": "bjorn",
+        "ts": 1798196700,
+        "body": "not me"
+      },
+      {
+        "channel": "midgard/general",
+        "key": "m5",
+        "sender": "bjorn",
+        "ts": 1798196760,
+        "body": "look in the chest"
+      },
+      {
+        "channel": "midgard/general",
+        "key": "m6",
+        "sender": "mira",
+        "ts": 1798196820,
+        "body": "which chest"
+      },
+      {
+        "channel": "midgard/general",
+        "key": "m7",
+        "sender": "mira",
+        "ts": 1798196880,
+        "body": "the one by the door"
+      },
+      {
+        "channel": "midgard/general",
+        "key": "m8",
+        "sender": "bjorn",
+        "ts": 1798196940,
+        "body": "it is empty"
+      },
+      {
+        "channel": "midgard/general",
+        "key": "m9",
+        "sender": "bjorn",
+        "ts": 1798197000,
+        "body": "then Mira has it"
+      },
+      {
+        "channel": "midgard/general",
+        "key": "m10",
+        "sender": "mira",
+        "ts": 1798197060,
+        "body": "I do not"
+      },
+      {
+        "channel": "midgard/general",
+        "key": "m11",
+        "sender": "mira",
+        "ts": 1798197120,
+        "body": "so who does"
+      },
+      {
+        "channel": "midgard/general",
+        "key": "m12",
+        "sender": "bjorn",
+        "ts": 1798197180,
+        "body": "ask Ada"
+      }
+    ],
+    "file_removals": true,
+    "removal": "InTurn"
+  },
+  "steps": [
+    {
+      "do": "settle"
+    }
+  ]
+}

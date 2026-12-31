@@ -482,31 +482,31 @@ func (p *Passkeys) BeginStepUp(ctx context.Context, userID id.ID) (id.ID, []byte
 // FinishStepUp verifies a step-up assertion for caller. The ceremony must be a step-up begun for
 // caller (ErrNotYourCeremony otherwise: a discoverable login's ceremony, or another account's),
 // the assertion must verify against caller's credentials for this rp_id, and THIS assertion must
-// carry UV.
-func (p *Passkeys) FinishStepUp(ctx context.Context, ceremonyID id.ID, response []byte, caller id.ID) error {
+// carry UV. It returns the id of the credential that signed.
+func (p *Passkeys) FinishStepUp(ctx context.Context, ceremonyID id.ID, response []byte, caller id.ID) ([]byte, error) {
 	session, owner, err := p.takeSession(ctx, ceremonyID, ceremonyLogin)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if owner == nil || *owner != caller {
-		return ErrNotYourCeremony
+		return nil, ErrNotYourCeremony
 	}
 	u, err := p.user(ctx, caller)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	parsed, err := protocol.ParseCredentialRequestResponseBody(strings.NewReader(string(response)))
 	if err != nil {
-		return fmt.Errorf("auth: parse step-up assertion: %w", err)
+		return nil, fmt.Errorf("auth: parse step-up assertion: %w", err)
 	}
 	cred, err := p.wa.ValidateLogin(u, session, parsed)
 	if err != nil {
-		return fmt.Errorf("auth: validate step-up: %w", err)
+		return nil, fmt.Errorf("auth: validate step-up: %w", err)
 	}
 	if !parsed.Response.AuthenticatorData.Flags.HasUserVerified() {
-		return errors.New("auth: the step-up assertion did not verify the user")
+		return nil, errors.New("auth: the step-up assertion did not verify the user")
 	}
-	return p.repo.UpdateWebauthnCredential(ctx, cred.ID, int64(cred.Authenticator.SignCount),
+	return cred.ID, p.repo.UpdateWebauthnCredential(ctx, cred.ID, int64(cred.Authenticator.SignCount),
 		flagBytes(cred.Flags), p.clk.Now().Unix())
 }
 

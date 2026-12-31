@@ -21,6 +21,7 @@ pub mod mls;
 pub mod native_store;
 pub mod public_group;
 pub mod sframe;
+pub mod text;
 #[cfg(feature = "vectors")]
 pub mod vectors;
 
@@ -81,5 +82,6 @@ pub const WIRE_VERSION: u64 = 10;
 /// can commit it, `public_group_broken_nodes` counts the tree nodes no commit can use,
 /// `public_group_group_info_serves` says whether a device can join by a GroupInfo,
 /// `public_group_state` reports whether the group context is the core's own, and `validate_key_package` answers `E_KEY_PACKAGE` for a package that
-/// cannot be read or is not valid.
-pub const ABI_VERSION: u64 = 12;
+/// cannot be read or is not valid. **13** since the queue judge has a verdict of its own for a KeyPackage
+/// out of its life.
+pub const ABI_VERSION: u64 = 13;

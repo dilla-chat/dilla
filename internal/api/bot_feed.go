@@ -471,7 +471,7 @@ func (f *BotFeed) process(b *feedBot, batch feedBatch) {
 				return err
 			}
 			users = append(users, joined...)
-			// A rejoining member may still be timed out.
+			// Somebody who comes back may be in a timeout that was given, changed or lifted since the Bot was told.
 			timeouts = append(timeouts, joined...)
 		}
 		if batch.channel {
@@ -1128,16 +1128,14 @@ func cmpUint(a, b uint64) int {
 }
 
 // memberTimeouts sends each of users' timeout when it differs from what the Bot was told (task 15): the end in
-// unix seconds, or 0 once it is cleared. A member who left is forgotten without an event (their member event says so).
+// unix seconds, or 0 once it is cleared. Nothing is sent about somebody who left, and b.timeouts keeps what the Bot was
+// told of them, as the Bot does: when they come back it hears of a change made meanwhile.
 func (f *BotFeed) memberTimeouts(ctx context.Context, b *feedBot, users []id.ID, inScope func(id.ID) bool, send func(gateway.Frame) error) error {
 	users = slices.Clone(users)
 	slices.SortFunc(users, compareIDs)
 	now := f.o.Clock.Now().Unix()
 	for _, u := range slices.Compact(users) {
 		if !inScope(u) {
-			b.mu.Lock()
-			delete(b.timeouts, u)
-			b.mu.Unlock()
 			continue
 		}
 		var until uint64

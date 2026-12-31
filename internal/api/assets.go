@@ -32,12 +32,21 @@ type assetKind struct {
 	// ManageRemovesOnly: only a Manage holder removes a reference, its uploader included (kind 3). Otherwise
 	// an uploader removes their own.
 	ManageRemovesOnly bool
+	// EditAudit is the audit action of an accepted edit (assetedits.go); empty for a kind that has no edits.
+	EditAudit string
+}
+
+// mayChange is the one rule for changing or removing ref: its uploader, unless the kind leaves that to
+// managers, or a holder of the kind's bit. A kind this binary does not know leaves only the uploader.
+func mayChange(ref store.CommunityBlobRef, uid id.ID, bits Bits) bool {
+	k, known := assetKinds[ref.Kind]
+	return ref.UploaderUser == uid && !k.ManageRemovesOnly || known && bits.Has(k.Manage)
 }
 
 // assetKinds is every asset kind the community routes serve; any other kind, kind 2 (a user's profile
 // picture, userAvatarKind) included, is 400 E_INVALID_REQUEST.
 var assetKinds = map[uint8]assetKind{
-	0: {MaxBytes: 2_097_152, MaxCount: 48, Manage: PermManageSounds, Audit: "sound.delete"},
+	0: {MaxBytes: 2_097_152, MaxCount: 48, Manage: PermManageSounds, Audit: "sound.delete", EditAudit: "sound.edit"},
 	1: {MaxBytes: 3_145_728, MaxCount: 2, Manage: PermManageCommunity, Audit: "community.icon"},
 	// Wire 10: a custom emoji, 256 KiB a blob, 250 a community (64 MB in all).
 	3: {MaxBytes: 262_144, MaxCount: 250, Manage: PermManageCommunity, Audit: "community.emoji", ManageRemovesOnly: true},
@@ -68,11 +77,17 @@ func newRefRoutes(repo store.Repository, bs *blob.Store, cfg config.Blobs, clk c
 // Assets serves the community asset reference routes of protocol/09 § Server assets: a community's
 // content-addressed blobs of one asset kind (0 sound, 1 server icon, 3 custom emoji), over the same blob store, quota and
 // upload meter as the channel blob routes. The routes stay on HTTP, like the channel blob routes.
-type Assets struct{ refRoutes }
+type Assets struct {
+	refRoutes
+	edits editMeter
+}
 
 // NewAssets wires the routes over one blob store and the [blobs] configuration.
 func NewAssets(repo store.Repository, bs *blob.Store, cfg config.Blobs, clk clock.Clock, log *slog.Logger) *Assets {
-	return &Assets{newRefRoutes(repo, bs, cfg, clk, log, "community asset route failed")}
+	return &Assets{
+		refRoutes: newRefRoutes(repo, bs, cfg, clk, log, "community asset route failed"),
+		edits:     editMeter{buckets: newSoundBuckets(assetEditBurst, assetEditWindowMs)},
+	}
 }
 
 // WithUploadMeter makes the routes spend m, the per-user budget the channel blob routes spend too.
@@ -98,6 +113,8 @@ func (a *Assets) Register(mux *server.Mux) {
 	// The reference list is a socket route, as every list the app reads with its socket up; the bodies, their confirm
 	// and their delete stay on HTTP above, as the channel blob routes do.
 	mux.Socket("GET /v1/communities/{id}/assets", http.HandlerFunc(a.list))
+	mux.HandleFunc("PUT /v1/communities/{id}/assets/{blob_id}/edit", a.edit)
+	mux.Socket("GET /v1/communities/{id}/asset-edits", http.HandlerFunc(a.listEdits))
 }
 
 // fail answers err, logging an unexpected one by the route and a code only: never an id or the error
@@ -624,7 +641,7 @@ func (a *Assets) delete(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		k, known := assetKinds[ref.Kind]
-		if (ref.UploaderUser != s.UserID || k.ManageRemovesOnly) && (!known || !bits.Has(k.Manage)) {
+		if !mayChange(ref, s.UserID, bits) {
 			return server.Errorf(server.CodeForbidden, "missing permission")
 		}
 		if err := requireCommunityWire(ctx, tx, s.WireVersion, &cid); err != nil {
@@ -654,36 +671,38 @@ func (a *Assets) delete(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// listTarget parses {id} and ?kind= for a list route and gates the caller: a member that is not a Bot, on the
+// community's wire.
+func (a *Assets) listTarget(r *http.Request) (id.ID, uint8, assetKind, error) {
+	s, err := enrolledSession(r)
+	if err != nil {
+		return id.ID{}, 0, assetKind{}, err
+	}
+	cid, err := server.PathID(r, "id")
+	if err != nil {
+		return cid, 0, assetKind{}, err
+	}
+	if _, err := assetMemberBits(r.Context(), a.repo, cid, s.UserID); err != nil {
+		return cid, 0, assetKind{}, err
+	}
+	kind, k, err := queryKind(r)
+	if err != nil {
+		return cid, kind, k, err
+	}
+	return cid, kind, k, requireCommunityWire(r.Context(), a.repo, s.WireVersion, &cid)
+}
+
 // list is GET /v1/communities/{id}/assets?kind=: the community's references of the kind,
 // `[[blob_id, uploader_user, uploader_device, created_ts, size, confirmed]]` by created_ts, then
 // blob_id, for a member that is not a Bot.
 func (a *Assets) list(w http.ResponseWriter, r *http.Request) {
 	const route = "list"
-	s, err := enrolledSession(r)
+	cid, kind, _, err := a.listTarget(r)
 	if err != nil {
 		a.fail(w, r, route, err)
 		return
 	}
-	cid, err := server.PathID(r, "id")
-	if err != nil {
-		a.fail(w, r, route, err)
-		return
-	}
-	ctx := r.Context()
-	if _, err := assetMemberBits(ctx, a.repo, cid, s.UserID); err != nil {
-		a.fail(w, r, route, err)
-		return
-	}
-	kind, _, err := queryKind(r)
-	if err != nil {
-		a.fail(w, r, route, err)
-		return
-	}
-	if err := requireCommunityWire(ctx, a.repo, s.WireVersion, &cid); err != nil {
-		a.fail(w, r, route, err)
-		return
-	}
-	refs, err := a.repo.ListCommunityBlobRefs(ctx, cid, kind)
+	refs, err := a.repo.ListCommunityBlobRefs(r.Context(), cid, kind)
 	if err != nil {
 		a.fail(w, r, route, err)
 		return

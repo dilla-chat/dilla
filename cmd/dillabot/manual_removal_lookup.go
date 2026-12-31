@@ -17,7 +17,19 @@ func (r manualRemovalLookup) AcceptedManualRemoval(ctx context.Context, installa
 	if r.Session == nil {
 		return service.AcceptedManualRemovalReceipt{}, client.ErrInvalidConfig
 	}
-	receipt, err := r.Session.AcceptedModerationRemoval(ctx, installation, request)
+	return manualRemovalReceipt(r.Session.AcceptedModerationRemoval(ctx, installation, request))
+}
+
+type manualFileRemovalLookup struct{ Session *client.Session }
+
+func (r manualFileRemovalLookup) AcceptedManualRemoval(ctx context.Context, installation, request id.ID) (service.AcceptedManualRemovalReceipt, error) {
+	if r.Session == nil {
+		return service.AcceptedManualRemovalReceipt{}, client.ErrInvalidConfig
+	}
+	return manualRemovalReceipt(r.Session.AcceptedModerationFileRemoval(ctx, installation, request))
+}
+
+func manualRemovalReceipt(receipt client.AcceptedModerationRemovalReceipt, err error) (service.AcceptedManualRemovalReceipt, error) {
 	if err != nil {
 		return service.AcceptedManualRemovalReceipt{}, err
 	}

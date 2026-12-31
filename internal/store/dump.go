@@ -49,7 +49,7 @@ var DumpTables = []string{
 	// This can only advance the fence and conservatively invalidates old tickets.
 	"instances", "instance_settings", "users", "user_presence", "devices", "device_lists", "sessions",
 	"password_credentials", "totp_secrets", "recovery_codes", "webauthn_users",
-	"webauthn_credentials", "webauthn_ceremonies", "oidc_identities", "login_attempts",
+	"webauthn_credentials", "webauthn_ceremonies", "oidc_identities", "login_attempts", "sign_in_changes",
 	"invites", "reports", "audit_log",
 	// 004_mls.sql, appended by task 19, parents before children: a group before
 	// its handshakes, proposals and leaves, and a Welcome payload before the
@@ -67,6 +67,8 @@ var DumpTables = []string{
 	"communities", "members", "community_member_episodes", "community_member_timeouts", "manual_warning_actions", "roles", "member_roles", "member_role_grant_sources", "self_role_policy",
 	// 031_moderation_removals.sql: permanent per-group markers reference both communities and groups.
 	"moderation_removal_heads", "moderation_removals",
+	// 067_moderation_file_removals.sql: the same for the removals of files.
+	"moderation_file_removal_heads", "moderation_file_removals",
 	// 052_voice_moderation.sql (batch 4): a member's server mute and deafen and the voice moderation
 	// feed. Their parents are communities and users; a restore that dropped voice_moderation would
 	// lift every server mute.
@@ -132,6 +134,9 @@ var DumpTables = []string{
 	// parents are blobs and communities; a restore that dropped it would leave every server without its sounds
 	// and let the sweeper collect their bytes.
 	"community_blob_refs",
+	// 065_asset_edits.sql: the sealed names and icons sounds are shown with. Its parent is community_blob_refs (the
+	// cascade); a restore that dropped it would show every edited sound under its first name.
+	"community_asset_edits",
 	// 062_user_avatar_refs.sql (profile pictures): a user's references to their picture's blobs. Its parent is
 	// blobs; a restore that dropped it would leave every account without its picture and let the sweeper
 	// collect the bytes.

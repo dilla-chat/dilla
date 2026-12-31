@@ -46,6 +46,45 @@ impl Roving {
     }
 }
 
+/// Whether the item with the focus must be brought into view at a draw: its place, as the owner describes it, is not the
+/// one of the last draw, and the keyboard is in use. Otherwise it stays where the wheel left it, so nobody who clicked and
+/// then scrolled is thrown back.
+#[derive(Clone, Debug)]
+pub struct Follow<P> {
+    at: Option<P>,
+    again: bool,
+}
+
+impl<P> Default for Follow<P> {
+    fn default() -> Self {
+        Self {
+            at: None,
+            again: false,
+        }
+    }
+}
+
+impl<P: PartialEq> Follow<P> {
+    /// `at` is the place at this draw, `None` while no item has the focus; `keyboard`:
+    /// `Window::last_input_was_keyboard`.
+    pub fn moved(&mut self, at: Option<P>, keyboard: bool) -> bool {
+        let again = std::mem::take(&mut self.again);
+        let moved = at.is_some() && (again || self.at != at);
+        self.at = at;
+        moved && keyboard
+    }
+
+    /// The place at the last draw.
+    pub fn last(&self) -> Option<&P> {
+        self.at.as_ref()
+    }
+
+    /// The next draw brings the item into view wherever it is (a key that moved nothing).
+    pub fn again(&mut self) {
+        self.again = true;
+    }
+}
+
 /// `count` focus handles that live as long as the element `key` keeps rendering, so a list can move focus between its items
 /// (the handles grow with the list and never shrink).
 pub fn focus_handles(
@@ -89,6 +128,23 @@ mod tests {
 
     fn k(s: &'static str) -> Keystroke {
         Keystroke::parse(s).unwrap()
+    }
+
+    #[test]
+    fn follow_brings_back_what_moved_for_the_keyboard_alone() {
+        let mut f = Follow::default();
+        assert!(!f.moved(None::<u8>, true));
+        assert!(f.moved(Some(1), true), "the focus came");
+        assert!(
+            !f.moved(Some(1), true),
+            "nothing moved: the wheel may leave it"
+        );
+        assert!(!f.moved(Some(2), false), "a pointer is in use");
+        assert!(!f.moved(Some(2), true), "that move is over");
+        f.again();
+        assert!(f.moved(Some(2), true), "a key that moved nothing");
+        assert!(!f.moved(None, true), "the focus went");
+        assert_eq!(f.last(), None);
     }
 
     #[test]

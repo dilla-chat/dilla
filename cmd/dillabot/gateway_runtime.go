@@ -64,6 +64,8 @@ type botGatewayRuntime struct {
 	// the client last logged gone (guarded by mu; v0.1.0-bot2.2, F8).
 	helperServing    map[id.ID]helperServing
 	helperGoneLogged map[id.ID]*native.Client
+	// removed clears the folders of the installations the host names as removed (removed_installations.go); nil in tests.
+	removed *removedInstallations
 	// starts runs the native helper starts off the loop (fix round, I-2; helper_start.go).
 	starts helperStarts
 	// feeds is each installation's feed handler, which outlives a pass and a gateway connection (guarded by mu).

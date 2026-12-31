@@ -7,46 +7,143 @@ package pgdb
 
 import (
 	"context"
+	"database/sql"
 
 	id "github.com/dilla-chat/dilla/internal/id"
 )
 
+const clearAuditAbout = `-- name: ClearAuditAbout :exec
+UPDATE audit_log SET about_user = NULL WHERE about_user = $1
+`
+
+type ClearAuditAboutParams struct {
+	AboutUser *id.ID
+}
+
+// A deleted account has nobody left to withhold a row from.
+func (q *Queries) ClearAuditAbout(ctx context.Context, arg ClearAuditAboutParams) error {
+	_, err := q.db.ExecContext(ctx, clearAuditAbout, arg.AboutUser)
+	return err
+}
+
+const deleteReportClosedBefore = `-- name: DeleteReportClosedBefore :execrows
+DELETE FROM reports WHERE id = $1 AND closed_at <= $2
+`
+
+type DeleteReportClosedBeforeParams struct {
+	ID       id.ID
+	ClosedAt sql.NullInt64
+}
+
+// One report of the sweep, envelope and key included, if it is still closed at or before the given time: one that was
+// opened again meanwhile stays.
+func (q *Queries) DeleteReportClosedBefore(ctx context.Context, arg DeleteReportClosedBeforeParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteReportClosedBefore, arg.ID, arg.ClosedAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const emptyReportNotes = `-- name: EmptyReportNotes :exec
+UPDATE audit_log SET detail = ''
+ WHERE target = $1 AND action IN ('report.reopen', 'report.resolve', 'report.dismiss')
+`
+
+type EmptyReportNotesParams struct {
+	Target string
+}
+
+// The notes about a deleted report go with it: free text about a private message. Who, when and what stay.
+func (q *Queries) EmptyReportNotes(ctx context.Context, arg EmptyReportNotesParams) error {
+	_, err := q.db.ExecContext(ctx, emptyReportNotes, arg.Target)
+	return err
+}
+
+const getOpenReport = `-- name: GetOpenReport :one
+SELECT id FROM reports
+ WHERE reporter = $1 AND group_id = $2 AND seq = $3
+   AND verification_result = $4 AND status = 0
+`
+
+type GetOpenReportParams struct {
+	Reporter           id.ID
+	GroupID            id.ID
+	Seq                int64
+	VerificationResult string
+}
+
+// The open report a new one with the same reporter, message and result is folded into.
+func (q *Queries) GetOpenReport(ctx context.Context, arg GetOpenReportParams) (id.ID, error) {
+	row := q.db.QueryRowContext(ctx, getOpenReport,
+		arg.Reporter,
+		arg.GroupID,
+		arg.Seq,
+		arg.VerificationResult,
+	)
+	var id id.ID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const getReport = `-- name: GetReport :one
-SELECT id, reporter, group_id, seq, revealed_envelope, k_f, franking_key_id, verification_result, status, created FROM reports WHERE id = $1
+SELECT id, reporter, author_user, group_id, seq, k_f, franking_key_id, verification_result, status, created, closed_at, revealed_envelope
+  FROM reports
+ WHERE id = $1 AND (author_user IS NULL OR author_user <> $2)
 `
 
 type GetReportParams struct {
-	ID id.ID
+	ID     id.ID
+	Reader *id.ID
 }
 
-func (q *Queries) GetReport(ctx context.Context, arg GetReportParams) (Reports, error) {
-	row := q.db.QueryRowContext(ctx, getReport, arg.ID)
-	var i Reports
+type GetReportRow struct {
+	ID                 id.ID
+	Reporter           id.ID
+	AuthorUser         *id.ID
+	GroupID            id.ID
+	Seq                int64
+	KF                 []byte
+	FrankingKeyID      id.ID
+	VerificationResult string
+	Status             int64
+	Created            int64
+	ClosedAt           sql.NullInt64
+	RevealedEnvelope   []byte
+}
+
+// One report, unless the reader wrote the reported message: then there is none, as for an unknown id.
+func (q *Queries) GetReport(ctx context.Context, arg GetReportParams) (GetReportRow, error) {
+	row := q.db.QueryRowContext(ctx, getReport, arg.ID, arg.Reader)
+	var i GetReportRow
 	err := row.Scan(
 		&i.ID,
 		&i.Reporter,
+		&i.AuthorUser,
 		&i.GroupID,
 		&i.Seq,
-		&i.RevealedEnvelope,
 		&i.KF,
 		&i.FrankingKeyID,
 		&i.VerificationResult,
 		&i.Status,
 		&i.Created,
+		&i.ClosedAt,
+		&i.RevealedEnvelope,
 	)
 	return i, err
 }
 
 const insertAudit = `-- name: InsertAudit :exec
-INSERT INTO audit_log (actor, action, target, detail, at) VALUES ($1, $2, $3, $4, $5)
+INSERT INTO audit_log (actor, action, target, detail, at, about_user) VALUES ($1, $2, $3, $4, $5, $6)
 `
 
 type InsertAuditParams struct {
-	Actor  *id.ID
-	Action string
-	Target string
-	Detail string
-	At     int64
+	Actor     *id.ID
+	Action    string
+	Target    string
+	Detail    string
+	At        int64
+	AboutUser *id.ID
 }
 
 func (q *Queries) InsertAudit(ctx context.Context, arg InsertAuditParams) error {
@@ -56,28 +153,42 @@ func (q *Queries) InsertAudit(ctx context.Context, arg InsertAuditParams) error 
 		arg.Target,
 		arg.Detail,
 		arg.At,
+		arg.AboutUser,
 	)
 	return err
 }
 
 const listAudit = `-- name: ListAudit :many
-SELECT id, actor, action, target, detail, at FROM audit_log WHERE at >= $1 ORDER BY id DESC LIMIT $2::bigint
+SELECT id, actor, action, target, detail, at FROM audit_log
+ WHERE at >= $1 AND (about_user IS NULL OR about_user <> $2)
+ ORDER BY id DESC LIMIT $3::bigint
 `
 
 type ListAuditParams struct {
 	At      int64
+	Reader  *id.ID
 	MaxRows int64
 }
 
-func (q *Queries) ListAudit(ctx context.Context, arg ListAuditParams) ([]AuditLog, error) {
-	rows, err := q.db.QueryContext(ctx, listAudit, arg.At, arg.MaxRows)
+type ListAuditRow struct {
+	ID     int64
+	Actor  *id.ID
+	Action string
+	Target string
+	Detail string
+	At     int64
+}
+
+// The audit log without the rows about the reader's own messages; the zero id reads all of it.
+func (q *Queries) ListAudit(ctx context.Context, arg ListAuditParams) ([]ListAuditRow, error) {
+	rows, err := q.db.QueryContext(ctx, listAudit, arg.At, arg.Reader, arg.MaxRows)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []AuditLog{}
+	items := []ListAuditRow{}
 	for rows.Next() {
-		var i AuditLog
+		var i ListAuditRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.Actor,
@@ -99,35 +210,122 @@ func (q *Queries) ListAudit(ctx context.Context, arg ListAuditParams) ([]AuditLo
 	return items, nil
 }
 
-const listReports = `-- name: ListReports :many
-SELECT id, reporter, group_id, seq, revealed_envelope, k_f, franking_key_id, verification_result, status, created FROM reports ORDER BY created DESC, id DESC LIMIT $1::bigint
+const listReportSizes = `-- name: ListReportSizes :many
+SELECT CAST(octet_length(r.revealed_envelope) AS BIGINT) AS size FROM reports r
+ WHERE (r.author_user IS NULL OR r.author_user <> $1)
+   AND (r.created < $2 OR (r.created = $2 AND r.id < $3))
+ ORDER BY r.created DESC, r.id DESC LIMIT $4::bigint
 `
 
-type ListReportsParams struct {
-	MaxRows int64
+type ListReportSizesParams struct {
+	Reader        *id.ID
+	BeforeCreated int64
+	BeforeID      id.ID
+	MaxRows       int64
 }
 
-// GET /v1/reports (Plan 2 task 17): the queue, newest first, ties broken by id.
-func (q *Queries) ListReports(ctx context.Context, arg ListReportsParams) ([]Reports, error) {
-	rows, err := q.db.QueryContext(ctx, listReports, arg.MaxRows)
+// The size of each envelope on the page ListReports would answer, in its order: the page is cut at its byte
+// budget before an envelope is read.
+func (q *Queries) ListReportSizes(ctx context.Context, arg ListReportSizesParams) ([]int64, error) {
+	rows, err := q.db.QueryContext(ctx, listReportSizes,
+		arg.Reader,
+		arg.BeforeCreated,
+		arg.BeforeID,
+		arg.MaxRows,
+	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []Reports{}
+	items := []int64{}
 	for rows.Next() {
-		var i Reports
+		var size int64
+		if err := rows.Scan(&size); err != nil {
+			return nil, err
+		}
+		items = append(items, size)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listReports = `-- name: ListReports :many
+SELECT r.id, r.reporter, r.group_id, r.seq, r.revealed_envelope, r.verification_result, r.status, r.created,
+       CAST(COALESCE(NULLIF(ru.display, ''), ru.username, '') AS TEXT) AS reporter_name,
+       CAST(COALESCE(NULLIF(au.display, ''), au.username, '') AS TEXT) AS author_name,
+       CAST(COALESCE(c.id, ''::bytea) AS BYTEA) AS channel,
+       CAST(CASE WHEN cm.id IS NULL THEN '' ELSE c.name END AS TEXT) AS channel_name,
+       CAST(COALESCE(cm.name, '') AS TEXT) AS community_name
+  FROM reports r
+  LEFT JOIN users ru ON ru.id = r.reporter AND ru.deleted_at IS NULL
+  LEFT JOIN users au ON au.id = r.author_user AND au.deleted_at IS NULL
+  LEFT JOIN mls_groups g ON g.group_id = r.group_id
+  LEFT JOIN channels c ON c.id = COALESCE(g.target_id, r.group_id)
+  LEFT JOIN communities cm ON cm.id = c.community_id AND cm.deleted_at IS NULL AND c.deleted_at IS NULL
+ WHERE (r.author_user IS NULL OR r.author_user <> $1)
+   AND (r.created < $2 OR (r.created = $2 AND r.id < $3))
+ ORDER BY r.created DESC, r.id DESC LIMIT $4::bigint
+`
+
+type ListReportsParams struct {
+	Reader        *id.ID
+	BeforeCreated int64
+	BeforeID      id.ID
+	MaxRows       int64
+}
+
+type ListReportsRow struct {
+	ID                 id.ID
+	Reporter           id.ID
+	GroupID            id.ID
+	Seq                int64
+	RevealedEnvelope   []byte
+	VerificationResult string
+	Status             int64
+	Created            int64
+	ReporterName       string
+	AuthorName         string
+	Channel            []byte
+	ChannelName        string
+	CommunityName      string
+}
+
+// GET /v1/reports: the queue without the reports about the reader's own messages, newest first, ties broken by
+// id. A name is ” when there is none: a deleted account, an unknown author, a DM, a deleted channel or
+// community. group_id is an MLS group's, whose target is the channel, or a readable channel's own.
+func (q *Queries) ListReports(ctx context.Context, arg ListReportsParams) ([]ListReportsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listReports,
+		arg.Reader,
+		arg.BeforeCreated,
+		arg.BeforeID,
+		arg.MaxRows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListReportsRow{}
+	for rows.Next() {
+		var i ListReportsRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.Reporter,
 			&i.GroupID,
 			&i.Seq,
 			&i.RevealedEnvelope,
-			&i.KF,
-			&i.FrankingKeyID,
 			&i.VerificationResult,
 			&i.Status,
 			&i.Created,
+			&i.ReporterName,
+			&i.AuthorName,
+			&i.Channel,
+			&i.ChannelName,
+			&i.CommunityName,
 		); err != nil {
 			return nil, err
 		}
@@ -142,51 +340,113 @@ func (q *Queries) ListReports(ctx context.Context, arg ListReportsParams) ([]Rep
 	return items, nil
 }
 
-const putReport = `-- name: PutReport :exec
-INSERT INTO reports (id, reporter, group_id, seq, revealed_envelope, k_f, franking_key_id, verification_result, status, created)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+const listReportsClosedBefore = `-- name: ListReportsClosedBefore :many
+SELECT id, author_user FROM reports WHERE closed_at <= $1 ORDER BY closed_at LIMIT $2::bigint
+`
+
+type ListReportsClosedBeforeParams struct {
+	ClosedAt sql.NullInt64
+	MaxRows  int64
+}
+
+type ListReportsClosedBeforeRow struct {
+	ID         id.ID
+	AuthorUser *id.ID
+}
+
+// The sweep's next reports: at most max_rows of those closed at or before the given time, the oldest closing first,
+// with whom each is about. It reads outside a transaction; DeleteReportClosedBefore asks the time again.
+func (q *Queries) ListReportsClosedBefore(ctx context.Context, arg ListReportsClosedBeforeParams) ([]ListReportsClosedBeforeRow, error) {
+	rows, err := q.db.QueryContext(ctx, listReportsClosedBefore, arg.ClosedAt, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListReportsClosedBeforeRow{}
+	for rows.Next() {
+		var i ListReportsClosedBeforeRow
+		if err := rows.Scan(&i.ID, &i.AuthorUser); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const putReport = `-- name: PutReport :execrows
+INSERT INTO reports (id, reporter, author_user, group_id, seq, k_f, franking_key_id, verification_result, status, created, revealed_envelope)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+ON CONFLICT (reporter, group_id, seq, verification_result) WHERE status = 0 DO NOTHING
 `
 
 type PutReportParams struct {
 	ID                 id.ID
 	Reporter           id.ID
+	AuthorUser         *id.ID
 	GroupID            id.ID
 	Seq                int64
-	RevealedEnvelope   []byte
 	KF                 []byte
 	FrankingKeyID      id.ID
 	VerificationResult string
 	Status             int64
 	Created            int64
+	RevealedEnvelope   []byte
 }
 
-func (q *Queries) PutReport(ctx context.Context, arg PutReportParams) error {
-	_, err := q.db.ExecContext(ctx, putReport,
+// No row when the reporter has an open report of the same message and result (reports_open_once).
+func (q *Queries) PutReport(ctx context.Context, arg PutReportParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, putReport,
 		arg.ID,
 		arg.Reporter,
+		arg.AuthorUser,
 		arg.GroupID,
 		arg.Seq,
-		arg.RevealedEnvelope,
 		arg.KF,
 		arg.FrankingKeyID,
 		arg.VerificationResult,
 		arg.Status,
 		arg.Created,
+		arg.RevealedEnvelope,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
-const updateReportStatus = `-- name: UpdateReportStatus :exec
-UPDATE reports SET status = $1, verification_result = $2 WHERE id = $3
+const updateReportStatus = `-- name: UpdateReportStatus :execrows
+UPDATE reports SET status = $1,
+                   closed_at = CASE WHEN CAST($2 AS BIGINT) IS NULL THEN NULL
+                                    ELSE COALESCE(closed_at, CAST($2 AS BIGINT)) END
+ WHERE id = $3 AND status = $4 AND (author_user IS NULL OR author_user <> $5)
 `
 
 type UpdateReportStatusParams struct {
-	Status             int64
-	VerificationResult string
-	ID                 id.ID
+	Status  int64
+	Closing sql.NullInt64
+	ID      id.ID
+	Seen    int64
+	Reader  *id.ID
 }
 
-func (q *Queries) UpdateReportStatus(ctx context.Context, arg UpdateReportStatusParams) error {
-	_, err := q.db.ExecContext(ctx, updateReportStatus, arg.Status, arg.VerificationResult, arg.ID)
-	return err
+// Moves a report the reader is shown from the status seen, and none that has another by now. closing is the time of a closing status and NULL
+// for the open one: the first closing keeps its time, and opening clears it.
+func (q *Queries) UpdateReportStatus(ctx context.Context, arg UpdateReportStatusParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, updateReportStatus,
+		arg.Status,
+		arg.Closing,
+		arg.ID,
+		arg.Seen,
+		arg.Reader,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }

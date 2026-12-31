@@ -15,6 +15,9 @@ that file byte for byte. Unchanged copy keeps its old key (for example `devices.
 - `settingsRedesign.nav.group.people='People'`
 - `settingsRedesign.nav.group.bot='Bot'`
 - `settingsRedesign.nav.group.moderation='Moderation'`
+- `settingsRedesign.nav.group.host='Host'`
+- `settingsRedesign.nav.reports='Reports'`
+- `settingsRedesign.nav.reportsOpen='Reports, {n} open'`
 - `settingsRedesign.nav.devicesSync='Devices & sync'`
 - `settingsRedesign.nav.voiceAudio='Voice & audio'`
 - `settingsRedesign.nav.emojiGifs='Emoji & GIFs'`
@@ -26,7 +29,9 @@ that file byte for byte. Unchanged copy keeps its old key (for example `devices.
 - `settingsRedesign.audience.label='Whose settings'`
 - `settingsRedesign.audience.you='You'`
 - `settingsRedesign.audience.server='Server'`
+- `settingsRedesign.audience.host='Host'`
 - `settingsRedesign.identity.server='Server settings · {role}'`
+- `settingsRedesign.identity.host='This host · Host admin'`
 - `settingsRedesign.identity.role.owner='Owner'`
 - `settingsRedesign.identity.role.moderator='Moderator'`
 - `settingsRedesign.identity.role.member='Member'`
@@ -37,6 +42,8 @@ that file byte for byte. Unchanged copy keeps its old key (for example `devices.
 - `settingsRedesign.search.empty='No matching settings. Try a setting name, such as notifications or voice.'`
 - `settingsRedesign.search.crumb.you='You / {section}'`
 - `settingsRedesign.search.crumb.server='{server} / {section}'`
+- `settingsRedesign.search.crumb.host='Host / {section}'`
+- `settingsRedesign.host.reports.intro='Messages that members chose to show to the people who run this host. A report holds one message and nothing else from its conversation.'`
 - `settingsRedesign.draft.unsaved='Unsaved changes'`
 - `settingsRedesign.draft.saving='Saving…'`
 - `settingsRedesign.draft.saved='Saved'`

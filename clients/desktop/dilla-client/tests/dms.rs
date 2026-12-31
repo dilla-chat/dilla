@@ -14,6 +14,7 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use dilla_client::features::trust::known_name;
 use dilla_client::state::trust::{TrustSummary, privacy_row};
 use dilla_client::state::{AppState, ChannelId, CommunityId, TimelineItemState, UserId};
 use dilla_client::testing::host::{
@@ -762,7 +763,8 @@ async fn dm_open_list_send_and_unread() {
     let again = a.dms().open_dm(UserId(pb.user_id)).await.unwrap().unwrap();
     assert_eq!(again, dm);
     let s = wait_for(&a, WAIT, "a's DM list", |s| s.dms.get(dm).is_some()).await;
-    assert_eq!(s.dms.get(dm).unwrap().name, "Bob");
+    let peer = s.dms.get(dm).unwrap().peer(s.account.user_id).unwrap();
+    assert_eq!(known_name(&s, peer).as_deref(), Some("Bob"));
     a.dms()
         .open(dm)
         .await
@@ -781,7 +783,10 @@ async fn dm_open_list_send_and_unread() {
         .unwrap()
         .expect("queued");
     let s = wait_for(&b, WAIT, "b's DM, its text and its badge", |s| {
-        s.dms.get(dm).is_some_and(|d| d.name == "Alice")
+        s.dms
+            .get(dm)
+            .and_then(|d| known_name(s, d.peer(s.account.user_id)?))
+            .is_some_and(|name| name == "Alice")
             && shows(s, dm, "hello in private")
             && s.unread_of(dm) == 1
     })

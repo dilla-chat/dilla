@@ -199,7 +199,12 @@ impl DillaPublicGroup {
     }
 
     pub fn import_state(state: &[u8], group_id: &GroupId) -> Result<Self, PublicGroupError> {
-        let store = PublicStore::import(state)?;
+        let store = PublicStore::import(state)?
+            .with_keys_of::<GroupId, ProposalRef>()
+            .map_err(|e| match e {
+                PublicStoreError::KeysMeet => PublicGroupError::Store(e),
+                _ => PublicGroupError::StateMissing,
+            })?;
         // Two shapes of a torn write reach here and both mean the same thing to the DS, so both
         // become `StateMissing` and neither becomes a new group:
         //   * `PublicGroup::load` returns `Ok(None)` when one of the four entities is absent - it

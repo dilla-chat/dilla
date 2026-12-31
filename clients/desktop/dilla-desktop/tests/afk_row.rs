@@ -437,7 +437,7 @@ impl Render for List {
                 state: &self.0,
                 community: Some(COMMUNITY),
                 selected: None,
-                online: 0,
+                online: None,
                 in_voice: 0,
                 can_add: false,
                 can_add_in_category: false,

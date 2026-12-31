@@ -21,7 +21,7 @@ Roles, the permission editor, role assignment, channel permissions, private chan
 | Assign given, taken and refused | Given and taken are announced politely. Refusals show a `role=alert` error in the dialog and the checkbox returns to its prior state. | `roles.assign.given`, `roles.assign.taken`, `roles.assign.error.forbidden`, `roles.assign.error.twoFactor`, `roles.assign.error.gone`, `roles.assign.error.other` |
 | Channel permissions, public | A section in channel settings with the private toggle off, the list of entries (@everyone, roles, people) each with allow, default and deny per permission, an add control and a remove button per entry. | `chperm.title`, `chperm.private`, `chperm.privateHint`, `chperm.who`, `chperm.everyone`, `chperm.member`, `chperm.add`, `chperm.addLabel`, `chperm.remove`, `chperm.removeLabel`, `chperm.none`, `perm.allow`, `perm.inherit`, `perm.deny` |
 | Channel permissions, private, and confirms | The toggle on, the private tag beside the channel name. Turning it on or off opens a confirm that opens on Cancel; saving shows the busy label, then the saved announcement. | `chperm.privateTag`, `chperm.makePrivate.title`, `chperm.makePrivate.body`, `chperm.makePrivate.confirm`, `chperm.makePublic.title`, `chperm.makePublic.body`, `chperm.makePublic.confirm`, `chperm.cancel`, `chperm.busy`, `chperm.saved` |
-| Permission refusals | A `role=alert` error in the section or confirm. | `chperm.error.forbidden`, `chperm.error.hidden`, `chperm.error.gone`, `chperm.error.unread`, `chperm.error.other` |
+| Permission refusals | A `role=alert` error in the section or confirm. | `chperm.error.forbidden`, `chperm.error.hidden`, `chperm.error.gone`, `chperm.error.unread`, `chperm.error.other`. When somebody else changed the permissions while the dialog was open, nothing is saved: `chperm.error.changed` with the button `chperm.changed.show`, which reads them again, keeps what was changed here, puts the focus on the name and says `chperm.changed.shown`. When the members can’t be read: `chperm.error.members` |
 | Create private | In the create-channel dialog, a private toggle and, when on, a checklist of roles below the viewer's, or the no-roles note. | `chperm.create.private`, `chperm.create.privateHint`, `chperm.create.roles`, `chperm.create.noRoles`, `chperm.create.tooMany` |
 | Lost access and cannot send | A channel that leaves the list (hidden from the viewer, or deleted: the client cannot tell which) is left with a polite, neutral announcement. In a channel where the viewer lacks send messages the message box stays, read-only, with the reason, and the state is announced once. | `chperm.lostAccess`, `chperm.cannotSend` |
 | Role mention and pins | The composer offers roles as `@name` with the secondary "role". A rendered role mention shows its name. A pin whose pinner may not pin there is hidden, and the pins list carries the note. | `mention.role`, `mention.role.secondary`, `perm.pinsNote` |
@@ -143,7 +143,7 @@ All are polite, through the announcer inside settings while the workspace is ope
 - `roles.deleted='{name} deleted.'`
 - `roles.error.delete='Could not delete {name} ({code}). Try again.'`
 - `roles.menu.assign='roles'`
-- `roles.assign.title='Roles of {name}'`
+- `roles.assign.title='Roles of {name} in {server}'`
 - `roles.assign.body='Tick a role to give it to {name}, untick it to take it away. Each change applies at once.'`
 - `roles.assign.locked='{role} is at or above your highest role.'`
 - `roles.assign.none='There are no roles you can give yet. Make one in Server settings, under roles.'`
@@ -217,6 +217,41 @@ All are polite, through the announcer inside settings while the workspace is ope
 - `perm.nicknames='Manage nicknames'`
 - `perm.nicknames.hint='Has no effect in this version.'`
 - `perm.pinsNote='A pin shows while the person who pinned it may pin in this channel.'`
+- `perm.channel.manageChannels.hint='Edit and move this channel.'`
+- `perm.channel.invite.hint='An invite is to the whole server, never to one channel, so nothing can be set here. Roles decide who can make invites.'`
+- `perm.channel.history.hint='Open the files sent in this channel. Earlier messages reach new members only if a member’s device shares them.'`
+- `perm.channel.manageMessages.hint='Remove messages of members whose highest role is below theirs, and close anyone’s poll.'`
+- `perm.channel.everyone.hint='Checked by members’ apps, since the server cannot read messages.'`
+- `perm.channel.mute.hint='Deny stops Server mute and Server deafen on anyone sitting in this channel, but not by a moderator who cannot see it. An Allow gives nothing: only a role gives this right.'`
+- `perm.channel.move.hint='Move members whose highest role is below theirs to another voice channel, or disconnect them.'`
+- `perm.channel.default='Default leaves a right to the server’s roles and to the other entries here.'`
+- `perm.channel.denyOnly='deny only'`
+- `perm.channel.denyOnly.name='{name}, deny only'`
+- `perm.channel.inRoles='not per channel'`
+- `perm.channel.openRoles='Set in Roles'`
+- `perm.channel.openRoles.name='{name} is set in Roles, open Roles'`
+- `perm.channel.locked='You do not hold {name} in this channel, so you cannot change it for others.'`
+- `perm.channel.locked.name='{name}, unavailable'`
+- `perm.channel.stale.allow='A stored Allow does nothing here.'`
+- `perm.channel.stale.deny='A stored Deny does nothing here.'`
+- `perm.channel.clear='clear it'`
+- `perm.channel.clear.allow='clear the stored Allow, {name}'`
+- `perm.channel.clear.deny='clear the stored Deny, {name}'`
+- `perm.channel.folded.one='1 right, folded'`
+- `perm.channel.folded.n='{n} rights, folded'`
+- `perm.channel.noCall='a text channel has no call'`
+- `perm.channel.noMessages='a voice channel has no messages'`
+- `perm.channel.musicInCall='set it in the voice channel where the music plays'`
+- `perm.channel.folded.set='{n} set'`
+- `perm.channel.releases='Only the Bot posts in the releases channel, so this cannot be changed.'`
+- `perm.channel.entryHolds='This entry also sets {name}, which you do not hold here, so you cannot change it.'`
+- `perm.channel.onlyDefault='You do not hold {name} in this channel, so you can only put it back to Default.'`
+- `perm.channel.defaultTogether='You do not hold {name} in this channel. Put it back to Default together with {other}, or remove the entry.'`
+- `perm.channel.bot='Allow does not let {bot} manage the channel, mute, move, mention everyone, bypass slow mode, share history, control music or play sounds. It can remove messages once that is approved under Bot.'`
+- `perm.channel.owner='The owner keeps every right in every channel.'`
+- `perm.channel.administrators='Administrators keep every right in every channel.'`
+- `perm.channel.mute.liftsPerson.hint='Allow only undoes a Deny set for one of their roles in this channel. It does nothing if none of their roles has this right. Deny does not stop a moderator who cannot see this channel.'`
+- `perm.channel.mute.lifts.hint='Allow lifts a Deny set for a lower role in this channel. It gives nothing to somebody whose roles do not have this right. Deny does not stop a moderator who cannot see this channel.'`
 - `chperm.title='Permissions'`
 - `chperm.private='private channel'`
 - `chperm.privateHint='Only the roles and people you add can see it, with the owner and administrators. The host still knows who is in it.'`
@@ -241,6 +276,12 @@ All are polite, through the announcer inside settings while the workspace is ope
 - `chperm.error.hidden='That change would hide the channel from you. Give access to a role you hold first.'`
 - `chperm.error.gone='This channel no longer exists.'`
 - `chperm.error.unread='Could not read who can see this channel. Close this and open it again.'`
+- `chperm.error.changed='Somebody else changed this channel’s permissions. Look at them again before you save.'`
+- `chperm.error.members='Could not read who is in this server. Nothing was saved. Try again.'`
+- `chperm.changed.show='Show the changes'`
+- `chperm.changed.notKept='Not kept: {chips}. You do not have the rights to change them.'` (over the footer after "Show the changes", until a Save is whole)
+- `chperm.changed.roleGone='{role} was deleted, and its exception with it.'` (one for each role that kept somebody out; same place and time)
+- `chperm.changed.shown='These are the channel’s permissions as they are now, with what you changed.'`
 - `chperm.error.other='Could not save the permissions ({code}). Try again.'`
 - `chperm.create.private='private channel'`
 - `chperm.create.privateHint='Only you, the owner, administrators and the roles you tick can see it.'`
@@ -275,8 +316,26 @@ All are polite, through the announcer inside settings while the workspace is ope
 - `chperm.access.removed='{name} can no longer see #{channel}'`
 - `chperm.access.wouldHide='Saving this would hide #{name} from you. Add a role you hold first.'`
 - `chperm.access.searchLimit='Search is limited to 100 characters'`
+- `chperm.access.showsNew='Nothing is saved yet. You would see this channel only through a role that this change lets in, and somebody with that role can’t see it now. Let the role in first and save, then make the other changes.'`
+- `chperm.left.name='Somebody who left'`
+- `chperm.left.locked='This person is no longer here. What is set for them can only be removed.'`
+- `chperm.left.removed='What was set here for somebody who left is removed.'`
+- `chperm.partial.saved='Saved: {names}.'`
+- `chperm.partial.left='Not saved: {names}.'`
+- `chperm.partial.retry='Save tries the rest again.'`
+- `chperm.partial.unknown='The connection was lost, so it is not known whether this was saved: {names}. Open the channel’s settings again to check.'`
+- `chperm.partial.stillOpen='The channel is still open to everyone.'`
+- `chperm.partial.gone='No longer here, so nothing was saved for them: {names}.'`
+- `chperm.partial.rest='Everything else is saved.'`
+- `chperm.part.fields='name and settings'`
+- `chperm.part.history='history for new members'`
+- `chperm.part.private='private'`
+- `chperm.part.open='open to everyone'`
+- `chperm.part.bot='Bot channel'`
 - `chperm.advanced='Advanced permissions'`
 - `chperm.custom='Custom permissions'`
+- `chperm.toRoles.permissions='You changed permissions of {name} and have not saved them. Roles opens in their place.'`
+- `chperm.toRoles.channel='You changed {name} and have not saved it. Roles opens in its place.'`
 - `mention.role='@{name}'`
 - `mention.role.secondary='role'`
 - `mention.unknownUser='@unknown user'` (desktop, 2026-12-04: a preview never shows a raw id)

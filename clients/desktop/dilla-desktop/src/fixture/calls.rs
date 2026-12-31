@@ -15,12 +15,13 @@
 //! (`E_UMK_CHANGED`), as the ring area publishes a trust refusal.
 
 use dilla_client::calls::CallPhase;
+use dilla_client::features::call_chat::{CallChat, CallLine, ChatText, LineState};
 use dilla_client::state::ring::{
     AfkSnapshot, Away, BlockWhen, CallBlock, IncomingRing, Outgoing, RING,
 };
 use dilla_client::state::voice::{OwnCall, VoiceParticipant, flags};
 use dilla_client::state::{AppState, ChannelId, DeviceId, UserId};
-use dilla_client::testing::spec::{ScreenFixture, WorldSpec};
+use dilla_client::testing::spec::{CallSpec, ChatLineState, ScreenFixture, WorldSpec};
 
 /// api/afk.go `afkDefaultTimeout`: a new server's AFK timeout, seconds.
 const AFK_DEFAULT_TIMEOUT: u64 = 300;
@@ -103,8 +104,10 @@ pub(super) fn apply(world: &WorldSpec, viewer: &str, ids: super::Ids<'_>, state:
                     // The web's call reads its epoch's safety code from the core, so its DM box draws the closed "call
                     // code" disclosure; the closed summary shows no digits, so the fixture's are a stand-in.
                     code: dm.is_some().then(|| "0".repeat(30)),
+                    error: call.paused.then(|| "E_HELD".into()),
                     ..OwnCall::default()
                 };
+                state.voice.chat = chat_of(world, call, state);
             }
             rows.push(VoiceParticipant {
                 user_id: user,
@@ -134,6 +137,33 @@ pub(super) fn apply(world: &WorldSpec, viewer: &str, ids: super::Ids<'_>, state:
             ring_of(world, call, channel, &rows, state);
         }
         state.voice.place(channel, Some(channel.0), rows);
+    }
+}
+
+/// The chat of the viewer's call, as [`CallSpec::chat`] writes it.
+fn chat_of(world: &WorldSpec, call: &CallSpec, state: &AppState) -> CallChat {
+    let lines = call.chat.iter().enumerate().filter_map(|(n, l)| {
+        let user = user_of(world, state, &l.person)?;
+        let sent = l.state == ChatLineState::Sent;
+        Some(CallLine {
+            id: ((n + 1) as u128).to_be_bytes(),
+            user,
+            device: DeviceId(device_bytes(user)),
+            text: ChatText::new(l.text.clone()),
+            ts_ms: l.ts * 1000,
+            state: match l.state {
+                ChatLineState::Sent => LineState::Sent,
+                ChatLineState::Pending => LineState::Pending,
+                ChatLineState::Failed | ChatLineState::Unsure => LineState::Failed,
+            },
+            log_seq: sent.then_some(n as u64 + 1),
+            written: None,
+            may_have_gone: l.state == ChatLineState::Unsure,
+        })
+    });
+    CallChat {
+        lines: lines.collect(),
+        joined_late: call.joined_late,
     }
 }
 
@@ -170,7 +200,7 @@ pub(super) fn apply_block(fixture: &ScreenFixture, ids: super::Ids<'_>, state: &
 /// viewer rings the viewer, from its first participant.
 fn ring_of(
     world: &WorldSpec,
-    call: &dilla_client::testing::spec::CallSpec,
+    call: &CallSpec,
     channel: ChannelId,
     rows: &[VoiceParticipant],
     state: &mut AppState,

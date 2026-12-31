@@ -13,7 +13,7 @@ import (
 type gatewayScopeResolver struct{ repo store.Repository }
 
 func (r gatewayScopeResolver) GroupResource(ctx context.Context, groupID id.ID) (gateway.GroupResource, error) {
-	group, err := r.repo.GetGroup(ctx, groupID)
+	group, err := r.repo.GetGroupHead(ctx, groupID)
 	if err != nil {
 		return gateway.GroupResource{}, err
 	}

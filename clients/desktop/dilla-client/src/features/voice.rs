@@ -932,10 +932,10 @@ impl Voice {
                 let code = code.to_owned();
                 inner.publish(move |s| {
                     if s.voice.call.channel == Some(channel) {
-                        s.voice.call = OwnCall {
+                        s.voice.end_call(OwnCall {
                             error: Some(code),
                             ..OwnCall::default()
-                        };
+                        });
                     }
                 });
             })
@@ -1074,6 +1074,7 @@ impl Voice {
         let (epoch, code, roster) = epoch_fields(&first);
         let call_id = live.call_id;
         let group_id = live.group_id;
+        let in_call: Vec<UserId> = roster.iter().map(|r| r.0).collect();
         self.inner.publish(move |s| {
             forget_media_failure(s);
             s.voice.call = OwnCall {
@@ -1092,7 +1093,9 @@ impl Voice {
                 rate_kbps: None,
                 loss_pct: None,
             };
-            // Wire 10: a share's quality read while the call joined is taken now.
+            // The list may not have been read when the join began; the call's roster names who was in before.
+            s.voice.chat.joined_late |= others_in(s, community, in_call);
+            // Wire 10: what was read while the call joined is taken now.
             crate::features::share_quality::take_pending(&mut s.voice);
         });
         // Product walk M5: a call started muted or deafened says so to the others at once.
@@ -1351,20 +1354,10 @@ impl Voice {
                 if let (Some(ch), Some(d)) = (s.voice.call.channel, own) {
                     s.voice.drop_device(ch, d);
                 }
-                s.voice.call = OwnCall {
+                s.voice.end_call(OwnCall {
                     next,
                     ..OwnCall::default()
-                };
-                s.voice.speaking.clear();
-                s.voice.sfu_remotes.clear();
-                s.voice.verified_peers.clear();
-                s.voice.screen_streams.clear();
-                s.voice.share_settings.clear();
-                s.voice.pending_call_states.clear();
-                s.voice.watching.clear();
-                s.voice.streams_gone.clear();
-                s.voice.share = LocalShare::default();
-                s.voice.camera_start = CameraStart::Idle;
+                });
             });
             // A join in flight was cancelled just above: this answers once it has torn down (its self-Remove posted, a
             // call it started left), as controller.ts `leave` awaits `joining.done`.
@@ -1489,12 +1482,13 @@ impl Voice {
             // The AFK snapshot too: a pending cut of this device (a moderator's disconnect or move, a takeover, an AFK
             // cut) is why the room gave up, and the call is not started again (M1, R30).
             let _ = self.inner_moderation().load(community).await;
-            let _ = read_afk_anew(&self.inner, community).await;
+            // Only a snapshot read now can say that nothing cut this device: one held from before may be older than the cut.
+            let afk_read = matches!(read_afk_anew(&self.inner, community).await, Ok(Ok(())));
             // The list and the snapshot are placed by the publisher after the reads answered: asked there.
             let (tx, rx) = oneshot::channel();
             self.inner.publish(move |s| {
                 // The call's community is read before the leave cleared it.
-                let _ = tx.send(rejoin_after_give_up(s, community));
+                let _ = tx.send(rejoin_after_give_up(s, community, afk_read));
             });
             if rx.await.unwrap_or(false) {
                 let _ = self.join_after(channel, Some(ended)).await;
@@ -1963,13 +1957,14 @@ pub fn stats_frame(
 /// Whether a call the room gave up on (`E_DISCONNECTED`) is started again: only for a member a moderator deafened (the
 /// /rtc gate refused its old token, even on a signalling resume), and never while the community's AFK snapshot holds a
 /// pending cut of this device (final review M1, ruling R30): a moderator's disconnect or move, a takeover or an AFK cut
-/// is why it left, and joining again would undo it. A move is followed by [`Voice::after_end`] instead.
-fn rejoin_after_give_up(s: &AppState, community: CommunityId) -> bool {
-    let cut = s
-        .ring
-        .afk
-        .get(&community)
-        .is_some_and(|a| a.pending || a.pending_reason != 0);
+/// is why it left, and joining again would undo it. Nor when that snapshot could not be read anew (`afk_read`): the one
+/// held may be from before the cut. A move is followed by [`Voice::after_end`] instead.
+fn rejoin_after_give_up(s: &AppState, community: CommunityId, afk_read: bool) -> bool {
+    let cut = !afk_read
+        || s.ring
+            .afk
+            .get(&community)
+            .is_some_and(|a| a.pending || a.pending_reason != 0);
     !cut && s.account.user_id.is_some_and(|own| {
         crate::features::voice_moderation::moderated(s, community, own)
             & crate::state::voice::moderation::DEAFENED
@@ -2160,14 +2155,8 @@ fn leave_is_alone(s: &AppState, channel: ChannelId, own: Option<DeviceId>) -> bo
     let Some(own) = own else {
         return false;
     };
-    let members = s
-        .channels
-        .iter()
-        .find(|c| c.id == channel)
-        .and_then(|c| s.members.get(&c.community_id));
-    let bot = |user: UserId| {
-        members.is_some_and(|ms| ms.iter().any(|m| m.user_id == user && m.kind == 1))
-    };
+    let community = s.channels.iter().find(|c| c.id == channel);
+    let bot = |user| community.is_some_and(|c| is_bot_of(s, c.community_id, user));
     s.voice
         .participants(channel)
         .iter()
@@ -2181,33 +2170,41 @@ fn ended_removed(s: &mut AppState, channel: ChannelId, own: Option<DeviceId>) {
     if let Some(d) = own {
         s.voice.drop_device(channel, d);
     }
-    s.voice.call = OwnCall {
+    s.voice.end_call(OwnCall {
         next: Some(channel),
         error: Some("E_REMOVED".into()),
         ..OwnCall::default()
-    };
-    s.voice.speaking.clear();
-    s.voice.sfu_remotes.clear();
-    s.voice.verified_peers.clear();
-    s.voice.screen_streams.clear();
-    s.voice.share_settings.clear();
-    s.voice.pending_call_states.clear();
-    s.voice.watching.clear();
-    s.voice.streams_gone.clear();
-    s.voice.share = LocalShare::default();
-    s.voice.camera_start = CameraStart::Idle;
+    });
 }
 
 /// A join starts: the call is joining, and an earlier attempt's "the call's media did not start" is no longer the news
 /// (live bug 2026-12-04: the banner stayed over a call that had joined). Device notices stay until dismissed.
 fn begin_join(s: &mut AppState, channel: ChannelId, community: Option<CommunityId>) {
     forget_media_failure(s);
-    s.voice.call = OwnCall {
+    s.voice.end_call(OwnCall {
         phase: CallPhase::Joining,
         channel: Some(channel),
         community,
         ..OwnCall::default()
-    };
+    });
+    let listed = s.voice.participants(channel).iter().map(|p| p.user_id);
+    let listed: Vec<UserId> = listed.collect();
+    s.voice.chat.joined_late = others_in(s, community, listed);
+}
+
+/// Whether somebody else is among the `users` of a call in `community`: they may have written before this device came
+/// ([`crate::features::call_chat::CallChat::joined_late`]). A Bot writes no lines, and what this person wrote on another
+/// device of theirs is no news to them.
+fn others_in(s: &AppState, community: Option<CommunityId>, users: Vec<UserId>) -> bool {
+    users
+        .iter()
+        .any(|u| Some(*u) != s.account.user_id && !community.is_some_and(|c| is_bot_of(s, c, *u)))
+}
+
+/// Whether `user` is a Bot by its member row in `community`.
+fn is_bot_of(s: &AppState, community: CommunityId, user: UserId) -> bool {
+    let members = s.members.get(&community);
+    members.is_some_and(|ms| ms.iter().any(|m| m.user_id == user && m.kind == 1))
 }
 
 /// Drops a media-failure notice (and only that one).
@@ -2305,6 +2302,50 @@ mod tests {
         assert!(s.voice.participants(ch).iter().all(|p| p.device_id != own));
     }
 
+    /// Somebody else was in when the join began: there may be lines this device cannot read. Another device of this person
+    /// is nobody else, a Bot writes none, and an earlier call's answer does not stay.
+    #[test]
+    fn joined_late_is_true_only_for_a_running_call() {
+        let ch = ChannelId([7; 16]);
+        let home = CommunityId([5; 16]);
+        let (me, mira, bot) = (UserId([1; 16]), UserId([2; 16]), UserId([3; 16]));
+        let mut s = AppState::default();
+        s.account.user_id = Some(me);
+        s.account.device_id = Some(DeviceId([1; 16]));
+        let row = |user: UserId, kind| crate::state::Member {
+            user_id: user,
+            username: String::new(),
+            display: String::new(),
+            kind,
+            role_ids: Vec::new(),
+            status_msg: String::new(),
+            bio: String::new(),
+        };
+        s.members
+            .insert(home, vec![row(me, 0), row(mira, 0), row(bot, 1)]);
+        let person = |user: UserId, device| crate::state::voice::VoiceParticipant {
+            user_id: user,
+            device_id: DeviceId([device; 16]),
+            flags: 1,
+            own: device == 1,
+        };
+        let late = |s: &mut AppState, ch, people| {
+            s.voice.place(ch, Some([9; 16]), people);
+            begin_join(s, ch, Some(home));
+            s.voice.chat.joined_late
+        };
+        assert!(!late(&mut s, ch, vec![]), "nobody was in");
+        let own = vec![person(me, 1), person(me, 4)];
+        assert!(!late(&mut s, ch, own), "two devices of one person");
+        assert!(!late(&mut s, ch, vec![person(bot, 5)]), "a Bot alone");
+        assert!(late(&mut s, ch, vec![person(bot, 5), person(mira, 3)]));
+        assert!(!late(&mut s, ChannelId([8; 16]), vec![]), "another channel");
+        // The list was not read yet: the call's roster says it.
+        assert!(others_in(&s, Some(home), vec![me, mira]));
+        assert!(!others_in(&s, Some(home), vec![me, bot]));
+        assert!(others_in(&s, None, vec![me, mira]));
+    }
+
     fn state_with_channel(ch: [u8; 16]) -> AppState {
         let mut s = AppState::default();
         s.channels.push(crate::state::Channel {
@@ -2373,7 +2414,9 @@ mod tests {
     }
 
     /// A call that ended may go on somewhere: where a moderator moved this device, or in a new room after the old one
-    /// gave up. A press on Leave while that is being read is the last word, and nothing is joined.
+    /// gave up. A press on Leave while that is being read is the last word, and nothing is joined. A given-up room is
+    /// never joined again while the AFK snapshot cannot be read anew, as here: the one held may be older than a cut
+    /// (`tests/voice.rs` has the new room after a read that answered).
     #[tokio::test]
     async fn a_leave_while_an_ended_call_moves_on_joins_nothing() {
         use crate::state::ring::AfkSnapshot;
@@ -2453,7 +2496,11 @@ mod tests {
                 }
                 tokio::task::yield_now().await;
             }
-            assert_eq!(joined, !leaves, "moved {moved}, a leave pressed {leaves}");
+            assert_eq!(
+                joined,
+                moved && !leaves,
+                "moved {moved}, a leave pressed {leaves}"
+            );
         }
     }
 
@@ -2640,19 +2687,25 @@ mod tests {
         let own = UserId([9; 16]);
         let mut s = AppState::default();
         s.account.user_id = Some(own);
-        assert!(!rejoin_after_give_up(&s, community), "not deafened");
+        assert!(!rejoin_after_give_up(&s, community, true), "not deafened");
         s.voice.moderation.entry(community).or_default().insert(
             own,
             crate::state::voice::moderation::DEAFENED | crate::state::voice::moderation::MUTED,
         );
         assert!(
-            rejoin_after_give_up(&s, community),
-            "deafened, no snapshot read"
+            rejoin_after_give_up(&s, community, true),
+            "deafened, no snapshot held"
         );
         s.ring.afk.insert(community, AfkSnapshot::default());
         assert!(
-            rejoin_after_give_up(&s, community),
+            rejoin_after_give_up(&s, community, true),
             "deafened, nothing pending"
+        );
+        // The snapshot could not be read anew: the one held may be older than a moderator's cut, and a fresh token would
+        // undo the cut. The call stays ended.
+        assert!(
+            !rejoin_after_give_up(&s, community, false),
+            "deafened, the snapshot unread"
         );
         for reason in [1, 2, 3, 4, 5] {
             s.ring.afk.insert(
@@ -2664,7 +2717,7 @@ mod tests {
                 },
             );
             assert!(
-                !rejoin_after_give_up(&s, community),
+                !rejoin_after_give_up(&s, community, true),
                 "pending reason {reason} cut the call on purpose"
             );
         }

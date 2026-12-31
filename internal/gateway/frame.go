@@ -59,6 +59,10 @@ const (
 	// names no group in element 2 and is never replayed: a sharer that missed it reads
 	// GET /v1/history/requests.
 	OpHistoryWanted Op = 22
+	// OpFilesRemoved is files_removed: [revision], to a group after a moderator's removal of files was
+	// committed: the group's feed of file removals has reached revision. It never goes to a Bot's
+	// connection: an older Bot ends its connection on an opcode it does not know.
+	OpFilesRemoved Op = 23
 
 	OpMessagePlain Op = 32
 	OpInteraction  Op = 33
@@ -165,6 +169,8 @@ type opSpec struct {
 	fromClient bool
 	grouped    bool
 	replayable bool
+	// notToBots keeps a group's frame from the managed Bot's connection.
+	notToBots bool
 }
 
 var opSpecs = map[Op]opSpec{
@@ -200,6 +206,7 @@ var opSpecs = map[Op]opSpec{
 	OpMessageDeleted:  {elements: 2, grouped: true, replayable: true},
 	// Server-to-client and never replayed, so a client op 22 is E_FRAME_TYPE at the opcode check.
 	OpHistoryWanted: {elements: 5},
+	OpFilesRemoved:  {elements: 1, grouped: true, replayable: true, notToBots: true},
 
 	OpMessagePlain: {elements: 7, replayable: true},
 	OpInteraction:  {elements: 4, replayable: true},

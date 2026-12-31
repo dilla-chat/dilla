@@ -235,3 +235,71 @@ func TestANonParticipantCannotSeeAGroupDMsMembers(t *testing.T) {
 		t.Fatalf("GET /v1/channels/{id} by a participant = %d (%x)", status, body)
 	}
 }
+
+// Who sees a channel before and after a Save of the desktop's access picker keeps their place in its group: the picker lets
+// them in the other way before it takes the first away (channel_access.rs, save_plan). The old order, which this server
+// still meets, takes their devices out, and nothing brings those back.
+func TestWhoStaysInAChannelIsNeverProposedOut(t *testing.T) {
+	const view = uint64(api.PermViewChannel)
+	type write struct {
+		crew        bool // the role's entry, or @everyone's
+		allow, deny uint64
+	}
+	letCrewIn, private := write{true, view, 0}, write{false, 0, view}
+	open, dropCrew := write{false, 0, 0}, write{true, 0, 0}
+	for name, tc := range map[string]struct {
+		before, save []write
+		removes      int
+	}{
+		"private to a role":                  {nil, []write{letCrewIn, private}, 0},
+		"open again":                         {[]write{letCrewIn, private}, []write{open, dropCrew}, 0},
+		"private to a role, private first":   {nil, []write{private, letCrewIn}, 1},
+		"open again, the role's entry first": {[]write{letCrewIn, private}, []write{dropCrew, open}, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, dsvc := memberEnv(t)
+			log := slog.New(slog.DiscardHandler)
+			api.NewCommunities(e.Repo, dsvc, e.Clk, log).Register(e.Mux)
+			api.NewRoles(e.Repo, e.Clk, "dilla.example", log).WithDS(dsvc).Register(e.Mux)
+			_, owner := e.NewUser("owner")
+			cid := createCommunity(t, e, owner)
+			crew := createRole(t, e, cid, owner, "crew", 3, 0)
+			kim, kimTok := e.NewUser("kim")
+			joinCommunity(t, e, cid, kimTok)
+			grant(t, e, cid, owner, kim, crew, http.StatusNoContent)
+			ch, _, status := newChannel(t, e, cid, owner, uint64(api.ChannelText), 0, 0, "talk")
+			if status != http.StatusCreated {
+				t.Fatalf("create the channel = %d", status)
+			}
+			seedLeaf(t, e, seedTextGroup(t, e, ch, cid), deviceOf(t, e, kimTok), 1, nil)
+			put := func(writes []write) {
+				for _, w := range writes {
+					target := everyoneRoleOf(t, e, cid)
+					if w.crew {
+						target = crew
+					}
+					path := "/v1/channels/" + ch.String() + "/overwrites/0/" + target.String()
+					method, masks := http.MethodPut, []any{w.allow, w.deny}
+					if w.allow|w.deny == 0 {
+						method, masks = http.MethodDelete, nil
+					}
+					status, body := e.Do(method, path, owner, masks)
+					if status != http.StatusNoContent {
+						t.Fatalf("%+v = %d (%x)", w, status, body)
+					}
+				}
+			}
+			put(tc.before)
+			if got := dsvc.removes(); len(got) != 0 {
+				t.Fatalf("before the save: %d Removes", len(got))
+			}
+			put(tc.save)
+			if got := dsvc.removes(); len(got) != tc.removes {
+				t.Fatalf("%d Removes, want %d", len(got), tc.removes)
+			}
+			if got, _ := channelMembers(t, e, ch, owner); !slices.Contains(got, kim) {
+				t.Fatal("Kim stays")
+			}
+		})
+	}
+}

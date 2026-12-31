@@ -7,7 +7,7 @@ use gpui::{
     div, px,
 };
 
-use crate::components::avatar::{colour_of, initials_of};
+use crate::components::avatar::{colour_of, gone_disc, gone_icon, initials_of};
 use crate::components::tag::{Tag, TagKind, look};
 use crate::text::{Face, chromium_baseline, line, line_height, paragraph};
 use crate::tokens::{color, font, radius, text};
@@ -25,9 +25,44 @@ pub const FOLLOW_PAD: f32 = 2.0;
 const HEAD_GAP: f32 = 8.0;
 const MAIN_GAP: f32 = 1.0;
 
+/// The measures of a row that differ between the panes that draw one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RowSizes {
+    pub avatar: f32,
+    /// Between the avatar and the text.
+    pub column_gap: f32,
+    /// Over a row by somebody else than the one before.
+    pub row_gap: f32,
+    /// Over a follow-up.
+    pub follow_pad: f32,
+}
+
+/// A thread's.
+pub const THREAD: RowSizes = RowSizes {
+    avatar: AVATAR,
+    column_gap: COLUMN_GAP,
+    row_gap: ROW_GAP,
+    follow_pad: FOLLOW_PAD,
+};
+
+/// The chat of a call's (voice room, board States-Chat).
+pub const CALL: RowSizes = RowSizes {
+    avatar: 22.0,
+    column_gap: 8.0,
+    row_gap: 8.0,
+    follow_pad: 1.0,
+};
+
+impl RowSizes {
+    /// The text column's width in a pane `pane_width` wide, `side` in from each edge.
+    pub fn body_width(&self, pane_width: f32, side: f32) -> f32 {
+        pane_width - 2.0 * side - self.avatar - self.column_gap
+    }
+}
+
 /// The text columns' width in a pane `pane_width` wide.
 pub fn body_width(pane_width: f32) -> f32 {
-    pane_width - 2.0 * SIDE - AVATAR - COLUMN_GAP
+    THREAD.body_width(pane_width, SIDE)
 }
 
 fn name_line() -> f32 {
@@ -96,6 +131,7 @@ pub struct ThreadRow {
     spaced: bool,
     kind: ThreadRowKind,
     bot: bool,
+    gone: bool,
     width: f32,
     /// What stands in the body's place (the inline message editor while the message is edited).
     replace_body: Option<gpui::AnyElement>,
@@ -103,6 +139,9 @@ pub struct ThreadRow {
     extra: Option<(gpui::AnyElement, f32)>,
     /// What is drawn behind the body's lines, over the body's box.
     underlay: Option<gpui::AnyElement>,
+    sizes: RowSizes,
+    /// What stands in the place of the initials.
+    avatar: Option<gpui::AnyElement>,
 }
 
 impl ThreadRow {
@@ -122,11 +161,25 @@ impl ThreadRow {
             spaced: false,
             kind: ThreadRowKind::Ok,
             bot: false,
+            gone: false,
             width: body_width(pane_width),
             replace_body: None,
             extra: None,
             underlay: None,
+            sizes: THREAD,
+            avatar: None,
         }
+    }
+
+    pub fn sizes(mut self, sizes: RowSizes) -> Self {
+        self.sizes = sizes;
+        self
+    }
+
+    /// Draws `avatar` in the place of the author's initials; as large as the row's sizes say.
+    pub fn avatar(mut self, avatar: impl IntoElement) -> Self {
+        self.avatar = Some(avatar.into_any_element());
+        self
     }
 
     /// Draws `element` behind the body's lines, over the body's box (the selection fill, the geometry recorder and the
@@ -177,6 +230,12 @@ impl ThreadRow {
         self
     }
 
+    /// The author is gone ([`Avatar::gone`](crate::components::avatar::Avatar::gone)).
+    pub fn gone(mut self, gone: bool) -> Self {
+        self.gone = gone;
+        self
+    }
+
     /// The lines the body wraps to.
     pub fn lines(body: &str, pane_width: f32) -> usize {
         paragraph(
@@ -223,14 +282,18 @@ impl RenderOnce for ThreadRow {
         let extra = self
             .extra
             .map(|(element, height)| div().flex_none().h(px(height)).child(element));
-        let mut root = div().id(self.id).flex().gap(px(COLUMN_GAP)).min_w_0();
+        let mut root = div()
+            .id(self.id)
+            .flex()
+            .gap(px(self.sizes.column_gap))
+            .min_w_0();
         if self.spaced && !self.grouped {
-            root = root.mt(px(ROW_GAP));
+            root = root.mt(px(self.sizes.row_gap));
         }
         if self.grouped {
             return root
-                .pt(px(FOLLOW_PAD))
-                .child(div().w(px(AVATAR)).flex_none())
+                .pt(px(self.sizes.follow_pad))
+                .child(div().w(px(self.sizes.avatar)).flex_none())
                 .child(
                     div()
                         .flex_1()
@@ -245,6 +308,8 @@ impl RenderOnce for ThreadRow {
         let (palette_h, palette_s, palette_l) = colour_of(&self.author);
         let disc = if self.bot {
             color::BRAND
+        } else if self.gone {
+            gone_disc()
         } else {
             gpui::hsla(
                 f32::from(palette_h) / 360.0,
@@ -253,23 +318,33 @@ impl RenderOnce for ThreadRow {
                 1.0,
             )
         };
-        let avatar = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(px(AVATAR))
-            .rounded(radius::AVATAR)
-            .bg(disc)
-            .child(
-                line(
-                    initials_of(&self.author),
-                    text::CHIP,
-                    crate::text::root_line_height(text::CHIP),
-                    color::BRAND_INK,
-                )
-                .weight(font::WEIGHT_DISPLAY),
-            );
+        let initials = || {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(px(self.sizes.avatar))
+                .rounded(radius::AVATAR)
+                .bg(disc)
+                .child(match self.gone {
+                    true => gone_icon(px(self.sizes.avatar)).into_any_element(),
+                    false => line(
+                        initials_of(&self.author),
+                        text::CHIP,
+                        crate::text::root_line_height(text::CHIP),
+                        color::BRAND_INK,
+                    )
+                    .weight(font::WEIGHT_DISPLAY)
+                    .into_any_element(),
+                })
+        };
+        // A gone person's row shows the mark, never a picture that was theirs.
+        let gone = self.gone;
+        let avatar = match self.avatar.filter(|_| !gone) {
+            Some(avatar) => div().flex_none().child(avatar),
+            None => initials(),
+        };
         let (head_h, name_dy, time_dy) = head();
         let name_colour = if self.bot { color::ACCENT_2 } else { color::FG };
         let head = div()
@@ -277,25 +352,32 @@ impl RenderOnce for ThreadRow {
             .flex()
             .h(px(head_h))
             .gap(px(HEAD_GAP))
-            .child(div().pt(px(name_dy)).child(
-                line(self.author, text::UI, name_line(), name_colour).weight(font::WEIGHT_DISPLAY),
-            ))
+            // A name longer than the row ends in an ellipsis; its tag and time stay whole.
+            .child(
+                div().min_w_0().pt(px(name_dy)).child(
+                    line(self.author, text::UI, name_line(), name_colour)
+                        .weight(font::WEIGHT_DISPLAY)
+                        .ellipsis(),
+                ),
+            )
             .children(self.bot.then(|| {
                 // The Bot's tag (MessageRow's `.d-tag`) sits on the head's baseline, between the name and the time.
                 let l = look(TagKind::Bot);
                 let tag_base = chromium_baseline(Face::Mono, f32::from(l.size), l.line_height);
                 let (above, _, _) = head_base();
                 div()
+                    .flex_none()
                     .pt(px((above - tag_base).max(0.0)))
                     .debug_selector(|| "thread-bot-tag".to_owned())
                     .child(Tag::new("thread-bot-tag", TagKind::Bot))
             }))
-            .child(div().pt(px(time_dy)).child(line(
-                self.time,
-                text::MICRO,
-                time_line(),
-                color::FG_FAINT,
-            )));
+            .child(
+                div()
+                    .debug_selector(|| "thread-row-time".to_owned())
+                    .flex_none()
+                    .pt(px(time_dy))
+                    .child(line(self.time, text::MICRO, time_line(), color::FG_FAINT)),
+            );
         root.child(avatar).child(
             div()
                 .flex_1()

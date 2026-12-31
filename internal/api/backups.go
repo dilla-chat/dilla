@@ -15,6 +15,7 @@ import (
 
 	"github.com/fxamacker/cbor/v2"
 
+	"github.com/dilla-chat/dilla/internal/auth"
 	"github.com/dilla-chat/dilla/internal/blob"
 	"github.com/dilla-chat/dilla/internal/cborx"
 	"github.com/dilla-chat/dilla/internal/gateway"
@@ -348,15 +349,12 @@ func (d Deps) PutBackup(w http.ResponseWriter, r *http.Request) {
 	var replaced store.BlobRow // the replaced object's row, deleted in the transaction, to unlink
 	err = d.Repo.Tx(ctx, func(tx store.Repository) error {
 		replaced, status, version = store.BlobRow{}, http.StatusCreated, 0
-		if slot.kind != kindRoot {
-			// One write of a user's replaceable objects at a time (kinds 1 to 7): the users row FOR
-			// UPDATE on Postgres, the write transaction on SQLite (the lock device registration
-			// takes). Without it two devices' concurrent PUTs both read the same predecessor under
-			// READ COMMITTED: the object the first one stored was replaced by the second and never
-			// deleted, and both passed the same compare-and-swap.
-			if err := tx.LockUserForDeviceRegistration(ctx, sess.UserID); err != nil {
-				return err
-			}
+		// One write of a user's objects at a time, which kinds 1 to 7 (replaceable) need: the users row
+		// on Postgres, the write transaction on SQLite. Without it two devices' concurrent PUTs both read
+		// the same predecessor under READ COMMITTED: the object the first one stored was replaced by the
+		// second and never deleted, and both passed the same compare-and-swap.
+		if err := auth.HoldCaller(ctx, tx, sess, now); err != nil {
+			return err
 		}
 		if err := tx.PutBlob(ctx, store.BlobRow{
 			BlobID: blobID, Size: uint64(n), //nolint:gosec // G115: n is a byte count returned by blob.Store.Put, never negative
@@ -559,14 +557,19 @@ func (d Deps) writeStored(w http.ResponseWriter, r *http.Request, status int, ki
 	d.write(w, r, status, []any{blobID, size})
 }
 
+// accountChangedSignIn is the kind of op 13 that is no backup kind: how the account signs in changed, and version is the
+// id of the change in GET /v1/auth/factors.
+const accountChangedSignIn int32 = 255
+
 // nudgeAccountChanged sends op 13 account_changed [kind, version] to every connection of the
-// user's other devices after a committed section or manifest write. It is not replayed: a device
-// that misses it reads GET /v1/backups/index on its next ready.
+// user's other devices after a committed section or manifest write, or a change to how the account
+// signs in. It is not replayed: a device that misses it reads GET /v1/backups/index, or
+// GET /v1/auth/factors, on its next ready.
 func (d Deps) nudgeAccountChanged(ctx context.Context, userID, writer id.ID, kind int32, version uint64) {
 	if d.AccountChanged == nil {
 		return
 	}
-	payload, err := cborx.Marshal([]any{uint64(kind), version}) //nolint:gosec // G115: kind is 3 to 7
+	payload, err := cborx.Marshal([]any{uint64(kind), version}) //nolint:gosec // G115: kind is 3 to 7, or 255
 	if err != nil {
 		d.Log.ErrorContext(ctx, "encode account_changed", "err", err)
 		return
@@ -903,7 +906,7 @@ func (d Deps) DeleteBackup(w http.ResponseWriter, r *http.Request) {
 	var released store.BlobRow
 	err = d.Repo.Tx(ctx, func(tx store.Repository) error {
 		released = store.BlobRow{}
-		if err := tx.LockUserForDeviceRegistration(ctx, sess.UserID); err != nil {
+		if err := auth.HoldCaller(ctx, tx, sess, now); err != nil {
 			return err
 		}
 		row, err := tx.GetBackup(ctx, sess.UserID, kindChunk, slot.device, slot.seq)

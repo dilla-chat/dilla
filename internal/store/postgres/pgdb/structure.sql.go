@@ -12,6 +12,24 @@ import (
 	id "github.com/dilla-chat/dilla/internal/id"
 )
 
+const clearUserAllows = `-- name: ClearUserAllows :exec
+UPDATE channel_overwrites SET allow = 0
+WHERE target_kind = 1 AND target_id = $1
+  AND channel_id IN (SELECT id FROM channels WHERE community_id = $2)
+`
+
+type ClearUserAllowsParams struct {
+	UserID      id.ID
+	CommunityID *id.ID
+}
+
+// EndUserAllows: a kick, a ban or a leave takes away what the person was allowed in the channels of the community,
+// in the transaction that removes the membership. What they were denied stays for when they come back.
+func (q *Queries) ClearUserAllows(ctx context.Context, arg ClearUserAllowsParams) error {
+	_, err := q.db.ExecContext(ctx, clearUserAllows, arg.UserID, arg.CommunityID)
+	return err
+}
+
 const createChannel = `-- name: CreateChannel :exec
 
 INSERT INTO channels (id, community_id, kind, mode, visibility, parent_id, name, topic,
@@ -146,6 +164,24 @@ func (q *Queries) DeleteChannelMember(ctx context.Context, arg DeleteChannelMemb
 	return result.RowsAffected()
 }
 
+const deleteChannelRowsInDeletedCommunities = `-- name: DeleteChannelRowsInDeletedCommunities :execrows
+DELETE FROM channel_members
+WHERE user_id = $1
+  AND channel_id IN (SELECT ch.id FROM channels ch JOIN communities c ON c.id = ch.community_id WHERE c.deleted_at IS NOT NULL)
+`
+
+type DeleteChannelRowsInDeletedCommunitiesParams struct {
+	UserID id.ID
+}
+
+func (q *Queries) DeleteChannelRowsInDeletedCommunities(ctx context.Context, arg DeleteChannelRowsInDeletedCommunitiesParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteChannelRowsInDeletedCommunities, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const deleteChannelsOfCommunity = `-- name: DeleteChannelsOfCommunity :execrows
 UPDATE channels SET deleted_at = $1 WHERE community_id = $2 AND deleted_at IS NULL
 `
@@ -184,6 +220,39 @@ func (q *Queries) DeleteCommunityChannelMembers(ctx context.Context, arg DeleteC
 	return result.RowsAffected()
 }
 
+const deleteEmptyUserOverwrites = `-- name: DeleteEmptyUserOverwrites :exec
+DELETE FROM channel_overwrites
+WHERE target_kind = 1 AND target_id = $1 AND allow = 0
+  AND (deny = 0 OR EXISTS (SELECT 1 FROM users WHERE id = $1 AND deleted_at IS NOT NULL))
+  AND channel_id IN (SELECT id FROM channels WHERE community_id = $2)
+`
+
+type DeleteEmptyUserOverwritesParams struct {
+	UserID      id.ID
+	CommunityID *id.ID
+}
+
+// A deleted account does not come back, so nothing is kept for it.
+func (q *Queries) DeleteEmptyUserOverwrites(ctx context.Context, arg DeleteEmptyUserOverwritesParams) error {
+	_, err := q.db.ExecContext(ctx, deleteEmptyUserOverwrites, arg.UserID, arg.CommunityID)
+	return err
+}
+
+const deleteEndedMemberTimeouts = `-- name: DeleteEndedMemberTimeouts :exec
+
+DELETE FROM community_member_timeouts WHERE expires <= $1
+`
+
+type DeleteEndedMemberTimeoutsParams struct {
+	Now int64
+}
+
+// Member timeouts (00031, 00073): one outlasts the membership, so its ends are written out.
+func (q *Queries) DeleteEndedMemberTimeouts(ctx context.Context, arg DeleteEndedMemberTimeoutsParams) error {
+	_, err := q.db.ExecContext(ctx, deleteEndedMemberTimeouts, arg.Now)
+	return err
+}
+
 const deleteMember = `-- name: DeleteMember :execrows
 DELETE FROM members WHERE community_id = $1 AND user_id = $2
 `
@@ -219,6 +288,23 @@ func (q *Queries) DeleteMemberRole(ctx context.Context, arg DeleteMemberRolePara
 	return result.RowsAffected()
 }
 
+const deleteMembershipsInDeletedCommunities = `-- name: DeleteMembershipsInDeletedCommunities :execrows
+DELETE FROM members
+WHERE user_id = $1 AND community_id IN (SELECT c.id FROM communities c WHERE c.deleted_at IS NOT NULL)
+`
+
+type DeleteMembershipsInDeletedCommunitiesParams struct {
+	UserID id.ID
+}
+
+func (q *Queries) DeleteMembershipsInDeletedCommunities(ctx context.Context, arg DeleteMembershipsInDeletedCommunitiesParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteMembershipsInDeletedCommunities, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const deleteOverwrite = `-- name: DeleteOverwrite :execrows
 DELETE FROM channel_overwrites WHERE channel_id = $1 AND target_kind = $2 AND target_id = $3
 `
@@ -231,6 +317,40 @@ type DeleteOverwriteParams struct {
 
 func (q *Queries) DeleteOverwrite(ctx context.Context, arg DeleteOverwriteParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, deleteOverwrite, arg.ChannelID, arg.TargetKind, arg.TargetID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const deleteOverwritesInDeletedCommunities = `-- name: DeleteOverwritesInDeletedCommunities :execrows
+DELETE FROM channel_overwrites
+WHERE target_kind = 1 AND target_id = $1
+  AND channel_id IN (SELECT ch.id FROM channels ch JOIN communities c ON c.id = ch.community_id WHERE c.deleted_at IS NOT NULL)
+`
+
+type DeleteOverwritesInDeletedCommunitiesParams struct {
+	UserID id.ID
+}
+
+func (q *Queries) DeleteOverwritesInDeletedCommunities(ctx context.Context, arg DeleteOverwritesInDeletedCommunitiesParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteOverwritesInDeletedCommunities, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const deleteOverwritesOfUser = `-- name: DeleteOverwritesOfUser :execrows
+DELETE FROM channel_overwrites WHERE target_kind = 1 AND target_id = $1
+`
+
+type DeleteOverwritesOfUserParams struct {
+	UserID id.ID
+}
+
+func (q *Queries) DeleteOverwritesOfUser(ctx context.Context, arg DeleteOverwritesOfUserParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteOverwritesOfUser, arg.UserID)
 	if err != nil {
 		return 0, err
 	}
@@ -254,25 +374,48 @@ func (q *Queries) DeleteRole(ctx context.Context, arg DeleteRoleParams) (int64, 
 	return result.RowsAffected()
 }
 
-const deleteUserOverwrites = `-- name: DeleteUserOverwrites :execrows
-DELETE FROM channel_overwrites
-WHERE target_kind = 1 AND target_id = $1
-  AND channel_id IN (SELECT id FROM channels WHERE community_id = $2)
+const deleteTimeoutsOfCommunity = `-- name: DeleteTimeoutsOfCommunity :exec
+DELETE FROM community_member_timeouts WHERE community_id = $1
 `
 
-type DeleteUserOverwritesParams struct {
-	UserID      id.ID
-	CommunityID *id.ID
+type DeleteTimeoutsOfCommunityParams struct {
+	CommunityID id.ID
 }
 
-// Fix wave I2: a kick, ban or leave drops the user's own (kind 1) overwrites in every channel of
-// the community, in the transaction that removes the membership.
-func (q *Queries) DeleteUserOverwrites(ctx context.Context, arg DeleteUserOverwritesParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, deleteUserOverwrites, arg.UserID, arg.CommunityID)
+func (q *Queries) DeleteTimeoutsOfCommunity(ctx context.Context, arg DeleteTimeoutsOfCommunityParams) error {
+	_, err := q.db.ExecContext(ctx, deleteTimeoutsOfCommunity, arg.CommunityID)
+	return err
+}
+
+const deleteTimeoutsOfUser = `-- name: DeleteTimeoutsOfUser :execrows
+DELETE FROM community_member_timeouts WHERE user_id = $1
+`
+
+type DeleteTimeoutsOfUserParams struct {
+	UserID id.ID
+}
+
+func (q *Queries) DeleteTimeoutsOfUser(ctx context.Context, arg DeleteTimeoutsOfUserParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteTimeoutsOfUser, arg.UserID)
 	if err != nil {
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const deleteUserOverwritesOfCommunity = `-- name: DeleteUserOverwritesOfCommunity :exec
+DELETE FROM channel_overwrites
+WHERE target_kind = 1
+  AND channel_id IN (SELECT id FROM channels WHERE community_id = $1)
+`
+
+type DeleteUserOverwritesOfCommunityParams struct {
+	CommunityID *id.ID
+}
+
+func (q *Queries) DeleteUserOverwritesOfCommunity(ctx context.Context, arg DeleteUserOverwritesOfCommunityParams) error {
+	_, err := q.db.ExecContext(ctx, deleteUserOverwritesOfCommunity, arg.CommunityID)
+	return err
 }
 
 const endAllVoiceSessionRows = `-- name: EndAllVoiceSessionRows :exec
@@ -775,6 +918,44 @@ func (q *Queries) ListCommunityMemberRoles(ctx context.Context, arg ListCommunit
 	return items, nil
 }
 
+const listDeletedDMParticipants = `-- name: ListDeletedDMParticipants :many
+SELECT DISTINCT u.id
+FROM channel_members mine
+JOIN channels c ON c.id = mine.channel_id AND c.kind IN (3, 4) AND c.deleted_at IS NULL
+JOIN channel_members other ON other.channel_id = c.id
+JOIN users u ON u.id = other.user_id AND u.deleted_at IS NOT NULL
+WHERE mine.user_id = $1
+ORDER BY u.id
+`
+
+type ListDeletedDMParticipantsParams struct {
+	UserID id.ID
+}
+
+// The deleted accounts among the participants of the user's live DMs and group DMs, each once.
+func (q *Queries) ListDeletedDMParticipants(ctx context.Context, arg ListDeletedDMParticipantsParams) ([]id.ID, error) {
+	rows, err := q.db.QueryContext(ctx, listDeletedDMParticipants, arg.UserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []id.ID{}
+	for rows.Next() {
+		var id id.ID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listLiveVoiceSessions = `-- name: ListLiveVoiceSessions :many
 SELECT call_id, channel_id, group_id, livekit_room, started, ended
 FROM voice_sessions WHERE channel_id = $1 AND ended IS NULL
@@ -1038,18 +1219,22 @@ func (q *Queries) PutBan(ctx context.Context, arg PutBanParams) error {
 const putChannelMember = `-- name: PutChannelMember :exec
 
 INSERT INTO channel_members (channel_id, user_id, added)
-VALUES ($1, $2, $3) ON CONFLICT (channel_id, user_id) DO NOTHING
+SELECT $1, u.id, $2
+FROM users u WHERE u.id = $3 AND u.deleted_at IS NULL FOR KEY SHARE
+ON CONFLICT (channel_id, user_id) DO NOTHING
 `
 
 type PutChannelMemberParams struct {
 	ChannelID id.ID
-	UserID    id.ID
 	Added     int64
+	UserID    id.ID
 }
 
 // Channel members (Plan 2 task 6, 00008_channel_members.sql).
+// Nobody whose account is deleted gets a row: who belongs in a channel may have been worked out before the deletion.
+// FOR KEY SHARE waits for a deletion that is under way, and then sees it.
 func (q *Queries) PutChannelMember(ctx context.Context, arg PutChannelMemberParams) error {
-	_, err := q.db.ExecContext(ctx, putChannelMember, arg.ChannelID, arg.UserID, arg.Added)
+	_, err := q.db.ExecContext(ctx, putChannelMember, arg.ChannelID, arg.Added, arg.UserID)
 	return err
 }
 

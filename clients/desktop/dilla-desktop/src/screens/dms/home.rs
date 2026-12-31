@@ -6,6 +6,7 @@
 use dilla_client::Client;
 use dilla_client::features::avatars::FetchPriority;
 use dilla_client::features::dms::home_counts;
+use dilla_client::features::trust::known_name;
 use dilla_client::state::dms::DM_KIND_GROUP;
 use dilla_client::state::dms::{DmSummary, listed_dms};
 use dilla_client::state::members::{Member, Presence};
@@ -27,8 +28,10 @@ use dilla_desktop_ui::components::settings::row::{GroupPosition, SettingsRow};
 use dilla_desktop_ui::components::toggle::{Fit, Toggle};
 use gpui::{ParentElement, Styled, div};
 
+use super::names::{dm_title, is_gone, peer_name};
 use crate::slots::SlotCx;
 use crate::strings::{t, tf};
+use dilla_desktop_ui::components::avatar::initials_of;
 
 use super::{Nav, navigate, picker};
 
@@ -81,22 +84,12 @@ fn presence_key(p: Presence) -> &'static str {
 /// else their presence), "group DM · Ada, Björn and you" for a group; `None` when the other person is not known.
 pub fn dm_topic(state: &AppState, dm: &DmSummary) -> Option<String> {
     let own = state.account.user_id;
-    let others: Vec<&Member> = dm
-        .members
-        .iter()
-        .filter(|id| Some(**id) != own)
-        .filter_map(|id| member_anywhere(state, *id))
-        .collect();
+    let others = || dm.members.iter().filter(|id| Some(**id) != own);
     if dm.members.len() > 2 {
-        let mut names: Vec<String> = others
-            .iter()
-            .map(|m| {
-                if m.display.is_empty() {
-                    m.username.clone()
-                } else {
-                    m.display.clone()
-                }
-            })
+        // Somebody of whom nothing is known is left out, as before.
+        let mut names: Vec<String> = others()
+            .filter(|id| state.dms.is_deleted(**id) || known_name(state, **id).is_some())
+            .map(|id| peer_name(state, *id))
             .collect();
         names.push(t("shell.dm.you").to_owned());
         return Some(tf(
@@ -104,7 +97,7 @@ pub fn dm_topic(state: &AppState, dm: &DmSummary) -> Option<String> {
             &[("names", &crate::format::list_and(&names))],
         ));
     }
-    let other = others.first()?;
+    let other = others().find_map(|id| member_anywhere(state, *id))?;
     let status = if other.status_msg.is_empty() {
         let Some(presence) = presence_anywhere(state, other.user_id) else {
             return Some(format!("@{}", other.username));
@@ -169,6 +162,15 @@ pub fn items(
                 .iter()
                 .find(|id| Some(**id) != own)
                 .and_then(|id| member_anywhere(state, *id));
+            let gone = |id: &&UserId| is_gone(state, None, **id);
+            let others = || dm.members.iter().filter(|id| Some(**id) != own);
+            let all_gone = others().next().is_some() && others().all(|id| gone(&id));
+            // The letters of a group stand for its people, not for the app's words about one who is gone.
+            let initials = (group && !all_gone && others().any(|id| gone(&id))).then(|| {
+                let here = others().filter(|id| !gone(id));
+                let names: Vec<String> = here.map(|id| peer_name(state, *id)).collect();
+                initials_of(&group_name(&names)).into()
+            });
             let (sub, presence) = match other {
                 Some(m) if !group => (
                     Some(if m.status_msg.is_empty() {
@@ -184,7 +186,7 @@ pub fn items(
                 name: if group {
                     group_name(&other_names(state, dm)).into()
                 } else {
-                    dm.name.clone().into()
+                    dm_title(state, dm).into()
                 },
                 person: Person {
                     sub: if group {
@@ -194,9 +196,10 @@ pub fn items(
                     },
                     presence,
                     group,
-                    initials: None,
+                    initials,
                     // A group's avatar is the neutral disc; a person's is their picture.
                     picture: dm.peer(own).filter(|_| !group).and_then(&mut *picture_of),
+                    gone: all_gone,
                 },
                 active: selected == Some(dm.id),
                 unread: badge.unread,
@@ -206,26 +209,21 @@ pub fn items(
         .collect()
 }
 
-/// Shell.tsx `dmPerson`: a group's sub line names every other member (a person no server shows by the first eight
-/// digits of the id) and then "you", in the DM's member order.
+/// Shell.tsx `dmPerson`: a group's sub line names every other member ([`peer_name`]) and then "you", in the DM's member
+/// order.
 fn group_sub(state: &AppState, dm: &DmSummary) -> String {
     let mut names = other_names(state, dm);
     names.push(t("shell.dm.you").to_owned());
     names.join(", ")
 }
 
-/// The names of a DM's members but this account, in the DM's member order (a person no server shows by the first eight
-/// digits of the id).
+/// The names of a DM's members but this account, in the DM's member order ([`peer_name`]).
 fn other_names(state: &AppState, dm: &DmSummary) -> Vec<String> {
     let own = state.account.user_id;
     dm.members
         .iter()
         .filter(|id| Some(**id) != own)
-        .map(|id| match member_anywhere(state, *id) {
-            Some(m) if !m.display.is_empty() => m.display.clone(),
-            Some(m) if !m.username.is_empty() => m.username.clone(),
-            _ => id.hex()[..8].to_owned(),
-        })
+        .map(|id| peer_name(state, *id))
         .collect()
 }
 
@@ -463,12 +461,12 @@ mod tests {
         }
     }
 
-    fn dm(id: u8, kind: u8, members: Vec<UserId>, name: &str) -> DmSummary {
+    fn dm(id: u8, kind: u8, members: Vec<UserId>) -> DmSummary {
         DmSummary {
             id: ChannelId([id; 16]),
             kind,
             members,
-            name: name.into(),
+            deleted: Vec::new(),
             group: ChannelGroupState::Active,
         }
     }
@@ -492,8 +490,8 @@ mod tests {
         );
         s.dms = DmState {
             list: Some(vec![
-                dm(5, DM_KIND_PAIR, vec![ME, MIRA], "Mira"),
-                dm(6, DM_KIND_GROUP, vec![ME, MIRA, BJORN], "Mira, Björn"),
+                dm(5, DM_KIND_PAIR, vec![ME, MIRA]),
+                dm(6, DM_KIND_GROUP, vec![ME, MIRA, BJORN]),
             ]),
             ..DmState::default()
         };
@@ -601,7 +599,7 @@ mod tests {
         assert_eq!(online_count(&online), Some(1));
         // One of two is known: "1 online" would say too little, until the other is known too.
         let dms = online.dms.list.as_mut().unwrap();
-        dms.push(dm(7, DM_KIND_PAIR, vec![ME, BJORN], "Björn"));
+        dms.push(dm(7, DM_KIND_PAIR, vec![ME, BJORN]));
         assert_eq!(online_count(&online), None);
         let there = online.people.presence.get_mut(&C).unwrap();
         there.insert(BJORN, Presence::Offline);
@@ -615,7 +613,7 @@ mod tests {
         assert_eq!(online_count(&half), None);
         // Of a person in no common server nothing is ever told; the others are counted.
         let dms = online.dms.list.as_mut().unwrap();
-        dms.push(dm(8, DM_KIND_PAIR, vec![ME, UserId([99; 16])], "Eir"));
+        dms.push(dm(8, DM_KIND_PAIR, vec![ME, UserId([99; 16])]));
         assert_eq!(online_count(&online), Some(1));
         online.dms.list.as_mut().unwrap().drain(..3);
         assert_eq!(online_count(&online), None, "only such people");
@@ -623,6 +621,35 @@ mod tests {
         assert_eq!(online_count(&online), Some(0), "nobody at all");
         online.dms.list = None;
         assert_eq!(online_count(&online), None, "the list is not read");
+    }
+
+    /// The deleted account keeps its row and its place among the others: no handle, no dot, no status.
+    #[test]
+    fn a_deleted_account_in_the_list_and_the_header() {
+        let mut s = world("");
+        s.members.get_mut(&C).unwrap().retain(|m| m.user_id != MIRA);
+        for d in s.dms.list.as_mut().unwrap() {
+            d.deleted = vec![MIRA];
+        }
+        let rows = items(&s, None, &mut |_| None);
+        assert_eq!(rows[0].name.as_ref(), "a deleted account");
+        assert_eq!(rows[0].person.sub, None);
+        assert_eq!(rows[0].person.presence, None);
+        assert!(rows[0].person.gone);
+        // The group's letters are a person's, not the app's own words'.
+        assert_eq!(rows[1].person.initials.as_deref(), Some("BJ"));
+        assert!(!rows[1].person.gone);
+        assert_eq!(rows[1].name.as_ref(), "a deleted account, Björn");
+        assert_eq!(
+            rows[1].person.sub.as_deref(),
+            Some("a deleted account, Björn, you")
+        );
+        let of = |n: u8| s.dms.get(ChannelId([n; 16])).unwrap();
+        assert_eq!(dm_topic(&s, of(5)), None);
+        assert_eq!(
+            dm_topic(&s, of(6)).as_deref(),
+            Some("group DM · a deleted account, Björn, and you")
+        );
     }
 
     /// A person blocked on this device: their two-person DM leaves the list, the count and the online tally; a group DM

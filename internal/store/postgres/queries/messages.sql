@@ -61,6 +61,23 @@ DELETE FROM message_fingerprints
 UPDATE mls_app_messages SET blob = NULL, deleted_at = $1
 WHERE group_id = $2 AND seq = $3 AND deleted_at IS NULL;
 
+-- name: DeleteEndedCallMessages :execrows
+-- Invariant 10: the messages of a call are not kept once its group (kind 1) is closed. At most max_rows of them,
+-- oldest first.
+DELETE FROM mls_app_messages
+ WHERE mls_app_messages.group_id = sqlc.arg(group_id)
+   AND mls_app_messages.seq IN (
+     SELECT m.seq FROM mls_app_messages m JOIN mls_groups g ON g.group_id = m.group_id
+      WHERE m.group_id = sqlc.arg(group_id) AND g.kind = 1 AND g.closed_at IS NOT NULL
+      ORDER BY m.seq LIMIT sqlc.arg(max_rows)::bigint);
+
+-- name: ListEndedCallsWithMessages :many
+-- The closed call groups (kind 1) after `after` that still hold a message, in group order.
+SELECT g.group_id FROM mls_groups g
+ WHERE g.kind = 1 AND g.closed_at IS NOT NULL AND g.group_id > sqlc.arg(after)
+   AND EXISTS (SELECT 1 FROM mls_app_messages m WHERE m.group_id = g.group_id)
+ ORDER BY g.group_id LIMIT sqlc.arg(max_rows)::bigint;
+
 -- name: PruneAppMessages :execrows
 -- Invariant 10 has TWO independent deletion triggers (R28/D14); a row goes when EITHER fires.
 --   (1) DELIVERY retention: every ELIGIBLE cursor has passed the row (cursor_floor), or the row
@@ -189,3 +206,9 @@ FROM (
     AND d.revoked_at IS NULL
     AND u.disabled_at IS NULL
 ) f;
+
+-- name: DeleteCursorsByUser :execrows
+DELETE FROM device_cursors WHERE device_id IN (SELECT d.id FROM devices d WHERE d.user_id = $1);
+
+-- name: DeleteSlowmodeMarksByUser :execrows
+DELETE FROM slowmode_marks WHERE user_id = $1;

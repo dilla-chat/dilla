@@ -579,7 +579,7 @@ func init() {
 		{protocol.OpReminderCancel, false}, {protocol.OpReminderDismiss, false},
 		{protocol.OpSettingsGet, false}, {protocol.OpSettingsPut, false}, {protocol.OpModerationEvidence, false},
 		// Task 23: the moderation log's pages.
-		{protocol.OpModerationCases, false}, {protocol.OpModerationEvidenceList, false},
+		{protocol.OpModerationCases, false}, {protocol.OpModerationEvidenceList, false}, {protocol.OpModerationManual, false},
 		// Batch 4: the moderation log's voice page.
 		{protocol.OpModerationVoice, false},
 	} {

@@ -19,15 +19,16 @@ use super::groups::{
 };
 use super::{ClientCore, ClientError, Own, trust, wire};
 use crate::assets::{
-    AAD_CALL_STATE_MLS, AAD_PLAY_MLS, CallState, MAX_SHARE_FPS, MAX_SHARE_HEIGHT,
+    AAD_CALL_STATE_MLS, AAD_PLAY_MLS, CallState, ChatLine, MAX_SHARE_FPS, MAX_SHARE_HEIGHT,
     MAX_WATCHED_STREAMS, PlayOp, PlayPayload, ShareQuality, UPLOAD_CLASS_CALL_STATE, Watching,
-    decode_call_state, decode_play, encode_call_state, encode_play,
+    chat_text_ok, decode_call_state, decode_play, encode_call_state, encode_play,
 };
 use crate::cbor::Encoder;
 use crate::identity::{CredentialIdentity, DISPLAY_GROUP, Kind, group_digits, sas};
 use crate::mls::{DillaGroup, DillaProcessed, DillaProvider, GroupKind, StorageError, UnitScope};
 use openmls::prelude::{BasicCredential, GroupId};
 use rusqlite::params;
+use zeroize::{Zeroize, Zeroizing};
 
 /// What gate step 3 reads: the DM text group (its id and its MLS state when it loads), none, or
 /// the refusal of a call group whose community disagrees with the text group held for its target.
@@ -254,13 +255,15 @@ pub(super) fn apply_play_row(
 /// L-CORE-52 is lifted for this row only, as for a play: it is decrypted raw and accepted only as a
 /// well-formed call-state payload carrying the call-state `authenticated_data`, from its uploading
 /// device, which must own the stream it names (the stream is the sender's own device), whose leaf
-/// validates against its cached signed list, and which is not a Bot. Anything else is dropped
-/// whole, silently. Answers the accepted call state, and whether MLS refused the row.
+/// validates against its cached signed list, and which is not a Bot. A line of the call's chat is
+/// taken in a community voice channel's call only (`community`). Anything else is dropped whole,
+/// silently. Answers the accepted call state, and whether MLS refused the row.
 pub(super) fn apply_call_state_row(
     provider: &DillaProvider,
     u: &UnitScope<'_>,
     group: &mut DillaGroup,
     group_id: &[u8; 16],
+    community: bool,
     row: &wire::MessageRow,
 ) -> Result<(Option<wire::AcceptedCallState>, bool), ClientError> {
     let processed = wire::protocol_message(row.blob.as_deref().unwrap_or_default()).and_then(|m| {
@@ -285,10 +288,13 @@ pub(super) fn apply_call_state_row(
         return Ok((None, false));
     };
     // Only the stream's owner speaks for its quality; a watched set speaks for its sender only
-    // (the uploader rule above).
-    if let CallState::Quality(q) = &state
-        && &q.stream != raw.sender.device_id.as_bytes()
-    {
+    // (the uploader rule above). A DM call has its own conversation, so no line.
+    let taken = match &state {
+        CallState::Quality(q) => &q.stream == raw.sender.device_id.as_bytes(),
+        CallState::Watching(_) => true,
+        CallState::Chat(_) => community,
+    };
+    if !taken {
         return Ok((None, false));
     }
     let user = *raw.sender.user_id.as_bytes();
@@ -319,6 +325,7 @@ pub(super) fn apply_call_state_row(
             sender_device: *raw.sender.device_id.as_bytes(),
             state,
             recv_ts: row.recv_ts,
+            log_seq: row.seq,
         }),
         false,
     ))
@@ -660,14 +667,50 @@ impl ClientCore {
         self.call_state_seal(group_id, &own, plaintext)
     }
 
+    /// Encrypts one line of the call's chat (wire 10, protocol/04 § Call state payload, kind 3)
+    /// into the call group, as [`Self::call_state_send`] does a quality. `line` is the line's id,
+    /// drawn once and kept when the line is sent again; `seq` is the counter a quality uses too.
+    /// Nothing of the text is stored or named in an error.
+    ///
+    /// `E_CORE_INPUT` for a text outside [`chat_text_ok`], a DM or group-DM call (it has its own
+    /// conversation), a group that is not a call group, and a Bot's core; `E_CORE_STATE` as for a
+    /// quality.
+    pub fn call_chat_send(
+        &mut self,
+        group_id: &[u8; 16],
+        line: &[u8; 16],
+        text: &str,
+        seq: u64,
+    ) -> Result<Vec<u8>, ClientError> {
+        let own = self.own()?;
+        if !chat_text_ok(text) {
+            return Err(ClientError::new(E_CORE_INPUT, "not a line's text"));
+        }
+        if self.call_row(group_id)?.community_id.is_none() {
+            return Err(ClientError::new(E_CORE_INPUT, "a DM call has no lines"));
+        }
+        let mut state = CallState::Chat(ChatLine {
+            line: *line,
+            text: text.to_owned(),
+            seq,
+        });
+        let plaintext = encode_call_state(&state);
+        if let CallState::Chat(chat) = &mut state {
+            chat.text.zeroize();
+        }
+        self.call_state_seal(group_id, &own, plaintext)
+    }
+
     /// Seals one call-state payload into the call group (class 6, `"dilla call state v1"`):
-    /// `[group_id, upload_body]`.
+    /// `[group_id, upload_body]`. The payload is zeroized when it is sealed or refused: it may be a
+    /// person's line.
     fn call_state_seal(
         &mut self,
         group_id: &[u8; 16],
         own: &Own,
         plaintext: Vec<u8>,
     ) -> Result<Vec<u8>, ClientError> {
+        let plaintext = Zeroizing::new(plaintext);
         if own.kind != Kind::User.as_u8() {
             return Err(ClientError::new(E_CORE_INPUT, "a Bot sends no call state"));
         }

@@ -128,6 +128,12 @@ type BotRuntimes interface {
 	ListBotRuntimes(context.Context, id.ID, int32) ([]BotRuntimeRow, error)
 }
 
+// RemovedBotInstallationRow is what a runtime learns of an installation that cannot come back. RemovedAt is unix seconds.
+type RemovedBotInstallationRow struct {
+	ID        id.ID
+	RemovedAt int64
+}
+
 // BotInstallations provides transaction-safe state and identity mutations.
 type BotInstallations interface {
 	CreateBotInstallation(context.Context, BotInstallationRow) error
@@ -135,8 +141,12 @@ type BotInstallations interface {
 	GetActiveBotInstallationByCommunity(context.Context, id.ID) (BotInstallationRow, error)
 	ListBotInstallationsAfter(context.Context, id.ID, int32) ([]BotInstallationRow, error)
 	ListBotInstallationsByDevice(context.Context, id.ID, id.ID, int32) ([]BotInstallationRow, error)
-	// ListBotInstallationsForRuntime filters to visible pending or runtime-owned rows before limit.
+	// ListBotInstallationsForRuntime filters to visible pending or runtime-owned rows before limit. An installation of a
+	// deleted community is not visible.
 	ListBotInstallationsForRuntime(context.Context, id.ID, id.ID, int32) ([]BotInstallationRow, error)
+	// ListRemovedBotInstallationsForRuntime is the runtime's own installations that cannot come back, after an id:
+	// removed ones, and those of a deleted community.
+	ListRemovedBotInstallationsForRuntime(ctx context.Context, runtimeID, after id.ID, limit int32) ([]RemovedBotInstallationRow, error)
 	UpdateBotInstallation(context.Context, id.ID, uint64, BotInstallationRow) error
 	// SetBotMusicSettings stores the Music page's defaults on a non-removed installation.
 	SetBotMusicSettings(ctx context.Context, installationID id.ID, volume, idleMinutes uint8) error

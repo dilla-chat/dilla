@@ -732,9 +732,11 @@ func (d *DS) checkChannelMode(ctx context.Context, b Binding) error {
 type memberView struct {
 	devices []id.ID
 	leaves  map[id.ID]uint32
-	// removed is, for a call group, every device that held a leaf before this write and holds none
-	// after it — read before mls_members is rewritten, because a removed device has no row
-	// afterwards and a resync's Remove of a device's old leaf is not a removal of the device (G29).
+	// gone is every device that held a leaf before this write and holds none after it — read before
+	// mls_members is rewritten, because a removed device has no row afterwards and a resync's Remove
+	// of a device's old leaf is not a removal of the device (G29).
+	gone []id.ID
+	// removed is gone for a call group, and nil for another.
 	removed []id.ID
 	// added is the member rows written for devices that held no leaf of the group before this write
 	// (Part C wave 4, task 20: what a commit hands Options.Joins). A resync's device held one, so it
@@ -815,12 +817,12 @@ func (d *DS) replaceMembersTx(ctx context.Context, tx store.Repository, groupID 
 		return memberView{}, err
 	}
 	for _, m := range before {
-		if kind != groupKindCall {
-			break
+		if _, still := view.leaves[m.DeviceID]; !still && !slices.Contains(view.gone, m.DeviceID) {
+			view.gone = append(view.gone, m.DeviceID)
 		}
-		if _, still := view.leaves[m.DeviceID]; !still && !slices.Contains(view.removed, m.DeviceID) {
-			view.removed = append(view.removed, m.DeviceID)
-		}
+	}
+	if kind == groupKindCall {
+		view.removed = view.gone
 	}
 	return view, nil
 }

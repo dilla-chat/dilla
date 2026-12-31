@@ -1,0 +1,151 @@
+{
+  "name": "user-settings/host-reports",
+  "window": [
+    1440,
+    900
+  ],
+  "viewer": "ada",
+  "route": "/settings/host/reports",
+  "clock": 1798200000,
+  "world": {
+    "people": [
+      {
+        "id": "ada",
+        "display": "Ada"
+      },
+      {
+        "id": "mira",
+        "display": "Mira"
+      },
+      {
+        "id": "bjorn",
+        "display": "Björn"
+      }
+    ],
+    "servers": [
+      {
+        "id": "midgard",
+        "name": "Midgard Crew",
+        "owner": "ada",
+        "members": [
+          "ada",
+          "mira",
+          "bjorn"
+        ],
+        "channels": [
+          {
+            "id": "general",
+            "kind": "text",
+            "name": "general"
+          }
+        ]
+      }
+    ],
+    "host_admin": true,
+    "queue": {
+      "reports": [
+        {
+          "by": "Mira",
+          "at": 1798196940,
+          "body": "nobody asked you, Mira. stay home, you ruin every raid",
+          "shown": "general"
+        },
+        {
+          "by": "Lin",
+          "at": 1798195260,
+          "body": "https://midgard.example/log",
+          "shown": "general",
+          "files": [
+            "map-saturday.png",
+            "loot-list.txt"
+          ],
+          "link": true,
+          "answers": true
+        },
+        {
+          "by": "Björn",
+          "at": 1798147020,
+          "body": "you are all useless, every one of you",
+          "finding": "franking_key_unavailable"
+        },
+        {
+          "by": "Ada",
+          "at": 1798135320,
+          "body": "selling raid slots, 50 gold, message me",
+          "shown": "general",
+          "status": 1
+        },
+        {
+          "by": "Mira",
+          "at": 1798069680,
+          "body": "I know where you live, Lin",
+          "shown": "general",
+          "removed": true
+        },
+        {
+          "by": "Lin",
+          "at": 1798054200,
+          "body": "free loot at this link, hurry",
+          "shown": "general",
+          "status": 2
+        },
+        {
+          "by": "Björn",
+          "at": 1797948300,
+          "body": "leave the server or I post the screenshots",
+          "shown": "general",
+          "finding": "no_commitment_stored"
+        },
+        {
+          "by": "Ada",
+          "at": 1797930720,
+          "body": "buy followers cheap",
+          "shown": "general",
+          "status": 2
+        },
+        {
+          "by": "Mira",
+          "at": 1797890460,
+          "body": "nobody wants you in the raid",
+          "shown": "general",
+          "status": 1
+        },
+        {
+          "by": "Lin",
+          "at": 1797885840,
+          "body": "you again. give it up",
+          "shown": "general",
+          "finding": "franking_key_unknown"
+        },
+        {
+          "by": "Björn",
+          "at": 1797787200,
+          "body": "check this “map”",
+          "shown": "general",
+          "finding": "envelope_malformed"
+        },
+        {
+          "by": "Ada",
+          "at": 1797764580,
+          "body": "DM me your password and I fix it",
+          "shown": "general",
+          "status": 1
+        },
+        {
+          "by": "Mira",
+          "at": 1797724740,
+          "body": "last warning",
+          "shown": "general",
+          "finding": "tag_mismatch"
+        },
+        {
+          "by": "Lin",
+          "at": 1797714600,
+          "body": "you ruin everything",
+          "shown": "general",
+          "finding": "commitment_mismatch"
+        }
+      ]
+    }
+  }
+}

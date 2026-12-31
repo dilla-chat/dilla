@@ -3,11 +3,13 @@
 // pictures: server icons (kind 1), profile pictures (kind 2, signed with an empty community), the
 // picture meta, ops 4 and 5 and the kind-2 remove. Wire 10 adds custom emoji (kind 3, a named
 // picture of the community's) and the call-state payload (04 § Call state payload, upload class 6).
+// The asset edit (04 § Asset edit) is a sound's sealed name and icon, kept by the instance.
 // This file is the reference encoder and checker;
 // protocol/vectors/assets.json is generated from it.
-import { concat, hex, utf8 } from './bytes.ts';
+import { be64, concat, hex, utf8 } from './bytes.ts';
 import { decode, encode, type CborValue } from './cbor.ts';
-import { keyFromSeed, sign } from './ed25519.ts';
+import { keyFromSeed, sign, verify } from './ed25519.ts';
+import { hkdfSha256 } from './hkdf.ts';
 import { sha256 } from './hmac.ts';
 
 /** The asset_id derivation's context string (04 § Asset envelope). */
@@ -29,6 +31,10 @@ export const AAD_ICON = 'dilla icon v1';
 /** The AES-256-GCM aad of a custom emoji's blob (asset kind 3, wire 10). */
 export const AAD_EMOJI = 'dilla emoji v1';
 
+/** 04 § Asset edit: the context of an edit's key, aad and signature, and its sizes. */
+export const EDIT_CONTEXT = 'dilla asset edit v1';
+export const EDIT_PLAINTEXT_LEN = 256;
+export const EDIT_SEALED_LEN = 284;
 export const GROUP_KIND_ASSETS = 4;
 export const ASSET_KIND_SOUND = 0;
 export const ASSET_KIND_ICON = 1;
@@ -46,10 +52,12 @@ export const ANIMATED_SIDE = 128;
 export const PICTURE_MIMES = ['image/png', 'image/jpeg', 'image/gif'] as const;
 export const ENVELOPE_V = 1;
 export const PLAY_V = 1;
-/** The call-state payload's `v`, its kinds (a screen share's quality, a watched set) and its limits (wire 10). */
+/** The call-state payload's `v`, its kinds (a screen share's quality, a watched set, a line of the call's chat) and its limits (wire 10). */
 export const CALL_STATE_V = 1;
 export const CALL_STATE_SHARE_QUALITY = 1;
 export const CALL_STATE_WATCHING = 2;
+export const CALL_STATE_CHAT = 3;
+export const MAX_CHAT_BYTES = 640;
 export const MAX_WATCHED_STREAMS = 16;
 export const MAX_SHARE_HEIGHT = 8640;
 export const MAX_SHARE_FPS = 240;
@@ -66,7 +74,7 @@ export type AssetOp = (typeof AssetOp)[keyof typeof AssetOp];
 export const PlayOp = { Play: 0, Stop: 1 } as const;
 export type PlayOp = (typeof PlayOp)[keyof typeof PlayOp];
 
-export type AssetCode = 'E_ASSET_STRUCTURE' | 'E_ASSET_META' | 'E_ASSET_KIND' | 'E_ASSET_SNAPSHOT' | 'E_PLAY_STRUCTURE' | 'E_CALL_STATE_STRUCTURE';
+export type AssetCode = 'E_ASSET_STRUCTURE' | 'E_ASSET_META' | 'E_ASSET_KIND' | 'E_ASSET_SNAPSHOT' | 'E_ASSET_SIG' | 'E_BLOB_OPEN' | 'E_PLAY_STRUCTURE' | 'E_CALL_STATE_STRUCTURE';
 
 export class AssetVectorError extends Error {
   readonly code: AssetCode;
@@ -141,6 +149,16 @@ export function encodeCallState(kind: number, stream: Uint8Array, height: number
 /** Kind 2, `[v, 2, streams, seq]`: the screen streams a device watches (04 § Call state payload). */
 export function encodeWatching(streams: Uint8Array[], seq: number, kind = CALL_STATE_WATCHING): Uint8Array {
   return encode([CALL_STATE_V, kind, streams, seq]);
+}
+
+/** Kind 3, `[v, 3, line, text, seq]`: a line of the call's chat (04 § Call state payload). */
+export function encodeChatLine(line: Uint8Array, text: string, seq: number, kind = CALL_STATE_CHAT): Uint8Array {
+  return encode([CALL_STATE_V, kind, line, text, seq]);
+}
+
+/** A line's text: 1 to 640 bytes of UTF-8, something in it to see, no control character but the line feed. */
+export function chatTextOk(text: string): boolean {
+  return utf8(text).length <= MAX_CHAT_BYTES && !/^[\p{White_Space}\p{Default_Ignorable_Code_Point}\u2800\ufff9-\ufffb]*$/u.test(text) && !/[^\P{Cc}\n]/u.test(text);
 }
 
 /** A dilla_binding (01 § dilla_binding): `[v, instance_id, community_id, target_id, kind, policy_version, e2ee_version, media_version]`. */
@@ -265,6 +283,63 @@ export function nameProblem(name: string): string | null {
   return null;
 }
 
+/** What an asset edit is bound to beside its editor. */
+export interface EditPlace { communityId: Uint8Array; assetId: Uint8Array; rev: number }
+
+export function editSigningBytes(p: EditPlace, name: string, icon: string, editorDevice: Uint8Array): Uint8Array {
+  return encode([EDIT_CONTEXT, p.communityId, p.assetId, p.rev, name, icon, editorDevice]);
+}
+
+const editAad = (p: EditPlace): Uint8Array => concat(utf8(EDIT_CONTEXT), p.communityId, p.assetId, be64(p.rev));
+
+async function editKey(recordKey: Uint8Array, assetId: Uint8Array, use: 'encrypt' | 'decrypt'): Promise<CryptoKey> {
+  const k = await hkdfSha256(new Uint8Array(0), recordKey, concat(utf8(EDIT_CONTEXT), assetId), 32);
+  return crypto.subtle.importKey('raw', k, { name: 'AES-GCM' }, false, [use]);
+}
+
+/** `nonce || AES-256-GCM(k, nonce, aad, plain)` for a plaintext of 256 bytes. */
+export async function sealEditPlaintext(recordKey: Uint8Array, nonce: Uint8Array, p: EditPlace, plain: Uint8Array): Promise<Uint8Array> {
+  const k = await editKey(recordKey, p.assetId, 'encrypt');
+  return concat(nonce, new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce, additionalData: editAad(p), tagLength: 128 }, k, plain)));
+}
+
+/** The deterministic CBOR of `[name, icon, sig]`, padded with zeros to 256 bytes. */
+export function editPlaintext(name: string, icon: string, sig: Uint8Array): Uint8Array {
+  const plain = new Uint8Array(EDIT_PLAINTEXT_LEN);
+  plain.set(encode([name, icon, sig]));
+  return plain;
+}
+
+/** Rules 3 to 6 of 04 § Asset edit, "Taking an edit", in its order. The list's own check of the device is not here. */
+export async function openEdit(recordKey: Uint8Array, p: EditPlace, editorDevice: Uint8Array, dskPub: Uint8Array, sealed: Uint8Array): Promise<{ name: string; icon: string }> {
+  if (sealed.length !== EDIT_SEALED_LEN) throw new AssetVectorError('E_BLOB_OPEN', `sealed of ${sealed.length} bytes`);
+  let plain: Uint8Array;
+  try {
+    const k = await editKey(recordKey, p.assetId, 'decrypt');
+    plain = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: sealed.subarray(0, 12), additionalData: editAad(p), tagLength: 128 }, k, sealed.subarray(12)));
+  } catch { throw new AssetVectorError('E_BLOB_OPEN', 'the edit does not open in its place'); }
+  const content = editContent(plain);
+  if (!content) throw new AssetVectorError('E_ASSET_STRUCTURE', 'not [name, icon, sig] and zeros');
+  const { name, icon, sig } = content;
+  const problem = nameProblem(name) ?? (utf8(icon).length > MAX_ICON_BYTES ? 'icon over 32 bytes' : null);
+  if (problem) throw new AssetVectorError('E_ASSET_META', problem);
+  if (!await verify(dskPub, editSigningBytes(p, name, icon, editorDevice), sig)) throw new AssetVectorError('E_ASSET_SIG', 'the signature does not verify');
+  return { name, icon };
+}
+
+/** `[name, icon, sig]` at the start of `plain` with only zeros after it, or null. An item's length is in its bytes, so at most one prefix decodes. */
+function editContent(plain: Uint8Array): { name: string; icon: string; sig: Uint8Array } | null {
+  for (let n = 1; n <= plain.length; n++) {
+    let v: CborValue;
+    try { v = strictDecode(plain.subarray(0, n), 'E_ASSET_STRUCTURE'); } catch { continue; }
+    if (!Array.isArray(v) || v.length !== 3) return null;
+    const [name, icon, sig] = v;
+    if (typeof name !== 'string' || typeof icon !== 'string' || !(sig instanceof Uint8Array) || sig.length !== 64) return null;
+    return plain.subarray(n).every((b) => b === 0) ? { name, icon, sig } : null;
+  }
+  return null;
+}
+
 const knownKind = (k: CborValue): boolean => k === ASSET_KIND_SOUND || k === ASSET_KIND_ICON || k === ASSET_KIND_AVATAR || k === ASSET_KIND_EMOJI;
 
 function checkRecordKind(r: CborValue[]): void {
@@ -370,10 +445,11 @@ export function checkPlay(bytes: Uint8Array): { op: PlayOp } {
   throw new AssetVectorError(s, `op ${String(op)} with this asset_id`);
 }
 
-/** A checked call state: kind 1, a share's quality, or kind 2, a watched set. */
+/** A checked call state: kind 1, a share's quality, kind 2, a watched set, or kind 3, a line of the call's chat. */
 export type CheckedCallState =
   | { kind: 1; stream: Uint8Array; height: number; fps: number; seq: number }
-  | { kind: 2; streams: Uint8Array[]; seq: number };
+  | { kind: 2; streams: Uint8Array[]; seq: number }
+  | { kind: 3; line: Uint8Array; text: string; seq: number };
 
 /** Bytewise order: negative, zero or positive as `a` sorts before, with or after `b`. */
 function compareBytes(a: Uint8Array, b: Uint8Array): number {
@@ -396,6 +472,14 @@ export function checkCallState(bytes: Uint8Array): CheckedCallState {
     if (!keys.every((k, i) => i === 0 || compareBytes(keys[i - 1]!, k) < 0)) throw new AssetVectorError(s, 'streams strictly ascending');
     if (!isUint(seq!)) throw new AssetVectorError(s, 'seq');
     return { kind: 2, streams: keys, seq: Number(seq) };
+  }
+  if (v[1] === CALL_STATE_CHAT) {
+    if (v.length !== 5) throw new AssetVectorError(s, 'a line is [v, 3, line, text, seq]');
+    const [, , line, text, seq] = v as CborValue[];
+    if (!isBstr(line!, 16)) throw new AssetVectorError(s, 'line is 16 bytes');
+    if (typeof text !== 'string' || !chatTextOk(text)) throw new AssetVectorError(s, 'text');
+    if (!isUint(seq!)) throw new AssetVectorError(s, 'seq');
+    return { kind: 3, line: line as Uint8Array, text, seq: Number(seq) };
   }
   if (v.length !== 6) throw new AssetVectorError(s, 'a call state is [v, kind, stream, height, fps, seq]');
   const [, kind, stream, height, fps, seq] = v as CborValue[];
@@ -552,6 +636,8 @@ export async function assetVectors() {
   const SENT = 1_765_620_003_000;
   const WATCHED_A = fill(16, 0x8c);
   const WATCHED_B = fill(16, 0x8d);
+  const LINE = fill(16, 0x8e);
+  const FULL_LINE = 'å'.repeat(MAX_CHAT_BYTES / 2);
   // A receiver rule: the record decodes, but its asset_id is not derived from community_id and blob_id
   // (here another blob's id, as a member claiming someone else's asset_id would sign it).
   const claimed = await withRecord({ assetId: await deriveAssetId(COMMUNITY_ID, seqId(32, 0x41)) });
@@ -597,7 +683,7 @@ export async function assetVectors() {
     // Wire 10: the call-state payload's shape and limits.
     callState('a call state of v 2', encodeCallState(1, STREAM, 1080, 60, SENT, 2)),
     callState('a call state of kind 2 in six elements', encodeCallState(2, STREAM, 1080, 60, SENT)),
-    callState('a call state of kind 3', encodeCallState(3, STREAM, 1080, 60, SENT)),
+    callState('a call state of kind 3 in six elements', encodeCallState(3, STREAM, 1080, 60, SENT)),
     callState('a call state with a stream of 15 bytes', encodeCallState(1, fill(15, 0x8c), 1080, 60, SENT)),
     callState('a call state 8641 high', encodeCallState(1, STREAM, 8641, 60, SENT)),
     callState('a call state at 241 fps', encodeCallState(1, STREAM, 1080, 241, SENT)),
@@ -608,12 +694,50 @@ export async function assetVectors() {
     callState('a watched set out of order', encodeWatching([WATCHED_B, WATCHED_A], SENT)),
     callState('a watched set with a stream of 15 bytes', encodeWatching([fill(15, 0x8c)], SENT)),
     callState('a watched set of five elements', encode([CALL_STATE_V, CALL_STATE_WATCHING, [WATCHED_A], SENT, 0])),
+    callState('a call state of kind 4', encodeChatLine(LINE, 'supper is ready', SENT, 4)),
+    callState('a line with an empty text', encodeChatLine(LINE, '', SENT)),
+    callState('a line of white space only', encodeChatLine(LINE, ' \n\u2003', SENT)),
+    callState('a line of invisible characters only', encodeChatLine(LINE, ' \u200b\u2800', SENT)),
+    callState('a line of 641 bytes', encodeChatLine(LINE, 'a'.repeat(641), SENT)),
+    callState('a line with a NUL', encodeChatLine(LINE, 'a\0b', SENT)),
+    callState('a line with an id of 15 bytes', encodeChatLine(fill(15, 0x8e), 'supper is ready', SENT)),
     record('an asset_id not derived from its community and blob_id', encode(recordValue(claimed))),
+  ];
+
+  // 04 § Asset edit: edits of the first record, whose key seals them.
+  const edit = async (name: string, e: { rev: number; label: string; icon: string; device: Uint8Array; seed: Uint8Array; nonce: number }) => {
+    const place: EditPlace = { communityId: COMMUNITY_ID, assetId: good.assetId, rev: e.rev };
+    const dsk = await keyFromSeed(e.seed);
+    const signing_bytes = editSigningBytes(place, e.label, e.icon, e.device);
+    const sig = await sign(dsk.privateKey, signing_bytes);
+    const nonce = fill(12, e.nonce);
+    const sealed = await sealEditPlaintext(good.key, nonce, place, editPlaintext(e.label, e.icon, sig));
+    return { name, community_id: COMMUNITY_ID, asset_id: good.assetId, key: good.key, nonce, rev: e.rev, label: e.label, icon: e.icon,
+      editor_device: e.device, dsk_seed: e.seed, dsk_pub: dsk.publicKey, signing_bytes, sig, sealed };
+  };
+  const rimshot = { rev: 7, label: 'Rimshot', icon: 'drum', device: deviceB, seed: DSK_SEED_B, nonce: 0xb0 };
+  const asset_edits = [
+    await edit('the sound Tada renamed Rimshot by another device', rimshot),
+    await edit('an edit at the limits: 24 four-byte emoji, a 32-byte icon, rev 2^40', { rev: 2 ** 40, label: NAME_24_EMOJI, icon: 'an-icon-name-of-exactly-32-bytes', device: deviceA, seed: DSK_SEED_A, nonce: 0xb1 }),
+  ];
+  type Edit = (typeof asset_edits)[number];
+  // What a receiver holds and is given, and the first rule that refuses it.
+  const editReject = (name: string, e: Edit, error: AssetCode) =>
+    ({ name, community_id: e.community_id, asset_id: e.asset_id, key: e.key, rev: e.rev, editor_device: e.editor_device, dsk_pub: e.dsk_pub, sealed: e.sealed, error });
+  const renamed = asset_edits[0]!;
+  const dirtyPlain = editPlaintext(renamed.label, renamed.icon, renamed.sig);
+  dirtyPlain[EDIT_PLAINTEXT_LEN - 1] = 1;
+  const dirty = await sealEditPlaintext(good.key, renamed.nonce, { communityId: COMMUNITY_ID, assetId: good.assetId, rev: renamed.rev }, dirtyPlain);
+  const edit_rejects = [
+    editReject('an edit listed under another rev', { ...renamed, rev: 8 }, 'E_BLOB_OPEN'),
+    editReject('an edit whose padding is not zero', { ...renamed, sealed: dirty }, 'E_ASSET_STRUCTURE'),
+    editReject('an edit to a name of 25 characters', await edit('', { ...rimshot, label: 'a'.repeat(25) }), 'E_ASSET_META'),
+    editReject('an edit another device signed', { ...renamed, dsk_pub: devA.publicKey }, 'E_ASSET_SIG'),
   ];
 
   return {
     version: 1,
-    description: 'wire 8 server assets, wire 9 pictures and wire 10 custom emoji (01 § Group kinds, 04 § Asset envelope, § Play payload, § Call state payload). A kind-3 record (a custom emoji) is community-authored, its meta [name, mime, animated, w, h, main, still], its blob sealed under "dilla emoji v1". A kind-2 record (a profile picture) has the empty community_id: its signing_bytes carry the empty bstr and its asset_id is SHA-256("dilla asset id v1" || blob_id)[0..16]. picture_blobs: stored = AES-256-GCM(key, nonce, aad, plain) with its tag, aad "dilla icon v1", "dilla avatar v1" or "dilla emoji v1", blob_id = SHA-256(stored). binding_kind4 = the dilla_binding of a kind-4 group (target_id = community_id, media_version 0). records: sig = Ed25519(dsk, signing_bytes), signing_bytes = CBOR(["dilla asset v1", community_id, the record\'s first nine elements in place]); asset_id = the first 16 bytes of SHA-256("dilla asset id v1" || community_id || blob_id). envelopes and plays = unpadded deterministic CBOR (padding is MLS\'s); MLS authenticated_data is "dilla asset v1" in a kind-4 group, "dilla play v1" for a play or stop and "dilla call state v1" for a call state (wire 10, class 6: kind 1 [v, 1, stream, height, fps, seq], kind 2 [v, 2, streams, seq] with at most 16 streams strictly ascending). sound_blob: stored = AES-256-GCM(key, nonce, aad "dilla sound v1", clip) with its tag, blob_id = SHA-256(stored), clip = canonical WAV (PCM 16-bit LE, mono, 48 kHz). rejects = inputs a decoder refuses with the named code; target names the decoder (record: the receiver\'s asset_id check under community_id).',
+    description: 'wire 8 server assets, wire 9 pictures and wire 10 custom emoji (01 § Group kinds, 04 § Asset envelope, § Asset edit, § Play payload, § Call state payload). A kind-3 record (a custom emoji) is community-authored, its meta [name, mime, animated, w, h, main, still], its blob sealed under "dilla emoji v1". A kind-2 record (a profile picture) has the empty community_id: its signing_bytes carry the empty bstr and its asset_id is SHA-256("dilla asset id v1" || blob_id)[0..16]. picture_blobs: stored = AES-256-GCM(key, nonce, aad, plain) with its tag, aad "dilla icon v1", "dilla avatar v1" or "dilla emoji v1", blob_id = SHA-256(stored). binding_kind4 = the dilla_binding of a kind-4 group (target_id = community_id, media_version 0). records: sig = Ed25519(dsk, signing_bytes), signing_bytes = CBOR(["dilla asset v1", community_id, the record\'s first nine elements in place]); asset_id = the first 16 bytes of SHA-256("dilla asset id v1" || community_id || blob_id). envelopes and plays = unpadded deterministic CBOR (padding is MLS\'s); MLS authenticated_data is "dilla asset v1" in a kind-4 group, "dilla play v1" for a play or stop and "dilla call state v1" for a call state (wire 10, class 6: kind 1 [v, 1, stream, height, fps, seq], kind 2 [v, 2, streams, seq] with at most 16 streams strictly ascending, kind 3 [v, 3, line, text, seq] with a text of 1 to 640 bytes, not only white space and invisible characters, and with no control character but the line feed). sound_blob: stored = AES-256-GCM(key, nonce, aad "dilla sound v1", clip) with its tag, blob_id = SHA-256(stored), clip = canonical WAV (PCM 16-bit LE, mono, 48 kHz). rejects = inputs a decoder refuses with the named code; target names the decoder (record: the receiver\'s asset_id check under community_id).',
     aad_asset_mls: utf8(AAD_ASSET_MLS),
     aad_play_mls: utf8(AAD_PLAY_MLS),
     aad_call_state_mls: utf8(AAD_CALL_STATE_MLS),
@@ -624,9 +748,13 @@ export async function assetVectors() {
     call_states: [
       { name: 'a 1080p60 screen share', class: UPLOAD_CLASS_CALL_STATE, cbor: encodeCallState(CALL_STATE_SHARE_QUALITY, STREAM, 1080, 60, SENT), kind: CALL_STATE_SHARE_QUALITY, height: 1080, fps: 60, seq: SENT },
       { name: 'a device watching two screen shares', class: UPLOAD_CLASS_CALL_STATE, cbor: encodeWatching([WATCHED_A, WATCHED_B], SENT + 1), kind: CALL_STATE_WATCHING, streams: [WATCHED_A, WATCHED_B], seq: SENT + 1 },
+      { name: 'a line of the call\'s chat', class: UPLOAD_CLASS_CALL_STATE, cbor: encodeChatLine(LINE, 'supper is ready\nin five minutes', SENT + 2), kind: CALL_STATE_CHAT, line: LINE, text: 'supper is ready\nin five minutes', seq: SENT + 2 },
+      { name: 'a line of 640 bytes', class: UPLOAD_CLASS_CALL_STATE, cbor: encodeChatLine(LINE, FULL_LINE, SENT + 3), kind: CALL_STATE_CHAT, line: LINE, text: FULL_LINE, seq: SENT + 3 },
     ],
     sound_blob,
     picture_blobs,
+    asset_edits,
+    edit_rejects,
     rejects,
   };
 }

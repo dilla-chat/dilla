@@ -103,6 +103,9 @@ const (
 	// request cannot move it from, a history request another device holds a live claim on or that is
 	// done or expired. Read it again; nothing changed.
 	CodeConflict Code = "E_CONFLICT"
+	// CodeReportChanged is 409 (protocol/09 § Reports): the report has another status than the one the admin decided
+	// on. Nothing changed; read the list again.
+	CodeReportChanged Code = "E_REPORT_CHANGED"
 	// CodeProvisionalOutsidePairing is protocol/02 § Device sessions item 4:
 	// a provisional session reaching anything but its one pairing group.
 	CodeProvisionalOutsidePairing Code = "E_PROVISIONAL_OUTSIDE_PAIRING"
@@ -128,10 +131,21 @@ const (
 	// cases apart by code and never by detail. CodeFactorRequired: the session's account owes a
 	// second factor and the route is not on protocol/09's `F`/`P` allow-list. CodeTargetNoFactor:
 	// require_mod_2fa refuses a grant to a user who holds no second factor. CodeStepUp: a factor
-	// change without a valid step-up token.
+	// change without a valid step-up token. CodeStepUpFactor: such a change was to be confirmed with the
+	// password, which is never enough for it, right or wrong.
 	CodeFactorRequired Code = "E_FACTOR_REQUIRED"
 	CodeTargetNoFactor Code = "E_TARGET_NO_FACTOR"
 	CodeStepUp         Code = "E_STEP_UP"
+	CodeStepUpFactor   Code = "E_STEP_UP_FACTOR"
+	// CodeFactorTooNew is 403: both proofs for deleting the account are right, but the second factor was added too
+	// short a time ago to count for that.
+	CodeFactorTooNew Code = "E_FACTOR_TOO_NEW"
+	// CodeNewPassword is 409: the password was right, and it is one that the host made: a new one is chosen first. Not 403:
+	// the desktop up to alpha.51 takes every 403 of the session route for an account with too many devices.
+	CodeNewPassword Code = "E_NEW_PASSWORD"
+	// CodeAccountDeleted is 401: the account of the device that asks for a session was deleted. Only a device that proved
+	// its key hears it, and not one that was removed before the deletion; everybody else gets CodeUnauthenticated.
+	CodeAccountDeleted Code = "E_ACCOUNT_DELETED"
 	// CodePasskeyUnknown is 401: a passkey login whose credential this instance does not hold
 	// (web3.6). Distinct from E_UNAUTHENTICATED so the client can say "this passkey is not
 	// registered here" without reading a detail.
@@ -154,7 +168,7 @@ type Error struct {
 	Code         Code
 	Detail       string
 	RetryAfterMS *uint64
-	Extra        []any // appended after retry_after_ms; only six codes have any
+	Extra        []any // appended after retry_after_ms; only seven codes have any
 	status       int   // set only where the status is not the code's default
 }
 
@@ -169,16 +183,16 @@ func (e *Error) Status() int {
 	case CodeInvalidRequest, CodeRemovalProofExpired, CodeBindingInvalid, CodeVersion,
 		CodeEnvelopeShape, CodeEnvelopeType, CodeEnvelopeLimit:
 		return http.StatusBadRequest
-	case CodeUnauthenticated, CodePasskeyUnknown:
+	case CodeUnauthenticated, CodePasskeyUnknown, CodeAccountDeleted:
 		return http.StatusUnauthorized
 	case CodeForbidden, CodeLeafNotCurrent, CodeModeReadable, CodeNotUploader,
 		CodeProvisionalOutsidePairing, CodeChannelMode,
-		CodeFactorRequired, CodeTargetNoFactor, CodeStepUp, CodePasskeyOtherAccount:
+		CodeFactorRequired, CodeTargetNoFactor, CodeStepUp, CodeStepUpFactor, CodeFactorTooNew, CodePasskeyOtherAccount:
 		return http.StatusForbidden
 	case CodeNotFound, CodeKeyPackagesExhausted:
 		return http.StatusNotFound
 	case CodeGroupExists, CodeCommitConflict, CodeRemovePending, CodeCallFull, CodeCallSharersFull, CodeCallNotAlone, CodeGroupClosed, CodeBotDuplicate, CodeNotBotChannel, CodeBotNotMovable, CodeReleasesUnavailable,
-		CodeBackupConflict, CodeConflict, CodeAssetLimit:
+		CodeBackupConflict, CodeConflict, CodeReportChanged, CodeAssetLimit, CodeNewPassword:
 		return http.StatusConflict
 	case CodePruned, CodeInviteInvalid, CodeBotKeyStale:
 		return http.StatusGone
@@ -218,7 +232,7 @@ func WithStatus(status int, e *Error) *Error {
 	return e
 }
 
-// The six refusals that carry extra elements, and the one that carries a delay.
+// The seven refusals that carry extra elements, and the one that carries a delay.
 
 // BackupConflict is a compare-and-swap PUT of backup kinds 3 to 7 refused: current is the version
 // the instance holds, 0 when it holds none.
@@ -231,6 +245,13 @@ func BackupConflict(current uint64) *Error {
 // not counted, and quota the bound. Every other E_STORAGE_FULL carries no extra element.
 func ArchiveFull(used, quota uint64) *Error {
 	return &Error{Code: CodeStorageFull, Detail: "your archive quota is exhausted", Extra: []any{used, quota}}
+}
+
+// FactorTooNew refuses a deletion that rests on a factor added too short a time ago: from is when it counts, in unix
+// seconds.
+func FactorTooNew(from int64) *Error {
+	return &Error{Code: CodeFactorTooNew, Detail: "this second factor is too new to confirm a deletion",
+		Extra: []any{uint64(from)}} //nolint:gosec // G115: a unix time after 1970
 }
 
 func CommitConflict(winning []byte, proposals [][]byte) *Error {

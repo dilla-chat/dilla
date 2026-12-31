@@ -591,6 +591,42 @@ fn authenticated_candidate_history_allows_first_contact_add() {
         .expect("first contact add");
 }
 
+/// The instance takes any list that the account's key signed, also one that gives a listed device another key. A client that
+/// refused it could build no commit in the group while the Add of the new device is outstanding, not even one that removes
+/// somebody.
+#[test]
+fn a_list_with_a_swapped_key_does_not_hold_up_the_group() {
+    let (instance, mut relay, mut alice, _bob) = alice_and_bob_trusted();
+    let mut mallory = RawPeer::new(0xd1, 0xd2);
+    mallory.join_external(&mut relay);
+    alice.sync(&relay);
+    let v1 = sec_v1_of(&mallory, 0x11);
+    let at = mallory.device;
+    sec_ingest(&mut alice, &relay, &mallory.user, at, &[&v1]);
+
+    let new_device = RawPeer::new_with_keys(0xd1, 0xd3, 0xd1, 0x11);
+    let mut swapped = sec_entry(&mallory);
+    swapped.dsk_pub = [0x77; 32];
+    let v2 = sec_next(&v1, vec![swapped, sec_entry(&new_device)], 0x11);
+    instance.propose_add(&mut relay, &sec_key_package(&new_device));
+    let proposals = relay.proposals_body();
+    alice
+        .core
+        .device_list_ingest_add(
+            &GROUP,
+            &proposals,
+            0,
+            &mallory.user,
+            &sec_history(&[&v1, &v2]),
+            &v2.encode(),
+            NOW + 4,
+        )
+        .expect("the list is taken");
+    alice.commit(&mut relay);
+    // The new device is in: its leaf is there.
+    relay.leaf_of(new_device.device);
+}
+
 #[test]
 fn later_sender_verdict_retracts_visible_history_and_advances_generation() {
     let (_, mut relay, mut alice, mut bob) = alice_and_bob_trusted();

@@ -1,6 +1,7 @@
 package moderation
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"sort"
@@ -242,6 +243,94 @@ func TestManualEvidencePersistsAcceptedReceiptAndActorBinding(t *testing.T) {
 	if err := writer.Save(context.Background(), input); !errors.Is(err, ErrEvidenceWrite) {
 		t.Fatalf("manual evidence without accepted action receipt = %v, want ErrEvidenceWrite", err)
 	}
+}
+
+// A removal of files is stored under its own word, and only for a moderator's: no automatic case removes a file.
+func TestEvidenceOfAFileRemoval(t *testing.T) {
+	state := &evidenceState{binding: native.Binding{Instance: id.ID{3}, Community: id.ID{4}, Installation: id.ID{5}}}
+	reader := NewEvidenceReader(state, &evidenceAuthority{result: client.ActorAuthority{EffectiveBits: permViewAuditLog}, present: true})
+	input := EvidenceInput{OperationID: id.ID{8}, Action: ActionRemoveFile, Rule: RuleManual, Reason: "reviewed by moderator",
+		CreatedAt: time.Now().UTC(), AcceptedActionID: id.ID{8}, AcceptedRevision: 12, ActorUserID: id.ID{9}, ActorDeviceID: id.ID{10},
+		GroupID: id.ID{11}, TargetSequence: 123}
+	if err := NewEvidenceWriter(state).Save(t.Context(), input); err != nil {
+		t.Fatal(err)
+	}
+	got, err := reader.Read(t.Context(), id.ID{6}, input.OperationID)
+	if err != nil || got.Action != ActionRemoveFile || got.GroupID != input.GroupID || got.TargetSequence != 123 || got.ActorUserID != input.ActorUserID {
+		t.Fatalf("read back %+v, %v", got, err)
+	}
+
+	noGroup := input
+	noGroup.OperationID, noGroup.AcceptedActionID, noGroup.GroupID = id.ID{12}, id.ID{12}, id.ID{}
+	automatic := validEvidenceInput()
+	automatic.OperationID, automatic.Action = id.ID{13}, ActionRemoveFile
+	for name, refused := range map[string]EvidenceInput{"with no channel": noGroup, "by a rule": automatic} {
+		if err := NewEvidenceWriter(state).Save(t.Context(), refused); !errors.Is(err, ErrEvidenceWrite) {
+			t.Errorf("%s: %v, want ErrEvidenceWrite", name, err)
+		}
+		if name == "by a rule" {
+			continue // stored as `remove`, which a rule's case may be
+		}
+		// Put there behind the writer's back, it is not read either.
+		body, err := encodeEvidence(state.binding, refused)
+		if err != nil {
+			t.Fatal(err)
+		}
+		state.rows[string(evidenceKey(state.binding, refused.OperationID))] = native.StateValue{Revision: 1, Value: body}
+		if _, err := reader.Read(t.Context(), id.ID{6}, refused.OperationID); !errors.Is(err, ErrEvidenceAccess) {
+			t.Errorf("%s: read back with %v", name, err)
+		}
+	}
+}
+
+// The stored word is `remove` for both kinds of removal; the key tells them apart, so neither is taken under the other's.
+func TestARemovalIsKeptUnderTheKeyOfItsKind(t *testing.T) {
+	state := &evidenceState{binding: native.Binding{Instance: id.ID{3}, Community: id.ID{4}, Installation: id.ID{5}}}
+	for _, tc := range []struct {
+		action    Action
+		operation id.ID
+		taken     bool
+	}{
+		{ActionRemoveFile, id.ID{8}, true},
+		{ActionRemoveFile, id.ID{7}, false},
+		{ActionRemove, id.ID{7}, true},
+		{ActionRemove, id.ID{8}, false},
+	} {
+		state.rows = nil
+		err := NewEvidenceWriter(state).Save(t.Context(), EvidenceInput{OperationID: tc.operation, Action: tc.action, Rule: RuleManual,
+			Reason: "reviewed by moderator", CreatedAt: time.Now().UTC(), AcceptedActionID: id.ID{8}, AcceptedRevision: 12,
+			ActorUserID: id.ID{9}, ActorDeviceID: id.ID{10}, GroupID: id.ID{11}, TargetSequence: 123})
+		if tc.taken && err != nil || !tc.taken && !errors.Is(err, ErrEvidenceWrite) {
+			t.Errorf("%s under %v: %v, taken should be %t", tc.action, tc.operation, err, tc.taken)
+		}
+	}
+}
+
+// While the place where a released Bot may have kept a case cannot be read, the case is not stored a second time.
+func TestEvidenceIsNotStoredWhileItsEarlierPlaceIsUnreadable(t *testing.T) {
+	state := &evidenceState{binding: native.Binding{Instance: id.ID{3}, Community: id.ID{4}, Installation: id.ID{5}}}
+	input := EvidenceInput{OperationID: id.ID{8}, EarlierOperationID: id.ID{7}, Action: ActionWarn, Rule: RuleManual, Reason: "spam",
+		CreatedAt: time.Now().UTC(), AcceptedActionID: id.ID{8}, AcceptedRevision: 12, ActorUserID: id.ID{9}, ActorDeviceID: id.ID{10},
+		TargetUserID: id.ID{11}}
+	unreadable := unreadableKey{state, evidenceKey(state.binding, input.EarlierOperationID)}
+	if err := NewEvidenceWriter(unreadable).Save(t.Context(), input); !errors.Is(err, ErrEvidenceWrite) || state.writes != 0 {
+		t.Fatalf("%v after %d writes", err, state.writes)
+	}
+	if err := NewEvidenceWriter(state).Save(t.Context(), input); err != nil || state.writes != 1 {
+		t.Fatalf("readable again: %v after %d writes", err, state.writes)
+	}
+}
+
+type unreadableKey struct {
+	*evidenceState
+	key []byte
+}
+
+func (s unreadableKey) StateGet(ctx context.Context, area uint64, key []byte) (native.StateValue, error) {
+	if bytes.Equal(key, s.key) {
+		return native.StateValue{}, errors.New("the helper is away")
+	}
+	return s.evidenceState.StateGet(ctx, area, key)
 }
 
 func TestManualWarningEvidencePersistsTargetAndAuthoritativeReceipt(t *testing.T) {

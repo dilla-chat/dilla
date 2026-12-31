@@ -768,10 +768,9 @@ fn place_of(state: &AppState) -> String {
         .or_else(|| {
             let next = state.voice.call.next?;
             state.channel(next).map(|c| c.name.clone()).or_else(|| {
-                state
-                    .dms
-                    .get(next)
-                    .map(|d| tf("call.where", &[("name", &d.name)]))
+                let dm = state.dms.get(next)?;
+                let name = crate::screens::dms::names::dm_title(state, dm);
+                Some(tf("call.where", &[("name", &name)]))
             })
         })
         .unwrap_or_default()

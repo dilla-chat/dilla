@@ -675,3 +675,26 @@ func (h *Calls) cutForModerator(ctx context.Context, cid, user id.ID, room strin
 	h.afkNotify.ChangedTo(context.WithoutCancel(ctx), cid, []id.ID{user})
 	return nil
 }
+
+// cutSinceMint reports whether a moderator moved or disconnected dev (afkPendingModMoved, afkPendingModDisconnected)
+// after its latest admission to room: the token minted for that room, or a join or resume the /rtc gate let through
+// with it. Such a token admits the device to that call no more, also as a resume, so that a client's own retry does not
+// bring it back; a resume after the cut is refused, so none is recorded, and however many came before it the newest is
+// kept. A token minted after the cut admits it: the person may come back by choosing to. The other reasons are not
+// looked at: a takeover is also set on idle devices of the same person, and the AFK sweep's cut is the device's own. A
+// device with no admission remembered (the members could not be read at its mint) is let in, as before.
+func (h *Calls) cutSinceMint(room string, dev id.ID) bool {
+	h.afkMu.Lock()
+	p, ok := h.afkPending[dev]
+	h.afkMu.Unlock()
+	if !ok || !isModeratorCut(p.reason) || h.clk.Since(p.at) >= afkPendingTTL {
+		return false
+	}
+	a, ok := h.latestAdmission(room, dev)
+	return ok && p.at.After(a.at)
+}
+
+// isModeratorCut reports whether reason is a moderator's move or disconnect.
+func isModeratorCut(reason uint64) bool {
+	return reason == afkPendingModMoved || reason == afkPendingModDisconnected
+}

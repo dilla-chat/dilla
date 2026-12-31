@@ -5,19 +5,25 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, FocusHandle, Image, InteractiveElement, IntoElement, ObjectFit, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, StyledImage, div, img, px,
+    AnyElement, App, Div, FocusHandle, Image, InteractiveElement, IntoElement, ObjectFit,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledImage, div, img, px,
 };
 
 use super::OnClick;
+use crate::a11y::{Accessible, Live, Role};
 use crate::components::button::{Button, ButtonVariant};
-use crate::text::line;
-use crate::tokens::{color, motion, radius, text};
+use crate::icon::Icon;
+use crate::icon_names::IconName;
+use crate::text::{flow_paragraph, line};
+use crate::tokens::{color, font, motion, radius, text};
 
 /// `.d-lightbox__stage { padding: 1rem }`.
 const STAGE_PAD: f32 = 16.0;
 /// `.d-lightbox__box`: at most 40rem wide, 4:3.
 const BOX_W: f32 = 640.0;
+/// The place of a picture that was removed.
+const GONE_W: f32 = 420.0;
+const GONE_LINE: f32 = 18.0;
 
 /// What the lightbox shows.
 pub struct LightboxProps {
@@ -26,6 +32,8 @@ pub struct LightboxProps {
     pub image: Option<Arc<Image>>,
     pub save_label: SharedString,
     pub on_save: OnClick,
+    /// The button of the picture's menu, after the save.
+    pub more: Option<AnyElement>,
     pub close_label: SharedString,
     pub on_close: OnClick,
     /// The close button's handle: it takes focus when the lightbox opens.
@@ -72,8 +80,83 @@ pub fn lightbox(p: LightboxProps, cx: &App) -> AnyElement {
     if let Some((label, f)) = p.next {
         nav = nav.child(button("lightbox-next", label, ButtonVariant::Ghost, f));
     }
-    let on_close = p.on_close.clone();
-    let backdrop_close = p.on_close.clone();
+    let save = button(
+        "lightbox-save",
+        p.save_label,
+        ButtonVariant::Default,
+        p.on_save,
+    );
+    let buttons = div()
+        .flex()
+        .gap(px(8.0))
+        .child(save)
+        .children(p.more)
+        .child(close_button(
+            p.close_label,
+            &p.close_focus,
+            p.on_close.clone(),
+        ));
+    frame(p.label, stage, nav, buttons, p.on_close, cx)
+}
+
+/// What the large view shows of a picture that was removed: a dashed place in the middle, and only Close.
+pub struct RemovedProps {
+    pub title: SharedString,
+    pub body: SharedString,
+    pub close_label: SharedString,
+    pub on_close: OnClick,
+    pub close_focus: FocusHandle,
+}
+
+pub fn lightbox_removed(p: RemovedProps, cx: &App) -> AnyElement {
+    let said: SharedString = format!("{}. {}", p.title, p.body).into();
+    let place = div()
+        .id("lightbox-removed")
+        .debug_selector(|| "lightbox-removed".to_owned())
+        .a11y(Role::Status, said)
+        .live(Live::Polite)
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(10.0))
+        .w(px(GONE_W))
+        .max_w_full()
+        .p(px(22.0))
+        .bg(color::SURFACE)
+        .border_1()
+        .border_dashed()
+        .border_color(color::LINE_STRONG)
+        .rounded(radius::XL)
+        .child(Icon::new(IconName::FileX).size(px(22.0)).color(color::FG_3))
+        .child(
+            flow_paragraph(p.title, text::BASE, GONE_LINE, color::FG).weight(font::WEIGHT_DISPLAY),
+        )
+        .child(flow_paragraph(p.body, text::UI, GONE_LINE, color::FG_2));
+    let close = close_button(p.close_label, &p.close_focus, p.on_close.clone());
+    frame(
+        SharedString::default(),
+        place.into_any_element(),
+        div(),
+        div().flex().child(close),
+        p.on_close,
+        cx,
+    )
+}
+
+fn close_button(label: SharedString, focus: &FocusHandle, on_close: OnClick) -> Button {
+    button("lightbox-close", label, ButtonVariant::Ghost, on_close).focus_handle(focus)
+}
+
+/// The large view around its `stage`: the bar under it has the `label`, the `nav` and the `buttons`.
+fn frame(
+    label: SharedString,
+    stage: AnyElement,
+    nav: Div,
+    buttons: Div,
+    backdrop_close: OnClick,
+    cx: &App,
+) -> AnyElement {
     // Lightbox.css:5: the dialog fades in with `d-fade` over `--duration-scrim` (the CSS's default curve).
     let lightbox = div()
         .id("lightbox")
@@ -114,7 +197,7 @@ pub fn lightbox(p: LightboxProps, cx: &App) -> AnyElement {
                 .child(
                     div().flex_1().min_w_0().child(
                         line(
-                            p.label,
+                            label,
                             text::UI,
                             crate::text::root_line_height(text::UI),
                             color::FG_2,
@@ -123,23 +206,7 @@ pub fn lightbox(p: LightboxProps, cx: &App) -> AnyElement {
                     ),
                 )
                 .child(nav)
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(8.0))
-                        .child(button(
-                            "lightbox-save",
-                            p.save_label,
-                            ButtonVariant::Default,
-                            p.on_save,
-                        ))
-                        .child(
-                            Button::new("lightbox-close", p.close_label)
-                                .variant(ButtonVariant::Ghost)
-                                .focus_handle(&p.close_focus)
-                                .on_click(move |e, w, cx| on_close(e, w, cx)),
-                        ),
-                ),
+                .child(buttons),
         );
     crate::motion::fade_in(
         lightbox,
@@ -161,6 +228,7 @@ mod tests {
             image,
             save_label: "".into(),
             on_save: none.clone(),
+            more: None,
             close_label: "".into(),
             on_close: none,
             close_focus: cx.focus_handle(),

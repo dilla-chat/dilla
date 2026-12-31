@@ -73,6 +73,7 @@ func TestEveryCodeMapsToItsStatusAndArrayShape(t *testing.T) {
 		{server.Errorf(server.CodeBusy, ""), 429, 3},
 		{server.Errorf(server.CodeUpgradeRequired, ""), 426, 3},
 		{server.Errorf(server.CodeInternal, ""), 500, 3},
+		{server.FactorTooNew(1_800_000_000), 403, 4},
 		{server.Version([]uint64{1}, []uint64{1}, []uint64{1}), 400, 6},
 		{server.WithStatus(http.StatusConflict, server.Errorf(server.CodeInvalidRequest, "username taken")), 409, 3},
 	}

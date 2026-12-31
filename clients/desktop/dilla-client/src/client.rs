@@ -17,8 +17,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::account::Upkeep;
 use crate::auth::AuthToken;
-use crate::features::Area;
 use crate::features::signup::ACCOUNT_SENT_KEY;
+use crate::features::{Area, stored};
 use crate::gateway::frames::Frame;
 use crate::gateway::{GatewayOptions, Refusal, WsGateway};
 use crate::http::ReqwestHttp;
@@ -30,13 +30,13 @@ use crate::state::channels::{
 };
 use crate::state::dms::{decode_opt_ins, queued_opt_in};
 use crate::state::members::decode_members;
-use crate::state::messages::{TimelineItemState, TimelineUnavailable};
+use crate::state::messages::{TimelineItem, TimelineItemState, TimelineUnavailable};
 use crate::state::messages::{build_timeline, decode_outbox, decode_timeline};
 use crate::state::removed::{REMOVALS_MAX, SelfRemoved, notices};
 use crate::state::unread::{build_badges, decode_activity};
 use crate::state::{
     AccountFailure, AccountPhase, AppState, Channel, ChannelId, CommunityId, ConnectionStatus,
-    DeviceId, DividerKey, GroupId, MessageId, TIMELINE_PAGE, UserId,
+    DeviceId, DividerKey, Ended, GroupId, MessageId, TIMELINE_PAGE, UserId,
 };
 use crate::store::{StoreError, open_store};
 use crate::sync::api::{Api, CoreHandle, Identity, SHORT_WAIT, SessionError, try_core, with_core};
@@ -45,6 +45,16 @@ use crate::sync::requests::{SocketRequests, spread};
 use crate::sync::{
     ConnectionEvent, Engine, ExpectedGroup, GroupRow, Membership, RemovalsOwed, SyncHooks,
 };
+
+/// A name an error carries for the screen: its debug print gives the length only.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct ScreenName(pub String);
+
+impl std::fmt::Debug for ScreenName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        crate::state::Redacted(&self.0).fmt(f)
+    }
+}
 
 /// Why a client action failed.
 #[derive(Debug, Clone, thiserror::Error)]
@@ -57,6 +67,10 @@ pub enum ClientError {
     /// The instance no longer accepts this device: sign in again.
     #[error("the session was revoked")]
     Revoked,
+    /// The instance no longer accepts this device because the account was deleted. The name is for the screen, never for a
+    /// log.
+    #[error("the account was deleted")]
+    AccountDeleted { username: ScreenName },
     /// The instance was restored from a backup and does not know this device ([`AccountFailure::ServerRestored`]).
     #[error("the server was restored from a backup and does not know this device")]
     ServerRestored,
@@ -89,6 +103,7 @@ impl ClientError {
             Self::Network(_) => "network",
             Self::Revoked => "revoked",
             Self::ServerRestored => "server_restored",
+            Self::AccountDeleted { .. } => "account_deleted",
             Self::Stopped => "stopped",
             Self::Store(_) => "store",
             Self::NoIdentity => "no_identity",
@@ -445,11 +460,17 @@ impl SyncHooks for Hooks {
             crate::features::avatars::runtime::on_group_changed(&inner);
             // A deletion of this account's own message may have been applied: its files leave the server.
             crate::features::purge::on_group_changed(&inner);
+            // A file of a message that arrived, or that the feed names, may have been removed.
+            crate::features::removed_files::on_group_changed(&inner, group);
         }
     }
-    fn account_changed(&self) {
+    fn account_changed(&self, kind: u8) {
         if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
-            inner.upkeep.sync_fetch();
+            if kind == crate::gateway::frames::ACCOUNT_CHANGED_SIGN_IN {
+                crate::features::factors::on_changed(&inner);
+            } else {
+                inner.upkeep.sync_fetch();
+            }
         }
     }
     fn history_wanted(&self, wanted: crate::gateway::frames::HistoryWantedFrame) {
@@ -466,9 +487,15 @@ impl SyncHooks for Hooks {
             crate::features::sync::group_joined(&inner);
             // And what was refused it as an outsider is asked for again: its deleted messages' files.
             crate::features::purge::on_back_in(&inner, group);
+            crate::features::moderation::files::on_back_in(&inner, group);
         }
     }
-    fn trust_changed(&self) {}
+    fn trust_changed(&self) {
+        // Records and edits of an assets group may wait for just the list that came.
+        if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
+            crate::features::soundboard::on_lists_changed(&inner);
+        }
+    }
     fn connection(&self, event: ConnectionEvent) {
         // Task 20: the Bot area's connect hooks (catalog sync and Bot user lookup on ready, secrets dropped on a refusal).
         if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
@@ -498,6 +525,8 @@ impl SyncHooks for Hooks {
         // The soundboard: the references (and so the catalog) may have changed; the community is reconciled again.
         if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
             crate::features::soundboard::on_community_changed(&inner, Some(CommunityId(community)));
+            // This person's timeout may be over: what it held back of the call state goes out.
+            crate::features::share_quality::on_community_changed(&inner, CommunityId(community));
         }
         // Batch 4: a moderator's mute or deafen nudges the community (op 54); the moderation list is read again
         // (R9: never from op 50's bits).
@@ -687,24 +716,34 @@ pub(crate) struct Inner {
     /// The link previews' runtime: the 10-minute memory cache, the two fetch slots, the outcome counters
     /// (`features::preview`).
     previews: Arc<crate::features::preview::Runtime>,
-    /// The channels whose pins were asked while their group could not be read (`features::messages::load_pins`): read
-    /// again on a release; and each pins dialog's generation, so a read for a closed dialog publishes nothing.
-    pins_waiting: Arc<Mutex<crate::features::messages::PinReads>>,
+    /// The channels whose pins dialog is open (`features::messages::load_pins`): read again when their messages change and
+    /// on a release; and each dialog's generation, so a read for a closed one publishes nothing.
+    pin_reads: Arc<Mutex<crate::features::messages::PinReads>>,
     /// What the person wrote and has not sent.
     drafts: crate::features::drafts::Kept,
     /// The texts of refused messages that the person got back ([`crate::features::sending`]).
     pub(crate) returned: crate::features::sending::Returned,
     /// The newest message search, so that an older one stops (`features::search`).
     searches: Arc<crate::features::search::Newest>,
+    /// How many changes of stored messages were reported (`features::stored`).
+    stored_changes: crate::features::stored::Changes,
+    /// The checks of the mentions inbox's rows (`features::mentions`).
+    mention_checks: crate::features::mentions::Checks,
     /// The runs that take deleted messages' files off the server (`features::purge`).
     purges: crate::features::purge::Runs,
+    /// The removals of files that this device asks for (`features::moderation::files`).
+    file_removals: crate::features::moderation::files::Files,
     /// How this session's moderated removals ended, for a dialog that asks after the resume settled its own
     /// (`features::moderation`).
     settled_removals: crate::features::moderation::SettledRemovals,
+    /// Held while the factors are read: one read at a time ([`crate::features::factors`]).
+    pub(crate) factor_reads: tokio::sync::Mutex<()>,
     /// The warnings this session asked for (`features::moderation`).
     session_warnings: crate::features::moderation::SessionWarnings,
     /// The publisher's removal gate, read by every reader of stored messages ([`Inner::stored_access`]).
     removals: SharedGate,
+    /// The messages of which a report may have arrived (`features::reports`).
+    unsure_reports: crate::features::reports::UnsureReports,
     #[cfg_attr(
         not(feature = "testing"),
         allow(
@@ -909,6 +948,7 @@ impl Client {
                 username: identity.username.clone(),
                 sync: crate::state::account::SyncState::default(),
                 failure: None,
+                ended: None,
             },
             blocked,
             blocked_unreadable,
@@ -927,7 +967,12 @@ impl Client {
             app_offline: AtomicBool::new(false),
             focus_asked: AtomicU64::new(0),
             updates: updates.clone(),
-            pre_connect: Some(pin_check(api.clone(), core.clone())),
+            pre_connect: Some(pin_check(
+                api.clone(),
+                core.clone(),
+                updates.clone(),
+                engine.files().clone(),
+            )),
         });
         let removals = Arc::new(Mutex::new(RemovalGate::with_owed(engine.removals_owed())));
         let inner = Arc::new(Inner {
@@ -952,12 +997,17 @@ impl Client {
             avatars: Arc::default(),
             emoji: Arc::default(),
             previews: Arc::default(),
-            pins_waiting: Arc::default(),
+            pin_reads: Arc::default(),
             returned: Default::default(),
             searches: Arc::default(),
+            stored_changes: Default::default(),
+            mention_checks: Default::default(),
             purges: crate::features::purge::Runs::default(),
+            file_removals: crate::features::moderation::files::Files::default(),
             settled_removals: Default::default(),
+            factor_reads: Default::default(),
             session_warnings: Default::default(),
+            unsure_reports: Default::default(),
             taps: taps.clone(),
         });
         let _ = area_inner.set(Arc::downgrade(&inner));
@@ -1015,6 +1065,7 @@ impl Client {
             inner: area_inner,
             removals_due: false,
             read_since: HashMap::new(),
+            files_run: FilesRun::None,
             structure: ReadOrder::default(),
             structure_retry: StructureRetry::default(),
             removals,
@@ -1318,6 +1369,28 @@ impl Client {
     /// not readable), or a load that publishes nothing new. The conversation must be open ([`Client::open_page`]),
     /// or its page cannot grow.
     pub fn find_loaded(&self, channel: ChannelId, seq: u64) -> oneshot::Receiver<Option<String>> {
+        self.find_row(channel, 0, move |i| {
+            i.seq == Some(seq) && i.state == TimelineItemState::Ok
+        })
+    }
+
+    /// [`Self::find_loaded`] by the message's id, also one that was removed. The loading stops at messages from before
+    /// `since` (unix seconds): a reply in a thread has no row in the log, and the whole of it would be read for nothing.
+    pub fn find_message(
+        &self,
+        channel: ChannelId,
+        msg: MessageId,
+        since: u64,
+    ) -> oneshot::Receiver<Option<String>> {
+        self.find_row(channel, since, move |i| i.msg_id == Some(msg))
+    }
+
+    fn find_row(
+        &self,
+        channel: ChannelId,
+        since: u64,
+        is: impl Fn(&TimelineItem) -> bool + Send + 'static,
+    ) -> oneshot::Receiver<Option<String>> {
         let (tx, rx) = oneshot::channel();
         let Some(rt) = &self.runtime else {
             let _ = tx.send(None);
@@ -1326,7 +1399,7 @@ impl Client {
         let mut state = self.inner.state.clone();
         let updates = self.inner.updates.clone();
         rt.spawn(async move {
-            let _ = tx.send(find_loaded(&mut state, &updates, channel, seq).await);
+            let _ = tx.send(find_row(&mut state, &updates, channel, since, is).await);
         });
         rx
     }
@@ -1674,6 +1747,14 @@ impl Inner {
         &self.searches
     }
 
+    pub(crate) fn stored_changes(&self) -> &crate::features::stored::Changes {
+        &self.stored_changes
+    }
+
+    pub(crate) fn mention_checks(&self) -> &crate::features::mentions::Checks {
+        &self.mention_checks
+    }
+
     pub(crate) fn api(&self) -> &Arc<Api> {
         &self.api
     }
@@ -1766,6 +1847,10 @@ impl Inner {
         &self.emoji
     }
 
+    pub(crate) fn unsure_reports(&self) -> &crate::features::reports::UnsureReports {
+        &self.unsure_reports
+    }
+
     pub(crate) fn pictures(&self) -> &Arc<crate::features::avatars::cache::ImageCache> {
         &self.pictures
     }
@@ -1782,8 +1867,8 @@ impl Inner {
         &self.previews
     }
 
-    pub(crate) fn pins_waiting(&self) -> &Arc<Mutex<crate::features::messages::PinReads>> {
-        &self.pins_waiting
+    pub(crate) fn pin_reads(&self) -> &Arc<Mutex<crate::features::messages::PinReads>> {
+        &self.pin_reads
     }
 
     pub(crate) fn settled_removals(&self) -> &crate::features::moderation::SettledRemovals {
@@ -1792,6 +1877,10 @@ impl Inner {
 
     pub(crate) fn session_warnings(&self) -> &crate::features::moderation::SessionWarnings {
         &self.session_warnings
+    }
+
+    pub(crate) fn file_removals(&self) -> &crate::features::moderation::files::Files {
+        &self.file_removals
     }
 
     pub(crate) fn purges(&self) -> &crate::features::purge::Runs {
@@ -2051,6 +2140,7 @@ pub mod read_faults {
         CatchUp,
         Resync,
         Drain,
+        SecondLook,
     }
 
     /// The point, the device, and the channel or the thread root.
@@ -2135,6 +2225,12 @@ pub mod read_faults {
         Hold::new((Point::Drain, device, group), 0)
     }
 
+    /// Every second look by `device`'s engine at the removals it could not check waits before it reads or asks anything,
+    /// until the hold is dropped.
+    pub fn hold_second_look(device: [u8; 16]) -> Hold {
+        Hold::new((Point::SecondLook, device, [0; 16]), 0)
+    }
+
     async fn pass(key: Key, head: u64) {
         let rx = held_map().as_ref().and_then(|m| {
             m.get(&key).filter(|e| head > e.after).map(|e| {
@@ -2191,6 +2287,10 @@ pub mod read_faults {
 
     pub(crate) async fn catch_up(device: [u8; 16]) {
         pass((Point::CatchUp, device, [0; 16]), 1).await;
+    }
+
+    pub(crate) async fn second_look(device: [u8; 16]) {
+        pass((Point::SecondLook, device, [0; 16]), 1).await;
     }
 
     pub(crate) async fn resync(device: [u8; 16]) {
@@ -2309,6 +2409,15 @@ struct StructureRetry {
     partial: u32,
     /// Which wait may still end the failure: a ready starts a new count, and the waits before it end unheard.
     generation: u64,
+}
+
+/// When a ready's run over the files to remove starts: a run leaves out the channels this account does not see, so it waits
+/// until the list read after the ready is published.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FilesRun {
+    None,
+    AfterList,
+    Now,
 }
 
 /// Reads the structure. `privacy` names the communities whose roles and overwrites are read too (`None`: every one); the
@@ -2575,15 +2684,32 @@ pub(crate) async fn check_instance_signer_pin(
 /// ends the gateway as revoked, so the renewal and sign-out path runs; a changed key or another instance stops the
 /// gateway, closed (`failInstanceSignerPin`). A document that does not decode (a login page in front of the instance) names
 /// no other instance: it is tried again too, and no socket is opened until the check has passed.
-fn pin_check(api: Arc<Api>, core: CoreHandle) -> crate::gateway::PreConnect {
+/// The document of the pinned instance also says what it can do ([`crate::state::reports::Features`]): an update of the
+/// host restarts it, so every connection reads it anew.
+fn pin_check(
+    api: Arc<Api>,
+    core: CoreHandle,
+    updates: mpsc::UnboundedSender<Update>,
+    files: crate::sync::file_removals::FileGate,
+) -> crate::gateway::PreConnect {
     Arc::new(move || {
-        let (api, core) = (api.clone(), core.clone());
+        let (api, core, updates) = (api.clone(), core.clone(), updates.clone());
+        let files = files.clone();
         Box::pin(async move {
             let read = api.get_instance().await;
             let pinned = match &read {
                 Ok(instance) => Some(check_instance_signer_pin(&core, instance).await),
                 Err(_) => None,
             };
+            if let (Ok(instance), Some(Ok(()))) = (&read, &pinned) {
+                let features = instance.features;
+                #[cfg(feature = "testing")]
+                let features = older_host::features(&core, features).await;
+                files.host(features.file_removals());
+                let _ = updates.send(Update::Apply(Box::new(move |s| {
+                    s.reports.features = features;
+                })));
+            }
             let verdict = pin_verdict(read.as_ref().map(|_| ()), pinned);
             if verdict == crate::gateway::PreConnectVerdict::Refuse {
                 // At once: the publisher hears of it later, and requests are on their way meanwhile.
@@ -2592,6 +2718,47 @@ fn pin_check(api: Arc<Api>, core: CoreHandle) -> crate::gateway::PreConnect {
             verdict
         })
     })
+}
+
+/// Test-only (feature `testing`): a device whose host says that it has no features, as an older one does.
+#[cfg(feature = "testing")]
+pub mod older_host {
+    use std::collections::HashSet;
+    use std::sync::Mutex;
+
+    use crate::state::reports::Features;
+    use crate::sync::api::{CoreHandle, Identity, with_core};
+
+    static DEVICES: Mutex<Option<HashSet<[u8; 16]>>> = Mutex::new(None);
+
+    fn devices() -> std::sync::MutexGuard<'static, Option<HashSet<[u8; 16]>>> {
+        DEVICES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Whether `device`'s host is an older one, from its next connection on.
+    pub fn set(device: [u8; 16], older: bool) {
+        let mut devices = devices();
+        let devices = devices.get_or_insert_with(HashSet::new);
+        if older {
+            devices.insert(device);
+        } else {
+            devices.remove(&device);
+        }
+    }
+
+    pub(super) async fn features(core: &CoreHandle, read: Features) -> Features {
+        if devices().as_ref().is_none_or(HashSet::is_empty) {
+            return read;
+        }
+        let own = with_core(core, |c| c.identity()).await.ok();
+        let own = own.and_then(|raw| Identity::decode(&raw)?.device_id);
+        match own.filter(|d| devices().as_ref().is_some_and(|s| s.contains(d))) {
+            Some(_) => Features::default(),
+            None => read,
+        }
+    }
 }
 
 /// [`pin_check`]'s verdict from the instance read (`Err`: its refusal) and, once read, the pin check.
@@ -2661,6 +2828,10 @@ impl From<SessionError> for StepFailed {
         Self::Error(match e {
             SessionError::NoIdentity => ClientError::NoIdentity,
             SessionError::Revoked | SessionError::Scope => ClientError::Revoked,
+            // [`start_session`] puts the name in.
+            SessionError::Deleted => ClientError::AccountDeleted {
+                username: ScreenName::default(),
+            },
             SessionError::Api(a) if a.status == 0 => ClientError::Network(a.detail),
             SessionError::Api(a) => ClientError::Sync(a.code),
             // The code the start's own pin check answers ([`check_instance_signer_pin`]).
@@ -2717,6 +2888,13 @@ async fn start_session(
         };
         match steps.await {
             Ok(started) => return Ok(started),
+            Err(StepFailed::Error(ClientError::AccountDeleted { .. })) => {
+                let raw = with_core(core, |c| c.identity()).await.ok();
+                let own = raw.and_then(|raw| Identity::decode(&raw));
+                return Err(ClientError::AccountDeleted {
+                    username: ScreenName(own.map_or_else(String::new, |i| i.username)),
+                });
+            }
             Err(StepFailed::Error(e)) => return Err(e),
             Err(StepFailed::Unauthenticated(code)) if refused == START_RETRIES => {
                 return Err(ClientError::Sync(code));
@@ -2839,7 +3017,7 @@ enum AfterRenewal {
     Restart,
     /// The app took the connection down meanwhile: its own reconnect uses the new session.
     Stay,
-    SignOut,
+    SignOut(Ended),
     /// The store has no identity: the client fails ([`AccountFailure::Broken`]).
     Fail,
     /// The client fails closed ([`AccountFailure::OtherHost`]).
@@ -2894,7 +3072,7 @@ impl RenewGate {
         self.in_flight = false;
         let ready_meanwhile = std::mem::take(&mut self.ready_meanwhile);
         match outcome {
-            Renewal::SignedOut => AfterRenewal::SignOut,
+            Renewal::SignedOut(why) => AfterRenewal::SignOut(why),
             Renewal::NoIdentity => AfterRenewal::Fail,
             Renewal::OtherHost => AfterRenewal::OtherHost,
             Renewal::Restored => AfterRenewal::Restored,
@@ -2926,7 +3104,7 @@ fn phase_on_ready(current: AccountPhase) -> AccountPhase {
 enum Renewal {
     Renewed,
     /// The instance refused this device twice, [`REVOKE_CONFIRM`] apart, and it was a removal ([`Api::removal_stands`]).
-    SignedOut,
+    SignedOut(Ended),
     /// The store holds no identity to establish a session with.
     NoIdentity,
     /// The host is not the pinned instance.
@@ -2942,11 +3120,12 @@ const FIND_WAIT: Duration = Duration::from_millis(1000);
 
 /// [`Client::find_loaded`]'s loop (Shell.tsx:1760-1785): the row is there when `seq` is a readable item of the timeline;
 /// while it is not and the timeline has earlier rows, one more page is loaded, and a load that changes nothing ends it.
-async fn find_loaded(
+async fn find_row(
     state: &mut watch::Receiver<Arc<AppState>>,
     updates: &mpsc::UnboundedSender<Update>,
     channel: ChannelId,
-    seq: u64,
+    since: u64,
+    is: impl Fn(&TimelineItem) -> bool,
 ) -> Option<String> {
     let published = state.wait_for(|s| s.timelines.contains_key(&channel));
     tokio::time::timeout(FIND_WAIT, published)
@@ -2955,14 +3134,11 @@ async fn find_loaded(
         .ok()?;
     loop {
         let before = state.borrow().timelines.get(&channel)?.clone();
-        if let Some(item) = before
-            .items
-            .iter()
-            .find(|i| i.seq == Some(seq) && i.state == TimelineItemState::Ok)
-        {
+        if let Some(item) = before.items.iter().find(|i| is(i)) {
             return Some(item.key.clone());
         }
-        if !before.has_earlier {
+        let past = before.items.first().is_some_and(|i| i.ts < since);
+        if past || !before.has_earlier {
             return None;
         }
         let (tx, rx) = oneshot::channel();
@@ -3028,7 +3204,7 @@ fn renewal_backoff(n: u32) -> Duration {
 /// Asks for a session until there is a verdict about this device. The one rule for a removal, at a start ([`start_session`])
 /// and in a running client ([`renew`]): the instance refuses the device's key (or issues a session of a scope it cannot
 /// use) and refuses it again [`REVOKE_CONFIRM`] to [`REFUSAL_COUNTS`] later, and `stands` finds that it is a removal ([`Api::removal_stands`]).
-/// Only then is the answer [`SessionError::Revoked`] or [`SessionError::Scope`]: a host that has just started, or an old
+/// Only then is the answer [`SessionError::Revoked`], [`SessionError::Deleted`] or [`SessionError::Scope`]: a host that has just started, or an old
 /// one whose database is busy, can refuse a device once that was never removed.
 ///
 /// Anything else (the instance unreachable, a 5xx, a proxy's answer, a store hiccup) is asked again after `retry` of how
@@ -3053,7 +3229,10 @@ where
         let Err(mut e) = establish().await else {
             return Ok(());
         };
-        if matches!(e, SessionError::Revoked | SessionError::Scope) {
+        if matches!(
+            e,
+            SessionError::Revoked | SessionError::Deleted | SessionError::Scope
+        ) {
             if !refused.is_some_and(RefusedAt::counts) {
                 refused = Some(RefusedAt::now());
                 tokio::time::sleep(spread(REVOKE_CONFIRM)).await;
@@ -3095,7 +3274,10 @@ where
             Err(SessionError::NoIdentity) => return Renewal::NoIdentity,
             Err(SessionError::OtherHost) => return Renewal::OtherHost,
             Err(SessionError::Restored) => return Renewal::Restored,
-            Err(SessionError::Revoked | SessionError::Scope) => return Renewal::SignedOut,
+            Err(SessionError::Revoked | SessionError::Scope) => {
+                return Renewal::SignedOut(Ended::Refused);
+            }
+            Err(SessionError::Deleted) => return Renewal::SignedOut(Ended::Deleted),
             // Never the answer while every retry has a wait, and no verdict if it were.
             Err(SessionError::Api(_) | SessionError::Core(_)) => {}
         }
@@ -3178,6 +3360,8 @@ struct Publisher {
     /// The lists kept for the next start, and how often they were given to it. None: it did not open.
     kept: Option<Arc<crate::kept::Kept>>,
     kept_writes: u64,
+    /// The files of messages this device removed, asked for once per ready (`features::moderation::files`).
+    files_run: FilesRun,
     /// Which structure read's answer may still land (an older one finishing late is dropped).
     structure: ReadOrder,
     /// The retry of a failed structure read.
@@ -3297,6 +3481,28 @@ impl StoredCheck {
     pub(crate) fn access(&self, row: &GroupRow) -> StoredAccess {
         let state = self.state.borrow().clone();
         stored_access(row, &gate(&self.gate), &state)
+    }
+
+    /// Whether `row`'s messages are held back only because its removal feed is unread: the account is in the conversation,
+    /// and what was removed there is not known.
+    pub(crate) fn unread(&self, row: &GroupRow) -> bool {
+        let state = self.state.borrow().clone();
+        let community = row.kind == 0 && row.community_id.is_some();
+        row.state != 4
+            && (!community || listed(row, &state))
+            && gate(&self.gate).holds(&row.group_id)
+    }
+
+    /// Whether the account may be in the conversation of `group` though this device has no messages of it to show: its servers
+    /// are not read yet (then no channel is known), or they list a channel with this group.
+    pub(crate) fn may_join(&self, group: &[u8; 16]) -> Option<Option<ChannelId>> {
+        let state = self.state.borrow();
+        if !state.communities_loaded {
+            return Some(None);
+        }
+        let mut channels = state.channels.iter();
+        let listed = channels.find(|c| c.text_group_id.is_some_and(|g| g.0 == *group));
+        listed.map(|c| Some(c.id))
     }
 
     /// In a publish closure: [`stored_access`] against the live state `s` and the gate now.
@@ -3624,12 +3830,10 @@ impl Publisher {
                 self.outranked = last.is_some_and(|last| n < last);
                 match update {
                     Update::Group(g) => {
-                        // A listed search hit is a copy of a stored message, which may be another one now, or none.
+                        // A row of Activity is looked at again there too: its author may have deleted it.
                         if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
-                            crate::features::search::stored_changed(&inner, &self.state);
+                            stored::changed(&inner, &self.state, stored::Change::Group(g));
                         }
-                        // So is a row of Activity: its author may have deleted it.
-                        mentions_changed |= self.activity_lists(g);
                         groups.insert(g);
                     }
                     Update::Membership(g, status) => {
@@ -3645,7 +3849,7 @@ impl Publisher {
                             _ if self.ended() => {}
                             AfterRenewal::Restart => self.link.restart(),
                             AfterRenewal::Stay => {}
-                            AfterRenewal::SignOut => self.sign_out(),
+                            AfterRenewal::SignOut(why) => self.sign_out(why),
                             AfterRenewal::Fail => panicked = true,
                             AfterRenewal::OtherHost => self.signer_pin_refused(),
                             // The join kept from a sign-up stays: nobody removed this device.
@@ -3790,7 +3994,7 @@ impl Publisher {
                     Update::FactorCompleted => self.check_factor(),
                     Update::FactorChecked(owed) => self.factor_completed(owed),
                     Update::Panicked => panicked = true,
-                    Update::Unlisted => self.sign_out(),
+                    Update::Unlisted => self.sign_out(Ended::Refused),
                     // The gateway says it everywhere else; an account that owes a factor has none.
                     Update::DeviceRefused => {
                         if self.state.account.phase == AccountPhase::FactorSetup {
@@ -3864,18 +4068,24 @@ impl Publisher {
             {
                 if released {
                     crate::features::history::share::on_released(&inner);
-                    crate::features::messages::on_released(&inner);
-                    crate::features::search::stored_changed(&inner, &self.state);
+                    stored::changed(&inner, &self.state, stored::Change::Released);
+                } else {
+                    tokio::spawn(async move {
+                        let _ = crate::features::mentions::reload(&inner).await;
+                    });
                 }
-                tokio::spawn(async move {
-                    let _ = crate::features::mentions::reload(&inner).await;
-                });
             }
             if !groups.is_empty() || !reread.is_empty() {
                 self.refresh_groups(&groups, &reread).await;
             }
             self.publish();
             self.note_page();
+            if self.files_run == FilesRun::Now {
+                self.files_run = FilesRun::None;
+                if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
+                    crate::features::moderation::files::on_ready(&inner);
+                }
+            }
             for done in earlier {
                 let _ = done.send(Ok(()));
             }
@@ -3936,7 +4146,7 @@ impl Publisher {
     }
 
     /// The device is revoked: final for this client (a later ready never says otherwise, see [`phase_on_ready`]).
-    fn sign_out(&mut self) {
+    fn sign_out(&mut self, why: Ended) {
         // A sign-up's kept join (Task 25, `signup.pendingJoin`) goes with the session (the web clears it on sign-out).
         let core = self.core.clone();
         tokio::spawn(async move {
@@ -3946,9 +4156,9 @@ impl Publisher {
             .await;
         });
         self.end_session();
-        self.state.connection.status = ConnectionStatus::Offline;
-        self.state.account.phase = AccountPhase::Revoked;
+        self.end_account(AccountPhase::Revoked);
         self.state.account.failure = None;
+        self.state.account.ended = Some(why);
         // The person signed this device out here, and only the answer to it was lost.
         self.state.profile.signed_out |= self.state.profile.sign_out_unanswered;
         // controller.ts 4343: the notices go with the session.
@@ -3982,6 +4192,14 @@ impl Publisher {
         }
     }
 
+    /// Every way this client's account ends for good comes through here, to be [`AccountPhase::Revoked`] or
+    /// [`AccountPhase::Failed`]: what only the account may see goes with it.
+    fn end_account(&mut self, phase: AccountPhase) {
+        self.state.connection.status = ConnectionStatus::Offline;
+        self.state.account.phase = phase;
+        self.state.reports = Default::default();
+    }
+
     /// Answers whether the structure is to be read again.
     fn on_connection(&mut self, event: ConnectionEvent) -> bool {
         match event {
@@ -4010,6 +4228,7 @@ impl Publisher {
                     for community in self.state.ring.afk_stale.clone() {
                         drop(crate::features::ring::read_afk(&inner, community, true));
                     }
+                    crate::features::factors::on_ready(&inner);
                 }
                 self.after_ready(&info);
                 self.removals_due = true;
@@ -4018,6 +4237,7 @@ impl Publisher {
                 if kept.is_some() {
                     self.structure.written();
                 }
+                self.files_run = FilesRun::AfterList;
                 // The failures before this ready do not slow the read it starts, and their waits end unheard.
                 self.structure_retry.delay_ms = 0;
                 self.structure_retry.partial = 0;
@@ -4149,7 +4369,7 @@ impl Publisher {
     fn fail_closed(&mut self, cause: AccountFailure) {
         self.state.connection.status = ConnectionStatus::Offline;
         if !self.ended() {
-            self.state.account.phase = AccountPhase::Failed;
+            self.end_account(AccountPhase::Failed);
             self.state.account.failure = Some(cause);
             self.sign_out_failed();
         }
@@ -4468,6 +4688,9 @@ impl Publisher {
                 self.structure_retry.delay_ms = 0;
             }
             self.on_loaded(loaded).await;
+            if self.files_run == FilesRun::AfterList {
+                self.files_run = FilesRun::Now;
+            }
             if !unread.is_empty() {
                 self.privacy_unread(Some(unread));
                 self.privacy_failed();
@@ -4910,12 +5133,15 @@ impl Publisher {
     ) -> Option<crate::state::Timeline> {
         let g = group.group_id;
         let limit = self.pages.get(&channel).map_or(TIMELINE_PAGE, |p| p.limit);
+        // Taken before the rows are read: a file they show was not removed when the feed was last read to its end.
+        let files = self.engine.files().access(group);
         let (rows, outbox) = try_core(&self.core, move |c| {
             (c.timeline(&g, 0, limit), c.outbox(&g))
         })
         .await
         .ok()?;
-        let rows = decode_timeline(&rows.ok()?).ok()?;
+        let mut rows = decode_timeline(&rows.ok()?).ok()?;
+        crate::state::messages::withhold_files(&mut rows, files);
         let outbox = outbox
             .ok()
             .and_then(|raw| decode_outbox(&raw).ok())
@@ -5064,9 +5290,9 @@ impl Publisher {
         self.engine.stop();
         self.link.disconnect();
         self.link.socket.close();
-        self.state.connection.status = ConnectionStatus::Offline;
-        self.state.account.phase = AccountPhase::Failed;
+        self.end_account(AccountPhase::Failed);
         self.state.account.failure = Some(AccountFailure::Broken);
+        self.state.account.ended = None;
         // A sign-out under way ends with the client, and nothing is left to take its mark back.
         self.sign_out_failed();
     }
@@ -5109,6 +5335,7 @@ mod error_code_tests {
             ClientError::Store(_) => "store",
             ClientError::NoIdentity => "no_identity",
             ClientError::Revoked => "revoked",
+            ClientError::AccountDeleted { .. } => "account_deleted",
             ClientError::ServerRestored => "server_restored",
             ClientError::FactorRequired => "factor_required",
             ClientError::Network(_) => "network",
@@ -5126,6 +5353,9 @@ mod error_code_tests {
             ClientError::Store(secret.into()),
             ClientError::NoIdentity,
             ClientError::Revoked,
+            ClientError::AccountDeleted {
+                username: super::ScreenName(secret.into()),
+            },
             ClientError::ServerRestored,
             ClientError::FactorRequired,
             ClientError::Network(secret.into()),
@@ -5137,6 +5367,13 @@ mod error_code_tests {
         for e in &all {
             assert_eq!(e.code(), expected(e), "{e:?}");
             assert!(!e.code().contains(secret), "{e:?}");
+            if let ClientError::AccountDeleted { .. } = e {
+                assert!(
+                    !e.to_string().contains(secret),
+                    "a name in a text a log may take"
+                );
+                assert!(!format!("{e:?}").contains(secret), "or in a debug print");
+            }
         }
     }
 }

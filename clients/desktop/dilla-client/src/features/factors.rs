@@ -22,14 +22,22 @@ use zeroize::Zeroizing;
 use crate::client::{Client, ClientError, Inner};
 use crate::http::routes::{self as r, NoBody, Raw};
 use crate::instances::{InstanceError, Instances};
-use crate::state::factors::{FactorState, Factors as FactorsView, PasskeyRow};
-use crate::state::{AccountFailure, AccountPhase};
+use crate::state::DeviceId;
+use crate::state::factors::{
+    Answers, ChangeKey, FactorState, Factors as FactorsView, PasskeyRow, SignInChange,
+    SignInChangeKind,
+};
+use crate::state::{AccountFailure, AccountPhase, AppState};
 use crate::sync::api::{Api, ApiError, SessionError};
 
 /// The instance's bounds (internal/api auth.go, routes.ts): backup codes in one answer, passkeys on one account, a
 /// passkey name in bytes and in characters.
 pub const BACKUP_CODES_MAX: usize = 16;
 pub const PASSKEYS_MAX: usize = 1024;
+/// The most changes that are read: what an instance lists.
+const CHANGES_MAX: usize = 100;
+/// The preference [`Answers`] are kept under.
+const ANSWERS: &str = "signin.answers";
 pub const PASSKEY_NAME_MAX_BYTES: usize = 64;
 pub const PASSKEY_NAME_MAX_CHARS: usize = 64;
 /// How long [`Factors::fresh_session`] waits for the connection on its new session.
@@ -89,6 +97,7 @@ impl From<SessionError> for FactorError {
         match e {
             SessionError::Api(e) => Self::of_api(&e),
             SessionError::Revoked | SessionError::Scope => Self::new(401, "E_UNAUTHENTICATED"),
+            SessionError::Deleted => Self::new(401, "E_ACCOUNT_DELETED"),
             SessionError::OtherHost => Self::new(0, AccountFailure::OtherHost.code()),
             SessionError::Restored => Self::new(0, AccountFailure::ServerRestored.code()),
             SessionError::NoIdentity | SessionError::Core(_) => {
@@ -104,7 +113,9 @@ impl From<ClientError> for FactorError {
             ClientError::Network(_) => Self::new(0, "E_NETWORK"),
             ClientError::Stopped => Self::new(0, "E_STOPPED"),
             ClientError::FactorRequired => Self::new(403, "E_FACTOR_REQUIRED"),
-            e => Self::new(0, e.code()),
+            ClientError::AccountDeleted { .. } => Self::new(401, "E_ACCOUNT_DELETED"),
+            // Never a text: it can hold a folder's path.
+            other => Self::new(0, other.code()),
         }
     }
 }
@@ -155,7 +166,8 @@ impl std::fmt::Debug for StepUpToken {
     }
 }
 
-/// How a step-up is proved (`POST /v1/auth/stepup` method 0, 1, 2).
+/// How a step-up is proved (`POST /v1/auth/stepup` method 0, 1, 2). The instance takes the password alone for no change to
+/// the sign-in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StepUpMethod {
     Password,
@@ -268,7 +280,8 @@ fn cred_id(hex: &str) -> Option<Vec<u8>> {
 // ---- the answers ----
 
 /// `GET /v1/auth/factors`: `[owed, totp|null, [[cred_id, name, created, last_used|null]], backup_codes_left, password,
-/// password_changed|null?]` (factors.ts `factorsState`).
+/// password_changed|null?, [[id, kind, name|null, device_id|null, at]]?]` (factors.ts `factorsState`). A kind that is not
+/// known is kept, and elements that are not are skipped.
 pub fn decode_factors(raw: &[u8]) -> Result<FactorsView, FactorError> {
     Ok(decode_strict(raw, |d| {
         let len = d.array_len()?;
@@ -304,7 +317,8 @@ pub fn decode_factors(raw: &[u8]) -> Result<FactorsView, FactorError> {
         let backup_codes_left = u32::try_from(d.uint()?).map_err(|_| CborError::IntegerOverflow)?;
         let has_password = flag(d.uint()?)?;
         let password_changed = if len > 5 { d.opt_uint()? } else { None };
-        for _ in 6..len {
+        let changes = if len > 6 { changes(d)? } else { Vec::new() };
+        for _ in 7..len {
             d.skip()?;
         }
         Ok(FactorsView {
@@ -314,6 +328,7 @@ pub fn decode_factors(raw: &[u8]) -> Result<FactorsView, FactorError> {
             backup_codes_left,
             has_password,
             password_changed,
+            changes,
         })
     })?)
 }
@@ -439,32 +454,159 @@ impl Client {
     }
 }
 
+fn changes(d: &mut Decoder<'_>) -> Result<Vec<SignInChange>, CborError> {
+    let n = d.array_len()?;
+    let mut changes = Vec::with_capacity(n.min(CHANGES_MAX));
+    for i in 0..n {
+        if i >= CHANGES_MAX {
+            d.skip()?;
+            continue;
+        }
+        let fields = d.array_len()?;
+        if fields < 5 {
+            return Err(CborError::Truncated);
+        }
+        changes.push(SignInChange {
+            id: d.uint()?,
+            kind: SignInChangeKind::of(d.uint()?),
+            name: if d.try_null()? {
+                None
+            } else {
+                Some(d.text()?.to_owned())
+            },
+            device: d.opt_bytes_exact::<16>()?.map(DeviceId),
+            at: d.uint()?,
+            passkey: None,
+        });
+        if fields > 5 {
+            let last = changes.last_mut().expect("one was pushed");
+            last.passkey = if d.try_null()? {
+                None
+            } else {
+                Some(crate::state::hex(d.bytes()?))
+            };
+        }
+        for _ in 6..fields {
+            d.skip()?;
+        }
+    }
+    Ok(changes)
+}
+
 /// Whether the account is in a phase that holds the factors slice (factors.ts `holdsFactors`).
 fn holds_factors(inner: &Inner) -> bool {
+    in_phase(&inner.snapshot())
+}
+
+fn in_phase(s: &AppState) -> bool {
     matches!(
-        inner.snapshot().account.phase,
+        s.account.phase,
         AccountPhase::Ready | AccountPhase::FactorSetup
     )
 }
 
 /// factors.ts `refresh`: reads the factors and publishes them.
 async fn refresh(inner: &Inner) -> Result<FactorsView, FactorError> {
+    read(inner, false).await
+}
+
+/// Each ready reads the factors: a change that another device made meanwhile was told to nobody here. A read that fails
+/// says nothing, and the next ready makes it again.
+pub(crate) fn on_ready(inner: &Arc<Inner>) {
+    read_in_background(inner, true);
+}
+
+/// `account_changed`, kind 255: another device changed how the account signs in.
+pub(crate) fn on_changed(inner: &Arc<Inner>) {
+    read_in_background(inner, false);
+}
+
+fn read_in_background(inner: &Arc<Inner>, at_ready: bool) {
+    let reader = inner.clone();
+    drop(inner.spawn(async move {
+        let _ = read(&reader, at_ready).await;
+        Ok::<(), ClientError>(())
+    }));
+}
+
+/// [`refresh`], one at a time, so that an older answer never lands on a newer one. `at_ready`: what it lists was there at
+/// this connect ([`FactorState::connected`]).
+async fn read(inner: &Inner, at_ready: bool) -> Result<FactorsView, FactorError> {
+    let _one = inner.factor_reads.lock().await;
     let Raw(raw) = inner
         .api()
         .http_call::<r::GetFactors>(&[], NoBody, true)
         .await
         .map_err(|e| FactorError::of_api(&e))?;
     let factors = decode_factors(&raw)?;
-    // A late answer after the account left is not this account's to publish.
-    if holds_factors(inner) {
-        let slice = factors.clone();
-        inner.publish(move |s| {
-            s.factors = FactorState {
-                factors: Some(slice),
-            };
-        });
+    let registered = registered(inner, &factors).await;
+    let kept = inner.prefs().get::<Answers>(ANSWERS).unwrap_or_default();
+    let slice = factors.clone();
+    let read = FactorState {
+        factors: Some(factors.clone()),
+        registered,
+        ..FactorState::default()
+    };
+    let signed_up = read.sign_up(inner.snapshot().account.device_id);
+    inner.publish(move |s| {
+        // A late answer after the account left is not this account's to publish.
+        if !in_phase(s) {
+            return;
+        }
+        if at_ready {
+            s.factors.connected = slice.changes.iter().map(SignInChange::key).collect();
+        }
+        // What was said since the start is newer than what was written down before it.
+        s.factors.answers.get_or_insert(kept);
+        s.factors.registered = registered;
+        s.factors.factors = Some(slice);
+    });
+    if let Some(change) = signed_up {
+        answer(inner, change, true);
     }
     Ok(factors)
+}
+
+/// Takes the person's word for a change and writes it down. When that fails it holds until the app is closed.
+fn answer(inner: &Inner, change: ChangeKey, mine: bool) {
+    /// One at a time, over the read and the write of the file: it holds the answers to every change.
+    static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let put = move |answers: &mut Answers, factors: &Option<FactorsView>| {
+        let listed = factors.as_ref().map(|f| f.changes.as_slice());
+        answers.put(change, mine, listed.unwrap_or_default());
+    };
+    let written = {
+        let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+        let mut kept = inner.prefs().get::<Answers>(ANSWERS).unwrap_or_default();
+        put(&mut kept, &inner.snapshot().factors.factors);
+        inner.prefs().set(ANSWERS, &kept)
+    };
+    if let Err(e) = written {
+        log::warn!("an answer to a notice was not written down: {}", e.code());
+    }
+    inner.publish(move |s| {
+        put(
+            s.factors.answers.get_or_insert_default(),
+            &s.factors.factors,
+        );
+    });
+}
+
+/// When this device was registered, by its own signed list. Read only while it can matter: the list of changes holds one,
+/// made here ([`FactorState::notice`]).
+async fn registered(inner: &Inner, factors: &FactorsView) -> Option<u64> {
+    let [only] = factors.changes.as_slice() else {
+        return None;
+    };
+    let me = only.device?;
+    if inner.snapshot().account.device_id != Some(me) {
+        return None;
+    }
+    let raw = crate::sync::api::try_core(inner.engine().core(), |c| c.own_device_list())
+        .await
+        .ok()?
+        .ok()?;
+    super::devices::added_at(&raw, &me.0)
 }
 
 /// The re-read after a commit: the server has already acted, so a failed read must not hide the result.
@@ -560,6 +702,12 @@ impl Factors {
                 InstanceDoc::decode(&doc)
             })
         })
+    }
+
+    /// The person said on this device whether they made `change` ([`SignInChange::key`]): it is not told here again.
+    /// Other devices go on telling it. One that is not theirs stays marked ([`FactorState::standing`]).
+    pub fn answer_change(&self, change: ChangeKey, mine: bool) {
+        answer(&self.inner, change, mine);
     }
 
     /// controller.ts `factorSetupDone`: the factors are read again. `Ok` when the account owes nothing (the caller then
@@ -728,6 +876,35 @@ impl Factors {
         })
     }
 
+    /// `POST /v1/auth/stepup/first` `[password]` or `[password, next]` → the token that begins the first factor of an account that has none. Over
+    /// HTTP: such an account has no socket. A wrong password is 403 `E_STEP_UP`. There is nothing to prove with 400
+    /// `E_INVALID_REQUEST` (the account has no password), 403 `E_STEP_UP_FACTOR` (it holds a factor by now) and 404 (an
+    /// older instance).
+    ///
+    /// 409 `E_NEW_PASSWORD`: the password is one that the host made. It goes again with `next`, which takes its place.
+    pub fn step_up_first(
+        &self,
+        password: Zeroizing<String>,
+        next: Option<Zeroizing<String>>,
+    ) -> FactorReply<StepUpToken> {
+        if password.is_empty() || next.as_ref().is_some_and(|n| n.is_empty()) {
+            return self.refused(FactorError::bad_input());
+        }
+        let req = body(|e| {
+            e.array(1 + usize::from(next.is_some())).text(&password);
+            if let Some(next) = &next {
+                e.text(next);
+            }
+        });
+        drop((password, next));
+        self.run(move |inner| {
+            Box::pin(async move {
+                let Raw(raw) = http::<r::StepUpFirst>(inner.api(), r::Secret(req)).await?;
+                decode_step_up(&Zeroizing::new(raw))
+            })
+        })
+    }
+
     /// `POST /v1/auth/stepup/passkey/begin` `[]` → a ceremony over this account's passkeys.
     pub fn step_up_passkey_begin(&self) -> FactorReply<Ceremony> {
         self.run(|inner| {
@@ -820,8 +997,8 @@ impl Factors {
         })
     }
 
-    /// `POST /v1/auth/password` `[old|null, new, stepup|null]` → 204. With a password on the account the old one is the
-    /// step-up (a wrong one is 403 `E_FORBIDDEN`); a first password on an account holding a factor takes a step-up
+    /// `POST /v1/auth/password` `[old|null, new, stepup|null]` → 204. An account holding a factor takes a step-up
+    /// token for each, also beside the old password; a wrong old password is 403 `E_FORBIDDEN` and does not spend the
     /// token. A 429 is not waited out (it would send the password again).
     pub fn change_password(
         &self,
@@ -996,6 +1173,32 @@ mod tests {
         e.into_vec()
     }
 
+    /// A code goes to the log: it never holds the name that the error carries for the screen.
+    #[test]
+    fn a_deleted_account_is_a_code_without_its_name() {
+        let e = FactorError::from(ClientError::AccountDeleted {
+            username: crate::client::ScreenName("ada".into()),
+        });
+        assert_eq!((e.status, e.code.as_str()), (401, "E_ACCOUNT_DELETED"));
+    }
+
+    /// Review of A7, M-1: no code is made from a text, which can hold a folder's path.
+    #[test]
+    fn a_code_is_never_made_from_a_text() {
+        let folder = "/home/x/.local/share";
+        for e in [
+            ClientError::Store(folder.into()),
+            ClientError::Runtime(folder.into()),
+            ClientError::Sync(folder.into()),
+            ClientError::Network(folder.into()),
+        ] {
+            let code = FactorError::from(e).code;
+            assert!(!code.contains('/') && !code.contains('('), "{code}");
+        }
+        let refused = FactorError::from(ClientError::Sync("E_STEP_UP".into()));
+        assert_eq!(refused.code, "E_STEP_UP");
+    }
+
     /// factors.test.ts `factorsState`: ids in hex, the optional sixth element.
     #[test]
     fn factors_decode_like_factors_state() {
@@ -1031,6 +1234,78 @@ mod tests {
             e.array(5).uint(2).null().array(0).uint(0).uint(0);
         });
         assert!(decode_factors(&raw).is_err());
+    }
+
+    /// Element 7, what changed lately: missing from an older instance, unknown kinds kept, later elements skipped.
+    #[test]
+    fn factors_read_with_and_without_changes() {
+        let read = |changes: &dyn Fn(&mut Encoder)| {
+            decode_factors(&enc(|e| {
+                e.array(8).uint(0).null().array(0).uint(0).uint(1).null();
+                changes(e);
+                e.text("later");
+            }))
+        };
+        let f = read(&|e| {
+            e.array(3);
+            e.array(6).uint(9).uint(77).null().null().uint(30).null();
+            e.array(7)
+                .uint(8)
+                .uint(2)
+                .text("Laptop")
+                .bytes(&[7; 16])
+                .uint(20)
+                .bytes(&[0xab, 1])
+                .text("later");
+            e.array(5).uint(7).uint(6).null().null().uint(10);
+        })
+        .unwrap();
+        let change = |id, kind, name: Option<&str>, device, at| SignInChange {
+            id,
+            kind,
+            name: name.map(str::to_owned),
+            device,
+            at,
+            passkey: (id == 8).then(|| "ab01".to_owned()),
+        };
+        assert_eq!(
+            f.changes,
+            [
+                change(9, SignInChangeKind::Other, None, None, 30),
+                change(
+                    8,
+                    SignInChangeKind::PasskeyAdded,
+                    Some("Laptop"),
+                    Some(DeviceId([7; 16])),
+                    20
+                ),
+                change(7, SignInChangeKind::HostReset, None, None, 10),
+            ]
+        );
+        // More than an instance lists is cut, not refused.
+        let f = read(&|e| {
+            e.array(150);
+            for i in 0..150 {
+                e.array(5).uint(150 - i).uint(4).null().null().uint(1);
+            }
+        })
+        .unwrap();
+        assert_eq!((f.changes.len(), f.changes[0].id), (CHANGES_MAX, 150));
+        for short in [4, 0] {
+            assert!(
+                read(&|e| {
+                    e.array(1).array(short);
+                    for _ in 0..short {
+                        e.null();
+                    }
+                })
+                .is_err()
+            );
+        }
+        let old = decode_factors(&enc(|e| {
+            e.array(6).uint(0).null().array(0).uint(0).uint(1).null();
+        }));
+        assert!(old.unwrap().changes.is_empty());
     }
 
     /// factors.test.ts FACTOR_VALIDATORS rows.

@@ -51,10 +51,10 @@ pub fn rounded_picture(
     }
 }
 
-/// The corners of `fitted` that reach the corners of `bounds` (both edges at that corner), within a pixel: a bar under a
-/// pixel wide (a 16:9 stream in a 16:9 box inside its border) is no letterbox.
+/// The corners of `fitted` that reach the corners of `bounds` (both edges at that corner), within two pixels: a 16:9
+/// stream in a 16:9 tile of whole pixels leaves a bar of up to 1.7 inside the tile's border, which is no letterbox.
 pub fn reached_corners(bounds: Bounds<Pixels>, fitted: Bounds<Pixels>) -> Corners<bool> {
-    let near = |a: Pixels, b: Pixels| (a - b).abs() < px(1.0);
+    let near = |a: Pixels, b: Pixels| (a - b).abs() < px(2.0);
     let (left, right) = (
         near(fitted.left(), bounds.left()),
         near(fitted.right(), bounds.right()),
@@ -481,6 +481,29 @@ mod tests {
         assert_eq!(box_aspect(s(160., 0.)), None);
         assert_eq!(box_aspect(s(0., 90.)), None);
         assert_eq!(box_aspect(s(160., 80.)), Some(2.0));
+    }
+
+    /// A 16:9 picture in a 16:9 tile of whole pixels is rounded at every width, though it misses the tile's inside by a
+    /// pixel or two at some.
+    #[test]
+    fn a_tile_of_whole_pixels_is_no_letterbox() {
+        let stream = gpui::size(gpui::DevicePixels(1920), gpui::DevicePixels(1080));
+        for w in 120..1200 {
+            let w = w as f32;
+            let h = w * 9.0 / 16.0;
+            for h in [h.floor(), h.round()] {
+                let inside = Bounds {
+                    origin: gpui::point(px(1.0), px(1.0)),
+                    size: gpui::size(px(w - 2.0), px(h - 2.0)),
+                };
+                let fitted = ObjectFit::Contain.get_bounds(inside, stream);
+                let c = reached_corners(inside, fitted);
+                assert!(
+                    c.top_left && c.top_right && c.bottom_left && c.bottom_right,
+                    "{w} x {h}: {fitted:?}"
+                );
+            }
+        }
     }
 
     /// The corners a fitted picture reaches: all when it fills the box, none when it is letterboxed, two when it sits

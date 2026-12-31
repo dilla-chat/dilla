@@ -812,10 +812,9 @@ func (b *Blobs) delete(w http.ResponseWriter, r *http.Request) {
 	}
 	// R29 and R34: at v1 only the uploading user may delete, from any of their
 	// devices. There is NO moderator fallback — a channel's manage-messages holder
-	// is refused here like anyone else. Moderator deletion of an attachment needs a
-	// signed moderation event, which is follow-up card 2; letting PermManageMessages
-	// drop another user's reference would ship exactly the capability R29 defers,
-	// with no signed event and no audit row.
+	// is refused here like anyone else. A moderator removes a file with a signed file
+	// removal (moderation_file_removal.go), which every member can check; dropping
+	// another user's reference here would leave no trace of who did it.
 	now := b.clk.Now().Unix()
 	if err := b.repo.Tx(r.Context(), func(tx store.Repository) error {
 		if err := tx.LockBlob(r.Context(), blobID); err != nil {

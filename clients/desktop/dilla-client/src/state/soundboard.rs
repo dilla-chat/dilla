@@ -46,6 +46,12 @@ pub struct Catalog {
     /// The community's live references, pending or confirmed, as last read: the count the 48 cap is checked against
     /// ("48 of 48 sounds").
     pub live_refs: u32,
+    /// The instance takes edits of a sound's name and icon: its edit list was read. `false` until then, and on an
+    /// instance older than the route: the picker offers no "Edit sound".
+    pub editable: bool,
+    /// Who removed a sound this device listed since the client started, where a remove hint said so. Never holds a
+    /// sound of [`Catalog::entries`]; one that is in neither was removed by nobody known.
+    pub removed: BTreeMap<AssetId, UserId>,
 }
 
 /// One sound of a catalog.
@@ -60,6 +66,11 @@ pub struct SoundEntry {
     pub uploader: UserId,
     /// 0, or the entry's place among entries of an equal name from 2: shown as " (2)" (spec § 3 rule 5).
     pub suffix: u8,
+    /// The number of the sound's newest edit on the instance, 0 for none: what [`crate::features::soundboard::Soundboard::edit`]
+    /// takes as `base_rev`. Also of an edit this device did not take, whose name does not show.
+    pub edit_rev: u64,
+    /// Who made that edit; `None` when there is none or this device did not take it.
+    pub editor: Option<UserId>,
     /// Its validated clip is in the clip store.
     pub cached: bool,
     /// Its blob failed validation: shown unavailable, never played, never fetched again.

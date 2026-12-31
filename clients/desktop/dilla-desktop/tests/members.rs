@@ -963,7 +963,7 @@ fn a_role_shown_separately_gets_its_own_member_list_section(cx: &mut gpui::TestA
             s.roles.roles_of(c),
             owner_id,
             s.account.user_id,
-            s.people.presence.get(&c),
+            Some(&|user| dilla_client::features::members::is_online(&s, c, user)),
         )
         .into_iter()
         .filter(|g| g.kind == GroupKind::Role && !g.members.is_empty())
@@ -1315,7 +1315,7 @@ mod card {
                 id: DM,
                 kind: DM_KIND_PAIR,
                 members: vec![ME, ADA],
-                name: "Ada".into(),
+                deleted: Vec::new(),
                 group: ChannelGroupState::Unsupported,
             }]),
             ..DmState::default()
@@ -1335,16 +1335,23 @@ mod card {
         Arc::new(s)
     }
 
+    const HERE: Route = Route::Channel {
+        community: C,
+        channel: None,
+    };
+
+    /// The route the pane is drawn for, when it is not [`HERE`].
+    struct Where(Route);
+
+    impl gpui::Global for Where {}
+
     struct Host {
         elsewhere: FocusHandle,
     }
 
     impl Render for Host {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let route = Route::Channel {
-                community: C,
-                channel: None,
-            };
+            let route = cx.try_global::<Where>().map_or(HERE, |w| w.0.clone());
             let pane = members::pane(&route, window, cx);
             div()
                 .size_full()
@@ -1398,11 +1405,14 @@ mod card {
     }
 
     fn row(cx: &mut VisualTestContext, user: UserId) -> gpui::Point<gpui::Pixels> {
+        drawn(cx, user).expect("the member's row")
+    }
+
+    /// Where a member's row is, when it is drawn: one far out of sight is not.
+    fn drawn(cx: &mut VisualTestContext, user: UserId) -> Option<gpui::Point<gpui::Pixels>> {
         let selector: &'static str =
             Box::leak(format!("member-row-{}", user.hex()).into_boxed_str());
-        cx.debug_bounds(selector)
-            .expect("the member's row")
-            .center()
+        cx.debug_bounds(selector).map(|b| b.center())
     }
 
     fn click(cx: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>) {
@@ -1418,6 +1428,611 @@ mod card {
         let at = row(cx, ADA);
         click(cx, at);
         assert!(open(cx), "a click on the row opens the card");
+    }
+
+    /// The head stays, the rows scroll under it, and the row the keyboard goes to is inside the body.
+    #[gpui::test]
+    fn a_long_list_scrolls_under_its_head(cx: &mut TestAppContext) {
+        let (cx, _, _, _) = host_with(cx, Arc::new(with_crowd()));
+        let body = cx.debug_bounds("members-body").expect("the body");
+        let first = row(cx, ADA);
+        assert!(body.contains(&first));
+        // After the pane's close button the list is one tab stop: its first row, then End and Home.
+        for _ in 0..2 {
+            cx.update(|window, cx| window.focus_next(cx));
+        }
+        cx.simulate_keystrokes("end");
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("members-body"), Some(body));
+        let last = row(cx, UserId([69; 16]));
+        assert!(body.contains(&last), "{last:?} in {body:?}");
+        let first_now = drawn(cx, ADA);
+        assert!(
+            first_now.is_none_or(|at| !body.contains(&at)),
+            "the first row went up"
+        );
+        cx.simulate_keystrokes("home");
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert_eq!(row(cx, ADA), first);
+        // People who come before the keyboard's row push it down: it is brought back.
+        cx.simulate_keystrokes("end");
+        cx.run_until_parked();
+        let more = (100..110u8).map(|n| (UserId([n; 16]), format!("Bo {n}")));
+        come(cx, with_people(&with_crowd(), more));
+        let last = row(cx, UserId([69; 16]));
+        assert!(body.contains(&last), "{last:?} in {body:?}");
+    }
+
+    /// A row that was clicked has the focus too, and nobody who comes undoes what the wheel did.
+    #[gpui::test]
+    fn who_clicked_a_row_and_scrolled_stays_where_they_are(cx: &mut TestAppContext) {
+        let (cx, _, _, _) = host_with(cx, Arc::new(with_crowd()));
+        let body = cx.debug_bounds("members-body").expect("the body");
+        // The card opens and closes again.
+        for _ in 0..2 {
+            let at = row(cx, ADA);
+            click(cx, at);
+        }
+        assert!(!open(cx));
+        let wheel = |cx: &mut VisualTestContext, y: f32| {
+            cx.simulate_event(gpui::ScrollEvent {
+                position: body.center(),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.0), gpui::px(y))),
+                ..gpui::ScrollEvent::default()
+            });
+            cx.run_until_parked();
+        };
+        wheel(cx, -500.0);
+        let away = row(cx, ADA);
+        assert!(!body.contains(&away), "scrolled away by hand");
+        // They come before the row that was clicked: it moves down, and is not brought back.
+        let more = (100..110u8).map(|n| (UserId([n; 16]), format!("Aa {n}")));
+        come(cx, with_people(&with_crowd(), more));
+        assert!(!body.contains(&row(cx, ADA)), "people came");
+    }
+
+    /// The list's server is `world` now.
+    fn come(cx: &mut VisualTestContext, world: AppState) {
+        cx.update(|window, cx| {
+            members::sync(
+                window.window_handle().window_id(),
+                &SlotCx {
+                    state: Arc::new(world),
+                    community: Some(C),
+                    ..SlotCx::default()
+                },
+                cx,
+            );
+        });
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+    }
+
+    /// `s` with these people, online.
+    fn with_people(s: &AppState, people: impl Iterator<Item = (UserId, String)>) -> AppState {
+        let mut s = s.clone();
+        for (id, name) in people {
+            let ada = s.members[&C][1].clone();
+            s.members.get_mut(&C).unwrap().push(Member {
+                user_id: id,
+                display: name,
+                ..ada
+            });
+            let here = s.people.presence.get_mut(&C).unwrap();
+            here.insert(id, Wire::Online);
+        }
+        s
+    }
+
+    /// Sixty people more than the window has room for.
+    fn with_crowd() -> AppState {
+        let people = (10..70u8).map(|n| (UserId([n; 16]), format!("Person {n}")));
+        with_people(&state(), people)
+    }
+
+    /// A screen reader's press on a row that is scrolled away opens that person's card.
+    #[gpui::test]
+    fn a_screen_reader_opens_the_card_of_a_row_out_of_sight(cx: &mut TestAppContext) {
+        use gpui::accesskit::{Action, ActionRequest, TreeId};
+        let (cx, _, _, _) = host_with(cx, Arc::new(with_crowd()));
+        let body = cx.debug_bounds("members-body").expect("the body");
+        let last = drawn(cx, UserId([69; 16]));
+        assert!(last.is_none_or(|at| !body.contains(&at)));
+        cx.update(|window, _| window.activate_a11y_for_test());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let tree = window.a11y_tree_update().expect("a tree");
+            let mut nodes = tree.nodes.iter();
+            let row = nodes.find(|(_, n)| n.label().is_some_and(|l| l.starts_with("Person 69")));
+            let request = ActionRequest {
+                action: Action::Click,
+                target_tree: TreeId::ROOT,
+                target_node: row.expect("the row").0,
+                data: None,
+            };
+            window.a11y_action_for_test(request, cx);
+        });
+        cx.run_until_parked();
+        assert!(open(cx), "the card is open");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(!open(cx));
+        let back = cx.update(|window, _| {
+            let tree = window.a11y_tree_update().expect("a tree");
+            let on = tree.nodes.iter().find(|(id, _)| *id == tree.focus);
+            on.and_then(|(_, n)| n.label().map(str::to_owned))
+        });
+        assert!(back.is_some_and(|l| l.starts_with("Person 69")));
+    }
+
+    /// The name of the row with the keyboard.
+    fn on(cx: &mut VisualTestContext) -> String {
+        cx.update(|window, _| window.activate_a11y_for_test());
+        cx.run_until_parked();
+        cx.update(|window, _| {
+            let tree = window.a11y_tree_update().expect("a tree");
+            let on = tree.nodes.iter().find(|(id, _)| *id == tree.focus);
+            let name = on.and_then(|(_, n)| n.label().map(str::to_owned));
+            name.unwrap_or_default()
+        })
+    }
+
+    /// The list with the crowd, its keyboard on the first row.
+    fn crowd_with_keyboard(cx: &mut TestAppContext) -> &mut VisualTestContext {
+        let (cx, _, _, _) = host_with(cx, Arc::new(with_crowd()));
+        cx.update(|window, _| window.activate_window());
+        for _ in 0..2 {
+            cx.update(|window, cx| window.focus_next(cx));
+        }
+        cx.run_until_parked();
+        cx
+    }
+
+    /// Two people of one name are two rows to a screen reader.
+    #[gpui::test]
+    fn two_people_of_one_name_are_two_rows(cx: &mut TestAppContext) {
+        let twins = [30u8, 31].map(|n| (UserId([n; 16]), "Kim".to_owned()));
+        let world = with_people(&state(), twins.into_iter());
+        let (cx, _, _, _) = host_with(cx, Arc::new(world));
+        cx.update(|window, _| window.activate_a11y_for_test());
+        cx.run_until_parked();
+        let rows = cx.update(|window, _| {
+            let tree = window.a11y_tree_update().expect("a tree");
+            let kims = |(_, n): &&(_, gpui::accesskit::Node)| n.label() == Some("Kim, online");
+            tree.nodes.iter().filter(kims).count()
+        });
+        assert_eq!(rows, 2);
+    }
+
+    /// Another server's list, or another channel's, starts at its top.
+    #[gpui::test]
+    fn another_list_starts_at_its_top(cx: &mut TestAppContext) {
+        const D: CommunityId = CommunityId([8; 16]);
+        let mut world = with_crowd();
+        let mut other = world.communities[0].clone();
+        other.id = D;
+        world.communities.push(other);
+        world.members.insert(D, world.members[&C].clone());
+        let here = world.people.presence[&C].clone();
+        world.people.presence.insert(D, here);
+        let (cx, _, _, _) = host_with(cx, Arc::new(world));
+        let first = row(cx, ADA);
+        let body = cx.debug_bounds("members-body").expect("the body");
+        cx.simulate_event(gpui::ScrollEvent {
+            position: body.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-500.0))),
+            ..gpui::ScrollEvent::default()
+        });
+        cx.run_until_parked();
+        assert_ne!(row(cx, ADA), first);
+        cx.update(|window, cx| {
+            cx.set_global(Where(Route::Channel {
+                community: D,
+                channel: None,
+            }));
+            window.refresh();
+        });
+        cx.run_until_parked();
+        assert_eq!(row(cx, ADA), first);
+    }
+
+    /// The channel changes while the keyboard is on a row: the new list starts at its top, and so does the keyboard.
+    #[gpui::test]
+    fn the_keyboard_starts_at_the_top_of_another_list(cx: &mut TestAppContext) {
+        const D: CommunityId = CommunityId([8; 16]);
+        let mut world = with_crowd();
+        let mut other = world.communities[0].clone();
+        other.id = D;
+        world.communities.push(other);
+        // Person 69 is the last here and in the middle there; Person 68 is not there.
+        let more = (100..160u8).map(|n| (UserId([n; 16]), format!("Zoe {n}")));
+        let there = with_people(&with_crowd(), more);
+        for leaver in [None, Some(UserId([69; 16]))] {
+            let mut world = world.clone();
+            let mut members = there.members[&C].clone();
+            members.retain(|m| Some(m.user_id) != leaver);
+            world.members.insert(D, members);
+            let here = there.people.presence[&C].clone();
+            world.people.presence.insert(D, here);
+            let (cx, _, _, _) = host_with(cx, Arc::new(world));
+            cx.update(|window, cx| {
+                window.activate_window();
+                cx.set_global(Where(HERE));
+                window.focus_next(cx);
+                window.focus_next(cx);
+            });
+            cx.run_until_parked();
+            let first = row(cx, ADA);
+            cx.simulate_keystrokes("end");
+            cx.run_until_parked();
+            assert!(on(cx).starts_with("Person 69"), "{}", on(cx));
+            cx.update(|window, cx| {
+                cx.set_global(Where(Route::Channel {
+                    community: D,
+                    channel: None,
+                }));
+                window.refresh();
+            });
+            for _ in 0..3 {
+                cx.update(|window, _| window.refresh());
+                cx.run_until_parked();
+            }
+            assert!(on(cx).starts_with("Ada"), "{leaver:?}: {}", on(cx));
+            assert_eq!(row(cx, ADA), first, "{leaver:?}");
+        }
+    }
+
+    /// A list that is to have the keyboard and has nobody in it yet takes it when the people are there, unless the
+    /// keyboard went elsewhere meanwhile.
+    #[gpui::test]
+    fn the_keyboard_waits_for_a_list_that_is_still_empty(cx: &mut TestAppContext) {
+        let unread = || {
+            let mut s = with_crowd();
+            s.members.clear();
+            s.people.presence.clear();
+            s
+        };
+        for leave in [false, true] {
+            // The list is asked for before its people are read.
+            let (cx, w, _, elsewhere) = host_with(cx, Arc::new(unread()));
+            cx.update(|window, _| window.activate_window());
+            // The host's list is the server's: it goes by that id.
+            cx.update(|_, cx| members::take_focus(w, ChannelId(C.0), cx));
+            come(cx, unread());
+            assert_ne!(on(cx), "Ada, online");
+            if leave {
+                cx.update(|window, cx| window.focus(&elsewhere, cx));
+            }
+            come(cx, with_crowd());
+            assert_eq!(on(cx) == "Ada, online", !leave, "asked for: {}", on(cx));
+            let kept = cx.update(|window, _| elsewhere.is_focused(window));
+            assert_eq!(kept, leave);
+            // The people of the list with the keyboard are read again.
+            let cx = crowd_with_keyboard(cx);
+            cx.simulate_keystrokes("end");
+            cx.run_until_parked();
+            come(cx, unread());
+            if leave {
+                cx.update(|window, cx| window.focus_next(cx));
+                cx.run_until_parked();
+                assert_eq!(on(cx), "close members");
+            }
+            come(cx, with_crowd());
+            assert_eq!(on(cx) == "Ada, online", !leave, "read again: {}", on(cx));
+        }
+    }
+
+    /// The wheel took the row with the keyboard out of sight; people come and go above it. The keyboard stays with its
+    /// person, the list stays where the wheel left it, and the next key goes on from there. No screen reader is there,
+    /// so the other rows out of sight are not.
+    #[gpui::test]
+    fn people_come_and_go_above_a_row_out_of_sight(cx: &mut TestAppContext) {
+        let aron = (UserId([200; 16]), "Aron".to_owned());
+        let came = with_people(&with_crowd(), std::iter::once(aron));
+        let mut went = with_crowd();
+        let stays = |m: &Member| !(10..30u8).contains(&m.user_id.0[0]);
+        went.members.get_mut(&C).unwrap().retain(stays);
+        for (world, what) in [(came, "came"), (went, "went")] {
+            let cx = crowd_with_keyboard(cx);
+            cx.simulate_keystrokes("end up up");
+            cx.run_until_parked();
+            let body = cx.debug_bounds("members-body").expect("the body");
+            cx.simulate_event(gpui::ScrollEvent {
+                position: body.center(),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(100_000.0))),
+                ..gpui::ScrollEvent::default()
+            });
+            cx.simulate_mouse_move(body.center(), None, Modifiers::none());
+            cx.run_until_parked();
+            let first = row(cx, ADA);
+            assert!(body.contains(&first));
+            come(cx, world);
+            assert_eq!(row(cx, ADA), first, "{what}: the list stays");
+            assert!(drawn(cx, UserId([67; 16])).is_some(), "{what}");
+            assert!(drawn(cx, UserId([66; 16])).is_none(), "{what}");
+            cx.simulate_keystrokes("up");
+            cx.run_until_parked();
+            let at = row(cx, UserId([66; 16]));
+            assert!(body.contains(&at), "{what}: {at:?}");
+            assert!(on(cx).starts_with("Person 66"), "{what}: {}", on(cx));
+        }
+    }
+
+    /// macOS and Windows build the tree before any reader asks, so there everybody is always in it, and in the tree a
+    /// reader is handed when it comes.
+    #[gpui::test]
+    fn who_is_out_of_sight_is_in_the_tree_a_reader_is_handed(cx: &mut TestAppContext) {
+        let (cx, _, _, _) = host_with(cx, Arc::new(with_crowd()));
+        cx.update(|window, _| window.build_a11y_before_activation_for_test());
+        cx.run_until_parked();
+        let last = drawn(cx, UserId([69; 16]));
+        assert_eq!(last, None, "a name in the tree, and no more");
+        let people = cx.update(|window, _| {
+            let tree = window.a11y_tree_for_activation();
+            let name = |(_, n): &&(_, gpui::accesskit::Node)| {
+                n.label().is_some_and(|l| l.starts_with("Person "))
+            };
+            tree.nodes.iter().filter(name).count()
+        });
+        assert_eq!(people, 60);
+    }
+
+    /// Of a server of a thousand the rows in sight are drawn and a few beside them, and the row with the keyboard. To a
+    /// screen reader everybody is there.
+    #[gpui::test]
+    fn only_the_rows_in_sight_are_drawn(cx: &mut TestAppContext) {
+        let id = |n: u16| {
+            let mut id = [77; 16];
+            id[..2].copy_from_slice(&n.to_be_bytes());
+            UserId(id)
+        };
+        let people = (0..1000u16).map(|n| (id(n), format!("Person {n:04}")));
+        let world = with_people(&state(), people);
+        let (cx, _, _, _) = host_with(cx, Arc::new(world));
+        let body = cx.debug_bounds("members-body").expect("the body");
+        let drawn = |cx: &mut VisualTestContext| {
+            let all = (0..1000u16).filter(|n| {
+                let row = format!("member-row-{}", id(*n).hex());
+                cx.debug_bounds(Box::leak(row.into_boxed_str())).is_some()
+            });
+            all.collect::<Vec<_>>()
+        };
+        let window = cx.update(|window, _| window.viewport_size().height);
+        let most = (window / px(44.0)) as usize + 12;
+        let at_top = drawn(cx);
+        assert!(at_top.len() <= most, "{} rows", at_top.len());
+        assert_eq!(at_top[..5], [0, 1, 2, 3, 4]);
+        // Every row that is in sight is there, wherever the list was scrolled to.
+        for y in [-3000.0, -17_017.0, -100_000.0, 9000.0] {
+            cx.simulate_event(gpui::ScrollEvent {
+                position: body.center(),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(y))),
+                ..gpui::ScrollEvent::default()
+            });
+            cx.run_until_parked();
+            let rows = drawn(cx);
+            assert!(rows.len() <= most + 1, "{y}: {} rows", rows.len());
+            let tops: Vec<_> = rows.iter().map(|n| row(cx, id(*n)).y).collect();
+            let seen = tops
+                .iter()
+                .filter(|y| **y > body.top() && **y < body.bottom());
+            let whole = (body.size.height / px(44.0)) as usize;
+            assert!(seen.count() >= whole - 1, "{y}: {tops:?}");
+        }
+        for _ in 0..2 {
+            cx.update(|window, cx| window.focus_next(cx));
+        }
+        cx.simulate_keystrokes("end");
+        cx.run_until_parked();
+        assert!(body.contains(&row(cx, id(999))), "End goes to the last");
+        cx.simulate_keystrokes("up up");
+        cx.run_until_parked();
+        assert!(on(cx).starts_with("Person 0997"), "{}", on(cx));
+        cx.run_until_parked();
+        let names = cx.update(|window, _| {
+            let tree = window.a11y_tree_update().expect("a tree");
+            let person = |(_, n): &&(_, gpui::accesskit::Node)| {
+                n.label().is_some_and(|l| l.starts_with("Person "))
+                    && n.role() == gpui::accesskit::Role::Button
+            };
+            tree.nodes.iter().filter(person).count()
+        });
+        assert_eq!(names, 1000);
+    }
+
+    /// Most people go while the list is scrolled to its end: its new end is there at the first draw.
+    #[gpui::test]
+    fn a_list_that_gets_shorter_is_never_empty(cx: &mut TestAppContext) {
+        let many = (0..200u8).filter(|n| *n > 5);
+        let many = many.map(|n| (UserId([n; 16]), format!("Person {n:03}")));
+        let (cx, _, _, _) = host_with(cx, Arc::new(with_people(&state(), many)));
+        let body = cx.debug_bounds("members-body").expect("the body");
+        cx.simulate_event(gpui::ScrollEvent {
+            position: body.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-100_000.0))),
+            ..gpui::ScrollEvent::default()
+        });
+        cx.run_until_parked();
+        let fewer = (6..60u8).map(|n| (UserId([n; 16]), format!("Person {n:03}")));
+        let fewer = SlotCx {
+            state: Arc::new(with_people(&state(), fewer)),
+            community: Some(C),
+            ..SlotCx::default()
+        };
+        cx.update(|window, cx| {
+            members::sync(window.window_handle().window_id(), &fewer, cx);
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let last = drawn(cx, UserId([59; 16]));
+        assert!(last.is_some_and(|at| body.contains(&at)), "{last:?}");
+    }
+
+    /// The person with the keyboard leaves: it goes to the one who took their place, or to the last.
+    #[gpui::test]
+    fn the_keyboard_goes_to_the_neighbour_of_who_left(cx: &mut TestAppContext) {
+        let cx = crowd_with_keyboard(cx);
+        let gone = |ids: &[u8]| {
+            let mut s = with_crowd();
+            let left = |m: &Member| !ids.contains(&m.user_id.0[0]);
+            s.members.get_mut(&C).unwrap().retain(left);
+            s
+        };
+        for _ in 0..5 {
+            cx.simulate_keystrokes("down");
+            cx.run_until_parked();
+        }
+        assert!(on(cx).starts_with("Person 13"), "{}", on(cx));
+        come(cx, gone(&[13]));
+        assert!(on(cx).starts_with("Person 14"), "{}", on(cx));
+        cx.simulate_keystrokes("end");
+        cx.run_until_parked();
+        come(cx, gone(&[13, 69]));
+        assert!(on(cx).starts_with("Person 68"), "{}", on(cx));
+        cx.simulate_keystrokes("up");
+        assert!(on(cx).starts_with("Person 67"), "{}", on(cx));
+    }
+
+    /// Home on the first row and End on the last bring that row back when the wheel took it away.
+    #[gpui::test]
+    fn a_key_brings_its_row_back(cx: &mut TestAppContext) {
+        let cx = crowd_with_keyboard(cx);
+        let body = cx.debug_bounds("members-body").expect("the body");
+        for (key, who, y) in [("home", ADA, -900.0), ("end", UserId([69; 16]), 900.0)] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            cx.simulate_event(gpui::ScrollEvent {
+                position: body.center(),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(y))),
+                ..gpui::ScrollEvent::default()
+            });
+            cx.run_until_parked();
+            assert!(!body.contains(&row(cx, who)), "{key}: scrolled away");
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            assert!(body.contains(&row(cx, who)), "{key}");
+        }
+    }
+
+    /// The people are read at last while the keyboard is on "Try again": it goes to the list.
+    #[gpui::test]
+    fn the_keyboard_goes_from_try_again_to_the_list(cx: &mut TestAppContext) {
+        let mut unread = (*state()).clone();
+        unread.people.presence.clear();
+        cx.update(|cx| cx.set_global(members::FailingReads::default()));
+        let (cx, _, _, _) = host_with(cx, Arc::new(unread));
+        for _ in 0..2 {
+            cx.update(|window, cx| window.focus_next(cx));
+        }
+        assert_eq!(on(cx), "Try again");
+        come(cx, (*state()).clone());
+        assert!(on(cx).starts_with("Ada"), "{}", on(cx));
+    }
+
+    /// The list with the keyboard loses its people, and then they cannot be read: the keyboard is on "Try again".
+    #[gpui::test]
+    fn the_keyboard_goes_to_try_again_when_the_people_are_lost(cx: &mut TestAppContext) {
+        let mut unread = with_crowd();
+        unread.members.clear();
+        unread.people.presence.clear();
+        for loading_first in [false, true] {
+            cx.update(|cx| cx.has_global::<members::FailingReads>())
+                .then(|| cx.update(|cx| cx.remove_global::<members::FailingReads>()));
+            let cx = crowd_with_keyboard(cx);
+            if loading_first {
+                come(cx, unread.clone());
+                assert_eq!(on(cx), "Loading members…");
+            }
+            cx.update(|_, cx| cx.set_global(members::FailingReads::default()));
+            come(cx, unread.clone());
+            assert_eq!(on(cx), "Try again", "{loading_first}");
+            come(cx, with_crowd());
+            assert_eq!(on(cx), "Ada, online", "{loading_first}");
+        }
+    }
+
+    /// The people read failed: the list says so, a draw does not ask again, "Try again" does.
+    #[gpui::test]
+    fn try_again_reads_at_once(cx: &mut TestAppContext) {
+        let mut unread = (*state()).clone();
+        unread.people.presence.clear();
+        cx.update(|cx| cx.set_global(members::FailingReads::default()));
+        let asked = |cx: &mut VisualTestContext| {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            cx.update(|_, cx| cx.global::<members::FailingReads>().0)
+        };
+        let (cx, _, _, _) = host_with(cx, Arc::new(unread));
+        assert_eq!(asked(cx), 1);
+        assert_eq!(asked(cx), 1);
+        assert!(cx.debug_bounds("members-trouble").is_some());
+        let retry = cx.debug_bounds("members-retry").expect("Try again");
+        click(cx, retry.center());
+        assert_eq!(asked(cx), 2);
+        assert_eq!(asked(cx), 2);
+        assert!(cx.debug_bounds("members-trouble").is_some(), "still said");
+    }
+
+    /// Beside a stage the rest is missing; beside a text channel nothing is there. Both say so while the server's members
+    /// are unknown too, with "Try again".
+    #[gpui::test]
+    fn each_list_has_its_sentence_for_a_failed_read(cx: &mut TestAppContext) {
+        let voice = dilla_client::state::channels::Channel {
+            id: ChannelId([20; 16]),
+            community_id: C,
+            kind: 1,
+            mode: 0,
+            name: "Lounge".to_owned(),
+            topic: String::new(),
+            parent_id: None,
+            position: 0,
+            slowmode: 0,
+            text_group_id: None,
+            group: ChannelGroupState::None,
+            private: false,
+        };
+        let stage = Route::Channel {
+            community: C,
+            channel: Some(voice.id),
+        };
+        cx.update(|cx| cx.set_global(members::FailingReads::default()));
+        for unknown in [false, true] {
+            for (route, says) in [
+                (HERE, "Could not load members. Dilla keeps trying."),
+                (
+                    stage.clone(),
+                    "Couldn’t load the rest of the server. Dilla keeps trying.",
+                ),
+            ] {
+                let mut unread = (*state()).clone();
+                unread.channels = vec![voice.clone()];
+                unread.people.presence.clear();
+                if unknown {
+                    unread.members.clear();
+                }
+                cx.update(|cx| cx.set_global(Where(route)));
+                let (cx, _, _, _) = host_with(cx, Arc::new(unread));
+                assert!(retry_button(cx).is_some(), "{says}");
+                let alerts = cx.update(|window, _| {
+                    let tree = window.a11y_tree_update().expect("accessibility is on");
+                    let alerts = tree.nodes.iter().map(|(_, n)| n);
+                    let alerts = alerts.filter(|n| n.role() == gpui::accesskit::Role::Alert);
+                    let said: Vec<String> = alerts
+                        .filter_map(|n| n.label().map(str::to_owned))
+                        .collect();
+                    said
+                });
+                assert_eq!(alerts, [says], "members unknown: {unknown}");
+            }
+        }
     }
 
     /// The middle of the Try again button, as the accessibility tree has it.
@@ -1450,11 +2065,10 @@ mod card {
             cx.update(|_, cx| members::fail_read_for_tests(w, "people", C, "E_NETWORK", cx));
             cx.run_until_parked();
         };
-        let card = "settings-card-members-list-error-card";
-        let shown = |cx: &mut VisualTestContext| cx.debug_bounds(card).is_some();
+        let shown = |cx: &mut VisualTestContext| cx.debug_bounds("members-trouble").is_some();
         assert!(!shown(cx), "it loads");
         fail(cx);
-        let said = cx.debug_bounds(card).expect("it says so");
+        let said = cx.debug_bounds("members-trouble").expect("it says so");
         let pane = cx.debug_bounds("test-elsewhere").unwrap().right();
         assert!(
             said.left() >= pane && said.size.width <= px(240.),

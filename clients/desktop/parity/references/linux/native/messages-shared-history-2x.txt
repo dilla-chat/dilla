@@ -20,12 +20,24 @@ MC
 OFFLINE — 2
 Björn
 BJ
+Welcome to #general
 offline
+This is the start of #general.
 Mira
 MI
 offline
-Welcome to #general
-This is the start of #general.
+YESTERDAY
+·
+RESTORED
+Ada
+AD
+10:51
+who takes the release notes?
+Björn
+BJ
+10:52
+I can, tonight
+Up to here: restored from your history backup
 TODAY
 Björn
 Shared by Mira

@@ -12,7 +12,7 @@ export const desktopOverrides = {
   'boot.revoked.detail': 'The server no longer accepts this device. Ask the host if you did not expect this. To start over here, forget this device.',
   'boot.revoked.action': 'Forget this device',
   'boot.revoked.confirmTitle': 'Forget this device?',
-  'boot.revoked.confirmBody': 'This deletes Dilla’s data for this instance from this device. To use your account here again, sign in with your password and your recovery key.',
+  'boot.revoked.confirmBody': 'This deletes Dilla’s data for {host} from this device. If your account still exists, you can use it here again by signing in with your password and your recovery key.',
   'boot.storeLost.status': 'This device can no longer open its saved data',
   'boot.storeLost.detail': 'The key that opens Dilla’s storage on this device is gone, so the account on this device cannot be used here. Resetting clears this device so you can sign up again.',
   'boot.storeLost.action': 'Reset this device',

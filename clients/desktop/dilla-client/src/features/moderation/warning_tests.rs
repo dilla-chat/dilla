@@ -1,17 +1,21 @@
-//! A warning or a removal and its case, through the whole of [`Moderation::warn`] and the resume after a ready: a scripted socket is
-//! the instance, and the sealed path runs against a fake Bot.
+//! A warning, or the removal of a message, and its case, through the whole of [`Moderation::warn`] or
+//! [`Moderation::remove_shown`] and the resume after a ready: a scripted socket is the instance, and the sealed path runs
+//! against a fake Bot.
 
 use std::time::Duration;
 
 use dilla_core::bot::command::seal_reply;
+use dilla_core::client::ManualFileRemoval;
 
 use super::*;
 use crate::client::tests::{
-    Published, SEED_COMMUNITY, offline_inner, seeded_community_store, seeded_state,
+    Published, SEED_CHANNEL, SEED_COMMUNITY, SEED_GROUP, offline_inner, seeded_community_store,
+    seeded_state,
 };
 use crate::features::bot::sealed::tests::{Fake, publication, ready_fake};
 use crate::features::bot::sealed::{Sealed, encode_answer};
 use crate::gateway::frames::BotReplyFrame;
+use crate::state::messages::ReasonEnd;
 use crate::sync::requests::script::{Script, refusal as body, response};
 
 const COMMUNITY: CommunityId = CommunityId(SEED_COMMUNITY);
@@ -33,9 +37,9 @@ struct World {
     sealed: Arc<Sealed>,
     says: Arc<Mutex<Says>>,
     store: Arc<Mutex<rusqlite::Connection>>,
-    /// The seeded message.
-    root: [u8; 16],
-    _keep: (Published, tempfile::TempDir),
+    /// The seeded message, stored at 1.
+    root: MessageId,
+    keep: (Published, tempfile::TempDir),
 }
 
 /// `GET /bot/catalog` of a Bot in `state` (0 ready, 4 absent) whose only command is `operation`.
@@ -88,8 +92,8 @@ async fn unread(catalog: Vec<u8>, says: Says) -> World {
         sealed,
         says,
         store,
-        root,
-        _keep: (published, dir),
+        root: MessageId(root),
+        keep: (published, dir),
     }
 }
 
@@ -156,8 +160,8 @@ impl World {
         .unwrap()
     }
 
-    /// Runs `job` with an instance that answers every warning with `status` and `code` (200: its receipt) and everything
-    /// else with a 500: what it returned, and how many warnings were posted.
+    /// Runs `job` with an instance that answers every warning and removal with `status` and `code` (200: its receipt) and
+    /// everything else with a 500: what it returned, and how many of them were posted.
     async fn run<T: Send + 'static>(
         &self,
         (status, code): (u16, &'static str),
@@ -174,9 +178,12 @@ impl World {
             }
             while n < self.script.written() {
                 let (id, _) = self.script.request(n).await;
-                let answer = if self.script.route(n).ends_with("/warning") {
+                let route = self.script.route(n);
+                let removal = route.ends_with("/moderation/removals");
+                let answer = if removal || route.ends_with("/warning") {
                     posts += 1;
                     let answer = match status {
+                        200 if removal => Vec::new(),
                         200 => receipt(&self.script.body(n)),
                         _ => body(code, None),
                     };
@@ -196,8 +203,23 @@ impl World {
         request: [u8; 16],
         reason: &'static str,
     ) -> Result<WarnReceipt, ApiError> {
+        self.warn_said(answer, request, reason, true).await
+    }
+
+    /// [`Self::warn`], after a dialog that said `logged` of the reason.
+    async fn warn_said(
+        &self,
+        answer: (u16, &'static str),
+        request: [u8; 16],
+        reason: &'static str,
+        logged: bool,
+    ) -> Result<WarnReceipt, ApiError> {
         let moderation = Moderation::of(&self.inner);
-        let job = async move { moderation.warn(COMMUNITY, ADA, request, reason).await };
+        let job = async move {
+            moderation
+                .warn(COMMUNITY, ADA, request, reason, logged)
+                .await
+        };
         self.run(answer, job).await.0
     }
 
@@ -217,7 +239,7 @@ impl World {
                 &[0xe0; 16],
                 &SEED_COMMUNITY,
                 &ADA.0,
-                "left",
+                Some("left"),
                 now,
                 now,
             )
@@ -230,6 +252,49 @@ impl World {
         })
         .await
         .unwrap();
+    }
+}
+
+impl World {
+    /// Removes the seeded message for "spam". `logged` is what the dialog said of the reason.
+    async fn remove(&self, answer: (u16, &'static str), logged: bool) -> RemovalOutcome {
+        self.remove_for(answer, "spam", logged).await
+    }
+
+    async fn remove_for(
+        &self,
+        answer: (u16, &'static str),
+        reason: &'static str,
+        logged: bool,
+    ) -> RemovalOutcome {
+        let (moderation, root) = (Moderation::of(&self.inner), self.root);
+        let job = async move {
+            let channel = ChannelId(SEED_CHANNEL);
+            moderation
+                .remove(channel, root, 1, None, reason, logged)
+                .await
+        };
+        self.run(answer, job).await.0.expect("an answer")
+    }
+
+    /// The removals the core still holds: their state and the reason.
+    async fn held(&self) -> Vec<(u8, String)> {
+        on_core(&self.inner, |c| {
+            let rows = c.manual_removal_evidence().map_err(core_err)?;
+            Ok(rows.into_iter().map(|r| (r.state, r.reason)).collect())
+        })
+        .await
+        .unwrap()
+    }
+
+    /// The resume of the removals, after a ready or a restart.
+    async fn resume_removals(&self, answer: (u16, &'static str)) {
+        self.run(answer, resume_removal_evidence(self.inner.clone()))
+            .await;
+    }
+
+    fn set_catalog(&self, catalog: Vec<u8>) {
+        *self.fake.catalog.lock().unwrap() = Some(catalog);
     }
 }
 
@@ -556,7 +621,6 @@ async fn a_locked_out_device_warns_again_after_a_ready() {
 /// the row: it is not sent either.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_retry_of_a_removals_evidence_sends_the_reason_it_was_filed_with() {
-    use crate::client::tests::{SEED_CHANNEL, SEED_GROUP};
     let w = world(with_bot(), Says::Stored).await;
     let proof = [7; 16];
     on_core(&w.inner, move |c| {
@@ -569,7 +633,7 @@ async fn a_retry_of_a_removals_evidence_sends_the_reason_it_was_filed_with() {
             &SEED_CHANNEL,
             &[6; 16],
             1,
-            "spam",
+            Some("spam"),
             now,
             now + PROOF_LIFETIME_S,
             now,
@@ -586,7 +650,7 @@ async fn a_retry_of_a_removals_evidence_sends_the_reason_it_was_filed_with() {
     // the core holds no row any more, and the Bot refuses the dialog's own reason.
     for _ in 0..2 {
         let (_, evidence) = moderation
-            .send_removal_evidence(COMMUNITY, proof, "rude")
+            .send_removal_evidence(COMMUNITY, proof, Some("rude"))
             .await;
         assert_eq!(evidence, Evidence::Accepted);
         assert!(removal_ids(&w.inner).await.unwrap().is_empty());
@@ -612,7 +676,7 @@ async fn a_removals_evidence_holds_none_of_the_messages_words() {
     let n = w.script.written();
     let removing = tokio::spawn(async move {
         moderation
-            .remove_message(ChannelId(SEED_CHANNEL), MessageId(root), 1, "spam")
+            .remove_message(ChannelId(SEED_CHANNEL), root, 1, "spam")
             .await
     });
     let (id, _) = w.script.request(n).await;
@@ -642,4 +706,279 @@ async fn a_removals_evidence_holds_none_of_the_messages_words() {
     for word in ["the root message", "root", "message"] {
         assert!(!sent.contains(word), "the message's words are not sent");
     }
+}
+
+/// As a warning's: where no Bot takes cases the reason goes nowhere, and does not wait for a Bot that may come.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_a_bot_the_reason_of_a_removal_is_given_up() {
+    for (catalog, logged) in [
+        (catalog(4, None), true),
+        (catalog(0, Some(80)), true),
+        (catalog(4, None), false),
+    ] {
+        let w = world(catalog, Says::Stored).await;
+        let outcome = w.remove(OK, logged).await;
+        assert_eq!(outcome.removal, Removal::Accepted);
+        assert_eq!(outcome.evidence, Evidence::NoBot);
+        assert!(w.held().await.is_empty());
+        w.set_catalog(with_bot());
+        w.resume_removals(OK).await;
+        // The dialog's "Try again", had it offered one.
+        let mo = Moderation::of(&w.inner);
+        let proof = outcome.proof_request_id;
+        let (_, again) = mo
+            .send_removal_evidence(COMMUNITY, proof, Some("spam"))
+            .await;
+        assert_eq!(again, Evidence::NoBot);
+        assert!(w.cases().is_empty());
+    }
+}
+
+/// The dialog said that no log keeps the reason, and a Bot came between the press and the sending. What it said holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reason_that_was_not_to_be_kept_never_goes_to_a_bot_that_came_since() {
+    let w = world(with_bot(), Says::Stored).await;
+    let outcome = w.remove(OK, false).await;
+    assert_eq!(outcome.removal, Removal::Accepted);
+    assert_eq!(outcome.evidence, Evidence::NoBot);
+    assert!(w.cases().is_empty() && w.held().await.is_empty());
+}
+
+/// The same with a restart in between: only the core's row is left, and it has no reason in it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reason_that_was_not_to_be_kept_does_not_come_back_after_a_restart() {
+    let w = world(with_bot(), Says::Stored).await;
+    let outcome = w.remove((500, "E_INTERNAL"), false).await;
+    assert_eq!(outcome.removal, Removal::Unknown);
+    assert_eq!(w.held().await, [(1, String::new())]);
+    w.resume_removals(OK).await;
+    assert!(w.cases().is_empty());
+    assert!(w.held().await.is_empty(), "the removal itself is settled");
+}
+
+/// Asked again, the last thing the person was told counts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn asking_again_without_a_log_drops_the_reason_given_before() {
+    let w = world(with_bot(), Says::Stored).await;
+    let first = w.remove((500, "E_INTERNAL"), true).await;
+    assert_eq!(w.held().await, [(1, "spam".to_owned())]);
+    let again = w.remove(OK, false).await;
+    assert_eq!(again.proof_request_id, first.proof_request_id);
+    assert_eq!(
+        (again.removal, again.evidence),
+        (Removal::Accepted, Evidence::NoBot)
+    );
+    assert!(w.cases().is_empty() && w.held().await.is_empty());
+}
+
+/// The person was told that the log keeps the reason, and nobody can say whether there is still a Bot: it waits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reason_waits_while_nobody_knows_of_a_bot() {
+    let w = world(catalog(4, None), Says::Stored).await;
+    *w.fake.catalog_failures.lock().unwrap() = 1;
+    let outcome = w.remove(OK, true).await;
+    assert_eq!(outcome.removal, Removal::Accepted, "it waits for no case");
+    assert_eq!(outcome.evidence, Evidence::Pending);
+    assert_eq!(w.held().await, [(2, "spam".to_owned())]);
+    w.set_catalog(with_bot());
+    w.resume_removals(OK).await;
+    assert_eq!(w.cases().len(), 1);
+    assert!(w.held().await.is_empty());
+}
+
+/// A case the Bot refuses for good is given up, and one it refuses for now is owed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_case_of_a_removal_ends_or_waits() {
+    for (status, code, evidence, held) in [
+        (400, "E_INVALID", Evidence::Rejected, 0),
+        (403, "E_FORBIDDEN", Evidence::Pending, 1),
+    ] {
+        let w = world(with_bot(), Says::Refused(status, code)).await;
+        let outcome = w.remove(OK, true).await;
+        assert_eq!(outcome.evidence, evidence, "{code}");
+        assert_eq!(w.held().await.len(), held, "{code}");
+    }
+}
+
+/// The reasons the Bot was sent.
+fn reasons(w: &World) -> Vec<Value> {
+    let cases = w.cases().into_iter();
+    cases.map(|(_, _, args)| args[2].clone()).collect()
+}
+
+/// "It is recorded without its reason" holds for a warning as it does for a removal, whatever Bot there is by then: at the
+/// sending, after a lost answer, and when the next ready sends what is owed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_warning_without_a_log_keeps_its_reason_from_a_bot_that_came_since() {
+    let w = world(with_bot(), Says::Stored).await;
+    let sent = w.warn_said(OK, [1; 16], "be kind", false).await.unwrap();
+    assert_eq!(sent.evidence, Evidence::NoBot);
+    let lost = (500, "E_INTERNAL");
+    assert!(w.warn_said(lost, [2; 16], "kind", false).await.is_err());
+    let again = w.warn_said(OK, [2; 16], "kind", false).await.unwrap();
+    assert_eq!(again.evidence, Evidence::NoBot);
+    // Accepted, and closed before its case was dealt with.
+    on_core(&w.inner, |c| {
+        let (now, id) = (now_s(), [3; 16]);
+        c.prepare_manual_warning_evidence(&id, &[9; 16], &SEED_COMMUNITY, &ADA.0, None, now, now)
+            .and_then(|()| c.mark_manual_warning_accepted(&id, &[1; 16], 1, now))
+            .map_err(core_err)
+    })
+    .await
+    .unwrap();
+    w.resume().await;
+    assert!(w.cases().is_empty());
+    assert!(w.owed().await.is_empty());
+}
+
+/// The answer was lost, and the dialog says something else at the second press: that holds, for a warning and a removal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn asked_again_what_the_dialog_says_now_holds() {
+    let lost = (500, "E_INTERNAL");
+    let w = world(with_bot(), Says::Stored).await;
+    assert!(w.warn_said(lost, [1; 16], "one", false).await.is_err());
+    let kept = w.warn_said(OK, [1; 16], "two", true).await.unwrap();
+    assert_eq!(kept.evidence, Evidence::Accepted);
+    assert!(w.warn_said(lost, [2; 16], "three", true).await.is_err());
+    let not = w.warn_said(OK, [2; 16], "three", false).await.unwrap();
+    assert_eq!(not.evidence, Evidence::NoBot);
+    assert_eq!(reasons(&w), [Value::Text("two".into())]);
+
+    let w = world(with_bot(), Says::Stored).await;
+    w.remove_for(lost, "one", false).await;
+    let kept = w.remove_for(OK, "two", true).await;
+    assert_eq!(kept.evidence, Evidence::Accepted);
+    assert_eq!(reasons(&w), [Value::Text("two".into())]);
+}
+
+/// The message is gone when the instance says so. A slow catalog holds back its reason, not that answer; the reason follows
+/// by itself, and the app hears of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_catalog_does_not_hold_back_the_answer() {
+    let mut w = unread(with_bot(), Says::Stored).await;
+    let stall = Arc::new(tokio::sync::Semaphore::new(0));
+    w.fake.bot_user_stalls.lock().unwrap().push(stall.clone());
+    let answer = tokio::time::timeout(CATALOG_PATIENCE * 2, w.remove(OK, true)).await;
+    let outcome = answer.expect("no wait for the catalog");
+    assert_eq!(
+        (outcome.removal, outcome.evidence),
+        (Removal::Accepted, Evidence::Pending)
+    );
+    assert!(w.cases().is_empty());
+    let mut state = seeded_state();
+    w.keep.0.apply(&mut state);
+    assert_eq!(state.messages.reasons, []);
+    stall.add_permits(1);
+    let followed = async {
+        while state.messages.reasons.is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            w.keep.0.apply(&mut state);
+        }
+    };
+    let followed = tokio::time::timeout(Duration::from_secs(5), followed).await;
+    followed.expect("the reason follows");
+    let end = ReasonEnd {
+        proof: outcome.proof_request_id,
+        evidence: Evidence::Accepted,
+    };
+    assert_eq!(state.messages.reasons, [end]);
+    assert_eq!(reasons(&w), [Value::Text("spam".into())]);
+    assert!(w.held().await.is_empty());
+}
+
+/// The Bot never answers the reason that a ready sends again. It may have it, so the app hears that nobody knows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reason_sent_again_without_an_answer_is_told() {
+    let mut w = world(with_bot(), Says::Refused(403, "E_FORBIDDEN")).await;
+    let outcome = w.remove(OK, true).await;
+    assert_eq!(outcome.evidence, Evidence::Pending);
+    let mut state = seeded_state();
+    w.keep.0.apply(&mut state);
+    assert_eq!(state.messages.reasons, []);
+    w.says(Says::Nothing);
+    w.resume_removals(OK).await;
+    w.keep.0.apply(&mut state);
+    let end = ReasonEnd {
+        proof: outcome.proof_request_id,
+        evidence: Evidence::Unknown,
+    };
+    assert_eq!(state.messages.reasons, [end]);
+    assert_eq!(w.held().await.len(), 1, "it is owed");
+}
+
+/// The removal of a file that an earlier run of the app left accepted: a kept reason still reaches the log, and one that no
+/// log was to keep reaches no Bot that is there by now.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_reason_of_a_file_outlives_a_restart_as_it_was_promised() {
+    let w = world(with_bot(), Says::Stored).await;
+    let left = |n: u8, reason: Option<&str>| ManualFileRemoval {
+        proof_request_id: [n; 16],
+        evidence_request_id: [0xe0; 16],
+        community_id: SEED_COMMUNITY,
+        group_id: SEED_GROUP,
+        target_sequence: 1,
+        blob_id: [n; 32],
+        reason: reason.map(str::to_owned),
+        signed_body: vec![1],
+        accepted: true,
+        created_at: now_s(),
+    };
+    let rows = [left(1, Some("kept")), left(2, None)];
+    on_core(&w.inner, move |c| {
+        rows.iter()
+            .try_for_each(|row| c.keep_file_removal(row))
+            .map_err(core_err)
+    })
+    .await
+    .unwrap();
+    let mo = Moderation::of(&w.inner);
+    for (n, evidence) in [(1, Evidence::Accepted), (2, Evidence::NoBot)] {
+        let outcome = mo.resolve_removal([n; 16]).await.unwrap();
+        assert_eq!(
+            (outcome.removal, outcome.evidence),
+            (Removal::Accepted, evidence)
+        );
+    }
+    assert_eq!(reasons(&w), [Value::Text("kept".into())]);
+    let held = on_core(&w.inner, |c| c.file_removals_held().map_err(core_err));
+    assert_eq!(held.await.unwrap(), []);
+}
+
+/// After 90 days the Bot takes no reason any more: the next ready lets it go, and still sends a younger one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ready_drops_the_reason_of_a_file_removed_long_ago() {
+    let w = world(with_bot(), Says::Stored).await;
+    on_core(&w.inner, |c| {
+        for (n, days) in [(1, 91), (2, 89)] {
+            c.keep_file_removal(&ManualFileRemoval {
+                proof_request_id: [n; 16],
+                evidence_request_id: [0xe0; 16],
+                community_id: SEED_COMMUNITY,
+                group_id: SEED_GROUP,
+                target_sequence: 1,
+                blob_id: [n; 32],
+                reason: Some(format!("{days} days")),
+                signed_body: vec![1],
+                accepted: true,
+                created_at: now_s() - days * DAY,
+            })
+            .map_err(core_err)?;
+        }
+        Ok(())
+    })
+    .await
+    .unwrap();
+    files::on_ready(&w.inner);
+    let ended = async {
+        while !on_core(&w.inner, |c| c.file_removals_held().map_err(core_err))
+            .await
+            .unwrap()
+            .is_empty()
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let ended = tokio::time::timeout(Duration::from_secs(5), ended).await;
+    ended.expect("nothing is owed");
+    assert_eq!(reasons(&w), [Value::Text("89 days".into())]);
 }

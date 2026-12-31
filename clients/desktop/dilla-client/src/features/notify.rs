@@ -16,7 +16,7 @@
 //! Attacker statement (the web's lesson e): the notifier refuses nothing. What it shows is the body of a message the core
 //! already decrypted and the timeline renders, on this device only.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::watch;
@@ -336,6 +336,8 @@ pub struct Notice {
     pub sender_name: String,
     pub body: String,
     pub ts: u64,
+    /// The message's place in its channel.
+    pub seq: u64,
 }
 
 impl std::fmt::Debug for Notice {
@@ -998,15 +1000,6 @@ fn name_spoilers(excerpt: &str, text: &Text) -> String {
     excerpt.replace(SPOILER_MARK, &text("emoji.spoiler", &[]))
 }
 
-/// `text` up to its first `||`, and the word `emoji.spoiler` says for all the rest: for an excerpt an older app cut from
-/// the message as it was written, where nobody can tell any more which marks belong together.
-pub fn hide_after_mark(old: &str, text: &Text) -> String {
-    match old.split_once("||") {
-        Some((before, _)) => format!("{before}{}", text("emoji.spoiler", &[])),
-        None => old.to_owned(),
-    }
-}
-
 /// `body` with each [`spoiler_spans`] range replaced by the word `emoji.spoiler` says.
 pub fn hide_spoilers<'a>(body: &'a str, text: &Text) -> std::borrow::Cow<'a, str> {
     let spans = spoiler_spans(body);
@@ -1155,6 +1148,10 @@ pub struct NoticeTracker {
     /// Unix seconds on the instance's clock (the rows' `recv_ts`): a first-seen channel's messages received before it are
     /// history.
     floor: u64,
+    /// The servers whose member list does not name somebody who just wrote there ([`NoticeTracker::take_unnamed`]).
+    unnamed: Vec<CommunityId>,
+    /// For whom a list was asked again since the last ready: once each, whatever the list says then.
+    asked: HashSet<(CommunityId, UserId)>,
     /// The gateway readies the floor was last set at (`ConnectionState::readies`).
     readies: u64,
 }
@@ -1178,6 +1175,8 @@ impl NoticeTracker {
     pub fn with_floor(floor: u64) -> Self {
         Self {
             marks: HashMap::new(),
+            unnamed: Vec::new(),
+            asked: HashSet::new(),
             floor,
             readies: 0,
         }
@@ -1190,7 +1189,13 @@ impl NoticeTracker {
         if readies != self.readies {
             self.readies = readies;
             self.floor = now;
+            self.asked.clear();
         }
+    }
+
+    /// The servers whose member list is to be read again, since the last call.
+    pub(crate) fn take_unnamed(&mut self) -> Vec<CommunityId> {
+        std::mem::take(&mut self.unnamed)
     }
 
     /// The notices `state` holds beyond what earlier calls saw, oldest first.
@@ -1217,6 +1222,16 @@ impl NoticeTracker {
                 {
                     continue;
                 }
+                if let (Some(c), Some(user)) = (community, item.sender_user)
+                    && item.ts >= self.floor
+                    && state.members.get(&c).is_some_and(|list| {
+                        !list.is_empty() && list.iter().all(|m| m.user_id != user)
+                    })
+                    && self.asked.insert((c, user))
+                    && !self.unnamed.contains(&c)
+                {
+                    self.unnamed.push(c);
+                }
                 let kind = if community.is_none() {
                     NoticeKind::Dm
                 } else if item.mention {
@@ -1232,6 +1247,7 @@ impl NoticeTracker {
                     sender_name: sender_name(state, community, item.sender_user),
                     body: item.body.clone(),
                     ts: item.ts,
+                    seq,
                 });
             }
             self.marks.insert(*channel, newest);
@@ -1284,6 +1300,20 @@ pub struct Engine {
     notifier: Arc<dyn Notifier>,
     env: Arc<dyn NotifyEnv>,
     text: Text,
+    /// The message that each channel's newest notification is about, and that notification's tag.
+    behind: HashMap<ChannelId, (u64, String)>,
+}
+
+/// Whether `timeline` no longer shows the message at `seq` that it showed: it was removed, or its row is gone while an older
+/// one is there.
+fn no_longer_shown(timeline: &crate::state::Timeline, seq: u64) -> bool {
+    match timeline.items.iter().find(|i| i.seq == Some(seq)) {
+        Some(item) => item.state != TimelineItemState::Ok,
+        None => timeline
+            .items
+            .iter()
+            .any(|i| i.seq < Some(seq) && i.seq.is_some()),
+    }
 }
 
 impl Engine {
@@ -1293,11 +1323,22 @@ impl Engine {
             notifier,
             env,
             text,
+            behind: HashMap::new(),
         }
     }
 
-    /// Handles one snapshot; answers what it delivered.
+    /// Handles one snapshot; answers what it delivered. The notification of a message that is gone is taken back first: it
+    /// holds the message's words.
     pub fn on_state(&mut self, state: &AppState, src: &dyn SettingsSource) -> Vec<Notification> {
+        let notifier = &self.notifier;
+        self.behind.retain(|channel, (seq, tag)| {
+            let timeline = state.timelines.get(channel);
+            let gone = timeline.is_some_and(|t| no_longer_shown(t, *seq));
+            if gone {
+                notifier.withdraw(tag);
+            }
+            !gone
+        });
         let mut delivered = Vec::new();
         for notice in self.tracker.observe(state) {
             let me = state.account.user_id;
@@ -1322,10 +1363,31 @@ impl Engine {
                 notification_for(&notice, kind_of(&notice), &ctx, src, state, &self.text)
             {
                 self.notifier.deliver(&n);
+                self.behind
+                    .insert(notice.channel, (notice.seq, n.tag.clone()));
                 delivered.push(n);
             }
         }
         delivered
+    }
+}
+
+/// Reads the member lists of the servers that `wanted` names, one at a time. What came in during a read is read once after
+/// it, however often it was asked.
+async fn read_lists<F: std::future::Future<Output = ()>>(
+    mut wanted: tokio::sync::mpsc::UnboundedReceiver<CommunityId>,
+    read: impl Fn(CommunityId) -> F,
+) {
+    while let Some(first) = wanted.recv().await {
+        let mut next = vec![first];
+        while let Ok(more) = wanted.try_recv() {
+            if !next.contains(&more) {
+                next.push(more);
+            }
+        }
+        for community in next {
+            read(community).await;
+        }
     }
 }
 
@@ -1496,6 +1558,21 @@ impl Notify {
         let first = state.borrow_and_update().clone();
         engine.tracker.readies = first.connection.readies;
         engine.tracker.observe(&first);
+        // Ends with the loop below, which holds the only sender.
+        let (ask, wanted) = tokio::sync::mpsc::unbounded_channel();
+        let inner = Arc::downgrade(&self.inner);
+        drop(self.inner.spawn(async move {
+            read_lists(wanted, |community| {
+                let inner = inner.upgrade();
+                async move {
+                    let Some(inner) = inner else { return };
+                    // A failed read is not tried again: the next change of the server, or ready, reads the list.
+                    let _ = crate::features::members::reload_members(&inner, community).await;
+                }
+            })
+            .await;
+            Ok::<(), ClientError>(())
+        }));
         drop(self.inner.spawn(async move {
             loop {
                 tokio::select! {
@@ -1507,6 +1584,9 @@ impl Notify {
                         let snapshot = state.borrow_and_update().clone();
                         engine.tracker.ready(snapshot.connection.readies, api.server_now_s());
                         engine.on_state(&snapshot, &prefs);
+                        for community in engine.tracker.take_unnamed() {
+                            let _ = ask.send(community);
+                        }
                     }
                 }
             }
@@ -1623,6 +1703,7 @@ mod tests {
             sender_name: "bob".into(),
             body: "hi".into(),
             ts: 1_790_000_000,
+            seq: 1,
         }
     }
 
@@ -2335,10 +2416,6 @@ mod tests {
         assert_eq!(shown("a || b\n||secret|| c"), "a || b spoiler c");
         assert_eq!(shown("run a || b"), "run a || b");
         assert!(!shown(&format!("{}||secret||", "x".repeat(115))).contains("sec"));
-        // An older app's cut, as a Bot may still hold it.
-        assert_eq!(hide_after_mark("a || b ||secret|| c", &t), "a spoiler");
-        assert_eq!(hide_after_mark("a ||sec", &t), "a spoiler");
-        assert_eq!(hide_after_mark("plain", &t), "plain");
     }
 
     /// A spoiler that goes over a notification's last character shows none of its text.
@@ -2649,6 +2726,148 @@ mod tests {
         assert!(tracker.observe(&opened).is_empty(), "once");
     }
 
+    /// Somebody who joined a moment ago writes before the member list is read again: the list is read once for them, so
+    /// they do not stay "a former member". What the read answers starts no other one.
+    #[test]
+    fn an_unnamed_live_sender_starts_one_read() {
+        let (eve, dan) = (UserId([0xe1; 16]), UserId([0xd1; 16]));
+        let mut rows = vec![item(1, eve, 999, "before the connect", false)];
+        let mut tracker = NoticeTracker::with_floor(1_000);
+        tracker.ready(1, 1_000);
+        let mut arrives = |tracker: &mut NoticeTracker, seq, who, ts| {
+            rows.push(item(seq, who, ts, "hi", false));
+            tracker.observe(&with_items(&world(), RANDOM, rows.clone()));
+            tracker.take_unnamed()
+        };
+        assert!(
+            arrives(&mut tracker, 2, BOB, 1_001).is_empty(),
+            "named, or old"
+        );
+        assert_eq!(arrives(&mut tracker, 3, eve, 1_002), [COMMUNITY]);
+        let again = arrives(&mut tracker, 4, eve, 1_003);
+        assert!(again.is_empty(), "the list read since still lacks them");
+        assert_eq!(arrives(&mut tracker, 5, dan, 1_004), [COMMUNITY]);
+        tracker.ready(2, 2_000);
+        assert!(
+            arrives(&mut tracker, 6, eve, 1_999).is_empty(),
+            "caught up, not live"
+        );
+        assert_eq!(arrives(&mut tracker, 7, eve, 2_001), [COMMUNITY]);
+
+        // Two who write at once are one read; a list that is not read yet, and a DM, start none.
+        let rows = vec![
+            item(1, UserId([1; 16]), 3_000, "a", false),
+            item(2, UserId([2; 16]), 3_000, "b", false),
+        ];
+        let mut tracker = NoticeTracker::with_floor(1_000);
+        tracker.observe(&with_items(&world(), RANDOM, rows.clone()));
+        assert_eq!(tracker.take_unnamed(), [COMMUNITY]);
+        for no_members in [Some(Vec::new()), None] {
+            let mut s = with_items(&world(), RANDOM, rows.clone());
+            s.members.remove(&COMMUNITY);
+            s.members.extend(no_members.map(|m| (COMMUNITY, m)));
+            let mut tracker = NoticeTracker::with_floor(1_000);
+            tracker.observe(&s);
+            assert!(tracker.take_unnamed().is_empty());
+        }
+        let mut tracker = NoticeTracker::with_floor(1_000);
+        tracker.observe(&with_items(&world(), DM, rows));
+        assert!(tracker.take_unnamed().is_empty());
+    }
+
+    /// However many strangers write, one read runs at a time, and those who wrote while it ran share the next one.
+    #[tokio::test]
+    async fn many_unnamed_senders_make_no_storm_of_reads() {
+        let (asked, wanted) = tokio::sync::mpsc::unbounded_channel();
+        let (go, gate) = tokio::sync::mpsc::channel::<()>(8);
+        let gate = tokio::sync::Mutex::new(gate);
+        let reads = std::sync::Mutex::new(Vec::new());
+        let other = CommunityId([0xa2; 16]);
+        let run = read_lists(wanted, |c| {
+            reads.lock().unwrap().push(c);
+            async {
+                gate.lock().await.recv().await;
+            }
+        });
+        let drive = async {
+            asked.send(COMMUNITY).unwrap();
+            while reads.lock().unwrap().is_empty() {
+                tokio::task::yield_now().await;
+            }
+            for _ in 0..500 {
+                asked.send(COMMUNITY).unwrap();
+            }
+            asked.send(other).unwrap();
+            tokio::task::yield_now().await;
+            assert_eq!(*reads.lock().unwrap(), [COMMUNITY], "one at a time");
+            for _ in 0..8 {
+                go.send(()).await.unwrap();
+            }
+            // A run that reads more than that ends too.
+            drop((asked, go));
+        };
+        tokio::join!(run, drive);
+        assert_eq!(*reads.lock().unwrap(), [COMMUNITY, COMMUNITY, other]);
+    }
+
+    /// The running notifier: a live message from somebody whom the list lacks has the server's list read, and what the
+    /// instance answers is published. A message from somebody named reads nothing.
+    #[test]
+    fn a_running_notifier_reads_the_list_for_an_unnamed_sender() {
+        use crate::gateway::frames::Value;
+        let start = with_items(&world(), RANDOM, vec![]);
+        let mut w = crate::client::tests::watched_client(start.clone());
+        let client = &w.client;
+        let env = Env {
+            visible: true,
+            on_screen: None,
+        };
+        let _task = client.notify().start(
+            client,
+            Arc::new(RecordingNotifier::new()),
+            Arc::new(env),
+            text(),
+        );
+        let eve = UserId([0xe1; 16]);
+        let later = client.inner().api().server_now_s() + 60;
+        let mut rows = vec![item(1, BOB, later, "hi", false)];
+        w.state
+            .send_replace(Arc::new(with_items(&start, RANDOM, rows.clone())));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert_eq!(w.script.written(), 0, "Bob is named");
+
+        rows.push(item(2, eve, later, "hello", false));
+        w.state
+            .send_replace(Arc::new(with_items(&start, RANDOM, rows)));
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (id, _) = runtime.block_on(w.script.request(0));
+        let route = w.script.route(0);
+        assert_eq!(w.script.method(0), "GET");
+        assert!(route.contains(&COMMUNITY.hex()), "{route}");
+        assert!(route.contains("/members"), "{route}");
+        let text = |s: &str| Value::Text(s.into());
+        let row = Value::Array(vec![
+            Value::Bytes(eve.0.to_vec()),
+            Value::Uint(1),
+            text(""),
+            Value::Null,
+            text("eve"),
+            text("Eve"),
+            Value::Uint(0),
+        ]);
+        let body = Value::Array(vec![row]).encode();
+        w.socket
+            .on_response(&crate::sync::requests::script::response(id, 200, &body));
+        let mut shown = start;
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while shown.members[&COMMUNITY].iter().all(|m| m.user_id != eve) {
+            assert!(std::time::Instant::now() < until, "the list is published");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            w.published.apply(&mut shown);
+        }
+        assert_eq!(w.script.written(), 1);
+    }
+
     /// t28-bot-review I4: after a reconnect, a channel first seen holding rows the ready caught up (a DM its peer opened
     /// while this device slept) notifies none of them; a message received after the ready does.
     #[test]
@@ -2797,6 +3016,53 @@ mod tests {
         assert_eq!(recorder.shown().len(), 2);
     }
 
+    /// The notification of a message that is removed, or that the app no longer shows, is taken back; the one of a later
+    /// message in the same conversation stays.
+    #[test]
+    fn the_notification_of_a_removed_message_is_withdrawn() {
+        let recorder = RecordingNotifier::new();
+        let env = Env {
+            visible: false,
+            on_screen: None,
+        };
+        let mut engine = Engine::new(Arc::new(recorder.clone()), Arc::new(env), text());
+        engine.tracker = NoticeTracker::with_floor(1_000);
+        let src = settings(&[]);
+        let removed = |seq| {
+            let mut gone = item(seq, BOB, 1_001, "", false);
+            gone.state = TimelineItemState::Deleted;
+            gone
+        };
+        let closed = |r: &RecordingNotifier| r.shown().last().unwrap().closed;
+        let mut state = with_items(&world(), DM, vec![item(1, BOB, 1_001, "one", false)]);
+        assert_eq!(engine.on_state(&state, &src).len(), 1);
+        engine.on_state(&state, &src);
+        assert!(!closed(&recorder), "it is still there");
+        state = with_items(&state, DM, vec![removed(1)]);
+        engine.on_state(&state, &src);
+        assert!(closed(&recorder));
+
+        // A second message is what the notification says now: the first one's removal leaves it.
+        let two = |first, second| vec![first, second];
+        state = with_items(
+            &state,
+            DM,
+            two(removed(1), item(2, BOB, 1_002, "two", false)),
+        );
+        engine.on_state(&state, &src);
+        state = with_items(
+            &state,
+            DM,
+            two(removed(1), item(2, BOB, 1_002, "two", false)),
+        );
+        engine.on_state(&state, &src);
+        assert!(!closed(&recorder));
+        // Its row is not there any more, and what is older is.
+        state = with_items(&state, DM, vec![removed(1)]);
+        engine.on_state(&state, &src);
+        assert!(closed(&recorder));
+    }
+
     #[test]
     fn a_later_notification_with_the_same_tag_replaces_the_earlier() {
         let recorder = RecordingNotifier::new();
@@ -2817,7 +3083,7 @@ mod tests {
             id,
             kind,
             members: vec![],
-            name: "dm".into(),
+            deleted: Vec::new(),
             group: crate::state::ChannelGroupState::Active,
         });
         s.dms.list = Some(list);

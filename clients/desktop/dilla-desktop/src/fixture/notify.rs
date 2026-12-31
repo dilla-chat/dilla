@@ -119,7 +119,7 @@ mod tests {
                 .dms
                 .all()
                 .iter()
-                .find(|d| d.name == name)
+                .find(|d| crate::screens::dms::names::dm_title(&f.state, d) == name)
                 .unwrap()
                 .id
         };

@@ -599,6 +599,53 @@ func (h *dsHarness) healAcrossOneEpoch(t *testing.T, g *dsMessageGroup) {
 	}
 }
 
+// A device that the healed tree no longer holds is told, as after a commit that removed its ended leaf: it is asked
+// again, reads that it is no member and joins anew. One that may not be a member is not.
+func TestADeviceThatAHealRemovedIsTold(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		bar  func(h *dsHarness, out store.MemberRow) error
+		told int
+	}{
+		{"in good standing", func(*dsHarness, store.MemberRow) error { return nil }, 1},
+		{"revoked", func(h *dsHarness, out store.MemberRow) error {
+			return h.repo.RevokeDevice(context.Background(), out.DeviceID, h.clk.Now().Unix())
+		}, 0},
+		{"without access", func(h *dsHarness, out store.MemberRow) error { h.acl.forbid(out.UserID); return nil }, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newDSHarness(t)
+			ctx := context.Background()
+			g := h.group(t)
+			rows, err := h.repo.ListMembers(ctx, g.id)
+			if err != nil {
+				t.Fatalf("ListMembers: %v", err)
+			}
+			// The tree of the tail's commit does not hold this one.
+			out := rows[0]
+			out.LeafIndex, out.DeviceID, out.UserID = 4000, id.New(), id.New()
+			h.account(t, out.UserID, out.DeviceID)
+			h.acl.allow(out.UserID)
+			if err := h.repo.ReplaceMembers(ctx, g.id, g.Epoch(), append(rows, out)); err != nil {
+				t.Fatalf("ReplaceMembers: %v", err)
+			}
+			stays := h.connectable(t, g, rows[1].LeafIndex)
+			h.connectable(t, g, out.LeafIndex)
+			h.online(out.DeviceID, stays.DeviceID)
+			if err := c.bar(h, out); err != nil {
+				t.Fatalf("barring it: %v", err)
+			}
+			h.healAcrossOneEpoch(t, g)
+			if n := h.commitNeededFrames(t, out.DeviceID); n != c.told {
+				t.Errorf("it was asked %d times, want %d", n, c.told)
+			}
+			if n := h.commitNeededFrames(t, stays.DeviceID); n != 0 {
+				t.Errorf("a member that stays was asked %d times", n)
+			}
+		})
+	}
+}
+
 // DS-3: a heal that moves the epoch carries the restored epoch's outstanding instance Remove across:
 // its device still holds the leaf in the adopted tree, so the Remove is re-issued for the healed
 // epoch onto that device with the same action_id, and the group is frozen on it. Nothing is left at

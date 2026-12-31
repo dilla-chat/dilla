@@ -37,6 +37,9 @@ pub struct Shortcut {
     pub keystroke: &'static str,
     /// The voice action whose key the person may change; `None`: a fixed shortcut.
     pub voice: Option<VoiceAction>,
+    /// Newer than the choice of the voice keys: someone who has its chord for one of them keeps it, and the shortcut
+    /// stands back ([`crate::screens::shell::keys::stands_back`] is its binding's).
+    pub stands_back: bool,
 }
 
 /// A fixed shortcut: its name is its label.
@@ -47,17 +50,19 @@ const fn fixed(action: &'static str, chord: &'static str, keystroke: &'static st
         chord,
         keystroke,
         voice: None,
+        stands_back: false,
     }
 }
 
 /// The shortcuts, in the order Settings -> Keyboard lists them: the voice keys, then the fixed ones.
-pub const SHORTCUTS: [Shortcut; 10] = [
+pub const SHORTCUTS: [Shortcut; 12] = [
     Shortcut {
         action: "signalSettings.keyboard.mute",
         label: "signalSettings.keyboard.mute",
         chord: "signalSettings.keyboard.muteKeys",
         keystroke: "ctrl-shift-m",
         voice: Some(VoiceAction::Mute),
+        stands_back: false,
     },
     Shortcut {
         action: "signalSettings.keyboard.deafen",
@@ -65,6 +70,7 @@ pub const SHORTCUTS: [Shortcut; 10] = [
         chord: "signalSettings.keyboard.deafenKeys",
         keystroke: "ctrl-shift-d",
         voice: Some(VoiceAction::Deafen),
+        stands_back: false,
     },
     Shortcut {
         action: "signalSettings.keyboard.search",
@@ -72,6 +78,7 @@ pub const SHORTCUTS: [Shortcut; 10] = [
         chord: "signalSettings.keyboard.searchKeys",
         keystroke: "ctrl-k",
         voice: None,
+        stands_back: false,
     },
     Shortcut {
         action: "signalSettings.keyboard.searchSlash",
@@ -79,6 +86,7 @@ pub const SHORTCUTS: [Shortcut; 10] = [
         chord: "signalSettings.keyboard.searchSlashKeys",
         keystroke: "ctrl-/",
         voice: None,
+        stands_back: false,
     },
     // One chord per system too (`search::keys::channel_bindings`).
     fixed(
@@ -107,6 +115,22 @@ pub const SHORTCUTS: [Shortcut; 10] = [
         "signalSettings.keyboard.dmCallKeys",
         "ctrl-shift-enter",
     ),
+    Shortcut {
+        stands_back: true,
+        ..fixed(
+            "signalSettings.keyboard.members",
+            "signalSettings.keyboard.membersKeys",
+            crate::screens::shell::keys::MEMBERS_CHORD,
+        )
+    },
+    Shortcut {
+        stands_back: true,
+        ..fixed(
+            "signalSettings.keyboard.threads",
+            "signalSettings.keyboard.threadsKeys",
+            crate::screens::shell::keys::THREADS_CHORD,
+        )
+    },
     fixed(
         "keyboard.jumpUnreadAction",
         "keyboard.jumpUnread",

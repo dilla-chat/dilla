@@ -6,6 +6,7 @@
 |---|---|
 | Settings → Sign-in, the account has a password | the password row keeps `factorSettings.password.set` and gains the action `settings.password.change` |
 | Settings → Sign-in, the account has no password | the password row keeps `factorSettings.password.none` and gains the action `settings.password.add` |
+| change pressed | the step-up dialog of flow 10 first (a passkey or a code), unless the account holds no second factor; then the change dialog. Its token is spent by the change; a wrong current password leaves it good for the next try |
 | change dialog | `settings.password.titleChange`, `settings.password.bodyChange`, three fields: `settings.password.old`, `settings.password.new` (with `settings.password.newHint`), `settings.password.confirm`; the confirm button reads `settings.password.confirmChange` |
 | set dialog, the account holds no second factor | `settings.password.titleSet`, `settings.password.bodySet`, two fields: new and confirm; the confirm button reads `settings.password.confirmSet` |
 | set password pressed | a fresh session is minted first (the instance wants one under five minutes old), then, if the account holds a second factor, the step-up dialog of flow 10 (a passkey, or a code when it has no passkey); its token is spent by the set |

@@ -1,4 +1,4 @@
-//! The settings redesign's section map (design §2, plan 2026-12-17 Task 4): the two nav trees as data. "You" is fixed;
+//! The settings redesign's section map (design §2, plan 2026-12-17 Task 4): the nav trees as data. "You" and "Host" are fixed;
 //! a server's follows the person's access there, so a group whose sections are all hidden has no entry and is not drawn,
 //! and the danger entry (Ownership for the owner, Leave server for everyone else) comes last, after a rule.
 //!
@@ -8,7 +8,7 @@
 use dilla_client::state::server_admin::Access;
 use dilla_desktop_ui::IconName;
 
-use crate::router::{ServerSection, UserSection};
+use crate::router::{HostSection, ServerSection, UserSection};
 use crate::screens::server_settings::model;
 use crate::slots::SectionId;
 use crate::strings::t;
@@ -35,6 +35,7 @@ const SERVER: &str = "settingsRedesign.nav.group.server";
 const PEOPLE: &str = "settingsRedesign.nav.group.people";
 const BOT: &str = "settingsRedesign.nav.group.bot";
 const MODERATION: &str = "settingsRedesign.nav.group.moderation";
+const HOST: &str = "settingsRedesign.nav.group.host";
 
 const fn you(section: UserSection, group: &'static str, icon: IconName) -> NavEntry {
     NavEntry {
@@ -63,6 +64,19 @@ static YOU: [NavEntry; 11] = [
 /// The You nav, in design §2's order and groups.
 pub fn you_entries() -> &'static [NavEntry] {
     &YOU
+}
+
+/// The Host side (moderation boards, q02).
+static HOST_SIDE: [NavEntry; 1] = [NavEntry {
+    section: SectionId::Host(HostSection::Reports),
+    group: HOST,
+    icon: IconName::Inbox,
+    danger: false,
+}];
+
+/// The Host nav. The settings host shows it only to the people who run the host.
+pub fn host_entries() -> &'static [NavEntry] {
+    &HOST_SIDE
 }
 
 /// A server section's group and icon (design §2); the danger entry's icon is the owner's or the leaver's.
@@ -153,11 +167,12 @@ pub fn label(section: SectionId, is_owner: bool) -> &'static str {
             ServerSection::Danger if is_owner => "settingsRedesign.nav.ownership",
             ServerSection::Danger => "settingsRedesign.nav.leave",
         }),
+        SectionId::Host(HostSection::Reports) => t("settingsRedesign.nav.reports"),
     }
 }
 
-/// Whether a section takes the wide content column (design §2: 920 px): Channels, Members, Roles, Bans and Moderation
-/// log.
+/// Whether a section takes the wide content column (design §2: 920 px): Channels, Members, Roles, Bans, Moderation
+/// log, and the host's Reports.
 pub fn wide(section: SectionId) -> bool {
     matches!(
         section,
@@ -167,6 +182,6 @@ pub fn wide(section: SectionId) -> bool {
                 | ServerSection::Roles
                 | ServerSection::Bans
                 | ServerSection::ModerationLog
-        )
+        ) | SectionId::Host(HostSection::Reports)
     )
 }

@@ -1,6 +1,7 @@
 package cborx
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -25,6 +26,7 @@ var (
 	ErrInvalidUTF8          = errors.New("cborx: invalid utf-8 in text string")
 	ErrTooDeep              = fmt.Errorf("cborx: nesting deeper than %d", MaxNesting)
 	ErrWrongMajor           = errors.New("cborx: unexpected CBOR major type")
+	ErrNotExact             = errors.New("cborx: the input is not the encoding of what it decodes to")
 )
 
 var (
@@ -59,6 +61,24 @@ func Unmarshal(data []byte, v any) error {
 		return fmt.Errorf("cborx: decode mode: %w", err)
 	}
 	return dm.Unmarshal(data, v)
+}
+
+// UnmarshalExact is Unmarshal for bytes that are kept or passed on as they came, a signed proof above all: it refuses data
+// that is not exactly what Marshal makes of the decoded v. Unmarshal reads an array of numbers into a []byte, for one,
+// where every other implementation refuses it. One thing passes that the caller must check: null, which decodes to a nil
+// slice or pointer and is what those encode to.
+func UnmarshalExact(data []byte, v any) error {
+	if err := Unmarshal(data, v); err != nil {
+		return err
+	}
+	again, err := Marshal(v)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(again, data) {
+		return ErrNotExact
+	}
+	return nil
 }
 
 // ExpectMajor returns an error unless the first item of data has the given

@@ -531,7 +531,8 @@ func TestAUserOverwriteEndsWithTheMembership(t *testing.T) {
 	}
 
 	// A stale overwrite from before the fix: its target is not a member, and the owner may still
-	// delete it (the target's rank is taken as 0). A PUT for a non-member stays 404.
+	// delete it (the target's rank is taken as 0). A PUT that allows a non-member something is 404,
+	// also when that very allow is stored.
 	e, cid, ownerTok := channelEnv(t)
 	api.NewRoles(e.Repo, e.Clk, "dilla.example", slog.New(slog.DiscardHandler)).Register(e.Mux)
 	private, _, _ := newChannel(t, e, cid, ownerTok, 0, 0, 0, "secret")
@@ -542,8 +543,8 @@ func TestAUserOverwriteEndsWithTheMembership(t *testing.T) {
 		t.Fatalf("PutOverwrite: %v", err)
 	}
 	owPath := "/v1/channels/" + private.String() + "/overwrites/1/" + gone.String()
-	if status, _ := e.Do(http.MethodPut, owPath, ownerTok, []any{uint64(0), uint64(0)}); status != http.StatusNotFound {
-		t.Fatalf("PUT for a non-member = %d, want 404", status)
+	if status, _ := e.Do(http.MethodPut, owPath, ownerTok, []any{uint64(api.PermViewChannel), uint64(0)}); status != http.StatusNotFound {
+		t.Fatalf("PUT of an allow for a non-member = %d, want 404", status)
 	}
 	if status, body := e.Do(http.MethodDelete, owPath, ownerTok, nil); status != http.StatusNoContent {
 		t.Fatalf("DELETE of a stale user overwrite = %d %s, want 204", status, e.ErrCode(body))

@@ -7,6 +7,7 @@ package pgdb
 
 import (
 	"context"
+	"database/sql"
 
 	id "github.com/dilla-chat/dilla/internal/id"
 )
@@ -141,7 +142,8 @@ func (q *Queries) DeviceHasSession(ctx context.Context, arg DeviceHasSessionPara
 }
 
 const getSessionByHash = `-- name: GetSessionByHash :one
-SELECT s.token_hash, s.device_id, s.user_id, s.scope, s.tier, s.created, s.expires, s.idle_expires, s.e2ee_version, s.media_version, s.wire_version, u.factor_owed FROM sessions s JOIN users u ON u.id = s.user_id
+SELECT s.token_hash, s.device_id, s.user_id, s.scope, s.tier, s.created, s.expires, s.idle_expires, s.e2ee_version, s.media_version, s.wire_version, u.factor_owed, p.reset_expires FROM sessions s JOIN users u ON u.id = s.user_id
+LEFT JOIN password_credentials p ON p.user_id = s.user_id
 WHERE s.token_hash = $1 AND s.expires > $2 AND s.idle_expires > $3
 `
 
@@ -164,10 +166,12 @@ type GetSessionByHashRow struct {
 	MediaVersion int64
 	WireVersion  int64
 	FactorOwed   int64
+	ResetExpires sql.NullInt64
 }
 
 // The account's factor_owed rides along on the one primary-key join, so Sessions.Resolve learns
-// whether the account owes a second factor without a second query (web3.6 S1).
+// whether the account owes a second factor without a second query (web3.6 S1). So does the end of a password that the
+// host reset, which the gateway watches.
 func (q *Queries) GetSessionByHash(ctx context.Context, arg GetSessionByHashParams) (GetSessionByHashRow, error) {
 	row := q.db.QueryRowContext(ctx, getSessionByHash, arg.TokenHash, arg.Expires, arg.IdleExpires)
 	var i GetSessionByHashRow
@@ -184,6 +188,7 @@ func (q *Queries) GetSessionByHash(ctx context.Context, arg GetSessionByHashPara
 		&i.MediaVersion,
 		&i.WireVersion,
 		&i.FactorOwed,
+		&i.ResetExpires,
 	)
 	return i, err
 }

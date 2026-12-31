@@ -60,6 +60,8 @@ pub const E_ABI_VERSION: &str = "E_ABI_VERSION";
 pub const E_ABI_SHAPE: &str = "E_ABI_SHAPE";
 pub const E_ABI_HANDLE: &str = "E_ABI_HANDLE";
 pub const E_ABI_STATE: &str = "E_ABI_STATE";
+/// A stored group state in which two keys are one key: it is not loaded.
+pub const E_ABI_STATE_KEYS: &str = "E_ABI_STATE_KEYS";
 
 /// The KeyPackage a device sent is unreadable or not valid. It is no `E_ABI_*` code, so a host can tell
 /// an answer about somebody's bytes from a request or a module that went wrong.
@@ -111,7 +113,11 @@ impl From<dilla_core::ProtocolError> for AbiError {
 
 impl From<dilla_core::public_group::PublicStoreError> for AbiError {
     fn from(e: dilla_core::public_group::PublicStoreError) -> Self {
-        Self::new(E_ABI_STATE, e.to_string())
+        use dilla_core::public_group::PublicStoreError as E;
+        match e {
+            E::KeysMeet => Self::new(E_ABI_STATE_KEYS, e.to_string()),
+            _ => Self::new(E_ABI_STATE, e.to_string()),
+        }
     }
 }
 
@@ -281,6 +287,17 @@ pub mod tls {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_state_whose_keys_meet_has_a_code_of_its_own() {
+        use dilla_core::public_group::{PublicGroupError, PublicStoreError};
+        let e = AbiError::from(PublicGroupError::Store(PublicStoreError::KeysMeet));
+        assert_eq!(e.code, E_ABI_STATE_KEYS);
+        assert_eq!(
+            AbiError::from(PublicGroupError::StateMissing).code,
+            E_ABI_STATE
+        );
+    }
 
     #[test]
     fn pack_and_unpack_round_trip() {

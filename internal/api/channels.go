@@ -245,6 +245,9 @@ func (c *Channels) addMember(w http.ResponseWriter, r *http.Request) {
 	// The count and the insert share one transaction, so two adds racing for
 	// the last seat cannot both land on SQLite's single writer.
 	if err := c.repo.Tx(r.Context(), func(tx store.Repository) error {
+		if err := auth.HoldCaller(r.Context(), tx, s, now); err != nil {
+			return err
+		}
 		existing, err := tx.ListChannelMembers(r.Context(), row.ID)
 		if err != nil {
 			return err
@@ -256,7 +259,7 @@ func (c *Channels) addMember(w http.ResponseWriter, r *http.Request) {
 			return server.Errorf(server.CodeInvalidRequest,
 				"a group DM holds at most %d members", c.maxGroupDM)
 		}
-		if err := tx.PutChannelMember(r.Context(), row.ID, target, now); err != nil {
+		if err := putDMMember(r.Context(), tx, row.ID, target, now); err != nil {
 			return err
 		}
 		return tx.Audit(r.Context(), store.AuditRow{
@@ -461,10 +464,11 @@ func createOverwriteRow(ctx context.Context, repo store.Repository, cid, uid id.
 		}
 		targetPos = role.Position
 	case overwriteUser:
-		if _, err := repo.GetMember(ctx, cid, o.Target); err != nil {
-			if !errors.Is(err, store.ErrNotFound) {
-				return store.OverwriteRow{}, err
-			}
+		member, err := isMember(ctx, repo, cid, o.Target)
+		if err != nil {
+			return store.OverwriteRow{}, err
+		}
+		if !member {
 			return store.OverwriteRow{}, server.Errorf(server.CodeNotFound, "not a member")
 		}
 		target, err := LoadSnapshot(ctx, repo, cid, o.Target, nil)

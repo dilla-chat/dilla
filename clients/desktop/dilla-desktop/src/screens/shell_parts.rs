@@ -113,7 +113,9 @@ mod tests {
     use std::sync::Arc;
 
     use dilla_client::calls::CallPhase;
+    use dilla_client::features::roles::perm::VIEW_CHANNEL;
     use dilla_client::state::dms::{DM_KIND_PAIR, DmSummary};
+    use dilla_client::state::roles::{CommunityAccess, RoleSummary};
     use dilla_client::state::voice::{OwnCall, SfuRemote, VoiceParticipant, flags};
     use dilla_client::state::{
         AppState, Channel, ChannelGroupState, ChannelId, Community, CommunityId, DeviceId, Member,
@@ -124,10 +126,14 @@ mod tests {
         Styled, TestAppContext, VisualTestContext, Window, div,
     };
 
-    use crate::router::Route;
+    use crate::router::{Route, ServerSection};
+    use crate::screens::header::AsideKind;
     use crate::screens::shell::{Clock, ShellView};
     use crate::screens::voice;
     use crate::screens::voice::layer::{self, VideoLayer};
+    use crate::strings::t;
+
+    mod chat;
 
     const COMMUNITY: CommunityId = CommunityId([1; 16]);
     const VOICE: ChannelId = ChannelId([9; 16]);
@@ -273,7 +279,7 @@ mod tests {
             id: DM,
             kind: DM_KIND_PAIR,
             members: vec![ME, BOB],
-            name: "Person 1".into(),
+            deleted: Vec::new(),
             group: ChannelGroupState::Active,
         }]);
         s.timelines.insert(
@@ -1542,6 +1548,19 @@ mod tests {
         assert_eq!(thumbs(vcx), 0, "off the shell, the thumbnail went");
     }
 
+    /// The stage in the app's window, 1240 px wide, with its aside as it comes: closed.
+    fn stage_beside(cx: &mut TestAppContext) -> (Entity<ShellView>, &mut VisualTestContext) {
+        let (_, shell, vcx) = open_app(cx, in_a_call(), None);
+        vcx.update(|window, _| window.activate_window());
+        wide(vcx, 1240.0);
+        (shell, vcx)
+    }
+
+    fn wide(vcx: &mut VisualTestContext, width: f32) {
+        vcx.simulate_resize(gpui::size(gpui::px(width), gpui::Pixels::from(800.0)));
+        redraw(vcx);
+    }
+
     fn redraw(vcx: &mut VisualTestContext) {
         for _ in 0..2 {
             vcx.update(|window, _| window.refresh());
@@ -1549,9 +1568,494 @@ mod tests {
         }
     }
 
+    /// The Members button's press, wherever the keyboard is (as a shortcut would do it).
+    fn members(shell: &Entity<ShellView>, vcx: &mut VisualTestContext) {
+        vcx.update(|window, cx| {
+            shell.update(cx, |s, cx| s.toggle_aside(AsideKind::Members, window, cx));
+        });
+        redraw(vcx);
+    }
+
+    fn aside_open(vcx: &mut VisualTestContext) -> bool {
+        vcx.debug_bounds("members-pane").is_some()
+    }
+
+    /// The nodes of a fresh frame: role, name, and whether the keyboard is there.
+    fn tree(vcx: &mut VisualTestContext) -> Vec<(gpui::Role, String, bool)> {
+        vcx.update(|window, _| window.activate_a11y_for_test());
+        redraw(vcx);
+        vcx.update(|window, _| {
+            let tree = window.a11y_tree_update().expect("a tree");
+            let nodes = tree.nodes.iter();
+            let named = nodes.filter_map(|(id, n)| {
+                let name = n.label().or(n.value())?.to_owned();
+                Some((n.role(), name, *id == tree.focus))
+            });
+            named.collect()
+        })
+    }
+
+    /// What the keyboard is on.
+    fn on(vcx: &mut VisualTestContext) -> String {
+        let at = tree(vcx).into_iter().find(|(_, _, focused)| *focused);
+        at.map(|(_, name, _)| name).unwrap_or_default()
+    }
+
+    fn says(vcx: &mut VisualTestContext, text: &str) -> bool {
+        tree(vcx).iter().any(|(_, name, _)| name == text)
+    }
+
+    /// A key goes down and up: a button acts on the way up.
+    fn key(vcx: &mut VisualTestContext, key: &'static str) {
+        vcx.simulate_keystrokes(key);
+        let keystroke = gpui::Keystroke::parse(key).expect("a key");
+        vcx.simulate_event(gpui::KeyUpEvent { keystroke });
+        redraw(vcx);
+    }
+
+    /// The keyboard is put on the stage's tiles; what it is on.
+    fn on_a_tile(vcx: &mut VisualTestContext) -> String {
+        let tiles = vcx.update(|window, cx| {
+            let tiles = voice::tiles_focus(voice::wid(window), cx).expect("the stage drew");
+            window.focus(&tiles, cx);
+            tiles
+        });
+        redraw(vcx);
+        assert!(vcx.update(|window, _| tiles.is_focused(window)));
+        on(vcx)
+    }
+
+    /// The stage's aside is closed at first, and has its own state beside a text channel's.
+    #[gpui::test]
+    fn the_stage_starts_with_its_aside_closed(cx: &mut TestAppContext) {
+        let (shell, vcx) = stage_beside(cx);
+        let general = ChannelId([2; 16]);
+        let go = |vcx: &mut VisualTestContext, to: ChannelId| {
+            shell.update(vcx, |s, cx| s.select(to, cx));
+            redraw(vcx);
+            aside_open(vcx)
+        };
+        assert!(!aside_open(vcx));
+        assert!(go(vcx, general), "a text channel's is open at first");
+        assert!(!go(vcx, VOICE));
+        members(&shell, vcx);
+        assert!(aside_open(vcx));
+        assert!(go(vcx, general));
+        members(&shell, vcx);
+        assert!(!aside_open(vcx));
+        assert!(go(vcx, VOICE), "as it was left");
+        assert!(!go(vcx, general), "as it was left");
+    }
+
+    /// The list takes the keyboard on the row it was last on, and closing gives it back.
+    #[gpui::test]
+    fn members_opens_beside_the_stage_and_gives_the_focus_back(cx: &mut TestAppContext) {
+        let (shell, vcx) = stage_beside(cx);
+        let tile = on_a_tile(vcx);
+        members(&shell, vcx);
+        let first = on(vcx);
+        assert!(first.starts_with("Person 0"), "{first}");
+        key(vcx, "down");
+        let second = on(vcx);
+        assert!(second.starts_with("Person 1"), "{second}");
+        members(&shell, vcx);
+        assert!(!aside_open(vcx));
+        assert_eq!(on(vcx), tile);
+        members(&shell, vcx);
+        assert_eq!(on(vcx), second, "the row it was last on");
+        // The close button in the head does the same.
+        let pane = vcx.debug_bounds("members-pane").expect("the pane");
+        let close =
+            pane.top_right() + gpui::point(gpui::Pixels::from(-24.0), gpui::Pixels::from(22.0));
+        vcx.simulate_click(close, gpui::Modifiers::none());
+        redraw(vcx);
+        assert!(!aside_open(vcx));
+        assert_eq!(on(vcx), tile);
+        // What had the keyboard is gone: the button.
+        let gone = vcx.update(|window, cx| {
+            let gone = cx.focus_handle();
+            window.focus(&gone, cx);
+            gone
+        });
+        members(&shell, vcx);
+        assert_eq!(on(vcx), second);
+        members(&shell, vcx);
+        assert_eq!(on(vcx), "Members");
+        drop(gone);
+    }
+
+    /// The mouse on the button moves the keyboard there first; it still goes back to what had it before.
+    #[gpui::test]
+    fn the_buttons_press_gives_the_keyboard_back_too(cx: &mut TestAppContext) {
+        let (shell, vcx) = stage_beside(cx);
+        let tile = on_a_tile(vcx);
+        let press = |vcx: &mut VisualTestContext| {
+            let button = vcx.debug_bounds("header-members").expect("the button");
+            vcx.simulate_click(button.center(), gpui::Modifiers::none());
+            redraw(vcx);
+        };
+        press(vcx);
+        let first = on(vcx);
+        assert!(first.starts_with("Person 0"), "{first}");
+        press(vcx);
+        assert!(!aside_open(vcx));
+        assert_eq!(on(vcx), tile);
+        // From the button itself, by a key: back to the button.
+        press(vcx);
+        key(vcx, "escape");
+        assert_eq!(on(vcx), "Members");
+        key(vcx, "enter");
+        assert!(!aside_open(vcx));
+        assert_eq!(on(vcx), "Members");
+        key(vcx, "enter");
+        assert!(aside_open(vcx));
+        press(vcx);
+        assert!(!aside_open(vcx));
+        assert_eq!(on(vcx), "Members");
+        // A press that was let go beside the button opened nothing, and is forgotten.
+        on_a_tile(vcx);
+        let button = vcx.debug_bounds("header-members").expect("the button");
+        let none = gpui::Modifiers::none();
+        vcx.simulate_mouse_down(button.center(), gpui::MouseButton::Left, none);
+        let beside =
+            button.center() + gpui::point(gpui::Pixels::from(0.0), gpui::Pixels::from(200.0));
+        vcx.simulate_mouse_up(beside, gpui::MouseButton::Left, none);
+        assert!(!aside_open(vcx));
+        for _ in 0..2 {
+            vcx.update(|window, cx| window.focus_next(cx));
+        }
+        redraw(vcx);
+        let next = on(vcx);
+        assert!(next != tile && next != "Members", "{next}");
+        members(&shell, vcx);
+        members(&shell, vcx);
+        assert_eq!(on(vcx), next);
+    }
+
+    /// `s` with all that a text channel's list waits for: who is there, and who can see the channel.
+    fn listed(mut s: AppState) -> AppState {
+        let everyone = [0x50; 16];
+        // A read names everybody who is a member: here all of them offline.
+        let off = dilla_client::state::members::Presence::Offline;
+        let offline = s.members[&COMMUNITY].iter().map(|m| (m.user_id, off));
+        s.people.presence.insert(COMMUNITY, offline.collect());
+        s.roles.roles.insert(
+            COMMUNITY,
+            vec![RoleSummary {
+                id: everyone,
+                name: "@everyone".to_owned(),
+                color: 0,
+                position: 0,
+                hoist: false,
+                mentionable: false,
+                allow: VIEW_CHANNEL,
+                deny: 0,
+                members: 0,
+            }],
+        );
+        let access = CommunityAccess {
+            loaded: true,
+            everyone_id: Some(everyone),
+            ..CommunityAccess::default()
+        };
+        s.roles.access.insert(COMMUNITY, access);
+        s.roles.overwrites.insert(COMMUNITY, Default::default());
+        s
+    }
+
+    /// `s` with nobody read of the server's people.
+    fn unread(mut s: AppState) -> AppState {
+        s.members.clear();
+        s
+    }
+
     fn become_of(shell: &Entity<ShellView>, s: AppState, vcx: &mut VisualTestContext) {
         shell.update(vcx, |shell, cx| shell.set_state(Arc::new(s), cx));
         redraw(vcx);
+    }
+
+    /// The list with the keyboard loses all its people, in the whole app, in a call and outside one: the keyboard stays
+    /// in the pane on something that is drawn, Tab goes on from there, and it is on a row when they are back.
+    #[gpui::test]
+    fn a_list_that_empties_keeps_the_keyboard(cx: &mut TestAppContext) {
+        let general = ChannelId([2; 16]);
+        let inside = || listed(in_a_call());
+        let outside = || {
+            let mut s = listed(in_a_call());
+            s.voice = Default::default();
+            s
+        };
+        for (world, channel) in [
+            (inside as fn() -> AppState, general),
+            (outside, general),
+            // In a call the list beside its stage always has the people of the call.
+            (outside, VOICE),
+        ] {
+            let (_, shell, vcx) = open_app(cx, world(), None);
+            vcx.update(|window, _| window.activate_window());
+            wide(vcx, 1240.0);
+            if channel == VOICE {
+                members(&shell, vcx);
+            } else {
+                shell.update(vcx, |s, cx| s.select(channel, cx));
+                vcx.update(|window, cx| {
+                    crate::screens::members::take_focus(voice::wid(window), channel, cx);
+                });
+                redraw(vcx);
+            }
+            assert!(on(vcx).starts_with("Person 0"), "{}", on(vcx));
+            become_of(&shell, unread(world()), vcx);
+            assert_eq!(on(vcx), t("members.loading"));
+            become_of(&shell, world(), vcx);
+            assert!(on(vcx).starts_with("Person 0"), "{}", on(vcx));
+            key(vcx, "down");
+            assert!(on(vcx).starts_with("Person 1"), "{}", on(vcx));
+            // Whoever goes on with Tab meanwhile is left there.
+            become_of(&shell, unread(world()), vcx);
+            key(vcx, "shift-tab");
+            assert_eq!(on(vcx), t("members.close"));
+            become_of(&shell, world(), vcx);
+            assert_eq!(on(vcx), t("members.close"));
+            key(vcx, "tab");
+            assert!(on(vcx).starts_with("Person 0"), "{}", on(vcx));
+        }
+    }
+
+    /// The list beside a stage was to have the keyboard, and another channel's list is drawn instead: that one leaves the
+    /// keyboard where it is.
+    #[gpui::test]
+    fn the_wish_for_the_keyboard_goes_with_its_list(cx: &mut TestAppContext) {
+        let general = ChannelId([2; 16]);
+        let (shell, vcx) = stage_beside(cx);
+        become_of(&shell, listed(in_a_call()), vcx);
+        on_a_tile(vcx);
+        vcx.update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                s.toggle_aside(AsideKind::Members, window, cx);
+                s.select(general, cx);
+            });
+        });
+        redraw(vcx);
+        let rows = tree(vcx);
+        let rows = rows.iter().filter(|(_, n, _)| n.starts_with("Person "));
+        assert!(rows.count() >= 2, "the text channel's list is there");
+        assert!(!on(vcx).starts_with("Person "), "{}", on(vcx));
+        // Opened while nobody is read, and closed again.
+        let (shell, vcx) = stage_beside(cx);
+        let mut nobody = unread(in_a_call());
+        nobody.voice = Default::default();
+        become_of(&shell, nobody, vcx);
+        for _ in 0..2 {
+            vcx.update(|window, cx| window.focus_next(cx));
+        }
+        let before = on(vcx);
+        members(&shell, vcx);
+        assert_eq!(on(vcx), t("members.loading"));
+        members(&shell, vcx);
+        assert_eq!(on(vcx), before);
+        shell.update(vcx, |s, cx| s.select(general, cx));
+        become_of(&shell, listed(in_a_call()), vcx);
+        assert_eq!(on(vcx), before);
+    }
+
+    /// The mouse closes the list while the keyboard is elsewhere, by the title bar's button or the one in the list's
+    /// head: the keyboard stays where it is.
+    #[gpui::test]
+    fn closing_by_the_mouse_leaves_the_keyboard_elsewhere(cx: &mut TestAppContext) {
+        let (shell, vcx) = stage_beside(cx);
+        for by_head in [false, true] {
+            // Opened from another control than the tile that has the keyboard at the press.
+            on_a_tile(vcx);
+            for _ in 0..2 {
+                vcx.update(|window, cx| window.focus_next(cx));
+            }
+            redraw(vcx);
+            let from = on(vcx);
+            members(&shell, vcx);
+            let tile = on_a_tile(vcx);
+            assert_ne!(from, tile);
+            let at = if by_head {
+                let pane = vcx.debug_bounds("members-pane").expect("the pane");
+                pane.top_right() + gpui::point(gpui::Pixels::from(-24.0), gpui::Pixels::from(22.0))
+            } else {
+                vcx.debug_bounds("header-members")
+                    .expect("the button")
+                    .center()
+            };
+            vcx.simulate_click(at, gpui::Modifiers::none());
+            redraw(vcx);
+            assert!(!aside_open(vcx));
+            assert_eq!(on(vcx), tile, "by the head's button: {by_head}");
+        }
+    }
+
+    /// A window that gets narrow closes the stage's aside once, and says so; one opened there stays.
+    #[gpui::test]
+    fn under_1024_the_aside_closes_itself_once(cx: &mut TestAppContext) {
+        let (shell, vcx) = stage_beside(cx);
+        on_a_tile(vcx);
+        members(&shell, vcx);
+        assert!(!says(vcx, "Members closed"));
+        wide(vcx, 1000.0);
+        assert!(!aside_open(vcx));
+        assert!(says(vcx, "Members closed"));
+        assert_eq!(on(vcx), "Members");
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_secs(3));
+        members(&shell, vcx);
+        assert!(aside_open(vcx), "opened by hand");
+        wide(vcx, 950.0);
+        assert!(aside_open(vcx));
+        assert!(!says(vcx, "Members closed"), "said once");
+        wide(vcx, 1100.0);
+        assert!(aside_open(vcx));
+        wide(vcx, 1000.0);
+        assert!(!aside_open(vcx), "once per crossing");
+    }
+
+    /// The close waits for a question that is open in the list.
+    #[gpui::test]
+    fn a_narrow_window_does_not_close_an_open_question(cx: &mut TestAppContext) {
+        let (shell, vcx) = stage_beside(cx);
+        members(&shell, vcx);
+        let ask = |vcx: &mut VisualTestContext, on: bool| {
+            vcx.update(|window, cx| {
+                let target = on.then_some((COMMUNITY, BOB));
+                crate::screens::members::ask_for_tests(voice::wid(window), target, cx);
+            });
+        };
+        ask(vcx, true);
+        wide(vcx, 1000.0);
+        assert!(aside_open(vcx), "a question is open");
+        ask(vcx, false);
+        redraw(vcx);
+        assert!(!aside_open(vcx));
+        assert!(says(vcx, "Members closed"));
+    }
+
+    const UPSTAIRS: ChannelId = ChannelId([10; 16]);
+
+    /// The viewer owns the server of the call, and there is another voice channel.
+    fn moderated_call() -> AppState {
+        let mut s = listed(in_a_call());
+        let access = s.roles.access.get_mut(&COMMUNITY).expect("listed");
+        *access = CommunityAccess {
+            top: u32::MAX,
+            owner: true,
+            kick_members: true,
+            ban_members: true,
+            moderate_members: true,
+            manage_roles: true,
+            mute_members: true,
+            move_members: true,
+            ..access.clone()
+        };
+        let mut upstairs = s.channel(VOICE).expect("the voice channel").clone();
+        upstairs.id = UPSTAIRS;
+        upstairs.name = "Upstairs".into();
+        s.channels.push(upstairs);
+        s
+    }
+
+    /// The sidebar says how many are online as the member list beside it does, and nothing where that is not known.
+    #[gpui::test]
+    fn the_sidebar_and_the_list_agree(cx: &mut TestAppContext) {
+        use dilla_client::state::ConnectionStatus;
+        use dilla_client::state::members::Presence;
+        let (shell, vcx) = stage_beside(cx);
+        let mut s = moderated_call();
+        s.connection.status = ConnectionStatus::Online;
+        let crowd = s.members.get_mut(&COMMUNITY).expect("members");
+        for i in 2..9u8 {
+            let mut m = crowd[1].clone();
+            m.user_id = UserId([i; 16]);
+            m.display = format!("Person {i}");
+            m.kind = u8::from(i == 8);
+            crowd.push(m);
+        }
+        let there = |n: u8| match n {
+            5 => Presence::Idle,
+            6 => Presence::Dnd,
+            7 => Presence::Offline,
+            _ => Presence::Online,
+        };
+        let read = (0..9u8).map(|n| (UserId([n; 16]), there(n)));
+        s.people.presence.insert(COMMUNITY, read.collect());
+        become_of(&shell, s.clone(), vcx);
+        members(&shell, vcx);
+        // The rows of people who are there, as they are read out.
+        let listed = |vcx: &mut VisualTestContext| {
+            let words = [", online", ", idle", ", do not disturb"];
+            let said = tree(vcx).into_iter().map(|(_, name, _)| name);
+            let there = said.filter(|name| words.iter().any(|w| name.contains(w)));
+            let people: std::collections::BTreeSet<String> = there
+                .filter(|name| name.starts_with("Person ") && !name.starts_with("Person 8"))
+                .collect();
+            people.len()
+        };
+        assert_eq!(listed(vcx), 7);
+        assert!(vcx.debug_bounds("7 online").is_some());
+        // Someone goes.
+        let read = s.people.presence.get_mut(&COMMUNITY).expect("read");
+        read.insert(UserId([4; 16]), Presence::Offline);
+        become_of(&shell, s.clone(), vcx);
+        assert_eq!(listed(vcx), 6);
+        assert!(vcx.debug_bounds("6 online").is_some());
+        // Not connected, and not read: no number, and no other in its place.
+        let mut off = s.clone();
+        off.connection.status = ConnectionStatus::Connecting;
+        let there = s.clone();
+        let mut unread = s;
+        unread.people.presence.clear();
+        // From before the last ready.
+        let mut stale = there;
+        stale.connection.readies += 1;
+        for state in [off, unread, stale] {
+            become_of(&shell, state, vcx);
+            for n in ["0 online", "1 online", "6 online"] {
+                assert!(vcx.debug_bounds(n).is_none(), "{n}");
+            }
+        }
+    }
+
+    /// Opening a server asks who is there, once: the member list and the next draws share that read.
+    #[gpui::test]
+    fn an_open_server_asks_once_who_is_there(cx: &mut TestAppContext) {
+        use crate::screens::members::FailingReads;
+        use dilla_client::state::ConnectionStatus;
+        cx.update(|cx| cx.set_global(FailingReads::default()));
+        let (shell, vcx) = stage_beside(cx);
+        let asked = |vcx: &mut VisualTestContext| {
+            redraw(vcx);
+            vcx.update(|_, cx| cx.global::<FailingReads>().0)
+        };
+        let mut s = moderated_call();
+        s.connection.status = ConnectionStatus::Connecting;
+        become_of(&shell, s.clone(), vcx);
+        assert_eq!(asked(vcx), 0, "not connected");
+        s.connection.status = ConnectionStatus::Online;
+        become_of(&shell, s.clone(), vcx);
+        assert_eq!(asked(vcx), 1);
+        members(&shell, vcx);
+        assert_eq!(asked(vcx), 1, "the list shares it");
+        members(&shell, vcx);
+        // Nobody says whether somebody who joins is online: it is asked anew, with the list closed.
+        let crowd = s.members.get_mut(&COMMUNITY).expect("members");
+        let mut new = crowd[1].clone();
+        new.user_id = UserId([90; 16]);
+        crowd.push(new);
+        become_of(&shell, s.clone(), vcx);
+        assert_eq!(asked(vcx), 2, "somebody joined");
+        s.connection.readies += 1;
+        become_of(&shell, s.clone(), vcx);
+        assert_eq!(asked(vcx), 3, "a new connection");
+        // Left and joined again, with the same people in it.
+        let mut left = s.clone();
+        left.communities.clear();
+        become_of(&shell, left, vcx);
+        assert_eq!(asked(vcx), 3);
+        become_of(&shell, s, vcx);
+        assert_eq!(asked(vcx), 4, "joined again");
     }
 
     /// Home asks who is there of the people in its list, in as few servers as they are in, once.
@@ -1617,5 +2121,646 @@ mod tests {
         assert_eq!(known(&s), Some(Wire::Online));
         become_of(&shell, s, vcx);
         assert_eq!(asked(vcx).1, 4);
+    }
+
+    /// How many are in a channel stands in one column, in the call one is in and in the others.
+    #[gpui::test]
+    fn the_voice_counts_stand_in_one_column(cx: &mut TestAppContext) {
+        let (shell, vcx) = stage_beside(cx);
+        let mut s = moderated_call();
+        let someone = VoiceParticipant {
+            user_id: UserId([90; 16]),
+            device_id: DeviceId([120; 16]),
+            flags: flags::IN_CALL,
+            own: false,
+        };
+        s.voice.place(UPSTAIRS, Some([77; 16]), vec![someone]);
+        become_of(&shell, s, vcx);
+        let right =
+            |vcx: &mut VisualTestContext, id: &'static str| vcx.debug_bounds(id).expect(id).right();
+        let own = right(vcx, "channel-Lounge-count");
+        assert_eq!(right(vcx, "channel-Upstairs-count"), own);
+        // And is read out with the row.
+        let names: Vec<String> = tree(vcx).into_iter().map(|(_, name, _)| name).collect();
+        assert!(
+            names.iter().any(|n| n == "Upstairs, 1 in voice"),
+            "{names:?}"
+        );
+        // The join stands over it, not beside it.
+        let join = vcx.debug_bounds("voice-join-Upstairs").expect("the join");
+        assert!(join.left() < own && own <= join.right());
+    }
+
+    fn right_click(at: gpui::Point<gpui::Pixels>, vcx: &mut VisualTestContext) {
+        vcx.simulate_event(gpui::MouseDownEvent {
+            button: gpui::MouseButton::Right,
+            position: at,
+            modifiers: gpui::Modifiers::none(),
+            click_count: 1,
+            first_mouse: false,
+        });
+        redraw(vcx);
+    }
+
+    fn press_item(id: &'static str, vcx: &mut VisualTestContext) {
+        let item = vcx.debug_bounds(id).expect(id);
+        vcx.simulate_click(item.center(), gpui::Modifiers::none());
+        redraw(vcx);
+    }
+
+    /// Where Bob's tile is, not his screen's.
+    fn bobs_tile(vcx: &mut VisualTestContext) -> gpui::Point<gpui::Pixels> {
+        let key = voice::TileKey {
+            user: BOB,
+            device: BOB_DEVICE,
+            screen: false,
+        };
+        let bounds = vcx.update(|window, cx| {
+            let ui = voice::ui_mut(voice::wid(window), cx);
+            ui.menu.bounds.borrow().get(&key).copied()
+        });
+        bounds.expect("Bob's tile was laid out").center()
+    }
+
+    fn dialogs(vcx: &mut VisualTestContext) -> usize {
+        let dialog =
+            |role: &gpui::Role| matches!(role, gpui::Role::Dialog | gpui::Role::AlertDialog);
+        tree(vcx).iter().filter(|(r, _, _)| dialog(r)).count()
+    }
+
+    /// Kick from a tile asks its question though the member list was never drawn; the question takes the keyboard, and
+    /// Escape gives it back to the tile.
+    #[gpui::test]
+    fn a_moderation_question_opens_from_a_tile_with_the_pane_closed(cx: &mut TestAppContext) {
+        let (shell, vcx) = stage_beside(cx);
+        become_of(&shell, moderated_call(), vcx);
+        assert!(!aside_open(vcx));
+        let tile = bobs_tile(vcx);
+        right_click(tile, vcx);
+        press_item("menu-item-kick", vcx);
+        assert_eq!(dialogs(vcx), 1);
+        let first = on(vcx);
+        assert!(
+            !first.is_empty() && !first.starts_with("Person 1"),
+            "{first}"
+        );
+        key(vcx, "escape");
+        assert_eq!(dialogs(vcx), 0);
+        assert!(on(vcx).starts_with("Person 1"), "{}", on(vcx));
+        // Edit roles is a question too.
+        right_click(tile, vcx);
+        press_item("menu-item-roles", vcx);
+        assert_eq!(dialogs(vcx), 1);
+    }
+
+    /// A member's row beside the stage has the menu of their tile, with their volume and the rooms to move them to.
+    #[gpui::test]
+    fn a_row_beside_the_stage_has_the_menu_of_the_tile(cx: &mut TestAppContext) {
+        let (shell, vcx) = stage_beside(cx);
+        become_of(&shell, moderated_call(), vcx);
+        members(&shell, vcx);
+        let items = |vcx: &mut VisualTestContext| {
+            assert!(vcx.debug_bounds("voice-person-menu-volume").is_some());
+            let all = tree(vcx).into_iter();
+            let item = |role: &gpui::Role| {
+                matches!(role, gpui::Role::MenuItem | gpui::Role::MenuItemCheckBox)
+            };
+            all.filter(|(r, _, _)| item(r))
+                .map(|(_, name, _)| name)
+                .collect::<Vec<_>>()
+        };
+        let tile = bobs_tile(vcx);
+        right_click(tile, vcx);
+        let of_tile = items(vcx);
+        key(vcx, "escape");
+        let row: &'static str = Box::leak(format!("member-row-{}", BOB.hex()).into_boxed_str());
+        let row = vcx.debug_bounds(row).expect("Bob's row").center();
+        right_click(row, vcx);
+        assert_eq!(items(vcx), of_tile);
+        assert!(of_tile.len() > 10, "{of_tile:?}");
+        let to: &'static str =
+            Box::leak(format!("menu-item-mod-move:{}", UPSTAIRS.hex()).into_boxed_str());
+        press_item(to, vcx);
+        assert!(vcx.debug_bounds(to).is_none(), "chosen: the menu closes");
+        // Profile opens the list's card, and the keyboard is in it.
+        right_click(row, vcx);
+        press_item("menu-item-profile", vcx);
+        assert!(vcx.debug_bounds("members-profile-card").is_some());
+        let in_card = vcx.update(|window, cx| {
+            let card = crate::screens::members::card_focus_for_tests(voice::wid(window), cx);
+            card.is_some_and(|(_, items)| items[0].is_focused(window))
+        });
+        assert!(in_card, "on its first button");
+        key(vcx, "escape");
+        assert!(vcx.debug_bounds("members-profile-card").is_none());
+        assert!(aside_open(vcx), "Escape closed the card alone");
+        assert!(on(vcx).starts_with("Person 1"), "{}", on(vcx));
+    }
+
+    /// `moderated_call`, without Bob in the call.
+    fn bob_left() -> AppState {
+        let mut s = moderated_call();
+        let mut there = s.voice.participants(VOICE).to_vec();
+        there.retain(|p| p.user_id != BOB);
+        s.voice.place(VOICE, Some(VOICE.0), there);
+        s
+    }
+
+    /// The menu of Bob's row beside the stage, open; the list shows him in the call or not.
+    fn menu_of_bobs_row(vcx: &mut VisualTestContext) {
+        let row: &'static str = Box::leak(format!("member-row-{}", BOB.hex()).into_boxed_str());
+        let row = vcx.debug_bounds(row).expect("Bob's row").center();
+        right_click(row, vcx);
+    }
+
+    /// Down to the item `name` of an open menu.
+    fn down_to(name: &str, vcx: &mut VisualTestContext) {
+        for _ in 0..20 {
+            if on(vcx) == name {
+                return;
+            }
+            key(vcx, "down");
+        }
+        panic!("no item {name}");
+    }
+
+    /// The keyboard is on Warn as the person joins the call and gets Server mute before it: Enter still warns.
+    #[gpui::test]
+    fn an_item_keeps_the_keyboard_when_others_come_before_it(cx: &mut TestAppContext) {
+        let (shell, vcx) = stage_beside(cx);
+        become_of(&shell, bob_left(), vcx);
+        members(&shell, vcx);
+        menu_of_bobs_row(vcx);
+        assert!(vcx.debug_bounds("menu-item-server-mute").is_none());
+        down_to("Warn member", vcx);
+        become_of(&shell, moderated_call(), vcx);
+        assert!(vcx.debug_bounds("menu-item-server-mute").is_some());
+        assert_eq!(on(vcx), "Warn member");
+        key(vcx, "enter");
+        assert_eq!(dialogs(vcx), 1);
+        assert!(says(vcx, "Warn Person 1 in Midgard"), "{:?}", tree(vcx));
+    }
+
+    /// The keyboard is on Disconnect as the person leaves: it stands on no item, and Enter does nothing until an arrow
+    /// moves it to one.
+    #[gpui::test]
+    fn an_item_that_goes_leaves_the_keyboard_on_none(cx: &mut TestAppContext) {
+        let (shell, vcx) = stage_beside(cx);
+        become_of(&shell, moderated_call(), vcx);
+        members(&shell, vcx);
+        let before = on(vcx);
+        assert!(before.starts_with("Person 0"), "{before}");
+        menu_of_bobs_row(vcx);
+        key(vcx, "escape");
+        assert_eq!(on(vcx), before, "Escape gives it back");
+        menu_of_bobs_row(vcx);
+        down_to("Disconnect", vcx);
+        become_of(&shell, bob_left(), vcx);
+        assert!(vcx.debug_bounds("menu-item-disconnect").is_none());
+        assert_eq!(on(vcx), "actions for Person 1", "the menu itself");
+        for enter in ["enter", "space"] {
+            key(vcx, enter);
+            assert_eq!(dialogs(vcx), 0);
+            assert!(vcx.debug_bounds("menu-item-warn").is_some(), "still open");
+        }
+        key(vcx, "down");
+        assert_eq!(on(vcx), "Profile");
+        // The same for the volume, which goes with the call.
+        become_of(&shell, moderated_call(), vcx);
+        key(vcx, "up");
+        assert_eq!(on(vcx), "User volume");
+        become_of(&shell, bob_left(), vcx);
+        assert_eq!(on(vcx), "actions for Person 1");
+        key(vcx, "escape");
+        assert!(vcx.debug_bounds("menu-item-warn").is_none());
+        assert_eq!(on(vcx), before);
+    }
+
+    /// The volume is a stop of the menu: up from the first item, left and right change it, down leaves it.
+    #[gpui::test]
+    fn the_menus_volume_is_reached_with_the_arrows(cx: &mut TestAppContext) {
+        let (shell, vcx) = stage_beside(cx);
+        become_of(&shell, moderated_call(), vcx);
+        let tile = bobs_tile(vcx);
+        right_click(tile, vcx);
+        assert_eq!(on(vcx), "Profile", "it opens on its first item");
+        let value = |vcx: &mut VisualTestContext| {
+            vcx.update(|window, _| {
+                let tree = window.a11y_tree_update().expect("a tree");
+                let node = tree.nodes.iter().find(|(id, _)| *id == tree.focus);
+                let (_, node) = node.expect("the focus");
+                assert_eq!(node.role(), gpui::Role::Slider);
+                node.numeric_value().expect("a value")
+            })
+        };
+        key(vcx, "up");
+        assert_eq!(on(vcx), "User volume");
+        assert_eq!(value(vcx), 100.0);
+        for (pressed, now) in [
+            ("left", 99.0),
+            ("right", 100.0),
+            ("right", 101.0),
+            ("pageup", 111.0),
+            ("pagedown", 101.0),
+            ("home", 0.0),
+            ("end", 200.0),
+            ("enter", 200.0),
+        ] {
+            key(vcx, pressed);
+            assert_eq!(on(vcx), "User volume", "{pressed}");
+            assert_eq!(value(vcx), now, "{pressed}");
+        }
+        key(vcx, "down");
+        assert_eq!(on(vcx), "Profile");
+        key(vcx, "up");
+        key(vcx, "up");
+        assert!(
+            on(vcx).starts_with("Ban "),
+            "round to the last: {}",
+            on(vcx)
+        );
+    }
+
+    /// A menu whose person is gone is closed, and does not come back with them.
+    #[gpui::test]
+    fn a_menu_goes_with_its_person(cx: &mut TestAppContext) {
+        let (shell, vcx) = stage_beside(cx);
+        become_of(&shell, moderated_call(), vcx);
+        let tile = bobs_tile(vcx);
+        right_click(tile, vcx);
+        assert!(vcx.debug_bounds("menu-item-kick").is_some());
+        become_of(&shell, bob_left(), vcx);
+        become_of(&shell, moderated_call(), vcx);
+        assert!(vcx.debug_bounds("menu-item-kick").is_none(), "a tile's");
+        members(&shell, vcx);
+        menu_of_bobs_row(vcx);
+        assert!(vcx.debug_bounds("menu-item-kick").is_some());
+        let mut gone = bob_left();
+        let all = gone.members.get_mut(&COMMUNITY).expect("members");
+        all.retain(|m| m.user_id != BOB);
+        become_of(&shell, gone, vcx);
+        become_of(&shell, moderated_call(), vcx);
+        assert!(vcx.debug_bounds("menu-item-kick").is_none(), "a row's");
+    }
+
+    /// Profile in the sidebar's menu opens the person's card, with no stage and no member list of theirs drawn.
+    #[gpui::test]
+    fn profile_from_the_sidebar_opens_a_card(cx: &mut TestAppContext) {
+        let (shell, vcx) = stage_beside(cx);
+        become_of(&shell, moderated_call(), vcx);
+        shell.update(vcx, |s, cx| s.select(UPSTAIRS, cx));
+        redraw(vcx);
+        let row: &'static str =
+            Box::leak(format!("voice-person-row-{}", BOB.hex()).into_boxed_str());
+        let row = vcx.debug_bounds(row).expect("Bob's row in the sidebar");
+        right_click(row.center(), vcx);
+        press_item("menu-item-profile", vcx);
+        assert!(vcx.debug_bounds("members-profile-card").is_some());
+        let of = vcx
+            .update(|window, cx| crate::screens::members::floating_card_of(voice::wid(window), cx));
+        assert_eq!(of, Some(BOB));
+        // The card's buttons go the menu's way: Edit roles asks, and the card is gone.
+        press_item("profile-action-roles", vcx);
+        assert!(vcx.debug_bounds("members-profile-card").is_none());
+        assert_eq!(dialogs(vcx), 1);
+    }
+
+    /// Ctrl+Shift+P shows and hides the members beside a stage and in a text channel: the list takes the keyboard, and
+    /// closing gives it back. A held press acts once. Nothing while a question is open, nor outside a server.
+    #[gpui::test]
+    fn ctrl_shift_p_opens_and_closes_members(cx: &mut TestAppContext) {
+        let press = |vcx: &mut VisualTestContext| key(vcx, "ctrl-shift-p");
+        let (_, shell, vcx) = open_app(cx, moderated_call(), None);
+        vcx.update(|window, _| window.activate_window());
+        wide(vcx, 1240.0);
+        let tile = on_a_tile(vcx);
+        press(vcx);
+        assert!(aside_open(vcx));
+        assert!(on(vcx).starts_with("Person "), "{}", on(vcx));
+        press(vcx);
+        assert!(!aside_open(vcx));
+        assert_eq!(on(vcx), tile);
+        // A key held down repeats its press.
+        for _ in 0..4 {
+            vcx.simulate_keystrokes("ctrl-shift-p");
+        }
+        redraw(vcx);
+        assert!(aside_open(vcx), "once");
+        key(vcx, "ctrl-shift-p");
+        assert!(aside_open(vcx), "the last of the repeats, and the release");
+        press(vcx);
+        assert!(!aside_open(vcx));
+        // A text channel, whose list is open at first, from inside the composer.
+        shell.update(vcx, |s, cx| s.select(ChannelId([2; 16]), cx));
+        redraw(vcx);
+        assert!(aside_open(vcx));
+        let composer = vcx.update(|window, cx| {
+            let field = shell.read(cx).composer_focus(cx);
+            window.focus(&field, cx);
+            field
+        });
+        redraw(vcx);
+        vcx.simulate_input("half a thought");
+        press(vcx);
+        assert!(!aside_open(vcx));
+        assert!(
+            vcx.update(|window, _| composer.is_focused(window)),
+            "it stays"
+        );
+        press(vcx);
+        assert!(aside_open(vcx));
+        assert!(on(vcx).starts_with("Person "), "{}", on(vcx));
+        press(vcx);
+        assert!(!aside_open(vcx));
+        assert!(vcx.update(|window, _| composer.is_focused(window)), "back");
+        assert_eq!(
+            shell.read_with(vcx, |s, cx| s.composer_value(cx)),
+            "half a thought"
+        );
+        // A question is open.
+        let ask = |vcx: &mut VisualTestContext, on: bool| {
+            vcx.update(|window, cx| {
+                let target = on.then_some((COMMUNITY, BOB));
+                crate::screens::members::ask_for_tests(voice::wid(window), target, cx);
+            });
+            redraw(vcx);
+        };
+        ask(vcx, true);
+        press(vcx);
+        assert!(!aside_open(vcx), "a question is open");
+        ask(vcx, false);
+        press(vcx);
+        assert!(aside_open(vcx));
+        // Outside a server, and back.
+        for route in [Route::Dms, Route::Activity] {
+            shell.update(vcx, |s, cx| s.navigate(route, cx));
+            redraw(vcx);
+            press(vcx);
+            shell.update(vcx, |s, cx| s.select(ChannelId([2; 16]), cx));
+            redraw(vcx);
+            assert!(aside_open(vcx), "nothing outside a server");
+        }
+    }
+
+    /// A tile that fills the window hides the list, so the keys do nothing there.
+    #[gpui::test]
+    fn ctrl_shift_p_does_nothing_in_full_screen(cx: &mut TestAppContext) {
+        let (_, vcx) = stage_beside(cx);
+        let tile = voice::TileKey {
+            user: BOB,
+            device: BOB_DEVICE,
+            screen: true,
+        };
+        on_a_tile(vcx);
+        vcx.update(|window, cx| voice::toggle_tile_fullscreen(tile.clone(), window, cx));
+        redraw(vcx);
+        key(vcx, "ctrl-shift-p");
+        vcx.update(|window, cx| voice::toggle_tile_fullscreen(tile, window, cx));
+        redraw(vcx);
+        assert!(!aside_open(vcx));
+    }
+
+    /// An open menu goes when the list takes the keyboard: a tile's gives it back to the tile first, so hiding the list
+    /// comes back there. The list's own menu and card go with the list.
+    #[gpui::test]
+    fn ctrl_shift_p_closes_an_open_menu(cx: &mut TestAppContext) {
+        let (shell, vcx) = stage_beside(cx);
+        become_of(&shell, moderated_call(), vcx);
+        on_a_tile(vcx);
+        let menu = |vcx: &mut VisualTestContext| vcx.debug_bounds("menu-item-copy").is_some();
+        let tile = bobs_tile(vcx);
+        right_click(tile, vcx);
+        assert!(menu(vcx));
+        key(vcx, "ctrl-shift-p");
+        assert!(aside_open(vcx) && !menu(vcx));
+        assert!(on(vcx).starts_with("Person 0, "), "{}", on(vcx));
+        key(vcx, "ctrl-shift-p");
+        assert!(!aside_open(vcx) && !menu(vcx));
+        assert!(on(vcx).starts_with("Person 1"), "{}", on(vcx));
+        // The list's own.
+        let before = on_a_tile(vcx);
+        for card in [false, true] {
+            key(vcx, "ctrl-shift-p");
+            menu_of_bobs_row(vcx);
+            if card {
+                press_item("menu-item-profile", vcx);
+                assert!(vcx.debug_bounds("members-profile-card").is_some());
+            }
+            key(vcx, "ctrl-shift-p");
+            assert!(!aside_open(vcx) && !menu(vcx));
+            assert!(vcx.debug_bounds("members-profile-card").is_none());
+            assert_eq!(on(vcx), before, "card: {card}");
+        }
+    }
+
+    /// Someone who chose a pane's chord for a voice key has it for that alone.
+    #[gpui::test]
+    fn a_persons_own_chord_wins_over_members(cx: &mut TestAppContext) {
+        an_own_chord_wins(["ctrl-shift-p", "cmd-shift-p"], aside_open, cx);
+    }
+
+    /// `chords`: a pane's, and its twin; `open`: whether that pane is.
+    fn an_own_chord_wins(
+        chords: [&'static str; 2],
+        open: fn(&mut VisualTestContext) -> bool,
+        cx: &mut TestAppContext,
+    ) {
+        use voice::keys::{MUTE_HANDLED, ToggleDeafen, VoiceKeys, sync};
+        thread_local! {
+            static DEAFENED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        }
+        let (_, _, vcx) = open_app(cx, in_a_call(), None);
+        vcx.update(|window, cx| {
+            window.activate_window();
+            cx.on_action(|_: &ToggleDeafen, _| DEAFENED.with(|n| n.set(n.get() + 1)));
+        });
+        wide(vcx, 1240.0);
+        on_a_tile(vcx);
+        for deafen in [false, true] {
+            let chord = || chords[0].to_owned();
+            let keys = if deafen {
+                VoiceKeys {
+                    deafen: chord(),
+                    ..VoiceKeys::default()
+                }
+            } else {
+                VoiceKeys {
+                    mute: chord(),
+                    ..VoiceKeys::default()
+                }
+            };
+            vcx.update(|_, cx| sync(keys, cx));
+            MUTE_HANDLED.with(|n| n.set(0));
+            DEAFENED.with(|n| n.set(0));
+            for (pressed, twin) in [(chords[0], 1), (chords[1], 2)] {
+                key(vcx, pressed);
+                assert_eq!(
+                    MUTE_HANDLED.with(|n| n.get()),
+                    if deafen { 0 } else { twin }
+                );
+                assert_eq!(DEAFENED.with(|n| n.get()), if deafen { twin } else { 0 });
+                assert!(!open(vcx));
+            }
+        }
+        // Push to talk: held it opens the microphone, let go it closes it.
+        vcx.update(|window, cx| {
+            sync(VoiceKeys::default(), cx);
+            voice::set_ptt_key(voice::wid(window), Some((chords[0].into(), 0)), cx);
+        });
+        let sends = |vcx: &mut VisualTestContext| {
+            vcx.update(|window, cx| voice::ptt_sending(voice::wid(window), cx))
+        };
+        vcx.simulate_keystrokes(chords[0]);
+        assert!(sends(vcx));
+        assert!(!open(vcx));
+        key(vcx, chords[0]);
+        assert!(!sends(vcx));
+        assert!(!open(vcx));
+        // Given up, the keys are the list's again.
+        vcx.update(|window, cx| voice::set_ptt_key(voice::wid(window), None, cx));
+        key(vcx, chords[0]);
+        assert!(open(vcx));
+    }
+
+    /// One dialog, wherever it was asked from and whatever else is drawn.
+    #[gpui::test]
+    fn the_question_is_drawn_once(cx: &mut TestAppContext) {
+        let (app, shell, vcx) = open_app(cx, moderated_call(), None);
+        vcx.update(|window, _| window.activate_window());
+        wide(vcx, 1240.0);
+        members(&shell, vcx);
+        assert!(aside_open(vcx));
+        let ask = |vcx: &mut VisualTestContext, on: bool| {
+            vcx.update(|window, cx| {
+                let target = on.then_some((COMMUNITY, BOB));
+                crate::screens::members::ask_for_tests(voice::wid(window), target, cx);
+            });
+            redraw(vcx);
+        };
+        ask(vcx, true);
+        assert_eq!(dialogs(vcx), 1, "with the list open");
+        ask(vcx, false);
+        assert_eq!(dialogs(vcx), 0);
+        for section in [ServerSection::Members, ServerSection::Bans] {
+            app.update_in(vcx, |a, window, cx| {
+                let route = Route::ServerSettings {
+                    community: COMMUNITY,
+                    section: Some(section),
+                };
+                a.open_route(&route, window, cx)
+            });
+            redraw(vcx);
+            let before = dialogs(vcx);
+            ask(vcx, true);
+            assert_eq!(dialogs(vcx), before + 1, "in Server settings");
+            ask(vcx, false);
+        }
+    }
+
+    /// The aside stays when a tile takes the stage, goes while one fills the window, and comes back.
+    #[gpui::test]
+    fn the_aside_stays_when_a_tile_takes_the_focus_and_goes_in_full_screen(
+        cx: &mut TestAppContext,
+    ) {
+        let (shell, vcx) = stage_beside(cx);
+        members(&shell, vcx);
+        on_a_tile(vcx);
+        key(vcx, "enter");
+        assert!(aside_open(vcx));
+        let tile = voice::TileKey {
+            user: BOB,
+            device: BOB_DEVICE,
+            screen: true,
+        };
+        vcx.update(|window, cx| voice::toggle_tile_fullscreen(tile, window, cx));
+        redraw(vcx);
+        assert!(!aside_open(vcx));
+        key(vcx, "escape");
+        assert!(aside_open(vcx), "as it was");
+    }
+
+    /// Escape in the list goes to its button and leaves the list open; there it does nothing more.
+    #[gpui::test]
+    fn escape_in_the_stage_s_aside_moves_to_its_button(cx: &mut TestAppContext) {
+        let (shell, vcx) = stage_beside(cx);
+        members(&shell, vcx);
+        // A card or a menu in the list takes the first one.
+        key(vcx, "enter");
+        assert!(vcx.debug_bounds("members-profile-card").is_some());
+        key(vcx, "escape");
+        assert!(vcx.debug_bounds("members-profile-card").is_none());
+        assert!(on(vcx).starts_with("Person 0"));
+        for _ in 0..2 {
+            key(vcx, "escape");
+            assert!(aside_open(vcx));
+            assert_eq!(on(vcx), "Members");
+        }
+    }
+
+    /// The aside is a named region, and has its splitter in a window of 1024 px or more.
+    #[gpui::test]
+    fn the_aside_is_named_and_the_splitter_is_there_from_1024(cx: &mut TestAppContext) {
+        let (shell, vcx) = stage_beside(cx);
+        let splitter = "resize the side panel";
+        assert!(!says(vcx, splitter));
+        members(&shell, vcx);
+        assert!(says(vcx, splitter));
+        let region = |(role, name, _): &(gpui::Role, String, bool)| {
+            *role == gpui::Role::Complementary && name == "members"
+        };
+        assert!(tree(vcx).iter().any(region));
+        wide(vcx, 1024.0);
+        assert!(aside_open(vcx) && says(vcx, splitter));
+        wide(vcx, 1023.0);
+        members(&shell, vcx);
+        assert!(aside_open(vcx) && !says(vcx, splitter));
+    }
+
+    /// The AFK page has neither the button nor the aside.
+    #[gpui::test]
+    fn the_afk_page_has_no_members_button(cx: &mut TestAppContext) {
+        let (shell, vcx) = stage_beside(cx);
+        members(&shell, vcx);
+        assert!(vcx.debug_bounds("header-members").is_some());
+        let mut s = in_a_call();
+        let afk = dilla_client::state::ring::AfkSnapshot {
+            channel: Some(VOICE),
+            ..Default::default()
+        };
+        s.ring.afk.insert(COMMUNITY, afk);
+        shell.update(vcx, |sh, cx| sh.set_state(Arc::new(s), cx));
+        redraw(vcx);
+        assert!(vcx.debug_bounds("header-members").is_none());
+        assert!(!aside_open(vcx));
+    }
+
+    /// Somebody's voice going up and down draws no row of the list again; that they began to speak does.
+    #[cfg(feature = "test-hooks")]
+    #[gpui::test]
+    fn a_talking_call_does_not_redraw_the_list(cx: &mut TestAppContext) {
+        use crate::screens::redraws::{Panel, draws};
+        let (shell, vcx) = stage_beside(cx);
+        members(&shell, vcx);
+        let drawn = |vcx: &mut VisualTestContext| {
+            vcx.update(|window, cx| draws(voice::wid(window), Panel::Members, cx))
+        };
+        let settle = |vcx: &mut VisualTestContext| {
+            for _ in 0..100 {
+                animation_frame(vcx, 0);
+            }
+        };
+        settle(vcx);
+        let quiet = drawn(vcx);
+        let mut s = in_a_call();
+        s.voice.speaking.insert(BOB_DEVICE);
+        shell.update(vcx, |sh, cx| sh.set_state(Arc::new(s), cx));
+        vcx.run_until_parked();
+        settle(vcx);
+        let speaking = drawn(vcx);
+        assert!(speaking > quiet, "the row says so");
+        for _ in 0..60 {
+            animation_frame(vcx, 0);
+        }
+        assert_eq!(drawn(vcx), speaking);
     }
 }

@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -14,6 +15,7 @@ import (
 	"github.com/dilla-chat/dilla/internal/api"
 	"github.com/dilla-chat/dilla/internal/ds"
 	"github.com/dilla-chat/dilla/internal/id"
+	"github.com/dilla-chat/dilla/internal/ops"
 	"github.com/dilla-chat/dilla/internal/store"
 )
 
@@ -256,8 +258,11 @@ func TestGETDMsListsTheCallersDMsNewestFirst(t *testing.T) {
 	}
 	decode := func(row []cbor.RawMessage) (id.ID, uint64, []id.ID) {
 		t.Helper()
-		if len(row) != 3 {
-			t.Fatalf("DM row has %d elements, want 3", len(row))
+		if len(row) != 4 {
+			t.Fatalf("DM row has %d elements, want 4", len(row))
+		}
+		if !bytes.Equal(row[3], []byte{0x80}) {
+			t.Fatalf("the deleted members are %x, want an empty array and never null", row[3])
 		}
 		var ch id.ID
 		var kind uint64
@@ -289,6 +294,83 @@ func TestGETDMsListsTheCallersDMsNewestFirst(t *testing.T) {
 	_, daveTok := e.NewUser("dave")
 	if rows := list(daveTok); len(rows) != 0 {
 		t.Fatalf("dave's DMs = %d, want none", len(rows))
+	}
+}
+
+// The list says to the participants of a conversation, and to nobody else, which of them have deleted their account. An
+// account that the operator disabled is not marked. No name is sent.
+func TestADMListMarksADeletedAccount(t *testing.T) {
+	e, _ := memberEnv(t)
+	alice, aliceTok := e.NewUser("alice")
+	bob, bobTok := e.NewUser("bob")
+	gone, _ := e.NewUser("gone")
+	alsoGone, _ := e.NewUser("alsogone")
+	off, _ := e.NewUser("off")
+	_, eveTok := e.NewUser("eve")
+	pair, _ := openDM(t, e, aliceTok, gone)
+	group, _ := openDM(t, e, aliceTok, bob, gone, off, alsoGone)
+	withOff, _ := openDM(t, e, aliceTok, off)
+	withBob, _ := openDM(t, e, aliceTok, bob)
+	others, _ := openDM(t, e, bobTok, alsoGone)
+	// Two who are out of a group before the accounts are deleted: one who left and is deleted, and one who reads.
+	left, leftTok := e.NewUser("left")
+	out, outTok := e.NewUser("out")
+	smaller, _ := openDM(t, e, aliceTok, bob, gone, left, out)
+	for tok, u := range map[string]id.ID{leftTok: left, outTok: out} {
+		if status, body := e.Do(http.MethodDelete, memberPath(smaller, u), tok, nil); status != http.StatusNoContent {
+			t.Fatalf("leaving the group = %d (%x), want 204", status, body)
+		}
+	}
+
+	now := e.Clk.Now().Unix()
+	for _, u := range []id.ID{gone, alsoGone, left} {
+		if _, err := ops.DeleteAccount(t.Context(), e.Repo, u, now, ops.DeleteAccountOptions{}); err != nil {
+			t.Fatalf("DeleteAccount: %v", err)
+		}
+	}
+	if err := e.Repo.SetUserDisabled(t.Context(), off, &now); err != nil {
+		t.Fatalf("SetUserDisabled: %v", err)
+	}
+
+	type row struct {
+		_       struct{} `cbor:",toarray"`
+		Channel id.ID
+		Kind    uint64
+		Members []id.ID
+		Deleted []id.ID
+	}
+	for who, c := range map[string]struct {
+		token string
+		want  map[id.ID][]id.ID // conversation to its deleted members
+	}{
+		"alice": {aliceTok, map[id.ID][]id.ID{pair: {gone}, group: sortedIDs(gone, alsoGone), withOff: {}, withBob: {}, smaller: {gone}}},
+		"bob":   {bobTok, map[id.ID][]id.ID{group: sortedIDs(gone, alsoGone), withBob: {}, others: {alsoGone}, smaller: {gone}}},
+		"eve":   {eveTok, map[id.ID][]id.ID{}},
+		"out":   {outTok, map[id.ID][]id.ID{}},
+	} {
+		status, body := e.Do(http.MethodGet, "/v1/dms", c.token, nil)
+		if status != http.StatusOK {
+			t.Fatalf("GET /v1/dms = %d (%x)", status, body)
+		}
+		var rows []row
+		mustUnmarshalBody(t, body, &rows)
+		if len(rows) != len(c.want) {
+			t.Errorf("%s has %d conversations, want %d", who, len(rows), len(c.want))
+		}
+		for _, r := range rows {
+			want, ok := c.want[r.Channel]
+			if !ok || !slices.Equal(r.Deleted, want) {
+				t.Errorf("%s: a conversation of kind %d marks %v, want %v", who, r.Kind, r.Deleted, want)
+			}
+		}
+		for _, r := range rows {
+			if r.Channel == group && !slices.Equal(r.Members, sortedIDs(alice, bob, gone, off, alsoGone)) {
+				t.Errorf("%s: the group lost members: %v", who, r.Members)
+			}
+			if r.Channel == smaller && !slices.Equal(r.Members, sortedIDs(alice, bob, gone)) {
+				t.Errorf("%s: the smaller group lists %v, want nobody who left", who, r.Members)
+			}
+		}
 	}
 }
 

@@ -42,6 +42,62 @@ func (q *Queries) DeleteCommunityFingerprints(ctx context.Context, arg DeleteCom
 	return err
 }
 
+const deleteCursorsByUser = `-- name: DeleteCursorsByUser :execrows
+DELETE FROM device_cursors WHERE device_id IN (SELECT d.id FROM devices d WHERE d.user_id = ?)
+`
+
+type DeleteCursorsByUserParams struct {
+	UserID id.ID
+}
+
+func (q *Queries) DeleteCursorsByUser(ctx context.Context, arg DeleteCursorsByUserParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteCursorsByUser, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const deleteEndedCallMessages = `-- name: DeleteEndedCallMessages :execrows
+DELETE FROM mls_app_messages
+ WHERE mls_app_messages.group_id = ?1
+   AND mls_app_messages.seq IN (
+     SELECT m.seq FROM mls_app_messages m JOIN mls_groups g ON g.group_id = m.group_id
+      WHERE m.group_id = ?1 AND g.kind = 1 AND g.closed_at IS NOT NULL
+      ORDER BY m.seq LIMIT ?2)
+`
+
+type DeleteEndedCallMessagesParams struct {
+	GroupID id.ID
+	MaxRows int64
+}
+
+// Invariant 10: the messages of a call are not kept once its group (kind 1) is closed. At most max_rows of them,
+// oldest first.
+func (q *Queries) DeleteEndedCallMessages(ctx context.Context, arg DeleteEndedCallMessagesParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteEndedCallMessages, arg.GroupID, arg.MaxRows)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const deleteSlowmodeMarksByUser = `-- name: DeleteSlowmodeMarksByUser :execrows
+DELETE FROM slowmode_marks WHERE user_id = ?
+`
+
+type DeleteSlowmodeMarksByUserParams struct {
+	UserID id.ID
+}
+
+func (q *Queries) DeleteSlowmodeMarksByUser(ctx context.Context, arg DeleteSlowmodeMarksByUserParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteSlowmodeMarksByUser, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const getAppMessage = `-- name: GetAppMessage :one
 SELECT group_id, seq, epoch, uploader_device, blob, commitment_c, franking_tag, size, created, expires, deleted_at, franking_key_id, class FROM mls_app_messages WHERE group_id = ? AND seq = ?
 `
@@ -151,6 +207,42 @@ func (q *Queries) ListAppMessages(ctx context.Context, arg ListAppMessagesParams
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listEndedCallsWithMessages = `-- name: ListEndedCallsWithMessages :many
+SELECT g.group_id FROM mls_groups g
+ WHERE g.kind = 1 AND g.closed_at IS NOT NULL AND g.group_id > ?1
+   AND EXISTS (SELECT 1 FROM mls_app_messages m WHERE m.group_id = g.group_id)
+ ORDER BY g.group_id LIMIT ?2
+`
+
+type ListEndedCallsWithMessagesParams struct {
+	After   id.ID
+	MaxRows int64
+}
+
+// The closed call groups (kind 1) after `after` that still hold a message, in group order.
+func (q *Queries) ListEndedCallsWithMessages(ctx context.Context, arg ListEndedCallsWithMessagesParams) ([]id.ID, error) {
+	rows, err := q.db.QueryContext(ctx, listEndedCallsWithMessages, arg.After, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []id.ID{}
+	for rows.Next() {
+		var group_id id.ID
+		if err := rows.Scan(&group_id); err != nil {
+			return nil, err
+		}
+		items = append(items, group_id)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err

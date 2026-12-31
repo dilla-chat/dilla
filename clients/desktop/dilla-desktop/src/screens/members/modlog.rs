@@ -5,7 +5,7 @@
 
 use dilla_client::ClientError;
 use dilla_client::state::bot_admin::{ModerationCase, ModerationPage, VoiceAction, VoiceCase};
-use dilla_client::state::{ChannelId, CommunityId, UserId};
+use dilla_client::state::{AppState, ChannelId, CommunityId, UserId};
 
 /// ModerationLog.tsx `MAX_DISPLAY_CASES`.
 pub const MAX_DISPLAY_CASES: usize = 100;
@@ -182,8 +182,14 @@ impl Log {
     }
 }
 
-/// How a voice line names a channel: `#name`, or "a deleted channel" for one state does not hold.
-pub fn channel_label(name: Option<&str>) -> String {
+/// How a line of `community`'s log names `channel`: `#name`, or one phrase for a channel that this account may not view
+/// and for one that is gone. The app cannot tell them apart, and does not say that a hidden one is there.
+pub fn channel_named(state: &AppState, community: CommunityId, channel: ChannelId) -> String {
+    use dilla_client::features::notify::visible_channel_name;
+    channel_label(visible_channel_name(state, Some(community), &channel.hex()).as_deref())
+}
+
+fn channel_label(name: Option<&str>) -> String {
     match name {
         Some(name) => format!("#{name}"),
         None => crate::strings::t("admin.bot.moderationLog.unknownChannel").to_owned(),
@@ -261,7 +267,21 @@ pub fn set_test_pages(window: gpui::WindowId, pages: TestPages, cx: &mut gpui::A
 /// The test Bot of `window`, if a test set one.
 #[cfg(feature = "test-hooks")]
 pub(super) fn test_pages(window: gpui::WindowId, cx: &gpui::App) -> Option<TestPages> {
-    crate::per_window::get::<WindowLog>(window, cx).and_then(|w| w.test_pages.clone())
+    let set = crate::per_window::get::<WindowLog>(window, cx).and_then(|w| w.test_pages.clone());
+    #[cfg(feature = "automation")]
+    let set = set.or_else(|| FIXTURE_PAGES.with_borrow(Clone::clone));
+    set
+}
+
+#[cfg(feature = "automation")]
+thread_local! {
+    static FIXTURE_PAGES: std::cell::RefCell<Option<TestPages>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The Bot of a drawn world, for every window without one of its own (fixtures only).
+#[cfg(feature = "automation")]
+pub(crate) fn set_fixture_pages(pages: Option<TestPages>) {
+    FIXTURE_PAGES.set(pages);
 }
 
 /// A copy of `window`'s log, as the section draws it.
@@ -377,7 +397,7 @@ mod tests {
     }
 
     /// A move reads as one line naming the actor, the target and both channels; an unknown member falls back as the
-    /// log does, and a channel that is gone reads as "a deleted channel", with no '#'.
+    /// log does, and a channel that is gone reads as "a hidden or deleted channel", with no '#'.
     #[test]
     fn a_voice_move_reads_as_one_line() {
         let moved = voice_case("v", VoiceAction::Move, Some(ChannelId([4; 16])));
@@ -401,7 +421,7 @@ mod tests {
         let gone = voice_case("d", VoiceAction::Disconnect, None);
         assert_eq!(
             voice_line(&gone, name, |_| channel_label(None)),
-            "Ada disconnected unknown from a deleted channel"
+            "Ada disconnected unknown from a hidden or deleted channel"
         );
     }
 

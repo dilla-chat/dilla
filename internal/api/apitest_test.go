@@ -141,8 +141,22 @@ func (e *env) NewUserWithID(uid id.ID, username string) (id.ID, string) {
 		e.t.Fatalf("CreateDevice: %v", err)
 	}
 	tok := uid.String()
-	e.sess[tok] = auth.Session{UserID: uid, DeviceID: did, Scope: auth.ScopeEnrolled}
+	e.signIn(tok, uid, did)
 	return uid, tok
+}
+
+// signIn makes tok a session of the device: the stand-in's entry, and the row, because what an account keeps is written
+// only while its session is there (auth.HoldCaller). The row outlasts whatever a test advances the clock by.
+func (e *env) signIn(tok string, uid, did id.ID) {
+	e.t.Helper()
+	s := auth.Session{UserID: uid, DeviceID: did, Scope: auth.ScopeEnrolled, TokenHash: auth.TokenHash(tok)}
+	if err := e.Repo.CreateSession(context.Background(), store.SessionRow{
+		TokenHash: s.TokenHash, DeviceID: did, UserID: uid, Scope: uint8(s.Scope),
+		Created: e.Clk.Now().Unix(), Expires: 1 << 40, IdleExpires: 1 << 40,
+	}); err != nil {
+		e.t.Fatalf("CreateSession: %v", err)
+	}
+	e.sess[tok] = s
 }
 
 // Do sends one CBOR request and returns the status and the raw body.

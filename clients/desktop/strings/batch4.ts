@@ -33,7 +33,7 @@ export const batch4 = {
   'admin.bot.moderationLog.voiceError': 'Could not load voice actions. Try again.',
   'admin.bot.moderationLog.voiceUnavailable': 'The bot could not load voice actions. Try again.',
   // A voice action's channel that is gone (the {channel}, {from} and {to} of the lines below carry their own '#').
-  'admin.bot.moderationLog.unknownChannel': 'a deleted channel',
+  'admin.bot.moderationLog.unknownChannel': 'a hidden or deleted channel',
   'admin.bot.moderationLog.voiceMute': '{actor} server-muted {target}',
   'admin.bot.moderationLog.voiceUnmute': '{actor} undid the server mute of {target}',
   'admin.bot.moderationLog.voiceDeafen': '{actor} server-deafened {target}',

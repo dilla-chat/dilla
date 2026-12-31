@@ -376,21 +376,22 @@ func (g *Gateway) registerVersions(ctx context.Context, session auth.Session, s 
 	}
 	now := g.opts.Clock.Now()
 	c := &conn{
-		state:        stateReady,
-		userID:       session.UserID,
-		deviceID:     session.DeviceID,
-		scope:        session.Scope,
-		pairingGroup: session.PairingGroup,
-		isBot:        session.Bot != nil,
-		tokenHash:    session.TokenHash,
-		resume:       token,
-		groups:       map[id.ID]struct{}{},
-		remoteAddr:   remoteAddrFrom(ctx),
-		requests:     newRequestBudget(),
-		lastLive:     now,
-		ready:        now,
-		gw:           g,
-		ring:         newRing(g.ringLimitsFor(session.Bot != nil), g.opts.Clock),
+		state:         stateReady,
+		userID:        session.UserID,
+		deviceID:      session.DeviceID,
+		scope:         session.Scope,
+		pairingGroup:  session.PairingGroup,
+		isBot:         session.Bot != nil,
+		tokenHash:     session.TokenHash,
+		passwordReset: session.PasswordReset,
+		resume:        token,
+		groups:        map[id.ID]struct{}{},
+		remoteAddr:    remoteAddrFrom(ctx),
+		requests:      newRequestBudget(),
+		lastLive:      now,
+		ready:         now,
+		gw:            g,
+		ring:          newRing(g.ringLimitsFor(session.Bot != nil), g.opts.Clock),
 	}
 	if session.Bot != nil {
 		c.botInstallation, c.botCommunity = session.Bot.InstallationID, session.Bot.CommunityID
@@ -649,7 +650,8 @@ func (g *Gateway) rotateResume(c *conn) error {
 }
 
 // DeliverGroup fans one frame out to every connection of every member device of a group,
-// including the uploader's own (R30). The payload is encoded once by the caller.
+// including the uploader's own (R30), except a frame marked notToBots to a Bot's connection. The
+// payload is encoded once by the caller.
 func (g *Gateway) DeliverGroup(groupID id.ID, f Frame) {
 	f.Scope = normalizeFrameScope(f)
 	f.Scope.Groups = appendScopeID(f.Scope.Groups, groupID)
@@ -658,6 +660,9 @@ func (g *Gateway) DeliverGroup(groupID id.ID, f Frame) {
 		return
 	}
 	for _, c := range g.reg.connsOfGroup(groupID) {
+		if c.isBot && opSpecs[f.Op].notToBots {
+			continue
+		}
 		if g.allowWire3Scoped(c, requiresWire3) {
 			c.send(f)
 		}
@@ -1186,8 +1191,8 @@ var opNames = map[Op]string{
 	OpMLSCommitNeeded: "mls.commit_needed",
 	OpMLSEpochChanged: "mls.epoch_changed", OpMessageCT: "message.ct",
 	OpMLSWelcome: "mls.welcome", OpMessageDeleted: "message.deleted",
-	OpHistoryWanted: "history_wanted",
-	OpMessagePlain:  "message.plain", OpInteraction: "interaction",
+	OpHistoryWanted: "history_wanted", OpFilesRemoved: "files_removed",
+	OpMessagePlain: "message.plain", OpInteraction: "interaction",
 	OpPresence: "presence", OpTyping: "typing", OpVoiceState: "voice_state",
 	OpTypingSet: "typing_set", OpVoiceSelf: "voice_self", OpCallRing: "call_ring",
 	OpCommunityChanged: "community_changed", OpAFKAway: "afk_away",

@@ -1,10 +1,14 @@
 package store_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"math"
+	"sync"
 	"testing"
 
+	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/store"
 )
 
@@ -101,6 +105,131 @@ func TestCommunityRefStore(t *testing.T) {
 			gone, err := repo.ListCommunityBlobRefsOfDeletedCommunities(ctx, 10)
 			if err != nil || len(gone) != 1 || gone[0].CommunityID != other {
 				t.Fatalf("ListCommunityBlobRefsOfDeletedCommunities = %+v, %v; want the deleted community's one", gone, err)
+			}
+		})
+	}
+}
+
+// seedSoundRef writes a blob and uploader's confirmed reference of asset kind kind to it.
+func seedSoundRef(ctx context.Context, t *testing.T, repo store.Repository, community, uploader id.ID, sum [32]byte, kind uint8) {
+	t.Helper()
+	if err := repo.PutBlob(ctx, store.BlobRow{BlobID: sum[:], Size: 7, StorageRef: "fs:x", Created: 1}); err != nil {
+		t.Fatalf("PutBlob: %v", err)
+	}
+	if _, err := repo.PutCommunityBlobRef(ctx, store.CommunityBlobRef{BlobID: sum, CommunityID: community, UploaderUser: uploader,
+		UploaderDevice: id.New(), Kind: kind, Size: 7, CreatedAt: 5}); err != nil {
+		t.Fatalf("PutCommunityBlobRef: %v", err)
+	}
+	if err := repo.ConfirmCommunityBlobRef(ctx, community, sum, 6); err != nil {
+		t.Fatalf("ConfirmCommunityBlobRef: %v", err)
+	}
+}
+
+func sameEdit(a, b store.AssetEdit) bool {
+	return a.Community == b.Community && a.Blob == b.Blob && a.Rev == b.Rev && a.EditorUser == b.EditorUser &&
+		a.EditorDevice == b.EditorDevice && a.EditedAt == b.EditedAt && bytes.Equal(a.Sealed, b.Sealed)
+}
+
+// A sound's edit on both engines: one row per reference, replaced only by an edit made on the stored rev; the
+// list is per community and kind, by blob_id; an edit goes with its reference, however that goes.
+func TestAssetEditStore(t *testing.T) {
+	for engine, repo := range engines(t) {
+		t.Run(engine, func(t *testing.T) {
+			ctx := context.Background()
+			cid, other := seedCommunity(ctx, t, repo), seedCommunity(ctx, t, repo)
+			ada, mira := seedUser(ctx, t, repo).ID, seedUser(ctx, t, repo).ID
+			horn, rim, emoji := [32]byte(digest(0xe2)), [32]byte(digest(0xe1)), [32]byte(digest(0xe3))
+			seedSoundRef(ctx, t, repo, cid, ada, horn, 0)
+			seedSoundRef(ctx, t, repo, cid, ada, rim, 0)
+			seedSoundRef(ctx, t, repo, cid, ada, emoji, 3)
+			seedSoundRef(ctx, t, repo, other, ada, horn, 0)
+			edit := func(c id.ID, sum [32]byte, by id.ID, at int64, sealed string) store.AssetEdit {
+				return store.AssetEdit{Community: c, Blob: sum, EditorUser: by, EditorDevice: id.New(), EditedAt: at, Sealed: []byte(sealed)}
+			}
+			list := func(c id.ID, kind uint8) []store.AssetEdit {
+				t.Helper()
+				rows, err := repo.ListAssetEdits(ctx, c, kind)
+				if err != nil {
+					t.Fatalf("ListAssetEdits: %v", err)
+				}
+				return rows
+			}
+			first := edit(cid, horn, ada, 1_000, "first")
+			if _, err := repo.PutAssetEdit(ctx, first, 1); !errors.Is(err, store.ErrConflict) {
+				t.Fatalf("an edit on rev 1 of an unedited sound = %v, want ErrConflict", err)
+			}
+			if rev, err := repo.PutAssetEdit(ctx, first, 0); err != nil || rev != 1 {
+				t.Fatalf("the first edit = %d, %v; want 1", rev, err)
+			}
+			second := edit(cid, horn, mira, 2_000, "second")
+			for _, stale := range []uint64{0, 2, math.MaxInt64, math.MaxInt64 + 1, math.MaxUint64} {
+				if _, err := repo.PutAssetEdit(ctx, second, stale); !errors.Is(err, store.ErrConflict) {
+					t.Fatalf("an edit on rev %d of a sound at rev 1 = %v, want ErrConflict", stale, err)
+				}
+			}
+			first.Rev = 1
+			if rows := list(cid, 0); len(rows) != 1 || !sameEdit(rows[0], first) {
+				t.Fatalf("after refused edits the list = %+v, want the first alone", rows)
+			}
+			if rev, err := repo.PutAssetEdit(ctx, second, 1); err != nil || rev != 2 {
+				t.Fatalf("the second edit = %d, %v; want 2", rev, err)
+			}
+			if _, err := repo.PutAssetEdit(ctx, edit(cid, rim, ada, 3_000, "rim"), 0); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := repo.PutAssetEdit(ctx, edit(other, horn, ada, 4_000, "other"), 0); err != nil {
+				t.Fatal(err)
+			}
+			second.Rev = 2
+			if rows := list(cid, 0); len(rows) != 2 || rows[0].Blob != rim || !sameEdit(rows[1], second) {
+				t.Fatalf("the list = %+v, want both sounds by blob_id, the second edit whole", rows)
+			}
+			if rows := list(cid, 3); len(rows) != 0 {
+				t.Fatalf("the list of kind 3 = %+v, want none", rows)
+			}
+
+			// 16 at once on one rev: one lands.
+			var wg sync.WaitGroup
+			errs := make([]error, 16)
+			for i := range errs {
+				wg.Go(func() { _, errs[i] = repo.PutAssetEdit(ctx, edit(cid, horn, mira, 5_000, "race"), 2) })
+			}
+			wg.Wait()
+			landed := 0
+			for _, err := range errs {
+				if err == nil {
+					landed++
+				} else if !errors.Is(err, store.ErrConflict) {
+					t.Fatalf("a racing edit = %v, want ErrConflict", err)
+				}
+			}
+			if landed != 1 {
+				t.Fatalf("%d of 16 racing edits landed, want 1", landed)
+			}
+
+			// The delete of one reference, and the purge of a blob, take their edits.
+			if err := repo.DeleteCommunityBlobRef(ctx, cid, horn); err != nil {
+				t.Fatal(err)
+			}
+			if rows := list(cid, 0); len(rows) != 1 || rows[0].Blob != rim {
+				t.Fatalf("after the reference went the list = %+v, want the other sound's edit", rows)
+			}
+			if rows := list(other, 0); len(rows) != 1 {
+				t.Fatalf("the other community's edit went too: %+v", rows)
+			}
+			if _, err := repo.PutAssetEdit(ctx, second, 0); err == nil {
+				t.Fatal("an edit without its reference was stored")
+			}
+			if _, err := repo.DeleteAllBlobRefs(ctx, horn[:]); err != nil {
+				t.Fatal(err)
+			}
+			if rows := list(other, 0); len(rows) != 0 {
+				t.Fatalf("a purge left an edit: %+v", rows)
+			}
+			// The same sound added again starts without an edit.
+			seedSoundRef(ctx, t, repo, cid, ada, horn, 0)
+			if rev, err := repo.PutAssetEdit(ctx, first, 0); err != nil || rev != 1 {
+				t.Fatalf("the first edit of a sound added again = %d, %v; want 1", rev, err)
 			}
 		})
 	}

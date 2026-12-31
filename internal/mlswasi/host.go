@@ -76,10 +76,10 @@ import (
 // commit it, public_group_group_info_serves whether a device can join by a GroupInfo and
 // public_group_broken_nodes how many nodes of a stored tree are unusable, public_group_state says whether
 // the group context is the core's own, and validate_key_package answers E_KEY_PACKAGE for a package that is
-// not valid.
-const ABIVersion uint64 = 12
+// not valid. **13** since public_group_queue_judge has a verdict of its own for a KeyPackage out of its life.
+const ABIVersion uint64 = 13
 
-// RequiredExports is the 29-export ABI v12 surface plus the WASI reactor entry _initialize. New
+// RequiredExports is the 29-export surface since ABI v12 plus the WASI reactor entry _initialize. New
 // refuses any module that does not carry all of them: see the package comment.
 var RequiredExports = []string{
 	"_initialize",

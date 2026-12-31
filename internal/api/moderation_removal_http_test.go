@@ -245,14 +245,15 @@ func doCBORAuth(h http.Handler, method, path string, body []byte, token string) 
 	return rec
 }
 
-func TestBotWithoutRemovalCapabilityCanReadMarkersButCannotRemove(t *testing.T) {
+// A Bot without the removal capability reads neither feed of removals and removes nothing.
+func TestBotWithoutRemovalCapabilityReadsNoFeedAndCannotRemove(t *testing.T) {
 	h, deps := newTestAPI(t)
 	removalBotCase(t, h, deps, 0, nil)
 }
 
 // A ready Bot never removes a message, not even with the removal capability, a
 // manage_messages role and a target below it: the route is a human moderator's
-// (final review I1). The feed stays readable.
+// (final review I1). It reads neither feed either.
 func TestReadyRemovalCapableBotCannotPostRemoval(t *testing.T) {
 	h, deps := newTestAPI(t)
 	var group id.ID
@@ -331,10 +332,11 @@ func removalBotCase(t *testing.T, h http.Handler, deps api.Deps, capabilities ui
 	if setup != nil {
 		setup(group)
 	}
-	path := "/v1/groups/" + group.String() + "/moderation/removals"
-	// The Bot stores no text a removal would clear, so it does not read the feed and has no right to.
-	if response := doCBORAuth(h, http.MethodGet, path+"?after=0&limit=1", nil, token); response.Code != http.StatusForbidden {
-		t.Fatalf("a Bot read the removal feed: %d %x", response.Code, response.Body.Bytes())
+	// The Bot stores no text a removal would clear, so it does not read either feed and has no right to.
+	for _, path := range []string{removalPath(group), fileRemovalPath(group)} {
+		if response := doCBORAuth(h, http.MethodGet, path+"?after=0&limit=1", nil, token); response.Code != http.StatusForbidden {
+			t.Fatalf("a Bot read the feed %s: %d %x", path, response.Code, response.Body.Bytes())
+		}
 	}
 	proof := protocol.RemovalProof{RequestID: id.New(), ActorUser: bot, ActorDevice: device, CommunityID: community,
 		GroupID: group, TargetSequence: 1, Expires: uint64(now + 20)}
@@ -343,8 +345,11 @@ func removalBotCase(t *testing.T, h http.Handler, deps api.Deps, capabilities ui
 		t.Fatal(err)
 	}
 	postBody, _ := cborx.Marshal([]any{preimage[len("dilla moderation removal v1"):], ed25519.Sign(key, preimage)})
-	response := doCBORAuth(h, http.MethodPost, path, postBody, token)
-	if response.Code != http.StatusForbidden {
-		t.Fatalf("bot posted removal: %d %x", response.Code, response.Body.Bytes())
+	fileProof := mustCBOR(t, []any{uint64(1), id.New(), bot, device, community, group, uint64(1), [][]byte{bytes.Repeat([]byte{1}, 32)}, uint64(now + 20)})
+	fileBody := mustCBOR(t, []any{fileProof, ed25519.Sign(key, append([]byte(fileRemovalText), fileProof...))})
+	for path, body := range map[string][]byte{removalPath(group): postBody, fileRemovalPath(group): fileBody} {
+		if response := doCBORAuth(h, http.MethodPost, path, body, token); response.Code != http.StatusForbidden {
+			t.Fatalf("bot posted to %s: %d %x", path, response.Code, response.Body.Bytes())
+		}
 	}
 }

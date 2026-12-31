@@ -80,18 +80,17 @@ func (d *DS) unacceptedLeaves(ctx context.Context, groupID id.ID) (n, nodes int,
 	if err != nil {
 		return 0, 0, err
 	}
-	inst, err := d.opts.Wasm.Acquire(ctx)
-	if err != nil {
-		return 0, 0, err
-	}
-	defer inst.Release()
-	members, nodes, err := countedGroup(ctx, inst, groupID, blob)
+	var members []mlswasi.Member
+	err = d.withGuest(ctx, func(inst *mlswasi.Instance) (err error) {
+		members, nodes, err = countedGroup(ctx, inst, groupID, blob)
+		return err
+	})
 	if err != nil {
 		return 0, 0, err
 	}
 	lists := map[id.ID][]auth.ListedDevice{}
 	for _, m := range members {
-		ok, err := d.leafAccepted(ctx, inst, m, lists)
+		ok, err := d.leafAccepted(ctx, guestByQuestion{d}, m, lists)
 		if err != nil {
 			return n, nodes, err
 		}
@@ -100,6 +99,26 @@ func (d *DS) unacceptedLeaves(ctx context.Context, groupID id.ID) (n, nodes int,
 		}
 	}
 	return n, nodes, nil
+}
+
+// guestByQuestion takes a guest for each question and gives it back, so that nobody waits for one while the store is
+// read.
+type guestByQuestion struct{ d *DS }
+
+func (g guestByQuestion) VerifyCredential(ctx context.Context, credential, dskPub []byte) (info mlswasi.CredentialInfo, err error) {
+	err = g.d.withGuest(ctx, func(inst *mlswasi.Instance) (err error) {
+		info, err = inst.VerifyCredential(ctx, credential, dskPub)
+		return err
+	})
+	return info, err
+}
+
+func (g guestByQuestion) DeviceListEntries(ctx context.Context, list, sskPub, userID []byte) (entries []mlswasi.DeviceListEntry, err error) {
+	err = g.d.withGuest(ctx, func(inst *mlswasi.Instance) (err error) {
+		entries, err = inst.DeviceListEntries(ctx, list, sskPub, userID)
+		return err
+	})
+	return entries, err
 }
 
 // countedGroup reads the group's leaves and its broken nodes from a copy of its stored state. A large group takes

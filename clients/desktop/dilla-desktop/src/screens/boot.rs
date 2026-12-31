@@ -10,6 +10,8 @@
 //! - `revoked` (Package 10d): the instance no longer accepts this device (its start was refused as revoked, unlisted or
 //!   out of its session's scope). The web's words, and Forget this browser behind a confirmation, which wipes this
 //!   device's data for the instance and leaves the account's device list alone (Boot.tsx `forgetBrowser`).
+//! - `account-deleted`: the instance said that the account was deleted (`E_ACCOUNT_DELETED`). It never says who did it, so
+//!   neither does the splash; nothing is wiped before Forget this device, and its confirmation offers no way back in.
 //! - `host-restored`: the server was restored from an older backup that does not know this device. No removal, and never
 //!   worded as one: Try again comes first, Forget this device (behind the same confirmation) second.
 //! - `store-lost`: the key that opens the instance's store is gone from the keychain. Reset this browser behind a
@@ -29,7 +31,8 @@ use dilla_client::ClientError;
 use dilla_client::features::diagnostics::stable_code;
 use dilla_client::features::{drafts, sending};
 use dilla_client::state::{
-    AccountFailure, AccountPhase, AppState, ChannelId, MessageId, TimelineItem, TimelineItemState,
+    AccountFailure, AccountPhase, AppState, ChannelId, Ended, MessageId, TimelineItem,
+    TimelineItemState,
 };
 use gpui::{AnyElement, App, ElementId, IntoElement, ParentElement, Styled, Window, div};
 
@@ -56,6 +59,11 @@ pub enum Boot {
     },
     /// The instance no longer accepts this device: Forget this browser.
     Revoked,
+    /// The account was deleted: Forget this device.
+    AccountDeleted {
+        host: String,
+        username: String,
+    },
     /// The server was restored from an older backup, which does not know this device.
     HostRestored {
         host: String,
@@ -74,6 +82,7 @@ impl Boot {
             Self::Fatal { .. } => "boot.error.status",
             Self::StoreNewer { .. } => "boot.storeNewer.status",
             Self::Revoked => "boot.revoked.status",
+            Self::AccountDeleted { .. } => "boot.accountDeleted.status",
             Self::HostRestored { .. } => "boot.hostRestored.status",
             Self::StoreLost => "boot.storeLost.status",
             Self::Resetting => "boot.resetting.status",
@@ -85,6 +94,10 @@ impl Boot {
         match self {
             Self::Loading | Self::Resetting => None,
             Self::Revoked => Some(t("boot.revoked.detail").to_owned()),
+            Self::AccountDeleted { host, username } => Some(tf(
+                "boot.accountDeleted.detail",
+                &[("host", host), ("username", username)],
+            )),
             Self::HostRestored { host } => Some(tf("boot.hostRestored.detail", &[("host", host)])),
             Self::StoreLost => Some(t("boot.storeLost.detail").to_owned()),
             Self::Fatal { code } => Some(tf("boot.error.detail", &[("code", code)])),
@@ -102,7 +115,7 @@ impl Boot {
     pub fn action_key(&self) -> Option<&'static str> {
         match self {
             Self::Loading | Self::Resetting => None,
-            Self::Revoked => Some("boot.revoked.action"),
+            Self::Revoked | Self::AccountDeleted { .. } => Some("boot.revoked.action"),
             Self::HostRestored { .. } => Some("boot.hostRestored.action"),
             Self::StoreLost => Some("boot.storeLost.action"),
             Self::Fatal { .. } => Some("boot.error.action"),
@@ -121,12 +134,17 @@ impl Boot {
     }
 
     /// The confirmation behind the action that wipes (Boot.tsx's dialogs): its title, body and confirm keys. Only the
-    /// resets ask.
+    /// resets ask. The body names the `host`.
     pub fn confirm_keys(&self) -> Option<(&'static str, &'static str, &'static str)> {
         match self {
             Self::Revoked | Self::HostRestored { .. } => Some((
                 "boot.revoked.confirmTitle",
                 "boot.revoked.confirmBody",
+                "boot.revoked.confirmAction",
+            )),
+            Self::AccountDeleted { .. } => Some((
+                "boot.revoked.confirmTitle",
+                "boot.accountDeleted.confirmBody",
                 "boot.revoked.confirmAction",
             )),
             Self::StoreLost => Some((
@@ -146,6 +164,8 @@ pub enum StartFailure {
     SignIn,
     /// The instance no longer accepts this device, which the client made sure of ([`ClientError::Revoked`]).
     Revoked,
+    /// The account was deleted ([`ClientError::AccountDeleted`]).
+    AccountDeleted,
     /// The server was restored from an older backup, which does not know this device.
     HostRestored,
     /// The store's key is gone from the keychain: the web's `store-lost`.
@@ -161,6 +181,7 @@ pub fn classify(error: &ClientError) -> StartFailure {
     match error {
         ClientError::FactorRequired | ClientError::NoIdentity => StartFailure::SignIn,
         ClientError::Revoked => StartFailure::Revoked,
+        ClientError::AccountDeleted { .. } => StartFailure::AccountDeleted,
         ClientError::ServerRestored => StartFailure::HostRestored,
         // dilla-client's `StoreError::KeyMissing`, as the start reports it.
         ClientError::Store(m) if m.contains("key is missing") => StartFailure::StoreLost,
@@ -172,6 +193,16 @@ pub fn classify(error: &ClientError) -> StartFailure {
     }
 }
 
+/// What the instance said as it refused the device of `state`.
+pub fn refused(state: &AppState) -> ClientError {
+    match state.account.ended {
+        Some(Ended::Deleted) => ClientError::AccountDeleted {
+            username: dilla_client::ScreenName(state.account.username.clone()),
+        },
+        Some(Ended::Refused) | None => ClientError::Revoked,
+    }
+}
+
 /// Why the running client of `state` cannot go on, as its next start would report it; `None` while it can. A device that
 /// signs itself out is refused too, but goes its own way.
 pub fn ended(state: &AppState) -> Option<ClientError> {
@@ -179,7 +210,7 @@ pub fn ended(state: &AppState) -> Option<ClientError> {
         return None;
     }
     match (state.account.phase, state.account.failure) {
-        (AccountPhase::Revoked, _) => Some(ClientError::Revoked),
+        (AccountPhase::Revoked, _) => Some(refused(state)),
         (AccountPhase::Failed, Some(AccountFailure::ServerRestored)) => {
             Some(ClientError::ServerRestored)
         }
@@ -289,6 +320,12 @@ pub fn unsent_text(kept: Vec<(String, String)>, messages: &[Unsent]) -> Option<S
 /// The splash a failed start on `host` shows. The versions are not reported by the client yet, so they read 0 as the web's
 /// `?? 0` does.
 pub fn failure_boot(error: &ClientError, host: &str) -> Boot {
+    if let ClientError::AccountDeleted { username } = error {
+        return Boot::AccountDeleted {
+            host: host.to_owned(),
+            username: username.0.clone(),
+        };
+    }
     match classify(error) {
         StartFailure::StoreNewer => Boot::StoreNewer {
             found: 0,
@@ -312,6 +349,7 @@ pub fn fatal_code(error: &ClientError) -> String {
         ClientError::Store(_) => "E_STORE",
         ClientError::NoIdentity => "E_NO_IDENTITY",
         ClientError::Revoked => "E_REVOKED",
+        ClientError::AccountDeleted { .. } => "E_ACCOUNT_DELETED",
         ClientError::ServerRestored => "E_SERVER_RESTORED",
         ClientError::FactorRequired => "E_FACTOR_REQUIRED",
         ClientError::Network(_) => "E_NETWORK",
@@ -383,9 +421,12 @@ pub fn splash(
             )
         }));
     let action = boot.action_key().zip(on_action).map(|(key, on_action)| {
-        Button::new(ElementId::from("boot-action"), t(key))
-            .variant(ButtonVariant::Accent)
-            .on_click(move |_, window, cx| on_action(window, cx))
+        crate::tracked_box(
+            "boot-action",
+            Button::new(ElementId::from("boot-action-button"), t(key))
+                .variant(ButtonVariant::Accent)
+                .on_click(move |_, window, cx| on_action(window, cx)),
+        )
     });
     let copy = copy.map(|Copy { copied, on_copy }| {
         let label = match copied {
@@ -484,7 +525,7 @@ pub fn fatal(
         .body(
             div().flex().flex_col().children(
                 paragraph(
-                    t(body),
+                    &tf(body, &[("host", host)]),
                     text::UI,
                     dilla_desktop_ui::text::root_line_height(text::UI),
                     color::FG_2,
@@ -661,6 +702,35 @@ mod tests {
         assert!(revoked.starts_with("The server no longer accepts this device."));
     }
 
+    /// The words say what happened and no more: not who did it, and no way to sign in again.
+    #[test]
+    fn a_deleted_account_is_told_so_and_offered_no_way_back() {
+        let mut s = state_of(AccountPhase::Revoked, None);
+        s.account.username = "ada".into();
+        s.account.ended = Some(Ended::Refused);
+        assert!(matches!(ended(&s), Some(ClientError::Revoked)));
+        s.account.ended = Some(Ended::Deleted);
+        let error = ended(&s).unwrap();
+        assert_eq!(classify(&error), StartFailure::AccountDeleted);
+        assert_eq!(fatal_code(&error), "E_ACCOUNT_DELETED");
+        let boot = failure_boot(&error, "dilla.example");
+        assert_eq!(t(boot.status_key()), "This account was deleted");
+        assert_eq!(
+            boot.detail().unwrap(),
+            "The account ada on dilla.example was deleted. It cannot be brought back, and nobody can sign in to it. To \
+             clear Dilla’s data for this host from this device, forget this device."
+        );
+        assert_eq!(boot.action_key(), Some("boot.revoked.action"));
+        assert_eq!(boot.secondary_key(), None);
+        let body = |b: &Boot| tf(b.confirm_keys().unwrap().1, &[("host", "dilla.example")]);
+        assert_eq!(
+            body(&boot),
+            "This deletes Dilla’s data for dilla.example from this device."
+        );
+        // Nobody who was refused without a reason is promised that the account is there.
+        assert!(body(&Boot::Revoked).contains("If your account still exists, you can use it here"));
+    }
+
     fn state_of(phase: AccountPhase, failure: Option<AccountFailure>) -> AppState {
         let mut s = AppState::default();
         s.account.phase = phase;
@@ -713,6 +783,11 @@ mod tests {
         s.profile.signing_out = false;
         s.profile.signed_out = true;
         assert!(ended(&s).is_none());
+        // Shown all the same when there is unsent text to keep, and then with what the host said.
+        assert!(matches!(refused(&s), ClientError::Revoked));
+        s.account.ended = Some(Ended::Deleted);
+        assert!(matches!(refused(&s), ClientError::AccountDeleted { .. }));
+        s.account.ended = None;
         s.profile.signed_out = false;
         assert!(ended(&s).is_some(), "the sign-out did not go through");
     }

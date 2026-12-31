@@ -26,6 +26,8 @@ pub(crate) const E_CORE_STATE: &str = "E_CORE_STATE";
 pub(crate) const E_CORE_PENDING: &str = "E_CORE_PENDING";
 pub(crate) const E_CORE_NO_IDENTITY: &str = "E_CORE_NO_IDENTITY";
 pub(crate) const E_CORE_NOT_FOUND: &str = "E_CORE_NOT_FOUND";
+/// The file was removed from its message, by a moderator or by an entry this device could not check.
+pub(crate) const E_FILE_REMOVED: &str = "E_FILE_REMOVED";
 pub(crate) const E_CORE_MLS: &str = "E_CORE_MLS";
 pub(crate) const E_CORE_STORAGE: &str = "E_CORE_STORAGE";
 pub(crate) const E_CORE_RELOAD: &str = "E_CORE_RELOAD";

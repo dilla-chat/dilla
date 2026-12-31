@@ -91,9 +91,18 @@ WHERE d.dsk_pub = sqlc.arg(dsk_pub) AND (sqlc.arg(new_is_bot)::boolean OR u.kind
 
 -- name: ListBotInstallationsForRuntime :many
 SELECT * FROM bot_installations
-WHERE id > $1 AND removed_at IS NULL
+WHERE bot_installations.id > $1 AND removed_at IS NULL
   AND (runtime_id = $2 OR (state = 0 AND runtime_id IS NULL))
-ORDER BY id LIMIT sqlc.arg(max_rows)::bigint;
+  AND NOT EXISTS (SELECT 1 FROM communities c WHERE c.id = bot_installations.community_id AND c.deleted_at IS NOT NULL)
+ORDER BY bot_installations.id LIMIT sqlc.arg(max_rows)::bigint;
+
+-- name: ListRemovedBotInstallationsForRuntime :many
+-- The installations of this runtime that cannot come back: removed, or of a deleted community, whose installation row
+-- the soft delete leaves as it was. The rows stay for good.
+SELECT i.id, COALESCE(i.removed_at, c.deleted_at)::bigint AS removed_at
+FROM bot_installations i JOIN communities c ON c.id = i.community_id
+WHERE i.id > $1 AND i.runtime_id = $2 AND (i.removed_at IS NOT NULL OR c.deleted_at IS NOT NULL)
+ORDER BY i.id LIMIT sqlc.arg(max_rows)::bigint;
 
 -- name: SetBotMusicSettings :execrows
 UPDATE bot_installations SET music_volume = $1, music_idle_minutes = $2

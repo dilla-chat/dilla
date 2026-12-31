@@ -1,5 +1,7 @@
 //! How each section of the server settings draws (the `*_section` methods of [`Body`]) and the dialogs it opens.
 
+use dilla_client::features::channel_access::Held;
+use dilla_client::features::channel_grid::Grid;
 use dilla_client::features::server_admin::{AFK_TIMEOUTS, Direction, SLOW_STEPS, is_private, nfc};
 use dilla_client::state::Channel;
 use dilla_client::state::server_admin::GifRating;
@@ -18,9 +20,7 @@ use dilla_desktop_ui::components::icon_button::{IconButton, IconButtonSize};
 use dilla_desktop_ui::components::segmented::Segmented;
 use dilla_desktop_ui::components::select::Select;
 use dilla_desktop_ui::components::server_settings::layout;
-use dilla_desktop_ui::components::server_settings::permission_grid::{
-    GridGroup, GridRow, PermissionGrid,
-};
+use dilla_desktop_ui::components::server_settings::permission_grid::PermissionGrid;
 use dilla_desktop_ui::components::settings::frame::{Section, section_head};
 use dilla_desktop_ui::components::settings::group::{Banner, BannerTone, SettingsGroup};
 use dilla_desktop_ui::components::settings::row::{GroupPosition, Layout, Leading, SettingsRow};
@@ -32,7 +32,7 @@ use dilla_desktop_ui::metrics::Density;
 use dilla_desktop_ui::text::line;
 use dilla_desktop_ui::tokens::{color, font, radius, settings, text};
 
-use super::{Body, Dialogue};
+use super::{Body, Dialogue, grid};
 use crate::router::ServerSection;
 use crate::screens::picture_flow::{self, PictureOwner};
 use crate::screens::server_settings::model;
@@ -95,9 +95,17 @@ fn dim(text_: impl Into<SharedString>) -> AnyElement {
         .into_any_element()
 }
 
-pub(in crate::screens::server_settings) fn alert(text_: impl Into<SharedString>) -> AnyElement {
+/// Why something was refused: read out as it arrives, and wrapped, since it may say several things.
+pub(in crate::screens::server_settings) fn refusal(
+    id: &'static str,
+    text_: impl Into<SharedString>,
+) -> AnyElement {
+    let text_ = text_.into();
     div()
-        .child(line(
+        .id(id)
+        .a11y(Role::Alert, text_.clone())
+        .live(Live::Assertive)
+        .child(dilla_desktop_ui::text::flow_paragraph(
             text_,
             text::SM,
             dilla_desktop_ui::text::root_line_height(text::SM),
@@ -237,7 +245,7 @@ impl Body {
                 div()
                     .px(settings::ROW_PAD_X)
                     .pb(settings::ROW_PAD_Y)
-                    .child(alert(e))
+                    .child(refusal("afk-refused", e))
             });
         groups = groups.child(
             SettingsGroup::new("overview-voice", t("settingsRedesign.overview.group.voice")).card(
@@ -419,7 +427,7 @@ impl Body {
             )),
         ));
         if let Some(e) = &self.move_error {
-            blocks = blocks.child(alert(e.clone()));
+            blocks = blocks.child(refusal("move-refused", e.clone()));
         }
         // One group per category (the channels outside any first): the category's own buttons in its heading line, its
         // channels as Tight rows with their four buttons named in full; moves apply at once.
@@ -486,6 +494,7 @@ impl Body {
         out.push(self.delete_dialog(cx));
         out.push(self.category_dialog(window, cx));
         out.push(self.private_dialog(cx));
+        out.push(self.to_roles_dialog(cx));
         out
     }
 
@@ -697,10 +706,14 @@ impl Body {
             .into_any_element()
     }
 
-    /// The two dialogs reachable from a channel's Edit: the edit form and the private-channel question. The shell draws them
+    /// The dialogs reachable from a channel's Edit: the edit form and the questions it asks. The shell draws them
     /// over the conversation for the channel row menu's Edit channel.
     pub fn edit_dialogs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        vec![self.edit_dialog(window, cx), self.private_dialog(cx)]
+        vec![
+            self.edit_dialog(window, cx),
+            self.private_dialog(cx),
+            self.to_roles_dialog(cx),
+        ]
     }
 
     fn edit_dialog(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -835,25 +848,42 @@ impl Body {
             body =
                 body.child(self.permissions_panel(&c, afk, measure, Density::of(window, cx), cx));
         }
-        if let Some(e) = &self.dialogue_error {
-            body = body.child(alert(e.clone()));
-        }
-        // Task 8: a draft whose Save would hide the channel from this account says so above Save, which is held.
-        let hides = self.access_hides(channel_id);
-        if hides {
-            body = body.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .children(dilla_desktop_ui::text::paragraph(
-                        &tf("chperm.access.wouldHide", &[("name", &c.name)]),
-                        text::SM,
-                        dilla_desktop_ui::text::root_line_height(text::SM),
-                        color::DANGER,
-                        measure,
-                    )),
-            );
-        }
+        // Why nothing or not all is saved stands over the footer, in sight wherever the body is scrolled to. A draft that is
+        // not saved at all holds Save.
+        let failed = self
+            .dialogue_error
+            .clone()
+            .map(|e| refusal("edit-error", e));
+        let changes = (failed.is_some() && self.perm_changed).then(|| {
+            div().flex().child(
+                Button::new("edit-changes", t("chperm.changed.show"))
+                    .size(ButtonSize::Dialog)
+                    .disabled(self.dialogue_busy)
+                    .on_click(act_click(cx, move |this, window, cx| {
+                        this.show_changes(channel_id, window, cx)
+                    })),
+            )
+        });
+        let not_kept = (!self.perm_not_kept.is_empty()).then(|| {
+            let names = self.perm_not_kept.join(", ");
+            refusal(
+                "edit-not-kept",
+                tf("chperm.changed.notKept", &[("chips", &names)]),
+            )
+        });
+        let deleted = (!self.perm_deleted.is_empty()).then(|| {
+            let say = |role: &String| tf("chperm.changed.roleGone", &[("role", role)]);
+            let lines: Vec<String> = self.perm_deleted.iter().map(say).collect();
+            refusal("edit-role-gone", lines.join(" "))
+        });
+        let held = self.access_held(channel_id);
+        let held_why = held.map(|why| {
+            let why = match why {
+                Held::WouldHide => tf("chperm.access.wouldHide", &[("name", &c.name)]),
+                Held::ShowsNew => t("chperm.access.showsNew").to_owned(),
+            };
+            refusal("edit-held", why)
+        });
         let footer_cancel = Button::new("edit-cancel", t("admin.cancel"))
             .size(ButtonSize::Dialog)
             .on_click(act_click(cx, |this, _, cx| {
@@ -873,15 +903,29 @@ impl Body {
         )
         .variant(ButtonVariant::Accent)
         .size(ButtonSize::Dialog)
-        .disabled(self.dialogue_busy || hides)
+        .disabled(self.dialogue_busy || held.is_some())
         .on_click(act_click(cx, move |this, window, cx| {
             this.save_edit(channel_id, window, cx)
         }));
         // Taller than the dialog's max height, the body scrolls and the footer (Cancel, Save) stays in the window: `Dialog`.
-        Dialog::new("edit-channel", title, t("admin.cancel"))
+        let mut dialog = Dialog::new("edit-channel", title, t("admin.cancel"))
             .kind(DialogKind::Form)
             .show_default_close(false)
-            .body(body)
+            .body(body);
+        if failed.is_some() || not_kept.is_some() || deleted.is_some() || held_why.is_some() {
+            dialog = dialog.strip(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(layout::ROW_GAP)
+                    .children(failed)
+                    .children(changes)
+                    .children(not_kept)
+                    .children(deleted)
+                    .children(held_why),
+            );
+        }
+        dialog
             .footer(footer_cancel)
             // Tracked, so a test can see that the footer stays inside the window.
             .footer(crate::tracked_box("edit-channel-save", save))
@@ -1001,7 +1045,7 @@ impl Body {
         cx: &Context<Self>,
     ) -> AnyElement {
         use dilla_client::features::server_admin::{
-            PERM_GROUPS, Tri, add_options, channel_grid_bits, my_channel_bits, perm_entries, tri_of,
+            Tri, add_options, my_channel_bits, perm_entries,
         };
         let id = c.id;
         // The section's `<h3>` keeps the user agent's heading (only its margin is reset, `.dw-settings-section h3`): 1.17em of
@@ -1024,7 +1068,7 @@ impl Body {
                 .flex_col()
                 .gap(density.group_gap())
                 .child(heading())
-                .child(alert(t("chperm.error.unread")))
+                .child(refusal("permissions-unread", t("chperm.error.unread")))
                 .into_any_element();
         };
         let ctx = inputs.ctx();
@@ -1032,7 +1076,14 @@ impl Body {
         let mine: Vec<_> = self.with_perm_draft(c.id, &inputs.rows);
         let entries = perm_entries(&mine, &self.perm_added, &ctx);
         let options = add_options(&entries, &ctx);
-        let my_bits = my_channel_bits(&mine, &ctx);
+        // What the instance checks a Save against: the channel as it is now, not as the draft would leave it.
+        let stored: Vec<_> = inputs
+            .rows
+            .iter()
+            .filter(|o| o.channel == c.id)
+            .copied()
+            .collect();
+        let my_bits = my_channel_bits(&stored, &ctx);
         let label_of = |name: &str, is_everyone: bool| {
             if is_everyone {
                 t("chperm.everyone").to_owned()
@@ -1082,7 +1133,7 @@ impl Body {
         );
         if !open {
             if let Some(e) = &self.perm_error {
-                panel = panel.child(alert(e.clone()));
+                panel = panel.child(refusal("permissions-refused", e.clone()));
             }
             return panel.into_any_element();
         }
@@ -1111,7 +1162,11 @@ impl Body {
         for entry in &entries {
             let key = (entry.kind, entry.target);
             let shown = self.perm_open == Some(key);
-            let name = label_of(&entry.name, entry.is_everyone);
+            let name = if entry.left {
+                t("chperm.left.name").to_owned()
+            } else {
+                label_of(&entry.name, entry.is_everyone)
+            };
             let suffix = format!(
                 "{}-{}",
                 entry.kind,
@@ -1161,34 +1216,49 @@ impl Body {
             if shown {
                 let bot =
                     crate::screens::bot_admin::community_bot_name(&self.state, self.community);
-                let groups: Vec<GridGroup> = PERM_GROUPS
-                    .iter()
-                    .map(|(group, keys)| GridGroup {
-                        title: t(&format!("perm.group.{group}")).into(),
-                        rows: keys
-                            .iter()
-                            .filter(|(_, bit)| channel_grid_bits(*bit))
-                            .map(|(k, bit)| GridRow {
-                                id: SharedString::from((*bit).to_string()),
-                                label: t(&format!("perm.{k}")).into(),
-                                hint: crate::screens::bot_admin::perm_hint(k, &bot).into(),
-                                value: tri_of(entry.allow, entry.deny, *bit).wire(),
-                                disabled: !entry.editable || my_bits.is_some_and(|b| b & *bit == 0),
-                            })
-                            .collect(),
-                    })
-                    .filter(|g| !g.rows.is_empty())
-                    .collect();
+                let of = grid::GridOf {
+                    grid: Grid {
+                        entry,
+                        entries: &entries,
+                        ctx: &ctx,
+                        mine: my_bits,
+                        releases: self.state.threads.releases_channels.contains(&c.id),
+                    },
+                    kind: c.kind,
+                    bot: &bot,
+                    unfolded: &self.perm_unfolded,
+                };
+                let groups = grid::groups(&of);
+                // The head of the entry's rights, then the rights.
+                for (i, words) in grid::head(&of).into_iter().enumerate() {
+                    group = group.child(
+                        div()
+                            .id(SharedString::from(format!("perm-head-{suffix}-{i}")))
+                            .a11y(Role::Paragraph, words.clone())
+                            .child(dilla_desktop_ui::text::flow_paragraph(
+                                words,
+                                text::XS,
+                                dilla_desktop_ui::text::root_line_height(text::XS),
+                                color::FG_2,
+                            )),
+                    );
+                }
                 group = group.child(
                     PermissionGrid::new(
                         SharedString::from(format!("perm-grid-{suffix}")),
                         groups,
-                        [
-                            t("perm.allow").into(),
-                            t("perm.inherit").into(),
-                            t("perm.deny").into(),
-                        ],
+                        grid::words(),
                     )
+                    .disabled(self.dialogue_busy)
+                    .on_fold({
+                        let view = cx.entity().downgrade();
+                        move |group: &str, _: &mut Window, app: &mut App| {
+                            let _ = view.update(app, |this, cx| this.perm_fold(group, cx));
+                        }
+                    })
+                    .on_roles(act(cx, move |this, window, cx| {
+                        this.ask_roles(id, window, cx)
+                    }))
                     .on_change({
                         let view = cx.entity().downgrade();
                         move |bit: &str, value: &str, window: &mut Window, app: &mut App| {
@@ -1278,9 +1348,32 @@ impl Body {
             );
         }
         if let Some(e) = &self.perm_error {
-            panel = panel.child(alert(e.clone()));
+            panel = panel.child(refusal("permissions-refused", e.clone()));
         }
         panel.into_any_element()
+    }
+
+    /// "Set in Roles" with something unsaved in the channel's dialog asks first, over that dialog: Keep editing hands the
+    /// focus back to the link.
+    fn to_roles_dialog(&self, cx: &mut Context<Self>) -> AnyElement {
+        let channel = self.to_roles;
+        let body = channel.map_or_else(String::new, |c| self.to_roles_body(c, cx));
+        ConfirmDialog::new(
+            "to-roles-dialog",
+            t("settings.editing.leaveTitle"),
+            body,
+            t("settings.editing.discard"),
+            t("settings.editing.discard"),
+            t("settings.editing.keepEditing"),
+        )
+        .tone(Tone::Danger)
+        .open(channel.is_some())
+        .on_confirm(act(cx, |this, window, cx| this.go_to_roles(window, cx)))
+        .on_close(act(cx, |this, _, cx| {
+            this.to_roles = None;
+            cx.notify();
+        }))
+        .into_any_element()
     }
 
     fn private_dialog(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -1391,7 +1484,7 @@ impl Body {
             .disabled(self.dialogue_busy),
         );
         if let Some(e) = &self.dialogue_error {
-            body = body.child(alert(e.clone()));
+            body = body.child(refusal("category-refused", e.clone()));
         }
         Dialog::new(
             "category-dialog",
@@ -1468,7 +1561,7 @@ impl Body {
                                 div()
                                     .px(settings::ROW_PAD_X)
                                     .pb(settings::ROW_PAD_Y)
-                                    .child(alert(e.clone())),
+                                    .child(refusal("gif-key-refused", e.clone())),
                             )
                             .into_any_element(),
                     );
@@ -1728,7 +1821,7 @@ impl Body {
         let mut blocks = div().flex().flex_col().gap(settings::GROUP_GAP).child(make);
         if let Some((message, is_alert)) = &self.invite_message {
             blocks = blocks.child(if *is_alert {
-                alert(message.clone())
+                refusal("invites-refused", message.clone())
             } else {
                 dim(message.clone())
             });
@@ -2027,7 +2120,11 @@ impl Body {
         let mut block = div().flex().flex_col().child(group);
         // A refused bar Save is the bar's failed state; a reason (forbidden, installation changed) is said here.
         if let (Some(e), true, false) = (&d.error, permitted, d.bar_failure) {
-            block = block.child(div().mt(settings::NOTE_TO_CARD).child(alert(e.clone())));
+            block = block.child(
+                div()
+                    .mt(settings::NOTE_TO_CARD)
+                    .child(refusal("join-role-refused", e.clone())),
+            );
         }
         block.into_any_element()
     }

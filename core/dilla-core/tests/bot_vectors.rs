@@ -6,8 +6,8 @@ use dilla_core::bot::keypackage::{
     Intent, IntentResult, Publication, PublicationReceipt, Resolution,
 };
 use dilla_core::bot::{
-    Event, HelperRequest, HelperResponse, OriginalSendResponse, Receipt, RemovalProof, Response,
-    SendOutcome,
+    Event, FILE_REMOVAL_MAX_FILES, FILE_REMOVAL_PROOF_MAX, FileRemovalProof, HelperRequest,
+    HelperResponse, OriginalSendResponse, Receipt, RemovalProof, Response, SendOutcome,
 };
 use dilla_core::bot::{Request, RequestArgs};
 use dilla_core::cbor::Encoder;
@@ -607,6 +607,67 @@ fn context_result(
         .unwrap()
         .unwrap_or(DeviceId::from_bytes([1; 16]));
     check(community, now, group, user, device)
+}
+
+/// The proofs of removed files: each accepted one is read, written again and signed over as it stands there; the decoder
+/// refuses those that it is to refuse, and no other. The feed's own checks are in `src/client/file_removals.rs`.
+#[test]
+fn the_proof_matches_the_vectors() {
+    let corpus: Value = serde_json::from_str(include_str!("../../../protocol/vectors/bot.json"))
+        .expect("shared bot corpus parses");
+    let v = &corpus["file_removal"];
+    let b = |x: &Value| hex::decode(x.as_str().unwrap()).unwrap();
+    let number = |x: &Value| -> u64 { x.as_str().unwrap().parse().unwrap() };
+    assert_eq!(v["max_files"], FILE_REMOVAL_MAX_FILES);
+    assert_eq!(v["max_proof_bytes"], FILE_REMOVAL_PROOF_MAX);
+    let mut longest = 0;
+    for case in v["accepts"].as_array().unwrap() {
+        let name = &case["name"];
+        let bytes = b(&case["proof_hex"]);
+        let proof = FileRemovalProof::decode(&bytes).unwrap_or_else(|_| panic!("{name}"));
+        assert_eq!(
+            proof.request_id.as_bytes(),
+            &b(&v["request_id"])[..],
+            "{name}"
+        );
+        assert_eq!(
+            proof.actor_user.as_bytes(),
+            &b(&v["actor_user"])[..],
+            "{name}"
+        );
+        assert_eq!(
+            proof.actor_device.as_bytes(),
+            &b(&v["actor_device"])[..],
+            "{name}"
+        );
+        assert_eq!(
+            proof.community_id.as_bytes(),
+            &b(&v["community_id"])[..],
+            "{name}"
+        );
+        assert_eq!(proof.group_id.as_bytes(), &b(&v["group_id"])[..], "{name}");
+        assert_eq!(proof.target_seq, number(&case["target_seq"]), "{name}");
+        assert_eq!(proof.expires, number(&case["expires"]), "{name}");
+        let files: Vec<[u8; 32]> = case["blob_ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|id| b(id).try_into().unwrap())
+            .collect();
+        assert_eq!(proof.blob_ids, files, "{name}");
+        assert_eq!(proof.encode().unwrap(), bytes, "{name}");
+        assert_eq!(
+            proof.signature_preimage().unwrap(),
+            b(&case["preimage_hex"]),
+            "{name}"
+        );
+        longest = longest.max(bytes.len());
+    }
+    assert_eq!(longest, FILE_REMOVAL_PROOF_MAX);
+    for case in v["rejects"].as_array().unwrap() {
+        let refused = FileRemovalProof::decode(&b(&case["proof_hex"])).is_err();
+        assert_eq!(refused, case["refused_by"] == "proof", "{}", case["name"]);
+    }
 }
 
 /// Bot v2 task 7: the TypeScript generator's independent RFC 9180 implementation sealed these;

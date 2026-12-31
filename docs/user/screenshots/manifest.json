@@ -6,6 +6,7 @@
     "attachments-lightbox.png": { "test": "attachments::parity_attachments_lightbox", "frame": "attachments-lightbox-gpui-2x.png" },
     "attachments-media-player.png": { "test": "attachments::parity_attachments_media_player", "frame": "attachments-media-player-gpui-2x.png" },
     "bot-admin-installed.png": { "test": "bot_admin::native_bot_admin_installed", "frame": "native-bot-admin-installed-gpui-2x.png" },
+    "call-chat.png": { "test": "voice::native_stage_chat", "frame": "native-stage-chat-gpui-2x.png" },
     "commands-picker-unavailable.png": { "test": "bot::native_commands_picker_unavailable", "frame": "native-commands-picker-unavailable-gpui-2x.png" },
     "commands-private-result.png": { "test": "bot::parity_commands_private_result", "frame": "commands-private-result-gpui-2x.png" },
     "commands-reminders-panel.png": { "test": "bot::native_commands_reminders_panel", "frame": "native-commands-reminders-panel-gpui-2x.png" },
@@ -18,6 +19,7 @@
     "dms-home.png": { "test": "dms::parity_dms_home", "frame": "native-dms-home-gpui-2x.png" },
     "dms-identity-changed.png": { "test": "dms::native_dms_identity_changed", "frame": "native-dms-identity-changed-gpui-2x.png" },
     "dms-picker-group.png": { "test": "dms::parity_dms_picker_group", "frame": "native-dms-picker-group-gpui-2x.png" },
+    "edit-sound.png": { "test": "voice::native_sound_edit", "frame": "native-sound-edit-gpui-2x.png" },
     "factor-app.png": { "test": "sign_in::native_factor_app", "frame": "native-factor-app-gpui-2x.png" },
     "factor-choose.png": { "test": "sign_in::native_factor_choose", "frame": "native-factor-choose-gpui-2x.png" },
     "gpui-music-card.png": { "test": "bot_admin::parity_music_card_live", "frame": "native-music-card-live-gpui-2x.png" },
@@ -40,6 +42,8 @@
     "messages-pins.png": { "test": "messages::driven::native_messages_pins", "frame": "native-messages-pins-gpui-2x.png" },
     "messages-release-post.png": { "test": "messages::driven::parity_messages_release_post", "frame": "messages-release-post-gpui-2x.png" },
     "gpui-message-selection.png": { "test": "messages::driven::native_messages_selection", "frame": "native-messages-selection-gpui-2x.png" },
+    "host-reports.png": { "test": "host_reports::pictures::native_host_reports_open_900", "frame": "native-host-reports-open-900-gpui-2x.png" },
+    "messages-report.png": { "test": "messages::driven::native_messages_report", "frame": "native-messages-report-gpui-2x.png" },
     "messages-shared-history.png": { "test": "messages::driven::native_messages_shared_history", "frame": "native-messages-shared-history-gpui-2x.png" },
     "messages-webhook-post.png": { "test": "messages::driven::native_messages_webhook_post", "frame": "native-messages-webhook-post-gpui-2x.png" },
     "notify-settings.png": { "test": "notify::parity_notify_settings", "frame": "native-notify-settings-gpui-2x.png" },
@@ -91,6 +95,7 @@
     "shell-reconnecting.png": { "test": "shell::parity_shell_reconnecting", "frame": "shell-reconnecting-gpui-2x.png" },
     "shell-removed.png": { "test": "shell::native_shell_removed", "frame": "native-shell-removed-gpui-2x.png" },
     "sign-in-done.png": { "test": "sign_in::native_sign_in_done", "frame": "native-sign-in-done-gpui-2x.png" },
+    "sign-in-new-password.png": { "test": "sign_in::native_sign_in_new_password", "frame": "native-sign-in-new-password-gpui-2x.png" },
     "sign-in-factor.png": { "test": "sign_in::parity_sign_in_factor", "frame": "sign-in-factor-gpui-2x.png" },
     "sign-in-form.png": { "test": "sign_in::parity_sign_in_form", "frame": "sign-in-form-gpui-2x.png" },
     "sign-in-key.png": { "test": "sign_in::native_sign_in_key", "frame": "native-sign-in-key-gpui-2x.png" },
@@ -103,6 +108,10 @@
     "user-settings-privacy-blocked.png": { "test": "user_settings::native_user_settings_privacy_blocked", "frame": "native-user-settings-privacy-blocked-gpui-2x.png" },
     "user-settings-profile-picture.png": { "test": "user_settings::native_user_settings_profile_picture", "frame": "native-user-settings-profile-picture-gpui-2x.png" },
     "user-settings-sign-in.png": { "test": "user_settings::native_user_settings_sign_in", "frame": "native-user-settings-sign-in-gpui-2x.png" },
+    "user-settings-sign-in-changes.png": { "test": "user_settings::native_user_settings_changed_sign_in", "frame": "native-user-settings-sign-in-changes-gpui-2x.png" },
+    "user-settings-sign-in-confirm.png": { "test": "user_settings::native_user_settings_sign_in_confirm", "frame": "native-user-settings-sign-in-confirm-gpui-2x.png" },
+    "shell-sign-in-changed.png": { "test": "shell::native_shell_changed_sign_in", "frame": "native-shell-sign-in-changed-gpui-2x.png" },
+    "shell-sign-in-changed-several.png": { "test": "shell::native_shell_changed_sign_in_several", "frame": "native-shell-sign-in-changed-several-gpui-2x.png" },
     "user-settings-sync-on.png": { "test": "user_settings::native_user_settings_sync_on", "frame": "native-user-settings-sync-on-gpui-2x.png" },
     "voice-connection-stats.png": { "test": "voice::native_voice_stats_good", "frame": "native-voice-stats-good-gpui-2x.png", "crop": [112, 296, 800, 1184] },
     "voice-dock.png": { "test": "voice::native_voice_dock", "frame": "native-voice-dock-gpui-2x.png", "crop": [112, 1282, 488, 318] },
@@ -112,7 +121,11 @@
     "voice-settings-overlay.png": { "test": "voice_settings::parity::parity_voice_settings_overlay_on", "frame": "voice-settings-overlay-on-2x.png" },
     "voice-settings-section.png": { "test": "voice_settings::parity::parity_voice_settings_section", "frame": "voice-settings-section-gpui-2x.png" },
     "voice-stage-focused.png": { "test": "voice::parity_voice_stage_focused", "frame": "native-voice-stage-focused-gpui-2x.png" },
-    "voice-stage-group.png": { "test": "voice::parity_voice_stage_group", "frame": "native-voice-stage-group-gpui-2x.png" }
+    "voice-stage-group.png": { "test": "voice::parity_voice_stage_group", "frame": "native-voice-stage-group-gpui-2x.png" },
+    "voice-stage-members.png": { "test": "voice::native_stage_members", "frame": "native-stage-members-gpui-2x.png" }
   },
-  "manual": {}
+  "manual": {
+    "messages-remove-file.png": "shot by hand from two apps on a test host: a moderator removes one file",
+    "messages-remove-reasons.png": "shot by hand from two apps on a test host: the box of reasons not confirmed"
+  }
 }

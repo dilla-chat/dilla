@@ -4,6 +4,8 @@ Ctrl K
 D
 Lounge
 5 in voice
+Chat
+5
 Midgard Crew
 1 online
 ·
@@ -30,7 +32,7 @@ SA
 AFK
 LIVE
 Your scre…
-Sharing…
+Sharing …
 Add sound
 Mira
 Sam

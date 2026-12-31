@@ -531,7 +531,12 @@ mod access {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
-    use dilla_client::features::channel_access::{AccessDraft, ChipTarget};
+    use dilla_client::features::channel_access::{
+        AccessDraft, ChannelDraft, ChannelFields, ChipTarget, HistoryChange, OverwriteWrite,
+        Request,
+    };
+    use dilla_client::features::channel_save::Part;
+    use dilla_client::features::server_admin::Parent;
     use dilla_client::features::signup::{NewChannelKind, PrivateAccess};
     use dilla_client::state::UserId;
     use dilla_client::state::server_admin::{Overwrite, overwrites_in};
@@ -650,6 +655,27 @@ mod access {
             .map(|o| (o.allow, o.deny))
     }
 
+    /// A Save of the chips alone.
+    fn chips(access: AccessDraft) -> ChannelDraft {
+        ChannelDraft {
+            access: Some(access),
+            ..ChannelDraft::default()
+        }
+    }
+
+    /// `draft`, made over `channel`'s entries as `client` reads them now.
+    async fn over(
+        client: &Client,
+        c: CommunityId,
+        channel: ChannelId,
+        draft: ChannelDraft,
+    ) -> ChannelDraft {
+        ChannelDraft {
+            seen: overwrites_until(client, c, channel, "the entries", |_| true).await,
+            ..draft
+        }
+    }
+
     fn sorted(mut ids: Vec<[u8; 16]>) -> Vec<[u8; 16]> {
         ids.sort_unstable();
         ids
@@ -674,9 +700,10 @@ mod access {
         };
         let admin = cs[0].server_admin();
         admin
-            .save_access(general, draft)
+            .save_channel(general, over(&cs[0], c, general, chips(draft)).await)
             .wait()
             .await
+            .map(|saved| assert_eq!((saved.stopped, saved.left), (None, vec![])))
             .expect("save");
         assert_eq!(
             channel_members(&cs[0], general).await,
@@ -696,6 +723,58 @@ mod access {
             |s| s.channel(general).is_none(),
         )
         .await;
+    }
+
+    /// All of Edit channel in one Save, and what a look after a lost answer finds of each request, before and after it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+    async fn one_save_writes_all_of_a_channel_and_can_be_looked_up() {
+        let (_host, _ps, cs, c) = people("access-all", &["olof", "ada"]).await;
+        let general = channel_named(&cs[0], c, "general").await;
+        let admin = cs[0].server_admin();
+        let everyone = admin.load_access(c).wait().await.unwrap().everyone.unwrap();
+        let now = admin.load_history_policy(general).wait().await.unwrap();
+        let to = if now == 7 { 30 } else { 7 };
+        let draft = ChannelDraft {
+            fields: Some(ChannelFields {
+                name: Some("plans".into()),
+                topic: Some("for the crew".into()),
+                parent: Parent::Keep,
+                slowmode: Some(30),
+            }),
+            history: Some(HistoryChange { now, to }),
+            ..chips(AccessDraft {
+                private: true,
+                access: vec![],
+                except: vec![],
+            })
+        };
+        let private = OverwriteWrite {
+            kind: 0,
+            target: everyone,
+            allow: 0,
+            deny: V,
+        };
+        let requests = vec![Request::Entry(private), Request::History, Request::Fields];
+        let look = || admin.has(general, draft.clone(), requests.clone()).wait();
+        let (yes, no) = (Some(true), Some(false));
+        assert_eq!(look().await.unwrap(), [yes, no, no, no]);
+        let saved = admin
+            .save_channel(general, over(&cs[0], c, general, draft.clone()).await)
+            .wait()
+            .await
+            .expect("save");
+        assert_eq!((saved.stopped, saved.left), (None, vec![]));
+        assert_eq!(look().await.unwrap(), [yes, yes, yes, yes]);
+        // No Bot is here, and no channel is marked.
+        for (on, so) in [(true, no), (false, yes)] {
+            let bot = ChannelDraft {
+                bot: Some(on),
+                ..ChannelDraft::default()
+            };
+            let looked = admin.has(general, bot, vec![Request::Bot]).wait().await;
+            assert_eq!(looked.unwrap(), [yes, so]);
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -722,9 +801,10 @@ mod access {
             except: vec![],
         };
         admin
-            .save_access(general, draft)
+            .save_channel(general, over(&cs[0], c, general, chips(draft)).await)
             .wait()
             .await
+            .map(|saved| assert_eq!((saved.stopped, saved.left), (None, vec![])))
             .expect("save");
         overwrites_until(&cs[0], c, general, "Kim's overwrite gone", |r| {
             row(r, 1, kim.user_id).is_none()
@@ -831,7 +911,7 @@ mod access {
         };
         let refused = cs[1]
             .server_admin()
-            .save_access(general, draft)
+            .save_channel(general, over(&cs[1], c, general, chips(draft)).await)
             .wait()
             .await
             .unwrap_err();
@@ -843,42 +923,256 @@ mod access {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
-    async fn a_failed_remove_leaves_access_wider_not_narrower() {
-        let (_host, ps, cs, c, general, mods, high) = managed("access-wider").await;
-        let kim = &ps[2];
-        // Kim added, high removed. high ranks above bob, so the instance refuses its removal (403, the rank rule): the
-        // last write fails on its own, with no seam.
+    async fn a_refused_write_stops_before_anybody_comes_in() {
+        let (_host, ps, cs, c, general, mods, high) = managed("access-stop").await;
+        let kim = UserId(ps[2].user_id);
+        // Kim added, high removed. high ranks above bob, so the instance refuses its removal (403, the rank rule), and
+        // what takes away comes first.
         let draft = AccessDraft {
             private: true,
-            access: vec![
-                ChipTarget::Role(mods),
-                ChipTarget::Member(UserId(kim.user_id)),
-            ],
+            access: vec![ChipTarget::Role(mods), ChipTarget::Member(kim)],
             except: vec![],
         };
+        let saved = cs[1]
+            .server_admin()
+            .save_channel(general, over(&cs[1], c, general, chips(draft)).await)
+            .wait()
+            .await
+            .expect("an answer that says what is saved");
+        assert_eq!(saved.stopped.map(|(_, e)| e.status), Some(403));
+        assert_eq!(saved.saved, []);
+        assert_eq!(
+            saved.left,
+            [ChipTarget::Role(high), ChipTarget::Member(kim)].map(Part::Access)
+        );
+        let rows = overwrites_until(&cs[0], c, general, "the overwrites", |r| r.len() == 3).await;
+        assert_eq!(row(&rows, 1, kim.0), None, "nobody came in");
+        assert_eq!(row(&rows, 0, high), Some((V, 0)));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+    async fn a_manager_makes_a_channel_private_to_their_own_role() {
+        let (_host, ps, cs, c) = people("access-own", &["olof", "bob", "kim"]).await;
+        let general = channel_named(&cs[0], c, "general").await;
+        channel_named(&cs[1], c, "general").await;
+        let crew = role(&cs[0], c, "crew", V, &[&ps[1]], &[&cs[0], &cs[1]]).await;
+        role(
+            &cs[0],
+            c,
+            "mods",
+            V | perm::MANAGE_ROLES,
+            &[&ps[1]],
+            &[&cs[0], &cs[1]],
+        )
+        .await;
+        let everyone = cs[1]
+            .server_admin()
+            .load_access(c)
+            .wait()
+            .await
+            .unwrap()
+            .everyone
+            .unwrap();
+        // The instance refuses "private" from bob while crew is not in.
         let refused = cs[1]
             .server_admin()
-            .save_access(general, draft)
+            .set_overwrite(c, general, 0, everyone, 0, V)
             .wait()
             .await
             .unwrap_err();
-        assert_eq!(refused.status, 403, "{refused}");
-        let rows = overwrites_until(&cs[0], c, general, "Kim's allow", |r| {
-            row(r, 1, kim.user_id).is_some()
+        assert_eq!(refused.status, 400, "{refused}");
+        let draft = AccessDraft {
+            private: true,
+            access: vec![ChipTarget::Role(crew)],
+            except: vec![],
+        };
+        let saved = cs[1]
+            .server_admin()
+            .save_channel(general, over(&cs[1], c, general, chips(draft)).await)
+            .wait()
+            .await
+            .expect("save");
+        assert_eq!(saved.stopped, None);
+        assert!(!saved.changed, "nobody else changed anything");
+        let rows = overwrites_until(&cs[0], c, general, "both", |r| r.len() == 2).await;
+        assert_eq!(row(&rows, 0, everyone), Some((0, V)));
+        assert_eq!(row(&rows, 0, crew), Some((V, 0)));
+    }
+
+    /// The owner has the dialog of #general open, where Kim is let in, and lets crew in; meanwhile bob takes Kim out. The
+    /// Save sends nothing and Kim stays out; over the entries as they are now it saves crew alone. A new slow mode needs no
+    /// entry and is saved at once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+    async fn a_save_never_lets_back_in_whom_somebody_else_took_out() {
+        let (_host, ps, cs, c, general, mods, high) = managed("access-two").await;
+        let kim = UserId(ps[2].user_id);
+        let (owner, bob) = (cs[0].server_admin(), cs[1].server_admin());
+        let let_in = owner.set_overwrite(c, general, 1, kim.0, V, 0);
+        let_in.wait().await.expect("Kim let in");
+        let crew = role(&cs[0], c, "crew", V, &[], &[]).await;
+        let access = [
+            ChipTarget::Role(mods),
+            ChipTarget::Role(high),
+            ChipTarget::Member(kim),
+            ChipTarget::Role(crew),
+        ];
+        let draft = chips(AccessDraft {
+            private: true,
+            access: access.to_vec(),
+            except: vec![],
+        });
+        let draft = over(&cs[0], c, general, draft).await;
+        assert_eq!(row(&draft.seen, 1, kim.0), Some((V, 0)));
+
+        let take_out = bob.set_overwrite(c, general, 1, kim.0, 0, 0);
+        take_out.wait().await.expect("Kim taken out");
+        let refused = owner.save_channel(general, draft.clone()).wait().await;
+        assert_eq!(refused.unwrap_err().code, "E_ENTRIES_CHANGED");
+        let rows = overwrites_until(&cs[0], c, general, "the overwrites", |_| true).await;
+        assert_eq!(row(&rows, 1, kim.0), None);
+        assert_eq!(row(&rows, 0, crew), None, "nothing was written");
+
+        let name = ChannelDraft {
+            fields: Some(ChannelFields {
+                name: None,
+                topic: None,
+                parent: Parent::Keep,
+                slowmode: Some(30),
+            }),
+            ..ChannelDraft::default()
+        };
+        let saved = owner
+            .save_channel(general, name)
+            .wait()
+            .await
+            .expect("save");
+        assert_eq!(saved.stopped, None);
+        assert!(!saved.changed, "nobody else changed anything");
+        assert!(!channel_members(&cs[0], general).await.contains(&kim.0));
+
+        let mut again = draft;
+        again.seen = rows;
+        if let Some(access) = &mut again.access {
+            access
+                .access
+                .retain(|chip| *chip != ChipTarget::Member(kim));
+        }
+        let saved = owner
+            .save_channel(general, again)
+            .wait()
+            .await
+            .expect("save");
+        assert_eq!((saved.stopped, saved.left), (None, vec![]));
+        let rows =
+            overwrites_until(&cs[0], c, general, "crew", |r| row(r, 0, crew).is_some()).await;
+        assert_eq!(row(&rows, 1, kim.0), None);
+    }
+
+    /// The write of one entry of a Save: the instance refuses it over another entry than the one it names, a deletion too.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+    async fn an_entry_is_written_only_over_the_one_it_names() {
+        let (_host, ps, cs, c) = people("access-over", &["olof", "kim"]).await;
+        let general = channel_named(&cs[0], c, "general").await;
+        let (admin, kim) = (cs[0].server_admin(), ps[1].user_id);
+        let write = |over: (u32, u32), (allow, deny): (u32, u32)| {
+            let entry = OverwriteWrite {
+                kind: 1,
+                target: kim,
+                allow,
+                deny,
+            };
+            admin.write_overwrite(c, general, entry, Some(over)).wait()
+        };
+        let muted = (0, perm::SEND_MESSAGES);
+        write((0, 0), muted).await.expect("over nothing");
+        for wanted in [(0, V), (0, 0)] {
+            let refused = write((0, 0), wanted).await.unwrap_err();
+            assert_eq!((refused.status, refused.code.as_str()), (409, "E_CONFLICT"));
+        }
+        let rows = overwrites_until(&cs[0], c, general, "the entry", |_| true).await;
+        assert_eq!(row(&rows, 1, kim), Some(muted), "nothing was written");
+        write(muted, (0, 0)).await.expect("deleted over itself");
+        let rows = overwrites_until(&cs[0], c, general, "the entry", |_| true).await;
+        assert_eq!(row(&rows, 1, kim), None);
+    }
+
+    /// The table of the review of `6dd2e5286`: what a moderator may do to somebody who left, in one Save with "private".
+    /// The instance answers 404 to all of it but the removal, and the channel is private whatever it answers.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+    async fn somebody_who_left_does_not_keep_a_channel_open() {
+        let (_host, ps, cs, c) = people("access-left", &["olof", "bob", "kim"]).await;
+        let (bob, kim) = (UserId(ps[1].user_id), UserId(ps[2].user_id));
+        let general = channel_named(&cs[0], c, "general").await;
+        let admin = cs[0].server_admin();
+        let send = perm::SEND_MESSAGES;
+        for user in [bob, kim] {
+            admin
+                .set_overwrite(c, general, 1, user.0, 0, V | send)
+                .wait()
+                .await
+                .expect("a deny");
+        }
+        for client in &cs[1..] {
+            client.server_admin().leave(c).wait().await.expect("leave");
+        }
+        wait_for(&cs[0], Duration::from_secs(20), "both gone", |s| {
+            s.members.get(&c).is_some_and(|m| m.len() == 1)
         })
         .await;
-        assert_eq!(row(&rows, 1, kim.user_id), Some((V, 0)), "the add is kept");
-        assert_eq!(
-            row(&rows, 0, high),
-            Some((V, 0)),
-            "the removed role still sees it"
-        );
-        assert_eq!(row(&rows, 0, mods), Some((V, 0)));
-        assert!(
-            channel_members(&cs[0], general)
-                .await
-                .contains(&kim.user_id)
-        );
+        // Bob gets access and Kim a new deny: neither is here. Private is saved, and so is everything else.
+        let draft = ChannelDraft {
+            access: Some(AccessDraft {
+                private: true,
+                access: vec![ChipTarget::Member(bob)],
+                except: vec![ChipTarget::Member(kim)],
+            }),
+            entries: vec![((1, kim.0), (0, send | perm::ATTACH_FILES))],
+            ..ChannelDraft::default()
+        };
+        let saved = admin
+            .save_channel(general, over(&cs[0], c, general, draft).await)
+            .wait()
+            .await
+            .expect("save");
+        assert_eq!(saved.stopped, None);
+        assert!(!saved.changed, "nobody else changed anything");
+        let mut gone = saved.gone;
+        gone.sort_by_key(|u| u.0);
+        let mut both = vec![bob, kim];
+        both.sort_by_key(|u| u.0);
+        assert_eq!(gone, both);
+        assert_eq!(saved.saved, [Part::Access(ChipTarget::Everyone)]);
+        let everyone = admin.load_access(c).wait().await.unwrap().everyone.unwrap();
+        let rows = overwrites_until(&cs[0], c, general, "private", |r| {
+            row(r, 0, everyone) == Some((0, V))
+        })
+        .await;
+        assert_eq!(row(&rows, 1, kim.0), Some((0, V | send)), "as it was");
+        // The chip alone goes and the rest stays, or the entry goes whole.
+        let removed = ChannelDraft {
+            access: Some(AccessDraft {
+                private: true,
+                access: vec![],
+                except: vec![],
+            }),
+            entries: vec![((1, kim.0), (0, 0))],
+            ..ChannelDraft::default()
+        };
+        let saved = admin
+            .save_channel(general, over(&cs[0], c, general, removed).await)
+            .wait()
+            .await
+            .expect("save");
+        assert_eq!((saved.stopped, saved.gone), (None, vec![]));
+        let rows = overwrites_until(&cs[0], c, general, "Kim's entry gone", |r| {
+            row(r, 1, kim.0).is_none()
+        })
+        .await;
+        assert_eq!(row(&rows, 1, bob.0), Some((0, send)));
     }
 }
 

@@ -161,8 +161,8 @@ on the order in which rows reach it.
 
 - **Target.** The target of `X` in a group (in an end-to-end encrypted group; a server-readable
   channel names the `seq`, § Envelope) is the earliest (lowest `seq`) type-0 envelope with
-  `msg_id = X` the receiver holds there, shown or deleted. A later type-0 envelope that repeats `X`
-  is shown as its own message and is never a target. A type-0 envelope whose `msg_id` a row the
+  `msg_id = X` the receiver holds there, shown or deleted. A later repeat of it (`10` § Removing files of a
+  message defines the word) is shown as its own message and is never a target. A type-0 envelope whose `msg_id` a row the
   receiver holds with a lower `seq` already names (the `reply_to` of a fold or of a reply) repeats
   an original the receiver does not hold (deleted or undecryptable when fetched, or sent before it
   joined) and is never a target either. A fold applies only to a target with a lower `seq` than its
@@ -183,7 +183,8 @@ on the order in which rows reach it.
   (`02`), and deletes the message's blob references. When the deletion came from the delivery
   service (a moderator's removal, or the author's own delete through it), the author's client does
   the same once it applies it. No other member's client can: when the author's client is out of the
-  group, or may no longer view the channel, before it has asked, the blob references stay. It keeps
+  group, or may no longer view the channel, before it has asked, the blob references stay, unless a
+  moderator removes the files (`10` § Removing files of a message). The author's client keeps
   the request for as long as it holds its store, and asks again once it is back in. The message
   delete's `E_NOT_FOUND` is also the answer to a device outside the group, so it does not show that
   the message is gone: the client reads the message (`02`, the group's messages from its `seq`),
@@ -510,9 +511,10 @@ An envelope refused at decoding is dropped whole, never logged with ids.
   checked against the signer at its reference's `created_ts`. The current icon is the confirmed
   kind-1 reference greatest by (`created_ts`, `blob_id`).
 
-**Reconciliation.** On every op 54 `community_changed` for the community, and on start, the client
-re-reads the reference list and drops entries without a live reference. A live confirmed reference
-with no catalog entry for more than 60 s makes the client send a snapshot request.
+**Reconciliation.** On every op 54 `community_changed` for the community, on start and after a reconnect,
+the client re-reads the reference list and drops entries without a live reference. A live confirmed reference
+with no catalog entry for more than 60 s makes the client send a snapshot request. The sounds' edits are
+read after it (§ Asset edit, "Reading the list").
 
 **Snapshots.** A device's catalog is **complete** when it holds an accepted entry for every live,
 confirmed reference in the reference list, and stays complete while it applies every group message
@@ -540,7 +542,136 @@ missing.
 
 **Removing** an asset (its uploader, or for kind 0 a `manage_sounds` holder): `DELETE` the reference
 (`09` § Server assets), then send op 1. Every app drops its catalog entry and deletes its cached
-ciphertext and decoded samples.
+ciphertext and decoded samples. The reference's edit goes with it (§ Asset edit).
+
+## Asset edit
+
+An **asset edit** changes the name and icon a sound (kind 0) is **shown** with. It is not an envelope
+and travels in no group: the instance keeps at most one edit per reference, sealed, beside the
+reference (`09` § Server assets), and orders the edits by `rev`. The record, its signature, its
+`asset_id`, its clip and every snapshot stay as they were: a snapshot carries the original record,
+never the edited name. No other kind has edits.
+
+**The sealed bytes.** `||` joins bytes; every part has a fixed length.
+
+```
+sealed    = nonce || AES-256-GCM(k, nonce, aad, plaintext)      ; 12 + 256 + 16 = 284 bytes
+nonce     = 12 random bytes, new for every edit
+k         = HKDF-SHA256(salt = "", IKM = key, info = "dilla asset edit v1" || asset_id, L = 32)
+aad       = "dilla asset edit v1" || community_id || asset_id || rev(8, big-endian)
+plaintext = CBOR([name, icon, sig]) || zero bytes up to 256
+```
+
+- `"dilla asset edit v1"` is its 19 UTF-8 bytes. `community_id` is that of the assets group's binding,
+  and `asset_id` and `key` are the record's (§ Asset envelope). `k` is a key of its own, because the
+  record's `key` has already sealed the clip.
+- `rev` is the edit's number in the instance's list, **1 to 2^63 − 1**.
+- `name` (tstr) and `icon` (tstr) are the new ones, both always there, under the limits of the sound
+  meta. `sig` is a bstr of 64 bytes. The three-element array is one item of deterministic CBOR, at most
+  199 bytes long; every byte after it, up to the 256th, is zero. So the length says nothing about the
+  name.
+- `sig` is Ed25519 under the editor device's signature key (`dsk`) over the deterministic CBOR of one
+  **seven-element** array:
+
+```
+["dilla asset edit v1", community_id(bstr 16), asset_id(bstr 16), rev(uint), name(tstr), icon(tstr),
+ editor_device(bstr 16)]
+```
+
+`name` and `icon` are signed exactly as they stand in the plaintext, before any normalisation.
+
+**Making an edit.** The editor reads the edit list first. `base_rev` is the `rev` the list names for
+the sound, also when that edit does not open or verify, and 0 when the list names none. It seals and
+signs for `rev = base_rev + 1` and sends `[base_rev, sealed]`. A `409 E_CONFLICT` says that another edit
+came first: the editor reads the list again, and never sends the same bytes under another `base_rev`,
+because `rev` is bound into them. An editor whose answer was lost finds its own edit in the list. The
+editor also judges its own edit. The instance's `200` says only that the bytes are stored, so after it the
+editor reads the list and takes its edit by the rules below, as any receiver. If they refuse it, for
+example because the device's `added_at` is later than `edited_ts`, nobody takes it, and the save has
+failed. If the list names a later edit by then, the save has not failed: somebody edited after it. An
+editor checks the new name against the names shown in its catalog, as for an add (§ Asset envelope,
+receiver rule 5), but a sound's own name does not stand in its way.
+
+**Reading the list.** A receiver reads the edit list (`GET …/asset-edits?kind=0`, `09` § Server assets) at
+start, after a reconnect, on every op 54 `community_changed` for the community, and after an edit of its
+own. The first three also read the reference list, and that one comes first; the edit list is read also
+when the references are unchanged, because an edit changes none of them. An edit list that cannot be read
+does not hold up the sounds.
+
+The answer is **one** `200`, never in pages: one item of deterministic CBOR with nothing after it, an array
+of at most **48** rows, one per confirmed sound at most (48 is the cap on a community's sounds, `09`). Each
+row is the six-element array
+
+```
+[blob_id(bstr 32), rev(uint), editor_user(bstr 16), editor_device(bstr 16), edited_ts(uint), sealed(bstr)]
+```
+
+and the rows are in strictly ascending bytewise order of `blob_id`, so no sound is named twice. An answer
+that breaks any of this (another shape, one row that does not fit, a duplicate, another order, trailing
+bytes, a 49th row) is refused **whole**, as is every other status: it changes nothing, and the device keeps
+what it held. No row of a refused answer is used.
+
+In an answer that is not refused, each row is judged by itself: what is wrong with one edit touches its own
+sound only.
+
+**Taking an edit.** A receiver takes the edit of a row only if all of these hold, checked in this order:
+
+1. `rev` is 1 to 2^63 − 1, `edited_ts` is 1 to 2^63 − 1 and `sealed` is exactly 284 bytes. This needs no
+   record, so it is checked for every row when the list is read. A row that fails it is a refused edit and
+   its bytes are not kept, so a device keeps at most 48 rows of 284 sealed bytes for a community;
+2. the device holds the record of `blob_id`, of kind 0. It holds a record when its catalog has an
+   **accepted** entry for it; a record that is still waiting to be judged does not count, because it can be a
+   forgery. Without one the row is **skipped**: it is not counted as a refused edit, and the device keeps it
+   with the list. It judges the row each time an entry for that sound is accepted, which can be after the
+   list was read (a joiner's snapshot) and with no new op 54;
+3. `sealed` opens under `k` with the `aad` above, `rev` being the list's;
+4. the plaintext is one item of deterministic CBOR, the three-element array above, followed by zero
+   bytes only;
+5. `name` and `icon` pass the limits of the sound meta;
+6. `sig` verifies under the `dsk_pub` that `editor_device` had at `edited_ts`: the key validity of an
+   asset record (`03` § Device list), with `edited_ts` in the place of `created_ts`. `editor_device` is
+   looked up in the validated signed device list of **`editor_user`**, whom the signature does not name:
+   an editor whose list does not name the device is refused. While that history has not arrived the
+   edit waits, as a record does, for as long as the list names it. An edit refused because no version of
+   that history names the device is judged again when the receiver trusts a newer list of `editor_user` or
+   validates a newer history: the first one can have been read just before the device was added, and all
+   receivers settle on the same name this way.
+
+A refused edit is passed over silently and counted, never logged with ids.
+
+**An editor who has left.** The instance still serves their device list and its history (`09`), and a device
+that knew them checks the edit with it. The route does not make a stranger's keys trusted: a history is
+validated only against a list and a key the device already trusts for that user, and it gets those from a
+leaf in a group they share. So a device that shares no group with the editor, and never did, cannot check
+the edit. Above all this is one that joined after the editor had left. The edit waits there and the sound
+is shown with its record's name and icon, while devices that knew the editor show the edited ones. It ends
+when somebody who may edit saves the name again, unchanged or not. A record whose uploader has left has
+the same limit.
+
+**The list is the current state.** An answer that is not refused replaces the list the device held, whatever
+the `rev`s in it were before:
+
+- a sound the list names no edit for is shown with its record's name and icon, and the device forgets the
+  edit it had taken for it;
+- a sound whose edit is taken is shown with that edit's;
+- a sound whose edit is refused, or still waits, keeps the last edit the device took for that
+  reference and has not forgotten, else its record's name and icon.
+
+A taken edit is kept over a restart, so a refused one shows the same name before and after it.
+
+`rev` orders edits at the instance and is bound into the bytes. It is **not a high-water mark**: a
+receiver takes a lower `rev` than the one it held, so that an instance restored from a backup and its
+members agree again. Reads do not overtake one another: the answer to a read never replaces the
+answer to a read that was asked for later. An edit goes with its reference: a receiver that drops the
+sound drops the edit it had taken together with the row it keeps, and a new reference to the same bytes
+starts without either.
+
+The name shown is the one that receiver rule 5 of § Asset envelope compares, in the add dialog and for
+the " (2)".
+
+**Who may edit** is the instance's rule, as for an add (`09` § Server assets): a receiver checks who
+made the edit, not whether they were allowed to. The instance can make no edit by itself. What it still
+can do is in `08` § Residual trust.
 
 ## Custom emoji
 
@@ -627,8 +758,9 @@ while that play is the one playing.
 
 ## Call state payload
 
-Wire 10. A device that shares its screen tells the call the quality its share is published at, and
-any device tells the call which screen shares it is watching, with a **call-state payload**, an MLS
+Wire 10. A device that shares its screen tells the call the quality its share is published at,
+any device tells the call which screen shares it is watching, and a person in a community voice
+channel's call writes a line to the others in it, with a **call-state payload**, an MLS
 application message in the call's own `call` group (`01`), sealed
 at the group's current epoch: in every call, a community voice channel's, a DM's and a group DM's.
 Every call state carries the MLS `authenticated_data` `"dilla call state v1"` (the 19 UTF-8
@@ -659,17 +791,40 @@ Kind 2, the screen shares a device is watching, is four elements:
   kind,     ; uint: 2, a watched set
   streams,  ; array of at most 16 bstr 16: the keys of the screen streams this device is
             ; watching, strictly ascending (bytewise), so none twice; empty when it watches none
-  seq       ; uint: the sender's counter, as kind 1's (one counter serves both kinds)
+  seq       ; uint: the sender's counter, as kind 1's (one counter serves all kinds)
 ]
 ```
 
-Padded to 256 bytes. A payload that is not deterministic CBOR, has a `v` other than 1, is kind 1
-and not a six-element array, kind 2 and not a four-element array, or any other kind, a `stream`
-that is not 16 bytes, a height or fps outside its range, more than 16 `streams`, a stream that is
-not 16 bytes, or `streams` that are not strictly ascending is refused with
-`E_CALL_STATE_STRUCTURE`. A later version adds a kind, or fields, under a new `v`. The instance
-holds a call state to at most 1024 bytes of ciphertext (`02` § Upload class); a full watched set
-fits.
+Kind 3, a line of the call's chat, is five elements:
+
+```
+[
+  v,     ; uint: 1
+  kind,  ; uint: 3, a line
+  line,  ; bstr 16: the line's id, random, chosen once per line
+  text,  ; tstr: 1 to 640 bytes of UTF-8
+  seq    ; uint: the sender's counter, as kind 1's
+]
+```
+
+A `text` holds no control character (Unicode category Cc) but the line feed, and it holds something
+to see: it is not made only of white space (the Unicode property White_Space),
+Default_Ignorable_Code_Points (Unicode 17.0.0, as in `09` § Accounts and devices, "The text rule"),
+U+2800 and U+FFF9 to U+FFFB. Beside something to see, those characters are allowed. A sender refuses
+such a text, and a receiver drops it.
+
+Padded to steps of 256 bytes. A payload that is not deterministic CBOR, has a `v` other than 1, is
+kind 1 and not a six-element array, kind 2 and not a four-element array, kind 3 and not a
+five-element array, or any other kind, a `stream` that is not 16 bytes, a height or fps outside its
+range, more than 16 `streams`, a stream that is not 16 bytes, `streams` that are not strictly
+ascending, a `line` that is not 16 bytes or a `text` outside its limits is refused with
+`E_CALL_STATE_STRUCTURE`. The instance holds a call state to at most 1024 bytes of ciphertext
+(`02` § Upload class); a full watched set and a line of 640 bytes fit.
+
+**Kinds are told apart under `v` 1.** A later version adds a kind and leaves `v` as it is: a
+receiver that does not know a kind drops that payload and reads the next, and it would refuse a
+`v` of 2 in the same way. So a client from before kind 3 drops every line, and its user is not told
+that there was one. Nor is the sender told that somebody in the call does not see it.
 
 The height is the height actually published: the chosen resolution's, capped at the source's, so a
 share of a small window never reads as lower than its setting. The sharer's device sends it when
@@ -683,12 +838,14 @@ A receiver takes a call state only if all of these hold, and drops it silently o
 1. Its sender's leaf validates against the cached signed list the client holds for the call (as a
    play, rule 6), and its sender is not a Bot; the device that uploaded it is its MLS sender.
 2. Kind 1: `stream` is the sending device's own id: only a stream's owner speaks for it. Kind 2
-   speaks for its sender only, and names any streams.
+   speaks for its sender only, and names any streams. Kind 3 is taken in the call of a community
+   voice channel only.
 3. It is the call this device is in. A call state read from the call group while this device's
-   join is still under way is kept (16 at most) and judged once the call is in; it is dropped
-   with the call.
+   join is still under way is kept (16 at most, and 16 lines) and judged once the call is in; it is
+   dropped with the call.
 4. Its `seq` is greater than that of the newest call state of its kind taken for its stream
-   (kind 1) or its sending device (kind 2).
+   (kind 1) or its sending device (kind 2). For kind 3 `seq` decides nothing; it is there because
+   every call state ends in it.
 5. Kind 2: its sending device is in the call group's roster.
 
 The newest call state of a device is its share's quality until that device's screen stream stops
@@ -704,6 +861,22 @@ in it. Nothing is sent when the call ends or the device leaves: receivers drop t
 that leaves the roster. A share's watchers are the distinct users with a device in the roster whose
 newest set names that share's stream, the sharer's own user never among them; every device in the
 call shows the count on the share's tile, while the share runs. Nothing logs who watches.
+
+**Lines.** Lines exist only in the calls of community voice channels: a DM call has its own
+conversation, so no line is sent into one. A line that is sent again keeps its `line` id, and a
+receiver shows a `line` of one sending device once. Lines stand in the order of the group's log, and
+the time shown is the row's `recv_ts`. Both are the instance's word: it can hold a line back while the
+epoch lasts, put the lines of two people in another order, or date them wrongly, and no receiver can
+tell. A line is content: a client keeps it in memory for as long as
+it is in that call and writes neither its text nor its id to its store, a log or an error. A device
+that joins holds no key of an earlier epoch, so it reads no line sent before its join, whatever the
+instance serves it. The instance sees that a device sent a call state, when, and its padded size,
+which tells a long line from a short one. It cannot tell a short line from a share's quality by the
+size.
+
+A music Bot in the call is a member of its group: it holds the call's keys, and it runs on the
+instance's host. So while one is there, its operator can read the lines (`08` § Residual trust).
+Dilla's Bot opens no call state, but that is its restraint, not a protection.
 
 ## Deterministic CBOR
 
@@ -851,11 +1024,13 @@ animated one with a still part), an emoji picture blob sealed under `"dilla emoj
 not open under the icon's `aad`), and three `E_ASSET_META` rejects: an emoji named `a`, an emoji
 of 129 × 128 and a JPEG emoji. The `E_ASSET_KIND` reject is a record of asset kind 4. It adds the
 call-state payload: `aad_call_state_mls`, one `call_states` entry (a 1080p60 screen share, class 6),
-which decodes and re-encodes to its `cbor`, and six `E_CALL_STATE_STRUCTURE` rejects of `target`
+which decodes and re-encodes to its `cbor`, and seven `E_CALL_STATE_STRUCTURE` rejects of `target`
 `call_state`: a `v` of 2, kind 2 in six elements, a 15-byte `stream`, a height of 8641 and of 0,
-and 241 fps. The watched set (kind 2) adds one `call_states` entry (a device watching two screen
-shares) and six more rejects: kind 3, 17 streams, a stream named twice, streams out of order, a
-15-byte stream and a watched set of five elements.
+241 fps and seven elements. The watched set (kind 2) adds one `call_states` entry (a device
+watching two screen shares) and six more rejects: kind 3 in six elements, 17 streams, a stream
+named twice, streams out of order, a 15-byte stream and a watched set of five elements. The line (kind 3) adds two `call_states` entries
+(a line of two rows and one of 640 bytes) and seven rejects: kind 4, an empty text, a text of white
+space only, one of invisible characters only, a text of 641 bytes, a text with a NUL and a 15-byte `line`.
 
 ## Error codes
 

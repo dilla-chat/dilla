@@ -325,6 +325,8 @@ Control+/ stay Control there).
 | Alt+Arrow Left, Alt+Arrow Right | ⌥+Arrow Left, ⌥+Arrow Right | Goes back or forward through the places you have been |
 | Control+Shift+M | ⌘+Shift+M | Mutes or unmutes, in a call or before the next one |
 | Control+Shift+D | ⌘+Shift+D | Deafens or undeafens, in a call or before the next one |
+| Control+Shift+P | ⌘+Shift+P | Opens or closes the member list, beside a channel or a call's stage (unless you chose that key for Mute, Deafen or push to talk) |
+| Control+Shift+T | ⌘+Shift+T | Opens or closes the threads beside a channel, or the call's chat beside its stage (unless you chose that key for Mute, Deafen or push to talk) |
 | Control+End | Control+End | Jumps the open conversation to its newest message |
 | Control+Shift+Enter | ⌘+Shift+Enter | Starts the open direct message's call |
 | Push-to-talk key (Settings → Voice & audio) | the same | Opens the microphone while held, in a call, when no text field has focus; with "Shortcuts work in other apps" on, from any window, a text field included (a key that types text cannot be the push-to-talk key) |
@@ -333,6 +335,7 @@ Control+/ stay Control there).
 | Up, in an empty composer | the same | Edits your newest message |
 | Control+C | ⌘+C | Copies the selected message text (in the message box it copies that field's selection) |
 | Shift+F10 or the menu key on a message | the same | Opens the message's menu (copy, copy text and its other actions) |
+| F2 on a sound of the soundboard | F2 (Fn+F2 on most Mac keyboards) | Opens **Edit sound**, if you may edit it |
 | Enter on a link; Shift+F10 or the menu key on a link | the same | Opens the link; opens its menu (Open link, Copy link) |
 | F10 | Does nothing (the menu bar is used) | Opens the window menu on Linux and Windows; Escape closes it and gives focus back |
 | Enter, Shift+Enter | the same | Sends, starts a new line |
@@ -341,7 +344,7 @@ Control+/ stay Control there).
 | Enter, Escape on an incoming ring | the same | Answers, declines |
 | Arrow Up, Arrow Down, Tab, Enter, Escape in the `/` list | the same | Chooses, completes, runs, closes |
 
-Settings → Keyboard lists ten of these, and lets you rebind mute and deafen (**Change**, **Reset**; a chord Dilla already uses, or a key that types text without Control, Alt or ⌘ (on macOS without Control or ⌘), is refused with the reason). Mute and deafen keys are kept per device, the push-to-talk key per instance and is set in **Settings → Voice & audio**, which Keyboard links to. [More in Voice & audio](voice.md#rebinding-the-keys). A direct message's header has no call button: right-click the direct message in the list for its menu, which starts (or joins) its call and opens its pinned
+Settings → Keyboard lists eleven of these, and lets you rebind mute and deafen (**Change**, **Reset**; a chord Dilla already uses, or a key that types text without Control, Alt or ⌘ (on macOS without Control or ⌘), is refused with the reason). Mute and deafen keys are kept per device, the push-to-talk key per instance and is set in **Settings → Voice & audio**, which Keyboard links to. [More in Voice & audio](voice.md#rebinding-the-keys). A direct message's header has no call button: right-click the direct message in the list for its menu, which starts (or joins) its call and opens its pinned
 messages.
 
 ### Platform notes
@@ -459,7 +462,8 @@ With every window closed to the tray, it opens the instance's window.
 
 **Replacing.** On Linux, notifications are kept per conversation: a newer message in the same conversation replaces the
 earlier notification instead of stacking. The most that stay up at once is 64; after that the oldest is withdrawn
-to make room. Closing a window withdraws its instance's message notifications.
+to make room. Closing a window withdraws its instance's message notifications. When a message is removed or deleted while
+the app runs, its notification is withdrawn too; a system that keeps a history of notifications may still hold it there.
 
 **Turning them off.** In Settings → **Notifications**, switch **Desktop notifications** off on this device, or mute
 or set a server or channel to **Nothing** (a channel's row menu in the channel list). Setting your status to do not

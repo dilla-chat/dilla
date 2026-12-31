@@ -87,7 +87,7 @@ func TestManualWarningEvidenceRequiresMatchingAcceptedWarningReceipt(t *testing.
 	if err != nil || result.Status != 0 || lookup.calls != 1 || lookup.installation != installation || lookup.request != request {
 		t.Fatalf("result=%+v lookup=%+v err=%v", result, lookup, err)
 	}
-	if writer.calls != 1 || writer.input.OperationID != request || writer.input.Action != moderation.ActionWarn ||
+	if writer.calls != 1 || writer.input.OperationID != lookup.receipt.ActionID || writer.input.Action != moderation.ActionWarn ||
 		writer.input.Rule != moderation.RuleManual || writer.input.Reason != "reason encrypted in Bot state" || writer.input.AcceptedActionID != lookup.receipt.ActionID ||
 		writer.input.AcceptedRevision != lookup.receipt.Revision || writer.input.TargetUserID != target || writer.input.ActorUserID != actor ||
 		writer.input.ActorDeviceID != device || !writer.input.MessageID.IsZero() || !writer.input.GroupID.IsZero() || writer.input.TargetSequence != 0 {

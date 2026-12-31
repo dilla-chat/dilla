@@ -77,13 +77,17 @@ fn intercept(e: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
             u.gif.as_ref().is_some_and(|g| g.owner == Some(here)),
         )
     };
+    if lightbox && ui::lightbox_menu_open(window, cx) {
+        // The menu has the keys.
+        return;
+    }
     let m = &k.modifiers;
     match classify(
         &k.key, m.control, m.platform, m.alt, m.shift, lightbox, gifs,
     ) {
         Key::None => {}
         Key::LightboxClose => {
-            ui::close_lightbox(cx);
+            ui::leave_lightbox(window, cx);
             cx.stop_propagation();
         }
         Key::LightboxMove(d) => {

@@ -12,7 +12,7 @@ use dilla_client::Client;
 use dilla_client::features::notify;
 use dilla_client::features::sending::Post;
 use dilla_client::prefs::{LayoutPrefs, Prefs};
-use dilla_client::state::{AppState, Channel, ChannelId, CommunityId, ConnectionStatus};
+use dilla_client::state::{AppState, Channel, ChannelId, CommunityId, ConnectionStatus, MessageId};
 use gpui::{
     AnyElement, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable,
     InteractiveElement, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement,
@@ -46,7 +46,7 @@ fn warn(what: &str, result: Result<(), dilla_client::prefs::PrefsError>) {
 fn load_earlier(
     client: Option<Rc<Client>>,
     channel: ChannelId,
-    ui: gpui::Entity<crate::screens::messages::ui::MessageUi>,
+    ui: gpui::Entity<MessageUi>,
     window: gpui::WindowId,
 ) -> timeline::OnEarlier {
     Rc::new(move |cx| {
@@ -82,8 +82,11 @@ pub type PickServer = Rc<dyn Fn(CommunityId, &mut Window, &mut gpui::App)>;
 
 use crate::router::{History, Route, UserSection};
 use crate::screens::composer::{Composer, Sent};
+use crate::screens::dms::names::dm_title;
 use crate::screens::header::{self, AsideKind};
+use crate::screens::messages::ui::MessageUi;
 use crate::screens::search::{self, NavOutcome, Navigate, SearchEnv};
+use crate::screens::settings_host::MessageAt;
 use crate::screens::shell_parts::{Part, Parts};
 use crate::screens::user_settings::devices::root_mismatch_line;
 use crate::screens::voice::panel::{self, PanelLabel};
@@ -111,6 +114,16 @@ impl Clock {
                 .map_or(0, |d| d.as_secs()),
             Self::Fixed { now, .. } => now,
         }
+    }
+
+    /// Now by the instance's clock, which decides when something ends that the instance set (a timeout). A fixture's frozen
+    /// clock is the instance's too.
+    pub fn instance_now(self, client: Option<&Client>) -> u64 {
+        let ahead_s = match (self, client) {
+            (Self::Local, Some(client)) => client.messages().server_ahead_s(),
+            _ => 0,
+        };
+        self.now().saturating_add_signed(ahead_s)
     }
 
     /// The offset this clock's zone has at `secs`: UTC under a fixture's frozen clock, else the local zone's.
@@ -167,6 +180,8 @@ struct Drag {
 
 /// A hairline's width: the aside's border-left (`.d-app-shell__aside`).
 const HAIRLINE_W: f32 = 1.0;
+/// The Chat button has its word beside a stage at least this wide; the title needs the room on a narrower one.
+const CHAT_WORD_FROM: f32 = 430.0;
 
 /// The width a drag asks for: the pointer's travel since it went down, in the pane's own direction (the aside's splitter
 /// is on its left edge, so moving left widens it).
@@ -230,6 +245,19 @@ pub struct ShellView {
     drag: Option<Drag>,
     /// The aside that is open beside the main column.
     aside: Option<AsideKind>,
+    /// The aside beside a voice channel's stage, closed at first. A text channel's keeps its own state.
+    stage_aside: Option<AsideKind>,
+    /// What had the focus when the stage's aside opened: it gets it back.
+    aside_from: Option<gpui::WeakFocusHandle>,
+    /// Around the stage's aside, as last drawn.
+    aside_focus: FocusHandle,
+    /// What had the keyboard before a press of the mouse on the aside or on its button in the title bar, and what the
+    /// press gave it to.
+    before_press: Option<[gpui::WeakFocusHandle; 2]>,
+    /// The window was wide enough for a column aside at the last draw.
+    was_wide: bool,
+    /// The window got narrow with the stage's aside open: it closes, once nothing in it asks a question.
+    narrow_due: bool,
     menu: Option<ChannelMenu>,
     /// The channel list head's server menu (the ⌄) is open.
     server_menu_open: bool,
@@ -246,6 +274,10 @@ pub struct ShellView {
     activity_view: bool,
     /// Ctrl+Shift+Enter held down starts the DM call once (review L m3).
     call_key: keys::RepeatLatch,
+    /// The same for the member list's chord.
+    members_key: keys::RepeatLatch,
+    /// And for the threads' and the chat's.
+    threads_key: keys::RepeatLatch,
     /// This device's microphone and speakers, as the panel's buttons last set them (the voice area owns the call).
     mic_off: bool,
     deaf: bool,
@@ -253,6 +285,10 @@ pub struct ShellView {
     aside_splitter: FocusHandle,
     /// The header's Threads button, which the thread list and the thread pane give the focus back to when they close.
     threads_button: FocusHandle,
+    /// The Members button, of a text channel's header and of a stage's title bar.
+    members_button: FocusHandle,
+    /// The Chat button of a stage's title bar.
+    chat_button: FocusHandle,
     /// The shipping window: the title bar draws the window's own controls.
     controls: bool,
     /// The text channel last opened in each server: the AFK page's Come back returns there (Shell.tsx `lastText`).
@@ -289,7 +325,7 @@ impl ShellView {
     }
 
     /// Tests: the composer's field (Task 28's cross-area tests type into it as a person does).
-    #[cfg(feature = "test-hooks")]
+    #[cfg(any(test, feature = "test-hooks"))]
     pub fn composer_focus(&self, cx: &gpui::App) -> FocusHandle {
         gpui::Focusable::focus_handle(self.composer.read(cx), cx)
     }
@@ -301,7 +337,7 @@ impl ShellView {
     }
 
     /// Tests: what the composer's field holds.
-    #[cfg(feature = "test-hooks")]
+    #[cfg(any(test, feature = "test-hooks"))]
     pub fn composer_value(&self, cx: &gpui::App) -> String {
         self.composer.read(cx).value(cx).to_string()
     }
@@ -452,6 +488,12 @@ impl ShellView {
             collapsed,
             drag: None,
             aside: None,
+            stage_aside: None,
+            aside_from: None,
+            aside_focus: cx.focus_handle(),
+            before_press: None,
+            was_wide: false,
+            narrow_due: false,
             menu: None,
             server_menu_open: false,
             status_menu_open: false,
@@ -460,6 +502,8 @@ impl ShellView {
             dm_view: false,
             activity_view: false,
             call_key: keys::RepeatLatch::default(),
+            members_key: keys::RepeatLatch::default(),
+            threads_key: keys::RepeatLatch::default(),
             heard: None,
             heard_call: None,
             heard_root_mismatch: false,
@@ -468,6 +512,8 @@ impl ShellView {
             sidebar_splitter: cx.focus_handle().tab_stop(true),
             aside_splitter: cx.focus_handle().tab_stop(true),
             threads_button: cx.focus_handle().tab_stop(true),
+            members_button: cx.focus_handle().tab_stop(true),
+            chat_button: cx.focus_handle().tab_stop(true),
             controls: false,
             last_text: HashMap::new(),
             access_asked: HashSet::new(),
@@ -540,6 +586,12 @@ impl ShellView {
         self.parts.shell_renders()
     }
 
+    /// Whether the message field has the focus.
+    #[cfg(test)]
+    pub(crate) fn composer_focused(&self, window: &Window, cx: &gpui::App) -> bool {
+        gpui::Focusable::focus_handle(self.composer.read(cx), cx).is_focused(window)
+    }
+
     /// Test hook: the log's scroll.
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn log_scroll(&self) -> ScrollHandle {
@@ -610,7 +662,7 @@ impl ShellView {
             let target: SharedString = self
                 .channel
                 .and_then(|c| self.state.dms.get(c))
-                .map_or_else(String::new, |d| d.name.clone())
+                .map_or_else(String::new, |d| dm_title(&self.state, d))
                 .into();
             let slots = self.slot_cx();
             self.composer.update(cx, |composer, cx| {
@@ -640,7 +692,7 @@ impl ShellView {
                     .find(|c| c.is_text())
                     .map(|c| c.id)
             });
-            self.show(None);
+            self.show(None, cx);
             if let Some(first) = first {
                 self.focus_channel(first, cx);
             }
@@ -707,7 +759,7 @@ impl ShellView {
     pub fn navigate(&mut self, route: Route, cx: &mut Context<Self>) {
         // Settings are the app's host over the shell, not a place in its history: the app's Close never takes an
         // entry off, so a pushed one would leave the shell on a route with no channel (no member list).
-        if matches!(route, Route::Settings(_) | Route::ServerSettings { .. }) {
+        if route.is_settings() {
             cx.emit(OpenSettings(route));
             return;
         }
@@ -723,7 +775,7 @@ impl ShellView {
         cx: &mut Context<Self>,
     ) {
         match anchor {
-            Some(anchor) if matches!(route, Route::Settings(_) | Route::ServerSettings { .. }) => {
+            Some(anchor) if route.is_settings() => {
                 cx.emit(OpenSettingsAt(route, anchor));
             }
             _ => self.navigate(route, cx),
@@ -742,7 +794,7 @@ impl ShellView {
         match route {
             // The inbox is no conversation: the one open is closed, and the inbox is read afresh.
             Route::Activity => {
-                self.show(None);
+                self.show(None, cx);
                 if let Some(client) = &self.client {
                     let loaded = client.mentions().load();
                     cx.background_spawn(async move {
@@ -753,14 +805,14 @@ impl ShellView {
             }
             Route::Dm(dm) => self.focus_dm(*dm, cx),
             Route::Dms => {
-                self.show(None);
+                self.show(None, cx);
                 // The list opens no conversation: the channel left must not go on reading itself.
                 self.settle_selection(cx);
             }
             Route::Channel { community, channel } => {
                 if self.community != Some(*community) {
                     self.community = Some(*community);
-                    self.show(None);
+                    self.show(None, cx);
                 }
                 match channel {
                     Some(c) => self.focus_channel(*c, cx),
@@ -769,7 +821,7 @@ impl ShellView {
             }
             Route::Root => self.settle_selection(cx),
             // The user settings are the app's settings host over this shell (Task 1b): the app opens it.
-            Route::Settings(_) | Route::ServerSettings { .. } => {
+            Route::Settings(_) | Route::ServerSettings { .. } | Route::HostSettings(_) => {
                 cx.emit(OpenSettings(route.clone()))
             }
             _ => {}
@@ -793,10 +845,12 @@ impl ShellView {
 
     /// The conversation this shell shows becomes `next` (Shell.tsx:855-860): the one it showed is closed and `next` is
     /// opened, so its page starts at one page again (Task 12).
-    fn show(&mut self, next: Option<ChannelId>) {
+    fn show(&mut self, next: Option<ChannelId>, cx: &mut Context<Self>) {
         if self.channel == next {
             return;
         }
+        // The next page may draw no large view, and would not notice that one is open.
+        crate::screens::attachments::ui::page_left(self.window_id, cx);
         if let Some(client) = &self.client {
             if let Some(prev) = self.channel {
                 client.close_page(prev);
@@ -816,7 +870,7 @@ impl ShellView {
         if self.channel == Some(channel) {
             return;
         }
-        self.show(Some(channel));
+        self.show(Some(channel), cx);
         self.pinned = true;
         if let Some(c) = self.state.channel(channel).filter(|c| c.is_text()) {
             self.last_text.insert(c.community_id, channel);
@@ -844,7 +898,7 @@ impl ShellView {
         if self.channel == Some(dm) {
             return;
         }
-        self.show(Some(dm));
+        self.show(Some(dm), cx);
         self.pinned = true;
         // The composer's slots and its "Message {name}".
         self.settle_selection(cx);
@@ -888,7 +942,7 @@ impl ShellView {
     pub fn open_mention(
         &mut self,
         row: &dilla_client::state::MentionRow,
-        ui: Option<gpui::Entity<crate::screens::messages::ui::MessageUi>>,
+        ui: Option<gpui::Entity<MessageUi>>,
         cx: &mut Context<Self>,
     ) -> NavOutcome {
         // Without `pick_community`: it would open the server's first channel (and read it) before the channel is chosen.
@@ -901,7 +955,7 @@ impl ShellView {
     fn open_search_result(
         &mut self,
         target: Navigate,
-        ui: Option<gpui::Entity<crate::screens::messages::ui::MessageUi>>,
+        ui: Option<gpui::Entity<MessageUi>>,
         cx: &mut Context<Self>,
     ) -> NavOutcome {
         self.open_target(target, ui, true, cx)
@@ -913,7 +967,7 @@ impl ShellView {
     fn open_target(
         &mut self,
         target: Navigate,
-        ui: Option<gpui::Entity<crate::screens::messages::ui::MessageUi>>,
+        ui: Option<gpui::Entity<MessageUi>>,
         pick_server: bool,
         cx: &mut Context<Self>,
     ) -> NavOutcome {
@@ -965,31 +1019,25 @@ impl ShellView {
                 let Some(client) = self.client.clone() else {
                     return NavOutcome::Done;
                 };
-                let found = client.find_loaded(hit.channel, hit.seq);
-                let (tx, rx) = tokio::sync::oneshot::channel();
-                let channel = hit.channel;
-                cx.spawn(async move |this, cx| {
-                    let focused = match (found.await.ok().flatten(), ui) {
-                        (Some(key), Some(ui)) => this
-                            .update(cx, |shell, cx| {
-                                // The reader moved on while the pages loaded: nothing to scroll.
-                                let here = shell.channel == Some(channel);
-                                if here {
-                                    ui.update(cx, |u, cx| u.focus_row(key, cx));
-                                }
-                                here
-                            })
-                            .unwrap_or(false),
-                        _ => false,
-                    };
-                    let _ = tx.send(focused);
-                })
-                .detach();
-                NavOutcome::Later(rx)
+                let row = client.find_loaded(hit.channel, hit.seq);
+                NavOutcome::Later(Self::when_loaded(
+                    row,
+                    hit.channel,
+                    ui,
+                    MessageUi::focus_row,
+                    cx,
+                ))
             }
             // A setting's result opens its section (search-settings.spec.ts): the app's settings host over the shell.
             Navigate::Settings(section) => {
                 self.navigate(Route::Settings(Some(section)), cx);
+                NavOutcome::Done
+            }
+            Navigate::HostSettings(section) => {
+                if !self.state.reports.host_admin {
+                    return NavOutcome::Gone;
+                }
+                self.navigate(Route::HostSettings(section), cx);
                 NavOutcome::Done
             }
             // "Shake it off": the window's snow is knocked four times; the palette closes.
@@ -1014,6 +1062,85 @@ impl ShellView {
         }
     }
 
+    /// Takes `ui` to the row that `found` names with `go`, once its pages are loaded, and answers whether it did.
+    fn when_loaded<E: 'static>(
+        found: impl Future<Output = Result<Option<String>, E>> + 'static,
+        channel: ChannelId,
+        ui: Option<gpui::Entity<MessageUi>>,
+        go: fn(&mut MessageUi, String, &mut Context<MessageUi>),
+        cx: &mut Context<Self>,
+    ) -> tokio::sync::oneshot::Receiver<bool> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        cx.spawn(async move |this, cx| {
+            let gone_to = match (found.await.ok().flatten(), ui) {
+                (Some(key), Some(ui)) => this
+                    .update(cx, |shell, cx| {
+                        // The reader moved on while the pages loaded: nothing to scroll.
+                        let here = shell.channel == Some(channel);
+                        if here {
+                            ui.update(cx, |u, cx| go(u, key, cx));
+                        }
+                        here
+                    })
+                    .unwrap_or(false),
+                _ => false,
+            };
+            let _ = tx.send(gone_to);
+        })
+        .detach();
+        rx
+    }
+
+    /// Brings a message of the conversation on show into view, where it flashes; a reply in its thread.
+    pub fn show_message(&mut self, at: MessageAt, window: &Window, cx: &mut Context<Self>) {
+        if self.channel != Some(at.channel) {
+            return;
+        }
+        if let Some(root) = at.thread {
+            return crate::screens::threads::open_thread(at.channel, root, &self.slot_cx(), cx);
+        }
+        // A shell without a client (a fixture) has no log to load.
+        if let Some(client) = self.client.clone() {
+            let ui = crate::screens::messages::ui::handle(window, cx);
+            let row = client.find_loaded(at.channel, at.seq);
+            Self::when_loaded(row, at.channel, ui, MessageUi::jump_to, cx);
+        }
+    }
+
+    /// Opens `channel` at the message `msg` of a case in the moderation log. The conversation says so when its log does not
+    /// hold the message, as with one in a thread.
+    fn open_case(
+        &mut self,
+        channel: ChannelId,
+        msg: MessageId,
+        since: u64,
+        ui: Option<gpui::Entity<MessageUi>>,
+        cx: &mut Context<Self>,
+    ) {
+        if !timeline::may_open_channel(&self.state, channel) {
+            return;
+        }
+        self.select(channel, cx);
+        // A shell without a client (a fixture) has no log to find it in.
+        let shown = self.client.clone().map(|client| {
+            let row = client.find_message(channel, msg, since);
+            Self::when_loaded(row, channel, ui.clone(), MessageUi::focus_row, cx)
+        });
+        cx.spawn(async move |this, cx| {
+            if let Some(shown) = shown
+                && shown.await.unwrap_or(false)
+            {
+                return;
+            }
+            let _ = this.update(cx, |shell, cx| {
+                if let Some(ui) = ui.filter(|_| shell.channel == Some(channel)) {
+                    ui.update(cx, |ui, cx| ui.case_not_found(channel, cx));
+                }
+            });
+        })
+        .detach();
+    }
+
     /// The server on show (none on Home).
     pub fn community(&self) -> Option<CommunityId> {
         self.community.filter(|_| !self.dm_view)
@@ -1027,7 +1154,7 @@ impl ShellView {
         self.dm_view = false;
         self.activity_view = false;
         self.community = Some(community);
-        self.show(None);
+        self.show(None, cx);
         self.settle_selection(cx);
         self.history.push(self.current_route());
         cx.notify();
@@ -1122,9 +1249,10 @@ impl ShellView {
 
     // ---- panes ------------------------------------------------------------------------------------------------
 
-    /// The aside column's default width: the thread pane is wider than the member list.
+    /// The aside column's default width: a thread and a call's chat are wider than the member list.
     fn aside_default(&self) -> f32 {
-        if self.aside == Some(AsideKind::Threads) {
+        let chat = self.stage_aside == Some(AsideKind::Chat) && self.stage_channel().is_some();
+        if chat || self.aside == Some(AsideKind::Threads) {
             ASIDE_DEFAULT_THREAD
         } else {
             ASIDE_DEFAULT_MEMBERS
@@ -1214,9 +1342,24 @@ impl ShellView {
 
     /// The header's Threads and Members buttons: open the aside, or close it when it is the one open. The areas that draw
     /// the panes (11, 14) keep their own state and are told.
-    fn toggle_aside(&mut self, kind: AsideKind, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn toggle_aside(
+        &mut self,
+        kind: AsideKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let wid = window.window_handle().window_id();
+        if let Some(channel) = self.stage_channel() {
+            if self.stage_aside == Some(kind) {
+                self.close_stage_aside(Closed::ByHand, window, cx);
+            } else {
+                self.open_stage_aside(kind, &channel, window, cx);
+            }
+            return;
+        }
         match kind {
+            // There is a call to chat in beside a stage only.
+            AsideKind::Chat => {}
             // The open thread and the thread list are the threads area's (11): the button closes what is shown, else
             // lists the channel's threads.
             AsideKind::Threads => crate::screens::threads::toggle_pane(&self.slot_cx(), window, cx),
@@ -1233,6 +1376,271 @@ impl ShellView {
             }
         }
         cx.notify();
+    }
+
+    /// Opens an aside beside `channel`'s stage, in the place of the other if that is open. The keyboard goes into it: to
+    /// the list, or to the chat's field. A chat that takes no text leaves it where it is.
+    fn open_stage_aside(
+        &mut self,
+        kind: AsideKind,
+        channel: &Channel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let had = self.had_focus(window, cx);
+        // From the other pane: what that one would give the keyboard back to stays.
+        let inside = self.stage_aside.is_some()
+            && had
+                .as_ref()
+                .is_some_and(|f| self.aside_focus.contains(f, window));
+        if !inside {
+            self.aside_from = had.map(|f| f.downgrade());
+        }
+        if self.stage_aside == Some(AsideKind::Members) {
+            crate::screens::members::put_away(self.window_id, cx);
+        }
+        self.stage_aside = Some(kind);
+        self.narrow_due = false;
+        if kind != AsideKind::Chat {
+            crate::screens::members::take_focus(self.window_id, channel.id, cx);
+        } else if !crate::screens::voice::chat::take_focus(channel, self.clock, window, cx)
+            && inside
+        {
+            window.focus(&self.chat_button, cx);
+        }
+        cx.notify();
+    }
+
+    /// Test hook: what this device's clock says.
+    #[cfg(test)]
+    pub(super) fn set_clock_for_tests(&mut self, now: u64, cx: &mut Context<Self>) {
+        self.clock = Clock::Fixed { now, utc: true };
+        cx.notify();
+    }
+
+    /// Test hook: the aside's column, `width` wide.
+    #[cfg(test)]
+    pub(super) fn set_aside_width_for_tests(
+        &mut self,
+        width: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let window = f32::from(window.viewport_size().width);
+        self.set_pane(Pane::Aside, Some(width), window, cx);
+    }
+
+    /// The button of the aside beside the stage.
+    fn stage_button(&self) -> FocusHandle {
+        match self.stage_aside {
+            Some(AsideKind::Chat) => self.chat_button.clone(),
+            _ => self.members_button.clone(),
+        }
+    }
+
+    /// The chord of the pane `kind`; Threads is a stage's Chat. The pane takes the keyboard as it opens, and gives it back
+    /// as it closes, in a text channel as beside a stage. False where there is no pane to show: outside a server, on the
+    /// AFK page, beside a tile that fills the window, and under a dialog.
+    fn pane_by_key(
+        &mut self,
+        kind: AsideKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Route::Channel {
+            channel: Some(_), ..
+        } = self.route()
+        else {
+            return false;
+        };
+        let Some(channel) = self.open_channel_record() else {
+            return false;
+        };
+        let stage = self.stage_channel().is_some();
+        let full = crate::screens::voice::fullscreen_tile(self.window_id, cx).is_some();
+        if self.overlay_open || self.server_menu_open || full || (channel.kind == 1 && !stage) {
+            return false;
+        }
+        let threads = kind == AsideKind::Threads;
+        if stage {
+            let kind = if threads { AsideKind::Chat } else { kind };
+            self.toggle_aside(kind, window, cx);
+            return true;
+        }
+        let focused = window.focused(cx);
+        let w = self.window_id;
+        let inside = focused.as_ref().is_some_and(|f| {
+            if threads {
+                crate::screens::threads::holds(f, window)
+            } else {
+                crate::screens::members::holds(f, window)
+            }
+        });
+        self.toggle_aside(kind, window, cx);
+        let open = if threads {
+            crate::screens::threads::is_open(&self.slot_cx(), w, cx)
+        } else {
+            crate::screens::members::is_open(w, cx)
+        };
+        if open {
+            self.aside_from = focused.map(|f| f.downgrade());
+            // The threads' list takes it by itself.
+            if !threads {
+                crate::screens::members::take_focus(w, channel.id, cx);
+            }
+        } else if inside {
+            let button = if threads {
+                &self.threads_button
+            } else {
+                &self.members_button
+            };
+            let to = self.back_from_aside(button.clone(), window);
+            window.focus(&to, cx);
+        } else if let Some(focused) = focused {
+            // Closing the threads gives it to their button.
+            window.focus(&focused, cx);
+        }
+        true
+    }
+
+    /// A press of the chord of the pane `kind`. A voice key that the person put on it has it for itself.
+    fn on_pane_key(&mut self, kind: AsideKind, window: &mut Window, cx: &mut Context<Self>) {
+        let (chord, latch) = match kind {
+            AsideKind::Members => (keys::MEMBERS_CHORD, &mut self.members_key),
+            _ => (keys::THREADS_CHORD, &mut self.threads_key),
+        };
+        if crate::screens::voice::keys::chord_is_taken(self.window_id, chord, cx) {
+            cx.propagate();
+            return;
+        }
+        if !latch.press(std::time::Instant::now()) {
+            return;
+        }
+        use dilla_desktop_ui::components::dialog::{MENU_CONTEXT, MenuClose};
+        let stack = window.context_stack();
+        if stack.iter().any(|c| c.contains(MENU_CONTEXT)) {
+            // An open menu closes first and gives the keyboard back to where it was opened.
+            window.dispatch_action(Box::new(MenuClose), cx);
+            let shell = cx.weak_entity();
+            window.defer(cx, move |window, cx| {
+                let _ = shell.update(cx, |shell, cx| shell.pane_by_key(kind, window, cx));
+            });
+        } else if !self.pane_by_key(kind, window, cx) {
+            cx.propagate();
+        }
+    }
+
+    /// Opens the chat beside the own call's stage, from wherever the shell is, and gives its field the keyboard.
+    fn open_call_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(own) = self.state.voice.call.channel else {
+            return;
+        };
+        crate::screens::voice::exit_tile_fullscreen_to(self.window_id, cx);
+        self.select(own, cx);
+        let Some(channel) = self.stage_channel() else {
+            return;
+        };
+        if self.stage_aside == Some(AsideKind::Chat) {
+            crate::screens::voice::chat::take_focus(&channel, self.clock, window, cx);
+        } else {
+            self.open_stage_aside(AsideKind::Chat, &channel, window, cx);
+        }
+    }
+
+    /// Where a keyboard that was in the aside goes: to where it came from, or to the pane's `button` when that is gone.
+    fn back_from_aside(&mut self, button: FocusHandle, window: &Window) -> FocusHandle {
+        let from = self.aside_from.take().and_then(|f| f.upgrade());
+        from.filter(|f| Self::drawn(f, window)).unwrap_or(button)
+    }
+
+    /// Whether `f` is still drawn in the shell: its own actions reach it.
+    fn drawn(f: &FocusHandle, window: &Window) -> bool {
+        window.is_action_available_in(&keys::PreviousChannel, f)
+    }
+
+    /// The open voice channel, when it shows a stage (not the AFK page).
+    fn stage_channel(&self) -> Option<Channel> {
+        self.open_channel_record()
+            .filter(|c| c.kind == 1 && !crate::screens::voice::shows_afk_page(&self.state, c))
+    }
+
+    /// Notes what a press of the mouse on the stage's aside, or on its button, takes the keyboard from.
+    fn note_press(
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&gpui::MouseDownEvent, &mut Window, &mut gpui::App) + 'static {
+        cx.listener(|shell, _, window, cx| {
+            shell.before_press = None;
+            let Some(before) = window.focused(cx) else {
+                return;
+            };
+            let shell = cx.weak_entity();
+            window.defer(cx, move |window, cx| {
+                let after = window.focused(cx).filter(|after| *after != before);
+                let noted = after.map(|after| [before, after].map(|f| f.downgrade()));
+                let _ = shell.update(cx, |shell, _| shell.before_press = noted);
+            });
+        })
+    }
+
+    /// What has the keyboard, or had it before the mouse on the aside or its button moved it to where it still is.
+    fn had_focus(&mut self, window: &Window, cx: &gpui::App) -> Option<FocusHandle> {
+        let now = window.focused(cx);
+        let noted = self.before_press.take();
+        let [before, after] = noted.map_or([None, None], |n| n.map(|f| f.upgrade()));
+        before.filter(|_| after == now).or(now)
+    }
+
+    /// Closes the aside beside the stage, whichever it is. A keyboard that was in it goes back to where it came from, or
+    /// to the pane's button when that is gone or the window closed the pane. One that was elsewhere stays there.
+    fn close_stage_aside(&mut self, why: Closed, window: &mut Window, cx: &mut Context<Self>) {
+        let by_hand = why == Closed::ByHand;
+        let had = if by_hand {
+            self.had_focus(window, cx)
+        } else {
+            window.focused(cx)
+        };
+        let inside = |f: &FocusHandle| self.aside_focus.contains(f, window);
+        let (kind, button) = (self.stage_aside, self.stage_button());
+        let to = match had {
+            Some(had) if !inside(&had) => Some(had).filter(|f| by_hand && Self::drawn(f, window)),
+            Some(_) if by_hand => Some(self.back_from_aside(button, window)),
+            Some(_) => Some(button),
+            None => None,
+        };
+        self.aside_from = None;
+        self.stage_aside = None;
+        self.narrow_due = false;
+        crate::screens::members::put_away(self.window_id, cx);
+        if let Some(to) = to {
+            window.focus(&to, cx);
+        }
+        if why == Closed::Narrow {
+            let closed = match kind {
+                Some(AsideKind::Chat) => "callChat.closed",
+                _ => "members.closed",
+            };
+            window.defer(cx, move |window, cx| {
+                dilla_desktop_ui::a11y::announce_once_polite(t(closed), window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    /// Before a draw of a window `wide` enough for a column aside or not: the stage's aside closes itself once when the
+    /// window gets narrow. One opened in a narrow window stays.
+    fn settle_stage_aside(&mut self, wide: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.narrow_due = !wide && (self.narrow_due || self.was_wide) && self.stage_aside.is_some();
+        self.was_wide = wide;
+        if !self.narrow_due {
+            return;
+        }
+        if self.stage_channel().is_none() {
+            self.stage_aside = None;
+        } else if self.stage_aside == Some(AsideKind::Chat)
+            || !crate::screens::members::question_open(self.window_id, cx)
+        {
+            self.close_stage_aside(Closed::Narrow, window, cx);
+        }
     }
 
     // ---- the channel row's menu -------------------------------------------------------------------------------
@@ -1270,6 +1678,19 @@ impl ShellView {
             server_settings::body::Body::new(community, state, client, clock, window, cx)
         });
         body.update(cx, |b, cx| b.open_edit(channel, window, cx));
+        // "Set in Roles" in its permissions: the server's settings open there, in the dialog's place.
+        cx.subscribe(&body, move |this, _, event, cx| {
+            if let server_settings::BodyEvent::OpenSection(section) = event {
+                this.navigate(
+                    Route::ServerSettings {
+                        community,
+                        section: Some(*section),
+                    },
+                    cx,
+                );
+            }
+        })
+        .detach();
         self.channel_edit = Some(body);
     }
 
@@ -1668,7 +2089,7 @@ impl ShellView {
                 community_id: CommunityId([0; 16]),
                 kind: 0,
                 mode: 0,
-                name: d.name.clone(),
+                name: dm_title(state, d),
                 topic: String::new(),
                 parent_id: None,
                 position: 0,
@@ -1722,7 +2143,6 @@ impl ShellView {
         let window_width = f32::from(window.viewport_size().width);
         let column = window_width >= COLUMN_FROM;
         let panes = self.panes(window_width, column);
-        let online = usize::from(state.connection.status == ConnectionStatus::Online);
         let (me, status_msg) = self.me();
         // UserPanel.tsx: in a call the panel's line says where ("in {channel}"), else the presence.
         let in_room = crate::screens::voice::in_room(&state)
@@ -1885,12 +2305,21 @@ impl ShellView {
                 cx,
             )
         } else {
+            // "{n} online" needs the read that the member list shares ([`members::ensure_access`]).
+            if let Some(community) = self.community
+                && state.connection.status == ConnectionStatus::Online
+            {
+                let w = window.window_handle().window_id();
+                crate::screens::members::ensure_access(w, community, self.client.as_ref(), cx);
+            }
             channel_list::render(
                 &channel_list::ListModel {
                     state: &state,
                     community: self.community,
                     selected: self.channel,
-                    online,
+                    online: self.community.and_then(|community| {
+                        dilla_client::features::members::online_count(&state, community)
+                    }),
                     // People in the server's voice calls (17); the people away are not in voice.
                     in_voice: self.community.map_or(0, |community| {
                         crate::screens::voice::in_voice(&state, community)
@@ -2035,10 +2464,97 @@ impl ShellView {
                 if self.dm_view { None } else { self.channel },
             )
         });
-        // Shell.tsx `channelAside`: a voice channel's stage (and the AFK page) has no aside beside it.
+        let weak = shell.clone();
+        let on_toggle: header::OnToggle = Rc::new(move |kind, window, cx| {
+            // The pane's reaction grid goes with the pane, whichever way it is closed.
+            if matches!(kind, AsideKind::Threads) {
+                crate::screens::reactions::picker::close_thread_grid(window, cx, false);
+            }
+            let _ = weak.update(cx, |shell, cx| shell.toggle_aside(kind, window, cx));
+        });
+        let stage = self.stage_channel();
+        let stage_aside = self.stage_aside.filter(|_| stage.is_some());
+        let full = crate::screens::voice::fullscreen_tile(self.window_id, cx).is_some();
+        let chat_open = stage_aside == Some(AsideKind::Chat);
+        // What of the own call's chat this draw shows: with its pane open a line is read, else it is new.
+        let own = stage
+            .as_ref()
+            .is_some_and(|c| crate::screens::voice::chat::is_own(&state, c));
+        let shown = crate::screens::voice::chat::Shown {
+            pane: own && chat_open && !full,
+            button: own && !full,
+        };
+        crate::screens::voice::chat::set_shown(shown, window, cx);
+        if let Some(c) = &stage {
+            let count = crate::screens::members::count_beside(&state, c);
+            let beside = if stage_aside.is_some() {
+                panes.aside + HAIRLINE_W
+            } else {
+                0.0
+            };
+            let room = window_width - f32::from(layout::RAIL) - panes.sidebar - beside;
+            let news = if own && !full {
+                crate::screens::voice::chat::news(self.window_id, cx)
+            } else {
+                Default::default()
+            };
+            let buttons = vec![
+                header::AsideButton::chat(
+                    room >= CHAT_WORD_FROM,
+                    news,
+                    chat_open,
+                    self.chat_button.clone(),
+                ),
+                header::AsideButton::members(
+                    count,
+                    stage_aside == Some(AsideKind::Members),
+                    Some(self.members_button.clone()),
+                ),
+            ];
+            let buttons = header::aside_buttons(buttons, &on_toggle)
+                .capture_any_mouse_down(Self::note_press(cx))
+                .into_any_element();
+            crate::screens::voice::set_title_end(self.window_id, Some(buttons), cx);
+        }
+        // A voice channel has an aside of its own beside its stage, and none beside the AFK page or a full-screen tile.
         let aside = if channel.is_some_and(|c| c.kind == 1) {
             crate::screens::threads::forget_ledges(window.window_handle().window_id(), cx);
-            None
+            stage
+                .filter(|_| stage_aside.is_some() && !full)
+                .and_then(|c| {
+                    let (close, escape) = (shell.clone(), shell.clone());
+                    let on_close = Rc::new(move |window: &mut Window, cx: &mut gpui::App| {
+                        let _ = close.update(cx, |shell, cx| {
+                            shell.close_stage_aside(Closed::ByHand, window, cx)
+                        });
+                    });
+                    if chat_open {
+                        let at = crate::screens::voice::chat::PaneIn {
+                            channel: &c,
+                            clock: self.clock,
+                            width: panes.aside,
+                            button: &self.chat_button,
+                            on_close,
+                        };
+                        return crate::screens::voice::chat::pane(at, window, cx);
+                    }
+                    crate::screens::members::pane_beside(
+                        &c,
+                        on_close,
+                        Rc::new(move |window, cx| {
+                            let _ = escape.update(cx, |shell, cx| {
+                                window.focus(&shell.members_button, cx);
+                            });
+                        }),
+                        window,
+                        cx,
+                    )
+                })
+                .map(|pane| {
+                    pane.track_focus(&self.aside_focus)
+                        .capture_any_mouse_down(Self::note_press(cx))
+                        .into_any_element()
+                })
         } else {
             slots::aside(self.route(), window, cx)
         };
@@ -2053,6 +2569,8 @@ impl ShellView {
         let log_width = window_width - f32::from(layout::RAIL) - panes.sidebar - aside_width;
         // The reaction bars wrap to the message column (10).
         crate::screens::reactions::set_log_width(window.window_handle().window_id(), log_width, cx);
+        // A stage fills the same column: its tiles and its bar fit it.
+        crate::screens::voice::set_stage_width(self.window_id, log_width, cx);
         // The threads pane fills the aside column: its rows wrap at the column's width, whatever it was dragged to.
         crate::screens::threads::set_pane_width(
             window.window_handle().window_id(),
@@ -2107,8 +2625,18 @@ impl ShellView {
                             }
                         });
                     });
-                crate::screens::messages::ui::ui(window, cx)
-                    .update(cx, |u, _| u.open_channel = Some(open_channel));
+                let log = crate::screens::messages::ui::ui(window, cx);
+                let (weak, at) = (shell.clone(), log.downgrade());
+                let open_message: crate::screens::messages::ui::OnOpenMessage =
+                    Rc::new(move |channel, msg, since, cx| {
+                        let _ = weak.update(cx, |shell, cx| {
+                            shell.open_case(channel, msg, since, at.upgrade(), cx);
+                        });
+                    });
+                log.update(cx, |u, _| {
+                    u.open_channel = Some(open_channel);
+                    u.open_message = Some(open_message);
+                });
                 timeline::render(
                     &state,
                     c,
@@ -2138,14 +2666,6 @@ impl ShellView {
             .filter(|_| self.dm_view)
             .and_then(|dm| slots::dm_call(dm, window, cx));
 
-        let weak = shell.clone();
-        let on_toggle: header::OnToggle = Rc::new(move |kind, window, cx| {
-            // The pane's reaction grid goes with the pane, whichever way it is closed.
-            if matches!(kind, AsideKind::Threads) {
-                crate::screens::reactions::picker::close_thread_grid(window, cx, false);
-            }
-            let _ = weak.update(cx, |shell, cx| shell.toggle_aside(kind, window, cx));
-        });
         let main = div()
             .id("shell-main-region")
             .a11y_unnamed(Role::Main)
@@ -2232,6 +2752,7 @@ impl ShellView {
                             .then_some(AsideKind::Members)
                         }),
                         threads_focus: Some(self.threads_button.clone()),
+                        members_focus: Some(self.members_button.clone()),
                         dm: self.dm_view.then(|| {
                             channel
                                 .and_then(|c| state.dms.get(c.id))
@@ -2294,10 +2815,20 @@ impl ShellView {
 
         // The aside is a column beside main at every width; from 64rem of window it also takes a splitter and counts in the
         // panes' clamps.
+        let threads = self.aside == Some(AsideKind::Threads);
         let aside_column = aside.map(|a| {
-            div()
-                .id("shell-aside")
-                .a11y_unnamed(Role::Complementary)
+            let column = div().id("shell-aside");
+            let column = if threads {
+                column.a11y_unnamed(Role::Complementary)
+            } else {
+                let name = if chat_open {
+                    "callChat.region"
+                } else {
+                    "members.region"
+                };
+                column.landmark(Role::Complementary, t(name))
+            };
+            column
                 .flex_none()
                 .w(Pixels::from(panes.aside + HAIRLINE_W))
                 .h_full()
@@ -2355,6 +2886,15 @@ impl ShellView {
             .children(aside_splitter)
             .into_any_element()
     }
+}
+
+/// Who closes the aside beside a stage.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Closed {
+    /// Its button, or the one in its head.
+    ByHand,
+    /// The window, which got too narrow for a column aside.
+    Narrow,
 }
 
 impl Render for ShellView {
@@ -2423,7 +2963,7 @@ impl Render for ShellView {
         {
             self.heard = Some(key);
             if let Some(text) = text {
-                dilla_desktop_ui::a11y::announce(text, window, cx);
+                dilla_desktop_ui::a11y::announce_once_polite(text, window, cx);
             }
         }
         // The recovery-data warning is read out as its state turns on, last, so nothing above replaces it. Once: the
@@ -2444,8 +2984,11 @@ impl Render for ShellView {
         // is pressed while a thread is open (11).
         crate::screens::threads::sync(&ctx, window, cx);
         crate::screens::threads::set_button(&self.threads_button, window, cx);
-        self.aside = crate::screens::threads::is_open(&ctx, self.window_id, cx)
+        let voice_channel = channel.is_some_and(|c| c.kind == 1);
+        self.aside = (!voice_channel && crate::screens::threads::is_open(&ctx, self.window_id, cx))
             .then_some(AsideKind::Threads);
+        let wide = f32::from(window.viewport_size().width) >= COLUMN_FROM;
+        self.settle_stage_aside(wide, window, cx);
         // What the viewer may do in the open channel, from the roles slice (14), gates reply and thread (11); told only
         // when it changes, so the publish does not loop.
         if let (Some(client), Some(open)) = (&self.client, self.channel.filter(|_| !self.dm_view)) {
@@ -2471,6 +3014,16 @@ impl Render for ShellView {
                     },
                     dms::Nav::Privacy => Route::Settings(Some(UserSection::SafetyNumbers)),
                     dms::Nav::Devices => Route::Settings(Some(UserSection::Devices)),
+                    dms::Nav::SignIn => {
+                        let _ = nav.update(cx, |shell, cx| {
+                            shell.navigate_at(
+                                Route::Settings(Some(UserSection::Signin)),
+                                Some(crate::screens::factor::changes::ANCHOR),
+                                cx,
+                            );
+                        });
+                        return;
+                    }
                 };
                 let _ = nav.update(cx, |shell, cx| shell.navigate(route, cx));
             }),
@@ -2509,7 +3062,7 @@ impl Render for ShellView {
                     state
                         .dms
                         .get(menu.channel)
-                        .map_or_else(String::new, |d| d.name.clone())
+                        .map_or_else(String::new, |d| dm_title(&state, d))
                 },
                 |c| c.name.clone(),
             );
@@ -2619,6 +3172,14 @@ impl Render for ShellView {
             self.window_id,
             Rc::new(move |route, cx| {
                 let _ = to_call.update(cx, |shell, cx| shell.navigate(route, cx));
+            }),
+            cx,
+        );
+        let to_chat = shell.clone();
+        crate::screens::voice::chat::set_open(
+            self.window_id,
+            Rc::new(move |window, cx| {
+                let _ = to_chat.update(cx, |shell, cx| shell.open_call_chat(window, cx));
             }),
             cx,
         );
@@ -2790,10 +3351,20 @@ impl Render for ShellView {
                     _ => cx.propagate(),
                 }
             }))
-            // The chord's Enter going up opens the latch for the next press.
+            // Ctrl+Shift+P: the open channel's members. Ctrl+Shift+T: its threads, or the chat of the call.
+            .on_action(cx.listener(|this, _: &keys::ToggleMembers, window, cx| {
+                this.on_pane_key(AsideKind::Members, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &keys::ToggleThreads, window, cx| {
+                this.on_pane_key(AsideKind::Threads, window, cx);
+            }))
+            // The chord's own key going up opens its latch for the next press.
             .capture_key_up(cx.listener(|this, e: &gpui::KeyUpEvent, _, _| {
-                if e.keystroke.key == "enter" {
-                    this.call_key.release();
+                match e.keystroke.key.as_str() {
+                    "enter" => this.call_key.release(),
+                    "p" => this.members_key.release(),
+                    "t" => this.threads_key.release(),
+                    _ => {}
                 }
             }))
             .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
@@ -3832,6 +4403,22 @@ mod tests {
         });
     }
 
+    /// A Host result of the search leads nowhere once the account does not run the host: it may still have been listed.
+    #[gpui::test]
+    fn a_host_result_leads_nowhere_once_the_right_went(cx: &mut gpui::TestAppContext) {
+        let (shell, vcx) = two_server_shell(cx);
+        shell.update(vcx, |s, cx| {
+            let before = s.route().clone();
+            let outcome = s.open_search_result(
+                Navigate::HostSettings(crate::router::HostSection::Reports),
+                None,
+                cx,
+            );
+            assert!(matches!(outcome, NavOutcome::Gone));
+            assert_eq!(*s.route(), before);
+        });
+    }
+
     /// `/dm` with no server draws the no-server state, not an empty column: the shell's main column asks the no-server
     /// view before the empty `/dm` one (Shell.tsx:1165), and with a server the DM home is empty.
     #[gpui::test]
@@ -4092,7 +4679,7 @@ mod tests {
             id: dm,
             kind: dilla_client::state::dms::DM_KIND_PAIR,
             members: Vec::new(),
-            name: "Mira".into(),
+            deleted: Vec::new(),
             group: ChannelGroupState::None,
         }]);
         let owned = Arc::new(owned);
@@ -4322,7 +4909,7 @@ mod tests {
             id: dm,
             kind: dilla_client::state::dms::DM_KIND_PAIR,
             members: Vec::new(),
-            name: "Mira".into(),
+            deleted: Vec::new(),
             group: ChannelGroupState::None,
         }]);
         let state = Arc::new(with_dm);

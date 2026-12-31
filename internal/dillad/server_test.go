@@ -58,6 +58,16 @@ func testConfig(t *testing.T) *config.Config {
 // printed once by `dillad init` and is not recoverable from the database.
 func testConfigInvite(t *testing.T) (*config.Config, string) {
 	t.Helper()
+	_, sender, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	return testConfigOf(t, id.New(), sender)
+}
+
+// testConfigOf is testConfigInvite for the instance of that id, whose proposals to groups are signed with sender.
+func testConfigOf(t *testing.T, instanceID id.ID, sender ed25519.PrivateKey) (*config.Config, string) {
+	t.Helper()
 	dir := t.TempDir()
 
 	c := config.Default()
@@ -95,8 +105,8 @@ func testConfigInvite(t *testing.T) (*config.Config, string) {
 	now := time.Now().Unix()
 	senderKeyID, frankingKeyID := id.New(), id.New()
 	instance := store.InstanceRow{
-		InstanceID: id.New(), ExternalSenderKeyID: senderKeyID,
-		KeyHistory:    testKeyHistory(t, senderKeyID, frankingKeyID, now),
+		InstanceID: instanceID, ExternalSenderKeyID: senderKeyID,
+		KeyHistory:    testKeyHistory(t, senderKeyID, sender, frankingKeyID, now),
 		FrankingKeyID: frankingKeyID, Generation: 1, PolicyVersion: 1, Created: now,
 	}
 	code, hash := auth.NewInviteCode()
@@ -142,18 +152,14 @@ func testConfigInvite(t *testing.T) (*config.Config, string) {
 // (protocol/03-identity.md § Instance keys): the composition root reads the
 // external-sender key and K_frank out of it, and refuses an instance whose
 // history does not name both.
-func testKeyHistory(t *testing.T, senderKeyID, frankingKeyID id.ID, now int64) []byte {
+func testKeyHistory(t *testing.T, senderKeyID id.ID, sender ed25519.PrivateKey, frankingKeyID id.ID, now int64) []byte {
 	t.Helper()
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatalf("GenerateKey: %v", err)
-	}
 	frank := make([]byte, 32)
 	if _, err := rand.Read(frank); err != nil {
 		t.Fatalf("rand: %v", err)
 	}
 	b, err := cborx.Marshal([]any{uint64(1), []any{
-		[]any{uint64(0), senderKeyID, []byte(pub), priv.Seed(), uint64(now), nil},
+		[]any{uint64(0), senderKeyID, []byte(sender.Public().(ed25519.PublicKey)), sender.Seed(), uint64(now), nil},
 		[]any{uint64(1), frankingKeyID, []byte{}, frank, uint64(now), nil},
 	}})
 	if err != nil {
@@ -346,8 +352,8 @@ func TestRegisterEstablishAndReadTheInstanceDocument(t *testing.T) {
 	if err := cborx.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
 		t.Fatalf("decode instance: %v", err)
 	}
-	if len(doc) != 12 {
-		t.Fatalf("the instance document has %d elements, want 12", len(doc))
+	if len(doc) != 13 {
+		t.Fatalf("the instance document has %d elements, want 13", len(doc))
 	}
 	// Every element, in the ORDER protocol/09-http-api.md § Instance fixes: a
 	// transposed pair or an inverted enum passes a length check. wire_versions is the hello's

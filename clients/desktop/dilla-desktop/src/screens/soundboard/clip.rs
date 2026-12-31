@@ -186,16 +186,28 @@ pub fn canonical(decoded: &Decoded, sel: Selection) -> Result<(Vec<u8>, u32), De
 
 /// The waveform the add dialog draws: the peak of each of `buckets` equal parts of the decoded file, 0.0 to 1.0.
 pub fn waveform(decoded: &Decoded, buckets: usize) -> Vec<f32> {
-    let n = decoded.mono.len();
+    peaks(&decoded.mono, buckets, |s| s.abs())
+}
+
+fn peaks<T: Copy>(samples: &[T], buckets: usize, level: impl Fn(T) -> f32) -> Vec<f32> {
+    let n = samples.len();
     (0..buckets)
         .map(|i| {
             let (from, to) = (i * n / buckets, (i + 1) * n / buckets);
-            decoded.mono[from..to]
+            samples[from..to]
                 .iter()
-                .fold(0f32, |m, s| m.max(s.abs()))
+                .fold(0f32, |m, s| m.max(level(*s)))
                 .min(1.0)
         })
         .collect()
+}
+
+/// The bars the edit dialog draws of a stored clip: the peak of each of `parts` equal parts against the clip's loudest,
+/// 0.0 to 1.0.
+pub fn bars(samples: &[i16], parts: usize) -> Vec<f32> {
+    let peaks = peaks(samples, parts, |s| f32::from(s).abs() / 32_768.0);
+    let top = peaks.iter().fold(1e-6, |a: f32, p| a.max(*p));
+    peaks.iter().map(|p| p / top).collect()
 }
 
 #[cfg(test)]

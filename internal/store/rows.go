@@ -92,7 +92,19 @@ type SessionRow struct {
 	// FactorOwed is the session's account's users.factor_owed, read by GetSessionByHash's join
 	// (web3.6 S1). CreateSession ignores it.
 	FactorOwed bool
+	// PasswordReset is PasswordRow.ResetExpires of the session's account, from the same join.
+	PasswordReset *int64
 }
+
+// PasswordRow is an account's password. ResetExpires is nil for one that the person chose. Else the host made it: it signs
+// in to choose a new one, and before that unix time only.
+type PasswordRow struct {
+	PHC          string
+	ResetExpires *int64
+}
+
+// Expired reports whether the host made this password and its time is over. It is a wrong password then.
+func (p PasswordRow) Expired(now int64) bool { return p.ResetExpires != nil && now >= *p.ResetExpires }
 
 type TOTPRow struct {
 	UserID      id.ID
@@ -130,6 +142,12 @@ type CeremonyRow struct {
 	Expires     int64
 }
 
+// RecoveryCodeRow is one backup code; Created is when its set was made.
+type RecoveryCodeRow struct {
+	Hash    []byte
+	Created int64
+}
+
 type LoginAttemptRow struct {
 	UserID *id.ID
 	IP     string
@@ -137,6 +155,36 @@ type LoginAttemptRow struct {
 	OK     bool
 	At     int64
 }
+
+// SignInChange is a kind of change to how an account signs in.
+type SignInChange uint8
+
+const (
+	SignInTOTPAdded       SignInChange = 0
+	SignInTOTPRemoved     SignInChange = 1
+	SignInPasskeyAdded    SignInChange = 2
+	SignInPasskeyRemoved  SignInChange = 3
+	SignInNewCodes        SignInChange = 4
+	SignInPasswordChanged SignInChange = 5 // the first password of an account that had none, too
+	SignInFactorsReset    SignInChange = 6 // the host removed every second factor
+	SignInPasswordReset   SignInChange = 7 // the host made a one-time password
+)
+
+// SignInChangeRow is one of them. Name is the passkey's, nil for every other kind; DeviceID is the device that did it, nil
+// for the host. Passkey is PasskeyMark of the passkey's credential id, nil for every other kind.
+type SignInChangeRow struct {
+	ID       int64
+	UserID   id.ID
+	Kind     SignInChange
+	Name     *string
+	DeviceID *id.ID
+	Passkey  []byte
+	At       int64
+}
+
+// PasskeyMark is what a change keeps of a passkey's credential id: its first 16 bytes. Two passkeys can share it, since an
+// authenticator is free in the ids it makes, so a reader takes no passkey for gone while the account holds one with it.
+func PasskeyMark(credID []byte) []byte { return credID[:min(len(credID), 16)] }
 
 type InviteRow struct {
 	ID          id.ID
@@ -165,8 +213,10 @@ func (i InviteRow) NeverExpires() bool { return i.ExpiresAt == InviteNeverExpire
 func (i InviteRow) Exhausted() bool { return i.UnlimitedUses == 0 && i.UsedCount >= i.MaxUses }
 
 type ReportRow struct {
-	ID                 id.ID
-	Reporter           id.ID
+	ID       id.ID
+	Reporter id.ID
+	// AuthorUser is the user who wrote the reported message, nil when the instance does not know.
+	AuthorUser         *id.ID
 	GroupID            id.ID
 	Seq                uint64
 	RevealedEnvelope   []byte
@@ -175,6 +225,41 @@ type ReportRow struct {
 	VerificationResult string
 	Status             int32
 	Created            int64
+	// ClosedAt is when the report was closed, nil while it is open. PutReport files an open report and ignores it.
+	ClosedAt *int64
+}
+
+// ReportPage is one page of the report queue: at most Limit reports older than (BeforeCreated, BeforeID), without
+// those about a message Reader wrote.
+type ReportPage struct {
+	Reader        id.ID
+	BeforeCreated int64
+	BeforeID      id.ID
+	Limit         int32
+}
+
+// ReportDue is a report whose time is over, and the author of the reported message (nil when not known).
+type ReportDue struct {
+	ID     id.ID
+	Author *id.ID
+}
+
+// ReportListing is a report as the queue shows it. A name is "" when there is none: a deleted account, an unknown
+// author, and for ChannelName and CommunityName a DM, a deleted channel or a deleted community.
+type ReportListing struct {
+	ID                 id.ID
+	Reporter           id.ID
+	GroupID            id.ID
+	Seq                uint64
+	RevealedEnvelope   []byte
+	VerificationResult string
+	Status             int32
+	Created            int64
+	ReporterName       string
+	AuthorName         string
+	ChannelID          *id.ID
+	ChannelName        string
+	CommunityName      string
 }
 
 type AuditRow struct {
@@ -183,6 +268,9 @@ type AuditRow struct {
 	Target string
 	Detail string
 	At     int64
+	// AboutUser is the author of the message a report.* row is about. The row is withheld from them; ListAudit does
+	// not answer it.
+	AboutUser *id.ID
 }
 
 // ---------------------------------------------------------------------------

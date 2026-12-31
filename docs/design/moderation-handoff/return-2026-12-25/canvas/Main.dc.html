@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Dilla moderation: read first</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=DM+Serif+Display:ital@1&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#5AA8E6}a:hover{color:#8CC4F0}
+.k{font-size:10px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:#8C939E}
+.c{border:1px solid #232831;border-radius:10px;background:#0D1014;padding:16px 18px;display:flex;flex-direction:column;gap:8px}
+.c b{font-size:13.5px;font-weight:700;color:#E4E8EE}
+.c p{margin:0;font-size:12px;line-height:18px;color:#8C939E}
+.c span{font-size:11px;color:#8CC4F0}
+</style>
+</helmet>
+<div style="width: 1440px; height: 900px; box-sizing: border-box; padding: 56px 64px; background: #08090B; color: #E4E8EE; font-family: 'JetBrains Mono', ui-monospace, monospace; display: flex; flex-direction: column; gap: 28px">
+<div style="display: flex; flex-direction: column; gap: 8px">
+<span class="k">Dilla desktop · handoff of 2026-12-25 · branch fix/winter-followups</span>
+<h1 style="margin: 0; font-size: 34px; line-height: 42px; font-weight: 700">Moderation: reports, one file, restored history, an honest grid</h1>
+<p style="margin: 0; font-size: 13px; line-height: 20px; color: #8C939E; max-width: 980px">Every state is drawn twice, at 1440 × 900 and at 900 × 600, on the page named for its step. Tokens are Appendix A only. A board tagged <span style="color: #FFD16A">HOST WORK</span> shows something the host cannot serve today; everything else works with the host as it is.</p>
+</div>
+<div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px">
+<div class="c"><span>Page 2 · P1</span><b>Reporting</b><p>“report” is the last entry of a message’s menu, never red. One dialog says exactly what leaves the device, who reads it, and that it cannot be taken back. Nothing to type. Results: sent, offline, not taken, too late in a direct conversation, sent before.</p></div>
+<div class="c"><span>Page 3 · P1</span><b>The queue</b><p>A third side of Settings, Host, for host admins only. One list, a report opened beside it. Confirmed as sent or not confirmed, in words. Resolve, Dismiss, Open again; Go to message when this device is in that conversation.</p></div>
+<div class="c"><span>Page 4 · P2</span><b>Removing one file</b><p>A menu on the file itself. The same dialog as for a message, with a reason. A slim “file removed by a moderator” stays in the row. A moderator’s removal of a message now reads differently from the author’s own delete.</p></div>
+<div class="c"><span>Page 5 · P3</span><b>Restored marker</b><p>Rows stay clean. One line where restored history ends, the word “restored” on each day divider inside it, one popover that explains. Spoken: one word per row.</p></div>
+<div class="c"><span>Page 6 · P4</span><b>Permission grid</b><p>No row removed. Mute members becomes Default / Deny. Create invites shows “Set in Roles” in place of a control. A stored choice that does nothing is flagged and can be cleared. Hints wrap under the row.</p></div>
+<div class="c"><span>Pages 7 and 8</span><b>Prototypes and reference</b><p>Three boards you can operate with the keyboard: reporting, the queue, the grid. Then the keyboard map, screen-reader names, every string old and new, tokens, the host work list and the rationale.</p></div>
+</div>
+<div style="display: flex; flex-direction: column; gap: 6px; border-top: 1px solid #1A1D23; padding-top: 20px">
+<span class="k">Three things the brief did not settle, built on a stated assumption</span>
+<p style="margin: 0; font-size: 12px; line-height: 19px; color: #B9BFC8; max-width: 1180px">1 · Only three of the seven findings on a report’s proof are described; the other four share one fallback sentence. 2 · C9 and the queue pull against each other: the opened report withholds a message this device knows was removed. 3 · A refused report did reach the host, so the copy never says “nothing was sent”; it says the host kept nothing.</p>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>

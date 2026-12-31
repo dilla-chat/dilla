@@ -17,16 +17,20 @@ pub mod user_panel;
 // Task 9 (messages).
 pub mod composer;
 pub mod messages;
+pub mod restored;
 pub mod timeline;
 // Tasks 10-23.
 pub mod attachments;
 pub mod bot_admin;
+pub mod bytes_field;
 pub mod commands;
 pub mod dms;
 pub mod effects;
+pub mod host_reports;
 pub mod members;
 pub mod notify;
 pub mod overlay;
+pub mod person_menu;
 pub mod reactions;
 pub mod ring;
 pub mod search;

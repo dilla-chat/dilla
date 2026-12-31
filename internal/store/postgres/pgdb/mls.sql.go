@@ -242,6 +242,22 @@ func (q *Queries) DeleteKeyPackage(ctx context.Context, arg DeleteKeyPackagePara
 	return err
 }
 
+const deleteKeyPackagesByUser = `-- name: DeleteKeyPackagesByUser :execrows
+DELETE FROM key_packages WHERE device_id IN (SELECT d.id FROM devices d WHERE d.user_id = $1)
+`
+
+type DeleteKeyPackagesByUserParams struct {
+	UserID id.ID
+}
+
+func (q *Queries) DeleteKeyPackagesByUser(ctx context.Context, arg DeleteKeyPackagesByUserParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteKeyPackagesByUser, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const deleteMembers = `-- name: DeleteMembers :exec
 DELETE FROM mls_members WHERE group_id = $1
 `
@@ -296,6 +312,32 @@ type DeleteProposalParams struct {
 func (q *Queries) DeleteProposal(ctx context.Context, arg DeleteProposalParams) error {
 	_, err := q.db.ExecContext(ctx, deleteProposal, arg.GroupID, arg.Ref)
 	return err
+}
+
+const deleteSettledOwedAdds = `-- name: DeleteSettledOwedAdds :execrows
+DELETE FROM mls_pending_proposals
+ WHERE (group_id, ref) IN (
+   SELECT p.group_id, p.ref FROM mls_pending_proposals p
+    WHERE p.kind = 1 AND p.origin = 0 AND p.ttl = 0 AND p.void_at IS NOT NULL
+      AND (NOT EXISTS (SELECT 1 FROM mls_members m
+                        WHERE m.group_id = p.group_id AND m.device_id = p.target_device
+                          AND m.added_epoch = p.epoch + 1 AND m.removed_epoch IS NULL)
+           OR EXISTS (SELECT 1 FROM mls_groups g WHERE g.group_id = p.group_id AND g.closed_at IS NOT NULL))
+    LIMIT $1::bigint)
+`
+
+type DeleteSettledOwedAddsParams struct {
+	MaxRows int64
+}
+
+// The rows ListUnwelcomedMembers reads (an instance Add of TTL 0) that owe nothing any more: the device holds no
+// leaf of that membership, or the group is closed. At most max_rows of them.
+func (q *Queries) DeleteSettledOwedAdds(ctx context.Context, arg DeleteSettledOwedAddsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteSettledOwedAdds, arg.MaxRows)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const deleteWelcome = `-- name: DeleteWelcome :exec
@@ -396,6 +438,69 @@ func (q *Queries) GetGroup(ctx context.Context, arg GetGroupParams) (MlsGroups, 
 	return i, err
 }
 
+const getGroupHead = `-- name: GetGroupHead :one
+SELECT group_id, binding, kind, community_id, target_id, call_id, ciphersuite, epoch, seq, tree_hash,
+       external_sender_key_id, e2ee_version, media_version, policy_version, epoch_unknown, heal_deadline,
+       created, closed_at, pruned_below, handshakes_pruned_through
+FROM mls_groups WHERE group_id = $1
+`
+
+type GetGroupHeadParams struct {
+	GroupID id.ID
+}
+
+type GetGroupHeadRow struct {
+	GroupID                 id.ID
+	Binding                 []byte
+	Kind                    int64
+	CommunityID             *id.ID
+	TargetID                id.ID
+	CallID                  *id.ID
+	Ciphersuite             int64
+	Epoch                   int64
+	Seq                     int64
+	TreeHash                []byte
+	ExternalSenderKeyID     id.ID
+	E2eeVersion             int64
+	MediaVersion            int64
+	PolicyVersion           int64
+	EpochUnknown            int64
+	HealDeadline            sql.NullInt64
+	Created                 int64
+	ClosedAt                sql.NullInt64
+	PrunedBelow             int64
+	HandshakesPrunedThrough int64
+}
+
+// GetGroup without its two large columns, the group's state and its GroupInfo.
+func (q *Queries) GetGroupHead(ctx context.Context, arg GetGroupHeadParams) (GetGroupHeadRow, error) {
+	row := q.db.QueryRowContext(ctx, getGroupHead, arg.GroupID)
+	var i GetGroupHeadRow
+	err := row.Scan(
+		&i.GroupID,
+		&i.Binding,
+		&i.Kind,
+		&i.CommunityID,
+		&i.TargetID,
+		&i.CallID,
+		&i.Ciphersuite,
+		&i.Epoch,
+		&i.Seq,
+		&i.TreeHash,
+		&i.ExternalSenderKeyID,
+		&i.E2eeVersion,
+		&i.MediaVersion,
+		&i.PolicyVersion,
+		&i.EpochUnknown,
+		&i.HealDeadline,
+		&i.Created,
+		&i.ClosedAt,
+		&i.PrunedBelow,
+		&i.HandshakesPrunedThrough,
+	)
+	return i, err
+}
+
 const getLastResortKeyPackage = `-- name: GetLastResortKeyPackage :one
 SELECT device_id, kp_ref, blob, last_resort, expires, created, consumed_at FROM key_packages
 WHERE device_id = $1 AND consumed_at IS NULL AND last_resort = 1 AND expires > $2
@@ -418,6 +523,31 @@ func (q *Queries) GetLastResortKeyPackage(ctx context.Context, arg GetLastResort
 		&i.Expires,
 		&i.Created,
 		&i.ConsumedAt,
+	)
+	return i, err
+}
+
+const getLiveLeaf = `-- name: GetLiveLeaf :one
+SELECT group_id, leaf_index, user_id, device_id, signature_key, added_epoch, removed_epoch FROM mls_members WHERE group_id = $1 AND device_id = $2 AND removed_epoch IS NULL
+ORDER BY leaf_index LIMIT 1
+`
+
+type GetLiveLeafParams struct {
+	GroupID  id.ID
+	DeviceID id.ID
+}
+
+func (q *Queries) GetLiveLeaf(ctx context.Context, arg GetLiveLeafParams) (MlsMembers, error) {
+	row := q.db.QueryRowContext(ctx, getLiveLeaf, arg.GroupID, arg.DeviceID)
+	var i MlsMembers
+	err := row.Scan(
+		&i.GroupID,
+		&i.LeafIndex,
+		&i.UserID,
+		&i.DeviceID,
+		&i.SignatureKey,
+		&i.AddedEpoch,
+		&i.RemovedEpoch,
 	)
 	return i, err
 }
@@ -541,6 +671,22 @@ func (q *Queries) GroupsForTarget(ctx context.Context, arg GroupsForTargetParams
 		return nil, err
 	}
 	return items, nil
+}
+
+const lastHandshakeSeq = `-- name: LastHandshakeSeq :one
+SELECT CAST(COALESCE(MAX(seq), 0) AS BIGINT) AS seq FROM mls_handshakes WHERE group_id = $1
+`
+
+type LastHandshakeSeqParams struct {
+	GroupID id.ID
+}
+
+// The highest seq of the group's stored handshakes, or 0.
+func (q *Queries) LastHandshakeSeq(ctx context.Context, arg LastHandshakeSeqParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, lastHandshakeSeq, arg.GroupID)
+	var seq int64
+	err := row.Scan(&seq)
+	return seq, err
 }
 
 const listAllProposals = `-- name: ListAllProposals :many
@@ -681,6 +827,53 @@ func (q *Queries) ListClosedGroupLiveProposals(ctx context.Context, arg ListClos
 	return items, nil
 }
 
+const listDeviceProposals = `-- name: ListDeviceProposals :many
+SELECT group_id, ref, epoch, kind, target_leaf, target_device, key_package, origin, action_id, issued_at, ttl, void_at FROM mls_pending_proposals WHERE group_id = $1 AND epoch = $2 AND target_device = $3
+ORDER BY issued_at, ref
+`
+
+type ListDeviceProposalsParams struct {
+	GroupID      id.ID
+	Epoch        int64
+	TargetDevice []byte
+}
+
+func (q *Queries) ListDeviceProposals(ctx context.Context, arg ListDeviceProposalsParams) ([]MlsPendingProposals, error) {
+	rows, err := q.db.QueryContext(ctx, listDeviceProposals, arg.GroupID, arg.Epoch, arg.TargetDevice)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []MlsPendingProposals{}
+	for rows.Next() {
+		var i MlsPendingProposals
+		if err := rows.Scan(
+			&i.GroupID,
+			&i.Ref,
+			&i.Epoch,
+			&i.Kind,
+			&i.TargetLeaf,
+			&i.TargetDevice,
+			&i.KeyPackage,
+			&i.Origin,
+			&i.ActionID,
+			&i.IssuedAt,
+			&i.Ttl,
+			&i.VoidAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listGroupsForRetention = `-- name: ListGroupsForRetention :many
 SELECT group_id, binding, kind, community_id, target_id, call_id, ciphersuite, epoch, seq, group_info_blob, tree_hash, public_group_state, external_sender_key_id, e2ee_version, media_version, policy_version, epoch_unknown, heal_deadline, created, closed_at, pruned_below, handshakes_pruned_through FROM mls_groups WHERE group_id > $1
 ORDER BY group_id LIMIT $2::bigint
@@ -733,6 +926,51 @@ func (q *Queries) ListGroupsForRetention(ctx context.Context, arg ListGroupsForR
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listGroupsOwedARemove = `-- name: ListGroupsOwedARemove :many
+SELECT g.group_id FROM devices d
+JOIN users u ON u.id = d.user_id
+JOIN mls_members m ON m.device_id = d.id AND m.removed_epoch IS NULL
+JOIN mls_groups g ON g.group_id = m.group_id
+WHERE d.revoked_at IS NOT NULL AND g.closed_at IS NULL AND g.epoch_unknown = 0 AND g.kind IN (0, 1, 4)
+  AND NOT EXISTS (SELECT 1 FROM mls_pending_proposals p
+                  WHERE p.group_id = m.group_id AND p.epoch = g.epoch AND p.void_at IS NULL
+                    AND p.origin = 0 AND p.kind = 3 AND p.target_leaf = m.leaf_index)
+GROUP BY g.group_id
+ORDER BY MAX(CASE WHEN u.deleted_at IS NULL THEN 0 ELSE 1 END) DESC, MAX(d.revoked_at) DESC, g.group_id LIMIT $1::bigint
+`
+
+type ListGroupsOwedARemoveParams struct {
+	MaxRows int64
+}
+
+// Where the reconcile sweep starts: the open groups in which a revoked device holds a live leaf and no instance Remove of
+// that leaf (origin 0, kind 3: a Remove) stands at the current epoch. The groups of deleted accounts come first, so that
+// nobody pushes them back by revoking devices of their own; then those of the device revoked last. A group in
+// which the Remove stands is not in it, so the list empties as the sweep works. Kinds 0, 1 and 4 are the ones the instance
+// governs (isGovernedGroupKind in internal/ds), and a group of an unknown epoch heals first.
+func (q *Queries) ListGroupsOwedARemove(ctx context.Context, arg ListGroupsOwedARemoveParams) ([]id.ID, error) {
+	rows, err := q.db.QueryContext(ctx, listGroupsOwedARemove, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []id.ID{}
+	for rows.Next() {
+		var group_id id.ID
+		if err := rows.Scan(&group_id); err != nil {
+			return nil, err
+		}
+		items = append(items, group_id)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -1046,6 +1284,51 @@ func (q *Queries) ListPendingJoins(ctx context.Context, arg ListPendingJoinsPara
 			return nil, err
 		}
 		items = append(items, device_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUnwelcomedMembers = `-- name: ListUnwelcomedMembers :many
+SELECT m.group_id, m.leaf_index, m.user_id, m.device_id, m.signature_key, m.added_epoch, m.removed_epoch FROM mls_members m JOIN mls_pending_proposals p
+  ON p.group_id = m.group_id AND p.target_device = m.device_id AND p.epoch = m.added_epoch - 1
+WHERE m.group_id = $1 AND m.removed_epoch IS NULL AND p.kind = 1 AND p.origin = 0 AND p.ttl = 0
+  AND p.void_at IS NOT NULL
+ORDER BY m.leaf_index
+`
+
+type ListUnwelcomedMembersParams struct {
+	GroupID id.ID
+}
+
+// The live leaves that a commit brought in with a withdrawn Add, so without a Welcome. The commit keeps the
+// Add's row, with a TTL of 0 that no other row has (ds.keepUnwelcomedTx); a leaf taken later has another added_epoch.
+func (q *Queries) ListUnwelcomedMembers(ctx context.Context, arg ListUnwelcomedMembersParams) ([]MlsMembers, error) {
+	rows, err := q.db.QueryContext(ctx, listUnwelcomedMembers, arg.GroupID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []MlsMembers{}
+	for rows.Next() {
+		var i MlsMembers
+		if err := rows.Scan(
+			&i.GroupID,
+			&i.LeafIndex,
+			&i.UserID,
+			&i.DeviceID,
+			&i.SignatureKey,
+			&i.AddedEpoch,
+			&i.RemovedEpoch,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -1387,6 +1670,21 @@ func (q *Queries) PutProposal(ctx context.Context, arg PutProposalParams) error 
 		arg.Ttl,
 		arg.VoidAt,
 	)
+	return err
+}
+
+const putQueuedState = `-- name: PutQueuedState :exec
+UPDATE mls_groups SET public_group_state = $1 WHERE group_id = $2
+`
+
+type PutQueuedStateParams struct {
+	PublicGroupState []byte
+	GroupID          id.ID
+}
+
+// The state after a proposal was queued: the epoch, the tree and the GroupInfo are what they were.
+func (q *Queries) PutQueuedState(ctx context.Context, arg PutQueuedStateParams) error {
+	_, err := q.db.ExecContext(ctx, putQueuedState, arg.PublicGroupState, arg.GroupID)
 	return err
 }
 

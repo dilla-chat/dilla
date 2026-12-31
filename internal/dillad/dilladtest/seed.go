@@ -80,6 +80,26 @@ func ControlHandler(h *Host) http.Handler {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
+	// The operator's other reset (`dillad admin user reset-password`), with a one-time password that the spec names.
+	mux.HandleFunc("POST /debug/reset-password", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Username string `json:"username"`
+			Password string `json:"password"`
+		}
+		if !decode(w, r, &body) {
+			return
+		}
+		err := h.ResetPassword(r.Context(), body.Username, body.Password)
+		if errors.Is(err, store.ErrNotFound) {
+			http.Error(w, "no such user", http.StatusNotFound)
+			return
+		}
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
 	// An account with no password, as a sign-up by OIDC leaves one: the password credential goes,
 	// the sessions and the factors stay.
 	mux.HandleFunc("POST /debug/clear-password", func(w http.ResponseWriter, r *http.Request) {

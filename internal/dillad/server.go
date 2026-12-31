@@ -33,6 +33,7 @@ import (
 	"github.com/dilla-chat/dilla/internal/gateway"
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/mlswasi"
+	"github.com/dilla-chat/dilla/internal/ops"
 	"github.com/dilla-chat/dilla/internal/releasefeed"
 	"github.com/dilla-chat/dilla/internal/server"
 	"github.com/dilla-chat/dilla/internal/store"
@@ -42,8 +43,13 @@ import (
 
 type Server struct {
 	o Options
-	// lastEventPrune is when the maintenance tick last pruned the Bot structural events (sweep; Task 23 fix round 1).
+	// lastEventPrune is when the maintenance tick last pruned the Bot structural events (sweep; Task 23 fix round 1) and
+	// the closed reports.
 	lastEventPrune time.Time
+	// lastAttemptPrune is when it last pruned the sign-in attempts and the changes to how accounts sign in.
+	lastAttemptPrune time.Time
+	// deletions finishes deleted accounts, on the same tick.
+	deletions *ops.DeletionPass
 	// history raises and serves history requests; lastHistorySweep is when the maintenance tick last
 	// swept them (Part C wave 4, Task 20).
 	history          *api.HistoryRequests
@@ -76,6 +82,8 @@ type Server struct {
 	// (a channel group being populated after its 201) before it stops the delivery service they
 	// issue proposals through.
 	groups *api.Groups
+	// removals is the runs of AfterAccountDeleted in flight.
+	removals *removals
 	// presence drains committed profile hints before the gateway and repository stop.
 	presence *api.PresenceService
 	// events is the dispatcher of the SFU's webhooks and the delivery service's call evictor
@@ -487,6 +495,13 @@ func New(ctx context.Context, o Options) (*Server, error) {
 				events.Evict(ctx, groupID, removed)
 			}
 		},
+		// The Remove of a device that dropped out of a call and is back is not issued again.
+		BackInCall: func(ctx context.Context, groupID id.ID, absent []store.MemberRow) []id.ID {
+			if callRoutes == nil {
+				return nil
+			}
+			return callRoutes.BackInCall(ctx, groupID, absent)
+		},
 		// Bot v2 task 12: an epoch of a Bot channel's group or of a call the Bot is in reaches the Bot's
 		// event feed as channel_group. The feed only queues; it runs under the group lock.
 		OnEpoch: botFeed.GroupEpoch,
@@ -496,6 +511,7 @@ func New(ctx context.Context, o Options) (*Server, error) {
 		return nil, err
 	}
 	deps.MessageDeleted = delivery.NotifyMessageDeleted
+	deps.FilesRemoved = delivery.NotifyFilesRemoved
 	// A `dillad restore` left pending finishes here (invariant 11): the CLI ran the restore's SQL
 	// with no delivery service, and OnRestore — the same call the in-process path makes — re-arms
 	// every heal window from this start. It runs BEFORE Start, so the sweeper never closes a group
@@ -531,25 +547,7 @@ func New(ctx context.Context, o Options) (*Server, error) {
 	// A device is proposed into a DM only once its user's signed list names it (invariant 4), and
 	// pairing publishes the KeyPackages before the list: the list's publish is the second trigger.
 	deps.AfterDeviceList = func(ctx context.Context, userID id.ID, revoked []id.ID) {
-		if len(revoked) > 0 {
-			o.Log.InfoContext(ctx, "removing revoked devices", "user", userID.String())
-			if err := api.RemoveRevokedDevices(ctx, o.Repo, delivery, revoked); err != nil {
-				joined := []error{err}
-				if many, ok := err.(interface{ Unwrap() []error }); ok {
-					joined = many.Unwrap()
-				}
-				for _, one := range joined {
-					var re *api.RevokedRemoveError
-					if errors.As(one, &re) {
-						o.Log.ErrorContext(ctx, "proposing a revoked device's Remove failed",
-							"user", userID.String(), "group", re.Group.String(), "device", re.Device.String(), "err", re.Err)
-					} else {
-						o.Log.ErrorContext(ctx, "reading a revoked device's groups failed",
-							"user", userID.String(), "err", one)
-					}
-				}
-			}
-		}
+		removeRevokedDevices(ctx, o.Repo, delivery, o.Log, userID, revoked)
 		if err := api.SyncUserDMs(ctx, o.Repo, delivery, userID, o.Clock.Now().Unix()); err != nil {
 			o.Log.ErrorContext(ctx, "bringing a user's DMs in line after a device-list publish failed",
 				"user", userID, "err", err)
@@ -581,6 +579,29 @@ func New(ctx context.Context, o Options) (*Server, error) {
 	// proxy's public address, which public_ip may not be set to.
 	deps.WebhookAvatars = webhookavatar.New(webhookavatar.Options{Clock: o.Clock, Limiter: limiter, Self: avatarSelf, SelfDomain: o.Config.Instance.Domain})
 	botRoleNotify := api.NewStructureNotifier(gw, o.Repo, o.Log).WithBotFeed(botFeed)
+	// A deleted account: the others see at once that the member has gone, then the Removes go out, one per device and
+	// group, also for a device that was revoked before the deletion. The person does not wait for them. Shutdown does, for
+	// removalsLimit. The hourly pass over the deleted accounts ends here too.
+	removals := newRemovals()
+	deps.AfterAccountDeleted = func(ctx context.Context, user id.ID, res ops.DeleteAccountResult) {
+		removals.run(ctx, func(ctx context.Context) {
+			for _, community := range res.Communities {
+				api.AfterMembershipEnded(ctx, callRoutes, botRoleNotify, community, user)
+			}
+			rows, err := o.Repo.ListDevicesByUser(ctx, user)
+			if err != nil {
+				if ctx.Err() == nil {
+					o.Log.ErrorContext(ctx, "reading a deleted account's devices failed", "user", user.String(), "err", err)
+				}
+				return
+			}
+			devices := make([]id.ID, len(rows))
+			for i, row := range rows {
+				devices[i] = row.ID
+			}
+			removeRevokedDevices(ctx, o.Repo, delivery, o.Log, user, devices)
+		})
+	}
 	deps.BotRevoked = func(ctx context.Context, installation store.BotInstallationRow, remove bool) {
 		if remove {
 			// Removal deletes the Bot's member row and managed role: a leave, so live members re-read the
@@ -799,10 +820,14 @@ func New(ctx context.Context, o Options) (*Server, error) {
 
 	s := &Server{
 		o: o, mux: mux, requests: requests, handler: h, sessions: sessions, instance: instance,
-		wasm: wasm, ownsWasm: ownsWasm, gw: gw, cutDevice: cutFromCalls, ds: delivery, groups: groups, presence: presence, events: events,
+		wasm: wasm, ownsWasm: ownsWasm, gw: gw, cutDevice: cutFromCalls, ds: delivery, groups: groups, removals: removals, presence: presence, events: events,
 		calls: callRoutes, history: history,
 		blobs: blobs, ownsBlobs: ownsBlobs,
 		throttle: throttle, limiter: limiter, passkeys: passkeys, botFeed: botFeed,
+		// The Removes go out beside the tick, which does not wait for them; Shutdown ends the tick's context, not them.
+		deletions: &ops.DeletionPass{Repo: o.Repo, Log: o.Log, Deleted: func(ctx context.Context, user id.ID, res ops.DeleteAccountResult) {
+			deps.AfterAccountDeleted(context.WithoutCancel(ctx), user, res)
+		}},
 	}
 	// One http.Server for whichever listener tls.mode chooses (Plan 2 task 16):
 	// ReadHeaderTimeout is never zero, ReadTimeout and WriteTimeout stay unset
@@ -863,6 +888,61 @@ func New(ctx context.Context, o Options) (*Server, error) {
 // BotStructuralEventRetention is how long a Bot structural event is kept before the maintenance tick prunes it.
 const BotStructuralEventRetention = 7 * 24 * time.Hour
 
+// LoginAttemptRetention is how long a sign-in attempt, with its IP address, is kept before the maintenance tick prunes it.
+const LoginAttemptRetention = 30 * 24 * time.Hour
+
+// SignInChangeRetention is how long a change to how an account signs in is kept for its owner to see before the
+// maintenance tick prunes it.
+const SignInChangeRetention = 90 * 24 * time.Hour
+
+// One pass deletes attempts in steps of loginAttemptStep, so that SQLite's one writer is free in between, and ends after
+// loginAttemptSteps, because the tick also closes dead connections. The next hour goes on with what is left.
+const (
+	loginAttemptStep  = 1000
+	loginAttemptSteps = 100
+)
+
+// removeRevokedDevices proposes the Removes of a person's revoked devices and logs each that fails, with ids only. The
+// delivery service's sweep proposes those again.
+func removeRevokedDevices(ctx context.Context, repo store.Repository, delivery api.DS, log *slog.Logger, user id.ID, revoked []id.ID) {
+	if len(revoked) == 0 {
+		return
+	}
+	log.InfoContext(ctx, "removing revoked devices", "user", user.String())
+	err := api.RemoveRevokedDevices(ctx, repo, delivery, revoked)
+	if err == nil || ctx.Err() != nil { // the server is stopping, and has said so
+		return
+	}
+	joined := []error{err}
+	if many, ok := err.(interface{ Unwrap() []error }); ok {
+		joined = many.Unwrap()
+	}
+	for _, one := range joined {
+		var re *api.RevokedRemoveError
+		if errors.As(one, &re) {
+			log.ErrorContext(ctx, "proposing a revoked device's Remove failed",
+				"user", user.String(), "group", re.Group.String(), "device", re.Device.String(), "err", re.Err)
+		} else {
+			log.ErrorContext(ctx, "reading a revoked device's groups failed", "user", user.String(), "err", one)
+		}
+	}
+}
+
+// pruneLoginAttempts deletes the sign-in attempts from before the retention. The lockout counts in memory
+// (auth.Throttle) and nothing else reads them; an operator who has it look back further than the retention still keeps
+// the attempts it looks at.
+func (s *Server) pruneLoginAttempts(ctx context.Context, now time.Time) error {
+	before := now.Add(-max(LoginAttemptRetention, s.o.Config.Auth.Lockout.ObservationWindow.Value())).Unix()
+	after := now.Add(time.Hour).Unix() // the clock was wrong then, and not only by a little
+	for range loginAttemptSteps {
+		n, err := s.o.Repo.PruneLoginAttempts(ctx, before, after, loginAttemptStep)
+		if err != nil || n < loginAttemptStep {
+			return err
+		}
+	}
+	return nil
+}
+
 // sweep is the maintenance tick's non-gateway half.
 func (s *Server) sweep(ctx context.Context) {
 	s.throttle.Sweep()
@@ -887,6 +967,26 @@ func (s *Server) sweep(ctx context.Context) {
 		}); err != nil {
 			s.o.Log.Warn("pruning old bot structural events failed", "err", err)
 		}
+		// Reports closed 90 days ago go on the same hourly turn, with the notes about them.
+		if err := api.SweepReports(ctx, s.o.Repo, now); err != nil {
+			s.o.Log.Warn("deleting old closed reports failed", "err_code", "store")
+		}
+		// So do the timeouts that have ended: one outlasts the membership, so no leave deletes it.
+		if err := s.o.Repo.DeleteEndedMemberTimeouts(ctx, now.Unix()); err != nil {
+			s.o.Log.Warn("deleting ended timeouts failed", "err_code", "store")
+		}
+	}
+	if now := s.o.Clock.Now(); now.Sub(s.lastAttemptPrune) >= time.Hour {
+		s.lastAttemptPrune = now
+		if err := s.pruneLoginAttempts(ctx, now); err != nil {
+			s.o.Log.Warn("pruning old sign-in attempts failed", "err", err)
+		}
+		if _, err := s.o.Repo.PruneSignInChanges(ctx, now.Add(-SignInChangeRetention).Unix()); err != nil {
+			s.o.Log.Warn("pruning old changes to how accounts sign in failed", "err", err)
+		}
+	}
+	if s.deletions != nil {
+		s.deletions.Step(ctx, s.o.Clock.Now())
 	}
 	// Part C wave 4 (Task 20): lapsed history claims reopen, and requests 30 days old or whose joiner
 	// lost the channel expire, at most once an hour.
@@ -936,11 +1036,13 @@ func (s *Server) WakeReleases() {
 }
 func (s *Server) Now() time.Time { return s.o.Clock.Now() }
 
-// DrainHooks waits until every post-answer hook the group routes started (AfterRegister and
-// AfterKeyPackages) has returned, or ctx ends. Shutdown does the same before it
+// DrainHooks waits until every post-answer hook that proposes to groups (AfterRegister, AfterKeyPackages and
+// AfterAccountDeleted, which the hourly pass runs too) has returned, or ctx ends. Shutdown does the same before it
 // stops the delivery service; a harness calls it to order a scenario's next step after the
 // proposals a registration or a publish issues.
-func (s *Server) DrainHooks(ctx context.Context) error { return s.groups.Drain(ctx) }
+func (s *Server) DrainHooks(ctx context.Context) error {
+	return errors.Join(s.groups.Drain(ctx), s.removals.inFlight.Wait(ctx))
+}
 
 // CommitCount is the delivery service's own accepted-commit counter. A
 // scenario that asserts "at most four commits for 1,000 devices" needs the
@@ -1123,6 +1225,8 @@ func (s *Server) shutdown(ctx context.Context) error {
 	if s.maintenance != nil {
 		s.maintenance()
 	}
+	// No tick and no request can start Removes of a deleted account any more.
+	s.removals.finish(ctx, s.o.Log)
 	// The retry loop's pass in flight is cut short by its cancelled context, and every SFU call in it
 	// is bounded by api's sfuCallTimeout, so a hung SFU cannot hold Shutdown.
 	if s.stopCallRetries != nil {

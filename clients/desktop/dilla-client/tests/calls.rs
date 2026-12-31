@@ -2825,6 +2825,92 @@ async fn a_gap_in_a_quiet_call_is_closed_after_a_failed_read() {
     assert_eq!(epoch_reached(&a_calls, &group, 3).await, Some(3));
 }
 
+/// Bob's app is closed during the last lines of a call, and the call ends before he is back: the instance deleted the
+/// lines with it (protocol/02 invariant 10). His app reads what is left, asks for no resync, and does not go on asking
+/// for lines that are not there any more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_client_that_missed_the_last_lines_of_an_ended_call_is_done_with_it() {
+    use dilla_testkit::DeliveryService;
+    let TwoInVoice {
+        a_client,
+        b_client,
+        _people: (alice, bob),
+        _host: host,
+        target,
+    } = two_in_voice("ended-lines").await;
+    let a_calls = a_client.calls();
+    let first = a_calls
+        .join(target.clone())
+        .outcome()
+        .await
+        .expect("alice's client")
+        .expect("alice joins");
+    let (group, call) = (first.group_id, first.started.call_id);
+    b_client
+        .calls()
+        .join(target)
+        .outcome()
+        .await
+        .expect("bob's client")
+        .expect("bob joins");
+    assert_eq!(epoch_reached(&a_calls, &group, 1).await, Some(1));
+
+    // Bob's app closes. A commit and three lines later the call is over.
+    tokio::task::spawn_blocking(move || b_client.stop())
+        .await
+        .unwrap();
+    a_calls
+        .rotate(group)
+        .await
+        .unwrap()
+        .expect("alice's client")
+        .expect("alice rotates");
+    let (host, alice) = tokio::task::spawn_blocking(move || {
+        a_client.stop();
+        let mut core = dilla_client::store::open_store(&alice.cfg, alice.kc.as_ref()).unwrap();
+        let mut ds = world::ds_of(&host, &alice);
+        for seq in 1..=3 {
+            let sealed = core.call_state_send(&group, 1080, 30, seq).expect("sealed");
+            let (epoch, line, class) = dilla_core::cbor::decode_strict(&sealed, |d| {
+                d.array(2)?;
+                d.bytes_exact::<16>()?;
+                let body = d.bytes()?;
+                dilla_core::cbor::decode_strict(body, |d| {
+                    d.array(3)?;
+                    Ok((d.uint()?, d.bytes()?.to_vec(), d.uint()?))
+                })
+            })
+            .expect("an upload");
+            ds.post_message_from(group.as_ref(), epoch, line, class as u8)
+                .expect("the line is taken");
+        }
+        assert_eq!(ds.messages(group.as_ref(), 0).unwrap().len(), 3);
+        ds.end_call(&call).expect("the call ends");
+        assert_eq!(
+            ds.messages(group.as_ref(), 0).unwrap().len(),
+            0,
+            "the lines are deleted with the call"
+        );
+        (host, alice)
+    })
+    .await
+    .unwrap();
+
+    // He is back. What is short would be read again 5 s later; twice that goes by.
+    let client = world::start(&bob).await;
+    world::connected(&client).await;
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(world::warned(&client), Vec::<String>::new());
+    assert_eq!(
+        dilla_client::sync::probes::resyncs_refused(group),
+        0,
+        "no resync of an ended call"
+    );
+    drop(client);
+    drop((alice, bob, host));
+}
+
 /// A leave that lands while the call's start is in flight: the start succeeded, so the device is admitted; the join
 /// leaves at once (its self-Remove and the forget) and ends cancelled, never handing out the call.
 #[tokio::test]

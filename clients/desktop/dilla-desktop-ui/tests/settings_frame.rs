@@ -564,10 +564,20 @@ fn identity_block_is_36_with_a_32_picture_and_10_gap(cx: &mut TestAppContext) {
 type Picks = Rc<RefCell<Vec<Audience>>>;
 
 fn switch(server: Option<&'static str>, chosen: Audience, picks: Picks) -> AnyElement {
+    switch_with(server, None, chosen, picks)
+}
+
+fn switch_with(
+    server: Option<&'static str>,
+    host: Option<&'static str>,
+    chosen: Audience,
+    picks: Picks,
+) -> AnyElement {
+    let (server, host) = (server.map(Into::into), host.map(Into::into));
     div()
         .w(px(216.0))
         .child(
-            AudienceSwitch::new("audience", "You", server.map(Into::into), chosen)
+            AudienceSwitch::new("audience", "You", server, host, chosen)
                 .label("Whose settings")
                 .on_change(move |a, _, _| picks.borrow_mut().push(a)),
         )
@@ -652,6 +662,102 @@ fn audience_switch_is_a_named_tablist(cx: &mut TestAppContext) {
     assert!(
         vcx.debug_bounds("audience-server").is_none(),
         "the server tab is not drawn"
+    );
+}
+
+/// The people who run the host have a third side, with or without a server open. Left and Right walk the tabs that are
+/// drawn, wrapping at both ends, and choose nothing.
+#[gpui::test]
+fn arrows_walk_the_tabs_that_are_there(cx: &mut TestAppContext) {
+    for (server, host, names) in [
+        (Some("Server"), Some("Host"), &["You", "Server", "Host"][..]),
+        (None, Some("Host"), &["You", "Host"][..]),
+        (Some("Server"), None, &["You", "Server"][..]),
+    ] {
+        let picks: Picks = Rc::default();
+        let p = picks.clone();
+        let vcx = open(cx, 800.0, 600.0, move || {
+            switch_with(server, host, Audience::You, p.clone())
+        });
+        vcx.update(|window, cx| window.focus_next(cx));
+        for (key, order) in [
+            (
+                "right",
+                names.iter().skip(1).chain([&"You"]).collect::<Vec<_>>(),
+            ),
+            ("left", names.iter().rev().collect()),
+        ] {
+            for name in order {
+                vcx.simulate_keystrokes(key);
+                assert_eq!(
+                    focused_label(vcx).as_deref(),
+                    Some(*name),
+                    "{key} in {names:?}"
+                );
+            }
+        }
+        vcx.simulate_keystrokes("end");
+        assert_eq!(focused_label(vcx).as_deref(), names.last().copied());
+        vcx.simulate_keystrokes("home");
+        assert_eq!(focused_label(vcx).as_deref(), Some("You"));
+        assert!(picks.borrow().is_empty(), "walking chooses nothing");
+        if host.is_some() {
+            vcx.simulate_keystrokes("end");
+            press(vcx, "enter");
+            assert_eq!(*picks.borrow(), [Audience::Host]);
+        }
+    }
+}
+
+/// A side that went (the server was left, the person runs the host no longer) is not the chosen one: "You" is, and the
+/// switch keeps its one tab stop.
+#[gpui::test]
+fn a_chosen_side_that_went_leaves_you_chosen(cx: &mut TestAppContext) {
+    for chosen in [Audience::Server, Audience::Host] {
+        let vcx = open(cx, 800.0, 600.0, move || {
+            switch_with(None, None, chosen, Rc::default())
+        });
+        let (nodes, _) = tree(vcx);
+        let you = node(&nodes, Role::Tab, "You").expect("the You tab");
+        assert_eq!(you.is_selected(), Some(true), "{chosen:?}");
+        vcx.update(|window, cx| window.focus_next(cx));
+        assert_eq!(focused_label(vcx).as_deref(), Some("You"), "{chosen:?}");
+    }
+}
+
+/// q05: the count stands at the row's end in `--fg-2`, and a reader hears it in words with the label.
+#[gpui::test]
+fn a_nav_row_with_a_count_says_it_in_words(cx: &mut TestAppContext) {
+    let vcx = open(cx, 800.0, 600.0, || {
+        let reports = NavItem::new("reports", "Reports").count(9, "Reports, 9 open");
+        div()
+            .w(px(216.0))
+            .child(SettingsNav::new("nav", vec![reports], "reports").label("Settings"))
+            .into_any_element()
+    });
+    let (nodes, _) = tree(vcx);
+    assert!(node(&nodes, Role::Link, "Reports, 9 open").is_some());
+    assert!(node(&nodes, Role::Link, "Reports").is_none());
+    let (row, count) = (at(vcx, "nav-item-reports"), at(vcx, "nav-count-reports"));
+    assert_eq!(f(row.right()) - f(count.right()), 10.0, "the row's padding");
+}
+
+/// The Host side's identity (q02): the kit's own block, the picture on `--surface-hi` and the name in the text face.
+#[gpui::test]
+fn the_host_identity_is_36_with_a_32_picture(cx: &mut TestAppContext) {
+    let vcx = open(cx, 800.0, 600.0, || {
+        div()
+            .w(px(216.0))
+            .child(IdentityBlock::host(
+                "dilla.example",
+                "This host · Host admin",
+            ))
+            .into_any_element()
+    });
+    assert_eq!(f(at(vcx, "settings-identity-host").size.height), 36.0);
+    assert_eq!(
+        f(at(vcx, "settings-identity-picture-host").size.width),
+        32.0
     );
 }
 

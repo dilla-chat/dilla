@@ -24,8 +24,9 @@ describe('flow 08 (v0.1.0-web3.4, server admin and moderation)', () => {
     // unavailable and deleted-channel keys. gpui13 adds the slug rules of a text channel's name (nameHintSlug).
     // Releases task 10 adds the nine admin.releases.* keys of the Releases channel setting.
     // The warning's case adds three mod.warn.* keys (the question and the answer without a log, and a refused case) and
-    // mod.error.waiting.
-    assert.strictEqual(pairs.length, 381);
+    // mod.error.waiting. The list beside a stage adds members.failed, failedNote, retry, sharing and closed.
+    // The log's automatic cases add moderationLog.{caseWhere,goTo,goToNamed,unknownPerson}.
+    assert.strictEqual(pairs.length, 390);
   });
   it('sections: States, Keyboard map, Focus rules and Announcements have content, and States has 13 or more rows', () => {
     const body = (title: string) => {

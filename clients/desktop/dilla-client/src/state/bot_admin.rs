@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use super::{ChannelId, CommunityId, UserId, hex};
+use super::{ChannelId, CommunityId, GroupId, UserId, hex};
 use crate::gateway::frames::Value;
 use crate::sync::value::{DecodeError, arr, at_least, bin16, opt, text, u53, uint};
 
@@ -86,6 +86,9 @@ pub const MODERATION_CASES: u64 = 60;
 pub const MODERATION_EVIDENCE: u64 = 64;
 /// The moderation log's voice page (batch 4; sealed 165): the server's voice moderation actions the Bot sealed.
 pub const MODERATION_VOICE: u64 = 65;
+/// The manual cases with the moderator and, for a removal, where it was (sealed 166). An older Bot refuses it with
+/// `E_BOT_UNSUPPORTED`: the same cases are then `MODERATION_EVIDENCE`'s, with less about each.
+pub const MODERATION_MANUAL: u64 = 66;
 /// Music provider status (v1 operation 24, sealed 124).
 pub const PROVIDER_STATUS: u64 = 24;
 const READS: [(u64, u64); 3] = [(71, 91), (10, 92), (84, 93)];
@@ -497,7 +500,7 @@ pub fn decode_music_provider_status(data: &[u8]) -> Result<MusicProviderStatus, 
 /// A snapshot older than this many seconds is stale (MusicProviderStatus.tsx).
 pub const PROVIDER_STALE_S: u64 = 60;
 
-// ---- the moderation log (operations 60 and 64) ----
+// ---- the moderation log (operations 60, 64, 65 and 66) ----
 
 /// One case of the moderation log. Its Debug output is redacted: the reason and excerpt (sealed evidence) and the actor
 /// are moderation content, so only the case key, its action and the lengths show.
@@ -589,22 +592,9 @@ impl std::fmt::Debug for VoiceCase {
 pub fn decode_voice_page(data: &[u8]) -> Result<(Vec<VoiceCase>, Option<String>), DecodeError> {
     const SHAPE: DecodeError = DecodeError("voice moderation response shape is invalid");
     const ROW: DecodeError = DecodeError("voice moderation case shape is invalid");
-    let v = decode_value(data).map_err(|_| SHAPE)?;
-    let f = v.as_array().ok_or(SHAPE)?;
-    if f.len() != 3 || f[0] != Value::Uint(1) {
-        return Err(SHAPE);
-    }
-    let rows = f[1].as_array().ok_or(SHAPE)?;
-    if rows.len() > MAX_ROWS {
-        return Err(SHAPE);
-    }
-    let cursor = match &f[2] {
-        Value::Null => None,
-        Value::Bytes(b) if (1..=256).contains(&b.len()) => Some(hex(b)),
-        _ => return Err(SHAPE),
-    };
+    let (rows, cursor) = decode_log_page(data).ok_or(SHAPE)?;
     let mut cases = Vec::with_capacity(rows.len());
-    for value in rows {
+    for value in &rows {
         let [event, actor, target, action, channel, to, at] = value.as_array().ok_or(ROW)? else {
             return Err(ROW);
         };
@@ -633,7 +623,112 @@ pub fn decode_voice_page(data: &[u8]) -> Result<(Vec<VoiceCase>, Option<String>)
     Ok((cases, cursor))
 }
 
+/// What a moderator did, as a manual case records it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ManualAction {
+    RemoveMessage,
+    RemoveFile,
+    Warn,
+    /// A later Bot's word: the log shows the case and does not name its action.
+    Other,
+}
+
+impl ManualAction {
+    fn of(word: &str) -> Self {
+        match word {
+            "remove" => Self::RemoveMessage,
+            "remove_file" => Self::RemoveFile,
+            "warn" => Self::Warn,
+            _ => Self::Other,
+        }
+    }
+}
+
+/// One manual case (operation 66). `place` is a removal's group and the message's seq there: the channel is the one with
+/// that text group, if this account knows one. `at` is unix seconds. Its Debug output shows neither the reason nor
+/// the moderator.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ManualCase {
+    pub key: String,
+    pub action: ManualAction,
+    pub reason: String,
+    pub at: u64,
+    pub moderator: UserId,
+    pub place: Option<(GroupId, u64)>,
+}
+
+impl std::fmt::Debug for ManualCase {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ManualCase")
+            .field("key", &self.key)
+            .field("action", &self.action)
+            .field("reason_len", &self.reason.len())
+            .field("at", &self.at)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Decodes the manual cases' page, rows `[evidence_id, action, reason, at, moderator, group|null, seq|null]`: a group and
+/// a seq together or not at all, and always for a removal. What a later Bot adds, a new action or more elements, does
+/// not fail the page.
+pub fn decode_manual_page(data: &[u8]) -> Result<(Vec<ManualCase>, Option<String>), DecodeError> {
+    let (rows, cursor) =
+        decode_log_page(data).ok_or(DecodeError("manual moderation response shape is invalid"))?;
+    let cases = rows
+        .iter()
+        .map(manual_case)
+        .collect::<Option<Vec<_>>>()
+        .ok_or(DecodeError("manual moderation case shape is invalid"))?;
+    Ok((cases, cursor))
+}
+
+fn manual_case(row: &Value) -> Option<ManualCase> {
+    let [id, action, reason, at, moderator, group, seq, ..] = row.as_array()? else {
+        return None;
+    };
+    let action = ManualAction::of(action.as_text()?);
+    let place = match (group, seq) {
+        (Value::Null, Value::Null) => None,
+        (group, seq) => Some((GroupId(bin16(group).ok()?), seq.as_uint()?)),
+    };
+    let removal = matches!(
+        action,
+        ManualAction::RemoveMessage | ManualAction::RemoveFile
+    );
+    if removal && place.is_none() {
+        return None;
+    }
+    Some(ManualCase {
+        key: format!("manual:{}", hex(&bin16(id).ok()?)),
+        action,
+        reason: reason_text(reason)?.to_owned(),
+        at: at.as_uint()?,
+        moderator: UserId(bin16(moderator).ok()?),
+        place,
+    })
+}
+
+/// A moderator's reason, 1 to 1024 bytes.
+fn reason_text(v: &Value) -> Option<&str> {
+    v.as_text().filter(|r| (1..=1024).contains(&r.len()))
+}
+
 const MAX_ROWS: usize = 8;
+
+/// The rows and the cursor of any of the log's pages, `[1, rows, cursor|null]` with at most 8 rows.
+fn decode_log_page(data: &[u8]) -> Option<(Vec<Value>, Option<String>)> {
+    let v = decode_value(data).ok()?;
+    let [Value::Uint(1), rows, cursor] = v.as_array()? else {
+        return None;
+    };
+    let rows = rows.as_array().filter(|r| r.len() <= MAX_ROWS)?;
+    let cursor = match cursor {
+        Value::Null => None,
+        Value::Bytes(b) if (1..=256).contains(&b.len()) => Some(hex(b)),
+        _ => return None,
+    };
+    Some((rows.to_vec(), cursor))
+}
 
 fn is_id(v: &Value) -> bool {
     v.as_text().is_some_and(|s| lower_hex(s, 32))
@@ -646,22 +741,9 @@ pub fn decode_moderation_page(
     community: &CommunityId,
 ) -> Result<(Vec<ModerationCase>, Option<String>), DecodeError> {
     const SHAPE: DecodeError = DecodeError("moderation response shape is invalid");
-    let v = decode_value(data).map_err(|_| SHAPE)?;
-    let f = v.as_array().ok_or(SHAPE)?;
-    if f.len() != 3 || f[0] != Value::Uint(1) {
-        return Err(SHAPE);
-    }
-    let rows = f[1].as_array().ok_or(SHAPE)?;
-    if rows.len() > MAX_ROWS {
-        return Err(SHAPE);
-    }
-    let cursor = match &f[2] {
-        Value::Null => None,
-        Value::Bytes(b) => Some(hex(b)),
-        _ => return Err(SHAPE),
-    };
+    let (rows, cursor) = decode_log_page(data).ok_or(SHAPE)?;
     let mut cases = Vec::new();
-    for value in rows {
+    for value in &rows {
         let row = value
             .as_array()
             .ok_or(DecodeError("moderation case shape is invalid"))?;
@@ -672,8 +754,10 @@ pub fn decode_moderation_page(
             };
             let (Some(id), Some(action), Some(reason), Some(excerpt), Some(at)) = (
                 id.as_bytes().filter(|b| b.len() == 16),
-                action.as_text().filter(|a| matches!(*a, "remove" | "warn")),
-                reason.as_text().filter(|r| (1..=1024).contains(&r.len())),
+                action
+                    .as_text()
+                    .filter(|a| matches!(*a, "remove" | "remove_file" | "warn")),
+                reason_text(reason),
                 excerpt.as_text().filter(|e| e.len() <= 512),
                 at.as_uint(),
             ) else {

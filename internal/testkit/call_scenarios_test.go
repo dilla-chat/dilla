@@ -5,7 +5,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/dilla-chat/dilla/internal/dillad/dilladtest"
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/mlswasi"
 	"github.com/dilla-chat/dilla/internal/store"
@@ -33,6 +35,55 @@ func TestTheCallRemoveScenariosRunGreen(t *testing.T) {
 				assertTheMemberRemoveSatisfiedTheKick(t, h)
 			}
 		})
+	}
+}
+
+// protocol/02 invariant 6: of two who dropped out of a call one comes back, and the call goes on. That the delivery
+// service ends the Remove of the one who is back is internal/ds's test; here a real client commits past it.
+func TestACallGoesOnWhenOneOfTwoWhoDroppedOutComesBack(t *testing.T) {
+	calls := 0
+	h := testkit.Start(t, testkit.Options{DataDir: t.TempDir(), MarkRevoked: func(ctx context.Context, h *dilladtest.Host, alice id.ID) error {
+		repo, service := h.Server().Repo(), h.Server().DS()
+		groups, err := repo.ListOpenGroups(ctx, id.ID{}, 64)
+		if err != nil || len(groups) != 1 {
+			t.Fatalf("ListOpenGroups = %d, %v", len(groups), err)
+		}
+		call := groups[0]
+		calls++
+		if calls == 1 {
+			members, err := repo.ListMembers(ctx, call.GroupID)
+			if err != nil {
+				return err
+			}
+			for _, m := range members {
+				if err := service.ProposeRemoveOfMember(ctx, call.GroupID, m.LeafIndex, m.DeviceID, m.AddedEpoch, id.New()); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		rows, err := repo.ListProposals(ctx, call.GroupID, call.Epoch, false)
+		if err != nil {
+			return err
+		}
+		for _, r := range rows {
+			if r.TargetDevice != nil && *r.TargetDevice == alice {
+				ended := h.Clock().Now().Unix()
+				r.VoidAt, r.TTL = &ended, 0
+				if err := repo.ReissueProposal(ctx, r.Ref, r); err != nil {
+					return err
+				}
+			}
+		}
+		return h.Advance(ctx, 31*time.Second)
+	}})
+	t.Cleanup(h.Stop)
+	result := h.Run(t, filepath.Join("..", "..", "testkit", "scenarios", "call_remove_one_is_back.scn"))
+	if result.Err != nil || result.Steps == 0 {
+		t.Fatalf("%d steps, %v\nstdout:\n%s\nstderr:\n%s", result.Steps, result.Err, result.Stdout, result.Stderr)
+	}
+	if n := liveMembers(t, h, theCallGroup(t, h).GroupID); n != 2 {
+		t.Errorf("%d members, want alice and carol", n)
 	}
 }
 

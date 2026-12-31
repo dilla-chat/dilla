@@ -116,7 +116,17 @@ type EstablishRequest struct {
 // concrete type lives in internal/api (task 9) and internal/api imports
 // internal/auth: taking the concrete type here would be an import cycle.
 type AssertionSpender interface {
+	// PasswordOf is Spend without the spending, with the PasswordMark of the password that the login was made with; nil for a
+	// login without a password.
+	PasswordOf(token string) (userID id.ID, mark []byte, needsSecondFactor bool, ok bool)
 	Spend(token string) (userID id.ID, needsSecondFactor bool, ok bool)
+}
+
+// PasswordMark is what a login remembers of the password it was made with, to tell later whether that is still the
+// account's: a reset by the host and a changed password end a login on its way.
+func PasswordMark(phc string) []byte {
+	sum := sha256.Sum256([]byte(phc))
+	return sum[:]
 }
 
 // DeviceLister reads the newest verified device list through the delivery service.
@@ -203,10 +213,12 @@ type Session struct {
 	// FactorOwed is the account's users.factor_owed when the token was resolved (web3.6 S1): the
 	// account holds no second factor yet, so an enrolled session of it reaches only protocol/09's
 	// `F` and `P` routes (Middleware, MiddlewareOwedOK) and never the gateway.
-	FactorOwed   bool
-	WireVersion  uint64
-	E2EEVersion  uint64
-	MediaVersion uint64
+	FactorOwed bool
+	// PasswordReset is store.SessionRow's, for the gateway: it tells the device of a reset that comes later.
+	PasswordReset *int64
+	WireVersion   uint64
+	E2EEVersion   uint64
+	MediaVersion  uint64
 	// Bot is non-nil only for a repository-validated session bound to a live
 	// managed installation. It is not inferred from users.kind.
 	Bot *BotSessionBinding
@@ -480,12 +492,9 @@ func (s *Sessions) issue(ctx context.Context, r EstablishRequest) (Token, error)
 	if err != nil {
 		return Token{}, err
 	}
-	assertionSpent, collision := s.crossUserIDCollision(r, device.UserID)
+	assertionSpent, collision := s.crossUserIDCollision(ctx, r, device.UserID)
 	if collision != nil {
 		return Token{}, collision
-	}
-	if device.RevokedAt != nil {
-		return Token{}, s.unproven(r)
 	}
 	// ed25519.Verify PANICS on a key that is not exactly 32 bytes.
 	if len(device.DSKPub) != ed25519.PublicKeySize {
@@ -496,11 +505,15 @@ func (s *Sessions) issue(ctx context.Context, r EstablishRequest) (Token, error)
 	if !ed25519.Verify(ed25519.PublicKey(device.DSKPub), pre, r.Sig) {
 		return Token{}, s.unproven(r)
 	}
+	// The device has proved its key. Only from here on may an answer say more than that of an unknown device.
 	user, err := s.repo.GetUser(ctx, device.UserID)
 	if errors.Is(err, store.ErrNotFound) {
 		return Token{}, unauth
 	}
 	if err != nil {
+		return Token{}, err
+	}
+	if err := ended(user, device); err != nil {
 		return Token{}, err
 	}
 	if user.Kind == 1 {
@@ -511,9 +524,6 @@ func (s *Sessions) issue(ctx context.Context, r EstablishRequest) (Token, error)
 			return Token{}, unauth
 		}
 		return s.mintBotSession(ctx, device.UserID, device.ID)
-	}
-	if user.DisabledAt != nil || user.DeletedAt != nil {
-		return Token{}, server.Errorf(server.CodeForbidden, "account disabled")
 	}
 	if len(r.Login) > 0 && s.DeviceLists != nil && device.Created <= s.clk.Now().Unix()-86400 {
 		entries, listErr := s.DeviceLists.ListedDevices(ctx, device.UserID)
@@ -547,7 +557,7 @@ func (s *Sessions) issue(ctx context.Context, r EstablishRequest) (Token, error)
 // A registration assertion for an occupied id must not be mistaken for a bad
 // signature by that id's existing device. Verify the proposed key and spend the
 // assertion before revealing the collision in the registration error vocabulary.
-func (s *Sessions) crossUserIDCollision(r EstablishRequest, existingUser id.ID) (bool, error) {
+func (s *Sessions) crossUserIDCollision(ctx context.Context, r EstablishRequest, existingUser id.ID) (bool, error) {
 	reg := r.Registration
 	if len(r.Login) == 0 || reg == nil || s.Assertions == nil || reg.DeviceID != r.DeviceID ||
 		reg.Tier != 1 || reg.SignerTier != 1 || len(reg.DSKPub) != ed25519.PublicKeySize {
@@ -557,7 +567,10 @@ func (s *Sessions) crossUserIDCollision(r EstablishRequest, existingUser id.ID) 
 	if !ed25519.Verify(reg.DSKPub, SessionPreimage(s.instanceID, r.DeviceID, r.Nonce, r.Purpose), r.Sig) {
 		return false, nil
 	}
-	user, second, ok := s.Assertions.Spend(string(r.Login))
+	user, second, ok, err := s.spendLogin(ctx, r.Login)
+	if err != nil {
+		return false, err
+	}
 	if !ok || second {
 		return false, nil
 	}
@@ -565,6 +578,29 @@ func (s *Sessions) crossUserIDCollision(r EstablishRequest, existingUser id.ID) 
 		return true, nil
 	}
 	return false, server.WithStatus(http.StatusConflict, server.Errorf(server.CodeInvalidRequest, "device_id already exists"))
+}
+
+// spendLogin spends a login's assertion, unless the password it was made with is one that the host made: then it is
+// refused with E_NEW_PASSWORD and stays good for POST /v1/auth/password/new. A login made with a password that is no longer
+// the account's, or whose time is over, is spent and no login.
+func (s *Sessions) spendLogin(ctx context.Context, login []byte) (user id.ID, second, ok bool, err error) {
+	token := string(login)
+	user, mark, second, ok := s.Assertions.PasswordOf(token)
+	if ok && !second && mark != nil {
+		now, err := s.repo.GetPassword(ctx, user)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return id.ID{}, false, false, err
+		}
+		if !bytes.Equal(PasswordMark(now.PHC), mark) || now.Expired(s.clk.Now().Unix()) {
+			s.Assertions.Spend(token)
+			return id.ID{}, false, false, nil
+		}
+		if now.ResetExpires != nil {
+			return id.ID{}, false, false, server.Errorf(server.CodeNewPassword, "choose a new password first")
+		}
+	}
+	user, second, ok = s.Assertions.Spend(token)
+	return user, second, ok, nil
 }
 
 // ListError is the refusal while a user's newest device list cannot be read. It is the instance's fault whatever the
@@ -583,7 +619,10 @@ func (s *Sessions) scopeFor(ctx context.Context, r EstablishRequest, device stor
 		if s.Assertions == nil {
 			return 0, unauth
 		}
-		user, second, ok := s.Assertions.Spend(string(r.Login))
+		user, second, ok, err := s.spendLogin(ctx, r.Login)
+		if err != nil {
+			return 0, err
+		}
 		if !ok || second || user != device.UserID {
 			return 0, unauth
 		}
@@ -675,7 +714,10 @@ func (s *Sessions) register(ctx context.Context, r EstablishRequest) (Token, err
 	if !ed25519.Verify(reg.DSKPub, SessionPreimage(s.instanceID, r.DeviceID, r.Nonce, r.Purpose), r.Sig) {
 		return Token{}, unauth
 	}
-	userID, second, ok := s.Assertions.Spend(string(r.Login))
+	userID, second, ok, err := s.spendLogin(ctx, r.Login)
+	if err != nil {
+		return Token{}, err
+	}
 	if !ok || second {
 		return Token{}, unauth
 	}
@@ -733,6 +775,16 @@ func (s *Sessions) register(ctx context.Context, r EstablishRequest) (Token, err
 // listed rows refuses (403). The caller inserts its new row in that same
 // transaction and closes any evicted device's gateway connections after commit.
 func (s *Sessions) AdmitDevice(ctx context.Context, tx store.Repository, userID id.ID, entries []ListedDevice, noList bool, dskPub []byte, now int64) (id.ID, error) {
+	if err := tx.LockUserForDeviceRegistration(ctx, userID); err != nil {
+		return id.ID{}, err
+	}
+	user, err := tx.GetUser(ctx, userID)
+	if err != nil {
+		return id.ID{}, err
+	}
+	if !active(user) {
+		return id.ID{}, accountDisabled()
+	}
 	return s.admit(ctx, tx, userID, entries, noList, dskPub, now, true)
 }
 
@@ -742,15 +794,19 @@ func (s *Sessions) AdmitDevice(ctx context.Context, tx store.Repository, userID 
 // Its caller is enrolled, pays no host login, and can free a slot in Settings → Devices; were it to
 // evict, a stolen enrolled session would replace a recovering owner's new row at will. Eviction is
 // left to assertion registration, where a refusal would be the lockout.
-func (s *Sessions) AdmitEnrolledDevice(ctx context.Context, tx store.Repository, userID id.ID, entries []ListedDevice, noList bool, dskPub []byte, now int64) error {
-	_, err := s.admit(ctx, tx, userID, entries, noList, dskPub, now, false)
+func (s *Sessions) AdmitEnrolledDevice(ctx context.Context, tx store.Repository, caller Session, entries []ListedDevice, noList bool, dskPub []byte, now int64) error {
+	if err := HoldCaller(ctx, tx, caller, now); err != nil {
+		return err
+	}
+	if err := tx.LockUserForDeviceRegistration(ctx, caller.UserID); err != nil {
+		return err
+	}
+	_, err := s.admit(ctx, tx, caller.UserID, entries, noList, dskPub, now, false)
 	return err
 }
 
+// admit is both, for a caller that holds the user with LockUserForDeviceRegistration.
 func (s *Sessions) admit(ctx context.Context, tx store.Repository, userID id.ID, entries []ListedDevice, noList bool, dskPub []byte, now int64, evict bool) (id.ID, error) {
-	if err := tx.LockUserForDeviceRegistration(ctx, userID); err != nil {
-		return id.ID{}, err
-	}
 	rows, err := tx.ListDevicesByUser(ctx, userID)
 	if err != nil {
 		return id.ID{}, err
@@ -854,6 +910,77 @@ func rateWait(creations []int64, rate int, now int64) int64 {
 	return 1
 }
 
+// The checks a request passes before its transaction are a moment old when it writes: the account may have been deleted
+// or disabled since, or the device revoked, by a transaction that found no session or device to take. So whatever
+// writes for a person holds the person's row first, reads again what allows the write, and gives the answer that a
+// request coming a moment later gets. The order is always the person and then the device, as in ops.DeleteAccount; the
+// other way round, two transactions on Postgres can wait for each other.
+
+func active(u store.UserRow) bool { return u.DisabledAt == nil && u.DeletedAt == nil }
+
+func accountDisabled() error { return server.Errorf(server.CodeForbidden, "account disabled") }
+
+// ended is why a device that proved its key gets no session, or nil. A Bot's account is left to mintBotSession: its
+// runtime knows only the refusals it has always had.
+//
+// Whether the account was deleted is said to the devices that it had at that moment, which the deletion revokes, or the
+// pass that finishes it later. A device that was removed before, such as a stolen one, is a removed device.
+func ended(user store.UserRow, device store.DeviceRow) error {
+	switch {
+	case user.Kind != 1 && user.DeletedAt != nil && (device.RevokedAt == nil || *device.RevokedAt >= *user.DeletedAt):
+		return server.Errorf(server.CodeAccountDeleted, "")
+	case device.RevokedAt != nil:
+		return server.Errorf(server.CodeUnauthenticated, "")
+	case user.Kind != 1 && !active(user):
+		return accountDisabled()
+	}
+	return nil
+}
+
+// holdSigner holds the person and the device a session is for until the Tx ends, and refuses as ended does. The caller
+// has checked the device's key.
+func holdSigner(ctx context.Context, tx store.Repository, userID, deviceID id.ID) error {
+	if err := tx.LockUser(ctx, userID); err != nil {
+		return err
+	}
+	if err := tx.LockKeyPackageDevice(ctx, deviceID); err != nil {
+		return err
+	}
+	device, err := tx.GetDevice(ctx, deviceID)
+	if err != nil {
+		return err
+	}
+	user, err := tx.GetUser(ctx, userID)
+	if err != nil {
+		return err
+	}
+	return ended(user, device)
+}
+
+// HoldCaller holds the person whose session asks until the Tx ends, and refuses with the session middleware's 401 when
+// the session is gone. A deletion, a disabling and a revocation of the device all delete it. It is the first call of a
+// transaction that writes something the person's account keeps: a device, a sign-in secret, a server, a backup.
+func HoldCaller(ctx context.Context, tx store.Repository, caller Session, now int64) error {
+	if err := tx.LockUser(ctx, caller.UserID); err != nil {
+		return err
+	}
+	_, err := tx.GetSessionByHash(ctx, caller.TokenHash, now)
+	if errors.Is(err, store.ErrNotFound) {
+		return server.Errorf(server.CodeUnauthenticated, "")
+	}
+	if err != nil {
+		return err
+	}
+	user, err := tx.GetUser(ctx, caller.UserID)
+	if err != nil {
+		return err
+	}
+	if !active(user) {
+		return server.Errorf(server.CodeUnauthenticated, "")
+	}
+	return nil
+}
+
 // mint writes one session row through tx and returns the bearer token. It is
 // the single place a session's token, lifetime and idle window are decided, so
 // the registration carve-out and the ordinary challenge path cannot drift.
@@ -862,12 +989,22 @@ func (s *Sessions) mint(ctx context.Context, tx store.Repository, userID, device
 }
 
 func (s *Sessions) mintSession(ctx context.Context, tx store.Repository, userID, deviceID id.ID, tier uint8, scope Scope, managedBot bool) (Token, error) {
+	// A Bot's session needs no hold: ResolveHash reads its account, device and installation again for each request. It
+	// must not take one either: what changes an installation holds that first and then the Bot's account.
+	if !managedBot {
+		if err := holdSigner(ctx, tx, userID, deviceID); err != nil {
+			return Token{}, err
+		}
+	}
 	user, err := tx.GetUser(ctx, userID)
 	if err != nil {
 		return Token{}, err
 	}
 	if user.Kind == 1 && !managedBot || user.Kind != 1 && managedBot {
 		return Token{}, server.Errorf(server.CodeForbidden, "managed bot sessions require an installation binding")
+	}
+	if !active(user) {
+		return Token{}, accountDisabled()
 	}
 	raw := make([]byte, tokenBytes)
 	if _, err := rand.Read(raw); err != nil {
@@ -992,7 +1129,7 @@ func (s *Sessions) ResolveHash(ctx context.Context, sum []byte) (Session, error)
 	session := Session{
 		UserID: row.UserID, DeviceID: row.DeviceID, Scope: Scope(row.Scope),
 		TokenHash: row.TokenHash, Expires: row.Expires, IdleExpires: idleExpires,
-		FactorOwed:  row.FactorOwed,
+		FactorOwed: row.FactorOwed, PasswordReset: row.PasswordReset,
 		WireVersion: row.WireVersion, E2EEVersion: row.E2EEVersion, MediaVersion: row.MediaVersion,
 	}
 	if botBound {
@@ -1361,6 +1498,7 @@ func (s *Sessions) botRouteAllowed(ctx context.Context, r *http.Request, bot Bot
 	case "POST /v1/bot-runtime/installations/{installation}/ready":
 		return (phase == store.BotInstallationJoining || phase == store.BotInstallationReady) && pathIDEquals(r, "installation", bot.InstallationID), nil
 	case "GET /v1/bot-runtime/installations/{installation}/moderation/removals/{request}",
+		"GET /v1/bot-runtime/installations/{installation}/moderation/file-removals/{request}",
 		"GET /v1/bot-runtime/installations/{installation}/moderation/warnings/{request}":
 		return ready && pathIDEquals(r, "installation", bot.InstallationID), nil
 	case "PUT /v1/bot-runtime/communities/{community}/catalog",

@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"errors"
+	"maps"
 	"sync"
 	"testing"
 
@@ -345,6 +346,86 @@ func TestBotInstallationCASAndOperationReceiptAreAtomic(t *testing.T) {
 			got, err := repo.GetBotOperation(ctx, community, operation.RequestID)
 			if err != nil || string(got.ResultCBOR) != string(operation.ResultCBOR) {
 				t.Fatalf("GetBotOperation = %+v, %v", got, err)
+			}
+		})
+	}
+}
+
+// A runtime learns which of its own installations cannot come back: removed ones, and those of a deleted community,
+// whose row the soft delete leaves alone. Nobody else's, and none is both listed and removed.
+func TestARuntimesRemovedInstallations(t *testing.T) {
+	ctx := context.Background()
+	for engine, repo := range engines(t) {
+		t.Run(engine, func(t *testing.T) {
+			approver := seedUser(ctx, t, repo).ID
+			mine, other := id.New(), id.New()
+			for i, runtime := range []id.ID{mine, other} {
+				hash := make([]byte, 32)
+				hash[0], hash[1] = 9, byte(i)
+				if err := repo.CreateBotRuntime(ctx, store.BotRuntimeRow{ID: runtime, TokenHash: hash, Created: 1, Rotated: 1}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			install := func(runtime *id.ID, state uint8) store.BotInstallationRow {
+				t.Helper()
+				row := store.BotInstallationRow{ID: id.New(), CommunityID: seedCommunity(ctx, t, repo), RuntimeID: runtime, State: state, Revision: 1, ApprovedBy: approver, ApprovedAt: 1, Created: 1, Updated: 1}
+				if err := repo.CreateBotInstallation(ctx, row); err != nil {
+					t.Fatal(err)
+				}
+				return row
+			}
+			remove := func(row store.BotInstallationRow, at int64) {
+				t.Helper()
+				row.State, row.Revision, row.Updated, row.RemovedAt = store.BotInstallationDisabled, 2, at, &at
+				if err := repo.Tx(ctx, func(tx store.Repository) error { return tx.UpdateBotInstallation(ctx, row.ID, 1, row) }); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ready, disabled := install(&mine, store.BotInstallationReady), install(&mine, store.BotInstallationDisabled)
+			pending := install(nil, store.BotInstallationPending)
+			removed, orphan, both := install(&mine, store.BotInstallationReady), install(&mine, store.BotInstallationReady), install(&mine, store.BotInstallationReady)
+			foreign, unclaimed := install(&other, store.BotInstallationReady), install(nil, store.BotInstallationPending)
+			remove(removed, 100)
+			remove(both, 101)
+			remove(foreign, 102)
+			remove(unclaimed, 103)
+			for _, row := range []store.BotInstallationRow{orphan, both} {
+				if err := repo.SoftDeleteCommunity(ctx, row.CommunityID, 200); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := map[id.ID]int64{removed.ID: 100, both.ID: 101, orphan.ID: 200}
+			got := map[id.ID]int64{}
+			for after := (id.ID{}); ; {
+				page, err := repo.ListRemovedBotInstallationsForRuntime(ctx, mine, after, 2)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, row := range page {
+					got[row.ID], after = row.RemovedAt, row.ID
+				}
+				if len(page) < 2 {
+					break
+				}
+			}
+			if !maps.Equal(got, want) {
+				t.Errorf("removed = %v, want %v", got, want)
+			}
+			live := map[id.ID]bool{}
+			rows, err := repo.ListBotInstallationsForRuntime(ctx, mine, id.ID{}, 100)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, row := range rows {
+				live[row.ID] = true
+			}
+			if !maps.Equal(live, map[id.ID]bool{ready.ID: true, disabled.ID: true, pending.ID: true}) {
+				t.Errorf("listed = %v, want the ready, the disabled and the pending one", live)
+			}
+			for _, limit := range []int32{0, 101} {
+				if _, err := repo.ListRemovedBotInstallationsForRuntime(ctx, mine, id.ID{}, limit); !errors.Is(err, store.ErrConflict) {
+					t.Errorf("limit %d = %v, want a conflict", limit, err)
+				}
 			}
 		})
 	}

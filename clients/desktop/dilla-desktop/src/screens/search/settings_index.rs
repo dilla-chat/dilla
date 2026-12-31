@@ -3,7 +3,7 @@
 //! member (review focus 2: this file reads no app state, preference or client). Each entry names its section, its group
 //! and the words that find it; a section may carry anchors (rows inside it).
 
-use crate::router::{ServerSection, UserSection};
+use crate::router::{HostSection, ServerSection, UserSection};
 use crate::strings::{t, tf};
 
 /// Which section a result opens.
@@ -11,6 +11,8 @@ use crate::strings::{t, tf};
 pub enum Section {
     User(UserSection),
     Server(ServerSection),
+    /// Of the settings' Host side: found only by the people who run the host.
+    Host(HostSection),
 }
 
 /// What the viewer may do in a server (`SettingsAccess`): the advisory gate on which server sections are listed. The
@@ -408,6 +410,16 @@ static REGISTRY: &[Entry] = &[
                 "keyboard-dm-call",
                 "keyboard.dmCallAction",
                 &["shortcut", "key"],
+            ),
+            anchor(
+                "keyboard-members",
+                "signalSettings.keyboard.members",
+                &["shortcut", "key", "people"],
+            ),
+            anchor(
+                "keyboard-threads",
+                "signalSettings.keyboard.threads",
+                &["shortcut", "key", "call chat"],
             ),
             anchor(
                 "keyboard-jump-unread",
@@ -848,6 +860,14 @@ static REGISTRY: &[Entry] = &[
             anchor("danger-leave", "settingsRedesign.nav.leave", &["leave"]),
         ],
     ),
+    Entry {
+        section: Section::Host(HostSection::Reports),
+        group: "settingsRedesign.nav.group.host",
+        label: "settingsRedesign.nav.reports",
+        keywords: &["reported", "queue", "moderation"],
+        need: Need::Member,
+        anchors: &[],
+    },
 ];
 
 /// Every row anchor the index holds: its section, id, label key and words (tests check each one is drawn in its section,
@@ -878,13 +898,15 @@ fn available(server_scope: bool, access: &Access) -> impl Iterator<Item = &'stat
     REGISTRY.iter().filter(move |e| match e.section {
         Section::User(_) => !server_scope,
         Section::Server(_) => server_scope && e.need.met(access),
+        Section::Host(_) => false,
     })
 }
 
 /// The most results the settings frame lists (design §8).
 pub const FRAME_CAP: usize = 12;
 
-/// A result's breadcrumb in the settings frame (design §8): "You / {section}", or "{server} / {section}" for a server's.
+/// A result's breadcrumb in the settings frame (design §8): "You / {section}", "{server} / {section}" for a
+/// server's, "Host / {section}" for the host's.
 /// `server` is the open server's name; it is shown, never searched.
 pub fn crumb(section: Section, server: Option<&str>) -> String {
     let label = REGISTRY
@@ -896,6 +918,7 @@ pub fn crumb(section: Section, server: Option<&str>) -> String {
             "settingsRedesign.search.crumb.server",
             &[("server", server), ("section", label)],
         ),
+        (Section::Host(_), _) => tf("settingsRedesign.search.crumb.host", &[("section", label)]),
         _ => tf("settingsRedesign.search.crumb.you", &[("section", label)]),
     }
 }
@@ -985,11 +1008,11 @@ pub fn search(server_scope: bool, query: &str, access: &Access) -> Vec<Found> {
     found.into_iter().map(|(_, f)| f).collect()
 }
 
-/// The settings frame's search (design §8): both audiences at once, the person's own sections and, with `server` (its
-/// name and the person's access there), the server's sections that access allows. Every term matches at a word's start;
-/// best first (an exact label, then a label prefix, then the rest), the person's own before the server's within a rank;
-/// at most [`FRAME_CAP`]. The breadcrumb is "You / {section}" or "{server} / {section}".
-pub fn search_both(query: &str, server: Option<(&str, &Access)>) -> Vec<Found> {
+/// The settings frame's search (design §8): every audience at once, the person's own sections, with `server` (its name and
+/// the person's access there) the server's sections that access allows, and with `runs_host` the host's. Every term matches
+/// at a word's start; best first (an exact label, then a label prefix, then the rest), the person's own before the
+/// server's and the host's within a rank; at most [`FRAME_CAP`]. The breadcrumb is [`crumb`]'s.
+pub fn search_all(query: &str, server: Option<(&str, &Access)>, runs_host: bool) -> Vec<Found> {
     let Some((normalized, terms)) = terms_of(query) else {
         return Vec::new();
     };
@@ -1002,6 +1025,14 @@ pub fn search_both(query: &str, server: Option<(&str, &Access)>) -> Vec<Found> {
     if let Some((name, access)) = server {
         found.extend(matches(available(true, access), &normalized, &terms, |e| {
             crumb(e.section, Some(name))
+        }));
+    }
+    if runs_host {
+        let host = REGISTRY
+            .iter()
+            .filter(|e| matches!(e.section, Section::Host(_)));
+        found.extend(matches(host, &normalized, &terms, |e| {
+            crumb(e.section, None)
         }));
     }
     // Stable: registry order (the person's own first) within a rank.
@@ -1233,20 +1264,20 @@ mod tests {
     /// The settings redesign (design §8): the frame's search covers both audiences, the person's own first within a rank,
     /// with "You / {section}" or "{server} / {section}" under each; a server's sections follow the access; at most 12.
     #[test]
-    fn search_both_ranks_both_audiences_and_caps_at_twelve() {
-        let found = search_both("roles", Some(("Midgard", &everything())));
+    fn search_all_ranks_both_audiences_and_caps_at_twelve() {
+        let found = search_all("roles", Some(("Midgard", &everything())), false);
         assert_eq!(found[0].label, "Roles");
         assert_eq!(found[0].breadcrumb, "Midgard / Roles");
-        let found = search_both("profile", Some(("Midgard", &everything())));
+        let found = search_all("profile", Some(("Midgard", &everything())), false);
         assert_eq!(found[0].breadcrumb, "You / Profile");
         let member = Access {
             loaded: true,
             ..Access::default()
         };
-        assert!(search_both("bans", Some(("Midgard", &member))).is_empty());
-        assert!(search_both("e", Some(("Midgard", &everything()))).len() <= FRAME_CAP);
+        assert!(search_all("bans", Some(("Midgard", &member)), false).is_empty());
+        assert!(search_all("e", Some(("Midgard", &everything())), false).len() <= FRAME_CAP);
         // The server's name is shown, never searched.
-        assert!(search_both("midgard", Some(("Midgard", &everything()))).is_empty());
+        assert!(search_all("midgard", Some(("Midgard", &everything())), false).is_empty());
     }
 
     /// Task 21 review: a row is found by its own label and keywords; its breadcrumb only completes a query. "voi" lists
@@ -1254,7 +1285,7 @@ mod tests {
     /// idle" with a server open.
     #[test]
     fn a_rows_own_words_find_it_and_the_section_stands_for_the_rest() {
-        let found = search_both("voi", Some(("Midgard", &everything())));
+        let found = search_all("voi", Some(("Midgard", &everything())), false);
         let labels: Vec<&str> = found.iter().map(|f| f.label.as_str()).collect();
         assert_eq!(
             found[0].label,
@@ -1275,7 +1306,7 @@ mod tests {
             "{labels:?}"
         );
         // One own term and one breadcrumb term: still found.
-        let found = search_both("voice call", None);
+        let found = search_all("voice call", None, false);
         assert!(
             found.iter().any(|f| f.anchor == Some("voice-call-sounds")),
             "{found:?}"
@@ -1286,7 +1317,7 @@ mod tests {
     /// for "input voice", Input mode (its keywords say "voice activity") before Input device (only "input" is its own).
     #[test]
     fn own_words_rank_before_breadcrumb_help() {
-        let found = search_both("input voice", None);
+        let found = search_all("input voice", None, false);
         let at = |id: &str| found.iter().position(|f| f.anchor == Some(id));
         let (mode, device) = (at("voice-mode"), at("voice-input"));
         assert!(mode.is_some() && device.is_some(), "{found:?}");

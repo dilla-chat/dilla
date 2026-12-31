@@ -15,12 +15,16 @@ use dilla_client::Client;
 use dilla_client::ClientError;
 use dilla_client::calls::CallPhase;
 use dilla_client::calls::CallRoutes as _;
+use dilla_client::features::call_chat::{self, CallLine, ChatRefused, LineState};
+use dilla_client::features::moderation::TimeoutLength;
+use dilla_client::features::notify::{DefaultChoice, NotifyEnv, Presence, RecordingNotifier};
 use dilla_client::features::voice::MediaLink;
 use dilla_client::features::voice_moderation::moderated;
 use dilla_client::state::voice::{flags, moderation};
 use dilla_client::state::{AppState, ChannelId, CommunityId, DeviceId, UserId};
 use dilla_client::sync::GroupRow;
 use dilla_client::sync::trust::faults::{fail_device_list_reads, fail_device_list_reads_with};
+use dilla_client::testing::host as people;
 use world::{Host, MediaPeer, Person, hex};
 
 const WAIT: Duration = Duration::from_secs(45);
@@ -1411,4 +1415,370 @@ async fn a_disconnected_room_that_is_not_restarted_settles_its_move() {
     tokio::task::spawn_blocking(move || b_media.quit())
         .await
         .unwrap();
+}
+
+// ---- Voice room, Task 3.3: the chat of a call ----
+
+fn line_in(s: &AppState, text: &str) -> Option<CallLine> {
+    let lines = &s.voice.chat.lines;
+    lines.iter().find(|l| l.text.as_str() == text).cloned()
+}
+
+fn texts(c: &Client) -> Vec<String> {
+    let s = c.state().borrow().clone();
+    let lines = s.voice.chat.lines.iter();
+    lines.map(|l| l.text.as_str().to_owned()).collect()
+}
+
+/// `c` joins the call of `voice`, without media (so no device takes voice over from another of its person's).
+async fn enter(c: &Client, voice: ChannelId) {
+    c.voice().start();
+    listed(c, voice).await;
+    c.voice().join(voice).await.unwrap().expect("the join");
+}
+
+/// Waits until the call groups of all `clients` have the same `n` devices: each can read the others' next lines.
+async fn together(clients: &[&Client], n: usize) {
+    for c in clients {
+        until(c, "everyone is in the call group", |s| {
+            s.voice.call.roster.len() == n
+        })
+        .await;
+    }
+}
+
+/// Mira owns the server; Ada has two devices. Lines reach whoever is in the call when they are sent, are nobody's
+/// message, go with the call, and are refused by the host from a person in a timeout.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_line_reaches_the_others_and_no_joiner() {
+    let tag = "voice-lines";
+    let host = tokio::task::spawn_blocking(move || people::start_sfu_host(tag))
+        .await
+        .unwrap();
+    let invite = host.invites.last().unwrap().clone();
+    let mut mira = people::sign_up(&host, &invite, "mira", "mira", tag).await;
+    let mut ada = people::sign_up(&host, &invite, "ada", "ada", tag).await;
+    let sam = people::sign_up(&host, &invite, "sam", "sam", tag).await;
+    let (host, mira_, ada_, sam, community) = tokio::task::spawn_blocking(move || {
+        let rooms = [(0, "general", None), (1, "Lounge", None)];
+        let c = people::community_with(&host, &mira, "home", &[&ada, &sam], &rooms);
+        people::advance_clock(&host, 300);
+        people::clear_session(&mira);
+        people::clear_session(&ada);
+        people::clear_session(&sam);
+        (host, mira, ada, sam, CommunityId(c))
+    })
+    .await
+    .unwrap();
+    (mira, ada) = (mira_, ada_);
+    let (m, a, s) = (
+        people::start(&mira).await,
+        people::start(&ada).await,
+        people::start(&sam).await,
+    );
+    let a2 = people::second_device(&host, &mut ada, tag).await;
+    // Mira's other device is online and in no call.
+    let m2 = people::second_device(&host, &mut mira, tag).await;
+    let shown = RecordingNotifier::new();
+    let _notices = m2
+        .notify()
+        .start(&m2, Arc::new(shown.clone()), Arc::new(Nowhere), {
+            Arc::new(|key, _| key.to_owned())
+        });
+    m2.notify().set_default(DefaultChoice::Everything).unwrap();
+    let lounge = until(&m, "Lounge is listed", |s| {
+        s.channel_named(community, "Lounge").is_some()
+    })
+    .await;
+    let lounge = lounge.channel_named(community, "Lounge").unwrap().id;
+    enter(&m, lounge).await;
+    assert!(!m.state().borrow().voice.chat.joined_late, "she began it");
+    enter(&a, lounge).await;
+    until(&a, "ada joined late", |s| s.voice.chat.joined_late).await;
+    enter(&a2, lounge).await;
+    together(&[&m, &a, &a2], 3).await;
+
+    let quiet = m.state().borrow().clone();
+    let listed = until(&m2, "mira's other device has the channels", |s| {
+        s.channel(lounge).is_some() && s.channel_named(community, "general").is_some()
+    })
+    .await;
+    let general = listed.channel_named(community, "general").unwrap().id;
+    for c in [&a, &m2] {
+        c.open_channel(general).await.unwrap().expect("opened");
+    }
+    m2.focus(None);
+    let beside = until(&m2, "its empty timeline", |s| {
+        s.timelines.contains_key(&general)
+    })
+    .await;
+    let first = say(&a, "supper is ready").expect("sent");
+    let taken = until(&a, "ada's line is sent", |s| {
+        line_in(s, "supper is ready").is_some_and(|l| l.state == LineState::Sent)
+    })
+    .await;
+    let mine = line_in(&taken, "supper is ready").unwrap();
+    for other in [&m, &a2] {
+        let s = until(other, "ada's line arrives", |s| {
+            line_in(s, "supper is ready").is_some()
+        })
+        .await;
+        let got = line_in(&s, "supper is ready").unwrap();
+        assert_eq!(got.id, first);
+        assert_eq!(got.user, UserId(ada.user_id));
+        assert_eq!((got.log_seq, got.ts_ms), (mine.log_seq, mine.ts_ms));
+    }
+    let now = m.state().borrow().clone();
+    assert_eq!(now.unread, quiet.unread, "no unread count");
+    assert_eq!(now.timelines, quiet.timelines, "no history");
+
+    // Sam has media: the instance can only disconnect whom its room lists. Built first, as in join_with_media.
+    tokio::task::spawn_blocking(MediaPeer::build).await.unwrap();
+    enter(&s, lounge).await;
+    let link: Arc<MediaLink> = s.voice().media().borrow().clone().expect("a media link");
+    let room = link.url.split_once("://").unwrap().1;
+    let path = room.find('/').map_or("", |i| &room[i..]);
+    let public = host.public.split_once("://").unwrap().1;
+    let url = format!("ws://{}{path}", public.trim_end_matches('/'));
+    let token = link.token.to_string();
+    let epoch = link.epochs.borrow().clone().expect("the join epoch");
+    let media = tokio::task::spawn_blocking(move || {
+        let mut m = MediaPeer::start_with(&url, &token, 440, &[]);
+        m.epoch(&epoch);
+        m.next("connected", Duration::from_secs(30));
+        m
+    })
+    .await
+    .unwrap();
+    until(&m, "sam is listed", |s| {
+        in_call(s, lounge, sam.device_id, flags::IN_CALL)
+    })
+    .await;
+    together(&[&m, &a, &a2, &s], 4).await;
+    say(&m, "coming").expect("sent");
+    until(&s, "sam reads the next line", |s| {
+        line_in(s, "coming").is_some()
+    })
+    .await;
+    assert_eq!(texts(&s), ["coming"], "and no earlier one");
+
+    m.voice_moderation()
+        .disconnect(lounge, UserId(sam.user_id))
+        .await
+        .unwrap()
+        .expect("sam is disconnected");
+    // What the desktop's session reports when the room ends.
+    let call = s.state().borrow().voice.call.call_id;
+    if let Some(call) = call {
+        drop(s.voice().lost(call, "E_REMOVED"));
+    }
+    until(&s, "sam is out, and the lines with them", |s| {
+        s.voice.call.phase == CallPhase::Idle && s.voice.chat.lines.is_empty()
+    })
+    .await;
+    tokio::task::spawn_blocking(move || media.quit())
+        .await
+        .unwrap();
+    together(&[&m, &a, &a2], 3).await;
+    say(&m, "sam has left").expect("sent");
+    until(&a, "ada reads it", |s| line_in(s, "sam has left").is_some()).await;
+    assert_eq!(say(&s, "hello?"), Err(ChatRefused::NotInCall), "nor writes");
+    assert!(texts(&s).is_empty());
+
+    // Ada's device has not heard of the timeout: the host refuses, and the device then knows why.
+    m.moderation()
+        .timeout(community, UserId(ada.user_id), TimeoutLength::TenMinutes)
+        .await
+        .expect("the timeout lands");
+    say(&a, "one more thing").expect("tried");
+    until(&a, "the host refuses it", |s| {
+        line_in(s, "one more thing").is_some_and(|l| l.state == LineState::Failed)
+    })
+    .await;
+    until(&a, "ada's device knows of the timeout", |s| {
+        let of = s.people.timeouts.get(&community);
+        of.is_some_and(|t| t.contains_key(&UserId(ada.user_id)))
+    })
+    .await;
+    assert_eq!(say(&a, "hm"), Err(ChatRefused::TimedOut));
+    m.moderation()
+        .timeout(community, UserId(ada.user_id), TimeoutLength::Clear)
+        .await
+        .expect("it is lifted");
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(line_in(&m.state().borrow(), "one more thing").is_none());
+
+    let other = m2.state().borrow().clone();
+    assert!(
+        other.voice.chat.lines.is_empty(),
+        "no line outside the call"
+    );
+    assert_eq!(other.unread, beside.unread);
+    assert_eq!(other.timelines, beside.timelines);
+    assert!(shown.shown().is_empty(), "nor a notification");
+    assert_eq!(say(&m2, "hello?"), Err(ChatRefused::NotInCall));
+    for line in ["supper is ready", "coming", "sam has left"] {
+        assert!(!dilla_client::testing::holds_text(&other, line), "{line}");
+    }
+    // It would have been told: what is written in a text channel arrives.
+    a.send_text(general, "in the channel".into())
+        .await
+        .unwrap()
+        .unwrap();
+    until(&m2, "a message of a text channel arrives", |s| {
+        s.unread_of(general) == beside.unread_of(general) + 1
+    })
+    .await;
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while shown.shown().is_empty() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("and is told");
+    drop((m, m2, a, a2, s));
+}
+
+/// A window that is behind others and shows no channel.
+struct Nowhere;
+
+impl NotifyEnv for Nowhere {
+    fn visible(&self) -> bool {
+        false
+    }
+    fn on_screen(&self) -> Option<ChannelId> {
+        None
+    }
+    fn presence(&self) -> Presence {
+        Presence::Online
+    }
+}
+
+/// A line that waits goes with the call it was written in: neither the same call, left and joined again, nor the next call
+/// of the channel gets it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_waiting_line_reaches_no_later_call() {
+    let w = world("voice-waiting").await;
+    let (a, b) = (client(&w.alice).await, client(&w.bob).await);
+    enter(&a, w.voice).await;
+    enter(&b, w.voice).await;
+    let of = |s: &AppState, state| {
+        let lines = s.voice.chat.lines.iter().filter(|l| l.state == state);
+        lines
+            .map(|l| l.text.as_str().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let group = |c: &Client| c.state().borrow().voice.call.group_id;
+    for ends in [false, true] {
+        together(&[&a, &b], 2).await;
+        for n in 0..call_chat::MAX_QUEUED {
+            say(&b, &format!("early {n}")).expect("written");
+        }
+        // The host's clock stands still, so its limit gives nothing back: the last ones wait.
+        until(&b, "the first lines are sent", |s| {
+            !of(s, LineState::Sent).is_empty()
+        })
+        .await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let waiting = of(&b.state().borrow(), LineState::Pending);
+        assert!(!waiting.is_empty(), "some wait");
+        let was = group(&b);
+        assert!(was.is_some());
+
+        if ends {
+            // Who leaves alone ends the call.
+            a.voice().leave().await.unwrap().expect("alice leaves");
+            until(&b, "bob is alone", |s| s.voice.call.roster.len() == 1).await;
+            let still = of(&b.state().borrow(), LineState::Pending);
+            assert_eq!(still, waiting, "they wait until he leaves");
+        }
+        b.voice().leave().await.unwrap().expect("bob leaves");
+        assert!(texts(&b).is_empty(), "the lines go with the call");
+        let control = w.host.control.clone();
+        tokio::task::spawn_blocking(move || world::advance_clock(&control, 60, false))
+            .await
+            .unwrap();
+        enter(&b, w.voice).await;
+        if ends {
+            enter(&a, w.voice).await;
+        }
+        together(&[&a, &b], 2).await;
+        assert_eq!(group(&b) == was, !ends, "the same call, or a new one");
+        let later = format!("later {ends}");
+        say(&b, &later).expect("written");
+        until(&a, "alice reads the later line", |s| {
+            line_in(s, &later).is_some()
+        })
+        .await;
+        // As long as a line may wait, and more.
+        tokio::time::sleep(call_chat::KEPT_FOR + Duration::from_secs(2)).await;
+        assert_eq!(texts(&b), std::slice::from_ref(&later));
+        let read = texts(&a);
+        assert!(!read.iter().any(|l| waiting.contains(l)), "{ends}");
+        if ends {
+            assert_eq!(read, [later]);
+        }
+        let control = w.host.control.clone();
+        tokio::task::spawn_blocking(move || world::advance_clock(&control, 60, false))
+            .await
+            .unwrap();
+    }
+}
+
+/// Writes `text` into the chat of the call `client` is in.
+fn say(client: &Client, text: &str) -> Result<[u8; 16], ChatRefused> {
+    let call = client.state().borrow().voice.call.group_id;
+    call_chat::send(client, call.unwrap_or_default(), text)
+}
+
+/// Lines share a limit with the other call states and with nothing else: however many wait, a mute is told to the call at
+/// once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_flood_of_lines_holds_back_no_mute() {
+    let w = world("voice-flood").await;
+    let (a, b) = (client(&w.alice).await, client(&w.bob).await);
+    let a_media = join_with_media(&w.host, &a, w.voice, 440).await;
+    let b_media = join_with_media(&w.host, &b, w.voice, 660).await;
+    until(&a, "bob is listed", |s| {
+        in_call(s, w.voice, w.bob.device_id, flags::IN_CALL)
+    })
+    .await;
+    let mut flood = 0;
+    while flood < 50 && say(&b, &format!("flood {flood}")).is_ok() {
+        flood += 1;
+    }
+    assert!(flood >= call_chat::MAX_QUEUED);
+    b.voice().set_muted(true);
+    until(&a, "alice sees the mute", |s| {
+        in_call(s, w.voice, w.bob.device_id, flags::SELF_MUTE)
+    })
+    .await;
+    let waits = |s: &AppState| {
+        let lines = s.voice.chat.lines.iter();
+        lines.filter(|l| l.state == LineState::Pending).count()
+    };
+    assert!(waits(&b.state().borrow()) > 0, "lines still wait");
+    // The host's clock stands still, so its limit gives nothing back: it answers 429, and the lines wait.
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    let sent = |s: &AppState| {
+        let lines = s.voice.chat.lines.iter();
+        lines.filter(|l| l.state == LineState::Sent).count()
+    };
+    assert_eq!(sent(&b.state().borrow()), 4, "the limit");
+    let control = w.host.control.clone();
+    tokio::task::spawn_blocking(move || world::advance_clock(&control, 60, false))
+        .await
+        .unwrap();
+    until(&b, "the lines are settled", |s| waits(s) == 0).await;
+    let all = sent(&b.state().borrow());
+    assert_eq!(all, call_chat::MAX_QUEUED, "none was lost to the limit");
+    tokio::task::spawn_blocking(move || {
+        a_media.quit();
+        b_media.quit();
+    })
+    .await
+    .unwrap();
 }

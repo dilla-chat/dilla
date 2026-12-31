@@ -141,6 +141,15 @@ impl Launch {
     }
 }
 
+/// The section of the user settings host that `route` names: of You (Profile when it names none) or of the Host side.
+fn own_section(route: &Route) -> Option<SectionId> {
+    match route {
+        Route::Settings(section) => Some(SectionId::User(section.unwrap_or(UserSection::Profile))),
+        Route::HostSettings(section) => Some(SectionId::Host(*section)),
+        _ => None,
+    }
+}
+
 /// Why a client's local data goes ([`AppView::wipe`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Wipe {
@@ -434,7 +443,11 @@ impl AppView {
                 cx,
             );
             // Wire 10: its servers' custom emoji draw their pictures, and a draft's links get the world's cards.
+            cx.set_global(crate::fixture::factors::account_host(&fixture.spec.name));
             crate::fixture::emoji::serve(&fixture, window.window_handle().window_id(), cx);
+            crate::fixture::members::hold(&fixture.spec, cx);
+            crate::fixture::messages::serve(&fixture.spec.world);
+            crate::fixture::host_reports::serve(&fixture.spec.world, &fixture.state);
             // The route decides the screen (`fixture::screen_of`): the fixture loader already refused any route the app
             // cannot draw, so this match is exhaustive over what it can.
             match fixture.screen {
@@ -521,11 +534,18 @@ impl AppView {
                     this.focus_shell(&shell, window, cx);
                     this.screen = Screen::Shell(shell);
                 }
-                crate::fixture::FixtureScreen::Boot { store_lost } => {
-                    this.screen = Screen::FixtureBoot(if store_lost {
-                        ClientError::Store("the database key is missing from the keychain".into())
-                    } else {
-                        ClientError::Revoked
+                crate::fixture::FixtureScreen::Boot(phase) => {
+                    use dilla_client::testing::spec::Phase;
+                    this.screen = Screen::FixtureBoot(match phase {
+                        Phase::StoreLost => ClientError::Store(
+                            "the database key is missing from the keychain".into(),
+                        ),
+                        Phase::AccountDeleted => ClientError::AccountDeleted {
+                            username: dilla_client::ScreenName(
+                                fixture.state.account.username.clone(),
+                            ),
+                        },
+                        _ => ClientError::Revoked,
                     });
                 }
                 crate::fixture::FixtureScreen::Welcome(start) => {
@@ -567,7 +587,7 @@ impl AppView {
                         },
                         ..SlotCx::default()
                     };
-                    this.show_settings(Some(section), ctx, window, cx);
+                    this.show_settings(section, ctx, window, cx);
                 }
                 crate::fixture::FixtureScreen::ServerSettings { community, section } => {
                     let clock = Clock::Fixed {
@@ -770,6 +790,17 @@ impl AppView {
                     v.fixture_answer(pin, doc(), typed, answer, window, cx)
                 });
             }
+            PreAccount::SignInNewPassword => {
+                self.show_sign_in(None, window, cx);
+                let Screen::SignIn(view) = &self.screen else {
+                    return;
+                };
+                let username = pa::username(&fixture.spec);
+                view.update(cx, |v, cx| {
+                    v.fixture_answer(pin, doc(), Some(&username), None, window, cx);
+                    v.fixture_new_password(window, cx);
+                });
+            }
             PreAccount::SignInDone => {
                 self.show_sign_in(None, window, cx);
                 let Screen::SignIn(view) = &self.screen else {
@@ -807,6 +838,9 @@ impl AppView {
                         cx,
                     )
                 });
+                if name == "onboarding/factor-password" {
+                    setup.update(cx, |s, cx| s.wants_password(window, cx));
+                }
                 let view = cx.new(|cx| ForcedFactorView::fixture(setup, window, cx));
                 self.screen = Screen::Factor(view);
                 cx.notify();
@@ -861,8 +895,9 @@ impl AppView {
         cx.notify();
     }
 
-    /// The live route `Route::Settings(section)`: the user settings host over the current screen, or, when settings
-    /// already shows, a switch of its section (Task 1b). Any other route is the shell's (Task 8, who owns history).
+    /// The live route `Route::Settings(section)` or `Route::HostSettings(section)`: the user settings host over the current
+    /// screen, or, when settings already shows, a switch of its section (Task 1b). Any other route is the shell's (Task 8,
+    /// who owns history).
     pub fn open_route(&mut self, route: &Route, window: &mut Window, cx: &mut Context<Self>) {
         self.open_route_at(route, None, window, cx);
     }
@@ -897,9 +932,8 @@ impl AppView {
             let view = view.clone();
             let here = view.read(cx).community();
             let dest = match route {
-                Route::Settings(section) => {
-                    let s = SectionId::User(section.unwrap_or(UserSection::Profile));
-                    Some(at(s, Dest::Section(s), true, window, cx))
+                Route::Settings(_) | Route::HostSettings(_) => {
+                    own_section(route).map(|s| at(s, Dest::Section(s), true, window, cx))
                 }
                 // The route names its server: another server's section is kept (review finding 4).
                 Route::ServerSettings { community, section } => Some(match section {
@@ -943,13 +977,12 @@ impl AppView {
             }
             return self.show_server_settings(*community, *section, window, cx);
         }
-        let Route::Settings(section) = route else {
+        let Some(section) = own_section(route) else {
             return;
         };
         if let Screen::Settings { host, .. } = &self.screen {
             let host = host.clone();
-            let s = SectionId::User(section.unwrap_or(UserSection::Profile));
-            let dest = at(s, Dest::Section(s), true, window, cx);
+            let dest = at(section, Dest::Section(section), true, window, cx);
             host.update(cx, |host, cx| host.request(dest, cx));
             return;
         }
@@ -962,7 +995,7 @@ impl AppView {
             .as_ref()
             .map(|s| s.read(cx).slot_cx())
             .unwrap_or_default();
-        self.show_settings(*section, ctx, window, cx);
+        self.show_settings(section, ctx, window, cx);
     }
 
     /// Integration 3 (Task 15): a server's settings over the shell, in Task 15's `ServerSettingsView` (THE server
@@ -1005,7 +1038,7 @@ impl AppView {
             crate::screens::settings_host::prepare_anchor(SectionId::Server(s), anchor, wid, cx);
         }
         let subscription =
-            cx.subscribe_in(&view, window, |this, _, e: &ServerEvent, window, cx| {
+            cx.subscribe_in(&view, window, |this, view, e: &ServerEvent, window, cx| {
                 match e {
                     ServerEvent::Announce(message) => {
                         dilla_desktop_ui::components::toast::show_toast_in(
@@ -1042,7 +1075,9 @@ impl AppView {
                         dilla_desktop_ui::components::settings::frame::mark_handoff(window, cx);
                         this.open_route(&Route::Settings(Some(*section)), window, cx);
                     }
-                    ServerEvent::Navigate(route @ Route::ServerSettings { .. }) => {
+                    ServerEvent::Navigate(
+                        route @ (Route::ServerSettings { .. } | Route::HostSettings(_)),
+                    ) => {
                         dilla_desktop_ui::components::settings::frame::mark_handoff(window, cx);
                         this.open_route(route, window, cx);
                     }
@@ -1050,6 +1085,7 @@ impl AppView {
                     ServerEvent::Navigate(route) => this.shell_to(route, cx),
                     _ => {}
                 }
+                this.focus_side(view.read(cx).left_by_switch(), window, cx);
                 cx.notify();
             });
         let focus = gpui::Focusable::focus_handle(view.read(cx), cx);
@@ -1064,29 +1100,50 @@ impl AppView {
         cx.notify();
     }
 
+    /// The switch opened the settings on show: the keyboard goes to the chosen side's tab, where it would be had one view
+    /// drawn both (keyboard board, "Whose settings").
+    fn focus_side(&self, by_switch: bool, window: &gpui::Window, cx: &mut Context<Self>) {
+        if by_switch
+            && matches!(
+                self.screen,
+                Screen::Settings { .. } | Screen::ServerSettings { .. }
+            )
+        {
+            dilla_desktop_ui::components::settings::nav::focus_chosen_side(window, cx);
+        }
+    }
+
     /// The route the app shows while settings is open (the host's section, live, so a section switch is reflected);
     /// `None` otherwise: the shell's route is Task 8's.
     pub fn settings_route(&self, cx: &gpui::App) -> Option<Route> {
         match &self.screen {
-            Screen::Settings { host, .. } => Some(Route::Settings(Some(host.read(cx).section()))),
+            Screen::Settings { host, .. } => settings_host::route_of(host.read(cx).shown()),
             _ => None,
         }
     }
 
     fn show_settings(
         &mut self,
-        section: Option<UserSection>,
+        section: SectionId,
         ctx: SlotCx,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let host = settings_host::open(section, None, ctx, cx);
+        let own = match section {
+            SectionId::User(s) => Some(s),
+            _ => None,
+        };
+        let host = settings_host::open(own, None, ctx, cx);
+        // The Host side opens from You, as the switch does it: for somebody who does not run the host, You stays.
+        if own.is_none() {
+            host.update(cx, |h, cx| h.request(Dest::Section(section), cx));
+        }
         // A section switch is the host's own; any other route it emits is Close, which takes `behind` back.
         let subscription = cx.subscribe_in(
             &host,
             window,
-            |this, _, SettingsEvent::Navigate(route), window, cx| {
-                if matches!(route, Route::Settings(_)) {
+            |this, host, SettingsEvent::Navigate(route), window, cx| {
+                if matches!(route, Route::Settings(_) | Route::HostSettings(_)) {
                     cx.notify();
                     return;
                 }
@@ -1105,9 +1162,14 @@ impl AppView {
                     // The server settings replace the user's: no entrance (SettingsFrame.css:6).
                     dilla_desktop_ui::components::settings::frame::mark_handoff(window, cx);
                     this.open_route(route, window, cx);
+                    this.focus_side(host.read(cx).left_by_switch(), window, cx);
                 } else if matches!(route, Route::Channel { .. } | Route::Dm(_)) {
-                    // Return to call: the shell goes to the call (Close brings back the screen behind, as it was).
+                    // Return to call: the shell goes to the call (Close brings back the screen behind, as it was). Or to a
+                    // message.
                     this.shell_to(route, cx);
+                    if let Some(at) = host.update(cx, |h, _| h.take_message()) {
+                        this.shell_at(at, window, cx);
+                    }
                 }
                 cx.notify();
             },
@@ -1129,6 +1191,9 @@ impl AppView {
     }
 
     fn show_sign_in(&mut self, error: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        // A sign-up that was given up is over: who signs in here has an account, and owes a factor as such.
+        self.after_signup = false;
+        self.signup_codes = None;
         let (root, keychain) = (self.launch.root.clone(), self.launch.keychain.clone());
         // An instance window's sign-in is pinned to its instance (Task 27, Task 26's `pin`): it signs in nowhere else.
         let pin = self.launch.instance.and_then(|id| {
@@ -1317,7 +1382,9 @@ impl AppView {
         // Forget this device deletes what is not sent, so it is offered where that is.
         let forgets = matches!(
             boot::classify(&error),
-            boot::StartFailure::Revoked | boot::StartFailure::HostRestored
+            boot::StartFailure::Revoked
+                | boot::StartFailure::AccountDeleted
+                | boot::StartFailure::HostRestored
         );
         self.unsent = forgets
             .then(|| match &self.unsent_messages {
@@ -1346,7 +1413,7 @@ impl AppView {
     ) {
         if state.profile.signed_out {
             if state.profile.sign_out_unanswered && self.holds_unsent(&client, state, cx) {
-                self.client_ended(client, ClientError::Revoked, window, cx);
+                self.client_ended(client, boot::refused(state), window, cx);
             } else {
                 self.signed_out(client, window, cx);
             }
@@ -1440,9 +1507,9 @@ impl AppView {
     /// running client to a new window in the workspace shape and closes.
     fn open_workspace(&mut self, client: Rc<Client>, window: &mut Window, cx: &mut Context<Self>) {
         let mut launch = self.launch.clone();
-        launch.handoff = Some(client);
-        launch.after_signup = std::mem::take(&mut self.after_signup);
-        launch.factor_done = std::mem::take(&mut self.factor_done);
+        launch.handoff = Some(client.clone());
+        launch.after_signup = self.after_signup;
+        launch.factor_done = self.factor_done;
         // The codes ride in the launch; this window keeps a handle on the same holder, so a window that does not open
         // (the launch dropped with it) hands them back instead of losing them.
         let codes = SignupCodes::new(self.signup_codes.take());
@@ -1458,12 +1525,18 @@ impl AppView {
                 crate::automation::handed_over(window.window_handle(), handle.into());
                 window.remove_window();
             }
-            // The workspace window did not open: this one stays, on the sign-in.
+            // The workspace window did not open: this one takes its place, in its shape. A sign-in here would throw away
+            // the backup codes of a new account, which nobody has seen yet, and its join.
             Err(_) => {
                 log::error!("dilla-desktop: the workspace window did not open (E_WINDOW)");
                 self.signup_codes = codes.take();
-                let error = crate::strings::tf("signin.error.other", &[("code", "E_WINDOW")]);
-                self.show_sign_in(Some(error), window, cx);
+                let shape = window_shape(WindowMode::Workspace, None, crate::work_area_height(cx));
+                window.resize(gpui::size(
+                    gpui::Pixels::from(shape.width),
+                    gpui::Pixels::from(shape.height),
+                ));
+                crate::native::window_buttons::apply(window, WindowMode::Workspace);
+                self.show_shell(client, window, cx);
             }
         }
     }
@@ -1899,6 +1972,12 @@ impl AppView {
         self.shell.clone()
     }
 
+    /// Tests: whether the next owed factor would be shown as a new account's.
+    #[cfg(feature = "test-hooks")]
+    pub fn is_after_signup(&self) -> bool {
+        self.after_signup
+    }
+
     /// Tests: the forced factor screen, while the window shows it.
     #[cfg(feature = "test-hooks")]
     pub fn factor(&self) -> Option<Entity<crate::screens::factor::forced::ForcedFactorView>> {
@@ -2195,6 +2274,13 @@ impl AppView {
         }
     }
 
+    /// Brings a message of the conversation the shell went to into view.
+    fn shell_at(&self, at: settings_host::MessageAt, window: &mut Window, cx: &mut Context<Self>) {
+        if let Screen::Shell(shell) = &self.screen {
+            shell.update(cx, |s, cx| s.show_message(at, window, cx));
+        }
+    }
+
     fn focus_shell(&self, shell: &Entity<ShellView>, window: &mut Window, cx: &mut Context<Self>) {
         let handle = gpui::Focusable::focus_handle(shell.read(cx), cx);
         window.focus(&handle, cx);
@@ -2432,6 +2518,9 @@ impl Render for AppView {
         if on_shell != self.ledge_shell {
             self.ledge_shell = on_shell;
             dilla_desktop_ui::ledge::clear(crate::screens::voice::wid(window), cx);
+            if !on_shell {
+                crate::screens::voice::chat::off_the_shell(crate::screens::voice::wid(window), cx);
+            }
         }
         dilla_desktop_ui::ledge::begin(window, cx);
         if self.shell_observed.is_none() {
@@ -2590,6 +2679,7 @@ impl AppView {
             #[cfg(feature = "automation")]
             Screen::FixtureBoot(error) => {
                 let noop: boot::Press = Rc::new(|_, _| {});
+                let confirming = cx.weak_entity();
                 boot::fatal(
                     error,
                     "chat.example.org",
@@ -2598,7 +2688,12 @@ impl AppView {
                     boot::FailureActions {
                         on_retry: noop.clone(),
                         on_sign_in: noop.clone(),
-                        on_confirming: Rc::new(|_, _, _| {}),
+                        on_confirming: Rc::new(move |open, _, cx| {
+                            let _ = confirming.update(cx, |this, cx| {
+                                this.boot_confirming = open;
+                                cx.notify();
+                            });
+                        }),
                         on_reset: noop,
                         note: None,
                         copy: None,

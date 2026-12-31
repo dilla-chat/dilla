@@ -48,7 +48,7 @@ fn each_suite_reports_the_expected_number_of_cases() {
     // (op 62), `bot_state_changed` (op 63) and `bot_command` (op 64), task 12's `bot_event` (op 65)
     // and task 13's `bot_webhook` and `bot_webhook_ack` (ops 66, 67). Pinned exactly, for the
     // same reason the reject suite is.
-    assert_eq!(run_frames().cases.len(), 45);
+    assert_eq!(run_frames().cases.len(), 46);
     // protocol/04 § Attachments (web-2b task 1): four cases, `stored`, `blob_id` and `open` each,
     // plus `thumb` and `thumb_open` for the one with a thumbnail: 3 + 3 + 5 + 3
     assert_eq!(run_attachment().cases.len(), 14);
@@ -81,8 +81,11 @@ fn each_suite_reports_the_expected_number_of_cases() {
     // authenticated_data string and 6 call-state rejects (117 + 2 + 1 + 6 = 126). Its watched set
     // (Task 3, kind 2) adds one call state x 2 and 6 rejects: 17 streams, a repeat, out of order,
     // a 15-byte stream, five elements and kind 3 (126 + 2 + 6 = 134). The final fix wave adds a
-    // share quality of seven elements (S6): 135.
-    assert_eq!(run_assets().cases.len(), 135);
+    // share quality of seven elements (S6): 135. The asset edits (voice room Task 2.2) add two
+    // edits x 4 (signing_bytes, sig, open, sealed) and 4 edit rejects (135 + 8 + 4 = 147).
+    // A line of a call's chat (Task 3.1, call-state kind 3) adds two call states x 2 and 6 rejects
+    // (147 + 4 + 6 = 157); a line of invisible characters only is one more (158).
+    assert_eq!(run_assets().cases.len(), 158);
     for (name, code) in [
         (
             "sframe sender reject: h264 sps a libwebrtc receiver would rewrite",

@@ -266,6 +266,29 @@ mod driven {
         .unwrap_or_else(|e| panic!("messages/pins differs from its golden shot: {e}"));
     }
 
+    /// A GPUI-only reference (`native/messages-report`, the user guide's report dialog): the last entry of the menu of
+    /// Björn's message with two files and a link preview, and the question it opens, on Cancel.
+    #[test]
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos")),
+        ignore = "references are Linux and macOS only"
+    )]
+    fn native_messages_report() {
+        dilla_parity::screen::assert_native_screen_focused(
+            &fixture("report"),
+            "messages-report",
+            |app| {
+                app.rest();
+                app.click("message-row-4");
+                for key in ["shift-f10", "end", "enter"] {
+                    app.press(key);
+                    app.wait_idle();
+                }
+            },
+        )
+        .unwrap_or_else(|e| panic!("messages/report differs from its golden shot: {e}"));
+    }
+
     /// A GPUI-only reference (`native/messages-selection`, the docs' text selection): a drag from the middle of Ada's first
     /// message to the middle of Björn's second, then a right-click on the selection: the highlight over both messages and
     /// the message menu with Copy and Copy text.
@@ -361,7 +384,8 @@ mod driven {
         .unwrap_or_else(|e| panic!("messages/blocked-collapsed differs from its golden shot: {e}"));
     }
 
-    /// A GPUI-only reference (`native/messages-shared-history`, Part C wave 4): Björn's two messages were shared by Mira, so
+    /// A GPUI-only reference (`native/messages-shared-history`, Part C wave 4): the day before came back from Ada's own
+    /// backup, which its divider and one line say. Björn's two messages were shared by Mira, so
     /// each head reads "Shared by Mira"; the one line "Some earlier messages weren’t shared" marks the gap after them, and
     /// Mira's and Ada's live messages follow as before.
     #[test]
@@ -376,6 +400,78 @@ mod driven {
             |_| {},
         )
         .unwrap_or_else(|e| panic!("messages/shared-history differs from its golden shot: {e}"));
+    }
+
+    /// A GPUI-only reference (`native/messages-removed`): the row of a message that its author deleted, of one a moderator
+    /// removed, and of one where this device could not check who did.
+    #[test]
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos")),
+        ignore = "references are Linux and macOS only"
+    )]
+    fn native_messages_removed() {
+        dilla_parity::screen::assert_native_screen(&fixture("removed"), "messages-removed", |_| {})
+            .unwrap_or_else(|e| panic!("messages/removed differs from its golden shot: {e}"));
+    }
+
+    /// GPUI-only references (`native/messages-restored-*`): two days that came back whole, one that did in part, and a live
+    /// one; then what each of the two buttons opens.
+    fn restored(name: &str, button: Option<&str>) {
+        dilla_parity::screen::assert_native_screen_focused(
+            &fixture("restored-history"),
+            &format!("messages-{name}"),
+            |app| {
+                if let Some(button) = button {
+                    app.click(button);
+                    app.wait_idle();
+                }
+            },
+        )
+        .unwrap_or_else(|e| panic!("messages/{name} differs from its golden shot: {e}"));
+    }
+
+    #[test]
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos")),
+        ignore = "references are Linux and macOS only"
+    )]
+    fn native_messages_restored_history() {
+        restored("restored-history", None);
+    }
+
+    #[test]
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos")),
+        ignore = "references are Linux and macOS only"
+    )]
+    fn native_messages_restored_day() {
+        restored("restored-day", Some("restored-day-m4"));
+    }
+
+    #[test]
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos")),
+        ignore = "references are Linux and macOS only"
+    )]
+    fn native_messages_restored_line() {
+        restored("restored-line", Some("restored-line-m6"));
+    }
+
+    /// The popover's link opens the settings at the history backup.
+    #[test]
+    fn the_restored_note_leads_to_the_history_backup() {
+        let mut d = launch("restored-history");
+        d.elements();
+        d.click("restored-line-m6");
+        d.wait_idle();
+        d.elements();
+        d.click("restored-settings");
+        d.wait_idle();
+        let row = (d.text_lines().into_iter())
+            .find(|l| l.text == dilla_desktop::strings::t("sync.archive"));
+        let row = row.expect("the history backup's row").bounds;
+        assert!(row.y > 0.0 && row.y < 800.0, "in view: {row:?}");
+        assert!(d.element("restored-settings").is_none());
     }
 
     /// A press on a collapsed row shows that message only: its row grows to its text's height, and the blocked person's
@@ -1118,6 +1214,14 @@ mod live {
         .await;
         // A second discard (a double click) calls nothing.
         r.ada.messages().discard(msg).await.unwrap().unwrap();
+        // The clock that decides when a timeout ends is the instance's, as the client reckons it.
+        for ahead_s in [3_600i64, -3_600] {
+            r.ada.moderation().pin_server_ahead_s(ahead_s);
+            let clock = dilla_desktop::screens::shell::Clock::Local;
+            let ahead = clock.instance_now(Some(&r.ada)).cast_signed() - clock.now().cast_signed();
+            assert!((ahead - ahead_s).abs() <= 1, "{ahead}");
+        }
+        r.ada.moderation().pin_server_ahead_s(0);
         lift(&r).await;
         r.ada
             .send_text(r.general, "after".to_owned())
@@ -1885,5 +1989,1030 @@ mod link_preview_automation {
             }
         });
         assert!(bounds(vcx, "link-preview-m1-0").is_none());
+    }
+}
+
+/// Reporting a message to the people who run the host (`messages/report`): the entry, the dialog's words, the press and
+/// how it ends.
+#[cfg(feature = "automation")]
+mod report {
+    use std::cell::{Cell, RefCell};
+    use std::path::Path;
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
+
+    use dilla_client::features::preview::LinkPreview;
+    use dilla_client::features::reports::{Filing, Shown, UnsureReports};
+    use dilla_client::state::{AppState, ChannelId, MessageId, TimelineItem, TimelineItemState};
+    use dilla_desktop::screens::messages::previews::{PreviewSource, set_test_source};
+    use dilla_desktop::screens::messages::report::{
+        Answer, Filer, ReportStep, Reporting, ask_report, may_report, set_test_filer,
+    };
+    use dilla_desktop::screens::messages::ui;
+    use dilla_desktop::strings::t;
+    use tokio::sync::watch;
+
+    /// A host whose answers the test decides, and that keeps what it was sent.
+    struct Host {
+        answer: watch::Sender<Option<Filing>>,
+        earlier: Cell<Option<u64>>,
+        got: RefCell<Vec<(u64, Shown)>>,
+        /// As the client keeps it, whatever becomes of the window.
+        unsure: UnsureReports,
+    }
+
+    impl Host {
+        fn new(answer: Option<Filing>) -> Rc<Self> {
+            let host = Rc::new(Self {
+                answer: watch::channel(answer).0,
+                earlier: Cell::default(),
+                got: RefCell::default(),
+                unsure: UnsureReports::default(),
+            });
+            set_test_filer(Some(Rc::new(To(host.clone()))));
+            host
+        }
+
+        fn answers(&self, how: Option<Filing>) {
+            self.answer.send_replace(how);
+        }
+
+        fn sent(&self) -> usize {
+            self.got.borrow().len()
+        }
+
+        fn last(&self) -> (u64, String) {
+            let got = self.got.borrow();
+            let (seq, shown) = got.last().expect("a report was sent");
+            (*seq, shown.body.clone())
+        }
+    }
+
+    struct To(Rc<Host>);
+
+    /// The switch for link previews, and no preview.
+    struct Previews(bool);
+
+    impl PreviewSource for Previews {
+        fn enabled(&self) -> bool {
+            self.0
+        }
+        fn set_enabled(&self, _: bool) {}
+        fn own_host(&self) -> String {
+            "dilla.example.org".into()
+        }
+        fn want(&self, _: String) -> watch::Receiver<Option<Option<LinkPreview>>> {
+            watch::channel(None).1
+        }
+    }
+
+    impl Filer for To {
+        fn file(&self, _: ChannelId, seq: u64, shown: Shown) -> Answer<Filing> {
+            let (host, msg) = (self.0.clone(), shown.msg);
+            let before = host.unsure.begin(msg);
+            host.got.borrow_mut().push((seq, shown));
+            let mut answer = host.answer.subscribe();
+            Box::pin(async move {
+                let how = answer.wait_for(Option::is_some).await;
+                let how = how.ok().and_then(|how| *how).unwrap_or(Filing::Unknown);
+                host.unsure.end(msg, before, how);
+                how
+            })
+        }
+
+        fn reported_at(&self, _: ChannelId, _: u64) -> Answer<Option<u64>> {
+            Box::pin(std::future::ready(self.0.earlier.get()))
+        }
+
+        fn may_have_arrived(&self, msg: MessageId) -> bool {
+            self.0.unsure.holds(msg)
+        }
+    }
+
+    fn app(
+        cx: &mut TestAppContext,
+        edit: impl FnOnce(&mut AppState),
+    ) -> (
+        &mut VisualTestContext,
+        gpui::Entity<dilla_desktop::app::AppView>,
+    ) {
+        app_of(cx, "messages/report", edit)
+    }
+
+    fn app_of<'a>(
+        cx: &'a mut TestAppContext,
+        name: &str,
+        edit: impl FnOnce(&mut AppState),
+    ) -> (
+        &'a mut VisualTestContext,
+        gpui::Entity<dilla_desktop::app::AppView>,
+    ) {
+        use dilla_desktop::app::{AppView, Launch};
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../parity/fixtures")
+            .join(format!("{name}.json"));
+        let mut loaded = dilla_desktop::fixture::Fixture::load(&path, None).expect("it loads");
+        // The test's own host answers.
+        loaded.spec.world.report = None;
+        edit(&mut loaded.state);
+        cx.update(dilla_desktop::install);
+        let (app, vcx) =
+            cx.add_window_view(|window, cx| AppView::new(Launch::fixture(loaded), window, cx));
+        vcx.run_until_parked();
+        (vcx, app)
+    }
+
+    /// The messages of the logs, then those of the threads.
+    fn items(state: &mut AppState) -> impl Iterator<Item = &mut TimelineItem> {
+        let logs = state.timelines.values_mut().flat_map(|t| &mut t.items);
+        let threads = state.threads.threads.values_mut();
+        logs.chain(threads.flat_map(|d| d.root.iter_mut().chain(&mut d.replies)))
+    }
+
+    /// The app's state with `edit` made to the message `key`, published as the client does.
+    fn publish(
+        vcx: &mut VisualTestContext,
+        app: &gpui::Entity<dilla_desktop::app::AppView>,
+        key: &str,
+        mut edit: impl FnMut(&mut TimelineItem),
+    ) {
+        vcx.update(|window, cx| {
+            let ui = ui::handle(window, cx).expect("the messages");
+            let ctx = ui.read(cx).ctx.clone().expect("a drawn log");
+            let mut state = (*ctx.state).clone();
+            let mut rows = items(&mut state).filter(|i| i.key == key).peekable();
+            assert!(rows.peek().is_some(), "the row");
+            rows.for_each(&mut edit);
+            let shell = app.read(cx).shell().expect("the shell");
+            shell.update(cx, |shell, cx| shell.set_state(Arc::new(state), cx));
+        });
+        vcx.run_until_parked();
+    }
+
+    /// Opens the dialog on the message `key` as its entry does.
+    fn ask(vcx: &mut VisualTestContext, key: &str) {
+        vcx.update(|window, cx| {
+            let ui = ui::handle(window, cx).expect("the messages");
+            let ctx = ui.read(cx).ctx.clone().expect("a drawn log");
+            let row = ui.read(cx).row_focus.get(key).cloned();
+            let mut state = (*ctx.state).clone();
+            let item = items(&mut state).find(|i| i.key == key).expect("the row");
+            ask_report(&ctx, item, row, window, cx);
+        });
+        vcx.run_until_parked();
+    }
+
+    fn with<T>(vcx: &mut VisualTestContext, read: impl FnOnce(&Reporting) -> T) -> Option<T> {
+        vcx.update(|window, cx| {
+            let ui = ui::handle(window, cx)?;
+            ui.read(cx).reporting.as_ref().map(read)
+        })
+    }
+
+    fn step(vcx: &mut VisualTestContext) -> Option<ReportStep> {
+        with(vcx, Reporting::step)
+    }
+
+    fn focus(vcx: &mut VisualTestContext) -> Option<&'static str> {
+        vcx.update(|window, cx| {
+            let ui = ui::handle(window, cx)?;
+            ui.read(cx).reporting.as_ref()?.focused(window)
+        })
+    }
+
+    fn focused_row(vcx: &mut VisualTestContext) -> Option<String> {
+        vcx.update(|window, cx| {
+            let ui = ui::handle(window, cx)?;
+            let rows = &ui.read(cx).row_focus;
+            let row = rows.iter().find(|(_, h)| h.is_focused(window))?;
+            Some(row.0.clone())
+        })
+    }
+
+    /// The width of the question's text in a window as wide as the fixture's.
+    const WIDE: f32 = 486.0;
+
+    /// All the dialog says while it asks.
+    fn words(vcx: &mut VisualTestContext) -> String {
+        with(vcx, |r| r.says(WIDE))
+            .expect("the dialog is open")
+            .join("\n")
+    }
+
+    /// What a screen reader finds: each node's name and description, in the order of the tree.
+    fn spoken(vcx: &mut VisualTestContext) -> Vec<String> {
+        vcx.update(|window, cx| {
+            window.activate_a11y_for_test();
+            for _ in 0..2 {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            }
+            let tree = window.a11y_tree_update().expect("accessibility is on");
+            let said = |n: &gpui::accesskit::Node| {
+                [
+                    n.label().map(str::to_owned),
+                    n.description().map(str::to_owned),
+                ]
+            };
+            tree.nodes
+                .iter()
+                .flat_map(|(_, n)| said(n))
+                .flatten()
+                .collect()
+        })
+    }
+
+    /// The pinned messages are the last to change after a removal, so no later frame puts right what the first one shows.
+    #[gpui::test]
+    fn a_pin_that_goes_while_the_dialog_is_open_is_gone_in_the_next_frame(cx: &mut TestAppContext) {
+        let (vcx, app) = app_of(cx, "messages/pins", |_| {});
+        vcx.update(|window, cx| {
+            let ui = ui::handle(window, cx).expect("the messages");
+            let ctx = ui.read(cx).ctx.clone().expect("a drawn log");
+            ui::open_pins(ctx.channel.expect("a channel"), None, window, cx);
+        });
+        let jump = t("shell.pins.jump");
+        assert!(spoken(vcx).iter().any(|s| s == jump), "a pin is shown");
+        vcx.update(|window, cx| {
+            let ui = ui::handle(window, cx).expect("the messages");
+            let ctx = ui.read(cx).ctx.clone().expect("a drawn log");
+            let mut state = (*ctx.state).clone();
+            state.messages.pins.values_mut().for_each(Vec::clear);
+            let shell = app.read(cx).shell().expect("the shell");
+            shell.update(cx, |shell, cx| shell.set_state(Arc::new(state), cx));
+        });
+        vcx.run_until_parked();
+        let tree = vcx.update(|window, _| window.a11y_tree_update());
+        let tree = tree.expect("accessibility is on");
+        let says = |words: &str| tree.nodes.iter().any(|(_, n)| n.label() == Some(words));
+        assert!(!says(jump), "the pin is still shown");
+        assert!(says(t("shell.pins.empty")), "and nobody is told");
+    }
+
+    fn result(vcx: &mut VisualTestContext) -> String {
+        with(vcx, |r| {
+            let r = r.result().expect("a result");
+            format!("{}\n{}\n{}", r.title, r.first, r.rest.join("\n"))
+        })
+        .expect("the dialog is open")
+    }
+
+    /// A whole key press, as the platform sends it.
+    fn key(vcx: &mut VisualTestContext, key: &'static str) {
+        let keystroke = gpui::Keystroke::parse(key).expect("a valid key");
+        vcx.simulate_event(gpui::KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        vcx.run_until_parked();
+        vcx.simulate_event(gpui::KeyUpEvent { keystroke });
+        vcx.run_until_parked();
+    }
+
+    fn click(vcx: &mut VisualTestContext, id: &'static str) {
+        let at = vcx
+            .debug_bounds(id)
+            .unwrap_or_else(|| panic!("{id} is drawn"));
+        vcx.simulate_click(at.center(), Modifiers::none());
+        vcx.run_until_parked();
+    }
+
+    fn right_click_row(vcx: &mut VisualTestContext, n: usize) {
+        let window = vcx.update(|window, _| window.window_handle().window_id());
+        let row = dilla_desktop::automation::probed(window, &format!("message-row-{n}"));
+        let at = row.expect("the row is drawn").center();
+        vcx.simulate_mouse_move(at, None, Modifiers::none());
+        vcx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+        vcx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+        vcx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn report_is_the_last_entry_on_others_messages_and_absent_on_your_own(cx: &mut TestAppContext) {
+        let _host = Host::new(None);
+        let (vcx, _) = app(cx, |_| {});
+        let entries = vcx.update(|window, cx| {
+            let ui = ui::handle(window, cx).expect("the messages");
+            let ctx = ui.read(cx).ctx.clone().expect("a drawn log");
+            let mut state = (*ctx.state).clone();
+            items(&mut state)
+                .map(|i| {
+                    let actions = dilla_desktop::slots::message_actions(i, &ctx);
+                    let at = actions.iter().position(|a| a.id == "report");
+                    let last = at.map(|at| at + 1 == actions.len());
+                    assert_eq!(at.is_some(), may_report(i, &ctx), "{}", i.key);
+                    (i.key.clone(), last)
+                })
+                .collect::<Vec<_>>()
+        });
+        let of = |key: &str| entries.iter().find(|(k, _)| k == key).expect("the row").1;
+        assert_eq!(of("m1"), Some(true));
+        assert_eq!(of("m3"), Some(true));
+        assert_eq!(of("m2"), None, "your own");
+        assert_eq!(of("m4"), None, "the Bot's own post");
+        assert_eq!(of("m8"), None, "a removed one");
+
+        let entry = dilla_desktop::screens::messages::actions::menu_item("report", "report.menu");
+        assert!(entry.sep && !entry.danger, "under a rule, and not red");
+
+        // The drawn menu runs it, and the dialog gives the focus back to the row.
+        right_click_row(vcx, 2);
+        click(vcx, "menu-item-report");
+        assert_eq!(step(vcx), Some(ReportStep::Ask));
+        key(vcx, "escape");
+        assert_eq!(step(vcx), None);
+        assert_eq!(focused_row(vcx).as_deref(), Some("m3"));
+    }
+
+    #[gpui::test]
+    fn someone_who_only_claims_to_be_a_bot_can_be_reported(cx: &mut TestAppContext) {
+        let _host = Host::new(None);
+        let (vcx, _) = app(cx, |s| {
+            items(s).find(|i| i.key == "m3").expect("the row").bot = true;
+        });
+        ask(vcx, "m3");
+        assert_eq!(step(vcx), Some(ReportStep::Ask));
+    }
+
+    #[gpui::test]
+    fn the_report_dialog_opens_on_cancel(cx: &mut TestAppContext) {
+        let host = Host::new(Some(Filing::Sent));
+        let (vcx, _) = app(cx, |_| {});
+        ask(vcx, "m3");
+        assert_eq!(focus(vcx), Some("cancel"));
+        key(vcx, "enter");
+        assert_eq!(step(vcx), None, "Enter on Cancel closes");
+        assert_eq!(host.sent(), 0);
+    }
+
+    #[gpui::test]
+    fn one_enter_never_reports(cx: &mut TestAppContext) {
+        let host = Host::new(Some(Filing::Sent));
+        let (vcx, _) = app(cx, |_| {});
+        // The Enter that runs the entry, and one more.
+        right_click_row(vcx, 2);
+        key(vcx, "end");
+        key(vcx, "enter");
+        assert_eq!(step(vcx), Some(ReportStep::Ask), "the last entry is Report");
+        assert_eq!(host.sent(), 0);
+        key(vcx, "enter");
+        assert_eq!((step(vcx), host.sent()), (None, 0));
+        // It takes the way to the button: Tab, then Enter. The text itself is the stop before Cancel, and Enter there does
+        // nothing.
+        ask(vcx, "m3");
+        key(vcx, "shift-tab");
+        assert_eq!(focus(vcx), Some("text"));
+        key(vcx, "enter");
+        assert_eq!((step(vcx), host.sent()), (Some(ReportStep::Ask), 0));
+        key(vcx, "tab");
+        assert_eq!(focus(vcx), Some("cancel"));
+        key(vcx, "tab");
+        assert_eq!(focus(vcx), Some("act"));
+        key(vcx, "enter");
+        assert_eq!(host.sent(), 1);
+    }
+
+    #[gpui::test]
+    fn the_report_dialog_says_exactly_what_is_sent(cx: &mut TestAppContext) {
+        let _host = Host::new(None);
+        let (vcx, _) = app(cx, |_| {});
+        ask(vcx, "m3");
+        let text = words(vcx);
+        assert!(
+            text.contains("The message: nobody asked you, Mira. stay home, you ruin every raid")
+        );
+        assert!(text.contains("nothing else in #general"), "{text}");
+        assert!(text.contains(
+            "can also see who wrote the message, and the names of the channel and the server."
+        ));
+        assert!(text.contains("The moderators of Midgard Crew are not told"));
+        assert!(text.contains(t("report.you.body")) && text.contains(t("report.find.body")));
+        assert!(text.contains(t("report.final")));
+        for absent in ["file", "preview", "characters", "answers another"] {
+            assert!(!text.contains(absent), "{absent}: {text}");
+        }
+
+        // An answer with two files and a preview.
+        ask(vcx, "m5");
+        let text = words(vcx);
+        assert!(
+            text.contains(
+                "Its 2 files: map-saturday.png and loot-list.txt, each with its name, type, size and key"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("They can open both files while the host still has them."));
+        assert!(text.contains("that it answers another message, not that message"));
+
+        // Edited, with a file: the first version goes too.
+        ask(vcx, "m6");
+        let text = words(vcx);
+        assert!(text.contains("The message: the new caption"));
+        assert!(
+            text.contains("two reports are sent: the text as it reads now, and the first version, with its text and its file."),
+            "{text}"
+        );
+
+        // Edited, with no file: only the last text, with its spoiler as it was written.
+        ask(vcx, "m7");
+        let text = words(vcx);
+        assert!(
+            text.contains("The message: late again, ||as always||"),
+            "{text}"
+        );
+        assert!(
+            text.contains("25 characters. All of it is sent, as it reads now."),
+            "{text}"
+        );
+        assert!(!text.contains("two reports"));
+    }
+
+    #[gpui::test]
+    fn a_screen_reader_gets_all_of_it_as_one_named_group(cx: &mut TestAppContext) {
+        let _host = Host::new(None);
+        let (vcx, _) = app(cx, |_| {});
+        ask(vcx, "m5");
+        let text = words(vcx);
+        let said = spoken(vcx);
+        let at = said.iter().position(|s| s == t("report.label"));
+        assert_eq!(said.get(at.expect("the group") + 1), Some(&text));
+    }
+
+    /// Four lines are drawn whole. A longer message fades after about four, and the line below says how long it is.
+    #[gpui::test]
+    fn a_long_message_is_cut_on_the_screen_and_read_out_whole(cx: &mut TestAppContext) {
+        let _host = Host::new(None);
+        let (vcx, app) = app(cx, |_| {});
+        let height = |vcx: &mut VisualTestContext| {
+            let text = vcx.debug_bounds("message-report-text").expect("drawn");
+            f32::from(text.size.height)
+        };
+        for (lines, tall) in [(4, 94.0), (5, 86.0), (90, 86.0)] {
+            let long = vec!["one line"; lines].join("\n");
+            publish(vcx, &app, "m3", |i| i.body = long.clone());
+            ask(vcx, "m3");
+            assert_eq!(height(vcx), tall, "{lines}");
+            let count = format!(
+                "{} characters. All of it is sent, as it reads now. ",
+                lines * 9 - 1
+            );
+            let text = words(vcx);
+            assert_eq!(text.contains(&count), lines > 4, "{text}");
+            if lines > 4 {
+                assert!(text.contains(t("report.message.earlier")));
+            }
+            assert!(spoken(vcx).iter().any(|s| s.contains(&long)), "all of it");
+            key(vcx, "escape");
+        }
+        // With a file and edited the first version goes along, so nothing says that it does not.
+        publish(vcx, &app, "m6", |i| i.body = "a line\n".repeat(9));
+        ask(vcx, "m6");
+        let text = words(vcx);
+        assert!(text.contains(
+            "63 characters. All of it is sent, as it reads now. The message was edited, so two"
+        ));
+        assert!(!text.contains(t("report.message.earlier")));
+        key(vcx, "escape");
+        publish(vcx, &app, "m7", |i| i.body = "k".into());
+        ask(vcx, "m7");
+        assert!(words(vcx).contains(t("report.message.one")));
+    }
+
+    #[gpui::test]
+    fn the_keys_move_the_text_of_the_open_dialog(cx: &mut TestAppContext) {
+        let _host = Host::new(None);
+        let (vcx, _) = app(cx, |_| {});
+        vcx.simulate_resize(gpui::size(gpui::px(900.0), gpui::px(420.0)));
+        ask(vcx, "m5");
+        let top = |vcx: &mut VisualTestContext| {
+            let text = vcx.debug_bounds("message-report-text").expect("drawn");
+            f32::from(text.origin.y)
+        };
+        let from = top(vcx);
+        key(vcx, "end");
+        assert_eq!(top(vcx), from, "Cancel has the focus");
+        key(vcx, "shift-tab");
+        key(vcx, "end");
+        assert!(top(vcx) < from - 100.0);
+        key(vcx, "home");
+        assert_eq!(top(vcx), from);
+    }
+
+    #[gpui::test]
+    fn a_file_without_a_name_is_called_a_file(cx: &mut TestAppContext) {
+        let _host = Host::new(None);
+        let (vcx, _) = app(cx, |s| {
+            let row = items(s).find(|i| i.key == "m6").expect("the row");
+            row.attachments[0].name = "\u{202e} ".into();
+        });
+        ask(vcx, "m6");
+        let text = words(vcx);
+        assert!(text.contains("Its file: file, with its name"), "{text}");
+    }
+
+    #[gpui::test]
+    fn the_dialog_names_link_previews(cx: &mut TestAppContext) {
+        let _host = Host::new(None);
+        let (vcx, _) = app(cx, |_| {});
+        // The reader's own switch is about what they send, not about what the message holds.
+        for on in [true, false] {
+            set_test_source(Some(Rc::new(Previews(on))));
+            ask(vcx, "m5");
+            let text = words(vcx);
+            assert!(
+                text.contains("Its link preview: The address, title and description of midgard.example/raids, and its picture, if any."),
+                "{on}: {text}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn the_warning_follows_the_hosts_feature(cx: &mut TestAppContext) {
+        use dilla_client::state::reports::Features;
+        let _host = Host::new(None);
+        for (bits, said, not) in [
+            (0, "report.readers.author", "report.readers.withheld"),
+            (1, "report.readers.withheld", "report.readers.author"),
+        ] {
+            let (vcx, _) = app(cx, |s| s.reports.features = Features::from_bits(bits));
+            ask(vcx, "m3");
+            let text = words(vcx);
+            assert!(text.contains(t(said)) && !text.contains(t(not)), "{text}");
+        }
+    }
+
+    #[gpui::test]
+    fn sending_cannot_be_closed(cx: &mut TestAppContext) {
+        let host = Host::new(None);
+        let (vcx, _) = app(cx, |_| {});
+        ask(vcx, "m3");
+        click(vcx, "message-report-confirm");
+        assert_eq!(step(vcx), Some(ReportStep::Sending));
+        key(vcx, "escape");
+        key(vcx, "enter");
+        click(vcx, "dialog-close-button");
+        vcx.simulate_click(gpui::point(gpui::px(4.0), gpui::px(4.0)), Modifiers::none());
+        vcx.run_until_parked();
+        ask(vcx, "m1");
+        assert_eq!((step(vcx), host.sent()), (Some(ReportStep::Sending), 1));
+        host.answers(Some(Filing::Sent));
+        vcx.run_until_parked();
+        assert_eq!(step(vcx), Some(ReportStep::Ended(Filing::Sent)));
+    }
+
+    #[gpui::test]
+    fn an_offline_report_retries_on_one_key(cx: &mut TestAppContext) {
+        for (how, said) in [
+            (Filing::Offline, "report.offline"),
+            (Filing::Unknown, "report.unknown"),
+        ] {
+            let host = Host::new(Some(how));
+            let (vcx, _) = app(cx, |_| {});
+            ask(vcx, "m3");
+            click(vcx, "message-report-confirm");
+            assert_eq!(step(vcx), Some(ReportStep::Ended(how)));
+            assert_eq!(focus(vcx), Some("act"), "{said}");
+            host.answers(Some(Filing::Sent));
+            key(vcx, "enter");
+            assert_eq!(host.sent(), 2);
+            assert_eq!(step(vcx), Some(ReportStep::Ended(Filing::Sent)));
+        }
+        assert!(t("report.unknown").contains("It may still be sent in the next few minutes."));
+        assert!(t("report.offline").contains("nothing left this device"));
+        assert!(t("report.unknown").contains("the host may then have it twice"));
+    }
+
+    /// Presses Report in a dialog on `row` and gets "can't tell".
+    fn unsure_press(vcx: &mut VisualTestContext, host: &Host, row: &str) {
+        host.answers(Some(Filing::Unknown));
+        ask(vcx, row);
+        click(vcx, "message-report-confirm");
+        assert_eq!(step(vcx), Some(ReportStep::Ended(Filing::Unknown)));
+    }
+
+    /// The dialog says that an earlier try may have arrived, and nothing against it.
+    #[track_caller]
+    fn keeps_the_doubt(vcx: &mut VisualTestContext, of: &str) {
+        let text = spoken(vcx).join("\n");
+        let said = text.matches(t("report.earlierTry")).count();
+        assert!(said >= 1, "{of}: {text}");
+        let text = text.to_lowercase();
+        for lie in [
+            "nothing was sent",
+            "nothing left",
+            "kept nothing",
+            "not filed",
+            "the report was not sent",
+        ] {
+            assert!(!text.contains(lie), "{of}: {lie}: {text}");
+        }
+    }
+
+    /// "Try again" could only answer that it is too late. What is not known of the first report is still said.
+    #[gpui::test]
+    fn a_message_removed_after_cant_tell_is_too_late(cx: &mut TestAppContext) {
+        let host = Host::new(None);
+        let (vcx, app) = app(cx, |_| {});
+        unsure_press(vcx, &host, "m3");
+        assert!(words(vcx).contains("nobody asked you"));
+        publish(vcx, &app, "m3", |i| {
+            i.state = TimelineItemState::Deleted;
+            i.body.clear();
+        });
+        assert_eq!(step(vcx), Some(ReportStep::Ended(Filing::TooLate)));
+        assert_eq!((words(vcx).as_str(), host.sent()), ("", 1));
+        keeps_the_doubt(vcx, "removed");
+    }
+
+    /// The reporter chose to send the words. The dialog has them until it is known how that ended, and not longer.
+    #[gpui::test]
+    fn the_words_are_dropped_once_the_report_has_ended(cx: &mut TestAppContext) {
+        const M3: &str = "nobody asked you";
+        for (how, ended) in [
+            (Filing::Sent, true),
+            (Filing::SentPart, true),
+            (Filing::SentRestUnknown, true),
+            (Filing::NotTaken, true),
+            (Filing::TooLate, true),
+            (Filing::Offline, false),
+            (Filing::Unknown, false),
+        ] {
+            let host = Host::new(None);
+            let (vcx, _) = app(cx, |_| {});
+            ask(vcx, "m3");
+            click(vcx, "message-report-confirm");
+            assert!(words(vcx).contains(M3), "while it is sent");
+            host.answers(Some(how));
+            vcx.run_until_parked();
+            assert_eq!(step(vcx), Some(ReportStep::Ended(how)));
+            assert_eq!(words(vcx).contains(M3), !ended, "{how:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn after_cant_tell_no_ending_says_that_nothing_was_sent(cx: &mut TestAppContext) {
+        for how in [
+            Filing::Offline,
+            Filing::Unknown,
+            Filing::TooLate,
+            Filing::NotTaken,
+            Filing::Sent,
+            Filing::SentPart,
+            Filing::SentRestUnknown,
+        ] {
+            // In the same dialog, and in one that was opened again.
+            for again in [false, true] {
+                let host = Host::new(None);
+                let (vcx, _) = app(cx, |_| {});
+                unsure_press(vcx, &host, "m6");
+                assert!(
+                    !spoken(vcx).join("\n").contains(t("report.earlierTry")),
+                    "the first"
+                );
+                if again {
+                    key(vcx, "escape");
+                    ask(vcx, "m6");
+                }
+                host.answers(Some(how));
+                click(vcx, "message-report-confirm");
+                assert_eq!((step(vcx), host.sent()), (Some(ReportStep::Ended(how)), 2));
+                keeps_the_doubt(vcx, &format!("{how:?}, {again}"));
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn after_cant_tell_an_edited_message_keeps_the_doubt(cx: &mut TestAppContext) {
+        let host = Host::new(None);
+        let (vcx, app) = app(cx, |_| {});
+        unsure_press(vcx, &host, "m3");
+        host.answers(Some(Filing::Changed));
+        click(vcx, "message-report-confirm");
+        keeps_the_doubt(vcx, "waiting");
+        assert!(words(vcx).contains("cannot show how it reads now"));
+        publish(vcx, &app, "m3", |i| i.body = EDITED.into());
+        keeps_the_doubt(vcx, "shown");
+        assert!(words(vcx).contains("This is how it reads now."));
+        // The next press, of the new text, is offline; and then the message is gone.
+        host.answers(Some(Filing::Offline));
+        click(vcx, "message-report-confirm");
+        keeps_the_doubt(vcx, "offline");
+        host.answers(Some(Filing::Changed));
+        click(vcx, "message-report-confirm");
+        publish(vcx, &app, "m3", |i| i.state = TimelineItemState::Deleted);
+        assert_eq!(step(vcx), Some(ReportStep::Ended(Filing::TooLate)));
+        keeps_the_doubt(vcx, "removed");
+    }
+
+    #[gpui::test]
+    fn the_doubt_is_of_one_message_and_ends_with_a_report_that_was_taken(cx: &mut TestAppContext) {
+        let host = Host::new(None);
+        let (vcx, _) = app(cx, |_| {});
+        let offline = |vcx: &mut VisualTestContext, row| {
+            host.answers(Some(Filing::Offline));
+            ask(vcx, row);
+            click(vcx, "message-report-confirm");
+            let text = spoken(vcx).join("\n");
+            key(vcx, "escape");
+            let sure = text.contains(t("report.offline"));
+            assert_ne!(sure, text.contains(t("report.earlierTry")), "{text}");
+            sure
+        };
+        unsure_press(vcx, &host, "m3");
+        key(vcx, "escape");
+        assert!(offline(vcx, "m1"), "another message");
+        assert!(!offline(vcx, "m3"));
+        host.answers(Some(Filing::Sent));
+        ask(vcx, "m3");
+        click(vcx, "message-report-confirm");
+        key(vcx, "enter");
+        assert!(offline(vcx, "m3"));
+        // The first version may still be on its way.
+        host.answers(Some(Filing::SentRestUnknown));
+        ask(vcx, "m6");
+        click(vcx, "message-report-confirm");
+        key(vcx, "enter");
+        assert!(!offline(vcx, "m6"));
+    }
+
+    /// The offline press on `m3` keeps the doubt.
+    fn offline_keeps_the_doubt(vcx: &mut VisualTestContext, host: &Host, of: &str) {
+        host.answers(Some(Filing::Offline));
+        ask(vcx, "m3");
+        click(vcx, "message-report-confirm");
+        assert_eq!(step(vcx), Some(ReportStep::Ended(Filing::Offline)));
+        keeps_the_doubt(vcx, of);
+    }
+
+    #[gpui::test]
+    fn the_doubt_outlives_a_visit_to_another_page(cx: &mut TestAppContext) {
+        use dilla_desktop::router::Route;
+        let host = Host::new(None);
+        let (vcx, app) = app(cx, |_| {});
+        unsure_press(vcx, &host, "m3");
+        key(vcx, "escape");
+        let shell = app.read_with(vcx, |a, _| a.shell()).expect("the shell");
+        let log = shell.read_with(vcx, |s, _| s.route().clone());
+        for route in [Route::Activity, log] {
+            shell.update(vcx, |s, cx| s.navigate(route, cx));
+            for _ in 0..3 {
+                vcx.update(|window, _| window.refresh());
+                vcx.run_until_parked();
+            }
+        }
+        offline_keeps_the_doubt(vcx, &host, "after Activity");
+    }
+
+    #[gpui::test]
+    fn the_doubt_outlives_the_window(cx: &mut TestAppContext) {
+        let host = Host::new(None);
+        let (vcx, _) = app(cx, |_| {});
+        unsure_press(vcx, &host, "m3");
+        vcx.update(|window, _| window.remove_window());
+        vcx.run_until_parked();
+        let (vcx, _) = app(cx, |_| {});
+        offline_keeps_the_doubt(vcx, &host, "another window");
+    }
+
+    #[gpui::test]
+    fn a_part_that_was_taken_leaves_the_doubt_about_the_rest(cx: &mut TestAppContext) {
+        let host = Host::new(None);
+        let (vcx, _) = app(cx, |_| {});
+        for how in [Filing::SentRestUnknown, Filing::SentPart, Filing::Offline] {
+            host.answers(Some(how));
+            ask(vcx, "m6");
+            click(vcx, "message-report-confirm");
+            assert_eq!(step(vcx), Some(ReportStep::Ended(how)));
+            if how != Filing::Offline {
+                key(vcx, "enter");
+            }
+        }
+        keeps_the_doubt(vcx, "after a part");
+    }
+
+    #[gpui::test]
+    fn a_result_is_read_out_once_and_in_order(cx: &mut TestAppContext) {
+        for how in [
+            Filing::Sent,
+            Filing::SentPart,
+            Filing::SentRestUnknown,
+            Filing::NotTaken,
+            Filing::TooLate,
+        ] {
+            let _host = Host::new(Some(how));
+            let (vcx, _) = app(cx, |_| {});
+            ask(vcx, "m6");
+            click(vcx, "message-report-confirm");
+            let shown = with(vcx, |r| {
+                let r = r.result().expect("a result");
+                [vec![r.first], r.rest].concat()
+            });
+            let shown = shown.expect("open");
+            let said = spoken(vcx);
+            let whole = said
+                .iter()
+                .find(|s| s.contains(&shown[0]))
+                .expect("it is said");
+            assert!(whole.ends_with(&shown.join(" ")), "{how:?}: {whole}");
+            for p in &shown {
+                let times = said.join("\n").matches(p.as_str()).count();
+                assert_eq!(times, 1, "{how:?}: {p}");
+            }
+        }
+    }
+
+    /// A reply of a thread, from the pane's own menu.
+    #[gpui::test]
+    fn a_reply_is_reported_from_its_thread(cx: &mut TestAppContext) {
+        let host = Host::new(Some(Filing::Changed));
+        let (vcx, app) = app_of(cx, "threads/pane-open", |_| {});
+        click(vcx, "thread-chip");
+        click(vcx, "thread-row-t1");
+        let row = vcx.update(|window, cx| window.focused(cx));
+        assert!(row.is_some());
+        for k in ["shift-f10", "end", "enter"] {
+            key(vcx, k);
+        }
+        assert_eq!(step(vcx), Some(ReportStep::Ask));
+        let text = words(vcx);
+        assert!(text.contains("friday works for me"), "{text}");
+        assert!(text.contains(t("report.find.thread")), "{text}");
+        publish(vcx, &app, "t1", |i| i.body = EDITED.into());
+        click(vcx, "message-report-confirm");
+        assert!(host.last().1.starts_with("friday works for me"));
+        let text = words(vcx);
+        assert!(
+            text.starts_with(t("report.changed")) && text.contains(EDITED),
+            "{text}"
+        );
+        key(vcx, "escape");
+        assert_eq!(step(vcx), None);
+        assert_eq!(vcx.update(|window, cx| window.focused(cx)), row);
+    }
+
+    #[gpui::test]
+    fn each_result_closes_back_to_the_row(cx: &mut TestAppContext) {
+        for (how, key_of, title, said) in [
+            (Filing::Sent, "m3", "report.done.title", "block Björn"),
+            (
+                Filing::SentPart,
+                "m6",
+                "report.part.title",
+                "The first version with its file was not taken.",
+            ),
+            (
+                Filing::SentRestUnknown,
+                "m6",
+                "report.part.title",
+                "It may still be sent in the next few minutes.",
+            ),
+            (
+                Filing::NotTaken,
+                "m3",
+                "report.refused.title",
+                "kept nothing",
+            ),
+            (
+                Filing::TooLate,
+                "m3",
+                "report.late.title",
+                "Nothing was sent.",
+            ),
+        ] {
+            let _host = Host::new(Some(how));
+            let (vcx, _) = app(cx, |_| {});
+            ask(vcx, key_of);
+            click(vcx, "message-report-confirm");
+            let text = result(vcx);
+            assert!(text.starts_with(t(title)) && text.contains(said), "{text}");
+            assert_eq!(focus(vcx), Some("act"));
+            key(vcx, "enter");
+            assert_eq!(step(vcx), None);
+            assert_eq!(focused_row(vcx).as_deref(), Some(key_of));
+        }
+    }
+
+    #[gpui::test]
+    fn someone_already_blocked_is_not_offered_a_block(cx: &mut TestAppContext) {
+        let _host = Host::new(Some(Filing::Sent));
+        let (vcx, _) = app(cx, |s| {
+            let who = items(s).find(|i| i.key == "m3").and_then(|i| i.sender_user);
+            s.blocked.extend(who);
+        });
+        ask(vcx, "m3");
+        click(vcx, "message-report-confirm");
+        assert!(!result(vcx).contains("block"));
+    }
+
+    #[gpui::test]
+    fn a_second_report_says_when_the_first_was_filed(cx: &mut TestAppContext) {
+        let host = Host::new(None);
+        let (vcx, _) = app(cx, |_| {});
+        ask(vcx, "m3");
+        assert_eq!(with(vcx, Reporting::notes), Some(vec![]));
+        key(vcx, "escape");
+        host.earlier.set(Some(1_798_197_000)); // 11:10 UTC on 25 December
+        ask(vcx, "m3");
+        let notes = with(vcx, Reporting::notes).expect("open");
+        assert_eq!(notes.len(), 1);
+        assert!(
+            notes[0].contains("25") && notes[0].contains("11:10"),
+            "{notes:?}"
+        );
+        assert_eq!(focus(vcx), Some("cancel"));
+    }
+
+    #[gpui::test]
+    fn a_message_removed_while_the_dialog_is_open_is_too_late(cx: &mut TestAppContext) {
+        const M3: &str = "nobody asked you";
+        // Asked now, and with the last try's "could not reach the server" over the question.
+        for tried in [false, true] {
+            let host = Host::new(Some(Filing::Offline));
+            let (vcx, app) = app(cx, |_| {});
+            ask(vcx, "m3");
+            if tried {
+                click(vcx, "message-report-confirm");
+            }
+            assert!(words(vcx).contains(M3), "tried {tried}");
+            publish(vcx, &app, "m3", |i| {
+                i.state = TimelineItemState::Deleted;
+                i.body.clear();
+            });
+            // Its words go with it, and nothing is sent.
+            assert_eq!(step(vcx), Some(ReportStep::Ended(Filing::TooLate)));
+            assert!(!words(vcx).contains(M3), "tried {tried}");
+            assert_eq!(host.sent(), usize::from(tried));
+        }
+    }
+
+    const EDITED: &str = "see you all at the raid";
+
+    #[gpui::test]
+    fn a_message_edited_while_the_dialog_is_open_is_shown_again(cx: &mut TestAppContext) {
+        let host = Host::new(Some(Filing::Changed));
+        let (vcx, app) = app(cx, |_| {});
+        ask(vcx, "m3");
+        let before = words(vcx);
+        publish(vcx, &app, "m3", |i| {
+            i.body = EDITED.into();
+            i.edited = true;
+        });
+        assert_eq!(words(vcx), before, "the dialog keeps what it drew");
+        click(vcx, "message-report-confirm");
+        // The press handed over the text that was drawn, not the row's: so the client could see the change.
+        assert!(
+            host.last().1.starts_with("nobody asked you"),
+            "{:?}",
+            host.last()
+        );
+        // Nothing more is sent: it shows the new text and asks again.
+        assert_eq!((step(vcx), host.sent()), (Some(ReportStep::Ask), 1));
+        let text = words(vcx);
+        assert!(text.starts_with(t("report.changed")), "{text}");
+        assert!(text.contains(EDITED) && !text.contains("nobody asked you"));
+        assert_eq!(focus(vcx), Some("cancel"));
+        // And now that text is the one a press reports.
+        host.answers(Some(Filing::Sent));
+        click(vcx, "message-report-confirm");
+        assert_eq!(host.last(), (3, EDITED.to_owned()));
+    }
+
+    #[gpui::test]
+    fn an_edit_the_log_does_not_show_yet_cannot_be_reported(cx: &mut TestAppContext) {
+        let host = Host::new(Some(Filing::Changed));
+        let (vcx, app) = app(cx, |_| {});
+        ask(vcx, "m3");
+        click(vcx, "message-report-confirm");
+        assert!(words(vcx).starts_with(t("report.changed.waiting")));
+        click(vcx, "message-report-confirm");
+        assert_eq!(host.sent(), 1, "the button is off");
+        publish(vcx, &app, "m3", |i| i.body = EDITED.into());
+        let text = words(vcx);
+        assert!(
+            text.starts_with(t("report.changed")) && text.contains(EDITED),
+            "{text}"
+        );
+        assert_eq!(host.sent(), 1, "the new text waits for a press of its own");
+    }
+
+    #[gpui::test]
+    fn a_direct_message_names_the_conversation(cx: &mut TestAppContext) {
+        let _host = Host::new(None);
+        let (vcx, _) = app_of(cx, "dms/conversation", |_| {});
+        right_click_row(vcx, 2);
+        click(vcx, "menu-item-report");
+        let text = words(vcx);
+        assert!(text.contains("your conversation with Mira"), "{text}");
+        assert!(text.contains(t("report.notSent.dm")));
+        assert!(text.contains("If Mira helps run this host"), "{text}");
+        assert!(!text.contains("moderators"));
+        assert!(
+            text.contains("can also see who wrote the message, and that it is a direct message."),
+            "{text}"
+        );
+        assert!(text.contains("thanks, the outbox keeps the order now"));
     }
 }

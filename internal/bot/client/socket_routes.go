@@ -68,6 +68,7 @@ var SocketRoutes = []string{
 	"POST /v1/bot-runtime/installations/{installation}/keypackages",
 	"GET /v1/bot-runtime/installations/{installation}/keypackages/{operation}",
 	"GET /v1/bot-runtime/installations/{installation}/moderation/removals/{request}",
+	"GET /v1/bot-runtime/installations/{installation}/moderation/file-removals/{request}",
 	"GET /v1/bot-runtime/installations/{installation}/moderation/warnings/{request}",
 	"POST /v1/bot-runtime/installations/{installation}/ready",
 	"POST /v1/bot-runtime/replies",

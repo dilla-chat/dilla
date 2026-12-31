@@ -3,11 +3,13 @@ package client
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -105,6 +107,31 @@ func TestDiscoveryPinsInstanceAndRequiresWireThreeBeforeOtherCalls(t *testing.T)
 	}
 }
 
+// The Bot reads the first eleven elements of the instance document and skips what a newer instance adds after them.
+func TestDiscoverReadsALongerInstanceDocument(t *testing.T) {
+	doc := discovery(testID(1)).([]any)
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { reply(w, 200, doc) }))
+	defer s.Close()
+	c, err := New(Config{BaseURL: s.URL, HTTPClient: s.Client(), InstanceID: testID(1), AllowLoopbackHTTP: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := c.Discover(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, more := range []any{[]any{}, uint64(1), []any{uint64(2), "later"}, nil} {
+		doc = append(doc, more)
+		if got, err := c.Discover(context.Background()); err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("a document of %d elements = %+v, %v; want %+v", len(doc), got, err, want)
+		}
+	}
+	doc = doc[:10]
+	if _, err := c.Discover(context.Background()); !errors.Is(err, ErrProtocol) {
+		t.Fatalf("a document of 10 elements = %v, want ErrProtocol", err)
+	}
+}
+
 func TestDiscoveryRefusesWireTwoOnly(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		d := discovery(testID(1)).([]any)
@@ -162,6 +189,139 @@ func TestRuntimePaginationAdvancesAfterLastIDAndKeepsScope(t *testing.T) {
 	if len(items) != 101 || calls.Load() != 2 || runtimeAuth.Load() != 2 {
 		t.Fatalf("items=%d calls=%d auth=%d", len(items), calls.Load(), runtimeAuth.Load())
 	}
+}
+
+// What the Bot deletes is decided by it, so an answer of two host states, or of none named, says so.
+func TestTheRemovedInstallationsNameOneRestoreGeneration(t *testing.T) {
+	for name, tc := range map[string]struct {
+		headers [2]string
+		want    uint64
+	}{
+		"the same":               {[2]string{"7", "7"}, 7},
+		"restored between pages": {[2]string{"7", "8"}, 0},
+		"first page names none":  {[2]string{"", "7"}, 0},
+		"last page names none":   {[2]string{"7", ""}, 0},
+		"no number":              {[2]string{"x", "x"}, 0},
+	} {
+		page := 0
+		c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/instance" {
+				reply(w, 200, discovery(testID(99)))
+				return
+			}
+			if tc.headers[page] != "" {
+				w.Header().Set("X-Dilla-Generation", tc.headers[page])
+			}
+			page++
+			reply(w, 200, pairs(func(n int) any { return []any{testID(byte(n)), uint64(n)} }, page*100-99, min(page*100, 102)))
+		}, time.Second)
+		r, err := c.Runtime("runtime-secret")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if generation, err := r.EachRemovedInstallation(t.Context(), func(RemovedInstallation) {}); err != nil || page != 2 || generation != tc.want {
+			t.Errorf("%s: %d pages, generation %d, %v; want 2, %d", name, page, generation, err, tc.want)
+		}
+	}
+}
+
+func TestRemovedInstallationsArePaged(t *testing.T) {
+	pair := func(n int) any { return []any{testID(byte(n)), uint64(n)} }
+	for name, tc := range map[string]struct {
+		pages [][]any
+		want  int
+		err   error
+	}{
+		"none":              {[][]any{{}}, 0, nil},
+		"two pages":         {[][]any{pairs(pair, 1, 100), pairs(pair, 101, 102)}, 102, nil},
+		"an older host":     {[][]any{{[]any{testID(1), testID(250), uint64(0), uint64(1), nil, nil, uint64(0), uint64(1)}}}, 0, ErrNoRemovedList},
+		"older from page 2": {[][]any{pairs(pair, 1, 100), {[]any{testID(101), testID(250), uint64(0), uint64(1), nil, nil, uint64(0), uint64(1)}}}, 0, ErrProtocol},
+		"a third element":   {[][]any{{[]any{testID(1), uint64(1), "name"}}}, 0, ErrProtocol},
+		"no time":           {[][]any{{[]any{testID(1), nil}}}, 0, ErrProtocol},
+		"no id":             {[][]any{{[]any{"x", uint64(1)}}}, 0, ErrProtocol},
+		"out of order":      {[][]any{{pair(2), pair(1)}}, 0, ErrProtocol},
+		"the cursor again":  {[][]any{pairs(pair, 1, 100), {pair(100)}}, 0, ErrProtocol},
+		"more than a page":  {[][]any{pairs(pair, 1, 101)}, 0, ErrProtocol},
+		"not a pair at all": {[][]any{{uint64(1)}}, 0, ErrProtocol},
+	} {
+		page := 0
+		c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/instance" {
+				reply(w, 200, discovery(testID(99)))
+				return
+			}
+			if r.URL.Query().Get("removed") != "1" || (page > 0) != (r.URL.Query().Get("after") == testID(100).String()) {
+				t.Errorf("%s: asked %q", name, r.URL.RawQuery)
+			}
+			w.Header().Set("X-Dilla-Generation", "7")
+			page++
+			reply(w, 200, tc.pages[page-1])
+		}, time.Second)
+		r, err := c.Runtime("runtime-secret")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := 0
+		generation, err := r.EachRemovedInstallation(t.Context(), func(x RemovedInstallation) {
+			if got++; x.ID != testID(byte(got)) || x.RemovedAt != uint64(got) {
+				t.Errorf("%s: number %d is %v", name, got, x)
+			}
+		})
+		if !errors.Is(err, tc.err) || err == nil && got != tc.want || err == nil && generation != 7 {
+			t.Errorf("%s: %d removed, generation %d, %v; want %d, %v", name, got, generation, err, tc.want, tc.err)
+		}
+	}
+}
+
+// The host names the removed ones for good, so there may be more than any cap, and all pages together may take longer
+// than one request may.
+func TestRemovedInstallationsHaveNoCap(t *testing.T) {
+	const total = 10_150
+	numbered := func(n int) (out id.ID) {
+		out[0] = 1
+		binary.BigEndian.PutUint32(out[12:], uint32(n))
+		return out
+	}
+	const timeout = 500 * time.Millisecond
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/instance" {
+			reply(w, 200, discovery(testID(99)))
+			return
+		}
+		from := 1
+		if raw := r.URL.Query().Get("after"); raw != "" {
+			after, err := id.Parse(raw)
+			if err != nil {
+				t.Error(err)
+			}
+			from = int(binary.BigEndian.Uint32(after[12:])) + 1
+		}
+		time.Sleep(timeout / 50) // 102 pages: twice the time of one request
+		rows := []any{}
+		for n := from; n < from+100 && n <= total; n++ {
+			rows = append(rows, []any{numbered(n), uint64(n)})
+		}
+		w.Header().Set("X-Dilla-Generation", "7")
+		reply(w, 200, rows)
+	}, timeout)
+	c.rates.ReadPerSecond, c.rates.ReadBurst = 1e6, 1000 // the Bot's own limit is not the subject
+	r, err := c.Runtime("runtime-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := 0
+	generation, err := r.EachRemovedInstallation(t.Context(), func(RemovedInstallation) { got++ })
+	if err != nil || got != total || generation != 7 {
+		t.Fatalf("%d removed, generation %d, %v; want %d, 7", got, generation, err, total)
+	}
+}
+
+func pairs(pair func(int) any, from, to int) []any {
+	out := []any{}
+	for n := from; n <= to; n++ {
+		out = append(out, pair(n))
+	}
+	return out
 }
 
 func TestRuntimeAndSessionTokensNeverCrossScopes(t *testing.T) {

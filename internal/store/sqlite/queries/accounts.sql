@@ -31,6 +31,15 @@ UPDATE users SET deleted_at = ?, display = '', status_msg = '', bio = '', umk_pu
                  sig_umk_ssk = zeroblob(64), flags = 0
 WHERE id = ?;
 
+-- name: ListUnfinishedDeletions :many
+SELECT id FROM users
+WHERE kind = 0 AND deleted_at IS NOT NULL AND deletion_finished_at IS NULL
+  AND id > sqlc.arg(after_id) AND deleted_at <= sqlc.arg(until)
+ORDER BY id LIMIT sqlc.arg(max_rows);
+
+-- name: SetDeletionFinished :execrows
+UPDATE users SET deletion_finished_at = sqlc.arg(finished) WHERE id = sqlc.arg(id) AND deleted_at IS NOT NULL;
+
 -- name: SetFactorOwed :execrows
 UPDATE users SET factor_owed = ? WHERE id = ?;
 
@@ -59,3 +68,10 @@ UPDATE users SET factor_owed = 0
 -- writer, so the UPDATE alone is atomic against an operator reset and nothing calls this here; it
 -- exists so the two engines' Querier interfaces stay identical (schema_test.go).
 SELECT id FROM users WHERE kind = 0 AND deleted_at IS NULL AND factor_owed = 1;
+
+-- name: LockUser :one
+-- SQLite serialises writers already (one write connection, immediate transactions): only the row's existence is read.
+SELECT id FROM users WHERE id = ?;
+
+-- name: DeleteUserPresence :execrows
+DELETE FROM user_presence WHERE user_id = ?;

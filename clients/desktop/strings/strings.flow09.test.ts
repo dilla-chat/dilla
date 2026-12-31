@@ -15,7 +15,7 @@ describe('flow 09 (v0.1.0-web3.5, roles and private channels)', () => {
     for (const [key, value] of pairs) {
       for (const f of FORBIDDEN as { word: string; re: RegExp }[]) assert.strictEqual(f.re.test(value), false, `${key}: ${f.word}`);
     }
-    assert.strictEqual(pairs.length, 221); // A2 of 2026-12-29: chperm.privacyUnknown(Header); emoji final fixes D11: mention.person.a11y; soundboard Task 5: perm.manageSounds(.hint), perm.useSoundboard(.hint); live bugs Task 14: mention.unknownUser; Part C wave 4: perm.shareHistory(.hint); releases-access-reactions Task 6: the channel access picker (22 chperm.access.* keys, plus chperm.advanced and chperm.custom); Task 8 fix: chperm.access.addExcept; follow-ups 3: chperm.access.searchLimit
+    assert.strictEqual(pairs.length, 280); // A2 of 2026-12-29: chperm.privacyUnknown(Header); moderation task 2.1: the rows of a channel's grid (perm.channel.*) and chperm.toRoles.*; emoji final fixes D11: mention.person.a11y; soundboard Task 5: perm.manageSounds(.hint), perm.useSoundboard(.hint); live bugs Task 14: mention.unknownUser; Part C wave 4: perm.shareHistory(.hint); releases-access-reactions Task 6: the channel access picker (22 chperm.access.* keys, plus chperm.advanced and chperm.custom); Task 8 fix: chperm.access.addExcept; follow-ups 3: chperm.access.searchLimit
     const listed = new Set(pairs.map(([key]) => key));
     const added = Object.keys(en).filter(k => /^(roles|perm|chperm|mention|serverNotify)\./.test(k));
     assert.deepStrictEqual(added.filter(k => !listed.has(k)), []);

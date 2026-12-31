@@ -3,11 +3,13 @@ package api_test
 // Share quality badge Task 1b (protocol/02 § Upload class, wire 10): class 6, a call-state message, in
 // the call group of any call: a community voice channel's, a DM's and a group DM's alike. The gate
 // reads no content; it holds the class to call groups of a live call, refuses a Bot, and limits each
-// device to 4 call-state messages per 10 s. The delivery service's half (the fixed authenticated_data,
+// device to 4 call-state messages per 10 s. In a community's call it also refuses a person in a timeout
+// (voice room Task 3.2): a call state may be a line of the call's chat. The delivery service's half (the fixed authenticated_data,
 // the device it passes) is internal/ds/sound_classes_test.go.
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -131,6 +133,88 @@ func TestCallStateLimit4Per10sPerDevice(t *testing.T) {
 	}
 }
 
+// TestCallStateRefusedTimedOutInACommunityCall: nobody in a timeout sends one from any device, with a
+// play's very refusal, and a refused one spends no token. After the timeout everything is as before.
+func TestCallStateRefusedTimedOutInACommunityCall(t *testing.T) {
+	for engine, repo := range policyEngines(t) {
+		t.Run(engine, func(t *testing.T) {
+			f := newSoundFixture(t, repo, soundEveryone)
+			f.timeout()
+			play := f.upload(f.callA, ds.UploadClassSoundPlay)
+			wantSoundCode(t, "a play", play, server.CodeForbidden)
+			for i := 0; i < 2*4; i++ {
+				err := f.uploadState(f.callA, f.phone)
+				wantSoundCode(t, "a call state while timed out", err, server.CodeForbidden)
+				if err.Error() != play.Error() {
+					t.Fatalf("a call state's refusal %q is not a play's %q", err, play)
+				}
+			}
+			wantSoundCode(t, "from the other device", f.uploadState(f.callB, f.laptop), server.CodeForbidden)
+			// Lifted, with no time gone: the whole bucket is there.
+			if err := repo.DeleteMemberTimeout(context.Background(), f.cid, f.user); err != nil {
+				t.Fatalf("DeleteMemberTimeout: %v", err)
+			}
+			for i := 0; i < 4; i++ {
+				wantSoundOK(t, "after it was lifted", f.uploadState(f.callA, f.phone))
+			}
+			wantRetryAfter(t, "the 5th", f.uploadState(f.callA, f.phone), 2500)
+			// One that ran out holds nothing back.
+			f.timeout()
+			f.advance(3600 * 1000)
+			wantSoundOK(t, "after it ran out", f.uploadState(f.callA, f.phone))
+		})
+	}
+}
+
+// TestCallStateTimedOutPersonInADMCall: a timeout is a community's, and a DM or group DM call is in none.
+func TestCallStateTimedOutPersonInADMCall(t *testing.T) {
+	for engine, repo := range policyEngines(t) {
+		t.Run(engine, func(t *testing.T) {
+			f := newSoundFixture(t, repo, soundEveryone)
+			f.timeout()
+			wantSoundOK(t, "a DM call", f.uploadState(f.dmCalls[0], f.phone))
+			wantSoundOK(t, "a group DM call", f.uploadState(f.dmCalls[1], f.phone))
+		})
+	}
+}
+
+// TestCallStateAllowedMutedAndDeafened: a mute and a deafen are about sound, and a call state is none.
+func TestCallStateAllowedMutedAndDeafened(t *testing.T) {
+	for engine, repo := range policyEngines(t) {
+		t.Run(engine, func(t *testing.T) {
+			f := newSoundFixture(t, repo, soundEveryone)
+			f.mute(true, false)
+			wantSoundOK(t, "muted", f.uploadState(f.callA, f.phone))
+			f.mute(true, true)
+			wantSoundOK(t, "deafened", f.uploadState(f.callA, f.phone))
+		})
+	}
+}
+
+// timeoutReadFails is a repository whose member timeout read fails.
+type timeoutReadFails struct{ store.Repository }
+
+func (timeoutReadFails) GetMemberTimeout(context.Context, id.ID, id.ID, int64) (store.MemberTimeoutRow, error) {
+	return store.MemberTimeoutRow{}, errors.New("disk on fire")
+}
+
+// TestCallStateModerationReadErrorFailsClosed: a timeout that cannot be read is one, and spends no
+// token. A DM call asks for none.
+func TestCallStateModerationReadErrorFailsClosed(t *testing.T) {
+	for engine, repo := range policyEngines(t) {
+		t.Run(engine, func(t *testing.T) {
+			f := newSoundFixture(t, repo, soundEveryone)
+			broken := timeoutReadFails{repo}
+			wantSoundCode(t, "a call state whose timeout read failed", f.uploadStateAs(broken, f.user, f.callA, f.phone), server.CodeForbidden)
+			wantSoundCode(t, "a play", f.uploadAs(broken, f.user, f.callA, ds.UploadClassSoundPlay, true), server.CodeForbidden)
+			wantSoundOK(t, "a DM call", f.uploadStateAs(broken, f.user, f.dmCalls[0], f.laptop))
+			for i := 0; i < 4; i++ {
+				wantSoundOK(t, "the next ones", f.uploadState(f.callA, f.phone))
+			}
+		})
+	}
+}
+
 // TestCallStateGateLogsNoIds: whatever it decides, the gate logs no id.
 func TestCallStateGateLogsNoIds(t *testing.T) {
 	for engine, repo := range policyEngines(t) {
@@ -141,6 +225,9 @@ func TestCallStateGateLogsNoIds(t *testing.T) {
 			}
 			_ = f.uploadState(f.dmCalls[1], f.laptop)
 			_ = f.uploadState(f.group, f.laptop)
+			f.timeout()
+			_ = f.uploadState(f.callA, f.laptop)
+			_ = f.uploadStateAs(timeoutReadFails{repo}, f.user, f.callA, f.laptop)
 			out := f.logs.String()
 			for _, v := range append(f.allIDs, *f.callA.CallID, f.dmCalls[1].GroupID) {
 				if strings.Contains(out, v.String()) {

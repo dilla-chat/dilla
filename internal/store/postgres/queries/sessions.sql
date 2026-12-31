@@ -4,8 +4,10 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8);
 
 -- name: GetSessionByHash :one
 -- The account's factor_owed rides along on the one primary-key join, so Sessions.Resolve learns
--- whether the account owes a second factor without a second query (web3.6 S1).
-SELECT s.*, u.factor_owed FROM sessions s JOIN users u ON u.id = s.user_id
+-- whether the account owes a second factor without a second query (web3.6 S1). So does the end of a password that the
+-- host reset, which the gateway watches.
+SELECT s.*, u.factor_owed, p.reset_expires FROM sessions s JOIN users u ON u.id = s.user_id
+LEFT JOIN password_credentials p ON p.user_id = s.user_id
 WHERE s.token_hash = $1 AND s.expires > $2 AND s.idle_expires > $3;
 
 -- name: SetSessionVersions :execrows

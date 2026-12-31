@@ -47,6 +47,12 @@ func TestResetFactorsRemovesTheFactorsAndKeepsTheSessions(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "alice") {
 		t.Fatalf("reset-factors = %d: %s", code, out)
 	}
+	// Whoever still holds a device sets up the next factor, so the operator hears how to find and remove one.
+	for _, words := range []string{"without the password", "admin user show --id=" + alice.String(), "admin device revoke --id=", "first six characters", "run the reset again"} {
+		if !strings.Contains(out, words) {
+			t.Errorf("reset-factors does not say %q: %s", words, out)
+		}
+	}
 	repo := h.Repo(t)
 	if _, err := repo.GetTOTP(t.Context(), alice); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("alice's TOTP survived: %v", err)
@@ -220,6 +226,9 @@ func TestResetFactorsNeedsYesAndAnAccount(t *testing.T) {
 		code, _, stderr := h.Run3(t, append([]string{"admin", "user", "reset-factors"}, append(args, "--config="+h.ConfigPath)...)...)
 		if code != 2 {
 			t.Errorf("%v: exit %d, want 2: %s", args, code, stderr)
+		}
+		if len(args) == 1 && args[0] != "--yes" && !strings.Contains(stderr, "admin device revoke --id=") {
+			t.Errorf("%v: the refusal does not say how to remove a device first: %s", args, stderr)
 		}
 	}
 	if code, _ := h.Run(t, "admin", "user", "reset-factors", "--username=nobody", "--yes", "--config="+h.ConfigPath); code == 0 {

@@ -39,6 +39,12 @@ type Installation struct {
 	MusicVolume, MusicIdleMinutes    uint64
 }
 
+// RemovedInstallation is an installation the host says cannot come back: it was removed, or its community was deleted.
+type RemovedInstallation struct {
+	ID        id.ID
+	RemovedAt uint64 // unix seconds
+}
+
 // KeyPackagePublicationReceipt is the installation's historical acceptance result. It does not
 // claim that any of its packages remain active in the directory.
 type KeyPackagePublicationReceipt struct {

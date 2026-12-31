@@ -1002,6 +1002,7 @@ impl Conn {
                     Flow::Continue
                 }
                 Op::HANDSHAKE..=Op::MESSAGE_DELETED
+                | Op::FILES_REMOVED
                 | Op::PRESENCE
                 | Op::TYPING
                 | Op::VOICE_STATE

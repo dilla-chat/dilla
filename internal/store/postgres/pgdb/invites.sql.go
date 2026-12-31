@@ -48,6 +48,22 @@ func (q *Queries) CreateInvite(ctx context.Context, arg CreateInviteParams) erro
 	return err
 }
 
+const deleteInviteSignupsByUser = `-- name: DeleteInviteSignupsByUser :execrows
+DELETE FROM invite_signups WHERE user_id = $1
+`
+
+type DeleteInviteSignupsByUserParams struct {
+	UserID id.ID
+}
+
+func (q *Queries) DeleteInviteSignupsByUser(ctx context.Context, arg DeleteInviteSignupsByUserParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteInviteSignupsByUser, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const getInviteByHash = `-- name: GetInviteByHash :one
 SELECT id, code_hash, community_id, created_by, grants_admin, max_uses, used_count, created, expires_at, revoked_at, unlimited_uses FROM invites WHERE code_hash = $1
 `
@@ -200,6 +216,24 @@ func (q *Queries) RedeemInvite(ctx context.Context, arg RedeemInviteParams) (Inv
 		&i.UnlimitedUses,
 	)
 	return i, err
+}
+
+const revokeAdminInvitesBy = `-- name: RevokeAdminInvitesBy :execrows
+UPDATE invites SET revoked_at = $1
+WHERE created_by = $2 AND grants_admin = 1 AND revoked_at IS NULL
+`
+
+type RevokeAdminInvitesByParams struct {
+	At        sql.NullInt64
+	CreatedBy *id.ID
+}
+
+func (q *Queries) RevokeAdminInvitesBy(ctx context.Context, arg RevokeAdminInvitesByParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, revokeAdminInvitesBy, arg.At, arg.CreatedBy)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const revokeInvite = `-- name: RevokeInvite :exec

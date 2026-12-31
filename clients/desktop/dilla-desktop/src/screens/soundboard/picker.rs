@@ -8,10 +8,11 @@
 //!   soundboard slider, then "Add sound" for holders of Manage sounds, disabled with the cap line at 48 sounds). With no
 //!   sounds it is the empty card, whose first line is the "arriving" line while the catalog is incomplete.
 //! - **The grid** is one Tab stop: the arrows move (two to a row), Enter or Space plays (a held key's repeat does not),
-//!   `f` stars, the menu key or Shift+F10 opens the tile menu. A press plays, a second press on the playing tile stops,
+//!   `f` stars, F2 edits, the menu key or Shift+F10 opens the tile menu. A press plays, a second press on the playing tile stops,
 //!   pressing another replaces it; the picker stays open.
-//! - **The tile menu** (right-click, the menu key, Shift+F10): "Favourite"/"Unfavourite", "Preview", then a divider and
-//!   "Remove sound" in `--danger` for the sound's uploader and holders of Manage sounds only.
+//! - **The tile menu** (right-click, the menu key, Shift+F10): "Favourite"/"Unfavourite" (F), "Preview", and for the
+//!   sound's uploader and holders of Manage sounds "Edit sound" (F2, [`super::edit`]), then a divider and "Remove sound" in
+//!   `--danger`.
 //! - **The remove dialog**: "Remove {name}?", "It is removed for everyone in {server}. This can't be undone.", Cancel and
 //!   a danger "Remove sound". A playing copy of the sound stops at once; a failure keeps the dialog with its error line.
 //!
@@ -26,7 +27,7 @@ use dilla_desktop_ui::IconName;
 use dilla_desktop_ui::a11y::{Accessible, Live, Role};
 use dilla_desktop_ui::components::action_menu::{ActionMenu, MenuItem};
 use dilla_desktop_ui::components::confirm_dialog::{ConfirmDialog, Tone};
-use dilla_desktop_ui::components::toast::show_toast_in;
+use dilla_desktop_ui::components::toast::{show_error_toast_in, show_toast_in};
 use dilla_desktop_ui::components::tooltip::{SHOW_DELAY, tooltip};
 use dilla_desktop_ui::components::voice_settings::slider::Slider;
 use dilla_desktop_ui::icon::Icon;
@@ -41,7 +42,7 @@ use gpui::{
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 
-use super::add::icon_of;
+use super::fields::icon_of;
 use super::{CAP, m, shown_name, ui_mut, ui_of};
 use crate::strings::{t, tf};
 
@@ -62,11 +63,14 @@ pub struct RemoveDialog {
     pub name: String,
     pub busy: bool,
     pub error: Option<String>,
+    /// Which dialog this is ([`super::next_number`]).
+    nr: u64,
 }
 
 /// The menu's item ids (the items' debug selectors are `menu-item-<id>`).
 pub const MENU_FAVOURITE: &str = "soundboard-menu-favourite";
 pub const MENU_PREVIEW: &str = "soundboard-menu-preview";
+pub const MENU_EDIT: &str = "soundboard-menu-edit";
 pub const MENU_REMOVE: &str = "soundboard-menu-remove";
 
 /// One tile the picker shows.
@@ -276,6 +280,7 @@ fn ensure_focus(w: WindowId, window: &mut Window, cx: &mut App) {
         if matches!(event, InputEvent::Change) {
             let value = input.read(cx).value().to_string();
             let ui = ui_mut(w, cx);
+            ui.held = None;
             ui.query = value;
             ui.selected = 0;
             ui.hovered = None;
@@ -298,6 +303,7 @@ pub fn open(w: WindowId, window: &mut Window, cx: &mut App) {
     ensure_focus(w, window, cx);
     let ui = ui_mut(w, cx);
     ui.open = true;
+    ui.held = None;
     ui.selected = 0;
     ui.hovered = None;
     ui.query.clear();
@@ -381,7 +387,7 @@ fn toggle_favourite(w: WindowId, asset: AssetId, cx: &mut App) {
     cx.refresh_windows();
 }
 
-fn open_menu(w: WindowId, index: usize, at: Option<Point<Pixels>>, cx: &mut App) {
+pub(super) fn open_menu(w: WindowId, index: usize, at: Option<Point<Pixels>>, cx: &mut App) {
     let Some(state) = crate::screens::voice::ui_of(w, cx).map(|u| u.state.clone()) else {
         return;
     };
@@ -399,6 +405,7 @@ fn open_menu(w: WindowId, index: usize, at: Option<Point<Pixels>>, cx: &mut App)
             .map_or(Point::default(), |b| b.bottom_left())
     });
     let ui = ui_mut(w, cx);
+    ui.held = None;
     ui.selected = index;
     ui.menu = Some(TileMenu {
         asset: tile.entry.asset,
@@ -447,10 +454,18 @@ fn on_grid_key(w: WindowId, e: &gpui::KeyDownEvent, window: &mut Window, cx: &mu
                 toggle_favourite(w, view.tiles[i].entry.asset, cx);
             }
         }
+        "f2" => {
+            cx.stop_propagation();
+            if !e.is_held {
+                super::edit::open(w, view.community, view.tiles[i].entry.asset, window, cx);
+            }
+        }
         key => {
             if let Some(next) = grid_next(key, i, view.favourites, n - view.favourites) {
                 cx.stop_propagation();
-                ui_mut(w, cx).selected = next;
+                let ui = ui_mut(w, cx);
+                ui.held = None;
+                ui.selected = next;
                 window.refresh();
             }
         }
@@ -926,8 +941,9 @@ fn picker(w: WindowId, view: &PickerView, window: &mut Window, cx: &mut App) -> 
             }
         })
         .on_mouse_down_out(move |e, window, cx| {
-            let elsewhere = ui_of(w, cx)
-                .is_some_and(|u| u.menu.is_some() || u.remove.is_some() || u.add.is_some());
+            let elsewhere = ui_of(w, cx).is_some_and(|u| {
+                u.menu.is_some() || u.remove.is_some() || u.add.is_some() || u.edit.is_some()
+            });
             let on_button = bounds.get().is_some_and(|b| b.contains(&e.position));
             if !elsewhere && !on_button {
                 close(w, window, cx);
@@ -1085,21 +1101,33 @@ fn tile_menu(w: WindowId, state: &AppState, view: &PickerView, cx: &App) -> Opti
             } else {
                 t("soundboard.menu.favourite")
             },
-        ),
-        MenuItem::new(MENU_PREVIEW, t("soundboard.menu.preview")),
+        )
+        .icon(IconName::Star)
+        .hint("F"),
+        MenuItem::new(MENU_PREVIEW, t("soundboard.menu.preview")).icon(IconName::Play),
     ];
-    if super::can_remove(state, view.community, &e) {
+    if super::can_edit(state, view.community, &e) {
+        items.push(
+            MenuItem::new(MENU_EDIT, t("soundboard.menu.edit"))
+                .icon(IconName::Pencil)
+                .hint("F2"),
+        );
+    }
+    if super::can_change(state, view.community, &e) {
         items.push(
             MenuItem::new(MENU_REMOVE, t("soundboard.menu.remove"))
+                .icon(IconName::Trash2)
                 .danger()
                 .sep(),
         );
     }
     let back = ui.grid_focus.clone();
     let (community, asset, name) = (view.community, e.asset, shown_name(&e));
+    let label = tf("soundboard.menu.label", &[("name", &name)]);
     Some(
-        ActionMenu::new("soundboard-tile-menu", shown_name(&e), items)
+        ActionMenu::new("soundboard-tile-menu", label, items)
             .open(true)
+            .width(px(m::MENU_W))
             .at(menu.at)
             .no_trigger(back.as_ref())
             .priority(6)
@@ -1111,6 +1139,7 @@ fn tile_menu(w: WindowId, state: &AppState, view: &PickerView, cx: &App) -> Opti
                 match id {
                     MENU_FAVOURITE => toggle_favourite(w, asset, cx),
                     MENU_PREVIEW => super::preview_sound(w, asset, cx),
+                    MENU_EDIT => super::edit::open(w, community, asset, window, cx),
                     MENU_REMOVE => {
                         ui_mut(w, cx).remove = Some(RemoveDialog {
                             community,
@@ -1118,6 +1147,7 @@ fn tile_menu(w: WindowId, state: &AppState, view: &PickerView, cx: &App) -> Opti
                             name: name.clone(),
                             busy: false,
                             error: None,
+                            nr: super::next_number(),
                         });
                     }
                     _ => {}
@@ -1137,7 +1167,7 @@ fn tile_menu(w: WindowId, state: &AppState, view: &PickerView, cx: &App) -> Opti
 /// Confirms the removal: the client removes the sound. Success closes the dialog and toasts "Removed {name}"; the
 /// client stops a playing copy of it on this device then, this device's own play included (`Soundboard::remove`, whose
 /// own stop ends the local feeder through `SoundEvent::OwnStop`). A failure keeps the dialog with its error line and
-/// stops nothing.
+/// stops nothing. When that dialog closed since (its call ended), the answer is a toast, and a newer one is not touched.
 fn confirm_remove(w: WindowId, cx: &mut App) {
     let Some(d) = ui_of(w, cx).and_then(|u| u.remove.clone()) else {
         return;
@@ -1150,26 +1180,34 @@ fn confirm_remove(w: WindowId, cx: &mut App) {
         r.error = None;
     }
     cx.refresh_windows();
+    let owner = super::owner_of(w, cx);
     let answer = super::remove_sound(w, d.community, d.asset, cx);
     let name = d.name.clone();
     cx.spawn(async move |cx| {
         let result = answer.await;
         cx.update(|cx| {
-            match result {
-                Ok(()) => {
-                    ui_mut(w, cx).remove = None;
+            // The window is another account's now, or nobody's.
+            if owner.is_none() || super::owner_of(w, cx) != owner {
+                return;
+            }
+            let dialog = &mut ui_mut(w, cx).remove;
+            let asked = dialog.as_mut().filter(|r| r.nr == d.nr);
+            match (result, asked) {
+                (Ok(()), asked) => {
+                    if asked.is_some() {
+                        *dialog = None;
+                    }
                     show_toast_in(
                         Some(w),
                         tf("soundboard.remove.removed", &[("name", &name)]),
                         cx,
                     );
                 }
-                Err(e) => {
-                    if let Some(r) = ui_mut(w, cx).remove.as_mut() {
-                        r.busy = false;
-                        r.error = Some(remove_error_text(e));
-                    }
+                (Err(e), Some(r)) => {
+                    r.busy = false;
+                    r.error = Some(remove_error_text(e));
                 }
+                (Err(e), None) => show_error_toast_in(Some(w), remove_error_text(e), cx),
             }
             cx.refresh_windows();
         });
@@ -1238,8 +1276,9 @@ fn wake_for_notice(w: WindowId, state: &AppState, cx: &mut App) {
     .detach();
 }
 
-/// What the soundboard draws over `window`'s panel: the picker (hidden while the add dialog is open), its tile menu, the
-/// remove dialog and the add dialog. Drawn from the panel's dock, so the picker hangs from the panel's top-left corner.
+/// What the soundboard draws over `window`'s panel: the picker (hidden while the add dialog is open), its tile menu and
+/// the remove dialog. Drawn from the panel's dock, so the picker hangs from the panel's top-left corner. The add and the
+/// edit dialog are the window's ([`super::dialogs`]).
 pub fn overlay(
     w: WindowId,
     state: &AppState,
@@ -1247,18 +1286,12 @@ pub fn overlay(
     cx: &mut App,
 ) -> Vec<AnyElement> {
     let mut out = Vec::new();
-    // Out of a community call, or deafened, nothing of the soundboard stays open.
-    if super::call_community(state).is_none() {
-        let ui = ui_mut(w, cx);
-        ui.shut();
-        ui.remove = None;
-        ui.add = None;
-        return out;
-    }
+    // Out of a community call the picker is closed (`super::follow_call`); deafened, it does not stay open either.
     if super::deafened(state) && ui_of(w, cx).is_some_and(|u| u.open) {
         ui_mut(w, cx).shut();
     }
     wake_for_notice(w, state, cx);
+    super::edit::settle(w, state, window, cx);
     let query = ui_of(w, cx).map(|u| u.query.clone()).unwrap_or_default();
     let Some(view) = PickerView::of(state, &query, Instant::now()) else {
         return out;
@@ -1293,9 +1326,6 @@ pub fn overlay(
         }
     }
     if let Some(d) = remove_dialog(w, &view.server, cx) {
-        out.push(d);
-    }
-    if let Some(d) = super::add::draw(w, state, window, cx) {
         out.push(d);
     }
     out

@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, ElementId, FocusHandle, Global, InteractiveElement, IntoElement, KeyBinding,
-    KeystrokeEvent, MouseButton, ParentElement, RenderOnce, SharedString,
+    KeystrokeEvent, MouseButton, ParentElement, RenderOnce, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, WeakEntity, Window, WindowId, actions, anchored, deferred,
     div, point, px,
 };
@@ -37,7 +37,7 @@ use crate::tokens::{color, font, motion, radius, text};
 
 actions!(
     dilla_dialog,
-    [TrapNext, TrapPrevious, MenuNext, MenuPrevious]
+    [TrapNext, TrapPrevious, MenuNext, MenuPrevious, MenuClose]
 );
 
 /// The key context of an overlay panel (a dialog, the settings frame), in which Tab and Shift+Tab are [`TrapNext`] and
@@ -195,6 +195,33 @@ pub enum InitialFocus {
     Handle(FocusHandle),
 }
 
+/// A body that is text to read ([`Dialog::reading`]). The caller keeps the handles.
+#[derive(Clone)]
+pub struct Reading {
+    pub label: SharedString,
+    /// The whole text, for a screen reader: it is one stop.
+    pub text: SharedString,
+    pub focus: FocusHandle,
+    pub scroll: ScrollHandle,
+}
+
+/// How far an arrow key scrolls a [`Reading`] body: three lines.
+const READING_STEP: f32 = 54.0;
+
+/// Where `key` scrolls a text to read to from `offset` (0 at its top, `-most` at its end), `page` high; `None` for another key.
+pub fn reading_offset(key: &str, offset: f32, most: f32, page: f32) -> Option<f32> {
+    let to = match key {
+        "up" => offset + READING_STEP,
+        "down" => offset - READING_STEP,
+        "pageup" => offset + page - READING_STEP,
+        "pagedown" => offset - page + READING_STEP,
+        "home" => 0.0,
+        "end" => -most,
+        _ => return None,
+    };
+    Some(to.clamp(-most.max(0.0), 0.0))
+}
+
 /// What a dialog remembers between frames.
 pub struct DialogMemory {
     panel: FocusHandle,
@@ -281,6 +308,8 @@ pub struct Dialog {
     trail: Option<AnyElement>,
     description: Option<AnyElement>,
     body: Option<AnyElement>,
+    reading: Option<Reading>,
+    strip: Option<AnyElement>,
     footer: Vec<AnyElement>,
     /// Controls at the footer's left, before the spacer (the share dialog's quality button).
     footer_lead: Vec<AnyElement>,
@@ -319,6 +348,8 @@ impl Dialog {
             trail: None,
             description: None,
             body: None,
+            reading: None,
+            strip: None,
             footer: Vec::new(),
             footer_lead: Vec::new(),
             close_label: close_label.into(),
@@ -391,6 +422,19 @@ impl Dialog {
 
     pub fn body(mut self, body: impl IntoElement) -> Self {
         self.body = Some(body.into_any_element());
+        self
+    }
+
+    /// The body is text to read: a named group and a tab stop of its own, scrolled by the arrows, PageUp, PageDown, Home
+    /// and End.
+    pub fn reading(mut self, reading: Reading) -> Self {
+        self.reading = Some(reading);
+        self
+    }
+
+    /// A line of its own over the footer, which stays while the body scrolls (why the action failed).
+    pub fn strip(mut self, strip: impl IntoElement) -> Self {
+        self.strip = Some(strip.into_any_element());
         self
     }
 
@@ -662,15 +706,62 @@ impl RenderOnce for Dialog {
             let pad = if confirm {
                 div().px(px(18.0)).pt(px(12.0))
             } else {
-                div().p(px(16.0))
+                // A reading body has a 2px edge for its ring.
+                div().p(px(if self.reading.is_some() { 14.0 } else { 16.0 }))
             };
+            let mut scroller = div()
+                .id((self.id.clone(), "body"))
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(pad.child(body));
+            if let Some(Reading {
+                label,
+                text,
+                focus,
+                scroll,
+            }) = self.reading
+            {
+                let own = focus.clone();
+                let keys = scroll.clone();
+                scroller = scroller
+                    .a11y_group(label)
+                    .aria_description(text)
+                    .track_focus(&focus)
+                    .tab_stop(true)
+                    .track_scroll(&scroll)
+                    // The ring lies inside: the panel's edge is the scroller's.
+                    .border_2()
+                    .border_color(gpui::transparent_black())
+                    .focus_visible(|s| s.border_color(color::ACCENT))
+                    .on_key_down(move |event, window, cx| {
+                        let k = &event.keystroke;
+                        let to = reading_offset(
+                            &k.key,
+                            f32::from(keys.offset().y),
+                            f32::from(keys.max_offset().y),
+                            f32::from(keys.bounds().size.height),
+                        );
+                        if let Some(y) =
+                            to.filter(|_| own.is_focused(window) && !k.modifiers.modified())
+                        {
+                            cx.stop_propagation();
+                            keys.set_offset(point(px(0.0), px(y)));
+                            window.refresh();
+                        }
+                    });
+            }
+            panel_el = panel_el.child(scroller);
+        }
+        if let Some(strip) = self.strip {
             panel_el = panel_el.child(
                 div()
-                    .id((self.id.clone(), "body"))
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(pad.child(body)),
+                    .flex_none()
+                    .px(px(16.0))
+                    .py(px(12.0))
+                    .border_t_1()
+                    .border_color(color::HAIRLINE)
+                    .child(strip),
             );
         }
         panel_el = panel_el.child(div().flex_none().child(footer));
@@ -730,6 +821,21 @@ impl RenderOnce for Dialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reading_body_scrolls_by_its_keys_and_stops_at_its_ends() {
+        let to = |key, offset| reading_offset(key, offset, 300.0, 200.0);
+        assert_eq!(to("down", 0.0), Some(-54.0));
+        assert_eq!(to("up", -54.0), Some(0.0));
+        assert_eq!(to("up", -10.0), Some(0.0));
+        assert_eq!(to("pagedown", 0.0), Some(-146.0));
+        assert_eq!(to("pagedown", -290.0), Some(-300.0));
+        assert_eq!(to("end", 0.0), Some(-300.0));
+        assert_eq!(to("home", -300.0), Some(0.0));
+        assert_eq!(to("enter", 0.0), None);
+        // A text that fits does not move.
+        assert_eq!(reading_offset("down", 0.0, 0.0, 200.0), Some(0.0));
+    }
 
     #[test]
     fn widths_and_offset_follow_dialog_css() {

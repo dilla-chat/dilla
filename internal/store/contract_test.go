@@ -44,6 +44,10 @@ func TestSubInterfacesMatchTheContract(t *testing.T) {
 			"MarkFactorOwedWithoutFactor", "SetFactorOwed",
 			// web3.6 review I2: the reconcile clears the mark from an account that holds a factor.
 			"ClearFactorOwedWithFactor",
+			// Account deletion: the user's row held without stopping writes that only name the user.
+			"LockUser",
+			// The pass that finishes deleted accounts, and the mark it leaves.
+			"ListUnfinishedDeletions", "SetDeletionFinished",
 		}},
 		{"Devices", reflect.TypeOf((*store.Devices)(nil)).Elem(), []string{
 			"CreateDevice", "CreateBotDevice", "GetDevice", "GetDeviceList", "ListDevicesByUser", "PutDeviceList",
@@ -60,17 +64,25 @@ func TestSubInterfacesMatchTheContract(t *testing.T) {
 		}},
 		{"Auth", reflect.TypeOf((*store.Auth)(nil)).Elem(), []string{
 			"ClearLoginFailures", "ConsumeRecoveryCode", "ConsumeTOTPCounter",
-			"CountLoginFailures", "CountOpenCeremonies", "CountRecoveryCodes", "PutCeremonyCapped", "GetOIDCIdentity",
-			"GetPasswordChangedAt", "GetPasswordCredential", "GetTOTP", "GetWebauthnCredential",
+			"CountLoginFailures", "CountOpenCeremonies", "CountRecoveryCodes", "ListRecoveryCodes", "PutCeremonyCapped", "GetOIDCIdentity",
+			"GetPassword", "GetPasswordChangedAt", "GetPasswordCredential", "ResetPasswordCredential", "GetTOTP", "GetWebauthnCredential",
 			"GetWebauthnUserByHandle", "GetWebauthnUserHandle", "ListWebauthnCredentials", "ChangePasswordCredential",
 			"PruneCeremonies", "PutCeremony", "PutOIDCIdentity", "PutPasswordCredential",
 			"PutRecoveryCodes", "PutTOTP", "PutWebauthnCredential", "PutWebauthnUser",
 			"RecordLoginAttempt", "TakeCeremony", "UpdateWebauthnCredential",
+			// Attempts carry IP addresses: the sweep deletes them after 30 days.
+			"PruneLoginAttempts",
+			// The changes to how an account signs in, for 90 days.
+			"AddSignInChange", "ListSignInChanges", "PruneSignInChanges",
 			// dilla web3.6 S1: removing a factor, and the operator reset.
 			"DeleteRecoveryCodes", "DeleteTOTP", "DeleteWebauthnCredential", "DeleteWebauthnCredentialsByUser",
+			// Account deletion: every kind of secret at once.
+			"DeleteSignInSecrets", "DeletePersonalTraces",
 		}},
 		{"Invites", reflect.TypeOf((*store.Invites)(nil)).Elem(), []string{
 			"CreateInvite", "GetInviteByHash", "ListInvites", "RedeemInvite", "RevokeInvite",
+			// Account deletion: an invite that makes an admin does not outlive its maker.
+			"RevokeAdminInvitesBy",
 			// dilla-web-3.1 (WB walk I1): the sign-up a join with the same invite
 			// spends no second use for.
 			"PutInviteSignup", "TakeInviteSignup",
@@ -112,6 +124,16 @@ func TestSubInterfacesMatchTheContract(t *testing.T) {
 			// ListBarredMembers is the reconcile sweeper's backstop for the Removes quarantined and
 			// revoked devices are owed (DS server-half re-review, R-2): one query per group.
 			"ListBarredMembers",
+			// What one Add of a batch reads and writes of a large group (server 0.7.0).
+			"GetGroupHead", "GetLiveLeaf", "GetProposal", "ListDeviceProposals", "PutQueuedState",
+			// Where a closed group's log ends (server 0.7.0).
+			"LastHandshakeSeq",
+			// What is owed to a device taken in without a Welcome, once it is settled (server 0.7.0).
+			"DeleteSettledOwedAdds",
+			// ListUnwelcomedMembers is the Removes that are owed to the leaves a withdrawn Add brought in.
+			"ListUnwelcomedMembers",
+			// ListGroupsOwedARemove is where the reconcile sweeper starts: the groups of deleted accounts and of the devices revoked last.
+			"ListGroupsOwedARemove",
 			// DeleteKeyPackage is the hardening-C follow-up's: ProposeAdd deletes a directory
 			// package that is not bound to its device (one stored before uploads were bound)
 			// instead of proposing it, and a last-resort package has no other way out.
@@ -134,6 +156,8 @@ func TestSubInterfacesMatchTheContract(t *testing.T) {
 			// predicate answers "nothing is gone" about rows deleted minutes earlier.
 			"RaisePrunedBelow",
 			"TombstoneAppMessage",
+			// The messages of an ended call (server 0.7.0).
+			"DeleteEndedCallMessages", "ListEndedCallsWithMessages",
 			// Part C wave 1: the fingerprint rows kept past the ciphertext until the channel goes.
 			"DeleteChannelFingerprints", "ListFingerprints", "PutFingerprint",
 			// Part C wave 4 Task 21: what the history fingerprint route serves.
@@ -162,7 +186,7 @@ func TestSubInterfacesMatchTheContract(t *testing.T) {
 			// Communities (DeleteRole) and Overwrites (DeleteOverwrite).
 			"DeleteOverwrite", "DeleteRole",
 			// Fix wave I2, reached through the embedded Overwrites.
-			"DeleteUserOverwrites",
+			"EndUserAllows",
 			// §4.1 plus P2-D10's listing (task 4), reached through the embedded Bans.
 			"ListBans",
 			// Task 4 fix round 1, reached through the embedded Communities: the
@@ -170,7 +194,7 @@ func TestSubInterfacesMatchTheContract(t *testing.T) {
 			"LockCommunity",
 			// §4.1 plus P2-D11's listing (task 6), reached through the embedded
 			// ChannelMembers: GET /v1/dms.
-			"ListChannelsForUser",
+			"ListChannelsForUser", "ListDeletedDMParticipants",
 			// Plan 2 task 14: `dillad admin community list`, reached through the
 			// embedded Communities.
 			"ListCommunities",
@@ -198,14 +222,14 @@ func TestSubInterfacesMatchTheContract(t *testing.T) {
 		// ChannelMembers is the slice of Structure Plan 2 task 6's table supports.
 		{"ChannelMembers", reflect.TypeOf((*store.ChannelMembers)(nil)).Elem(), []string{
 			"DeleteChannelMember", "DeleteCommunityChannelMembers", "ListChannelMembers",
-			"ListChannelsForUser", "PutChannelMember",
+			"ListChannelsForUser", "ListDeletedDMParticipants", "PutChannelMember",
 		}},
 		// Bans is the slice of Structure Plan 2 task 4's table supports.
 		{"Bans", reflect.TypeOf((*store.Bans)(nil)).Elem(), []string{
 			"DeleteBan", "GetBan", "ListBans", "PutBan",
 		}},
 		{"MemberTimeouts", reflect.TypeOf((*store.MemberTimeouts)(nil)).Elem(), []string{
-			"DeleteMemberTimeout", "GetMemberTimeout", "PutMemberTimeout",
+			"DeleteEndedMemberTimeouts", "DeleteMemberTimeout", "GetMemberTimeout", "PutMemberTimeout",
 		}},
 		// Batch 4: a member's server mute and deafen and the voice moderation feed.
 		{"VoiceModeration", reflect.TypeOf((*store.VoiceModeration)(nil)).Elem(), []string{
@@ -255,7 +279,7 @@ func TestSubInterfacesMatchTheContract(t *testing.T) {
 		}},
 		// Overwrites is the slice of Structure Plan 2 task 3's table supports.
 		{"Overwrites", reflect.TypeOf((*store.Overwrites)(nil)).Elem(), []string{
-			"DeleteOverwrite", "DeleteUserOverwrites", "ListOverwrites", "PutOverwrite",
+			"DeleteOverwrite", "EndUserAllows", "ListOverwrites", "PutOverwrite",
 		}},
 		// Channels is the slice of Structure Plan 2 task 2's table supports.
 		{"Channels", reflect.TypeOf((*store.Channels)(nil)).Elem(), []string{
@@ -311,6 +335,9 @@ func TestSubInterfacesMatchTheContract(t *testing.T) {
 			"UpdateReportStatus",
 			// Plan 2 task 17: the report queue.
 			"ListReports",
+			// Moderation plan task 1.6: the queue's byte budget, the 90 days of a closed report, and the audit log as one
+			// admin reads it.
+			"ListReportSizes", "ListReportsClosedBefore", "DeleteReportClosedBefore", "EmptyReportNotes", "ListAuditFor",
 		}},
 		// OpsBackups is §4.1's backup half of Ops, split out by deviation ID2
 		// because `backups` is 008_blobs.sql's table.

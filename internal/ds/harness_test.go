@@ -123,7 +123,7 @@ func newDSHarnessOver(t *testing.T, base store.Repository, maxFrameBytes uint64,
 	t.Helper()
 	ctx := context.Background()
 	clk := clock.NewFake(start)
-	repo := &failingRepo{Repository: base, welcomeReads: &atomic.Int64{}, calls: &sync.Map{}, communities: &sync.Map{}}
+	repo := &failingRepo{Repository: base, welcomeReads: &atomic.Int64{}, wholeReads: &atomic.Int64{}, endedDeletes: &atomic.Int64{}, takes: &atomic.Int64{}, calls: &sync.Map{}, communities: &sync.Map{}}
 
 	h := &dsHarness{t: t, clk: clk, repo: repo, calls: map[string]int64{}}
 
@@ -197,7 +197,7 @@ func newDSHarnessOver(t *testing.T, base store.Repository, maxFrameBytes uint64,
 type gatewayScopeResolver struct{ repo store.Repository }
 
 func (r gatewayScopeResolver) GroupResource(ctx context.Context, groupID id.ID) (gateway.GroupResource, error) {
-	group, err := r.repo.GetGroup(ctx, groupID)
+	group, err := r.repo.GetGroupHead(ctx, groupID)
 	if err != nil {
 		return gateway.GroupResource{}, err
 	}
@@ -405,6 +405,12 @@ type failingRepo struct {
 	// this number and about nothing visible on the wire. It is a pointer so the sub-repository Tx
 	// builds counts into the same total.
 	welcomeReads *atomic.Int64
+	// wholeReads counts the reads that grow with a group: its row with the state, all members, all proposals.
+	wholeReads *atomic.Int64
+	// endedDeletes counts the deletes of an ended call's messages.
+	endedDeletes *atomic.Int64
+	// takes counts the KeyPackages taken out of the directory.
+	takes *atomic.Int64
 	// calls marks groups the store reports as call groups (kind 1). The committed fixture is a text
 	// group, and the call-group rules — the 30 s TTL, the re-drive, the call sweep, the evictor — are
 	// keyed on GroupRow.Kind; the override is the only way to reach them with real MLS state.
@@ -431,6 +437,15 @@ type failingRepo struct {
 	beforeTx atomic.Pointer[func()]
 	// groupReadHook runs before every GetGroup, on the caller's goroutine.
 	groupReadHook atomic.Pointer[func()]
+	// deviceReadHook runs before every GetDevice, on the caller's goroutine.
+	deviceReadHook atomic.Pointer[func()]
+}
+
+func (r *failingRepo) GetDevice(ctx context.Context, deviceID id.ID) (store.DeviceRow, error) {
+	if hook := r.deviceReadHook.Load(); hook != nil {
+		(*hook)()
+	}
+	return r.Repository.GetDevice(ctx, deviceID)
 }
 
 // breakGroup makes the store's GetGroup of groupID fail.
@@ -480,6 +495,7 @@ func (r *failingRepo) takeReadHook(groupID id.ID) func(context.Context) {
 }
 
 func (r *failingRepo) ListMembers(ctx context.Context, groupID id.ID) ([]store.MemberRow, error) {
+	r.wholeReads.Add(1)
 	rows, err := r.Repository.ListMembers(ctx, groupID)
 	if err == nil {
 		if hook := r.takeReadHook(groupID); hook != nil {
@@ -509,6 +525,21 @@ func (r *failingRepo) isCall(groupID id.ID) bool {
 }
 
 func (r *failingRepo) GetGroup(ctx context.Context, groupID id.ID) (store.GroupRow, error) {
+	r.wholeReads.Add(1)
+	return r.groupRead(groupID, func() (store.GroupRow, error) { return r.Repository.GetGroup(ctx, groupID) })
+}
+
+func (r *failingRepo) GetGroupHead(ctx context.Context, groupID id.ID) (store.GroupRow, error) {
+	return r.groupRead(groupID, func() (store.GroupRow, error) { return r.Repository.GetGroupHead(ctx, groupID) })
+}
+
+func (r *failingRepo) ListProposals(ctx context.Context, groupID id.ID, epoch uint64, includeVoid bool) ([]store.ProposalRow, error) {
+	r.wholeReads.Add(1)
+	return r.Repository.ListProposals(ctx, groupID, epoch, includeVoid)
+}
+
+// groupRead is a read of a group's row, with what a test has said of the group.
+func (r *failingRepo) groupRead(groupID id.ID, read func() (store.GroupRow, error)) (store.GroupRow, error) {
 	if hook := r.groupReadHook.Load(); hook != nil {
 		(*hook)()
 	}
@@ -518,7 +549,7 @@ func (r *failingRepo) GetGroup(ctx context.Context, groupID id.ID) (store.GroupR
 	if _, gone := r.gone.Load(groupID); gone {
 		return store.GroupRow{}, store.ErrNotFound
 	}
-	row, err := r.Repository.GetGroup(ctx, groupID)
+	row, err := read()
 	if err == nil {
 		if community, scoped := r.communities.Load(groupID); scoped {
 			cid := community.(id.ID)
@@ -578,6 +609,24 @@ func (h *dsHarness) restartWithEpochHook(hook func(ds.EpochChange)) {
 		Store: h.repo, Wasm: h.wasm, Gateway: h.gw, Clock: h.clk,
 		Keys: testInstanceKeys(h.t), Policy: ds.DefaultPolicy(), Channels: h.channels,
 		ACL: h.acl, OnEpoch: hook,
+	})
+	if err != nil {
+		h.t.Fatalf("ds.New: %v", err)
+	}
+	h.t.Cleanup(func() { _ = d.Shutdown(context.Background()) })
+	h.ds = d
+}
+
+// restartWithBackInCall rebuilds the delivery service over the same store, with an answer to who is back in a call.
+func (h *dsHarness) restartWithBackInCall(back ds.BackInCall) {
+	h.t.Helper()
+	if err := h.ds.Shutdown(context.Background()); err != nil {
+		h.t.Fatalf("Shutdown: %v", err)
+	}
+	d, err := ds.New(ds.Options{
+		Store: h.repo, Wasm: h.wasm, Gateway: h.gw, Clock: h.clk,
+		Keys: testInstanceKeys(h.t), Policy: ds.DefaultPolicy(), Channels: h.channels,
+		ACL: h.acl, BackInCall: back, DeviceLists: ds.NewDeviceLists(h.repo, h.wasm),
 	})
 	if err != nil {
 		h.t.Fatalf("ds.New: %v", err)
@@ -655,6 +704,16 @@ func (r *failingRepo) PutProposal(ctx context.Context, row store.ProposalRow) er
 	return r.Repository.PutProposal(ctx, row)
 }
 
+func (r *failingRepo) TakeKeyPackage(ctx context.Context, device id.ID, now, notAfter int64) (store.KeyPackageRow, error) {
+	r.takes.Add(1)
+	return r.Repository.TakeKeyPackage(ctx, device, now, notAfter)
+}
+
+func (r *failingRepo) DeleteEndedCallMessages(ctx context.Context, groupID id.ID, limit int64) (int64, error) {
+	r.endedDeletes.Add(1)
+	return r.Repository.DeleteEndedCallMessages(ctx, groupID, limit)
+}
+
 func (r *failingRepo) Tx(ctx context.Context, fn func(store.Repository) error) error {
 	if hook := r.beforeTx.Swap(nil); hook != nil {
 		(*hook)()
@@ -662,7 +721,7 @@ func (r *failingRepo) Tx(ctx context.Context, fn func(store.Repository) error) e
 	return r.Repository.Tx(ctx, func(tx store.Repository) error {
 		sub := &failingRepo{
 			Repository: tx, failOn: r.snapshotFailOn(), onPut: r.snapshotOnPut(),
-			welcomeReads: r.welcomeReads, calls: r.calls, communities: r.communities, deviceLockHook: r.deviceLockHook,
+			welcomeReads: r.welcomeReads, wholeReads: r.wholeReads, endedDeletes: r.endedDeletes, takes: r.takes, calls: r.calls, communities: r.communities, deviceLockHook: r.deviceLockHook,
 		}
 		err := fn(sub)
 		// The sub-repository owns the injection for the duration of the transaction; whatever it
@@ -718,6 +777,13 @@ func (r *failingRepo) PutGroupState(ctx context.Context, groupID id.ID, epoch ui
 		return errInjected
 	}
 	return r.Repository.PutGroupState(ctx, groupID, epoch, state, groupInfo, treeHash)
+}
+
+func (r *failingRepo) PutQueuedState(ctx context.Context, groupID id.ID, state []byte) error {
+	if r.take("PutGroupState") {
+		return errInjected
+	}
+	return r.Repository.PutQueuedState(ctx, groupID, state)
 }
 
 func (r *failingRepo) ReplaceMembers(ctx context.Context, groupID id.ID, epoch uint64, m []store.MemberRow) error {
@@ -881,8 +947,8 @@ func testInstanceKeys(tb testing.TB) ds.InstanceKeys {
 	// invented: `queue_proposal` resolves an external proposal's sender through the group's
 	// `external_senders` extension and verifies the signature against it, so a key of the test's
 	// invention would make every ProposeAdd and ProposeRemove fail at the guest and leave the
-	// whole issuing path of task 21 unexercised. See fixtureExternalSenderKey in proposal_test.go.
-	k.ExternalSenderPriv = fixtureExternalSenderKey()
+	// whole issuing path of task 21 unexercised. See dstest.FixtureSenderKey.
+	k.ExternalSenderPriv = dstest.FixtureSenderKey()
 	for i := range k.FrankingKey {
 		k.FrankingKey[i] = byte(0x80 + i)
 	}

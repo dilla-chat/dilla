@@ -23,7 +23,7 @@ func TestConfigureBotLegacyRequestKeepsPollsAndReminders(t *testing.T) {
 		t.Fatal(err)
 	}
 	stepUp := func() string {
-		step, _ := f.deps.StepUps.Issue(sess.UserID, sess.TokenHash)
+		step := issueStepUp(t, f.deps, sess.UserID, sess.TokenHash)
 		return step
 	}
 	current := func() store.BotInstallationRow {
@@ -79,7 +79,7 @@ func TestConfigureBotLegacyCreateStartsWithPollsAndReminders(t *testing.T) {
 		{"/bot?v=2", 1},                     // widened: exactly what was sent
 	} {
 		cid := seedBotCommunity(t, f.deps, sess.UserID) // a community with no installation yet
-		step, _ := f.deps.StepUps.Issue(sess.UserID, sess.TokenHash)
+		step := issueStepUp(t, f.deps, sess.UserID, sess.TokenHash)
 		rec := putCBORAuth(f.h, "/v1/communities/"+cid.String()+tc.path, mustCBOR(t, []any{id.New(), nil, uint64(1), step}), f.ownerToken)
 		if rec.Code != http.StatusCreated {
 			t.Fatalf("%s create = %d (%x)", tc.path, rec.Code, rec.Body.Bytes())

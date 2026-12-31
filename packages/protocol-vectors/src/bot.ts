@@ -246,10 +246,92 @@ export async function botVectors() {
  for(const kind of ['keypackage_publication','keypackage_publication_receipt','keypackage_intent','keypackage_intent_result','keypackage_resolution'])
   for(const [name,hexValue] of malformedOuter)rejects.push({name:`${kind}: ${name}`,kind,hex:hexValue});
  const sealed_command=await sealedCommandVectors();
+ const file_removal=await fileRemovalVectors();
  // The helper's command-key timing, which dillad checks too (internal/api TestCommandKeyTimingMatchesTheVector).
- return {version:1,command_key_timing:{max_lifetime_secs:691200,publication_slack_secs:600},cases,rejects,sealed_command};
+ return {version:1,command_key_timing:{max_lifetime_secs:691200,publication_slack_secs:600},cases,rejects,sealed_command,file_removal};
 }
 function bodyOf(v:unknown):string {const raw=encode(v as never);let s='';for(const b of raw)s+=String.fromCharCode(b);return 'dilla.bot/1:'+btoa(s).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/u,'');}
+
+// The signed removal of files (protocol/10 § Signed file removal). Each reject has one fault, and its signature is right for
+// its bytes unless the signature is the fault, so an implementation that misses the fault accepts the entry.
+async function fileRemovalVectors() {
+ const text='dilla moderation file removal v1',messageText='dilla moderation removal v1',max=(1n<<63n)-1n;
+ const seed=new Uint8Array(32).fill(0x61),dsk=await keyFromSeed(seed);
+ const request=id(3),user=id(4),device=id(5);
+ const blob=(b:number,last=b)=>{const v=new Uint8Array(32).fill(b);v[31]=last;return v;};
+ const proofOf=(blobs:Uint8Array[],seq=7n,expires=120n)=>[1n,request,user,device,comm,group,seq,blobs,expires];
+ const signed=async(proof:Uint8Array,domain=text)=>{
+  const preimage=concat(new TextEncoder().encode(domain),proof);
+  return {preimage,signature:await sign(dsk.privateKey,preimage)};
+ };
+ // Two ids that differ in the last byte only, and two on either side of 0x80, where a signed comparison turns the order.
+ const ten=[blob(0x01),blob(0x01,0x02),...[0x10,0x20,0x30,0x7f,0x80,0xa0,0xc0,0xff].map((b)=>blob(b))];
+ const accepts=[];
+ for(const [name,blobs,seq,expires,length,ahead] of [
+  ['one file',[blob(0xa1)],7n,120n,125,25n],
+  ['ten files at the largest sequence and expiry',ten,max,max,446,25n],
+  ['accepted 30 seconds before the expiry',[blob(0xa1)],7n,120n,125,30n],
+ ] as const){
+  const proof=encode(proofOf([...blobs],seq,expires)),{preimage,signature}=await signed(proof);
+  if(proof.length!==length)throw new Error(`file removal proof "${name}" has ${proof.length} bytes, want ${length}`);
+  accepts.push({name,length,target_seq:String(seq),blob_ids:blobs.map((b)=>hex(b)),expires:String(expires),accepted_at:String(expires-ahead),
+   proof_hex:hex(proof),preimage_hex:hex(preimage),signature_hex:hex(signature),request_hex:hex(encode([proof,signature]))});
+ }
+ const one=encode(proofOf([blob(0xa1)]));
+ // [0x89, 0x01, five ids of 17 bytes]: byte 87 is target_seq, byte 88 the head of the list, byte 89 that of its first id, and
+ // bytes 123 and 124 are the expiry.
+ if(one[87]!==7||one[88]!==0x81||one[89]!==0x58||one[90]!==0x20||one[123]!==0x18)throw new Error('the proof is not laid out as the non-canonical rejects patch it');
+ // Some CBOR decoders read an array of numbers as bytes.
+ const numbers=(v:Uint8Array)=>[...v].map((b)=>BigInt(b));
+ const at=(index:number,value:unknown)=>{const v:unknown[]=proofOf([blob(0xa1)]);v[index]=value;return encode(v as never);};
+ const invalid='400 E_INVALID_REQUEST',rejects=[];
+ for(const [name,proof] of [
+  ['ids out of order',at(7,[blob(0x80),blob(0x7f)])],
+  ['an id repeated',at(7,[blob(0xa1),blob(0xa1)])],
+  ['eleven ids',at(7,[blob(0x00,0x01),...ten])],
+  ['no ids',at(7,[])],
+  ['the list length in two bytes',concat(one.slice(0,88),new Uint8Array([0x98,0x01]),one.slice(89))],
+  ['an id length in three bytes',concat(one.slice(0,89),new Uint8Array([0x59,0x00,0x20]),one.slice(91))],
+  ['the list of indefinite length',concat(one.slice(0,88),new Uint8Array([0x9f]),one.slice(89,123),new Uint8Array([0xff]),one.slice(123))],
+  ['target sequence 7 in two bytes',concat(one.slice(0,87),new Uint8Array([0x18,0x07]),one.slice(88))],
+  ['a trailing byte',concat(one,new Uint8Array([0x00]))],
+  ['version 2',at(0,2n)],
+  ['a message removal proof',encode([1n,request,user,device,comm,group,7n,120n])],
+  ['a zero request id',at(1,id(0))],
+  ['a zero actor user',at(2,id(0))],
+  ['a zero actor device',at(3,id(0))],
+  ['a zero community id',at(4,id(0))],
+  ['a zero group id',at(5,id(0))],
+  ['a text string in place of the request id',at(1,'a'.repeat(16))],
+  ['the request id as an array of numbers',at(1,numbers(request))],
+  ['the actor user as an array of numbers',at(2,numbers(user))],
+  ['the actor device as an array of numbers',at(3,numbers(device))],
+  ['the community id as an array of numbers',at(4,numbers(comm))],
+  ['the group id as an array of numbers',at(5,numbers(group))],
+  ['a file id as an array of numbers',at(7,[numbers(blob(0xa1))])],
+  ['a zero file id',at(7,[blob(0x00)])],
+  ['a file id of 31 bytes',at(7,[blob(0xa1).slice(1)])],
+  ['target sequence zero',at(6,0n)],
+  ['target sequence over the largest',at(6,max+1n)],
+  ['expiry zero',at(8,0n)],
+  ['expiry over the largest',at(8,max+1n)],
+ ] as const)rejects.push({name,refused_by:'proof',answer:invalid,accepted_at:'95',proof_hex:hex(proof),signature_hex:hex((await signed(proof)).signature)});
+ for(const [name,proof,accepted_at,answer] of [
+  ['another community',at(4,id(0x23)),'95','403 E_FORBIDDEN'],
+  ['another group',at(5,id(0x34)),'95','403 E_FORBIDDEN'],
+  ['accepted at the expiry',one,'120','400 E_REMOVAL_PROOF_EXPIRED'],
+  ['accepted 31 seconds before the expiry',one,'89','400 E_REMOVAL_PROOF_EXPIRED'],
+ ] as const)rejects.push({name,refused_by:'context',answer,accepted_at,proof_hex:hex(proof),signature_hex:hex((await signed(proof)).signature)});
+ rejects.push({name:'signed under the text of a message removal',refused_by:'signature',answer:'401 E_UNAUTHENTICATED',accepted_at:'95',proof_hex:hex(one),signature_hex:hex((await signed(one,messageText)).signature)});
+ // Request bodies whose proof and signature are right, but one of them is not a byte string.
+ const {signature}=await signed(one);
+ const request_rejects=[
+  {name:'the proof as an array of numbers',answer:invalid,accepted_at:'95',request_hex:hex(encode([numbers(one),signature]))},
+  {name:'the signature as an array of numbers',answer:invalid,accepted_at:'95',request_hex:hex(encode([one,numbers(signature)]))},
+ ];
+ return {text,max_files:10,max_proof_bytes:446,max_request_bytes:516,dsk_seed:hex(seed),dsk_pub:hex(dsk.publicKey),
+  request_id:hex(request),actor_user:hex(user),actor_device:hex(device),community_id:hex(comm),group_id:hex(group),accepts,rejects,request_rejects};
+}
 
 // Sealed Bot commands (Bot v2 task 7). Every key comes from a fixed seed or ikm, so Rust reproduces each byte:
 // the DSK signatures are deterministic Ed25519, and the HPKE ephemeral and reply keys are DeriveKeyPair(ikm).

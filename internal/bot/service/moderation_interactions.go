@@ -29,7 +29,7 @@ type moderationEvidenceListReader interface {
 }
 
 // AcceptedManualRemovalReceipt is returned only by the authenticated server
-// lookup for an immutable, previously accepted moderator removal.
+// lookup for an immutable, previously accepted moderator removal, of a message or of files of one.
 type AcceptedManualRemovalReceipt struct {
 	ActionID, CommunityID, GroupID, ActorUserID, ActorDeviceID id.ID
 	TargetSequence, Revision                                   uint64
@@ -66,9 +66,11 @@ type ModerationInteractions struct {
 	CommunityID         id.ID
 	InstallationID      id.ID
 	ManualRemovalLookup manualRemovalReceiptLookup
-	ManualWarningLookup manualWarningReceiptLookup
-	EvidenceWriter      manualEvidenceWriter
-	EvidenceReader      moderationEvidenceListReader
+	// ManualFileRemovalLookup answers for removals of files, in the shape of a message removal's receipt.
+	ManualFileRemovalLookup manualRemovalReceiptLookup
+	ManualWarningLookup     manualWarningReceiptLookup
+	EvidenceWriter          manualEvidenceWriter
+	EvidenceReader          moderationEvidenceListReader
 	// VoiceReader reads the voice cases (batch 4, operation 65).
 	VoiceReader voiceCaseListReader
 }
@@ -78,12 +80,41 @@ func (h ModerationInteractions) Handlers() map[protocol.Operation]InteractionHan
 		protocol.OpModerationCases:        {RecomputeOnReplay: true, Handle: h.listCases},
 		protocol.OpModerationEvidence:     {RevisionInHandler: true, Handle: h.saveManualEvidence},
 		protocol.OpModerationEvidenceList: {RecomputeOnReplay: true, Handle: h.listManualEvidence},
+		protocol.OpModerationManual:       {RecomputeOnReplay: true, Handle: h.listManualCases},
 		protocol.OpModerationVoice:        {RecomputeOnReplay: true, Handle: h.listVoiceCases},
 	}
 }
 
-//nolint:nilerr // Invalid client input intentionally maps to an unavailable protocol result.
+// listManualEvidence answers operation 64 (app operation 164). Shipped apps refuse the whole page on an action they do not
+// know, so a removal of files is a `remove` here; operation 66 tells them apart.
 func (h ModerationInteractions) listManualEvidence(ctx context.Context, actor InteractionActor, request protocol.Request) (InteractionResult, error) {
+	return h.manualPage(ctx, actor, request, func(row moderation.Evidence, at uint64) []any {
+		action := row.Action
+		if action == moderation.ActionRemoveFile {
+			action = moderation.ActionRemove
+		}
+		// The row keeps its excerpt element, empty: the shape every app decodes.
+		return []any{row.ID, string(action), row.Reason, "", at}
+	})
+}
+
+// listManualCases answers operation 66 (app operation 166): the cases of operation 64, each with the moderator and, for a
+// removal, the group and the message's seq. A warning is about a person and has neither.
+func (h ModerationInteractions) listManualCases(ctx context.Context, actor InteractionActor, request protocol.Request) (InteractionResult, error) {
+	return h.manualPage(ctx, actor, request, func(row moderation.Evidence, at uint64) []any {
+		var group, seq any
+		if !row.GroupID.IsZero() {
+			group, seq = row.GroupID, row.TargetSequence
+		}
+		return []any{row.ID, string(row.Action), row.Reason, at, row.ActorUserID, group, seq}
+	})
+}
+
+// manualPage answers `[1, rows, cursor|null]`, at most one manual case, written by encode. The reader checks the actor's
+// current view_audit_log before it reads anything; whoever lacks it gets the answer of every other failure.
+//
+//nolint:nilerr // Invalid client input intentionally maps to an unavailable protocol result.
+func (h ModerationInteractions) manualPage(ctx context.Context, actor InteractionActor, request protocol.Request, encode func(moderation.Evidence, uint64) []any) (InteractionResult, error) {
 	if ctx == nil || h.EvidenceReader == nil || h.CommunityID.IsZero() || h.InstallationID.IsZero() || request.CommunityID != h.CommunityID || actor.User.IsZero() || len(request.Args) != 1 {
 		return InteractionResult{Status: interactionStatusUnavailable}, nil
 	}
@@ -98,12 +129,11 @@ func (h ModerationInteractions) listManualEvidence(ctx context.Context, actor In
 	page := make([]any, 0, len(rows))
 	for _, row := range rows {
 		createdAt := row.CreatedAt.Unix()
-		if row.Rule != moderation.RuleManual || row.ID.IsZero() || !moderationActionAllowed(row.Action) || createdAt <= 0 ||
+		if row.Rule != moderation.RuleManual || row.ID.IsZero() || !manualActionAllowed(row.Action) || createdAt <= 0 ||
 			len(row.Reason) == 0 || len(row.Reason) > moderation.MaxEvidenceReasonBytes {
 			return InteractionResult{Status: interactionStatusUnavailable}, nil
 		}
-		// The row keeps its excerpt element, empty: the shape every app decodes.
-		page = append(page, []any{row.ID, string(row.Action), row.Reason, "", uint64(createdAt)})
+		page = append(page, encode(row, uint64(createdAt)))
 	}
 	var cursor []byte
 	if len(next) > 0 {
@@ -151,8 +181,8 @@ func decodeEvidenceInteractionCursor(value any, community, installation id.ID) (
 	return append([]byte(nil), after...), true
 }
 
-// saveManualEvidence stores the reason of a removal or warning. An older app also sends an excerpt of the removed
-// message: it is bounded as before and not stored. Any current member's request reaches it: the
+// saveManualEvidence stores the reason of a removal, of a message or of files, or of a warning. An older app also sends
+// an excerpt of the removed message: it is bounded as before and not stored. Any current member's request reaches it: the
 // instance's receipt is the only authorization. It must name this community and exactly this user and device as the actor;
 // without one nothing is stored, and the answer is the same whether or not a receipt names another actor.
 //
@@ -178,52 +208,71 @@ func (h ModerationInteractions) saveManualEvidence(ctx context.Context, actor In
 		strings.TrimSpace(reason) == "" || !utf8.ValidString(excerpt) || len(excerpt) > moderation.ExcerptMaxBytes {
 		return InteractionResult{Status: interactionStatusUnavailable}, nil
 	}
-	var removalReceipt AcceptedManualRemovalReceipt
-	removalValid := false
-	if h.ManualRemovalLookup != nil {
-		receipt, err := h.ManualRemovalLookup.AcceptedManualRemoval(ctx, h.InstallationID, requestID)
-		removalValid = err == nil && !receipt.ActionID.IsZero() && receipt.CommunityID == h.CommunityID && !receipt.GroupID.IsZero() &&
-			receipt.ActorUserID == actor.User && receipt.ActorDeviceID == actor.Device && receipt.TargetSequence > 0 && receipt.TargetSequence <= math.MaxInt64 &&
-			receipt.Revision > 0 && receipt.Revision <= math.MaxInt64 && receipt.AcceptedAt > 0 && receipt.AcceptedAt <= time.Now().Add(5*time.Minute).Unix()
-		removalReceipt = receipt
+	var accepted []moderation.EvidenceInput
+	if receipt, ok := h.acceptedRemoval(ctx, h.ManualRemovalLookup, actor, requestID); ok {
+		accepted = append(accepted, removalEvidence(moderation.ActionRemove, requestID, receipt))
 	}
-	var warningReceipt AcceptedManualWarningReceipt
-	warningValid := false
-	if excerpt == "" && h.ManualWarningLookup != nil {
-		receipt, err := h.ManualWarningLookup.AcceptedManualWarning(ctx, h.InstallationID, requestID)
-		warningValid = err == nil && receipt.RequestID == requestID && !receipt.ActionID.IsZero() && receipt.CommunityID == h.CommunityID &&
-			receipt.ActorUserID == actor.User && receipt.ActorDeviceID == actor.Device && !receipt.TargetUserID.IsZero() &&
-			receipt.Revision > 0 && receipt.Revision <= math.MaxInt64 && receipt.AcceptedAt > 0 && receipt.AcceptedAt <= time.Now().Add(5*time.Minute).Unix()
-		warningReceipt = receipt
+	// Only a message's removal is kept under its request id. That id stands in the channel's feed, and a file removal or a
+	// warning may have the same one: kept under the instance's action id, it cannot take the place of a colleague's reason.
+	// Only an older app sends an excerpt, and only that of a removed message.
+	if excerpt == "" {
+		if receipt, ok := h.acceptedRemoval(ctx, h.ManualFileRemovalLookup, actor, requestID); ok {
+			accepted = append(accepted, removalEvidence(moderation.ActionRemoveFile, receipt.ActionID, receipt))
+		}
+		if receipt, ok := h.acceptedWarning(ctx, actor, requestID); ok {
+			accepted = append(accepted, moderation.EvidenceInput{
+				OperationID: receipt.ActionID, EarlierOperationID: requestID, Action: moderation.ActionWarn, CreatedAt: time.Unix(receipt.AcceptedAt, 0).UTC(),
+				AcceptedActionID: receipt.ActionID, AcceptedRevision: receipt.Revision,
+				ActorUserID: receipt.ActorUserID, ActorDeviceID: receipt.ActorDeviceID, TargetUserID: receipt.TargetUserID,
+			})
+		}
 	}
 	// The wire tuple has no action label; only a single unambiguous accepted
 	// action receipt may authorize storing the evidence.
-	if removalValid == warningValid {
+	if len(accepted) != 1 {
 		return InteractionResult{Status: interactionStatusUnavailable}, nil
 	}
-	if removalValid {
-		err := h.EvidenceWriter.Save(ctx, moderation.EvidenceInput{
-			OperationID: requestID, Action: moderation.ActionRemove, Rule: moderation.RuleManual,
-			Reason: reason, CreatedAt: time.Unix(removalReceipt.AcceptedAt, 0).UTC(),
-			AcceptedActionID: removalReceipt.ActionID, AcceptedRevision: removalReceipt.Revision,
-			ActorUserID: removalReceipt.ActorUserID, ActorDeviceID: removalReceipt.ActorDeviceID,
-			GroupID: removalReceipt.GroupID, TargetSequence: removalReceipt.TargetSequence,
-		})
-		if err != nil {
-			return InteractionResult{Status: interactionStatusUnavailable}, nil
-		}
-		return InteractionResult{Status: 0}, nil
-	}
-	err := h.EvidenceWriter.Save(ctx, moderation.EvidenceInput{
-		OperationID: requestID, Action: moderation.ActionWarn, Rule: moderation.RuleManual,
-		Reason: reason, CreatedAt: time.Unix(warningReceipt.AcceptedAt, 0).UTC(), AcceptedActionID: warningReceipt.ActionID,
-		AcceptedRevision: warningReceipt.Revision, ActorUserID: warningReceipt.ActorUserID, ActorDeviceID: warningReceipt.ActorDeviceID,
-		TargetUserID: warningReceipt.TargetUserID,
-	})
-	if err != nil {
+	evidence := accepted[0]
+	evidence.Rule, evidence.Reason = moderation.RuleManual, reason
+	if err := h.EvidenceWriter.Save(ctx, evidence); err != nil {
 		return InteractionResult{Status: interactionStatusUnavailable}, nil
 	}
 	return InteractionResult{Status: 0}, nil
+}
+
+// acceptedRemoval is lookup's receipt for the request, if it is one of actor's own in this community.
+func (h ModerationInteractions) acceptedRemoval(ctx context.Context, lookup manualRemovalReceiptLookup, actor InteractionActor, requestID id.ID) (AcceptedManualRemovalReceipt, bool) {
+	if lookup == nil {
+		return AcceptedManualRemovalReceipt{}, false
+	}
+	receipt, err := lookup.AcceptedManualRemoval(ctx, h.InstallationID, requestID)
+	return receipt, err == nil && !receipt.ActionID.IsZero() && receipt.CommunityID == h.CommunityID && !receipt.GroupID.IsZero() &&
+		receipt.ActorUserID == actor.User && receipt.ActorDeviceID == actor.Device && receipt.TargetSequence > 0 && receipt.TargetSequence <= math.MaxInt64 &&
+		acceptedByNow(receipt.Revision, receipt.AcceptedAt)
+}
+
+// acceptedWarning is acceptedRemoval for a warning.
+func (h ModerationInteractions) acceptedWarning(ctx context.Context, actor InteractionActor, requestID id.ID) (AcceptedManualWarningReceipt, bool) {
+	if h.ManualWarningLookup == nil {
+		return AcceptedManualWarningReceipt{}, false
+	}
+	receipt, err := h.ManualWarningLookup.AcceptedManualWarning(ctx, h.InstallationID, requestID)
+	return receipt, err == nil && receipt.RequestID == requestID && !receipt.ActionID.IsZero() && receipt.CommunityID == h.CommunityID &&
+		receipt.ActorUserID == actor.User && receipt.ActorDeviceID == actor.Device && !receipt.TargetUserID.IsZero() &&
+		acceptedByNow(receipt.Revision, receipt.AcceptedAt)
+}
+
+func acceptedByNow(revision uint64, at int64) bool {
+	return revision > 0 && revision <= math.MaxInt64 && at > 0 && at <= time.Now().Add(5*time.Minute).Unix()
+}
+
+func removalEvidence(action moderation.Action, key id.ID, receipt AcceptedManualRemovalReceipt) moderation.EvidenceInput {
+	return moderation.EvidenceInput{
+		OperationID: key, Action: action, CreatedAt: time.Unix(receipt.AcceptedAt, 0).UTC(),
+		AcceptedActionID: receipt.ActionID, AcceptedRevision: receipt.Revision,
+		ActorUserID: receipt.ActorUserID, ActorDeviceID: receipt.ActorDeviceID,
+		GroupID: receipt.GroupID, TargetSequence: receipt.TargetSequence,
+	}
 }
 
 func (h ModerationInteractions) listCases(ctx context.Context, actor InteractionActor, request protocol.Request) (InteractionResult, error) {
@@ -323,6 +372,11 @@ func decodeModerationInteractionCursor(value any, community id.ID) ([]byte, bool
 		return nil, false
 	}
 	return append([]byte(nil), after...), true
+}
+
+// manualActionAllowed is what a moderator's own case can be, as moderationActionAllowed is for the automatic ones.
+func manualActionAllowed(action moderation.Action) bool {
+	return action == moderation.ActionRemove || action == moderation.ActionRemoveFile || action == moderation.ActionWarn
 }
 
 func moderationActionAllowed(action moderation.Action) bool {

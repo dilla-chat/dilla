@@ -49,7 +49,7 @@ func TestTheMaintenanceTickPrunesExpiredPasskeyCeremonies(t *testing.T) {
 		t.Fatalf("NewPasskeys: %v", err)
 	}
 	s := &Server{
-		o:        Options{Repo: repo, Clock: clk, Log: slog.New(slog.NewTextHandler(io.Discard, nil))},
+		o:        Options{Config: cfg, Repo: repo, Clock: clk, Log: slog.New(slog.NewTextHandler(io.Discard, nil))},
 		throttle: auth.NewThrottle(cfg.Limits.Rate, cfg.Auth.Lockout, clk),
 		limiter:  server.NewRateLimiter(cfg.Limits.Rate, clk), passkeys: pk,
 	}

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "description": "dilla permission resolution (09-http-api.md § Permissions). Frozen from internal/api/perm.go (Go is the reference): community = Snapshot.Resolve(user), channel = Snapshot.ResolveChannel(user) with the case's overwrites.",
+  "description": "dilla permission resolution (09-http-api.md § Permissions). Frozen from internal/api/perm.go (Go is the reference): community = Snapshot.Resolve(user), channel = Snapshot.ResolveChannel(user) with the case's overwrites. channel_rights: what a channel's own entry for a right does, and the kinds of channel where the right is asked for (choices: three_way; deny_only, an Allow gives nothing by itself; set_in_roles, neither counts). channel_choices: what one entry's stored choice does beside the channel's other entries: whether each actor passes the right's gate with it stored and with it put back to Default. does_nothing: it changes nothing for anybody. channel_locks: which rows of an entry its author may change, and which whole entries the instance takes. @everyone's role allows view_channel alone in both.",
   "bits": {
     "view_channel": 1,
     "send_messages": 2,
@@ -889,6 +889,1756 @@
       "user": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
       "community": 268435585,
       "channel": 129
+    }
+  ],
+  "channel_rights": [
+    {
+      "right": "manage_channels",
+      "in": [
+        "text",
+        "voice"
+      ],
+      "choices": "three_way",
+      "held_by": "gate"
+    },
+    {
+      "right": "create_invite",
+      "in": [
+        "text",
+        "voice"
+      ],
+      "choices": "set_in_roles",
+      "held_by": "gate"
+    },
+    {
+      "right": "send_messages",
+      "in": [
+        "text"
+      ],
+      "choices": "three_way",
+      "held_by": "gate"
+    },
+    {
+      "right": "attach_files",
+      "in": [
+        "text"
+      ],
+      "choices": "three_way",
+      "held_by": "gate"
+    },
+    {
+      "right": "add_reactions",
+      "in": [
+        "text"
+      ],
+      "choices": "three_way",
+      "held_by": "readable_gate"
+    },
+    {
+      "right": "read_history",
+      "in": [
+        "text"
+      ],
+      "choices": "three_way",
+      "held_by": "gate"
+    },
+    {
+      "right": "share_history",
+      "in": [
+        "text"
+      ],
+      "choices": "three_way",
+      "held_by": "resolver"
+    },
+    {
+      "right": "pin_messages",
+      "in": [
+        "text"
+      ],
+      "choices": "three_way",
+      "held_by": "readable_gate"
+    },
+    {
+      "right": "mention_everyone",
+      "in": [
+        "text"
+      ],
+      "choices": "three_way",
+      "held_by": "apps"
+    },
+    {
+      "right": "manage_messages",
+      "in": [
+        "text"
+      ],
+      "choices": "three_way",
+      "held_by": "resolver"
+    },
+    {
+      "right": "bypass_slowmode",
+      "in": [
+        "text"
+      ],
+      "choices": "three_way",
+      "held_by": "gate"
+    },
+    {
+      "right": "connect",
+      "in": [
+        "voice"
+      ],
+      "choices": "three_way",
+      "held_by": "gate"
+    },
+    {
+      "right": "speak",
+      "in": [
+        "voice"
+      ],
+      "choices": "three_way",
+      "held_by": "gate"
+    },
+    {
+      "right": "video",
+      "in": [
+        "voice"
+      ],
+      "choices": "three_way",
+      "held_by": "gate"
+    },
+    {
+      "right": "screen_share",
+      "in": [
+        "voice"
+      ],
+      "choices": "three_way",
+      "held_by": "gate"
+    },
+    {
+      "right": "mute_members",
+      "in": [
+        "voice"
+      ],
+      "choices": "deny_only",
+      "held_by": "gate"
+    },
+    {
+      "right": "move_members",
+      "in": [
+        "voice"
+      ],
+      "choices": "three_way",
+      "held_by": "gate"
+    },
+    {
+      "right": "use_soundboard",
+      "in": [
+        "voice"
+      ],
+      "choices": "three_way",
+      "held_by": "resolver"
+    },
+    {
+      "right": "control_music",
+      "in": [
+        "voice"
+      ],
+      "choices": "three_way",
+      "held_by": "resolver"
+    }
+  ],
+  "channel_choices": [
+    {
+      "name": "mute_allow_alone",
+      "choice": "does_nothing",
+      "channel": "voice",
+      "roles": [
+        {
+          "name": "mods",
+          "position": 5,
+          "allow": [
+            "mute_members"
+          ]
+        },
+        {
+          "name": "plain",
+          "position": 2,
+          "allow": []
+        }
+      ],
+      "entries": [
+        {
+          "for": "mods",
+          "allow": [
+            "mute_members"
+          ],
+          "deny": []
+        }
+      ],
+      "entry": "mods",
+      "right": "mute_members",
+      "choices": "deny_only",
+      "head": null,
+      "actors": [
+        {
+          "roles": [
+            "mods"
+          ],
+          "stored": true,
+          "default": true
+        },
+        {
+          "roles": [
+            "plain"
+          ],
+          "stored": false,
+          "default": false
+        }
+      ]
+    },
+    {
+      "name": "mute_allow_lifts_everyones_deny",
+      "choice": "counts",
+      "channel": "voice",
+      "roles": [
+        {
+          "name": "mods",
+          "position": 5,
+          "allow": [
+            "mute_members"
+          ]
+        },
+        {
+          "name": "plain",
+          "position": 2,
+          "allow": []
+        }
+      ],
+      "entries": [
+        {
+          "for": "everyone",
+          "allow": [],
+          "deny": [
+            "mute_members"
+          ]
+        },
+        {
+          "for": "mods",
+          "allow": [
+            "mute_members"
+          ],
+          "deny": []
+        }
+      ],
+      "entry": "mods",
+      "right": "mute_members",
+      "choices": "lifts_deny",
+      "head": null,
+      "actors": [
+        {
+          "roles": [
+            "mods"
+          ],
+          "stored": true,
+          "default": false
+        },
+        {
+          "roles": [
+            "plain"
+          ],
+          "stored": false,
+          "default": false
+        }
+      ]
+    },
+    {
+      "name": "mute_allow_under_a_higher_deny",
+      "choice": "does_nothing",
+      "channel": "voice",
+      "roles": [
+        {
+          "name": "crew",
+          "position": 3,
+          "allow": [
+            "mute_members"
+          ]
+        },
+        {
+          "name": "mods",
+          "position": 5,
+          "allow": [
+            "mute_members"
+          ]
+        }
+      ],
+      "entries": [
+        {
+          "for": "crew",
+          "allow": [
+            "mute_members"
+          ],
+          "deny": []
+        },
+        {
+          "for": "mods",
+          "allow": [],
+          "deny": [
+            "mute_members"
+          ]
+        }
+      ],
+      "entry": "crew",
+      "right": "mute_members",
+      "choices": "deny_only",
+      "head": null,
+      "actors": [
+        {
+          "roles": [
+            "crew"
+          ],
+          "stored": true,
+          "default": true
+        },
+        {
+          "roles": [
+            "crew",
+            "mods"
+          ],
+          "stored": false,
+          "default": false
+        }
+      ]
+    },
+    {
+      "name": "mute_allow_between_two_denies",
+      "choice": "counts",
+      "channel": "voice",
+      "roles": [
+        {
+          "name": "crew",
+          "position": 3,
+          "allow": [
+            "mute_members"
+          ]
+        },
+        {
+          "name": "mods",
+          "position": 5,
+          "allow": [
+            "mute_members"
+          ]
+        }
+      ],
+      "entries": [
+        {
+          "for": "everyone",
+          "allow": [],
+          "deny": [
+            "mute_members"
+          ]
+        },
+        {
+          "for": "crew",
+          "allow": [
+            "mute_members"
+          ],
+          "deny": []
+        },
+        {
+          "for": "mods",
+          "allow": [],
+          "deny": [
+            "mute_members"
+          ]
+        }
+      ],
+      "entry": "crew",
+      "right": "mute_members",
+      "choices": "lifts_deny",
+      "head": null,
+      "actors": [
+        {
+          "roles": [
+            "crew"
+          ],
+          "stored": true,
+          "default": false
+        },
+        {
+          "roles": [
+            "crew",
+            "mods"
+          ],
+          "stored": false,
+          "default": false
+        }
+      ]
+    },
+    {
+      "name": "mute_allow_of_everyone_is_first",
+      "choice": "does_nothing",
+      "channel": "voice",
+      "roles": [
+        {
+          "name": "crew",
+          "position": 3,
+          "allow": [
+            "mute_members"
+          ]
+        },
+        {
+          "name": "mods",
+          "position": 5,
+          "allow": [
+            "mute_members"
+          ]
+        }
+      ],
+      "entries": [
+        {
+          "for": "everyone",
+          "allow": [
+            "mute_members"
+          ],
+          "deny": []
+        },
+        {
+          "for": "mods",
+          "allow": [],
+          "deny": [
+            "mute_members"
+          ]
+        }
+      ],
+      "entry": "everyone",
+      "right": "mute_members",
+      "choices": "deny_only",
+      "head": null,
+      "actors": [
+        {
+          "roles": [
+            "crew"
+          ],
+          "stored": true,
+          "default": true
+        },
+        {
+          "roles": [
+            "mods"
+          ],
+          "stored": false,
+          "default": false
+        }
+      ]
+    },
+    {
+      "name": "mute_allow_of_a_person_lifts_their_roles_deny",
+      "choice": "counts",
+      "channel": "voice",
+      "roles": [
+        {
+          "name": "crew",
+          "position": 3,
+          "allow": [
+            "mute_members"
+          ]
+        }
+      ],
+      "entries": [
+        {
+          "for": "crew",
+          "allow": [],
+          "deny": [
+            "mute_members"
+          ]
+        },
+        {
+          "for": "person",
+          "allow": [
+            "mute_members"
+          ],
+          "deny": []
+        }
+      ],
+      "entry": "person",
+      "right": "mute_members",
+      "choices": "lifts_deny",
+      "head": null,
+      "actors": [
+        {
+          "roles": [
+            "crew"
+          ],
+          "stored": true,
+          "default": false
+        }
+      ]
+    },
+    {
+      "name": "mute_allow_of_a_person_without_the_denied_role",
+      "choice": "does_nothing",
+      "channel": "voice",
+      "roles": [
+        {
+          "name": "crew",
+          "position": 3,
+          "allow": [
+            "mute_members"
+          ]
+        },
+        {
+          "name": "mods",
+          "position": 5,
+          "allow": [
+            "mute_members"
+          ]
+        }
+      ],
+      "entries": [
+        {
+          "for": "crew",
+          "allow": [],
+          "deny": [
+            "mute_members"
+          ]
+        },
+        {
+          "for": "person",
+          "allow": [
+            "mute_members"
+          ],
+          "deny": []
+        }
+      ],
+      "entry": "person",
+      "right": "mute_members",
+      "choices": "deny_only",
+      "head": null,
+      "actors": [
+        {
+          "roles": [
+            "mods"
+          ],
+          "stored": true,
+          "default": true
+        }
+      ]
+    },
+    {
+      "name": "mute_deny_stops_who_sees_the_channel",
+      "choice": "counts",
+      "channel": "voice",
+      "roles": [
+        {
+          "name": "mods",
+          "position": 5,
+          "allow": [
+            "mute_members"
+          ]
+        }
+      ],
+      "entries": [
+        {
+          "for": "mods",
+          "allow": [],
+          "deny": [
+            "mute_members"
+          ]
+        }
+      ],
+      "entry": "mods",
+      "right": "mute_members",
+      "choices": "deny_only",
+      "head": null,
+      "actors": [
+        {
+          "roles": [
+            "mods"
+          ],
+          "stored": false,
+          "default": true
+        }
+      ]
+    },
+    {
+      "name": "mute_deny_does_not_stop_who_cannot_see_it",
+      "choice": "counts",
+      "channel": "voice",
+      "roles": [
+        {
+          "name": "mods",
+          "position": 5,
+          "allow": [
+            "mute_members"
+          ]
+        }
+      ],
+      "entries": [
+        {
+          "for": "everyone",
+          "allow": [],
+          "deny": [
+            "view_channel"
+          ]
+        },
+        {
+          "for": "mods",
+          "allow": [],
+          "deny": [
+            "mute_members"
+          ]
+        }
+      ],
+      "entry": "mods",
+      "right": "mute_members",
+      "choices": "deny_only",
+      "head": null,
+      "actors": [
+        {
+          "roles": [
+            "mods"
+          ],
+          "stored": true,
+          "default": true
+        }
+      ]
+    },
+    {
+      "name": "invite_allow",
+      "choice": "does_nothing",
+      "channel": "text",
+      "roles": [
+        {
+          "name": "plain",
+          "position": 2,
+          "allow": []
+        }
+      ],
+      "entries": [
+        {
+          "for": "plain",
+          "allow": [
+            "create_invite"
+          ],
+          "deny": []
+        }
+      ],
+      "entry": "plain",
+      "right": "create_invite",
+      "choices": "set_in_roles",
+      "head": null,
+      "actors": [
+        {
+          "roles": [
+            "plain"
+          ],
+          "stored": false,
+          "default": false
+        }
+      ]
+    },
+    {
+      "name": "invite_deny",
+      "choice": "does_nothing",
+      "channel": "text",
+      "roles": [
+        {
+          "name": "inviters",
+          "position": 4,
+          "allow": [
+            "create_invite"
+          ]
+        }
+      ],
+      "entries": [
+        {
+          "for": "inviters",
+          "allow": [],
+          "deny": [
+            "create_invite"
+          ]
+        }
+      ],
+      "entry": "inviters",
+      "right": "create_invite",
+      "choices": "set_in_roles",
+      "head": null,
+      "actors": [
+        {
+          "roles": [
+            "inviters"
+          ],
+          "stored": true,
+          "default": true
+        }
+      ]
+    },
+    {
+      "name": "invite_allow_over_everyones_deny",
+      "choice": "does_nothing",
+      "channel": "text",
+      "roles": [
+        {
+          "name": "inviters",
+          "position": 4,
+          "allow": [
+            "create_invite"
+          ]
+        }
+      ],
+      "entries": [
+        {
+          "for": "everyone",
+          "allow": [],
+          "deny": [
+            "create_invite"
+          ]
+        },
+        {
+          "for": "inviters",
+          "allow": [
+            "create_invite"
+          ],
+          "deny": []
+        }
+      ],
+      "entry": "inviters",
+      "right": "create_invite",
+      "choices": "set_in_roles",
+      "head": null,
+      "actors": [
+        {
+          "roles": [
+            "inviters"
+          ],
+          "stored": true,
+          "default": true
+        }
+      ]
+    },
+    {
+      "name": "send_allow_gives",
+      "choice": "counts",
+      "channel": "text",
+      "roles": [
+        {
+          "name": "plain",
+          "position": 2,
+          "allow": []
+        }
+      ],
+      "entries": [
+        {
+          "for": "plain",
+          "allow": [
+            "send_messages"
+          ],
+          "deny": []
+        }
+      ],
+      "entry": "plain",
+      "right": "send_messages",
+      "choices": "three_way",
+      "head": null,
+      "actors": [
+        {
+          "roles": [
+            "plain"
+          ],
+          "stored": true,
+          "default": false
+        }
+      ]
+    },
+    {
+      "name": "send_default_follows_the_roles",
+      "choice": "counts",
+      "channel": "text",
+      "roles": [
+        {
+          "name": "writers",
+          "position": 4,
+          "allow": [
+            "send_messages"
+          ]
+        }
+      ],
+      "entries": [
+        {
+          "for": "writers",
+          "allow": [],
+          "deny": [
+            "send_messages"
+          ]
+        }
+      ],
+      "entry": "writers",
+      "right": "send_messages",
+      "choices": "three_way",
+      "head": null,
+      "actors": [
+        {
+          "roles": [
+            "writers"
+          ],
+          "stored": false,
+          "default": true
+        }
+      ]
+    },
+    {
+      "name": "send_default_follows_another_entry",
+      "choice": "counts",
+      "channel": "text",
+      "roles": [
+        {
+          "name": "writers",
+          "position": 4,
+          "allow": [
+            "send_messages"
+          ]
+        }
+      ],
+      "entries": [
+        {
+          "for": "everyone",
+          "allow": [],
+          "deny": [
+            "send_messages"
+          ]
+        },
+        {
+          "for": "writers",
+          "allow": [
+            "send_messages"
+          ],
+          "deny": []
+        }
+      ],
+      "entry": "writers",
+      "right": "send_messages",
+      "choices": "three_way",
+      "head": null,
+      "actors": [
+        {
+          "roles": [
+            "writers"
+          ],
+          "stored": true,
+          "default": false
+        }
+      ]
+    },
+    {
+      "name": "a_deny_leaves_administrators_alone",
+      "choice": "counts",
+      "channel": "text",
+      "roles": [
+        {
+          "name": "admins",
+          "position": 7,
+          "allow": [
+            "administrator"
+          ]
+        }
+      ],
+      "entries": [
+        {
+          "for": "admins",
+          "allow": [],
+          "deny": [
+            "send_messages"
+          ]
+        }
+      ],
+      "entry": "admins",
+      "right": "send_messages",
+      "choices": "three_way",
+      "head": "administrators",
+      "actors": [
+        {
+          "roles": [
+            "admins"
+          ],
+          "stored": true,
+          "default": true
+        }
+      ]
+    },
+    {
+      "name": "a_deny_of_a_person_who_administers",
+      "choice": "counts",
+      "channel": "text",
+      "roles": [
+        {
+          "name": "admins",
+          "position": 7,
+          "allow": [
+            "administrator"
+          ]
+        }
+      ],
+      "entries": [
+        {
+          "for": "person",
+          "allow": [],
+          "deny": [
+            "send_messages"
+          ]
+        }
+      ],
+      "entry": "person",
+      "right": "send_messages",
+      "choices": "three_way",
+      "head": "administrators",
+      "actors": [
+        {
+          "roles": [
+            "admins"
+          ],
+          "stored": true,
+          "default": true
+        }
+      ]
+    },
+    {
+      "name": "a_bots_allow_for_share_history",
+      "choice": "counts",
+      "channel": "text",
+      "roles": [
+        {
+          "name": "plain",
+          "position": 2,
+          "allow": []
+        }
+      ],
+      "entries": [
+        {
+          "for": "person",
+          "allow": [
+            "share_history"
+          ],
+          "deny": []
+        }
+      ],
+      "entry": "person",
+      "right": "share_history",
+      "choices": "three_way",
+      "head": "bot",
+      "actors": [
+        {
+          "roles": [
+            "plain"
+          ],
+          "bot": true,
+          "stored": false,
+          "default": false
+        }
+      ]
+    },
+    {
+      "name": "a_bots_allow_for_control_music",
+      "choice": "counts",
+      "channel": "voice",
+      "roles": [
+        {
+          "name": "plain",
+          "position": 2,
+          "allow": []
+        }
+      ],
+      "entries": [
+        {
+          "for": "person",
+          "allow": [
+            "control_music"
+          ],
+          "deny": []
+        }
+      ],
+      "entry": "person",
+      "right": "control_music",
+      "choices": "three_way",
+      "head": "bot",
+      "actors": [
+        {
+          "roles": [
+            "plain"
+          ],
+          "bot": true,
+          "stored": false,
+          "default": false
+        }
+      ]
+    },
+    {
+      "name": "a_bots_allow_for_manage_messages_not_approved",
+      "choice": "counts",
+      "channel": "text",
+      "roles": [
+        {
+          "name": "plain",
+          "position": 2,
+          "allow": []
+        }
+      ],
+      "entries": [
+        {
+          "for": "person",
+          "allow": [
+            "manage_messages"
+          ],
+          "deny": []
+        }
+      ],
+      "entry": "person",
+      "right": "manage_messages",
+      "choices": "three_way",
+      "head": "bot",
+      "actors": [
+        {
+          "roles": [
+            "plain"
+          ],
+          "bot": true,
+          "stored": false,
+          "default": false
+        }
+      ]
+    },
+    {
+      "name": "a_bots_allow_for_manage_channels",
+      "choice": "counts",
+      "channel": "text",
+      "roles": [
+        {
+          "name": "plain",
+          "position": 2,
+          "allow": []
+        }
+      ],
+      "entries": [
+        {
+          "for": "person",
+          "allow": [
+            "manage_channels"
+          ],
+          "deny": []
+        }
+      ],
+      "entry": "person",
+      "right": "manage_channels",
+      "choices": "three_way",
+      "head": "bot",
+      "actors": [
+        {
+          "roles": [
+            "plain"
+          ],
+          "bot": true,
+          "stored": false,
+          "default": false
+        }
+      ]
+    },
+    {
+      "name": "a_bots_allow_for_mention_everyone",
+      "choice": "counts",
+      "channel": "text",
+      "roles": [
+        {
+          "name": "plain",
+          "position": 2,
+          "allow": []
+        }
+      ],
+      "entries": [
+        {
+          "for": "person",
+          "allow": [
+            "mention_everyone"
+          ],
+          "deny": []
+        }
+      ],
+      "entry": "person",
+      "right": "mention_everyone",
+      "choices": "three_way",
+      "head": "bot",
+      "actors": [
+        {
+          "roles": [
+            "plain"
+          ],
+          "bot": true,
+          "stored": false,
+          "default": false
+        }
+      ]
+    },
+    {
+      "name": "a_bots_allow_for_bypass_slowmode",
+      "choice": "counts",
+      "channel": "text",
+      "roles": [
+        {
+          "name": "plain",
+          "position": 2,
+          "allow": []
+        }
+      ],
+      "entries": [
+        {
+          "for": "person",
+          "allow": [
+            "bypass_slowmode"
+          ],
+          "deny": []
+        }
+      ],
+      "entry": "person",
+      "right": "bypass_slowmode",
+      "choices": "three_way",
+      "head": "bot",
+      "actors": [
+        {
+          "roles": [
+            "plain"
+          ],
+          "bot": true,
+          "stored": false,
+          "default": false
+        }
+      ]
+    },
+    {
+      "name": "a_bots_allow_for_move_members",
+      "choice": "counts",
+      "channel": "voice",
+      "roles": [
+        {
+          "name": "plain",
+          "position": 2,
+          "allow": []
+        }
+      ],
+      "entries": [
+        {
+          "for": "person",
+          "allow": [
+            "move_members"
+          ],
+          "deny": []
+        }
+      ],
+      "entry": "person",
+      "right": "move_members",
+      "choices": "three_way",
+      "head": "bot",
+      "actors": [
+        {
+          "roles": [
+            "plain"
+          ],
+          "bot": true,
+          "stored": false,
+          "default": false
+        }
+      ]
+    },
+    {
+      "name": "a_bots_allow_for_use_soundboard",
+      "choice": "counts",
+      "channel": "voice",
+      "roles": [
+        {
+          "name": "plain",
+          "position": 2,
+          "allow": []
+        }
+      ],
+      "entries": [
+        {
+          "for": "person",
+          "allow": [
+            "use_soundboard"
+          ],
+          "deny": []
+        }
+      ],
+      "entry": "person",
+      "right": "use_soundboard",
+      "choices": "three_way",
+      "head": "bot",
+      "actors": [
+        {
+          "roles": [
+            "plain"
+          ],
+          "bot": true,
+          "stored": false,
+          "default": false
+        }
+      ]
+    },
+    {
+      "name": "a_bots_allow_for_mute_members",
+      "choice": "does_nothing",
+      "channel": "voice",
+      "roles": [
+        {
+          "name": "plain",
+          "position": 2,
+          "allow": []
+        }
+      ],
+      "entries": [
+        {
+          "for": "person",
+          "allow": [
+            "mute_members"
+          ],
+          "deny": []
+        }
+      ],
+      "entry": "person",
+      "right": "mute_members",
+      "choices": "deny_only",
+      "head": "bot",
+      "actors": [
+        {
+          "roles": [
+            "plain"
+          ],
+          "bot": true,
+          "stored": false,
+          "default": false
+        }
+      ]
+    },
+    {
+      "name": "a_bots_allow_for_manage_messages_approved",
+      "choice": "counts",
+      "channel": "text",
+      "roles": [
+        {
+          "name": "plain",
+          "position": 2,
+          "allow": []
+        }
+      ],
+      "entries": [
+        {
+          "for": "person",
+          "allow": [
+            "manage_messages"
+          ],
+          "deny": []
+        }
+      ],
+      "entry": "person",
+      "right": "manage_messages",
+      "choices": "three_way",
+      "head": "bot",
+      "actors": [
+        {
+          "roles": [
+            "plain"
+          ],
+          "bot": true,
+          "approved": [
+            "manage_messages"
+          ],
+          "stored": true,
+          "default": false
+        }
+      ]
+    },
+    {
+      "name": "a_bots_allow_for_pin_messages",
+      "choice": "counts",
+      "channel": "text",
+      "roles": [
+        {
+          "name": "plain",
+          "position": 2,
+          "allow": []
+        }
+      ],
+      "entries": [
+        {
+          "for": "person",
+          "allow": [
+            "pin_messages"
+          ],
+          "deny": []
+        }
+      ],
+      "entry": "person",
+      "right": "pin_messages",
+      "choices": "three_way",
+      "head": "bot",
+      "actors": [
+        {
+          "roles": [
+            "plain"
+          ],
+          "bot": true,
+          "stored": true,
+          "default": false
+        }
+      ]
+    },
+    {
+      "name": "a_members_allow_for_share_history",
+      "choice": "counts",
+      "channel": "text",
+      "roles": [
+        {
+          "name": "plain",
+          "position": 2,
+          "allow": []
+        }
+      ],
+      "entries": [
+        {
+          "for": "person",
+          "allow": [
+            "share_history"
+          ],
+          "deny": []
+        }
+      ],
+      "entry": "person",
+      "right": "share_history",
+      "choices": "three_way",
+      "head": null,
+      "actors": [
+        {
+          "roles": [
+            "plain"
+          ],
+          "stored": true,
+          "default": false
+        }
+      ]
+    },
+    {
+      "name": "a_deny_of_the_owner",
+      "choice": "counts",
+      "channel": "text",
+      "roles": [
+        {
+          "name": "plain",
+          "position": 2,
+          "allow": []
+        }
+      ],
+      "entries": [
+        {
+          "for": "person",
+          "allow": [],
+          "deny": [
+            "send_messages"
+          ]
+        }
+      ],
+      "entry": "person",
+      "right": "send_messages",
+      "choices": "three_way",
+      "head": "owner",
+      "actors": [
+        {
+          "roles": [
+            "plain"
+          ],
+          "owner": true,
+          "stored": true,
+          "default": true
+        }
+      ]
+    }
+  ],
+  "channel_locks": [
+    {
+      "name": "a_right_the_author_holds",
+      "channel": "voice",
+      "author": [
+        "staff"
+      ],
+      "roles": [
+        {
+          "name": "staff",
+          "position": 6,
+          "allow": [
+            "manage_roles",
+            "speak"
+          ]
+        },
+        {
+          "name": "crew",
+          "position": 3,
+          "allow": []
+        }
+      ],
+      "entries": [],
+      "entry": "crew",
+      "rows": {
+        "speak": null
+      },
+      "puts": [
+        {
+          "allow": [],
+          "deny": [
+            "speak"
+          ],
+          "taken": true
+        }
+      ]
+    },
+    {
+      "name": "a_right_the_author_lacks",
+      "channel": "voice",
+      "author": [
+        "staff"
+      ],
+      "roles": [
+        {
+          "name": "staff",
+          "position": 6,
+          "allow": [
+            "manage_roles",
+            "speak"
+          ]
+        },
+        {
+          "name": "crew",
+          "position": 3,
+          "allow": []
+        }
+      ],
+      "entries": [],
+      "entry": "crew",
+      "rows": {
+        "move_members": "not_held",
+        "speak": null
+      },
+      "puts": [
+        {
+          "allow": [
+            "move_members"
+          ],
+          "deny": [],
+          "taken": false
+        },
+        {
+          "allow": [],
+          "deny": [
+            "move_members"
+          ],
+          "taken": false
+        }
+      ]
+    },
+    {
+      "name": "an_entry_that_holds_a_right_the_author_lacks",
+      "channel": "voice",
+      "author": [
+        "staff"
+      ],
+      "roles": [
+        {
+          "name": "staff",
+          "position": 6,
+          "allow": [
+            "manage_roles",
+            "speak"
+          ]
+        },
+        {
+          "name": "crew",
+          "position": 3,
+          "allow": []
+        }
+      ],
+      "entries": [
+        {
+          "for": "crew",
+          "allow": [],
+          "deny": [
+            "move_members"
+          ]
+        }
+      ],
+      "entry": "crew",
+      "rows": {
+        "move_members": "only_default",
+        "speak": "entry_holds"
+      },
+      "puts": [
+        {
+          "allow": [],
+          "deny": [
+            "move_members",
+            "speak"
+          ],
+          "taken": false
+        },
+        {
+          "allow": [],
+          "deny": [
+            "speak"
+          ],
+          "taken": true
+        }
+      ]
+    },
+    {
+      "name": "an_entry_that_holds_two_such_rights",
+      "channel": "voice",
+      "author": [
+        "staff"
+      ],
+      "roles": [
+        {
+          "name": "staff",
+          "position": 6,
+          "allow": [
+            "manage_roles",
+            "speak"
+          ]
+        },
+        {
+          "name": "crew",
+          "position": 3,
+          "allow": []
+        }
+      ],
+      "entries": [
+        {
+          "for": "crew",
+          "allow": [
+            "control_music"
+          ],
+          "deny": [
+            "move_members"
+          ]
+        }
+      ],
+      "entry": "crew",
+      "rows": {
+        "move_members": "default_together",
+        "control_music": "default_together",
+        "speak": "entry_holds"
+      },
+      "puts": [
+        {
+          "allow": [
+            "control_music"
+          ],
+          "deny": [],
+          "taken": false
+        },
+        {
+          "allow": [],
+          "deny": [],
+          "taken": true
+        }
+      ]
+    },
+    {
+      "name": "a_role_at_the_authors_rank",
+      "channel": "voice",
+      "author": [
+        "staff"
+      ],
+      "roles": [
+        {
+          "name": "staff",
+          "position": 6,
+          "allow": [
+            "manage_roles",
+            "speak"
+          ]
+        },
+        {
+          "name": "peers",
+          "position": 6,
+          "allow": []
+        }
+      ],
+      "entries": [],
+      "entry": "peers",
+      "rows": {
+        "speak": "rank"
+      },
+      "puts": [
+        {
+          "allow": [],
+          "deny": [
+            "speak"
+          ],
+          "taken": false
+        }
+      ]
+    },
+    {
+      "name": "a_role_right_below",
+      "channel": "voice",
+      "author": [
+        "staff"
+      ],
+      "roles": [
+        {
+          "name": "staff",
+          "position": 6,
+          "allow": [
+            "manage_roles",
+            "speak"
+          ]
+        },
+        {
+          "name": "peers",
+          "position": 5,
+          "allow": []
+        }
+      ],
+      "entries": [],
+      "entry": "peers",
+      "rows": {
+        "speak": null
+      },
+      "puts": [
+        {
+          "allow": [],
+          "deny": [
+            "speak"
+          ],
+          "taken": true
+        }
+      ]
+    },
+    {
+      "name": "sending_in_the_releases_channel",
+      "channel": "releases",
+      "author": [
+        "staff"
+      ],
+      "roles": [
+        {
+          "name": "staff",
+          "position": 6,
+          "allow": [
+            "manage_roles",
+            "send_messages",
+            "attach_files"
+          ]
+        },
+        {
+          "name": "crew",
+          "position": 3,
+          "allow": []
+        }
+      ],
+      "entries": [],
+      "entry": "crew",
+      "rows": {
+        "send_messages": "releases",
+        "attach_files": null
+      },
+      "puts": [
+        {
+          "allow": [],
+          "deny": [
+            "send_messages"
+          ],
+          "taken": false
+        },
+        {
+          "allow": [
+            "send_messages"
+          ],
+          "deny": [],
+          "taken": false
+        },
+        {
+          "allow": [],
+          "deny": [
+            "attach_files"
+          ],
+          "taken": true
+        }
+      ]
+    },
+    {
+      "name": "sending_in_the_releases_channel_as_owner",
+      "channel": "releases",
+      "author": "owner",
+      "roles": [
+        {
+          "name": "crew",
+          "position": 3,
+          "allow": []
+        }
+      ],
+      "entries": [],
+      "entry": "crew",
+      "rows": {
+        "send_messages": "releases",
+        "attach_files": null
+      },
+      "puts": [
+        {
+          "allow": [],
+          "deny": [
+            "send_messages"
+          ],
+          "taken": false
+        },
+        {
+          "allow": [],
+          "deny": [
+            "attach_files"
+          ],
+          "taken": true
+        }
+      ]
+    },
+    {
+      "name": "sending_in_another_channel",
+      "channel": "text",
+      "author": [
+        "staff"
+      ],
+      "roles": [
+        {
+          "name": "staff",
+          "position": 6,
+          "allow": [
+            "manage_roles",
+            "send_messages"
+          ]
+        },
+        {
+          "name": "crew",
+          "position": 3,
+          "allow": []
+        }
+      ],
+      "entries": [],
+      "entry": "crew",
+      "rows": {
+        "send_messages": null
+      },
+      "puts": [
+        {
+          "allow": [],
+          "deny": [
+            "send_messages"
+          ],
+          "taken": true
+        }
+      ]
     }
   ]
 }

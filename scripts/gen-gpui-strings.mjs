@@ -176,7 +176,6 @@ export const browserMeansBrowser = [
   'devices.platform.browser', 'devices.platform.browserUnknown', 'devices.renameSuggestion',
   'factor.error.desktopUnsupported', 'factorSignin.oidc.working', 'factorSignin.oidc.unsupported',
   'factorSignin.passkey.body', 'factorSignin.passkey.unsupported',
-  'factorSettings.stepUp.passkeyUnsupported',
 ];
 
 /** The keys the desktop quotes (outside strings.rs) whose copy names the browser and that have no override: the

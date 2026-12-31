@@ -1,6 +1,6 @@
 [package]
 name = "dilla-desktop"
-version = "0.2.0-alpha.52"
+version = "0.2.0-alpha.53"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -36,6 +36,7 @@ tokio = { version = "1", features = ["sync", "rt", "rt-multi-thread", "time", "m
 url = "2"
 # Text selection: grapheme and word bounds (already in the lock).
 unicode-segmentation = "1.13.3"
+unicode-properties = "0.1.5"
 zeroize = "1"
 # The voice overlay's window error (screens/overlay/platform.rs): what `open_window` fails with. Already in the lock (gpui).
 anyhow = "1"

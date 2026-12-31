@@ -35,17 +35,16 @@ GU
 @gunnar
 Profile
 Message
-Mention
 Copy username
 Edit roles
 Block
 Warn member
-Welcome to #general
 Text timeout
-This is the start of #general.
+Welcome to #general
 Kick Gunnar
-TODAY
+This is the start of #general.
 Ban Gunnar
+TODAY
 Mira
 MI
 11:07

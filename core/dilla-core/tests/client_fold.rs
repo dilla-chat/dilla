@@ -1413,7 +1413,8 @@ fn an_attachment_summary_is_read_from_the_envelope() {
                 w: Some(640),
                 h: Some(480),
                 has_thumb: 1,
-                name: "map.png".into()
+                name: "map.png".into(),
+                removed: 0,
             },
             AttachmentSummary {
                 index: 1,
@@ -1422,7 +1423,8 @@ fn an_attachment_summary_is_read_from_the_envelope() {
                 w: None,
                 h: None,
                 has_thumb: 0,
-                name: String::new()
+                name: String::new(),
+                removed: 0,
             },
         ],
         "an attachment-only message (empty body) shows its files"
@@ -2062,7 +2064,8 @@ fn an_attachment_only_message_is_sent_and_its_descriptors_read_back() {
                 w: Some(640),
                 h: Some(480),
                 has_thumb: 1,
-                name: "file-31.png".into()
+                name: "file-31.png".into(),
+                removed: 0,
             },
             AttachmentSummary {
                 index: 1,
@@ -2071,7 +2074,8 @@ fn an_attachment_only_message_is_sent_and_its_descriptors_read_back() {
                 w: Some(640),
                 h: Some(480),
                 has_thumb: 1,
-                name: "file-32.png".into()
+                name: "file-32.png".into(),
+                removed: 0,
             },
         ]
     );

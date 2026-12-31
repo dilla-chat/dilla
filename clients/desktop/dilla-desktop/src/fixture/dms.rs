@@ -1,17 +1,17 @@
 //! The dms facet of a fixture: `AppState::dms` and `AppState::trust`, from `WorldSpec::dms` and the messages in `dm/<id>`. Owned by Task 13; no other file maps it.
 //!
-//! The viewer's DMs, named as the client names them (the other members' display names), each with its text group active,
+//! The viewer's DMs, each with its text group active,
 //! and each DM's messages as its timeline (`AppState::timelines` under the DM's id), oldest first. The ids are the world's
 //! world's (derived, or the sidecar's). The world names no trust state (the spec has no key rotation), so the trust slice is the core's
 //! answer for a world where nothing is blocked, except in the trust fixtures [`apply_trust`] names.
 
-use dilla_client::state::dms::{DM_KIND_GROUP, DM_KIND_PAIR, DmSummary, dm_name};
+use dilla_client::state::dms::{DM_KIND_GROUP, DM_KIND_PAIR, DmSummary};
 use dilla_client::state::trust::{SendBlock, TrustBlock, TrustSummary};
 use dilla_client::state::{
     AppState, ChannelGroupState, ChannelId, MessageId, Timeline, TimelineItem, TimelineItemState,
     UserId,
 };
-use dilla_client::testing::spec::{ChannelKind, WorldSpec, derive_id};
+use dilla_client::testing::spec::{ChannelKind, Gone, WorldSpec, derive_id};
 
 /// Maps the facet into `state`.
 pub(super) fn apply(
@@ -27,20 +27,6 @@ pub(super) fn apply(
     }
     // The world's ids: derived, or the ones a real dillad handed out (the reference's sidecar names the DM's own).
     let id = |kind: &str, local: &str| ids.map.get(&format!("{kind}:{local}")).copied();
-    let own = id("person", viewer).map(UserId);
-    let name_of = |user: UserId| {
-        world
-            .people
-            .iter()
-            .find(|p| id("person", &p.id).map(UserId) == Some(user))
-            .map_or_else(|| user.hex()[..8].to_owned(), |p| p.display.clone())
-    };
-    let own_name = world
-        .people
-        .iter()
-        .find(|p| p.id == viewer)
-        .map_or(viewer, |p| p.username())
-        .to_owned();
     let mut list = Vec::new();
     for dm in world
         .dms
@@ -57,6 +43,12 @@ pub(super) fn apply(
             .filter_map(|m| id("person", m).map(UserId))
             .collect();
         members.sort_by_key(|u| u.0);
+        let deleted = |u: &UserId| {
+            world.people.iter().any(|p| {
+                p.gone == Some(Gone::Deleted) && id("person", &p.id).map(UserId) == Some(*u)
+            })
+        };
+        let deleted = members.iter().copied().filter(deleted).collect();
         list.push(DmSummary {
             id: channel,
             kind: if dm.members.len() > 2 {
@@ -64,8 +56,8 @@ pub(super) fn apply(
             } else {
                 DM_KIND_PAIR
             },
-            name: dm_name(&members, own, &own_name, name_of),
             members,
+            deleted,
             group: ChannelGroupState::Active,
         });
         let path = format!("dm/{}", dm.id);
@@ -117,6 +109,8 @@ fn trust_of(name: &str) -> Option<(&'static [&'static str], &'static [&'static s
     match name {
         "trust/privacy" => Some((&["bjorn"], &[])),
         "trust/privacy-changed" => Some((&["bjorn"], &["mira"])),
+        // Nobody names two of the contacts any more: one account is deleted, one person left.
+        "trust/gone" => Some((&["bjorn"], &[])),
         // The same verdicts; its golden opens Mira's comparison from her alert (`dms::native_privacy_compare`).
         "trust/privacy-compare" => Some((&["bjorn"], &["mira"])),
         "dms/identity-changed" => Some((&[], &["mira"])),
@@ -167,7 +161,11 @@ pub(super) fn apply_trust(
             let is_changed = changed.contains(&p.id.as_str());
             TrustSummary {
                 user_id: ids.user(&p.id),
-                name: p.display.clone(),
+                // What the client's slice says of a contact whom no member list names.
+                name: match p.gone {
+                    Some(_) => ids.user(&p.id).hex()[..8].to_owned(),
+                    None => p.display.clone(),
+                },
                 shared: true,
                 umk: fixture_umk(&p.id, false),
                 first_seen,

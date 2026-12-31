@@ -70,6 +70,34 @@ WHERE community_blob_refs.blob_id = sqlc.arg(blob_id) AND community_blob_refs.up
 -- The admin purge removes every community's reference to the blob too (DeleteAllBlobRefs).
 DELETE FROM community_blob_refs WHERE community_blob_refs.blob_id = sqlc.arg(blob_id);
 
+-- Asset edits (00072_asset_edits.sql): the sealed name and icon a sound is shown with.
+
+-- name: InsertAssetEdit :execrows
+-- A reference's first edit; zero rows when it already has one.
+INSERT INTO community_asset_edits (community_id, blob_id, rev, editor_user, editor_device, edited_at, sealed)
+VALUES (sqlc.arg(community_id), sqlc.arg(blob_id), 1, sqlc.arg(editor_user), sqlc.arg(editor_device),
+        sqlc.arg(edited_at), sqlc.arg(sealed))
+ON CONFLICT (community_id, blob_id) DO NOTHING;
+
+-- name: ReplaceAssetEdit :execrows
+-- An edit made on rev base; zero rows when base is not the stored rev.
+UPDATE community_asset_edits
+SET rev = community_asset_edits.rev + 1, editor_user = sqlc.arg(editor_user), editor_device = sqlc.arg(editor_device),
+    edited_at = sqlc.arg(edited_at), sealed = sqlc.arg(sealed)
+WHERE community_asset_edits.community_id = sqlc.arg(community_id) AND community_asset_edits.blob_id = sqlc.arg(blob_id)
+  AND community_asset_edits.rev = sqlc.arg(base);
+
+-- name: ListAssetEdits :many
+-- GET /v1/communities/{id}/asset-edits?kind=: the edits of the community's references of one kind, by blob_id.
+SELECT community_asset_edits.community_id, community_asset_edits.blob_id, community_asset_edits.rev,
+       community_asset_edits.editor_user, community_asset_edits.editor_device, community_asset_edits.edited_at,
+       community_asset_edits.sealed
+FROM community_asset_edits
+JOIN community_blob_refs ON community_blob_refs.community_id = community_asset_edits.community_id
+  AND community_blob_refs.blob_id = community_asset_edits.blob_id
+WHERE community_asset_edits.community_id = sqlc.arg(community_id) AND community_blob_refs.kind = sqlc.arg(kind)
+ORDER BY community_asset_edits.blob_id;
+
 -- User avatar references (profile pictures, 00069_user_avatar_refs.sql): a user's reference to the blob
 -- that holds their sealed picture. At most two live per user, counted under LockUserAvatars.
 

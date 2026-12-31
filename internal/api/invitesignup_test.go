@@ -46,7 +46,7 @@ func signUpWith(t *testing.T, e *env, code, username string) (id.ID, string) {
 	var uid id.ID
 	mustUnmarshal(t, out[0], &uid)
 	tok := "signup-" + uid.String()
-	e.sess[tok] = auth.Session{UserID: uid, DeviceID: did, Scope: auth.ScopeEnrolled}
+	e.signIn(tok, uid, did)
 	return uid, tok
 }
 

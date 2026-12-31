@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/fxamacker/cbor/v2"
 
@@ -59,8 +60,14 @@ const (
 	// defaultReportLimit and maxReportLimit bound one GET /v1/reports page.
 	defaultReportLimit = 100
 	maxReportLimit     = 1000
+	// maxReportPageBytes bounds the envelopes of one page; a page holds one report whatever its size.
+	maxReportPageBytes = 8 << 20
 	// reportRequestElements is POST's [group_id, seq, envelope, k_f].
 	reportRequestElements = 4
+	// ReportRetention is how long a closed report is kept.
+	ReportRetention = 90 * 24 * time.Hour
+	// reportSweepStep is how many due reports the sweep reads at a time. It deletes each in a transaction of its own.
+	reportSweepStep = 100
 )
 
 // reportAuditAction is the audit action PATCH writes for each status.
@@ -120,6 +127,10 @@ type frankedTuple struct {
 	Tag         []byte
 	KeyID       id.ID // all zero: franked before the key id was recorded
 	RecvTS      int64
+	// author reads the user who uploaded the message; ErrNotFound when the
+	// instance does not know. It is not part of the tuple, and is read only for
+	// a report that is filed.
+	author func(context.Context) (id.ID, error)
 }
 
 // verify runs both equations and returns one of the stable result strings.
@@ -186,6 +197,7 @@ func (h *Reports) target(ctx context.Context, groupID id.ID, seq uint64) (franke
 		return frankedTuple{
 			GroupID: groupID, Epoch: msg.Epoch, Seq: msg.Seq, Uploader: msg.UploaderDevice,
 			CommitmentC: msg.CommitmentC, Tag: msg.FrankingTag, KeyID: msg.FrankingKeyID, RecvTS: msg.RecvTS,
+			author: func(ctx context.Context) (id.ID, error) { return msg.Author(ctx, h.repo) },
 		}, nil
 	case !errors.Is(err, store.ErrNotFound):
 		return frankedTuple{}, err
@@ -207,6 +219,7 @@ func (h *Reports) target(ctx context.Context, groupID id.ID, seq uint64) (franke
 	return frankedTuple{
 		GroupID: groupID, Epoch: 0, Seq: m.Seq, Uploader: m.UploaderDevice,
 		CommitmentC: m.CommitmentC, Tag: m.FrankingTag, KeyID: m.FrankingKeyID, RecvTS: recv,
+		author: func(context.Context) (id.ID, error) { return m.Sender, nil },
 	}, nil
 }
 
@@ -298,7 +311,10 @@ type reportCreated struct {
 // every caller and every sequence. The write rate class and the body cap bound
 // that work. The stored revealed_envelope is exactly the submitted bytes,
 // whatever the verification says, and franking_key_id is the message's own, not
-// the current key.
+// the current key. The answer says nothing about who wrote the message or who
+// may read the report. The same report again, while the first is open, gets the
+// first one's answer and stores nothing (store.Ops.PutReport): a client whose
+// answer was lost sends it again.
 func (h *Reports) create(w http.ResponseWriter, r *http.Request) {
 	s, err := enrolledSession(r)
 	if err != nil {
@@ -329,27 +345,37 @@ func (h *Reports) create(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, "file report", errNoSuchMessage())
 		return
 	}
+	var author *id.ID
+	switch user, err := msg.author(r.Context()); {
+	case err == nil:
+		author = &user
+	case !errors.Is(err, store.ErrNotFound):
+		h.fail(w, r, "file report", err)
+		return
+	}
 	row := store.ReportRow{
-		ID: id.New(), Reporter: s.UserID, GroupID: req.GroupID, Seq: req.Seq,
+		ID: id.New(), Reporter: s.UserID, AuthorUser: author, GroupID: req.GroupID, Seq: req.Seq,
 		RevealedEnvelope: req.Envelope, KF: req.KF, FrankingKeyID: msg.KeyID,
 		VerificationResult: verdict,
 		Status:             int32(ReportOpen),
 		Created:            h.clk.Now().Unix(),
 	}
-	if err := h.repo.PutReport(r.Context(), row); err != nil {
+	filed, err := h.repo.PutReport(r.Context(), row)
+	if err != nil {
 		h.fail(w, r, "file report", err)
 		return
 	}
 	if err := server.EncodeBody(w, http.StatusCreated, reportCreated{
-		ReportID: row.ID, VerificationResult: row.VerificationResult,
+		ReportID: filed, VerificationResult: row.VerificationResult,
 	}); err != nil {
 		h.log.Error("encode report", "err", err)
 	}
 }
 
-// reportItem is one row of GET /v1/reports: exactly eight elements, and
+// reportItem is one row of GET /v1/reports: exactly twelve elements, and
 // nothing about the group beyond the one reported message (protocol/04: the
-// report shows exactly the envelope submitted and nothing else).
+// report shows exactly the envelope submitted and nothing else), who is in it
+// and where it was sent.
 type reportItem struct {
 	_                  struct{} `cbor:",toarray"`
 	ReportID           id.ID
@@ -360,9 +386,23 @@ type reportItem struct {
 	VerificationResult string
 	Status             uint64
 	Created            uint64
+	ReporterName       *string
+	AuthorName         *string
+	ChannelID          *id.ID
+	Place              *reportPlace
 }
 
-// list is GET /v1/reports?limit=: the queue, newest first, instance admins only.
+// reportPlace is the community channel a reported message was sent in.
+type reportPlace struct {
+	_             struct{} `cbor:",toarray"`
+	ChannelName   string
+	CommunityName string
+}
+
+// list is GET /v1/reports?limit=&before=: the queue, newest first, instance
+// admins only, without the reports about the caller's own messages. A short
+// page says nothing about those: the store leaves them out before it counts,
+// and only the listed envelopes use the byte budget.
 func (h *Reports) list(w http.ResponseWriter, r *http.Request) {
 	s, err := enrolledSession(r)
 	if err != nil {
@@ -377,29 +417,81 @@ func (h *Reports) list(w http.ResponseWriter, r *http.Request) {
 	if limit <= 0 {
 		limit = defaultReportLimit
 	}
-	rows, err := h.repo.ListReports(r.Context(), limit)
+	rows, err := h.page(r, s.UserID, limit)
 	if err != nil {
 		h.fail(w, r, "list reports", err)
 		return
 	}
 	out := make([]reportItem, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, reportItem{
+		item := reportItem{
 			ReportID: row.ID, Reporter: row.Reporter, GroupID: row.GroupID, Seq: row.Seq,
 			RevealedEnvelope: row.RevealedEnvelope, VerificationResult: row.VerificationResult,
 			Status: uint64(max(row.Status, 0)), Created: uint64(max(row.Created, 0)),
-		})
+			ReporterName: nameOrNull(row.ReporterName), AuthorName: nameOrNull(row.AuthorName), ChannelID: row.ChannelID,
+		}
+		if row.CommunityName != "" {
+			item.Place = &reportPlace{ChannelName: row.ChannelName, CommunityName: row.CommunityName}
+		}
+		out = append(out, item)
 	}
 	if err := server.EncodeBody(w, http.StatusOK, out); err != nil {
 		h.log.Error("encode reports", "err", err)
 	}
 }
 
-// patch is PATCH /v1/reports/{id} [status(uint), result(tstr)] -> 204. It moves
-// the report's moderation status and writes an audit row whose detail is the
+// page is the reports of one answer: those older than ?before= that reader is
+// shown, at most limit and at most maxReportPageBytes of envelopes, but always
+// one when there is one. A before the reader is not shown is refused as one
+// that never was.
+func (h *Reports) page(r *http.Request, reader id.ID, limit int32) ([]store.ReportListing, error) {
+	p := store.ReportPage{Reader: reader, BeforeCreated: math.MaxInt64, Limit: limit}
+	if q := r.URL.Query(); q.Has("before") {
+		unknown := server.Errorf(server.CodeInvalidRequest, "before is not the id of a report")
+		before, err := id.Parse(q.Get("before"))
+		if err != nil {
+			return nil, unknown
+		}
+		row, err := h.repo.GetReport(r.Context(), before, reader)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, unknown
+		}
+		if err != nil {
+			return nil, err
+		}
+		p.BeforeCreated, p.BeforeID = row.Created, row.ID
+	}
+	sizes, err := h.repo.ListReportSizes(r.Context(), p)
+	if err != nil || len(sizes) == 0 {
+		return nil, err
+	}
+	p.Limit = 1
+	total := sizes[0]
+	for _, size := range sizes[1:] {
+		if total += size; total > maxReportPageBytes {
+			break
+		}
+		p.Limit++
+	}
+	return h.repo.ListReports(r.Context(), p)
+}
+
+func nameOrNull(name string) *string {
+	if name == "" {
+		return nil
+	}
+	return &name
+}
+
+// patch is PATCH /v1/reports/{id} [status(uint), result(tstr), seen(uint)] ->
+// 204. seen is the status the admin decided on: when the report has another by
+// now, a colleague was first, and the answer is E_REPORT_CHANGED with nothing
+// changed. It moves the report's moderation status and writes an audit row whose detail is the
 // admin's result. The report's verification_result is NOT touched: it is the
 // instance's cryptographic finding, and a moderator who could overwrite it
-// could relabel a forgery "verified".
+// could relabel a forgery "verified". A report about the caller's own message is
+// an unknown one. The audit row names that message's author, so that it stays
+// withheld from them after the report is gone (SweepReports).
 func (h *Reports) patch(w http.ResponseWriter, r *http.Request) {
 	s, err := enrolledSession(r)
 	if err != nil {
@@ -419,6 +511,7 @@ func (h *Reports) patch(w http.ResponseWriter, r *http.Request) {
 		_      struct{} `cbor:",toarray"`
 		Status uint64
 		Result string
+		Seen   uint64
 	}
 	if err := server.DecodeBody(w, r, maxCBORBody, &req); err != nil {
 		h.fail(w, r, "patch report", err)
@@ -429,6 +522,10 @@ func (h *Reports) patch(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, "patch report", server.Errorf(server.CodeInvalidRequest, "status is 0, 1 or 2"))
 		return
 	}
+	if _, ok := reportAuditAction[req.Seen]; !ok {
+		h.fail(w, r, "patch report", server.Errorf(server.CodeInvalidRequest, "seen is 0, 1 or 2"))
+		return
+	}
 	// A NUL is legal in a Go string and in a SQLite TEXT column but refused by
 	// Postgres, so it is refused on both engines alike.
 	if len(req.Result) > maxReportResultBytes || strings.ContainsRune(req.Result, 0) {
@@ -436,18 +533,36 @@ func (h *Reports) patch(w http.ResponseWriter, r *http.Request) {
 			"result must be at most %d bytes with no NUL", maxReportResultBytes))
 		return
 	}
-	actor := s.UserID
+	actor, now := s.UserID, h.clk.Now().Unix()
+	var closing *int64
+	if req.Status != ReportOpen {
+		closing = &now
+	}
 	err = h.repo.Tx(r.Context(), func(tx store.Repository) error {
-		row, err := tx.GetReport(r.Context(), reportID)
+		report, err := tx.GetReport(r.Context(), reportID, actor)
 		if err != nil {
 			return notFound(err)
 		}
-		if err := tx.UpdateReportStatus(r.Context(), reportID, int32(req.Status), row.VerificationResult); err != nil { //nolint:gosec // G115: 0..2, checked above
+		about, err := liveAuthor(r.Context(), tx, report.AuthorUser)
+		if err != nil {
+			return err
+		}
+		err = tx.UpdateReportStatus(r.Context(), reportID, actor, int32(req.Seen), int32(req.Status), closing) //nolint:gosec // G115: 0..2, checked above
+		switch {
+		case errors.Is(err, store.ErrConflict):
+			return server.Errorf(server.CodeConflict, "the reporter has another open report of the same message")
+		case errors.Is(err, store.ErrNotFound):
+			// It has another status than seen, or it was swept since it was read above.
+			if _, err := tx.GetReport(r.Context(), reportID, actor); err != nil {
+				return notFound(err)
+			}
+			return server.Errorf(server.CodeReportChanged, "the report has another status by now")
+		case err != nil:
 			return err
 		}
 		return tx.Audit(r.Context(), store.AuditRow{
 			Actor: &actor, Action: action, Target: reportID.String(), Detail: req.Result,
-			At: h.clk.Now().Unix(),
+			At: now, AboutUser: about,
 		})
 	})
 	if err != nil {
@@ -457,10 +572,78 @@ func (h *Reports) patch(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// liveAuthor is the author an audit row is about: nil when unknown or when the
+// account is deleted, because then nobody is left to withhold the row from and
+// the id is not written down again. It holds the account's row first, before
+// the caller takes the report's (store.Devices names the order): otherwise a
+// deletion could clear the audit log between this read and the new row.
+// LockUser keeps a deletion out and lets a ban or a join that names the author pass.
+func liveAuthor(ctx context.Context, tx store.Repository, author *id.ID) (*id.ID, error) {
+	if author == nil {
+		return nil, nil
+	}
+	err := tx.LockUser(ctx, *author)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	user, err := tx.GetUser(ctx, *author)
+	if err != nil || user.DeletedAt != nil {
+		return nil, err
+	}
+	return author, nil
+}
+
 func (h *Reports) fail(w http.ResponseWriter, r *http.Request, what string, err error) {
 	var se *server.Error
 	if !errors.As(err, &se) {
 		h.log.ErrorContext(r.Context(), what, "err", err)
 	}
 	server.WriteError(w, err)
+}
+
+// SweepReports deletes the reports that have been closed for ReportRetention,
+// and empties the notes of their audit rows: a note is free text about a private
+// message. Who decided, when and what stay. The maintenance tick runs it.
+//
+// Each report goes in a transaction of its own, which holds its author's row
+// before it touches the report and its audit rows, as a deletion of that account
+// does (store.LockUser): two transactions that each hold rows of more than one
+// person could otherwise wait for each other.
+func SweepReports(ctx context.Context, repo store.Repository, now time.Time) error {
+	cutoff := now.Add(-ReportRetention).Unix()
+	for {
+		due, err := repo.ListReportsClosedBefore(ctx, cutoff, reportSweepStep)
+		if err != nil || len(due) == 0 {
+			return err
+		}
+		swept := 0
+		for _, report := range due {
+			gone := false
+			if err := repo.Tx(ctx, func(tx store.Repository) error {
+				gone = false
+				if report.Author != nil {
+					if err := tx.LockUser(ctx, *report.Author); err != nil && !errors.Is(err, store.ErrNotFound) {
+						return err
+					}
+				}
+				var err error
+				if gone, err = tx.DeleteReportClosedBefore(ctx, report.ID, cutoff); err != nil || !gone {
+					return err
+				}
+				return tx.EmptyReportNotes(ctx, report.ID)
+			}); err != nil {
+				return err
+			}
+			if gone {
+				swept++
+			}
+		}
+		// None of them could go (each was opened again meanwhile): what is left is not due.
+		if swept == 0 || len(due) < reportSweepStep {
+			return nil
+		}
+	}
 }

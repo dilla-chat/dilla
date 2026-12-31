@@ -253,8 +253,11 @@ pub struct VoiceState {
     /// older version) has no entry, and its tile shows what arrives only.
     pub share_settings: BTreeMap<DeviceId, ReceivedShare>,
     /// Wire 10: call states read while the own call was joining, at most
-    /// [`crate::features::share_quality::MAX_PENDING`]; taken when the call is in, dropped when it ends.
+    /// [`crate::features::share_quality::MAX_PENDING`], and as many lines; taken when the call is in, dropped when it
+    /// ends.
     pub pending_call_states: Vec<PendingCallState>,
+    /// The lines of the own call's chat ([`crate::features::call_chat`]); they go with the call.
+    pub chat: crate::features::call_chat::CallChat,
     /// Wire 10: each device's newest watched set, for the own call only, by the watching device
     /// ([`crate::features::watching`]). A device that leaves the call's roster, or whose call this device leaves, loses
     /// it.
@@ -290,6 +293,23 @@ impl VoiceState {
     /// In a call or on the way into one.
     pub fn in_call(&self) -> bool {
         self.call.phase != CallPhase::Idle
+    }
+
+    /// The own call becomes `call`, and everything that belonged to the one before goes: what was heard, seen, shared
+    /// and written in it. The one place a call ends or starts anew in, so that no field is forgotten in one of them.
+    pub fn end_call(&mut self, call: OwnCall) {
+        self.call = call;
+        self.speaking.clear();
+        self.sfu_remotes.clear();
+        self.verified_peers.clear();
+        self.screen_streams.clear();
+        self.share_settings.clear();
+        self.pending_call_states.clear();
+        self.chat = Default::default();
+        self.watching.clear();
+        self.streams_gone.clear();
+        self.share = LocalShare::default();
+        self.camera_start = CameraStart::Idle;
     }
 
     /// The flags this device asks the instance to show for it (`voice_self`: bit 0 mute, bit 1 deafen).

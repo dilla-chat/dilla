@@ -23,6 +23,8 @@ pub enum ReplyState {
     Missing,
     /// Deleted.
     Deleted,
+    /// Written by somebody this person blocked: neither their name nor their words, only that it is blocked.
+    Blocked,
 }
 
 /// `.d-message-row__reply`: gap 0.375rem, margin 0 0 0.125rem.
@@ -56,6 +58,7 @@ pub struct ReplyLine {
     text: SharedString,
     state: ReplyState,
     picture: Option<AvatarPicture>,
+    gone: bool,
     on_jump: Option<Jump>,
 }
 
@@ -73,6 +76,7 @@ impl ReplyLine {
             text: text.into(),
             state,
             picture: None,
+            gone: false,
             on_jump: None,
         }
     }
@@ -80,6 +84,12 @@ impl ReplyLine {
     /// The author's profile picture, once decoded.
     pub fn picture(mut self, picture: Option<AvatarPicture>) -> Self {
         self.picture = picture;
+        self
+    }
+
+    /// The author is gone ([`Avatar::gone`]).
+    pub fn gone(mut self, gone: bool) -> Self {
+        self.gone = gone;
         self
     }
 
@@ -114,14 +124,15 @@ impl RenderOnce for ReplyLine {
                 .child(
                     Avatar::new("reply-avatar", self.author.clone())
                         .size(AvatarSize::Mini)
-                        .picture(self.picture.clone()),
+                        .picture(self.picture.clone())
+                        .gone(self.gone),
                 )
                 .child(
                     line(self.author.clone(), size, lh, color::FG_STRONG)
                         .weight(font::WEIGHT_DISPLAY),
                 )
                 .child(line(self.text.clone(), size, lh, color::FG_2).ellipsis()),
-            ReplyState::Missing | ReplyState::Deleted => div()
+            ReplyState::Missing | ReplyState::Deleted | ReplyState::Blocked => div()
                 .flex()
                 .items_center()
                 .gap(px(GAP))

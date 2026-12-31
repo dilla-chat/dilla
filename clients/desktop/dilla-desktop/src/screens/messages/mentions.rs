@@ -747,10 +747,17 @@ pub fn excerpt_body(
     name_tokens(true, state, channel, community, excerpt)
 }
 
-/// An old excerpt a Bot still holds, with everything after its first `||` read as a spoiler.
-pub fn hide_after_mark(old: &str) -> String {
-    let text: dilla_client::features::notify::Text = std::sync::Arc::new(crate::strings::tf);
-    dilla_client::features::notify::hide_after_mark(old, &text)
+/// [`body_text`] of the text as its author wrote it, for a dialog that says what is sent: every spoiler shows, between its
+/// markers.
+pub fn written_text(
+    state: &dilla_client::state::AppState,
+    channel: Option<dilla_client::state::ChannelId>,
+    body: &str,
+) -> String {
+    let all = (0..=u16::MAX)
+        .take(dilla_client::features::notify::spoiler_spans(body).len())
+        .collect();
+    body_text_spoilers(state, channel, None, body, &SpoilerMode::Copy(&all)).0
 }
 
 /// What a pill in a pane's text opens.

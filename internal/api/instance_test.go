@@ -109,8 +109,8 @@ func TestInstanceAdvertisesUploadClassesAndHelloStaysAtNine(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := decodeAdvertised(t, ds.AdvertisedUploadClasses())
-	if len(doc) != 12 || !reflect.DeepEqual(doc[11], want) {
-		t.Fatalf("the instance document (%d elements) ends with %v, want upload_classes %v", len(doc), doc[len(doc)-1], want)
+	if len(doc) < 12 || !reflect.DeepEqual(doc[11], want) {
+		t.Fatalf("the instance document has %d elements and at 11 not upload_classes %v: %v", len(doc), want, doc)
 	}
 	hello, err := gateway.HelloPayload([]uint64{10}, []uint64{1}, []uint64{1}, 30000, 131584, id.ID{1}, 1, 300, 300)
 	if err != nil {
@@ -122,5 +122,23 @@ func TestInstanceAdvertisesUploadClassesAndHelloStaysAtNine(t *testing.T) {
 	}
 	if len(elems) != 9 {
 		t.Fatalf("hello has %d elements, want 9 (upload_classes live only in GET /v1/instance)", len(elems))
+	}
+}
+
+// The thirteenth element is the bit field of what this instance does beyond its wire version: bit 1, reports are
+// withheld from their author and paged; bit 2, a moderator can remove files of a message (protocol/09 § Instance).
+func TestInstanceDocumentFeatures(t *testing.T) {
+	_, deps := newTestAPI(t)
+	deps.ExternalSenderPub = make([]byte, 32)
+	m := server.NewMux()
+	api.Register(m, deps)
+	rec := httptest.NewRecorder()
+	m.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/instance", nil))
+	var doc []any
+	if err := cborx.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+		t.Fatalf("GET /v1/instance = %d: %v", rec.Code, err)
+	}
+	if len(doc) != 13 || doc[12] != uint64(3) {
+		t.Fatalf("the instance document (%d elements) ends with %v, want features 3 as the thirteenth", len(doc), doc[len(doc)-1])
 	}
 }

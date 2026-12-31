@@ -382,7 +382,7 @@ fn conversation_block_and_removed_note(cx: &mut TestAppContext) {
         id: channel,
         kind: dilla_client::state::dms::DM_KIND_PAIR,
         members: vec![UserId([1; 16]), UserId([9; 16])],
-        name: "Ada".into(),
+        deleted: Vec::new(),
         group: dilla_client::state::ChannelGroupState::Active,
     }]);
     state.trust.send_blocks.insert(
@@ -445,6 +445,35 @@ fn parity_dms_home() {
 )]
 fn parity_dms_home_b() {
     native("home-b");
+}
+
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn parity_dms_gone() {
+    native("gone");
+}
+
+/// Settings -> Safety numbers with a contact whose account was deleted and one who left.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn parity_trust_gone() {
+    native_trust("trust/gone", "trust-gone");
+}
+
+/// The old messages of a deleted account and of somebody who left, in a server's channel.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn parity_messages_gone() {
+    native_trust("messages/gone", "messages-gone");
 }
 
 #[test]

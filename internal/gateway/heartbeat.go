@@ -84,6 +84,25 @@ type botSessionValidator interface {
 	ValidateSessionHash(ctx context.Context, tokenHash []byte) error
 }
 
+// accountChangedSignIn is op 13's kind for how the account signs in (protocol/02): the device reads
+// GET /v1/auth/factors.
+const accountChangedSignIn = 255
+
+// tellPasswordReset tells a device that the host reset its account's password, which `dillad admin` cannot: it is another
+// process. The end of the new one-time password is how a reset shows; one that the person has replaced is no news.
+func tellPasswordReset(c *conn, now *int64) {
+	c.mu.Lock()
+	told := c.passwordReset
+	c.passwordReset = now
+	c.mu.Unlock()
+	if now == nil || told != nil && *told == *now {
+		return
+	}
+	if payload, err := cborx.Marshal([]any{uint64(accountChangedSignIn), uint64(0)}); err == nil {
+		c.send(Frame{Op: OpAccountChanged, Payload: payload})
+	}
+}
+
 // sweepSessions is the other half of protocol/02 §2.2 point 6. `dillad admin` is a separate process
 // from `dillad serve`: disabling a user or revoking a device there deletes the session rows and
 // cannot close a socket, because it holds no handle on this registry. What makes the socket end is
@@ -130,8 +149,12 @@ func (g *Gateway) sweepSessions(ctx context.Context) {
 			}
 			continue
 		}
+		if err == nil {
+			tellPasswordReset(c, row.PasswordReset)
+			continue
+		}
 		if !errors.Is(err, store.ErrNotFound) {
-			if err != nil && g.opts.Log != nil {
+			if g.opts.Log != nil {
 				g.opts.Log.Warn("reading a connection's session failed; leaving it open", "err", err)
 			}
 			continue

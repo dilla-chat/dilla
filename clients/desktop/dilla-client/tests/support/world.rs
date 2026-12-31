@@ -611,3 +611,34 @@ impl Drop for Socket {
         self.pump.abort();
     }
 }
+
+/// This machine's clock.
+pub fn wall_clock() -> i64 {
+    let since = std::time::UNIX_EPOCH.elapsed().unwrap();
+    i64::try_from(since.as_secs()).unwrap()
+}
+
+/// The test host's clock stands still, and a proof lives for 25 seconds: from here on it goes with the wall clock, as long as
+/// the test runs. What a test moves it on by itself is kept.
+pub async fn follow_wall_clock(host: &Host) {
+    dilla_client::testing::host::now_follows_wall_clock(&host.control);
+    let behind = wall_clock() - i64::try_from(host_now(host).await).unwrap();
+    advance_clock(host, u64::try_from(behind).unwrap_or(0)).await;
+    let url = format!("{}/debug/clock", host.control);
+    tokio::spawn(async move {
+        let (http, mut through) = (reqwest::Client::new(), Instant::now());
+        loop {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            let seconds = through.elapsed().as_secs();
+            let moved = http
+                .post(&url)
+                .header("content-type", "application/json")
+                .body(format!(r#"{{"seconds":{seconds}}}"#));
+            // The host is gone.
+            if seconds > 0 && moved.send().await.is_err() {
+                return;
+            }
+            through += Duration::from_secs(seconds);
+        }
+    });
+}

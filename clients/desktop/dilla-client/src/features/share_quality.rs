@@ -15,21 +15,31 @@
 //!   restarted after the first one landed, or whose first read raced its own join. Every device says its watched set
 //!   when it changes, and again [`CONFIRM_AFTER`] after each new epoch while it is not empty. Both kinds keep under the
 //!   instance's limit of [`BURST`] per [`WINDOW`] with one bucket of their own.
+//! - **Lines** of the call's chat ([`crate::features::call_chat`]) go out by the same loop and from the same bucket, one
+//!   at a time, after a due quality or watched set. Mute, deafen and push to talk are no call states: they go to the
+//!   instance on the gateway's own frame (`voice_self`), so no number of lines holds them back.
+//! - **In a timeout** the instance takes no call state in a community's call ([`Pacer::hold`]). The share itself goes on
+//!   without its quality, and this device's watching is not counted, until the timeout is over or lifted: then what
+//!   holds is said.
 //!
 //! Nothing here logs a height, a rate, an id, a name or who watches.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use tokio::sync::Notify;
+use tokio::time::Instant;
 
 use crate::calls::CallPhase;
 use crate::client::Inner;
+use crate::features::call_chat::{self, ChatText};
+use crate::features::moderation::Moderation;
 use crate::gateway::frames::Value;
 use crate::state::voice::{PendingCallState, ReceivedShare, ShareSetting, VoiceState};
-use crate::state::{AppState, DeviceId, UserId};
+use crate::state::{AppState, CommunityId, DeviceId, UserId};
 use crate::sync::assets::upload_of;
+use crate::sync::requests::ENDS_WITH_CALLER;
 use crate::sync::timeline::{CallStateBody, CallStateRow};
 
 /// The call state's kind for a screen share's quality.
@@ -39,10 +49,14 @@ pub const BURST: u32 = 4;
 pub const WINDOW: Duration = Duration::from_secs(10);
 /// A started share says its quality again after this long; a watched set is said again this long after a new epoch.
 pub const CONFIRM_AFTER: Duration = Duration::from_secs(3);
+/// In a timeout, it is asked again after this long at most whether it still lasts: it may be lifted.
+pub const ASK_AGAIN: Duration = Duration::from_secs(60);
+/// The longest one post, or one question about a timeout, may take: a dead connection holds nothing else back.
+const ANSWER_WITHIN: Duration = Duration::from_secs(10);
 /// The highest height and rate a receiver takes (the core refuses more already).
 const MAX_HEIGHT: u64 = 8640;
 const MAX_FPS: u64 = 240;
-/// The most call states kept while the own call joins.
+/// The most call states kept while the own call joins; lines are counted apart, so that many do not push out a quality.
 pub const MAX_PENDING: usize = 16;
 
 /// Takes a call state the core accepted from `group` into `v`, the `n`th taken: only for the own call's group. A
@@ -66,8 +80,13 @@ pub fn receive(v: &mut VoiceState, group: [u8; 16], row: &CallStateRow, n: u64) 
         return take(v, row, n);
     }
     if matches!(call.phase, CallPhase::Joining | CallPhase::WaitingForRemove) {
-        if v.pending_call_states.len() >= MAX_PENDING {
-            v.pending_call_states.remove(0);
+        let line = |b: &CallStateBody| matches!(b, CallStateBody::Chat { .. });
+        let kept = &mut v.pending_call_states;
+        let same = |p: &PendingCallState| line(&p.row.body) == line(&row.body);
+        if kept.iter().filter(|p| same(p)).count() >= MAX_PENDING
+            && let Some(oldest) = kept.iter().position(same)
+        {
+            kept.remove(oldest);
         }
         v.pending_call_states.push(PendingCallState {
             group,
@@ -91,6 +110,7 @@ fn take(v: &mut VoiceState, row: &CallStateRow, received: u64) -> bool {
                 row.seq,
             );
         }
+        CallStateBody::Chat { .. } => return call_chat::take(v, row),
         CallStateBody::Quality { height, fps, .. } => (*height, *fps),
     };
     let device = DeviceId(row.sender_device);
@@ -134,7 +154,7 @@ pub fn prune_stopped(
     v: &mut VoiceState,
     before: &BTreeSet<DeviceId>,
     now: &BTreeSet<DeviceId>,
-    at: Instant,
+    at: std::time::Instant,
 ) {
     for d in before.difference(now) {
         v.share_settings.remove(d);
@@ -154,13 +174,25 @@ pub fn prune_roster(v: &mut VoiceState) {
     crate::features::watching::prune_roster(v);
 }
 
-/// What one send says.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// What one send says. Its `Debug` says the kind.
+#[derive(Clone, PartialEq, Eq)]
 pub enum What {
     /// Kind 1: the own share's quality.
     Quality(ShareSetting),
     /// Kind 2: the screen streams this device watches, ascending.
     Watching(Vec<[u8; 16]>),
+    /// Kind 3: a line of the call's chat.
+    Chat { line: [u8; 16], text: ChatText },
+}
+
+impl std::fmt::Debug for What {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Quality(_) => "Quality",
+            Self::Watching(_) => "Watching",
+            Self::Chat { .. } => "Chat",
+        })
+    }
 }
 
 /// A send the pacer asks for: this into this call group.
@@ -178,6 +210,16 @@ pub enum Next {
     Wait(Instant),
     /// Nothing until something changes.
     Idle,
+    /// Nothing until it is known whether the timeout met in this call group still lasts ([`Pacer::hold`] again, or
+    /// [`Pacer::release`]).
+    Ask([u8; 16]),
+}
+
+/// When to ask about a timeout that lasts until `expires`, at `now`, which is `server_now` by the instance's clock (both
+/// in Unix seconds): once it is over, and after [`ASK_AGAIN`] at the latest.
+pub fn ask_at(now: Instant, expires: u64, server_now: u64) -> Instant {
+    let left = Duration::from_secs(expires.saturating_sub(server_now).saturating_add(1));
+    now + left.min(ASK_AGAIN)
 }
 
 /// When the own share's quality and the own watched set are sent ([`Pacer::next`]). A quality: on a start or a change,
@@ -195,14 +237,35 @@ pub struct Pacer {
     /// The watched set said last: the call group, its epoch then, the set.
     watch_sent: Option<([u8; 16], u64, Vec<[u8; 16]>)>,
     watch_confirm_at: Option<Instant>,
+    /// The oldest line that waits, for this [`Pacer::next`] only: the lines themselves are in the state.
+    line: Option<([u8; 16], ChatText)>,
     /// Which kind the last send was ([`Pacer::failed`]).
-    last_watching: bool,
+    last: Last,
     /// The last watched set did not go out: it is said again, an empty one too.
     watch_owed: bool,
+    /// What went before the lines did not go out: the next line has its turn first, so that a quality refused again and
+    /// again does not take every token.
+    line_first: bool,
     /// The bucket: the milliseconds of credit held (a full bucket is [`WINDOW`]; a send costs `WINDOW / BURST`), as of
     /// `at`.
     level_ms: u64,
     at: Option<Instant>,
+    /// The call group whose instance refuses this person for a timeout, and when to ask about it.
+    held: Option<([u8; 16], Instant)>,
+    /// The call group and epoch a refusal that no timeout explains came in, and when to try again.
+    refused: Option<([u8; 16], u64, Instant)>,
+    /// When the instance said that something changed, since the last question about the timeout started: that
+    /// question's answer may be older.
+    changed: Option<Instant>,
+    /// The instance's limit was met (429): nothing is sent before this.
+    limited: Option<Instant>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Last {
+    Quality,
+    Watching,
+    Line,
 }
 
 impl Default for Pacer {
@@ -214,10 +277,16 @@ impl Default for Pacer {
             watch_want: Vec::new(),
             watch_sent: None,
             watch_confirm_at: None,
-            last_watching: false,
+            line: None,
+            last: Last::Quality,
             watch_owed: false,
+            line_first: false,
             level_ms: WINDOW.as_millis() as u64,
             at: None,
+            held: None,
+            refused: None,
+            changed: None,
+            limited: None,
         }
     }
 }
@@ -256,6 +325,11 @@ impl Pacer {
         streams.dedup();
         streams.truncate(crate::features::watching::MAX_STREAMS);
         self.watch_want = streams;
+    }
+
+    /// The oldest line of the own call's chat that waits to be sent.
+    pub fn set_line(&mut self, line: Option<([u8; 16], ChatText)>) {
+        self.line = line;
     }
 
     /// Whether the quality is due at `now` in the call group `group` at `epoch`.
@@ -300,25 +374,70 @@ impl Pacer {
             self.watch_sent = None;
             self.watch_confirm_at = None;
             self.watch_owed = false;
+            self.held = None;
+            self.refused = None;
+            self.line = None;
             return Next::Idle;
         };
-        let quality = self.quality_due(now, group, epoch);
-        let watching = self.watching_due(now, group, epoch);
-        if !quality && !watching {
+        match self.held {
+            Some((g, at)) if g == group => {
+                return if now < at {
+                    Next::Wait(at)
+                } else {
+                    self.asking();
+                    Next::Ask(group)
+                };
+            }
+            // Another call: its instance or community may know of no timeout.
+            _ => self.held = None,
+        }
+        // An unexplained refusal holds back what is said by itself, and not a line, which somebody just wrote.
+        let refused = match self.refused {
+            Some((g, e, at)) if (g, e) == (group, epoch) && now < at => Some(at),
+            _ => {
+                self.refused = None;
+                None
+            }
+        };
+        let quality = refused.is_none() && self.quality_due(now, group, epoch);
+        let watching = refused.is_none() && self.watching_due(now, group, epoch);
+        let line_first = self.line_first && self.line.is_some();
+        // When something is due though nothing changes.
+        let due_at = refused.or_else(|| {
             let quality_at = self.want.and(self.confirm_at);
-            return match (quality_at, self.watch_confirm_at) {
-                (Some(a), Some(b)) => Next::Wait(a.min(b)),
-                (Some(a), None) | (None, Some(a)) => Next::Wait(a),
-                (None, None) => Next::Idle,
-            };
+            quality_at.into_iter().chain(self.watch_confirm_at).min()
+        });
+        if !quality && !watching && self.line.is_none() {
+            return due_at.map_or(Next::Idle, Next::Wait);
         }
         self.refill(now);
         let cost = Self::cost_ms();
-        if self.level_ms < cost {
-            return Next::Wait(now + Duration::from_millis(cost - self.level_ms));
+        let token_at = now + Duration::from_millis(cost.saturating_sub(self.level_ms));
+        let free_at = self.limited.map_or(token_at, |at| at.max(token_at));
+        if now < free_at {
+            // Something may be due before a line that waits: the quality then has its turn first.
+            return Next::Wait(
+                due_at
+                    .filter(|at| *at > now)
+                    .map_or(free_at, |at| at.min(free_at)),
+            );
         }
         self.level_ms -= cost;
-        self.last_watching = !quality;
+        if (line_first || !quality && !watching)
+            && let Some((line, text)) = self.line.take()
+        {
+            self.last = Last::Line;
+            self.line_first = false;
+            return Next::Send(Send {
+                group,
+                what: What::Chat { line, text },
+            });
+        }
+        self.last = if quality {
+            Last::Quality
+        } else {
+            Last::Watching
+        };
         if quality {
             let setting = self.want.unwrap_or(ShareSetting { height: 0, fps: 0 });
             let confirm = self.confirm_at.is_some_and(|at| now >= at);
@@ -345,14 +464,61 @@ impl Pacer {
         })
     }
 
-    /// The last send did not go out: it is owed again (its credit is spent: the instance may have counted it).
+    /// The last send did not go out: it is owed again (its credit is spent: the instance may have counted it). Never a
+    /// line: whether it is tried again is its own state's to say, and after a refusal only the person's.
     pub fn failed(&mut self) {
-        if self.last_watching {
+        match self.last {
             // Owed as it was, the empty set ("stopped watching") too.
-            self.watch_owed = true;
-        } else {
-            self.sent = None;
+            Last::Watching => self.watch_owed = true,
+            Last::Quality => self.sent = None,
+            Last::Line => return,
         }
+        self.line_first = true;
+    }
+
+    /// The instance's limit is met: nothing of any kind is sent before `until`.
+    pub fn limited(&mut self, until: Instant) {
+        self.limited = Some(until);
+    }
+
+    /// Whether a timeout holds back the sends into the call `group`.
+    pub fn holds(&self, group: [u8; 16]) -> bool {
+        self.held.is_some_and(|(g, _)| g == group)
+    }
+
+    /// A question about the timeout starts: its answer knows of every change so far.
+    pub fn asking(&mut self) {
+        self.changed = None;
+    }
+
+    /// This person is in a timeout in the call `group`: nothing is sent into it, and the timeout is asked about at
+    /// `at`, or at once when something changed while the question was out.
+    pub fn hold(&mut self, group: [u8; 16], at: Instant) {
+        self.held = Some((group, self.changed.unwrap_or(at)));
+    }
+
+    /// The instance refused this person in the call `group` at `epoch`, and no timeout is known that says why: it is
+    /// tried again at `at`, or once the call, its epoch or something else ([`Pacer::ask_now`]) changed.
+    pub fn refused(&mut self, group: [u8; 16], epoch: u64, at: Instant) {
+        self.refused = Some((group, epoch, self.changed.unwrap_or(at)));
+    }
+
+    /// Something changed for this person at `now`, perhaps a timeout: what holds the sends back is asked about, or
+    /// tried, again.
+    pub fn ask_now(&mut self, now: Instant) {
+        self.changed = Some(now);
+        self.refused = None;
+        if let Some((_, at)) = &mut self.held {
+            *at = now;
+        }
+    }
+
+    /// The timeout is over: the current quality and watched set are owed, also when they were said before it, as somebody
+    /// may have joined since.
+    pub fn release(&mut self) {
+        self.held = None;
+        self.sent = None;
+        self.watch_owed |= !self.watch_want.is_empty();
     }
 }
 
@@ -367,18 +533,27 @@ struct Sender {
     pacer: Mutex<Pacer>,
     wake: Notify,
     seq: std::sync::atomic::AtomicU64,
+    /// The instance's answers in the loop's own test.
+    #[cfg(test)]
+    script: Option<tests::Script>,
 }
 
 type Registry = Mutex<Vec<(Weak<Inner>, Arc<Sender>)>>;
 
-/// `inner`'s sender, and whether it was just made (its loop is then started).
-fn sender(inner: &Arc<Inner>) -> (Arc<Sender>, bool) {
+/// The senders of the clients that live.
+fn registry() -> std::sync::MutexGuard<'static, Vec<(Weak<Inner>, Arc<Sender>)>> {
     static REGISTRY: OnceLock<Registry> = OnceLock::new();
     let mut reg = REGISTRY
         .get_or_init(Registry::default)
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     reg.retain(|(w, _)| w.strong_count() > 0);
+    reg
+}
+
+/// `inner`'s sender, and whether it was just made (its loop is then started).
+fn sender(inner: &Arc<Inner>) -> (Arc<Sender>, bool) {
+    let mut reg = registry();
     let me = Arc::downgrade(inner);
     if let Some((_, s)) = reg.iter().find(|(w, _)| w.ptr_eq(&me)) {
         return (s.clone(), false);
@@ -387,6 +562,8 @@ fn sender(inner: &Arc<Inner>) -> (Arc<Sender>, bool) {
         pacer: Mutex::new(Pacer::default()),
         wake: Notify::new(),
         seq: std::sync::atomic::AtomicU64::new(0),
+        #[cfg(test)]
+        script: None,
     });
     reg.push((me, s.clone()));
     (s, true)
@@ -418,6 +595,11 @@ fn with_pacer(inner: &Arc<Inner>, change: impl FnOnce(&mut Pacer)) {
     s.wake.notify_one();
 }
 
+/// A line waits: the loop runs, and looks.
+pub(crate) fn start(inner: &Arc<Inner>) {
+    with_pacer(inner, |_| {});
+}
+
 /// The own share's published quality changed (`None`: it stopped).
 pub(crate) fn set_own(inner: &Arc<Inner>, want: Option<ShareSetting>) {
     with_pacer(inner, |p| p.set(want, Instant::now()));
@@ -428,39 +610,157 @@ pub(crate) fn set_watching(inner: &Arc<Inner>, streams: Vec<[u8; 16]>) {
     with_pacer(inner, |p| p.set_watching(streams));
 }
 
-/// The sender's loop: it lives as long as its client.
+/// Op 54 for `community`: the instance sends it to a person whose timeout there was set or lifted, among other things.
+pub(crate) fn on_community_changed(inner: &Arc<Inner>, community: CommunityId) {
+    if inner.snapshot().voice.call.community != Some(community) {
+        return;
+    }
+    let me = Arc::downgrade(inner);
+    let found = registry().iter().find(|(w, _)| w.ptr_eq(&me)).cloned();
+    if let Some((_, s)) = found {
+        lock(&s.pacer).ask_now(Instant::now());
+        s.wake.notify_one();
+    }
+}
+
+/// When this person's timeout in the call's community is to be asked about next; `None` when they are in none, and an
+/// error when that is not known. A DM call is in no community.
+async fn timeout_ask(inner: &Arc<Inner>) -> Result<Option<Instant>, crate::sync::api::ApiError> {
+    let Some(community) = inner.snapshot().voice.call.community else {
+        return Ok(None);
+    };
+    let moderation = Moderation::of(inner);
+    let asked = tokio::time::timeout(ANSWER_WITHIN, moderation.own_timeout(community)).await;
+    let late = |_| crate::sync::api::ApiError::local(0, "E_NETWORK", "no answer in time");
+    let expires = asked.map_err(late)??;
+    Ok(expires.map(|at| ask_at(Instant::now(), at, inner.api().server_now_s())))
+}
+
+/// Why a call state was not taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Refused {
+    /// The instance refuses this person (403), without saying why.
+    Forbidden,
+    /// The instance's limit (429): not before then.
+    Limited(Duration),
+    /// It would be refused again.
+    Never,
+    /// It was not taken, and may be in a moment: a commit in between, no connection.
+    NotNow,
+    /// Nobody knows whether it was taken: no answer, or one that does not say.
+    Lost,
+    /// This device left the call meanwhile.
+    Left,
+}
+
+impl Refused {
+    /// The instance's answer. What it says of an epoch that moved on (409, 425) is passed by the next try, sealed anew.
+    fn of_answer(status: u16, code: &str, retry_after_ms: Option<u64>) -> Self {
+        match status {
+            403 => Self::Forbidden,
+            429 => Self::Limited(
+                retry_after_ms
+                    .map_or(WINDOW / BURST, Duration::from_millis)
+                    .min(ASK_AGAIN),
+            ),
+            400 | 404 | 410 | 413 | 422 => Self::Never,
+            409 | 425 => Self::NotNow,
+            // Never written (protocol: the socket's own refusal).
+            0 if code == "E_NETWORK" => Self::NotNow,
+            _ => Self::Lost,
+        }
+    }
+
+    /// The core's refusal to seal. `E_CORE_STATE`: a commit or a proposal is pending, as when somebody joins or leaves. A
+    /// leaf's verdict: somebody's new device, whose signed list is being read; a changed identity is none, and stays.
+    fn of_core(code: &str) -> Self {
+        if code == "E_CORE_STATE" || crate::features::voice::is_leaf_verdict(code) {
+            Self::NotNow
+        } else {
+            Self::Never
+        }
+    }
+}
+
+/// The instance refused this person in the call `group`: whether it is a timeout, which then holds the sends back.
+async fn ask_why(inner: &Arc<Inner>, s: &Sender, group: [u8; 16]) -> bool {
+    lock(&s.pacer).asking();
+    let asked = timeout_ask(inner).await;
+    if let Ok(Some(at)) = asked {
+        lock(&s.pacer).hold(group, at);
+        return true;
+    }
+    false
+}
+
+/// The sender's loop: it lives as long as its client. Every wait in it ends when a line runs out of time.
 async fn run(
     inner: Weak<Inner>,
     mut states: tokio::sync::watch::Receiver<Arc<AppState>>,
     s: Arc<Sender>,
 ) {
     loop {
-        let call = own_call(&states.borrow_and_update());
-        let next = lock(&s.pacer).next(Instant::now(), call);
-        match next {
+        let snap = states.borrow_and_update().clone();
+        let call = own_call(&snap);
+        let ends = call_chat::first_end(&snap.voice);
+        let line = call_chat::waiting(&snap.voice).next();
+        let line = line.map(|l| (l.id, l.text.clone()));
+        drop(snap);
+        let now = Instant::now();
+        // In a timeout nothing waits for its end: a line fails, and only its writer sends it again.
+        let held = call.is_some_and(|(group, _)| lock(&s.pacer).holds(group));
+        if line.is_some() && (held || ends.is_some_and(|at| at <= now)) {
+            let Some(inner) = inner.upgrade() else { return };
+            let over = move |s: &mut AppState| {
+                if held {
+                    call_chat::failed(&mut s.voice, None);
+                } else {
+                    call_chat::expire(&mut s.voice, now);
+                }
+            };
+            // Answered once the snapshot says so: the loop reads what waits from it.
+            if inner.publish_settled(over).await.is_err() {
+                return;
+            }
+            continue;
+        }
+        let next = {
+            let mut pacer = lock(&s.pacer);
+            pacer.set_line(line);
+            pacer.next(now, call)
+        };
+        let wait = match next {
             Next::Send(send) => {
                 let Some(inner) = inner.upgrade() else { return };
-                if !post(&inner, &s, send).await {
-                    lock(&s.pacer).failed();
-                    // A refused send waits for the next change, or a second.
-                    let _ = tokio::time::timeout(Duration::from_secs(1), s.wake.notified()).await;
+                let limit = ends.map_or(now + ANSWER_WITHIN, |at| at.min(now + ANSWER_WITHIN));
+                if one(&inner, &s, &mut states, send, call, limit)
+                    .await
+                    .is_err()
+                {
+                    return;
                 }
                 continue;
             }
-            Next::Wait(at) => {
-                let left = at.saturating_duration_since(Instant::now());
-                tokio::select! {
-                    () = tokio::time::sleep(left) => {}
-                    () = s.wake.notified() => {}
-                    r = states.changed() => if r.is_err() { return },
+            Next::Ask(group) => {
+                let Some(inner) = inner.upgrade() else { return };
+                let asked = timeout_ask(&inner).await;
+                let mut pacer = lock(&s.pacer);
+                match asked {
+                    Ok(None) => pacer.release(),
+                    Ok(Some(at)) => pacer.hold(group, at),
+                    // Not known: it lasts until the instance says otherwise.
+                    Err(_) => pacer.hold(group, Instant::now() + ASK_AGAIN),
                 }
+                continue;
             }
-            Next::Idle => {
-                tokio::select! {
-                    () = s.wake.notified() => {}
-                    r = states.changed() => if r.is_err() { return },
-                }
-            }
+            Next::Wait(at) => Some(at),
+            Next::Idle => None,
+        };
+        let until = wait.into_iter().chain(ends).min();
+        tokio::select! {
+            () = sleep_until(until) => {}
+            () = s.wake.notified() => {}
+            r = states.changed() => if r.is_err() { return },
         }
         if inner.strong_count() == 0 {
             return;
@@ -468,9 +768,94 @@ async fn run(
     }
 }
 
-/// Seals and posts one call state; whether the instance took it.
-async fn post(inner: &Arc<Inner>, s: &Sender, send: Send) -> bool {
+/// Until `at`; `None`: for ever.
+async fn sleep_until(at: Option<Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Posts one call state of the loop, until `limit` at most and while this device is in its call, and takes the answer.
+/// An error: the client stopped.
+async fn one(
+    inner: &Arc<Inner>,
+    s: &Sender,
+    states: &mut tokio::sync::watch::Receiver<Arc<AppState>>,
+    send: Send,
+    call: Option<([u8; 16], u64)>,
+    limit: Instant,
+) -> Result<(), crate::client::ClientError> {
+    let group = send.group;
+    let line = match &send.what {
+        What::Chat { line, .. } => Some(*line),
+        What::Quality(_) | What::Watching(_) => None,
+    };
+    let answer = tokio::select! {
+        r = post(inner, s, send) => r,
+        () = tokio::time::sleep_until(limit) => Err(Refused::Lost),
+        () = left(states, group) => Err(Refused::Left),
+    };
+    let refused = match (answer, line) {
+        (Ok((log_seq, recv_ts)), Some(line)) => {
+            let ts_ms = recv_ts.saturating_mul(1000);
+            let taken = move |s: &mut AppState| call_chat::sent(&mut s.voice, line, log_seq, ts_ms);
+            return inner.publish_settled(taken).await;
+        }
+        (Ok(_), None) => return Ok(()),
+        (Err(refused), _) => refused,
+    };
+    // Not a line: see `Pacer::failed`.
+    lock(&s.pacer).failed();
+    match (refused, line) {
+        (Refused::Left, _) => {}
+        (Refused::Limited(wait), _) => lock(&s.pacer).limited(Instant::now() + wait),
+        (Refused::Forbidden, Some(_)) => {
+            // Every line that waits, not this one alone: none is to be sent once a timeout is over.
+            let all = |s: &mut AppState| call_chat::failed(&mut s.voice, None);
+            inner.publish_settled(all).await?;
+            ask_why(inner, s, group).await;
+        }
+        (Refused::Forbidden, None) => {
+            if !ask_why(inner, s, group).await
+                && let Some((_, epoch)) = call
+            {
+                lock(&s.pacer).refused(group, epoch, Instant::now() + ASK_AGAIN);
+            }
+        }
+        (Refused::Never, Some(line)) => {
+            let it = move |s: &mut AppState| call_chat::failed(&mut s.voice, Some(line));
+            inner.publish_settled(it).await?;
+        }
+        (Refused::Never | Refused::NotNow | Refused::Lost, _) => {
+            if let (Refused::Lost, Some(line)) = (refused, line) {
+                let it = move |s: &mut AppState| call_chat::unanswered(&mut s.voice, line);
+                inner.publish_settled(it).await?;
+            }
+            // It waits for the next change, or a second.
+            let again = Instant::now() + Duration::from_secs(1);
+            let _ = tokio::time::timeout_at(again.min(limit), s.wake.notified()).await;
+        }
+    }
+    Ok(())
+}
+
+/// Ends when the own call is no longer in `group`.
+async fn left(states: &mut tokio::sync::watch::Receiver<Arc<AppState>>, group: [u8; 16]) {
+    let gone = |s: &Arc<AppState>| own_call(s).is_none_or(|(g, _)| g != group);
+    if states.wait_for(gone).await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+
+/// Seals and posts one call state. Answers its place in the group's log and the instance's receive time (Unix seconds).
+/// Dropped, it is not sent later: a line that failed, or whose call this device left, stays unsent.
+async fn post(inner: &Arc<Inner>, s: &Sender, send: Send) -> Result<(u64, u64), Refused> {
     use std::sync::atomic::Ordering;
+    #[cfg(test)]
+    if let Some(script) = &s.script {
+        return script.answer(&send).await;
+    }
     let Send { group, what } = send;
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -494,22 +879,32 @@ async fn post(inner: &Arc<Inner>, s: &Sender, send: Send) -> bool {
             seq,
         ),
         What::Watching(streams) => core.call_watching_send(&group, &streams, seq),
+        What::Chat { line, text } => core.call_chat_send(&group, &line, text.as_str(), seq),
     })
-    .await;
-    let Some(upload) = raw
+    .await
+    .map_err(|code| Refused::of_core(&code))?;
+    let upload = Value::decode(&raw)
         .ok()
-        .and_then(|raw| Value::decode(&raw).ok())
         .and_then(|v| upload_of(&v).ok())
-    else {
-        return false;
-    };
-    match inner.engine().post_uploads(vec![upload]).await.pop() {
-        Some(Ok(_)) => true,
+        .ok_or(Refused::Never)?;
+    let answer = ENDS_WITH_CALLER
+        .scope((), inner.engine().post_uploads(vec![upload]))
+        .await
+        .pop();
+    match answer {
+        // `[seq, franking_tag, recv_ts]` (protocol/02).
+        Some(Ok(body)) => Value::decode(&body)
+            .ok()
+            .and_then(|v| {
+                let a = v.as_array()?;
+                Some((a.first()?.as_uint()?, a.get(2)?.as_uint()?))
+            })
+            .ok_or(Refused::Lost),
         Some(Err(e)) => {
             log::debug!("calls: a call state was not taken ({})", e.code);
-            false
+            Err(Refused::of_answer(e.status, &e.code, e.retry_after_ms))
         }
-        None => false,
+        None => Err(Refused::Lost),
     }
 }
 
@@ -641,7 +1036,7 @@ mod tests {
             &mut v,
             &[DeviceId(ALICE)].into(),
             &BTreeSet::new(),
-            Instant::now(),
+            std::time::Instant::now(),
         );
         assert!(receive(
             &mut v,
@@ -740,7 +1135,7 @@ mod tests {
         receive(&mut v, GROUP, &row(BOB, 720, 30), 2);
         let both: BTreeSet<DeviceId> = [DeviceId(ALICE), DeviceId(BOB)].into();
         let bob: BTreeSet<DeviceId> = [DeviceId(BOB)].into();
-        prune_stopped(&mut v, &both, &bob, Instant::now());
+        prune_stopped(&mut v, &both, &bob, std::time::Instant::now());
         assert_eq!(setting_of(&v, ALICE), None);
         assert_eq!(setting_of(&v, BOB), Some(q(720, 30)));
         // Its new share says its quality again.
@@ -989,6 +1384,265 @@ mod tests {
         assert_eq!(p.next(later + CONFIRM_AFTER, Some((GROUP, 4))), Next::Idle);
     }
 
+    /// The instance takes nothing from a person in a timeout. After its 403 nothing is sent, whatever changes: the
+    /// timeout is asked about after a minute, or at once when the instance says that something changed. Once it is over
+    /// or lifted, what holds then goes out, once each.
+    #[test]
+    fn a_refusal_for_a_timeout_waits_for_its_end() {
+        for lifted in [true, false] {
+            let t = Instant::now();
+            let at = |s| t + Duration::from_secs(s);
+            let mut p = Pacer::default();
+            p.set(Some(q(1080, 60)), t);
+            p.set_watching(vec![BOB]);
+            assert!(sent(p.next(t, Some((GROUP, 3)))).is_some());
+            p.failed();
+            p.hold(GROUP, at(60));
+            for s in 0..60 {
+                if s == 10 {
+                    p.set(Some(q(720, 30)), at(s));
+                    p.set_watching(vec![ALICE]);
+                }
+                let epoch = 3 + s / 20;
+                assert_eq!(p.next(at(s), Some((GROUP, epoch))), Next::Wait(at(60)));
+            }
+            let call = Some((GROUP, 5));
+            assert_eq!(p.next(at(60), call), Next::Ask(GROUP));
+            p.hold(GROUP, at(120));
+            assert_eq!(p.next(at(61), call), Next::Wait(at(120)), "it goes on");
+            let end = if lifted { at(70) } else { at(120) };
+            if lifted {
+                p.ask_now(end);
+            }
+            assert_eq!(p.next(end, call), Next::Ask(GROUP));
+            p.release();
+            assert_eq!(sent(p.next(end, call)), Some(q(720, 30)));
+            assert_eq!(watched(p.next(end, call)), Some(vec![ALICE]));
+            assert_eq!(p.next(end, call), Next::Idle, "once each");
+        }
+    }
+
+    /// What was said before the timeout is said again after it: who joined meanwhile has not read it.
+    #[test]
+    fn what_was_said_before_a_timeout_is_said_again_after_it() {
+        let t = Instant::now();
+        let mut p = Pacer::default();
+        let call = Some((GROUP, 3));
+        p.set_watching(vec![BOB]);
+        assert!(watched(p.next(t, call)).is_some());
+        p.set(Some(q(1080, 60)), t);
+        assert!(sent(p.next(t, call)).is_some());
+        p.failed();
+        p.hold(GROUP, t);
+        // The share ended in the timeout.
+        p.set(None, t);
+        p.release();
+        assert_eq!(watched(p.next(t, call)), Some(vec![BOB]));
+        assert_eq!(p.next(t, call), Next::Idle);
+        // With nothing to say, nothing is said.
+        p.set_watching(Vec::new());
+        assert!(watched(p.next(t, call)).is_some());
+        p.hold(GROUP, t);
+        p.release();
+        assert_eq!(p.next(t, call), Next::Idle);
+    }
+
+    /// A timeout holds back the call it was met in: another call asks the instance itself, and may be in no server.
+    #[test]
+    fn a_timeout_holds_back_its_own_call_only() {
+        let t = Instant::now();
+        let later = t + Duration::from_secs(60);
+        let mut p = Pacer::default();
+        p.set(Some(q(1080, 60)), t);
+        p.hold(GROUP, later);
+        assert_eq!(p.next(t, Some((GROUP, 3))), Next::Wait(later));
+        assert!(sent(p.next(t, Some(([8; 16], 1)))).is_some());
+        assert_ne!(p.next(t, Some((GROUP, 3))), Next::Wait(later), "forgotten");
+        p.hold(GROUP, later);
+        assert_eq!(p.next(t, None), Next::Idle);
+        assert!(sent(p.next(t, Some((GROUP, 4)))).is_some());
+        // Not in a timeout, there is nothing to ask.
+        p.ask_now(t);
+        assert_ne!(p.next(t, Some((GROUP, 4))), Next::Ask(GROUP));
+    }
+
+    /// 3.2's review, M1: op 54 may come while the question is out, or before the first answer. That answer may be from
+    /// before the lift, so it is asked again at once, and only once.
+    #[test]
+    fn a_lift_that_comes_while_the_question_is_out_is_asked_about() {
+        let t = Instant::now();
+        let later = t + Duration::from_secs(60);
+        let call = Some((GROUP, 3));
+        // The first question, after a 403: nothing is held yet.
+        let mut p = Pacer::default();
+        p.set(Some(q(1080, 60)), t);
+        assert!(sent(p.next(t, call)).is_some());
+        p.failed();
+        p.asking();
+        p.ask_now(t);
+        p.hold(GROUP, later);
+        assert_eq!(p.next(t, call), Next::Ask(GROUP), "the first question");
+        // A later one.
+        p.ask_now(t);
+        p.hold(GROUP, later);
+        assert_eq!(p.next(t, call), Next::Ask(GROUP), "a later question");
+        p.hold(GROUP, later);
+        assert_eq!(p.next(t, call), Next::Wait(later), "asked and answered");
+        // What came before the question is answered by it.
+        let mut p = Pacer::default();
+        p.ask_now(t);
+        p.asking();
+        p.hold(GROUP, later);
+        assert_eq!(p.next(t, call), Next::Wait(later));
+    }
+
+    /// 3.2's review, M2: a 403 that no timeout explains is not tried again every few seconds, but after a minute, or
+    /// when the call, its epoch or the person's place in the server changed.
+    #[test]
+    fn a_refusal_without_a_timeout_waits_longer() {
+        let t = Instant::now();
+        let later = t + ASK_AGAIN;
+        let refused = || {
+            let mut p = Pacer::default();
+            p.set(Some(q(1080, 60)), t);
+            assert!(sent(p.next(t, Some((GROUP, 3)))).is_some());
+            p.failed();
+            p.asking();
+            p.refused(GROUP, 3, later);
+            p
+        };
+        let mut p = refused();
+        p.set(Some(q(720, 30)), t);
+        assert_eq!(p.next(t, Some((GROUP, 3))), Next::Wait(later));
+        assert_eq!(sent(p.next(later, Some((GROUP, 3)))), Some(q(720, 30)));
+        assert!(sent(refused().next(t, Some((GROUP, 4)))).is_some(), "epoch");
+        assert!(
+            sent(refused().next(t, Some(([8; 16], 3)))).is_some(),
+            "call"
+        );
+        let mut p = refused();
+        p.ask_now(t);
+        assert!(sent(p.next(t, Some((GROUP, 3)))).is_some(), "op 54");
+        let mut p = refused();
+        assert_eq!(p.next(t, None), Next::Idle);
+        assert!(sent(p.next(t, Some((GROUP, 3)))).is_some(), "joined again");
+    }
+
+    fn line(n: u8) -> Option<([u8; 16], ChatText)> {
+        Some(([n; 16], ChatText::new("supper is ready".into())))
+    }
+
+    fn said(n: Next) -> Option<u8> {
+        match n {
+            Next::Send(Send {
+                what: What::Chat { line, .. },
+                ..
+            }) => Some(line[0]),
+            _ => None,
+        }
+    }
+
+    /// A flood of lines holds back neither a share's quality nor a watched set: with one token left they go first. The
+    /// lines keep the instance's limit: four at once, then one as each token returns.
+    #[test]
+    fn quality_and_watching_go_before_lines() {
+        let t = Instant::now();
+        let call = Some((GROUP, 3));
+        let mut p = Pacer::default();
+        for n in 1..=3 {
+            p.set_line(line(n));
+            assert_eq!(said(p.next(t, call)), Some(n));
+        }
+        p.set_line(line(4));
+        p.set(Some(q(1080, 60)), t);
+        p.set_watching(vec![BOB]);
+        assert!(sent(p.next(t, call)).is_some(), "the last token");
+        let token = Duration::from_millis(2_500);
+        assert_eq!(p.next(t, call), Next::Wait(t + token));
+        assert!(watched(p.next(t + token, call)).is_some(), "the next one");
+        // The quality's repeat is due after 3 s: before the line, which waits for 5 s.
+        let repeat = t + CONFIRM_AFTER;
+        assert_eq!(p.next(t + token, call), Next::Wait(repeat));
+        assert_eq!(p.next(repeat, call), Next::Wait(t + token * 2));
+        assert!(sent(p.next(t + token * 2, call)).is_some());
+        assert_eq!(said(p.next(t + token * 3, call)), Some(4));
+
+        // Six at once.
+        let mut p = Pacer::default();
+        let (mut left, mut gone) = (1..=6, Vec::new());
+        let mut next = left.next();
+        for ms in (0..=10_000).step_by(100) {
+            let at = t + Duration::from_millis(ms);
+            while let Some(n) = next {
+                p.set_line(line(n));
+                if said(p.next(at, call)) != Some(n) {
+                    break;
+                }
+                gone.push(ms);
+                next = left.next();
+            }
+        }
+        assert_eq!(gone, [0, 0, 0, 0, 2_500, 5_000]);
+    }
+
+    /// After a refusal a line is never owed by the pacer: who wrote it sends it again. A 429 is a wait for everything,
+    /// and a line's time runs from its first try.
+    #[test]
+    fn a_refused_line_is_not_sent_by_itself() {
+        let t = Instant::now();
+        let call = Some((GROUP, 3));
+        let mut p = Pacer::default();
+        p.set_line(line(1));
+        assert_eq!(said(p.next(t, call)), Some(1));
+        p.failed();
+        p.hold(GROUP, t + ASK_AGAIN);
+        assert!(p.holds(GROUP) && !p.holds([8; 16]));
+        p.release();
+        assert_eq!(p.next(t, call), Next::Idle);
+        // An unexplained refusal of a quality does not hold a line back.
+        p.set(Some(q(1080, 60)), t);
+        p.refused(GROUP, 3, t + ASK_AGAIN);
+        p.set_line(line(2));
+        assert_eq!(said(p.next(t, call)), Some(2));
+        let mut p = Pacer::default();
+        p.limited(t + Duration::from_secs(4));
+        p.set_line(line(3));
+        assert_eq!(p.next(t, call), Next::Wait(t + Duration::from_secs(4)));
+        assert_eq!(said(p.next(t + Duration::from_secs(4), call)), Some(3));
+        // It goes with the call.
+        p.set_line(line(4));
+        assert_eq!(p.next(t, None), Next::Idle);
+        assert_eq!(p.next(t + ASK_AGAIN, call), Next::Idle);
+
+        use Refused::*;
+        assert_eq!(Refused::of_answer(403, "", None), Forbidden);
+        let wait = Duration::from_millis(1_700);
+        assert_eq!(Refused::of_answer(429, "", Some(1_700)), Limited(wait));
+        assert_eq!(Refused::of_answer(413, "", None), Never);
+        for (soon, code) in [(0, "E_NETWORK"), (409, ""), (425, "")] {
+            assert_eq!(Refused::of_answer(soon, code, None), NotNow);
+        }
+        for (lost, code) in [(0, "E_OUTCOME_UNKNOWN"), (500, ""), (503, "")] {
+            assert_eq!(Refused::of_answer(lost, code, None), Lost);
+        }
+        for soon in ["E_CORE_STATE", "E_DEVICE_UNLISTED"] {
+            assert_eq!(Refused::of_core(soon), NotNow, "{soon}");
+        }
+        assert_eq!(Refused::of_core("E_UMK_CHANGED"), Never);
+    }
+
+    /// The timeout is asked about when it ends by the instance's clock, and at least once a minute: it may be lifted.
+    #[test]
+    fn a_timeout_is_asked_about_at_its_end_and_each_minute() {
+        let t = Instant::now();
+        let after = |expires| ask_at(t, expires, 1_000).duration_since(t).as_secs();
+        assert_eq!(after(1_010), 11);
+        assert_eq!(after(4_600), 60);
+        // It ran out while it was read: never at once, so no answer makes this spin.
+        assert_eq!(after(1_000), 1);
+        assert_eq!(after(900), 1);
+    }
+
     /// The sender's counter only grows: the next of `last` at `now_ms`.
     #[test]
     fn the_sender_s_counter_only_grows() {
@@ -1034,5 +1688,250 @@ mod tests {
         assert!(sent(p.next(t, call)).is_some());
         p.set(None, t);
         assert_eq!(p.next(t + CONFIRM_AFTER, call), Next::Idle);
+    }
+
+    /// The lines posted so far, and what each is answered with; `None`: no answer comes.
+    type Answer = Option<Result<(u64, u64), Refused>>;
+
+    #[derive(Clone)]
+    pub(super) struct Script {
+        posted: Arc<Mutex<Vec<(u8, Instant)>>>,
+        answers: Arc<dyn Fn(u8, usize) -> Answer + std::marker::Send + Sync>,
+    }
+
+    impl Script {
+        /// A quality is line 0 here, a watched set line 100.
+        pub(super) async fn answer(&self, send: &Send) -> Result<(u64, u64), Refused> {
+            let line = match &send.what {
+                What::Quality(_) => 0,
+                What::Watching(_) => 100,
+                What::Chat { line, .. } => line[0],
+            };
+            let n = {
+                let mut posted = self.posted.lock().unwrap();
+                posted.push((line, Instant::now()));
+                posted.len()
+            };
+            match (self.answers)(line, n) {
+                Some(answer) => answer,
+                None => std::future::pending().await,
+            }
+        }
+    }
+
+    /// The loop itself, over a scripted instance and a paused clock.
+    struct Loop {
+        script: Script,
+        state: Arc<tokio::sync::watch::Sender<Arc<AppState>>>,
+        since: Instant,
+        _inner: Arc<Inner>,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Loop {
+        fn start(
+            state: AppState,
+            answers: impl Fn(u8, usize) -> Answer + std::marker::Send + Sync + 'static,
+        ) -> Self {
+            Self::sharing(state, None, answers)
+        }
+
+        /// [`Loop::start`] of a device whose share has the quality `own`.
+        fn sharing(
+            state: AppState,
+            own: Option<ShareSetting>,
+            answers: impl Fn(u8, usize) -> Answer + std::marker::Send + Sync + 'static,
+        ) -> Self {
+            let store = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
+            // Its snapshot has no community, so a refusal is no timeout.
+            let (inner, published, dir) =
+                crate::client::tests::offline_inner(store, AppState::default());
+            let (tx, rx) = tokio::sync::watch::channel(Arc::new(state));
+            let state = Arc::new(tx);
+            tokio::spawn(published.serve(state.clone()));
+            let script = Script {
+                posted: Arc::default(),
+                answers: Arc::new(answers),
+            };
+            let sender = Arc::new(Sender {
+                pacer: Mutex::new(Pacer::default()),
+                wake: Notify::new(),
+                seq: std::sync::atomic::AtomicU64::new(0),
+                script: Some(script.clone()),
+            });
+            lock(&sender.pacer).set(own, Instant::now());
+            tokio::spawn(run(Arc::downgrade(&inner), rx, sender));
+            Self {
+                script,
+                state,
+                since: Instant::now(),
+                _inner: inner,
+                _dir: dir,
+            }
+        }
+
+        /// Each line posted `at` seconds after the start and what became of the lines, `secs` after the start.
+        async fn at(&self, secs: f32) -> (Vec<(u8, u64)>, Vec<(u8, call_chat::LineState)>) {
+            tokio::time::sleep_until(self.since + Duration::from_secs_f32(secs)).await;
+            let posted = self.script.posted.lock().unwrap();
+            let posted = posted.iter();
+            let posted = posted.map(|(l, at)| (*l, (*at - self.since).as_secs()));
+            let lines = self.state.borrow().voice.chat.lines.clone();
+            (
+                posted.collect(),
+                lines.iter().map(|l| (l.id[0], l.state)).collect(),
+            )
+        }
+    }
+
+    /// In the call `group`, with the lines `lines` to send.
+    fn writing(group: [u8; 16], lines: &[u8]) -> AppState {
+        let mut s = AppState::default();
+        s.voice.call = crate::state::voice::OwnCall {
+            phase: CallPhase::In,
+            community: Some(CommunityId([5; 16])),
+            group_id: Some(group),
+            epoch: Some(3),
+            ..Default::default()
+        };
+        s.voice.chat.lines = lines
+            .iter()
+            .map(|n| call_chat::CallLine {
+                id: [*n; 16],
+                user: UserId(ALICE),
+                device: DeviceId(ALICE),
+                text: call_chat::ChatText::new("hi".into()),
+                ts_ms: 0,
+                state: call_chat::LineState::Pending,
+                log_seq: None,
+                written: Some(Instant::now()),
+                may_have_gone: false,
+            })
+            .collect();
+        s
+    }
+
+    use call_chat::LineState::{Failed, Pending, Sent};
+
+    #[tokio::test(start_paused = true)]
+    async fn the_loop_fails_every_line_at_a_403_and_sends_none_by_itself() {
+        let l = Loop::start(writing(GROUP, &[1, 2, 3]), |_, _| {
+            Some(Err(Refused::Forbidden))
+        });
+        let failed = vec![(1, Failed), (2, Failed), (3, Failed)];
+        assert_eq!(l.at(0.5).await, (vec![(1, 0)], failed.clone()));
+        assert_eq!(l.at(200.5).await, (vec![(1, 0)], failed));
+    }
+
+    /// Eight lines written while there is no connection: all fail 30 s after they were written, and none goes out later.
+    #[tokio::test(start_paused = true)]
+    async fn the_loop_fails_every_line_30_s_after_it_was_written() {
+        let all: Vec<u8> = (1..=8).collect();
+        let l = Loop::start(writing(GROUP, &all), |_, _| None);
+        assert!(l.at(29.5).await.1.iter().all(|(_, s)| *s == Pending));
+        let (posted, lines) = l.at(30.1).await;
+        assert!(lines.iter().all(|(_, s)| *s == Failed), "{lines:?}");
+        assert_eq!(l.at(100.0).await.0, posted);
+        // The answer that it cannot be taken now, each time.
+        let l = Loop::start(writing(GROUP, &[1]), |_, _| Some(Err(Refused::NotNow)));
+        assert_eq!(l.at(29.5).await.1, [(1, Pending)]);
+        let (posted, lines) = l.at(30.1).await;
+        assert!(posted.len() > 4, "{posted:?}");
+        assert_eq!(lines, [(1, Failed)]);
+        assert_eq!(l.at(100.0).await.0, posted);
+    }
+
+    /// One lost answer: the line is sent again under its id, and the next one still goes.
+    #[tokio::test(start_paused = true)]
+    async fn the_loop_sends_a_line_again_whose_answer_was_lost() {
+        let l = Loop::start(writing(GROUP, &[1, 2]), |_, n| {
+            (n > 1).then_some(Ok((n as u64, 1)))
+        });
+        let (posted, lines) = l.at(15.0).await;
+        assert_eq!(posted[..2].iter().map(|p| p.0).collect::<Vec<_>>(), [1, 1]);
+        assert_eq!(lines, [(1, Sent), (2, Sent)]);
+    }
+
+    /// "Not sent" is said only of a line the instance cannot have.
+    #[tokio::test(start_paused = true)]
+    async fn the_loop_knows_which_failed_line_may_have_gone() {
+        for (answer, may) in [
+            (None, true),
+            (Some(Err(Refused::Lost)), true),
+            (Some(Err(Refused::NotNow)), false),
+            (Some(Err(Refused::Never)), false),
+            (Some(Err(Refused::Forbidden)), false),
+        ] {
+            let l = Loop::start(writing(GROUP, &[1]), move |_, _| answer);
+            assert_eq!(l.at(30.1).await.1, [(1, Failed)]);
+            let line = l.state.borrow().voice.chat.lines[0].clone();
+            assert_eq!(line.may_have_gone, may, "{answer:?}");
+        }
+        // Refused at the second try: the first may have arrived.
+        let l = Loop::start(writing(GROUP, &[1]), |_, n| {
+            Some(Err(if n == 1 {
+                Refused::Lost
+            } else {
+                Refused::Forbidden
+            }))
+        });
+        assert_eq!(l.at(5.0).await.1, [(1, Failed)]);
+        assert!(l.state.borrow().voice.chat.lines[0].may_have_gone);
+    }
+
+    /// A 429 is a wait and no failure, but it cannot keep a line past its time.
+    #[tokio::test(start_paused = true)]
+    async fn the_loop_waits_a_429_out_for_30_s_at_most() {
+        let l = Loop::start(writing(GROUP, &[1]), |_, n| {
+            Some(match n {
+                1 => Err(Refused::Limited(Duration::from_secs(20))),
+                _ => Ok((7, 1)),
+            })
+        });
+        assert_eq!(l.at(19.5).await, (vec![(1, 0)], vec![(1, Pending)]));
+        assert_eq!(l.at(20.5).await, (vec![(1, 0), (1, 20)], vec![(1, Sent)]));
+        let l = Loop::start(writing(GROUP, &[1]), |_, _| {
+            Some(Err(Refused::Limited(Duration::from_secs(12))))
+        });
+        assert_eq!(l.at(29.5).await.1, [(1, Pending)]);
+        let (posted, lines) = l.at(30.1).await;
+        assert_eq!(lines, [(1, Failed)]);
+        assert_eq!(l.at(100.0).await.0, posted);
+    }
+
+    /// A share's quality that gets no answer, or is refused again and again, does not hold the lines back, and is still
+    /// said once it is taken.
+    #[tokio::test(start_paused = true)]
+    async fn the_loop_sends_lines_past_a_quality_that_does_not_go() {
+        let l = Loop::sharing(writing(GROUP, &[1, 2]), Some(q(720, 30)), |line, n| {
+            (line != 0 || n > 4).then_some(Ok((n as u64, 1)))
+        });
+        let (posted, lines) = l.at(29.0).await;
+        assert_eq!(posted[0], (0, 0), "the quality first");
+        assert_eq!(lines, [(1, Sent), (2, Sent)], "{posted:?}");
+        let l = Loop::sharing(writing(GROUP, &[1, 2]), Some(q(720, 30)), |line, n| {
+            Some(if line != 0 {
+                Ok((n as u64, 1))
+            } else {
+                Err(Refused::NotNow)
+            })
+        });
+        let (posted, lines) = l.at(10.0).await;
+        assert_eq!(lines, [(1, Sent), (2, Sent)], "{posted:?}");
+        assert!(posted.iter().filter(|p| p.0 == 0).count() > 1, "{posted:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_loop_drops_a_line_whose_call_ended() {
+        let l = Loop::start(writing(GROUP, &[1]), |line, _| {
+            (line == 2).then_some(Ok((1, 1)))
+        });
+        assert_eq!(l.at(2.5).await.0, [(1, 0)]);
+        l.state.send_replace(Arc::new(writing([8; 16], &[2])));
+        assert_eq!(
+            l.at(3.5).await,
+            (vec![(1, 0), (2, 2)], vec![(2, Sent)]),
+            "the next call's line does not wait for the last one's answer"
+        );
     }
 }

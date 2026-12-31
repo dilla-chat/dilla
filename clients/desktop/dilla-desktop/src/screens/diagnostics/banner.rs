@@ -820,7 +820,7 @@ mod tests {
                 id: channel,
                 kind: 0,
                 members: Vec::new(),
-                name: "Bo".into(),
+                deleted: Vec::new(),
                 group: ChannelGroupState::Active,
             }]);
         });

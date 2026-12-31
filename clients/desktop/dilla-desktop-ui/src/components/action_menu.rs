@@ -6,6 +6,9 @@
 //! open it from the trigger**, and from any element that routes them through [`opens_context_menu`]; inside, the arrows
 //! wrap, Home and End jump, Enter or Space choose, Escape closes and refocuses the trigger (or `return_focus`), Tab closes
 //! and moves on, and a press outside closes. A check item toggles and keeps the menu open.
+//!
+//! The items may change while the menu is open. The keyboard stays on its item, wherever that goes; when the item is gone
+//! it is on the menu itself, so Enter does nothing until an arrow moves it to an item.
 
 use std::rc::Rc;
 
@@ -15,7 +18,7 @@ use gpui::{
     deferred, div, px,
 };
 
-use super::dialog::{MENU_CONTEXT, MenuNext, MenuPrevious};
+use super::dialog::{MENU_CONTEXT, MenuClose, MenuNext, MenuPrevious};
 use crate::a11y::{Accessible, Role};
 use crate::icon::Icon;
 use crate::icon_names::IconName;
@@ -130,6 +133,12 @@ type SelectHandler = Rc<dyn Fn(&str, &mut Window, &mut App) + 'static>;
 
 struct Memory {
     trigger: FocusHandle,
+    /// The menu itself: it holds the keyboard when the item that had it is gone.
+    popup: FocusHandle,
+    /// Each item's focus as last drawn, by the item's id.
+    items: Vec<(SharedString, FocusHandle)>,
+    /// The head's stop as last drawn ([`ActionMenu::head_stop`]).
+    head: Option<FocusHandle>,
     was_open: bool,
     start_last: bool,
     /// The press now going on started on the trigger: the open popup's press-outside leaves it to the trigger's click,
@@ -151,6 +160,7 @@ pub struct ActionMenu {
     width: Option<Pixels>,
     return_focus: Option<FocusHandle>,
     head: Option<AnyElement>,
+    head_stop: Option<FocusHandle>,
     /// A trigger drawn by the caller (`triggerContent`): its group name, its accessible name and its content.
     trigger_content: Option<(SharedString, SharedString, AnyElement)>,
     /// The popup opens above the trigger, this far from it (`data-placement="top"` plus the caller's margin).
@@ -163,6 +173,28 @@ pub struct ActionMenu {
     priority: usize,
     on_open_change: Option<OpenHandler>,
     on_select: Option<SelectHandler>,
+}
+
+impl Memory {
+    /// The focus of each of `items`, and those that were drawn and are no more.
+    fn follow(
+        &mut self,
+        items: &[MenuItem],
+        head: Option<&FocusHandle>,
+        cx: &mut App,
+    ) -> (Vec<FocusHandle>, Vec<FocusHandle>) {
+        let mut before = std::mem::take(&mut self.items);
+        let now = items.iter().map(|item| {
+            let had = before.iter().position(|(id, _)| *id == item.id);
+            let focus = had.map_or_else(|| cx.focus_handle(), |i| before.swap_remove(i).1);
+            (item.id.clone(), focus)
+        });
+        self.items = now.collect();
+        let was = std::mem::replace(&mut self.head, head.cloned());
+        let gone = before.into_iter().map(|(_, focus)| focus);
+        let gone = gone.chain(was.filter(|was| Some(was) != head)).collect();
+        (self.items.iter().map(|(_, f)| f.clone()).collect(), gone)
+    }
 }
 
 impl ActionMenu {
@@ -185,6 +217,7 @@ impl ActionMenu {
             width: None,
             return_focus: None,
             head: None,
+            head_stop: None,
             trigger_content: None,
             above: None,
             popup_gap: None,
@@ -208,7 +241,8 @@ impl ActionMenu {
         self
     }
 
-    /// The popup opens above the trigger, `gap` from it, at its left edge.
+    /// The popup opens above the trigger, `gap` from it, at its left edge. A context menu ([`Self::at`]) opens above its
+    /// place and to the left of it.
     pub fn above(mut self, gap: Pixels) -> Self {
         self.above = Some(gap);
         self
@@ -281,6 +315,12 @@ impl ActionMenu {
         self
     }
 
+    /// A control in the head that the arrows reach, before the first item.
+    pub fn head_stop(mut self, focus: Option<&FocusHandle>) -> Self {
+        self.head_stop = focus.cloned();
+        self
+    }
+
     pub fn on_open_change(
         mut self,
         handler: impl Fn(bool, &mut Window, &mut App) + 'static,
@@ -318,17 +358,26 @@ impl RenderOnce for ActionMenu {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let memory = window.use_keyed_state((self.id.clone(), "menu"), cx, |_, cx| Memory {
             trigger: cx.focus_handle().tab_stop(true),
+            popup: cx.focus_handle(),
+            items: Vec::new(),
+            head: None,
             was_open: false,
             start_last: false,
             trigger_press: false,
         });
         let trigger = memory.read(cx).trigger.clone();
         let count = self.items.len();
-        let handles = crate::roving::focus_handles((self.id.clone(), "items"), count, window, cx);
+        let (handles, gone) = memory.update(cx, |m, cx| {
+            m.follow(&self.items, self.head_stop.as_ref(), cx)
+        });
         let back = self.return_focus.clone().unwrap_or_else(|| trigger.clone());
 
         // Opening puts focus on the first item (the last after Up), after this frame.
         let was_open = memory.read(cx).was_open;
+        if self.open && was_open && gone.iter().any(|f| f.is_focused(window)) {
+            let popup = memory.read(cx).popup.clone();
+            window.defer(cx, move |window, cx| popup.focus(window, cx));
+        }
         if self.open != was_open {
             let start_last = memory.update(cx, |m, _| {
                 m.was_open = self.open;
@@ -480,6 +529,7 @@ impl RenderOnce for ActionMenu {
         let mut popup = div()
             .id((self.id.clone(), "popup"))
             .a11y(Role::Menu, self.label.clone())
+            .track_focus(&memory.read(cx).popup)
             .flex()
             .flex_col()
             .max_w(px(300.0))
@@ -506,7 +556,7 @@ impl RenderOnce for ActionMenu {
         if let Some(head) = self.head {
             popup = popup.child(head);
         }
-        let key_handles = handles.clone();
+        let stops: Vec<_> = self.head_stop.iter().chain(&handles).cloned().collect();
         let close = {
             let open_with = open_with.clone();
             let back = back.clone();
@@ -515,12 +565,14 @@ impl RenderOnce for ActionMenu {
                 back.focus(window, cx);
             }
         };
+        let close_by_action = close.clone();
         let (down_out, out_memory) = (open_with.clone(), memory.clone());
         let (next_close, prev_close) = (open_with.clone(), open_with.clone());
         let (next_back, prev_back) = (back.clone(), back.clone());
         // Tab closes the menu and moves on from where it was opened (a binding runs before key listeners, so this is an
         // action bound in the popup's context, like the dialog's trap).
         popup = popup
+            .on_action(move |_: &MenuClose, window, cx| close_by_action(window, cx))
             .on_action(move |_: &MenuNext, window, cx| {
                 next_back.focus(window, cx);
                 next_close(false, window, cx);
@@ -544,10 +596,10 @@ impl RenderOnce for ActionMenu {
                         close(window, cx);
                     }
                     _ => {
-                        let from = key_handles.iter().position(|h| h.is_focused(window));
-                        if let Some(next) = menu_next(key, from, key_handles.len()) {
+                        let from = stops.iter().position(|h| h.is_focused(window));
+                        if let Some(next) = menu_next(key, from, stops.len()) {
                             cx.stop_propagation();
-                            key_handles[next].focus(window, cx);
+                            stops[next].focus(window, cx);
                         }
                     }
                 }
@@ -612,11 +664,15 @@ impl RenderOnce for ActionMenu {
         };
         let popup = crate::motion::modal_in(popup, (self.id.clone(), "enter"), run, cx);
         let popup: AnyElement = match self.at {
-            Some(at) if self.no_trigger => anchored()
-                .position(at)
-                .snap_to_window()
-                .child(popup)
-                .into_any_element(),
+            Some(at) if self.no_trigger => match self.above {
+                Some(gap) => anchored()
+                    .anchor(gpui::Anchor::BottomRight)
+                    .position(at - gpui::point(px(0.0), gap)),
+                None => anchored().position(at),
+            }
+            .snap_to_window()
+            .child(popup)
+            .into_any_element(),
             _ if self.above.is_some() => div()
                 .absolute()
                 .bottom_full()

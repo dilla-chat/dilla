@@ -4,10 +4,10 @@ use super::error::{E_CORE_INPUT, E_CORE_NO_IDENTITY, E_CORE_NOT_FOUND};
 use super::fold::{self, FoldScope, FoldTrigger};
 use super::unlinked::{self, Wait};
 use super::{ClientCore, ClientError};
-use crate::bot::RemovalProof;
+use crate::bot::{CodecError, RemovalProof};
 use crate::envelope::EnvelopeType;
 use crate::identity::{CredentialIdentity, DeviceList};
-use crate::ids::UserId;
+use crate::ids::{DeviceId, UserId};
 use crate::mls::StorageError;
 use ed25519_dalek::{Signature, VerifyingKey};
 use rusqlite::{OptionalExtension, params};
@@ -54,14 +54,162 @@ pub(super) fn group_community(
         .ok_or_else(|| malformed("group is not bound to a community"))
 }
 
-/// One signed entry from the authenticated server removal feed. `accepted_at` is the server's
+/// The reason of a deleted row whose removal this device could not check.
+pub(super) const UNVERIFIED: &str = "E_REMOVAL_UNVERIFIED";
+/// The reason of a deleted row that somebody else than its author removed, as this device checked.
+pub(super) const BY_MODERATOR: &str = "E_REMOVED_BY_MODERATOR";
+
+/// One signed entry from an authenticated server removal feed, of messages or of files. `accepted_at` is the server's
 /// recorded acceptance time; the caller must obtain this entry from the bound server feed.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct RemovalFeedEntry {
     pub revision: u64,
     pub proof: Vec<u8>,
     pub signature: [u8; 64],
     pub accepted_at: u64,
+}
+
+/// Hand-written: the proof names people, a message and its files.
+impl core::fmt::Debug for RemovalFeedEntry {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("RemovalFeedEntry")
+            .field("revision", &self.revision)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a signed removal says of its place, its signer and its time, whatever it removes.
+pub(super) struct Claim {
+    pub group: [u8; 16],
+    pub community: [u8; 16],
+    pub actor_user: UserId,
+    pub actor_device: DeviceId,
+    pub target_seq: u64,
+    pub expires: u64,
+}
+
+/// A kind of signed removal, and the feed the instance serves it in: of messages ([`RemovalProof`]) or of files
+/// (`crate::bot::FileRemovalProof`). Both feeds have the same faults and the same answers to them (protocol/10); what an
+/// entry does is its own.
+pub(super) trait FeedProof: Sized {
+    /// The table of the last revision read, `(group_id, revision)`.
+    const CURSOR: &'static str;
+    /// The table of the entries read, with the columns of `app_removal_entries`.
+    const ENTRIES: &'static str;
+    /// The condition on a row `e` of [`Self::ENTRIES`] whose effect is still that of an entry nobody could check.
+    const UNCHECKED: &'static str;
+
+    fn decode(bytes: &[u8]) -> Result<Self, CodecError>;
+    fn claim(&self) -> Claim;
+    fn preimage(&self) -> Result<Vec<u8>, CodecError>;
+
+    /// What the entry `revision` does when it is read.
+    fn apply(
+        &self,
+        c: &rusqlite::Connection,
+        group_id: &[u8; 16],
+        revision: i64,
+        verified: bool,
+        own_user: &[u8; 16],
+    ) -> Result<(), StorageError>;
+
+    /// What the stored entry `revision`, which nobody could check, does once the signer's newest list settled it: `valid` it
+    /// applies in full, and otherwise it hides nothing any more. An entry that is settled is no longer [`Self::UNCHECKED`].
+    fn settle(
+        &self,
+        c: &rusqlite::Connection,
+        group_id: &[u8; 16],
+        revision: i64,
+        valid: bool,
+        own_user: &[u8; 16],
+    ) -> Result<(), StorageError>;
+
+    /// What the stored entry `revision` does when it is read again, as it stands there, and this device can check it now.
+    fn verified_again(
+        &self,
+        c: &rusqlite::Connection,
+        group_id: &[u8; 16],
+        revision: i64,
+    ) -> Result<(), StorageError>;
+}
+
+impl FeedProof for RemovalProof {
+    const CURSOR: &'static str = "app_removal_cursor";
+    const ENTRIES: &'static str = "app_removal_entries";
+    const UNCHECKED: &'static str = "EXISTS(SELECT 1 FROM app_removal_unverified u WHERE u.group_id=e.group_id AND u.seq=e.seq) \
+         AND NOT EXISTS(SELECT 1 FROM app_removal_refused r WHERE r.group_id=e.group_id AND r.revision=e.revision)";
+
+    fn decode(bytes: &[u8]) -> Result<Self, CodecError> {
+        RemovalProof::decode(bytes)
+    }
+
+    fn claim(&self) -> Claim {
+        Claim {
+            group: *self.group_id.as_bytes(),
+            community: *self.community_id.as_bytes(),
+            actor_user: self.actor_user,
+            actor_device: self.actor_device,
+            target_seq: self.target_seq,
+            expires: self.expires,
+        }
+    }
+
+    fn preimage(&self) -> Result<Vec<u8>, CodecError> {
+        self.signature_preimage()
+    }
+
+    fn apply(
+        &self,
+        c: &rusqlite::Connection,
+        group_id: &[u8; 16],
+        revision: i64,
+        verified: bool,
+        own_user: &[u8; 16],
+    ) -> Result<(), StorageError> {
+        if verified {
+            mark_matching_manual_evidence(c, group_id, self)?;
+        }
+        let signer = verified.then(|| self.actor_user.as_bytes());
+        apply_removal(c, group_id, self.target_seq, revision, signer, own_user)
+    }
+
+    fn settle(
+        &self,
+        c: &rusqlite::Connection,
+        group_id: &[u8; 16],
+        revision: i64,
+        valid: bool,
+        own_user: &[u8; 16],
+    ) -> Result<(), StorageError> {
+        if valid {
+            return self.apply(c, group_id, revision, true, own_user);
+        }
+        c.execute(
+            "INSERT OR IGNORE INTO app_removal_refused(group_id,revision) VALUES(?1,?2)",
+            params![group_id.as_slice(), revision],
+        )?;
+        // Another entry that hides the same message goes on hiding it.
+        let hidden: bool = c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM app_removal_entries e INDEXED BY app_removal_entries_by_target \
+             WHERE e.group_id=?1 AND e.seq=?2 \
+             AND NOT EXISTS(SELECT 1 FROM app_removal_refused r WHERE r.group_id=e.group_id AND r.revision=e.revision))",
+            params![group_id.as_slice(), self.target_seq as i64],
+            |r| r.get(0),
+        )?;
+        if hidden {
+            return Ok(());
+        }
+        come_back(c, group_id, self.target_seq)
+    }
+
+    fn verified_again(
+        &self,
+        c: &rusqlite::Connection,
+        group_id: &[u8; 16],
+        _revision: i64,
+    ) -> Result<(), StorageError> {
+        mark_matching_manual_evidence(c, group_id, self)
+    }
 }
 
 fn malformed(why: &str) -> ClientError {
@@ -136,28 +284,55 @@ pub(super) fn trusted_actor(core: &ClientCore, user: &UserId) -> Result<TrustedA
     trusted.ok_or_else(|| malformed("moderator has no UMK-anchored signed device list"))
 }
 
-pub(super) fn verify_entry_with_list(
+fn decode_proof<P: FeedProof>(entry: &RemovalFeedEntry) -> Result<P, ClientError> {
+    P::decode(&entry.proof).map_err(|_| malformed("removal proof is malformed"))
+}
+
+/// The claim of `entry`'s proof, when it is for this group and community and was accepted inside its window. Says nothing
+/// about the signature.
+pub(super) fn claim_here<P: FeedProof>(
     group_id: &[u8; 16],
     community: &[u8; 16],
     entry: &RemovalFeedEntry,
-    list: &DeviceList,
-) -> Result<RemovalProof, ClientError> {
-    let proof =
-        RemovalProof::decode(&entry.proof).map_err(|_| malformed("removal proof is malformed"))?;
-    if proof.group_id.as_bytes() != group_id
-        || proof.community_id.as_bytes() != community
-        || proof.actor_user != list.unsigned.user_id
+) -> Result<(P, Claim), ClientError> {
+    let proof: P = decode_proof(entry)?;
+    let claim = proof.claim();
+    if claim.group != *group_id
+        || claim.community != *community
         || entry.accepted_at == 0
         || entry.accepted_at > i64::MAX as u64
-        || entry.accepted_at >= proof.expires
-        || proof.expires - entry.accepted_at > super::moderation::REMOVAL_WINDOW_SECS
+        || entry.accepted_at >= claim.expires
+        || claim.expires - entry.accepted_at > super::moderation::REMOVAL_WINDOW_SECS
     {
         return Err(malformed(
             "removal proof context or acceptance time is invalid",
         ));
     }
+    Ok((proof, claim))
+}
+
+/// Who signed `entry` of `group_id`'s feed, by its own word: whose device list to read before it is judged.
+pub(super) fn claimed_actor<P: FeedProof>(
+    core: &ClientCore,
+    group_id: &[u8; 16],
+    entry: &RemovalFeedEntry,
+) -> Result<UserId, ClientError> {
+    let community = group_community(core, group_id)?;
+    Ok(claim_here::<P>(group_id, &community, entry)?.1.actor_user)
+}
+
+pub(super) fn verify_entry_with_list<P: FeedProof>(
+    group_id: &[u8; 16],
+    community: &[u8; 16],
+    entry: &RemovalFeedEntry,
+    list: &DeviceList,
+) -> Result<(), ClientError> {
+    let (proof, claim) = claim_here::<P>(group_id, community, entry)?;
+    if claim.actor_user != list.unsigned.user_id {
+        return Err(malformed("the device list is another user's"));
+    }
     let device = list
-        .lookup(&proof.actor_device)
+        .lookup(&claim.actor_device)
         .ok_or_else(|| malformed("moderator device is not listed"))?;
     if device.added_at > entry.accepted_at
         || device.revoked_at.is_some_and(|t| entry.accepted_at >= t)
@@ -169,28 +344,27 @@ pub(super) fn verify_entry_with_list(
     let signature = Signature::from_bytes(&entry.signature);
     key.verify_strict(
         &proof
-            .signature_preimage()
+            .preimage()
             .map_err(|_| malformed("removal proof is invalid"))?,
         &signature,
     )
-    .map_err(|_| malformed("removal proof signature is invalid"))?;
-    Ok(proof)
+    .map_err(|_| malformed("removal proof signature is invalid"))
 }
 
 /// Whether this device can check who made the removal of `entry`, and it holds. `Ok(false)` is any reason the proof or its
 /// signer fails: no trust anchor for the moderator, a device the list does not vouch for at that time, a signature that
 /// does not verify, a proof for another place or time. A store that cannot be read is an error, never a verdict.
-fn verdict(
+fn verdict<P: FeedProof>(
     core: &ClientCore,
     group_id: &[u8; 16],
     community: &[u8; 16],
     entry: &RemovalFeedEntry,
-    proof: &RemovalProof,
+    proof: &P,
 ) -> Result<bool, ClientError> {
-    let checked = trusted_actor(core, &proof.actor_user)
-        .and_then(|actor| verify_entry_with_list(group_id, community, entry, &actor.list));
+    let checked = trusted_actor(core, &proof.claim().actor_user)
+        .and_then(|actor| verify_entry_with_list::<P>(group_id, community, entry, &actor.list));
     match checked {
-        Ok(_) => Ok(true),
+        Ok(()) => Ok(true),
         Err(e) if e.code == E_CORE_INPUT => Ok(false),
         Err(e) => Err(e),
     }
@@ -198,10 +372,9 @@ fn verdict(
 
 /// What the feed itself states about an entry: a proof that decodes, and a positive revision, target and acceptance time
 /// that fit the store.
-fn shape(entry: &RemovalFeedEntry) -> Result<RemovalProof, ClientError> {
-    let proof =
-        RemovalProof::decode(&entry.proof).map_err(|_| malformed("removal proof is malformed"))?;
-    for value in [entry.revision, proof.target_seq, entry.accepted_at] {
+fn shape<P: FeedProof>(entry: &RemovalFeedEntry) -> Result<P, ClientError> {
+    let proof: P = decode_proof(entry)?;
+    for value in [entry.revision, proof.claim().target_seq, entry.accepted_at] {
         if value == 0 || value > i64::MAX as u64 {
             return Err(malformed(
                 "removal revision, target sequence and time must be positive signed integers",
@@ -211,20 +384,254 @@ fn shape(entry: &RemovalFeedEntry) -> Result<RemovalProof, ClientError> {
     Ok(proof)
 }
 
-/// [`ClientCore::removal_verifies`].
-pub(super) fn verifies(
+/// [`ClientCore::removal_verifies`] and [`ClientCore::file_removal_verifies`].
+pub(super) fn verifies<P: FeedProof>(
     core: &ClientCore,
     group_id: &[u8; 16],
     entry: &RemovalFeedEntry,
 ) -> Result<bool, ClientError> {
     let community = group_community(core, group_id)?;
-    verdict(core, group_id, &community, entry, &shape(entry)?)
+    verdict(core, group_id, &community, entry, &shape::<P>(entry)?)
+}
+
+/// What the signer's newest list says of a stored entry that could not be checked.
+enum Settled {
+    /// This device can check it now, and it holds.
+    Valid,
+    /// The device it names did not sign it.
+    Invalid,
+    /// The list does not say.
+    Open,
+}
+
+/// Judges `entry` by `list`, the newest one of the person it names. Only a signature that the listed key did not make refuses
+/// it. Nothing else proves that the person did not remove the message, and a rightful removal must not be undone for
+/// somebody who was away:
+/// - a device revoked by then, or added later: the times in a list are written unchecked;
+/// - a device the list does not name: a newer list can drop one instead of revoking it, and older lists are not kept;
+/// - a proof for another place or time that the device did sign.
+fn settled<P: FeedProof>(
+    group_id: &[u8; 16],
+    community: &[u8; 16],
+    entry: &RemovalFeedEntry,
+    list: &DeviceList,
+) -> Result<Settled, ClientError> {
+    if verify_entry_with_list::<P>(group_id, community, entry, list).is_ok() {
+        return Ok(Settled::Valid);
+    }
+    let proof: P = decode_proof(entry)?;
+    let Some(device) = list.lookup(&proof.claim().actor_device) else {
+        return Ok(Settled::Open);
+    };
+    let Ok(key) = VerifyingKey::from_bytes(&device.dsk_pub) else {
+        return Ok(Settled::Open);
+    };
+    let preimage = proof
+        .preimage()
+        .map_err(|_| malformed("removal proof is invalid"))?;
+    let signature = Signature::from_bytes(&entry.signature);
+    Ok(match key.verify_strict(&preimage, &signature) {
+        Ok(()) => Settled::Open,
+        Err(_) => Settled::Invalid,
+    })
+}
+
+/// The newest list of `user` that this device holds, if it can anchor it. `None` also when it holds a newer one that it
+/// cannot, or when another key of theirs waits to be verified: the list of the known one settles nothing then.
+fn newest_list(core: &ClientCore, user: &UserId) -> Result<Option<DeviceList>, ClientError> {
+    let another_key: bool = core.read(|c| {
+        Ok(c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM app_trust_pins WHERE user_id=?1 AND changed_umk IS NOT NULL)",
+            [user.as_bytes().as_slice()],
+            |r| r.get(0),
+        )?)
+    })?;
+    if another_key {
+        return Ok(None);
+    }
+    let list = match trusted_actor(core, user) {
+        Ok(actor) => actor.list,
+        Err(e) if e.code == E_CORE_INPUT => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let newest: Option<i64> = core.read(|c| {
+        Ok(c.query_row(
+            "SELECT MAX(version) FROM (SELECT version FROM app_device_lists WHERE user_id=?1 \
+             UNION ALL SELECT version FROM app_removal_actor_lists WHERE user_id=?1)",
+            [user.as_bytes().as_slice()],
+            |r| r.get(0),
+        )?)
+    })?;
+    let newest = newest.and_then(|v| u64::try_from(v).ok());
+    Ok(newest
+        .is_some_and(|v| list.unsigned.version >= v)
+        .then_some(list))
+}
+
+/// Entries judged and applied in one call and unit by [`recheck`]: whatever else needs the core waits no longer than that.
+const RECHECK_PAGE: u32 = 256;
+
+/// How a second look at one page of a feed ended ([`ClientCore::recheck_removals`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rechecked {
+    /// How many entries it settled.
+    pub settled: u64,
+    /// The revision to go on after; `None` when there are no more.
+    pub next: Option<u64>,
+}
+
+/// Judges one page of the stored entries of `actor` in one feed that could not be checked
+/// ([`ClientCore::recheck_removals`]).
+pub(super) fn recheck<P: FeedProof>(
+    core: &mut ClientCore,
+    group_id: &[u8; 16],
+    actor: &[u8; 16],
+    after: u64,
+    upto: u64,
+) -> Result<Rechecked, ClientError> {
+    let community = group_community(core, group_id)?;
+    let actor = UserId::from_bytes(*actor);
+    let own = core.own()?;
+    let Some(list) = newest_list(core, &actor)? else {
+        return Ok(Rechecked {
+            settled: 0,
+            next: None,
+        });
+    };
+    let page = unverified::<P>(core, group_id, after, RECHECK_PAGE)?;
+    let whole = page.len() == RECHECK_PAGE as usize;
+    let last = page.last().map(|e| e.revision);
+    let mut judged = Vec::new();
+    for entry in page.iter().filter(|e| e.revision <= upto) {
+        let proof: P = decode_proof(entry)?;
+        if proof.claim().actor_user != actor {
+            continue;
+        }
+        match settled::<P>(group_id, &community, entry, &list)? {
+            Settled::Valid => judged.push((entry.revision, proof, true)),
+            Settled::Invalid => judged.push((entry.revision, proof, false)),
+            Settled::Open => {}
+        }
+    }
+    if !judged.is_empty() {
+        core.write(|_, u| {
+            Ok(u.with_conn(|c| {
+                for (revision, proof, valid) in &judged {
+                    proof.settle(c, group_id, *revision as i64, *valid, &own.user_id)?;
+                }
+                Ok(())
+            })?)
+        })?;
+    }
+    Ok(Rechecked {
+        settled: judged.len() as u64,
+        next: last.filter(|last| whole && *last < upto),
+    })
+}
+
+impl ClientCore {
+    /// Looks again at one page of the stored removals of messages in `group` that `actor` is said to have signed and that
+    /// this device could not check: those after revision `after` and up to `upto`, by the newest list of theirs it holds. One
+    /// that proves valid becomes an ordinary removal, one that proves invalid stops hiding what it names, and one that still
+    /// cannot be checked stays as it is.
+    ///
+    /// Only after the instance answered a request for `actor`'s newest list that was sent once the entry `upto` was read, and
+    /// the list was taken in (`device_list_ingest`, [`Self::refresh_removal_actor_history`]). The core cannot tell that a
+    /// newer list was asked for and not answered, and a device revoked as stolen could still remove with the older one.
+    pub fn recheck_removals(
+        &mut self,
+        group: &[u8; 16],
+        actor: &[u8; 16],
+        after: u64,
+        upto: u64,
+    ) -> Result<Rechecked, ClientError> {
+        recheck::<RemovalProof>(self, group, actor, after, upto)
+    }
+
+    /// The stored removals of messages after `after`, in feed order and at most `limit`, that this device could not check
+    /// and that still hide something: those whose signers' lists [`Self::recheck_removals`] wants.
+    pub fn unverified_removals(
+        &self,
+        group: &[u8; 16],
+        after: u64,
+        limit: u32,
+    ) -> Result<Vec<RemovalFeedEntry>, ClientError> {
+        unverified::<RemovalProof>(self, group, after, limit)
+    }
+
+    /// Whether the message `msg_id`, which somebody says is at `seq`, was removed, by its author or by a moderator, as far as
+    /// this device knows. One that was removed before this device stored it has no row with its id: then a deleted row
+    /// without an id at `seq`, or a removal of `seq`, tells. A row that names another message says nothing of this one.
+    pub fn was_removed(
+        &self,
+        group: &[u8; 16],
+        seq: u64,
+        msg_id: &[u8; 16],
+    ) -> Result<bool, ClientError> {
+        self.own()?;
+        self.read(|c| {
+            let row: Option<(Option<[u8; 16]>, i64)> = c
+                .query_row(
+                    "SELECT msg_id,status FROM app_messages WHERE group_id=?1 AND seq=?2",
+                    params![group.as_slice(), seq as i64],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            match row {
+                Some((Some(here), _)) if here != *msg_id => Ok(false),
+                Some((_, 2)) => Ok(true),
+                _ => is_tombstoned(c, group, seq),
+            }
+        })
+    }
+}
+
+/// The stored entries after `after`, in feed order and at most `limit`, that still have the effect of an entry this device
+/// could not check: those to look at again once the signer's newest list was read.
+pub(super) fn unverified<P: FeedProof>(
+    core: &ClientCore,
+    group_id: &[u8; 16],
+    after: u64,
+    limit: u32,
+) -> Result<Vec<RemovalFeedEntry>, ClientError> {
+    let after = i64::try_from(after).unwrap_or(i64::MAX);
+    core.read(|c| {
+        let mut entries = c.prepare(&format!(
+            "SELECT e.revision,e.proof,e.signature,e.accepted_at FROM {} e \
+             WHERE e.group_id=?1 AND e.revision>?2 AND {} ORDER BY e.revision LIMIT ?3",
+            P::ENTRIES,
+            P::UNCHECKED
+        ))?;
+        let rows = entries.query_map(params![group_id.as_slice(), after, limit], |r| {
+            Ok(RemovalFeedEntry {
+                revision: r.get::<_, i64>(0)? as u64,
+                proof: r.get(1)?,
+                signature: r.get(2)?,
+                accepted_at: r.get::<_, i64>(3)? as u64,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    })
+}
+
+/// The last revision of the feed that this device read, 0 before the first.
+pub(super) fn cursor<P: FeedProof>(
+    c: &rusqlite::Connection,
+    group_id: &[u8; 16],
+) -> Result<i64, StorageError> {
+    Ok(c.query_row(
+        &format!("SELECT revision FROM {} WHERE group_id=?1", P::CURSOR),
+        [group_id.as_slice()],
+        |r| r.get(0),
+    )
+    .optional()?
+    .unwrap_or(0))
 }
 
 /// Applies `entries` in feed order (protocol/10). The feed's own shape fails closed: an entry that does not decode, a
 /// revision that is not the next one or a value out of range stores nothing of the page. An entry whose signer this
-/// device cannot check only hides its target ([`hide`]), and the cursor passes it. Without `judge` no signer is checked.
-pub(super) fn ingest(
+/// device cannot check only hides what it names, and the cursor passes it. Without `judge` no signer is checked.
+pub(super) fn ingest<P: FeedProof>(
     core: &mut ClientCore,
     group_id: &[u8; 16],
     entries: &[RemovalFeedEntry],
@@ -238,23 +645,19 @@ pub(super) fn ingest(
     // Judge every entry before the transaction mutates the cursor or the tombstones.
     let mut judged = Vec::with_capacity(entries.len());
     for entry in entries {
-        let proof = shape(entry)?;
+        let proof: P = shape(entry)?;
         let verified = judge && verdict(core, group_id, &community, entry, &proof)?;
         judged.push((entry, proof, verified));
     }
     core.write(|_, u| {
         Ok(u.with_conn(|c| {
-            let mut cursor = c.query_row(
-                "SELECT revision FROM app_removal_cursor WHERE group_id=?1",
-                [group_id.as_slice()],
-                |r| r.get::<_, i64>(0),
-            ).optional()?.unwrap_or(0);
+            let mut cursor = cursor::<P>(c, group_id)?;
             for (entry, proof, verified) in &judged {
                 let rev = entry.revision as i64;
-                let target = proof.target_seq as i64;
+                let target = proof.claim().target_seq as i64;
                 if rev <= cursor {
                     let prior: Option<(i64, Vec<u8>, Vec<u8>, i64)> = c.query_row(
-                        "SELECT seq,proof,signature,accepted_at FROM app_removal_entries WHERE group_id=?1 AND revision=?2",
+                        &format!("SELECT seq,proof,signature,accepted_at FROM {} WHERE group_id=?1 AND revision=?2", P::ENTRIES),
                         params![group_id.as_slice(), rev], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                     ).optional()?;
                     if prior.as_ref().is_none_or(|(seq, proof, sig, accepted)| {
@@ -263,21 +666,18 @@ pub(super) fn ingest(
                         return Err(StorageError::Codec("removal feed replay does not match stored revision".into()));
                     }
                     if *verified {
-                        mark_matching_manual_evidence(c, group_id, proof)?;
+                        proof.verified_again(c, group_id, rev)?;
                     }
                     continue;
                 }
                 if rev != cursor + 1 {
                     return Err(StorageError::Codec("removal feed revision gap".into()));
                 }
-                c.execute("INSERT INTO app_removal_entries(group_id,revision,seq,proof,signature,accepted_at) VALUES(?1,?2,?3,?4,?5,?6)",
+                c.execute(&format!("INSERT INTO {}(group_id,revision,seq,proof,signature,accepted_at) VALUES(?1,?2,?3,?4,?5,?6)", P::ENTRIES),
                     params![group_id.as_slice(), rev, target, entry.proof, entry.signature.as_slice(), entry.accepted_at as i64])?;
-                if *verified {
-                    mark_matching_manual_evidence(c, group_id, proof)?;
-                }
-                apply_removal(c, group_id, proof.target_seq, rev, *verified, &own.user_id)?;
+                proof.apply(c, group_id, rev, *verified, &own.user_id)?;
                 cursor = rev;
-                c.execute("INSERT INTO app_removal_cursor(group_id,revision) VALUES(?1,?2) ON CONFLICT(group_id) DO UPDATE SET revision=excluded.revision",
+                c.execute(&format!("INSERT INTO {}(group_id,revision) VALUES(?1,?2) ON CONFLICT(group_id) DO UPDATE SET revision=excluded.revision", P::CURSOR),
                     params![group_id.as_slice(), cursor])?;
             }
             Ok(cursor as u64)
@@ -293,28 +693,35 @@ pub(super) fn ingest(
     })
 }
 
-/// Applies the feed's entry `revision` for the message at `seq`. A later revision may repeat a target: the first tombstone
-/// stays the authoritative one, and an entry that cannot be checked has nothing to add to it. A verified one always
-/// deletes: the message may only be hidden, and the instance's own word on it left other members' edits.
+/// Applies the feed's entry `revision` for the message at `seq`, with its `signer` when this device checked them. A later
+/// revision may repeat a target: the first tombstone stays the authoritative one, and an entry that cannot be checked has
+/// nothing to add to it. A verified one always deletes: the message may only be hidden, and the instance's own word on it
+/// left other members' edits.
 fn apply_removal(
     c: &rusqlite::Connection,
     group_id: &[u8; 16],
     seq: u64,
     revision: i64,
-    verified: bool,
+    signer: Option<&[u8; 16]>,
     own_user: &[u8; 16],
 ) -> Result<(), StorageError> {
     let first = c.execute(
         "INSERT OR IGNORE INTO app_removal_tombstones(group_id,seq,revision) VALUES(?1,?2,?3)",
         params![group_id.as_slice(), seq as i64, revision],
     )? > 0;
-    if !verified {
+    let Some(signer) = signer else {
         return if first {
             hide(c, group_id, seq, revision)
         } else {
             Ok(())
         };
-    }
+    };
+    // Of two signers one is not the author, whoever that is.
+    c.execute(
+        "UPDATE app_removal_tombstones SET verified=1,signer=CASE WHEN verified=0 OR signer=?3 THEN ?3 END \
+         WHERE group_id=?1 AND seq=?2",
+        params![group_id.as_slice(), seq as i64, signer.as_slice()],
+    )?;
     forget_unverified(c, group_id, seq)?;
     delete_checked(c, group_id, seq, own_user, Edits::Anyones)?;
     Ok(())
@@ -402,8 +809,10 @@ pub(super) fn instance_deleted(
     )?;
     if !live {
         forget_unverified(c, group_id, seq)?;
+        // A removal this device checked stays one: who signed it is still known.
         c.execute(
-            "INSERT OR REPLACE INTO app_removal_tombstones(group_id,seq,revision) VALUES(?1,?2,?3)",
+            "INSERT INTO app_removal_tombstones(group_id,seq,revision) VALUES(?1,?2,?3) \
+             ON CONFLICT(group_id,seq) DO UPDATE SET revision=excluded.revision",
             params![group_id.as_slice(), seq as i64, NO_REVISION],
         )?;
     }
@@ -645,7 +1054,7 @@ pub(super) fn arrived(
 }
 
 /// Puts back what [`set_aside`] moved for the message at `seq`: only [`delete_checked`], which wipes it in the same unit,
-/// and [`forget_unverified`] may.
+/// [`forget_unverified`] and [`come_back`] may.
 fn release_held(
     c: &rusqlite::Connection,
     group_id: &[u8; 16],
@@ -666,8 +1075,25 @@ fn release_held(
     Ok(())
 }
 
+/// The entries that hid the message at `seq` all proved invalid: it is as if there had been none, with the edits that came
+/// meanwhile. A message that was deleted for good since stays deleted, and nothing happens where a removal that this
+/// device checked stands. What a Bot had not yet delivered of it stays withdrawn.
+fn come_back(c: &rusqlite::Connection, group_id: &[u8; 16], seq: u64) -> Result<(), StorageError> {
+    if !forget_unverified(c, group_id, seq)? {
+        return Ok(());
+    }
+    c.execute(
+        "DELETE FROM app_removal_tombstones WHERE group_id=?1 AND seq=?2",
+        params![group_id.as_slice(), seq as i64],
+    )?;
+    if let Some(row) = stored_target(c, group_id, seq)? {
+        row.refold(c, group_id)?;
+    }
+    Ok(())
+}
+
 /// Ends the unverified removal of `seq`, for a deletion that counts and wipes the message in the same unit: a verified
-/// removal, or the author's own delete ([`authors_delete`]). Answers whether there was one.
+/// removal, or the author's own delete ([`authors_delete`]); or for [`come_back`]. Answers whether there was one.
 fn forget_unverified(
     c: &rusqlite::Connection,
     group_id: &[u8; 16],
@@ -768,6 +1194,38 @@ pub(super) fn is_only_hidden(
     Ok(is_unverified(c, group_id, seq)? && exists(c, "app_removal_held", group_id, seq)?)
 }
 
+/// What a deleted row's reason says of who removed the message: [`UNVERIFIED`], [`BY_MODERATOR`], or nothing.
+pub(super) fn who_removed(
+    c: &rusqlite::Connection,
+    group_id: &[u8; 16],
+    seq: u64,
+) -> Result<&'static str, StorageError> {
+    Ok(if is_unverified(c, group_id, seq)? {
+        UNVERIFIED
+    } else if is_anothers(c, group_id, seq)? {
+        BY_MODERATOR
+    } else {
+        ""
+    })
+}
+
+/// Whether this device checked a removal of `seq`, and somebody else signed it than the message's sender. A tombstone alone
+/// does not say so: that of an entry it could not check stays once the author's own delete ended the unverified removal.
+/// The message may come after its removal, so the two are compared here. Where the instance served only that it is deleted,
+/// this device does not know the sender, and the signer counts as another.
+fn is_anothers(
+    c: &rusqlite::Connection,
+    group_id: &[u8; 16],
+    seq: u64,
+) -> Result<bool, StorageError> {
+    Ok(c.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM app_removal_tombstones t WHERE t.group_id=?1 AND t.seq=?2 AND t.verified=1 \
+         AND (t.signer IS NULL OR NOT EXISTS(SELECT 1 FROM app_messages m \
+         WHERE m.group_id=t.group_id AND m.seq=t.seq AND m.sender_user=t.signer)))",
+    )?
+    .query_row(params![group_id.as_slice(), seq as i64], |r| r.get(0))?)
+}
+
 /// Whether a removal of `seq` that this device checked came before the message: nothing of it is stored.
 pub(super) fn is_removed(
     c: &rusqlite::Connection,
@@ -812,7 +1270,7 @@ fn mark_matching_manual_evidence(
         "UPDATE app_manual_removal_evidence SET state=2 WHERE proof_request_id=?1 AND actor_user_id=?2 AND actor_device_id=?3 AND community_id=?4 AND group_id=?5 AND target_sequence=?6 AND state<2",
         params![proof.request_id.as_bytes().as_slice(), proof.actor_user.as_bytes().as_slice(), proof.actor_device.as_bytes().as_slice(), proof.community_id.as_bytes().as_slice(), group_id.as_slice(), proof.target_seq as i64],
     )?;
-    Ok(())
+    super::file_queue::accepted(c, proof.request_id.as_bytes())
 }
 
 pub(super) fn is_tombstoned(
@@ -839,6 +1297,7 @@ mod tests {
     const G: [u8; 16] = [0x11; 16];
     const CHANNEL: [u8; 16] = [0x22; 16];
     const AUTHOR: [u8; 16] = [0x33; 16];
+    const MODERATOR: [u8; 16] = [0x35; 16];
     const DEVICE: [u8; 16] = [0x34; 16];
     const ME: [u8; 16] = [0x44; 16];
     const T: u64 = 10;
@@ -856,7 +1315,10 @@ mod tests {
         Edit,
         /// An entry this device cannot check, for the row at this seq.
         Unverified(u64),
+        /// A moderator's, checked.
         Verified,
+        /// Checked too, and the message's own author signed it.
+        SignedByAuthor,
         AuthorsDelete,
         /// `message.deleted`.
         Frame,
@@ -875,6 +1337,8 @@ mod tests {
         sender: [u8; 16],
         file: Option<[u8; 32]>,
         revision: i64,
+        /// What the archive or another member brings is a shared copy.
+        shared: bool,
         /// The instance deleted the message: it serves no content of it from then on.
         deleted: bool,
     }
@@ -900,6 +1364,7 @@ mod tests {
                 sender: AUTHOR,
                 file: None,
                 revision: 0,
+                shared: false,
                 deleted: false,
             }
         }
@@ -935,8 +1400,8 @@ mod tests {
                         sender_device: DEVICE,
                         recv_ts: 1,
                         envelope: Some(&bytes),
-                        provenance: 0,
-                        shared_by: None,
+                        provenance: if self.shared { 2 } else { 0 },
+                        shared_by: self.shared.then_some([0x66; 16]),
                     };
                     return restore_entry(c, &entry).map(|_| ());
                 }
@@ -979,12 +1444,17 @@ mod tests {
                 Message => self.arrive(T, EnvelopeType::Message, TEXT),
                 Edit => self.arrive(E, EnvelopeType::Edit, EDITED),
                 AuthorsDelete => self.arrive(D, EnvelopeType::Delete, ""),
-                Unverified(_) | Verified => {
+                Unverified(_) | Verified | SignedByAuthor => {
                     self.revision += 1;
                     let revision = self.revision;
                     let named = if let Unverified(seq) = event { seq } else { T };
+                    let signer = match event {
+                        Verified => Some(&MODERATOR),
+                        SignedByAuthor => Some(&AUTHOR),
+                        _ => None,
+                    };
                     write(&mut self.core, |c| {
-                        apply_removal(c, &G, named, revision, event == Verified, &ME)
+                        apply_removal(c, &G, named, revision, signer, &ME)
                     });
                 }
                 Frame => {
@@ -1358,6 +1828,89 @@ mod tests {
         assert_eq!(store.texts("app_messages"), 0);
     }
 
+    /// Who removed the message, as its row says after every order of the events that remove it: a moderator is named where a
+    /// removal by one was checked, and nowhere else. An entry this device cannot check names nobody, also once the author's
+    /// own delete took over from it.
+    #[test]
+    fn only_a_verified_moderator_removal_names_a_moderator() {
+        let hidden = Unverified(T);
+        // What each set of events ends with, whatever its order; `None` where the order decides between two that name no
+        // moderator: the author's delete ends what came before it, and an entry may come after it. The instance's word ends
+        // an entry too, when this device holds no live copy of the message then.
+        let cases: [(&[Event], Option<&str>); 18] = [
+            (&[AuthorsDelete], Some("")),
+            (&[Frame], Some("")),
+            (&[DeletedRow], Some("")),
+            (&[hidden], Some(UNVERIFIED)),
+            (&[hidden, Frame], None),
+            (&[hidden, DeletedRow], None),
+            (&[hidden, AuthorsDelete], None),
+            (&[Verified], Some(BY_MODERATOR)),
+            (&[Verified, AuthorsDelete], Some(BY_MODERATOR)),
+            (&[Verified, Frame], Some(BY_MODERATOR)),
+            (&[Verified, DeletedRow], Some(BY_MODERATOR)),
+            (&[hidden, Verified], Some(BY_MODERATOR)),
+            (&[hidden, Verified, AuthorsDelete], Some(BY_MODERATOR)),
+            // No honest instance accepts a removal that the message's own author signed: it reads as deleted by them.
+            (&[SignedByAuthor], Some("")),
+            (&[SignedByAuthor, AuthorsDelete], Some("")),
+            (&[hidden, SignedByAuthor], Some("")),
+            (&[SignedByAuthor, Verified], Some(BY_MODERATOR)),
+            (
+                &[SignedByAuthor, Verified, AuthorsDelete],
+                Some(BY_MODERATOR),
+            ),
+        ];
+        let (mut runs, mut kept, mut kept_out, mut after_an_entry) = (0, 0, 0, [0, 0]);
+        for (restored, shared) in [
+            ((false, false), false),
+            ((true, true), false),
+            ((true, false), false),
+            ((false, true), false),
+            ((true, true), true),
+            ((true, false), true),
+            ((false, true), true),
+        ] {
+            for (events, who) in cases {
+                let all = [&[Message], events].concat();
+                for order in orders(&all) {
+                    let mut store = Store::from(restored);
+                    store.shared = shared;
+                    order.iter().for_each(|e| store.run(*e));
+                    let what = format!("{order:?} restored {restored:?} shared {shared}");
+                    if store.message() == 0 {
+                        // A delete that does not count here, or a frame that was not heard.
+                        assert!(
+                            !events
+                                .iter()
+                                .any(|e| [Verified, SignedByAuthor, hidden].contains(e)),
+                            "{what}"
+                        );
+                        kept += 1;
+                        continue;
+                    }
+                    if store.message() < 0 && events.contains(&SignedByAuthor) {
+                        // The archive's copy of a removed message is kept out: no row says anything of it.
+                        kept_out += 1;
+                        continue;
+                    }
+                    let said = store.core.read(|c| who_removed(c, &G, T)).unwrap();
+                    match who {
+                        Some(who) => assert_eq!(said, who, "{what}"),
+                        None => {
+                            assert!(["", UNVERIFIED].contains(&said), "{what}: {said}");
+                            after_an_entry[usize::from(said.is_empty())] += 1;
+                        }
+                    }
+                    runs += 1;
+                }
+            }
+        }
+        assert!(runs > 400 && kept > 0 && kept < 100, "{runs} {kept}");
+        assert!(kept_out > 0 && kept_out < 150, "{kept_out}");
+        assert!(after_an_entry.iter().all(|n| *n > 0), "{after_an_entry:?}");
+    }
+
     /// The archive holds an entry for a row that is deleted here, and the entry has the id of another message: the author's
     /// own repeat of it, another member's, or one that somebody shared. Wherever the repeat lies and whenever it comes,
     /// also before the message itself, the message and its edit stay as they are and the deleted row gets no id.
@@ -1390,7 +1943,10 @@ mod tests {
                         let mut store = Store::new(restored);
                         write(&mut store.core, |c| match deletion {
                             DeletedRow => insert_message(c, &nothing_of(seq)).map(|_| ()),
-                            _ => apply_removal(c, &G, seq, 1, deletion == Verified, &ME),
+                            _ => {
+                                let signer = (deletion == Verified).then_some(&MODERATOR);
+                                apply_removal(c, &G, seq, 1, signer, &ME)
+                            }
                         });
                         for event in &order {
                             match event {
@@ -1480,7 +2036,9 @@ mod tests {
         let deleted = "SELECT COUNT(*) FROM app_purges WHERE instr(blob_ids,x'0909090909')>0";
         assert_eq!(store.count(deleted), 0, "the hidden repeat still names it");
         store.revision += 1;
-        write(&mut store.core, |c| apply_removal(c, &G, 20, 3, true, &ME));
+        write(&mut store.core, |c| {
+            apply_removal(c, &G, 20, 3, Some(&MODERATOR), &ME)
+        });
         assert_eq!(store.count(deleted), 1, "it goes with the last of the rows");
     }
 
@@ -1491,7 +2049,7 @@ mod tests {
         store.run(Message);
         store.run(Edit);
         store.arrive(20, EnvelopeType::Message, TEXT);
-        write(&mut store.core, |c| apply_removal(c, &G, 20, 1, false, &ME));
+        write(&mut store.core, |c| apply_removal(c, &G, 20, 1, None, &ME));
         let shown = "SELECT COUNT(*) FROM app_messages WHERE seq=10 AND status=0 AND edit_body='zebra finch'";
         assert_eq!(store.count(shown), 1);
         assert_eq!(store.count("SELECT COUNT(*) FROM app_removal_held"), 1);
@@ -1588,7 +2146,7 @@ mod tests {
                     }
                     let entry = |store: &mut Store| {
                         write(&mut store.core, |c| {
-                            apply_removal(c, &G, LATE, 1, false, &ME)
+                            apply_removal(c, &G, LATE, 1, None, &ME)
                         });
                     };
                     if entry_first {

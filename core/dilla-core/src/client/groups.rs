@@ -570,11 +570,17 @@ impl ClientCore {
                         "app_authority_known",
                         "app_authority_mentionable",
                         "app_awaiting_kind",
+                        "app_reports_filed",
                         // With the feed's tombstones, all or none: one without its unverified mark reads as a checked one.
                         "app_removal_cursor",
                         "app_removal_entries",
                         "app_removal_unverified",
                         "app_removal_held",
+                        "app_removal_refused",
+                        "app_file_removal_cursor",
+                        "app_file_removal_entries",
+                        "app_file_removals",
+                        "app_file_removal_queue",
                     ] {
                         c.execute(
                             &format!("DELETE FROM {table} WHERE group_id=?1"),

@@ -5,6 +5,7 @@
 //! `dilla_desktop_ui::components::attachments`. The overlays (the lightbox, the GIF picker, the drop overlay) are drawn
 //! from [`composer_buttons`], which every open conversation draws, as deferred elements over the window.
 
+pub mod file_menu;
 pub mod keys;
 pub mod media;
 pub mod ui;
@@ -25,6 +26,7 @@ use dilla_client::features::attachments::{
     ATTACHMENT_CAP, AttachmentKind, GIF_AUTOPLAY_MAX, MAX_ATTACHMENTS, attachment_kind, safe_name,
 };
 use dilla_client::features::gifs::{GifScope, gif_scope};
+use dilla_client::state::messages::{FileState, Gone};
 use dilla_client::state::{
     TimelineItem,
     attachments::{TrayItem, TrayPhase},
@@ -39,7 +41,7 @@ use dilla_desktop_ui::components::attachments::video::{
     MenuView, PipMode, VideoView, video_fullscreen, video_pip_window,
 };
 use dilla_desktop_ui::components::attachments::{
-    OnClick, drop_overlay, gif_picker, lightbox, tray as tray_view,
+    OnClick, drop_overlay, gif_picker, lightbox, removed, tray as tray_view,
 };
 use dilla_desktop_ui::tokens::{color, layout, radius, text};
 use dilla_desktop_ui::{Icon, IconName};
@@ -49,13 +51,12 @@ use gpui::{
     div, point, px,
 };
 
+use crate::screens::messages::anew::shown_message;
+use crate::screens::messages::row_menu::Run;
 use crate::slots::{Extra, SlotCx};
 use crate::strings::{t, tf};
+use file_menu::{FileActions, Picture};
 use ui::{CardKey, CardStatus, ImageKey, Player, Slot, TrayPreview};
-
-/// timeline.rs's row geometry (`CONTENT_X`, `ROW_RIGHT`): the body column starts after the gutter, the avatar and their
-/// gaps, and ends before the row's right padding. The cards wrap within it.
-const BODY_INSET: f32 = 44.0 + 10.0 + 30.0 + 10.0 + 16.0;
 
 /// The area's sizes, logical px, named after the packages/ui CSS they come from (R21: no literal `px(..)` in screens).
 mod m {
@@ -79,9 +80,8 @@ fn click(f: impl Fn(&mut Window, &mut App) + 'static) -> OnClick {
     Rc::new(move |_, w, cx| f(w, cx))
 }
 
-/// The width the cards wrap in: the log's (the window less the rail and the sidebar) less the row's insets.
-fn body_width(window: &Window) -> f32 {
-    f32::from(window.viewport_size().width - layout::RAIL - layout::SIDEBAR) - BODY_INSET
+fn pressed(run: Run) -> OnClick {
+    click(move |w, cx| run(w, cx))
 }
 
 /// One card and its box.
@@ -128,7 +128,17 @@ fn wrap(cards: Vec<Card>, width: f32, gap: f32) -> (AnyElement, f32) {
     (column.into_any_element(), total)
 }
 
-/// A card's state line, and whether it is a failure: too large to open, opening, or the code an open stopped with. A file
+/// Why a file did not open or was not saved, in words: never the code. The host's own answer that it has no such file
+/// (`E_ATTACHMENT_MISSING`) is the one failure that another try does not mend.
+pub(crate) fn file_failure(code: &str) -> &'static str {
+    match code {
+        "E_ATTACHMENT_MISSING" => t("shell.attachment.gone"),
+        "E_SAVE" => t("shell.attachment.notSaved"),
+        _ => t("shell.attachment.failed"),
+    }
+}
+
+/// A card's state line, and whether it is a failure: too large to open, opening, or why an open stopped. A file
 /// of a shared row is referenced, not copied (Part C wave 4): once it is past the server's retention the open stops with
 /// `E_ATTACHMENT_MISSING` and the card says so here; the row itself still shows.
 pub(crate) fn card_state_text(
@@ -143,9 +153,7 @@ pub(crate) fn card_state_text(
             Some((t("history.attachmentExpired").to_owned(), false))
         }
         (Some(CardStatus::Loading), _) => Some((t("shell.attachment.opening").to_owned(), false)),
-        (Some(CardStatus::Failed(code)), _) => {
-            Some((tf("shell.attachment.failed", &[("code", code)]), true))
-        }
+        (Some(CardStatus::Failed(code)), _) => Some((file_failure(code).to_owned(), true)),
         (None, false) => None,
     }
 }
@@ -264,7 +272,11 @@ pub fn attachment_cards(
     let images: Vec<(u32, String, u64)> = item
         .attachments
         .iter()
-        .filter(|a| attachment_kind(&a.mime) == AttachmentKind::Image && a.size <= ATTACHMENT_CAP)
+        .filter(|a| {
+            a.state == FileState::Present
+                && attachment_kind(&a.mime) == AttachmentKind::Image
+                && a.size <= ATTACHMENT_CAP
+        })
         .map(|a| {
             (
                 a.index,
@@ -290,7 +302,24 @@ pub fn attachment_cards(
             .collect()
     });
     let mut cards = Vec::new();
+    let row = Rc::new(item.clone());
     for a in &item.attachments {
+        if a.state != FileState::Present {
+            // The places after the cards say it. What may be shown yet keeps what this device has of it.
+            if let Some(seq) = seq.filter(|_| a.state != FileState::Waiting) {
+                let index = a.index;
+                ui::forget_file(
+                    CardKey {
+                        client: owner,
+                        channel,
+                        seq,
+                        index,
+                    },
+                    cx,
+                );
+            }
+            continue;
+        }
         let name = safe_name(&a.name, t("shell.attachment.unnamed"));
         // The save dialog's suggested name (review L m7: it asks before anything is opened).
         let save_name = name.clone();
@@ -316,6 +345,11 @@ pub fn attachment_cards(
         match kind {
             AttachmentKind::Image if too_large => {
                 let (el, h) = too_large_image(name, size);
+                let el = match FileActions::of(ctx, ctx.channel, &row, a, (None, None), window, cx)
+                {
+                    Some(actions) => actions.around(el, true, window, cx),
+                    None => el,
+                };
                 cards.push(with_state(el, IMAGE_W, h, state_text));
             }
             AttachmentKind::Image => {
@@ -382,11 +416,11 @@ pub fn attachment_cards(
                 // Every GIF card carries its mark, playing or still (the Signal prototype; Jonas 2026-11-30).
                 let badge = gif.then(|| SharedString::from(t("shell.attachment.gif")));
                 let w = if gif { GIF_W } else { IMAGE_W };
-                let open = key.map(|k| {
+                let open: Option<Run> = key.map(|k| {
                     let images = images.clone();
                     let client = ctx.client.clone();
                     let pictures = fixture_pictures.clone();
-                    click(move |w, cx| {
+                    Rc::new(move |w: &mut Window, cx: &mut App| {
                         // A drawn fixture has no client: its whole pictures go in as the opens' answers would.
                         for (index, bytes) in pictures.iter() {
                             if let Some(image) = ui::picture(bytes) {
@@ -413,8 +447,12 @@ pub fn attachment_cards(
                                 cx,
                             )
                         }
-                    })
+                    }) as Run
                 });
+                let save = key.map(|k| saving(ctx, k, save_name.clone()));
+                let actions =
+                    FileActions::of(ctx, ctx.channel, &row, a, (open.clone(), save), window, cx);
+                let focus = actions.as_ref().map(|a| a.focus.picture.clone());
                 // The tile's automation probe (`attachment-<key>-<index>`), which the lightbox fixtures click.
                 let probe = crate::screens::messages::probe(crate::screens::messages::id_of(
                     &format!("attachment-{}", item.key),
@@ -429,7 +467,10 @@ pub fn attachment_cards(
                         shown,
                         badge,
                         moving.is_some(),
-                        open.map(|o| (tf("shell.attachment.open", &[("name", &name)]).into(), o)),
+                        open.map(|o| {
+                            let label = tf("shell.attachment.open", &[("name", &name)]);
+                            (label.into(), pressed(o), focus)
+                        }),
                     ))
                     .child(probe)
                     .children(sharp_probe)
@@ -438,13 +479,26 @@ pub fn attachment_cards(
                             .map(|k| gif_visibility(k, here, plays)),
                     )
                     .into_any_element();
+                let el = match actions {
+                    Some(actions) => actions.around(el, true, window, cx),
+                    None => el,
+                };
                 cards.push(with_state(el, w, tile_height(w), state_text));
             }
             AttachmentKind::Audio | AttachmentKind::Video if !too_large && key.is_some() => {
                 let k = key.expect("checked");
                 // A fixture (no client) draws the card; its buttons do nothing.
                 let client = ctx.client.clone();
-                let saver = client.clone();
+                let save = saving(ctx, k, save_name.clone());
+                let actions = FileActions::of(
+                    ctx,
+                    ctx.channel,
+                    &row,
+                    a,
+                    (None, Some(save.clone())),
+                    window,
+                    cx,
+                );
                 let video = kind == AttachmentKind::Video;
                 let state = match ui::ui(cx).players.get(&k) {
                     None => PlayerState::Idle,
@@ -499,16 +553,17 @@ pub fn attachment_cards(
                         }
                     }),
                     on_toggle: click(move |_, cx| ui::toggle(k, cx)),
-                    on_save: Some(click(move |_, cx| {
-                        if let Some(c) = &saver {
-                            ui::save(c, k, &save_name, cx)
-                        }
-                    })),
+                    on_save: Some(pressed(save)),
+                    more: (actions.as_ref()).map(|a| a.button(false, &a.focus.more, cx)),
                     video_view,
                 };
                 let width =
                     dilla_desktop_ui::components::attachments::player::media_card_width(&props);
                 let (el, h) = media_card(props);
+                let el = match actions {
+                    Some(actions) => actions.around(el, false, window, cx),
+                    None => el,
+                };
                 cards.push(Card {
                     element: Box::new(move |_| el),
                     width,
@@ -519,14 +574,10 @@ pub fn attachment_cards(
                 let meta = card::file_meta(&name, &size);
                 let save_label: SharedString =
                     tf("shell.attachment.save", &[("name", &name)]).into();
-                let save = key.filter(|_| !too_large).map(|k| {
-                    let client = ctx.client.clone();
-                    click(move |_, cx| {
-                        if let Some(c) = &client {
-                            ui::save(c, k, &save_name, cx)
-                        }
-                    })
-                });
+                let save = (key.filter(|_| !too_large)).map(|k| saving(ctx, k, save_name));
+                let actions =
+                    FileActions::of(ctx, ctx.channel, &row, a, (None, save.clone()), window, cx);
+                let more = (actions.as_ref()).map(|a| a.button(false, &a.focus.more, cx));
                 let state = state_text.clone();
                 // AttachmentCard.css:14: the file card rises in once, from its first draw.
                 // (Remembered by `motion::entered_age`, which bounds what it keeps and forgets it when the log mounts anew.)
@@ -541,13 +592,19 @@ pub fn attachment_cards(
                 if entered.is_some() {
                     window.request_animation_frame();
                 }
+                let menu = actions.map(|a| a.around_later(window, cx));
                 let element: Box<dyn FnOnce(f32) -> AnyElement> = Box::new(move |line_h| {
                     let own = line_h
                         - state
                             .as_ref()
                             .map_or(0.0, |_| STATE_GAP + state_line_height());
-                    let save = save.map(|s| (save_label, s));
-                    let el = file_card(id, name, meta, save, own.max(file_card_height()), entered);
+                    let save = save.map(|s| (save_label, pressed(s)));
+                    let own = own.max(file_card_height());
+                    let el = file_card(id, name, meta, save, more, own, entered);
+                    let el = match menu {
+                        Some(around) => around(el),
+                        None => el,
+                    };
                     match state {
                         None => el,
                         Some((s, failed)) => div()
@@ -569,9 +626,32 @@ pub fn attachment_cards(
             }
         }
     }
+    // The cards wrap where the log's rows do, whichever pane is open beside it.
+    let room = crate::screens::reactions::column_width(window, cx);
+    let places = file_menu::places(item);
+    // Two places are never beside each other.
+    let whole = places.len() > 1;
+    for p in places {
+        let (place, width) = removed::placeholder(p.icon, p.words, p.checking, room);
+        cards.push(Card {
+            element: Box::new(move |_| place),
+            width: if whole { room } else { width },
+            height: Some(removed::HEIGHT),
+        });
+    }
     let gap = f32::from(dilla_desktop_ui::metrics::Density::of(window, cx).row_gap());
-    let (element, height) = wrap(cards, body_width(window), gap);
+    let (element, height) = wrap(cards, room, gap);
     Some(Extra { element, height })
+}
+
+/// Saves the file `key` where the person says.
+fn saving(ctx: &SlotCx, key: CardKey, name: String) -> Run {
+    let client = ctx.client.clone();
+    Rc::new(move |_, cx| {
+        if let Some(c) = &client {
+            ui::save(c, key, &name, cx)
+        }
+    })
 }
 
 /// Whether a file of `size` bytes is over the cap (Attachments.tsx: `file.size > BROWSER_ATTACHMENT_CAP`, 25 MB): the tray
@@ -804,7 +884,7 @@ pub fn composer_buttons(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Opti
                 .color(color::FG_3),
         ),
     );
-    for overlay in overlays(window, cx) {
+    for overlay in overlays(ctx, window, cx) {
         row = row.child(overlay);
     }
     Some(row.into_any_element())
@@ -881,7 +961,8 @@ impl OpenTool for gpui::Stateful<gpui::Div> {
 }
 
 /// The lightbox, the GIF picker and the drop overlay, each over everything else.
-fn overlays(window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
+fn overlays(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
+    ui::stop_removed(ctx, cx);
     let mut out = Vec::new();
     let viewport = window.viewport_size();
     let here = ui::window_id(window);
@@ -919,7 +1000,7 @@ fn overlays(window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
                 .into_any_element(),
         );
     }
-    if let Some(element) = lightbox_overlay(here, cx) {
+    if let Some(element) = lightbox_overlay(ctx, here, window, cx) {
         let full = div()
             .w(viewport.width)
             .h(viewport.height)
@@ -1166,9 +1247,18 @@ fn fullscreen_overlay(
     )
 }
 
-fn lightbox_overlay(here: gpui::WindowId, cx: &mut App) -> Option<AnyElement> {
+fn lightbox_overlay(
+    ctx: &SlotCx,
+    here: gpui::WindowId,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyElement> {
     let l = ui::ui(cx).lightbox.as_ref().filter(|l| l.owner == here)?;
     let (channel, seq, at, count) = (l.channel, l.seq, l.at, l.images.len());
+    if ctx.channel != Some(channel) {
+        ui::lightbox_left_behind(window, cx);
+        return None;
+    }
     let client = l.client.clone();
     let (index, name, size) = l.images.get(at)?.clone();
     let focus = l.close_focus.clone();
@@ -1183,6 +1273,43 @@ fn lightbox_overlay(here: gpui::WindowId, cx: &mut App) -> Option<AnyElement> {
     };
     let keys: Vec<ImageKey> = l.images.iter().map(|(i, _, _)| whole(*i)).collect();
     let key = whole(index);
+    let card = CardKey {
+        client: owner,
+        channel,
+        seq,
+        index,
+    };
+    let item = shown_message(&ctx.state, channel, |i| i.seq == Some(seq));
+    let now = file_menu::picture_now(item, index);
+    if now != Picture::Here {
+        if let Some(item) = item {
+            ui::lightbox_gone(item, window, cx);
+        }
+        ui::forget_file(card, cx);
+        const LAST: &str = "shell.lightbox.gone.body";
+        let (title, body): (_, &[&str]) = match now {
+            Picture::Gone(Gone::ByModerator) => ("shell.lightbox.removed", &[LAST]),
+            Picture::Gone(Gone::Unverified) => (
+                "shell.lightbox.gone",
+                &["shell.lightbox.gone.unchecked", LAST],
+            ),
+            Picture::Gone(Gone::ByAuthor) => ("shell.lightbox.gone", &[LAST]),
+            Picture::Unread | Picture::Here => {
+                ("shell.lightbox.unshown", &["shell.message.cannotRead"])
+            }
+        };
+        let body = body.iter().map(|k| t(k)).collect::<Vec<_>>().join(" ");
+        return Some(lightbox::lightbox_removed(
+            lightbox::RemovedProps {
+                title: t(title).into(),
+                body: body.into(),
+                close_label: t("shell.lightbox.close").into(),
+                on_close: click(ui::leave_lightbox),
+                close_focus: focus,
+            },
+            cx,
+        ));
+    }
     // The lightbox holds what it shows and its neighbours (opened ahead, so a step is instant), inside the display
     // budget; a GIF whose card plays one shares that one decode.
     ui::lightbox_showing(&keys, at, cx);
@@ -1190,12 +1317,27 @@ fn lightbox_overlay(here: gpui::WindowId, cx: &mut App) -> Option<AnyElement> {
         Some(Slot::Ready(i)) => Some(i.clone()),
         _ => None,
     };
-    let card = CardKey {
-        client: owner,
-        channel,
-        seq,
-        index,
+    let save: Run = {
+        let name = name.clone();
+        Rc::new(move |_, cx| {
+            if let Some(c) = &client {
+                ui::save(c, card, &name, cx)
+            }
+        })
     };
+    let more = item.and_then(|item| {
+        let item = Rc::new(item.clone());
+        let file = item.attachments.iter().find(|a| a.index == index)?;
+        let does = (None, Some(save.clone()));
+        let actions = FileActions::of(ctx, Some(channel), &item, file, does, window, cx)?;
+        let focus = ui::lightbox_more(cx)?;
+        let button = actions.button(true, &focus, cx).on_bar();
+        let menu = actions.menu(true, cx);
+        Some(div().child(button).children(menu).into_any_element())
+    });
+    if more.is_none() {
+        ui::end_lightbox_menu(window, cx);
+    }
     Some(lightbox::lightbox(
         lightbox::LightboxProps {
             label: tf(
@@ -1205,16 +1347,10 @@ fn lightbox_overlay(here: gpui::WindowId, cx: &mut App) -> Option<AnyElement> {
             .into(),
             image,
             save_label: t("shell.lightbox.save").into(),
-            on_save: click({
-                let name = name.clone();
-                move |_, cx| {
-                    if let Some(c) = &client {
-                        ui::save(c, card, &name, cx)
-                    }
-                }
-            }),
+            on_save: pressed(save),
+            more,
             close_label: t("shell.lightbox.close").into(),
-            on_close: click(|_, cx| ui::close_lightbox(cx)),
+            on_close: click(ui::leave_lightbox),
             close_focus: focus,
             previous: (at > 0).then(|| {
                 (
@@ -1471,16 +1607,19 @@ mod tests {
         assert_eq!(text, t("history.attachmentExpired"));
         assert_eq!(text, "This file is no longer available.");
         assert!(!text.contains("E_ATTACHMENT"), "never the raw code");
-        // A file that is missing from a row nobody shared keeps the failure line with its code.
+        // A file that is missing from a row nobody shared is a failure, said in words.
         let (other, failed) = card_state_text(Some(&gone), false, false).expect("a state line");
         assert!(failed);
-        assert_eq!(
-            other,
-            tf(
-                "shell.attachment.failed",
-                &[("code", "E_ATTACHMENT_MISSING")]
-            )
-        );
+        assert_eq!(other, "This file is no longer on the host.");
+        for (code, words) in [
+            ("E_BLOB_HASH", "Could not open this file. Try again."),
+            ("E_NETWORK", "Could not open this file. Try again."),
+            ("E_SAVE", "Could not save this file. Try again."),
+        ] {
+            let status = CardStatus::Failed(code.to_owned());
+            let (text, failed) = card_state_text(Some(&status), false, false).expect("a line");
+            assert_eq!((text.as_str(), failed), (words, true));
+        }
         // Another failure of a shared row is still a failure.
         let broken = CardStatus::Failed("E_BLOB_HASH".to_owned());
         assert!(card_state_text(Some(&broken), false, true).is_some_and(|(_, f)| f));
