@@ -154,7 +154,7 @@ fn home_lists_each_server_with_its_channels_and_counts() {
         id: DM_ADA,
         kind: 0,
         members: vec![ME, ADA],
-        name: "Ada".into(),
+        deleted: Vec::new(),
         group: ChannelGroupState::Active,
     }]);
     let home = home(&s);
@@ -199,7 +199,7 @@ fn days_lines_and_groups_follow_the_rules() {
     let mut reply = item(5, ADA, NOON + 600, "and you?");
     reply.reply = Some(ReplyRef {
         msg_id: MessageId([4; 16]),
-        state: 0,
+        state: dilla_client::state::messages::Quoted::Shown,
         sender_user: Some(ME),
         excerpt: "fine".into(),
         seq: Some(4),
@@ -305,6 +305,7 @@ fn a_row_says_what_became_of_it() {
         size: 1,
         mime: "image/png".into(),
         name: "a.png".into(),
+        state: dilla_client::state::messages::FileState::Present,
     }];
     let s = world(vec![failed, gone, picture]);
     let view = conversation(&s, GENERAL, 0, None).unwrap();
@@ -338,14 +339,14 @@ fn dms_are_newest_first_without_blocked_people() {
             id: DM_ADA,
             kind: 0,
             members: vec![ME, ADA],
-            name: "Ada".into(),
+            deleted: Vec::new(),
             group: ChannelGroupState::Active,
         },
         DmSummary {
             id: DM_BO,
             kind: 0,
             members: vec![ME, BO],
-            name: "bo".into(),
+            deleted: Vec::new(),
             group: ChannelGroupState::Active,
         },
     ]);
@@ -483,7 +484,7 @@ fn a_blocked_persons_words_are_folded_and_out_of_the_list() {
         id: DM_ADA,
         kind: 1,
         members: vec![ME, ADA, BO],
-        name: "Ada, bo".into(),
+        deleted: Vec::new(),
         group: ChannelGroupState::Active,
     }]);
     s.timelines.insert(
@@ -504,7 +505,7 @@ fn spoilers_are_hidden_where_a_message_is_told_in_short() {
     let mut answer = item(2, ADA, NOON + 1, "see?");
     answer.reply = Some(ReplyRef {
         msg_id: MessageId([1; 16]),
-        state: 0,
+        state: dilla_client::state::messages::Quoted::Shown,
         sender_user: Some(BO),
         excerpt: "the end is ||the butler".into(),
         seq: Some(1),
@@ -525,7 +526,7 @@ fn spoilers_are_hidden_where_a_message_is_told_in_short() {
         id: DM_BO,
         kind: 0,
         members: vec![ME, BO],
-        name: "bo".into(),
+        deleted: Vec::new(),
         group: ChannelGroupState::Active,
     }]);
     s.timelines.insert(
@@ -548,7 +549,7 @@ fn a_quote_of_a_blocked_person_says_only_that() {
     let mut answer = item(2, ADA, NOON + 1, "I agree with bo");
     answer.reply = Some(ReplyRef {
         msg_id: MessageId([1; 16]),
-        state: 0,
+        state: dilla_client::state::messages::Quoted::Shown,
         sender_user: Some(BO),
         excerpt: "loud words".into(),
         seq: Some(1),
@@ -594,7 +595,7 @@ fn a_pages_group_is_the_one_the_desktop_reads() {
         id: DM_BO,
         kind: 0,
         members: vec![ME, BO],
-        name: "bo".into(),
+        deleted: Vec::new(),
         group: ChannelGroupState::Active,
     }]);
     s.timelines.insert(
@@ -805,7 +806,7 @@ fn joined_later_is_the_desktops_empty_note() {
         id: DM_BO,
         kind: 0,
         members: vec![ME, BO],
-        name: "bo".into(),
+        deleted: Vec::new(),
         group: ChannelGroupState::Active,
     }]);
     s.timelines.insert(
@@ -828,7 +829,7 @@ fn a_dm_rows_day_is_worked_out_in_the_phones_offset() {
         id: DM_BO,
         kind: 0,
         members: vec![ME, BO],
-        name: "bo".into(),
+        deleted: Vec::new(),
         group: ChannelGroupState::Active,
     }]);
     let day = |s: &mut AppState, ts: u64, offset: i32, now: i64| {
@@ -1163,7 +1164,7 @@ fn a_quote_of_ones_own_message_is_mine() {
         let mut answer = item(2, ADA, NOON + 1, "yes");
         answer.reply = Some(ReplyRef {
             msg_id: MessageId([1; 16]),
-            state: 0,
+            state: dilla_client::state::messages::Quoted::Shown,
             sender_user: Some(from),
             excerpt: "a question".into(),
             seq: Some(1),
@@ -1219,7 +1220,7 @@ fn debug_output_redacts_message_text() {
     )]);
     s.timelines.get_mut(&GENERAL).unwrap().items[0].reply = Some(ReplyRef {
         msg_id: MessageId([9; 16]),
-        state: 0,
+        state: dilla_client::state::messages::Quoted::Shown,
         sender_user: Some(BO),
         excerpt: "zebra".into(),
         seq: Some(9),
@@ -1231,7 +1232,7 @@ fn debug_output_redacts_message_text() {
         id: DM_BO,
         kind: 0,
         members: vec![ME, BO],
-        name: "bo".into(),
+        deleted: Vec::new(),
         group: ChannelGroupState::Active,
     }]);
     s.timelines.insert(

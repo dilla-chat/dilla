@@ -700,6 +700,23 @@ pub fn person(s: &AppState, user: UserId) -> PersonView {
     }
 }
 
+/// A DM's title: the other members' names joined by ", ", or this account's own name in a DM with itself (the desktop's
+/// `dm_title`; dilla-client named it until alpha.53).
+fn dm_title(s: &AppState, d: &dilla_client::state::dms::DmSummary) -> String {
+    let own = s.account.user_id;
+    let names: Vec<String> = d
+        .members
+        .iter()
+        .filter(|m| Some(**m) != own)
+        .map(|m| person(s, *m).name)
+        .collect();
+    if names.is_empty() {
+        s.account.username.clone()
+    } else {
+        names.join(", ")
+    }
+}
+
 // ---- What a short form hides
 
 /// The desktop's rule (`timeline::from_blocked`, T15): a stored message of somebody else, whose author this person blocked.
@@ -725,9 +742,14 @@ fn told(body: &str) -> String {
     dilla_client::features::notify::hide_spoilers(body, &words()).into_owned()
 }
 
-/// An excerpt that may end inside a spoiler: everything from its first mark is hidden.
+/// An excerpt that may end inside a spoiler: everything from its first mark is hidden, as the word `emoji.spoiler` says.
+/// dilla-client's `notify::hide_after_mark` was this until alpha.53 removed it (the desktop's last use of it went with the
+/// moderation log's excerpts); the phones keep the rule for a reply's excerpt.
 fn excerpt(text: &str) -> String {
-    dilla_client::features::notify::hide_after_mark(text, &words())
+    match text.split_once("||") {
+        Some((before, _)) => format!("{before}{}", words()("emoji.spoiler", &[])),
+        None => text.to_owned(),
+    }
 }
 
 // ---- DMs
@@ -773,7 +795,7 @@ pub fn dms(s: &AppState, offset_min: i32, now_ms: i64) -> DmsView {
             let row = DmRowView {
                 id: d.id.hex(),
                 is_group,
-                title: d.name.clone(),
+                title: dm_title(s, d),
                 people: others.iter().map(|o| person(s, *o)).collect(),
                 last: last.map(|i| LastLine {
                     author_is_me: i.mine(own),
@@ -987,7 +1009,7 @@ pub fn conversation(
         id: id.hex(),
         is_dm: dm.is_some(),
         title: dm
-            .map(|d| d.name.clone())
+            .map(|d| dm_title(s, d))
             .or_else(|| channel.map(|c| c.name.clone()))
             .unwrap_or_default(),
         server_id: community.map(|c| c.id.hex()),
@@ -1507,9 +1529,9 @@ fn message(
             ReplyView {
                 id: r.msg_id.hex(),
                 state: match r.state {
-                    0 => ReplyState::There,
-                    2 => ReplyState::Deleted,
-                    _ => ReplyState::Missing,
+                    dilla_client::state::messages::Quoted::Shown => ReplyState::There,
+                    dilla_client::state::messages::Quoted::Gone(_) => ReplyState::Deleted,
+                    dilla_client::state::messages::Quoted::Missing => ReplyState::Missing,
                 },
                 author: r.sender_user.map(|u| person(s, u)),
                 excerpt: if blocked {
