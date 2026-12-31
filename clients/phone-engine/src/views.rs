@@ -372,6 +372,8 @@ pub struct ReplyView {
     pub excerpt: String,
     /// The quoted message is by somebody this person blocked: `excerpt` is empty, and the quote reads "Blocked message".
     pub blocked: bool,
+    /// The quoted message is this person's own (any of their devices), as `MessageView.own`: the quote says "You".
+    pub mine: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -1360,6 +1362,7 @@ fn message(
                     excerpt(&r.excerpt)
                 },
                 blocked,
+                mine: own.is_some_and(|me| r.sender_user == Some(me)),
             }
         }),
         reactions: i
