@@ -99,7 +99,7 @@ extension ConversationPlace {
     switch self {
     case .channel(let name, let server, let members): HeaderState(title: name, isChannel: true, line: server, members: members, buttons: [.threads, .info])
     case .dm(let person, let about): HeaderState(title: person.name, line: about, person: person, buttons: [.call, .conversationInfo])
-    case .group(let title, let people): HeaderState(title: title, line: Words.settingsRedesignSafetyCountOther(n: people), buttons: [.call, .conversationInfo])
+    case .group(let title, let people): HeaderState(title: title, line: Words.settingsRedesignSafetyCountOther(n: people), buttons: [.call, .conversationInfo], isConversation: true)
     }
   }
   fileprivate var backName: String { if case .channel(_, let server, _) = self { Words.dAChannelBackToServer(server: server) } else { Words.dEABackToMessages() } }

@@ -309,8 +309,12 @@ public struct OpenedParts: Equatable, Sendable {
     parts[message.id, default: Opened()].hidden.formUnion(message.secrets.first { $0.contains(at) } ?? [at])
   }
 
-  /// Another text has other places in it, so what was hidden there is hidden again.
-  public mutating func edited(_ message: String) { parts[message]?.hidden = [] }
+  /// Another text has other places in it, so what was hidden there is hidden again; and a blocked author's words, which the person
+  /// chose to see, are not the new ones. All of the reactions stay open: they are not the words.
+  public mutating func edited(_ message: String) {
+    parts[message]?.hidden = []
+    parts[message]?.blocked = false
+  }
 }
 
 public struct MessageRow: Equatable, Identifiable, Sendable {

@@ -212,6 +212,33 @@ import Testing
     #expect(row("second")?.opened.hidden == [0], "the other keeps what was opened")
   }
 
+  /// What was opened stays open only over the words it was opened in: an edit that lands while the page shows no rows still hides it.
+  @Test func anEditWhileThePageWasNotShownHidesAgainWhatWasOpened() async throws {
+    let keys = KeysInMemory(), engine = StandIn(keys: keys, answerAfter: nil)
+    let session = session(engine)
+    try await signIn(session)
+    session.home.send(.tab(.messages))
+    try await until("the DM") { if case .ready(let dms) = session.messages.state.rows { !dms.isEmpty } else { false } }
+    guard case .ready(let dms) = session.messages.state.rows, let mira = dms.first else { return }
+    session.messages.send(.open(id: mira.id))
+    try await until("the conversation") { session.place == .conversation }
+    let page = try #require(session.conversation)
+    page.send(InConversation(page.state.id, .field(.send(Written("first", cursor: 5)))))
+    func row(_ text: String) -> MessageRow? {
+      guard case .rows(let content) = page.state.content else { return nil }
+      return content.rows.compactMap(\.message).last { $0.body.spans == [.plain(text)] }
+    }
+    try await until("sent") { row("first") != nil }
+    let id = try #require(row("first")?.id)
+    page.send(InConversation(page.state.id, .act(id: id, .showHidden(at: 0))))
+    page.state.content = .loading(slow: false)
+    engine.edit(id, to: "changed")
+    await session.refresh()
+    #expect(row("changed")?.opened.hidden == [], "hidden again over the new words")
+    await session.refresh()
+    #expect(row("changed")?.opened.hidden == [], "and it stays hidden")
+  }
+
   @Test func aPhoneIsAddedSendsAndReceivesAndStaysSignedIn() async throws {
     let keys = KeysInMemory(), engine = StandIn(keys: keys)
     let session = try await signedIn(keys, engine: engine)

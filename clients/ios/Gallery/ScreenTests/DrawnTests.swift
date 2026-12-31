@@ -141,6 +141,28 @@ import UIKit
     #expect(!read.places(of: Colors.textStrong, within: 6).isEmpty && !read.places(of: Colors.text2, within: 6).isEmpty)
   }
 
+  /// Folded at the first accessibility size, the avatar stands in the name's line with its top at the line's top, however long the name.
+  @Test func aFoldedAvatarStandsAtTheTopOfTheName() async throws {
+    let name = String(repeating: "Mmmm ", count: 30)
+    let author = Person(id: "1", name: name, handle: "m", initials: "MM")
+    let ground = Colors.avatarGrounds[AvatarRule.ground(of: name, among: Colors.avatarGrounds.count)]
+    let picture = await picture(MessageView(message: MessageRow(id: "1", author: author, time: "20:16", body: .text([.plain("x")])), onAction: { _ in }), text: LookSettings.textFactor(of: .accessibility1))
+    let avatarTop = try #require(picture.places(of: ground, within: 6).map(\.y).min()), nameTop = try #require(picture.places(of: Colors.text, within: 30).map(\.y).min())
+    #expect(abs(avatarTop - nameTop) < Type.authorName.at(LookSettings.textFactor(of: .accessibility1)).line / 2, "avatar \(avatarTop), name \(nameTop)")
+  }
+
+  /// Round 5's header stands over every conversation, a group's too: its height steps with the text; other pages keep theirs.
+  @Test func aGroupHasTheConversationsHeader() async {
+    let group = HeaderState(title: "Crew", line: "3 people", buttons: [.call, .conversationInfo], isConversation: true), page = HeaderState(title: "Crew")
+    for (text, high) in [(TextSteps.smallest, Sizes.conversationHeaderHeightSmallest), (1, Sizes.conversationHeaderHeight), (TextSteps.large, Sizes.conversationHeaderHeightLarge)] {
+      let drawn = await height(PhoneHeader(state: group, back: {}, press: { _ in }), text: text)
+      #expect(abs(drawn - high) < 1, "\(text): \(drawn)")
+    }
+    #expect(await height(PhoneHeader(state: page, back: {}, press: { _ in })) == Sizes.header)
+    let channel = HeaderState(title: "general", isChannel: true, line: "Midgard Crew", members: 5, buttons: [.threads, .info])
+    #expect(await abs(height(PhoneHeader(state: channel, back: {}, press: { _ in }), text: TextSteps.smallest) - Sizes.conversationHeaderHeightSmallest) < 1, "a channel's too")
+  }
+
   /// Within a group: your own name and sign above it are in the accent, and only the way to send again is.
   @Test func theWayOutOfAMessageNotSentIsGrey() async {
     func message(_ actions: [MessageActionKind]) -> some View { MessageView(message: MessageRow(id: "1", author: ada, own: true, time: "20:16", startsGroup: false, body: .text([.plain("x")]), marks: [.notSent], actions: actions), onAction: { _ in }) }
