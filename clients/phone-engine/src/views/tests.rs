@@ -1142,9 +1142,31 @@ fn a_body_carries_no_bidi_controls() {
             other => panic!("{other:?}"),
         }
     }
-    assert!(texts.contains(&"rust".to_owned()), "a code block: {texts:?}");
+    assert!(
+        texts.contains(&"rust".to_owned()),
+        "a code block: {texts:?}"
+    );
     for t in &texts {
         assert!(!t.contains([rlo, lri]), "{t:?}");
     }
     assert!(texts.contains(&"let x = 1;".to_owned()), "{texts:?}");
+}
+
+#[test]
+fn a_quote_of_ones_own_message_is_mine() {
+    let quote = |from: UserId| {
+        let mut answer = item(2, ADA, NOON + 1, "yes");
+        answer.reply = Some(ReplyRef {
+            msg_id: MessageId([1; 16]),
+            state: 0,
+            sender_user: Some(from),
+            excerpt: "a question".into(),
+            seq: Some(1),
+        });
+        let s = world(vec![item(1, from, NOON, "a question"), answer]);
+        let view = conversation(&s, GENERAL, 0, None).unwrap();
+        messages(&view)[1].reply.clone().unwrap()
+    };
+    assert!(quote(ME).mine, "this person's own");
+    assert!(!quote(BO).mine);
 }

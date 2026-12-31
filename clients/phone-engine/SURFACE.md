@@ -30,7 +30,8 @@ and the types `BlockView`, `SpanView`, `MentionView`, `EmojiView`, `ListItemView
 `RestorePhase` (`None`, `Restoring`, `Done`, and since 31 December `NoArchive`).
 
 **Added after the freeze (31 December, round 5):** `RestorePhase.NoArchive`; `MessageView.sharedBelow` ("Shared by {name}"
-under a group's run), which replaces the phones' own line per shared run.
+under a group's run), which replaces the phones' own line per shared run; `ReplyView.mine` (a quote of one's own message
+says "You").
 
 **Added after the freeze (30 December, the ruling on M4):** `Engine.remove(instanceId)`. **Changed:** a removed device
 (`Revoked`, a deleted account included) is erased by the engine before `Revoked` is reported: its store and its key go, and the
@@ -254,8 +255,9 @@ MessageView {
   blocked: Boolean                  // somebody this person blocked wrote it: one line "Blocked message — show" (block.collapsed); a press shows
                                     //   the text, until the page closes. The desktop's rule: stored, Sent, not one's own, its author blocked.
 }
-ReplyView { id: String, state: ReplyState, author: PersonView?, excerpt: String, blocked: Boolean }   // ReplyState: There, Deleted, Missing
+ReplyView { id: String, state: ReplyState, author: PersonView?, excerpt: String, blocked: Boolean, mine: Boolean }   // ReplyState: There, Deleted, Missing
   // excerpt: cut short by the sender's app, so everything from its first "||" is the word "spoiler".
+  // mine: the quoted message is this person's own (any of their devices; MessageView.own's rule): the quote says "You".
   // blocked: Boolean, the quoted message is by somebody this person blocked: excerpt is empty, the quote reads "Blocked message".
 ReactionView { emoji: String, count: Int, mine: Boolean }
 

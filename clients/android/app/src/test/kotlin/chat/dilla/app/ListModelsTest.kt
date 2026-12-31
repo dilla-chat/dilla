@@ -27,6 +27,7 @@ import chat.dilla.model.Loadable
 import chat.dilla.model.Mark
 import chat.dilla.model.Progress
 import chat.dilla.model.MessageBody
+import chat.dilla.model.Opened
 import chat.dilla.model.MessageActionKind
 import chat.dilla.model.MessageAction
 import chat.dilla.model.MessageMark
@@ -337,6 +338,37 @@ class ListModelsTest {
         model.send(ConversationAction.Act("gone", MessageAction.Do(MessageActionKind.CopyText)))
         runCurrent()
         assertEquals(listOf("look:\n```rust\n$code\n```", code), copied)
+    }
+
+    /**
+     * What a person opened stays open while the page does, through every reading of it: a spoiler, a blocked author's words, the reactions.
+     * Once a message is edited, the places opened in its text close again, of that message only.
+     */
+    @Test fun whatWasOpenedStaysOpenUntilTheMessageChanges() = runTest {
+        fun spoiled(key: String, words: String) = message(key).copy(text = "x ||$words||", body = listOf(BlockView.Text(listOf(SpanView("x "), SpanView(words, spoiler = 0)))))
+        fun view(vararg rows: MessageView) = ConversationView("c1", false, "general", "s1", "Dilla", emptyList(), PageState.Ready, Earlier.NoMore, true, rows.map { RowView.Message(it) }, null)
+        client.conversations["c1"] = view(spoiled("m1", "the butler"), spoiled("m2", "the cook"), message("m3").copy(blocked = true))
+        val model = ConversationModel(session, "c1", FakeTexts, nav, backgroundScope, io())
+        runCurrent()
+        fun row(key: String) = (model.state.value.content as Content.Rows).rows.filterIsInstance<ConversationRow.Message>().single { it.message.id == key }.message
+        model.send(ConversationAction.Act("m1", MessageAction.ShowHidden(1)))
+        model.send(ConversationAction.Act("m1", MessageAction.ShowReactions))
+        model.send(ConversationAction.Act("m2", MessageAction.ShowHidden(1)))
+        model.send(ConversationAction.Act("m3", MessageAction.ShowBlocked))
+        runCurrent()
+        assertEquals(Opened(hidden = setOf(1), reactions = true), row("m1").opened)
+        assertTrue("a blocked author's words, once asked for", (row("m3").body as MessageBody.Blocked).shown != null)
+        // Another reading of the page, with something new in it.
+        client.conversations["c1"] = view(spoiled("m1", "the butler"), spoiled("m2", "the cook"), message("m3").copy(blocked = true), message("m4"))
+        aChange()
+        assertEquals("through a reading", Opened(hidden = setOf(1), reactions = true), row("m1").opened)
+        assertEquals(setOf(1), row("m2").opened.hidden)
+        assertTrue((row("m3").body as MessageBody.Blocked).shown != null)
+        // m1 is edited: what was hidden in its new text is hidden again; the reactions stay open, and m2 is as it was.
+        client.conversations["c1"] = view(spoiled("m1", "the gardener").copy(edited = true), spoiled("m2", "the cook"), message("m3").copy(blocked = true), message("m4"))
+        aChange()
+        assertEquals(Opened(reactions = true), row("m1").opened)
+        assertEquals(setOf(1), row("m2").opened.hidden)
     }
 
     @Test fun aMessagesSpoilerStaysHidden() = runTest {
