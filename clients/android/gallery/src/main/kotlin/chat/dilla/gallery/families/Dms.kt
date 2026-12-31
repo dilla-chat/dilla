@@ -63,6 +63,10 @@ private fun whom(id: String, state: NewDmState) = fixture(id, state, next = ::af
 /** The direct messages, and whom to write to. */
 internal val dmFixtures = listOf(
     dms("DMs", dms),
+    dms("R5-2-dm-list-dark-l", dms),
+    dms("R5-2-dm-list-dark-xs", dms),
+    dms("R5-2-dm-list-dark-xxxl", dms),
+    dms("R5-2-dm-list-hc-l", dms),
     dms("G-1.1", dms.copy(rows = Loadable.Ready(emptyList()), online = 0, tabs = TabMarks(Mark.None, dms.tabs.activity))),
     dms("G-1.2", dms.copy(rows = Loadable.Ready(listOf(
         withMira.copy(time = "now", mark = Mark.None, callTime = "02:14"), withBjorn, withThree, withKari, row(long, DmPreview.NoMessages, ""),

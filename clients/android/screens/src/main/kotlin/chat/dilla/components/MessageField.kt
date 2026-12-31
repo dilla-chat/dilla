@@ -137,7 +137,7 @@ internal fun AboveField(state: FieldState, onAction: (FieldAction) -> Unit, modi
         Editing.Open -> Words.e1EditingYourMessage()
         Editing.Saving -> Words.shellMessageSaving()
         is Editing.Failed -> didNotWork(editing.code, unknown = Words.eChangeNotSaved()) { Words.eChangeNotSavedCode(it) }
-        null -> (state.reply as? ReplyLine.To)?.let { Words.shellComposerReplying(isolated(it.author)) }
+        null -> (state.reply as? ReplyLine.To)?.let { Words.shellComposerReplying(isolated(it.named())) }
     }
     if (above != null) ReplyStrip(above, if (state.editing != null) Words.adminCancel() else Words.shellComposerReplyCancel(), side.padding(bottom = Sizes.composerGap), state.editing) { onAction(FieldAction.Cancel(state.writing)) }
     if (state.files.isNotEmpty()) Tray(state.files, state.mostFiles, state.filesAreFull, isShort, { onAction(FieldAction.RetryFile(it)) }, { onAction(FieldAction.RemoveFile(it)) }, side.padding(bottom = Sizes.chipGap))

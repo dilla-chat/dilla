@@ -95,6 +95,18 @@ class MessageTest : OnStage() {
      * edge at the normal text size, nothing ever under the avatar; your own messages have the sign "›" in the rail and the name "You", and
      * no avatar; a reply quote stands under the name.
      */
+    /** Round 5: a quote of your own message names you "You", in the accent, and is said so; another's by their name. */
+    @Test fun aQuoteOfYourOwnMessageSaysYou() {
+        val yours = packing.copy(id = "yours", replyTo = ReplyLine.To(Cast.ada.name, excerptOf("mine"), mine = true))
+        val theirs = packing.copy(id = "theirs", replyTo = ReplyLine.To(Cast.lin.name, excerptOf("hers")))
+        show { Column { MessageView(yours, {}); MessageView(theirs, {}) } }
+        val you = compose.onAllNodes(hasText("You"), useUnmergedTree = true).fetchSemanticsNodes()
+        assertEquals("“You” in the quote", 1, you.size)
+        assertTrue("never your name there", compose.onAllNodes(hasText(Cast.ada.name), useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+        assertTrue("another's by their name", compose.onAllNodes(hasText(Cast.lin.name), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
+        assertTrue("${stops().map { it.speech() }}", stops().any { stop -> stop.speech().any { "reply to You: mine" in it } })
+    }
+
     @Test fun aMessageHangsFromItsRail() {
         val own = packing.copy(id = "own", author = Cast.ada.person(), own = true, time = "20:12", body = MessageBody.Text(listOf(Span.Plain("mine"))))
         val answer = packing.copy(id = "answer", time = "20:13", body = MessageBody.Text(listOf(Span.Plain("theirs"))), replyTo = ReplyLine.To("Ada", excerptOf("mine")))

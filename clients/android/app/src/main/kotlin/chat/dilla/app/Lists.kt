@@ -382,7 +382,7 @@ private fun messageRow(host: Host, message: MessageView, texts: Texts, opened: O
     }
     val reply = message.reply?.let { reply ->
         when (reply.state) {
-            ReplyState.There -> if (reply.blocked) ReplyLine.To("", Excerpt.Blocked) else ReplyLine.To(reply.author?.name ?: "", excerptOf(reply.excerpt))
+            ReplyState.There -> if (reply.blocked) ReplyLine.To("", Excerpt.Blocked) else ReplyLine.To(reply.author?.name ?: "", excerptOf(reply.excerpt), mine = reply.mine)
             ReplyState.Deleted -> ReplyLine.Deleted
             ReplyState.Missing -> ReplyLine.Missing
         }

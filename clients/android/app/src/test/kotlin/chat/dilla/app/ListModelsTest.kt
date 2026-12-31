@@ -209,6 +209,7 @@ class ListModelsTest {
         assertEquals(listOf("day d1000", "m1", "day d2000", "new", "m2", "m3 Sending", "m4 NotSent Edited", "m5"), kinds)
         val rows = content.rows.filterIsInstance<ConversationRow.Message>().map { it.message }
         assertEquals("Ben", (rows[1].replyTo as ReplyLine.To).author)
+        assertFalse("another's message", (rows[1].replyTo as ReplyLine.To).mine)
         assertTrue(rows[4].body is MessageBody.Deleted)
         assertEquals("t100", rows[0].time)
         assertEquals(Place.Channel("general", "Dilla", null), model.state.value.place)
@@ -417,6 +418,15 @@ class ListModelsTest {
         )
         val all = first + listOf("said", "Plan", "one", "inner", "a", "1").map { Span.Plain(it) }
         assertEquals("the words in the blocks' order, and the blocks", MessageBody.Text(all, blocks), body)
+    }
+
+    /** A quote of this person's own message is theirs (ReplyView.mine), whoever's device wrote it: the screens name it "You". */
+    @Test fun aQuoteOfYourOwnMessageIsYours() {
+        val host = checkNotNull(Host.of("chat.example.org"))
+        val reply = message("m2").copy(reply = ReplyView("m1", ReplyState.There, person("me", "Ada"), "mine", mine = true))
+        val view = ConversationView("c1", false, "general", "s1", "Dilla", emptyList(), PageState.Ready, Earlier.NoMore, true, listOf(RowView.Message(reply)), null)
+        val row = (conversationState(host, "c1", view, emptyList(), false, FakeTexts).content as Content.Rows).rows.filterIsInstance<ConversationRow.Message>().single().message
+        assertTrue((row.replyTo as ReplyLine.To).mine)
     }
 
     @Test fun aPageThatFailedSaysSoAndOffersToTryAgain() = runTest {

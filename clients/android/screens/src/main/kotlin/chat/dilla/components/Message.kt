@@ -230,7 +230,7 @@ private fun Written(message: MessageRow, spans: List<Span>?, parts: List<Part>?,
     val reply = message.replyTo
     val answers = when (reply) {
         null -> null
-        is ReplyLine.To -> if (reply.excerpt == Excerpt.Blocked) Words.d2OriginalFromBlocked() else Words.s413ReplyToNameText(reply.author, reply.excerpt.words())
+        is ReplyLine.To -> if (reply.excerpt == Excerpt.Blocked) Words.d2OriginalFromBlocked() else Words.s413ReplyToNameText(reply.named(), reply.excerpt.words())
         ReplyLine.Deleted -> Words.shellMessageReplyDeleted()
         ReplyLine.Missing -> Words.shellMessageReplyMissing()
     }
@@ -335,6 +335,10 @@ private fun Head(message: MessageRow) {
     }
 }
 
+/** Who wrote what is quoted: "You" for this person's own. */
+@Composable
+internal fun ReplyLine.To.named(): String = if (mine) Words.d2OwnYou() else author
+
 /** What it answers, above it. A tap leads there; a blocked person is not named. */
 @Composable
 private fun ReplyLineView(reply: ReplyLine, silent: Boolean, onOpen: () -> Unit) {
@@ -344,7 +348,8 @@ private fun ReplyLineView(reply: ReplyLine, silent: Boolean, onOpen: () -> Unit)
     Row(leads.padding(top = top, bottom = bottom).height(IntrinsicSize.Min), Arrangement.spacedBy(Sizes.quoteBarGap), Alignment.CenterVertically) {
         Box(Modifier.width(Sizes.quoteBar).fillMaxHeight().background(Dilla.colors.controlEdge))
         if (reply is ReplyLine.To && reply.excerpt != Excerpt.Blocked) {
-            DillaText(reply.author, Type.quoteName, Modifier.unspoken(), Dilla.colors.textQuiet, shorten = Shortening.Name, maxLines = 1)
+            // Your own message is quoted as "You", in the accent as on your own messages.
+            DillaText(reply.named(), Type.quoteName, Modifier.unspoken(), if (reply.mine) Dilla.colors.accentSign else Dilla.colors.textQuiet, shorten = Shortening.Name, maxLines = 1)
             DillaText(reply.excerpt.words(), Type.quoteText, Modifier.weight(1f, fill = false).unspoken(), Dilla.colors.textQuiet, shorten = Shortening.Preview, maxLines = 1)
         } else DillaText(when (reply) { is ReplyLine.To -> Words.d2OriginalFromBlocked(); ReplyLine.Deleted -> Words.shellMessageReplyDeleted(); ReplyLine.Missing -> Words.shellMessageReplyMissing() }, Type.quoteText, Modifier.unspoken(), Dilla.colors.textQuiet)
     }
