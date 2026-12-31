@@ -214,6 +214,8 @@ public struct HomeState: Equatable, Sendable, Discreet {
   public var restored: Progress?
   /// Parts of the history could not be restored. Said until the person closes it.
   public var hasGaps: Bool
+  /// No history backup was found: the phone has the messages from now on. Said once, until the person closes it.
+  public var noArchive: Bool
   /// A server that this account was taken out of, until the person closes that.
   public var removedFrom: String?
   /// The list under the header, while it is open.
@@ -223,7 +225,7 @@ public struct HomeState: Equatable, Sendable, Discreet {
 
   public init(
     server: ServerHead?, connection: ConnectionLine? = nil, rows: HomeRows, callBar: CallBar? = nil, tabs: TabMarks = TabMarks(), notice: HomeNotice? = nil, restored: Progress? = nil, hasGaps: Bool = false,
-    removedFrom: String? = nil, servers: ServersState? = nil, sheet: HomeSheet? = nil
+    noArchive: Bool = false, removedFrom: String? = nil, servers: ServersState? = nil, sheet: HomeSheet? = nil
   ) {
     self.server = server
     self.connection = connection
@@ -233,6 +235,7 @@ public struct HomeState: Equatable, Sendable, Discreet {
     self.notice = notice
     self.restored = restored
     self.hasGaps = hasGaps
+    self.noArchive = noArchive
     (self.removedFrom, self.servers, self.sheet) = (removedFrom, servers, sheet)
   }
 }

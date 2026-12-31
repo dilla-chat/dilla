@@ -31,14 +31,16 @@ struct ConversationScreen: View {
         .clipped()
         .accessibilityElement(children: .contain)
       if let bar = state.callBar { CallBarView(bar: bar) { send(.openCall) } mute: { send(.toggleMute) } leave: { send(.leaveCall) }.transition(look.reducedMotion ? .identity : .move(edge: .bottom)) }
-      if state.field.waitsToBeLetIn {
+      if state.field.waitsToBeLetIn && !state.content.isEmpty {
         BannerView(kind: .news, text: Words.s42WaitingThisPhoneIsWaitingTo(), detail: Words.s42WaitingItRejoinsByItselfNobody(), waits: true).padding(.horizontal, Sizes.marginBanner).padding(.bottom, Sizes.composerGap)
           // Whole: the conversation gives way. Where even that is not enough, part (e) lets what stands over the field scroll.
           .fixedSize(horizontal: false, vertical: true)
       }
-      MessageField(state: state.field, isHeld: isHeld) { action in
-        hasWritten = true
-        send(.field(action))
+      if state.content.hasField {
+        MessageField(state: state.field, isHeld: isHeld) { action in
+          hasWritten = true
+          send(.field(action))
+        }
       }
     }
     .background { Colors.ground.ignoresSafeArea() }
@@ -65,6 +67,19 @@ extension ConversationContent {
     default: nil
     }
   }
+}
+
+extension ConversationContent {
+  /// Where nothing can be written, there is no field: refused, or not passed.
+  fileprivate var hasField: Bool {
+    switch self {
+    case .failed(.refused), .failed(.didNotPass): false
+    default: true
+    }
+  }
+
+  /// Nothing of it stands on this phone.
+  fileprivate var isEmpty: Bool { if case .rows(let rows) = self { rows.rows.isEmpty && rows.joinedLater } else { true } }
 }
 
 extension FieldState {
@@ -121,18 +136,40 @@ private struct Messages: View {
     case .loading(slow: true): CentredPage { EmptyNote(isWaiting: true, title: Words.s41CheckingWithTheServer(), text: Words.s41ThisIsTakingLongerThan()) }.onAppear { hasWaited = true }
     case .waitsForConnection:
       CentredPage { EmptyNote(title: Words.shellLogWaiting(), text: isOpen ? Words.d1MessagesShowAsSoonAs() : Words.d1MessagesShowOnceChecked()) }.onAppear { hasWaited = true }
-    case .failed(let canTryAgain):
-      VStack(spacing: 0) {
-        BannerView(kind: .error, text: Words.shellBannerUnreachable(), button: canTryAgain ? (Words.j1TryAgain(), { send(.tryAgain) }) : nil)
-          .padding(.top, Sizes.bannerMarginTop).padding(.horizontal, Sizes.marginBanner)
-        Spacer(minLength: 0)
-      }.onAppear { hasWaited = true }
+    case .failed(.refused):
+      CentredPage { EmptyNote(icon: Icons.refused, title: Words.d1RefusedInstanceRefusedTheMessages(instance: host), text: Words.d1RefusedTryingAgainDoesNotChange(server: server, channel: channel)) }
+        .onAppear { hasWaited = true }
+    case .failed(.didNotPass):
+      CentredPage {
+        EmptyNote(
+          icon: Icons.report, ink: Colors.warn, title: Words.d1NotPassedTheseMessagesDidNotPass(),
+          text: "\(Words.d1NotPassedDillaChecksWhatInstance(instance: host, channel: channel)) \(Words.d1NotPassedIfItStaysLikeThis())",
+          button: (Words.j1ContactTheHost(), { send(.openInfo) }))
+      }
+      .onAppear { hasWaited = true }
+    case .failed(.couldNotLoad(let canTryAgain)):
+      CentredPage {
+        EmptyNote(title: Words.d1NotLoadedTheMessagesCouldNotBe(), text: Words.d1NotLoadedYouCanWriteNowIt(), button: canTryAgain ? (Words.j1TryAgain(), { send(.tryAgain) }) : nil)
+      }
+      .onAppear { hasWaited = true }
+    case .rows where state.field == .closed(.waitsToBeLetIn):
+      // The desktop's words of rejoining; the field says when one can write again.
+      CentredPage { EmptyNote(isWaiting: true, title: Words.s42WaitingThisPhoneIsWaitingTo(), text: "\(Words.s42WaitingItRejoinsByItselfNobody()) \(Words.d1WaitingMessagesShowWhenItIs())") }
     case .rows:
       CentredPage { EmptyNote(title: Words.shellLogEmptyMade(), text: Words.d1MessagesSentBeforeThisDevice()) }
     }
   }
 
   private var isOpen: Bool { if case .open = state.field { true } else { false } }
+  private var host: String { state.id.instance.shown.isolated }
+  private var channel: String {
+    switch state.place {
+    case .channel(let name, _, _): name.isolated
+    case .dm(let person, _): person.name.isolated
+    case .group(let title, _): title.isolated
+    }
+  }
+  private var server: String { if case .channel(_, let server, _) = state.place { server.isolated } else { host } }
 }
 
 /// Between the list and what stands over the field. The list gives it its room.

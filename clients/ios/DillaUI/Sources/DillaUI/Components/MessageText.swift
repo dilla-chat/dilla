@@ -27,10 +27,10 @@ struct MessageText: View {
   var body: some View {
     let ink = ink ?? look.colors.textBody
     spans.indices.reduce(Text(verbatim: "")) { $0 + part($1, ink).customAttribute(PieceMark(at: $1)) }
-      .type(Type.body).foregroundStyle(ink)
+      .type(Type.messageBody).foregroundStyle(ink)
       .textRenderer(GroundRenderer(look: look))
       .tint(look.colors.accentSign)
-      .frame(maxWidth: Type.body.at(look.textFactor).size * Self.letter * Double(Self.mostLetters), alignment: .leading)
+      .frame(maxWidth: Type.messageBody.at(look.textFactor).size * Self.letter * Double(Self.mostLetters), alignment: .leading)
       .environment(\.openURL, OpenURLAction { url in
         // The address is only the place of the part in the message, so nothing can leave the app from here.
         guard let at = Int(url.relativeString), spans.indices.contains(at), let action = spans[at].action(at: at, opened: opened) else { return .discarded }
@@ -46,14 +46,15 @@ struct MessageText: View {
     case .mention(_, let name, true): return Text(verbatim: "@\(name)".isolated).foregroundStyle(Colors.warn).customAttribute(Ground(kind: .mentionOfYou))
     case .mention(_, let name, false): return pressed("@\(name)", at, Colors.accent2).customAttribute(Ground(kind: .mention))
     case .channelLink(_, let name): return pressed("#\(name)", at, look.colors.accentSign)
-    case .link(let link): return pressed(link.shown, at, look.colors.accentSign, isUnderlined: look.contrast)
+    case .link(let link): return pressed(link.shown, at, look.colors.accentSign, isUnderlined: true)
     case .spoiler(let text):
       // The words that lie there are not the text, so nothing that looks at the screen can find it.
       if opened.contains(at) { return Text(verbatim: text.isolated).customAttribute(Ground(kind: .code)) }
       return pressed(Words.d2HiddenTextTapToShow(), at, .clear).customAttribute(Ground(kind: .hidden))
-    case .code(let text): return Text(verbatim: text.isolated).customAttribute(Ground(kind: .code))
+    case .code(let text):
+      return Text(verbatim: text.isolated).font(Type.inlineCode.font(Type.inlineCode.at(look.textFactor).size)).foregroundStyle(Colors.text).customAttribute(Ground(kind: .code))
     case .emoji(let ref, let name):
-      let size = Type.body.at(look.textFactor).size * CGFloat(Sizes.emojiInText) / 100
+      let size = Type.messageBody.at(look.textFactor).size * CGFloat(Sizes.emojiInText) / 100
       let drawing = ImageRenderer(content: pictures.picture(ref).frame(width: size, height: size).clipShape(RoundedRectangle(cornerRadius: Sizes.radiusTag)))
       drawing.scale = scale
       guard let image = drawing.uiImage else { return Text(verbatim: ":\(name):".isolated) }

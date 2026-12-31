@@ -441,7 +441,7 @@ import ScreenModels
     case .openChannel(let id): open(id.id, from: .home)
     case .tab(let tab): if tab == .messages { place = .messages }
     case .closeSheet: home.state.sheet = nil
-    case .closeHistory: (gapsClosed, home.state.hasGaps) = (true, false)
+    case .closeHistory: (gapsClosed, home.state.hasGaps, home.state.noArchive) = (true, false, false)
     default: break
     }
   }

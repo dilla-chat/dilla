@@ -40,6 +40,8 @@ struct HomeScreen: View {
       Group {
         if state.hasGaps {
           WarningCard(title: Words.restoreGaps(), text: Words.b3YouCanUseDillaAs()) { send(.closeHistory) }
+        } else if state.noArchive {
+          WarningCard(title: Words.a4RestoreNoHistoryBackupWasFound(), text: Words.a4RestoreThisPhoneHasYourMessages(), isWarning: false) { send(.closeHistory) }
         } else if let restored = state.restored {
           RestoringCard(progress: restored, isShort: true)
         }

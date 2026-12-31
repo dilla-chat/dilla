@@ -603,16 +603,38 @@ import UIKit
     #expect(!page.spoken.contains { $0.contains("You can write now") } && page.spoken.contains { $0.hasPrefix("Messages show as soon as") })
   }
 
-  /// A page that could not be shown says so over an empty page, never as empty and never as waiting; Try again only where it may help.
-  @Test func aFailedPageSaysSoAndOffersToTryAgainOnlyWhereItMayHelp() async throws {
-    let (model, page) = await open(ConversationState(id: Fixtures.channel.id, place: Fixtures.channel.place, content: .failed(canTryAgain: true), field: Fixtures.channel.field))
-    #expect(page.spoken.contains { $0.contains("Couldn’t reach the server.") }, "\(page.spoken)")
+  /// A page that could not be shown says why, never as empty and never as waiting; Try again only where it may help, and the field
+  /// only where something can be written (round 5's states).
+  @Test func aFailedPageSaysWhyAndOffersOnlyWhatMayHelp() async throws {
+    let (model, page) = await open(ConversationState(id: Fixtures.channel.id, place: Fixtures.channel.place, content: .failed(.couldNotLoad(canTryAgain: true)), field: Fixtures.channel.field))
+    #expect(page.spoken.contains("The messages could not be loaded.") && page.spoken.contains("You can write now; it is sent later."), "\(page.spoken)")
     #expect(!page.spoken.contains { $0.contains("nothing here yet") || $0.contains("Checking with the server") }, "\(page.spoken)")
+    #expect(page.spoken.contains("Message #general"), "the field stays")
     try await page.press("Try again")
     #expect(model.actions.contains(.tryAgain))
-    model.state.content = .failed(canTryAgain: false)
+    model.state.content = .failed(.couldNotLoad(canTryAgain: false))
     await page.settle()
-    #expect(page.spoken.contains { $0.contains("Couldn’t reach the server.") } && !page.spoken.contains("Try again"), "\(page.spoken)")
+    #expect(!page.spoken.contains("Try again"), "\(page.spoken)")
+
+    model.state.content = .failed(.refused)
+    await page.settle()
+    #expect(page.spoken.contains { $0.hasSuffix("refused this channel’s messages.") } && page.spoken.contains { $0.hasPrefix("Trying again does not change that.") }, "\(page.spoken)")
+    #expect(!page.spoken.contains("Try again") && !page.spoken.contains("Contact the host") && !page.spoken.contains("Message #general"), "nothing to press: \(page.spoken)")
+
+    model.state.content = .failed(.didNotPass)
+    await page.settle()
+    #expect(page.spoken.contains("These messages did not pass Dilla’s check.") && !page.spoken.contains("Message #general"), "\(page.spoken)")
+    try await page.press("Contact the host")
+    #expect(model.actions.last == .openInfo)
+  }
+
+  /// A phone that waits to be let back in, with nothing of the conversation on it, says so in its place, and the field says when.
+  @Test func aPhoneThatWaitsToBeLetBackInSaysSo() async throws {
+    let (_, page) = await open(ConversationState(id: Fixtures.channel.id, place: Fixtures.channel.place, content: .rows(ConversationRows([])), field: .closed(.waitsToBeLetIn)))
+    #expect(page.spoken.contains("This phone is waiting to be let back into this conversation."), "\(page.spoken)")
+    #expect(page.spoken.contains { $0.hasSuffix("Messages show when it is back in.") }, "\(page.spoken)")
+    #expect(page.spoken.contains { $0.hasPrefix("You can write here again") }, "\(page.spoken)")
+    #expect(page.spoken.filter { $0.contains("This phone is waiting to be let back") }.count == 1, "said once: \(page.spoken)")
   }
 
   @Test func anEmptyPageSaysWhatItKnows() async throws {
@@ -650,7 +672,7 @@ import UIKit
     state.content = .rows(ConversationRows([row("x", String(repeating: "m", count: 72) + " " + String(repeating: "n", count: 72))]))
     let (_, page) = await open(state, size: CGSize(width: 1000, height: 700))
     let places = Picture(page).places(of: Colors.textBody, in: CGRect(x: 0, y: 300, width: 1000, height: 300), within: 40).map(\.x)
-    #expect(try #require(places.max()) <= Sizes.marginRow + 72 * 0.6 * DillaUI.`Type`.body.size + 1)
+    #expect(try #require(places.max()) <= Sizes.railIndent + 72 * 0.6 * DillaUI.`Type`.messageBody.size + 1)
   }
 }
 

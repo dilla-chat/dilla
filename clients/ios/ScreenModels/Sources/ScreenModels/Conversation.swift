@@ -64,10 +64,19 @@ public enum ConversationContent: Equatable, Sendable {
   case loading(slow: Bool)
   /// Nothing of it is on this phone, and there is no connection.
   case waitsForConnection
-  /// It could not be shown, and nothing of it stands: never empty, never loading. `canTryAgain`: opening it once more may help;
-  /// otherwise only the server's admin can (for v0 one banner says both; a designed state comes later).
-  case failed(canTryAgain: Bool)
+  /// It could not be shown, and nothing of it stands: never empty, never loading.
+  case failed(ConversationFailure)
   case rows(ConversationRows)
+}
+
+/// Why a conversation could not be shown (round 5's four states, with waiting to be let back in).
+public enum ConversationFailure: Equatable, Sendable {
+  /// The instance refused its messages: trying again does not change that, and nothing can be written.
+  case refused
+  /// What came did not pass Dilla's check, so nothing of it is shown and nothing can be written. Only the host can mend it.
+  case didNotPass
+  /// The messages could not be loaded; the field stays. `canTryAgain`: opening it once more may help.
+  case couldNotLoad(canTryAgain: Bool)
 }
 
 public struct ConversationRows: Equatable, Sendable {

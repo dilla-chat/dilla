@@ -166,7 +166,9 @@ public enum Translate {
   public static func content(_ view: ConversationView?, instance: String, days: Days) -> ConversationContent {
     guard let view else { return .loading(slow: false) }
     switch view.state {
-    case .failed(let reason, _, let canRetry): return .failed(canTryAgain: reason == .open && canRetry)
+    case .failed(.feedRefused, _, _): return .failed(.refused)
+    case .failed(.feedInvalid, _, _): return .failed(.didNotPass)
+    case .failed(.open, _, let canRetry): return .failed(.couldNotLoad(canTryAgain: canRetry))
     case .joining where view.rows.isEmpty: return .loading(slow: true)
     case .ready, .joining, .notAMember, .unsupported: break
     }
