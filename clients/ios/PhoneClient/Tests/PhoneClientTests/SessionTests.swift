@@ -187,6 +187,31 @@ import Testing
     #expect(mine()?.opened.reactions == true, "still open after the rows were read again")
   }
 
+  /// A message whose words changed hides again what was opened in it; the others keep theirs.
+  @Test func anEditedMessageHidesAgainWhatWasOpened() async throws {
+    let keys = KeysInMemory(), engine = StandIn(keys: keys, answerAfter: nil)
+    let session = session(engine)
+    try await signIn(session)
+    session.home.send(.tab(.messages))
+    try await until("the DM") { if case .ready(let dms) = session.messages.state.rows { !dms.isEmpty } else { false } }
+    guard case .ready(let dms) = session.messages.state.rows, let mira = dms.first else { return }
+    session.messages.send(.open(id: mira.id))
+    try await until("the conversation") { session.place == .conversation }
+    let page = try #require(session.conversation)
+    for text in ["first", "second"] { page.send(InConversation(page.state.id, .field(.send(Written(text, cursor: text.count))))) }
+    func row(_ text: String) -> MessageRow? {
+      guard case .rows(let content) = page.state.content else { return nil }
+      return content.rows.compactMap(\.message).last { $0.body.spans == [.plain(text)] }
+    }
+    try await until("both sent") { row("first") != nil && row("second") != nil }
+    let (first, second) = (try #require(row("first")?.id), try #require(row("second")?.id))
+    for id in [first, second] { page.send(InConversation(page.state.id, .act(id: id, .showHidden(at: 0)))) }
+    engine.edit(first, to: "changed")
+    await session.refresh()
+    #expect(row("changed")?.opened.hidden == [], "the edited one hides again")
+    #expect(row("second")?.opened.hidden == [0], "the other keeps what was opened")
+  }
+
   @Test func aPhoneIsAddedSendsAndReceivesAndStaysSignedIn() async throws {
     let keys = KeysInMemory(), engine = StandIn(keys: keys)
     let session = try await signedIn(keys, engine: engine)

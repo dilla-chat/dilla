@@ -143,7 +143,7 @@ private struct Messages: View {
       CentredPage {
         EmptyNote(
           icon: Icons.report, ink: Colors.warn, title: Words.d1NotPassedTheseMessagesDidNotPass(),
-          text: "\(Words.d1NotPassedDillaChecksWhatInstance(instance: host, channel: channel)) \(Words.d1NotPassedIfItStaysLikeThis())",
+          text: Words.d1NotPassedDillaChecksWhatInstance(instance: host, channel: channel), more: Words.d1NotPassedIfItStaysLikeThis(),
           button: (Words.j1ContactTheHost(), { send(.openInfo) }))
       }
       .onAppear { hasWaited = true }

@@ -132,7 +132,7 @@ private struct OpenFieldView: View {
     case nil: break
     }
     switch field.reply {
-    case .to(let name, _): return FieldStrip(text: Words.shellComposerReplying(name: name.isolated), cancelTitle: Words.shellComposerReplyCancel(), cancel: cancel)
+    case .to(let name, _, let mine): return FieldStrip(text: Words.shellComposerReplying(name: mine ? Words.d2OwnYou() : name.isolated), cancelTitle: Words.shellComposerReplyCancel(), cancel: cancel)
     case .deleted: return FieldStrip(text: Words.shellMessageReplyDeleted(), cancelTitle: Words.shellComposerReplyCancel(), cancel: cancel)
     case .missing: return FieldStrip(text: Words.shellMessageReplyMissing(), cancelTitle: Words.shellComposerReplyCancel(), cancel: cancel)
     case nil: return nil

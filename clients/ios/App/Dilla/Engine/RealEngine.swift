@@ -279,6 +279,6 @@ private final class Client: SurfaceClient, @unchecked Sendable {
     case .deleted: .deleted
     case .missing: .missing
     }
-    return SurfaceReply(id: v.id, state: state, author: v.author.map(person), excerpt: v.excerpt, blocked: v.blocked)
+    return SurfaceReply(id: v.id, state: state, author: v.author.map(person), excerpt: v.excerpt, blocked: v.blocked, mine: v.mine)
   }
 }

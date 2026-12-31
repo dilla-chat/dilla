@@ -228,7 +228,7 @@ public enum Translate {
     case .there:
       let quoted: MessageBody = reply.blocked ? .blocked(shown: nil) : .text([.plain(reply.excerpt)])
       guard let excerpt = quoted.excerpt() ?? MessageBody.text([.spoiler(reply.excerpt)]).excerpt() else { return .missing }
-      return .to(author: reply.blocked ? "" : reply.author?.name ?? "", excerpt)
+      return .to(author: reply.blocked ? "" : reply.author?.name ?? "", excerpt, mine: reply.mine && !reply.blocked)
     case .deleted: return .deleted
     case .missing: return .missing
     }
