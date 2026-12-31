@@ -135,16 +135,17 @@ class HomeModel(session: Session, nav: Navigator, scope: CoroutineScope, io: Cor
     }
 }
 
-internal fun connectionOf(host: Host, connection: Connection): ConnectionLine? = when (connection) {
+internal fun connectionOf(connection: Connection): ConnectionLine? = when (connection) {
     Connection.Offline -> ConnectionLine.Offline
-    Connection.Connecting -> ConnectionLine.Connecting(host.shown)
+    // As the iPhone: while it connects again, the page catches up with what it missed.
+    Connection.Connecting -> ConnectionLine.CatchingUp
     Connection.Online -> null
 }
 
 /** Without a category first, then each category with its channels, all by their position. A folded category shows those with something unread. */
 internal fun homeState(host: Host, status: StatusView, home: HomeView, chosen: String?, folded: Set<String>): HomeState {
     val tabs = TabMarks(markOf(home.dmBadge), Mark.None)
-    val connection = connectionOf(host, status.connection)
+    val connection = connectionOf(status.connection)
     if (!home.loaded) return HomeState(null, connection, HomeRows.Loading, null, tabs, null)
     val server = home.servers.firstOrNull { it.id == chosen } ?: home.servers.firstOrNull()
         ?: return HomeState(null, connection, HomeRows.NoServer(host, status.username), null, tabs, null)
@@ -244,6 +245,9 @@ class ConversationModel(
      */
     private var opened = OpenedParts()
     private var openedOver = emptyMap<String, String>()
+    /** Whether the list stands at the newest message, as the screen last said; and the newest that was marked read there, once each (as the iPhone). */
+    private var atNewest = false
+    private var readUpTo: String? = null
     init {
         ask({ session.client().open(id) }) { read() }
         watch()
@@ -266,6 +270,15 @@ class ConversationModel(
             openedOver = openedOver + (message.key to message.text)
         }
         now.value = conversationState(host, id, view, returned, slow, texts, opened)
+        // The screen says "at the newest" only when that changes: what comes meanwhile is read here.
+        if (atNewest) markRead(messages.lastOrNull()?.key)
+    }
+
+    /** Marks the conversation read for [newest], once; [again]: the screen came to the newest, which is read each time it does. */
+    private fun markRead(newest: String?, again: Boolean = false) {
+        if (!again && newest == readUpTo) return
+        readUpTo = newest
+        ask({ session.client().markRead(id) }) {}
     }
 
     override fun leave() { CoroutineScope(io).launch { runCatching { session.client().close(id) } } }
@@ -277,7 +290,7 @@ class ConversationModel(
             ConversationAction.LoadOlder -> if (last?.second?.earlier != Earlier.Loading) ask({ session.client().loadEarlier(id) }) {}
             ConversationAction.OpenAgain -> ask({ session.client().open(id) }) { read() }
             is ConversationAction.Act -> {
-                copied(action)?.let(clipboard)
+                copy(action)
                 // A spoiler, a blocked author's words, the reactions: open until the page is left.
                 opened.after(action.id, action.action).takeIf { it != opened }?.let { now ->
                     opened = now
@@ -285,7 +298,10 @@ class ConversationModel(
                     show()
                 }
             }
-            is ConversationAction.AtNewest -> if (action.isThere) ask({ session.client().markRead(id) }) {}
+            is ConversationAction.AtNewest -> {
+                atNewest = action.isThere
+                if (action.isThere) markRead(last?.second?.rows?.lastOrNull { it is RowView.Message }?.let { (it as RowView.Message).message.key }, again = true)
+            }
             is ConversationAction.Field -> (action.action as? FieldAction.Send)?.written?.text?.takeIf { it.isNotBlank() }?.let { text ->
                 ask({ session.client().send(id, text, null) }) { result ->
                     result.onFailure {
@@ -305,13 +321,22 @@ class ConversationModel(
      * The text a copy asks for: "Copy text" the message's text, "copy" of a code block its code as the engine gives it, which is what is
      * drawn. Nothing of a message that shows no text (removed, unreadable, of somebody this person blocked) or that is gone.
      */
-    private fun copied(action: ConversationAction.Act): String? {
-        val message = last?.second?.rows.orEmpty().firstNotNullOfOrNull { (it as? RowView.Message)?.message?.takeIf { message -> message.key == action.id } } ?: return null
-        if (message.blocked || message.state == MessageState.Deleted || message.state == MessageState.CannotRead) return null
-        return when (val asked = action.action) {
-            is MessageAction.Do -> message.text.takeIf { asked.kind == MessageActionKind.CopyText }
-            is MessageAction.CopyCode -> (message.body.getOrNull(asked.at) as? BlockView.Code)?.text
-            else -> null
+    /**
+     * "Copy text": what the engine copies by the desktop's rule (copyText), with the numbers of the spoilers the person opened in
+     * that message; the rest it copies as hidden. "copy" of a code block: its code alone. Of a blocked message nothing.
+     */
+    private fun copy(action: ConversationAction.Act) {
+        val (host, view) = last ?: return
+        val message = view?.rows.orEmpty().firstNotNullOfOrNull { (it as? RowView.Message)?.message?.takeIf { message -> message.key == action.id } } ?: return
+        if (message.blocked || message.state == MessageState.Deleted || message.state == MessageState.CannotRead) return
+        when (val asked = action.action) {
+            is MessageAction.Do -> if (asked.kind == MessageActionKind.CopyText) {
+                val spans = bodyOf(host, message.body).spans
+                val revealed = opened[message.key].hidden.mapNotNull { (spans.getOrNull(it) as? Span.Spoiler)?.secret }.distinct().sorted()
+                ask({ session.client().copyText(id, message.key, revealed) }) { result -> result.getOrNull()?.let(clipboard) }
+            }
+            is MessageAction.CopyCode -> (message.body.getOrNull(asked.at) as? BlockView.Code)?.text?.let(clipboard)
+            else -> {}
         }
     }
 }
@@ -335,7 +360,7 @@ internal fun conversationState(host: Host, id: String, view: ConversationView?, 
         }
     }
     val place = when {
-        view.isDm && view.people.size == 1 -> Place.Dm(personOf(host, view.people.single()), "")
+        view.isDm && view.people.size == 1 -> view.people.single().let { peer -> Place.Dm(personOf(host, peer), "@${peer.handle}") }
         view.isDm -> Place.Group(view.title, view.people.size + 1)
         else -> Place.Channel(view.title, view.serverName ?: "", null)
     }
@@ -421,12 +446,15 @@ internal fun bodyOf(host: Host, body: List<BlockView>): MessageBody.Text {
             }
             val link = run.link?.let { Link.of(it) }
             add(
-                when (val to = run.mention) {
+                // A link first: a run that is also a mention is drawn as the link, as the desktop draws a named link's words (and the iPhone).
+                if (link != null) Span.Link(link, run.shown ?: run.text) else when (val to = run.mention) {
                     is MentionView.Person -> Span.Mention(RemoteId(host, to.id), run.text.removePrefix("@"), you = to.me)
                     is MentionView.Channel -> to.id?.let { Span.ChannelLink(RemoteId(host, it), run.text.removePrefix("#")) } ?: Span.Plain(run.text)
-                    is MentionView.Everyone, is MentionView.Here, MentionView.Unknown -> Span.Plain(run.text)
+                    // "@everyone" and "@here" lead nowhere: as a mention of you where they mean you, else strong (as the iPhone).
+                    is MentionView.Everyone -> if (to.me) Span.Mention(RemoteId(host, ""), run.text.removePrefix("@"), you = true) else Span.Styled(run.text, strong = true)
+                    is MentionView.Here -> if (to.me) Span.Mention(RemoteId(host, ""), run.text.removePrefix("@"), you = true) else Span.Styled(run.text, strong = true)
+                    MentionView.Unknown -> Span.Plain(run.text)
                     null -> when {
-                        link != null -> Span.Link(link, run.shown ?: run.text)
                         run.code -> Span.Code(run.text)
                         run.muted -> Span.Muted(run.text)
                         run.strong || run.em || run.strike -> Span.Styled(run.text, run.strong, run.em, run.strike)

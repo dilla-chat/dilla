@@ -262,6 +262,8 @@ class ListModelsTest {
         val model = ConversationModel(session, "d1", FakeTexts, nav, backgroundScope, io())
         runCurrent()
         assertTrue(model.state.value.place is Place.Dm)
+        assertEquals("the header names the handle, as the iPhone", "@${client.conversations.getValue("d1").people.single().handle}", (model.state.value.place as Place.Dm).about)
+        assertEquals("connecting is caught up on, as the iPhone", ConnectionLine.CatchingUp, connectionOf(Connection.Connecting))
         model.send(ConversationAction.Field(FieldAction.Send(Written("hi Ben", 6))))
         runCurrent()
         assertEquals(listOf("d1 hi Ben"), client.sent)
@@ -338,7 +340,34 @@ class ListModelsTest {
         model.send(ConversationAction.Act("m2", MessageAction.Do(MessageActionKind.CopyText)))
         model.send(ConversationAction.Act("gone", MessageAction.Do(MessageActionKind.CopyText)))
         runCurrent()
-        assertEquals(listOf("look:\n```rust\n$code\n```", code), copied)
+        // The engine is asked for the text, so the code, copied at once, may come first.
+        assertEquals("the engine's text, and the code alone", listOf(code, "look:\n$code"), copied.sortedBy { it.length })
+    }
+
+    /** A run that is both a link and a mention is drawn as the link, as the desktop draws a named link's words and as the iPhone does. */
+    @Test fun aLinkThatNamesSomebodyIsTheLink() {
+        val host = checkNotNull(Host.of("chat.example.org"))
+        val spans = bodyOf(host, listOf(BlockView.Text(listOf(SpanView("@Ben", link = "https://x.example/", mention = MentionView.Person("p1", false)))))).spans
+        assertEquals(listOf(Span.Link(checkNotNull(Link.of("https://x.example/")), "@Ben")), spans)
+    }
+
+    /** "Copy text" copies what the engine says (copyText): a spoiler the person has not opened is not copied, an opened one is. */
+    @Test fun anUnopenedSpoilerIsNotCopied() = runTest {
+        val body = listOf(BlockView.Text(listOf(SpanView("it was "), SpanView("the butler", spoiler = 0), SpanView(" and "), SpanView("the cook", spoiler = 1))))
+        client.conversations["c1"] = ConversationView("c1", false, "general", "s1", "Dilla", emptyList(), PageState.Ready, Earlier.NoMore, true, listOf(
+            RowView.Message(message("m1").copy(text = "it was ||the butler|| and ||the cook||", body = body)),
+        ), null)
+        val copied = mutableListOf<String>()
+        val model = ConversationModel(session, "c1", FakeTexts, nav, backgroundScope, io(), clipboard = { copied += it })
+        runCurrent()
+        model.send(ConversationAction.Act("m1", MessageAction.Do(MessageActionKind.CopyText)))
+        runCurrent()
+        // The cook's part is the fourth of the message's spans; opening it opens spoiler 1.
+        model.send(ConversationAction.Act("m1", MessageAction.ShowHidden(3)))
+        model.send(ConversationAction.Act("m1", MessageAction.Do(MessageActionKind.CopyText)))
+        runCurrent()
+        assertEquals(listOf("it was ||spoiler|| and ||spoiler||", "it was ||spoiler|| and ||the cook||"), copied)
+        assertTrue("${client.calls}", "copyText c1 m1 [1]" in client.calls)
     }
 
     /**
@@ -370,6 +399,27 @@ class ListModelsTest {
         aChange()
         assertEquals(Opened(reactions = true), row("m1").opened)
         assertEquals(setOf(1), row("m2").opened.hidden)
+    }
+
+    /** A message that comes while the list stays at the newest is read too: once for each newest message, and not after the list leaves it. */
+    @Test fun whatComesWhileAtTheNewestIsMarkedRead() = runTest {
+        fun view(vararg rows: MessageView) = ConversationView("c1", false, "general", "s1", "Dilla", emptyList(), PageState.Ready, Earlier.NoMore, true, rows.map { RowView.Message(it) }, null)
+        client.conversations["c1"] = view(message("m1"))
+        val model = ConversationModel(session, "c1", FakeTexts, nav, backgroundScope, io())
+        runCurrent()
+        model.send(ConversationAction.AtNewest(true))
+        runCurrent()
+        fun reads() = client.calls.count { it == "markRead c1" }
+        assertEquals(1, reads())
+        client.conversations["c1"] = view(message("m1"), message("m2"))
+        aChange()
+        assertEquals("the new message is read where it is seen", 2, reads())
+        aChange()
+        assertEquals("once for each newest message", 2, reads())
+        model.send(ConversationAction.AtNewest(false))
+        client.conversations["c1"] = view(message("m1"), message("m2"), message("m3"))
+        aChange()
+        assertEquals("not once the list has left the newest", 2, reads())
     }
 
     /** An edit that comes while the page shows no rows (loading again, or failed) still closes what was opened in the old words. */
@@ -431,7 +481,7 @@ class ListModelsTest {
             SpanView("https://git.example/a/very/long/path/that/is/cut/here", link = "https://git.example/a/very/long/path/that/is/cut/here", shown = "git.example/a/very/long/path/that/is/cut/…"),
             SpanView("docs", link = "https://docs.example/x"), SpanView(" (docs.example)", muted = true),
             SpanView("@Ben", mention = MentionView.Person("p1", false)), SpanView("@Ada", mention = MentionView.Person("me", true)),
-            SpanView("@everyone", mention = MentionView.Everyone(true)), SpanView("@12345678", mention = MentionView.Unknown),
+            SpanView("@everyone", mention = MentionView.Everyone(true)), SpanView("@here", mention = MentionView.Here(false)), SpanView("@12345678", mention = MentionView.Unknown),
             SpanView("#general", mention = MentionView.Channel("c1")), SpanView("#unknown", mention = MentionView.Channel(null)),
             SpanView(":wave:", emoji = EmojiView("wave", "e1")),
         )
@@ -447,7 +497,7 @@ class ListModelsTest {
             Span.Link(checkNotNull(Link.of("https://git.example/a/very/long/path/that/is/cut/here")), "git.example/a/very/long/path/that/is/cut/…"),
             Span.Link(checkNotNull(Link.of("https://docs.example/x")), "docs"), Span.Muted(" (docs.example)"),
             Span.Mention(RemoteId(host, "p1"), "Ben", you = false), Span.Mention(RemoteId(host, "me"), "Ada", you = true),
-            Span.Plain("@everyone"), Span.Plain("@12345678"), Span.ChannelLink(RemoteId(host, "c1"), "general"), Span.Plain("#unknown"), Span.Plain(":wave:"),
+            Span.Mention(RemoteId(host, ""), "everyone", you = true), Span.Styled("@here", strong = true), Span.Plain("@12345678"), Span.ChannelLink(RemoteId(host, "c1"), "general"), Span.Plain("#unknown"), Span.Plain(":wave:"),
         )
         val blocks = listOf(
             Block.Paragraph(first), Block.Code("fn main() {}", "rust"), Block.Quote(listOf(Span.Plain("said"))), Block.Heading(2, listOf(Span.Plain("Plan"))),

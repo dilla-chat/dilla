@@ -170,7 +170,9 @@ impl PhoneClient {
         }))
     }
 
-    /// Tests (the live ones): the store reads as still open, as a stopped client's that drains, until `false`.
+    /// Tests (the live ones, feature `testing`): the store reads as still open, as a stopped client's that drains, until
+    /// `false`. Not in the shipped library.
+    #[cfg(any(test, feature = "testing"))]
     #[doc(hidden)]
     pub fn hold_store_open(&self, on: bool) {
         self.slot.hold_open(on);
@@ -377,6 +379,28 @@ impl PhoneClient {
             utc_offset_minutes,
             page.as_ref(),
         ))
+    }
+
+    /// What "Copy text" copies of the message `key` (a row's `key`): the desktop's rule ([`views::copy_text`]): a spoiler
+    /// not in `revealed_spoilers` (the numbers of the spoilers the person has opened) as `||spoiler||`, a mention as its
+    /// name, the text cleaned of bidi controls. `None` for a message the page does not hold.
+    pub fn copy_text(
+        &self,
+        conversation_id: String,
+        key: String,
+        revealed_spoilers: Vec<u32>,
+    ) -> Result<Option<String>, EngineError> {
+        let id = channel(&conversation_id)?;
+        let page = lock(&self.pages).get(&id).cloned();
+        let view = views::conversation(&self.state(), id, 0, page.as_ref());
+        Ok(view.and_then(|v| {
+            v.rows.into_iter().find_map(|r| match r {
+                views::RowView::Message { message } if message.key == key => {
+                    Some(views::copy_text(&message.body, &revealed_spoilers))
+                }
+                _ => None,
+            })
+        }))
     }
 
     pub fn load_earlier(&self, conversation_id: String) -> Result<(), EngineError> {

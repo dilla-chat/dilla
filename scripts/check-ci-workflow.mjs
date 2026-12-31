@@ -66,7 +66,7 @@ export const REQUIRED_JOBS = {
   'desktop-gpui': ['check-tree', 'same-tree', 'changes', 'gpui', 'gpui-linux', 'gpui-mac-package', 'gpui-win-package', 'desktop-gpui-ok', 'nightly-report'],
   // mobile.yml: the change filter, the design's generated code, the Android app over its engine and the ok check, with no
   // watcher and no barrier. The jobs that build the phone apps join them with their code.
-  mobile: ['changes', 'design', 'android', 'mobile-ok'],
+  mobile: ['changes', 'design', 'android', 'engine', 'mobile-ok'],
 };
 
 /**
@@ -208,6 +208,18 @@ const REQUIRED_STEPS = {
     '- run: rustup target add x86_64-linux-android',
     '- run: bash clients/phone-engine/build-android.sh x86_64',
     'run: ./gradlew --no-daemon --dependency-verification strict :screens:testDebugUnitTest :gallery:testDebugUnitTest :app:testDebugUnitTest :engine:assembleDebug',
+  ],
+  // mobile.yml: the phone engine's own checks, in its own workspace, the live tests against a test host and the WASI core
+  // built in the job.
+  engine: [
+    'cargo build -p dilla-core-wasi --target wasm32-wasip1 --release --locked',
+    'go build -tags dilla_testhost -o target/dilla-testhost ./cmd/dilla-testhost',
+    'echo "DILLA_TESTHOST=$GITHUB_WORKSPACE/target/dilla-testhost"',
+    'echo "DILLA_CORE_WASI=$GITHUB_WORKSPACE/target/wasm32-wasip1/release/dilla_core_wasi.wasm"',
+    'working-directory: clients/phone-engine\n        run: cargo fmt --check -p phone-engine -p phone-engine-bindgen',
+    'working-directory: clients/phone-engine\n        run: cargo clippy --locked --workspace --all-targets -- -D warnings',
+    'working-directory: clients/phone-engine\n        run: cargo test --locked --workspace\n',
+    'working-directory: clients/phone-engine\n        run: cargo test --locked --test live -- --ignored --test-threads=2',
   ],
   // The areas are computed by scripts/ci-areas.mjs (tested in ci-areas.test.mjs), which fails safe to everything.
   // fetch-depth: 0 gives it the base commit to diff against.

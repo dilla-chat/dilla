@@ -49,6 +49,8 @@ interface PhoneClient {
     fun conversation(conversationId: String, utcOffsetMinutes: Int): ConversationView?
     fun loadEarlier(conversationId: String)
     fun markRead(conversationId: String)
+    /** What "Copy text" copies of the row [key], by the desktop's rule; [revealedSpoilers]: the numbers of the spoilers the person opened there. Null for a row the page does not hold. */
+    fun copyText(conversationId: String, key: String, revealedSpoilers: List<Int>): String?
     fun send(conversationId: String, text: String, replyTo: String?): String
     fun takeBack(conversationId: String): String?
     fun react(conversationId: String, messageId: String, emoji: String, on: Boolean)

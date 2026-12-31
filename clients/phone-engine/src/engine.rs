@@ -88,8 +88,10 @@ impl Engine {
     }
 }
 
+#[cfg(any(test, feature = "testing"))]
 impl Engine {
-    /// Tests (the live ones): from now on the app "ends" after an erase is owed and before it runs.
+    /// Tests (the live ones, feature `testing`): from now on the app "ends" after an erase is owed and before it runs. Not
+    /// in the shipped library.
     #[doc(hidden)]
     pub fn crash_before_erase(&self, on: bool) {
         self.slot.crash_before_erase(on);

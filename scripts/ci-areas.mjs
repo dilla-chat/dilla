@@ -272,6 +272,8 @@ export const JOB_GATES = {
     design: ['mobile'],
     // The Android app over the phone engine, also when only what the engine builds from changed.
     android: ['mobile', 'phone-engine'],
+    // The phone engine's own fmt, clippy, unit and live tests, on the same areas.
+    engine: ['mobile', 'phone-engine'],
   },
 };
 

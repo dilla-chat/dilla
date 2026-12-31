@@ -9,9 +9,9 @@ use super::mentions::unhex16;
 use dilla_desktop_ui::components::avatar::AvatarPicture;
 
 use dilla_client::features::markdown::unbidi;
+pub use dilla_client::features::markdown::{ListItem, Parsed, Tree, link_host, parse, safe_link};
 #[cfg(test)]
 use dilla_client::features::markdown::{MAX_TABLE_COLUMNS, work};
-pub use dilla_client::features::markdown::{ListItem, Parsed, Tree, link_host, parse, safe_link};
 
 static TREES: OnceLock<Shared<Parsed>> = OnceLock::new();
 
