@@ -42,8 +42,14 @@ public struct HeaderState: Equatable, Sendable, Discreet {
   public let members: Int?
   public let person: Person?
   public let buttons: [HeaderButton]
+  /// A conversation's header (a channel, a DM or a group): round 5's height, title and line.
+  public let isConversation: Bool
 
-  public init(title: String, isChannel: Bool = false, line: String? = nil, sentence: String? = nil, members: Int? = nil, person: Person? = nil, buttons: [HeaderButton] = []) {
+  public init(
+    title: String, isChannel: Bool = false, line: String? = nil, sentence: String? = nil, members: Int? = nil, person: Person? = nil, buttons: [HeaderButton] = [],
+    isConversation: Bool = false
+  ) {
+    self.isConversation = isConversation || isChannel || person != nil
     self.title = title.plain
     self.isChannel = isChannel
     self.line = line?.plain

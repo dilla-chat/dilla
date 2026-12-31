@@ -79,7 +79,8 @@ struct PhoneHeader: View {
         if let sentence = state.sentence { Text(ours: sentence).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet) }
       }
       .fixedSize(horizontal: false, vertical: true)
-      .frame(maxWidth: .infinity, minHeight: Sizes.touchTarget, alignment: .leading).padding(.vertical, isLow ? 0 : Sizes.headerPadding)
+      // A conversation's header at the smallest text is lower than a target and its padding: the padding gives way.
+      .frame(maxWidth: .infinity, minHeight: Sizes.touchTarget, alignment: .leading).padding(.vertical, isLow ? 0 : min(Sizes.headerPadding, (height - Sizes.touchTarget) / 2))
       .accessibilityElement(children: .combine) // with the texts left out, the audit finds a cut one that is not there
       .accessibilityLabel(Text(said: state.title)).accessibilityValue(Text(said: [line, state.sentence].compactMap(\.self).joined(separator: " · "))).accessibilityAddTraits(.isHeader)
       .accessibilitySortPriority(1)
@@ -97,7 +98,7 @@ struct PhoneHeader: View {
   }
 
   /// A conversation's header has the design's styles of round 5; the other pages keep theirs.
-  private var isConversation: Bool { state.isChannel || state.person != nil }
+  private var isConversation: Bool { state.isConversation }
   private var height: CGFloat {
     isConversation ? look.step(Sizes.conversationHeaderHeight, smallest: Sizes.conversationHeaderHeightSmallest, large: Sizes.conversationHeaderHeightLarge) : Sizes.header
   }

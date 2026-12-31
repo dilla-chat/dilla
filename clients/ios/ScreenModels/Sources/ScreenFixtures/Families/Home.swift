@@ -18,6 +18,9 @@ extension Fixtures {
   static let home: [Fixture] = [
     here("Servers", open()),
     here("41-3.1", catchingUp),
+    here("R5-4-restoring", { var state = atHome; state.restored = Progress(done: 3, total: 10); return state }()),
+    here("R5-4-restored", { var state = atHome; state.restored = Progress(done: 10, total: 10); return state }()),
+    here("R5-4-some-could-not-be-restored", { var state = atHome; state.hasGaps = true; return state }()),
     here("R5-4-no-archive", { var state = atHome; state.noArchive = true; return state }()),
     here("C-2.1", removed),
     Fixture("C-2.2", folding(folded)(with(rows: folded), .toggleCategory(id: raids.id)), next: onHome(folded)),

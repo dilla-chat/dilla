@@ -15,6 +15,23 @@ extension Fixtures {
     page("R5-A-own-messages-no-colour", samDm(saturday + [answer])),
     page("R5-B-top-of-a-conversation-l", samDm(bridgeKey + saturday)),
     page("R5-B-top-of-a-conversation-xs", samDm(bridgeKey + saturday)),
+    page("R5-1-conversation-dark-l", general(whoWroteWhat)),
+    page("R5-1-conversation-dark-xs", general(whoWroteWhat)),
+    page("R5-1-conversation-dark-xxxl", general(whoWroteWhat)),
+    page("R5-1-conversation-hc-l", general(whoWroteWhat)),
+    page("R5-1-conversation-hc-xs", general(whoWroteWhat)),
+    page("R5-1-conversation-hc-xxxl", general(whoWroteWhat)),
+    page("R5-1-direct-conversation", dm(mira, "@\(mira.handle) · online", direct)),
+    // The board Channel's conversation in round 5's rail, with five members and your message waiting for the connection.
+    page("R5-1-channel-all-parts", with(general([today] + said(
+      message("raid", bjorn, "19:52", text(Cast.Messages.raidTonight), reactions: [Reaction(.sign("👍", name: Cast.Reactions.thumbsUp), count: 3, yours: true), Reaction(.sign("🎉", name: Cast.Reactions.party), count: 1)]), shields)
+      + [.new] + said(theMap, packed, message("bridge", ada, "20:15", text(Cast.Messages.atTheBridge), marks: [.waitingForConnection], actions: unsent)))) {
+      $0.typing = .one(name: Cast.bjorn.name)
+    }),
+    page("R5-1-group-measured", general(measured)),
+    page("R5-2-reply-quotes", with(general(quotes)) {
+      $0.field = .open(OpenField(text: Cast.Messages.shields, place: .channel(Cast.Channels.general), reply: .to(author: Cast.bjorn.name, quote(Cast.Messages.raidQuestion))))
+    }),
     page("R5-3-refused", general(.failed(.refused))),
     page("R5-3-did-not-pass", general(.failed(.didNotPass))),
     page("R5-3-could-not-be-loaded", general(.failed(.couldNotLoad(canTryAgain: true)))),
@@ -105,12 +122,12 @@ extension Fixtures {
   private static func text(_ text: String) -> MessageBody { .text([.plain(text)]) }
   private static func message(
     _ id: String, _ author: Person, _ time: String, _ body: MessageBody, startsGroup: Bool = true, replyTo: ReplyLine? = nil, preview: LinkPreview? = nil, reactions: [Reaction] = [], thread: ThreadChip? = nil,
-    marks: Set<MessageMark> = [], actions: [MessageActionKind]? = nil, blocks: [MessageBlock] = []
+    marks: Set<MessageMark> = [], actions: [MessageActionKind]? = nil, blocks: [MessageBlock] = [], sharedBelow: String? = nil
   ) -> MessageRow {
     let isMine = author.id == ada.id
     return MessageRow(
       id: id, author: author, own: isMine, time: time, startsGroup: startsGroup, body: body, replyTo: replyTo, preview: preview, reactions: reactions, thread: thread, marks: marks,
-      actions: actions ?? (isMine ? yours : theirs), blocks: blocks)
+      actions: actions ?? (isMine ? yours : theirs), sharedBelow: sharedBelow, blocks: blocks)
   }
 
   /// Round 5's markdown (R5-C), as the engine's body is laid out: blocks of the spans, " · " between them.
@@ -130,6 +147,42 @@ extension Fixtures {
     ]
   }()
   private static func said(_ messages: MessageRow...) -> [ConversationRow] { messages.map { .message($0) } }
+
+  /// Round 5's who wrote what (R5-1): a group Mira shared under Monday, groups by the engine's startsGroup, a reply quote under a name.
+  private static let whoWroteWhat: [ConversationRow] = {
+    typealias M = Cast.Messages
+    return [monday] + said(message("key", bjorn, "21:41", text(M.inTheChest), marks: [.shared(by: Cast.mira.name)], sharedBelow: Cast.mira.name)) + [today] + said(
+      message("raid", bjorn, "19:52", text(M.raidQuestion)), message("troll", bjorn, "19:52", text(M.lastTimeTroll), startsGroup: false),
+      message("shields", ada, "19:54", text(M.shields)),
+      message("packed", mira, "20:11", text(M.packingList), replyTo: .to(author: Cast.bjorn.name, quote(M.raidQuestion))),
+      message("stain", mira, "20:11", text(M.mapWithTheStain), startsGroup: false))
+  }()
+  /// Round 5's direct conversation (R5-1): Mira's avatar and your own "›", and a quote of your own message.
+  private static let direct: [ConversationRow] = {
+    typealias M = Cast.Messages
+    return [today] + said(
+      message("retry", mira, "19:58", text(M.sealedCommand)), message("second", mira, "19:58", text(M.failsOnTheSecondTry), startsGroup: false),
+      message("standup", ada, "20:07", text(M.afterStandup)),
+      message("thanks", mira, "20:12", text(M.thankYouSendTheMap), replyTo: .to(author: Cast.ada.name, quote(M.afterStandup), mine: true)),
+      message("here", ada, "20:14", text(M.hereItIs)), message("route", ada, "20:14", text(M.routeForThursday), startsGroup: false))
+  }()
+  /// Round 5's measured group (R5-1): each of the rail's measures once.
+  private static let measured: [ConversationRow] = {
+    typealias M = Cast.Messages
+    return [today] + said(
+      message("raid", bjorn, "19:52", text(M.raidQuestion)), message("troll", bjorn, "19:52", text(M.trollTookEverything), startsGroup: false),
+      message("shields", ada, "19:54", text(M.shields)),
+      message("list", mira, "20:11", text(M.shortList), replyTo: .to(author: Cast.bjorn.name, quote(M.raidQuestion))),
+      message("key", lin, Cast.times[6], text(M.keyUnderTheMat), marks: [.shared(by: Cast.mira.name)], sharedBelow: Cast.mira.name))
+  }()
+  /// Round 5's reply quotes (R5-2): a long quote, a deleted original, a long name.
+  private static let quotes: [ConversationRow] = {
+    typealias M = Cast.Messages
+    return [today] + said(
+      message("packed", mira, "20:11", text(M.packingList), replyTo: .to(author: Cast.bjorn.name, quote(M.raidTonight))),
+      message("agreed", lin, "20:12", text(M.agreed), replyTo: .deleted),
+      message("cart", sam, "20:14", text(M.eightIsFine), replyTo: .to(author: Cast.kariNordmann.name, quote(M.comingOnSaturday))))
+  }()
 
   /// Round 5's conversation with Sam (R5-A, R5-B): own messages in groups, and one answer that quotes Ada's own.
   private static func samDm(_ rows: [ConversationRow]) -> ConversationState { dm(sam, "@\(sam.handle) · online", rows) }

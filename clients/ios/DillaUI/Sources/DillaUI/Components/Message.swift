@@ -50,10 +50,10 @@ struct MessageView: View {
       if let preview = message.preview { LinkPreviewView(preview: preview) { onAction(.openPreview) }.unheard(if: isOne).padding(.top, Sizes.attachmentGap) }
       if !message.reactions.isEmpty { ReactionChips(reactions: message.reactions, canReact: message.canReact, all: message.opened.reactions, silent: isOne, onAction: onAction) }
       if let thread = message.thread { ThreadChipView(thread: thread) { onAction(.openThread) }.unheard(if: isOne) }
-      // Under the run that one member shared; each of its messages says it to a reader.
+      // Under the run that one member shared: each of its messages says it, and the line is a stop of its own, as on the board.
       if let by = message.sharedBelow {
-        Text(verbatim: Words.historySharedBy(name: by.isolated)).type(Type.note).foregroundStyle(look.colors.textQuiet)
-          .padding(.top, look.step(Sizes.sharedByAbove, smallest: Sizes.sharedByAboveSmallest, large: Sizes.sharedByAboveLarge)).unheard()
+        Text(ours: Words.historySharedBy(name: by.isolated)).type(Type.note).foregroundStyle(look.colors.textQuiet)
+          .padding(.top, look.step(Sizes.sharedByAbove, smallest: Sizes.sharedByAboveSmallest, large: Sizes.sharedByAboveLarge))
       }
     }
     .padding(.leading, look.railFolds ? 0 : look.step(Sizes.railIndent, smallest: Sizes.railIndentSmallest, large: Sizes.railIndentLarge) - Sizes.listSide)
@@ -157,7 +157,8 @@ private struct MessageHead: View {
 
   var body: some View {
     let layout = look.railFolds ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: look.step(Sizes.messageNameTime, smallest: Sizes.messageNameTimeSmallest, large: Sizes.messageNameTimeLarge)))
-    HStack(spacing: Sizes.messageAvatarGap) {
+    // Folded, the avatar's top is the name's line's top, however many lines the name takes.
+    HStack(alignment: .top, spacing: Sizes.messageAvatarGap) {
       if look.railFolds { RailMark(message: message) }
       layout {
         if message.own {
