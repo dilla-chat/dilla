@@ -129,6 +129,7 @@ private final class Client: SurfaceClient, @unchecked Sendable {
     case .none: .none
     case .restoring: .restoring
     case .done: .done
+    case .noArchive: .noArchive
     }
     return SurfaceStatus(
       phase: phase, failure: v.failure, connection: connection, userId: v.userId, username: v.username,
@@ -232,9 +233,37 @@ private final class Client: SurfaceClient, @unchecked Sendable {
     }
     return SurfaceMessage(
       key: v.key, id: v.id, seq: v.seq, author: v.author.map(person), own: v.own, fromThisPhone: v.fromThisPhone, atMs: v.atMs, text: v.text,
-      spans: v.spans.map(span), state: state, failure: v.failure, edited: v.edited, startsGroup: v.startsGroup, reply: v.reply.map(reply),
+      spans: v.spans.map(span), body: v.body.map(block), state: state, failure: v.failure, edited: v.edited, startsGroup: v.startsGroup, reply: v.reply.map(reply),
       reactions: v.reactions.map { SurfaceReaction(emoji: $0.emoji, count: $0.count, mine: $0.mine) }, mentionsMe: v.mentionsMe, hasFiles: v.hasFiles,
-      origin: origin, removalUnchecked: v.removalUnchecked, blocked: v.blocked)
+      origin: origin, removalUnchecked: v.removalUnchecked, blocked: v.blocked, sharedBelow: v.sharedBelow.map(person))
+  }
+
+  static func block(_ v: BlockView) -> SurfaceBlock {
+    switch v {
+    case .text(let spans): .text(spans.map(run))
+    case .code(let text, let lang): .code(text: text, lang: lang)
+    case .quote(let spans): .quote(spans.map(run))
+    case .heading(let level, let spans): .heading(level: Int(level), spans.map(run))
+    case .listBlock(let ordered, let start, let items):
+      .list(ordered: ordered, start: Int(start), items: items.map { item in
+        SurfaceBlock.ListItem(item.spans.map(run), nested: item.nested.map { SurfaceBlock.NestedList(ordered: $0.ordered, start: Int($0.start), items: $0.items.map { $0.spans.map(run) }) })
+      })
+    case .table(let head, let rows): .table(head: head.map { $0.spans.map(run) }, rows: rows.map { $0.cells.map { $0.spans.map(run) } })
+    }
+  }
+
+  static func run(_ v: SpanView) -> SurfaceRun {
+    let mention: SurfaceRun.Mention? = switch v.mention {
+    case nil: nil
+    case .person(let id, let me): .person(id: id, me: me)
+    case .everyone(let me): .everyone(me: me)
+    case .here(let me): .here(me: me)
+    case .unknown: .unknown
+    case .channel(let id): .channel(id: id)
+    }
+    return SurfaceRun(
+      v.text, strong: v.strong, em: v.em, strike: v.strike, code: v.code, muted: v.muted, spoiler: v.spoiler.map(Int.init), link: v.link, shown: v.shown, mention: mention,
+      emoji: v.emoji?.name)
   }
 
   static func span(_ v: TextSpan) -> SurfaceSpan {

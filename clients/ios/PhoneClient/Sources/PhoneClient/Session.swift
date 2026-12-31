@@ -60,15 +60,27 @@ import ScreenModels
     get { instance.map { remembered.bool(forKey: "gapsClosed." + $0.id) } ?? false }
     set { if let instance { remembered.set(newValue, forKey: "gapsClosed." + instance.id) } }
   }
+  /// That no history backup was found was closed: said once, also across starts.
+  private var noArchiveClosed: Bool {
+    get { instance.map { remembered.bool(forKey: "noArchiveClosed." + $0.id) } ?? false }
+    set { if let instance { remembered.set(newValue, forKey: "noArchiveClosed." + instance.id) } }
+  }
   @ObservationIgnored private var dayTurns: Task<Void, Never>?
   /// Of the conversation that is open: whether its list stands at the newest, and the newest row that was marked read.
   @ObservationIgnored private var atNewest = false
   @ObservationIgnored private var readUpTo: ConversationRow.Key?
+  @ObservationIgnored private let opens: @MainActor (URL) -> Void
+  @ObservationIgnored private let copies: @MainActor (String) -> Void
 
   /// `doneShownFor`: how long Home shows a finished restore before the card goes. `remembered`: what stays from one start to the
-  /// next, by instance and never of the account's content (for now only that its restore's gaps were closed).
-  public init(engine: any Engine, deviceName: String, days: Days, doneShownFor: Duration = .seconds(5), remembered: any Remembers = UserDefaults.standard) {
+  /// next, by instance and never of the account's content (for now only that its restore's gaps were closed). `opens`: the system
+  /// opens a link's address. `copies`: a text goes to the clipboard, and nowhere else.
+  public init(
+    engine: any Engine, deviceName: String, days: Days, doneShownFor: Duration = .seconds(5), remembered: any Remembers = UserDefaults.standard,
+    opens: @escaping @MainActor (URL) -> Void = { _ in }, copies: @escaping @MainActor (String) -> Void = { _ in }
+  ) {
     (self.engine, self.deviceName, self.days, self.doneShownFor, self.remembered) = (engine, deviceName, days, doneShownFor, remembered)
+    (self.opens, self.copies) = (opens, copies)
     start.handle = { [unowned self] in onStart($0) }
     signIn.handle = { [unowned self] in onSignIn($0) }
     code.handle = { [unowned self] in onCode($0) }
@@ -157,17 +169,21 @@ import ScreenModels
     return .loading
   }
 
-  /// Home's restore card: how far while it runs; all of it for a moment once it is done; its gaps, until closed, once.
-  private func restored(_ restore: RestoreView) -> (ScreenModels.Progress?, Bool) {
+  /// Home's restore card: how far while it runs; all of it for a moment once it is done; its gaps, until closed, once; that there is
+  /// no backup at all, until closed, once.
+  private func restored(_ restore: RestoreView) -> (ScreenModels.Progress?, Bool, Bool) {
     switch restore.phase {
     case .restoring:
       restoring = ScreenModels.Progress(done: Int(restore.done), total: Int(restore.total))
-      return (restoring, false)
+      return (restoring, false, false)
     case .done where restore.gaps > 0:
       restoring = nil
-      return (nil, !gapsClosed)
+      return (nil, !gapsClosed, false)
+    case .noArchive:
+      restoring = nil
+      return (nil, false, !noArchiveClosed)
     case .done:
-      guard let was = restoring else { return (home.state.restored, false) }
+      guard let was = restoring else { return (home.state.restored, false, false) }
       restoring = nil
       let wait = doneShownFor
       Task { [weak self] in
@@ -175,10 +191,10 @@ import ScreenModels
         guard let self, self.restoring == nil, self.home.state.restored?.done == was.total else { return }
         self.home.state.restored = nil
       }
-      return (ScreenModels.Progress(done: was.total, total: was.total), false)
+      return (ScreenModels.Progress(done: was.total, total: was.total), false, false)
     case .none:
       restoring = nil
-      return (nil, false)
+      return (nil, false, false)
     }
   }
 
@@ -194,7 +210,7 @@ import ScreenModels
     if status.phase == .revoked || status.phase == .noAccount { return await leaveAccount() }
     var next = Translate.home(home, status: status, instance: instance.host)
     next.sheet = self.home.state.sheet
-    (next.restored, next.hasGaps) = restored(status.restore)
+    (next.restored, next.hasGaps, next.noArchive) = restored(status.restore)
     self.home.state = next
     var list = Translate.dms(dms, status: status, instance: instance.host, days: days)
     list.sheet = messages.state.sheet
@@ -441,7 +457,10 @@ import ScreenModels
     case .openChannel(let id): open(id.id, from: .home)
     case .tab(let tab): if tab == .messages { place = .messages }
     case .closeSheet: home.state.sheet = nil
-    case .closeHistory: (gapsClosed, home.state.hasGaps, home.state.noArchive) = (true, false, false)
+    case .closeHistory:
+      if home.state.hasGaps { gapsClosed = true }
+      if home.state.noArchive { noArchiveClosed = true }
+      (home.state.hasGaps, home.state.noArchive) = (false, false)
     default: break
     }
   }
@@ -526,6 +545,18 @@ import ScreenModels
       default: break
       }
       page.state.field = .open(open)
+    case .act(let messageId, let does):
+      switch does {
+      // Only an address that the link check let through opens: https, http or mailto.
+      case .openLink(let link): if let url = URL(string: link.address) { opens(url) }
+      case .copyCode(let at):
+        guard case .rows(let rows) = page.state.content,
+          let message = rows.rows.lazy.compactMap({ if case .message(let row) = $0, row.id == messageId { row } else { nil } }).first,
+          let spans = message.body.spans, spans.indices.contains(at), case .code(let code) = spans[at]
+        else { return }
+        copies(code)
+      default: break
+      }
     default: break
     }
   }

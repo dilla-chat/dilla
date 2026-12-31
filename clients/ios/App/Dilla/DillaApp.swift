@@ -11,7 +11,9 @@ import UIKit
     let keys = Keychain(service: "chat.dilla.app.engine")
     let arguments = ProcessInfo.processInfo.arguments
     let days = Days(today: Words.d1DayToday(), yesterday: Words.d1DayYesterday())
-    _session = State(initialValue: Session(engine: Self.engine(keys, arguments), deviceName: UIDevice.current.model, days: days))
+    _session = State(initialValue: Session(
+      engine: Self.engine(keys, arguments), deviceName: UIDevice.current.model, days: days,
+      opens: { UIApplication.shared.open($0) }, copies: { UIPasteboard.general.string = $0 }))
   }
 
   /// The engine, in a folder of its own that is in no backup. What a test may ask for (a phone that is new, the stand-in) is in the

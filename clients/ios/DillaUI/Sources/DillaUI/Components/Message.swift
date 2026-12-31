@@ -31,11 +31,30 @@ struct MessageView: View {
         .overlayPreferenceValue(Text.LayoutKey.self) { layouts in
           if !isOne { PieceStops(pieces: message.pieces, layouts: layouts, onAction: onAction) }
         }
+        // Each code block's "copy" is a stop of its own after the message, over its button: the message is one stop otherwise.
+        .overlayPreferenceValue(CopyPlaces.self) { places in
+          GeometryReader { space in
+            // each once: the keys of a dictionary.
+            ForEach(places.keys.sorted(), id: \.self) { at in
+              let place = space[places[at]!]
+              Color.clear.frame(width: place.width, height: place.height)
+                .accessibilityElement().accessibilityLabel(Text(said: Words.d2CodeCopyTheCode())).accessibilityAddTraits(.isButton)
+                .accessibilityAction { onAction(.copyCode(at: at)) }
+                .offset(x: place.minX, y: place.minY)
+            }
+          }
+          .allowsHitTesting(false)
+        }
       if message.marks.contains(.notSent) { notSent }
       if !message.files.isEmpty { FileCards(files: message.files, silent: isOne, onAction: onAction).padding(.top, Sizes.attachmentGap) }
       if let preview = message.preview { LinkPreviewView(preview: preview) { onAction(.openPreview) }.unheard(if: isOne).padding(.top, Sizes.attachmentGap) }
       if !message.reactions.isEmpty { ReactionChips(reactions: message.reactions, canReact: message.canReact, all: message.opened.reactions, silent: isOne, onAction: onAction) }
       if let thread = message.thread { ThreadChipView(thread: thread) { onAction(.openThread) }.unheard(if: isOne) }
+      // Under the run that one member shared; each of its messages says it to a reader.
+      if let by = message.sharedBelow {
+        Text(verbatim: Words.historySharedBy(name: by.isolated)).type(Type.note).foregroundStyle(look.colors.textQuiet)
+          .padding(.top, look.step(Sizes.sharedByAbove, smallest: Sizes.sharedByAboveSmallest, large: Sizes.sharedByAboveLarge)).unheard()
+      }
     }
     .padding(.leading, look.railFolds ? 0 : look.step(Sizes.railIndent, smallest: Sizes.railIndentSmallest, large: Sizes.railIndentLarge) - Sizes.listSide)
     // The rail: who wrote it, beside the top of the name's line. Only where a group begins.
@@ -78,6 +97,9 @@ struct MessageView: View {
         if message.isUnknown {
           // As wide as the row, as the words of a message are: else the column is only as wide as this, and stands in the middle.
           QuietText(text: Words.g1SomethingThisAppCannotShow()).frame(maxWidth: .infinity, alignment: .leading)
+        } else if let spans = message.body.spans, !spans.isEmpty, !message.blocks.isEmpty {
+          MessageBlocks(spans: spans, blocks: message.blocks, opened: message.opened.hidden, ink: message.isOnItsWay ? look.colors.textQuiet : nil, onAction: onAction)
+            .frame(maxWidth: .infinity, alignment: .leading)
         } else if let spans = message.body.spans, !spans.isEmpty {
           MessageText(spans: spans, opened: message.opened.hidden, ink: message.isOnItsWay ? look.colors.textQuiet : nil, onAction: onAction).frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -258,7 +280,7 @@ extension MessageRow {
   private var changes: [String] { (marks.contains(.edited) ? [Words.shellMessageEdited()] : []) + (marks.contains(.pinned) ? [Words.shellMessagePinned()] : []) }
 
   /// Beside the time.
-  fileprivate var notes: [String] { (isBlocked ? [Words.d2BlockedMessage()] : []) + changes + [sharedBy].compactMap(\.self) }
+  fileprivate var notes: [String] { (isBlocked ? [Words.d2BlockedMessage()] : []) + changes }
 
   /// Where it is on its way.
   fileprivate var state: String? {
@@ -278,7 +300,7 @@ extension MessageRow {
   /// `whole`: with what hangs on it, whose stops are silent then.
   fileprivate func spoken(whole: Bool) -> (label: String, value: String) {
     var parts: [String] = (own ? [Words.voiceRoomYou()] : []) + (isBlocked ? [Words.d2BlockedMessage()] : [])
-    if let spans = body.spans { parts.append(isUnknown ? Words.g1SomethingThisAppCannotShow() : spans.spoken(opened: opened.hidden)) }
+    if let spans = body.spans { parts.append(isUnknown ? Words.g1SomethingThisAppCannotShow() : spans.spoken(opened: opened.hidden, blocks: blocks)) }
     parts += changes + (marks.contains(.fromArchive) ? [Words.archiveLabel()] : []) + [sharedBy, answers, state].compactMap(\.self) + (marks.contains(.notSent) ? [Words.shellMessageFailed()] : [])
     if quiet != nil { parts = [] }
     if whole { parts += files.spoken + [preview?.spoken].compactMap(\.self) + reactions.spoken(all: opened.reactions) + [thread?.spoken].compactMap(\.self) }
