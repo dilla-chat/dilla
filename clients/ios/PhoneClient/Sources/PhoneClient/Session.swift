@@ -74,6 +74,10 @@ import ScreenModels
   /// The words each message had when something in it was opened: what was opened stays open only over those words. Kept in memory
   /// for the open conversation only, never written anywhere.
   @ObservationIgnored private var openedOver: [String: MessageBody] = [:]
+  /// After how long a page that waits with nothing to show says it takes longer: the design's slow-connection-after.
+  @ObservationIgnored private let slowAfter: Duration
+  /// Since when the open page has waited with nothing to show.
+  @ObservationIgnored private var waitingSince: ContinuousClock.Instant?
   @ObservationIgnored private let opens: @MainActor (URL) -> Void
   @ObservationIgnored private let copies: @MainActor (String) -> Void
 
@@ -82,8 +86,10 @@ import ScreenModels
   /// opens a link's address. `copies`: a text goes to the clipboard, and nowhere else.
   public init(
     engine: any Engine, deviceName: String, days: Days, doneShownFor: Duration = .seconds(5), remembered: any Remembers = UserDefaults.standard,
-    opens: @escaping @MainActor (URL) -> Void = { _ in }, copies: @escaping @MainActor (String) -> Void = { _ in }
+    opens: @escaping @MainActor (URL) -> Void = { _ in }, copies: @escaping @MainActor (String) -> Void = { _ in },
+    slowAfter: Duration = .seconds(5)
   ) {
+    self.slowAfter = slowAfter
     (self.engine, self.deviceName, self.days, self.doneShownFor, self.remembered) = (engine, deviceName, days, doneShownFor, remembered)
     (self.opens, self.copies) = (opens, copies)
     start.handle = { [unowned self] in onStart($0) }
@@ -203,6 +209,22 @@ import ScreenModels
     }
   }
 
+  /// Whether the open page has waited with nothing to show for longer than `slowAfter`. While it waits and the time has not come,
+  /// it looks again once it has.
+  private func isSlow(_ view: ConversationView?) -> Bool {
+    guard Translate.waits(view) else { waitingSince = nil; return false }
+    let now = ContinuousClock.now, since = waitingSince ?? now
+    waitingSince = since
+    let waited = now - since
+    if waited >= slowAfter { return true }
+    let left = slowAfter - waited
+    Task { [weak self] in
+      try? await Task.sleep(for: left)
+      await self?.refresh()
+    }
+    return false
+  }
+
   /// The message of this id on the page, as it is shown.
   private func row(_ id: String, of page: Page<ConversationState, InConversation>) -> MessageRow? {
     guard case .rows(let rows) = page.state.content else { return nil }
@@ -213,13 +235,15 @@ import ScreenModels
   /// it again, whatever the page showed in between: they may say something else now.
   private func withOpened(_ content: ConversationContent) -> ConversationContent {
     guard case .rows(var rows) = content else { return content }
-    for case .message(let message) in rows.rows where openedOver[message.id].map({ $0 != message.body }) ?? false {
+    for case .message(let message) in rows.rows where openedOver[message.id].map({ $0 != message.words }) ?? false {
       opened.edited(message.id)
       openedOver[message.id] = nil
     }
     rows.rows = rows.rows.map { row in
       guard case .message(var message) = row else { return row }
       message.opened = opened[message.id]
+      // A blocked author's words, once the person asked to see them: still with no name.
+      if message.opened.blocked, case .blocked(nil) = message.body, let words = message.blockedWords { message.body = .blocked(shown: words) }
       return .message(message)
     }
     return .rows(rows)
@@ -246,7 +270,7 @@ import ScreenModels
       let id = page.state.id.id, offset = days.utcOffsetMinutes
       let view = try? await calls.run { try client.conversation(conversationId: id, utcOffsetMinutes: offset) }
       guard conversation === page else { return }
-      page.state.content = withOpened(Translate.content(view ?? nil, instance: instance.host, days: days))
+      page.state.content = withOpened(Translate.content(view ?? nil, instance: instance.host, days: days, slow: isSlow(view ?? nil)))
       page.state.field = Translate.field(view ?? nil, now: page.state.field)
       page.state.connection = Translate.connection(status)
       await markReadIfNewest(page)
@@ -509,8 +533,9 @@ import ScreenModels
     below = from
     let (days, offset) = (days, days.utcOffsetMinutes)
     Task {
+      // Opening may fail (a phone waiting to be let back in, a timeout): the page says so, and only reading it shows that.
       let view = try? await calls.run { () -> ConversationView? in
-        try client.open(conversationId: id)
+        try? client.open(conversationId: id)
         return try client.conversation(conversationId: id, utcOffsetMinutes: offset)
       }
       guard let view = view ?? nil else { return }
@@ -518,7 +543,8 @@ import ScreenModels
         id: RemoteId(Translate.host(instance.host), view.id), place: Translate.place(view, instance: instance.host), content: Translate.content(view, instance: instance.host, days: days),
         field: Translate.field(view, now: .open(OpenField(place: Translate.fieldPlace(view))))))
       page.handle = { [weak self, unowned page] in self?.onConversation(page, $0) }
-      (atNewest, readUpTo, opened, openedOver) = (false, nil, OpenedParts(), [:])
+      (atNewest, readUpTo, opened, openedOver, waitingSince) = (false, nil, OpenedParts(), [:], nil)
+      if Translate.waits(view) { page.state.content = Translate.content(view, instance: instance.host, days: days, slow: isSlow(view)) }
       conversation = page
       // It is read once its newest message was shown (`atNewest`), not when it opens.
       place = .conversation
@@ -578,18 +604,22 @@ import ScreenModels
       case .openLink(let link): if let url = URL(string: link.address) { opens(url) }
       case .showHidden, .showBlocked, .showReactions:
         guard let message = row(messageId, of: page) else { return }
-        if let was = openedOver[message.id], was != message.body { opened.edited(message.id) }
-        openedOver[message.id] = message.body
+        if let was = openedOver[message.id], was != message.words { opened.edited(message.id) }
+        openedOver[message.id] = message.words
         opened.take(does, of: message)
         page.state.content = withOpened(page.state.content)
       case .act(.copyText):
-        // The engine's own text, as Android copies it: not the spans, which are laid out to be read.
-        guard row(messageId, of: page) != nil else { return }
-        let offset = days.utcOffsetMinutes
+        // What the engine's copyText gives, as on Android: the spoilers the person opened in it by their numbers, the rest hidden.
+        guard let shown = row(messageId, of: page), !shown.body.isBlockedAndShut else { return }
+        let (offset, host, places) = (days.utcOffsetMinutes, instance?.host ?? "", opened[messageId].hidden)
         Task {
-          let view = try? await calls.run { try client.conversation(conversationId: id, utcOffsetMinutes: offset) }
-          let text = (view ?? nil)?.rows.lazy.compactMap { if case .message(let m) = $0, m.key == messageId, !m.blocked { m.text } else { nil } }.first
-          if let text, !text.isEmpty { copies(text) }
+          let text = try? await calls.run { () -> String? in
+            let view = try client.conversation(conversationId: id, utcOffsetMinutes: offset)
+            let message = view?.rows.lazy.compactMap { if case .message(let m) = $0, m.key == messageId { m } else { nil } }.first
+            let numbers = message.map { Translate.spoilerNumbers($0.body, on: host) } ?? [:]
+            return try client.copyText(conversationId: id, key: messageId, revealedSpoilers: places.compactMap { numbers[$0] }.map(UInt32.init).sorted())
+          }
+          if let text = text ?? nil, !text.isEmpty { copies(text) }
         }
       case .copyCode(let at):
         guard let message = row(messageId, of: page), let spans = message.body.spans, spans.indices.contains(at), case .code(let code) = spans[at]

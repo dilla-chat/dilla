@@ -32,7 +32,6 @@ typealias SurfacePageState = PageState
 typealias SurfaceEarlier = Earlier
 typealias SurfaceDay = DayHint
 typealias SurfaceFailReason = FailReason
-typealias SurfaceSpan = TextSpan
 typealias SurfaceBlock = Block
 typealias SurfaceRun = Run
 typealias SurfaceRestore = RestoreView

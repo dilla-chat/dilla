@@ -159,6 +159,36 @@ import Testing
     #expect(opened == [URL(string: "https://loot.example/maps/saturday")!])
   }
 
+  /// "Copy text" copies what the engine gives: a spoiler stays hidden in the copy until the person opened it.
+  @Test func anUnopenedSpoilerIsNotCopied() async throws {
+    let keys = KeysInMemory(), engine = StandIn(keys: keys, answerAfter: nil)
+    var copied: [String] = []
+    let session = Session(engine: engine, deviceName: "iPhone", days: days, remembered: RememberedInMemory(), copies: { copied.append($0) })
+    try await signIn(session)
+    session.home.send(.tab(.messages))
+    try await until("the DM") { if case .ready(let dms) = session.messages.state.rows { !dms.isEmpty } else { false } }
+    guard case .ready(let dms) = session.messages.state.rows, let mira = dms.first else { return }
+    session.messages.send(.open(id: mira.id))
+    try await until("the conversation") { session.place == .conversation }
+    let page = try #require(session.conversation)
+    let text = "meet at ||the old mill|| at ||nine||"
+    page.send(InConversation(page.state.id, .field(.send(Written(text, cursor: text.count)))))
+    func secret() -> MessageRow? {
+      guard case .rows(let content) = page.state.content else { return nil }
+      return content.rows.compactMap(\.message).last { $0.body.spans?.contains(.spoiler("nine")) == true }
+    }
+    try await until("what was sent") { secret() != nil }
+    let row = try #require(secret())
+    page.send(InConversation(page.state.id, .act(id: row.id, .act(.copyText))))
+    try await until("copied") { copied.count == 1 }
+    #expect(copied == ["meet at ||spoiler|| at ||spoiler||"])
+    let mill = try #require(row.body.spans?.firstIndex(of: .spoiler("the old mill")))
+    page.send(InConversation(page.state.id, .act(id: row.id, .showHidden(at: mill))))
+    page.send(InConversation(page.state.id, .act(id: row.id, .act(.copyText))))
+    try await until("copied again") { copied.count == 2 }
+    #expect(copied.last == "meet at the old mill at ||spoiler||", "only what was opened")
+  }
+
   /// "Copy text" copies the engine's own text of the message; what was opened in a message stays open as the rows are read again.
   @Test func copyTextIsTheEnginesTextAndWhatWasOpenedStaysOpen() async throws {
     let keys = KeysInMemory(), engine = StandIn(keys: keys, answerAfter: nil)
@@ -237,6 +267,66 @@ import Testing
     #expect(row("changed")?.opened.hidden == [], "hidden again over the new words")
     await session.refresh()
     #expect(row("changed")?.opened.hidden == [], "and it stays hidden")
+  }
+
+  /// A conversation that cannot be opened is still shown: its page says why and offers Try again, instead of a tap that does nothing.
+  @Test func aConversationThatDoesNotOpenSaysWhy() async throws {
+    let keys = KeysInMemory(), engine = StandIn(keys: keys, answerAfter: nil)
+    let session = session(engine)
+    try await signIn(session)
+    session.home.send(.tab(.messages))
+    try await until("the DM") { if case .ready(let dms) = session.messages.state.rows { !dms.isEmpty } else { false } }
+    guard case .ready(let dms) = session.messages.state.rows, let mira = dms.first else { return }
+    engine.refusesOpens = true
+    session.messages.send(.open(id: mira.id))
+    try await until("the page") { session.place == .conversation }
+    #expect(session.conversation?.state.content == .failed(.couldNotLoad(canTryAgain: true)))
+  }
+
+  /// "Show" on a blocked message shows its words, still with no name; an edit closes them again.
+  @Test func aBlockedMessageShowsItsWordsWhenAsked() async throws {
+    let keys = KeysInMemory(), engine = StandIn(keys: keys, answerAfter: nil)
+    let session = session(engine)
+    try await signIn(session)
+    session.home.send(.tab(.messages))
+    try await until("the DM") { if case .ready(let dms) = session.messages.state.rows { !dms.isEmpty } else { false } }
+    guard case .ready(let dms) = session.messages.state.rows, let mira = dms.first else { return }
+    session.messages.send(.open(id: mira.id))
+    try await until("the conversation") { session.place == .conversation }
+    let page = try #require(session.conversation)
+    page.send(InConversation(page.state.id, .field(.send(Written("first", cursor: 5)))))
+    func rows() -> [MessageRow] { if case .rows(let content) = page.state.content { content.rows.compactMap(\.message) } else { [] } }
+    try await until("sent") { rows().contains { $0.body.spans == [.plain("first")] } }
+    let id = try #require(rows().last { $0.body.spans == [.plain("first")] }?.id)
+    engine.block(id)
+    await session.refresh()
+    let blocked = try #require(rows().first { $0.id == id })
+    #expect(blocked.body == .blocked(shown: nil) && blocked.author.name.isEmpty)
+    page.send(InConversation(page.state.id, .act(id: id, .showBlocked)))
+    #expect(rows().first { $0.id == id }?.body == .blocked(shown: [.plain("first")]))
+    await session.refresh()
+    #expect(rows().first { $0.id == id }?.body == .blocked(shown: [.plain("first")]), "it stays shown")
+    #expect(rows().first { $0.id == id }?.author.name.isEmpty == true, "still with no name")
+    engine.edit(id, to: "changed")
+    await session.refresh()
+    #expect(rows().first { $0.id == id }?.body == .blocked(shown: nil), "an edit closes it again")
+  }
+
+  /// A page that waits with nothing to show says it takes longer only after a while (Motion.slowConnectionAfter), as on Android.
+  @Test func takingLongerIsSaidOnlyAfterAWhile() async throws {
+    for (after, slow) in [(Duration.seconds(60), false), (.zero, true)] {
+      let keys = KeysInMemory(), engine = StandIn(keys: keys, answerAfter: nil)
+      let session = Session(engine: engine, deviceName: "iPhone", days: days, remembered: RememberedInMemory(), slowAfter: after)
+      try await signIn(session)
+      session.home.send(.tab(.messages))
+      try await until("the DM") { if case .ready(let dms) = session.messages.state.rows { !dms.isEmpty } else { false } }
+      guard case .ready(let dms) = session.messages.state.rows, let mira = dms.first else { return }
+      engine.stillJoining = true
+      session.messages.send(.open(id: mira.id))
+      try await until("the page") { session.place == .conversation }
+      await session.refresh()
+      #expect(session.conversation?.state.content == .loading(slow: slow), "after \(after)")
+    }
   }
 
   @Test func aPhoneIsAddedSendsAndReceivesAndStaysSignedIn() async throws {

@@ -37,7 +37,7 @@ struct ConversationScreen: View {
           .fixedSize(horizontal: false, vertical: true)
       }
       if state.content.hasField {
-        MessageField(state: state.field, isHeld: isHeld) { action in
+        MessageField(state: state.field, isHeld: isHeld, isWhySaid: state.content.isWaitingForUpdate) { action in
           hasWritten = true
           send(.field(action))
         }
@@ -77,6 +77,9 @@ extension ConversationContent {
     default: true
     }
   }
+
+  /// The page says what it waits for.
+  fileprivate var isWaitingForUpdate: Bool { if case .waitsForUpdate = self { true } else { false } }
 
   /// Nothing of it stands on this phone.
   fileprivate var isEmpty: Bool { if case .rows(let rows) = self { rows.rows.isEmpty && rows.joinedLater } else { true } }
@@ -150,6 +153,17 @@ private struct Messages: View {
     case .failed(.couldNotLoad(let canTryAgain)):
       CentredPage {
         EmptyNote(title: Words.d1NotLoadedTheMessagesCouldNotBe(), text: Words.d1NotLoadedYouCanWriteNowIt(), button: canTryAgain ? (Words.j1TryAgain(), { send(.tryAgain) }) : nil)
+      }
+      .onAppear { hasWaited = true }
+    case .waitsForUpdate(let instance, let old):
+      // As on Android: what is too old above, with its details; what waits in the middle.
+      VStack(spacing: 0) {
+        BannerView(
+          kind: .warning, text: old == .app ? Words.shellBannerClientTooOld() : Words.shellBannerInstanceTooOld(), button: (Words.s43Details(), { send(.openUpdate) }))
+          .padding(.horizontal, Sizes.marginBanner).padding(.top, Sizes.bannerMarginTop).fixedSize(horizontal: false, vertical: true)
+        CentredPage {
+          EmptyNote(isWaiting: true, title: Words.s43WaitingForAnUpdate(), text: old == .app ? Words.s43YourDirectMessagesStayReadable() : Words.s43MessagesShowOnceInstanceIs(instance: instance.isolated))
+        }
       }
       .onAppear { hasWaited = true }
     case .rows where state.field == .closed(.waitsToBeLetIn):

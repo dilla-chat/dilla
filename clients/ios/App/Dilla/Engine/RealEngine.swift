@@ -95,6 +95,9 @@ private final class Client: SurfaceClient, @unchecked Sendable {
   func conversation(conversationId: String, utcOffsetMinutes: Int32) throws -> SurfaceConversation? {
     try call { try client.conversation(conversationId: conversationId, utcOffsetMinutes: utcOffsetMinutes) }.map(Self.conversation)
   }
+  func copyText(conversationId: String, key: String, revealedSpoilers: [UInt32]) throws -> String? {
+    try call { try client.copyText(conversationId: conversationId, key: key, revealedSpoilers: revealedSpoilers) }
+  }
   func loadEarlier(conversationId: String) throws { try call { try client.loadEarlier(conversationId: conversationId) } }
   func markRead(conversationId: String) throws { try call { try client.markRead(conversationId: conversationId) } }
   func send(conversationId: String, text: String, replyTo: String?) throws -> String {
@@ -233,7 +236,7 @@ private final class Client: SurfaceClient, @unchecked Sendable {
     }
     return SurfaceMessage(
       key: v.key, id: v.id, seq: v.seq, author: v.author.map(person), own: v.own, fromThisPhone: v.fromThisPhone, atMs: v.atMs, text: v.text,
-      spans: v.spans.map(span), body: v.body.map(block), state: state, failure: v.failure, edited: v.edited, startsGroup: v.startsGroup, reply: v.reply.map(reply),
+      body: v.body.map(block), state: state, failure: v.failure, edited: v.edited, startsGroup: v.startsGroup, reply: v.reply.map(reply),
       reactions: v.reactions.map { SurfaceReaction(emoji: $0.emoji, count: $0.count, mine: $0.mine) }, mentionsMe: v.mentionsMe, hasFiles: v.hasFiles,
       origin: origin, removalUnchecked: v.removalUnchecked, blocked: v.blocked, sharedBelow: v.sharedBelow.map(person))
   }
@@ -266,12 +269,6 @@ private final class Client: SurfaceClient, @unchecked Sendable {
       emoji: v.emoji?.name)
   }
 
-  static func span(_ v: TextSpan) -> SurfaceSpan {
-    switch v {
-    case .plain(let text): .plain(text)
-    case .spoiler(let text): .spoiler(text)
-    }
-  }
 
   static func reply(_ v: ReplyView) -> SurfaceReply {
     let state: SurfaceReplyState = switch v.state {

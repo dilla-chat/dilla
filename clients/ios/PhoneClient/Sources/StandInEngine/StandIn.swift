@@ -109,12 +109,65 @@ public final class StandIn: Engine, @unchecked Sendable {
     set { world.lock.withLock { world.refusesSends = newValue } }
   }
 
+  /// The author of the message of this id is blocked by this person, as the engine says. For tests.
+  public func block(_ id: String) {
+    world.lock.withLock {
+      for (conversation, said) in world.said { world.said[conversation] = said.map { var message = $0; if message.id == id { message.blocked = true }; return message } }
+      world.changed()
+    }
+  }
+
   /// The message of this id says something else now, as after an edit. For tests.
   public func edit(_ id: String, to text: String) {
     world.lock.withLock {
       for (conversation, said) in world.said { world.said[conversation] = said.map { var message = $0; if message.id == id { message.text = text }; return message } }
       world.changed()
     }
+  }
+
+  /// A text cut at its spoilers, "||" to "||" on one line, as the engine reads it.
+  static func cut(_ text: String) -> [(text: String, spoiler: Bool)] {
+    var parts: [(text: String, spoiler: Bool)] = [], rest = Substring(text)
+    func plain(_ part: Substring) {
+      guard !part.isEmpty else { return }
+      if let last = parts.last, !last.spoiler { parts[parts.count - 1].text += part } else { parts.append((String(part), false)) }
+    }
+    while let open = rest.range(of: "||") {
+      let after = rest[open.upperBound...]
+      if let close = after.range(of: "||"), close.lowerBound > after.startIndex, !after[..<close.lowerBound].contains("\n") {
+        plain(rest[..<open.lowerBound])
+        parts.append((String(after[..<close.lowerBound]), true))
+        rest = after[close.upperBound...]
+      } else {
+        plain(rest[..<open.upperBound])
+        rest = after
+      }
+    }
+    plain(rest)
+    return parts
+  }
+
+  /// A text as a body: one block, a run each, the spoilers numbered from 1.
+  static func body(_ text: String) -> [Block] {
+    guard !text.isEmpty else { return [] }
+    var number = 0
+    return [.text(cut(text).map { part in
+      guard part.spoiler else { return Run(part.text) }
+      number += 1
+      return Run(part.text, spoiler: number)
+    })]
+  }
+
+  /// Every conversation is still being joined, with nothing to show yet. For tests.
+  public var stillJoining: Bool {
+    get { world.lock.withLock { world.stillJoining } }
+    set { world.lock.withLock { world.stillJoining = newValue } }
+  }
+
+  /// Opening a conversation fails, and its page says it could not be loaded, as the engine's does. For tests.
+  public var refusesOpens: Bool {
+    get { world.lock.withLock { world.refusesOpens } }
+    set { world.lock.withLock { world.refusesOpens = newValue } }
   }
 
   /// The client that runs now, for tests.
@@ -187,7 +240,7 @@ public final class StandIn: Engine, @unchecked Sendable {
 
   /// What is said where, shared by the clients of one engine, as a server would.
   final class World: @unchecked Sendable {
-    struct Said { let id: String; let who: PersonView; let atMs: Int64; var text: String }
+    struct Said { let id: String; let who: PersonView; let atMs: Int64; var text: String; var blocked = false }
     let lock = NSCondition()
     let answerAfter: Duration?
     let now: @Sendable () -> Date
@@ -196,6 +249,8 @@ public final class StandIn: Engine, @unchecked Sendable {
     var unread: [String: UInt32]
     var number = 100
     var refusesSends = false
+    var refusesOpens = false
+    var stillJoining = false
     var restore = RestoreView()
     var lastDay = DayHint.today
     var owesPasskey = false
@@ -286,8 +341,22 @@ public final class StandIn: Engine, @unchecked Sendable {
     public func open(conversationId: String) throws {
       try live("open") {
         guard world.said[conversationId] != nil else { throw EngineError("E_NOT_MEMBER") }
+        guard !world.refusesOpens else { throw EngineError("E_TIMEOUT") }
         opened = conversationId
         if (world.unread[conversationId] ?? 0) > 0, let said = world.said[conversationId] { newFrom[conversationId] = said[said.count - Int(world.unread[conversationId]!)].id }
+      }
+    }
+
+    /// The engine's rule, as far as the stand-in's texts go: a spoiler not opened copies as "||spoiler||", an opened one as its text.
+    public func copyText(conversationId: String, key: String, revealedSpoilers: [UInt32]) throws -> String? {
+      try live("copyText") { () -> String? in
+        guard opened == conversationId, let message = world.said[conversationId]?.first(where: { $0.id == key }) else { return nil }
+        var number: UInt32 = 0
+        return StandIn.cut(message.text).map { part in
+          guard part.spoiler else { return part.text }
+          number += 1
+          return revealedSpoilers.contains(number) ? part.text : "||spoiler||"
+        }.joined()
       }
     }
 
@@ -295,7 +364,16 @@ public final class StandIn: Engine, @unchecked Sendable {
 
     public func conversation(conversationId: String, utcOffsetMinutes: Int32) throws -> ConversationView? {
       try live("conversation") { () -> ConversationView? in
+        if world.refusesOpens, opened != conversationId, world.said[conversationId] != nil {
+          return ConversationView(
+            id: conversationId, isDm: conversationId == StandIn.dm, title: StandIn.mira.name, serverId: nil, serverName: nil, people: [StandIn.mira],
+            state: .failed(reason: .open, code: "E_TIMEOUT", canRetry: true), rows: [])
+        }
         guard opened == conversationId, let said = world.said[conversationId] else { return nil }
+        if world.stillJoining {
+          return ConversationView(
+            id: conversationId, isDm: conversationId == StandIn.dm, title: StandIn.mira.name, serverId: nil, serverName: nil, people: [StandIn.mira], state: .joining, rows: [])
+        }
         let isDm = conversationId == StandIn.dm
         var rows: [RowView] = []
         var last: World.Said?
@@ -303,7 +381,7 @@ public final class StandIn: Engine, @unchecked Sendable {
         for message in said {
           if last.map({ day($0.atMs) }) != day(message.atMs) { rows.append(.day(key: "day-\(day(message.atMs))", dayStartMs: day(message.atMs))) }
           let starts = last?.who != message.who || message.atMs - (last?.atMs ?? 0) > 7 * 60_000 || newFrom[conversationId] == message.id
-          rows.append(.message(MessageView(key: message.id, id: message.id, author: message.who, own: message.who == StandIn.me, atMs: message.atMs, text: message.text, startsGroup: starts)))
+          rows.append(.message(MessageView(key: message.id, id: message.id, author: message.who, own: message.who == StandIn.me, atMs: message.atMs, text: message.text, body: StandIn.body(message.text), startsGroup: starts, blocked: message.blocked)))
           last = message
         }
         let title = isDm ? StandIn.mira.name : conversationId == StandIn.general ? Cast.Channels.general : Cast.Channels.loot

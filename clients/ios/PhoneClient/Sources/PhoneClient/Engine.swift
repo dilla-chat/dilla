@@ -92,6 +92,9 @@ public protocol PhoneClient: AnyObject, Sendable {
   func open(conversationId: String) throws
   func close(conversationId: String) throws
   func conversation(conversationId: String, utcOffsetMinutes: Int32) throws -> ConversationView?
+  /// What "Copy text" copies of the row `key`: a spoiler whose number is not in `revealedSpoilers` stays hidden. Nil for a row
+  /// the page does not hold.
+  func copyText(conversationId: String, key: String, revealedSpoilers: [UInt32]) throws -> String?
   func loadEarlier(conversationId: String) throws
   func markRead(conversationId: String) throws
   func send(conversationId: String, text: String, replyTo: String?) throws -> String
@@ -232,8 +235,6 @@ public enum PageState: Equatable, Sendable {
 public enum FailReason: Equatable, Sendable { case feedRefused, feedInvalid, open }
 /// The older messages: Idle offers them, Loading gets them, Failed got none, NoMore is the beginning.
 public enum Earlier: Equatable, Sendable { case idle, loading, failed, noMore }
-/// A message's text cut at its spoilers, by the engine.
-public enum TextSpan: Equatable, Sendable { case plain(String), spoiler(String) }
 
 /// A message's body as the desktop's markdown reads it (`MessageView.body`).
 public enum Block: Equatable, Sendable {
@@ -314,8 +315,6 @@ public struct MessageView: Equatable, Sendable {
   public var atMs: Int64
   /// As written, spoilers included: for copying.
   public var text: String
-  /// What is drawn: the text cut at its spoilers. Goes once `body` is drawn on both phones.
-  public var spans: [TextSpan]
   /// What is drawn: the text as the desktop's markdown reads it.
   public var body: [Block]
   public var state: MessageState
@@ -334,22 +333,14 @@ public struct MessageView: Equatable, Sendable {
   /// "Shared by {name}" under this message: the last of a run, within one group, that one member shared.
   public var sharedBelow: PersonView?
   public init(
-    key: String, id: String?, seq: UInt64? = nil, author: PersonView?, own: Bool, fromThisPhone: Bool = false, atMs: Int64, text: String, spans: [TextSpan]? = nil, body: [Block]? = nil, state: MessageState = .sent, failure: String? = nil,
+    key: String, id: String?, seq: UInt64? = nil, author: PersonView?, own: Bool, fromThisPhone: Bool = false, atMs: Int64, text: String, body: [Block]? = nil, state: MessageState = .sent, failure: String? = nil,
     edited: Bool = false, startsGroup: Bool, reply: ReplyView? = nil, reactions: [ReactionView] = [], mentionsMe: Bool = false, hasFiles: Bool = false,
     origin: Origin = .live, removalUnchecked: Bool = false, blocked: Bool = false, sharedBelow: PersonView? = nil
   ) {
     self.sharedBelow = sharedBelow
     (self.key, self.id, self.seq, self.author, self.own, self.fromThisPhone, self.atMs, self.text) = (key, id, seq, author, own, fromThisPhone, atMs, text)
-    // Without spans, the text stands plain (and an empty one has none), as the stand-in has it.
-    self.spans = spans ?? (text.isEmpty ? [] : [.plain(text)])
-    // Without a body, the spans in one block of text, a spoiler each.
-    var spoiler = 0
-    self.body = body ?? (self.spans.isEmpty ? [] : [.text(self.spans.map { span in
-      switch span {
-      case .plain(let text): return Run(text)
-      case .spoiler(let text): spoiler += 1; return Run(text, spoiler: spoiler)
-      }
-    })])
+    // Without a body, the text stands plain in one block (and an empty one has none).
+    self.body = body ?? (text.isEmpty ? [] : [.text([Run(text)])])
     (self.state, self.failure, self.edited, self.startsGroup, self.reply, self.reactions, self.mentionsMe, self.hasFiles) = (state, failure, edited, startsGroup, reply, reactions, mentionsMe, hasFiles)
     (self.origin, self.removalUnchecked, self.blocked) = (origin, removalUnchecked, blocked)
   }

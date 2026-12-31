@@ -33,6 +33,8 @@ extension Fixtures {
       $0.field = .open(OpenField(text: Cast.Messages.shields, place: .channel(Cast.Channels.general), reply: .to(author: Cast.bjorn.name, quote(Cast.Messages.raidQuestion))))
     }),
     page("R5-3-refused", general(.failed(.refused))),
+    page("41-4.3", with(general(.waitsForUpdate(instance: Cast.midgard.host, old: .instance))) { $0.field = .closed(.waitsForUpdate) }),
+    page("States-41-4:old=app", with(general(.waitsForUpdate(instance: Cast.midgard.host, old: .app))) { $0.field = .closed(.waitsForUpdate) }),
     page("R5-3-did-not-pass", general(.failed(.didNotPass))),
     page("R5-3-could-not-be-loaded", general(.failed(.couldNotLoad(canTryAgain: true)))),
     page("R5-3-waiting-to-be-let-back-in", with(general([])) { $0.field = .closed(.waitsToBeLetIn) }),

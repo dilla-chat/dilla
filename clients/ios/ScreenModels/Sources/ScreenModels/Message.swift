@@ -73,6 +73,9 @@ public enum MessageBody: Equatable, Sendable {
   /// From somebody who is blocked. The text is there once a person asked to see it.
   case blocked(shown: [Span]?)
 
+  /// From somebody who is blocked, and not shown: nothing of it is copied.
+  public var isBlockedAndShut: Bool { self == .blocked(shown: nil) }
+
   public var spans: [Span]? {
     switch self {
     case .text(let spans), .blocked(.some(let spans)): spans
@@ -106,6 +109,9 @@ public struct Excerpt: Equatable, Sendable {
   public let kind: Kind
 
   init(_ kind: Kind) { self.kind = kind }
+
+  /// Nothing of it can stand in another place: hidden, or a message this phone cannot read.
+  public static let hidden = Excerpt(.hidden)
 }
 
 /// What a message without a text has. Pictures and other files together are files.
@@ -324,7 +330,12 @@ public struct MessageRow: Equatable, Identifiable, Sendable {
   public let time: String
   /// The next ones of the same person follow without a name and a time. A screen reader hears these with each.
   public let startsGroup: Bool
-  public let body: MessageBody
+  /// What it says. A blocked author's words stand here once the person asked to see them (`blockedWords`).
+  public var body: MessageBody
+  /// The words of a blocked author, kept beside the body until the person asks to see them; still with no name.
+  public let blockedWords: [Span]?
+  /// The words it has, shown or not: what an edit changes.
+  public var words: MessageBody { blockedWords.map { .text($0) } ?? body }
   public let replyTo: ReplyLine?
   public let files: [FileCard]
   public let preview: LinkPreview?
@@ -346,9 +357,9 @@ public struct MessageRow: Equatable, Identifiable, Sendable {
   public init(
     id: String, author: Person, own: Bool = false, time: String, startsGroup: Bool = true, body: MessageBody, replyTo: ReplyLine? = nil, files: [FileCard] = [],
     preview: LinkPreview? = nil, reactions: [Reaction] = [], thread: ThreadChip? = nil, marks: Set<MessageMark> = [], actions: [MessageActionKind] = [], opened: Opened = Opened(),
-    sharedBelow: String? = nil, blocks: [MessageBlock] = [], secrets: [[Int]] = []
+    sharedBelow: String? = nil, blocks: [MessageBlock] = [], secrets: [[Int]] = [], blockedWords: [Span]? = nil
   ) {
-    (self.blocks, self.sharedBelow, self.secrets) = (blocks, sharedBelow, secrets)
+    (self.blocks, self.sharedBelow, self.secrets, self.blockedWords) = (blocks, sharedBelow, secrets, blockedWords)
     self.id = id
     self.author = author
     self.own = own

@@ -79,7 +79,8 @@ public enum Translate {
     case .file: MessageBody.text([]).excerpt(holds: .files(1))
     case .other: MessageBody.text([]).excerpt(holds: .other)
     case .deleted: MessageBody.deleted.excerpt()
-    case .cannotRead: MessageBody.unreadable.excerpt()
+    // As on Android: a line this phone cannot read stands as hidden, not as no messages at all.
+    case .cannotRead: .hidden
     case .blocked: MessageBody.blocked(shown: nil).excerpt()
     }
   }
@@ -123,6 +124,18 @@ public enum Translate {
   /// between two blocks, items or cells is " · " of no block: so a reader hears them apart, as on Android. A body of one block of text has no blocks: it is laid out as it always was.
   /// `secrets`: the places of hidden texts that share the engine's number, across blocks, where there is more than one.
   public static func laidOut(_ body: [Block], on instance: String) -> (spans: [Span], blocks: [MessageBlock], secrets: [[Int]]) {
+    let laid = layOut(body, on: instance)
+    return (laid.spans, laid.blocks, laid.secret.values.filter { $0.count > 1 }.sorted { $0[0] < $1[0] })
+  }
+
+  /// The engine's number of each hidden text, by its place among the spans: what copyText is told was opened.
+  public static func spoilerNumbers(_ body: [Block], on instance: String) -> [Int: Int] {
+    var numbers: [Int: Int] = [:]
+    for (number, places) in layOut(body, on: instance).secret { for place in places { numbers[place] = number } }
+    return numbers
+  }
+
+  private static func layOut(_ body: [Block], on instance: String) -> (spans: [Span], blocks: [MessageBlock], secret: [Int: [Int]]) {
     var spans: [Span] = []
     var secret: [Int: [Int]] = [:]
     let host = host(instance)
@@ -177,7 +190,7 @@ public enum Translate {
       }
     }
     if blocks.count == 1, case .text = blocks[0] { blocks = [] }
-    return (spans, blocks, secret.values.filter { $0.count > 1 }.sorted { $0[0] < $1[0] })
+    return (spans, blocks, secret)
   }
 
   /// One run as a span: what it leads to first, then how it is set.
@@ -217,7 +230,8 @@ public enum Translate {
       id: message.key, author: person(message.blocked ? nobody : message.author ?? nobody, on: instance), own: message.own, time: days.time(message.atMs), startsGroup: message.startsGroup, body: body(message, on: instance), replyTo: reply(message.reply),
       reactions: message.reactions.map { Reaction(.sign($0.emoji, name: $0.emoji), count: Int($0.count), yours: $0.mine) }, marks: marks, actions: readable ? [.copyText] : [], sharedBelow: message.sharedBelow?.name,
       blocks: readable && !message.blocked ? laidOut(message.body, on: instance).blocks : [],
-      secrets: readable && !message.blocked ? laidOut(message.body, on: instance).secrets : [])
+      secrets: readable && !message.blocked ? laidOut(message.body, on: instance).secrets : [],
+      blockedWords: readable && message.blocked ? laidOut(message.body, on: instance).spans : nil)
   }
 
   /// What a message answers. A quote of somebody this person blocked names nobody and shows nothing of it; one with no words to show
@@ -242,15 +256,25 @@ public enum Translate {
 
   public static func fieldPlace(_ view: ConversationView) -> FieldPlace { view.isDm ? .dm(view.title) : .channel(view.title) }
 
+  /// Whether the page waits with nothing to show.
+  public static func waits(_ view: ConversationView?) -> Bool {
+    guard let view else { return true }
+    if case .joining = view.state { return view.rows.isEmpty }
+    return false
+  }
+
   /// What the page shows, as the engine's state says: a failure has no rows and never waits; joining waits only while nothing stands.
-  public static func content(_ view: ConversationView?, instance: String, days: Days) -> ConversationContent {
-    guard let view else { return .loading(slow: false) }
+  /// `slow`: it has waited longer than the design's slow-connection-after (the session keeps that time).
+  public static func content(_ view: ConversationView?, instance: String, days: Days, slow: Bool = false) -> ConversationContent {
+    guard let view else { return .loading(slow: slow) }
     switch view.state {
     case .failed(.feedRefused, _, _): return .failed(.refused)
     case .failed(.feedInvalid, _, _): return .failed(.didNotPass)
     case .failed(.open, _, let canRetry): return .failed(.couldNotLoad(canTryAgain: canRetry))
-    case .joining where view.rows.isEmpty: return .loading(slow: true)
-    case .ready, .joining, .notAMember, .unsupported: break
+    case .joining where view.rows.isEmpty: return .loading(slow: slow)
+    // As on Android: an instance this app does not understand yet. The engine says so of the app, not of the instance.
+    case .unsupported: return .waitsForUpdate(instance: host(instance).shown, old: .app)
+    case .ready, .joining, .notAMember: break
     }
     var rows: [ConversationRow] = []
     for row in view.rows {
