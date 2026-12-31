@@ -174,7 +174,7 @@ private val withSam = Cast.Messages.run {
         message("in-my-bag", ada, "20:05", text(inMyBag)), message("coffee", ada, "20:05", text(coffeeStain), startsGroup = false),
     )
 }
-private val nine = message("nine", sam, "20:06", text(Cast.Messages.makeItNine), replyTo = ReplyLine.To(ada.name, excerptOf(Cast.Messages.northGate)))
+private val nine = message("nine", sam, "20:06", text(Cast.Messages.makeItNine), replyTo = ReplyLine.To(ada.name, excerptOf(Cast.Messages.northGate), mine = true))
 private val samDm = dm(sam, "@${sam.handle} · online")
 private val ownMessages = samDm.with(today, *rows(*withSam.toTypedArray(), nine).toTypedArray())
 private val topWithSam = samDm.with(

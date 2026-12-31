@@ -176,7 +176,8 @@ private val Span.words: String
 
 /** What a message answers, or what is about to be answered. */
 sealed interface ReplyLine {
-    data class To(val author: String, val excerpt: Excerpt) : ReplyLine { override fun toString() = printed(author, excerpt) }
+    /** [mine]: it answers this person's own message, which the quote names "You" (round 5). */
+    data class To(val author: String, val excerpt: Excerpt, val mine: Boolean = false) : ReplyLine { override fun toString() = printed(author, excerpt, mine) }
     data object Deleted : ReplyLine
     /** This device does not have it, which says nothing of whether it is still there. */
     data object Missing : ReplyLine

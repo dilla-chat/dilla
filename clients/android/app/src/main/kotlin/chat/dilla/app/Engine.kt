@@ -173,7 +173,7 @@ data class MessageView(
 }
 enum class ReplyState { There, Deleted, Missing }
 /** [blocked]: a quote of somebody this person blocked, of whose words nothing shows. */
-data class ReplyView(val id: String, val state: ReplyState, val author: PersonView?, val excerpt: String, val blocked: Boolean = false) {
-    override fun toString() = "ReplyView(id=$id, $state, $author, ${excerpt.length}, $blocked)"
+data class ReplyView(val id: String, val state: ReplyState, val author: PersonView?, val excerpt: String, val blocked: Boolean = false, val mine: Boolean = false) {
+    override fun toString() = "ReplyView(id=$id, $state, $author, ${excerpt.length}, $blocked, $mine)"
 }
 data class ReactionView(val emoji: String, val count: Int, val mine: Boolean)

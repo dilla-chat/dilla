@@ -1,5 +1,8 @@
 package chat.dilla.components
 
+import chat.dilla.design.style
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
@@ -86,15 +89,22 @@ fun DmRowView(row: DmRow, onOpen: () -> Unit, onActions: () -> Unit, onRead: () 
                     UnreadPill(mark)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(Sizes.fieldGap), verticalAlignment = Alignment.CenterVertically) {
-                    DillaText(row.title, Type.row.copy(weight = BOLD), Modifier.weight(1f).unspoken(), if (row.muted) Colors.textStrong else Colors.text, TextAlign.Left, Shortening.Name, maxLines = 1)
-                    if (!large && row.time.isNotEmpty()) DillaText(row.time, Type.extraSmall, Modifier.unspoken(), Dilla.colors.textQuiet)
+                    // Round 5 (R5-2): the name in JetBrains Mono, bold and text-1 with something unread, else semibold and text-3.
+                    DillaText(row.title, if (isUnread) Type.dmName else Type.dmNameRead, Modifier.weight(1f).unspoken(), if (isUnread) Colors.text else Colors.textStrong, TextAlign.Left, Shortening.Name, maxLines = 1)
+                    if (!large && row.time.isNotEmpty()) DillaText(row.time, Type.time, Modifier.unspoken(), Dilla.colors.textQuiet)
                 }
                 if (large) Row(horizontalArrangement = Arrangement.spacedBy(Sizes.fieldGap), verticalAlignment = Alignment.CenterVertically) {
-                    if (row.time.isNotEmpty()) DillaText(row.time, Type.extraSmall, Modifier.unspoken(), Dilla.colors.textQuiet)
+                    if (row.time.isNotEmpty()) DillaText(row.time, Type.time, Modifier.unspoken(), Dilla.colors.textQuiet)
                     beside()
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(Sizes.fieldGap), verticalAlignment = Alignment.CenterVertically) {
-                    DillaText(call ?: last, Type.interfaceLarge, Modifier.weight(1f).unspoken(), if (call != null) Colors.liveText else if (isUnread) Colors.text else Dilla.colors.textQuiet, shorten = Shortening.Preview, maxLines = 1)
+                    // The preview in the phone's own face (Type.preview): text-2 unread, text-4 read; the name before it in JetBrains Mono.
+                    val named = (row.preview as? DmPreview.FromYou)?.let { Words.workspaceGroupYou() } ?: (row.preview as? DmPreview.FromMember)?.name
+                    val prefix = Type.quoteName.style().run { SpanStyle(fontFamily = fontFamily, fontWeight = fontWeight) }
+                    DillaText(
+                        call ?: last, Type.preview, Modifier.weight(1f).unspoken(), if (call != null) Colors.liveText else if (isUnread) Dilla.colors.textBody else Dilla.colors.textQuiet, shorten = Shortening.Preview, maxLines = 1,
+                        marks = { shown -> shown.indexOf(':').takeIf { call == null && named != null && it > 0 }?.let { listOf(AnnotatedString.Range(prefix, 0, it + 1)) }.orEmpty() },
+                    )
                     if (!large) beside()
                 }
             }
@@ -110,7 +120,7 @@ private fun UnreadPill(mark: Mark) {
         is Mark.Mention -> "@${mark.n}" to Colors.warn
     }
     Box(Modifier.sizeIn(minWidth = Sizes.unreadCount, minHeight = Sizes.unreadCount).background(ground, CircleShape).atLeastAsWideAsHigh().padding(horizontal = Sizes.unreadCountPadding), Alignment.Center) {
-        DillaText(text, Type.extraSmall.copy(weight = BOLD), Modifier.unspoken(), Colors.inkOnAccent)
+        DillaText(text, Type.unreadCount, Modifier.unspoken(), Colors.inkOnAccent)
     }
 }
 

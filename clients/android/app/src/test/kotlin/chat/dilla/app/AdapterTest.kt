@@ -66,7 +66,7 @@ class AdapterTest {
         for (state in chat.dilla.engine.MessageState.entries) for (reply in chat.dilla.engine.ReplyState.entries) for (earlier in chat.dilla.engine.Earlier.entries) {
             val message = chat.dilla.engine.MessageView("k1", "m1", 9u, ben, false, false, 100, "hello ||you||",
                 listOf(chat.dilla.engine.TextSpan.Plain("hello "), chat.dilla.engine.TextSpan.Spoiler("you")), engineBody, state, null, true, true,
-                chat.dilla.engine.ReplyView("m0", reply, ben, "before", true), listOf(chat.dilla.engine.ReactionView("👍", 2u, true)), true, false, chat.dilla.engine.Origin.Shared(ben), ben, true, true)
+                chat.dilla.engine.ReplyView("m0", reply, ben, "before", true, true), listOf(chat.dilla.engine.ReactionView("👍", 2u, true)), true, false, chat.dilla.engine.Origin.Shared(ben), ben, true, true)
             val view = chat.dilla.engine.ConversationView("c1", false, "general", "s1", "Dilla", emptyList(), chat.dilla.engine.ConversationState.Ready, earlier, true,
                 listOf(chat.dilla.engine.RowView.Day("d", 50), chat.dilla.engine.RowView.Message(message), chat.dilla.engine.RowView.HistoryGap("g", true)), "k1").mine()
             same(earlier, view.earlier)
@@ -78,7 +78,7 @@ class AdapterTest {
             assertEquals(Origin.Shared(PersonView("p1", "Ben", "ben", false)), mine.origin)
             assertEquals(PersonView("p1", "Ben", "ben", false), mine.sharedBelow)
             assertEquals(RowView.HistoryGap("g", true), view.rows[2])
-            assertEquals(listOf(true, true, true), listOf(mine.removalUnchecked, mine.blocked, mine.reply!!.blocked))
+            assertEquals(listOf(true, true, true, true), listOf(mine.removalUnchecked, mine.blocked, mine.reply!!.blocked, mine.reply!!.mine))
             assertEquals(listOf<Any?>("k1", "m1", 9L, 100L, "hello ||you||", true, true, ReactionView("👍", 2, true), true), listOf(mine.key, mine.id, mine.seq, mine.atMs, mine.text, mine.edited, mine.startsGroup, mine.reactions.single(), mine.mentionsMe))
         }
     }

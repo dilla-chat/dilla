@@ -219,7 +219,7 @@ private fun chat.dilla.engine.MessageView.mine() = MessageView(
             chat.dilla.engine.ReplyState.DELETED -> ReplyState.Deleted
             chat.dilla.engine.ReplyState.MISSING -> ReplyState.Missing
         }
-        ReplyView(reply.id, state, reply.author?.mine(), reply.excerpt, reply.blocked)
+        ReplyView(reply.id, state, reply.author?.mine(), reply.excerpt, reply.blocked, reply.mine)
     },
     reactions.map { ReactionView(it.emoji, it.count.toInt(), it.mine) },
     mentionsMe, hasFiles,
