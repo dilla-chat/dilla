@@ -111,10 +111,12 @@ import Testing
       message("deleted", reply: ReplyView(id: "3", state: .deleted, author: lin, excerpt: "")),
       message("missing", reply: ReplyView(id: "4", state: .missing, author: nil, excerpt: "")),
       message("none"),
+      message("mine", reply: ReplyView(id: "5", state: .there, author: lin, excerpt: Cast.Messages.raidTonight, mine: true)),
     ]).compactMap(\.message)
     #expect(shown.map(\.replyTo) == [
       .to(author: Cast.lin.name, MessageBody.text([.plain(Cast.Messages.raidTonight)]).excerpt()!), .to(author: "", MessageBody.blocked(shown: nil).excerpt()!), .deleted, .missing, nil,
-    ])
+      .to(author: Cast.lin.name, MessageBody.text([.plain(Cast.Messages.raidTonight)]).excerpt()!, mine: true),
+    ], "a quote of one's own message is marked so; the name stays for a reader")
   }
 
   /// A failure has no rows and never waits; Try again only where opening once more may help.

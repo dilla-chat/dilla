@@ -10,6 +10,11 @@ extension Fixtures {
     page("R5-C-markdown-l", general([today] + markdown.map { .message($0) })),
     // The same page at the smallest text: what -l shows.
     page("R5-C-markdown-xs", general([today] + markdown.map { .message($0) })),
+    page("R5-A-own-messages-l", samDm(saturday + [answer])),
+    page("R5-A-own-messages-xs", samDm(saturday + [answer])),
+    page("R5-A-own-messages-no-colour", samDm(saturday + [answer])),
+    page("R5-B-top-of-a-conversation-l", samDm(bridgeKey + saturday)),
+    page("R5-B-top-of-a-conversation-xs", samDm(bridgeKey + saturday)),
     page("R5-3-refused", general(.failed(.refused))),
     page("R5-3-did-not-pass", general(.failed(.didNotPass))),
     page("R5-3-could-not-be-loaded", general(.failed(.couldNotLoad(canTryAgain: true)))),
@@ -125,6 +130,20 @@ extension Fixtures {
     ]
   }()
   private static func said(_ messages: MessageRow...) -> [ConversationRow] { messages.map { .message($0) } }
+
+  /// Round 5's conversation with Sam (R5-A, R5-B): own messages in groups, and one answer that quotes Ada's own.
+  private static func samDm(_ rows: [ConversationRow]) -> ConversationState { dm(sam, "@\(sam.handle) · online", rows) }
+  private static let saturday: [ConversationRow] = {
+    typealias M = Cast.Messages
+    return [today] + said(
+      message("still-on", sam, "19:58", text(M.stillOn)), message("cart", sam, "19:58", text(M.bringTheCart), startsGroup: false),
+      message("north-gate", ada, "20:02", text(M.northGate)), message("map", sam, "20:03", text(M.andTheMap)),
+      message("bag", ada, "20:05", text(M.inMyBag)), message("stain", ada, "20:05", text(M.coffeeStain), startsGroup: false))
+  }()
+  private static let answer = ConversationRow.message(
+    message("nine", sam, "20:06", text(Cast.Messages.makeItNine), replyTo: .to(author: Cast.ada.name, quote(Cast.Messages.northGate), mine: true)))
+  private static let bridgeKey: [ConversationRow] = [monday] + said(
+    message("key", sam, "21:40", text(Cast.Messages.whoHasTheKey)), message("chest", ada, "21:41", text(Cast.Messages.inTheChest)))
 
   private static let today = ConversationRow.day(id: "today", day: "Today"), monday = ConversationRow.day(id: "monday", day: Cast.days[1])
   private static let toAda = Span.mention(id: idOf(Cast.ada.id), name: Cast.ada.name, you: true), lootLink = Span.channelLink(id: idOf("loot"), name: Cast.Channels.loot), chip = ThreadChip(replies: 2, last: "20:14")

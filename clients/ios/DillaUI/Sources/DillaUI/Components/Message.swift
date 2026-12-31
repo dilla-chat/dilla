@@ -205,7 +205,10 @@ private struct ReplyLineView: View {
       look.colors.faintSign.frame(width: Sizes.quoteBar).frame(maxHeight: .infinity)
       HStack(spacing: Sizes.fieldErrorGap) {
         switch reply {
-        case .to(let name, let excerpt) where excerpt.kind != .blocked:
+        case .to(_, let excerpt, true) where excerpt.kind != .blocked:
+          Text(verbatim: Words.d2OwnYou()).type(Type.quoteName).foregroundStyle(look.colors.accentSign).lineLimit(1).layoutPriority(1)
+          Text(verbatim: excerpt.words.isolated).type(Type.quoteText).lineLimit(1).mayShorten()
+        case .to(let name, let excerpt, _) where excerpt.kind != .blocked:
           Text(verbatim: name.isolated).type(Type.quoteName).foregroundStyle(Colors.textStrong).lineLimit(1).mayShorten().layoutPriority(1)
           Text(verbatim: excerpt.words.isolated).type(Type.quoteText).lineLimit(1).mayShorten()
         case .to: Text(verbatim: Words.d2OriginalFromBlocked()).type(Type.quoteText) // a sentence of ours is never cut
@@ -291,7 +294,7 @@ extension MessageRow {
   private var answers: String? {
     switch replyTo {
     case nil: nil
-    case .to(let author, let excerpt): excerpt.kind == .blocked ? Words.d2OriginalFromBlocked() : Words.s413ReplyToNameText(name: author, text: excerpt.words)
+    case .to(let author, let excerpt, _): excerpt.kind == .blocked ? Words.d2OriginalFromBlocked() : Words.s413ReplyToNameText(name: author, text: excerpt.words)
     case .deleted: Words.shellMessageReplyDeleted()
     case .missing: Words.shellMessageReplyMissing()
     }

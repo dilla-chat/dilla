@@ -47,6 +47,8 @@ struct HomeScreen: View {
         }
       }
       .padding(.top, Sizes.listPadding).padding(.horizontal, Sizes.marginBanner)
+      // The card keeps all of its words: the list under it gives way on a short screen, and scrolls.
+      .fixedSize(horizontal: false, vertical: true)
       list.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
       if let bar = state.callBar { CallBarView(bar: bar) { send(.openCall) } mute: { send(.toggleMute) } leave: { send(.leaveCall) }.transition(look.reducedMotion ? .identity : .move(edge: .bottom)) }
       TabsBar(active: .home, marks: state.tabs, isCovered: state.servers != nil) { send(.tab($0)) }

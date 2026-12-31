@@ -24,6 +24,12 @@ import ScreenModels
     (["Channel:call=none", "Channel:messageType=mono"], "messages are written in the one type that both show"),
     (["41-1.2", "D-1.2"], "two boards of a channel that waits for the connection"),
     (["414-1.1", "414-1.2"], "as it is, and with more contrast: the look is the phone's"),
+    // Round 5's boards at other text sizes and without colour: the size and the look are the phone's, so each shows what -l shows.
+    (["R5-C-markdown-l", "R5-C-markdown-xs"], "the smallest text"),
+    (["R5-A-own-messages-l", "R5-A-own-messages-xs"], "the smallest text"),
+    (["R5-A-own-messages-l", "R5-A-own-messages-no-colour"], "without colour"),
+    (["R5-A-own-messages-xs", "R5-A-own-messages-no-colour"], "the smallest text, and without colour"),
+    (["R5-B-top-of-a-conversation-l", "R5-B-top-of-a-conversation-xs"], "the smallest text"),
   ]
 
   /// Two ids with one state would show one picture twice: then one of them misses what makes it another.

@@ -118,6 +118,16 @@ import UIKit
     #expect(theirs.places(of: Colors.accent, in: CGRect(x: 0, y: 0, width: 400, height: 80), within: 30).isEmpty)
   }
 
+  /// A quote of your own message names you "You" in the accent; a quote of another's does not, and both are heard with the author's name.
+  @Test func aQuoteOfYourOwnMessageSaysYou() async throws {
+    let mira = Person(id: "2", name: "Mira", handle: "mira", initials: "MI")
+    func answer(mine: Bool) -> MessageView {
+      MessageView(message: MessageRow(id: "1", author: mira, time: "20:06", startsGroup: false, body: .text([.plain("x")]), replyTo: .to(author: "Ada", MessageBody.text([.plain("eight")]).excerpt()!, mine: mine)), onAction: { _ in })
+    }
+    #expect(await !picture(answer(mine: true)).places(of: Colors.accent).isEmpty, "You, in the accent")
+    #expect(await picture(answer(mine: false)).places(of: Colors.accent).isEmpty)
+  }
+
   /// Within a group: your own name and sign above it are in the accent, and only the way to send again is.
   @Test func theWayOutOfAMessageNotSentIsGrey() async {
     func message(_ actions: [MessageActionKind]) -> some View { MessageView(message: MessageRow(id: "1", author: ada, own: true, time: "20:16", startsGroup: false, body: .text([.plain("x")]), marks: [.notSent], actions: actions), onAction: { _ in }) }
