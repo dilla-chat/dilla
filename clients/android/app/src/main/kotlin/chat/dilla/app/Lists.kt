@@ -238,9 +238,12 @@ class ConversationModel(
 ) {
     private var returned = emptyList<Returned>()
     private var last: Pair<Host, ConversationView?>? = null
-    /** What the person opened here, until they leave; and each message's text as last read, to see which was edited. */
+    /**
+     * What the person opened here, until they leave; and by message its text when something in it was opened. It stays open while the
+     * message reads the same, also when a reading between had no rows (the page loading again, or failed) and the edit came then.
+     */
     private var opened = OpenedParts()
-    private var written = emptyMap<String, String>()
+    private var openedOver = emptyMap<String, String>()
     init {
         ask({ session.client().open(id) }) { read() }
         watch()
@@ -258,8 +261,10 @@ class ConversationModel(
         if (since != null && !slow) scope.launch { delay(SLOW_MS - (clock() - since)); show() }
         val messages = view?.rows.orEmpty().mapNotNull { (it as? RowView.Message)?.message }
         // An edited message has other places in its text: what was open there closes again (the ruling, as the iPhone).
-        for (message in messages) if (written[message.key]?.let { it != message.text } == true) opened = opened.edited(message.key)
-        written = messages.associate { it.key to it.text }
+        for (message in messages) if (openedOver[message.key]?.let { it != message.text } == true) {
+            opened = opened.edited(message.key)
+            openedOver = openedOver + (message.key to message.text)
+        }
         now.value = conversationState(host, id, view, returned, slow, texts, opened)
     }
 
@@ -274,7 +279,11 @@ class ConversationModel(
             is ConversationAction.Act -> {
                 copied(action)?.let(clipboard)
                 // A spoiler, a blocked author's words, the reactions: open until the page is left.
-                opened.after(action.id, action.action).takeIf { it != opened }?.let { opened = it; show() }
+                opened.after(action.id, action.action).takeIf { it != opened }?.let { now ->
+                    opened = now
+                    last?.second?.rows?.firstNotNullOfOrNull { (it as? RowView.Message)?.message?.takeIf { message -> message.key == action.id } }?.let { openedOver = openedOver + (it.key to it.text) }
+                    show()
+                }
             }
             is ConversationAction.AtNewest -> if (action.isThere) ask({ session.client().markRead(id) }) {}
             is ConversationAction.Field -> (action.action as? FieldAction.Send)?.written?.text?.takeIf { it.isNotBlank() }?.let { text ->
