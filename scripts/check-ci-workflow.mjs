@@ -329,7 +329,8 @@ const REQUIRED_STEPS = {
     '--locale-provider=builtin --builtin-locale=C.UTF-8',
     // The step's env, and the helper built before it: goPostgresStepProblems.
     // I7 (fix wave): the packages with a Postgres leg, internal/ops's backup, restore and heal tests among them, and
-    // of internal/api, internal/ds and internal/dillad every test that has one (the ones that read DILLA_TEST_PG): the
+    // of internal/api, internal/ds, internal/dillad, internal/auth and cmd/dillad every test that has one (the ones that
+    // read DILLA_TEST_PG): the
     // go-postgres set of scripts/go-shard.mjs.
     goShardCommand('go-postgres'),
   ],
@@ -357,6 +358,7 @@ const EXPECTED_GO_SETS = {
   'go-postgres': [
     { pattern: './internal/store/...' }, { pattern: './internal/ops/...' },
     { pattern: './internal/api/...', reads: POSTGRES_ENV }, { pattern: './internal/ds/...', reads: POSTGRES_ENV }, { pattern: './internal/dillad/...', reads: POSTGRES_ENV },
+    { pattern: './internal/auth/...', reads: POSTGRES_ENV }, { pattern: './cmd/dillad/...', reads: POSTGRES_ENV },
   ],
 };
 
