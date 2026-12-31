@@ -110,13 +110,84 @@ public enum Translate {
     return DmsState(rows: .ready(rows), online: 0, connection: connection(status))
   }
 
-  public static func body(_ message: MessageView) -> MessageBody {
+  public static func body(_ message: MessageView, on instance: String = "") -> MessageBody {
     switch message.state {
     case .deleted: message.removalUnchecked ? .removedUnchecked : .deleted
     case .cannotRead: .unreadable
     case .sent where message.blocked: .blocked(shown: nil)
-    case .sent, .sending, .failed: .text(message.spans.map { switch $0 { case .plain(let text): .plain(text); case .spoiler(let text): .spoiler(text) } })
+    case .sent, .sending, .failed: .text(laidOut(message.body, on: instance).spans)
     }
+  }
+
+  /// The engine's body as the screens have it: the spans, in the order they are read, and the blocks as ranges of them. What lies
+  /// between two blocks is a line break of no block. A body of one block of text has no blocks: it is laid out as it always was.
+  public static func laidOut(_ body: [Block], on instance: String) -> (spans: [Span], blocks: [MessageBlock]) {
+    var spans: [Span] = []
+    let host = host(instance)
+    func add(_ runs: [Run]) -> Range<Int> {
+      let start = spans.count
+      var hidden: (number: Int, text: String)?
+      func hide() { if let shown = hidden { spans.append(.spoiler(shown.text)); hidden = nil } }
+      for run in runs {
+        if let number = run.spoiler {
+          if hidden?.number != number { hide() }
+          hidden = (number, (hidden?.text ?? "") + run.text)
+          continue
+        }
+        hide()
+        spans.append(span(run, host))
+      }
+      hide()
+      return start..<spans.count
+    }
+    func between(_ text: String) { spans.append(.plain(text)) }
+    var blocks: [MessageBlock] = []
+    for block in body {
+      if !blocks.isEmpty { between("\n") }
+      switch block {
+      case .text(let runs): blocks.append(.text(add(runs)))
+      case .quote(let runs): blocks.append(.quote(add(runs)))
+      case .heading(let level, let runs): blocks.append(.heading(level: level, add(runs)))
+      case .code(let text, let lang):
+        spans.append(.code(text))
+        blocks.append(.code(at: spans.count - 1, language: lang))
+      case .list(let ordered, let start, let items):
+        var laid: [MessageBlock.ListItem] = []
+        for item in items {
+          if !laid.isEmpty { between("\n") }
+          let own = add(item.runs)
+          let nested = item.nested.map { nested in
+            MessageBlock.NestedList(ordered: nested.ordered, start: nested.start, items: nested.items.map { between("\n"); return add($0) })
+          }
+          laid.append(MessageBlock.ListItem(own, nested: nested))
+        }
+        blocks.append(.list(ordered: ordered, start: start, items: laid))
+      case .table(let head, let rows):
+        func row(_ cells: [[Run]]) -> [Range<Int>] { cells.enumerated().map { at, cell in if at > 0 { between(" · ") }; return add(cell) } }
+        let top = row(head)
+        let rest = rows.map { between("\n"); return row($0) }
+        blocks.append(.table(head: top, rows: rest))
+      }
+    }
+    if blocks.count == 1, case .text = blocks[0] { blocks = [] }
+    return (spans, blocks)
+  }
+
+  /// One run as a span: what it leads to first, then how it is set.
+  private static func span(_ run: Run, _ host: ScreenModels.Host) -> Span {
+    if let address = run.link, let link = Link.of(address) { return .link(link.shown(as: run.shown ?? run.text)) }
+    switch run.mention {
+    case .person(let id, let me): return .mention(id: RemoteId(host, id), name: String(run.text.drop { $0 == "@" }), you: me)
+    // "@everyone" and "@here" lead nowhere: as yours where they mean you, else strong.
+    case .everyone(let me), .here(let me):
+      return me ? .mention(id: RemoteId(host, ""), name: String(run.text.drop { $0 == "@" }), you: true) : .styled(run.text, .strong)
+    case .channel(let id?): return .channelLink(id: RemoteId(host, id), name: String(run.text.drop { $0 == "#" }))
+    case .channel(nil), .unknown: return .plain(run.text)
+    case nil: break
+    }
+    if run.code { return .code(run.text) }
+    let style: SpanStyle = [run.strong ? .strong : [], run.em ? .em : [], run.strike ? .strike : [], run.muted ? .muted : []]
+    return style.isEmpty ? .plain(run.text) : .styled(run.text, style)
   }
 
   /// One whose author is not known yet stands as nobody: no name, no letters.
@@ -136,8 +207,9 @@ public enum Translate {
     let readable = message.state == .sent || message.state == .sending || message.state == .failed
     return MessageRow(
       // A blocked message names nobody, and stands alone.
-      id: message.key, author: person(message.blocked ? nobody : message.author ?? nobody, on: instance), own: message.own, time: days.time(message.atMs), startsGroup: message.startsGroup, body: body(message), replyTo: reply(message.reply),
-      reactions: message.reactions.map { Reaction(.sign($0.emoji, name: $0.emoji), count: Int($0.count), yours: $0.mine) }, marks: marks, actions: readable ? [.copyText] : [])
+      id: message.key, author: person(message.blocked ? nobody : message.author ?? nobody, on: instance), own: message.own, time: days.time(message.atMs), startsGroup: message.startsGroup, body: body(message, on: instance), replyTo: reply(message.reply),
+      reactions: message.reactions.map { Reaction(.sign($0.emoji, name: $0.emoji), count: Int($0.count), yours: $0.mine) }, marks: marks, actions: readable ? [.copyText] : [],
+      blocks: readable && !message.blocked ? laidOut(message.body, on: instance).blocks : [])
   }
 
   /// What a message answers. A quote of somebody this person blocked names nobody and shows nothing of it; one with no words to show

@@ -22,12 +22,16 @@ struct MessageText: View {
   var opened: Set<Int> = []
   /// Instead of a text's usual colour.
   var ink: Color?
+  /// Only these of the spans: a block of a message laid out in blocks. Their places among all the spans stay theirs.
+  var range: Range<Int>?
+  /// Another style for all of it: a heading's, a quote's.
+  var token = Type.messageBody
   let onAction: (MessageAction) -> Void
 
   var body: some View {
     let ink = ink ?? look.colors.textBody
-    spans.indices.reduce(Text(verbatim: "")) { $0 + part($1, ink).customAttribute(PieceMark(at: $1)) }
-      .type(Type.messageBody).foregroundStyle(ink)
+    (range ?? spans.indices).reduce(Text(verbatim: "")) { $0 + part($1, ink).customAttribute(PieceMark(at: $1)) }
+      .type(token).foregroundStyle(ink)
       .textRenderer(GroundRenderer(look: look))
       .tint(look.colors.accentSign)
       .frame(maxWidth: Type.messageBody.at(look.textFactor).size * Self.letter * Double(Self.mostLetters), alignment: .leading)
@@ -51,6 +55,9 @@ struct MessageText: View {
       // The words that lie there are not the text, so nothing that looks at the screen can find it.
       if opened.contains(at) { return Text(verbatim: text.isolated).customAttribute(Ground(kind: .code)) }
       return pressed(Words.d2HiddenTextTapToShow(), at, .clear).customAttribute(Ground(kind: .hidden))
+    case .styled(let text, let style):
+      if style.contains(.muted) { return Text(verbatim: text.isolated).font(Type.linkHost.font(Type.linkHost.at(look.textFactor).size)).foregroundStyle(look.colors.textQuiet) }
+      return Text(verbatim: text.isolated).bold(style.contains(.strong)).italic(style.contains(.em)).strikethrough(style.contains(.strike))
     case .code(let text):
       return Text(verbatim: text.isolated).font(Type.inlineCode.font(Type.inlineCode.at(look.textFactor).size)).foregroundStyle(Colors.text).customAttribute(Ground(kind: .code))
     case .emoji(let ref, let name):
@@ -109,13 +116,13 @@ extension Span {
     case .channelLink(let id, _): .openChannel(id: id)
     case .link(let link): .openLink(link)
     case .spoiler where !opened.contains(at): .showHidden(at: at)
-    case .plain, .mention, .spoiler, .code, .emoji: nil
+    case .plain, .mention, .spoiler, .code, .emoji, .styled: nil
     }
   }
 
   func spoken(at: Int, opened: Set<Int>) -> String {
     switch self {
-    case .plain(let text), .code(let text): text
+    case .plain(let text), .code(let text), .styled(let text, _): text
     case .link(let link): link.shown
     case .mention(_, let name, _): "@\(name)"
     case .channelLink(_, let name): "#\(name)"
@@ -127,5 +134,13 @@ extension Span {
 
 extension [Span] {
   /// The text as it is said. What is hidden stays so until it is shown.
-  func spoken(opened: Set<Int> = []) -> String { enumerated().map { $1.spoken(at: $0, opened: opened) }.joined().plain }
+  func spoken(opened: Set<Int> = [], blocks: [MessageBlock] = []) -> String {
+    var heads: [Int: String] = [:]
+    for case .code(let at, let language) in blocks {
+      guard case .code(let code) = self[at] else { continue }
+      let lines = code.split(separator: "\n", omittingEmptySubsequences: false).count
+      heads[at] = "\(language.map { Words.d2CodeCodeLanguageNLines(language: $0, n: lines) } ?? Words.d2CodeCodeNLines(n: lines)): "
+    }
+    return enumerated().map { (heads[$0] ?? "") + $1.spoken(at: $0, opened: opened) }.joined().plain
+  }
 }

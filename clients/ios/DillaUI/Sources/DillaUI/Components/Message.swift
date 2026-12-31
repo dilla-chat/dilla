@@ -78,6 +78,9 @@ struct MessageView: View {
         if message.isUnknown {
           // As wide as the row, as the words of a message are: else the column is only as wide as this, and stands in the middle.
           QuietText(text: Words.g1SomethingThisAppCannotShow()).frame(maxWidth: .infinity, alignment: .leading)
+        } else if let spans = message.body.spans, !spans.isEmpty, !message.blocks.isEmpty {
+          MessageBlocks(spans: spans, blocks: message.blocks, opened: message.opened.hidden, ink: message.isOnItsWay ? look.colors.textQuiet : nil, onAction: onAction)
+            .frame(maxWidth: .infinity, alignment: .leading)
         } else if let spans = message.body.spans, !spans.isEmpty {
           MessageText(spans: spans, opened: message.opened.hidden, ink: message.isOnItsWay ? look.colors.textQuiet : nil, onAction: onAction).frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -278,7 +281,7 @@ extension MessageRow {
   /// `whole`: with what hangs on it, whose stops are silent then.
   fileprivate func spoken(whole: Bool) -> (label: String, value: String) {
     var parts: [String] = (own ? [Words.voiceRoomYou()] : []) + (isBlocked ? [Words.d2BlockedMessage()] : [])
-    if let spans = body.spans { parts.append(isUnknown ? Words.g1SomethingThisAppCannotShow() : spans.spoken(opened: opened.hidden)) }
+    if let spans = body.spans { parts.append(isUnknown ? Words.g1SomethingThisAppCannotShow() : spans.spoken(opened: opened.hidden, blocks: blocks)) }
     parts += changes + (marks.contains(.fromArchive) ? [Words.archiveLabel()] : []) + [sharedBy, answers, state].compactMap(\.self) + (marks.contains(.notSent) ? [Words.shellMessageFailed()] : [])
     if quiet != nil { parts = [] }
     if whole { parts += files.spoken + [preview?.spoken].compactMap(\.self) + reactions.spoken(all: opened.reactions) + [thread?.spoken].compactMap(\.self) }
@@ -296,6 +299,9 @@ extension MessageRow {
       guard let does = span.action(at: at, opened: opened.hidden), !pieces.contains(where: { $0.part.does == does }) else { continue }
       pieces.append((at, MessagePart(title: span.spoken(at: at, opened: opened.hidden), does: does)))
     }
+    // Each code block's "copy", where it stands among the spans.
+    for case .code(let at, _) in blocks { pieces.append((at, MessagePart(title: Words.d2CodeCopyTheCode(), does: .copyCode(at: at)))) }
+    pieces.sort { ($0.at ?? -1) < ($1.at ?? -1) }
     return pieces
   }
 

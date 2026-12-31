@@ -11,15 +11,55 @@ public enum Span: Equatable, Sendable, Discreet {
   case code(String)
   /// One of the server's own.
   case emoji(PictureRef, name: String)
+  /// Words in the sender's markdown style: strong, slanted, struck, or the quiet ink of a named link's host.
+  case styled(String, SpanStyle)
 
   fileprivate var words: String {
     switch self {
-    case .plain(let text), .spoiler(let text), .code(let text): text
+    case .plain(let text), .spoiler(let text), .code(let text), .styled(let text, _): text
     case .mention(_, let name, _): "@\(name)"
     case .channelLink(_, let name): "#\(name)"
     case .link(let link): link.shown
     case .emoji(_, let name): ":\(name):"
     }
+  }
+}
+
+/// How the sender's markdown sets a piece of a text.
+public struct SpanStyle: OptionSet, Equatable, Hashable, Sendable {
+  public let rawValue: Int
+  public init(rawValue: Int) { self.rawValue = rawValue }
+  public static let strong = SpanStyle(rawValue: 1)
+  public static let em = SpanStyle(rawValue: 2)
+  public static let strike = SpanStyle(rawValue: 4)
+  /// The third ink: " (host)" after a link with words of its own.
+  public static let muted = SpanStyle(rawValue: 8)
+}
+
+/// How a message's text is laid out, by the sender's markdown. Each block is a range of the body's spans, so what is read and pressed
+/// stays the spans' (`MessageBody.spans`); what lies between two blocks (a line break) belongs to none.
+public enum MessageBlock: Equatable, Sendable {
+  case text(Range<Int>)
+  case quote(Range<Int>)
+  /// 1 to 3.
+  case heading(level: Int, Range<Int>)
+  /// A fenced block: the span at `at` is its code, whole. `language` as the sender typed it.
+  case code(at: Int, language: String?)
+  case list(ordered: Bool, start: Int, items: [ListItem])
+  case table(head: [Range<Int>], rows: [[Range<Int>]])
+
+  public struct ListItem: Equatable, Sendable {
+    public let spans: Range<Int>
+    /// One level, as the desktop has it.
+    public let nested: NestedList?
+    public init(_ spans: Range<Int>, nested: NestedList? = nil) { (self.spans, self.nested) = (spans, nested) }
+  }
+
+  public struct NestedList: Equatable, Sendable {
+    public let ordered: Bool
+    public let start: Int
+    public let items: [Range<Int>]
+    public init(ordered: Bool, start: Int, items: [Range<Int>]) { (self.ordered, self.start, self.items) = (ordered, start, items) }
   }
 }
 
@@ -284,11 +324,15 @@ public struct MessageRow: Equatable, Identifiable, Sendable {
   public let actions: [MessageActionKind]
   /// The conversation holds it: see `OpenedParts`.
   public var opened: Opened
+  /// How its text is laid out. None: all of it is one block of text.
+  public let blocks: [MessageBlock]
 
   public init(
     id: String, author: Person, own: Bool = false, time: String, startsGroup: Bool = true, body: MessageBody, replyTo: ReplyLine? = nil, files: [FileCard] = [],
-    preview: LinkPreview? = nil, reactions: [Reaction] = [], thread: ThreadChip? = nil, marks: Set<MessageMark> = [], actions: [MessageActionKind] = [], opened: Opened = Opened()
+    preview: LinkPreview? = nil, reactions: [Reaction] = [], thread: ThreadChip? = nil, marks: Set<MessageMark> = [], actions: [MessageActionKind] = [], opened: Opened = Opened(),
+    blocks: [MessageBlock] = []
   ) {
+    self.blocks = blocks
     self.id = id
     self.author = author
     self.own = own
@@ -345,6 +389,8 @@ public enum MessageAction: Equatable, Hashable, Sendable {
   case openPerson(id: RemoteId)
   /// The hidden text at this place among the spans.
   case showHidden(at: Int)
+  /// The code of the block at this place among the spans, whole, to the clipboard.
+  case copyCode(at: Int)
   case showBlocked
   /// All of the reactions.
   case showReactions

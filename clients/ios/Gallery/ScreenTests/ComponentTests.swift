@@ -243,6 +243,25 @@ import UIKit
     #expect(sent.sent == expected.map(\.1))
   }
 
+  /// Round 5's markdown: a message laid out in blocks is still one stop, read in order with each code block's head before its code,
+  /// and its list offers each code block's "copy" where it stands; the link shows its shortened words and opens the whole address.
+  @Test func aMessageInBlocksIsReadInOrderAndCopiesItsCode() async throws {
+    let link = try #require(Link.of("https://loot.example/maps/saturday")).shown(as: "loot.example/maps/…")
+    let message = MessageRow(
+      id: "1", author: person(Cast.mira), time: "20:11",
+      body: .text([.plain("Raid"), .plain("\n"), .styled("bring rope", .strong), .plain("\n"), .code("let x = 1\nlet y = 2"), .plain("\n"), .link(link), .plain("\n"), .plain("one")]),
+      blocks: [.heading(level: 2, 0..<1), .text(2..<3), .code(at: 4, language: "swift"), .text(6..<7), .list(ordered: false, start: 1, items: [MessageBlock.ListItem(8..<9)])])
+    let sent = Played<MessageRow, MessageAction>(message)
+    let page = await Hosted(VStack { MessageView(message: message, onAction: sent.send) })
+    #expect(page.stops.count == 1)
+    #expect(page.spoken.first?.contains("Raid\nbring rope\nCode, swift, 2 lines: let x = 1\nlet y = 2\nloot.example/maps/…\none") == true, "\(page.spoken)")
+    let offered = try #require(page.stops.first?.element.accessibilityCustomActions)
+    #expect(offered.map(\.name) == ["Copy the code", "loot.example/maps/…"])
+    #expect(offered.allSatisfy { $0.run() })
+    #expect(sent.sent == [.copyCode(at: 4), .openLink(link)])
+    #expect(link.address == "https://loot.example/maps/saturday")
+  }
+
   /// Twelve things to press are in the list of the message. With one more, each is a stop of its own after it, in the order in which
   /// they are drawn.
   @Test(arguments: [12, 13]) func manyPartsAreStopsOfTheirOwn(count: Int) async throws {

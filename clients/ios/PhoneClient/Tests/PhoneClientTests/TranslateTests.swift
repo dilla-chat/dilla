@@ -25,6 +25,41 @@ import Testing
     return content.rows
   }
 
+  /// The engine's body: each block a range of the spans, which are what is read and pressed; a bare link shows the engine's
+  /// shortened text and opens the whole address; a spoiler's runs are one hidden span; mentions and channels lead where they name.
+  @Test func theBodyIsLaidOutInBlocksOfTheSpans() throws {
+    let host = Translate.host(Cast.midgard.host), address = "https://www.loot.example/maps/saturday/with-the-coffee-stain-and-more"
+    let body: [Block] = [
+      .heading(level: 2, [Run("Raid")]),
+      .text([Run("bring "), Run("rope", strong: true), Run(" and "), Run("ask ", spoiler: 1), Run("Björn", spoiler: 1), Run(" "), Run("@Lin", mention: .person(id: "12", me: false))]),
+      .code(text: "let x = 1", lang: "swift"),
+      .text([Run(address, link: address, shown: "loot.example/maps/saturday/with-the-coffee-stain-…"), Run(" in "), Run("#loot", mention: .channel(id: "7")), Run(" "), Run("#gone", mention: .channel(id: nil))]),
+      .list(ordered: true, start: 3, items: [Block.ListItem([Run("one")]), Block.ListItem([Run("two")], nested: Block.NestedList(ordered: false, start: 1, items: [[Run("a")]]))]),
+    ]
+    let message = MessageView(key: "m", id: "m", author: mira, own: false, atMs: 0, text: "", body: body, startsGroup: true)
+    let row = Translate.message(message, on: Cast.midgard.host, days: days)
+    let spans = try #require(row.body.spans)
+    let link = try #require(Link.of(address))
+    #expect(spans == [
+      .plain("Raid"), .plain("\n"),
+      .plain("bring "), .styled("rope", .strong), .plain(" and "), .spoiler("ask Björn"), .plain(" "), .mention(id: RemoteId(host, "12"), name: "Lin", you: false), .plain("\n"),
+      .code("let x = 1"), .plain("\n"),
+      .link(link.shown(as: "loot.example/maps/saturday/with-the-coffee-stain-…")), .plain(" in "), .channelLink(id: RemoteId(host, "7"), name: "loot"), .plain(" "), .plain("#gone"), .plain("\n"),
+      .plain("one"), .plain("\n"), .plain("two"), .plain("\n"), .plain("a"),
+    ])
+    #expect(row.blocks == [
+      .heading(level: 2, 0..<1), .text(2..<8), .code(at: 9, language: "swift"), .text(11..<16),
+      .list(ordered: true, start: 3, items: [MessageBlock.ListItem(17..<18), MessageBlock.ListItem(19..<20, nested: MessageBlock.NestedList(ordered: false, start: 1, items: [21..<22]))]),
+    ])
+    #expect(row.excerpt?.kind == .hidden, "a spoiler hides the excerpt")
+  }
+
+  /// A body of one block of text is laid out as it always was: no blocks.
+  @Test func aBodyOfOneTextIsNoLayout() {
+    let row = Translate.message(MessageView(key: "m", id: "m", author: mira, own: false, atMs: 0, text: "hello", startsGroup: true), on: Cast.midgard.host, days: days)
+    #expect(row.body == .text([.plain("hello")]) && row.blocks.isEmpty)
+  }
+
   /// Where a group begins is the engine's to say, after a gap as anywhere: the phone adds no rule of its own.
   @Test func aGapStandsWhereTheEngineHasItAndAGroupBeginsWhereTheEngineSays() {
     let shown = rows([message("a"), .historyGap(key: "gap", unchecked: false), message("b", startsGroup: true), .historyGap(key: "later", unchecked: true), message("c"), message("d", startsGroup: true)])
