@@ -135,16 +135,17 @@ class HomeModel(session: Session, nav: Navigator, scope: CoroutineScope, io: Cor
     }
 }
 
-internal fun connectionOf(host: Host, connection: Connection): ConnectionLine? = when (connection) {
+internal fun connectionOf(connection: Connection): ConnectionLine? = when (connection) {
     Connection.Offline -> ConnectionLine.Offline
-    Connection.Connecting -> ConnectionLine.Connecting(host.shown)
+    // As the iPhone: while it connects again, the page catches up with what it missed.
+    Connection.Connecting -> ConnectionLine.CatchingUp
     Connection.Online -> null
 }
 
 /** Without a category first, then each category with its channels, all by their position. A folded category shows those with something unread. */
 internal fun homeState(host: Host, status: StatusView, home: HomeView, chosen: String?, folded: Set<String>): HomeState {
     val tabs = TabMarks(markOf(home.dmBadge), Mark.None)
-    val connection = connectionOf(host, status.connection)
+    val connection = connectionOf(status.connection)
     if (!home.loaded) return HomeState(null, connection, HomeRows.Loading, null, tabs, null)
     val server = home.servers.firstOrNull { it.id == chosen } ?: home.servers.firstOrNull()
         ?: return HomeState(null, connection, HomeRows.NoServer(host, status.username), null, tabs, null)
@@ -244,6 +245,9 @@ class ConversationModel(
      */
     private var opened = OpenedParts()
     private var openedOver = emptyMap<String, String>()
+    /** Whether the list stands at the newest message, as the screen last said; and the newest that was marked read there, once each (as the iPhone). */
+    private var atNewest = false
+    private var readUpTo: String? = null
     init {
         ask({ session.client().open(id) }) { read() }
         watch()
@@ -266,6 +270,15 @@ class ConversationModel(
             openedOver = openedOver + (message.key to message.text)
         }
         now.value = conversationState(host, id, view, returned, slow, texts, opened)
+        // The screen says "at the newest" only when that changes: what comes meanwhile is read here.
+        if (atNewest) markRead(messages.lastOrNull()?.key)
+    }
+
+    /** Marks the conversation read for [newest], once; [again]: the screen came to the newest, which is read each time it does. */
+    private fun markRead(newest: String?, again: Boolean = false) {
+        if (!again && newest == readUpTo) return
+        readUpTo = newest
+        ask({ session.client().markRead(id) }) {}
     }
 
     override fun leave() { CoroutineScope(io).launch { runCatching { session.client().close(id) } } }
@@ -285,7 +298,10 @@ class ConversationModel(
                     show()
                 }
             }
-            is ConversationAction.AtNewest -> if (action.isThere) ask({ session.client().markRead(id) }) {}
+            is ConversationAction.AtNewest -> {
+                atNewest = action.isThere
+                if (action.isThere) markRead(last?.second?.rows?.lastOrNull { it is RowView.Message }?.let { (it as RowView.Message).message.key }, again = true)
+            }
             is ConversationAction.Field -> (action.action as? FieldAction.Send)?.written?.text?.takeIf { it.isNotBlank() }?.let { text ->
                 ask({ session.client().send(id, text, null) }) { result ->
                     result.onFailure {
@@ -335,7 +351,7 @@ internal fun conversationState(host: Host, id: String, view: ConversationView?, 
         }
     }
     val place = when {
-        view.isDm && view.people.size == 1 -> Place.Dm(personOf(host, view.people.single()), "")
+        view.isDm && view.people.size == 1 -> view.people.single().let { peer -> Place.Dm(personOf(host, peer), "@${peer.handle}") }
         view.isDm -> Place.Group(view.title, view.people.size + 1)
         else -> Place.Channel(view.title, view.serverName ?: "", null)
     }
@@ -424,7 +440,10 @@ internal fun bodyOf(host: Host, body: List<BlockView>): MessageBody.Text {
                 when (val to = run.mention) {
                     is MentionView.Person -> Span.Mention(RemoteId(host, to.id), run.text.removePrefix("@"), you = to.me)
                     is MentionView.Channel -> to.id?.let { Span.ChannelLink(RemoteId(host, it), run.text.removePrefix("#")) } ?: Span.Plain(run.text)
-                    is MentionView.Everyone, is MentionView.Here, MentionView.Unknown -> Span.Plain(run.text)
+                    // "@everyone" and "@here" lead nowhere: as a mention of you where they mean you, else strong (as the iPhone).
+                    is MentionView.Everyone -> if (to.me) Span.Mention(RemoteId(host, ""), run.text.removePrefix("@"), you = true) else Span.Styled(run.text, strong = true)
+                    is MentionView.Here -> if (to.me) Span.Mention(RemoteId(host, ""), run.text.removePrefix("@"), you = true) else Span.Styled(run.text, strong = true)
+                    MentionView.Unknown -> Span.Plain(run.text)
                     null -> when {
                         link != null -> Span.Link(link, run.shown ?: run.text)
                         run.code -> Span.Code(run.text)

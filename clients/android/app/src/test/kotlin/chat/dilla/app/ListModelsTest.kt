@@ -262,6 +262,8 @@ class ListModelsTest {
         val model = ConversationModel(session, "d1", FakeTexts, nav, backgroundScope, io())
         runCurrent()
         assertTrue(model.state.value.place is Place.Dm)
+        assertEquals("the header names the handle, as the iPhone", "@${client.conversations.getValue("d1").people.single().handle}", (model.state.value.place as Place.Dm).about)
+        assertEquals("connecting is caught up on, as the iPhone", ConnectionLine.CatchingUp, connectionOf(Connection.Connecting))
         model.send(ConversationAction.Field(FieldAction.Send(Written("hi Ben", 6))))
         runCurrent()
         assertEquals(listOf("d1 hi Ben"), client.sent)
@@ -372,6 +374,27 @@ class ListModelsTest {
         assertEquals(setOf(1), row("m2").opened.hidden)
     }
 
+    /** A message that comes while the list stays at the newest is read too: once for each newest message, and not after the list leaves it. */
+    @Test fun whatComesWhileAtTheNewestIsMarkedRead() = runTest {
+        fun view(vararg rows: MessageView) = ConversationView("c1", false, "general", "s1", "Dilla", emptyList(), PageState.Ready, Earlier.NoMore, true, rows.map { RowView.Message(it) }, null)
+        client.conversations["c1"] = view(message("m1"))
+        val model = ConversationModel(session, "c1", FakeTexts, nav, backgroundScope, io())
+        runCurrent()
+        model.send(ConversationAction.AtNewest(true))
+        runCurrent()
+        fun reads() = client.calls.count { it == "markRead c1" }
+        assertEquals(1, reads())
+        client.conversations["c1"] = view(message("m1"), message("m2"))
+        aChange()
+        assertEquals("the new message is read where it is seen", 2, reads())
+        aChange()
+        assertEquals("once for each newest message", 2, reads())
+        model.send(ConversationAction.AtNewest(false))
+        client.conversations["c1"] = view(message("m1"), message("m2"), message("m3"))
+        aChange()
+        assertEquals("not once the list has left the newest", 2, reads())
+    }
+
     /** An edit that comes while the page shows no rows (loading again, or failed) still closes what was opened in the old words. */
     @Test fun anEditWhileThePageHasNoRowsClosesWhatWasOpened() = runTest {
         fun spoiled(words: String) = message("m1").copy(text = "x ||$words||", body = listOf(BlockView.Text(listOf(SpanView("x "), SpanView(words, spoiler = 0)))))
@@ -431,7 +454,7 @@ class ListModelsTest {
             SpanView("https://git.example/a/very/long/path/that/is/cut/here", link = "https://git.example/a/very/long/path/that/is/cut/here", shown = "git.example/a/very/long/path/that/is/cut/…"),
             SpanView("docs", link = "https://docs.example/x"), SpanView(" (docs.example)", muted = true),
             SpanView("@Ben", mention = MentionView.Person("p1", false)), SpanView("@Ada", mention = MentionView.Person("me", true)),
-            SpanView("@everyone", mention = MentionView.Everyone(true)), SpanView("@12345678", mention = MentionView.Unknown),
+            SpanView("@everyone", mention = MentionView.Everyone(true)), SpanView("@here", mention = MentionView.Here(false)), SpanView("@12345678", mention = MentionView.Unknown),
             SpanView("#general", mention = MentionView.Channel("c1")), SpanView("#unknown", mention = MentionView.Channel(null)),
             SpanView(":wave:", emoji = EmojiView("wave", "e1")),
         )
@@ -447,7 +470,7 @@ class ListModelsTest {
             Span.Link(checkNotNull(Link.of("https://git.example/a/very/long/path/that/is/cut/here")), "git.example/a/very/long/path/that/is/cut/…"),
             Span.Link(checkNotNull(Link.of("https://docs.example/x")), "docs"), Span.Muted(" (docs.example)"),
             Span.Mention(RemoteId(host, "p1"), "Ben", you = false), Span.Mention(RemoteId(host, "me"), "Ada", you = true),
-            Span.Plain("@everyone"), Span.Plain("@12345678"), Span.ChannelLink(RemoteId(host, "c1"), "general"), Span.Plain("#unknown"), Span.Plain(":wave:"),
+            Span.Mention(RemoteId(host, ""), "everyone", you = true), Span.Styled("@here", strong = true), Span.Plain("@12345678"), Span.ChannelLink(RemoteId(host, "c1"), "general"), Span.Plain("#unknown"), Span.Plain(":wave:"),
         )
         val blocks = listOf(
             Block.Paragraph(first), Block.Code("fn main() {}", "rust"), Block.Quote(listOf(Span.Plain("said"))), Block.Heading(2, listOf(Span.Plain("Plan"))),
