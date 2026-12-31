@@ -159,6 +159,34 @@ import Testing
     #expect(opened == [URL(string: "https://loot.example/maps/saturday")!])
   }
 
+  /// "Copy text" copies the engine's own text of the message; what was opened in a message stays open as the rows are read again.
+  @Test func copyTextIsTheEnginesTextAndWhatWasOpenedStaysOpen() async throws {
+    let keys = KeysInMemory(), engine = StandIn(keys: keys, answerAfter: nil)
+    var copied: [String] = []
+    let session = Session(engine: engine, deviceName: "iPhone", days: days, remembered: RememberedInMemory(), copies: { copied.append($0) })
+    try await signIn(session)
+    session.home.send(.tab(.messages))
+    try await until("the DM") { if case .ready(let dms) = session.messages.state.rows { !dms.isEmpty } else { false } }
+    guard case .ready(let dms) = session.messages.state.rows, let mira = dms.first else { return }
+    session.messages.send(.open(id: mira.id))
+    try await until("the conversation") { session.place == .conversation }
+    let page = try #require(session.conversation)
+    page.send(InConversation(page.state.id, .field(.send(Written("on my way", cursor: 9)))))
+    func mine() -> MessageRow? {
+      guard case .rows(let content) = page.state.content else { return nil }
+      return content.rows.compactMap(\.message).last { $0.body.spans == [.plain("on my way")] }
+    }
+    try await until("what was sent") { mine() != nil }
+    let id = try #require(mine()?.id)
+    page.send(InConversation(page.state.id, .act(id: id, .act(.copyText))))
+    try await until("copied") { !copied.isEmpty }
+    #expect(copied == ["on my way"])
+    page.send(InConversation(page.state.id, .act(id: id, .showReactions)))
+    #expect(mine()?.opened.reactions == true)
+    await session.refresh()
+    #expect(mine()?.opened.reactions == true, "still open after the rows were read again")
+  }
+
   @Test func aPhoneIsAddedSendsAndReceivesAndStaysSignedIn() async throws {
     let keys = KeysInMemory(), engine = StandIn(keys: keys)
     let session = try await signedIn(keys, engine: engine)

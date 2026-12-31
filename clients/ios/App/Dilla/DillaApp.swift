@@ -2,6 +2,7 @@ import DillaUI
 import PhoneClient
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 @main struct DillaApp: App {
   @Environment(\.scenePhase) private var phase
@@ -13,7 +14,7 @@ import UIKit
     let days = Days(today: Words.d1DayToday(), yesterday: Words.d1DayYesterday())
     _session = State(initialValue: Session(
       engine: Self.engine(keys, arguments), deviceName: UIDevice.current.model, days: days,
-      opens: { UIApplication.shared.open($0) }, copies: { UIPasteboard.general.string = $0 }))
+      opens: { UIApplication.shared.open($0) }, copies: { UIPasteboard.general.setItems([[UTType.plainText.identifier: $0]], options: [.localOnly: true]) }))
   }
 
   /// The engine, in a folder of its own that is in no backup. What a test may ask for (a phone that is new, the stand-in) is in the

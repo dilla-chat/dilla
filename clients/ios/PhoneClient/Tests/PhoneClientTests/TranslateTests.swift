@@ -58,6 +58,20 @@ import Testing
     #expect(row.excerpt?.kind == .hidden, "a spoiler hides the excerpt")
   }
 
+  /// One spoiler number is one secret, as the engine numbers it: its parts in other blocks open together; another number apart.
+  @Test func aSecretAcrossBlocksOpensWhole() {
+    let body: [Block] = [.text([Run("the boss is "), Run("Björn", spoiler: 1)]), .quote([Run("in ", spoiler: 1), Run("disguise", spoiler: 1), Run(" and "), Run("Lin", spoiler: 2)])]
+    let row = Translate.message(MessageView(key: "m", id: "m", author: mira, own: false, atMs: 0, text: "", body: body, startsGroup: true), on: Cast.midgard.host, days: days)
+    guard let spans = row.body.spans else { Issue.record("no spans"); return }
+    #expect(spans == [.plain("the boss is "), .spoiler("Björn"), .plain(" · "), .spoiler("in disguise"), .plain(" and "), .spoiler("Lin")])
+    #expect(row.secrets == [[1, 3]])
+    var opened = OpenedParts()
+    opened.take(.showHidden(at: 3), of: row)
+    #expect(opened["m"].hidden == [1, 3])
+    opened.take(.showHidden(at: 5), of: row)
+    #expect(opened["m"].hidden == [1, 3, 5])
+  }
+
   /// A body of one block of text is laid out as it always was: no blocks.
   @Test func aBodyOfOneTextIsNoLayout() {
     let row = Translate.message(MessageView(key: "m", id: "m", author: mira, own: false, atMs: 0, text: "hello", startsGroup: true), on: Cast.midgard.host, days: days)
