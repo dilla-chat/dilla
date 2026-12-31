@@ -217,7 +217,8 @@ public enum Translate {
       id: message.key, author: person(message.blocked ? nobody : message.author ?? nobody, on: instance), own: message.own, time: days.time(message.atMs), startsGroup: message.startsGroup, body: body(message, on: instance), replyTo: reply(message.reply),
       reactions: message.reactions.map { Reaction(.sign($0.emoji, name: $0.emoji), count: Int($0.count), yours: $0.mine) }, marks: marks, actions: readable ? [.copyText] : [], sharedBelow: message.sharedBelow?.name,
       blocks: readable && !message.blocked ? laidOut(message.body, on: instance).blocks : [],
-      secrets: readable && !message.blocked ? laidOut(message.body, on: instance).secrets : [])
+      secrets: readable && !message.blocked ? laidOut(message.body, on: instance).secrets : [],
+      blockedWords: readable && message.blocked ? laidOut(message.body, on: instance).spans : nil)
   }
 
   /// What a message answers. A quote of somebody this person blocked names nobody and shows nothing of it; one with no words to show

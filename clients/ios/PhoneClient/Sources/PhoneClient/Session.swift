@@ -213,13 +213,15 @@ import ScreenModels
   /// it again, whatever the page showed in between: they may say something else now.
   private func withOpened(_ content: ConversationContent) -> ConversationContent {
     guard case .rows(var rows) = content else { return content }
-    for case .message(let message) in rows.rows where openedOver[message.id].map({ $0 != message.body }) ?? false {
+    for case .message(let message) in rows.rows where openedOver[message.id].map({ $0 != message.words }) ?? false {
       opened.edited(message.id)
       openedOver[message.id] = nil
     }
     rows.rows = rows.rows.map { row in
       guard case .message(var message) = row else { return row }
       message.opened = opened[message.id]
+      // A blocked author's words, once the person asked to see them: still with no name.
+      if message.opened.blocked, case .blocked(nil) = message.body, let words = message.blockedWords { message.body = .blocked(shown: words) }
       return .message(message)
     }
     return .rows(rows)
@@ -509,8 +511,9 @@ import ScreenModels
     below = from
     let (days, offset) = (days, days.utcOffsetMinutes)
     Task {
+      // Opening may fail (a phone waiting to be let back in, a timeout): the page says so, and only reading it shows that.
       let view = try? await calls.run { () -> ConversationView? in
-        try client.open(conversationId: id)
+        try? client.open(conversationId: id)
         return try client.conversation(conversationId: id, utcOffsetMinutes: offset)
       }
       guard let view = view ?? nil else { return }
@@ -578,8 +581,8 @@ import ScreenModels
       case .openLink(let link): if let url = URL(string: link.address) { opens(url) }
       case .showHidden, .showBlocked, .showReactions:
         guard let message = row(messageId, of: page) else { return }
-        if let was = openedOver[message.id], was != message.body { opened.edited(message.id) }
-        openedOver[message.id] = message.body
+        if let was = openedOver[message.id], was != message.words { opened.edited(message.id) }
+        openedOver[message.id] = message.words
         opened.take(does, of: message)
         page.state.content = withOpened(page.state.content)
       case .act(.copyText):

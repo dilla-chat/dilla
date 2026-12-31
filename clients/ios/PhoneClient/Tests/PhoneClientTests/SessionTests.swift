@@ -239,6 +239,49 @@ import Testing
     #expect(row("changed")?.opened.hidden == [], "and it stays hidden")
   }
 
+  /// A conversation that cannot be opened is still shown: its page says why and offers Try again, instead of a tap that does nothing.
+  @Test func aConversationThatDoesNotOpenSaysWhy() async throws {
+    let keys = KeysInMemory(), engine = StandIn(keys: keys, answerAfter: nil)
+    let session = session(engine)
+    try await signIn(session)
+    session.home.send(.tab(.messages))
+    try await until("the DM") { if case .ready(let dms) = session.messages.state.rows { !dms.isEmpty } else { false } }
+    guard case .ready(let dms) = session.messages.state.rows, let mira = dms.first else { return }
+    engine.refusesOpens = true
+    session.messages.send(.open(id: mira.id))
+    try await until("the page") { session.place == .conversation }
+    #expect(session.conversation?.state.content == .failed(.couldNotLoad(canTryAgain: true)))
+  }
+
+  /// "Show" on a blocked message shows its words, still with no name; an edit closes them again.
+  @Test func aBlockedMessageShowsItsWordsWhenAsked() async throws {
+    let keys = KeysInMemory(), engine = StandIn(keys: keys, answerAfter: nil)
+    let session = session(engine)
+    try await signIn(session)
+    session.home.send(.tab(.messages))
+    try await until("the DM") { if case .ready(let dms) = session.messages.state.rows { !dms.isEmpty } else { false } }
+    guard case .ready(let dms) = session.messages.state.rows, let mira = dms.first else { return }
+    session.messages.send(.open(id: mira.id))
+    try await until("the conversation") { session.place == .conversation }
+    let page = try #require(session.conversation)
+    page.send(InConversation(page.state.id, .field(.send(Written("first", cursor: 5)))))
+    func rows() -> [MessageRow] { if case .rows(let content) = page.state.content { content.rows.compactMap(\.message) } else { [] } }
+    try await until("sent") { rows().contains { $0.body.spans == [.plain("first")] } }
+    let id = try #require(rows().last { $0.body.spans == [.plain("first")] }?.id)
+    engine.block(id)
+    await session.refresh()
+    let blocked = try #require(rows().first { $0.id == id })
+    #expect(blocked.body == .blocked(shown: nil) && blocked.author.name.isEmpty)
+    page.send(InConversation(page.state.id, .act(id: id, .showBlocked)))
+    #expect(rows().first { $0.id == id }?.body == .blocked(shown: [.plain("first")]))
+    await session.refresh()
+    #expect(rows().first { $0.id == id }?.body == .blocked(shown: [.plain("first")]), "it stays shown")
+    #expect(rows().first { $0.id == id }?.author.name.isEmpty == true, "still with no name")
+    engine.edit(id, to: "changed")
+    await session.refresh()
+    #expect(rows().first { $0.id == id }?.body == .blocked(shown: nil), "an edit closes it again")
+  }
+
   @Test func aPhoneIsAddedSendsAndReceivesAndStaysSignedIn() async throws {
     let keys = KeysInMemory(), engine = StandIn(keys: keys)
     let session = try await signedIn(keys, engine: engine)
