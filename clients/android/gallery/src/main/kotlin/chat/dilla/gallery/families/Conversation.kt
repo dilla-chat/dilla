@@ -166,6 +166,22 @@ private val sendMap = message("send", mira, "20:12", text(Cast.Messages.sendTheM
 /** The conversation of the board `DM`. */
 private val miraDm = dm(mira, "@${mira.handle} · online").with(today, *rows(retry, standup).toTypedArray(), ConversationRow.New, *rows(outbox, sendMap).toTypedArray())
 
+/** The talk with Sam of the boards R5-A and R5-B: your own messages beside theirs, in groups. */
+private val withSam = Cast.Messages.run {
+    listOf(
+        message("still-on", sam, "19:58", text(stillOn)), message("cart", sam, "19:58", text(bringTheCart), startsGroup = false),
+        message("north-gate", ada, "20:02", text(northGate)), message("and-the-map", sam, "20:03", text(andTheMap)),
+        message("in-my-bag", ada, "20:05", text(inMyBag)), message("coffee", ada, "20:05", text(coffeeStain), startsGroup = false),
+    )
+}
+private val nine = message("nine", sam, "20:06", text(Cast.Messages.makeItNine), replyTo = ReplyLine.To(ada.name, excerptOf(Cast.Messages.northGate)))
+private val samDm = dm(sam, "@${sam.handle} · online")
+private val ownMessages = samDm.with(today, *rows(*withSam.toTypedArray(), nine).toTypedArray())
+private val topWithSam = samDm.with(
+    ConversationRow.Day("monday", Cast.days[1]), *rows(message("key", sam, "21:40", text(Cast.Messages.whoHasTheKey)), message("chest", ada, "21:41", text(Cast.Messages.inTheChest))).toTypedArray(),
+    today, *rows(*withSam.toTypedArray()).toTypedArray(),
+)
+
 /** The messages of the board R5-C-markdown: inline code, a bare link the engine shortened, a code block, a worded link with its host. */
 internal val markdown = Cast.Markdown.run {
     // The board draws the short address only: what it opens goes on.
@@ -436,6 +452,11 @@ internal val conversation = Built(
             message("bridge-page", mira, "20:11", linkTo(Cast.Links.map)).copy(preview = preview(Cast.Hosts.maps, Cast.Links.mapTitle, Cast.Links.mapText, PictureRef(Cast.Files.map))),
             message("guide", lin, "20:13", linkTo(Cast.Links.guide)).copy(preview = preview("wiki.midgard.example", Cast.Links.guideTitle, Cast.Links.guideText, picture = null)),
         ).toTypedArray()).copy(field = FieldState.Open(Cast.Drafts.shop, FieldPlace.Channel(Cast.Channels.general), fetchesPreview = true))),
+        conversation("R5-A-own-messages-l", ownMessages),
+        conversation("R5-A-own-messages-xs", ownMessages),
+        conversation("R5-A-own-messages-no-colour", ownMessages),
+        conversation("R5-B-top-of-a-conversation-l", topWithSam),
+        conversation("R5-B-top-of-a-conversation-xs", topWithSam),
         conversation("R5-C-markdown-l", states.with(today, *rows(*markdown.toTypedArray()).toTypedArray())),
         conversation("R5-C-markdown-xs", states.with(today, *rows(*markdown.toTypedArray()).toTypedArray())),
         conversation("R5-3-could-not-be-loaded", states.copy(content = Content.Failed(WhyFailed.Open("E_NETWORK"), canRetry = true))),

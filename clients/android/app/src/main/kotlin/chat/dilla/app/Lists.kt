@@ -33,6 +33,8 @@ import chat.dilla.model.FieldState
 import chat.dilla.model.Host
 import chat.dilla.model.Link
 import chat.dilla.model.Item
+import chat.dilla.model.OpenedParts
+import chat.dilla.model.Opened
 import chat.dilla.model.MessageAction
 import chat.dilla.model.textOf
 import chat.dilla.model.Block
@@ -236,6 +238,9 @@ class ConversationModel(
 ) {
     private var returned = emptyList<Returned>()
     private var last: Pair<Host, ConversationView?>? = null
+    /** What the person opened here, until they leave; and each message's text as last read, to see which was edited. */
+    private var opened = OpenedParts()
+    private var written = emptyMap<String, String>()
     init {
         ask({ session.client().open(id) }) { read() }
         watch()
@@ -251,7 +256,11 @@ class ConversationModel(
         val since = if (waits) joiningSince ?: clock().also { joiningSince = it } else null.also { joiningSince = null }
         val slow = since != null && clock() - since >= SLOW_MS
         if (since != null && !slow) scope.launch { delay(SLOW_MS - (clock() - since)); show() }
-        now.value = conversationState(host, id, view, returned, slow, texts)
+        val messages = view?.rows.orEmpty().mapNotNull { (it as? RowView.Message)?.message }
+        // An edited message has other places in its text: what was open there closes again (the ruling, as the iPhone).
+        for (message in messages) if (written[message.key]?.let { it != message.text } == true) opened = opened.edited(message.key)
+        written = messages.associate { it.key to it.text }
+        now.value = conversationState(host, id, view, returned, slow, texts, opened)
     }
 
     override fun leave() { CoroutineScope(io).launch { runCatching { session.client().close(id) } } }
@@ -262,7 +271,11 @@ class ConversationModel(
             // The engine keeps the older messages' state, and says when it changes.
             ConversationAction.LoadOlder -> if (last?.second?.earlier != Earlier.Loading) ask({ session.client().loadEarlier(id) }) {}
             ConversationAction.OpenAgain -> ask({ session.client().open(id) }) { read() }
-            is ConversationAction.Act -> copied(action)?.let(clipboard)
+            is ConversationAction.Act -> {
+                copied(action)?.let(clipboard)
+                // A spoiler, a blocked author's words, the reactions: open until the page is left.
+                opened.after(action.id, action.action).takeIf { it != opened }?.let { opened = it; show() }
+            }
             is ConversationAction.AtNewest -> if (action.isThere) ask({ session.client().markRead(id) }) {}
             is ConversationAction.Field -> (action.action as? FieldAction.Send)?.written?.text?.takeIf { it.isNotBlank() }?.let { text ->
                 ask({ session.client().send(id, text, null) }) { result ->
@@ -297,7 +310,7 @@ class ConversationModel(
 private val SLOW_MS = Motion.slowConnectionAfter.ms.toLong()
 
 /** The engine's page as the screens draw it. [slow]: it has been joining with nothing to show for a while. */
-internal fun conversationState(host: Host, id: String, view: ConversationView?, returned: List<Returned>, slow: Boolean, texts: Texts): ConversationState {
+internal fun conversationState(host: Host, id: String, view: ConversationView?, returned: List<Returned>, slow: Boolean, texts: Texts, opened: OpenedParts = OpenedParts()): ConversationState {
     val field = FieldState.Open("", FieldPlace.Channel(""), returned = returned)
     if (view == null) return ConversationState(RemoteId(host, id), Place.Channel("", "", null), Content.Loading(slow), field)
     val rows = buildList {
@@ -306,7 +319,7 @@ internal fun conversationState(host: Host, id: String, view: ConversationView?, 
             is RowView.HistoryGap -> add(ConversationRow.Gap(row.key, if (row.unchecked) WhyGap.Unchecked else WhyGap.NotShared))
             is RowView.Message -> {
                 if (row.message.key == view.newFromKey) add(ConversationRow.New)
-                add(ConversationRow.Message(messageRow(host, row.message, texts)))
+                add(ConversationRow.Message(messageRow(host, row.message, texts, opened[row.message.key])))
                 // Under the run of messages that one member shared, once (round 5): the engine says where it ends.
                 row.message.sharedBelow?.let { add(ConversationRow.SharedBy("shared-${row.message.key}", it.name)) }
             }
@@ -346,7 +359,7 @@ internal fun conversationState(host: Host, id: String, view: ConversationView?, 
     return ConversationState(RemoteId(host, view.id), place, content, fieldState)
 }
 
-private fun messageRow(host: Host, message: MessageView, texts: Texts): MessageRow {
+private fun messageRow(host: Host, message: MessageView, texts: Texts, opened: Opened): MessageRow {
     // Of somebody this person blocked the row carries no name: the engine keeps it for when they ask to see the message.
     val author = message.author?.takeUnless { message.blocked }?.let { personOf(host, it) }
         ?: Person(RemoteId(host, message.author?.id ?: "unknown"), "", "", "", null, isBot = false, Presence.Unknown)
@@ -354,7 +367,8 @@ private fun messageRow(host: Host, message: MessageView, texts: Texts): MessageR
         MessageState.Deleted -> MessageBody.Deleted(isChecked = !message.removalUnchecked)
         MessageState.CannotRead -> MessageBody.Unreadable
         // Of somebody this person blocked nothing shows before they ask for it; showing it comes later.
-        else -> if (message.blocked) MessageBody.Blocked(shown = null) else bodyOf(host, message.body)
+        // Of somebody this person blocked nothing shows before they ask for it; then the words, still without the name.
+        else -> if (message.blocked) MessageBody.Blocked(shown = bodyOf(host, message.body).takeIf { opened.blocked }) else bodyOf(host, message.body)
     }
     val marks = buildSet {
         if (message.state == MessageState.Sending) add(MessageMark.Sending)
@@ -375,7 +389,7 @@ private fun messageRow(host: Host, message: MessageView, texts: Texts): MessageR
     }
     val reactions = message.reactions.map { Reaction(Emoji.Sign(it.emoji, it.emoji), it.count, it.mine) }
     val actions = if (body is MessageBody.Text) listOf(MessageActionKind.CopyText) else emptyList()
-    return MessageRow(message.key, author, message.own, texts.time(message.atMs), message.startsGroup, body, reply, reactions = reactions, marks = marks, actions = actions)
+    return MessageRow(message.key, author, message.own, texts.time(message.atMs), message.startsGroup, body, reply, reactions = reactions, marks = marks, actions = actions, opened = opened)
 }
 
 /**
