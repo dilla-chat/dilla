@@ -34,6 +34,7 @@ struct MessageView: View {
         // Each code block's "copy" is a stop of its own after the message, over its button: the message is one stop otherwise.
         .overlayPreferenceValue(CopyPlaces.self) { places in
           GeometryReader { space in
+            // each once: the keys of a dictionary.
             ForEach(places.keys.sorted(), id: \.self) { at in
               let place = space[places[at]!]
               Color.clear.frame(width: place.width, height: place.height)
