@@ -124,6 +124,18 @@ public enum Translate {
   /// between two blocks, items or cells is " · " of no block: so a reader hears them apart, as on Android. A body of one block of text has no blocks: it is laid out as it always was.
   /// `secrets`: the places of hidden texts that share the engine's number, across blocks, where there is more than one.
   public static func laidOut(_ body: [Block], on instance: String) -> (spans: [Span], blocks: [MessageBlock], secrets: [[Int]]) {
+    let laid = layOut(body, on: instance)
+    return (laid.spans, laid.blocks, laid.secret.values.filter { $0.count > 1 }.sorted { $0[0] < $1[0] })
+  }
+
+  /// The engine's number of each hidden text, by its place among the spans: what copyText is told was opened.
+  public static func spoilerNumbers(_ body: [Block], on instance: String) -> [Int: Int] {
+    var numbers: [Int: Int] = [:]
+    for (number, places) in layOut(body, on: instance).secret { for place in places { numbers[place] = number } }
+    return numbers
+  }
+
+  private static func layOut(_ body: [Block], on instance: String) -> (spans: [Span], blocks: [MessageBlock], secret: [Int: [Int]]) {
     var spans: [Span] = []
     var secret: [Int: [Int]] = [:]
     let host = host(instance)
@@ -178,7 +190,7 @@ public enum Translate {
       }
     }
     if blocks.count == 1, case .text = blocks[0] { blocks = [] }
-    return (spans, blocks, secret.values.filter { $0.count > 1 }.sorted { $0[0] < $1[0] })
+    return (spans, blocks, secret)
   }
 
   /// One run as a span: what it leads to first, then how it is set.

@@ -159,6 +159,36 @@ import Testing
     #expect(opened == [URL(string: "https://loot.example/maps/saturday")!])
   }
 
+  /// "Copy text" copies what the engine gives: a spoiler stays hidden in the copy until the person opened it.
+  @Test func anUnopenedSpoilerIsNotCopied() async throws {
+    let keys = KeysInMemory(), engine = StandIn(keys: keys, answerAfter: nil)
+    var copied: [String] = []
+    let session = Session(engine: engine, deviceName: "iPhone", days: days, remembered: RememberedInMemory(), copies: { copied.append($0) })
+    try await signIn(session)
+    session.home.send(.tab(.messages))
+    try await until("the DM") { if case .ready(let dms) = session.messages.state.rows { !dms.isEmpty } else { false } }
+    guard case .ready(let dms) = session.messages.state.rows, let mira = dms.first else { return }
+    session.messages.send(.open(id: mira.id))
+    try await until("the conversation") { session.place == .conversation }
+    let page = try #require(session.conversation)
+    let text = "meet at ||the old mill|| at ||nine||"
+    page.send(InConversation(page.state.id, .field(.send(Written(text, cursor: text.count)))))
+    func secret() -> MessageRow? {
+      guard case .rows(let content) = page.state.content else { return nil }
+      return content.rows.compactMap(\.message).last { $0.body.spans?.contains(.spoiler("nine")) == true }
+    }
+    try await until("what was sent") { secret() != nil }
+    let row = try #require(secret())
+    page.send(InConversation(page.state.id, .act(id: row.id, .act(.copyText))))
+    try await until("copied") { copied.count == 1 }
+    #expect(copied == ["meet at ||spoiler|| at ||spoiler||"])
+    let mill = try #require(row.body.spans?.firstIndex(of: .spoiler("the old mill")))
+    page.send(InConversation(page.state.id, .act(id: row.id, .showHidden(at: mill))))
+    page.send(InConversation(page.state.id, .act(id: row.id, .act(.copyText))))
+    try await until("copied again") { copied.count == 2 }
+    #expect(copied.last == "meet at the old mill at ||spoiler||", "only what was opened")
+  }
+
   /// "Copy text" copies the engine's own text of the message; what was opened in a message stays open as the rows are read again.
   @Test func copyTextIsTheEnginesTextAndWhatWasOpenedStaysOpen() async throws {
     let keys = KeysInMemory(), engine = StandIn(keys: keys, answerAfter: nil)

@@ -166,11 +166,12 @@ import Testing
   }
 
   /// What is hidden is the engine's cut, not the phone's own reading of "||".
-  @Test func aMessageIsDrawnFromTheEnginesSpans() {
+  @Test func aMessageIsDrawnFromTheEnginesBody() {
     let text = "a ||b|| c \\|| d"
-    let cut = MessageView(key: "k", id: "k", author: mira, own: false, atMs: 0, text: text, spans: [.plain("a "), .spoiler("b"), .plain(" c \\|| d")], startsGroup: true)
+    let cut = MessageView(key: "k", id: "k", author: mira, own: false, atMs: 0, text: text, body: [.text([Run("a "), Run("b", spoiler: 1), Run(" c \\|| d")])], startsGroup: true)
     #expect(Translate.body(cut) == .text([.plain("a "), .spoiler("b"), .plain(" c \\|| d")]))
-    let plain = MessageView(key: "k", id: "k", author: mira, own: false, atMs: 0, text: "a ||b\nc|| d", spans: [.plain("a ||b\nc|| d")], startsGroup: true)
+    #expect(Translate.spoilerNumbers(cut.body, on: Cast.midgard.host) == [1: 1], "the place of the hidden text, by the engine's number")
+    let plain = MessageView(key: "k", id: "k", author: mira, own: false, atMs: 0, text: "a ||b\nc|| d", startsGroup: true)
     #expect(Translate.body(plain) == .text([.plain("a ||b\nc|| d")]), "across lines nothing is hidden")
   }
 

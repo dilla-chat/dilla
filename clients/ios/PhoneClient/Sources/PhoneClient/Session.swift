@@ -609,13 +609,17 @@ import ScreenModels
         opened.take(does, of: message)
         page.state.content = withOpened(page.state.content)
       case .act(.copyText):
-        // The engine's own text, as Android copies it: not the spans, which are laid out to be read.
-        guard row(messageId, of: page) != nil else { return }
-        let offset = days.utcOffsetMinutes
+        // What the engine's copyText gives, as on Android: the spoilers the person opened in it by their numbers, the rest hidden.
+        guard let shown = row(messageId, of: page), !shown.body.isBlockedAndShut else { return }
+        let (offset, host, places) = (days.utcOffsetMinutes, instance?.host ?? "", opened[messageId].hidden)
         Task {
-          let view = try? await calls.run { try client.conversation(conversationId: id, utcOffsetMinutes: offset) }
-          let text = (view ?? nil)?.rows.lazy.compactMap { if case .message(let m) = $0, m.key == messageId, !m.blocked { m.text } else { nil } }.first
-          if let text, !text.isEmpty { copies(text) }
+          let text = try? await calls.run { () -> String? in
+            let view = try client.conversation(conversationId: id, utcOffsetMinutes: offset)
+            let message = view?.rows.lazy.compactMap { if case .message(let m) = $0, m.key == messageId { m } else { nil } }.first
+            let numbers = message.map { Translate.spoilerNumbers($0.body, on: host) } ?? [:]
+            return try client.copyText(conversationId: id, key: messageId, revealedSpoilers: places.compactMap { numbers[$0] }.map(UInt32.init).sorted())
+          }
+          if let text = text ?? nil, !text.isEmpty { copies(text) }
         }
       case .copyCode(let at):
         guard let message = row(messageId, of: page), let spans = message.body.spans, spans.indices.contains(at), case .code(let code) = spans[at]

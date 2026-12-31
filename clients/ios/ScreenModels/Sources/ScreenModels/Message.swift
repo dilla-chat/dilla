@@ -73,6 +73,9 @@ public enum MessageBody: Equatable, Sendable {
   /// From somebody who is blocked. The text is there once a person asked to see it.
   case blocked(shown: [Span]?)
 
+  /// From somebody who is blocked, and not shown: nothing of it is copied.
+  public var isBlockedAndShut: Bool { self == .blocked(shown: nil) }
+
   public var spans: [Span]? {
     switch self {
     case .text(let spans), .blocked(.some(let spans)): spans
