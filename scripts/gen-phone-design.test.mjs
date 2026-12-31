@@ -563,7 +563,11 @@ test('every family has a large-text look, a small one and a reading order', () =
   // What is said is a word of the phones or a text of the cast, part by part.
   // A caption of a drawing (“half”, “later”) is drawn, but no phone has a word for it.
   // Before there is a server, the app's own name stands in the place of the server's. A drawn arrow is not read, and what stands behind it is a part of its own.
-  const typed = new Set(['the boss drops Hidden text. Tap to show every time', ...sources.cast.lists.backupCodes.flatMap(inFours), 'Ada: in. I bring the good shields', 'Tor: selling raid carries and gold, cheap. message me, or see carry-shop.example', 'Mira: @Ada the map from saturday is in #loot, the one with the coffee stain', 'Ada: see you at the bridge', 'Thumbs up, 3 reactions', 'Thumbs up, 4 reactions, including yours', 'Laughing, 2 reactions', 'Eyes, 1 reaction', 'Dilla. Switch server', 'in 42 s', 'zed', 'You: GIF', 'Lin: 3 files', 'No members match “zed”.', 'Search · rope, torches, snacks, shields, maps, keys, bread, beer and a troll', 'here it is\nand the route for thursday', '3 of 3', '3 of 6', '4 of 6', '5 of 6']);
+  // Round 5's markdown (R5-C-markdown-l): runs of one paragraph are said as one text, and a code block's code as it is written.
+  const md = sources.cast.texts.markdown, code = sources.cast.lists.retryCode;
+  const markdown = [`${md.retryLivesIn} ${md.file}${md.changeIsHere}`, [[0, 0], [1, 1], [2, 2], [3, 3], [4, 2], [4, 1], [5, 1], [4, 0]].map(([line, depth]) => '    '.repeat(depth) + code[line]).join('\n'),
+    `${md.gotIt} ${md.maxTries} ${md.isTwoThere} ${md.patchNotes} ${md.patchHost}`];
+  const typed = new Set([...markdown, 'the boss drops Hidden text. Tap to show every time', ...sources.cast.lists.backupCodes.flatMap(inFours), 'Ada: in. I bring the good shields', 'Tor: selling raid carries and gold, cheap. message me, or see carry-shop.example', 'Mira: @Ada the map from saturday is in #loot, the one with the coffee stain', 'Ada: see you at the bridge', 'Thumbs up, 3 reactions', 'Thumbs up, 4 reactions, including yours', 'Laughing, 2 reactions', 'Eyes, 1 reaction', 'Dilla. Switch server', 'in 42 s', 'zed', 'You: GIF', 'Lin: 3 files', 'No members match “zed”.', 'Search · rope, torches, snacks, shields, maps, keys, bread, beer and a troll', 'here it is\nand the route for thursday', '3 of 3', '3 of 6', '4 of 6', '5 of 6']);
   // A row of the list of threads has many parts, and each is looked up once.
   const answers = new Map();
   const said = (text) => answers.get(text) ?? answers.set(text, isSaid(text)).get(text);
@@ -574,7 +578,8 @@ test('every family has a large-text look, a small one and a reading order', () =
 test('a text is stored and said as it is written, and only the small label and the marks draw capitals', () => {
   // A group of a recovery key or of a backup code is no word; B-1.1 has one letter of the sixth wrong. AFK is the name of a room, and HTTPS and GIF have no other spelling.
   const groups = new Set([...sources.cast.texts.secrets.recoveryKey.match(/.{4}/g), 'MNPO', sources.cast.texts.secrets.setupKey, sources.cast.texts.secrets.refusedBackupCode, ...sources.cast.lists.backupCodes, ...sources.cast.lists.backupCodes.flatMap(inFours)]);
-  const shouted = (stop) => stop.split(' · ').some((text) => (text.replace(/\bE_[A-Z_]+/g, (code) => CODES.has(code) ? '' : code).match(/\p{Lu}+/gu) ?? []).some((run) => run.length > 2 && !['AFK', 'HTTPS', 'GIF'].includes(run)) && !groups.has(text));
+  // A name in code is written as the code has it.
+  const shouted = (stop) => stop.split(' · ').some((text) => (text.replaceAll(sources.cast.texts.markdown.maxTries, '').replace(/\bE_[A-Z_]+/g, (code) => CODES.has(code) ? '' : code).match(/\p{Lu}+/gu) ?? []).some((run) => run.length > 2 && !['AFK', 'HTTPS', 'GIF'].includes(run)) && !groups.has(text));
   assert.deepEqual(['APP', 'Mira · LIVE', 'AFK, voice channel', 'GHJK', '25 MB'].filter(shouted), ['APP', 'Mira · LIVE']);
   assert.deepEqual(list.flatMap(({ id, spoken = [] }) => spoken.flatMap(forms).filter(shouted).map((stop) => `${id}: ${stop}`)), []);
   assert.deepEqual([...KT.values.matchAll(/^ {4}val `?(\w+)`?: TypeToken = .*capitals = true\)$/gm)].map((m) => m[1]), ['micro', 'mark']);

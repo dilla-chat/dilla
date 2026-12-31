@@ -127,14 +127,39 @@ sealed interface Origin {
     data class Shared(val by: PersonView?) : Origin
 }
 enum class MessageState { Sent, Sending, Failed, CannotRead, Deleted }
-/** A message's text cut at its spoilers, by the desktop's rule: what is drawn. */
-sealed interface TextSpan {
-    data class Plain(val text: String) : TextSpan { override fun toString() = "Plain(${text.length})" }
-    data class Spoiler(val text: String) : TextSpan { override fun toString() = "Spoiler(${text.length})" }
+/** A message's text as the desktop's markdown reads it, in the body's order. What a person wrote prints as its length. */
+sealed interface BlockView {
+    data class Text(val spans: List<SpanView>) : BlockView
+    data class Code(val text: String, val lang: String?) : BlockView { override fun toString() = "Code(${text.length}, ${lang?.length})" }
+    data class Quote(val spans: List<SpanView>) : BlockView
+    /** [level]: 1 to 3. */
+    data class Heading(val level: Int, val spans: List<SpanView>) : BlockView
+    data class ListBlock(val ordered: Boolean, val start: Int, val items: List<ListItemView>) : BlockView
+    /** Each cell is its runs. */
+    data class Table(val head: List<List<SpanView>>, val rows: List<List<List<SpanView>>>) : BlockView
 }
+data class ListItemView(val spans: List<SpanView>, val nested: NestedListView?)
+/** One level, as the desktop: its items are their runs. */
+data class NestedListView(val ordered: Boolean, val start: Int, val items: List<List<SpanView>>)
+/** One run, one style. [shown]: a bare link as the phones show it; [link] the address it opens; [text] what is copied. [spoiler]: its number in the message. */
+data class SpanView(
+    val text: String, val strong: Boolean = false, val em: Boolean = false, val strike: Boolean = false, val code: Boolean = false, val muted: Boolean = false,
+    val spoiler: Int? = null, val link: String? = null, val shown: String? = null, val mention: MentionView? = null, val emoji: EmojiView? = null,
+) {
+    override fun toString() = "SpanView(${text.length}, $strong, $em, $strike, $code, $muted, $spoiler, ${link?.length}, ${shown?.length}, $mention, $emoji)"
+}
+sealed interface MentionView {
+    data class Person(val id: String, val me: Boolean) : MentionView
+    data class Everyone(val me: Boolean) : MentionView
+    data class Here(val me: Boolean) : MentionView
+    data object Unknown : MentionView
+    /** [id] null: "#unknown", a channel this person may not see. */
+    data class Channel(val id: String?) : MentionView
+}
+data class EmojiView(val name: String, val id: String) { override fun toString() = "EmojiView(${name.length}, $id)" }
 data class MessageView(
     val key: String, val id: String?, val seq: Long?, val author: PersonView?, val own: Boolean, val fromThisPhone: Boolean, val atMs: Long, val text: String,
-    val spans: List<TextSpan>, val state: MessageState, val failure: String?, val edited: Boolean, val startsGroup: Boolean, val reply: ReplyView?, val reactions: List<ReactionView>,
+    val body: List<BlockView>, val state: MessageState, val failure: String?, val edited: Boolean, val startsGroup: Boolean, val reply: ReplyView?, val reactions: List<ReactionView>,
     val mentionsMe: Boolean, val hasFiles: Boolean, val origin: Origin = Origin.Live,
     /** Removed, and this device could not check who removed it. */
     val removalUnchecked: Boolean = false,

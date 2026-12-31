@@ -60,7 +60,11 @@ data class OpenedParts(private val of: Map<String, Opened> = emptyMap()) {
 }
 
 sealed interface MessageBody {
-    data class Text(val spans: List<Span>) : MessageBody
+    /**
+     * [spans]: the words in a row. [blocks]: the same as the desktop's markdown reads them, where the message has them (round 5): code blocks,
+     * quotes, headings, lists and tables, each of its own; then [spans] are all their words, for an excerpt and for what can be pressed.
+     */
+    data class Text(val spans: List<Span>, val blocks: List<Block>? = null) : MessageBody
     /** Not [isChecked]: this device could not check who removed it. */
     data class Deleted(val isChecked: Boolean = true) : MessageBody
     /** This device has no key for it. */
@@ -74,11 +78,41 @@ sealed interface Span {
     data class Plain(val text: String) : Span { override fun toString() = printed(text) }
     data class Mention(val id: RemoteId, val name: String, val you: Boolean) : Span { override fun toString() = printed(name) }
     data class ChannelLink(val id: RemoteId, val name: String) : Span { override fun toString() = printed(name) }
-    data class Link(val to: chat.dilla.model.Link) : Span
+    /** [shown]: what is drawn of a long address (round 5: the first 39 characters and "…", the host whole); [to] is what it opens, and what is copied. */
+    data class Link(val to: chat.dilla.model.Link, val shown: String? = null) : Span { override fun toString() = "Link($to, ${shown?.length})" }
+    /** Words in bold, italic or struck through. */
+    data class Styled(val text: String, val strong: Boolean = false, val em: Boolean = false, val strike: Boolean = false) : Span { override fun toString() = printed(text, strong, em, strike) }
+    /** The desktop's third ink: the host in brackets after a link's own words, "(git.midgard.example)". */
+    data class Muted(val text: String) : Span { override fun toString() = printed(text) }
     data class Spoiler(val text: String) : Span { override fun toString() = printed(text) }
     data class Code(val text: String) : Span { override fun toString() = printed(text) }
     /** One of the server's own. */
     data class Emoji(val picture: PictureRef, val name: String) : Span { override fun toString() = printed(name) }
+}
+
+/** A part of a message as the desktop's markdown reads it (round 5). */
+sealed interface Block {
+    data class Paragraph(val spans: List<Span>) : Block
+    /** A fenced block: no wrapping, no colours, scrolled sideways, with its [language] as written and a way to copy it. */
+    data class Code(val text: String, val language: String?) : Block { override fun toString() = printed(text, language) }
+    data class Quote(val spans: List<Span>) : Block
+    /** [level]: 1 to 3. */
+    data class Heading(val level: Int, val spans: List<Span>) : Block
+    /** [start]: the first number of an [ordered] list. An item's [Item.nested] list is one level deep, as on the desktop. */
+    data class Items(val ordered: Boolean, val start: Int, val items: List<Item>) : Block
+    data class Table(val head: List<List<Span>>, val rows: List<List<List<Span>>>) : Block
+}
+data class Item(val spans: List<Span>, val nested: Block.Items? = null)
+
+/** A text of [blocks], with all their words in a row in the order they are drawn: a code block's are its own. */
+fun textOf(blocks: List<Block>): MessageBody.Text = MessageBody.Text(blocks.flatMap { it.words() }, blocks)
+private fun Block.words(): List<Span> = when (this) {
+    is Block.Paragraph -> spans
+    is Block.Code -> emptyList()
+    is Block.Quote -> spans
+    is Block.Heading -> spans
+    is Block.Items -> items.flatMap { it.spans + it.nested?.words().orEmpty() }
+    is Block.Table -> (head + rows.flatten()).flatten()
 }
 
 /**
@@ -125,6 +159,8 @@ private val Span.words: String
         is Span.Link -> to.shown
         is Span.Spoiler -> text
         is Span.Code -> text
+        is Span.Styled -> text
+        is Span.Muted -> text
         is Span.Emoji -> ":$name:"
     }
 
@@ -261,6 +297,8 @@ sealed interface MessageAction {
     /** Of a [Change] that failed, by its [id]. If that change is not failed any more, nothing happens. */
     data class RetryChange(val id: String) : MessageAction
     data class DiscardChange(val id: String) : MessageAction
+    /** "copy" of a code block: its code alone, the [at]th block of the message. */
+    data class CopyCode(val at: Int) : MessageAction
     /** The text of an edit goes to the clipboard, and the edit stays. */
     data class CopyChange(val id: String) : MessageAction
     /** Adds this person's reaction or takes it away. */

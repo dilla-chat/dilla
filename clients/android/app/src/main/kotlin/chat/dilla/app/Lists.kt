@@ -31,6 +31,10 @@ import chat.dilla.model.FieldClosed
 import chat.dilla.model.FieldPlace
 import chat.dilla.model.FieldState
 import chat.dilla.model.Host
+import chat.dilla.model.Link
+import chat.dilla.model.Item
+import chat.dilla.model.textOf
+import chat.dilla.model.Block
 import chat.dilla.model.Loadable
 import chat.dilla.model.Mark
 import chat.dilla.model.MessageActionKind
@@ -335,7 +339,7 @@ private fun messageRow(host: Host, message: MessageView, texts: Texts): MessageR
         MessageState.Deleted -> MessageBody.Deleted(isChecked = !message.removalUnchecked)
         MessageState.CannotRead -> MessageBody.Unreadable
         // Of somebody this person blocked nothing shows before they ask for it; showing it comes later.
-        else -> if (message.blocked) MessageBody.Blocked(shown = null) else MessageBody.Text(message.spans.map { span -> when (span) { is TextSpan.Plain -> Span.Plain(span.text); is TextSpan.Spoiler -> Span.Spoiler(span.text) } })
+        else -> if (message.blocked) MessageBody.Blocked(shown = null) else bodyOf(host, message.body)
     }
     val marks = buildSet {
         if (message.state == MessageState.Sending) add(MessageMark.Sending)
@@ -357,4 +361,54 @@ private fun messageRow(host: Host, message: MessageView, texts: Texts): MessageR
     val reactions = message.reactions.map { Reaction(Emoji.Sign(it.emoji, it.emoji), it.count, it.mine) }
     val actions = if (body is MessageBody.Text) listOf(MessageActionKind.CopyText) else emptyList()
     return MessageRow(message.key, author, message.own, texts.time(message.atMs), message.startsGroup, body, reply, reactions = reactions, marks = marks, actions = actions)
+}
+
+/**
+ * The engine's body as the screens draw it: its blocks, and all their words in a row for an excerpt and the spoilers' numbers. A spoiler of
+ * several runs is one hidden piece. A link shows the engine's short text and opens the whole address; people and channels lead by their ids;
+ * "@everyone", "@here", one nobody knows, a channel this person may not see and a server's emoji stand as their text.
+ */
+internal fun bodyOf(host: Host, body: List<BlockView>): MessageBody.Text {
+    fun spans(runs: List<SpanView>): List<Span> = buildList {
+        var at = 0
+        while (at < runs.size) {
+            val run = runs[at]
+            val hidden = run.spoiler
+            if (hidden != null) {
+                var end = at
+                while (end < runs.size && runs[end].spoiler == hidden) end++
+                add(Span.Spoiler(runs.subList(at, end).joinToString("") { it.text }))
+                at = end
+                continue
+            }
+            val link = run.link?.let { Link.of(it) }
+            add(
+                when (val to = run.mention) {
+                    is MentionView.Person -> Span.Mention(RemoteId(host, to.id), run.text.removePrefix("@"), you = to.me)
+                    is MentionView.Channel -> to.id?.let { Span.ChannelLink(RemoteId(host, it), run.text.removePrefix("#")) } ?: Span.Plain(run.text)
+                    is MentionView.Everyone, is MentionView.Here, MentionView.Unknown -> Span.Plain(run.text)
+                    null -> when {
+                        link != null -> Span.Link(link, run.shown ?: run.text)
+                        run.code -> Span.Code(run.text)
+                        run.muted -> Span.Muted(run.text)
+                        run.strong || run.em || run.strike -> Span.Styled(run.text, run.strong, run.em, run.strike)
+                        else -> Span.Plain(run.text)
+                    }
+                },
+            )
+            at++
+        }
+    }
+    fun items(list: List<List<SpanView>>, ordered: Boolean, start: Int) = Block.Items(ordered, start, list.map { Item(spans(it)) })
+    val blocks = body.map { block ->
+        when (block) {
+            is BlockView.Text -> Block.Paragraph(spans(block.spans))
+            is BlockView.Code -> Block.Code(block.text, block.lang)
+            is BlockView.Quote -> Block.Quote(spans(block.spans))
+            is BlockView.Heading -> Block.Heading(block.level, spans(block.spans))
+            is BlockView.ListBlock -> Block.Items(block.ordered, block.start, block.items.map { item -> Item(spans(item.spans), item.nested?.let { items(it.items, it.ordered, it.start) }) })
+            is BlockView.Table -> Block.Table(block.head.map(::spans), block.rows.map { row -> row.map(::spans) })
+        }
+    }
+    return textOf(blocks)
 }

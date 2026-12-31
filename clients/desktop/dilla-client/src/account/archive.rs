@@ -1308,6 +1308,8 @@ pub async fn run_restore(
             }
             if count > 0 {
                 log::info!("archive: manifest v{version} listed {count} chunks more");
+                // An account that had no archive has one now: its restore reads as done, with its gaps.
+                sink.publish(RestoreState::Done { gaps: gaps.clone() });
             }
         }
         drop(importing);
@@ -1392,7 +1394,8 @@ async fn full_restore(
         if let Err(e) = settle_marker(marker, &owing, true) {
             log::warn!("archive: the restore marker was not written ({})", e.kind());
         }
-        sink.publish(RestoreState::Done { gaps: Vec::new() });
+        // No archive at all: said as such, never as a restore that is done.
+        sink.publish(RestoreState::NoArchive);
         return Ok((owing, Vec::new(), None));
     };
     // Newest first: the highest chunk_seq of each device leads.
@@ -2538,5 +2541,15 @@ mod tests {
             "its own chunk was fetched"
         );
         run.abort();
+    }
+
+    /// An account with no history archive says so: not `Done`, which would claim a restore.
+    #[tokio::test]
+    async fn an_account_without_an_archive_reads_no_archive() {
+        let r = owed();
+        r.fake.s().manifest = None;
+        let (_nudge, run) = r.run();
+        assert!(Owed::finished(run).await);
+        assert_eq!(r.state(), RestoreState::NoArchive);
     }
 }

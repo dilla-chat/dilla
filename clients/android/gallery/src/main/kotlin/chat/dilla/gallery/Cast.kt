@@ -35,6 +35,7 @@ object Cast {
     val bridgeWatch: CastServer = CastServer(id = "bridgeWatch", name = "Bridge Watch", host = "dilla.bridgewatch.example", handle = "ada_bw")
     val servers: List<CastServer> = listOf(midgard, vanaheim, bridgeWatch)
 
+    val retryCode: List<String> = listOf("fn retry(cmd: &Sealed) -> Option<Ack> {", "for n in 0..MAX_TRIES {", "if let Some(a) = send(cmd, n) {", "return Some(a);", "}", "None")
     val pickerEmoji: List<String> = listOf("😀", "😂", "🥲", "😎", "🤔", "😴", "🙃", "😡", "👍", "👎", "👏", "🙏", "💪", "👀", "🔥", "✨", "🎉", "❤", "🧌", "🛡", "🗝")
     val backupCodes: List<String> = listOf("MBM77-4G7OW-KL4IQ-VPI7A-WECF4-H", "YCTOH-4ZK7Y-BLRIZ-LXWYW-BOCPG-Y", "XEBFY-FRDBR-KBSKB-TEPXV-ZLBT5-R", "4CDOK-GWHDM-LR6EM-WWCSL-FNA2M-R", "YHO27-GBKHE-B5CNO-KBIUO-MYGKG-P", "UTWJU-SDPBT-4ZJXO-MAV2S-33KVO-2", "ZACX4-2OFZ3-FJVRL-OV4ZU-VH5KF-P", "5YGTJ-E3H5L-OPQUO-FXCUI-HICEQ-S", "66EXN-MSQZL-BVND5-NWSDF-LBVVY-W", "MLM6L-IVKGG-7FYQV-RMBFG-Q4K2W-X")
     val safetyNumber: List<String> = listOf("40713", "95518", "02264", "77190", "38452", "61037", "25986", "14703", "80649", "53271", "09935", "66418")
@@ -251,5 +252,21 @@ object Cast {
         const val error = "E_STORE"
         const val otherError = "E_NETWORK"
         const val version = "1.0 (412)"
+    }
+
+    object Markdown {
+        const val retryLivesIn = "the retry lives in"
+        const val file = "sealed_command.rs"
+        const val changeIsHere = ". the change is here:"
+        const val change = "git.midgard.example/raids/bridge-troll/…"
+        const val andTheDocs = "and the docs:"
+        const val docs = "dilla.example/docs/retry"
+        const val givesUp = "this is the part that gives up too early:"
+        const val language = "rust"
+        const val gotIt = "got it."
+        const val maxTries = "MAX_TRIES"
+        const val isTwoThere = "is 2 there. it is in"
+        const val patchNotes = "the patch notes"
+        const val patchHost = "(git.midgard.example)"
     }
 }

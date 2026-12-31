@@ -17,6 +17,9 @@ pub enum RestoreState {
     /// instance, or failing a check: they do not open, or their `blob_id` disagrees), by writing device and
     /// `chunk_seq`; nothing of a gap was stored, and the rest was.
     Done { gaps: Vec<(DeviceId, u64)> },
+    /// The instance stores no history archive for the account: nothing to restore. (A manifest that comes later, while the
+    /// device follows it, is restored and reads `Done`.)
+    NoArchive,
 }
 
 /// The account's archive storage: `used` bytes (the sizes of every stored archive chunk and the manifest, kinds 2
