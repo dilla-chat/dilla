@@ -7202,6 +7202,37 @@ public enum Catalogue {
       "Kari Nordmann, 18:40 · the invoice is in your mail": ["Message actions", "React", "Reply", "Reply in thread", "Copy text", "Mark unread", "Report this message", "Block Kari Nordmann"],
       "Ada, 18:52 · you · thanks, got it": ["Message actions", "React", "Reply", "Reply in thread", "Copy text", "Mark unread", "Edit", "Delete"],
     ]),
+    CatalogueEntry(id: "R5-C-markdown-l", title: "Round 5 · C markdown l", family: .conversation, looks: [.normal, .large, .small], spoken: [
+      "Back to Midgard Crew",
+      "general · Midgard Crew · 5 members",
+      "Threads",
+      "Channel info and members",
+      "Today",
+      "Björn, 19:52 · the retry lives in sealed_command.rs. the change is here: git.midgard.example/raids/bridge-troll/… · and the docs: dilla.example/docs/retry",
+      "Mira, 20:11 · this is the part that gives up too early: · Code, rust, 8 lines · fn retry(cmd: &Sealed) -> Option<Ack> {\n    for n in 0..MAX_TRIES {\n        if let Some(a) = send(cmd, n) {\n            return Some(a);\n        }\n    }\n    None\n}",
+      "Copy the code",
+      "Ada, 20:15 · you · got it. MAX_TRIES is 2 there. it is in the patch notes (git.midgard.example)",
+      "Attach a photo or file",
+      "Message #general",
+      "Send",
+    ], read: [
+      "Back to Midgard Crew",
+      "general · Midgard Crew · 5 members",
+      "Threads",
+      "Channel info and members",
+      "Today",
+      "Björn, 19:52 · the retry lives in sealed_command.rs. the change is here: git.midgard.example/raids/bridge-troll/… · and the docs: dilla.example/docs/retry",
+      "Mira, 20:11 · this is the part that gives up too early: · Code, rust, 8 lines · fn retry(cmd: &Sealed) -> Option<Ack> {\n    for n in 0..MAX_TRIES {\n        if let Some(a) = send(cmd, n) {\n            return Some(a);\n        }\n    }\n    None\n}",
+      "Copy the code",
+      "Ada, 20:15 · you · got it. MAX_TRIES is 2 there. it is in the patch notes (git.midgard.example)",
+      "Attach a photo or file",
+      "Message #general",
+      "Send",
+    ], actions: [
+      "Björn, 19:52 · the retry lives in sealed_command.rs. the change is here: git.midgard.example/raids/bridge-troll/… · and the docs: dilla.example/docs/retry": ["Message actions", "React", "Reply", "Reply in thread", "Copy text", "Mark unread", "Report this message", "Block Björn", "git.midgard.example/raids/bridge-troll/…", "dilla.example/docs/retry"],
+      "Mira, 20:11 · this is the part that gives up too early: · Code, rust, 8 lines · fn retry(cmd: &Sealed) -> Option<Ack> {\n    for n in 0..MAX_TRIES {\n        if let Some(a) = send(cmd, n) {\n            return Some(a);\n        }\n    }\n    None\n}": ["Message actions", "React", "Reply", "Reply in thread", "Copy text", "Mark unread", "Report this message", "Block Mira"],
+      "Ada, 20:15 · you · got it. MAX_TRIES is 2 there. it is in the patch notes (git.midgard.example)": ["Message actions", "React", "Reply", "Reply in thread", "Copy text", "Mark unread", "Edit", "Delete", "the patch notes"],
+    ]),
   ]
 
   private static let people: [CatalogueEntry] = [

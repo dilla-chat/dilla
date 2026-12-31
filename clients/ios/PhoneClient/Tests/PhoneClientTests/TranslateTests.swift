@@ -10,8 +10,12 @@ import Testing
   let mira = PersonView(id: "11", name: Cast.mira.name, handle: Cast.mira.handle)
   let lin = PersonView(id: "12", name: Cast.lin.name, handle: Cast.lin.handle)
 
-  func message(_ key: String, _ state: MessageState = .sent, startsGroup: Bool = false, reply: ReplyView? = nil, origin: Origin = .live, removalUnchecked: Bool = false) -> RowView {
-    .message(MessageView(key: key, id: key, author: mira, own: false, atMs: 0, text: Cast.Messages.thursdayWorks, state: state, startsGroup: startsGroup, reply: reply, origin: origin, removalUnchecked: removalUnchecked))
+  func message(
+    _ key: String, _ state: MessageState = .sent, startsGroup: Bool = false, reply: ReplyView? = nil, origin: Origin = .live, removalUnchecked: Bool = false, sharedBelow: PersonView? = nil
+  ) -> RowView {
+    .message(MessageView(
+      key: key, id: key, author: mira, own: false, atMs: 0, text: Cast.Messages.thursdayWorks, state: state, startsGroup: startsGroup, reply: reply, origin: origin, removalUnchecked: removalUnchecked,
+      sharedBelow: sharedBelow))
   }
 
   func view(_ rows: [RowView] = [], state: PageState = .ready, earlier: Earlier = .noMore, joinedLater: Bool = false) -> ConversationView {
@@ -23,6 +27,41 @@ import Testing
   func rows(_ rows: [RowView]) -> [ConversationRow] {
     guard case .rows(let content) = content(view(rows)) else { return [] }
     return content.rows
+  }
+
+  /// The engine's body: each block a range of the spans, which are what is read and pressed; a bare link shows the engine's
+  /// shortened text and opens the whole address; a spoiler's runs are one hidden span; mentions and channels lead where they name.
+  @Test func theBodyIsLaidOutInBlocksOfTheSpans() throws {
+    let host = Translate.host(Cast.midgard.host), address = "https://www.loot.example/maps/saturday/with-the-coffee-stain-and-more"
+    let body: [Block] = [
+      .heading(level: 2, [Run("Raid")]),
+      .text([Run("bring "), Run("rope", strong: true), Run(" and "), Run("ask ", spoiler: 1), Run("Björn", spoiler: 1), Run(" "), Run("@Lin", mention: .person(id: "12", me: false))]),
+      .code(text: "let x = 1", lang: "swift"),
+      .text([Run(address, link: address, shown: "loot.example/maps/saturday/with-the-coffee-stain-…"), Run(" in "), Run("#loot", mention: .channel(id: "7")), Run(" "), Run("#gone", mention: .channel(id: nil))]),
+      .list(ordered: true, start: 3, items: [Block.ListItem([Run("one")]), Block.ListItem([Run("two")], nested: Block.NestedList(ordered: false, start: 1, items: [[Run("a")]]))]),
+    ]
+    let message = MessageView(key: "m", id: "m", author: mira, own: false, atMs: 0, text: "", body: body, startsGroup: true)
+    let row = Translate.message(message, on: Cast.midgard.host, days: days)
+    let spans = try #require(row.body.spans)
+    let link = try #require(Link.of(address))
+    #expect(spans == [
+      .plain("Raid"), .plain(" · "),
+      .plain("bring "), .styled("rope", .strong), .plain(" and "), .spoiler("ask Björn"), .plain(" "), .mention(id: RemoteId(host, "12"), name: "Lin", you: false), .plain(" · "),
+      .code("let x = 1"), .plain(" · "),
+      .link(link.shown(as: "loot.example/maps/saturday/with-the-coffee-stain-…")), .plain(" in "), .channelLink(id: RemoteId(host, "7"), name: "loot"), .plain(" "), .plain("#gone"), .plain(" · "),
+      .plain("one"), .plain(" · "), .plain("two"), .plain(" · "), .plain("a"),
+    ])
+    #expect(row.blocks == [
+      .heading(level: 2, 0..<1), .text(2..<8), .code(at: 9, language: "swift"), .text(11..<16),
+      .list(ordered: true, start: 3, items: [MessageBlock.ListItem(17..<18), MessageBlock.ListItem(19..<20, nested: MessageBlock.NestedList(ordered: false, start: 1, items: [21..<22]))]),
+    ])
+    #expect(row.excerpt?.kind == .hidden, "a spoiler hides the excerpt")
+  }
+
+  /// A body of one block of text is laid out as it always was: no blocks.
+  @Test func aBodyOfOneTextIsNoLayout() {
+    let row = Translate.message(MessageView(key: "m", id: "m", author: mira, own: false, atMs: 0, text: "hello", startsGroup: true), on: Cast.midgard.host, days: days)
+    #expect(row.body == .text([.plain("hello")]) && row.blocks.isEmpty)
   }
 
   /// Where a group begins is the engine's to say, after a gap as anywhere: the phone adds no rule of its own.
@@ -39,12 +78,11 @@ import Testing
     #expect(shown.map(\.marks) == [[], [.fromArchive], [.shared(by: Cast.lin.name)], []])
   }
 
-  @Test func aLineNamesWhoSharedEachRunOfMessages() {
-    let shown = rows([message("a", origin: .shared(by: lin)), message("b", origin: .shared(by: lin)), message("c", origin: .shared(by: mira)), message("d"), message("e", origin: .shared(by: lin)),
-      message("f", origin: .shared(by: nil))])
-    #expect(shown.map(\.id) == [.sharedBy("shared-a"), .message("a"), .message("b"), .sharedBy("shared-c"), .message("c"), .message("d"), .sharedBy("shared-e"), .message("e"), .message("f")])
-    #expect(shown[0] == .sharedBy(id: "shared-a", name: Cast.lin.name))
-    #expect(shown[3] == .sharedBy(id: "shared-c", name: Cast.mira.name))
+  /// "Shared by {name}" stands under the message the engine sets it on, the last of a run: the phone makes no row of its own.
+  @Test func whoSharedARunIsNamedUnderItsLastMessage() {
+    let shown = rows([message("a", origin: .shared(by: lin)), message("b", origin: .shared(by: lin), sharedBelow: lin), message("c", origin: .shared(by: mira), sharedBelow: mira), message("d")])
+    #expect(shown.map(\.id) == [.message("a"), .message("b"), .message("c"), .message("d")])
+    #expect(shown.compactMap(\.message).map(\.sharedBelow) == [nil, Cast.lin.name, Cast.mira.name, nil])
   }
 
   @Test func aRemovalThatCouldNotBeCheckedSaysSo() {

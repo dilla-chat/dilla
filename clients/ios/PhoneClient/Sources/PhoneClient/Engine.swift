@@ -120,7 +120,7 @@ public struct StatusView: Equatable, Sendable {
 
 /// None: no restore under way. Restoring: `done` of `total` chunks read. Done: every chunk was tried, `gaps` of them in vain; then
 /// `done` and `total` are 0. Counts only, no names.
-public enum RestorePhase: Equatable, Sendable { case none, restoring, done }
+public enum RestorePhase: Equatable, Sendable { case none, restoring, done, noArchive }
 public struct RestoreView: Equatable, Sendable {
   public var phase: RestorePhase
   public var done: UInt32
@@ -234,6 +234,52 @@ public enum FailReason: Equatable, Sendable { case feedRefused, feedInvalid, ope
 public enum Earlier: Equatable, Sendable { case idle, loading, failed, noMore }
 /// A message's text cut at its spoilers, by the engine.
 public enum TextSpan: Equatable, Sendable { case plain(String), spoiler(String) }
+
+/// A message's body as the desktop's markdown reads it (`MessageView.body`).
+public enum Block: Equatable, Sendable {
+  case text([Run])
+  case code(text: String, lang: String?)
+  case quote([Run])
+  case heading(level: Int, [Run])
+  case list(ordered: Bool, start: Int, items: [ListItem])
+  case table(head: [[Run]], rows: [[[Run]]])
+
+  public struct ListItem: Equatable, Sendable {
+    public var runs: [Run]
+    public var nested: NestedList?
+    public init(_ runs: [Run], nested: NestedList? = nil) { (self.runs, self.nested) = (runs, nested) }
+  }
+  public struct NestedList: Equatable, Sendable {
+    public var ordered: Bool
+    public var start: Int
+    public var items: [[Run]]
+    public init(ordered: Bool, start: Int, items: [[Run]]) { (self.ordered, self.start, self.items) = (ordered, start, items) }
+  }
+}
+
+/// One run of a body, in one style (`SpanView`).
+public struct Run: Equatable, Sendable {
+  public enum Mention: Equatable, Sendable { case person(id: String, me: Bool), everyone(me: Bool), here(me: Bool), unknown, channel(id: String?) }
+  /// What is shown; a bare link's whole address, a mention's label, a custom emoji's ":name:".
+  public var text: String
+  public var strong = false, em = false, strike = false, code = false, muted = false
+  /// The spoiler it is in, numbered in the message's order.
+  public var spoiler: Int?
+  /// The full address it opens.
+  public var link: String?
+  /// A bare link as the phones show it: drawn in place of `text`.
+  public var shown: String?
+  public var mention: Mention?
+  /// A custom emoji's name; its picture is not drawn yet.
+  public var emoji: String?
+  public init(
+    _ text: String, strong: Bool = false, em: Bool = false, strike: Bool = false, code: Bool = false, muted: Bool = false, spoiler: Int? = nil, link: String? = nil, shown: String? = nil,
+    mention: Mention? = nil, emoji: String? = nil
+  ) {
+    (self.text, self.strong, self.em, self.strike, self.code, self.muted, self.spoiler) = (text, strong, em, strike, code, muted, spoiler)
+    (self.link, self.shown, self.mention, self.emoji) = (link, shown, mention, emoji)
+  }
+}
 public enum MessageState: Equatable, Sendable { case sent, sending, failed, cannotRead, deleted }
 public enum ReplyState: Equatable, Sendable { case there, deleted, missing }
 
@@ -266,8 +312,10 @@ public struct MessageView: Equatable, Sendable {
   public var atMs: Int64
   /// As written, spoilers included: for copying.
   public var text: String
-  /// What is drawn: the text cut at its spoilers.
+  /// What is drawn: the text cut at its spoilers. Goes once `body` is drawn on both phones.
   public var spans: [TextSpan]
+  /// What is drawn: the text as the desktop's markdown reads it.
+  public var body: [Block]
   public var state: MessageState
   public var failure: String?
   public var edited: Bool
@@ -281,14 +329,25 @@ public struct MessageView: Equatable, Sendable {
   public var removalUnchecked: Bool
   /// Somebody this person blocked wrote it.
   public var blocked: Bool
+  /// "Shared by {name}" under this message: the last of a run, within one group, that one member shared.
+  public var sharedBelow: PersonView?
   public init(
-    key: String, id: String?, seq: UInt64? = nil, author: PersonView?, own: Bool, fromThisPhone: Bool = false, atMs: Int64, text: String, spans: [TextSpan]? = nil, state: MessageState = .sent, failure: String? = nil,
+    key: String, id: String?, seq: UInt64? = nil, author: PersonView?, own: Bool, fromThisPhone: Bool = false, atMs: Int64, text: String, spans: [TextSpan]? = nil, body: [Block]? = nil, state: MessageState = .sent, failure: String? = nil,
     edited: Bool = false, startsGroup: Bool, reply: ReplyView? = nil, reactions: [ReactionView] = [], mentionsMe: Bool = false, hasFiles: Bool = false,
-    origin: Origin = .live, removalUnchecked: Bool = false, blocked: Bool = false
+    origin: Origin = .live, removalUnchecked: Bool = false, blocked: Bool = false, sharedBelow: PersonView? = nil
   ) {
+    self.sharedBelow = sharedBelow
     (self.key, self.id, self.seq, self.author, self.own, self.fromThisPhone, self.atMs, self.text) = (key, id, seq, author, own, fromThisPhone, atMs, text)
     // Without spans, the text stands plain (and an empty one has none), as the stand-in has it.
     self.spans = spans ?? (text.isEmpty ? [] : [.plain(text)])
+    // Without a body, the spans in one block of text, a spoiler each.
+    var spoiler = 0
+    self.body = body ?? (self.spans.isEmpty ? [] : [.text(self.spans.map { span in
+      switch span {
+      case .plain(let text): return Run(text)
+      case .spoiler(let text): spoiler += 1; return Run(text, spoiler: spoiler)
+      }
+    })])
     (self.state, self.failure, self.edited, self.startsGroup, self.reply, self.reactions, self.mentionsMe, self.hasFiles) = (state, failure, edited, startsGroup, reply, reactions, mentionsMe, hasFiles)
     (self.origin, self.removalUnchecked, self.blocked) = (origin, removalUnchecked, blocked)
   }

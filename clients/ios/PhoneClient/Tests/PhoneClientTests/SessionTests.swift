@@ -135,6 +135,30 @@ import Testing
     }
   }
 
+  /// A link opens its whole address through the system; "copy" puts a code block's code on the clipboard, and nothing else of it.
+  @Test func aLinkOpensAndACodeBlockIsCopied() async throws {
+    let keys = KeysInMemory(), engine = StandIn(keys: keys)
+    var opened: [URL] = [], copied: [String] = []
+    let session = Session(engine: engine, deviceName: "iPhone", days: days, remembered: RememberedInMemory(), opens: { opened.append($0) }, copies: { copied.append($0) })
+    try await signIn(session)
+    session.home.send(.tab(.messages))
+    try await until("the DM") { if case .ready(let dms) = session.messages.state.rows { !dms.isEmpty } else { false } }
+    guard case .ready(let dms) = session.messages.state.rows, let mira = dms.first else { return }
+    session.messages.send(.open(id: mira.id))
+    try await until("the conversation") { session.place == .conversation }
+    let page = try #require(session.conversation)
+    let link = try #require(Link.of("https://loot.example/maps/saturday")).shown(as: "loot.example/…")
+    let row = MessageRow(
+      id: "code", author: Person(id: page.state.id, name: "Mira", handle: "mira", initials: "MI"), time: "20:11",
+      body: .text([.plain("see"), .plain(" · "), .code("let x = 1"), .plain(" · "), .link(link)]), blocks: [.text(0..<1), .code(at: 2, language: "swift"), .text(4..<5)])
+    page.state.content = .rows(ConversationRows([.message(row)]))
+    page.send(InConversation(page.state.id, .act(id: "code", .copyCode(at: 2))))
+    page.send(InConversation(page.state.id, .act(id: "code", .copyCode(at: 0))))
+    page.send(InConversation(page.state.id, .act(id: "code", .openLink(link))))
+    #expect(copied == ["let x = 1"], "only the code, and only from a code span")
+    #expect(opened == [URL(string: "https://loot.example/maps/saturday")!])
+  }
+
   @Test func aPhoneIsAddedSendsAndReceivesAndStaysSignedIn() async throws {
     let keys = KeysInMemory(), engine = StandIn(keys: keys)
     let session = try await signedIn(keys, engine: engine)
@@ -221,6 +245,23 @@ import Testing
     engine.restore = RestoreView(phase: .none, done: 0, total: 0, gaps: 0)
     await session.refresh()
     #expect(session.home.state.restored == nil && !session.home.state.hasGaps)
+  }
+
+  /// An account without any history backup says so on Home, until closed, once: also after a new start.
+  @Test func noBackupIsSaidOnceUntilClosed() async throws {
+    let defaults = RememberedInMemory(), keys = KeysInMemory(), engine = StandIn(keys: keys, answerAfter: nil)
+    engine.restore = RestoreView(phase: .noArchive)
+    let session = Session(engine: engine, deviceName: "iPhone", days: days, remembered: defaults)
+    try await signIn(session)
+    #expect(session.home.state.noArchive && !session.home.state.hasGaps && session.home.state.restored == nil)
+    session.home.send(.closeHistory)
+    #expect(!session.home.state.noArchive)
+    await session.refresh()
+    #expect(!session.home.state.noArchive, "said once")
+    await session.background()
+    let again = Session(engine: engine, deviceName: "iPhone", days: days, remembered: defaults)
+    await again.open()
+    #expect(!again.home.state.noArchive, "also after a new start")
   }
 
   /// Once closed, the gaps card stays closed for that instance, also after a new start; another instance says its own.

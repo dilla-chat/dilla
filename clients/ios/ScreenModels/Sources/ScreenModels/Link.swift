@@ -26,6 +26,9 @@ public struct Link: Equatable, Hashable, Sendable, CustomStringConvertible, Cust
     return Link(shown: written, address: rest == nil ? "https://\(written)" : written, host: host)
   }
 
+  /// The same address, shown otherwise: shortened by the engine, or as the words a sender gave it.
+  public func shown(as words: String) -> Link { Link(shown: words, address: address, host: host) }
+
   public var description: String { "Link(\(shown.count))" }
   public var debugDescription: String { description }
 
