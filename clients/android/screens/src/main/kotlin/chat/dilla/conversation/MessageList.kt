@@ -64,6 +64,7 @@ import chat.dilla.components.Spinner
 import chat.dilla.components.TextButton
 import chat.dilla.components.Touch
 import chat.dilla.components.WordButton
+import chat.dilla.components.betweenGroups
 import chat.dilla.components.dashed
 import chat.dilla.components.itemOfList
 import chat.dilla.components.listOfItems
@@ -85,6 +86,7 @@ import chat.dilla.design.Words
 import chat.dilla.design.floats
 import chat.dilla.design.isolated
 import chat.dilla.design.style
+import chat.dilla.design.stepped
 import chat.dilla.model.MessageAction
 import chat.dilla.model.MessageBody
 import chat.dilla.model.MessageRow
@@ -168,7 +170,10 @@ internal fun MessageList(place: Place, content: Content.Rows, given: Once<Conver
     AskForOlder(list, rows, content.older, send)
     if (content.older == Older.Failed) AskOnComingBack(list) { tell(ConversationAction.LoadOlder) }
     FollowOwn(list, rows)
-    LazyColumn(Modifier.fillMaxSize().then(still.touch).listOfItems(count), list, contentPadding = PaddingValues(top = if (hasNews) Sizes.listPadding + Sizes.fileCard * (if (Dilla.look.stacks) 2 else 1) + Sizes.shadowFloatingBlur else Sizes.listPadding / 2, bottom = Sizes.listPadding / 2), reverseLayout = true, verticalArrangement = if (place is Place.Thread) Arrangement.Top else Arrangement.Bottom) {
+    // Round 5 (R5-B): from the header's line to the first day line or group message-list-top, of which the first row has one line of
+    // the body above it already; under the last message message-list-bottom.
+    val top = (stepped(Sizes.messageListTop, Sizes.messageListTopSmallest, Sizes.messageListTopLarge) - betweenGroups()).coerceAtLeast(0.dp)
+    LazyColumn(Modifier.fillMaxSize().then(still.touch).listOfItems(count), list, contentPadding = PaddingValues(top = if (hasNews) Sizes.listPadding + Sizes.fileCard * (if (Dilla.look.stacks) 2 else 1) + Sizes.shadowFloatingBlur else top, bottom = Sizes.messageListBottom), reverseLayout = true, verticalArrangement = if (place is Place.Thread) Arrangement.Top else Arrangement.Bottom) {
         rows(still) { at, row ->
             when (row) {
                 is ConversationRow.Day -> DayLine(row.day)

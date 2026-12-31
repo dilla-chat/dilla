@@ -37,6 +37,7 @@ import chat.dilla.design.Shortening
 import chat.dilla.design.Sizes
 import chat.dilla.design.Type
 import chat.dilla.design.Words
+import chat.dilla.design.stepped
 import chat.dilla.design.spokenName
 import chat.dilla.design.time
 import chat.dilla.home.DmPreview
@@ -112,14 +113,16 @@ fun DmRowView(row: DmRow, onOpen: () -> Unit, onActions: () -> Unit, onRead: () 
     }
 }
 
+/** What is unread, in a round-ended pill: as high as round 5 draws it at the phone's text size (unread-count-height), and at least as wide. */
 @Composable
-private fun UnreadPill(mark: Mark) {
+fun UnreadPill(mark: Mark) {
     val (text, ground) = when (mark) {
         Mark.None -> return
         is Mark.New -> "${mark.n}" to Colors.accent
         is Mark.Mention -> "@${mark.n}" to Colors.warn
     }
-    Box(Modifier.sizeIn(minWidth = Sizes.unreadCount, minHeight = Sizes.unreadCount).background(ground, CircleShape).atLeastAsWideAsHigh().padding(horizontal = Sizes.unreadCountPadding), Alignment.Center) {
+    val high = stepped(Sizes.unreadCountHeight, Sizes.unreadCountHeightSmallest, Sizes.unreadCountHeightLarge)
+    Box(Modifier.sizeIn(minWidth = high, minHeight = high).background(ground, CircleShape).atLeastAsWideAsHigh().padding(horizontal = Sizes.unreadCountPadding), Alignment.Center) {
         DillaText(text, Type.unreadCount, Modifier.unspoken(), Colors.inkOnAccent)
     }
 }

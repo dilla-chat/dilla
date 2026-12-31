@@ -55,6 +55,8 @@ import chat.dilla.design.Shortening
 import chat.dilla.design.Sizes
 import chat.dilla.design.Type
 import chat.dilla.design.Words
+import chat.dilla.design.at
+import chat.dilla.design.stepped
 import chat.dilla.design.isolated
 import chat.dilla.design.plain
 import chat.dilla.design.spokenName
@@ -153,7 +155,10 @@ internal fun AboveField(state: FieldState, onAction: (FieldAction) -> Unit, modi
 @Composable
 private fun FieldRow(state: FieldState.Open, writing: Writing, onAction: (FieldAction) -> Unit, isShort: Boolean) {
     val large = Dilla.look.stacks
-    val high = if (large) Sizes.largestField else Sizes.messageField
+    // Round 5: the field's least height goes with the text size (message-field-height), its words in the phone's own face (Type.messageField).
+    val high = if (large) Sizes.largestField else stepped(Sizes.messageFieldHeight, Sizes.messageFieldHeightSmallest, Sizes.messageFieldHeightLarge)
+    // One line of the phone's own face fills it no higher than that, also at the largest text.
+    val around = minOf(Sizes.composerPaddingVertical, ((high.value - Type.messageField.at(Dilla.look.textFactor).line) / 2).coerceAtLeast(0f).dp)
     // By what stands here, which the app may not have shown yet.
     val canSend = state.copy(text = writing.typing.value.text).canSend
     val hasKeyboard = hasKeyboard()
@@ -172,16 +177,16 @@ private fun FieldRow(state: FieldState.Open, writing: Writing, onAction: (FieldA
         val tooLong = state.left?.takeIf { it < 0 }?.let { Words.e1NCharactersTooMany(-it) }
         val keyboard = KeyboardOptions(KeyboardCapitalization.Sentences, autoCorrectEnabled = true, KeyboardType.Text, ImeAction.Default)
         Field(
-            state.text, {}, Modifier.weight(1f).focusRequester(writing.focus).onPreInterceptKeyBeforeSoftKeyboard { writing.takes(it, isBefore = true) }.onPreviewKeyEvent { writing.takes(it, isBefore = false) }, busy = state.editing == Editing.Saving, isSecret = false, Type.field, tooLong, name = null, state = if (hasKeyboard) Words.e1KeyboardConnectedEnterSends() else null, content = null, keyboard, onDone = null,
+            state.text, {}, Modifier.weight(1f).focusRequester(writing.focus).onPreInterceptKeyBeforeSoftKeyboard { writing.takes(it, isBefore = true) }.onPreviewKeyEvent { writing.takes(it, isBefore = false) }, busy = state.editing == Editing.Saving, isSecret = false, Type.messageField, tooLong, name = null, state = if (hasKeyboard) Words.e1KeyboardConnectedEnterSends() else null, content = null, keyboard, onDone = null,
             lines = if (large) Sizes.largestMessageFieldMaxLines else Sizes.messageFieldMaxLines,
             written = writing.typing, onWritten = writing::typed,
         ) { isFocused, inner ->
             Box {
                 // The label of the field, also once something stands in it.
                 Box(Modifier.matchParentSize().semantics { text = AnnotatedString(plain(label)) })
-                FieldBox(isFocused, tooLong != null, high, Sizes.composerPaddingVertical, inner, before = { DillaText("›", Type.field.copy(weight = BOLD), Modifier.unspoken(), Colors.accent) }) {
+                FieldBox(isFocused, tooLong != null, high, around, inner, before = { DillaText("›", Type.field.copy(weight = BOLD), Modifier.unspoken(), Colors.accent) }) {
                     // With large text a long name would make the empty field three lines high.
-                    if (writing.typing.value.text.isEmpty()) DillaText(if (large) Words.dmCallMessage() else label, Type.field, Modifier.unspoken(), Dilla.colors.textQuiet, shorten = Shortening.Name, maxLines = 1)
+                    if (writing.typing.value.text.isEmpty()) DillaText(if (large) Words.dmCallMessage() else label, Type.messageField, Modifier.unspoken(), Dilla.colors.textQuiet, shorten = Shortening.Name, maxLines = 1)
                 }
             }
         }

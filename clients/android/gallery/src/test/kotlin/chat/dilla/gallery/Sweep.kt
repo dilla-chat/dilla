@@ -180,15 +180,17 @@ class Sweep {
             if (windows > 1) found += Finding(null, "it has $windows windows, and the checks compare nothing between two. Draw the sheet in the page, or let the fixture say that the design needs a dialog")
             for (check in checks) check.look(check, shown).forEach { found += Finding(check, it) }
         }
-        fun walk(forward: Boolean, look: () -> Unit) {
+        // A list inside another that moves is walked once all of it is in sight there, and else where the other one ends: a row of
+        // pictures at the edge would be walked while half of it is outside the page.
+        fun walk(forward: Boolean, wholeOnly: Boolean = false, look: () -> Unit) {
             while (true) {
-                val area = shown(page).areas.firstOrNull { it.id !in walked } ?: return
+                val area = shown(page).areas.firstOrNull { it.id !in walked && (!wholeOnly || it.isWholeInSight()) } ?: return
                 walked += area.id
                 var steps = 0
                 while (move(area, forward, isFirst = steps == 0)) {
                     if (++steps > MOST_STEPS) { found += Finding(null, "a list has no end after $MOST_STEPS steps"); break }
                     look()
-                    walk(forward, look)
+                    walk(forward, wholeOnly = true, look)
                 }
             }
         }
@@ -215,6 +217,9 @@ class Sweep {
         page.under.filterKeys { it !in page.fine }.forEach { (at, words) -> found += Finding(at.first, words) }
         return found.distinctBy { it.check to it.text }
     }
+
+    /** Whether all of it is in sight: what an area around it cuts off, its bounds have not. */
+    private fun SemanticsNode.isWholeInSight(): Boolean = boundsInRoot.height >= size.height - 1 && boundsInRoot.width >= size.width - 1
 
     /** What is said outside of every area that scrolls. */
     private fun Shown.fixed(): List<String> = stops.filterNot { it.scrolls() }.map { it.speech().joinToString() }.filter { it.isNotEmpty() }

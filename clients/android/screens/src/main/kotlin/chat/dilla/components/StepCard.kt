@@ -67,6 +67,7 @@ import chat.dilla.design.GlowToken
 import chat.dilla.design.Icons
 import chat.dilla.design.Sizes
 import chat.dilla.design.Type
+import chat.dilla.design.TypeToken
 import chat.dilla.design.Words
 import chat.dilla.design.at
 import kotlin.math.min
@@ -132,10 +133,10 @@ fun StepTitle(title: String, text: String?) {
 
 /** A quiet label with a line after it, or with [centred] one on each side. [accent]: it is one to look for. */
 @Composable
-fun SectionLine(text: String, modifier: Modifier = Modifier, centred: Boolean = false, accent: Boolean = false) = Row(modifier.fillMaxWidth(), Arrangement.spacedBy(Sizes.rowGap), Alignment.CenterVertically) {
+fun SectionLine(text: String, modifier: Modifier = Modifier, centred: Boolean = false, accent: Boolean = false, type: TypeToken? = null) = Row(modifier.fillMaxWidth(), Arrangement.spacedBy(Sizes.rowGap), Alignment.CenterVertically) {
     val line = if (accent) Colors.accent else Dilla.colors.hairline
     if (centred) LineAcross(line)
-    DillaText(text, if (accent) Type.micro.copy(weight = BOLD) else Type.micro.copy(weight = Type.body.weight), color = if (accent) Dilla.colors.accentSign else Dilla.colors.textQuiet)
+    DillaText(text, type ?: if (accent) Type.micro.copy(weight = BOLD) else Type.micro.copy(weight = Type.body.weight), color = if (accent) Dilla.colors.accentSign else Dilla.colors.textQuiet)
     LineAcross(line)
 }
 @Composable

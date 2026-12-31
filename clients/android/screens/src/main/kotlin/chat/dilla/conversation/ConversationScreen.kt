@@ -98,6 +98,7 @@ import chat.dilla.design.Shortening
 import chat.dilla.design.Sizes
 import chat.dilla.design.Type
 import chat.dilla.design.Words
+import chat.dilla.design.stepped
 import chat.dilla.design.at
 import chat.dilla.design.isolated
 import chat.dilla.design.plain
@@ -318,7 +319,7 @@ private fun Shared(
 ) {
     val text = Type.body.style(Colors.text)
     val typingHeight = typingHeight()
-    val oneLine = if (Dilla.look.stacks) Sizes.largestField else Sizes.messageField
+    val oneLine = if (Dilla.look.stacks) Sizes.largestField else stepped(Sizes.messageFieldHeight, Sizes.messageFieldHeightSmallest, Sizes.messageFieldHeightLarge)
     // The lines are only there while they are drawn. The list is always there, so that it keeps its place.
     SubcomposeLayout(modifier) { room ->
         fun part(which: Part, content: @Composable () -> Unit) = subcompose(which) { Box(propagateMinConstraints = true) { content() } }.single()
@@ -477,25 +478,25 @@ private fun Header(state: ConversationState, isShort: Boolean, send: (Conversati
     when (val place = state.place) {
         is Place.Channel -> PhoneHeader(
             place.name, back, sign = "# ", about = if (isShort) null else listOfNotNull(isolated(place.server), place.members?.let { Words.settingsRedesignMembersCountOther(it) }).joinToString(" · "), backName = Words.dAChannelBackToServer(place.server),
-            call = call, actions = listOf(
+            call = call, isConversation = true, actions = listOf(
                 HeaderAction(if (place.newThreads > 0) Words.fThreadsButtonThreadsNWithNew(place.newThreads) else Words.layoutHeaderThreads(), Icons.threads, isMarked = place.newThreads > 0) { send(ConversationAction.OpenThreads) },
                 HeaderAction(Words.dAChannelChannelInfoAndMembers(), Icons.info) { send(ConversationAction.OpenInfo) },
             ).besideCall(),
         )
         // Of somebody who has left nobody knows how they are, and nobody can call them.
         is Place.Dm -> "@${isolated(place.person.handle)}".let { handle -> if ((state.field as? FieldState.Closed)?.reason is FieldClosed.HasLeft) PhoneHeader(
-            place.person.name, back, about = if (isShort) null else handle, handle = handle.takeIf { !isShort }, person = place.person.copy(presence = Presence.Unknown), backName = Words.dEABackToMessages(), actions = callAndInfo(place.person.name, send).drop(1),
+            place.person.name, back, about = if (isShort) null else handle, handle = handle.takeIf { !isShort }, person = place.person.copy(presence = Presence.Unknown), backName = Words.dEABackToMessages(), actions = callAndInfo(place.person.name, send).drop(1), isConversation = true,
         ) else if ((state.callBar?.place as? CallPlace.Dm)?.id == state.id) PhoneHeader(
             // In a call with them: the header says so, and offers no second way to call. Known by the conversation, never by a name, as two may share one.
             place.person.name, back, about = Words.k3DmDuringInACallWithYou().takeIf { !isShort }, handle = handle.takeIf { !isShort }, person = place.person, backName = Words.dEABackToMessages(),
-            actions = callAndInfo(place.person.name, send).drop(1).besideCall(), call = call, aboutColor = Colors.liveText,
-        ) else PhoneHeader(place.person.name, back, about = place.about.takeIf { !isShort }, handle = handle.takeIf { !isShort }, person = place.person, backName = Words.dEABackToMessages(), actions = callAndInfo(place.person.name, send).besideCall(), call = call) }
+            actions = callAndInfo(place.person.name, send).drop(1).besideCall(), call = call, aboutColor = Colors.liveText, isConversation = true,
+        ) else PhoneHeader(place.person.name, back, about = place.about.takeIf { !isShort }, handle = handle.takeIf { !isShort }, person = place.person, backName = Words.dEABackToMessages(), actions = callAndInfo(place.person.name, send).besideCall(), call = call, isConversation = true) }
         // The way back leads to the message that started it, and so does what says where one is.
         is Place.Thread -> PhoneHeader(
             Words.threadTitle(), back, about = if (isShort) null else "# ${isolated(place.channel)} · ${isolated(place.server)}", saidAbout = "${isolated(place.channel)} · ${isolated(place.server)}",
             backName = Words.dAChannelBackToServer("#${isolated(place.channel)}"), onTitle = back, call = call,
         )
-        is Place.Group -> PhoneHeader(place.title, back, about = if (isShort) null else Words.settingsRedesignSafetyCountOther(place.people), backName = Words.dEABackToMessages(), actions = callAndInfo(place.title, send).besideCall(), call = call)
+        is Place.Group -> PhoneHeader(place.title, back, about = if (isShort) null else Words.settingsRedesignSafetyCountOther(place.people), backName = Words.dEABackToMessages(), actions = callAndInfo(place.title, send).besideCall(), call = call, isConversation = true)
     }
 }
 

@@ -156,7 +156,7 @@ fun MessageView(message: MessageRow, onAction: (MessageAction) -> Unit, modifier
     val spans = (body as? MessageBody.Text ?: (body as? MessageBody.Blocked)?.shown)?.spans
     val aboutYou = !message.own && spans.orEmpty().any { it is Span.Mention && it.you }
     // Round 5: one line of the body above a group, a quarter of it between two messages of one group.
-    val above = if (message.startsGroup) stepped(Sizes.messageBetweenGroups, Sizes.messageBetweenGroupsSmallest, Sizes.messageBetweenGroupsLarge)
+    val above = if (message.startsGroup) betweenGroups()
     else stepped(Sizes.messageWithinGroup, Sizes.messageWithinGroupSmallest, Sizes.messageWithinGroupLarge)
     val folds = Dilla.look.railFolds
     val rail = stepped(Sizes.railAvatar, Sizes.railAvatarSmallest, Sizes.railAvatarLarge)
@@ -381,11 +381,18 @@ private const val MOST_LETTERS = 72
 private const val LETTER = 0.6f
 private const val SYSTEM_LETTER = 0.47f
 
-/** Where another day begins in a conversation, and where what is new does. */
+/**
+ * Where another day begins in a conversation, and where what is new does. Round 5 (R5-B): one line of the body above it, as above a group
+ * (message-between-groups); what follows has room of its own above it.
+ */
 @Composable
-fun DayLine(day: String, modifier: Modifier = Modifier) = SectionLine(day, modifier.padding(start = Sizes.marginRow, top = Sizes.dayLinePaddingVertical, end = Sizes.marginRow).semantics(mergeDescendants = true) { heading() })
+fun DayLine(day: String, modifier: Modifier = Modifier) = SectionLine(day, modifier.padding(start = Sizes.listSide, top = betweenGroups(), end = Sizes.listSide).semantics(mergeDescendants = true) { heading() }, type = Type.dayLine)
 @Composable
-fun NewMessagesLine(modifier: Modifier = Modifier) = SectionLine(Words.messagesNewDivider(), modifier.padding(horizontal = Sizes.marginRow, vertical = Sizes.dayLinePaddingVertical).semantics(mergeDescendants = true) { heading() }, accent = true)
+fun NewMessagesLine(modifier: Modifier = Modifier) = SectionLine(Words.messagesNewDivider(), modifier.padding(start = Sizes.listSide, top = betweenGroups(), end = Sizes.listSide).semantics(mergeDescendants = true) { heading() }, accent = true, type = Type.newMessagesLine)
+
+/** Above a group, a day line and "NEW MESSAGES": one line of the body at the phone's text size. */
+@Composable
+internal fun betweenGroups(): Dp = stepped(Sizes.messageBetweenGroups, Sizes.messageBetweenGroupsSmallest, Sizes.messageBetweenGroupsLarge)
 
 /** Who shared the messages above it: under the group, in the body's column (round 5, R5-1: shared-by-above, Type.note). */
 @Composable
