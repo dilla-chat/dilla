@@ -10,7 +10,7 @@ comes with a note at its end, and both phones are told.
 notes at the end.
 
 **Added after the freeze (30 December, the rules from the data, the review's I1 and I3).** Both phones only translate these:
-- **Added:** `MessageView.spans: List<TextSpan>` and the enum `TextSpan` (`Plain(text)`, `Spoiler(text)`): draw these, not `text`.
+- **Added, then removed (31 December):** `MessageView.spans` and the enum `TextSpan`; `MessageView.body` replaced them.
 - **Added:** `ConversationView.state: ConversationState` (`Ready`, `Joining`, `NotAMember(rejoin)`, `Unsupported`,
   `Failed(reason, code, canRetry)`) and the enum `FailReason` (`FeedRefused`, `FeedInvalid`, `Open`).
 - **Added:** `ConversationView.earlier: Earlier` (`Idle`, `Loading`, `Failed`, `NoMore`).
@@ -23,16 +23,16 @@ notes at the end.
 
 **Added after the freeze (31 December, a message's body by the desktop's markdown):** `MessageView.body: List<BlockView>`
 and the types `BlockView`, `SpanView`, `MentionView`, `EmojiView`, `ListItemView`, `NestedListView`, `CellView`,
-`TableRowView`; `SpanView.shown`, a bare link shortened by round 5's rule. `MessageView.spans` stays until both phones draw
-`body`, then goes.
+`TableRowView`; `SpanView.shown`, a bare link shortened by round 5's rule. `MessageView.spans` went once both phones drew `body`.
 
 **Added after the freeze (30 December, the new device's history, plan part 1):** `StatusView.restore: RestoreView` and the enum
 `RestorePhase` (`None`, `Restoring`, `Done`, and since 31 December `NoArchive`).
 
 **Added after the freeze (31 December, the second final review):** `PhoneClient.copyText`. The engine's records print
 no decrypted text in their Debug output. The live tests' hooks are behind the crate's `testing` feature, not in the shipped
-library. `MessageView.spans` and `TextSpan` stay: the iPhone still maps them (`RealEngine.swift`); they go once it no longer
-does.
+library.
+
+**Removed (31 December, once both phones drew `body`):** `MessageView.spans` and the enum `TextSpan`.
 
 **Added after the freeze (31 December, round 5):** `RestorePhase.NoArchive`; `MessageView.sharedBelow` ("Shared by {name}"
 under a group's run), which replaces the phones' own line per shared run; `ReplyView.mine` (a quote of one's own message
@@ -235,13 +235,7 @@ MessageView {
   own: Boolean                      // this person, on any device
   fromThisPhone: Boolean            // written on this phone and still on its way or failed
   atMs: Long
-  text: String                      // as written, spoilers included: for copying, and for the "show" of a blocked one's row
-  spans: List<TextSpan>             // text cut at its spoilers: draw these. Plain(text) | Spoiler(text), the spoiler's words without
-                                    //   its "||", drawn hidden until pressed. The desktop's rule (dilla-core's spoiler_spans, as
-                                    //   the desktop's previews and its markdown): "||" to "||" on one line, not empty, a "|" after
-                                    //   "\" no mark. Each text is as written (a "\" stays). With a code span or a link in the
-                                    //   message, every "||" is tried as an opener: a phone may then hide a little more than the
-                                    //   desktop draws, never less. Empty text, no spans.
+  text: String                      // as written, spoilers included: never drawn nor copied (body and copyText are)
   body: List<BlockView>             // text as the desktop's markdown reads it (dilla-client's features::markdown, the desktop's
                                     //   own parser, moved there for both): draw this. Below.
   state: MessageState               // Sent, Sending, Failed, CannotRead, Deleted

@@ -614,41 +614,46 @@ fn a_pages_group_is_the_one_the_desktop_reads() {
 
 // ---- Rules from the data, once for both phones (the review's I1 and I3)
 
-fn plain(text: &str) -> TextSpan {
-    TextSpan::Plain { text: text.into() }
-}
-
-fn spoiler(text: &str) -> TextSpan {
-    TextSpan::Spoiler { text: text.into() }
+/// The spoiler runs of `text`'s body: each spoiler's number and its words.
+fn spoilers_of(text: &str) -> Vec<(u32, String)> {
+    let s = world(vec![item(1, ADA, NOON, text)]);
+    let view = conversation(&s, GENERAL, 0, None).unwrap();
+    let mut out: Vec<(u32, String)> = Vec::new();
+    for block in &messages(&view)[0].body {
+        let BlockView::Text { spans } = block else {
+            continue;
+        };
+        for span in spans {
+            if let Some(n) = span.spoiler {
+                match out.last_mut() {
+                    Some((m, words)) if *m == n => words.push_str(&span.text),
+                    _ => out.push((n, span.text.clone())),
+                }
+            }
+        }
+    }
+    out
 }
 
 #[test]
 fn a_messages_spoilers_are_cut_by_the_desktops_rule() {
     assert_eq!(
-        spans("the end is ||the butler|| really"),
-        [
-            plain("the end is "),
-            spoiler("the butler"),
-            plain(" really")
-        ]
+        spoilers_of("the end is ||the butler|| really"),
+        [(0, "the butler".to_owned())]
     );
-    assert_eq!(spans("||all||"), [spoiler("all")]);
+    assert_eq!(spoilers_of("||all||"), [(0, "all".to_owned())]);
     assert_eq!(
-        spans("a ||b|| c ||d||"),
-        [plain("a "), spoiler("b"), plain(" c "), spoiler("d")]
+        spoilers_of("a ||b|| c ||d||"),
+        [(0, "b".to_owned()), (1, "d".to_owned())]
     );
     // Not empty, not across a line, and an escaped pipe is no mark.
-    assert_eq!(spans("||||"), [plain("||||")]);
-    assert_eq!(spans("||one\ntwo||"), [plain("||one\ntwo||")]);
-    assert_eq!(spans("\\||no|| mark"), [plain("\\||no|| mark")]);
-    assert_eq!(spans("an ||open one"), [plain("an ||open one")]);
-    assert_eq!(spans(""), Vec::<TextSpan>::new());
-    // The row carries them, and the text as written.
+    for none in ["||||", "||one\ntwo||", "\\||no|| mark", "an ||open one", ""] {
+        assert_eq!(spoilers_of(none), [], "{none:?}");
+    }
+    // The row keeps its text as written.
     let s = world(vec![item(1, ADA, NOON, "it was ||him||")]);
     let view = conversation(&s, GENERAL, 0, None).unwrap();
-    let row = messages(&view)[0];
-    assert_eq!(row.text, "it was ||him||");
-    assert_eq!(row.spans, [plain("it was "), spoiler("him")]);
+    assert_eq!(messages(&view)[0].text, "it was ||him||");
 }
 
 #[test]

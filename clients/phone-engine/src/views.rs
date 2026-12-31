@@ -225,18 +225,6 @@ pub enum Earlier {
     NoMore,
 }
 
-/// A piece of a message's text: plain, or a spoiler drawn hidden until it is pressed.
-#[derive(Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum TextSpan {
-    Plain {
-        text: String,
-    },
-    /// The words between the `||`, without them.
-    Spoiler {
-        text: String,
-    },
-}
-
 /// A block of a message's body, as the desktop draws it.
 #[derive(Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum BlockView {
@@ -393,8 +381,6 @@ pub struct MessageView {
     pub from_this_phone: bool,
     pub at_ms: i64,
     pub text: String,
-    /// `text` cut at its spoilers, by the desktop's rule: kept until both phones draw `body`.
-    pub spans: Vec<TextSpan>,
     /// `text` as the desktop's markdown reads it (dilla-client's `features::markdown`, the desktop's own parser): blocks of
     /// styled runs. Draw this.
     pub body: Vec<BlockView>,
@@ -490,15 +476,6 @@ impl std::fmt::Debug for LastLine {
     }
 }
 
-impl std::fmt::Debug for TextSpan {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Plain { text } => write!(f, "Plain({:?})", Redacted(text)),
-            Self::Spoiler { text } => write!(f, "Spoiler({:?})", Redacted(text)),
-        }
-    }
-}
-
 impl std::fmt::Debug for BlockView {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -581,7 +558,6 @@ impl std::fmt::Debug for MessageView {
             .field("from_this_phone", &self.from_this_phone)
             .field("at_ms", &self.at_ms)
             .field("text", &Redacted(&self.text))
-            .field("spans", &self.spans)
             .field("body", &self.body)
             .field("state", &self.state)
             .field("failure", &self.failure)
@@ -855,30 +831,6 @@ fn day_hint(at_ms: i64, now_ms: i64, offset_min: i32) -> DayHint {
         2..=6 => DayHint::ThisWeek,
         _ => DayHint::Older,
     }
-}
-
-/// `body` in its plain and spoiler pieces, by the desktop's own rule (`spoiler_spans`: on one line, not empty, a pipe
-/// after a backslash no mark). The text of each is as written.
-pub fn spans(body: &str) -> Vec<TextSpan> {
-    let mut out = Vec::new();
-    let mut at = 0;
-    for r in dilla_client::features::notify::spoiler_spans(body) {
-        if r.start > at {
-            out.push(TextSpan::Plain {
-                text: body[at..r.start].to_owned(),
-            });
-        }
-        out.push(TextSpan::Spoiler {
-            text: body[r.start + 2..r.end - 2].to_owned(),
-        });
-        at = r.end;
-    }
-    if at < body.len() {
-        out.push(TextSpan::Plain {
-            text: body[at..].to_owned(),
-        });
-    }
-    out
 }
 
 /// Codes of an `open` that another try does not mend.
@@ -1544,7 +1496,6 @@ fn message(
         from_this_phone: i.own && matches!(state, MessageState::Sending | MessageState::Failed),
         at_ms: ms(i.ts),
         text: i.body.clone(),
-        spans: spans(&i.body),
         body: body_of(s, &i.body, community, i.mention),
         state,
         failure: (state == MessageState::Failed && !i.reason.is_empty()).then(|| i.reason.clone()),
