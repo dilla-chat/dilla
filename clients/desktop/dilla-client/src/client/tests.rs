@@ -5864,12 +5864,13 @@ pub(crate) fn offline_inner_closed(
     offline_inner_on(store, state_rx)
 }
 
-/// [`offline_inner_closed`] whose snapshots the test publishes itself.
+/// [`offline_inner_closed`] whose snapshots the test publishes itself. Its requests fail at once
+/// ([`crate::http::UNREACHABLE`]): a port nothing listens on is tried again for about two seconds on Windows.
 pub(crate) fn offline_inner_on(
     store: Arc<Mutex<rusqlite::Connection>>,
     state_rx: watch::Receiver<Arc<AppState>>,
 ) -> (Arc<Inner>, Published, tempfile::TempDir) {
-    offline_inner_at("http://127.0.0.1:9", store, state_rx)
+    offline_inner_at(crate::http::UNREACHABLE, store, state_rx)
 }
 
 /// [`offline_inner_on`] whose HTTP requests go to `base`.

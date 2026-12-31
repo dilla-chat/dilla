@@ -1364,6 +1364,10 @@ struct Moderation {
 
 fn moderation_world(tag: &str) -> Moderation {
     let w = world(tag, 0);
+    // A removal's proof carries this device's reading of the instance's time, and the instance refuses one outside its
+    // window: the test host's clock stands still unless it follows the wall clock, as a real one runs. On a busy runner
+    // the press came more than the window after the host started.
+    w.host.follow_wall_clock();
     let ada = Rc::new(w.start(&w.ada));
     let bea = w.start(&w.bjorn);
     let general = w.general(&ada);
