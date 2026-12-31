@@ -31,6 +31,7 @@ import chat.dilla.home.ServersState
 import chat.dilla.model.ConnectionLine
 import chat.dilla.model.Mark
 import chat.dilla.model.NotifyChoice
+import chat.dilla.model.Progress
 import chat.dilla.model.RemoteId
 
 private fun CastServer.row(count: ServerCount?, mark: Mark = Mark.None, isOpen: Boolean = false) = ServerRow(at, name, initialsOf(name), count, mark, isOpen)
@@ -116,6 +117,9 @@ internal val home = Built(
     fixtures = listOf(
         home("Servers", main.copy(servers = servers)),
         home("R5-4-no-archive", main.copy(noArchive = true)),
+        home("R5-4-restoring", main.copy(restored = Progress(3, 10))),
+        home("R5-4-restored", main.copy(restored = Progress(10, 10))),
+        home("R5-4-some-could-not-be-restored", main.copy(hasGaps = true)),
         home("41-3.1", catchingUp),
         home("C-2.1", vanaheim.copy(removedFrom = Cast.midgard.name)),
         home("States-C-2:lost=channel", vanaheim.copy(lostChannel = Cast.Channels.announcements)),

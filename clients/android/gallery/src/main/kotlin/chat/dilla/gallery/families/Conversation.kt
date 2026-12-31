@@ -499,6 +499,7 @@ internal val conversation = Built(
         conversation("R5-1-direct-conversation", directWithMira),
         conversation("R5-1-channel-all-parts", allParts),
         conversation("R5-1-group-measured", measured),
+        conversation("R5-2-reply-quotes", replyQuotes),
         conversation("R5-1-conversation-hc-xxxl", whoWroteWhat),
         conversation("R5-A-own-messages-l", ownMessages),
         conversation("R5-A-own-messages-xs", ownMessages),

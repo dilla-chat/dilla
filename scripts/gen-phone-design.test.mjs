@@ -407,7 +407,7 @@ test('each section of a component sheet is an entry of its own, and the first is
 
 test('the card of the history is written the same on every page', () => {
   const cards = list.flatMap(({ id, spoken = [] }) => spoken.filter((stop) => typeof stop === 'string' && stop.startsWith('Restoring your history')).map((stop) => `${id}: ${stop}`));
-  assert.deepEqual(cards, ['Added: Restoring your history · 3 of 10', 'A-7.2: Restoring your history · 3 of 10']);
+  assert.deepEqual(cards, ['Added: Restoring your history · 3 of 10', 'A-7.2: Restoring your history · 3 of 10', 'R5-4-restoring: Restoring your history · 3 of 10']);
 });
 
 test('what no artboard draws is marked as ours, and says from what it is made', () => {

@@ -316,6 +316,19 @@ class ConversationTest : OnPhone(conversation) {
         assertEquals("“Shared by” 4 under the group", Sizes.sharedByAbove.value, all("Shared by ${mira.name}").single().top - all(Cast.Messages.keyUnderTheMat).single().bottom, 0.5f)
     }
 
+    /** R5-2-reply-quotes: a quote stands under the author's name in one line, a long one ends in "…"; a deleted original says so; the strip says what is answered. */
+    @Test fun aReplyQuoteStandsUnderTheNameInOneLine() = open("R5-2-reply-quotes") {
+        fun laid(words: String) = parts().first { node -> SemanticsActions.GetTextLayoutResult in node.config && node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == words } == true }
+        val quote = laid(Cast.Messages.raidTonight)
+        val drawn = quote.layout()
+        assertEquals("one line, shortened", 1 to true, drawn.lineCount to drawn.isLineEllipsized(0))
+        val (name, body) = laid(mira.name).inDp() to laid(Cast.Messages.packingList).inDp()
+        assertTrue("under the name, above the body", name.bottom <= quote.inDp().top && quote.inDp().bottom <= body.top)
+        assertEquals("a long name in one line", 1, laid(Cast.kariNordmann.name).layout().lineCount)
+        compose.onNode(hasText("the original message was deleted")).assertExists()
+        assertTrue("${said()}", "Replying to ${Cast.bjorn.name}" in said())
+    }
+
     @Test fun aLongTitleKeepsToOneLine() {
         val name = Cast.Channels.longName
         for ((place, about) in listOf(Place.Channel(name, "Midgard Crew", 5) to "Midgard Crew · 5 members", Place.Group(name, 4) to "4 people")) page(state(rows(1..3)).copy(place = place), 360, 640, text = 2f) {

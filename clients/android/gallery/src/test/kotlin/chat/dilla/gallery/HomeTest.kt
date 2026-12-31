@@ -52,6 +52,25 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HomeTest : OnPhone(home) {
+    /** R5-4: Home's history card while it restores, once it is restored, and where some could not be: that one stays until closed. */
+    @Test fun theHistoryCardSaysHowFarTheRestoreIs() {
+        open("R5-4-restoring") {
+            compose.onNode(hasText("Restoring your history")).assertExists()
+            compose.onNode(hasText("3 of 10")).assertExists()
+        }
+        open("R5-4-restored") {
+            val done = stops().single { "Your history is restored." in it.speech().joinToString() }
+            assertEquals("it is told without a touch", androidx.compose.ui.semantics.LiveRegionMode.Polite, done.config.getOrNull(SemanticsProperties.LiveRegion))
+            compose.onNode(hasText("10 of 10")).assertExists()
+        }
+        open("R5-4-some-could-not-be-restored") {
+            compose.onNode(hasText("Some of your history couldn’t be restored.")).assertExists()
+            compose.onNode(hasClickAction() and hasContentDescription("Close")).performClick()
+            compose.waitForIdle()
+            compose.onNode(hasText("Some of your history couldn’t be restored.")).assertDoesNotExist()
+        }
+    }
+
     private val channels = (main.rows as HomeRows.Ready).rows.filterIsInstance<HomeRow.Channel>()
     private val general = channels.first()
     private val loot = channels[1]
