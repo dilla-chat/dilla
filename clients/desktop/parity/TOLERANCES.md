@@ -79,6 +79,13 @@ the higher honest macOS score, 0.6331 % (0.6309 % for the picture; measured on a
 Task 22, the coordinator's macOS run 0.6273 %). Both failed the shared 0.3 % at the merge-base as well: the avatar's
 scaled circle and the band, as on the other profile screens above, not a change of the redesign.
 
+The voice room's GPUI-only goldens (made on Linux, server 0.7.0 and desktop alpha.53) `native/sound-edit-icons`,
+`native/sound-menu`, `native/sound-menu-other`, `native/stage-900-members` and `native/stage-900-twelve` met macOS first on
+the release PR (#334, run 52943514096) and scored 0.3453, 0.3088, 0.3056, 0.3260 and 0.3239 % there, from the sound
+glyphs and the tile avatars. Unlike soundboard's twenty voice screens above, these are honest scores: Linux scores
+0.0000 % on all five against the same goldens (measured on the joined tree, `DILLA_PARITY_MEASURE`), so nothing the
+goldens show is out of date. Each gets a colour limit of twice its score: 0.70, 0.62, 0.62, 0.66 and 0.65 %.
+
 **Margins.** The plan asks every limit to sit at least 2x above the worst honest screen and 2x below the defect. Whole
 frame clears both (2.2x / 2.2x). Chrome is 2.16x above honest but 1.5–1.8x below the shift; colour is 1.9x below the
 recoloured hairline, and the screens that score above 0.3 % honestly carry their own per-screen limits. **Jonas, 2026-11-16: accepted as measured; tighten later
