@@ -71,6 +71,41 @@ class MarkdownTest : OnStage() {
         assertEquals(chat.dilla.design.Fonts.mono, text.spanStyles.single { it.start <= at && it.end > at && it.item.fontFamily != null }.item.fontFamily)
     }
 
+    /** Round 5: inline code has 4 of room at each side, its ground over it. */
+    @Test fun inlineCodeHasRoomBesideIt() {
+        board()
+        val layout = layoutOf(Cast.Markdown.file)
+        val drawnText = layout.layoutInput.text.text
+        val at = drawnText.indexOf(Cast.Markdown.file)
+        val density = layout.layoutInput.density.density
+        // The space before it, and the first letter after it, whatever stands between them that is not drawn.
+        val space = drawnText.indexOf(Cast.Markdown.retryLivesIn) + Cast.Markdown.retryLivesIn.length
+        val next = drawnText.indexOf(Cast.Markdown.changeIsHere, at)
+        val room = layout.getBoundingBox(at).left - layout.getBoundingBox(space).right
+        val after = layout.getBoundingBox(next).left - layout.getBoundingBox(at + Cast.Markdown.file.length - 1).right
+        assertEquals("before it", 4f * density, room, 0.5f * density)
+        assertTrue("and after it", after >= 4f * density - 0.5f * density)
+    }
+
+    /**
+     * "Trojan source": a sender's U+202E in a code block. The engine takes the bidi controls out of every text of the body (SURFACE.md,
+     * the desktop's unbidi); the phone draws and copies what it gets, unchanged, and nothing of it runs right to left.
+     */
+    @Test fun aCodeBlockShowsNoReversedText() {
+        val sent = "if access_level != \u202E\u2066 \"user\" \u2069\u2066 {"
+        // As the engine gives it: the controls gone.
+        val given = sent.filterNot { it in '\u202A'..'\u202E' || it in '\u2066'..'\u2069' || it == '\u200E' || it == '\u200F' || it == '\u061C' }
+        val message = rows[1].copy(body = chat.dilla.model.textOf(listOf(Block.Code(given, Cast.Markdown.language))))
+        show { MessageView(message, { acted += it }) }
+        assertTrue("a message of code alone is shown", drawn("cannot show").isEmpty())
+        val layout = layoutOf("access_level")
+        assertEquals("drawn as given", given, layout.layoutInput.text.text)
+        assertTrue("left to right throughout", given.indices.all { layout.getBidiRunDirection(it) == androidx.compose.ui.text.style.ResolvedTextDirection.Ltr })
+        assertTrue("in order", given.indices.zipWithNext().all { (one, other) -> layout.getHorizontalPosition(one, true) <= layout.getHorizontalPosition(other, true) })
+        stops().single { stop -> stop.speech().firstOrNull() == "Copy the code" }.let { copy -> compose.onNode(androidx.compose.ui.test.SemanticsMatcher("copy") { it.id == copy.id }).performClick() }
+        assertEquals("and copied as drawn: the block's own text", listOf(MessageAction.CopyCode(0)), acted)
+    }
+
     @Test fun theBodysSpoilersAreNumberedAcrossItsBlocks() {
         val two = rows[0].copy(body = chat.dilla.model.textOf(listOf(Block.Paragraph(listOf(Span.Spoiler("one"))), Block.Quote(listOf(Span.Plain("a "), Span.Spoiler("two"))))))
         show { MessageView(two, { acted += it }) }

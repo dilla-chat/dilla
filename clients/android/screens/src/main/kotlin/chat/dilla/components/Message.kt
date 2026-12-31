@@ -379,9 +379,13 @@ fun DayLine(day: String, modifier: Modifier = Modifier) = SectionLine(day, modif
 @Composable
 fun NewMessagesLine(modifier: Modifier = Modifier) = SectionLine(Words.messagesNewDivider(), modifier.padding(horizontal = Sizes.marginRow, vertical = Sizes.dayLinePaddingVertical).semantics(mergeDescendants = true) { heading() }, accent = true)
 
-/** Who shared the messages that follow. */
+/** Who shared the messages above it: under the group, in the body's column (round 5, R5-1: shared-by-above, Type.note). */
 @Composable
-internal fun SharedByLine(name: String) = DillaText(Words.historySharedBy(isolated(name)), Type.micro, Modifier.padding(start = Sizes.marginRow, top = Sizes.dayLinePaddingVertical, end = Sizes.marginRow).semantics { heading() }, Dilla.colors.textQuiet)
+internal fun SharedByLine(name: String) {
+    val indent = if (Dilla.look.railFolds) 0.dp else stepped(Sizes.railAvatar, Sizes.railAvatarSmallest, Sizes.railAvatarLarge) + stepped(Sizes.railGap, Sizes.railGapSmallest, Sizes.railGapLarge)
+    val above = stepped(Sizes.sharedByAbove, Sizes.sharedByAboveSmallest, Sizes.sharedByAboveLarge)
+    DillaText(Words.historySharedBy(isolated(name)), Type.note, Modifier.padding(start = Sizes.listSide + indent, top = above, end = Sizes.listSide), Dilla.colors.textQuiet)
+}
 
 /** The message did not go. */
 @Composable
@@ -425,7 +429,8 @@ fun MessageText(
     val (codeSize, hostSize) = Type.inlineCode.style().fontSize to Type.linkHost.style().fontSize
     val line = Dilla.lengths.mentionUnderline
     // To draw, each piece of somebody stands in an isolate, so that none turns what is beside it. A reader gets the same without the signs.
-    fun written(piece: (String) -> String) = buildAnnotatedString {
+    // [padded]: what is drawn, where inline code has its room at both sides (round 5: inline-code-padding); a reader gets the words alone.
+    fun written(piece: (String) -> String, padded: Boolean) = buildAnnotatedString {
         fun leads(to: Lead, words: String, ink: Color, underlined: Boolean, ground: Ground?, tapped: () -> Unit) {
             // Round 5: a link is underlined; the other leads only with more contrast.
             val look = TextLinkStyles(SpanStyle(ink, textDecoration = if (underlined) TextDecoration.Underline else null), focusedStyle = SpanStyle(background = Colors.tintAccent))
@@ -443,18 +448,23 @@ fun MessageText(
             is Span.Link -> leads(Lead.Link, span.shown ?: span.to.shown, accent, true, null) { act(MessageAction.OpenLink(span.to)) }
             is Span.Spoiler -> if (at in opened) withAnnotation(Ground.Shown.name, Ground.Shown.name) { append(piece(span.text)) } else leads(Lead.Hidden, hidden, Colors.controlEdge, false, Ground.Hidden) { act(MessageAction.ShowHidden(at)) }
             // Inline code: JetBrains Mono, text-1 on the raised ground (round 5).
-            is Span.Code -> withAnnotation(Ground.Code.name, Ground.Code.name) { withStyle(SpanStyle(Colors.text, fontSize = codeSize, fontFamily = Fonts.mono)) { append(piece(span.text)) } }
+            is Span.Code -> {
+                if (padded) appendInlineContent(PAD, " ")
+                withAnnotation(Ground.Code.name, Ground.Code.name) { withStyle(SpanStyle(Colors.text, fontSize = codeSize, fontFamily = Fonts.mono)) { append(piece(span.text)) } }
+                if (padded) appendInlineContent(PAD, " ")
+            }
             is Span.Emoji -> appendInlineContent("$place", plain(span.name).ifEmpty { " " })
         } }
     }
     // In JetBrains Mono all letters are as wide as another, 0.6 of their size; in the phone's face a letter of a text is 0.47 of it, on the whole.
     val letter = if (Type.messageBody.family == TypeFamily.System) SYSTEM_LETTER else LETTER
     val widest = with(LocalDensity.current) { (Type.messageBody.style().fontSize.toPx() * letter * MOST_LETTERS).toDp() }
-    val text = remember(spans, opened, accent, contrast, hidden) { written(::isolated) }
-    val said = remember(spans, opened, accent, contrast, hidden) { written(::plain) }
+    val text = remember(spans, opened, accent, contrast, hidden) { written(::isolated, padded = true) }
+    val said = remember(spans, opened, accent, contrast, hidden) { written(::plain, padded = false) }
+    val pad = with(LocalDensity.current) { Sizes.inlineCodePadding.toSp() }
     val emoji = spans.withIndex().filter { it.value is Span.Emoji }.associate { (at, span) ->
         "$at" to InlineTextContent(Placeholder((Sizes.emojiInText / WHOLE).em, (Sizes.emojiInText / WHOLE).em, PlaceholderVerticalAlign.Center)) { Dilla.pictures.Picture((span as Span.Emoji).picture, Modifier.fillMaxSize(), whole = false) }
-    }
+    } + (PAD to InlineTextContent(Placeholder(pad, codeSize, PlaceholderVerticalAlign.TextCenter)) {})
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     val drawn: @Composable (Modifier) -> Unit = { BasicText(text, it.semantics { this.text = said }.drawBehind { layout?.let { drawGrounds(it, line.toPx()) } }, type.style(color), onTextLayout = { layout = it }, inlineContent = emoji) }
     if (isOne) drawn(modifier.widthIn(max = widest)) else Box(modifier.widthIn(max = widest)) {
@@ -479,6 +489,9 @@ private fun PieceStop(name: String, place: () -> Rect?, onTap: () -> Unit) = Box
 /** What a tap in a text leads to. */
 private enum class Lead { Person, Channel, Link, Hidden }
 /** What lies behind a piece of a text. */
+/** The key of the room beside inline code: no number, so no emoji's. */
+private val PAD = Ground.Code.name
+
 private enum class Ground(val color: Color) { You(Colors.tintMention), Someone(Colors.tintAccent), Hidden(Colors.controlEdge), Shown(Colors.surfaceHigh), Code(Colors.surfaceHigh) }
 
 /** Behind each piece, on every line that it is on. [line]: under a name, with more contrast. */
@@ -488,9 +501,10 @@ private fun DrawScope.drawGrounds(layout: TextLayoutResult, line: Float) {
             val (from, to) = maxOf(piece.start, layout.getLineStart(row)) to minOf(piece.end, layout.getLineEnd(row, visibleEnd = true)) - 1
             if (to < from) continue
             val (one, other) = layout.getBoundingBox(from) to layout.getBoundingBox(to)
-            val (side, above) = Sizes.mentionPadding.toPx() to Sizes.textGapSmall.toPx()
+            // Inline code's ground takes in the room beside it (round 5: inline-code-padding, inline-code-radius).
+            val (side, above) = (if (ground == Ground.Code) Sizes.inlineCodePadding else Sizes.mentionPadding).toPx() to Sizes.textGapSmall.toPx()
             val place = Rect(minOf(one.left, other.left) - side, layout.getLineTop(row) + above, maxOf(one.right, other.right) + side, layout.getLineBottom(row) - above)
-            drawRoundRect(ground.color, place.topLeft, place.size, CornerRadius(Sizes.radiusTag.toPx()))
+            drawRoundRect(ground.color, place.topLeft, place.size, CornerRadius((if (ground == Ground.Code) Sizes.inlineCodeRadius else Sizes.radiusTag).toPx()))
             if (line > 0f && (ground == Ground.You || ground == Ground.Someone)) drawRect(if (ground == Ground.You) Colors.warn else Colors.accent, Offset(place.left, place.bottom - line), Size(place.width, line))
         }
     }

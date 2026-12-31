@@ -221,7 +221,7 @@ class ListModelsTest {
         fun from(key: String, origin: Origin) = RowView.Message(message(key).copy(origin = origin))
         client.conversations["c1"] = ConversationView(
             "c1", false, "general", "s1", "Dilla", emptyList(), PageState.Ready, Earlier.NoMore, true,
-            listOf(RowView.HistoryGap("g1", unchecked = false), from("m1", Origin.Shared(ben)), from("m2", Origin.Shared(ben)), RowView.HistoryGap("g2", unchecked = true),
+            listOf(RowView.HistoryGap("g1", unchecked = false), from("m1", Origin.Shared(ben)), RowView.Message(message("m2").copy(origin = Origin.Shared(ben), sharedBelow = ben)), RowView.HistoryGap("g2", unchecked = true),
                 from("m3", Origin.Archive), from("m4", Origin.Live)),
             null,
         )
@@ -235,7 +235,8 @@ class ListModelsTest {
                 else -> "other"
             }
         }
-        assertEquals(listOf("gap NotShared", "shared by Ben", "m1 SharedBy(3)", "m2 SharedBy(3)", "gap Unchecked", "m3 FromArchive", "m4"), kinds)
+        // Round 5: one line under the run, where the engine says (sharedBelow).
+        assertEquals(listOf("gap NotShared", "m1 SharedBy(3)", "m2 SharedBy(3)", "shared by Ben", "gap Unchecked", "m3 FromArchive", "m4"), kinds)
     }
 
     @Test fun aBlockedPersonsMessageShowsNothingOfItsText() = runTest {

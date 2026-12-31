@@ -149,7 +149,10 @@ val MessageRow.holds: Excerpt.Holds?
         else -> Excerpt.Holds(if (files.all { it is FileCard.Picture }) Enclosed.Picture else Enclosed.File, files.size)
     }
 /** Of a newer Dilla: there is something, and nothing of it can be drawn. */
-val MessageRow.isUnknown: Boolean get() = files.isEmpty() && preview == null && ((body as? MessageBody.Blocked)?.shown ?: body as? MessageBody.Text)?.spans?.all { it.words.isBlank() } == true
+val MessageRow.isUnknown: Boolean get() = files.isEmpty() && preview == null && ((body as? MessageBody.Blocked)?.shown ?: body as? MessageBody.Text)?.let { text ->
+    // A code block's words are its own: a message of code alone has them.
+    text.spans.all { it.words.isBlank() } && text.blocks.orEmpty().none { it is Block.Code && it.text.isNotBlank() }
+} == true
 
 private val Span.words: String
     get() = when (this) {

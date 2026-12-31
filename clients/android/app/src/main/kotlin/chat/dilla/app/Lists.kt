@@ -301,17 +301,14 @@ internal fun conversationState(host: Host, id: String, view: ConversationView?, 
     val field = FieldState.Open("", FieldPlace.Channel(""), returned = returned)
     if (view == null) return ConversationState(RemoteId(host, id), Place.Channel("", "", null), Content.Loading(slow), field)
     val rows = buildList {
-        var sharer: Origin? = null
         for (row in view.rows) when (row) {
             is RowView.Day -> add(ConversationRow.Day(row.key, texts.day(row.dayStartMs)))
             is RowView.HistoryGap -> add(ConversationRow.Gap(row.key, if (row.unchecked) WhyGap.Unchecked else WhyGap.NotShared))
             is RowView.Message -> {
                 if (row.message.key == view.newFromKey) add(ConversationRow.New)
-                // Before each run of messages that one member shared.
-                val origin = row.message.origin
-                if (origin is Origin.Shared && origin != sharer && origin.by != null) add(ConversationRow.SharedBy("shared-${row.message.key}", origin.by.name))
-                sharer = origin
                 add(ConversationRow.Message(messageRow(host, row.message, texts)))
+                // Under the run of messages that one member shared, once (round 5): the engine says where it ends.
+                row.message.sharedBelow?.let { add(ConversationRow.SharedBy("shared-${row.message.key}", it.name)) }
             }
         }
     }
