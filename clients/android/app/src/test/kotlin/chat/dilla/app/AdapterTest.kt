@@ -65,7 +65,7 @@ class AdapterTest {
         }
         for (state in chat.dilla.engine.MessageState.entries) for (reply in chat.dilla.engine.ReplyState.entries) for (earlier in chat.dilla.engine.Earlier.entries) {
             val message = chat.dilla.engine.MessageView("k1", "m1", 9u, ben, false, false, 100, "hello ||you||",
-                listOf(chat.dilla.engine.TextSpan.Plain("hello "), chat.dilla.engine.TextSpan.Spoiler("you")), engineBody, state, null, true, true,
+                engineBody, state, null, true, true,
                 chat.dilla.engine.ReplyView("m0", reply, ben, "before", true, true), listOf(chat.dilla.engine.ReactionView("👍", 2u, true)), true, false, chat.dilla.engine.Origin.Shared(ben), ben, true, true)
             val view = chat.dilla.engine.ConversationView("c1", false, "general", "s1", "Dilla", emptyList(), chat.dilla.engine.ConversationState.Ready, earlier, true,
                 listOf(chat.dilla.engine.RowView.Day("d", 50), chat.dilla.engine.RowView.Message(message), chat.dilla.engine.RowView.HistoryGap("g", true)), "k1").mine()
@@ -100,7 +100,7 @@ class AdapterTest {
     @Test fun everyOrigin() {
         val ben = chat.dilla.engine.PersonView("p1", "Ben", "ben", false)
         fun of(origin: chat.dilla.engine.Origin) = chat.dilla.engine.ConversationView("c1", false, "g", null, null, emptyList(), chat.dilla.engine.ConversationState.Ready, chat.dilla.engine.Earlier.IDLE, false,
-            listOf(chat.dilla.engine.RowView.Message(chat.dilla.engine.MessageView("k", "m", null, null, false, false, 0, "", emptyList(), emptyList(), chat.dilla.engine.MessageState.SENT, null, false, false, null, emptyList(), false, false, origin, null, false, false))), null)
+            listOf(chat.dilla.engine.RowView.Message(chat.dilla.engine.MessageView("k", "m", null, null, false, false, 0, "", emptyList(), chat.dilla.engine.MessageState.SENT, null, false, false, null, emptyList(), false, false, origin, null, false, false))), null)
             .mine().rows.filterIsInstance<RowView.Message>().single().message.origin
         assertEquals(listOf(Origin.Live, Origin.Archive, Origin.Shared(null)), listOf(of(chat.dilla.engine.Origin.Live), of(chat.dilla.engine.Origin.Archive), of(chat.dilla.engine.Origin.Shared(null))))
         assertEquals(Origin.Shared(PersonView("p1", "Ben", "ben", false)), of(chat.dilla.engine.Origin.Shared(ben)))
