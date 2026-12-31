@@ -1063,7 +1063,7 @@ object Words {
     fun announceReadOnly(name: String): String =
         stringResource(R.string.announce_readOnly, name)
 
-    /** restored */
+    /** From your archive */
     @Composable
     fun archiveLabel(): String =
         stringResource(R.string.archive_label)

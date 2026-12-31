@@ -605,7 +605,7 @@ public enum Words {
   /// Only some people can post in #{name}.
   public static func announceReadOnly(name: String) -> String { Self.text("announce.readOnly", name) }
 
-  /// restored
+  /// From your archive
   public static func archiveLabel() -> String { Self.text("archive.label") }
 
   /// Sign in again

@@ -685,6 +685,7 @@
     "android.dilla_call": { "ios": null, "why": "it describes Android, which the App Store does not want named in an iPhone app" },
     "shell.composer.label": { "text": "Message #{channel}", "why": "the phone writes it with a capital" },
     "shell.attachment.failed": { "text": "could not open ({code})", "why": "the design shows the code (could not open (E_NETWORK)); the desktop dropped it in alpha.53" },
+    "archive.label": { "text": "From your archive", "why": "the phones never draw the archive mark, only say it (design round 5), and a spoken \"restored\" alone is unclear; the desktop shortened it to \"restored\" in alpha.53" },
     "shell.message.reply": { "text": "Reply", "why": "the phone writes it with a capital" },
     "messages.menu.copyText": { "text": "Copy text", "why": "the phone writes it with a capital" },
     "shell.message.replyJump": { "text": "Go to the original message", "why": "the phone writes it with a capital" },

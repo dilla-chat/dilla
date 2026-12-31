@@ -218,7 +218,7 @@
     <string name="android_without_google_keep_a_permanent_notice">Keep a permanent notice</string>
     <string name="android_without_google_this_phone_has_no_push">This phone has no push service</string>
     <string name="announce_readOnly">Only some people can post in #%1$s.</string>
-    <string name="archive_label">restored</string>
+    <string name="archive_label">From your archive</string>
     <string name="b_sign_in_again">Sign in again</string>
     <string name="b1_add_device">Add device →</string>
     <string name="b1_history_restored">History restored</string>
