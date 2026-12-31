@@ -74,6 +74,8 @@ pub enum RestorePhase {
     Restoring,
     /// Every chunk was tried; `gaps` could not be restored.
     Done,
+    /// The account has no history archive at all: nothing can be restored ("No history backup was found.").
+    NoArchive,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
@@ -404,6 +406,8 @@ pub struct MessageView {
     pub has_files: bool,
     /// Where the message came from: live, this account's archive, or history another member shared.
     pub origin: Origin,
+    /// Under this message, "Shared by {name}": set on the last message of a group's run shared by one member.
+    pub shared_below: Option<PersonView>,
     /// Removed, and this device could not check who removed it.
     pub removal_unchecked: bool,
     /// From somebody this person blocked: drawn as one line, "Blocked message — show", until it is shown.
@@ -494,6 +498,7 @@ fn restore(r: &dilla_client::state::restore::RestoreState) -> RestoreView {
         RestoreState::Idle => (RestorePhase::None, 0, 0, 0),
         RestoreState::Running { done, total } => (RestorePhase::Restoring, *done, *total, 0),
         RestoreState::Done { gaps } => (RestorePhase::Done, 0, 0, count(gaps.len())),
+        RestoreState::NoArchive => (RestorePhase::NoArchive, 0, 0, 0),
     };
     RestoreView {
         phase,
@@ -879,6 +884,7 @@ pub fn conversation(
         });
         last = Some((item, day));
     }
+    shared_below(&mut rows);
     let people = dm.map_or_else(Vec::new, |d| {
         d.members
             .iter()
@@ -1271,6 +1277,36 @@ fn body_of(
     .blocks(&parsed.tree)
 }
 
+/// "Shared by {name}" under each run of one sharer within a group: on the run's last message, never one per message.
+fn shared_below(rows: &mut [RowView]) {
+    let sharer = |m: &MessageView| match &m.origin {
+        Origin::Shared { by: Some(p) } => Some(p.clone()),
+        _ => None,
+    };
+    let messages: Vec<usize> = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(n, r)| matches!(r, RowView::Message { .. }).then_some(n))
+        .collect();
+    for (k, &n) in messages.iter().enumerate() {
+        let RowView::Message { message } = &rows[n] else {
+            continue;
+        };
+        let Some(by) = sharer(message) else {
+            continue;
+        };
+        // The run goes on when the next message is next to it, in the same group and shared by the same member.
+        let goes_on = messages.get(k + 1).is_some_and(|&next| {
+            next == n + 1
+                && matches!(&rows[next], RowView::Message { message: m }
+                    if !m.starts_group && sharer(m).is_some_and(|p| p.id == by.id))
+        });
+        if !goes_on && let RowView::Message { message } = &mut rows[n] {
+            message.shared_below = Some(by);
+        }
+    }
+}
+
 fn message(
     s: &AppState,
     i: &TimelineItem,
@@ -1331,6 +1367,7 @@ fn message(
                 by: i.shared_by().map(|u| person(s, u)),
             },
         },
+        shared_below: None,
         removal_unchecked: i.is_unverified_removal(),
         blocked: from_blocked(s, i),
     }

@@ -27,7 +27,10 @@ and the types `BlockView`, `SpanView`, `MentionView`, `EmojiView`, `ListItemView
 `body`, then goes.
 
 **Added after the freeze (30 December, the new device's history, plan part 1):** `StatusView.restore: RestoreView` and the enum
-`RestorePhase` (`None`, `Restoring`, `Done`).
+`RestorePhase` (`None`, `Restoring`, `Done`, and since 31 December `NoArchive`).
+
+**Added after the freeze (31 December, round 5):** `RestorePhase.NoArchive`; `MessageView.sharedBelow` ("Shared by {name}"
+under a group's run), which replaces the phones' own line per shared run.
 
 **Added after the freeze (30 December, the ruling on M4):** `Engine.remove(instanceId)`. **Changed:** a removed device
 (`Revoked`, a deleted account included) is erased by the engine before `Revoked` is reported: its store and its key go, and the
@@ -145,7 +148,9 @@ StatusView {
   restore: RestoreView              // the history restore after a sign-in with the recovery key
 }
 RestoreView { phase: RestorePhase, done: Int, total: Int, gaps: Int }   // counts only, no names
-  // None: no restore under way. Restoring: done of total chunks read, newest first: "Restoring your history… {done} of {total}".
+  // None: nothing to restore yet, or not applicable (no restore owed, or the next attempt waits).
+  // NoArchive: the account has no history archive at all: "No history backup was found." with the Sync hint. A manifest
+  //   that appears later, while the device follows the archive, is restored and reads Done. Restoring: done of total chunks read, newest first: "Restoring your history… {done} of {total}".
   // Done: every chunk was tried; with gaps > 0, once: "Some history could not be restored" (restore.gaps). done and total are 0.
   // For 72 h after the sign-in the engine also takes the chunks the account's other devices upload later; the phase stays Done.
   // Not yet (the plan's later parts): Joining and its count, and whether the account has no archive at all.
@@ -242,6 +247,9 @@ MessageView {
   hasFiles: Boolean                 // v0 does not show files; the row says that something is attached
   origin: Origin                    // Live; Archive: "From your archive" (archive.label), heard and not drawn;
                                     //   Shared(by: PersonView?): "Shared by {name}" (history.sharedBy): the row rests on that member's word
+  sharedBelow: PersonView?          // "Shared by {name}" (history.sharedBy) drawn under this message: set on the last message
+                                    //   of a run, within one group, of messages one member shared; null elsewhere. One line
+                                    //   per run, under the group, as round 5's boards; origin still says Shared on each row.
   removalUnchecked: Boolean         // with state Deleted: "message removed. This device could not check who removed it." (shell.message.deletedUnverified)
   blocked: Boolean                  // somebody this person blocked wrote it: one line "Blocked message — show" (block.collapsed); a press shows
                                     //   the text, until the page closes. The desktop's rule: stored, Sent, not one's own, its author blocked.

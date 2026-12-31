@@ -1073,3 +1073,52 @@ fn a_bare_link_is_shown_short_by_round_5s_rule() {
     );
     assert_eq!(shown_link(&format!("https://{host}")), host);
 }
+
+#[test]
+fn an_account_without_an_archive_is_told_apart() {
+    use dilla_client::state::restore::RestoreState;
+    let mut s = world(Vec::new());
+    s.restore = RestoreState::NoArchive;
+    assert_eq!(status(&s).restore.phase, RestorePhase::NoArchive);
+    // Nothing to restore yet, or not applicable: None.
+    s.restore = RestoreState::Idle;
+    assert_eq!(status(&s).restore.phase, RestorePhase::None);
+}
+
+#[test]
+fn shared_by_stands_under_the_groups_run() {
+    use dilla_client::state::Provenance;
+    let shared = |seq, from, ts, by| {
+        let mut i = item(seq, from, ts, "from before");
+        i.provenance = Provenance::Shared { by: Some(by) };
+        i
+    };
+    let s = world(vec![
+        shared(1, ADA, NOON, BO),
+        shared(2, ADA, NOON + 10, BO),
+        shared(3, ADA, NOON + 20, ME),
+        item(4, ADA, NOON + 30, "live"),
+        shared(5, BO, NOON + 40, ME),
+    ]);
+    let view = conversation(&s, GENERAL, 0, None).unwrap();
+    let below: Vec<_> = messages(&view)
+        .iter()
+        .map(|m| {
+            (
+                m.seq.unwrap(),
+                m.shared_below.as_ref().map(|p| p.name.clone()),
+            )
+        })
+        .collect();
+    // One line under each run of one sharer within a group, never one per message.
+    assert_eq!(
+        below,
+        [
+            (1, None),
+            (2, Some("bo".to_owned())),
+            (3, Some("me".to_owned())),
+            (4, None),
+            (5, Some("me".to_owned())),
+        ]
+    );
+}
