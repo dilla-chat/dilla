@@ -280,6 +280,25 @@ class ConversationTest : OnPhone(conversation) {
         }
     }
 
+    /**
+     * Round 5 (R5-1 xxxl, rail-folds-above): up to the large text (1.3) the avatar stands in the rail and the body hangs 68 from the
+     * edge; above it the avatar goes into the name's line, its top the top of that line, and the body takes the whole width from the side padding.
+     */
+    @Test fun aboveTheLargeTextTheAvatarGoesIntoTheNamesLine() {
+        fun drawn(words: String) = parts().first { node -> SemanticsActions.GetTextLayoutResult in node.config && node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == words } == true }.inDp()
+        for ((text, folds) in listOf(1.3f to false, 1.5f to true, 2f to true)) open("R5-1-conversation-dark-xxxl", text = text) {
+            val (name, avatar, body) = listOf(mira.name, "MI", Cast.Messages.packingList).map(::drawn)
+            assertTrue("the avatar before the name at text $text: $avatar, $name", avatar.right <= name.left)
+            if (folds) {
+                assertEquals("the body takes the whole width at text $text", Sizes.listSide.value, body.left, 1f)
+                assertEquals("the avatar in the name's line, its top the line's top, at text $text", name.top + Sizes.railAvatarLarge.value / 2, avatar.center.y, 2f)
+            } else {
+                assertEquals("the body hangs from the rail at text $text", Sizes.railIndentLarge.value, body.left, 1f)
+                assertEquals("the name stands over the body", body.left, name.left, 1f)
+            }
+        }
+    }
+
     @Test fun aLongTitleKeepsToOneLine() {
         val name = Cast.Channels.longName
         for ((place, about) in listOf(Place.Channel(name, "Midgard Crew", 5) to "Midgard Crew · 5 members", Place.Group(name, 4) to "4 people")) page(state(rows(1..3)).copy(place = place), 360, 640, text = 2f) {

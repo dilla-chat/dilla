@@ -317,8 +317,10 @@ private fun Head(message: MessageRow) {
         Words.shellMessagePinned().takeIf { MessageMark.Pinned in message.marks }, Words.h2H3ReportYouReportedThisMessage().takeIf { MessageMark.Reported in message.marks },
     ).joinToString(" · ")
     val gap = stepped(Sizes.messageNameTime, Sizes.messageNameTimeSmallest, Sizes.messageNameTimeLarge)
-    Row(horizontalArrangement = Arrangement.spacedBy(gap), verticalAlignment = Alignment.CenterVertically) {
-        if (Dilla.look.railFolds) RailMark(message, stepped(Sizes.railAvatar, Sizes.railAvatarSmallest, Sizes.railAvatarLarge))
+    // Above the large text the avatar stands in the name's line: its top the top of that line, as in the rail (rail-avatar).
+    val folds = Dilla.look.railFolds
+    Row(horizontalArrangement = Arrangement.spacedBy(gap), verticalAlignment = if (folds) Alignment.Top else Alignment.CenterVertically) {
+        if (folds) RailMark(message, stepped(Sizes.railAvatar, Sizes.railAvatarSmallest, Sizes.railAvatarLarge))
         val name: @Composable (Modifier) -> Unit = {
             if (message.own) DillaText(Words.d2OwnYou(), Type.ownName, it.unspoken(), Dilla.colors.accentSign, maxLines = 1)
             else DillaText(message.author.name, Type.authorName, it.unspoken(), Colors.text, shorten = Shortening.Name, maxLines = 1)

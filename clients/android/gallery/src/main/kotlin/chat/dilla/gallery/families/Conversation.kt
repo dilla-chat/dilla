@@ -182,6 +182,45 @@ private val topWithSam = samDm.with(
     today, *rows(*withSam.toTypedArray()).toTypedArray(),
 )
 
+/** Who wrote what, of the boards R5-1-conversation: a shared message of Monday, a group of two, your own, and a reply that quotes. */
+private val whoWroteWhat = shields.let { yours -> Cast.Messages.run {
+    val question = message("raid", bjorn, "19:52", text(raidQuestion))
+    states.with(
+        // "Shared by" under the run, as the app sets it from the engine's sharedBelow.
+        ConversationRow.Day("monday", Cast.days[1]), *rows(chest.copy(marks = setOf(MessageMark.SharedBy(mira.name)))).toTypedArray(), ConversationRow.SharedBy("shared", mira.name),
+        today, *rows(
+            question, message("troll", bjorn, "19:52", text(lastTimeTroll), startsGroup = false), yours,
+            message("packing", mira, "20:11", text(packingList), replyTo = ReplyLine.To(bjorn.name, excerptOf(raidQuestion))), message("stain", mira, "20:11", text(mapWithTheStain), startsGroup = false),
+        ).toTypedArray(),
+    )
+} }
+/** R5-1-direct-conversation: the rail tells the two people apart. */
+private val directWithMira = Cast.Messages.run {
+    dm(mira, "@${mira.handle} · online").with(today, *rows(
+        retry, message("second-try", mira, "19:58", text(failsOnTheSecondTry), startsGroup = false), standup,
+        message("thank-you", mira, "20:12", text(thankYouSendTheMap), replyTo = ReplyLine.To(ada.name, excerptOf(afterStandup), mine = true)),
+        message("here", ada, "20:14", text(hereItIs)), message("route", ada, "20:14", text(routeForThursday), startsGroup = false),
+    ).toTypedArray())
+}
+/** R5-1-channel-all-parts: the conversation of the first design, redrawn; your last message waits for the connection. */
+private val allParts = channel.copy(place = general, content = Content.Rows(listOf(today) + rows(raid.copy(reactions = reactions), shields) + ConversationRow.New
+    + rows(theMap, packed, bridge.copy(marks = setOf(MessageMark.Waiting)))))
+/** R5-1-group-measured: the message group with its nine measures. */
+private val measured = shields.let { yours -> Cast.Messages.run {
+    states.with(today, *rows(
+        message("raid", bjorn, "19:52", text(raidQuestion)), message("troll", bjorn, "19:52", text(trollTookEverything), startsGroup = false), yours,
+        message("packing", mira, "20:11", text(shortList), replyTo = ReplyLine.To(bjorn.name, excerptOf(raidQuestion))),
+    ).toTypedArray(), ConversationRow.Message(message("mat", lin, "Mon 21:41", text(keyUnderTheMat), marks = setOf(MessageMark.SharedBy(mira.name)))), ConversationRow.SharedBy("shared", mira.name))
+} }
+/** R5-2-reply-quotes: a long quote on one line, a deleted original, a long name, and the strip of what is answered over the field. */
+private val replyQuotes = Cast.Messages.run {
+    states.with(today, *rows(
+        message("packing", mira, "20:11", text(packingList), replyTo = ReplyLine.To(bjorn.name, excerptOf(raidTonight))),
+        message("agreed", lin, "20:12", text(agreed), replyTo = ReplyLine.Deleted),
+        message("fine", sam, "20:14", text(eightIsFine), replyTo = ReplyLine.To(Cast.kariNordmann.name, excerptOf(comingOnSaturday))),
+    ).toTypedArray()).copy(field = FieldState.Open(shields, FieldPlace.Channel(Cast.Channels.general)).copy(reply = ReplyLine.To(bjorn.name, excerptOf(raidQuestion))))
+}
+
 /** The messages of the board R5-C-markdown: inline code, a bare link the engine shortened, a code block, a worded link with its host. */
 internal val markdown = Cast.Markdown.run {
     // The board draws the short address only: what it opens goes on.
@@ -452,6 +491,8 @@ internal val conversation = Built(
             message("bridge-page", mira, "20:11", linkTo(Cast.Links.map)).copy(preview = preview(Cast.Hosts.maps, Cast.Links.mapTitle, Cast.Links.mapText, PictureRef(Cast.Files.map))),
             message("guide", lin, "20:13", linkTo(Cast.Links.guide)).copy(preview = preview("wiki.midgard.example", Cast.Links.guideTitle, Cast.Links.guideText, picture = null)),
         ).toTypedArray()).copy(field = FieldState.Open(Cast.Drafts.shop, FieldPlace.Channel(Cast.Channels.general), fetchesPreview = true))),
+        conversation("R5-1-conversation-dark-xxxl", whoWroteWhat),
+        conversation("R5-1-conversation-hc-xxxl", whoWroteWhat),
         conversation("R5-A-own-messages-l", ownMessages),
         conversation("R5-A-own-messages-xs", ownMessages),
         conversation("R5-A-own-messages-no-colour", ownMessages),
