@@ -28,7 +28,7 @@ struct MessageBlocks: View {
       }
       .fixedSize(horizontal: false, vertical: true)
     case .code(let at, let language):
-      if case .code(let code) = spans[at] { CodeBlock(code: code, language: language) { onAction(.copyCode(at: at)) } }
+      if case .code(let code) = spans[at] { CodeBlock(code: code, language: language, at: at) { onAction(.copyCode(at: at)) } }
     case .list(let ordered, let start, let items):
       VStack(alignment: .leading, spacing: 0) {
         ForEach(items.indices, id: \.self) { index in
@@ -67,12 +67,20 @@ struct MessageBlocks: View {
   }
 }
 
+/// Where each code block's "copy" stands, by the block's place among the spans.
+struct CopyPlaces: PreferenceKey {
+  static let defaultValue: [Int: Anchor<CGRect>] = [:]
+  static func reduce(value: inout [Int: Anchor<CGRect>], nextValue: () -> [Int: Anchor<CGRect>]) { value.merge(nextValue()) { $1 } }
+}
+
 /// A fenced block: a top row with its language and "copy", then the code, which does not wrap and scrolls sideways under a fade.
 struct CodeBlock: View {
   @Environment(\.look) private var look
   @State private var copied = 0
   let code: String
   let language: String?
+  /// Its place among the spans: where the message puts the stop of its "copy".
+  let at: Int
   let copy: () -> Void
 
   var body: some View {
@@ -88,16 +96,18 @@ struct CodeBlock: View {
             .frame(minWidth: Sizes.codeCopyTarget, minHeight: Sizes.codeCopyTarget).contentShape(Rectangle())
         }
         .buttonStyle(.plain).accessibilityLabel(Text(said: Words.d2CodeCopyTheCode()))
+        .anchorPreference(key: CopyPlaces.self, value: .bounds) { [at: $0] }
       }
       .padding(.leading, side)
       .frame(minHeight: look.step(Sizes.codeBlockHead, smallest: Sizes.codeBlockHeadSmallest, large: Sizes.codeBlockHeadLarge))
       ScrollView(.horizontal) {
-        Text(verbatim: code).type(Type.code).foregroundStyle(look.contrast ? Colors.text : Colors.text2).fixedSize()
+        Text(verbatim: code).type(Type.code).foregroundStyle(look.colors.textBody).fixedSize()
           .padding(.horizontal, side).padding(.top, look.step(Sizes.codeBlockPaddingTop, smallest: Sizes.codeBlockPaddingTopSmallest, large: Sizes.codeBlockPaddingTopLarge))
           .padding(.bottom, side)
       }
       .scrollIndicators(.hidden)
-      .mask { HStack(spacing: 0) { Color.black; LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing).frame(width: Sizes.codeFade) } }
+      // Only the alpha of the mask counts: the code fades out at the right edge.
+      .mask { HStack(spacing: 0) { Rectangle(); LinearGradient(colors: [Colors.ground, Colors.ground.opacity(0)], startPoint: .leading, endPoint: .trailing).frame(width: Sizes.codeFade) } }
     }
     .background(Colors.surface, in: shape).overlay { shape.strokeBorder(look.colors.hairline) }
     .task(id: copied) {

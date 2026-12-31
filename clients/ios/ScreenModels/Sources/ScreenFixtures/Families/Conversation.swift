@@ -7,6 +7,7 @@ extension Fixtures {
 
   static let conversation: [Fixture] = [
     page("Channel:call=none", channel),
+    page("R5-C-markdown-l", general([today] + markdown.map { .message($0) })),
     page("Channel:call=voice", with(channel) { $0.callBar = CallBar(place: .room(name: Cast.Rooms.lounge, server: Cast.midgard.name), state: .connected) }),
     page("Channel:messageType=mono", channel),
     page("DM:start=none", miraDm),
@@ -93,11 +94,30 @@ extension Fixtures {
   private static func text(_ text: String) -> MessageBody { .text([.plain(text)]) }
   private static func message(
     _ id: String, _ author: Person, _ time: String, _ body: MessageBody, startsGroup: Bool = true, replyTo: ReplyLine? = nil, preview: LinkPreview? = nil, reactions: [Reaction] = [], thread: ThreadChip? = nil,
-    marks: Set<MessageMark> = [], actions: [MessageActionKind]? = nil
+    marks: Set<MessageMark> = [], actions: [MessageActionKind]? = nil, blocks: [MessageBlock] = []
   ) -> MessageRow {
     let isMine = author.id == ada.id
-    return MessageRow(id: id, author: author, own: isMine, time: time, startsGroup: startsGroup, body: body, replyTo: replyTo, preview: preview, reactions: reactions, thread: thread, marks: marks, actions: actions ?? (isMine ? yours : theirs))
+    return MessageRow(
+      id: id, author: author, own: isMine, time: time, startsGroup: startsGroup, body: body, replyTo: replyTo, preview: preview, reactions: reactions, thread: thread, marks: marks,
+      actions: actions ?? (isMine ? yours : theirs), blocks: blocks)
   }
+
+  /// Round 5's markdown (R5-C), as the engine's body is laid out: blocks of the spans, " · " between them.
+  private static let markdown: [MessageRow] = {
+    typealias M = Cast.Markdown
+    // The board draws the short address only: what it opens goes on.
+    let change = Link.of("https://\(M.change.dropLast())pull/42")!.shown(as: M.change), docs = Link.of("https://\(M.docs)")!.shown(as: M.docs)
+    let notes = Link.of("https://git.midgard.example/raids/bridge-troll/wiki/notes")!.shown(as: M.patchNotes)
+    // The board's code, as it is indented there.
+    let code = [(0, 0), (1, 1), (2, 2), (3, 3), (4, 2), (4, 1), (5, 1), (4, 0)].map { line, depth in String(repeating: "    ", count: depth) + Cast.retryCode[line] }.joined(separator: "\n")
+    return [
+      message(
+        "retry-lives", bjorn, "19:52", .text([.plain("\(M.retryLivesIn) "), .code(M.file), .plain("\(M.changeIsHere) "), .link(change), .plain(" · "), .plain("\(M.andTheDocs) "), .link(docs)]),
+        blocks: [.text(0..<4), .text(5..<7)]),
+      message("gives-up", mira, "20:11", .text([.plain(M.givesUp), .plain(" · "), .code(code)]), blocks: [.text(0..<1), .code(at: 2, language: M.language)]),
+      message("got-it", ada, "20:15", .text([.plain("\(M.gotIt) "), .code(M.maxTries), .plain(" \(M.isTwoThere) "), .link(notes), .styled(" \(M.patchHost)", .muted)])),
+    ]
+  }()
   private static func said(_ messages: MessageRow...) -> [ConversationRow] { messages.map { .message($0) } }
 
   private static let today = ConversationRow.day(id: "today", day: "Today"), monday = ConversationRow.day(id: "monday", day: Cast.days[1])

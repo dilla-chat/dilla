@@ -139,7 +139,7 @@ extension [Span] {
     for case .code(let at, let language) in blocks {
       guard case .code(let code) = self[at] else { continue }
       let lines = code.split(separator: "\n", omittingEmptySubsequences: false).count
-      heads[at] = "\(language.map { Words.d2CodeCodeLanguageNLines(language: $0, n: lines) } ?? Words.d2CodeCodeNLines(n: lines)): "
+      heads[at] = "\(language.map { Words.d2CodeCodeLanguageNLines(language: $0, n: lines) } ?? Words.d2CodeCodeNLines(n: lines)) · "
     }
     return enumerated().map { (heads[$0] ?? "") + $1.spoken(at: $0, opened: opened) }.joined().plain
   }

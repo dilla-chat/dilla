@@ -249,16 +249,19 @@ import UIKit
     let link = try #require(Link.of("https://loot.example/maps/saturday")).shown(as: "loot.example/maps/…")
     let message = MessageRow(
       id: "1", author: person(Cast.mira), time: "20:11",
-      body: .text([.plain("Raid"), .plain("\n"), .styled("bring rope", .strong), .plain("\n"), .code("let x = 1\nlet y = 2"), .plain("\n"), .link(link), .plain("\n"), .plain("one")]),
+      body: .text([.plain("Raid"), .plain(" · "), .styled("bring rope", .strong), .plain(" · "), .code("let x = 1\nlet y = 2"), .plain(" · "), .link(link), .plain(" · "), .plain("one")]),
       blocks: [.heading(level: 2, 0..<1), .text(2..<3), .code(at: 4, language: "swift"), .text(6..<7), .list(ordered: false, start: 1, items: [MessageBlock.ListItem(8..<9)])])
     let sent = Played<MessageRow, MessageAction>(message)
     let page = await Hosted(VStack { MessageView(message: message, onAction: sent.send) })
-    #expect(page.stops.count == 1)
-    #expect(page.spoken.first?.contains("Raid\nbring rope\nCode, swift, 2 lines: let x = 1\nlet y = 2\nloot.example/maps/…\none") == true, "\(page.spoken)")
+    #expect(page.stops.count == 2)
+    #expect(page.spoken.first?.contains("Raid · bring rope · Code, swift, 2 lines · let x = 1\nlet y = 2 · loot.example/maps/… · one") == true, "\(page.spoken)")
     let offered = try #require(page.stops.first?.element.accessibilityCustomActions)
-    #expect(offered.map(\.name) == ["Copy the code", "loot.example/maps/…"])
+    #expect(offered.map(\.name) == ["loot.example/maps/…"])
     #expect(offered.allSatisfy { $0.run() })
-    #expect(sent.sent == [.copyCode(at: 4), .openLink(link)])
+    // "copy" is a stop of its own after the message, over the button, as Android has it.
+    #expect(page.spoken.dropFirst().first == "Copy the code", "\(page.spoken)")
+    try await page.press("Copy the code")
+    #expect(sent.sent == [.openLink(link), .copyCode(at: 4)])
     #expect(link.address == "https://loot.example/maps/saturday")
   }
 
