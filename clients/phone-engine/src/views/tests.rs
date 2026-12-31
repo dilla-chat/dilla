@@ -1170,3 +1170,74 @@ fn a_quote_of_ones_own_message_is_mine() {
     assert!(quote(ME).mine, "this person's own");
     assert!(!quote(BO).mine);
 }
+
+/// "Copy text", by the desktop's rule (`copy_text_revealed`, the ruling of 2026-12-17): what is shown, a hidden spoiler as
+/// `||spoiler||` and a revealed one with its markers, a mention as its name, no raw token and no bidi control.
+#[test]
+fn copy_text_is_what_the_desktop_copies() {
+    let mut s = world(vec![item(
+        1,
+        ADA,
+        NOON,
+        &format!(
+            "a ||one|| b ||**two**|| <@{}> in <#{}> `c{}d`\n```rust\nlet x = 1;\n```",
+            ADA.hex(),
+            GENERAL.hex(),
+            '\u{202e}'
+        ),
+    )]);
+    s.communities[0].owner = ME;
+    let view = conversation(&s, GENERAL, 0, None).unwrap();
+    let body = &messages(&view)[0].body;
+    assert_eq!(
+        copy_text(body, &[]),
+        "a ||spoiler|| b ||spoiler|| @Ada in #general cd\nlet x = 1;"
+    );
+    assert_eq!(
+        copy_text(body, &[1]),
+        "a ||spoiler|| b ||two|| @Ada in #general cd\nlet x = 1;"
+    );
+    assert_eq!(
+        copy_text(&body_of("see [docs](https://dilla.example/d)"), &[]),
+        "see docs (dilla.example)"
+    );
+}
+
+/// A record's Debug output carries no decrypted words: a failed test or a panic prints lengths, never the text.
+#[test]
+fn debug_output_redacts_message_text() {
+    let mut s = world(vec![item(
+        1,
+        ADA,
+        NOON,
+        "zebra **zebra** `zebra` https://zebra.example/",
+    )]);
+    s.timelines.get_mut(&GENERAL).unwrap().items[0].reply = Some(ReplyRef {
+        msg_id: MessageId([9; 16]),
+        state: 0,
+        sender_user: Some(BO),
+        excerpt: "zebra".into(),
+        seq: Some(9),
+    });
+    let view = conversation(&s, GENERAL, 0, None).unwrap();
+    let printed = format!("{view:?}");
+    assert!(!printed.contains("zebra"), "{printed}");
+    s.dms.list = Some(vec![DmSummary {
+        id: DM_BO,
+        kind: 0,
+        members: vec![ME, BO],
+        name: "bo".into(),
+        group: ChannelGroupState::Active,
+    }]);
+    s.timelines.insert(
+        DM_BO,
+        Timeline {
+            channel_id: DM_BO,
+            group: ChannelGroupState::Active,
+            items: vec![item(1, BO, NOON, "zebra")],
+            has_earlier: false,
+        },
+    );
+    let printed = format!("{:?}", dms(&s, 0, NOW_MS));
+    assert!(!printed.contains("zebra"), "{printed}");
+}

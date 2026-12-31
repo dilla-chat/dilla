@@ -15,6 +15,11 @@ publish = false
 name = "phone_engine"
 crate-type = ["lib", "cdylib", "staticlib"]
 
+[features]
+# The live tests' hooks (a store that reads as open, a crash before an erase): never in the shipped library. The
+# dev-dependency on this crate below turns it on for the tests.
+testing = []
+
 [dependencies]
 dilla-client = { path = "../desktop/dilla-client", default-features = false }
 uniffi = "=0.33.0"
@@ -31,6 +36,7 @@ libc = "0.2"
 apple-native-keyring-store = { version = "=1.0.3", default-features = false, features = ["protected"] }
 
 [dev-dependencies]
+phone-engine = { path = ".", features = ["testing"] }
 dilla-client = { path = "../desktop/dilla-client", default-features = false, features = ["testing-host"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util", "io-std", "signal"] }
 serde_json = "1"

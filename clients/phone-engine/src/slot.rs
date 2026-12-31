@@ -64,9 +64,11 @@ pub(crate) struct Slot {
     keys: Arc<Keys>,
     entries: Mutex<HashMap<InstanceId, Entry>>,
     tokens: std::sync::atomic::AtomicU64,
-    /// Tests: every store reads as still open while this is set (a client that drains).
+    /// Tests: every store reads as still open while this is set (a client that drains). Not in the shipped library.
+    #[cfg(any(test, feature = "testing"))]
     held_open: AtomicBool,
-    /// Tests: the app ends after an erase is owed and before it runs.
+    /// Tests: the app ends after an erase is owed and before it runs. Not in the shipped library.
+    #[cfg(any(test, feature = "testing"))]
     crash: AtomicBool,
 }
 
@@ -287,7 +289,9 @@ impl Slot {
             keys,
             entries: Mutex::new(HashMap::new()),
             tokens: std::sync::atomic::AtomicU64::new(1),
+            #[cfg(any(test, feature = "testing"))]
             held_open: AtomicBool::new(false),
+            #[cfg(any(test, feature = "testing"))]
             crash: AtomicBool::new(false),
         })
     }
@@ -296,16 +300,22 @@ impl Slot {
         lock(&self.entries)
     }
 
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn crash_before_erase(&self, on: bool) {
         self.crash.store(on, Ordering::Release);
     }
 
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn hold_open(&self, on: bool) {
         self.held_open.store(on, Ordering::Release);
     }
 
     fn closed(&self, probe: Option<&StoreProbe>) -> bool {
-        !self.held_open.load(Ordering::Acquire) && probe.is_none_or(StoreProbe::is_closed)
+        #[cfg(any(test, feature = "testing"))]
+        if self.held_open.load(Ordering::Acquire) {
+            return false;
+        }
+        probe.is_none_or(StoreProbe::is_closed)
     }
 
     /// Every erase owed is tried now (at `Engine.open`, every `instances()` and before a sign-in), unless its client still
@@ -405,6 +415,7 @@ impl Slot {
                 return Ok(false);
             }
         }
+        #[cfg(any(test, feature = "testing"))]
         if self.crash.load(Ordering::Acquire) {
             return Err(refused("E_TEST_CRASH"));
         }

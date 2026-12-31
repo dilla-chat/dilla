@@ -140,7 +140,7 @@ pub enum LineKind {
     Blocked,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct LastLine {
     pub author_is_me: bool,
     pub author: String,
@@ -226,7 +226,7 @@ pub enum Earlier {
 }
 
 /// A piece of a message's text: plain, or a spoiler drawn hidden until it is pressed.
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+#[derive(Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum TextSpan {
     Plain {
         text: String,
@@ -238,7 +238,7 @@ pub enum TextSpan {
 }
 
 /// A block of a message's body, as the desktop draws it.
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+#[derive(Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum BlockView {
     /// Runs of text, line breaks included.
     Text { spans: Vec<SpanView> },
@@ -286,7 +286,7 @@ pub struct TableRowView {
 }
 
 /// A run of text with one style.
-#[derive(Clone, Debug, Default, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, Default, PartialEq, Eq, uniffi::Record)]
 pub struct SpanView {
     /// What is shown: for a link, the text it shows (a bare link: the address it opens, whole, as the desktop shows it);
     /// for a mention, its pill's label; for a custom emoji, `:name:`.
@@ -333,7 +333,7 @@ pub enum MentionView {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct EmojiView {
     pub name: String,
     pub id: String,
@@ -364,7 +364,7 @@ pub enum ReplyState {
     Missing,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ReplyView {
     pub id: String,
     pub state: ReplyState,
@@ -383,7 +383,7 @@ pub struct ReactionView {
     pub mine: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct MessageView {
     pub key: String,
     pub id: Option<String>,
@@ -460,6 +460,143 @@ pub struct ConversationView {
     pub joined_later: bool,
     pub rows: Vec<RowView>,
     pub new_from_key: Option<String>,
+}
+
+// ---- Debug without the words (R21, as the desktop's): a failed test or a panic prints lengths, never decrypted text.
+
+use dilla_client::state::Redacted;
+
+/// An optional text, redacted.
+struct MaybeRedacted<'a>(Option<&'a str>);
+
+impl std::fmt::Debug for MaybeRedacted<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(t) => write!(f, "Some({:?})", Redacted(t)),
+            None => f.write_str("None"),
+        }
+    }
+}
+
+impl std::fmt::Debug for LastLine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LastLine")
+            .field("author_is_me", &self.author_is_me)
+            .field("text", &Redacted(&self.text))
+            .field("at_ms", &self.at_ms)
+            .field("kind", &self.kind)
+            .field("day", &self.day)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for TextSpan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Plain { text } => write!(f, "Plain({:?})", Redacted(text)),
+            Self::Spoiler { text } => write!(f, "Spoiler({:?})", Redacted(text)),
+        }
+    }
+}
+
+impl std::fmt::Debug for BlockView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Text { spans } => f.debug_tuple("Text").field(spans).finish(),
+            Self::Code { text, lang } => f
+                .debug_struct("Code")
+                .field("text", &Redacted(text))
+                .field("lang", &MaybeRedacted(lang.as_deref()))
+                .finish(),
+            Self::Quote { spans } => f.debug_tuple("Quote").field(spans).finish(),
+            Self::Heading { level, spans } => {
+                f.debug_tuple("Heading").field(level).field(spans).finish()
+            }
+            Self::ListBlock {
+                ordered,
+                start,
+                items,
+            } => f
+                .debug_struct("ListBlock")
+                .field("ordered", ordered)
+                .field("start", start)
+                .field("items", items)
+                .finish(),
+            Self::Table { head, rows } => f
+                .debug_struct("Table")
+                .field("head", head)
+                .field("rows", rows)
+                .finish(),
+        }
+    }
+}
+
+impl std::fmt::Debug for SpanView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SpanView")
+            .field("text", &Redacted(&self.text))
+            .field("strong", &self.strong)
+            .field("em", &self.em)
+            .field("strike", &self.strike)
+            .field("code", &self.code)
+            .field("muted", &self.muted)
+            .field("spoiler", &self.spoiler)
+            .field("link", &MaybeRedacted(self.link.as_deref()))
+            .field("shown", &MaybeRedacted(self.shown.as_deref()))
+            .field("mention", &self.mention)
+            .field("emoji", &self.emoji)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for EmojiView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EmojiView")
+            .field("name", &Redacted(&self.name))
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for ReplyView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReplyView")
+            .field("id", &self.id)
+            .field("state", &self.state)
+            .field("author", &self.author)
+            .field("excerpt", &Redacted(&self.excerpt))
+            .field("blocked", &self.blocked)
+            .field("mine", &self.mine)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for MessageView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MessageView")
+            .field("key", &self.key)
+            .field("id", &self.id)
+            .field("seq", &self.seq)
+            .field("author", &self.author)
+            .field("own", &self.own)
+            .field("from_this_phone", &self.from_this_phone)
+            .field("at_ms", &self.at_ms)
+            .field("text", &Redacted(&self.text))
+            .field("spans", &self.spans)
+            .field("body", &self.body)
+            .field("state", &self.state)
+            .field("failure", &self.failure)
+            .field("edited", &self.edited)
+            .field("starts_group", &self.starts_group)
+            .field("reply", &self.reply)
+            .field("reactions", &self.reactions)
+            .field("mentions_me", &self.mentions_me)
+            .field("has_files", &self.has_files)
+            .field("origin", &self.origin)
+            .field("shared_below", &self.shared_below)
+            .field("removal_unchecked", &self.removal_unchecked)
+            .field("blocked", &self.blocked)
+            .finish()
+    }
 }
 
 // ---- Status
@@ -1266,6 +1403,74 @@ pub fn shown_link(href: &str) -> String {
     }
     let kept: String = rest.chars().take(LINK_KEPT).collect();
     format!("{kept}…")
+}
+
+/// What "Copy text" copies of `body`: the desktop's rule (`copy_text_revealed`, Jonas's ruling of 2026-12-17), what is
+/// shown. A spoiler not in `revealed` copies as `||spoiler||`, a revealed one as its text with its markers; a mention as
+/// its name; a link as it is shown (a bare one whole, a named one with " (host)"); a code block's text; the blocks one a
+/// line. The body's text is cleaned of bidi controls already.
+pub fn copy_text(body: &[BlockView], revealed: &[u32]) -> String {
+    fn runs(spans: &[SpanView], revealed: &[u32], out: &mut String) {
+        let mut i = 0;
+        while i < spans.len() {
+            match spans[i].spoiler {
+                Some(n) => {
+                    let end = spans[i..]
+                        .iter()
+                        .position(|s| s.spoiler != Some(n))
+                        .map_or(spans.len(), |p| i + p);
+                    out.push_str("||");
+                    if revealed.contains(&n) {
+                        spans[i..end].iter().for_each(|s| out.push_str(&s.text));
+                    } else {
+                        out.push_str("spoiler");
+                    }
+                    out.push_str("||");
+                    i = end;
+                }
+                None => {
+                    out.push_str(&spans[i].text);
+                    i += 1;
+                }
+            }
+        }
+    }
+    let line = |spans: &[SpanView]| {
+        let mut out = String::new();
+        runs(spans, revealed, &mut out);
+        out
+    };
+    let mut lines: Vec<String> = Vec::new();
+    for block in body {
+        match block {
+            BlockView::Text { spans }
+            | BlockView::Quote { spans }
+            | BlockView::Heading { spans, .. } => {
+                lines.push(line(spans).trim_end_matches('\n').to_owned());
+            }
+            BlockView::Code { text, .. } => lines.push(text.clone()),
+            BlockView::ListBlock { items, .. } => {
+                for item in items {
+                    lines.push(line(&item.spans));
+                    if let Some(nested) = &item.nested {
+                        lines.extend(nested.items.iter().map(|c| line(&c.spans)));
+                    }
+                }
+            }
+            BlockView::Table { head, rows } => {
+                let row = |cells: &[CellView]| {
+                    cells
+                        .iter()
+                        .map(|c| line(&c.spans))
+                        .collect::<Vec<_>>()
+                        .join(" | ")
+                };
+                lines.push(row(head));
+                lines.extend(rows.iter().map(|r| row(&r.cells)));
+            }
+        }
+    }
+    lines.join("\n")
 }
 
 /// A body's text without its bidi controls ("Trojan source"): the desktop's own `unbidi`. The desktop removes them in a

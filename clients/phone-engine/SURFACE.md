@@ -29,6 +29,11 @@ and the types `BlockView`, `SpanView`, `MentionView`, `EmojiView`, `ListItemView
 **Added after the freeze (30 December, the new device's history, plan part 1):** `StatusView.restore: RestoreView` and the enum
 `RestorePhase` (`None`, `Restoring`, `Done`, and since 31 December `NoArchive`).
 
+**Added after the freeze (31 December, the second final review):** `PhoneClient.copyText`. The engine's records print
+no decrypted text in their Debug output. The live tests' hooks are behind the crate's `testing` feature, not in the shipped
+library. `MessageView.spans` and `TextSpan` stay: the iPhone still maps them (`RealEngine.swift`); they go once it no longer
+does.
+
 **Added after the freeze (31 December, round 5):** `RestorePhase.NoArchive`; `MessageView.sharedBelow` ("Shared by {name}"
 under a group's run), which replaces the phones' own line per shared run; `ReplyView.mine` (a quote of one's own message
 says "You").
@@ -83,7 +88,7 @@ iPhone Keychain before the first unlock) answers `Unavailable` instead, or `Engi
 
 | Call | Answers |
 |---|---|
-| `Engine.open(root: String, keys: KeyStore, allowLoopback: Boolean)` | the engine over the app's folder `root` (Android `noBackupFilesDir/dilla`, iPhone Application Support `dilla`, excluded from backup) |
+| `Engine.open(root: String, keys: KeyStore, allowLoopback: Boolean)` | the engine over the app's folder `root` (Android `noBackupFilesDir/dilla`, iPhone Application Support `engine`, excluded from backup) |
 | `instances(): List<InstanceRow>` | the instances on this phone, in the order they were added |
 | `signIn(address: String): SignInFlow` | starts adding this phone to an account at `address` (adds the instance if it is new) |
 | `start(instanceId: String): PhoneClient` | starts the client of that instance; fails at once if another one runs (`E_RUNNING`). A device the instance removed: `E_REVOKED`, and the instance is erased first (as below) |
@@ -132,6 +137,7 @@ view-model then starts the client (`Engine.start`): if its phase becomes `Ready`
 | `conversation(conversationId: String, utcOffsetMinutes: Int): ConversationView?` | `null` only for one never opened whose timeline the engine does not hold; from `open` on a page, its `state` saying how it stands |
 | `loadEarlier(conversationId: String)` | 100 older messages, or fails; meanwhile the page's `earlier` is `Loading`, after it `Idle`, `NoMore` or `Failed` |
 | `markRead(conversationId: String)` | |
+| `copyText(conversationId: String, key: String, revealedSpoilers: List<Int>): String?` | what "Copy text" copies of the row `key`, by the desktop's rule (`copy_text_revealed`, the ruling of 2026-12-17): what is shown; a spoiler whose number is not in `revealedSpoilers` copies as `\|\|spoiler\|\|`, an opened one as its text with its markers; a mention as its name, a channel as `#name` or `#unknown`; a bare link whole, a named one with " (host)"; a code block's text; one block a line; no raw token, no markdown mark, no bidi control. `null` for a row the page does not hold. Both phones copy this, never `text` |
 | `send(conversationId: String, text: String, replyTo: String?): String` | the new message's id, once it is in the outbox: from then on its row has that `id`, and sending, sent and failed are the row's `state`. While the send waits for the group (a first message in a channel opens it), a row of its own stands at the end, `state = Sending`, `id = null`; it gives way to the outbox's row. A refusal before the outbox (`E_TOO_LONG`, `E_SLOWMODE`, `E_NOT_MEMBER`, …) is an error, and `takeBack` gives the text again. |
 | `takeBack(conversationId: String): String?` | the text of a message the engine gave back, once |
 | `react(conversationId: String, messageId: String, emoji: String, on: Boolean)` | point 5; may be left out of v0's screens |
@@ -154,7 +160,7 @@ RestoreView { phase: RestorePhase, done: Int, total: Int, gaps: Int }   // count
   //   that appears later, while the device follows the archive, is restored and reads Done. Restoring: done of total chunks read, newest first: "Restoring your history… {done} of {total}".
   // Done: every chunk was tried; with gaps > 0, once: "Some history could not be restored" (restore.gaps). done and total are 0.
   // For 72 h after the sign-in the engine also takes the chunks the account's other devices upload later; the phase stays Done.
-  // Not yet (the plan's later parts): Joining and its count, and whether the account has no archive at all.
+  // Not yet (the plan's later parts): Joining and its count.
 
 HomeView {
   loaded: Boolean                   // the list of servers was read at least once: no number before that
