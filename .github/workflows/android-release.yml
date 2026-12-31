@@ -79,7 +79,7 @@ jobs:
       # As the android job of mobile.yml: the platform, the build tools AGP 8.13 uses and the NDK build-android.sh links with.
       - name: The SDK parts the build names
         run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null < <(yes)
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-36' 'build-tools;35.0.0' 'ndk;28.2.13676358'
       - run: rustup target add aarch64-linux-android x86_64-linux-android
       - run: bash clients/phone-engine/build-android.sh arm64 x86_64
@@ -132,7 +132,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$ANDROID_HOME" = /usr/local/lib/android/sdk
-          yes | /usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null
+          /usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null < <(yes)
           /usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager --install 'build-tools;35.0.0'
       - name: Fetch the unsigned APK
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -209,7 +209,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$ANDROID_HOME" = /usr/local/lib/android/sdk
-          yes | /usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null
+          /usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null < <(yes)
           /usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager --install 'build-tools;35.0.0'
       - name: Fetch the unsigned APK
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -266,7 +266,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$ANDROID_HOME" = /usr/local/lib/android/sdk
-          yes | /usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null
+          /usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null < <(yes)
           /usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager --install 'build-tools;35.0.0'
       - name: Fetch the signed APK
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
