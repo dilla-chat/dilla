@@ -284,7 +284,7 @@ extension MessageRow {
   private var changes: [String] { (marks.contains(.edited) ? [Words.shellMessageEdited()] : []) + (marks.contains(.pinned) ? [Words.shellMessagePinned()] : []) }
 
   /// Beside the time.
-  fileprivate var notes: [String] { (isBlocked ? [Words.d2BlockedMessage()] : []) + changes }
+  fileprivate var notes: [String] { (isBlocked ? [Words.shellMessageReplyBlocked()] : []) + changes }
 
   /// Where it is on its way.
   fileprivate var state: String? {
@@ -303,7 +303,7 @@ extension MessageRow {
 
   /// `whole`: with what hangs on it, whose stops are silent then.
   fileprivate func spoken(whole: Bool) -> (label: String, value: String) {
-    var parts: [String] = (own ? [Words.voiceRoomYou()] : []) + (isBlocked ? [Words.d2BlockedMessage()] : [])
+    var parts: [String] = (own ? [Words.voiceRoomYou()] : []) + (isBlocked ? [Words.shellMessageReplyBlocked()] : [])
     if let spans = body.spans { parts.append(isUnknown ? Words.g1SomethingThisAppCannotShow() : spans.spoken(opened: opened.hidden, blocks: blocks)) }
     parts += changes + (marks.contains(.fromArchive) ? [Words.archiveLabel()] : []) + [sharedBy, answers, state].compactMap(\.self) + (marks.contains(.notSent) ? [Words.shellMessageFailed()] : [])
     if quiet != nil { parts = [] }

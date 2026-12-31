@@ -1063,7 +1063,7 @@ object Words {
     fun announceReadOnly(name: String): String =
         stringResource(R.string.announce_readOnly, name)
 
-    /** From your archive */
+    /** restored */
     @Composable
     fun archiveLabel(): String =
         stringResource(R.string.archive_label)
@@ -1692,11 +1692,6 @@ object Words {
     @Composable
     fun d2AddReaction(): String =
         stringResource(R.string.d2_add_reaction)
-
-    /** Blocked message */
-    @Composable
-    fun d2BlockedMessage(): String =
-        stringResource(R.string.d2_blocked_message)
 
     /** Hidden text */
     @Composable
@@ -2853,6 +2848,11 @@ object Words {
     fun homeTab(): String =
         stringResource(R.string.home_tab)
 
+    /** Open */
+    @Composable
+    fun hostReportsFileOpen(): String =
+        stringResource(R.string.hostReports_file_open)
+
     /** mentioned you · #{channel} · {server} */
     @Composable
     fun iMentionedYouChannelServer(channel: String, server: String): String =
@@ -3287,11 +3287,6 @@ object Words {
     @Composable
     fun mAfterDeletingHandleOnInstanceAndIts(handle: String, instance: String): String =
         stringResource(R.string.m_after_deleting_handle_on_instance_and_its, handle, instance)
-
-    /** Open */
-    @Composable
-    fun mAfterDeletingOpen(): String =
-        stringResource(R.string.m_after_deleting_open)
 
     /** Still on this phone */
     @Composable
@@ -4672,6 +4667,11 @@ object Words {
     @Composable
     fun shellMessageReply(): String =
         stringResource(R.string.shell_message_reply)
+
+    /** Blocked message */
+    @Composable
+    fun shellMessageReplyBlocked(): String =
+        stringResource(R.string.shell_message_replyBlocked)
 
     /** the original message was deleted */
     @Composable

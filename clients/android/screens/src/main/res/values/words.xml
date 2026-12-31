@@ -218,7 +218,7 @@
     <string name="android_without_google_keep_a_permanent_notice">Keep a permanent notice</string>
     <string name="android_without_google_this_phone_has_no_push">This phone has no push service</string>
     <string name="announce_readOnly">Only some people can post in #%1$s.</string>
-    <string name="archive_label">From your archive</string>
+    <string name="archive_label">restored</string>
     <string name="b_sign_in_again">Sign in again</string>
     <string name="b1_add_device">Add device →</string>
     <string name="b1_history_restored">History restored</string>
@@ -350,7 +350,6 @@
     <string name="d1_refused_trying_again_does_not_change">Trying again does not change that. A moderator of %1$s can check whether this account may read #%2$s.</string>
     <string name="d1_waiting_messages_show_when_it_is">Messages show when it is back in.</string>
     <string name="d2_add_reaction">Add reaction</string>
-    <string name="d2_blocked_message">Blocked message</string>
     <string name="d2_hidden_text">Hidden text</string>
     <string name="d2_hidden_text_tap_to_show">Hidden text. Tap to show</string>
     <string name="d2_original_from_blocked">the original message is from someone you blocked</string>
@@ -621,6 +620,7 @@
     <string name="history_unchecked">Some messages could not be checked yet.</string>
     <string name="home_empty_body">Direct messages stay between you and the people in them.</string>
     <string name="home_tab">Home</string>
+    <string name="hostReports_file_open">Open</string>
     <string name="i_mentioned_you_channel_server">mentioned you · #%1$s · %2$s</string>
     <string name="i_open_dilla_to_read_it">Open Dilla to read it</string>
     <string name="i_this_phone_has_no_push">This phone has no push service. To get messages while Dilla is closed, keep a permanent notice or allow Dilla to run in the background.</string>
@@ -714,7 +714,6 @@
     <string name="m_about_licences">Licences</string>
     <string name="m_after_deleting_connect_to_another_instance">Connect to another instance</string>
     <string name="m_after_deleting_handle_on_instance_and_its">%1$s on %2$s and its devices are removed. This phone is signed out of it.</string>
-    <string name="m_after_deleting_open">Open</string>
     <string name="m_after_deleting_still_on_this_phone">Still on this phone</string>
     <string name="m_after_deleting_this_account_is_deleted">This account is deleted</string>
     <string name="m_appearance_text_size_and_contrast_follow">Text size and contrast follow the phone’s settings. Dilla is dark only in this version.</string>
@@ -1006,6 +1005,7 @@
     <string name="shell_message_reactors_three">%1$s, %2$s and %3$s</string>
     <string name="shell_message_reactors_two">%1$s and %2$s</string>
     <string name="shell_message_reply">Reply</string>
+    <string name="shell_message_replyBlocked">Blocked message</string>
     <string name="shell_message_replyDeleted">the original message was deleted</string>
     <string name="shell_message_replyJump">Go to the original message</string>
     <string name="shell_message_replyMissing">the original message cannot be shown here</string>

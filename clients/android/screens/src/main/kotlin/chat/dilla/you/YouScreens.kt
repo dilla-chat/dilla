@@ -447,7 +447,7 @@ fun DeletedScreen(state: DeletedState, send: (DeletedAction) -> Unit) = Column(M
         DeleteTitle(Words.mAfterDeletingThisAccountIsDeleted(), Words.mAfterDeletingHandleOnInstanceAndIts("@${isolated(state.handle)}", state.instance))
         if (state.others.isNotEmpty()) {
             GroupLabel(Words.mAfterDeletingStillOnThisPhone())
-            for (other in state.others) ButtonRow(other.name, "${other.host} · @${isolated(other.handle)}", Words.mAfterDeletingOpen()) { send(DeletedAction.Open(other.host)) }
+            for (other in state.others) ButtonRow(other.name, "${other.host} · @${isolated(other.handle)}", Words.hostReportsFileOpen()) { send(DeletedAction.Open(other.host)) }
         }
     }
     DillaButton(Words.mAfterDeletingConnectToAnotherInstance(), { send(DeletedAction.ConnectAnother) }, Modifier.navigationBarsPadding().padding(Sizes.marginRow), kind = ButtonKind.Secondary, arrow = true)

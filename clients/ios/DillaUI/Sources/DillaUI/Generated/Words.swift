@@ -605,7 +605,7 @@ public enum Words {
   /// Only some people can post in #{name}.
   public static func announceReadOnly(name: String) -> String { Self.text("announce.readOnly", name) }
 
-  /// From your archive
+  /// restored
   public static func archiveLabel() -> String { Self.text("archive.label") }
 
   /// Sign in again
@@ -985,9 +985,6 @@ public enum Words {
 
   /// Add reaction
   public static func d2AddReaction() -> String { Self.text("d2.add_reaction") }
-
-  /// Blocked message
-  public static func d2BlockedMessage() -> String { Self.text("d2.blocked_message") }
 
   /// Hidden text
   public static func d2HiddenText() -> String { Self.text("d2.hidden_text") }
@@ -1685,6 +1682,9 @@ public enum Words {
   /// Home
   public static func homeTab() -> String { Self.text("home.tab") }
 
+  /// Open
+  public static func hostReportsFileOpen() -> String { Self.text("hostReports.file.open") }
+
   /// mentioned you · #{channel} · {server}
   public static func iMentionedYouChannelServer(channel: String, server: String) -> String { Self.text("i.mentioned_you_channel_server", channel, server) }
 
@@ -1954,9 +1954,6 @@ public enum Words {
 
   /// {handle} on {instance} and its devices are removed. This phone is signed out of it.
   public static func mAfterDeletingHandleOnInstanceAndIts(handle: String, instance: String) -> String { Self.text("m_after_deleting.handle_on_instance_and_its", handle, instance) }
-
-  /// Open
-  public static func mAfterDeletingOpen() -> String { Self.text("m_after_deleting.open") }
 
   /// Still on this phone
   public static func mAfterDeletingStillOnThisPhone() -> String { Self.text("m_after_deleting.still_on_this_phone") }
@@ -2785,6 +2782,9 @@ public enum Words {
 
   /// Reply
   public static func shellMessageReply() -> String { Self.text("shell.message.reply") }
+
+  /// Blocked message
+  public static func shellMessageReplyBlocked() -> String { Self.text("shell.message.replyBlocked") }
 
   /// the original message was deleted
   public static func shellMessageReplyDeleted() -> String { Self.text("shell.message.replyDeleted") }

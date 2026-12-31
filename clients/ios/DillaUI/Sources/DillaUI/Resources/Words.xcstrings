@@ -2229,7 +2229,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "From your archive"
+            "value": "restored"
           }
         }
       }
@@ -3660,17 +3660,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Add reaction"
-          }
-        }
-      }
-    },
-    "d2.blocked_message": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Blocked message"
           }
         }
       }
@@ -6513,6 +6502,17 @@
         }
       }
     },
+    "hostReports.file.open": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open"
+          }
+        }
+      }
+    },
     "i.mentioned_you_channel_server": {
       "extractionState": "manual",
       "localizations": {
@@ -7543,17 +7543,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "%1$@ on %2$@ and its devices are removed. This phone is signed out of it."
-          }
-        }
-      }
-    },
-    "m_after_deleting.open": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Open"
           }
         }
       }
@@ -10700,6 +10689,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Reply"
+          }
+        }
+      }
+    },
+    "shell.message.replyBlocked": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Blocked message"
           }
         }
       }

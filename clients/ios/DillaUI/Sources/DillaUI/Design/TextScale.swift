@@ -266,7 +266,7 @@ extension Excerpt {
     switch kind {
     case .text(let text): text
     case .hidden: Words.d2HiddenText()
-    case .blocked: Words.d2BlockedMessage()
+    case .blocked: Words.shellMessageReplyBlocked()
     case .holds(.pictures(let count)): Words.g1NPictures(n: count)
     case .holds(.gif): Words.shellAttachmentGif()
     case .holds(.files(let count)): count == 1 ? Words.activityFile() : Words.s48NFiles(n: count)

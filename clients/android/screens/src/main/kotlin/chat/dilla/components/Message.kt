@@ -281,7 +281,7 @@ private fun Written(message: MessageRow, spans: List<Span>?, parts: List<Part>?,
         if (message.startsGroup) Head(message)
         if (reply != null) ReplyLineView(reply, silent = parts != null) { act(MessageAction.OpenOriginal) }
         val shared = message.marks.firstNotNullOfOrNull { it as? MessageMark.SharedBy }?.let { Words.historySharedBy(it.name) }
-        val before = listOfNotNull(listOfNotNull(message.author.name, Tag.Bot.spoken().takeIf { message.author.isBot }, message.time).joinToString(), Words.voiceRoomYou().takeIf { message.own }, Words.d2BlockedMessage().takeIf { message.body is MessageBody.Blocked })
+        val before = listOfNotNull(listOfNotNull(message.author.name, Tag.Bot.spoken().takeIf { message.author.isBot }, message.time).joinToString(), Words.voiceRoomYou().takeIf { message.own }, Words.shellMessageReplyBlocked().takeIf { message.body is MessageBody.Blocked })
         val after = listOfNotNull(
             Words.shellMessageEdited().takeIf { MessageMark.Edited in message.marks }, Words.shellMessagePinned().takeIf { MessageMark.Pinned in message.marks }, Words.archiveLabel().takeIf { MessageMark.FromArchive in message.marks }, shared, Words.h2H3ReportYouReportedThisMessage().takeIf { MessageMark.Reported in message.marks }, answers, state, Words.shellMessageFailed().takeIf { MessageMark.NotSent in message.marks },
         ) + hanging + listOfNotNull(notSaved)
@@ -313,7 +313,7 @@ private fun Head(message: MessageRow) {
     val large = Dilla.look.stacks
     // Round 5: "· you" after the time is gone, and "Shared by" stands under the group.
     val about = listOfNotNull(
-        message.time, Words.d2BlockedMessage().takeIf { message.body is MessageBody.Blocked }, Words.shellMessageEdited().takeIf { MessageMark.Edited in message.marks },
+        message.time, Words.shellMessageReplyBlocked().takeIf { message.body is MessageBody.Blocked }, Words.shellMessageEdited().takeIf { MessageMark.Edited in message.marks },
         Words.shellMessagePinned().takeIf { MessageMark.Pinned in message.marks }, Words.h2H3ReportYouReportedThisMessage().takeIf { MessageMark.Reported in message.marks },
     ).joinToString(" · ")
     val gap = stepped(Sizes.messageNameTime, Sizes.messageNameTimeSmallest, Sizes.messageNameTimeLarge)
@@ -362,7 +362,7 @@ private fun ReplyLineView(reply: ReplyLine, silent: Boolean, onOpen: () -> Unit)
 internal fun Excerpt.words(): String = when (this) {
     is Excerpt.Text -> text
     Excerpt.Hidden -> Words.d2HiddenText()
-    Excerpt.Blocked -> Words.d2BlockedMessage()
+    Excerpt.Blocked -> Words.shellMessageReplyBlocked()
     is Excerpt.Holds -> when (what) {
         Enclosed.Picture -> Words.g1NPictures(count)
         Enclosed.Gif -> Words.shellAttachmentGif()
