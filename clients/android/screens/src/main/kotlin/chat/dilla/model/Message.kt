@@ -55,8 +55,8 @@ data class OpenedParts(private val of: Map<String, Opened> = emptyMap()) {
         }
         return OpenedParts(of + (message to now))
     }
-    /** Another text has other places in it, so what was hidden there is hidden again. */
-    fun edited(message: String): OpenedParts = OpenedParts(of + (message to this[message].copy(hidden = emptySet())))
+    /** Another text has other places in it, so what was hidden there is hidden again, and a blocked author's words too; all the reactions stay open (as the iPhone). */
+    fun edited(message: String): OpenedParts = OpenedParts(of + (message to this[message].copy(hidden = emptySet(), blocked = false)))
 }
 
 sealed interface MessageBody {
