@@ -206,9 +206,14 @@ import ScreenModels
     return rows.rows.lazy.compactMap { if case .message(let row) = $0, row.id == id { row } else { nil } }.first
   }
 
-  /// The rows with what was opened in them.
-  private func withOpened(_ content: ConversationContent) -> ConversationContent {
+  /// The rows with what was opened in them. A message whose words changed since `was` hides again what was opened in it: they
+  /// may say something else now.
+  private func withOpened(_ content: ConversationContent, was: ConversationContent? = nil) -> ConversationContent {
     guard case .rows(var rows) = content else { return content }
+    if case .rows(let before)? = was {
+      let bodies = Dictionary(before.rows.compactMap { $0.message.map { ($0.id, $0.body) } }, uniquingKeysWith: { $1 })
+      for case .message(let message) in rows.rows where bodies[message.id].map({ $0 != message.body }) ?? false { opened.edited(message.id) }
+    }
     rows.rows = rows.rows.map { row in
       guard case .message(var message) = row else { return row }
       message.opened = opened[message.id]
@@ -238,7 +243,7 @@ import ScreenModels
       let id = page.state.id.id, offset = days.utcOffsetMinutes
       let view = try? await calls.run { try client.conversation(conversationId: id, utcOffsetMinutes: offset) }
       guard conversation === page else { return }
-      page.state.content = withOpened(Translate.content(view ?? nil, instance: instance.host, days: days))
+      page.state.content = withOpened(Translate.content(view ?? nil, instance: instance.host, days: days), was: page.state.content)
       page.state.field = Translate.field(view ?? nil, now: page.state.field)
       page.state.connection = Translate.connection(status)
       await markReadIfNewest(page)

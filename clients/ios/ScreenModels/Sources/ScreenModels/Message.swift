@@ -120,7 +120,8 @@ public enum Enclosed: Equatable, Sendable {
 
 /// What a message answers, or what is about to be answered.
 public enum ReplyLine: Equatable, Sendable, Discreet {
-  case to(author: String, Excerpt)
+  /// `mine`: it quotes this person's own message, which the quote names "You"; a reader still hears the author's name.
+  case to(author: String, Excerpt, mine: Bool = false)
   case deleted
   /// This device does not have it, which says nothing of whether it is still there.
   case missing

@@ -18,6 +18,7 @@ extension Fixtures {
   static let home: [Fixture] = [
     here("Servers", open()),
     here("41-3.1", catchingUp),
+    here("R5-4-no-archive", { var state = atHome; state.noArchive = true; return state }()),
     here("C-2.1", removed),
     Fixture("C-2.2", folding(folded)(with(rows: folded), .toggleCategory(id: raids.id)), next: onHome(folded)),
     here("C-3.1", asking(.channel(id: idOf(Cast.Channels.loot), name: Cast.Channels.loot, server: Cast.midgard.name, isUnread: true, muted: false))),
@@ -160,7 +161,7 @@ extension Fixtures {
       case .removeInstance(let instance): next.sheet = .removeInstance(instance, .removing)
       case .openPins, .copyLink, .closeSheet: next.sheet = nil
       case .closeRemoved: next.removedFrom = nil
-      case .closeHistory: next.hasGaps = false
+      case .closeHistory: (next.hasGaps, next.noArchive) = (false, false)
       default: break
       }
       return next

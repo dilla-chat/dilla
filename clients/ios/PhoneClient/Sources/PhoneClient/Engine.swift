@@ -290,8 +290,10 @@ public struct ReplyView: Equatable, Sendable {
   public var excerpt: String
   /// It quotes somebody this person blocked: the excerpt is empty, and the quote reads "Blocked message" with no name.
   public var blocked: Bool
-  public init(id: String, state: ReplyState, author: PersonView?, excerpt: String, blocked: Bool = false) {
-    (self.id, self.state, self.author, self.excerpt, self.blocked) = (id, state, author, excerpt, blocked)
+  /// It quotes this person's own message (as MessageView.own).
+  public var mine: Bool
+  public init(id: String, state: ReplyState, author: PersonView?, excerpt: String, blocked: Bool = false, mine: Bool = false) {
+    (self.id, self.state, self.author, self.excerpt, self.blocked, self.mine) = (id, state, author, excerpt, blocked, mine)
   }
 }
 

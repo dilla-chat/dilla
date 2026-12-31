@@ -4,6 +4,11 @@ import ScreenModels
 extension Fixtures {
   static let dms: [Fixture] = [
     list("DMs", conversations),
+    // Round 5's list of DMs at other sizes and with more contrast: the size and the look are the phone's, so each shows what DMs shows.
+    list("R5-2-dm-list-dark-l", conversations),
+    list("R5-2-dm-list-dark-xs", conversations),
+    list("R5-2-dm-list-dark-xxxl", conversations),
+    list("R5-2-dm-list-hc-l", conversations),
     list("G-1.1", with(rows: [], online: 0, tabs: TabMarks(activity: marks.activity))),
     list("G-1.2", with(rows: [row(mira, .fromThem(quote(Cast.Messages.sendTheMap)), "now", callTime: "02:14"), bjornsRow, groupsRow, karisRow, row(long, .noMessages, "")])),
     list("DMs:state=loading", with(.loading)),

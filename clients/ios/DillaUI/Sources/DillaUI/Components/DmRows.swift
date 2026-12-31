@@ -104,12 +104,23 @@ struct DmRowView: View {
     }
   }
 
-  /// Bold while something in it is unread.
-  private func title(_ isNew: Bool) -> some View { Text(verbatim: row.title).type(isNew ? Type.dmName : Type.dmNameRead).foregroundStyle(Colors.text) }
+  /// Bold and in the first ink while something in it is unread; semibold and quieter once read (round 5, R5-2).
+  private func title(_ isNew: Bool) -> some View { Text(verbatim: row.title).type(isNew ? Type.dmName : Type.dmNameRead).foregroundStyle(isNew ? Colors.text : Colors.textStrong) }
   private var time: some View { Text(verbatim: row.time).type(Type.time).foregroundStyle(look.colors.textQuiet) }
 
+  /// In the phone's own face, the body ink while unread and quiet once read; who wrote it ("You:", "Lin:") in the name's face.
   private func last(_ isNew: Bool) -> some View {
-    Text(verbatim: preview).type(Type.preview).foregroundStyle(row.callTime != nil ? Colors.liveText : isNew ? Colors.text : look.colors.textQuiet)
+    lastText.type(Type.preview).foregroundStyle(row.callTime != nil ? Colors.liveText : isNew ? look.colors.textBody : look.colors.textQuiet)
+  }
+  private var lastText: Text {
+    let named: (who: String, excerpt: Excerpt)? = switch row.preview {
+    case .fromYou(let excerpt): (Words.workspaceGroupYou(), excerpt)
+    case .fromMember(let name, let excerpt): (name, excerpt)
+    default: nil
+    }
+    guard row.callTime == nil, let named, named.excerpt.kind != .blocked else { return Text(verbatim: preview) }
+    let face = Type.quoteName.font(Type.preview.at(look.textFactor).size)
+    return Text(verbatim: "\(named.who.isolated):").font(face) + Text(verbatim: " \(named.excerpt.words.isolated)")
   }
 
   @ViewBuilder private func side(_ mark: Mark) -> some View {
