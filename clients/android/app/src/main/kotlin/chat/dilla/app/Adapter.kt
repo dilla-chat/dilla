@@ -74,6 +74,7 @@ private class ClientOf(private val client: GeneratedClient) : PhoneClient {
     override fun conversation(conversationId: String, utcOffsetMinutes: Int) = refusing { client.conversation(conversationId, utcOffsetMinutes) }?.mine()
     override fun loadEarlier(conversationId: String) = refusing { client.loadEarlier(conversationId) }
     override fun markRead(conversationId: String) = refusing { client.markRead(conversationId) }
+    override fun copyText(conversationId: String, key: String, revealedSpoilers: List<Int>) = refusing { client.copyText(conversationId, key, revealedSpoilers.map { it.toUInt() }) }
     override fun send(conversationId: String, text: String, replyTo: String?) = refusing { client.send(conversationId, text, replyTo) }
     override fun takeBack(conversationId: String) = refusing { client.takeBack(conversationId) }
     override fun react(conversationId: String, messageId: String, emoji: String, on: Boolean) = refusing { client.react(conversationId, messageId, emoji, on) }

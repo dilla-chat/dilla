@@ -340,7 +340,34 @@ class ListModelsTest {
         model.send(ConversationAction.Act("m2", MessageAction.Do(MessageActionKind.CopyText)))
         model.send(ConversationAction.Act("gone", MessageAction.Do(MessageActionKind.CopyText)))
         runCurrent()
-        assertEquals(listOf("look:\n```rust\n$code\n```", code), copied)
+        // The engine is asked for the text, so the code, copied at once, may come first.
+        assertEquals("the engine's text, and the code alone", listOf(code, "look:\n$code"), copied.sortedBy { it.length })
+    }
+
+    /** A run that is both a link and a mention is drawn as the link, as the desktop draws a named link's words and as the iPhone does. */
+    @Test fun aLinkThatNamesSomebodyIsTheLink() {
+        val host = checkNotNull(Host.of("chat.example.org"))
+        val spans = bodyOf(host, listOf(BlockView.Text(listOf(SpanView("@Ben", link = "https://x.example/", mention = MentionView.Person("p1", false)))))).spans
+        assertEquals(listOf(Span.Link(checkNotNull(Link.of("https://x.example/")), "@Ben")), spans)
+    }
+
+    /** "Copy text" copies what the engine says (copyText): a spoiler the person has not opened is not copied, an opened one is. */
+    @Test fun anUnopenedSpoilerIsNotCopied() = runTest {
+        val body = listOf(BlockView.Text(listOf(SpanView("it was "), SpanView("the butler", spoiler = 0), SpanView(" and "), SpanView("the cook", spoiler = 1))))
+        client.conversations["c1"] = ConversationView("c1", false, "general", "s1", "Dilla", emptyList(), PageState.Ready, Earlier.NoMore, true, listOf(
+            RowView.Message(message("m1").copy(text = "it was ||the butler|| and ||the cook||", body = body)),
+        ), null)
+        val copied = mutableListOf<String>()
+        val model = ConversationModel(session, "c1", FakeTexts, nav, backgroundScope, io(), clipboard = { copied += it })
+        runCurrent()
+        model.send(ConversationAction.Act("m1", MessageAction.Do(MessageActionKind.CopyText)))
+        runCurrent()
+        // The cook's part is the fourth of the message's spans; opening it opens spoiler 1.
+        model.send(ConversationAction.Act("m1", MessageAction.ShowHidden(3)))
+        model.send(ConversationAction.Act("m1", MessageAction.Do(MessageActionKind.CopyText)))
+        runCurrent()
+        assertEquals(listOf("it was ||spoiler|| and ||spoiler||", "it was ||spoiler|| and ||the cook||"), copied)
+        assertTrue("${client.calls}", "copyText c1 m1 [1]" in client.calls)
     }
 
     /**

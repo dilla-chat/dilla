@@ -108,6 +108,18 @@ class FakeClient : PhoneClient {
         return "m${sent.size}"
     }
     override fun takeBack(conversationId: String): String? = takenBack.also { takenBack = null }
+    /** The engine's rule, as far as these tests need it: one block a line, a spoiler not opened as ||spoiler||, an opened one with its markers. */
+    override fun copyText(conversationId: String, key: String, revealedSpoilers: List<Int>): String? {
+        calls += "copyText $conversationId $key $revealedSpoilers"
+        val message = conversations[conversationId]?.rows?.firstNotNullOfOrNull { (it as? RowView.Message)?.message?.takeIf { m -> m.key == key } } ?: return null
+        return message.body.joinToString("\n") { block ->
+            when (block) {
+                is BlockView.Text -> block.spans.joinToString("") { run -> run.spoiler?.let { if (it in revealedSpoilers) "||${run.text}||" else "||spoiler||" } ?: run.text }
+                is BlockView.Code -> block.text
+                else -> ""
+            }
+        }
+    }
     override fun react(conversationId: String, messageId: String, emoji: String, on: Boolean) { calls += "react $emoji $on" }
     override fun reconnect() { calls += "reconnect" }
     override fun stop() { calls += "stop"; stopped = true }

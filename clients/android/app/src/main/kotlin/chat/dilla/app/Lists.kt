@@ -290,7 +290,7 @@ class ConversationModel(
             ConversationAction.LoadOlder -> if (last?.second?.earlier != Earlier.Loading) ask({ session.client().loadEarlier(id) }) {}
             ConversationAction.OpenAgain -> ask({ session.client().open(id) }) { read() }
             is ConversationAction.Act -> {
-                copied(action)?.let(clipboard)
+                copy(action)
                 // A spoiler, a blocked author's words, the reactions: open until the page is left.
                 opened.after(action.id, action.action).takeIf { it != opened }?.let { now ->
                     opened = now
@@ -321,13 +321,22 @@ class ConversationModel(
      * The text a copy asks for: "Copy text" the message's text, "copy" of a code block its code as the engine gives it, which is what is
      * drawn. Nothing of a message that shows no text (removed, unreadable, of somebody this person blocked) or that is gone.
      */
-    private fun copied(action: ConversationAction.Act): String? {
-        val message = last?.second?.rows.orEmpty().firstNotNullOfOrNull { (it as? RowView.Message)?.message?.takeIf { message -> message.key == action.id } } ?: return null
-        if (message.blocked || message.state == MessageState.Deleted || message.state == MessageState.CannotRead) return null
-        return when (val asked = action.action) {
-            is MessageAction.Do -> message.text.takeIf { asked.kind == MessageActionKind.CopyText }
-            is MessageAction.CopyCode -> (message.body.getOrNull(asked.at) as? BlockView.Code)?.text
-            else -> null
+    /**
+     * "Copy text": what the engine copies by the desktop's rule (copyText), with the numbers of the spoilers the person opened in
+     * that message; the rest it copies as hidden. "copy" of a code block: its code alone. Of a blocked message nothing.
+     */
+    private fun copy(action: ConversationAction.Act) {
+        val (host, view) = last ?: return
+        val message = view?.rows.orEmpty().firstNotNullOfOrNull { (it as? RowView.Message)?.message?.takeIf { message -> message.key == action.id } } ?: return
+        if (message.blocked || message.state == MessageState.Deleted || message.state == MessageState.CannotRead) return
+        when (val asked = action.action) {
+            is MessageAction.Do -> if (asked.kind == MessageActionKind.CopyText) {
+                val spans = bodyOf(host, message.body).spans
+                val revealed = opened[message.key].hidden.mapNotNull { (spans.getOrNull(it) as? Span.Spoiler)?.secret }.distinct().sorted()
+                ask({ session.client().copyText(id, message.key, revealed) }) { result -> result.getOrNull()?.let(clipboard) }
+            }
+            is MessageAction.CopyCode -> (message.body.getOrNull(asked.at) as? BlockView.Code)?.text?.let(clipboard)
+            else -> {}
         }
     }
 }
@@ -437,7 +446,8 @@ internal fun bodyOf(host: Host, body: List<BlockView>): MessageBody.Text {
             }
             val link = run.link?.let { Link.of(it) }
             add(
-                when (val to = run.mention) {
+                // A link first: a run that is also a mention is drawn as the link, as the desktop draws a named link's words (and the iPhone).
+                if (link != null) Span.Link(link, run.shown ?: run.text) else when (val to = run.mention) {
                     is MentionView.Person -> Span.Mention(RemoteId(host, to.id), run.text.removePrefix("@"), you = to.me)
                     is MentionView.Channel -> to.id?.let { Span.ChannelLink(RemoteId(host, it), run.text.removePrefix("#")) } ?: Span.Plain(run.text)
                     // "@everyone" and "@here" lead nowhere: as a mention of you where they mean you, else strong (as the iPhone).
@@ -445,7 +455,6 @@ internal fun bodyOf(host: Host, body: List<BlockView>): MessageBody.Text {
                     is MentionView.Here -> if (to.me) Span.Mention(RemoteId(host, ""), run.text.removePrefix("@"), you = true) else Span.Styled(run.text, strong = true)
                     MentionView.Unknown -> Span.Plain(run.text)
                     null -> when {
-                        link != null -> Span.Link(link, run.shown ?: run.text)
                         run.code -> Span.Code(run.text)
                         run.muted -> Span.Muted(run.text)
                         run.strong || run.em || run.strike -> Span.Styled(run.text, run.strong, run.em, run.strike)
