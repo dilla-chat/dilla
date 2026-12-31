@@ -299,6 +299,23 @@ class ConversationTest : OnPhone(conversation) {
         }
     }
 
+    /** R5-1-group-measured, at the normal text: the board's nine measures, in dp. */
+    @Test fun theMessageGroupHasTheBoardsMeasures() = open("R5-1-group-measured") {
+        fun all(words: String) = parts().filter { node -> SemanticsActions.GetTextLayoutResult in node.config && node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == words } == true }.map { it.inDp() }.sortedBy { it.top }
+        val name = all(Cast.bjorn.name).first()
+        // The quote's text is its tallest line; the quoted name stands in the middle of it.
+        val (raid, quoted) = all(Cast.Messages.raidQuestion).let { it.first() to it.last() }
+        val troll = all(Cast.Messages.trollTookEverything).single()
+        assertEquals("the avatar, 32 round, in the rail", Sizes.listSide.value + Sizes.railAvatar.value / 2, all("BJ").first().center.x, 0.5f)
+        assertEquals("the body hangs 58 from the edge", Sizes.railIndent.value, raid.left, 0.5f)
+        assertEquals("the time 8 after the name", Sizes.messageNameTime.value, all("19:52").first().left - name.right, 0.5f)
+        assertEquals("the body 2 under the name's line", Sizes.messageNameBody.value, raid.top - name.bottom, 0.5f)
+        assertEquals("the next message of the group 6 under", Sizes.messageWithinGroup.value, troll.top - raid.bottom, 0.5f)
+        assertEquals("the next group a line of the body under", Sizes.messageBetweenGroups.value, all("You").single().top - troll.bottom, 0.5f)
+        assertEquals("the quote 3 under the name", Sizes.quoteAbove.value, quoted.top - all(mira.name).single().bottom, 0.5f)
+        assertEquals("“Shared by” 4 under the group", Sizes.sharedByAbove.value, all("Shared by ${mira.name}").single().top - all(Cast.Messages.keyUnderTheMat).single().bottom, 0.5f)
+    }
+
     @Test fun aLongTitleKeepsToOneLine() {
         val name = Cast.Channels.longName
         for ((place, about) in listOf(Place.Channel(name, "Midgard Crew", 5) to "Midgard Crew · 5 members", Place.Group(name, 4) to "4 people")) page(state(rows(1..3)).copy(place = place), 360, 640, text = 2f) {
