@@ -308,6 +308,7 @@ pub(super) fn watch(stderr: std::process::ChildStderr, state_dir: PathBuf) -> Bo
 /// The wall-clock follower (wall-clock.ts): each second, the whole wall seconds since the last applied one move the
 /// host's fake clock on, so a deliberate lead (`advance_clock`) is kept.
 pub(super) fn follow_wall_clock(control: String, stop: Arc<AtomicBool>) {
+    super::now_follows_wall_clock(&control);
     std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()

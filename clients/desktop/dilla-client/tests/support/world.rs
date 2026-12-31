@@ -621,6 +621,7 @@ pub fn wall_clock() -> i64 {
 /// The test host's clock stands still, and a proof lives for 25 seconds: from here on it goes with the wall clock, as long as
 /// the test runs. What a test moves it on by itself is kept.
 pub async fn follow_wall_clock(host: &Host) {
+    dilla_client::testing::host::now_follows_wall_clock(&host.control);
     let behind = wall_clock() - i64::try_from(host_now(host).await).unwrap();
     advance_clock(host, u64::try_from(behind).unwrap_or(0)).await;
     let url = format!("{}/debug/clock", host.control);

@@ -424,6 +424,10 @@ struct Authenticator {
 
 impl Authenticator {
     /// The next code the instance takes, moving the host's clock on when the replay guard needs it. Blocking.
+    ///
+    /// A host whose clock follows the wall clock ([`follows_wall_clock`]) is not moved: it would run ahead of the time its
+    /// clients read from its `Date` (the wall clock's), and the proofs they sign by it (a removal's window is 30 s) would be
+    /// refused as expired. The next step of the code is waited for there instead, at most 30 s.
     fn next_code(&self) -> String {
         let mut last = self.last.lock().unwrap();
         loop {
@@ -433,9 +437,27 @@ impl Authenticator {
                 *last = want;
                 return totp_code(&self.secret, want);
             }
-            advance_clock_at(&self.control, 30);
+            if follows_wall_clock(&self.control) {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            } else {
+                advance_clock_at(&self.control, 30);
+            }
         }
     }
+}
+
+/// The control listeners of the hosts whose fake clock follows the wall clock ([`bot::follow_wall_clock`]).
+static FOLLOWING: Mutex<std::collections::BTreeSet<String>> =
+    Mutex::new(std::collections::BTreeSet::new());
+
+/// Whether the host at `control` follows the wall clock.
+fn follows_wall_clock(control: &str) -> bool {
+    FOLLOWING.lock().unwrap().contains(control)
+}
+
+/// From now on the host at `control` follows the wall clock (a test's own follower says so too).
+pub fn now_follows_wall_clock(control: &str) {
+    FOLLOWING.lock().unwrap().insert(control.to_owned());
 }
 
 /// The authenticators of the accounts this process signed up, by user id.
