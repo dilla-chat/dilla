@@ -39,6 +39,8 @@ import chat.dilla.conversation.StartAt
 import chat.dilla.conversation.Typing
 import chat.dilla.conversation.WhyFailed
 import chat.dilla.design.Colors
+import androidx.compose.ui.text.font.FontWeight
+import chat.dilla.design.Fonts
 import chat.dilla.design.Sizes
 import chat.dilla.gallery.Written.message
 import chat.dilla.gallery.Written.text
@@ -241,6 +243,40 @@ class ConversationTest : OnPhone(conversation) {
             compose.onNode(hasText("This phone is waiting to be let back into this conversation.")).assertExists()
             compose.onNode(hasText("It rejoins by itself. Nobody has to add it. Messages show when it is back in.")).assertExists()
             compose.onNode(hasClickAction() and hasText("Try again")).assertDoesNotExist()
+        }
+    }
+
+    /** Round 5's three text sizes, each with what the design draws there: the smallest (0.85), the normal one and the large one (1.3). */
+    private val roundFiveSizes = listOf(0.85f, 1f, 1.3f)
+
+    /** Round 5 (R5-V-spacing): a conversation's header is 48, 52 and 64 high, its title JetBrains Mono 700; the field 44, 48 and 56, its words in the phone's own face. */
+    @Test fun theHeaderAndTheFieldHaveRoundFivesSizes() {
+        val titles = listOf(13f, 16f, 22f)
+        for ((text, header, field) in roundFiveSizes.zip(listOf(48f to 44f, 52f to 48f, 64f to 56f)) { at, (h, f) -> Triple(at, h, f) }) page(state(rows(1..3)), text = text) {
+            assertEquals("the header at text $text", Bars.STATUS + header, list().fetchSemanticsNode().inDp().top, 1f)
+            assertEquals("the field at text $text", field, field().fetchSemanticsNode().inDp().height, 1f)
+            val title = part(Cast.Channels.general).layout().layoutInput.style
+            assertEquals("the title in JetBrains Mono", Fonts.mono to FontWeight.Bold, title.fontFamily to title.fontWeight)
+            assertEquals("the title's size at text $text", titles[roundFiveSizes.indexOf(text)], title.fontSize.value, 0.1f)
+            val typed = parts().first { node -> SemanticsActions.GetTextLayoutResult in node.config && node.config.getOrNull(SemanticsProperties.Text)?.any { it.text.startsWith("Message #") } == true }.layout().layoutInput.style
+            assertNotEquals("the field's words in the phone's own face", Fonts.mono, typed.fontFamily)
+        }
+    }
+
+    /**
+     * Round 5 (R5-B): from the header's line to the first day line one line of the body, 18, 22 and 30 (message-list-top), and as
+     * much from the day line to the first group (message-between-groups), when the conversation is scrolled to its beginning.
+     */
+    @Test fun theTopOfAConversationHasOneLineAbove() {
+        for ((text, line) in roundFiveSizes.zip(listOf(18f, 22f, 30f))) page(state(listOf(ConversationRow.Day("monday", "Monday 21 December")) + rows(1..40)), text = text) {
+            list().performScrollToIndex(40)
+            list().performTouchInput { swipeDown(startY = height * 0.2f, endY = height * 0.9f, durationMillis = 300) }
+            compose.waitForIdle()
+            val top = list().fetchSemanticsNode().inDp().top
+            val day = parts().first { node -> SemanticsActions.GetTextLayoutResult in node.config && node.config.getOrNull(SemanticsProperties.Text)?.any { it.text.equals("Monday 21 December", ignoreCase = true) } == true }.inDp()
+            assertEquals("above the first day line at text $text", line, day.top - top, 1f)
+            val name = parts().filter { node -> SemanticsActions.GetTextLayoutResult in node.config && node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == mira.name } == true }.minOf { it.inDp().top }
+            assertEquals("from the day line to the first group at text $text", line, name - day.bottom, 1f)
         }
     }
 

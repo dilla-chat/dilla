@@ -49,6 +49,7 @@ import chat.dilla.design.Words
 import chat.dilla.design.isolated
 import chat.dilla.design.plain
 import chat.dilla.design.spokenName
+import chat.dilla.design.stepped
 import chat.dilla.design.style
 import chat.dilla.home.ServerCount
 import chat.dilla.home.ServerHead
@@ -76,10 +77,11 @@ class HeaderAction(val name: String, val icon: Int, val isMarked: Boolean = fals
  * sentence, [sub], or names, [about]: a sentence is never cut, names end in "…" after two lines. With large letters the title needs the room, and only a reader has the names.
  * [saidAbout]: the names without their signs. [handle]: with large letters it stands under the name, in the place of the picture, since two people can have one name. [onTitle]: what a tap on the title
  * does, if anything. [call]: the call that goes on, while the person writes. [aboutColor]: of a line that says something live.
+ * [isConversation]: the header of a conversation, in round 5's sizes and faces (conversation-header-height, Type.headerTitle and headerLine); the other pages keep theirs.
  */
 @Composable
-fun PhoneHeader(title: String, onBack: () -> Unit, modifier: Modifier = Modifier, sub: String? = null, about: String? = null, sign: String = "", person: Person? = null, actions: List<HeaderAction> = emptyList(), backName: String? = null, saidAbout: String? = about, handle: String? = null, onTitle: (() -> Unit)? = null, call: (@Composable () -> Unit)? = null, aboutColor: Color? = null) = Row(
-    modifier.fillMaxWidth().heightIn(min = if (Dilla.look.stacks) (if (handle == null) Sizes.largestHeader else Sizes.largestHeaderOfTwoLines) else if (isLowWindow()) Sizes.touchTarget else Sizes.header).barOfPage().lineBelow(Dilla.colors.hairline).padding(horizontal = Sizes.headerPadding).semantics { isTraversalGroup = true },
+fun PhoneHeader(title: String, onBack: () -> Unit, modifier: Modifier = Modifier, sub: String? = null, about: String? = null, sign: String = "", person: Person? = null, actions: List<HeaderAction> = emptyList(), backName: String? = null, saidAbout: String? = about, handle: String? = null, onTitle: (() -> Unit)? = null, call: (@Composable () -> Unit)? = null, aboutColor: Color? = null, isConversation: Boolean = false) = Row(
+    modifier.fillMaxWidth().heightIn(min = if (Dilla.look.stacks) (if (handle == null) Sizes.largestHeader else Sizes.largestHeaderOfTwoLines) else if (isLowWindow()) Sizes.touchTarget else if (isConversation) stepped(Sizes.conversationHeaderHeight, Sizes.conversationHeaderHeightSmallest, Sizes.conversationHeaderHeightLarge) else Sizes.header).barOfPage().lineBelow(Dilla.colors.hairline).padding(horizontal = Sizes.headerPadding).semantics { isTraversalGroup = true },
     verticalAlignment = Alignment.CenterVertically,
 ) {
     BackButton(onBack, name = backName ?: Words.factorBack())
@@ -87,24 +89,27 @@ fun PhoneHeader(title: String, onBack: () -> Unit, modifier: Modifier = Modifier
         Avatar(person, Sizes.avatarHeader)
         StatusDot(person.presence, Sizes.headerStatusDot + Sizes.statusDotEdge * 2, Modifier.align(Alignment.BottomEnd).offset(Sizes.statusDotEdge, Sizes.statusDotEdge))
     }
+    val titleType = if (isConversation) Type.headerTitle else Type.row.copy(weight = BOLD)
+    val signType = if (isConversation) Type.headerTitle.copy(weight = Type.row.weight) else Type.row
+    val lineType = if (isConversation) Type.headerLine else Type.extraSmall
     val press = if (onTitle == null) Modifier else Modifier.heightIn(min = Sizes.touchTarget).clickable(null, Touch.raised(Sizes.radiusButton), role = Role.Button, onClick = onTitle)
     if (isLowWindow() && !Dilla.look.stacks) Row(Modifier.weight(1f).then(press).semantics(mergeDescendants = true) { heading() }, verticalAlignment = Alignment.CenterVertically) {
-        if (sign.isNotEmpty()) DillaText(sign, Type.row, Modifier.unspoken(), Dilla.colors.textQuiet)
-        DillaText(title, Type.row.copy(weight = BOLD), Modifier.weight(1f, fill = false), Colors.text, shorten = Shortening.Header, maxLines = 1)
+        if (sign.isNotEmpty()) DillaText(sign, signType, Modifier.unspoken(), Dilla.colors.textQuiet)
+        DillaText(title, titleType, Modifier.weight(1f, fill = false), Colors.text, shorten = Shortening.Header, maxLines = 1)
         val beside = listOfNotNull(sub, about).joinToString(" · ")
-        if (beside.isNotEmpty()) DillaText(" · $beside", Type.extraSmall, Modifier.weight(1f, fill = false).semantics { text = AnnotatedString(plain(listOfNotNull(sub, saidAbout).joinToString(" · "))) }, Dilla.colors.textQuiet, shorten = Shortening.About, maxLines = 1)
+        if (beside.isNotEmpty()) DillaText(" · $beside", lineType, Modifier.weight(1f, fill = false).semantics { text = AnnotatedString(plain(listOfNotNull(sub, saidAbout).joinToString(" · "))) }, Dilla.colors.textQuiet, shorten = Shortening.About, maxLines = 1)
     } else Column(Modifier.weight(1f).then(press).padding(vertical = Sizes.headerPadding).semantics(mergeDescendants = true) { heading() }, Arrangement.Center) {
         val large = Dilla.look.stacks
         Box {
             Row {
-                if (sign.isNotEmpty()) DillaText(sign, Type.row, Modifier.unspoken(), Dilla.colors.textQuiet)
-                DillaText(title, Type.row.copy(weight = BOLD), Modifier.weight(1f, fill = false), Colors.text, shorten = Shortening.Header)
+                if (sign.isNotEmpty()) DillaText(sign, signType, Modifier.unspoken(), Dilla.colors.textQuiet)
+                DillaText(title, titleType, Modifier.weight(1f, fill = false), Colors.text, shorten = Shortening.Header)
             }
             if (large && saidAbout != null) Said(listOf(saidAbout))
         }
-        if (large && handle != null) DillaText(handle, Type.extraSmall, Modifier.unspoken(), Colors.textStrong, shorten = Shortening.Handle)
-        if (sub != null) DillaText(sub, Type.extraSmall, color = Dilla.colors.textQuiet)
-        if (about != null && !large) DillaText(about, Type.extraSmall, if (saidAbout == null || saidAbout == about) Modifier else Modifier.semantics { text = AnnotatedString(plain(saidAbout)) }, color = aboutColor ?: Dilla.colors.textQuiet, shorten = Shortening.About)
+        if (large && handle != null) DillaText(handle, lineType, Modifier.unspoken(), Colors.textStrong, shorten = Shortening.Handle)
+        if (sub != null) DillaText(sub, lineType, color = Dilla.colors.textQuiet)
+        if (about != null && !large) DillaText(about, lineType, if (saidAbout == null || saidAbout == about) Modifier else Modifier.semantics { text = AnnotatedString(plain(saidAbout)) }, color = aboutColor ?: Dilla.colors.textQuiet, shorten = Shortening.About)
     }
     call?.invoke()
     for (action in actions) SignButton(action.name, action.onClick) {

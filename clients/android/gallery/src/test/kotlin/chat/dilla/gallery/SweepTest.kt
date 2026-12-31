@@ -34,7 +34,7 @@ class SweepTest {
 
     @Test fun nothingLeavesTheSmallPhone() = none(nothingLeavesTheSides, nothingStandsInTheBars)
 
-    @Test fun itIsReadInTheOrderOfTheList() = none(found.filter { it.check == order && FITS_NOW.keys.none { place -> it.text.startsWith(place) } }.map { it.text })
+    @Test fun itIsReadInTheOrderOfTheList() = none(found.filter { it.check == order && (FITS_NOW + SCROLLS_NOW).keys.none { place -> it.text.startsWith(place) } }.map { it.text })
 
     @Test fun whatIsHeldAsideIsAside() = assertEquals(heldAside, heldAside.filter { page -> found.any { it.check == nothingLeavesTheSides && it.text.startsWith("$page,") } }.toSet())
 
@@ -123,6 +123,11 @@ class SweepTest {
          * the page is at the newest there, and rightly offers no way to it. Each with the reason; on the design list.
          */
         val FITS_NOW = listOf("D-2.2", "Open-1.2", "Open-1.6").associate { "$it, 412 x 915, text 1.0" to "round 5's rows are lower: the board's messages fit, so \"viewing older messages, jump to present\" is not offered" }
+        /**
+         * Pages, at one size, whose messages the board draws all at once, and which round 5 sets so far apart (a line of the body above each
+         * group and day line) that they no longer fit: the page offers the way to the newest, which the board does not draw. On the design list.
+         */
+        val SCROLLS_NOW = listOf("D-5.2").associate { "$it, 360 x 640, text 1.0" to "round 5's groups and day lines have a line of the body above them: the board's messages no longer fit, so \"viewing older messages, jump to present\" is offered" }
         val BY_PLACE = setOf(nothingLeavesTheSides, noTextIsCut, everyTextIsSeen)
 
         /** By id, the beginnings of what a page does not have with the largest letters: a sheet is as high as it goes there. */
@@ -131,7 +136,7 @@ class SweepTest {
         )
 
         /** Pages with something that floats over a list, as designed. */
-        val FLOATS = setOf("D-2.2", "Open-1.2", "Open-1.6", "I-3.2", "States-I-3:where=channel")
+        val FLOATS = setOf("D-2.2", "Open-1.2", "Open-1.6", "D-5.2", "I-3.2", "States-I-3:where=channel")
 
         /** By id, the texts that keep their size at every text size, such as initials: what a view marks with fixedSize(). */
         val DO_NOT_GROW: Map<String, Set<String>> = listOf("Start", "A-1.1", "A-1.2", "A-1.3", "Join", "Start:state=noaccount", "Start:state=unknown", "Start:state=otherinstance", "Start:state=wait", "Start:state=madeinvite", "Start:state=unfinished", "Start:state=unknowninvite", "Start:state=forget").associateWith { setOf("D") } + mapOf(
