@@ -80,16 +80,17 @@ test('a phone file runs the mobile area alone', () => {
 test('the Android job runs for a phone file and is skipped for any other change', () => {
   const mobileJobs = (files) => Object.keys(JOB_GATES.mobile).filter((job) => jobRuns('mobile', job, areasFor(files)));
   for (const file of ['clients/android/app/src/main/kotlin/x.kt', 'clients/phone-engine/src/engine.rs', 'clients/phone-core/design/words.json', 'clients/ios/x.swift']) {
-    assert.ok(mobileJobs([file]).includes('android'), file);
+    assert.ok(mobileJobs([file]).includes('android') && mobileJobs([file]).includes('engine'), file);
   }
   for (const file of ['internal/api/messages.go', 'clients/desktop/dilla-desktop/src/app.rs', 'core/dilla-bot-core/src/main.rs', 'README.md', 'docs/user/x.md']) {
     assert.deepEqual(mobileJobs([file]), [], file);
   }
-  // What the engine builds from outside the phones' folders runs the Android job alone, never the phones' design job.
+  // What the engine builds from outside the phones' folders runs the Android job and the engine's own checks, never the phones'
+  // design job.
   for (const file of ['clients/desktop/dilla-client/src/tls.rs', 'clients/desktop/dilla-emoji/src/lib.rs', 'core/dilla-core/src/lib.rs', 'core/vendor/libsqlite3-sys/build.rs', 'rust-toolchain.toml']) {
     assert.ok(areasFor([file])['phone-engine'], file);
     assert.equal(areasFor([file]).mobile, false, file);
-    assert.deepEqual(mobileJobs([file]), ['android'], file);
+    assert.deepEqual(mobileJobs([file]), ['android', 'engine'], file);
   }
   // The root lock is not the engine's: it has its own (clients/phone-engine/Cargo.lock, a mobile path).
   assert.equal(areasFor(['Cargo.lock'])['phone-engine'], false);
