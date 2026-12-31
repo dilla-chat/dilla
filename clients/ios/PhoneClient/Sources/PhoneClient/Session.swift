@@ -71,6 +71,9 @@ import ScreenModels
   @ObservationIgnored private var readUpTo: ConversationRow.Key?
   /// What was opened in the messages of the conversation that is open: it stays open as its rows are read again, until it is left.
   @ObservationIgnored private var opened = OpenedParts()
+  /// The words each message had when something in it was opened: what was opened stays open only over those words. Kept in memory
+  /// for the open conversation only, never written anywhere.
+  @ObservationIgnored private var openedOver: [String: MessageBody] = [:]
   @ObservationIgnored private let opens: @MainActor (URL) -> Void
   @ObservationIgnored private let copies: @MainActor (String) -> Void
 
@@ -206,13 +209,13 @@ import ScreenModels
     return rows.rows.lazy.compactMap { if case .message(let row) = $0, row.id == id { row } else { nil } }.first
   }
 
-  /// The rows with what was opened in them. A message whose words changed since `was` hides again what was opened in it: they
-  /// may say something else now.
-  private func withOpened(_ content: ConversationContent, was: ConversationContent? = nil) -> ConversationContent {
+  /// The rows with what was opened in them. A message whose words are no longer those it had when something in it was opened hides
+  /// it again, whatever the page showed in between: they may say something else now.
+  private func withOpened(_ content: ConversationContent) -> ConversationContent {
     guard case .rows(var rows) = content else { return content }
-    if case .rows(let before)? = was {
-      let bodies = Dictionary(before.rows.compactMap { $0.message.map { ($0.id, $0.body) } }, uniquingKeysWith: { $1 })
-      for case .message(let message) in rows.rows where bodies[message.id].map({ $0 != message.body }) ?? false { opened.edited(message.id) }
+    for case .message(let message) in rows.rows where openedOver[message.id].map({ $0 != message.body }) ?? false {
+      opened.edited(message.id)
+      openedOver[message.id] = nil
     }
     rows.rows = rows.rows.map { row in
       guard case .message(var message) = row else { return row }
@@ -243,7 +246,7 @@ import ScreenModels
       let id = page.state.id.id, offset = days.utcOffsetMinutes
       let view = try? await calls.run { try client.conversation(conversationId: id, utcOffsetMinutes: offset) }
       guard conversation === page else { return }
-      page.state.content = withOpened(Translate.content(view ?? nil, instance: instance.host, days: days), was: page.state.content)
+      page.state.content = withOpened(Translate.content(view ?? nil, instance: instance.host, days: days))
       page.state.field = Translate.field(view ?? nil, now: page.state.field)
       page.state.connection = Translate.connection(status)
       await markReadIfNewest(page)
@@ -515,7 +518,7 @@ import ScreenModels
         id: RemoteId(Translate.host(instance.host), view.id), place: Translate.place(view, instance: instance.host), content: Translate.content(view, instance: instance.host, days: days),
         field: Translate.field(view, now: .open(OpenField(place: Translate.fieldPlace(view))))))
       page.handle = { [weak self, unowned page] in self?.onConversation(page, $0) }
-      (atNewest, readUpTo, opened) = (false, nil, OpenedParts())
+      (atNewest, readUpTo, opened, openedOver) = (false, nil, OpenedParts(), [:])
       conversation = page
       // It is read once its newest message was shown (`atNewest`), not when it opens.
       place = .conversation
@@ -575,6 +578,8 @@ import ScreenModels
       case .openLink(let link): if let url = URL(string: link.address) { opens(url) }
       case .showHidden, .showBlocked, .showReactions:
         guard let message = row(messageId, of: page) else { return }
+        if let was = openedOver[message.id], was != message.body { opened.edited(message.id) }
+        openedOver[message.id] = message.body
         opened.take(does, of: message)
         page.state.content = withOpened(page.state.content)
       case .act(.copyText):
