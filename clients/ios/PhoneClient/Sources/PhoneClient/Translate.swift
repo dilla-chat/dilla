@@ -120,7 +120,7 @@ public enum Translate {
   }
 
   /// The engine's body as the screens have it: the spans, in the order they are read, and the blocks as ranges of them. What lies
-  /// between two blocks is a line break of no block. A body of one block of text has no blocks: it is laid out as it always was.
+  /// between two blocks, items or cells is " · " of no block: so a reader hears them apart, as on Android. A body of one block of text has no blocks: it is laid out as it always was.
   public static func laidOut(_ body: [Block], on instance: String) -> (spans: [Span], blocks: [MessageBlock]) {
     var spans: [Span] = []
     let host = host(instance)
@@ -143,7 +143,7 @@ public enum Translate {
     func between(_ text: String) { spans.append(.plain(text)) }
     var blocks: [MessageBlock] = []
     for block in body {
-      if !blocks.isEmpty { between("\n") }
+      if !blocks.isEmpty { between(" · ") }
       switch block {
       case .text(let runs): blocks.append(.text(add(runs)))
       case .quote(let runs): blocks.append(.quote(add(runs)))
@@ -154,10 +154,10 @@ public enum Translate {
       case .list(let ordered, let start, let items):
         var laid: [MessageBlock.ListItem] = []
         for item in items {
-          if !laid.isEmpty { between("\n") }
+          if !laid.isEmpty { between(" · ") }
           let own = add(item.runs)
           let nested = item.nested.map { nested in
-            MessageBlock.NestedList(ordered: nested.ordered, start: nested.start, items: nested.items.map { between("\n"); return add($0) })
+            MessageBlock.NestedList(ordered: nested.ordered, start: nested.start, items: nested.items.map { between(" · "); return add($0) })
           }
           laid.append(MessageBlock.ListItem(own, nested: nested))
         }
@@ -165,7 +165,7 @@ public enum Translate {
       case .table(let head, let rows):
         func row(_ cells: [[Run]]) -> [Range<Int>] { cells.enumerated().map { at, cell in if at > 0 { between(" · ") }; return add(cell) } }
         let top = row(head)
-        let rest = rows.map { between("\n"); return row($0) }
+        let rest = rows.map { between(" · "); return row($0) }
         blocks.append(.table(head: top, rows: rest))
       }
     }
@@ -208,7 +208,7 @@ public enum Translate {
     return MessageRow(
       // A blocked message names nobody, and stands alone.
       id: message.key, author: person(message.blocked ? nobody : message.author ?? nobody, on: instance), own: message.own, time: days.time(message.atMs), startsGroup: message.startsGroup, body: body(message, on: instance), replyTo: reply(message.reply),
-      reactions: message.reactions.map { Reaction(.sign($0.emoji, name: $0.emoji), count: Int($0.count), yours: $0.mine) }, marks: marks, actions: readable ? [.copyText] : [],
+      reactions: message.reactions.map { Reaction(.sign($0.emoji, name: $0.emoji), count: Int($0.count), yours: $0.mine) }, marks: marks, actions: readable ? [.copyText] : [], sharedBelow: message.sharedBelow?.name,
       blocks: readable && !message.blocked ? laidOut(message.body, on: instance).blocks : [])
   }
 
@@ -245,15 +245,11 @@ public enum Translate {
     case .ready, .joining, .notAMember, .unsupported: break
     }
     var rows: [ConversationRow] = []
-    var sharer: Origin = .live
     for row in view.rows {
       switch row {
       case .day(let key, let start): rows.append(.day(id: key, day: days.day(start)))
       case .message(let message):
         if message.key == view.newFromKey { rows.append(.new) }
-        // Before each run of messages that one member shared.
-        if case .shared(let by?) = message.origin, message.origin != sharer { rows.append(.sharedBy(id: "shared-" + message.key, name: by.name)) }
-        sharer = message.origin
         rows.append(.message(Self.message(message, on: instance, days: days)))
       case .historyGap(let key, let unchecked): rows.append(.gap(id: key, why: unchecked ? .unchecked : .notShared))
       }

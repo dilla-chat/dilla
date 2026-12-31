@@ -31,11 +31,29 @@ struct MessageView: View {
         .overlayPreferenceValue(Text.LayoutKey.self) { layouts in
           if !isOne { PieceStops(pieces: message.pieces, layouts: layouts, onAction: onAction) }
         }
+        // Each code block's "copy" is a stop of its own after the message, over its button: the message is one stop otherwise.
+        .overlayPreferenceValue(CopyPlaces.self) { places in
+          GeometryReader { space in
+            ForEach(places.keys.sorted(), id: \.self) { at in
+              let place = space[places[at]!]
+              Color.clear.frame(width: place.width, height: place.height)
+                .accessibilityElement().accessibilityLabel(Text(said: Words.d2CodeCopyTheCode())).accessibilityAddTraits(.isButton)
+                .accessibilityAction { onAction(.copyCode(at: at)) }
+                .offset(x: place.minX, y: place.minY)
+            }
+          }
+          .allowsHitTesting(false)
+        }
       if message.marks.contains(.notSent) { notSent }
       if !message.files.isEmpty { FileCards(files: message.files, silent: isOne, onAction: onAction).padding(.top, Sizes.attachmentGap) }
       if let preview = message.preview { LinkPreviewView(preview: preview) { onAction(.openPreview) }.unheard(if: isOne).padding(.top, Sizes.attachmentGap) }
       if !message.reactions.isEmpty { ReactionChips(reactions: message.reactions, canReact: message.canReact, all: message.opened.reactions, silent: isOne, onAction: onAction) }
       if let thread = message.thread { ThreadChipView(thread: thread) { onAction(.openThread) }.unheard(if: isOne) }
+      // Under the run that one member shared; each of its messages says it to a reader.
+      if let by = message.sharedBelow {
+        Text(verbatim: Words.historySharedBy(name: by.isolated)).type(Type.note).foregroundStyle(look.colors.textQuiet)
+          .padding(.top, look.step(Sizes.sharedByAbove, smallest: Sizes.sharedByAboveSmallest, large: Sizes.sharedByAboveLarge)).unheard()
+      }
     }
     .padding(.leading, look.railFolds ? 0 : look.step(Sizes.railIndent, smallest: Sizes.railIndentSmallest, large: Sizes.railIndentLarge) - Sizes.listSide)
     // The rail: who wrote it, beside the top of the name's line. Only where a group begins.
@@ -261,7 +279,7 @@ extension MessageRow {
   private var changes: [String] { (marks.contains(.edited) ? [Words.shellMessageEdited()] : []) + (marks.contains(.pinned) ? [Words.shellMessagePinned()] : []) }
 
   /// Beside the time.
-  fileprivate var notes: [String] { (isBlocked ? [Words.d2BlockedMessage()] : []) + changes + [sharedBy].compactMap(\.self) }
+  fileprivate var notes: [String] { (isBlocked ? [Words.d2BlockedMessage()] : []) + changes }
 
   /// Where it is on its way.
   fileprivate var state: String? {
@@ -299,9 +317,6 @@ extension MessageRow {
       guard let does = span.action(at: at, opened: opened.hidden), !pieces.contains(where: { $0.part.does == does }) else { continue }
       pieces.append((at, MessagePart(title: span.spoken(at: at, opened: opened.hidden), does: does)))
     }
-    // Each code block's "copy", where it stands among the spans.
-    for case .code(let at, _) in blocks { pieces.append((at, MessagePart(title: Words.d2CodeCopyTheCode(), does: .copyCode(at: at)))) }
-    pieces.sort { ($0.at ?? -1) < ($1.at ?? -1) }
     return pieces
   }
 

@@ -120,7 +120,7 @@ public struct StatusView: Equatable, Sendable {
 
 /// None: no restore under way. Restoring: `done` of `total` chunks read. Done: every chunk was tried, `gaps` of them in vain; then
 /// `done` and `total` are 0. Counts only, no names.
-public enum RestorePhase: Equatable, Sendable { case none, restoring, done }
+public enum RestorePhase: Equatable, Sendable { case none, restoring, done, noArchive }
 public struct RestoreView: Equatable, Sendable {
   public var phase: RestorePhase
   public var done: UInt32
@@ -329,11 +329,14 @@ public struct MessageView: Equatable, Sendable {
   public var removalUnchecked: Bool
   /// Somebody this person blocked wrote it.
   public var blocked: Bool
+  /// "Shared by {name}" under this message: the last of a run, within one group, that one member shared.
+  public var sharedBelow: PersonView?
   public init(
     key: String, id: String?, seq: UInt64? = nil, author: PersonView?, own: Bool, fromThisPhone: Bool = false, atMs: Int64, text: String, spans: [TextSpan]? = nil, body: [Block]? = nil, state: MessageState = .sent, failure: String? = nil,
     edited: Bool = false, startsGroup: Bool, reply: ReplyView? = nil, reactions: [ReactionView] = [], mentionsMe: Bool = false, hasFiles: Bool = false,
-    origin: Origin = .live, removalUnchecked: Bool = false, blocked: Bool = false
+    origin: Origin = .live, removalUnchecked: Bool = false, blocked: Bool = false, sharedBelow: PersonView? = nil
   ) {
+    self.sharedBelow = sharedBelow
     (self.key, self.id, self.seq, self.author, self.own, self.fromThisPhone, self.atMs, self.text) = (key, id, seq, author, own, fromThisPhone, atMs, text)
     // Without spans, the text stands plain (and an empty one has none), as the stand-in has it.
     self.spans = spans ?? (text.isEmpty ? [] : [.plain(text)])

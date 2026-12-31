@@ -129,6 +129,7 @@ private final class Client: SurfaceClient, @unchecked Sendable {
     case .none: .none
     case .restoring: .restoring
     case .done: .done
+    case .noArchive: .noArchive
     }
     return SurfaceStatus(
       phase: phase, failure: v.failure, connection: connection, userId: v.userId, username: v.username,
@@ -234,7 +235,7 @@ private final class Client: SurfaceClient, @unchecked Sendable {
       key: v.key, id: v.id, seq: v.seq, author: v.author.map(person), own: v.own, fromThisPhone: v.fromThisPhone, atMs: v.atMs, text: v.text,
       spans: v.spans.map(span), body: v.body.map(block), state: state, failure: v.failure, edited: v.edited, startsGroup: v.startsGroup, reply: v.reply.map(reply),
       reactions: v.reactions.map { SurfaceReaction(emoji: $0.emoji, count: $0.count, mine: $0.mine) }, mentionsMe: v.mentionsMe, hasFiles: v.hasFiles,
-      origin: origin, removalUnchecked: v.removalUnchecked, blocked: v.blocked)
+      origin: origin, removalUnchecked: v.removalUnchecked, blocked: v.blocked, sharedBelow: v.sharedBelow.map(person))
   }
 
   static func block(_ v: BlockView) -> SurfaceBlock {
