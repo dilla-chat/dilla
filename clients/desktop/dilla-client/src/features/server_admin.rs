@@ -1282,9 +1282,17 @@ impl ServerAdmin {
 
     /// GET /permissions, /roles and /overwrites: what this account may manage here (the sections show by it), the
     /// `@everyone` role and the channels' overwrites. The overwrites may fail alone: they are then "not loaded".
+    ///
+    /// Answered once the published state holds what was read: the read's publish lands on the publisher's loop, and a
+    /// caller that reads the state after the answer would otherwise see the lists of an earlier read.
     pub fn load_access(&self, community: CommunityId) -> Reply<Access> {
         let inner = self.inner.clone();
-        self.run(async move { read_access(&inner, community).await })
+        self.run(async move {
+            let access = read_access(&inner, community).await?;
+            // The publisher applies in order: once this no-op is published, so is the read's own publish before it.
+            let _ = inner.publish_settled(|_| {}).await;
+            Ok(access)
+        })
     }
 
     /// roles.ts `setChannelPrivate`: reads the access again, refuses when the overwrites cannot be read or the change

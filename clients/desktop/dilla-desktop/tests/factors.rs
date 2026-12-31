@@ -1440,6 +1440,8 @@ fn an_owed_factor_takes_the_password_and_goes_on(cx: &mut gpui::TestAppContext) 
 
 /// The sign-in's changes on a real instance: the Bot page's question and a changed password each take a code, typed into
 /// the dialog. A wrong old password costs no second code; a proof that ran out is asked for again.
+// The section's automation reads (`SignInSection::showing` and the password dialog's) exist with the `automation` feature.
+#[cfg(feature = "automation")]
 #[gpui::test]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 fn the_bot_page_asks_the_same_way(cx: &mut gpui::TestAppContext) {

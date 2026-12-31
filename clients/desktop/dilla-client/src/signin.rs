@@ -1321,7 +1321,7 @@ mod tests {
     async fn asked_for_a_password(
         sessions: Vec<Vec<u8>>,
         lost: usize,
-    ) -> (SignIn, tempfile::TempDir) {
+    ) -> (SignIn, crate::testing::scratch::ScratchDir) {
         use crate::client::tests::{challenge_answer, http_host};
         let left = Mutex::new((sessions.into_iter(), lost));
         let mut document = dilla_core::cbor::Encoder::new();
@@ -1361,8 +1361,10 @@ mod tests {
             }
         })
         .await;
-        let dir = tempfile::tempdir().unwrap();
-        let cfg = crate::instances::Instances::load(dir.path())
+        // The temp folder's real path, as the app's root is (`instances::real_root`): the store opens through no link, and
+        // a runner's temp folder may be behind one.
+        let dir = crate::testing::scratch::ScratchDir::in_temp("new-password");
+        let cfg = crate::instances::Instances::load(&dir)
             .unwrap()
             .add(server)
             .unwrap();
