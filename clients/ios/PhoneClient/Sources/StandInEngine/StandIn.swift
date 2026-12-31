@@ -109,6 +109,14 @@ public final class StandIn: Engine, @unchecked Sendable {
     set { world.lock.withLock { world.refusesSends = newValue } }
   }
 
+  /// The message of this id says something else now, as after an edit. For tests.
+  public func edit(_ id: String, to text: String) {
+    world.lock.withLock {
+      for (conversation, said) in world.said { world.said[conversation] = said.map { var message = $0; if message.id == id { message.text = text }; return message } }
+      world.changed()
+    }
+  }
+
   /// The client that runs now, for tests.
   public var client: Client? { lock.withLock { running.flatMap { $0.isStopped ? nil : $0 } } }
 
@@ -179,7 +187,7 @@ public final class StandIn: Engine, @unchecked Sendable {
 
   /// What is said where, shared by the clients of one engine, as a server would.
   final class World: @unchecked Sendable {
-    struct Said { let id: String; let who: PersonView; let atMs: Int64; let text: String }
+    struct Said { let id: String; let who: PersonView; let atMs: Int64; var text: String }
     let lock = NSCondition()
     let answerAfter: Duration?
     let now: @Sendable () -> Date
