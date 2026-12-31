@@ -15,11 +15,11 @@ use tokio::sync::{oneshot, watch};
 
 use crate::client::{Client, ClientError, Inner};
 use crate::gateway::frames::Value;
-use crate::state::dms::{DmSummary, decode_dm_opened, decode_dms, dm_name};
+use crate::state::dms::{DmSummary, decode_dm_opened, decode_dms};
 use crate::state::unread::BadgeState;
 use crate::state::{AppState, ChannelId, MessageId, UserId};
 
-use super::trust::{dm_group_state, memory, name_of};
+use super::trust::{dm_group_state, memory};
 
 /// How many people a group DM holds, its opener included: the server's default `livekit.max_voice_participants`. The
 /// client is not told the instance's value, so a stricter instance's refusal shows in the picker.
@@ -48,6 +48,7 @@ pub(crate) struct KnownDm {
     pub channel: [u8; 16],
     pub kind: u8,
     pub members: Vec<[u8; 16]>,
+    pub deleted: Vec<[u8; 16]>,
     pub group: Option<[u8; 16]>,
 }
 
@@ -379,6 +380,7 @@ pub(crate) async fn reload(inner: &Arc<Inner>) -> Result<(), ClientError> {
             channel: row.channel_id,
             kind: row.kind,
             members: row.members,
+            deleted: row.deleted,
             group,
         });
     }
@@ -417,23 +419,18 @@ pub(crate) async fn reload(inner: &Arc<Inner>) -> Result<(), ClientError> {
     Ok(())
 }
 
-/// controller.ts `publishDms`: the list as the UI shows it, named from the member lists.
+/// controller.ts `publishDms`: the list as the UI shows it.
 pub(crate) async fn publish_dms(inner: &Arc<Inner>) {
-    let s = inner.snapshot();
     let groups = inner.engine().groups().await;
     let dms = memory(inner).lock().await.dms.clone();
-    let own = s.account.user_id;
     let list: Vec<DmSummary> = dms
         .iter()
-        .map(|dm| {
-            let members: Vec<UserId> = dm.members.iter().copied().map(UserId).collect();
-            DmSummary {
-                id: ChannelId(dm.channel),
-                kind: dm.kind,
-                name: dm_name(&members, own, &s.account.username, |u| name_of(&s, u)),
-                members,
-                group: dm_group_state(ChannelId(dm.channel), &groups),
-            }
+        .map(|dm| DmSummary {
+            id: ChannelId(dm.channel),
+            kind: dm.kind,
+            members: dm.members.iter().copied().map(UserId).collect(),
+            deleted: dm.deleted.iter().copied().map(UserId).collect(),
+            group: dm_group_state(ChannelId(dm.channel), &groups),
         })
         .collect();
     inner.publish(move |state| {
@@ -572,7 +569,7 @@ mod tests {
             id: dm,
             kind: 3,
             members: vec![],
-            name: "x".into(),
+            deleted: vec![],
             group: crate::state::ChannelGroupState::Active,
         }]);
         s.unread.insert(

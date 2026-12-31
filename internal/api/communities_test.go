@@ -563,8 +563,8 @@ func TestCommunityMembershipGates(t *testing.T) {
 	if err := e.Repo.SetUserDisabled(t.Context(), disabled, &at); err != nil {
 		t.Fatalf("SetUserDisabled: %v", err)
 	}
-	if status, _ := e.Do(http.MethodPost, base+"/join", disabledTok, []any{nil}); status != http.StatusForbidden {
-		t.Errorf("disabled join = %d, want 403", status)
+	if status, _ := e.Do(http.MethodPost, base+"/join", disabledTok, []any{nil}); status != http.StatusUnauthorized {
+		t.Errorf("disabled join = %d, want the session check's 401", status)
 	}
 
 	// A session that is not enrolled is refused even where the middleware let

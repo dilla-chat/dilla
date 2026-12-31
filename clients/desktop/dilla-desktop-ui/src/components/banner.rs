@@ -6,7 +6,7 @@ use gpui::{
     Styled, Window, div, px,
 };
 
-use super::button::{Button, ClickHandler};
+use super::button::{Button, ButtonVariant, ClickHandler};
 use crate::a11y::paragraph;
 use crate::icon::Icon;
 use crate::icon_names::IconName;
@@ -52,6 +52,8 @@ pub struct Banner {
     action: Option<(SharedString, ClickHandler)>,
     /// A second action before the first (a prompt's "Not now"), drawn as a ghost button.
     secondary: Option<(SharedString, ClickHandler)>,
+    /// The second action is the one to see: it takes the border, and [`Banner::action`] is the ghost.
+    secondary_first: bool,
     /// The density to step by; the window's ([`Density::of`]) when none is given.
     density: Option<Density>,
 }
@@ -65,6 +67,7 @@ impl Banner {
             wrapped: false,
             action: None,
             secondary: None,
+            secondary_first: false,
             density: None,
         }
     }
@@ -95,6 +98,13 @@ impl Banner {
         self
     }
 
+    /// Draws [`Banner::secondary_action`] with the border and [`Banner::action`] as the ghost, in the same order: for a
+    /// warning whose first action is the safe one.
+    pub fn secondary_first(mut self) -> Self {
+        self.secondary_first = true;
+        self
+    }
+
     pub fn density(mut self, density: Density) -> Self {
         self.density = Some(density);
         self
@@ -103,6 +113,11 @@ impl Banner {
 
 impl RenderOnce for Banner {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (first, last) = if self.secondary_first {
+            (ButtonVariant::Default, ButtonVariant::Ghost)
+        } else {
+            (ButtonVariant::Ghost, ButtonVariant::Default)
+        };
         let density = self.density.unwrap_or_else(|| Density::of(window, cx));
         // Banner.css sets no line height: the text takes the root's `--line-height`.
         let lh = line_height(text::SM, density.line_height());
@@ -160,7 +175,7 @@ impl RenderOnce for Banner {
                     .flex_none()
                     .child(
                         Button::new((id.clone(), "secondary"), label)
-                            .variant(super::button::ButtonVariant::Ghost)
+                            .variant(first)
                             .on_click(handler),
                     ),
             );
@@ -171,7 +186,11 @@ impl RenderOnce for Banner {
                 div()
                     .debug_selector(move || selector.clone())
                     .flex_none()
-                    .child(Button::new((id, "action"), label).on_click(handler)),
+                    .child(
+                        Button::new((id, "action"), label)
+                            .variant(last)
+                            .on_click(handler),
+                    ),
             );
         }
         root

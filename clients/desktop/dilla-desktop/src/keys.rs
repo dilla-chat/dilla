@@ -23,6 +23,7 @@ pub fn bind_all(cx: &mut App) {
     screens::user_settings::keys::bind(cx);
     screens::read_aloud::bind(cx);
     screens::voice::keys::bind(cx);
+    screens::voice::chat::bind(cx);
     screens::ring::keys::bind(cx);
     screens::voice_settings::keys::bind(cx);
     screens::commands::keys::bind(cx);

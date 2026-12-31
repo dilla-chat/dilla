@@ -102,7 +102,22 @@ describe('the copy rules', () => {
     // Quiet failures (2026-12-29) adds shell.send.textBack, .placeGone and .filesGone, the notices of a refused message (+3).
     // Files that could not be cleaned (Claude Design 2026-12-29, B6) adds shell.tray.notCleaned and .notCleanedMany (+2).
     // Waiting to be let back in (Claude Design 2026-12-29, A3) adds shell.composer.unavailable (+1).
-    assert.strictEqual((Object.keys(en).filter(k => k.startsWith('shell.'))).length, 196);
+    // Removing one file adds shell.moderation.refusedNotTheAuthors and refusedShownElsewhere (+2).
+    // The reports queue adds shell.attachment.gone and shell.attachment.notSaved, in place of a code on the screen (+2).
+    // The removal dialog in Signal adds thirteen shell.moderation.*: its two titles, what becomes of the files, the copies,
+    // the reason's name, placeholder, counts, rule and two hints, and that the message is shown here only.
+    // Its review adds shell.moderation.reason.noLog, changed and changed.waiting, and shell.message.caseNotFound, for a
+    // case in the moderation log whose message is not in the conversation (+4).
+    // Removing one file in the app adds the fifteen shell.moderation.* that say "file", twelve shell.attachment.* (its menu and
+    // what stands in place of the files that are gone) and three shell.lightbox.* (+30).
+    // Who removed a message adds shell.message.deletedByModerator, replyDeletedByModerator and replyDeletedUnverified (+3);
+    // and why files are not shown shell.attachment.checking.many and shell.lightbox.gone.unchecked (+2).
+    // The words of the design return for the removal dialog add nine shell.moderation.* and shell.lightbox.unshown, and take
+    // the two counts in bytes and six results away (+1).
+    // Its second return adds eight shell.moderation.*: the rows for files, reasons nobody can confirm, and Dismiss (+8).
+    // A direct message with a deleted account adds shell.composer.accountDeleted (+1).
+    // A reply to a blocked person's message adds shell.message.replyBlocked (+1).
+    assert.strictEqual((Object.keys(en).filter(k => k.startsWith('shell.'))).length, 274);
   });
   it('holds the conversation copy of L-COPY-03: chrome lower case, dialogs and refusals sentence case', () => {
     assert.strictEqual((Object.keys(en).filter(k => k.startsWith('shell.emoji.'))).length, 0);

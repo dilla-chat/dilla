@@ -147,6 +147,50 @@ fn native_shell_privacy_unknown() {
     not(any(target_os = "linux", target_os = "macos")),
     ignore = "references are Linux and macOS only"
 )]
+fn native_shell_changed_sign_in() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../parity/fixtures/shell/sign-in-changed.json");
+    dilla_parity::screen::assert_native_screen(&fixture, "shell-sign-in-changed", |app| {
+        app.wait_for("banner-sign-in-change", std::time::Duration::from_secs(60));
+    })
+    .unwrap_or_else(|e| panic!("shell/sign-in-changed differs from its golden shot: {e}"));
+}
+
+/// The banner one of three, the weightiest.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_shell_changed_sign_in_several() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../parity/fixtures/shell/sign-in-changed-several.json");
+    dilla_parity::screen::assert_native_screen(&fixture, "shell-sign-in-changed-several", |app| {
+        app.wait_for("banner-sign-in-change", std::time::Duration::from_secs(60));
+    })
+    .unwrap_or_else(|e| panic!("shell/sign-in-changed-several differs from its golden shot: {e}"));
+}
+
+/// The banner for somebody who has two instances.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_shell_changed_sign_in_instance() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../parity/fixtures/shell/sign-in-changed-instance.json");
+    dilla_parity::screen::assert_native_screen(&fixture, "shell-sign-in-changed-instance", |app| {
+        app.wait_for("banner-sign-in-change", std::time::Duration::from_secs(60));
+    })
+    .unwrap_or_else(|e| panic!("shell/sign-in-changed-instance differs from its golden shot: {e}"));
+}
+
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn native_shell_private_channel() {
     dilla_parity::screen::assert_native_screen(
         &fixture("shell/private-channel"),
@@ -2037,6 +2081,22 @@ fn parity_boot_revoked() {
     // A GPUI reference since the open-source pass (Jonas 2026-11-28): `native/boot-revoked`.
     dilla_parity::screen::assert_native_screen(&fixture("boot/revoked"), "boot-revoked", |_| {})
         .unwrap_or_else(|e| panic!("boot/revoked differs from its golden shot: {e}"));
+}
+
+/// The splash of a deleted account, and the confirmation of its Forget this device.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn parity_boot_account_deleted() {
+    for name in ["account-deleted", "account-deleted-forget"] {
+        dilla_parity::screen::assert_native_screen_of_fixture(
+            &fixture(&format!("boot/{name}")),
+            &format!("boot-{name}"),
+        )
+        .unwrap_or_else(|e| panic!("boot/{name} differs from its golden shot: {e}"));
+    }
 }
 
 #[test]

@@ -1,7 +1,8 @@
 // Flow 08 (docs/design/flows/08-server-admin.md): server admin and moderation copy. Keys: members.*
 export const members = {
   'members.toggle': 'Members',
-  'members.region': 'members of {server}',
+  // The list's region.
+  'members.region': 'members',
   'members.group': '{name} — {count}',
   'members.groupMembers': 'members',
   'members.groupOffline': 'Offline',
@@ -29,6 +30,12 @@ export const members = {
   'members.menu.kick': 'kick',
   'members.menu.ban': 'ban',
   'members.loading': 'Loading members…',
+  'members.failed': 'Couldn’t load the rest of the server.',
+  'members.failedNote': 'Dilla keeps trying.',
+  'members.retry': 'Try again',
+  'members.sharing': 'sharing',
   'members.empty': 'No one else is in this server yet.',
   'members.close': 'close members',
+  // Said when a narrow window closes the list beside a stage.
+  'members.closed': 'Members closed',
 } as const;

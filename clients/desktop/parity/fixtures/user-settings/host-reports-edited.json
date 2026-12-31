@@ -1,0 +1,75 @@
+{
+  "name": "user-settings/host-reports-edited",
+  "window": [
+    1440,
+    900
+  ],
+  "viewer": "ada",
+  "route": "/settings/host/reports",
+  "clock": 1798200000,
+  "world": {
+    "people": [
+      {
+        "id": "ada",
+        "display": "Ada"
+      },
+      {
+        "id": "mira",
+        "display": "Mira"
+      },
+      {
+        "id": "bjorn",
+        "display": "Björn"
+      }
+    ],
+    "servers": [
+      {
+        "id": "midgard",
+        "name": "Midgard Crew",
+        "owner": "ada",
+        "members": [
+          "ada",
+          "mira",
+          "bjorn"
+        ],
+        "channels": [
+          {
+            "id": "general",
+            "kind": "text",
+            "name": "general"
+          }
+        ]
+      }
+    ],
+    "host_admin": true,
+    "queue": {
+      "reports": [
+        {
+          "by": "Mira",
+          "at": 1798196940,
+          "body": "nobody asked you, Mira. stay home, you ruin every raid",
+          "shown": "general",
+          "edited": true
+        },
+        {
+          "by": "Lin",
+          "at": 1798195260,
+          "body": "https://midgard.example/log",
+          "shown": "general",
+          "files": [
+            "map-saturday.png",
+            "loot-list.txt"
+          ],
+          "link": true,
+          "answers": true
+        },
+        {
+          "by": "Björn",
+          "at": 1798147020,
+          "body": "you are all useless, every one of you",
+          "finding": "franking_key_unavailable"
+        }
+      ]
+    }
+  }
+}

@@ -165,10 +165,11 @@ pub fn set_test_profile(window: gpui::WindowId, profile: Rc<TestProfile>, cx: &m
 
 fn code_of(e: &ClientError) -> String {
     match e {
-        ClientError::Sync(code) => code.clone(),
         ClientError::Revoked => "E_REVOKED".to_owned(),
+        ClientError::AccountDeleted { .. } => "E_ACCOUNT_DELETED".to_owned(),
         ClientError::Network(_) => "E_NETWORK".to_owned(),
-        other => other.to_string(),
+        // Never a text: it can hold a folder's path.
+        other => other.code().to_owned(),
     }
 }
 
@@ -1294,6 +1295,22 @@ impl Render for UserSettings {
 mod tests {
     use super::*;
     use crate::screens::testing;
+
+    /// Review of A7, M-1: a refusal's line on the screen holds a code, never a text that came with the error.
+    #[test]
+    fn a_refusal_says_a_code_and_no_folder() {
+        let folder = "/home/x/.local/share";
+        for e in [
+            ClientError::Store(folder.into()),
+            ClientError::Runtime(folder.into()),
+            ClientError::Sync(folder.into()),
+            ClientError::Network(folder.into()),
+        ] {
+            let code = code_of(&e);
+            assert!(!code.contains('/') && !code.contains(' '), "{code}");
+        }
+        assert_eq!(code_of(&ClientError::Sync("E_TAKEN".into())), "E_TAKEN");
+    }
 
     /// The paragraphs inside the open dialog, as last drawn.
     fn dialog_paragraphs(vcx: &mut gpui::VisualTestContext) -> Vec<String> {

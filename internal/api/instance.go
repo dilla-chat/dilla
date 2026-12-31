@@ -25,7 +25,15 @@ func registerInstance(m *server.Mux, d Deps) {
 	m.Handle("GET /v1/instance/limits", http.HandlerFunc(d.InstanceLimits))
 }
 
-// InstanceDocument serves GET /v1/instance: the twelve-element discovery document of
+// featureReports is bit 1 of the discovery document's features: reports are withheld from their author, and their list
+// takes `before` and a byte budget (protocol/09 § Reports). featureFileRemovals is bit 2: a moderator can remove files of a
+// message (protocol/10 § Removing files of a message).
+const (
+	featureReports uint64 = 1 << iota
+	featureFileRemovals
+)
+
+// InstanceDocument serves GET /v1/instance: the thirteen-element discovery document of
 // protocol/09-http-api.md § Instance. It is unauthenticated unless
 // instance.discovery = "session"; Register decides which by wrapping this
 // handler. registration_mode is 0 invite-only, 1 open, 2 closed; auth_methods
@@ -108,6 +116,7 @@ func (d Deps) InstanceDocument(w http.ResponseWriter, r *http.Request) {
 		// upload_classes (wire 8, plan ruling R3): the delivery service's class table, the same list
 		// hello carries, built from the one table ds.ClassAllowed reads.
 		ds.AdvertisedUploadClasses(),
+		featureReports | featureFileRemovals, // features
 	}
 	d.generation(w)
 	if err := server.EncodeBody(w, http.StatusOK, doc); err != nil {

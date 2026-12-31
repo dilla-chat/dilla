@@ -92,6 +92,9 @@ func MessageDeletedPayload(seq, deletedAt uint64) (cbor.RawMessage, error) {
 	return payload(seq, deletedAt)
 }
 
+// FilesRemovedPayload is op 23's body: [revision], where the group's feed of file removals now ends.
+func FilesRemovedPayload(revision uint64) (cbor.RawMessage, error) { return payload(revision) }
+
 // MessagePlainPayload is op 32's body (protocol/02): [channel_id(bstr16), seq(uint),
 // sender(bstr16), envelope(bstr), franking_tag(bstr32), edited(uint), deleted(uint)]. A deleted
 // message carries an empty envelope, never a null: the element is a bstr.

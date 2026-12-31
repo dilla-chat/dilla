@@ -825,6 +825,8 @@ func TestEveryRequestOperationShape(t *testing.T) {
 		{"moderation_cases_next_page", OpModerationCases, []any{[]byte{0x01, 0x02}}, false, false},
 		{"moderation_evidence_list_first_page", OpModerationEvidenceList, []any{nil}, false, false},
 		{"moderation_evidence_list_next_page", OpModerationEvidenceList, []any{[]byte{0x01, 0x02}}, false, false},
+		{"moderation_manual_first_page", OpModerationManual, []any{nil}, false, false},
+		{"moderation_manual_next_page", OpModerationManual, []any{[]byte{0x01, 0x02}}, false, false},
 		{"moderation_evidence", OpModerationEvidence, []any{fixtureID(9), "", "excerpt"}, true, false},
 	}
 	for _, tt := range tests {

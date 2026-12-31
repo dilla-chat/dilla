@@ -5,6 +5,7 @@
 use crate::gateway::frames::{Frame, Op, Value};
 
 use super::value::{DecodeError, arr, at_least, bin16, opt, uint};
+use crate::features::call_chat::ChatText;
 
 /// engine.ts `SYNC`.
 pub const HANDSHAKE_PAGE: usize = 512;
@@ -173,10 +174,12 @@ pub struct ApplyResult {
 /// One accepted call state of a call group (wire 10), by its kind:
 /// - kind 1, `[sender_user, sender_device, 1, stream, height, fps, seq, recv_ts]`: a share's quality, which the core
 ///   accepted only from the stream's owner;
-/// - kind 2, `[sender_user, sender_device, 2, streams, seq, recv_ts]`: the streams the sender watches.
+/// - kind 2, `[sender_user, sender_device, 2, streams, seq, recv_ts]`: the streams the sender watches;
+/// - kind 3, `[sender_user, sender_device, 3, line, text, seq, recv_ts, log_seq]`: a line of the call's chat.
 ///
-/// `seq` is the sender's own counter. What it does is the share quality and watching areas' to decide.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// `seq` is the sender's own counter. What it does is the share quality, watching and call chat areas' to decide. Its
+/// `Debug` names no sender: it may be somebody's line.
+#[derive(Clone, PartialEq, Eq)]
 pub struct CallStateRow {
     pub sender_user: [u8; 16],
     pub sender_device: [u8; 16],
@@ -186,8 +189,16 @@ pub struct CallStateRow {
     pub recv_ts: u64,
 }
 
+impl std::fmt::Debug for CallStateRow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CallStateRow")
+            .field("body", &self.body)
+            .finish_non_exhaustive()
+    }
+}
+
 /// What a call state says ([`CallStateRow`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum CallStateBody {
     /// Kind 1: the screen stream's device, and the quality it is published at.
     Quality {
@@ -197,6 +208,22 @@ pub enum CallStateBody {
     },
     /// Kind 2: the screen streams (their devices) the sender is watching, at most 16.
     Watching { streams: Vec<[u8; 16]> },
+    /// Kind 3: a line of the call's chat, and its place in the group's log.
+    Chat {
+        line: [u8; 16],
+        text: ChatText,
+        log_seq: u64,
+    },
+}
+
+impl std::fmt::Debug for CallStateBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Quality { .. } => "Quality",
+            Self::Watching { .. } => "Watching",
+            Self::Chat { .. } => "Chat",
+        })
+    }
 }
 
 impl CallStateRow {
@@ -238,13 +265,28 @@ impl CallStateRow {
                     recv_ts: uint(&a[5])?,
                 })
             }
+            Some(3) => {
+                let a = arr(v, 8)?;
+                let text = a[4].as_text().ok_or(DecodeError("a line's text"))?;
+                Ok(Self {
+                    sender_user: bin16(&a[0])?,
+                    sender_device: bin16(&a[1])?,
+                    body: CallStateBody::Chat {
+                        line: bin16(&a[3])?,
+                        text: ChatText::new(text.to_owned()),
+                        log_seq: uint(&a[7])?,
+                    },
+                    seq: uint(&a[5])?,
+                    recv_ts: uint(&a[6])?,
+                })
+            }
             _ => Err(DecodeError("a call state's kind")),
         }
     }
 }
 
 /// An assets group's apply element (the core's `ApplyAssets`): `[community, added, hint_remove, requests,
-/// snapshot_seen_epoch|null, needs_history]`.
+/// snapshot_seen_epoch|null, needs_history, removes]`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AssetsApply {
     pub community: [u8; 16],
@@ -257,6 +299,8 @@ pub struct AssetsApply {
     pub snapshot_seen_epoch: Option<u64>,
     /// The uploaders whose device-list history the core needs to judge parked records.
     pub needs_history: Vec<[u8; 16]>,
+    /// `(asset, sender_user)` of each remove hint of a sound: who says it is gone. The list decides whether it is.
+    pub removes: Vec<([u8; 16], [u8; 16])>,
 }
 
 /// One accepted play or stop of a call group: `[sender_user, sender_device, op, play_id, asset_id|null, recv_ts,
@@ -284,7 +328,7 @@ fn ids(v: &Value) -> Result<Vec<[u8; 16]>, DecodeError> {
 
 impl AssetsApply {
     fn read(v: &Value) -> Result<Self, DecodeError> {
-        let a = arr(v, 6)?;
+        let a = arr(v, 7)?;
         let hint = uint(&a[2])?;
         if hint > 1 {
             return Err(DecodeError("hint_remove is 0 or 1"));
@@ -296,6 +340,15 @@ impl AssetsApply {
             requests: ids(&a[3])?,
             snapshot_seen_epoch: opt(&a[4], uint)?,
             needs_history: ids(&a[5])?,
+            removes: a[6]
+                .as_array()
+                .ok_or(DecodeError("a list of removes"))?
+                .iter()
+                .map(|r| {
+                    let r = arr(r, 2)?;
+                    Ok((bin16(&r[0])?, bin16(&r[1])?))
+                })
+                .collect::<Result<_, _>>()?,
         })
     }
 }
@@ -537,6 +590,10 @@ mod tests {
             Value::Array(vec![Value::Bytes(vec![0x33; 16])]),
             Value::Uint(7),
             Value::Array(vec![Value::Bytes(vec![0x44; 16])]),
+            Value::Array(vec![Value::Array(vec![
+                Value::Bytes(vec![0x55; 16]),
+                Value::Bytes(vec![0x66; 16]),
+            ])]),
         ]));
         let r = ApplyResult::decode(&Value::Array(seven).encode()).unwrap();
         assert_eq!(
@@ -553,6 +610,7 @@ mod tests {
                 requests: vec![[0x33; 16]],
                 snapshot_seen_epoch: Some(7),
                 needs_history: vec![[0x44; 16]],
+                removes: vec![([0x55; 16], [0x66; 16])],
             })
         );
         assert_eq!(r.plays, None);
@@ -675,7 +733,44 @@ mod tests {
                 recv_ts: 1_700_000_000,
             }])
         );
+        // Kind 3, a line: `[sender_user, sender_device, 3, line, text, seq, recv_ts, log_seq]`.
+        let line = |text: Value, len: usize| {
+            let mut l = vec![
+                Value::Bytes(vec![1; 16]),
+                Value::Bytes(vec![2; 16]),
+                Value::Uint(3),
+                Value::Bytes(vec![5; 16]),
+                text,
+                Value::Uint(7),
+                Value::Uint(1_700_000_000),
+                Value::Uint(42),
+            ];
+            l.truncate(len);
+            Value::Array(l)
+        };
+        let supper = || Value::Text("supper is ready".into());
+        let mut kind3 = base();
+        kind3.push(Value::Array(vec![line(supper(), 8), state(720)]));
+        let r = ApplyResult::decode(&Value::Array(kind3).encode()).unwrap();
+        let rows = r.call_states.unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows[0],
+            CallStateRow {
+                sender_user: [1; 16],
+                sender_device: [2; 16],
+                body: CallStateBody::Chat {
+                    line: [5; 16],
+                    text: ChatText::new("supper is ready".into()),
+                    log_seq: 42,
+                },
+                seq: 7,
+                recv_ts: 1_700_000_000,
+            }
+        );
         for bad in [
+            line(supper(), 7),
+            line(Value::Uint(1), 8),
             watching(vec![Value::Bytes(vec![3; 15])], 6),
             watching(vec![], 8),
             watching(vec![Value::Bytes(vec![3; 16]); 17], 6),

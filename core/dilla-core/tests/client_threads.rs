@@ -485,6 +485,45 @@ fn thread_timeline_returns_the_root_and_the_replies_newest_first() {
     );
 }
 
+/// A root, a reply in its thread and a deleted reply are found where they are stored, as they read now. A place that holds
+/// no message has none, and neither has the one beside it.
+#[test]
+fn message_at_finds_a_threads_reply_too() {
+    let (_i, mut relay, mut me, mut peer) = start();
+    let mut post = |msg, kind, to, thread, body: &str| {
+        post_in(&mut peer, &mut relay, msg, kind, to, thread, body)
+    };
+    let root = post(0x71, Message, None, None, "the root");
+    let reply = post(0x80, Message, None, Some(ROOT), "r0");
+    let gone = post(0x81, Message, None, Some(ROOT), "r1");
+    let edit = post(
+        0x90,
+        EnvelopeType::Edit,
+        Some([0x80; 16]),
+        None,
+        "r0, edited",
+    );
+    post(0x91, Delete, Some([0x81; 16]), None, "");
+    me.sync(&relay);
+    let at = |seq| {
+        let rows = decode_timeline(&me.core.message_at(&GROUP, seq).expect("message_at"));
+        assert!(rows.len() <= 1);
+        let row = rows.into_iter().next();
+        row.map(|r| (r.seq, r.msg_id, r.status, r.body))
+    };
+    assert_eq!(at(root), Some((root, Some(ROOT), 0, "the root".into())));
+    let reads = "r0, edited".to_owned();
+    assert_eq!(at(reply), Some((reply, Some([0x80; 16]), 0, reads)));
+    assert_eq!(at(gone), Some((gone, Some([0x81; 16]), 2, String::new())));
+    for none in [edit, 0, 99] {
+        assert_eq!(at(none), None, "{none}");
+    }
+    assert_eq!(
+        code(me.core.message_at(&OTHER_GROUP, 1)),
+        "E_CORE_NOT_FOUND"
+    );
+}
+
 #[test]
 fn an_unheld_root_has_a_null_root_row() {
     let (_i, mut relay, mut me, mut peer) = start();

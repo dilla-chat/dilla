@@ -28,6 +28,7 @@ sql:
           #    per schema file; rp_id is the only offender in 001/002/003/009.
           - { column: "audit_log.id",       go_type: { type: "int64" } }
           - { column: "login_attempts.id",  go_type: { type: "int64" } }
+          - { column: "sign_in_changes.id", go_type: { type: "int64" } }
           # `mls_welcomes.welcome_id` is the third surrogate key (004_mls.sql) and
           # matches `*.*_id`, which would type it id.ID and break every scan.
           - { column: "mls_welcomes.welcome_id", go_type: { type: "int64" } }
@@ -60,6 +61,9 @@ sql:
           - { column: "message_fingerprints.uploader_user", go_type: { import: "github.com/dilla-chat/dilla/internal/id", package: "id", type: "ID" } }
           # 058_community_blob_refs.sql (the soundboard): the uploading user of a community reference.
           - { column: "community_blob_refs.uploader_user", go_type: { import: "github.com/dilla-chat/dilla/internal/id", package: "id", type: "ID" } }
+          # 065_asset_edits.sql: who edited a sound's name and icon.
+          - { column: "community_asset_edits.editor_user", go_type: { import: "github.com/dilla-chat/dilla/internal/id", package: "id", type: "ID" } }
+          - { column: "community_asset_edits.editor_device", go_type: { import: "github.com/dilla-chat/dilla/internal/id", package: "id", type: "ID" } }
           # 055_releases.sql: the releases channel is NULL until one is chosen, and who changed it last.
           - { column: "community_releases.channel_id", go_type: { import: "github.com/dilla-chat/dilla/internal/id", package: "id", type: "ID", pointer: true } }
           - { column: "community_releases.updated_by", go_type: { import: "github.com/dilla-chat/dilla/internal/id", package: "id", type: "ID" } }
@@ -73,7 +77,13 @@ sql:
               go_type: { import: "github.com/dilla-chat/dilla/internal/id", package: "id", type: "ID", pointer: true } }
           - { column: "login_attempts.user_id",
               go_type: { import: "github.com/dilla-chat/dilla/internal/id", package: "id", type: "ID", pointer: true } }
+          - { column: "sign_in_changes.device_id",
+              go_type: { import: "github.com/dilla-chat/dilla/internal/id", package: "id", type: "ID", pointer: true } }
           - { column: "audit_log.actor",
+              go_type: { import: "github.com/dilla-chat/dilla/internal/id", package: "id", type: "ID", pointer: true } }
+          - { column: "audit_log.about_user",
+              go_type: { import: "github.com/dilla-chat/dilla/internal/id", package: "id", type: "ID", pointer: true } }
+          - { column: "reports.author_user",
               go_type: { import: "github.com/dilla-chat/dilla/internal/id", package: "id", type: "ID", pointer: true } }
           - { column: "mls_groups.community_id",
               go_type: { import: "github.com/dilla-chat/dilla/internal/id", package: "id", type: "ID", pointer: true } }
@@ -114,6 +124,7 @@ sql:
         overrides:
           - { column: "audit_log.id",       go_type: { type: "int64" } }
           - { column: "login_attempts.id",  go_type: { type: "int64" } }
+          - { column: "sign_in_changes.id", go_type: { type: "int64" } }
           # `mls_welcomes.welcome_id` is the third surrogate key (004_mls.sql) and
           # matches `*.*_id`, which would type it id.ID and break every scan.
           - { column: "mls_welcomes.welcome_id", go_type: { type: "int64" } }
@@ -147,6 +158,9 @@ sql:
           - { column: "message_fingerprints.uploader_user", go_type: { import: "github.com/dilla-chat/dilla/internal/id", package: "id", type: "ID" } }
           # 058_community_blob_refs.sql (the soundboard): the uploading user of a community reference.
           - { column: "community_blob_refs.uploader_user", go_type: { import: "github.com/dilla-chat/dilla/internal/id", package: "id", type: "ID" } }
+          # 065_asset_edits.sql: who edited a sound's name and icon.
+          - { column: "community_asset_edits.editor_user", go_type: { import: "github.com/dilla-chat/dilla/internal/id", package: "id", type: "ID" } }
+          - { column: "community_asset_edits.editor_device", go_type: { import: "github.com/dilla-chat/dilla/internal/id", package: "id", type: "ID" } }
           # 055_releases.sql: the releases channel is NULL until one is chosen, and who changed it last.
           - { column: "community_releases.channel_id", go_type: { import: "github.com/dilla-chat/dilla/internal/id", package: "id", type: "ID", pointer: true } }
           - { column: "community_releases.updated_by", go_type: { import: "github.com/dilla-chat/dilla/internal/id", package: "id", type: "ID" } }
@@ -165,6 +179,7 @@ sql:
           - { column: "sessions.tier",             go_type: { type: "int64" } }
           - { column: "webauthn_ceremonies.kind",  go_type: { type: "int64" } }
           - { column: "login_attempts.ok",         go_type: { type: "int64" } }
+          - { column: "sign_in_changes.kind",      go_type: { type: "int64" } }
           - { column: "invites.grants_admin",      go_type: { type: "int64" } }
           - { column: "mls_groups.kind",                   go_type: { type: "int64" } }
           - { column: "mls_groups.epoch_unknown",          go_type: { type: "int64" } }
@@ -199,7 +214,13 @@ sql:
               go_type: { import: "github.com/dilla-chat/dilla/internal/id", package: "id", type: "ID", pointer: true } }
           - { column: "login_attempts.user_id",
               go_type: { import: "github.com/dilla-chat/dilla/internal/id", package: "id", type: "ID", pointer: true } }
+          - { column: "sign_in_changes.device_id",
+              go_type: { import: "github.com/dilla-chat/dilla/internal/id", package: "id", type: "ID", pointer: true } }
           - { column: "audit_log.actor",
+              go_type: { import: "github.com/dilla-chat/dilla/internal/id", package: "id", type: "ID", pointer: true } }
+          - { column: "audit_log.about_user",
+              go_type: { import: "github.com/dilla-chat/dilla/internal/id", package: "id", type: "ID", pointer: true } }
+          - { column: "reports.author_user",
               go_type: { import: "github.com/dilla-chat/dilla/internal/id", package: "id", type: "ID", pointer: true } }
           - { column: "mls_groups.community_id",
               go_type: { import: "github.com/dilla-chat/dilla/internal/id", package: "id", type: "ID", pointer: true } }

@@ -6,7 +6,6 @@ mod effects_support;
 
 use effects_support::*;
 
-use dilla_client::state::ChannelId;
 use dilla_desktop::screens::effects::sim::rules::PauseReason;
 use dilla_desktop::screens::effects::sim::{MAX_PIECES, Scene};
 use dilla_desktop::screens::effects::{self, layer};
@@ -38,21 +37,6 @@ fn pile_up(vcx: &mut VisualTestContext, id: WindowId) {
     }
     assert!(snow_total(vcx, id) > 4.0, "snow is piled");
     vcx.update(|_, cx| layer::stop_new_flakes(id, cx));
-}
-
-/// Opens the lightbox on one image of the window's conversation (a drawn fixture has no client).
-fn open_viewer(vcx: &mut VisualTestContext) {
-    vcx.update(|window, cx| {
-        dilla_desktop::screens::attachments::ui::open_lightbox(
-            None,
-            ChannelId([3; 16]),
-            1,
-            vec![(0, "picture.png".to_owned(), 1000)],
-            0,
-            window,
-            cx,
-        );
-    });
 }
 
 /// C0 minor M-b: a midnight into a scene without snow while a viewer is open keeps the piles under it, and throws them

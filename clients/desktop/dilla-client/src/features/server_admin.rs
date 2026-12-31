@@ -14,7 +14,7 @@ use unicode_normalization::UnicodeNormalization;
 use zeroize::Zeroizing;
 
 use crate::client::{Client, ClientError, Inner};
-use crate::features::channel_access::{AccessDraft, save_plan, would_hide};
+use crate::features::channel_access::OverwriteWrite;
 use crate::gateway::frames::Value;
 use crate::http::fill_path;
 use crate::http::routes as r;
@@ -227,7 +227,7 @@ impl AdminError {
         self.code == "E_INVALID_REQUEST" || self.code == "E_BAD_INPUT"
     }
 
-    fn local(code: &str) -> Self {
+    pub(crate) fn local(code: &str) -> Self {
         Self {
             status: 0,
             code: code.to_owned(),
@@ -850,6 +850,9 @@ pub struct PermEntry {
     pub rank: i64,
     /// This account may change it (the owner may; others only below their own rank, never the server's owner).
     pub editable: bool,
+    /// A person who left the server: the entry can only be removed (roles.go `losesDenies`), and has no name. A deleted
+    /// account is not told from one that left here.
+    pub left: bool,
 }
 
 /// What the entries and the add list read of the server.
@@ -917,6 +920,7 @@ pub fn perm_entries(
                     deny,
                     rank: role.map_or(0, |r| i64::try_from(r.position).unwrap_or(i64::MAX)),
                     editable: ctx.owner || role.is_some_and(|r| r.position < ctx.top),
+                    left: false,
                 }
             } else {
                 let member = ctx.members.iter().find(|m| m.user_id.0 == target);
@@ -924,12 +928,13 @@ pub fn perm_entries(
                 PermEntry {
                     kind,
                     target,
-                    name: member.map_or_else(|| short_id(&target), shown_name),
+                    name: member.map_or_else(String::new, shown_name),
                     is_everyone: false,
                     allow,
                     deny,
                     rank: -1,
                     editable: target != ctx.community_owner.0 && (ctx.owner || top < ctx.top),
+                    left: member.is_none(),
                 }
             }
         })
@@ -1054,7 +1059,7 @@ pub fn history_depth_of(wire: u64) -> Option<i64> {
 
 /// One socket request of a path no route of the table names yet (the history policy's, Part C wave 4), its answer
 /// accepted at any 2xx.
-async fn request_path(
+pub(super) async fn request_path(
     inner: &Inner,
     method: &'static str,
     route: String,
@@ -1082,6 +1087,16 @@ async fn request_path(
 /// What a command's answer is: the refusal as the sections read it.
 pub struct Reply<T>(tokio::sync::oneshot::Receiver<Result<Result<T, AdminError>, ClientError>>);
 
+impl<T: Send + 'static> Reply<T> {
+    /// Runs `work` on the client's runtime.
+    pub(crate) fn of(
+        inner: &Inner,
+        work: impl std::future::Future<Output = Result<T, AdminError>> + Send + 'static,
+    ) -> Self {
+        Self(inner.spawn(async move { Ok(work.await) }))
+    }
+}
+
 impl<T> Reply<T> {
     /// Waits for the command (a stopped client is a failure before any answer).
     pub async fn wait(self) -> Result<T, AdminError> {
@@ -1095,7 +1110,7 @@ impl<T> Reply<T> {
 /// The server settings area's handle for server admin: cheap to clone, no I/O on construction.
 #[derive(Clone)]
 pub struct ServerAdmin {
-    inner: Arc<Inner>,
+    pub(super) inner: Arc<Inner>,
 }
 
 impl Client {
@@ -1258,11 +1273,11 @@ async fn open_releases_channel(inner: &Arc<Inner>, community: CommunityId, chann
 }
 
 impl ServerAdmin {
-    fn run<T: Send + 'static>(
+    pub(super) fn run<T: Send + 'static>(
         &self,
         work: impl std::future::Future<Output = Result<T, AdminError>> + Send + 'static,
     ) -> Reply<T> {
-        Reply(self.inner.spawn(async move { Ok(work.await) }))
+        Reply::of(&self.inner, work)
     }
 
     /// GET /permissions, /roles and /overwrites: what this account may manage here (the sections show by it), the
@@ -1327,77 +1342,6 @@ impl ServerAdmin {
             }
             read_access(inner, community).await?;
             Ok(())
-        })
-    }
-
-    /// The access picker's Save (docs/superpowers/specs/2026-12-06-channel-access-picker-design.md). Reads the access
-    /// again; refuses, before any write, overwrites it cannot read (`E_BAD_INPUT`) and a draft that would hide the channel
-    /// from this account after any of its writes (`E_WOULD_HIDE`, [`would_hide`]); then writes [`save_plan`]'s list in
-    /// order and reads the access again. A failed write stops the save and the access is read again: the writes already
-    /// made stay, and as the plan widens before it narrows (preflight P4) they only widen access. The instance's own
-    /// self-lockout refusal of a write (`keepsView`, a 400) reads as `E_WOULD_HIDE` (preflight P5/S6).
-    pub fn save_access(&self, channel: ChannelId, draft: AccessDraft) -> Reply<()> {
-        let admin = self.clone();
-        self.run(async move {
-            let inner = &admin.inner;
-            let bad = || AdminError::local("E_BAD_INPUT");
-            let Some(community) = inner.snapshot().channel(channel).map(|c| c.community_id) else {
-                return Err(bad());
-            };
-            let (access, rows, roles) = read_access_with(inner, community).await?;
-            let (Some(rows), Some(everyone)) = (rows, access.everyone) else {
-                return Err(bad());
-            };
-            let snapshot = inner.snapshot();
-            let community_owner = snapshot
-                .communities
-                .iter()
-                .find(|c| c.id == community)
-                .map(|c| c.owner);
-            let (Some(me), Some(community_owner)) = (snapshot.account.user_id, community_owner)
-            else {
-                return Err(bad());
-            };
-            let members = snapshot
-                .members
-                .get(&community)
-                .map(Vec::as_slice)
-                .unwrap_or_default();
-            let ctx = PermContext {
-                everyone,
-                owner: access.owner,
-                top: access.top,
-                community_owner,
-                me,
-                roles: &roles,
-                members,
-            };
-            if would_hide(channel, &rows, &draft, &ctx) {
-                return Err(AdminError::local("E_WOULD_HIDE"));
-            }
-            let mut failed = None;
-            for w in save_plan(channel, &rows, everyone, &draft) {
-                let written = admin
-                    .set_overwrite(community, channel, w.kind, w.target, w.allow, w.deny)
-                    .wait()
-                    .await;
-                if let Err(e) = written {
-                    failed = Some(if e.status_is(400) {
-                        AdminError {
-                            status: 400,
-                            code: "E_WOULD_HIDE".to_owned(),
-                        }
-                    } else {
-                        e
-                    });
-                    break;
-                }
-            }
-            let reread = read_access(inner, community).await;
-            match failed {
-                Some(e) => Err(e),
-                None => reread.map(|_| ()),
-            }
         })
     }
 
@@ -1746,6 +1690,26 @@ impl ServerAdmin {
         })
     }
 
+    /// Marks a text channel as a Bot channel, or takes the mark off, and reads the community's Bot channels again.
+    pub(super) fn set_bot_channel(
+        &self,
+        community: CommunityId,
+        channel: ChannelId,
+        on: bool,
+    ) -> Reply<()> {
+        let inner = self.inner.clone();
+        self.run(async move {
+            let args = [&*community.hex(), &*channel.hex()];
+            if on {
+                request::<r::MarkBotChannel>(&inner, &args, None, &[]).await?;
+            } else {
+                request::<r::UnmarkBotChannel>(&inner, &args, None, &[]).await?;
+            }
+            crate::features::bot_admin::re_read_bot_channels(&inner, community).await;
+            Ok(())
+        })
+    }
+
     /// Moves a channel one step ([`plan_move`]); whatever happens, the lists are read again by the sync engine.
     pub fn move_channel(&self, channel: ChannelId, direction: Direction) -> Reply<()> {
         let inner = self.inner.clone();
@@ -1829,14 +1793,37 @@ impl ServerAdmin {
         allow: u32,
         deny: u32,
     ) -> Reply<()> {
+        let entry = OverwriteWrite {
+            kind,
+            target,
+            allow,
+            deny,
+        };
+        self.write_overwrite(community, channel, entry, None)
+    }
+
+    /// [`Self::set_overwrite`] of `entry`, which was worked out from the masks (allow, deny) in `over`, (0, 0) for no entry:
+    /// an instance that holds others by then writes nothing and answers 409 `E_CONFLICT`. An older one does not look.
+    pub fn write_overwrite(
+        &self,
+        community: CommunityId,
+        channel: ChannelId,
+        entry: OverwriteWrite,
+        over: Option<(u32, u32)>,
+    ) -> Reply<()> {
         let inner = self.inner.clone();
         self.run(async move {
+            let OverwriteWrite {
+                kind,
+                target,
+                allow,
+                deny,
+            } = entry;
             if !overwrite_valid(kind, allow, deny) {
                 return Err(AdminError::local("E_ROUTE_INPUT"));
             }
-            let kind_text = kind.to_string();
-            let target_text = crate::state::hex(&target);
-            let args = [channel.hex(), kind_text, target_text];
+            let mut args = vec![channel.hex(), kind.to_string(), crate::state::hex(&target)];
+            args.extend(over.map(|(allow, deny)| format!("{allow},{deny}")));
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
             if allow == 0 && deny == 0 {
                 // Nothing left to say: the overwrite goes (a 404 is a retried delete that already went through).
@@ -2070,7 +2057,7 @@ async fn read_access(inner: &Arc<Inner>, community: CommunityId) -> Result<Acces
 
 /// [`read_access`], with the overwrites and the roles it read (what the published state will hold: a publish lands on the
 /// publisher's loop, so a caller that acts on what it just read must not read the snapshot back).
-async fn read_access_with(
+pub(super) async fn read_access_with(
     inner: &Arc<Inner>,
     community: CommunityId,
 ) -> Result<(Access, Option<Vec<Overwrite>>, Vec<AdminRole>), AdminError> {

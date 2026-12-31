@@ -1184,6 +1184,8 @@ mod tests {
                         duration_ms: 100,
                         uploader: UserId([2; 16]),
                         suffix: 0,
+                        edit_rev: 0,
+                        editor: None,
                         cached: true,
                         bad: false,
                         favourite: false,
@@ -1191,6 +1193,8 @@ mod tests {
                     .collect(),
                 complete: true,
                 live_refs: 2,
+                editable: true,
+                removed: Default::default(),
             },
         );
         let store = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));

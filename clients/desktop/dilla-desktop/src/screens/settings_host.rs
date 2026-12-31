@@ -1,8 +1,9 @@
 //! The settings hosts' shared frame (plan 2026-12-17 Task 5, README §1–§4) and the user settings host.
 //!
-//! Two hosts draw the one redesigned frame: [`UserSettingsHost`] draws You (`/settings/<section>`) and
-//! `server_settings::ServerSettingsView` draws one server. Both put in the side column the identity block, the audience
-//! switch ("You" | "{Server}", only "You" with no server open: ruling R7), the nav of their audience alone (the section
+//! Two hosts draw the one redesigned frame: [`UserSettingsHost`] draws You (`/settings/<section>`) and, for the people who
+//! run the host, the Host side (`/settings/host/<section>`); `server_settings::ServerSettingsView` draws one server. Both
+//! put in the side column the identity block, the audience switch ("You" | "Server" | "Host": no "Server" with none open,
+//! ruling R7, and no "Host" for everybody who does not run it), the nav of their audience alone (the section
 //! map's groups, `settings_map`) and, for You, the version line; in the pane the return-to-call bar while a call runs,
 //! the section, and the floating draft bar over it. The pieces both hosts draw live here.
 //!
@@ -11,8 +12,13 @@
 //! section (a nav item, the close button, Escape, the audience switch, Return to call, a settings route from the app)
 //! goes through [`Workspace::request`], so a dirty draft asks "Discard unsaved changes?" first.
 //!
-//! **Search** (README §8). The field between the switch and the nav searches both audiences at once
-//! ([`settings_index::search_both`]): while it has text, the results replace the nav. Enter (in the field, on the first
+//! **The Host side** is there while the host says that this account runs it (`AppState::reports.host_admin`). When it stops
+//! saying so, the side goes at once with everything it showed, its unsaved draft included, and You is back; nothing is
+//! asked, as in a server's settings when the access there goes (ruling R5). One case waits for the person: the host refused
+//! the Reports page while it was open. The page then holds nothing and says so (board q04), and the side goes when it is left.
+//!
+//! **Search** (README §8). The field between the switch and the nav searches every audience at once
+//! ([`settings_index::search_all`]): while it has text, the results replace the nav. Enter (in the field, on the first
 //! result) or a chosen result opens its section through the guard and, for a row, brings the row into view, focuses its
 //! control and rings it ([`settings_reveal`]). Escape in the field clears it; a second Escape closes the settings, through
 //! the guard.
@@ -30,11 +36,13 @@ use gpui::{
     ParentElement, Render, SharedString, Styled, Window, div, px,
 };
 
-use dilla_client::state::{AppState, CommunityId};
+use dilla_client::features::reports::Held;
+use dilla_client::state::{AccountPhase, AppState, ChannelId, CommunityId, MessageId};
 use dilla_desktop_ui::IconName;
 use dilla_desktop_ui::components::confirm_dialog::{ConfirmDialog, Tone};
 use dilla_desktop_ui::components::settings::footer::{DraftBar, DraftLabels, DraftState};
 use dilla_desktop_ui::components::settings::frame::SettingsFrame;
+use dilla_desktop_ui::components::settings::group::{Banner, BannerTone};
 use dilla_desktop_ui::components::settings::nav::{
     Audience, AudienceSwitch, IdentityBlock, NavItem, NavResult, NavSearch, SettingsNav, side,
 };
@@ -44,7 +52,8 @@ use dilla_desktop_ui::text::{line, root_line_height};
 use dilla_desktop_ui::tokens::{color, text};
 
 use crate::edit_state::{Nav, Workspace};
-use crate::router::{Route, ServerSection, UserSection};
+use crate::router::{HostSection, Route, ServerSection, UserSection};
+use crate::screens::dms::names::dm_title;
 use crate::screens::search::settings_index::{self, Access, Found, Section};
 use crate::screens::settings_map::{self, NavEntry};
 use crate::screens::settings_reveal;
@@ -64,11 +73,46 @@ pub enum Dest {
     ServerSection(CommunityId, ServerSection),
     /// Out of the settings, to this device's call (`screens::voice::call_route`).
     Call,
+    /// Out of the settings, to a message in its conversation ([`UserSettingsHost::take_message`]).
+    Message(MessageAt),
     /// The audience switch: the other host, on its audience's first allowed section.
     Audience(Audience),
     /// A section opened at a row or a group (a search result, a route with an anchor): of this host's audience (a server
     /// section is the host's open server's), or of the other one (that host opens on it).
     Anchor(SectionId, &'static str),
+}
+
+/// A message this device shows, and the thread it is a reply in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MessageAt {
+    pub channel: ChannelId,
+    pub seq: u64,
+    pub thread: Option<MessageId>,
+}
+
+impl MessageAt {
+    /// Where a reported message is; `None` while it does not show there, or something else does.
+    pub fn of(held: Held) -> Option<Self> {
+        match held {
+            Held::Shown {
+                channel,
+                seq,
+                thread,
+                ..
+            }
+            | Held::Edited {
+                channel,
+                seq,
+                thread,
+                ..
+            } => Some(Self {
+                channel,
+                seq,
+                thread,
+            }),
+            _ => None,
+        }
+    }
 }
 
 /// The guard of the open settings host, as the sections see it.
@@ -146,19 +190,30 @@ pub fn label(section: UserSection) -> &'static str {
     settings_map::label(SectionId::User(section), false)
 }
 
-/// A nav item's id: a person's section by its own id, a server's as `server:<id>`.
+/// A nav item's id: a person's section by its own id, a server's as `server:<id>`, the host's as `host:<id>`.
 pub fn item_id(section: SectionId) -> String {
     match section {
         SectionId::User(s) => s.id().to_owned(),
         SectionId::Server(s) => format!("server:{}", s.id()),
+        SectionId::Host(s) => format!("host:{}", s.id()),
     }
 }
 
 /// The section a nav item's id names.
 pub fn section_of(id: &str) -> Option<SectionId> {
-    match id.strip_prefix("server:") {
-        Some(s) => ServerSection::from_id(s).map(SectionId::Server),
-        None => UserSection::from_id(id).map(SectionId::User),
+    match id.split_once(':') {
+        Some(("server", s)) => ServerSection::from_id(s).map(SectionId::Server),
+        Some(("host", s)) => HostSection::from_id(s).map(SectionId::Host),
+        _ => UserSection::from_id(id).map(SectionId::User),
+    }
+}
+
+/// The route of a section of the You or the Host side; `None` for a server's, whose route names the server too.
+pub fn route_of(section: SectionId) -> Option<Route> {
+    match section {
+        SectionId::User(s) => Some(Route::Settings(Some(s))),
+        SectionId::Host(s) => Some(Route::HostSettings(s)),
+        SectionId::Server(_) => None,
     }
 }
 
@@ -197,6 +252,30 @@ pub fn server_name(state: &AppState, community: CommunityId) -> Option<String> {
         .iter()
         .find(|c| c.id == community)
         .map(|c| c.name.clone())
+}
+
+/// The Host nav, with the number of open reports once a page of them was read (none open: no number, q02).
+fn host_nav_items(open_reports: Option<usize>) -> Vec<NavItem> {
+    let mut items = nav_items_of(settings_map::host_entries(), false);
+    if let Some(n) = open_reports.filter(|n| *n > 0)
+        && let Some(i) = items
+            .iter()
+            .position(|i| i.id == item_id(SectionId::Host(HostSection::Reports)))
+    {
+        let said = tf("settingsRedesign.nav.reportsOpen", &[("n", &n.to_string())]);
+        items[i] = items[i].clone().count(n, said);
+    }
+    items
+}
+
+/// The host's identity block: its name (the address this app signs in at), and that the person runs it.
+fn host_identity(state: &AppState) -> IdentityBlock {
+    let name = state
+        .diagnostics
+        .instance_name
+        .clone()
+        .unwrap_or_else(|| t("settingsRedesign.audience.host").to_owned());
+    IdentityBlock::host(name, t("settingsRedesign.identity.host"))
 }
 
 /// The version line under the You nav: "Dilla {version}".
@@ -320,10 +399,11 @@ pub fn side_top_inset_on(mac: bool) -> f32 {
     top + height + side::GAP
 }
 
-/// The audience switch: "You", and "Server" when a server is open (Jonas, 2026-12-18: not its name); a choice goes through
-/// the host's guard.
+/// The audience switch: "You", "Server" when a server is open (Jonas, 2026-12-18: not its name), and "Host" for the people
+/// who run the host; a choice goes through the settings host's guard.
 pub fn audience_switch(
     has_server: bool,
+    runs_host: bool,
     chosen: Audience,
     on_change: impl Fn(Audience, &mut Window, &mut App) + 'static,
 ) -> AudienceSwitch {
@@ -331,6 +411,7 @@ pub fn audience_switch(
         "settings-audience",
         t("settingsRedesign.audience.you"),
         has_server.then(|| SharedString::from(t("settingsRedesign.audience.server"))),
+        runs_host.then(|| SharedString::from(t("settingsRedesign.audience.host"))),
         chosen,
     )
     .label(t("settingsRedesign.audience.label"))
@@ -353,7 +434,7 @@ pub fn call_bar(
     let place = state
         .channel(channel)
         .map(|c| c.name.clone())
-        .or_else(|| state.dms.get(channel).map(|d| d.name.clone()))
+        .or_else(|| state.dms.get(channel).map(|d| dm_title(state, d)))
         .unwrap_or_default();
     let said = tf("settingsRedesign.call.bar", &[("channel", &place)]);
     Some(
@@ -473,6 +554,26 @@ pub fn draft_bar(
         .on_save(on_save)
 }
 
+/// Design §9 "Access changed": the info banner at the top of the section a person was moved to.
+pub fn access_changed() -> Banner {
+    moved_on(t("settingsRedesign.access.changed"))
+}
+
+/// [`access_changed`] with the words of what moved the person.
+fn moved_on(words: &'static str) -> Banner {
+    Banner::new("access-changed", BannerTone::Info, words)
+}
+
+/// Whether `dest` is the Host side, or a place on it.
+pub fn leads_to_host_side(dest: &Dest) -> bool {
+    matches!(
+        dest,
+        Dest::Audience(Audience::Host)
+            | Dest::Section(SectionId::Host(_))
+            | Dest::Anchor(SectionId::Host(_), _)
+    )
+}
+
 /// The unsaved-changes prompt of a host's guard (always in the tree, so closing hands the focus back).
 pub fn leave_prompt(
     id: &'static str,
@@ -523,9 +624,9 @@ impl FrameSearch {
         had
     }
 
-    /// What the query finds in both audiences: `server` is the open server's name and the person's access there.
-    pub fn results(&self, server: Option<(&str, &Access)>) -> Vec<Found> {
-        settings_index::search_both(&self.query, server)
+    /// What the query finds in every audience: `server` is the open server's name and the person's access there.
+    pub fn results(&self, server: Option<(&str, &Access)>, runs_host: bool) -> Vec<Found> {
+        settings_index::search_all(&self.query, server, runs_host)
     }
 }
 
@@ -546,6 +647,7 @@ pub fn result_id(f: &Found) -> String {
     let section = match f.section {
         Section::User(s) => format!("user:{}", s.id()),
         Section::Server(s) => format!("server:{}", s.id()),
+        Section::Host(s) => format!("host:{}", s.id()),
     };
     format!("{section}:{}", f.anchor.unwrap_or(""))
 }
@@ -555,6 +657,7 @@ pub fn dest_of(f: &Found) -> Dest {
     let section = match f.section {
         Section::User(s) => SectionId::User(s),
         Section::Server(s) => SectionId::Server(s),
+        Section::Host(s) => SectionId::Host(s),
     };
     match f.anchor {
         Some(anchor) => Dest::Anchor(section, anchor),
@@ -665,9 +768,22 @@ pub fn prepare_anchor(section: SectionId, anchor: &str, window: gpui::WindowId, 
     }
 }
 
-/// The user settings workspace.
+/// The settings of You and, for the people who run the host, of the Host side.
 pub struct UserSettingsHost {
+    /// The You side's section: the one on show, or the one the Host side goes back to.
     section: UserSection,
+    /// The Host side's section, while that side is on show. Only [`Self::show`] and [`Self::leave_host_side`] set it.
+    host_section: Option<HostSection>,
+    /// How many reports are open, as the Reports page read them; gone when the Host side is left.
+    open_reports: Option<usize>,
+    /// Why the Host side is not there any more: said at the top of the section, until the next one is opened.
+    moved_on: Option<&'static str>,
+    /// The Host side was taken away, or did not open, since the last frame: the next one says why and finds the focus.
+    host_side_lost: bool,
+    /// The message the settings were left for.
+    message: Option<MessageAt>,
+    /// The way out that is being taken was the switch: the side that opens has the keyboard on its tab.
+    by_switch: bool,
     /// The route to return to on close (`/settings`'s `from`; the root when it was opened cold).
     from: Route,
     ctx: SlotCx,
@@ -704,6 +820,12 @@ impl UserSettingsHost {
         let workspace: SettingsWorkspace = Rc::new(RefCell::new(Workspace::new()));
         Self {
             section: section.unwrap_or(UserSection::Profile),
+            host_section: None,
+            open_reports: None,
+            moved_on: None,
+            host_side_lost: false,
+            message: None,
+            by_switch: false,
             from: from.unwrap_or(Route::Root),
             ctx,
             workspace,
@@ -722,8 +844,20 @@ impl UserSettingsHost {
         self.opened_over = community;
     }
 
+    /// The You side's section, also while the Host side is on show ([`Self::shown`]).
     pub fn section(&self) -> UserSection {
         self.section
+    }
+
+    /// The section on show.
+    pub fn shown(&self) -> SectionId {
+        self.host_section
+            .map_or(SectionId::User(self.section), SectionId::Host)
+    }
+
+    /// Whether this account runs the host, as the host last said.
+    fn runs_host(&self) -> bool {
+        self.ctx.state.reports.host_admin
     }
 
     /// The server the switch offers (the one the settings were opened over, while the person is in it).
@@ -748,8 +882,10 @@ impl UserSettingsHost {
     /// What the search finds now (empty while the field is).
     pub fn search_results(&self) -> Vec<Found> {
         let server = self.search_server();
-        self.search
-            .results(server.as_ref().map(|(n, a)| (n.as_str(), a)))
+        self.search.results(
+            server.as_ref().map(|(n, a)| (n.as_str(), a)),
+            self.runs_host(),
+        )
     }
 
     fn search_input(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -801,7 +937,59 @@ impl UserSettingsHost {
     /// The client's newest state, for the sections (the app hands each one in while the host shows).
     pub fn set_state(&mut self, state: std::sync::Arc<AppState>, cx: &mut Context<Self>) {
         self.ctx.state = state;
+        let told =
+            self.host_section == Some(HostSection::Reports) && self.ctx.state.reports.refused;
+        if self.host_section.is_some() && !self.runs_host() && !told {
+            self.leave_host_side(cx);
+        }
         cx.notify();
+    }
+
+    /// The account does not run the host any more: You is back, and nothing that the Host side showed is left. A draft or
+    /// a question that was open there goes unasked.
+    fn leave_host_side(&mut self, cx: &mut Context<Self>) {
+        {
+            let mut ws = self.workspace.borrow_mut();
+            ws.clear();
+            ws.detach();
+        }
+        self.leave_section(cx);
+        self.host_section = None;
+        self.saved = SavedFlash::default();
+        self.pointer = FocusMemory::default();
+        self.say_why_no_host_side();
+        cx.emit(SettingsEvent::Navigate(Route::Settings(Some(self.section))));
+    }
+
+    /// The Host side went, or is not there to open: the next frame says why, and looks after the focus. A device that was
+    /// signed out says that; an account that stopped has nothing to say about its access.
+    fn say_why_no_host_side(&mut self) {
+        self.moved_on = match self.ctx.state.account.phase {
+            AccountPhase::Revoked => Some(t("boot.revoked.status")),
+            AccountPhase::Failed => None,
+            _ => Some(t("settingsRedesign.access.changed")),
+        };
+        self.host_side_lost = true;
+    }
+
+    /// The section on show is left: the Reports page forgets its reports now, and the nav their number.
+    fn leave_section(&mut self, cx: &mut Context<Self>) {
+        if self.host_section == Some(HostSection::Reports) {
+            self.open_reports = None;
+            if let Some(window) = self.window {
+                crate::screens::host_reports::forget(window.window_id(), cx);
+            }
+        }
+    }
+
+    /// The message the settings were just left for, once.
+    pub fn take_message(&mut self) -> Option<MessageAt> {
+        self.message.take()
+    }
+
+    /// Whether the way out this host just took was the switch (the app asks when it opens the other side).
+    pub fn left_by_switch(&self) -> bool {
+        self.by_switch
     }
 
     pub fn workspace(&self) -> SettingsWorkspace {
@@ -832,18 +1020,37 @@ impl UserSettingsHost {
 
     /// Leaves for another host: the section's draft is let go and the app opens `route`.
     fn leave_for(&mut self, route: Route, cx: &mut Context<Self>) {
+        self.leave_section(cx);
         self.workspace.borrow_mut().detach();
         cx.emit(SettingsEvent::Navigate(route));
     }
 
+    /// Shows a section of You or of the Host side; the section before it lets go of its draft.
+    fn show(&mut self, to: SectionId, cx: &mut Context<Self>) {
+        let Some(route) = route_of(to).filter(|_| to != self.shown()) else {
+            return;
+        };
+        match to {
+            SectionId::User(section) => {
+                self.leave_section(cx);
+                self.section = section;
+                self.host_section = None;
+            }
+            // Asked for before the flag went, or by a route: only the people who run the host get there.
+            SectionId::Host(_) if !self.runs_host() => return,
+            SectionId::Host(section) => self.host_section = Some(section),
+            SectionId::Server(_) => return,
+        }
+        self.workspace.borrow_mut().detach();
+        self.moved_on = None;
+        cx.emit(SettingsEvent::Navigate(route));
+    }
+
     fn go(&mut self, dest: Dest, cx: &mut Context<Self>) {
+        self.by_switch = matches!(dest, Dest::Audience(_));
         match dest {
-            Dest::Section(SectionId::User(section)) => {
-                if section != self.section {
-                    self.workspace.borrow_mut().detach();
-                    self.section = section;
-                    cx.emit(SettingsEvent::Navigate(Route::Settings(Some(section))));
-                }
+            Dest::Section(section @ (SectionId::User(_) | SectionId::Host(_))) => {
+                self.show(section, cx)
             }
             Dest::Section(SectionId::Server(section)) => {
                 if let Some(community) = open_server(&self.ctx.state, self.opened_over) {
@@ -856,9 +1063,20 @@ impl UserSettingsHost {
                     );
                 }
             }
-            Dest::Close => {
-                self.workspace.borrow_mut().detach();
-                cx.emit(SettingsEvent::Navigate(self.from.clone()));
+            Dest::Close => self.leave_for(self.from.clone(), cx),
+            Dest::Message(at) => {
+                let state = &self.ctx.state;
+                let route = match state.dms.get(at.channel) {
+                    Some(_) => Some(Route::Dm(at.channel)),
+                    None => state.channel(at.channel).map(|c| Route::Channel {
+                        community: c.community_id,
+                        channel: Some(c.id),
+                    }),
+                };
+                if let Some(route) = route {
+                    self.message = Some(at);
+                    self.leave_for(route, cx);
+                }
             }
             Dest::Call => {
                 if let Some(route) = crate::screens::voice::call_route(&self.ctx.state) {
@@ -890,10 +1108,16 @@ impl UserSettingsHost {
                     );
                 }
             }
-            Dest::Audience(Audience::You) => {}
+            Dest::Audience(Audience::You) => self.show(SectionId::User(self.section), cx),
+            Dest::Audience(Audience::Host) => self.show(SectionId::Host(HostSection::Reports), cx),
             Dest::Anchor(section, anchor) => {
-                // A server's row from here opens only with a server open (as the switch does).
-                if matches!(section, SectionId::User(_)) || self.open_server().is_some() {
+                // A row of another side opens only while that side is there (as the switch does).
+                let there = match section {
+                    SectionId::User(_) => true,
+                    SectionId::Server(_) => self.open_server().is_some(),
+                    SectionId::Host(_) => self.runs_host(),
+                };
+                if there {
                     self.reveal(section, anchor, cx);
                 }
                 return self.go(Dest::Section(section), cx);
@@ -907,7 +1131,12 @@ impl UserSettingsHost {
         let waiting = self.workspace.borrow_mut().discard();
         // The oldest request wins, as in the web's `confirmation`.
         if let Some(dest) = waiting.into_iter().next() {
-            self.go(dest, cx);
+            // The right may have gone while the question was open.
+            if leads_to_host_side(&dest) && !self.runs_host() {
+                self.say_why_no_host_side();
+            } else {
+                self.go(dest, cx);
+            }
         }
         cx.notify();
     }
@@ -923,12 +1152,7 @@ impl gpui::Global for OpenUserHosts {}
 /// focus back to where the person was. A link inside a section uses this (Notifications' "Voice & audio", Task 11's
 /// button). `false`: no user settings are open in this window.
 pub fn open_user_section(section: UserSection, window: &mut Window, cx: &mut gpui::App) -> bool {
-    let id = window.window_handle().window_id();
-    let host = cx
-        .try_global::<OpenUserHosts>()
-        .and_then(|h| h.0.get(&id))
-        .and_then(gpui::WeakEntity::upgrade);
-    match host {
+    match open_host(window, cx) {
         Some(host) => {
             host.update(cx, |h, cx| {
                 h.ask(Dest::Section(SectionId::User(section)), window, cx);
@@ -936,6 +1160,35 @@ pub fn open_user_section(section: UserSection, window: &mut Window, cx: &mut gpu
             true
         }
         None => false,
+    }
+}
+
+/// Closes the settings of this window and shows a message in its conversation.
+pub fn go_to_message(at: MessageAt, window: &mut Window, cx: &mut App) {
+    if let Some(host) = open_host(window, cx) {
+        host.update(cx, |h, cx| h.ask(Dest::Message(at), window, cx));
+    }
+}
+
+/// The user settings host this window draws.
+fn open_host(window: &Window, cx: &App) -> Option<gpui::Entity<UserSettingsHost>> {
+    cx.try_global::<OpenUserHosts>()?
+        .0
+        .get(&window.window_handle().window_id())?
+        .upgrade()
+}
+
+/// The Reports page of this window read its reports, and `open` of them are open: the nav says so ("Reports, 9 open").
+/// `None`: not read. Nothing is kept once the page is no longer on show. Call it from the page's own answer or handler,
+/// never from inside the settings host's render.
+pub fn set_open_reports(open: Option<usize>, window: &Window, cx: &mut App) {
+    if let Some(host) = open_host(window, cx) {
+        host.update(cx, |h, cx| {
+            if h.host_section == Some(HostSection::Reports) && h.open_reports != open {
+                h.open_reports = open;
+                cx.notify();
+            }
+        });
     }
 }
 
@@ -960,9 +1213,28 @@ impl Render for UserSettingsHost {
             );
         }
         self.window = Some(window.window_handle());
-        let section = self.section;
+        if std::mem::take(&mut self.host_side_lost) {
+            if let Some(words) = self.moved_on {
+                dilla_desktop_ui::a11y::announce(words, window, cx);
+            }
+            // What had the focus may have gone with the side: the keyboard then goes on from the settings' start. Looked
+            // at once this frame is drawn, and the question's own hand-back is done.
+            let root = self.focus.clone();
+            window.defer(cx, move |window, cx| {
+                if !root.contains_focused(window, cx) {
+                    window.focus(&root, cx);
+                }
+            });
+        }
+        let shown = self.shown();
+        let on_host_side = self.host_section.is_some();
         let this = cx.entity();
-        let nav = SettingsNav::new("user-settings-nav", nav_items(), section.id())
+        let (nav_id, items) = if on_host_side {
+            ("host-settings-nav", host_nav_items(self.open_reports))
+        } else {
+            ("user-settings-nav", nav_items())
+        };
+        let nav = SettingsNav::new(nav_id, items, item_id(shown))
             .label(t("settings.nav.label"))
             .on_select({
                 let this = this.clone();
@@ -1011,7 +1283,7 @@ impl Render for UserSettingsHost {
         self.handed = ctx.workspace.clone();
         let body = slots::settings_sections()
             .into_iter()
-            .find(|s| s.id == SectionId::User(section))
+            .find(|s| s.id == shown)
             .map(|s| (s.view)(s.id, &ctx, window, cx));
 
         let saved = {
@@ -1025,16 +1297,32 @@ impl Render for UserSettingsHost {
         let mut frame = SettingsFrame::new("user-settings", t("settings.close"))
             .top_inset(side_top_inset(window, cx))
             // The dialog is named by its open section (SettingsFrame.tsx `aria-labelledby` its title).
-            .title(label(section))
-            .identity(person_identity(&self.ctx.state, window, cx))
-            .audience(audience_switch(has_server, Audience::You, {
-                let this = this.clone();
-                move |a, window, cx| this.update(cx, |h, cx| h.ask(Dest::Audience(a), window, cx))
-            }))
+            .title(settings_map::label(shown, false))
+            .identity(if on_host_side {
+                host_identity(&self.ctx.state)
+            } else {
+                person_identity(&self.ctx.state, window, cx)
+            })
+            .audience(audience_switch(
+                has_server,
+                // The page that says why the side goes is still on it.
+                self.runs_host() || on_host_side,
+                if on_host_side {
+                    Audience::Host
+                } else {
+                    Audience::You
+                },
+                {
+                    let this = this.clone();
+                    move |a, window, cx| {
+                        this.update(cx, |h, cx| h.ask(Dest::Audience(a), window, cx))
+                    }
+                },
+            ))
             .search(field)
             .nav(nav)
-            .version_line(version_line())
-            .wide(settings_map::wide(SectionId::User(section)))
+            .wide(settings_map::wide(shown))
+            .fill(shown == SectionId::Host(HostSection::Reports))
             .on_close({
                 let this = this.clone();
                 move |window, cx| this.update(cx, |h, cx| h.ask(Dest::Close, window, cx))
@@ -1049,6 +1337,9 @@ impl Render for UserSettingsHost {
                     })
                 }
             });
+        if !on_host_side {
+            frame = frame.version_line(version_line());
+        }
         if let Some(bar) = call_bar(&self.ctx.state, {
             let this = this.clone();
             move |window, cx| this.update(cx, |h, cx| h.ask(Dest::Call, window, cx))
@@ -1073,6 +1364,9 @@ impl Render for UserSettingsHost {
                     })
                 },
             ));
+        }
+        if let Some(words) = self.moved_on {
+            frame = frame.child(moved_on(words));
         }
         let frame = frame.child(body.unwrap_or_else(|| div().into_any_element()));
 
@@ -1115,5 +1409,13 @@ pub fn open(
     ctx: SlotCx,
     cx: &mut gpui::App,
 ) -> gpui::Entity<UserSettingsHost> {
-    cx.new(|cx| UserSettingsHost::new(section, from, ctx, cx))
+    let host = cx.new(|cx| UserSettingsHost::new(section, from, ctx, cx));
+    // Whatever ends the settings, the Reports page keeps nothing.
+    cx.observe_release(&host, |h, cx| {
+        if let Some(window) = h.window {
+            crate::screens::host_reports::forget(window.window_id(), cx);
+        }
+    })
+    .detach();
+    host
 }

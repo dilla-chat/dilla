@@ -67,8 +67,13 @@ type Evidence struct {
 // EvidenceInput must represent either a runtime-generated automatic action or
 // an authoritative accepted manual removal. Callers must not construct manual
 // receipt fields from an unverified request.
+//
+// OperationID is the evidence's key. A removal of files is kept under its AcceptedActionID, and that alone tells it from
+// a message's removal, which must have another. EarlierOperationID, if set, is the key that released Bots gave the same
+// evidence: Save looks there first and does not store it twice.
 type EvidenceInput struct {
 	OperationID                id.ID
+	EarlierOperationID         id.ID
 	MessageID                  id.ID
 	Action                     Action
 	Rule                       Rule
@@ -134,12 +139,13 @@ func (w *EvidenceWriter) BoundTo(installation, community id.ID) bool {
 func (w *EvidenceWriter) Save(ctx context.Context, input EvidenceInput) error {
 	manual := input.Rule == RuleManual
 	if w == nil || w.state == nil || !validConfigBinding(w.binding) || input.OperationID.IsZero() || (!manual && input.MessageID.IsZero()) ||
-		!validEvidenceAction(input.Action) || !validEvidenceRule(input.Rule) || len(input.Reason) == 0 || len(input.Reason) > MaxEvidenceReasonBytes ||
+		!validEvidenceAction(storedAction(input.Action)) || !validEvidenceRule(input.Rule) || len(input.Reason) == 0 || len(input.Reason) > MaxEvidenceReasonBytes ||
 		strings.TrimSpace(input.Reason) == "" || !utf8.ValidString(input.Reason) || input.CreatedAt.IsZero() {
 		return ErrEvidenceWrite
 	}
 	if manual {
-		validRemoval := input.Action == ActionRemove && !input.AcceptedActionID.IsZero() && input.AcceptedRevision > 0 &&
+		ofFiles := input.Action == ActionRemoveFile
+		validRemoval := storedAction(input.Action) == ActionRemove && ofFiles == (input.OperationID == input.AcceptedActionID) && !input.AcceptedActionID.IsZero() && input.AcceptedRevision > 0 &&
 			!input.ActorUserID.IsZero() && !input.ActorDeviceID.IsZero() && !input.GroupID.IsZero() && input.TargetSequence > 0 && input.TargetUserID.IsZero()
 		validWarning := input.Action == ActionWarn && !input.AcceptedActionID.IsZero() && input.AcceptedRevision > 0 &&
 			!input.ActorUserID.IsZero() && !input.ActorDeviceID.IsZero() && !input.TargetUserID.IsZero() && input.GroupID.IsZero() &&
@@ -147,7 +153,7 @@ func (w *EvidenceWriter) Save(ctx context.Context, input EvidenceInput) error {
 		if !validRemoval && !validWarning {
 			return ErrEvidenceWrite
 		}
-	} else if !input.AcceptedActionID.IsZero() || input.AcceptedRevision != 0 || !input.ActorUserID.IsZero() || !input.ActorDeviceID.IsZero() || !input.GroupID.IsZero() || input.TargetSequence != 0 || !input.TargetUserID.IsZero() {
+	} else if input.Action == ActionRemoveFile || !input.AcceptedActionID.IsZero() || input.AcceptedRevision != 0 || !input.ActorUserID.IsZero() || !input.ActorDeviceID.IsZero() || !input.GroupID.IsZero() || input.TargetSequence != 0 || !input.TargetUserID.IsZero() {
 		return ErrEvidenceWrite
 	}
 	now := time.Now().UTC()
@@ -159,6 +165,11 @@ func (w *EvidenceWriter) Save(ctx context.Context, input EvidenceInput) error {
 	body, err := encodeEvidence(w.binding, input)
 	if err != nil || len(body) > maxEvidenceBytes {
 		return ErrEvidenceWrite
+	}
+	if !input.EarlierOperationID.IsZero() {
+		if kept, err := w.keptEarlier(ctx, input); kept || err != nil {
+			return err
+		}
 	}
 	key := evidenceKey(w.binding, input.OperationID)
 	current, err := w.state.StateGet(ctx, evidenceStateArea, key)
@@ -191,6 +202,26 @@ func (w *EvidenceWriter) Save(ctx context.Context, input EvidenceInput) error {
 		return nil
 	}
 	return ErrEvidenceConflict
+}
+
+// keptEarlier reports whether an earlier Bot stored this evidence under its key. With another reason for the same action
+// that is a conflict; what somebody's other action has there is no concern of this one.
+func (w *EvidenceWriter) keptEarlier(ctx context.Context, input EvidenceInput) (bool, error) {
+	current, err := w.state.StateGet(ctx, evidenceStateArea, evidenceKey(w.binding, input.EarlierOperationID))
+	if err != nil {
+		return false, ErrEvidenceWrite
+	}
+	input.OperationID = input.EarlierOperationID
+	if evidenceMatches(current, w.binding, input) {
+		return true, nil
+	}
+	var row []any
+	if current.Revision > 0 && !current.Tombstone && cborx.Unmarshal(current.Value, &row) == nil && len(row) > 13 {
+		if action, ok := configID(row[13]); ok && action == input.AcceptedActionID {
+			return false, ErrEvidenceConflict
+		}
+	}
+	return false, nil
 }
 
 func withinEvidenceRetention(createdAt, now time.Time) bool {
@@ -313,9 +344,13 @@ func (r *EvidenceReader) Read(ctx context.Context, actor, evidenceID id.ID) (Evi
 	if !r.clock().UTC().Before(expiresAt) {
 		return Evidence{}, fmt.Errorf("%w: %w", ErrEvidenceAccess, errEvidenceExpired)
 	}
+	action := Action(actionText)
+	if Rule(ruleText) == RuleManual && action == ActionRemove && operationID == acceptedActionID {
+		action = ActionRemoveFile
+	}
 	return Evidence{ID: storedID, OperationID: operationID, MessageID: messageID, AcceptedActionID: acceptedActionID, AcceptedRevision: acceptedRevision,
 		ActorUserID: actorUserID, ActorDeviceID: actorDeviceID, GroupID: groupID, TargetSequence: targetSequence, TargetUserID: targetUserID,
-		Action: Action(actionText), Rule: Rule(ruleText), Reason: reason,
+		Action: action, Rule: Rule(ruleText), Reason: reason,
 		CreatedAt: createdAt, ExpiresAt: expiresAt}, nil
 }
 
@@ -396,7 +431,7 @@ func encodeEvidence(binding native.Binding, input EvidenceInput) ([]byte, error)
 		return nil, ErrEvidenceWrite
 	}
 	return cborx.Marshal([]any{evidenceVersion, binding.Instance, binding.Community, binding.Installation, input.OperationID, input.OperationID,
-		input.MessageID, string(input.Action), string(input.Rule), input.Reason, "", uint64(createdUnix), uint64(expiresUnix),
+		input.MessageID, string(storedAction(input.Action)), string(input.Rule), input.Reason, "", uint64(createdUnix), uint64(expiresUnix),
 		input.AcceptedActionID, input.AcceptedRevision, input.ActorUserID, input.ActorDeviceID, input.GroupID, input.TargetSequence, input.TargetUserID})
 }
 
@@ -446,11 +481,22 @@ func evidenceMatches(value native.StateValue, binding native.Binding, input Evid
 	return createdUnix > 0 && expiresUnix > 0 && iok && cok && inok && ook && eok && mok && tok && exok && metadataOK &&
 		instance == binding.Instance && community == binding.Community && installation == binding.Installation &&
 		operation == input.OperationID && storedID == input.OperationID && message == input.MessageID &&
-		((len(row) == 13 && row[0] == uint64(1)) || (len(row) == 19 && row[0] == uint64(2)) || (len(row) == 20 && row[0] == evidenceVersion)) && row[7] == string(input.Action) && row[8] == string(input.Rule) &&
+		((len(row) == 13 && row[0] == uint64(1)) || (len(row) == 19 && row[0] == uint64(2)) || (len(row) == 20 && row[0] == evidenceVersion)) && row[7] == string(storedAction(input.Action)) && row[8] == string(input.Rule) &&
 		row[9] == input.Reason && created == uint64(createdUnix) && expires == uint64(expiresUnix) &&
 		(len(row) == 13 || acceptedActionID == input.AcceptedActionID && acceptedRevision == input.AcceptedRevision && actorUserID == input.ActorUserID && actorDeviceID == input.ActorDeviceID && groupID == input.GroupID && targetSequence == input.TargetSequence && (len(row) == 19 || targetUserID == input.TargetUserID))
 }
 
+// storedAction is the word that evidence of action is stored with. A released Bot that is put back refuses a word it does
+// not know, and with it every case behind that one. So a removal of files is stored as `remove`, which every Bot reads,
+// and is the one removal kept under its own action id: a request id is chosen before the instance makes the action id.
+func storedAction(action Action) Action {
+	if action == ActionRemoveFile {
+		return ActionRemove
+	}
+	return action
+}
+
+// validEvidenceAction is about the stored word.
 func validEvidenceAction(action Action) bool {
 	return action == ActionRemove || action == ActionWarn || action == ActionTimeout
 }

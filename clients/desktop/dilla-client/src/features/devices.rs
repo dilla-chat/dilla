@@ -244,6 +244,16 @@ fn decode_own_list(raw: &[u8]) -> Result<OwnList, ClientError> {
     })
 }
 
+/// When the list of [`decode_own_list`]'s shape says that `device` was added (unix seconds).
+pub(super) fn added_at(raw: &[u8], device: &[u8; 16]) -> Option<u64> {
+    let v = value::decode(raw).ok()?;
+    let rows = arr(&v, 3).ok()?[2].as_array()?;
+    rows.iter().find_map(|row| {
+        let row = at_least(row, 5).ok()?;
+        (bin16(&row[0]).ok()? == *device).then(|| uint(&row[3]).ok())?
+    })
+}
+
 /// What a signed revocation is: the list to publish, the re-sealed state object and an interrupted publication.
 struct SignedLists {
     list_body: Vec<u8>,

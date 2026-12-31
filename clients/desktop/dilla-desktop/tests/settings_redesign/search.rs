@@ -10,7 +10,7 @@ use dilla_client::state::roles::CommunityAccess;
 use dilla_client::state::{AppState, Community, Member, UserId};
 use dilla_desktop::router::{Route, ServerSection, UserSection};
 use dilla_desktop::screens::search::settings_index::{
-    Access, FRAME_CAP, Section, search, search_both,
+    Access, FRAME_CAP, Section, search, search_all,
 };
 use dilla_desktop::screens::settings_host::{self, UserSettingsHost};
 use dilla_desktop::screens::settings_reveal::{self, RING};
@@ -263,7 +263,7 @@ fn results_cap_at_12_and_palette_at_8(cx: &mut TestAppContext) {
     let all = search(false, query, &everything()).len() + search(true, query, &everything()).len();
     assert!(all > FRAME_CAP, "\"{query}\" finds more than 12 ({all})");
     assert_eq!(
-        search_both(query, Some(("Midgard Crew", &everything()))).len(),
+        search_all(query, Some(("Midgard Crew", &everything())), false).len(),
         FRAME_CAP
     );
 
@@ -295,7 +295,7 @@ fn results_cap_at_12_and_palette_at_8(cx: &mut TestAppContext) {
         })
         .collect();
     assert_eq!(settings.len(), 8, "{rows:?}");
-    let first8: Vec<_> = search_both(query, Some(("Midgard Crew", &everything())))
+    let first8: Vec<_> = search_all(query, Some(("Midgard Crew", &everything())), false)
         .into_iter()
         .take(8)
         .map(|f| (f.label, Some(f.breadcrumb)))
@@ -307,9 +307,9 @@ fn results_cap_at_12_and_palette_at_8(cx: &mut TestAppContext) {
 /// README §8 (C4): every term matches at a word's start: "ound" finds nothing, "sou" finds Call sounds.
 #[gpui::test]
 fn word_start_only(cx: &mut TestAppContext) {
-    assert!(search_both("ound", Some(("Midgard", &everything()))).is_empty());
+    assert!(search_all("ound", Some(("Midgard", &everything())), false).is_empty());
     assert!(
-        search_both("sou", None)
+        search_all("sou", None, false)
             .iter()
             .any(|f| f.label == "Call sounds")
     );
@@ -763,11 +763,11 @@ fn search_finds_no_values_or_secrets(cx: &mut TestAppContext) {
 
     for q in SECRETS {
         assert!(
-            search_both(q, Some(("Quuxville", &everything()))).is_empty(),
+            search_all(q, Some(("Quuxville", &everything())), false).is_empty(),
             "{q}"
         );
         assert!(
-            search_both(&q.to_lowercase(), Some(("Quuxville", &everything()))).is_empty(),
+            search_all(&q.to_lowercase(), Some(("Quuxville", &everything())), false).is_empty(),
             "{q}"
         );
     }

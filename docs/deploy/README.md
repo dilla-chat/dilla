@@ -294,7 +294,9 @@ What it fixes, and the keys that change it:
   every 10 seconds counting the rest. In the older `in_process` mode, LiveKit's `livekit_*`
   metrics appear on dillad's `/metrics` beside `dilla_*`, without protocol version, country or
   other client-written values. The sidecar keeps its metrics in its own process; its registry is
-  not exposed on the API's `/metrics` endpoint.
+  not exposed on the API's `/metrics` endpoint. `dilla_http_requests_total` also counts the calls to
+  the report routes, so an instance admin who can read `/metrics` can compare it with their own list
+  and tell that reports about their own messages exist, though not what is in them.
 - **If LiveKit stops.** In sidecar mode, the API's `livekit` readiness gate turns red until the
   `media` process returns. The API stays up. In the older `in_process` mode, dillad exits with
   status 69 (`EX_UNAVAILABLE`) and its supervisor restarts the whole process.
@@ -858,7 +860,9 @@ with its path and size. That clean-up never touches `/var/backups` or a `*.tar.g
 For a checkout copy rather than the tagged release script, also pass `--version TAG` (or `--release-url URL`). To
 install locally built assets, pass `--binary FILE --helper FILE --sums SHA256SUMS`. `--base-url`, `--instance-id`
 and `--module` are gone: the Bot learns the instance from dillad and loads the core beside dillad. After the
-upgrade, use **Server Settings > Bot** to enable the Bot for a community. Tagged release builds report their
+upgrade, use **Server Settings > Bot** to enable the Bot for a community. A Bot that runs apart from its instance
+(`--remote`) must be updated together with it: from migration 00073 on, the instance's document has a thirteenth
+element, which an older Bot refuses. Tagged release builds report their
 embedded tag with `dillabot version`; development builds report `0.0.0-dev`.
 
 **Redact `/hooks/*` in your reverse proxy's access log.** Incoming webhooks (`POST https://<instance>/hooks/<id>/<secret>`)
@@ -1021,6 +1025,41 @@ Per-installation state includes `database.key` and an encrypted SQLite database 
 WAL/journal sidecars under `/var/lib/dillabot`. Keep the key and database files together; losing the
 key makes that local state unreadable, while replacing it beside existing state is refused.
 
+The Bot keeps no text of removed messages. An earlier Bot kept the first 512 bytes in this state. The Bot deletes that
+text when it starts, from the database and its sidecars; the first start after the update can take longer for it. When
+it cannot (a full disk, for example), it starts anyway and logs `error_class=excerpts_not_blanked`: free the disk and
+restart `dilla`. The old text stays in three places: in the state of a Bot that you have stopped or turned off, or
+whose instance does not answer, until that Bot runs again; in your backups of `/var/lib/dillabot`, which you delete
+yourself; and in the state of a Bot that will never run again. To delete the text of such a Bot, delete its folder
+under `/var/lib/dillabot`. That also deletes its identity, so do not do it to a Bot that you will use again.
+
+When a server removes the Bot, or a server with the Bot is deleted, the Bot deletes that server's folder under
+`/var/lib/dillabot`, key first, seven days after it first saw dillad say so, if dillad still says so then. A server that
+only turned the Bot off keeps its folder. If the Bot was off when it was removed, the seven days start when the Bot is
+back. Your backups of `/var/lib/dillabot` still hold the folder, its key and its data together:
+delete them too if the data has to be gone.
+
+If you restore dillad from a backup within the week, or replace the credential with `dillad admin bot-runtime rotate`,
+the seven days start again. If the restored dillad has the Bot on that server, the folder stays and the Bot goes on. A
+backup of dillad from before the removal brings the Bot back only while its folder is there. Later you also need a
+backup of `/var/lib/dillabot` that holds the folder.
+
+The Bot deletes only what dillad says was removed. A dillad older than the Bot cannot say it: the folders wait until you
+upgrade it. These folders stay until you delete them yourself:
+
+- After `dillad admin bot-runtime create`, which `install-bot.sh` also runs when `runtime.token` is missing: the folders
+  of the old runtime. With the old `runtime.token` back, unless you revoked it, the Bot uses them again.
+- A server that removed the Bot before the Bot had finished joining it.
+- All of them, when the Bot no longer runs: after `[bot] enabled = false`, or after `dillad admin bot-runtime revoke`
+  without a new credential.
+
+A line in the journal that starts with `bot state of installations not listed is kept` says how many folders the Bot
+keeps because dillad does not say that they were removed. To find them, look at `health.txt` in each folder: the Bot rewrites it every 15
+seconds for a server it works for, so an old one is of a folder not in use. A server that turned the Bot off has an old
+one too, and needs its folder if it turns the Bot on again. Stop `dilla` before you delete a folder. If the journal says
+`the host's answer about removed installations is unavailable`, the Bot deletes nothing until dillad answers; it asks
+again every hour.
+
 Bot v2 has no interaction groups, so there is no registration to recover and no `dillabot interaction-recovery`
 command. A Bot channel whose group the Bot cannot join on its own shows **The Bot needs adding to this channel
 again** on **Server settings → Bot**, and **Add the Bot again** fixes it.
@@ -1072,6 +1111,13 @@ What the redactor does not catch:
 A test in the source holds the rules for `dillad`'s and the Bot's own log lines. It reads the code, so it cannot see a
 private text that reaches a line through a variable with an ordinary name, or a library that starts to log on its own.
 Read an excerpt before you post it in public.
+
+### Sign-in attempts in the database
+
+The database keeps each sign-in attempt with its time, the IP address and the account, or no account when the name is
+unknown. `dillad` deletes an attempt after 30 days, within the hour. If you set `auth.lockout.observation_window` to more
+than 30 days, it keeps attempts for that long. Deleting an account deletes its attempts at once. A backup you took earlier
+still holds what the database held then.
 
 ## 4. Backup and restore
 
@@ -1127,6 +1173,18 @@ its member-signed GroupInfo and handshake tail. The window for that is 24 hours 
 `dillad serve` start: a group that has heard from no member by then is closed, and the channel
 owner's device re-creates it. Start the instance promptly after a restore and expect clients to
 show a resync notice while they catch up.
+
+### A group state the server cannot load
+
+From server 0.7.0, `dillad` refuses a stored group state in which one key is written in two forms, rather than keep one
+of them. The OpenMLS that `dillad` is built with does not write such a state. If it happens, the log has this error
+line, which names no group, key or device:
+
+`a stored group state holds one key in two forms and cannot be loaded; no command frees the group: report it`
+
+That group then answers no request; the others are not touched. No command or step frees it: a heal from a client
+imports the same state and is refused, and a restore brings back the whole instance as the backup had it. Report it
+with the version `dillad version` prints.
 
 ## 5. Operating a required second factor
 
@@ -1216,16 +1274,74 @@ It takes `--id=ID` or `--username=NAME`, and `--yes` (it refuses without it, bec
 removes the person's authenticator app, every passkey and every backup code, marks the account as owing a factor and
 writes a `user.factors_reset` audit row, all in one transaction. A bot account and a deleted account are refused.
 
+- **More people will ask for this than before server-v0.7.0.** Until then the password was enough to add a new factor on
+  a device that was still signed in. Now that takes a factor, so whoever has lost their phone and has no backup code
+  needs you.
+- **The person sees it.** Each of their devices says that the host removed every second factor, and lists it for 90 days
+  under *Settings → Sign-in*, also the factor that is set up afterwards (desktop 0.2.0-alpha.53 and newer).
 - **Verify the person first, out of band.** The reset removes the check that stands between a stolen password and a
-  new browser: whoever signs in next with the password and the recovery key sets up a new factor. Confirm it is
+  new device: whoever signs in next with the password and the recovery key sets up a new factor. Confirm it is
   them in some other way than dilla (a voice call, in person). If the account may be compromised, **disable it
   instead** (`dillad admin user disable`), which deletes its sessions, and sort out the account before you enable it.
-- **Sessions are kept.** The person is not signed out, and each of their browsers meets "Add a second factor" before
-  it does anything else. Their recovery key still works, so they can also sign in on a new browser with the password
-  and the recovery key and set up a factor there.
+- **Revoke a lost or stolen device before the reset.** Any device that is still signed in can set up the new factor,
+  and it is not asked for the password. Ask the person which devices they still have, and compare:
+
+  ```sh
+  sudo -u dillad dillad admin user show --config=/etc/dilla/dilla.toml --username=mira
+  sudo -u dillad dillad admin device revoke --config=/etc/dilla/dilla.toml --id=DEVICE
+  ```
+
+  The first lists each device with its id and when it was last seen, but no names. The person sees the first six
+  characters of the same ids under *Settings → Devices & sync*. Compare them before the reset: afterwards their own
+  devices ask for a factor and do not open that page.
+
+  If it stays unclear which device is the lost one, disable the account first (`dillad admin user disable`): then no
+  device gets in, and no device shows the page either. Settle with the person which one it is, by when each was last
+  seen. Revoke it, enable the account (`dillad admin user enable`), then reset the factors.
+
+  **If you revoke a device after the reset, run the reset again.** The device may have set up a factor already, and
+  that factor stays when the device goes.
+
+  Encrypted history that only the revoked device holds is lost, so do not use `--all` here: it leaves the person
+  without any device. A new factor cannot confirm the deletion of the account for 72 hours.
+- **Sessions are kept.** The person is not signed out, and each of their devices meets "Add a second factor" before
+  it does anything else. Deleting the sessions would not keep a stolen device out: it makes itself a new one. Their
+  recovery key still works, so they can also sign in on a new browser with the password and the recovery key and set
+  up a factor there.
 - **Live connections close within one heartbeat.** `dillad admin` is another process from `dillad serve`, so it
   closes no socket itself; the serving process notices the owed account on its next liveness tick and closes the
   connection. The heartbeat interval is `gateway.heartbeat_interval` (30 s by default).
+
+### A person has forgotten their password: `dillad admin user reset-password`
+
+```sh
+sudo -u dillad dillad admin user reset-password --config=/etc/dilla/dilla.toml --username=mira --yes
+```
+
+It takes `--id=ID` or `--username=NAME`, and `--yes`. It prints a one-time password such as `k3fd-9xvw-…` and writes a
+`user.password_reset` audit row. The person's own password stops working at once, and of several resets only the newest
+works. An account that signs in through an outside provider or with a passkey only has no password, and is refused, as are a
+bot account and a deleted account.
+
+- **Be sure who is asking before you reset,** as for the factors: in some other way than dilla (a voice call, in person).
+  Whoever writes to you from the person's account may be somebody who sits at their computer.
+- **Hand the password over the same way,** never in a dilla message. It is shown once and is in no log, but it stays in
+  the terminal's scrollback, and in a recording of the session if you make one. It is of no use once the person has
+  chosen a new one.
+- **It works for 24 hours and signs in once.** dilla asks for the second factor and for the recovery key as always, and
+  for a new password before anything else. The person needs desktop 0.2.0-alpha.53 or newer. An older app stops
+  with "Signing in did not work (E_NEW_PASSWORD). Try again."; trying again there gets nobody further. A backup code
+  is not used up by that, even if the app then says that it did not work. Update the app first. Somebody who is still signed in can enter the one-time
+  password as the current one under *Settings → Sign-in → Change password* instead, with their second factor and the same
+  version of the app.
+- **Do not reset the factors in the same go without a good reason.** With both resets only the recovery key stands
+  between whoever asked you and the account. The messages stay closed without it.
+- **Sessions are kept.** The person's devices stay signed in, and are told within one heartbeat that you reset the
+  password, with the time. If one is lost or stolen, revoke it (`dillad admin device revoke`); if you doubt who asked,
+  disable the account (`dillad admin user disable`).
+- **Before you go back to a release older than server-v0.7.0,** let the person choose their password: the way back ends a
+  one-time password, and the older server has no command to make another.
+- **After too many wrong passwords** the account waits a while before it takes another. A reset does not shorten that.
 
 ### A person has lost every device: `dillad admin device revoke --all`
 
@@ -1250,6 +1366,48 @@ alone. It prints each device it revoked.
 - **Live connections close within one heartbeat**, as with `device revoke --id`: the serving process notices that the
   sessions are gone on its next liveness tick.
 - **Use `--id` for one device.** `device revoke --id=ID` revokes a single device and leaves the others signed in.
+
+### Deleting an account: `dillad admin user delete`
+
+```sh
+sudo -u dillad dillad admin user delete --config=/etc/dilla/dilla.toml --username=mira --yes
+```
+
+It takes `--id=ID` or `--username=NAME`, and `--yes` (it refuses without it, because it cannot be undone). It asks for
+none of the person's proofs, so be sure that the wish is theirs. If you only want to keep somebody out, disable the
+account (`dillad admin user disable`), which you can undo.
+
+- **What goes, at once:** the password, the authenticator, the passkeys, the backup codes and the link to an outside
+  sign-in, the profile, the record of sign-ins with their addresses, the read positions, every membership, and the
+  person's timeouts and their own settings in channels, also in servers they had left. Every
+  device is revoked: from then on the server answers none of its requests. A connection that is open closes within one
+  heartbeat, as with `device revoke` (30 seconds by default), and gets new messages until then.
+- **The encrypted channels take a little longer.** Within about a minute the running server asks for the person's
+  devices to be taken out of their encrypted channels, direct messages and calls. It does 32 of them a minute, so
+  somebody who was in more takes a few minutes. The app of another member does the work, so one of them has to be
+  online. From the moment the server asks, a channel takes no new messages until that is done, or for a day at most;
+  then the server asks again. Messages that are sent before the devices are out could still be read with the keys on
+  them, but the server gives them none after their connection is closed.
+- **The other people** are not told by this command. A member list that is open shows the person until the app reads it
+  again.
+- **The picture:** nobody is given the profile picture any more, and its file is deleted about a day later
+  (`blobs.gc_grace`).
+- **What stays:** the messages and files the person sent, the encrypted backups, which the server cannot read and nobody
+  can sign in to fetch (who has both the file and the person's recovery key can open one), bans and warnings with what a
+  moderator wrote about the person, reports (also those about a message the person wrote, until they are deleted 90
+  days after they are closed), the edits of sounds the person made, the audit log (without the mark of whom an entry about
+  a report was about), and who asked for older messages, who answered and when. The
+  username stays taken, so that nobody can pass for the person. [The protocol](../../protocol/09-http-api.md) has the
+  list, under "What stays after a deletion".
+- **An owner's servers are left without an owner.** The command deletes an owner too and names those servers. No command
+  hands a server over, so ask the person to do it in the app first, if you can.
+- **On an account that is already deleted** it deletes what is left. You do not need to do this: `dillad` goes over the
+  deleted accounts itself, at its start and every hour, also over those that an older version deleted.
+- **Backups.** A backup from before the deletion still holds the account, and restoring it brings the account back.
+  Delete the account again after such a restore.
+
+The person's devices say "This account was deleted"; a desktop app older than 0.2.0-alpha.53 says "This device was signed
+out".
 
 ### Changing the instance domain
 

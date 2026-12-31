@@ -22,6 +22,7 @@ pub mod messages;
 pub mod onboarding;
 pub mod profile;
 pub mod removed;
+pub mod reports;
 pub mod restore;
 pub mod ring;
 pub mod roles;
@@ -83,6 +84,8 @@ id16!(
     DeviceId,
     /// A message's id (an outbox row's, kept when it is stored).
     MessageId,
+    /// A report in the host's queue.
+    ReportId,
 );
 
 /// A decrypted text (a message body, an excerpt, a draft, a sealed Bot argument) in Debug output: its length only, so
@@ -192,6 +195,17 @@ pub struct AccountState {
     pub sync: account::SyncState,
     /// Why the phase is [`AccountPhase::Failed`]; `None` in every other phase.
     pub failure: Option<AccountFailure>,
+    /// Why the phase is [`AccountPhase::Revoked`]; `None` in every other phase.
+    pub ended: Option<Ended>,
+}
+
+/// Why the instance takes this device no more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ended {
+    /// It refuses the device and does not say why: the device was removed, or the account was deleted after that.
+    Refused,
+    /// It said that the account was deleted (`E_ACCOUNT_DELETED`), not by whom.
+    Deleted,
 }
 
 /// The whole observable state. Every value is immutable; the client replaces the snapshot on each change.
@@ -284,6 +298,8 @@ pub struct AppState {
     pub archive_usage: Option<restore::ArchiveUsage>,
     /// Part C wave 4: the import of history shared with this device, per channel ([`messages::SharedImport`]).
     pub shared_imports: HashMap<ChannelId, messages::SharedImport>,
+    /// Whether this account runs the host, and what the host can do ([`crate::features::reports`]).
+    pub reports: reports::ReportsState,
 }
 
 /// A server of a list that this start has read itself. Whatever acts in a server by itself asks for one of these, and

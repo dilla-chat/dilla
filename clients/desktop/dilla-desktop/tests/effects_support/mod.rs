@@ -138,3 +138,21 @@ pub fn heights(vcx: &mut VisualTestContext, id: WindowId) -> Vec<(LedgeKind, Vec
 pub fn paused(vcx: &mut VisualTestContext, id: WindowId) -> Option<PauseReason> {
     vcx.update(|_, cx| layer::paused(id, cx)).flatten()
 }
+
+/// A picture is large over the open conversation. It has to be one of that conversation: the large view of another closes.
+pub fn open_viewer(vcx: &mut VisualTestContext) {
+    use dilla_desktop::screens::{attachments, messages, voice};
+    vcx.update(|window, cx| {
+        let log = messages::ui::handle(window, cx);
+        let text = log.and_then(|log| log.read(cx).ctx.as_ref()?.channel);
+        // A voice channel's page draws no log.
+        let call = |cx| {
+            let voice = voice::ui_of(window.window_handle().window_id(), cx)?;
+            voice.state.voice.call.channel
+        };
+        let channel = text.or_else(|| call(cx)).expect("an open conversation");
+        let images = vec![(0, "picture.png".to_owned(), 1000)];
+        // No message there has this place, so nothing says that its picture went.
+        attachments::ui::open_lightbox(None, channel, u64::MAX, images, 0, window, cx);
+    });
+}

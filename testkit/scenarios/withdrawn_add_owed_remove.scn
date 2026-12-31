@@ -1,0 +1,22 @@
+# protocol/02 invariant 4: a device that a withdrawn Add brought in holds no Welcome, so it is taken out and added
+# again, also when it may be in the group by then. The first mark_revoked takes carol's access. Before the second,
+# the instance has lost her Remove; it gives her access back, and the Go test looks at what is proposed. Alice then
+# commits carol's Remove and her new Add, which has a Welcome.
+instance dilla
+client alice
+client bob
+client carol
+channel c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7 visibility=private mode=e2ee community=c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8 members=alice,bob
+group chat kind=text target=c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7 community=c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8 creator=alice
+join bob chat via=welcome
+channel c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7 community=c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8 members=carol
+admit chat carol
+sync alice
+mark_revoked carol
+commit alice
+mark_revoked carol
+sync alice
+commit alice
+commit alice
+send alice chat carol is back
+expect_decrypts bob chat carol is back

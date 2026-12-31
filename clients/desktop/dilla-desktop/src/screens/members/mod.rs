@@ -25,7 +25,8 @@ use dilla_client::features::avatars::FetchPriority;
 use dilla_client::features::members::block_action;
 use dilla_client::features::members::channel_viewers;
 use dilla_client::features::members::{
-    GroupKind as Kind, MenuAction, member_card, member_groups, member_name, shown_presence,
+    GroupKind as Kind, MemberCard, MenuAction, is_online, member_card, member_groups, member_name,
+    shown_presence,
 };
 use dilla_client::features::moderation::{
     BanLength, Evidence, ReasonProblem, TimeoutLength, WarnReceipt, reason_problem,
@@ -37,10 +38,11 @@ use dilla_client::features::roles::{
     permission_lock, request_id,
 };
 use dilla_client::features::server_admin::PermContext;
+use dilla_client::features::voice::MicAsk;
 use dilla_client::state::members::{BanSummary, Member, Presence as Wire};
 use dilla_client::state::roles::{RoleId, RoleSummary};
 use dilla_client::state::server_admin::{AdminRole, Overwrite};
-use dilla_client::state::{AppState, ChannelId, CommunityId, UserId};
+use dilla_client::state::{AppState, Channel, ChannelId, CommunityId, MessageId, UserId};
 use dilla_client::sync::api::ApiError;
 use gpui::{
     AnyElement, App, AppContext, Bounds, Entity, FocusHandle, InteractiveElement, IntoElement,
@@ -50,26 +52,26 @@ use gpui::{
 use gpui_component::input::InputState;
 
 use dilla_desktop_ui::IconName;
-use dilla_desktop_ui::components::action_menu::{ActionMenu, MenuItem};
-use dilla_desktop_ui::components::avatar::{
-    Avatar, AvatarPicture, AvatarSize, Presence, colour_of,
-};
-use dilla_desktop_ui::components::button::Button;
+use dilla_desktop_ui::components::avatar::{AvatarPicture, Presence, colour_of};
+use dilla_desktop_ui::components::button::{Button, ButtonSize};
 use dilla_desktop_ui::components::check_list::{CheckList, CheckListItem};
 use dilla_desktop_ui::components::confirm_dialog::{ConfirmDialog, Tone};
 use dilla_desktop_ui::components::dialog::{Dialog, DialogKind};
 use dilla_desktop_ui::components::members::{
-    CardAction, GroupKind, ListGroup, ListMember, MemberList, ProfileCard, space,
+    CardAction, GroupKind, ListGroup, ListKeys, ListMember, MemberList, ProfileCard, space,
 };
 use dilla_desktop_ui::components::select::Select;
 use dilla_desktop_ui::components::settings::states::CouldNotLoad;
 use dilla_desktop_ui::components::text_field::TextField;
 use dilla_desktop_ui::components::toast::{show_error_toast_in, show_toast_in};
-use dilla_desktop_ui::text::{line, line_height};
-use dilla_desktop_ui::tokens::{color, font, text};
+use dilla_desktop_ui::text::line;
+use dilla_desktop_ui::tokens::{color, text};
 
 use crate::router::{Route, ServerSection};
 use crate::screens::messages::actions::failure_text;
+use crate::screens::messages::log_said::LogSaid;
+use crate::screens::person_menu::{self, Origin, PersonAt};
+use crate::screens::voice;
 use crate::slots::{SectionId, SlotCx};
 use crate::strings::{t, tf};
 
@@ -135,6 +137,11 @@ pub struct MembersUi {
     pub ban_length: Option<BanLength>,
     pub timeout_length: Option<TimeoutLength>,
     reason: Option<Entity<InputState>>,
+    /// What the open warning says of its reason.
+    log_said: LogSaid,
+    /// What the last warning's request says of the log.
+    #[cfg(test)]
+    sent_logged: Option<bool>,
     /// The role open in the Roles section.
     pub role: Option<[u8; 16]>,
     /// What this view asked the client to read already (a section reads once per community).
@@ -151,6 +158,10 @@ pub struct MembersUi {
     people_reads: HashMap<CommunityId, PeopleRead>,
     /// How many reads of people this window has asked.
     people_serial: u64,
+    /// Around the open question ([`floating_question`]), and what had the keyboard when it was asked.
+    question_from: Option<(FocusHandle, Option<gpui::WeakFocusHandle>)>,
+    /// The list's keyboard and scroll, kept while it is closed.
+    list_keys: Rc<std::cell::RefCell<ListKeys>>,
     /// The DeleteRole confirmation: the role and its name, and the request in flight.
     role_delete: Option<(CommunityId, RoleId, String)>,
     role_delete_busy: bool,
@@ -707,6 +718,170 @@ pub fn header_count(state: &AppState, community: CommunityId, channel: Option<Ch
         .map_or_else(roster, |v| v.len())
 }
 
+/// The member count beside `channel`'s stage: the people who can see it, once that is known.
+pub fn count_beside(state: &AppState, channel: &Channel) -> Option<usize> {
+    channel_viewers_of(state, channel.community_id, channel.id).map(|v| v.len())
+}
+
+/// Whether the server's own list is there beside a call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Roster {
+    Read,
+    Loading,
+    Failed,
+}
+
+/// The list beside `channel`'s stage: the people of its call first, in the sidebar's order, then the server's other
+/// people as in a text channel. The call is known before the server's list is, and stays when that fails. `own`: this
+/// device's switches; `failed`: the last read of the server's people failed.
+pub(super) fn groups_beside(
+    state: &AppState,
+    channel: &Channel,
+    own: MicAsk,
+    failed: bool,
+    picture_of: &mut dyn FnMut(UserId, bool) -> Option<AvatarPicture>,
+) -> (Vec<ListGroup>, Roster) {
+    let community = channel.community_id;
+    let people = voice::people(state, channel);
+    let roster = roster_of(state, community);
+    let known = groups(state, community, Some(channel.id), &roster, picture_of)
+        .filter(|_| state.presence_in(community).is_some());
+    let read = match known {
+        Some(_) => Roster::Read,
+        None if failed => Roster::Failed,
+        None => Roster::Loading,
+    };
+    let mut rest = known.unwrap_or_default();
+    let me = state
+        .account
+        .user_id
+        .filter(|_| state.voice.call.channel == Some(channel.id));
+    let calling: HashSet<SharedString> = people.iter().map(|p| p.user.hex().into()).collect();
+    let mut listed = HashMap::new();
+    for g in &mut rest {
+        let (there, others) = std::mem::take(&mut g.members)
+            .into_iter()
+            .partition(|m| calling.contains(&m.id));
+        let there: Vec<ListMember> = there;
+        g.members = others;
+        listed.extend(there.into_iter().map(|m| (m.id.clone(), m)));
+    }
+    let mut in_call = Vec::new();
+    for mut p in people {
+        let id: SharedString = p.user.hex().into();
+        let listed = listed.remove(&id);
+        if me == Some(p.user) {
+            (p.muted, p.deafened) = (own.muted || own.deafened, own.deafened);
+        }
+        let marks = voice::marks_of_person(&p);
+        let mut m = listed.unwrap_or_else(|| {
+            let owner = state.communities.iter().find(|c| c.id == community);
+            ListMember {
+                id,
+                name: p.name.clone().into(),
+                is_owner: owner.is_some_and(|c| c.owner == p.user),
+                is_bot: p.bot,
+                status: status_of(state, community, p.user, &roster),
+                color: None,
+                presence: shown_presence(state, community, p.user).map(presence_of),
+                picture: picture_of(p.user, p.bot),
+                voice: None,
+                in_channel: None,
+                said: SharedString::default(),
+            }
+        });
+        m.voice = Some(marks);
+        m.said = said(&m);
+        in_call.push(m);
+    }
+    let elsewhere = elsewhere(state, channel);
+    for m in rest.iter_mut().flat_map(|g| &mut g.members) {
+        m.in_channel = elsewhere.get(&m.id).cloned();
+        if m.in_channel.is_some() {
+            m.said = said(m);
+        }
+    }
+    let call = ListGroup {
+        id: "voice".into(),
+        kind: GroupKind::Voice,
+        title: tf("members.inChannel", &[("channel", &channel.name)]).into(),
+        color: None,
+        members: in_call,
+    };
+    let groups = std::iter::once(call)
+        .chain(rest)
+        .filter(|g| !g.members.is_empty())
+        .collect();
+    (groups, read)
+}
+
+/// Who is in another voice channel of `beside`'s server that the reader may see: "in Upstairs", by the member's id.
+fn elsewhere(state: &AppState, beside: &Channel) -> HashMap<SharedString, SharedString> {
+    let community = beside.community_id;
+    let mut out = HashMap::new();
+    let others = state.channels.iter();
+    for c in others.filter(|c| c.community_id == community && c.kind == 1 && c.id != beside.id) {
+        let there = state.voice.participants(c.id);
+        if there.is_empty() {
+            continue;
+        }
+        let name = dilla_client::features::notify::visible_channel_name(
+            state,
+            Some(community),
+            &hex(&c.id.0),
+        );
+        let Some(name) = name else { continue };
+        let place: SharedString = tf("members.inChannel", &[("channel", &name)]).into();
+        for p in there {
+            out.entry(p.user_id.hex().into())
+                .or_insert_with(|| place.clone());
+        }
+    }
+    out
+}
+
+/// The members of `community` by who they are, for one draw.
+type Members<'a> = HashMap<UserId, &'a Member>;
+
+fn roster_of(state: &AppState, community: CommunityId) -> Members<'_> {
+    let members = state.members.get(&community).into_iter().flatten();
+    members.map(|m| (m.user_id, m)).collect()
+}
+
+/// A row's accessible name: "Björn, online, in Upstairs", "Lin, idle, speaking, muted, deafened, sharing".
+fn said(m: &ListMember) -> SharedString {
+    let marks = m.voice.unwrap_or_default();
+    let status = (!m.status.is_empty()).then(|| m.status.as_ref());
+    std::iter::once(m.name.as_ref())
+        .chain(status)
+        .chain(m.in_channel.as_deref())
+        .chain(voice::mark_words(&marks))
+        .chain(marks.live.then(|| t("members.sharing")))
+        .collect::<Vec<_>>()
+        .join(", ")
+        .into()
+}
+
+/// The line under a member's name: their custom status, else the presence word when it is known (your own row has no
+/// custom status).
+fn status_of(
+    state: &AppState,
+    community: CommunityId,
+    user: UserId,
+    roster: &Members,
+) -> SharedString {
+    let custom = roster
+        .get(&user)
+        .filter(|_| Some(user) != state.account.user_id)
+        .map_or("", |m| m.status_msg.as_str());
+    if custom.is_empty() {
+        let known = shown_presence(state, community, user);
+        known.map_or_else(SharedString::default, |p| presence_word(p).into())
+    } else {
+        custom.to_owned().into()
+    }
+}
+
 /// The list's groups for `community` (MemberPane.tsx): the client's grouping, the status line (a custom status, else
 /// the presence word; your own row has no custom status).
 /// With a `channel`, only the people who can see it are listed (`None` while the roles or overwrites are not read).
@@ -714,6 +889,7 @@ fn groups(
     state: &AppState,
     community: CommunityId,
     channel: Option<ChannelId>,
+    roster: &Members,
     picture_of: &mut dyn FnMut(UserId, bool) -> Option<AvatarPicture>,
 ) -> Option<Vec<ListGroup>> {
     let members = state.members.get(&community)?;
@@ -725,83 +901,80 @@ fn groups(
         }
         None => members,
     };
-    let presence = state.presence_in(community);
+    let known = state.presence_in(community).is_some();
+    let online = |user| is_online(state, community, user);
     let roles = state.roles.roles_of(community);
     let owner = state.communities.iter().find(|c| c.id == community)?.owner;
     let me = state.account.user_id;
-    // While nobody's is known the list says that it is loading; of one person nothing is said.
-    let there = |id| shown_presence(state, community, id);
-    let status = |id: UserId| -> SharedString {
-        let m = members.iter().find(|m| m.user_id == id);
-        let custom = m
-            .filter(|_| Some(id) != me)
-            .map_or("", |m| m.status_msg.as_str());
-        if custom.is_empty() {
-            there(id).map_or_else(SharedString::default, |p| presence_word(p).into())
-        } else {
-            custom.to_owned().into()
-        }
-    };
     Some(
-        member_groups(listed, roles, owner, me, presence)
-            .into_iter()
-            .map(|g| ListGroup {
-                id: g.role.as_ref().map_or_else(
-                    || {
-                        match g.kind {
-                            Kind::Online => "online",
-                            Kind::Bots => "bots",
-                            Kind::Offline => "offline",
-                            Kind::Unknown => "unknown",
-                            Kind::Role => "role",
-                        }
-                        .into()
-                    },
-                    |r| hex(&r.id).into(),
-                ),
-                kind: match g.kind {
-                    Kind::Role => GroupKind::Role,
-                    Kind::Online => GroupKind::Online,
-                    Kind::Bots => GroupKind::Bots,
-                    Kind::Offline => GroupKind::Offline,
-                    Kind::Unknown => GroupKind::Unknown,
+        member_groups(
+            listed,
+            roles,
+            owner,
+            me,
+            known.then_some(&online as &dyn Fn(UserId) -> Option<bool>),
+        )
+        .into_iter()
+        .map(|g| ListGroup {
+            id: g.role.as_ref().map_or_else(
+                || {
+                    match g.kind {
+                        Kind::Online => "online",
+                        Kind::Bots => "bots",
+                        Kind::Offline => "offline",
+                        Kind::Unknown => "unknown",
+                        Kind::Role => "role",
+                    }
+                    .into()
                 },
-                title: g.role.as_ref().map_or_else(
-                    || {
-                        if g.kind == Kind::Unknown {
-                            return SharedString::default();
-                        }
-                        t(match g.kind {
-                            Kind::Offline => "layout.members.offline",
-                            Kind::Bots => "layout.members.bots",
-                            _ => "layout.members.online",
-                        })
-                        .into()
-                    },
-                    |r| r.name.clone().into(),
-                ),
-                color: g.role.as_ref().map(|r| r.color),
-                members: g
-                    .members
-                    .iter()
-                    .map(|row| {
-                        let is_bot = members
-                            .iter()
-                            .any(|m| m.user_id == row.user_id && m.kind == 1);
-                        ListMember {
-                            id: row.user_id.hex().into(),
-                            name: row.name.clone().into(),
-                            is_owner: row.user_id == owner,
-                            is_bot,
-                            status: status(row.user_id),
-                            color: row.color,
-                            presence: there(row.user_id).map(presence_of),
-                            picture: picture_of(row.user_id, is_bot),
-                        }
+                |r| hex(&r.id).into(),
+            ),
+            kind: match g.kind {
+                Kind::Role => GroupKind::Role,
+                Kind::Online => GroupKind::Online,
+                Kind::Bots => GroupKind::Bots,
+                Kind::Offline => GroupKind::Offline,
+                Kind::Unknown => GroupKind::Unknown,
+            },
+            title: g.role.as_ref().map_or_else(
+                || {
+                    if g.kind == Kind::Unknown {
+                        return SharedString::default();
+                    }
+                    t(match g.kind {
+                        Kind::Offline => "layout.members.offline",
+                        Kind::Bots => "layout.members.bots",
+                        _ => "layout.members.online",
                     })
-                    .collect(),
-            })
-            .collect(),
+                    .into()
+                },
+                |r| r.name.clone().into(),
+            ),
+            color: g.role.as_ref().map(|r| r.color),
+            members: g
+                .members
+                .iter()
+                .map(|row| {
+                    let is_bot = roster.get(&row.user_id).is_some_and(|m| m.kind == 1);
+                    let mut m = ListMember {
+                        id: row.user_id.hex().into(),
+                        name: row.name.clone().into(),
+                        is_owner: row.user_id == owner,
+                        is_bot,
+                        status: status_of(state, community, row.user_id, roster),
+                        color: row.color,
+                        presence: shown_presence(state, community, row.user_id).map(presence_of),
+                        picture: picture_of(row.user_id, is_bot),
+                        voice: None,
+                        in_channel: None,
+                        said: SharedString::default(),
+                    };
+                    m.said = said(&m);
+                    m
+                })
+                .collect(),
+        })
+        .collect(),
     )
 }
 
@@ -825,41 +998,76 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn user_of(hex: &str) -> Option<UserId> {
-    if hex.len() != 32 {
+    id_of(hex).map(UserId)
+}
+
+fn id_of(hex: &str) -> Option<[u8; 16]> {
+    if hex.len() != 32 || !hex.is_ascii() {
         return None;
     }
     let mut out = [0u8; 16];
     for (i, b) in out.iter_mut().enumerate() {
         *b = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()?;
     }
-    Some(UserId(out))
+    Some(out)
 }
 
-/// The member list, its card, its person menu and the dialog in flight, for `community`.
+/// What a pane's close button, or its Escape, does.
+pub type PaneAct = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// The member list, its card, its person menu and the dialog in flight, for `community`. With `on_close` it is a pane,
+/// under a head with a close button.
 fn list_with_overlays(
     ctx: &SlotCx,
     community: CommunityId,
     channel: Option<ChannelId>,
-    head: bool,
+    on_close: Option<PaneAct>,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
     let w = window.window_handle().window_id();
     ensure_loaded(w, "people", community, ctx.client.as_ref(), cx);
     let state = ctx.state.clone();
-    let groups = groups(&state, community, channel, &mut |u, bot| {
-        crate::screens::avatars::person_picture(w, u, bot, FetchPriority::Visible, cx)
-    });
-    let loading = groups.is_none() || state.presence_in(community).is_none();
-    let failed = (loading && people_failed(w, &state, community, cx))
-        .then(|| members_not_loaded("members-list-error", w, community).stacked())
-        .map(IntoElement::into_any_element);
+    #[cfg(feature = "test-hooks")]
+    let state = voice::with_sim(w, state, cx);
+    // Said while the server's members are unknown too, unlike on a page of Server settings ([`people_failed`]): beside a
+    // stage the people of the call are there meanwhile.
+    let failed = failure(w, "people", community, cx).is_some();
+    let keys = ui(w, cx).list_keys.clone();
+    let beside = channel
+        .and_then(|id| state.channel(id))
+        .filter(|c| c.kind == 1);
+    let own = voice::own_switches(w, &state, cx);
+    let mut picture =
+        |u, bot| crate::screens::avatars::person_picture(w, u, bot, FetchPriority::Visible, cx);
+    let (groups, roster) = match beside {
+        Some(channel) => groups_beside(&state, channel, own, failed, &mut picture),
+        None => {
+            let known = groups(
+                &state,
+                community,
+                channel,
+                &roster_of(&state, community),
+                &mut picture,
+            )
+            .filter(|_| state.presence_in(community).is_some());
+            match known {
+                Some(groups) => (groups, Roster::Read),
+                None if failed => (Vec::new(), Roster::Failed),
+                None => (Vec::new(), Roster::Loading),
+            }
+        }
+    };
+    let alone = roster == Roster::Read
+        && beside.is_some()
+        && state.members.get(&community).is_some_and(|m| m.len() == 1);
     let open_id = ui(w, cx).card.map(|(u, _)| SharedString::from(u.hex()));
     let open_row = ui(w, cx).open_row.clone();
     let opening = ctx.clone();
-    let mut list = MemberList::new("members-list", groups.unwrap_or_default())
-        .loading(loading, t("members.loading"))
-        .instead(failed)
+    let mut list = MemberList::new("members-list", groups)
+        .loading(roster == Roster::Loading, t("members.loading"))
+        .alone(alone)
+        .mark_label(voice::mark_label)
         .empty_label(t("members.empty"))
         .bot_label(t("layout.profile.bot"))
         .open_id(open_id)
@@ -885,19 +1093,31 @@ fn list_with_overlays(
             u.menu_opener = opener;
             cx.refresh_windows();
         });
+    if roster == Roster::Failed {
+        // Beside a stage the people of the call are there: the rest is missing.
+        let failed = if beside.is_some() {
+            "members.failed"
+        } else {
+            "settingsRedesign.state.couldNotLoad.members"
+        };
+        list = list.trouble(
+            t(failed),
+            t("members.failedNote"),
+            t("members.retry"),
+            move |_, _, cx| retry_people(w, community, cx),
+        );
+    }
     #[cfg(feature = "automation")]
     {
         list = list.probe(Rc::new(|id: &str| {
             crate::automation::bounds_probe(probe_id(id)).into_any_element()
         }));
     }
-    if head {
+    if let Some(on_close) = on_close {
         list = list
+            .keys(keys, hex(&channel.map_or(community.0, |c| c.0)))
             .head(t("members.toggle"), Some(t("members.close").into()))
-            .on_close(move |_, cx| {
-                ui(w, cx).open = false;
-                cx.refresh_windows();
-            });
+            .on_close(move |window, cx| on_close(window, cx));
     } else {
         // Without its head the list is Server settings -> Members, inside a settings section.
         list = list.in_settings_section();
@@ -909,76 +1129,25 @@ fn list_with_overlays(
     if let Some(menu) = menu_overlay(w, ctx, community, cx) {
         root = root.child(menu);
     }
-    if let Some(dialog) = dialog_overlay(ctx, window, cx) {
-        root = root.child(dialog);
-    }
-    if let Some(dialog) = assign_dialog(w, ctx, cx) {
-        root = root.child(dialog);
-    }
     root.into_any_element()
 }
 
-/// MemberCardHost.tsx `CARD`: the card's own buttons are message, compare and edit roles; moderation lives only in the
-/// person menu (`MOD`), where every item is danger and a rule comes before the first.
-fn card_icon(a: MenuAction) -> Option<IconName> {
-    match a {
-        MenuAction::Message => Some(IconName::MessageSquare),
-        MenuAction::Compare => Some(IconName::Shield),
-        MenuAction::Roles => Some(IconName::SquarePen),
-        MenuAction::Block => Some(IconName::Ban),
-        MenuAction::Unblock => Some(IconName::Eye),
+/// A button of the profile card: what [`person_menu::choose`] knows it by, its words and its icon. The rest of what a
+/// moderator may do is in the person's menu.
+fn card_action(a: MenuAction) -> Option<(&'static str, &'static str, IconName)> {
+    Some(match a {
+        MenuAction::Message => ("message", "members.menu.message", IconName::MessageSquare),
+        MenuAction::Compare => ("compare", "members.menu.compare", IconName::Shield),
+        MenuAction::Roles => ("roles", "layout.profile.manageRoles", IconName::SquarePen),
+        MenuAction::Block => ("block", "block.block", IconName::Ban),
+        MenuAction::Unblock => ("unblock", "block.unblock", IconName::Eye),
         // Task 14: the undo of a server mute or deafen shows on the card, so it works after the person left voice.
-        MenuAction::ServerUnmute => Some(IconName::Mic),
-        MenuAction::ServerUndeafen => Some(IconName::Headphones),
-        _ => None,
-    }
-}
-
-/// MemberCardHost.tsx `MOD`.
-fn moderation_icon(a: MenuAction) -> Option<IconName> {
-    match a {
-        MenuAction::Warn => Some(IconName::TriangleAlert),
-        MenuAction::Timeout => Some(IconName::AlarmClock),
-        MenuAction::Kick => Some(IconName::LogOut),
-        MenuAction::Ban => Some(IconName::Lock),
-        _ => None,
-    }
-}
-
-fn action_id(a: MenuAction) -> &'static str {
-    match a {
-        MenuAction::Message => "message",
-        MenuAction::Compare => "compare",
-        MenuAction::Roles => "roles",
-        MenuAction::Warn => "warn",
-        MenuAction::Timeout => "timeout",
-        MenuAction::Kick => "kick",
-        MenuAction::Ban => "ban",
-        MenuAction::Block => "block",
-        MenuAction::Unblock => "unblock",
-        MenuAction::ServerMute => "server-mute",
-        MenuAction::ServerUnmute => "server-unmute",
-        MenuAction::ServerDeafen => "server-deafen",
-        MenuAction::ServerUndeafen => "server-undeafen",
-    }
-}
-
-fn action_label(a: MenuAction, name: &str) -> String {
-    match a {
-        MenuAction::Message => t("members.menu.message").to_owned(),
-        MenuAction::Compare => t("members.menu.compare").to_owned(),
-        MenuAction::Roles => t("layout.profile.manageRoles").to_owned(),
-        MenuAction::Warn => t("mod.warn.menu").to_owned(),
-        MenuAction::Timeout => t("mod.timeout.menu").to_owned(),
-        MenuAction::Kick => tf("members.menu.kickName", &[("name", name)]),
-        MenuAction::Ban => tf("members.menu.banName", &[("name", name)]),
-        MenuAction::Block => t("block.block").to_owned(),
-        MenuAction::Unblock => t("block.unblock").to_owned(),
-        MenuAction::ServerMute => t("voiceMod.mute").to_owned(),
-        MenuAction::ServerUnmute => t("voiceMod.unmute").to_owned(),
-        MenuAction::ServerDeafen => t("voiceMod.deafen").to_owned(),
-        MenuAction::ServerUndeafen => t("voiceMod.undeafen").to_owned(),
-    }
+        MenuAction::ServerUnmute => ("server-unmute", "voiceMod.unmute", IconName::Mic),
+        MenuAction::ServerUndeafen => {
+            ("server-undeafen", "voiceMod.undeafen", IconName::Headphones)
+        }
+        _ => return None,
+    })
 }
 
 /// The card's focus handles, at least `n` buttons' worth (they live as long as the window's members area).
@@ -1103,7 +1272,7 @@ pub fn close_card(w: WindowId, window: &mut Window, cx: &mut App) -> bool {
 
 /// Message (Shell.tsx `startDm`): the DM with `user`, made when there is none, then opened. A DM already listed opens
 /// at once.
-fn message(
+pub fn message(
     state: &AppState,
     client: Option<Rc<Client>>,
     user: UserId,
@@ -1160,7 +1329,7 @@ pub fn dm_opened(
 
 /// Compare (Shell.tsx `onCompare`): the safety-number comparison with `user`, from the trust record the window holds;
 /// with none held yet, Settings -> Privacy, as the web goes there.
-fn compare(
+pub fn compare(
     w: WindowId,
     state: &AppState,
     client: Option<Rc<Client>>,
@@ -1175,13 +1344,11 @@ fn compare(
     }
 }
 
-/// A person's name for a toast or a list row: the display name of a server member, else a contact's, else a short stand-in
-/// (the first bytes of the id), so a blocked person this device no longer shares a server with still reads as someone.
+/// A person's name for a toast or a list row: the display name of a server member, else a contact's, else the app's own
+/// words for somebody who is gone, else a short stand-in (the first bytes of the id), so that a blocked person whom this
+/// device never met still reads as someone.
 pub fn person_name(state: &AppState, user: UserId) -> String {
-    crate::screens::dms::home::member_anywhere(state, user)
-        .map(|m| member_name(m).to_owned())
-        .or_else(|| state.trust.contact(user).map(|c| c.name.clone()))
-        .unwrap_or_else(|| user.hex().chars().take(8).collect())
+    crate::screens::dms::names::person_name(state, user)
 }
 
 /// Blocks (`block`) or unblocks `user` on this device and says so once the core has it (T15): at once, reversible, nothing
@@ -1276,79 +1443,33 @@ pub fn set_server_moderation(
     );
 }
 
-/// Runs a chosen action on `user` (the card's buttons and the person menu's items). Every action closes the card
-/// (MemberCardHost.tsx `onAction`).
-pub fn choose(
+/// Closes the list's person menu, if it is open.
+pub fn close_menu(w: WindowId, cx: &mut App) {
+    if crate::per_window::get::<MembersUi>(w, cx).is_some_and(|u| u.menu.is_some()) {
+        let u = ui(w, cx);
+        u.menu = None;
+        u.menu_opener = None;
+        cx.refresh_windows();
+    }
+}
+
+/// Opens the question of `kind` about `user`, a member of `community`: [`floating_question`] draws it.
+pub fn ask(
     w: WindowId,
+    ctx: &SlotCx,
+    kind: ModKind,
     community: CommunityId,
     user: UserId,
-    id: &str,
-    window: &mut Window,
     cx: &mut App,
 ) {
-    let Some(ctx) = ui(w, cx).ctx.clone() else {
+    let Some(card) = card_of(&ctx.state, community, user) else {
         return;
     };
-    let state = ctx.state.clone();
-    if matches!(id, "block" | "unblock") {
-        close_card(w, window, cx);
-        ui(w, cx).menu = None;
-        set_blocked(
-            ctx.client.as_deref(),
-            &state,
-            user,
-            id == "block",
-            window,
-            cx,
-        );
-        return;
-    }
-    if matches!(
-        id,
-        "server-mute" | "server-unmute" | "server-deafen" | "server-undeafen"
-    ) {
-        close_card(w, window, cx);
-        ui(w, cx).menu = None;
-        set_server_moderation(w, ctx.client.as_deref(), &state, community, user, id, cx);
-        return;
-    }
-    let Some(member) = state
-        .members
-        .get(&community)
-        .and_then(|m| m.iter().find(|m| m.user_id == user))
-    else {
-        return;
-    };
-    close_card(w, window, cx);
-    let server = state
-        .communities
-        .iter()
-        .find(|c| c.id == community)
-        .map_or_else(String::new, |c| c.name.clone());
-    let kind = match id {
-        "kick" => ModKind::Kick,
-        "ban" => ModKind::Ban,
-        "timeout" => ModKind::Timeout,
-        "warn" => ModKind::Warn,
-        "roles" => {
-            open_assign(w, community, user, member_name(member).to_owned(), cx);
-            return;
-        }
-        "message" => {
-            ui(w, cx).menu = None;
-            message(&state, ctx.client.clone(), user, window, cx);
-            return;
-        }
-        "compare" => {
-            ui(w, cx).menu = None;
-            compare(w, &state, ctx.client.clone(), user, window, cx);
-            return;
-        }
-        _ => return,
-    };
+    let mut all = ctx.state.communities.iter();
+    let server = all.find(|c| c.id == community);
+    let server = server.map_or_else(String::new, |c| c.name.clone());
     let u = ui(w, cx);
-    u.card = None;
-    u.menu = None;
+    u.ctx.get_or_insert_with(|| ctx.clone());
     u.error = None;
     u.busy = false;
     u.ban_length = Some(BanLength::Day);
@@ -1358,11 +1479,42 @@ pub fn choose(
         kind,
         community,
         target: user,
-        name: member_name(member).to_owned(),
+        name: card.name,
         server,
         request: request_id(),
     });
     cx.refresh_windows();
+}
+
+/// The open question of window `w`, a moderation dialog or a member's roles, over the whole window: whatever it was asked
+/// from, it is drawn once, and stays when that closes. `messages::overlays` draws it over the shell, and Server
+/// settings (which stands in the shell's place) in its own pages.
+pub fn floating_question(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+    let w = window.window_handle().window_id();
+    let ctx = crate::per_window::get::<MembersUi>(w, cx)?.ctx.clone()?;
+    let question = dialog_overlay(&ctx, window, cx).or_else(|| assign_dialog(w, &ctx, cx));
+    let asked = ui(w, cx).question_from.take();
+    let Some(question) = question else {
+        // It closed: the keyboard goes back to what had it, unless it went elsewhere meanwhile.
+        if let Some((around, from)) = asked
+            && (window.focused(cx).is_none() || around.contains_focused(window, cx))
+            && let Some(from) = from.and_then(|f| f.upgrade())
+        {
+            window.defer(cx, move |window, cx| window.focus(&from, cx));
+        }
+        return None;
+    };
+    let (around, from) = asked.unwrap_or_else(|| {
+        let from = window.focused(cx).map(|f| f.downgrade());
+        (cx.focus_handle(), from)
+    });
+    ui(w, cx).question_from = Some((around.clone(), from));
+    Some(
+        div()
+            .track_focus(&around)
+            .child(question)
+            .into_any_element(),
+    )
 }
 
 /// The member list's own card (one opened from a message is [`floating_card`]).
@@ -1447,6 +1599,23 @@ fn card_overlay_of(
     )
 }
 
+/// What this account may know of and do to `user`, a member of `community`: the profile card and the person menu read it.
+pub fn card_of(state: &AppState, community: CommunityId, user: UserId) -> Option<MemberCard> {
+    let mut all = state.members.get(&community)?.iter();
+    let member = all.find(|m| m.user_id == user)?;
+    let me = state.account.user_id?;
+    let owner = state.communities.iter().find(|c| c.id == community)?.owner;
+    Some(member_card(
+        member,
+        state.roles.access.get(&community),
+        me,
+        owner,
+        state.roles.roles_of(community),
+        dilla_client::features::voice_moderation::moderated(state, community, user),
+        dilla_client::features::members::holds_mute_over(state, community, user),
+    ))
+}
+
 /// `user`'s profile card in `community` (MemberCardHost.tsx), for a host that places it: the member list beside its
 /// row, the stage's person menu under the tile (Profile). Its actions are this area's.
 pub fn profile_card(
@@ -1457,24 +1626,9 @@ pub fn profile_card(
     cx: &mut App,
 ) -> Option<ProfileCard> {
     let state = &ctx.state;
-    let member = state
-        .members
-        .get(&community)?
-        .iter()
-        .find(|m| m.user_id == user)?;
-    let me = state.account.user_id?;
-    let owner = state.communities.iter().find(|c| c.id == community)?.owner;
-    let access = state.roles.access.get(&community);
-    let moderated = dilla_client::features::voice_moderation::moderated(state, community, user);
-    let card = member_card(
-        member,
-        access,
-        me,
-        owner,
-        state.roles.roles_of(community),
-        moderated,
-        dilla_client::features::members::holds_mute_over(state, community, user),
-    );
+    let card = card_of(state, community, user)?;
+    let acting = ctx.clone();
+    let at = PersonAt::listed(state, community, user, Origin::Members);
     let presence = shown_presence(state, community, user);
     let sub = match presence {
         _ if !card.status.is_empty() => format!("@{} · {}", card.username, card.status),
@@ -1488,10 +1642,11 @@ pub fn profile_card(
         .chain(block_action(state, user))
         .filter(|a| *a != MenuAction::Message)
         .filter_map(|a| {
+            let (id, label, icon) = card_action(a)?;
             Some(CardAction {
-                id: action_id(a).into(),
-                label: action_label(a, &card.name).into(),
-                icon: card_icon(a)?,
+                id: id.into(),
+                label: t(label).into(),
+                icon,
                 danger: false,
             })
         })
@@ -1519,7 +1674,9 @@ pub fn profile_card(
             .collect(),
     )
     .actions(actions)
-    .on_action(move |id, window, cx| choose(w, community, user, id, window, cx));
+    .on_action(move |id, window, cx| {
+        person_menu::choose(w, &acting, community, &at, id, window, cx);
+    });
     // The web card tags a person with the client it runs in (`WEB`). The native app knows no other person's client, so it
     // draws the tag only in a fixture drawn against a web reference (`fixture_browser`, the shooter's browser).
     if !card.is_bot && state.profile.fixture_browser.is_some() {
@@ -1531,193 +1688,47 @@ pub fn profile_card(
     Some(view)
 }
 
-/// The person menu's items for `user` (MemberCardHost.tsx): Profile, Message, Mention (where a composer is open), Copy
-/// username, Edit roles, Block, then the moderation the viewer may use, after a rule. In Server settings -> Members
-/// (`settings`) the moderation items read Warn, Kick and Ban. `None` once the member has left.
-fn person_menu(
-    ctx: &SlotCx,
-    community: CommunityId,
-    user: UserId,
-    settings: bool,
-) -> Option<(Vec<MenuItem>, dilla_client::features::members::MemberCard)> {
-    let state = &ctx.state;
-    let member = state
-        .members
-        .get(&community)?
-        .iter()
-        .find(|m| m.user_id == user)?;
-    let me = state.account.user_id?;
-    let owner = state.communities.iter().find(|c| c.id == community)?.owner;
-    let access = state.roles.access.get(&community);
-    let moderated = dilla_client::features::voice_moderation::moderated(state, community, user);
-    let card = member_card(
-        member,
-        access,
-        me,
-        owner,
-        state.roles.roles_of(community),
-        moderated,
-        dilla_client::features::members::holds_mute_over(state, community, user),
-    );
-    let mut items = vec![MenuItem::new("profile", t("members.menu.profile")).icon(IconName::User)];
-    if card.actions.contains(&MenuAction::Message) {
-        items.push(
-            MenuItem::new("message", t("members.menu.message")).icon(IconName::MessageSquare),
-        );
-    }
-    if ctx.channel.is_some() && !card.is_you {
-        items.push(MenuItem::new("mention", t("members.menu.mention")).icon(IconName::AtSign));
-    }
-    items.push(MenuItem::new("copy", t("members.menu.copy")).icon(IconName::Copy));
-    if card.actions.contains(&MenuAction::Roles) {
-        items.push(MenuItem::new("roles", t("members.menu.roles")).icon(IconName::Shield));
-    }
-    if let Some(a) = block_action(state, user) {
-        items.push(
-            MenuItem::new(action_id(a), action_label(a, &card.name))
-                .icon(card_icon(a).unwrap_or(IconName::Ban)),
-        );
-    }
-    for (i, a) in card
-        .actions
-        .iter()
-        .filter(|a| moderation_icon(**a).is_some())
-        .enumerate()
-    {
-        let label = match (settings, a) {
-            (true, MenuAction::Warn) => t("settingsRedesign.members.menu.warn").to_owned(),
-            (true, MenuAction::Kick) => t("settingsRedesign.members.menu.kick").to_owned(),
-            (true, MenuAction::Ban) => t("settingsRedesign.members.menu.ban").to_owned(),
-            _ => action_label(*a, &card.name),
-        };
-        let mut item = MenuItem::new(action_id(*a), label)
-            .icon(moderation_icon(*a).unwrap_or(IconName::Shield))
-            .danger();
-        if i == 0 {
-            item = item.sep();
-        }
-        items.push(item);
-    }
-    Some((items, card))
-}
-
-/// A person menu item was chosen (the aside's menu and a Members row's alike): Profile opens the card at `at`, giving
-/// the focus back to `opener` when it closes; Copy username copies; the rest go to [`choose`].
-#[allow(clippy::too_many_arguments)]
-fn person_menu_select(
+/// Profile in a person menu that opened at `place`: `at.user`'s card there, and the focus goes `back` when it closes. For
+/// the member list and Server settings the card is theirs; from anywhere else it floats ([`floating_card`]).
+pub fn open_profile(
     w: WindowId,
     ctx: &SlotCx,
     community: CommunityId,
-    user: UserId,
-    username: &str,
-    id: &str,
-    at: Point<Pixels>,
-    opener: Option<FocusHandle>,
+    at: &PersonAt,
+    (place, back): (Point<Pixels>, Option<FocusHandle>),
     window: &mut Window,
     cx: &mut App,
 ) {
-    if id == "profile" {
-        ui(w, cx).menu = None;
-        open_card(w, ctx, community, user, at, opener, window, cx);
-    } else if id == "copy" {
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(format!("@{username}")));
-        ui(w, cx).menu = None;
-        show_toast_in(
-            Some(w),
-            tf("members.menu.copied", &[("name", username)]),
-            cx,
-        );
-    } else {
-        choose(w, community, user, id, window, cx);
-    }
+    let (ctx, user) = (ctx.clone(), at.user);
+    let floats = at.from == Origin::Sidebar;
+    // Once the menu has closed and given the focus back: the card takes it.
+    window.defer(cx, move |window, cx| {
+        if floats {
+            ui(w, cx).ctx.get_or_insert_with(|| ctx.clone());
+            open_card_for(w, community, user, place, back, window, cx);
+        } else {
+            open_card(w, &ctx, community, user, place, back, window, cx);
+        }
+    });
 }
 
+/// The person menu a row of the list opened, at the pointer of the right click, else under the row.
 fn menu_overlay(
     w: WindowId,
     ctx: &SlotCx,
     community: CommunityId,
     cx: &mut App,
 ) -> Option<AnyElement> {
-    let (user, at) = ui(w, cx).menu?;
-    let (items, card) = person_menu(ctx, community, user, false)?;
-    let username = card.username.clone();
-    let opening = ctx.clone();
-    let head = div()
-        .flex()
-        .items_center()
-        .gap(space::S10)
-        .px(space::S8)
-        .pt(space::S8)
-        .pb(space::S10)
-        .mb(space::S4)
-        .border_b_1()
-        .border_color(color::HAIRLINE)
-        .child(
-            Avatar::new("person-menu-avatar", card.name.clone())
-                .size(AvatarSize::Member)
-                .picture(crate::screens::avatars::person_picture(
-                    w,
-                    user,
-                    card.is_bot,
-                    FetchPriority::Visible,
-                    cx,
-                )),
-        )
-        // `.d-person-menu__who`: the name (12.5px 700) over where they are (`@username`, 10.5px `--fg-3`), at 1.3.
-        .child({
-            let mut who = div().flex().flex_col().min_w_0().child(
-                line(
-                    card.name.clone(),
-                    text::SM,
-                    line_height(text::SM, 1.3),
-                    color::FG,
-                )
-                .weight(font::WEIGHT_DISPLAY)
-                .ellipsis(),
-            );
-            if !card.username.is_empty() {
-                who = who.child(line(
-                    format!("@{}", card.username),
-                    text::META,
-                    line_height(text::META, 1.3),
-                    color::FG_3,
-                ));
-            }
-            who
-        });
-    Some(
-        ActionMenu::new(
-            "person-menu",
-            tf("members.menu.label", &[("name", &card.name)]),
-            items,
-        )
-        .no_trigger(None)
-        .open(true)
-        .at(at)
-        .width(space::PERSON_MENU_W)
-        .head(head)
-        .on_open_change(move |open, _w, cx| {
-            if !open {
-                ui(w, cx).menu = None;
-                cx.refresh_windows();
-            }
-        })
-        .on_select(move |id, window, cx| {
-            // At the menu's own anchor (the pointer of the right-click, else the row the keyboard opened it under),
-            // and giving the focus back to what held it before the menu (final review R4b, R4c).
-            let u = ui(w, cx);
-            let at = u.menu.map_or_else(|| window.mouse_position(), |(_, at)| at);
-            let opener = if id == "profile" {
-                u.menu_opener.take()
-            } else {
-                None
-            };
-            person_menu_select(
-                w, &opening, community, user, &username, id, at, opener, window, cx,
-            );
-        })
-        .into_any_element(),
-    )
+    let u = ui(w, cx);
+    let ((user, place), back) = (u.menu?, u.menu_opener.clone());
+    let state = &ctx.state;
+    let at = PersonAt::listed(state, community, user, Origin::Members);
+    let popup = voice::menu::popup(w, ctx, community, at, (place, back), cx);
+    if popup.is_none() {
+        // The person is gone: it does not come back with them.
+        close_menu(w, cx);
+    }
+    popup
 }
 
 /// The refusal's words, by its E_ code (Moderation.tsx).
@@ -1787,6 +1798,11 @@ pub fn confirm(w: WindowId, cx: &mut App) {
         cx.refresh_windows();
         return;
     }
+    let logged = u.log_said.logged();
+    #[cfg(test)]
+    {
+        u.sent_logged = Some(logged);
+    }
     let Some(client) = u.ctx.as_ref().and_then(|c| c.client.clone()) else {
         return;
     };
@@ -1806,7 +1822,7 @@ pub fn confirm(w: WindowId, cx: &mut App) {
                 ModKind::Ban => m.ban(c, user, &reason, ban.seconds()).await.map(|()| None),
                 ModKind::Unban => m.unban(c, user).await.map(|()| None),
                 ModKind::Timeout => m.timeout(c, user, timeout).await.map(|()| None),
-                ModKind::Warn => m.warn(c, user, request, &reason).await.map(Some),
+                ModKind::Warn => m.warn(c, user, request, &reason, logged).await.map(Some),
             }
         })
     });
@@ -1841,6 +1857,19 @@ pub fn confirm(w: WindowId, cx: &mut App) {
     .detach();
 }
 
+/// Whether the warning's sentence promises the log. It stays as it was read while the warning is on its way.
+fn log_said(
+    bot: &dilla_client::state::bot::BotState,
+    community: CommunityId,
+    u: &mut MembersUi,
+) -> bool {
+    if u.busy {
+        u.log_said.logged()
+    } else {
+        u.log_said.say(bot, community)
+    }
+}
+
 fn dialog_overlay(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let w = window.window_handle().window_id();
     let d = ui(w, cx).dialog.clone()?;
@@ -1866,7 +1895,7 @@ fn dialog_overlay(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Option<Any
         ),
         ModKind::Warn => (
             "mod.warn.title",
-            if ctx.state.bot.takes_cases(d.community) {
+            if log_said(&ctx.state.bot, d.community, ui(w, cx)) {
                 "mod.warn.body"
             } else {
                 "mod.warn.bodyNoBot"
@@ -2015,35 +2044,121 @@ pub fn pane(route: &Route, window: &mut Window, cx: &mut App) -> Option<AnyEleme
     let Route::Channel { community, channel } = route else {
         return None;
     };
-    let community = *community;
     let u = ui(w, cx);
     if !u.open {
         return None;
     }
-    let ctx = u.ctx.clone()?;
+    let close: PaneAct = Rc::new(move |_, cx| {
+        ui(w, cx).open = false;
+        cx.refresh_windows();
+    });
+    Some(pane_of(*community, *channel, close, None, window, cx)?.into_any_element())
+}
+
+/// The list beside `channel`'s stage. The shell opens and closes it: `on_close` is the head's button, `on_escape` an
+/// Escape that closes nothing in here.
+pub fn pane_beside(
+    channel: &Channel,
+    on_close: PaneAct,
+    on_escape: PaneAct,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<gpui::Stateful<gpui::Div>> {
+    let w = window.window_handle().window_id();
+    #[cfg(feature = "test-hooks")]
+    crate::screens::redraws::drew(w, crate::screens::redraws::Panel::Members, cx);
+    let (community, id) = (channel.community_id, Some(channel.id));
+    pane_of(community, id, on_close, Some(on_escape), window, cx)
+}
+
+fn pane_of(
+    community: CommunityId,
+    channel: Option<ChannelId>,
+    on_close: PaneAct,
+    on_escape: Option<PaneAct>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<gpui::Stateful<gpui::Div>> {
+    let w = window.window_handle().window_id();
+    let ctx = ui(w, cx).ctx.clone()?;
     let pane = div()
         .id("members-pane")
+        .debug_selector(|| "members-pane".into())
         // The shell's aside column is the pane's width and draws its border-left (`.d-app-shell__aside`).
         .size_full()
         .bg(color::BG_2)
         .key_context("MembersPane")
         .on_action(move |_: &keys::CloseCard, window, cx| {
             let card = close_card(w, window, cx);
-            let menu = ui(w, cx).menu.take().is_some();
+            let u = ui(w, cx);
+            let (menu, opener) = (u.menu.take().is_some(), u.menu_opener.take());
             if menu && !card {
+                // The menu's own Escape comes after this one, so its focus goes back here.
+                if let Some(opener) = opener {
+                    window.focus(&opener, cx);
+                }
                 cx.refresh_windows();
             }
-            // Nothing here took the key: it goes on to the dialog drawn inside this pane (its Escape closes it).
-            if !card && !menu {
-                cx.propagate();
+            if card || menu {
+                return;
+            }
+            match &on_escape {
+                Some(on_escape) => on_escape(window, cx),
+                // Nothing here took the key: it goes on.
+                None => cx.propagate(),
             }
         })
         .child(list_with_overlays(
-            &ctx, community, *channel, true, window, cx,
+            &ctx,
+            community,
+            channel,
+            Some(on_close),
+            window,
+            cx,
         ));
     #[cfg(feature = "automation")]
     let pane = pane.child(crate::automation::bounds_probe("members-pane"));
-    Some(pane.into_any_element())
+    Some(pane)
+}
+
+/// Whether one of the list's questions is open in window `w`: a moderation dialog, or a member's roles.
+pub fn question_open(w: WindowId, cx: &App) -> bool {
+    crate::per_window::get::<MembersUi>(w, cx)
+        .is_some_and(|u| u.dialog.is_some() || u.assign.is_some())
+}
+
+/// Test hook: a question about `target` is open, or none is.
+#[cfg(test)]
+pub(crate) fn ask_for_tests(w: WindowId, target: Option<(CommunityId, UserId)>, cx: &mut App) {
+    ui(w, cx).dialog = target.map(|(community, target)| ModDialog {
+        kind: ModKind::Kick,
+        community,
+        target,
+        name: "Person 1".into(),
+        server: "Midgard".into(),
+        request: [0; 16],
+    });
+    cx.refresh_windows();
+}
+
+/// Whether the keyboard on `f` is in the member list's pane: the pane's own action reaches it.
+pub fn holds(f: &gpui::FocusHandle, window: &Window) -> bool {
+    window.is_action_available_in(&keys::CloseCard, f)
+}
+
+/// The list of `channel` takes the keyboard at its next draw.
+pub fn take_focus(w: WindowId, channel: ChannelId, cx: &mut App) {
+    let mut keys = ui(w, cx).list_keys.borrow_mut();
+    keys.take_focus(hex(&channel.0));
+}
+
+/// The pane beside a stage goes: what is open in it goes too.
+pub fn put_away(w: WindowId, cx: &mut App) {
+    let u = ui(w, cx);
+    u.menu = None;
+    if u.card_host.is_none() {
+        u.card = None;
+    }
 }
 
 /// Opens or closes this area's aside. The channel header's button (Task 8) calls it. Fixed signature.
@@ -2065,27 +2180,6 @@ pub fn open_pane(w: WindowId, cx: &mut App) {
 
 // ---- settings sections ----
 
-fn section_head(title: &str, body: Option<String>) -> gpui::Div {
-    let mut head = div().flex().flex_col().gap(space::S6).mb(space::S16).child(
-        line(
-            title.to_owned(),
-            text::HEADING,
-            line_height(text::HEADING, 1.3),
-            color::FG,
-        )
-        .weight(font::WEIGHT_DISPLAY),
-    );
-    if let Some(body) = body {
-        head = head.child(line(
-            body,
-            text::UI,
-            dilla_desktop_ui::text::root_line_height(text::UI),
-            color::FG_2,
-        ));
-    }
-    head
-}
-
 fn note(s: impl Into<SharedString>) -> AnyElement {
     line(
         s.into(),
@@ -2094,6 +2188,15 @@ fn note(s: impl Into<SharedString>) -> AnyElement {
         color::FG_3,
     )
     .into_any_element()
+}
+
+/// A line of a case, which wraps: a reason may be long.
+fn case_line(s: impl Into<SharedString>) -> AnyElement {
+    let words = s.into();
+    let height = dilla_desktop_ui::text::root_line_height(text::UI);
+    let drawn =
+        dilla_desktop_ui::text::flow_paragraph(words.clone(), text::UI, height, color::FG_2);
+    dilla_desktop_ui::a11y::paragraph(words, drawn).into_any_element()
 }
 
 fn sorted_roles(state: &AppState, community: CommunityId) -> Vec<RoleSummary> {
@@ -2213,13 +2316,63 @@ fn log_date(seconds: &str) -> String {
     }
 }
 
-/// The moderation log (`ModerationLog.tsx`). Its settings page opens with the page's own `section_head`; `in_dialog` is
-/// the `/modlog` dialog's body, where the web's component draws its own `<h3>` (`showHeading` is true there): the
-/// browser's default h3, 1.17 times the dialog's `--text-ui`, bold, with a 1em margin each side.
+/// How long before its case a message may have been sent, for the search of it: an edit can bring a case on later.
+const CASE_AGE_S: u64 = 24 * 60 * 60;
+
+/// Whose message an automatic case is about, where, and the way to it while this account can see the channel.
+fn case_where(
+    case: &dilla_client::state::bot_admin::ModerationCase,
+    ctx: &SlotCx,
+    community: CommunityId,
+    window: gpui::WindowId,
+) -> Vec<AnyElement> {
+    let state = &ctx.state;
+    let channel = id_of(&case.channel_id).map(ChannelId);
+    let visible = channel.filter(|&c| {
+        crate::screens::timeline::may_open_channel(state, c)
+            && state
+                .channel(c)
+                .is_some_and(|c| c.community_id == community)
+    });
+    let person = match user_of(&case.actor_id) {
+        Some(user) => crate::screens::dms::names::name_at(state, Some(community), user),
+        None => t("admin.bot.moderationLog.unknownPerson").to_owned(),
+    };
+    // An id that does not read as one names no channel.
+    let place = channel.unwrap_or(ChannelId([0; 16]));
+    let place = modlog::channel_named(state, community, place);
+    let at = [("person", person.as_str()), ("channel", place.as_str())];
+    let said = case_line(crate::strings::tf("admin.bot.moderationLog.caseWhere", &at));
+    let since = case.received_at.parse::<u64>().unwrap_or(0);
+    let go = visible.zip(id_of(&case.message_id)).map(|(channel, msg)| {
+        let id = SharedString::from(format!("modlog-go-{}", case.key));
+        Button::new(id, t("admin.bot.moderationLog.goTo"))
+            .size(ButtonSize::Row)
+            .a11y_name(crate::strings::tf("admin.bot.moderationLog.goToNamed", &at))
+            .on_click(move |_, w, cx| {
+                let open = crate::screens::messages::ui::handle(w, cx)
+                    .and_then(|ui| ui.read(cx).open_message.clone());
+                let Some(open) = open else { return };
+                crate::screens::commands::modlog_dialog::close(window, cx);
+                let since = since.saturating_sub(CASE_AGE_S);
+                open(channel, MessageId(msg), since, cx);
+            })
+    });
+    let go = go.map(|go| {
+        div()
+            .flex()
+            .pt(space::S4)
+            .child(div().debug_selector(|| "modlog-go".into()).child(go))
+            .into_any_element()
+    });
+    [Some(said), go].into_iter().flatten().collect()
+}
+
+/// The body of the `/modlog` dialog (`ModerationLog.tsx`); the dialog's title is its heading. The settings page is
+/// [`pages::moderation_log_page`].
 pub(crate) fn moderation_log_section(
     ctx: &SlotCx,
     community: CommunityId,
-    in_dialog: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
@@ -2240,14 +2393,10 @@ pub(crate) fn moderation_log_section(
         .flex()
         .flex_col()
         .gap(space::S10)
-        // In the dialog the title above is the heading: none repeats it.
-        .when(!in_dialog, |root| {
-            root.child(section_head(t("admin.bot.moderationLog.title"), None))
-        })
         .child(
             div()
                 .flex()
-                // The two load buttons sit side by side, 8px apart, in the page and in the dialog.
+                // The two load buttons sit side by side, 8px apart.
                 .gap(space::S8)
                 .child(
                     Button::new(
@@ -2263,7 +2412,8 @@ pub(crate) fn moderation_log_section(
                         move |_, _w, cx| load_log(wid, &ctx, modlog::Source::Automatic, None, cx)
                     }),
                 )
-                .child(
+                .child(crate::tracked_box(
+                    "modlog-manual",
                     Button::new(
                         "modlog-manual",
                         label(modlog::Source::Manual, "admin.bot.moderationLog.load"),
@@ -2273,7 +2423,7 @@ pub(crate) fn moderation_log_section(
                         let ctx = ctx.clone();
                         move |_, _w, cx| load_log(wid, &ctx, modlog::Source::Manual, None, cx)
                     }),
-                )
+                ))
                 // Batch 4: the server's voice moderation actions, unless the Bot does not offer them.
                 .when(!log.voice_hidden, |row| {
                     row.child(
@@ -2302,21 +2452,23 @@ pub(crate) fn moderation_log_section(
             "admin.bot.moderationLog.empty"
         })));
     }
-    for row in &log.voice {
+    // Two that read alike are two: a row has a name of its own, and its lines are in it.
+    for (n, row) in log.voice.iter().enumerate() {
         let line = modlog::voice_line(
             row,
-            |user| crate::screens::threads::name_of(&ctx.state, Some(community), Some(user)),
-            |channel| modlog::channel_label(ctx.state.channel(channel).map(|c| c.name.as_str())),
+            |user| crate::screens::dms::names::name_at(&ctx.state, Some(community), user),
+            |channel| modlog::channel_named(&ctx.state, community, channel),
         );
         root = root.child(
             div()
+                .id(("modlog-voice-row", n))
                 .flex()
                 .flex_col()
                 .child(note(line))
                 .child(note(log_date(&row.at.to_string()))),
         );
     }
-    for row in &log.cases {
+    for (n, row) in log.cases.iter().enumerate() {
         let meta = crate::strings::tf(
             "admin.bot.moderationLog.caseMeta",
             &[
@@ -2325,10 +2477,17 @@ pub(crate) fn moderation_log_section(
                 ("date", log_date(&row.received_at).as_str()),
             ],
         );
-        root = root.child(div().flex().flex_col().child(note(meta)).child(note(
-            // A Bot up to 0.6.0 may hold one an older app sent, cut from the message as it was written.
-            crate::screens::messages::mentions::hide_after_mark(&row.excerpt),
-        )));
+        // Older Bots, and removals from before, still send some of the message's words. They are not drawn.
+        root = root.child(
+            div()
+                .id(("modlog-row", n))
+                .flex()
+                .flex_col()
+                .child(case_line(meta))
+                .when(log.source == modlog::Source::Automatic, |case| {
+                    case.children(case_where(row, ctx, community, wid))
+                }),
+        );
     }
     if let Some(cursor) = log.more() {
         let (cursor, source) = (cursor.to_owned(), log.source);
@@ -2579,13 +2738,15 @@ fn role_delete_dialog(w: WindowId, cx: &mut App) -> Option<AnyElement> {
     )
 }
 
-/// Opens MemberRolesFlow for `user`.
-fn open_assign(w: WindowId, community: CommunityId, user: UserId, name: String, cx: &mut App) {
+/// Opens MemberRolesFlow for `user`: [`floating_question`] draws it.
+pub fn open_assign(w: WindowId, ctx: &SlotCx, community: CommunityId, user: UserId, cx: &mut App) {
+    let Some(card) = card_of(&ctx.state, community, user) else {
+        return;
+    };
     let u = ui(w, cx);
-    u.card = None;
-    u.menu = None;
+    u.ctx.get_or_insert_with(|| ctx.clone());
     u.assign = Some((community, user));
-    u.assign_name = name;
+    u.assign_name = card.name;
     u.assign_busy = None;
     u.assign_problem = None;
     cx.refresh_windows();
@@ -2694,6 +2855,10 @@ fn assign_dialog(w: WindowId, ctx: &SlotCx, cx: &mut App) -> Option<AnyElement> 
         }
         return None;
     };
+    let mut all = ctx.state.communities.iter();
+    let server = all.find(|c| c.id == community);
+    let server = server.map_or("", |c| c.name.as_str());
+    let title = tf("roles.assign.title", &[("name", &name), ("server", server)]);
     let u = ui(w, cx);
     let busy = u.assign_busy.map(|r| SharedString::from(hex(&r)));
     let problem = u.assign_problem.clone();
@@ -2719,18 +2884,13 @@ fn assign_dialog(w: WindowId, ctx: &SlotCx, cx: &mut App) -> Option<AnyElement> 
         .child(note(tf("roles.assign.body", &[("name", &name)])))
         .child(note(t("roles.access")))
         .child(
-            CheckList::new(
-                "assign-roles",
-                tf("roles.assign.title", &[("name", &name)]),
-                list,
-                t("roles.assign.none"),
-            )
-            .busy(busy)
-            .on_toggle(move |id, on, _w, cx| {
-                if let Some(role) = user_of(id) {
-                    assign_toggle(w, role.0, on, cx);
-                }
-            }),
+            CheckList::new("assign-roles", title.clone(), list, t("roles.assign.none"))
+                .busy(busy)
+                .on_toggle(move |id, on, _w, cx| {
+                    if let Some(role) = user_of(id) {
+                        assign_toggle(w, role.0, on, cx);
+                    }
+                }),
         );
     if let Some(problem) = problem {
         body = body.child(line(
@@ -2741,14 +2901,10 @@ fn assign_dialog(w: WindowId, ctx: &SlotCx, cx: &mut App) -> Option<AnyElement> 
         ));
     }
     Some(
-        Dialog::new(
-            "assign-dialog",
-            tf("roles.assign.title", &[("name", &name)]),
-            t("roles.assign.close"),
-        )
-        .body(body)
-        .on_close(move |_w, cx| close_assign(w, cx))
-        .into_any_element(),
+        Dialog::new("assign-dialog", title, t("roles.assign.close"))
+            .body(body)
+            .on_close(move |_w, cx| close_assign(w, cx))
+            .into_any_element(),
     )
 }
 
@@ -2879,7 +3035,14 @@ mod tests {
             },
         );
         assert!(
-            groups(&state, c, Some(channel), &mut |_, _| None).is_none(),
+            groups(
+                &state,
+                c,
+                Some(channel),
+                &roster_of(&state, c),
+                &mut |_, _| None
+            )
+            .is_none(),
             "no list while the overwrites are not read"
         );
         assert_eq!(
@@ -2902,7 +3065,14 @@ mod tests {
             .into_iter()
             .collect(),
         );
-        let listed = groups(&state, c, Some(channel), &mut |_, _| None).expect("the list");
+        let listed = groups(
+            &state,
+            c,
+            Some(channel),
+            &roster_of(&state, c),
+            &mut |_, _| None,
+        )
+        .expect("the list");
         let shape: Vec<(SharedString, usize)> = listed
             .iter()
             .filter(|g| !g.members.is_empty())
@@ -2924,8 +3094,527 @@ mod tests {
         );
         assert_eq!(header_count(&state, c, None), 6);
         // Without a channel (Server settings) the whole roster stays.
-        let all = groups(&state, c, None, &mut |_, _| None).expect("the roster");
+        let all =
+            groups(&state, c, None, &roster_of(&state, c), &mut |_, _| None).expect("the roster");
         assert_eq!(all.iter().map(|g| g.members.len()).sum::<usize>(), 6);
+    }
+
+    /// Lounge with a call of `in_call`, and Upstairs, in a server of Mira (1), Ada (2, who reads), Björn (3), Sam (4)
+    /// and Glenn (5, a Bot), all of it read.
+    fn beside(in_call: &[u8]) -> (AppState, Channel) {
+        use dilla_client::features::roles::perm::VIEW_CHANNEL;
+        use dilla_client::state::channels::Community;
+        use dilla_client::state::roles::CommunityAccess;
+        let c = CommunityId([7; 16]);
+        let everyone = [0xab; 16];
+        let mut state = AppState::default();
+        state.account.user_id = Some(UserId([2; 16]));
+        state.communities.push(Community {
+            id: c,
+            name: "dilla".to_owned(),
+            owner: UserId([1; 16]),
+            policy_version: 0,
+        });
+        let names = ["Mira", "Ada", "Björn", "Sam", "Glenn"];
+        let people = (1u8..).zip(names).map(|(n, name)| Member {
+            user_id: UserId([n; 16]),
+            username: name.to_owned(),
+            display: name.to_owned(),
+            kind: u8::from(n == 5),
+            ..ada()
+        });
+        state.members.insert(c, people.collect());
+        let online = (1..=5).map(|n| (UserId([n; 16]), Wire::Online)).collect();
+        state.people.presence.insert(c, online);
+        state.roles.roles.insert(
+            c,
+            vec![RoleSummary {
+                id: everyone,
+                name: "@everyone".to_owned(),
+                color: 0,
+                position: 0,
+                hoist: false,
+                mentionable: false,
+                allow: VIEW_CHANNEL,
+                deny: 0,
+                members: 0,
+            }],
+        );
+        let access = CommunityAccess {
+            loaded: true,
+            everyone_id: Some(everyone),
+            ..CommunityAccess::default()
+        };
+        state.roles.access.insert(c, access);
+        state.roles.overwrites.insert(c, Default::default());
+        let voice = |id: u8, name: &str| Channel {
+            id: ChannelId([id; 16]),
+            community_id: c,
+            kind: 1,
+            mode: 0,
+            name: name.to_owned(),
+            topic: String::new(),
+            parent_id: None,
+            position: u32::from(id),
+            slowmode: 0,
+            text_group_id: None,
+            group: dilla_client::state::ChannelGroupState::None,
+            private: false,
+        };
+        state.channels = vec![voice(20, "Lounge"), voice(21, "Upstairs")];
+        call(&mut state, 20, in_call);
+        let lounge = state.channels[0].clone();
+        (state, lounge)
+    }
+
+    /// `people` are in the call of the channel `id`.
+    fn call(state: &mut AppState, id: u8, people: &[u8]) {
+        use dilla_client::state::voice::{VoiceParticipant, flags};
+        let there = people.iter().map(|n| VoiceParticipant {
+            user_id: UserId([*n; 16]),
+            device_id: dilla_client::state::DeviceId([100 + n; 16]),
+            flags: flags::IN_CALL,
+            own: *n == 2,
+        });
+        state
+            .voice
+            .place(ChannelId([id; 16]), Some([id; 16]), there.collect());
+    }
+
+    /// Each section's title with its people.
+    fn shape(groups: &[ListGroup]) -> Vec<(String, Vec<String>)> {
+        let names = |g: &ListGroup| g.members.iter().map(|m| m.name.to_string()).collect();
+        groups
+            .iter()
+            .map(|g| (g.title.to_string(), names(g)))
+            .collect()
+    }
+
+    fn list(state: &AppState, channel: &Channel, failed: bool) -> (Vec<ListGroup>, Roster) {
+        groups_beside(state, channel, MicAsk::default(), failed, &mut |_, _| None)
+    }
+
+    #[test]
+    fn the_call_comes_first_and_nobody_twice() {
+        let (state, lounge) = beside(&[1, 2, 5]);
+        let (groups, roster) = list(&state, &lounge, false);
+        assert_eq!(roster, Roster::Read);
+        assert_eq!(groups[0].kind, GroupKind::Voice);
+        assert_eq!(groups[0].title, "in Lounge");
+        let order: Vec<String> = voice::people(&state, &lounge)
+            .into_iter()
+            .map(|p| p.name)
+            .collect();
+        assert_eq!(shape(&groups)[0].1, order, "the sidebar's order");
+        assert!(groups[0].members.iter().all(|m| m.voice.is_some()));
+        // The rest: no one twice, and no section of the Bot who is in the call.
+        assert_eq!(groups.len(), 2, "{:?}", shape(&groups));
+        assert_eq!(groups[1].kind, GroupKind::Online);
+        assert_eq!(shape(&groups)[1].1, ["Björn", "Sam"]);
+    }
+
+    #[test]
+    fn an_empty_call_has_no_section() {
+        let (state, lounge) = beside(&[]);
+        let (groups, _) = list(&state, &lounge, false);
+        assert!(groups.iter().all(|g| g.kind != GroupKind::Voice));
+        assert_eq!(groups.iter().map(|g| g.members.len()).sum::<usize>(), 5);
+    }
+
+    #[test]
+    fn someone_in_another_channel_says_where() {
+        use dilla_client::features::roles::perm::VIEW_CHANNEL;
+        use dilla_client::state::roles::OverwriteSummary;
+        let (mut state, lounge) = beside(&[1]);
+        call(&mut state, 21, &[3]);
+        let bjorn = |state: &AppState| {
+            let (groups, _) = list(state, &lounge, false);
+            let mut all = groups.into_iter().flat_map(|g| g.members);
+            all.find(|m| m.name == "Björn").expect("listed")
+        };
+        let seen = bjorn(&state);
+        assert_eq!(seen.in_channel.as_deref(), Some("in Upstairs"));
+        assert_eq!(seen.said, "Björn, online, in Upstairs");
+        // A channel the reader may not see is not named.
+        let hidden = OverwriteSummary {
+            kind: 0,
+            target_id: [0xab; 16],
+            allow: 0,
+            deny: VIEW_CHANNEL,
+        };
+        let upstairs = ChannelId([21; 16]);
+        let rows = state.roles.overwrites.get_mut(&CommunityId([7; 16]));
+        rows.unwrap().insert(upstairs, vec![hidden]);
+        let seen = bjorn(&state);
+        assert_eq!(seen.in_channel, None);
+        assert_eq!(seen.said, "Björn, online");
+    }
+
+    #[test]
+    fn a_row_says_the_marks_it_shows() {
+        let (mut state, lounge) = beside(&[1, 2]);
+        state.voice.call.channel = Some(lounge.id);
+        state
+            .voice
+            .speaking
+            .insert(dilla_client::state::DeviceId([101; 16]));
+        let own = MicAsk {
+            muted: true,
+            deafened: true,
+            ..MicAsk::default()
+        };
+        let (groups, _) = groups_beside(&state, &lounge, own, false, &mut |_, _| None);
+        let said = |name: &str| {
+            let mut all = groups[0].members.iter();
+            all.find(|m| m.name == name)
+                .expect("in the call")
+                .said
+                .clone()
+        };
+        assert_eq!(said("Mira"), "Mira, online, speaking");
+        // Your own are your switches, before the call says them.
+        assert_eq!(said("Ada"), "Ada, online, muted, deafened");
+    }
+
+    #[test]
+    fn the_roster_failing_keeps_the_call() {
+        let (mut state, lounge) = beside(&[1, 2]);
+        let c = CommunityId([7; 16]);
+        state.roles.access.clear();
+        for (failed, roster) in [(true, Roster::Failed), (false, Roster::Loading)] {
+            let (groups, now) = list(&state, &lounge, failed);
+            assert_eq!(now, roster);
+            assert_eq!(groups.len(), 1, "no other name: {:?}", shape(&groups));
+            assert_eq!(groups[0].kind, GroupKind::Voice);
+        }
+        // Someone the roster does not name yet is called as in the sidebar.
+        state.members.remove(&c);
+        let (groups, _) = list(&state, &lounge, true);
+        assert_eq!(groups[0].members.len(), 2);
+    }
+
+    /// Your own switches are closed and a moderator's hand is on you: one mark, the moderator's, as on the tile.
+    #[test]
+    fn a_moderator_s_mark_covers_your_own() {
+        use dilla_client::state::voice::moderation::{DEAFENED, MUTED};
+        let (mut state, lounge) = beside(&[2]);
+        state.voice.call.channel = Some(lounge.id);
+        let own = MicAsk {
+            muted: true,
+            ..MicAsk::default()
+        };
+        let mut said = |own: MicAsk, moderated: u8| {
+            let bits = [(UserId([2; 16]), moderated)].into_iter().collect();
+            state.voice.moderation.insert(CommunityId([7; 16]), bits);
+            let (groups, _) = groups_beside(&state, &lounge, own, false, &mut |_, _| None);
+            groups[0].members[0].said.to_string()
+        };
+        assert_eq!(said(own, 0), "Ada, online, muted");
+        assert_eq!(said(own, MUTED), "Ada, online, muted by a moderator");
+        assert_eq!(said(own, DEAFENED), "Ada, online, deafened by a moderator");
+        let own = MicAsk {
+            deafened: true,
+            ..own
+        };
+        assert_eq!(
+            said(own, MUTED),
+            "Ada, online, muted by a moderator, deafened"
+        );
+        assert_eq!(said(own, DEAFENED), "Ada, online, deafened by a moderator");
+    }
+
+    /// Who is online is not read yet, or could not be: nobody in the call is called offline.
+    #[test]
+    fn nobody_in_the_call_is_offline_while_that_is_not_known() {
+        let (mut state, lounge) = beside(&[1, 2]);
+        state.people.presence.clear();
+        for failed in [true, false] {
+            let (groups, _) = list(&state, &lounge, failed);
+            let said: Vec<_> = groups[0].members.iter().map(|m| m.said.as_ref()).collect();
+            assert_eq!(said, ["Mira", "Ada"]);
+            assert!(groups[0].members.iter().all(|m| m.status.is_empty()));
+        }
+        // Your own choice is known here.
+        state.profile.presence_choice = Some(dilla_client::state::profile::PresenceChoice::Dnd);
+        let (groups, _) = list(&state, &lounge, true);
+        assert_ne!(groups[0].members[1].status, "");
+    }
+
+    /// The list as it is drawn, 232px wide: the section's speaker, a long heading that is cut, the speaker of someone in
+    /// another channel, a moderator's mark, and the note under your own row when nobody else is a member.
+    #[gpui::test]
+    fn the_list_beside_a_call_as_drawn(cx: &mut gpui::TestAppContext) {
+        use dilla_client::state::voice::moderation::MUTED;
+        struct Drawn(Vec<ListGroup>, bool);
+        impl gpui::Render for Drawn {
+            fn render(
+                &mut self,
+                _: &mut gpui::Window,
+                _: &mut gpui::Context<Self>,
+            ) -> impl IntoElement {
+                let list = MemberList::new("members-list", self.0.clone()).alone(self.1);
+                div().w(gpui::Pixels::from(232.0)).child(list)
+            }
+        }
+        cx.update(|cx| {
+            dilla_desktop_ui::theme::install(cx);
+            gpui_component::init(cx);
+        });
+        let hex = |n: u8| UserId([n; 16]).hex();
+        let (mut state, mut lounge) = beside(&[1]);
+        lounge.name = "The very long name of a voice channel".into();
+        call(&mut state, 21, &[3]);
+        let bits = [(UserId([1; 16]), MUTED)].into_iter().collect();
+        state.voice.moderation.insert(CommunityId([7; 16]), bits);
+        let (groups, _) = list(&state, &lounge, false);
+        let (view, vcx) = cx.add_window_view(move |_, _| Drawn(groups, false));
+        vcx.run_until_parked();
+        let mut at = |s: String| vcx.debug_bounds(Box::leak(s.into_boxed_str()));
+        let glyph = at("members-voice-glyph".into()).expect("the speaker");
+        let heading = at("members-heading-0".into()).expect("the heading");
+        assert_eq!(glyph.size.width, gpui::Pixels::from(11.0));
+        assert_eq!(heading.left() - glyph.right(), gpui::Pixels::from(6.0));
+        assert!(
+            heading.right() <= gpui::Pixels::from(232.0 - 8.0),
+            "{heading:?}"
+        );
+        assert!(at(format!("member-voice-moderated-{}", hex(1))).is_some());
+        assert!(at(format!("member-elsewhere-{}", hex(3))).is_some());
+        assert!(at(format!("member-elsewhere-{}", hex(4))).is_none());
+        assert!(at("members-note".into()).is_none());
+
+        let me = UserId([2; 16]);
+        let members = state.members.get_mut(&CommunityId([7; 16])).unwrap();
+        members.retain(|m| m.user_id == me);
+        call(&mut state, 20, &[]);
+        let (groups, _) = list(&state, &lounge, false);
+        vcx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                *v = Drawn(groups, true);
+                cx.notify();
+            })
+        });
+        vcx.run_until_parked();
+        let row = vcx.debug_bounds(Box::leak(format!("member-row-{}", hex(2)).into_boxed_str()));
+        let note = vcx.debug_bounds("members-note").expect("the note");
+        assert!(note.top() >= row.expect("your own row").bottom());
+    }
+
+    /// Someone who moves from the server's list into the call's section takes their role's colour along.
+    #[test]
+    fn a_role_s_colour_goes_along_into_the_call() {
+        let c = CommunityId([7; 16]);
+        let (mut state, lounge) = beside(&[1]);
+        let role = [0xcd; 16];
+        let roles = state.roles.roles.get_mut(&c).unwrap();
+        roles.push(RoleSummary {
+            id: role,
+            name: "Crew".to_owned(),
+            color: 0x00ff_8800,
+            position: 1,
+            hoist: true,
+            mentionable: false,
+            allow: 0,
+            deny: 0,
+            members: 1,
+        });
+        state.members.get_mut(&c).unwrap()[0].role_ids = vec![role];
+        let (groups, _) = list(&state, &lounge, false);
+        assert_eq!(groups[0].members[0].name, "Mira");
+        assert_eq!(groups[0].members[0].color, Some(0x00ff_8800));
+    }
+
+    #[test]
+    fn who_shares_is_said_to_share() {
+        let (mut state, lounge) = beside(&[1]);
+        let device = dilla_client::state::DeviceId([101; 16]);
+        let there = dilla_client::state::voice::VoiceParticipant {
+            user_id: UserId([1; 16]),
+            device_id: device,
+            flags: dilla_client::state::voice::flags::IN_CALL
+                | dilla_client::state::voice::flags::SCREEN,
+            own: false,
+        };
+        state.voice.place(lounge.id, Some(lounge.id.0), vec![there]);
+        let (groups, _) = list(&state, &lounge, false);
+        assert_eq!(groups[0].members[0].said, "Mira, online, sharing");
+    }
+
+    #[test]
+    fn an_unread_roster_gives_no_count() {
+        let (mut state, lounge) = beside(&[1]);
+        assert_eq!(count_beside(&state, &lounge), Some(5));
+        state.roles.overwrites.clear();
+        assert_eq!(count_beside(&state, &lounge), None);
+    }
+
+    /// A read that fails is asked again by a timer, never by a draw.
+    #[gpui::test]
+    fn a_failed_read_waits_before_the_next(cx: &mut gpui::TestAppContext) {
+        use std::time::Duration;
+        let c = CommunityId([7; 16]);
+        let w = WindowId::from(1u64);
+        cx.update(|cx| cx.set_global(FailingReads::default()));
+        let asked = |cx: &mut gpui::TestAppContext| {
+            // As many draws as may be.
+            for _ in 0..100 {
+                cx.update(|cx| ensure_loaded(w, "people", c, None, cx));
+            }
+            cx.run_until_parked();
+            cx.update(|cx| cx.global::<FailingReads>().0)
+        };
+        let mut n = 1;
+        assert_eq!(asked(cx), n);
+        for wait in [5u64, 10, 20, 40, 60, 60] {
+            cx.executor()
+                .advance_clock(Duration::from_millis(wait * 1000 - 30));
+            assert_eq!(asked(cx), n, "before {wait} s");
+            cx.executor().advance_clock(Duration::from_millis(30));
+            n += 1;
+            assert_eq!(asked(cx), n, "after {wait} s");
+        }
+        // "Try again" asks at once, and the timer it overtook does not ask too.
+        // A second press while that read is under way asks nothing.
+        cx.update(|cx| {
+            retry_people(w, c, cx);
+            assert!(ui(w, cx).people_under_way(c));
+            retry_people(w, c, cx);
+        });
+        n += 1;
+        assert_eq!(asked(cx), n);
+        cx.update(|cx| assert!(!ui(w, cx).people_under_way(c)));
+        cx.executor().advance_clock(Duration::from_secs(59));
+        assert_eq!(asked(cx), n);
+        cx.update(|cx| assert!(failure(w, "people", c, cx).is_some()));
+        // A new connection and a change of the server ask at once, and the waits start from the first again. The long
+        // wait from before runs out meanwhile and asks nothing.
+        for (readies, owner) in [(0u64, 1u8), (1, 1), (1, 2)] {
+            let mut state = AppState::default();
+            state.connection.readies = readies;
+            state
+                .communities
+                .push(dilla_client::state::channels::Community {
+                    id: c,
+                    owner: UserId([owner; 16]),
+                    name: String::new(),
+                    policy_version: 0,
+                });
+            let ctx = SlotCx {
+                state: std::sync::Arc::new(state),
+                ..SlotCx::default()
+            };
+            cx.update(|cx| sync(w, &ctx, cx));
+            if (readies, owner) == (0, 1) {
+                assert_eq!(asked(cx), n, "nothing changed");
+                continue;
+            }
+            n += 1;
+            assert_eq!(asked(cx), n);
+            cx.executor().advance_clock(Duration::from_millis(4970));
+            assert_eq!(asked(cx), n);
+            cx.executor().advance_clock(Duration::from_millis(30));
+            n += 1;
+            assert_eq!(asked(cx), n);
+        }
+        // A server that was left is not asked for any more.
+        let ctx = SlotCx::default();
+        cx.update(|cx| sync(w, &ctx, cx));
+        cx.executor().advance_clock(Duration::from_secs(120));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert_eq!(cx.global::<FailingReads>().0, n);
+            assert!(failure(w, "people", c, cx).is_none());
+        });
+    }
+
+    /// Two servers whose people cannot be read: a press and a change of the one leave the other's failure and wait alone. A
+    /// server that was left and joined again starts no serial over.
+    #[gpui::test]
+    fn one_server_s_failure_is_not_another_s(cx: &mut gpui::TestAppContext) {
+        use std::time::Duration;
+        let (a, b) = (CommunityId([7; 16]), CommunityId([8; 16]));
+        let w = WindowId::from(1u64);
+        let of = |servers: &[(CommunityId, u8)]| {
+            let mut state = AppState::default();
+            for (id, owner) in servers {
+                state
+                    .communities
+                    .push(dilla_client::state::channels::Community {
+                        id: *id,
+                        owner: UserId([*owner; 16]),
+                        name: String::new(),
+                        policy_version: 0,
+                    });
+            }
+            SlotCx {
+                state: std::sync::Arc::new(state),
+                ..SlotCx::default()
+            }
+        };
+        let tries = |cx: &mut gpui::TestAppContext| {
+            cx.run_until_parked();
+            cx.update(|cx| {
+                [a, b].map(|c| {
+                    assert!(failure(w, "people", c, cx).is_some());
+                    ui(w, cx).people_reads[&c].tries
+                })
+            })
+        };
+        cx.update(|cx| {
+            cx.set_global(FailingReads::default());
+            sync(w, &of(&[(a, 1), (b, 1)]), cx);
+            ensure_loaded(w, "people", a, None, cx);
+            ensure_loaded(w, "people", b, None, cx);
+        });
+        assert_eq!(tries(cx), [1, 1]);
+        cx.update(|cx| retry_people(w, a, cx));
+        assert_eq!(tries(cx), [2, 1], "a press");
+        cx.update(|cx| {
+            sync(w, &of(&[(a, 2), (b, 1)]), cx);
+            assert!(failure(w, "people", b, cx).is_some());
+            ensure_loaded(w, "people", a, None, cx);
+        });
+        assert_eq!(tries(cx), [1, 1], "a change of the server");
+        cx.executor().advance_clock(Duration::from_secs(5));
+        assert_eq!(tries(cx), [2, 2], "each has its own wait");
+        // Left: it is forgotten, and its timer asks nothing.
+        let last = cx.update(|cx| {
+            let last = ui(w, cx).people_reads[&a].serial;
+            sync(w, &of(&[(b, 1)]), cx);
+            last
+        });
+        cx.executor().advance_clock(Duration::from_secs(10));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(!ui(w, cx).people_reads.contains_key(&a));
+            assert!(failure(w, "people", a, cx).is_none());
+            sync(w, &of(&[(a, 1), (b, 1)]), cx);
+            ensure_loaded(w, "people", a, None, cx);
+            assert!(ui(w, cx).people_reads[&a].serial > last, "joined again");
+        });
+    }
+
+    /// Two reads of the same people under way: the newer one's answer counts, whichever comes last.
+    #[gpui::test]
+    fn an_older_read_says_nothing_of_a_newer_one(cx: &mut gpui::TestAppContext) {
+        let c = CommunityId([7; 16]);
+        let w = WindowId::from(1u64);
+        let (old, old_job) = tokio::sync::oneshot::channel::<Result<(), ApiError>>();
+        let (new, new_job) = tokio::sync::oneshot::channel::<Result<(), ApiError>>();
+        cx.update(|cx| {
+            for job in [old_job, new_job] {
+                ui(w, cx).asked.insert(("people", c));
+                read(w, "people", c, Box::pin(async { job.await.unwrap() }), cx);
+            }
+        });
+        assert!(new.send(Ok(())).is_ok());
+        cx.run_until_parked();
+        assert!(old.send(Err(ApiError::local(0, "offline", ""))).is_ok());
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(failure(w, "people", c, cx).is_none());
+            assert!(!ui(w, cx).people_under_way(c));
+        });
     }
 
     fn ban(expires: Option<u64>) -> BanSummary {
@@ -3120,85 +3809,6 @@ mod tests {
         assert!(!again(cx), "once");
     }
 
-    /// A read that fails is asked again by a timer, never by a draw.
-    #[gpui::test]
-    fn a_failed_read_waits_before_the_next(cx: &mut gpui::TestAppContext) {
-        use std::time::Duration;
-        let c = CommunityId([7; 16]);
-        let w = WindowId::from(1u64);
-        cx.update(|cx| cx.set_global(FailingReads::default()));
-        let asked = |cx: &mut gpui::TestAppContext| {
-            // As many draws as may be.
-            for _ in 0..100 {
-                cx.update(|cx| ensure_loaded(w, "people", c, None, cx));
-            }
-            cx.run_until_parked();
-            cx.update(|cx| cx.global::<FailingReads>().0)
-        };
-        let mut n = 1;
-        assert_eq!(asked(cx), n);
-        for wait in [5u64, 10, 20, 40, 60, 60] {
-            cx.executor()
-                .advance_clock(Duration::from_millis(wait * 1000 - 30));
-            assert_eq!(asked(cx), n, "before {wait} s");
-            cx.executor().advance_clock(Duration::from_millis(30));
-            n += 1;
-            assert_eq!(asked(cx), n, "after {wait} s");
-        }
-        // "Try again" asks at once, and the timer it overtook does not ask too.
-        // A second press while that read is under way asks nothing.
-        cx.update(|cx| {
-            retry_people(w, c, cx);
-            assert!(ui(w, cx).people_under_way(c));
-            retry_people(w, c, cx);
-        });
-        n += 1;
-        assert_eq!(asked(cx), n);
-        cx.update(|cx| assert!(!ui(w, cx).people_under_way(c)));
-        cx.executor().advance_clock(Duration::from_secs(59));
-        assert_eq!(asked(cx), n);
-        cx.update(|cx| assert!(failure(w, "people", c, cx).is_some()));
-        // A new connection and a change of the server ask at once, and the waits start from the first again. The long
-        // wait from before runs out meanwhile and asks nothing.
-        for (readies, owner) in [(0u64, 1u8), (1, 1), (1, 2)] {
-            let mut state = AppState::default();
-            state.connection.readies = readies;
-            state
-                .communities
-                .push(dilla_client::state::channels::Community {
-                    id: c,
-                    owner: UserId([owner; 16]),
-                    name: String::new(),
-                    policy_version: 0,
-                });
-            let ctx = SlotCx {
-                state: std::sync::Arc::new(state),
-                ..SlotCx::default()
-            };
-            cx.update(|cx| sync(w, &ctx, cx));
-            if (readies, owner) == (0, 1) {
-                assert_eq!(asked(cx), n, "nothing changed");
-                continue;
-            }
-            n += 1;
-            assert_eq!(asked(cx), n);
-            cx.executor().advance_clock(Duration::from_millis(4970));
-            assert_eq!(asked(cx), n);
-            cx.executor().advance_clock(Duration::from_millis(30));
-            n += 1;
-            assert_eq!(asked(cx), n);
-        }
-        // A server that was left is not asked for any more.
-        let ctx = SlotCx::default();
-        cx.update(|cx| sync(w, &ctx, cx));
-        cx.executor().advance_clock(Duration::from_secs(120));
-        cx.run_until_parked();
-        cx.update(|cx| {
-            assert_eq!(cx.global::<FailingReads>().0, n);
-            assert!(failure(w, "people", c, cx).is_none());
-        });
-    }
-
     /// The second read succeeds: the failure is over, and nothing is asked again. Let go of, or with
     /// the server left, the window waits for nothing.
     #[gpui::test]
@@ -3280,7 +3890,7 @@ mod tests {
         let there = [(ada().user_id, Wire::Online), (off, Wire::Offline)];
         state.people.presence.insert(c, there.into());
         let shown = |state: &AppState| -> Vec<_> {
-            let all = groups(state, c, None, &mut |_, _| None).unwrap();
+            let all = groups(state, c, None, &roster_of(state, c), &mut |_, _| None).unwrap();
             all.into_iter()
                 .filter(|g| !g.members.is_empty())
                 .map(|g| {
@@ -3512,33 +4122,22 @@ mod tests {
     /// one. The longer of the two still leaves the confirm button inside the smallest window.
     #[gpui::test]
     fn the_warning_dialog_says_what_becomes_of_the_reason(cx: &mut gpui::TestAppContext) {
-        use dilla_client::state::bot::{BotCatalogView, BotStatus, BotStatusState};
         cx.update(|cx| {
             dilla_desktop_ui::theme::install(cx);
             gpui_component::init(cx);
         });
         let c = CommunityId([7; 16]);
         let mut without = AppState::default();
-        without.bot.catalogs.insert(
-            c,
-            BotCatalogView {
-                revision: 1,
-                commands: Vec::new(),
-                status: BotStatus {
-                    state: BotStatusState::Absent,
-                    since: None,
-                },
-                bot_channels: None,
-                bot_user: None,
-                fingerprint: None,
-            },
-        );
+        without
+            .bot
+            .catalogs
+            .insert(c, crate::screens::messages::removal::tests::no_bot());
         for (state, body) in [
             (AppState::default(), "mod.warn.body"),
             (without, "mod.warn.bodyNoBot"),
         ] {
             let ctx = host(state, c).ctx;
-            let (_view, vcx) = cx.add_window_view(move |_, _| DialogHost(ctx));
+            let (view, vcx) = cx.add_window_view(move |_, _| DialogHost(ctx));
             let w = vcx.update(|window, _| window.window_handle().window_id());
             vcx.update(|window, cx| {
                 ui(w, cx).dialog = Some(ModDialog {
@@ -3559,12 +4158,43 @@ mod tests {
             let button = button_at(vcx, t("mod.warn.confirm")).expect("the confirm is drawn");
             assert!(button.bottom() <= gpui::px(crate::WORKSPACE_MIN.1));
             let wanted = tf(body, &[("name", "Ada")]);
-            let said = vcx.update(|window, _| {
-                let tree = window.a11y_tree_update().expect("accessibility is on");
-                let mut nodes = tree.nodes.iter();
-                nodes.any(|(_, n)| n.description() == Some(wanted.as_str()))
+            let said = |vcx: &mut gpui::VisualTestContext| {
+                vcx.update(|window, _| {
+                    let tree = window.a11y_tree_update().expect("accessibility is on");
+                    let mut nodes = tree.nodes.iter();
+                    nodes.any(|(_, n)| n.description() == Some(wanted.as_str()))
+                })
+            };
+            assert!(said(vcx), "{body}");
+            // What it says is what a press sends, though a Bot came or went since.
+            let kept = body == "mod.warn.body";
+            let mut other = AppState::default();
+            if kept {
+                let none = crate::screens::messages::removal::tests::no_bot();
+                other.bot.catalogs.insert(c, none);
+            }
+            let other = host(other, c).ctx;
+            vcx.update(|window, cx| {
+                let reason = ui(w, cx).reason.clone().expect("the reason's field");
+                reason.update(cx, |r, cx| r.set_value("rude", window, cx));
+                ui(w, cx).ctx = Some(other.clone());
+                confirm(w, cx);
+                assert_eq!(ui(w, cx).sent_logged, Some(kept), "{body}");
+                // On its way: the sentence stays.
+                ui(w, cx).busy = true;
             });
-            assert!(said, "{body}");
+            view.update(vcx, |v, cx| {
+                v.0 = other;
+                cx.notify();
+            });
+            vcx.run_until_parked();
+            assert!(said(vcx), "{body}: it is being sent");
+            vcx.update(|window, cx| {
+                ui(w, cx).busy = false;
+                window.refresh();
+            });
+            vcx.run_until_parked();
+            assert!(!said(vcx), "{body}: it is asked again");
         }
     }
 }

@@ -17,6 +17,9 @@ type ABIError struct {
 	Detail string
 }
 
+// CodeStateKeys is the guest's answer for a stored group state in which two keys are one key; it is not loaded.
+const CodeStateKeys = "E_ABI_STATE_KEYS"
+
 func (e *ABIError) Error() string { return "mlswasi: " + e.Code + ": " + e.Detail }
 
 // encodeRequestVersion builds the CBOR request array [version, args...].

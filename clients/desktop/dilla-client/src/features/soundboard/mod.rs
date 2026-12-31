@@ -5,8 +5,10 @@
 //!   [`reconcile`] makes this device a member of the community's assets group ([`crate::sync::Engine::ensure_assets_group`]:
 //!   created when the community has none, joined by Welcome or by external commit, so a new member of the community and
 //!   a newly enrolled device, which get no Add from the instance, join it themselves), reads the reference list
-//!   (`GET …/assets?kind=0` → `asset_refs_ingest`), fetches the device-list history of every uploader the core needs to
-//!   judge a parked record (`asset_history_ingest`), and publishes the catalog.
+//!   (`GET …/assets?kind=0` → `asset_refs_ingest`), reads the sounds' edits (`GET …/asset-edits?kind=0` →
+//!   `asset_edits_ingest`), which give a sound its new name and icon, and publishes the catalog.
+//! - **Histories.** The device-list history of an uploader or editor the core cannot judge a parked record or an edit
+//!   without (`asset_history_ingest`) is fetched beside all that, one at a time ([`want_histories`]).
 //! - **A 1 s tick** runs the core's `assets_due` for each community and acts on what is due (a snapshot request, an
 //!   answer, a re-announce, an unsent add retried, a reference deleted). A request from a device that is not joining
 //!   backs off ([`RequestBackoff`]).
@@ -15,7 +17,7 @@
 //!   or retries a fetch (protocol/04 § Play payload rule 5, Task 1 ruling I2).
 //! - **Plays.** The core hands up every play it accepted; [`gate::PlayGate`] applies rules 1 to 5, and a stop matches
 //!   its sender **and** its `play_id`. What plays reaches the app as a [`SoundEvent`] ([`crate::Client::sound_events`]).
-//! - **Commands** ([`Soundboard`]): add, remove, play, stop, favourites and the volume.
+//! - **Commands** ([`Soundboard`]): add, edit, remove, play, stop, favourites and the volume.
 //!
 //! Nothing here logs a name, an icon, an `asset_id`, a `blob_id`, a `play_id`, a key or a clip: a failure is its route
 //! and code.
@@ -41,7 +43,8 @@ use crate::sync::Source;
 use crate::sync::api::{ApiError, try_core};
 use crate::sync::assets::{Upload, decode_uploads, upload_of};
 use crate::sync::timeline::{AssetsApply, PlayRow};
-use crate::sync::value::{Rows, arr, at_least, bin16, bin32, text, uint};
+use crate::sync::trust::ReadFailure;
+use crate::sync::value::{Rows, arr, at_least, bin16, bin32, opt, text, uint};
 use clips::ClipStore;
 use gate::{ClockOffset, PlayCandidate, PlayGate};
 
@@ -91,6 +94,42 @@ pub enum RemoveError {
     /// `403`: neither the uploader nor a holder of Manage sounds, or under a timeout.
     Forbidden,
     Other,
+}
+
+/// Why an edit did not land.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum EditError {
+    /// Another sound shows the name (after NFC, trimming and case folding).
+    NameTaken,
+    /// There is no connection. Nothing was sent, and nothing will be.
+    Offline,
+    /// `403`, or the server was left: "You can no longer edit sounds here."
+    Forbidden,
+    /// `403` while this account is under a timeout: it passes.
+    TimedOut,
+    /// The sound is gone; `by` when a remove hint said who removed it.
+    Removed { by: Option<UserId> },
+    /// Another edit came first, or at once after this one, and the catalog shows it by now. `by: None`: this device has
+    /// not taken that edit, so the old name still shows. It may wait for its editor's history and show a moment later.
+    Changed { by: Option<UserId> },
+    /// Anything else, an older instance and an edit no member would take among it. The sound shows as before.
+    Other,
+}
+
+/// Names nobody: whether somebody is known, not who.
+impl std::fmt::Debug for EditError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (what, by) = match self {
+            Self::NameTaken => return f.write_str("NameTaken"),
+            Self::Offline => return f.write_str("Offline"),
+            Self::Forbidden => return f.write_str("Forbidden"),
+            Self::TimedOut => return f.write_str("TimedOut"),
+            Self::Other => return f.write_str("Other"),
+            Self::Removed { by } => ("Removed", by),
+            Self::Changed { by } => ("Changed", by),
+        };
+        f.debug_struct(what).field("known", &by.is_some()).finish()
+    }
 }
 
 /// Why a press played nothing.
@@ -238,10 +277,10 @@ pub(crate) fn next_join_retry(prev: Option<Duration>) -> Duration {
 /// How many times one reconcile reads the lists before it gives up (until the next ready or op 54).
 pub(crate) const LIST_TRIES: u32 = 3;
 
-/// What one pass over the three lists came to.
+/// What one pass over the lists came to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Read {
-    /// All three lists were read and ingested.
+    /// Every list was read and ingested, or need not be read again.
     Done,
     /// A list failed in a way that may pass: tried again, up to [`LIST_TRIES`].
     Retry,
@@ -310,15 +349,17 @@ pub(crate) struct CatalogRow {
     pub duration_ms: u32,
     pub uploader: UserId,
     pub suffix: u8,
+    pub edit_rev: u64,
+    pub editor: Option<UserId>,
 }
 
 /// The core's `assets_catalog`: `[[asset_id, blob_id, key, nonce, size, name, icon, duration_ms, uploader_user,
-/// created_ts, suffix]]`.
+/// created_ts, suffix, edit_rev, editor_user]]`, the name and icon as an edit left them.
 pub(crate) fn catalog_rows(raw: &[u8]) -> Result<Vec<CatalogRow>, crate::sync::value::DecodeError> {
     Rows::of(raw)?
         .iter()
         .map(|v| {
-            let a = arr(v, 11)?;
+            let a = arr(v, 13)?;
             Ok(CatalogRow {
                 asset: AssetId(bin16(&a[0])?),
                 blob: bin32(&a[1])?,
@@ -328,6 +369,8 @@ pub(crate) fn catalog_rows(raw: &[u8]) -> Result<Vec<CatalogRow>, crate::sync::v
                 duration_ms: u32::try_from(uint(&a[7])?).unwrap_or(u32::MAX),
                 uploader: UserId(bin16(&a[8])?),
                 suffix: u8::try_from(uint(&a[10])?).unwrap_or(u8::MAX),
+                edit_rev: uint(&a[11])?,
+                editor: opt(&a[12], bin16)?.map(UserId),
             })
         })
         .collect()
@@ -343,7 +386,7 @@ pub(crate) type PlanRows = BTreeMap<CommunityId, Vec<(AssetId, [u8; 32], u64)>>;
 fn sealing_of(raw: &[u8], asset: AssetId) -> Option<Sealing> {
     let rows = Rows::of(raw).ok()?;
     rows.iter().find_map(|v| {
-        let a = arr(v, 11).ok()?;
+        let a = arr(v, 13).ok()?;
         if bin16(&a[0]).ok()? != asset.0 {
             return None;
         }
@@ -368,6 +411,8 @@ pub(crate) fn entries_of(
             duration_ms: r.duration_ms,
             uploader: r.uploader,
             suffix: r.suffix,
+            edit_rev: r.edit_rev,
+            editor: r.editor,
             cached: cached.contains(&r.asset),
             bad: bad.contains(&r.asset),
             favourite: favourite(r.asset),
@@ -384,12 +429,11 @@ fn report_of(raw: &[u8]) -> Option<(Vec<AssetId>, Vec<[u8; 16]>)> {
         .iter()
         .map(|d| bin16(d).ok().map(AssetId))
         .collect::<Option<Vec<_>>>()?;
-    let users = a[1]
-        .as_array()?
-        .iter()
-        .map(|u| bin16(u).ok())
-        .collect::<Option<Vec<_>>>()?;
-    Some((dropped, users))
+    Some((dropped, ids_of(&a[1])?))
+}
+
+fn ids_of(v: &Value) -> Option<Vec<[u8; 16]>> {
+    v.as_array()?.iter().map(|u| bin16(u).ok()).collect()
 }
 
 /// The users a moderation list read newly mutes or deafens (`old` → `new`), among those `playing`: their sounds stop
@@ -552,6 +596,65 @@ struct RtState {
     known: Option<HashSet<CommunityId>>,
     /// The next wait of each community whose assets group was not joined (doubling; cleared on ready and op 54).
     join_retry: HashMap<CommunityId, Duration>,
+    /// Whether the instance has the edit routes, once its edit list was asked for ([`Runtime::edits_known`]).
+    edits: Option<bool>,
+}
+
+/// A user whose device-list history something waits for, and the version of their list this device trusts, if any.
+type Awaited = ([u8; 16], Option<u64>);
+
+/// Whose device-list histories are fetched, and when ([`want_histories`]). One worker for the client fetches them, one
+/// after the other, so whatever members do costs this device one fetch at a time.
+#[derive(Default)]
+struct Histories {
+    /// The communities to look at: something in them began to wait, or may be settled now.
+    wanted: Vec<CommunityId>,
+    /// The worker runs.
+    running: bool,
+    /// The users whose history was fetched in vain, with the version of their list trusted then: an editor who left
+    /// before this device joined has none, and never will. They are not asked for again until that version is another.
+    in_vain: HashMap<[u8; 16], Option<u64>>,
+}
+
+impl Histories {
+    /// `community` is to be looked at. Answers whether the worker is to be started.
+    fn want(&mut self, community: CommunityId) -> bool {
+        if !self.wanted.contains(&community) {
+            self.wanted.push(community);
+        }
+        !std::mem::replace(&mut self.running, true)
+    }
+
+    /// The community the worker looks at next; at `None` it ends.
+    fn next(&mut self) -> Option<CommunityId> {
+        self.running = !self.wanted.is_empty();
+        self.running.then(|| self.wanted.remove(0))
+    }
+
+    /// The first of `due` to fetch: not one in `tried`, and not one in vain with the list this device has.
+    fn pick(&self, due: &[Awaited], tried: &HashSet<[u8; 16]>) -> Option<Awaited> {
+        due.iter()
+            .find(|(user, held)| !tried.contains(user) && self.in_vain.get(user) != Some(held))
+            .copied()
+    }
+
+    /// `user`'s history was refused with `code` while this device trusted version `held` of their list. Only what the
+    /// history itself caused makes it one in vain: a failure here, such as a full disk, says nothing about it.
+    fn refused(&mut self, user: [u8; 16], held: Option<u64>, code: &str) {
+        if matches!(
+            code,
+            "E_DEVICE_LIST_STALE" | "E_CREDENTIAL" | "E_UMK_CHANGED" | "E_CORE_LIMIT"
+        ) {
+            self.in_vain.insert(user, held);
+        }
+    }
+}
+
+/// The two lists of a community's sounds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum SoundList {
+    References,
+    Edits,
 }
 
 /// The soundboard's per-client state ([`Inner`] holds one).
@@ -574,11 +677,22 @@ pub(crate) struct Runtime {
     /// only to count and to queue, never across a store call, a core call or the taking of another lock. Where the
     /// state lock is held too, that one is taken first.
     order: Mutex<HashMap<CommunityId, ReadOrder>>,
+    /// Which answer of each list may still go into the core: the lists are asked for by several reads beside each other,
+    /// and one asked for earlier does not go in over a later one ([`Self::list_in`]). A lock of its own, held only to
+    /// count.
+    lists: Mutex<HashMap<(CommunityId, SoundList), ReadOrder>>,
+    /// The sounds this device listed whose reference is gone, and who removed each, where a hint said so. A lock of its
+    /// own, for it is written while the core is locked: no other is taken under it.
+    gone: Mutex<HashMap<(CommunityId, AssetId), Option<UserId>>>,
+    histories: Mutex<Histories>,
     fetcher: Mutex<Option<Arc<dyn AssetFetch>>>,
     /// Tests and feature `testing`: the hold armed for the next read of one community's catalog
     /// ([`Soundboard::hold_next_catalog_read`]).
     #[cfg(any(test, feature = "testing"))]
     next_hold: Mutex<Option<(CommunityId, HeldRead)>>,
+    /// Tests and feature `testing`: how many downloads the prefetcher started ([`Soundboard::downloads_started`]).
+    #[cfg(any(test, feature = "testing"))]
+    downloads: std::sync::atomic::AtomicUsize,
 }
 
 /// Tests and feature `testing`: one read of a community's catalog held once it has read what it publishes
@@ -669,9 +783,14 @@ impl Runtime {
             clips,
             st: Mutex::default(),
             order: Mutex::default(),
+            lists: Mutex::default(),
+            gone: Mutex::default(),
+            histories: Mutex::default(),
             fetcher: Mutex::new(None),
             #[cfg(any(test, feature = "testing"))]
             next_hold: Mutex::new(None),
+            #[cfg(any(test, feature = "testing"))]
+            downloads: Default::default(),
         }
     }
 
@@ -775,6 +894,9 @@ impl Runtime {
             let g = st.generation.get(&c).copied().unwrap_or(0);
             out.push((c, a, b, size, g));
         }
+        #[cfg(any(test, feature = "testing"))]
+        self.downloads
+            .fetch_add(out.len(), std::sync::atomic::Ordering::SeqCst);
         out
     }
 
@@ -826,6 +948,98 @@ impl Runtime {
             publish(&mut st);
         }
         lands
+    }
+
+    /// `list` of `community` is about to be asked for: the number its answer goes in under.
+    pub(crate) fn list_asked(&self, community: CommunityId, list: SoundList) -> u64 {
+        lock(&self.lists)
+            .entry((community, list))
+            .or_default()
+            .start()
+    }
+
+    /// Lets the answer asked for as `seq` in with `ingest`, unless one asked for later is in: then `Ok(None)`. Call it
+    /// inside the core's lock, which keeps two answers from going in at once.
+    pub(crate) fn list_in<T, E>(
+        &self,
+        community: CommunityId,
+        list: SoundList,
+        seq: u64,
+        ingest: impl FnOnce() -> Result<T, E>,
+    ) -> Result<Option<T>, E> {
+        let key = (community, list);
+        if lock(&self.lists).entry(key).or_default().superseded(seq) {
+            return Ok(None);
+        }
+        let report = ingest()?;
+        lock(&self.lists).entry(key).or_default().lands(seq);
+        Ok(Some(report))
+    }
+
+    /// The instance answered for its edit list: it has the route, or it does not. Said in the log when it has none, once.
+    fn edits_known(&self, has: bool) {
+        let before = lock(&self.st).edits.replace(has);
+        if !has && before != Some(false) {
+            log::info!("soundboard: this instance is too old for edits of a sound: status 404");
+        }
+    }
+
+    /// `community`'s reference list went into the core: it names the sounds `listed` and dropped the sounds `dropped`.
+    /// Called under the core's lock, so this happens in the lists' order. Only the list says that a sound is there: a
+    /// catalog read under way can still hold one that is gone.
+    fn sounds_listed(
+        &self,
+        community: CommunityId,
+        listed: &HashSet<AssetId>,
+        dropped: &[AssetId],
+    ) {
+        let mut gone = lock(&self.gone);
+        gone.retain(|(c, a), _| *c != community || !listed.contains(a));
+        for a in dropped {
+            gone.entry((community, *a)).or_default();
+        }
+    }
+
+    /// This device removed `asset` as `by`. A reference list asked for before that may still name the sound: it does not
+    /// go in any more.
+    fn removed_here(&self, community: CommunityId, asset: AssetId, by: Option<UserId>) {
+        let seq = self.list_asked(community, SoundList::References);
+        lock(&self.lists)
+            .entry((community, SoundList::References))
+            .or_default()
+            .lands(seq);
+        let mut gone = lock(&self.gone);
+        let known = gone.entry((community, asset)).or_default();
+        *known = known.or(by);
+    }
+
+    /// Remove hints were read, and the reference list after them: the sender of the first hint for a sound that is gone
+    /// is who removed it. A hint for a sound whose reference is still there names nobody and is not kept, for any member
+    /// can send one. Answers whether one was learnt.
+    fn hinted(&self, community: CommunityId, removes: &[([u8; 16], [u8; 16])]) -> bool {
+        let mut gone = lock(&self.gone);
+        let mut learnt = false;
+        for (asset, sender) in removes {
+            if let Some(by @ None) = gone.get_mut(&(community, AssetId(*asset))) {
+                *by = Some(UserId(*sender));
+                learnt = true;
+            }
+        }
+        learnt
+    }
+
+    /// Who removed each sound of `community` that is gone, where that is known.
+    fn removers(&self, community: CommunityId) -> BTreeMap<AssetId, UserId> {
+        lock(&self.gone)
+            .iter()
+            .filter(|((c, _), _)| *c == community)
+            .filter_map(|((_, a), by)| by.map(|by| (*a, by)))
+            .collect()
+    }
+
+    /// Whether `asset` of `community` is gone, and who removed it if that is known.
+    fn gone(&self, community: CommunityId, asset: AssetId) -> Option<Option<UserId>> {
+        lock(&self.gone).get(&(community, asset)).copied()
     }
 
     /// A download wrote `community`'s clip store (a clip kept, a sound marked bad) and the write has returned. Every
@@ -964,6 +1178,7 @@ impl Runtime {
             st.live_refs.remove(&community);
             st.signature.remove(&community);
             st.requests.remove(&community);
+            lock(&self.gone).retain(|(c, _), _| *c != community);
             st.playing.retain(|_, (_, a)| !gone.contains(a));
             st.fetch.retain(|a, _| !gone.contains(a));
             if st.own.is_some_and(|o| gone.contains(&o.asset)) {
@@ -1085,6 +1300,29 @@ impl Soundboard {
         .await
     }
 
+    /// Gives `asset` of `community` a new name and icon, made on its edit `base_rev` ([`SoundEntry::edit_rev`]): the
+    /// lists are read again, the edit is sealed and `PUT`, and the edit list read once more, by which this device takes
+    /// its own edit or refuses it as every other would. What the lists said is published by the time this answers,
+    /// whatever the answer. Never queued: offline it fails at once, and nothing goes out later. An unchanged name and
+    /// icon are an edit too (it renews one whose editor has left).
+    pub async fn edit(
+        &self,
+        community: CommunityId,
+        asset: AssetId,
+        base_rev: u64,
+        name: String,
+        icon: String,
+    ) -> Result<(), EditError> {
+        let inner = self.inner.clone();
+        on_runtime(&self.inner, Err(EditError::Other), async move {
+            let answer = edit_flow(&inner, community, asset, base_rev, &name, icon).await;
+            // The catalog the flow queued is in the snapshot before the dialog hears of it.
+            let _ = inner.publish_settled(|_| ()).await;
+            answer
+        })
+        .await
+    }
+
     /// Plays `asset` in this device's call: a class-3 play; on `200` it starts here ([`SoundEvent::Own`]). A refusal
     /// plays nothing and shows its notice for 3 s.
     pub async fn play(&self, asset: AssetId) -> Result<PlayId, PlayRefused> {
@@ -1133,6 +1371,42 @@ impl Soundboard {
     /// The validated clip of `asset`, if this device holds it.
     pub fn clip(&self, asset: AssetId) -> Option<Arc<[i16]>> {
         self.inner.soundboard().clips.get(asset)
+    }
+
+    /// Tests and feature `testing`: how many downloads this client has started.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn downloads_started(&self) -> usize {
+        let rt = self.inner.soundboard();
+        rt.downloads.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Tests and feature `testing`: the next `answers` answers to an edit's `PUT` are lost on their way back (the
+    /// instance has handled each).
+    #[cfg(any(test, feature = "testing"))]
+    pub fn lose_edit_answers(&self, answers: u32) {
+        self.replace_edit_answers(&vec![0; answers as usize]);
+    }
+
+    /// Tests and feature `testing`: the next answers to an edit's `PUT`, one for each `status`, 0 for one that is lost.
+    /// The instance has handled the request by then.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn replace_edit_answers(&self, statuses: &[u16]) {
+        *lock(&self.inner.api().faults.edit_answers) = statuses.iter().copied().collect();
+    }
+
+    /// Tests and feature `testing`: reads of `user`'s device-list history wait, as on an instance that holds the route,
+    /// until this is called with `None`.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn hold_history_of(&self, user: Option<UserId>) {
+        let held = user.map(|u| u.0);
+        self.inner.api().faults.held_history.send_replace(held);
+    }
+
+    /// Tests and feature `testing`: how often `user`'s device-list history was asked for.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn history_reads(&self, user: UserId) -> u32 {
+        let reads = lock(&self.inner.api().faults.history_reads);
+        reads.get(&user.0).copied().unwrap_or(0)
     }
 
     /// Tests and feature `testing`: holds the next read of `community`'s catalog to start, once it has read what it
@@ -1305,15 +1579,16 @@ async fn add_flow(
     match answer {
         Some(Ok(resp)) => {
             observe_upload(&inner, sent, &resp);
-            if let Err(code) =
-                core_call(&inner, move |core| core.asset_send_confirm(&asset.0, &resp)).await
-            {
-                log::info!("soundboard: add: the add's confirm failed: {code}");
-                // Final review I2: every other member refuses this record, so the uploader does not keep it either.
-                if code == "E_ASSET_CLOCK" {
-                    let _ = inner.soundboard().clips.delete(asset);
-                    withdraw_unsent(&inner, community, asset, &blob).await;
-                    return Err(AddError::Clock);
+            match core_call(&inner, move |core| core.asset_send_confirm(&asset.0, &resp)).await {
+                Ok(editors) => awaited(&inner, community, &editors),
+                Err(code) => {
+                    log::info!("soundboard: add: the add's confirm failed: {code}");
+                    // Final review I2: every other member refuses this record, so the uploader does not keep it either.
+                    if code == "E_ASSET_CLOCK" {
+                        let _ = inner.soundboard().clips.delete(asset);
+                        withdraw_unsent(&inner, community, asset, &blob).await;
+                        return Err(AddError::Clock);
+                    }
                 }
             }
         }
@@ -1398,9 +1673,170 @@ async fn remove_flow(
     {
         let _ = stop_flow(inner.clone()).await;
     }
+    let me = inner.snapshot().account.user_id;
+    inner.soundboard().removed_here(community, asset, me);
     dropped_here(&inner, community, &[asset], true).await;
     refresh_list(&inner, community).await;
     Ok(())
+}
+
+/// How long one read of the lists may take while an edit waits for it: as long as a dialog's request may stay unsent.
+const EDIT_READ_MAX: Duration = crate::sync::requests::UNSENT_DEADLINE;
+
+/// The edit's four steps: the lists read, the edit sealed on the newest version, `PUT`, and the lists read again.
+async fn edit_flow(
+    inner: &Arc<Inner>,
+    community: CommunityId,
+    asset: AssetId,
+    base_rev: u64,
+    name: &str,
+    icon: String,
+) -> Result<(), EditError> {
+    let c = community.0;
+    let name = normalise_name(name).ok_or(EditError::Other)?;
+    if inner.snapshot().connection.status != crate::state::ConnectionStatus::Online {
+        return Err(EditError::Offline);
+    }
+    let me = inner.snapshot().account.user_id;
+    // What the sound shows is what this edit gives it, by this account: it is saved, whichever request did it.
+    let own =
+        |row: &CatalogRow| me.is_some() && row.editor == me && row.name == name && row.icon == icon;
+    // Read again first: the instance cannot see a name, so one taken a moment ago is found here or nowhere.
+    let before = listed_now(inner, community, asset).await?;
+    if before.edit_rev != base_rev {
+        return if own(&before) {
+            Ok(())
+        } else {
+            Err(EditError::Changed { by: before.editor })
+        };
+    }
+    let (n, i) = (name.clone(), icon.clone());
+    let prepared = core_call(inner, move |core| {
+        core.asset_prepare_edit(&c, &asset.0, base_rev, &n, &i)
+    })
+    .await
+    .map_err(|code| match code.as_str() {
+        "E_ASSET_NAME_TAKEN" => EditError::NameTaken,
+        "E_CORE_NOT_FOUND" => EditError::Removed {
+            by: inner.soundboard().gone(community, asset).flatten(),
+        },
+        _ => EditError::Other,
+    })?;
+    let sealed = Value::decode(&prepared)
+        .ok()
+        .and_then(|v| arr(&v, 2).ok().map(|a| a[1].clone()))
+        .ok_or(EditError::Other)?;
+    let body = Value::Array(vec![Value::Uint(base_rev), sealed]).encode();
+    let put = inner.api().put_asset_edit(&c, &before.blob, body).await;
+    let put = put.map_err(|e| {
+        log::info!(
+            "soundboard: edit: PUT refused: status {} code {}",
+            e.status,
+            e.code
+        );
+        e.status
+    });
+    // The lists say what became of it, whatever the answer was: that can be the answer to a second try, the first one's
+    // being lost.
+    let after = listed_now(inner, community, asset).await;
+    let saved = after.as_ref().is_ok_and(own);
+    match put_outcome(base_rev, put, after, saved) {
+        // The instance has one code for both.
+        Err(EditError::Forbidden) if put == Err(403) && under_timeout(inner, community).await => {
+            Err(EditError::TimedOut)
+        }
+        outcome => outcome,
+    }
+}
+
+/// What became of an edit made on `base_rev`: `put` is the answer of its `PUT` (the number the instance gave it, or the
+/// status), `after` the sound in the lists read since, and `own` whether that shows this edit's words by this account,
+/// judged here as every member judges it.
+fn put_outcome(
+    base_rev: u64,
+    put: Result<u64, u16>,
+    after: Result<CatalogRow, EditError>,
+    own: bool,
+) -> Result<(), EditError> {
+    let newer = after.as_ref().is_ok_and(|row| row.edit_rev > base_rev);
+    if own && newer {
+        return Ok(());
+    }
+    match put {
+        Err(403) => return Err(EditError::Forbidden),
+        // Refused for what was sent, or for how often.
+        Err(400 | 413 | 415 | 426 | 429) => return Err(EditError::Other),
+        // A 409 is somebody else's edit; a 404 that the sound is gone, the server left or the instance too old; no
+        // answer says nothing, and a 200 not that anybody takes the edit.
+        _ => {}
+    }
+    let after = after.map_err(|e| match e {
+        // "Nothing was changed" is not known once the edit went out.
+        EditError::Offline => EditError::Other,
+        e => e,
+    })?;
+    let untaken = put == Ok(after.edit_rev) && after.editor.is_none();
+    Err(if newer && !untaken {
+        EditError::Changed { by: after.editor }
+    } else {
+        EditError::Other
+    })
+}
+
+/// Whether the instance has this account under a timeout in `community`.
+async fn under_timeout(inner: &Arc<Inner>, community: CommunityId) -> bool {
+    let moderation = crate::features::moderation::Moderation::of(inner);
+    matches!(moderation.own_timeout(community).await, Ok(Some(_)))
+}
+
+/// Reads the sounds' two lists, publishes the catalog and answers `asset` as it is listed now, or why an edit of it
+/// cannot go on.
+async fn listed_now(
+    inner: &Arc<Inner>,
+    community: CommunityId,
+    asset: AssetId,
+) -> Result<CatalogRow, EditError> {
+    // No answer, or none in time: the connection says whether that is this device's.
+    let unanswered = || match inner.snapshot().connection.status {
+        crate::state::ConnectionStatus::Online => EditError::Other,
+        _ => EditError::Offline,
+    };
+    let refused = |e: ApiError| match (e.status, e.code.as_str()) {
+        (0, "E_NETWORK") => unanswered(),
+        // An instance without the edit routes, not one that knows no such community.
+        (404, "E_HTTP") => EditError::Other,
+        (403 | 404, _) => EditError::Forbidden,
+        _ => EditError::Other,
+    };
+    // Only the wait ends after EDIT_READ_MAX. The read goes on: cut off once the core has dropped a sound, it would leave
+    // that sound's clip and star.
+    let me = inner.clone();
+    let read = inner.spawn(async move { Ok(read_sounds(&me, community).await) });
+    let Ok(Ok(Ok(read))) = tokio::time::timeout(EDIT_READ_MAX, read).await else {
+        return Err(unanswered());
+    };
+    // One that does not land is behind a newer read, or a star or a clip written beside it: read once more.
+    for _ in 0..LIST_TRIES {
+        if reconcile_catalog(inner, community).await {
+            break;
+        }
+    }
+    let read = read.map_err(refused)?;
+    read.edits.map_err(refused)?;
+    let c = community.0;
+    let raw = core_call(inner, move |core| core.assets_catalog(&c))
+        .await
+        .map_err(|_| EditError::Other)?;
+    let rows = catalog_rows(&raw).map_err(|_| EditError::Other)?;
+    if let Some(row) = rows.into_iter().find(|r| r.asset == asset) {
+        return Ok(row);
+    }
+    Err(match inner.soundboard().gone(community, asset) {
+        Some(by) => EditError::Removed { by },
+        None if !read.listed.contains(&asset) => EditError::Removed { by: None },
+        // Its reference is there and its record is not.
+        None => EditError::Other,
+    })
 }
 
 /// The call this device is in, as a play needs it: its group and community.
@@ -1636,11 +2072,11 @@ pub(crate) async fn reconcile(inner: &Arc<Inner>, server: ListedServer) {
 }
 
 /// The reference lists read again (`asset_refs_ingest`: the icon's, kind 1, the custom emoji's, kind 3, then the
-/// sounds', kind 0; the core judges a joiner complete only once it has read all three), the histories they need, the
-/// entries dropped, the catalog.
+/// sounds', kind 0; the core judges a joiner complete only once it has read all three), then the sounds' edits, the
+/// entries dropped, the catalog. The histories they need are fetched beside this ([`want_histories`]).
 pub(crate) async fn refresh_list(inner: &Arc<Inner>, community: CommunityId) -> Read {
     let c = community.0;
-    let mut steps: Vec<ListStep> = Vec::with_capacity(3);
+    let mut steps: Vec<ListStep> = Vec::with_capacity(4);
     match inner.api().list_icons(&c).await {
         Ok(icons) => {
             let report = core_call(inner, move |core| {
@@ -1648,7 +2084,7 @@ pub(crate) async fn refresh_list(inner: &Arc<Inner>, community: CommunityId) -> 
             })
             .await;
             match report.as_deref().ok().and_then(report_of) {
-                Some((_, users)) => fetch_histories(inner, community, &users).await,
+                Some((_, users)) => awaited(inner, community, &users),
                 None => {
                     steps.push(Err(None));
                     log::warn!("soundboard: the icon list was not ingested");
@@ -1671,7 +2107,7 @@ pub(crate) async fn refresh_list(inner: &Arc<Inner>, community: CommunityId) -> 
             })
             .await;
             match report.as_deref().ok().and_then(report_of) {
-                Some((_, users)) => fetch_histories(inner, community, &users).await,
+                Some((_, users)) => awaited(inner, community, &users),
                 None => {
                     steps.push(Err(None));
                     log::warn!("soundboard: the emoji list was not ingested");
@@ -1687,87 +2123,273 @@ pub(crate) async fn refresh_list(inner: &Arc<Inner>, community: CommunityId) -> 
             );
         }
     }
-    let list = match inner.api().list_assets(&c).await {
-        Ok(l) => l,
-        Err(e) => {
-            log::warn!(
-                "soundboard: the reference list was not read: status {} code {}",
-                e.status,
-                e.code
-            );
-            steps.push(Err(Some(e.status)));
-            reconcile_catalog(inner, community).await;
-            return read_outcome(&steps);
-        }
-    };
-    let live = Rows::of(&list)
-        .map(|r| r.iter().count() as u32)
-        .unwrap_or(0);
-    lock(&inner.soundboard().st)
-        .live_refs
-        .insert(community, live);
-    let report = core_call(inner, move |core| {
-        core.asset_refs_ingest(&c, dilla_core::assets::ASSET_KIND_SOUND, &list, now_ms())
-    })
-    .await;
-    match report.as_deref().ok().and_then(report_of) {
-        Some((dropped, users)) => {
-            if !dropped.is_empty() {
-                dropped_here(inner, community, &dropped, false).await;
+    match read_sounds(inner, community).await {
+        Ok(SoundsRead { edits: Ok(()), .. }) => {}
+        // An edit list that cannot be read holds up nothing: the names stay as they are. It is tried again with the
+        // others only if another try may read it.
+        Ok(SoundsRead { edits: Err(e), .. }) => {
+            if matches!(e.status, 429 | 500..) || e.code == "E_NETWORK" {
+                steps.push(Err(Some(e.status)));
             }
-            fetch_histories(inner, community, &users).await;
         }
-        None => {
-            steps.push(Err(None));
-            log::warn!("soundboard: the reference list was not ingested");
-        }
+        Err(e) => steps.push(Err(Some(e.status))),
     }
     reconcile_catalog(inner, community).await;
     read_outcome(&steps)
 }
 
-/// Each uploader's device-list history from version 1, for the parked records the core cannot judge yet.
-async fn fetch_histories(inner: &Arc<Inner>, community: CommunityId, users: &[[u8; 16]]) {
+/// What one read of the sounds' two lists came to.
+struct SoundsRead {
+    /// The sounds the reference list names.
+    listed: HashSet<AssetId>,
+    /// Whether the edit list was read too.
+    edits: Result<(), ApiError>,
+}
+
+/// The sounds' reference list and then, once it is in, the list of their edits. The histories they need are
+/// fetched beside this ([`want_histories`]), and the catalog is not published. Reads run beside each other; an answer asked for earlier never goes in over a later one.
+async fn read_sounds(inner: &Arc<Inner>, community: CommunityId) -> Result<SoundsRead, ApiError> {
     let c = community.0;
-    let mut stale: Vec<([u8; 16], Vec<u8>)> = Vec::new();
-    for user in users {
-        let user = *user;
-        let Ok((_, history)) =
-            crate::sync::trust::read_device_list_history(inner.api(), &user, 1).await
-        else {
-            log::info!(
-                "soundboard: an uploader's device-list history was not read: E_DEVICE_LIST_STALE"
-            );
-            continue;
-        };
-        let again = history.clone();
-        match core_call(inner, move |core| {
-            core.asset_history_ingest(&c, &user, &history)
+    let rt = inner.soundboard();
+    let seq = rt.list_asked(community, SoundList::References);
+    let list = inner.api().list_assets(&c).await.inspect_err(|e| {
+        log::warn!(
+            "soundboard: the reference list was not read: status {} code {}",
+            e.status,
+            e.code
+        );
+    })?;
+    let listed: HashSet<AssetId> = Rows::of(&list)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|v| v.as_array()?.first().and_then(|b| bin32(b).ok()))
+                .map(|blob| AssetId(dilla_core::assets::derive_asset_id(&c, &blob)))
+                .collect()
         })
-        .await
-        {
-            Ok(_) => {}
-            // No list of the uploader is trusted here yet: offered again after one trust pass (below).
-            Err(code) if code == "E_DEVICE_LIST_STALE" => stale.push((user, again)),
-            Err(code) => {
-                log::info!("soundboard: an uploader's device-list history was refused: {code}")
+        .unwrap_or_default();
+    let live = listed.len() as u32;
+    let (me, names) = (rt.clone(), listed.clone());
+    let report = core_call(inner, move |core| {
+        me.list_in(community, SoundList::References, seq, || {
+            let kind = dilla_core::assets::ASSET_KIND_SOUND;
+            let report = report_of(&core.asset_refs_ingest(&c, kind, &list, now_ms())?);
+            if let Some((dropped, _)) = &report {
+                me.sounds_listed(community, &names, dropped);
             }
+            Ok::<_, dilla_core::client::ClientError>(report)
+        })
+    })
+    .await;
+    match report {
+        Ok(None) => {}
+        Ok(Some(Some((dropped, users)))) => {
+            lock(&rt.st).live_refs.insert(community, live);
+            if !dropped.is_empty() {
+                dropped_here(inner, community, &dropped, false).await;
+            }
+            awaited(inner, community, &users);
+        }
+        _ => {
+            log::warn!("soundboard: the reference list was not ingested");
+            return Err(not_ingested());
         }
     }
-    if stale.is_empty() {
+    let edits = read_edits(inner, community).await;
+    Ok(SoundsRead { listed, edits })
+}
+
+/// The list of the sounds' edits. A list that is not read or not whole changes nothing.
+async fn read_edits(inner: &Arc<Inner>, community: CommunityId) -> Result<(), ApiError> {
+    let c = community.0;
+    let rt = inner.soundboard();
+    let seq = rt.list_asked(community, SoundList::Edits);
+    let list = match inner.api().list_asset_edits(&c).await {
+        Ok(l) => l,
+        Err(e) if e.is(404, "E_HTTP") => {
+            rt.edits_known(false);
+            return Err(e);
+        }
+        Err(e) => {
+            log::warn!(
+                "soundboard: the edit list was not read: status {} code {}",
+                e.status,
+                e.code
+            );
+            return Err(e);
+        }
+    };
+    rt.edits_known(true);
+    let me = rt.clone();
+    let report = core_call(inner, move |core| {
+        me.list_in(community, SoundList::Edits, seq, || {
+            core.asset_edits_ingest(&c, &list, now_ms())
+        })
+    })
+    .await;
+    match report {
+        Ok(None) => Ok(()),
+        // `[changed, needs_history_users]`.
+        Ok(Some(raw)) => {
+            let users = Value::decode(&raw)
+                .ok()
+                .and_then(|v| ids_of(arr(&v, 2).ok()?.get(1)?));
+            awaited(inner, community, &users.unwrap_or_default());
+            Ok(())
+        }
+        Err(code) => {
+            log::warn!("soundboard: the edit list was not ingested: {code}");
+            Err(not_ingested())
+        }
+    }
+}
+
+/// A list that was read and that the core did not take.
+fn not_ingested() -> ApiError {
+    ApiError::local(0, "E_DECODE", "")
+}
+
+/// The wait between two histories: a history is two requests or more, of a budget the messages and the groups use too
+/// (10 a second once it is used up).
+const HISTORY_GAP: Duration = Duration::from_millis(300);
+/// How long one history may take before the next one is fetched.
+const HISTORY_MAX: Duration = Duration::from_secs(30);
+
+/// The core said that records or edits of `community` wait for the histories of `users`.
+fn awaited(inner: &Arc<Inner>, community: CommunityId, users: &[[u8; 16]]) {
+    if !users.is_empty() {
+        want_histories(inner, community);
+    }
+}
+
+/// Fetches, beside whatever the caller does, the device-list histories that records and edits of `community` wait for:
+/// of the uploaders and editors whose keys the core cannot judge yet. Nothing waits for this; what it settles is
+/// published when it is.
+fn want_histories(inner: &Arc<Inner>, community: CommunityId) {
+    if !lock(&inner.soundboard().histories).want(community) {
         return;
     }
-    // The trust pass reads the groups' unjudged leaves once; then every stale uploader's history is offered again.
-    inner.engine().refresh_trust().await;
-    for (user, history) in stale {
-        if let Err(code) = core_call(inner, move |core| {
-            core.asset_history_ingest(&c, &user, &history)
-        })
-        .await
-        {
-            log::info!("soundboard: an uploader's device-list history was refused: {code}");
+    let me = inner.clone();
+    drop(inner.spawn(async move {
+        loop {
+            let next = lock(&me.soundboard().histories).next();
+            let Some(community) = next else {
+                return Ok(());
+            };
+            fetch_histories(&me, community).await;
+        }
+    }));
+}
+
+/// A trust pass took somebody's device list: it may settle what waits here, and a history fetched in vain before may be
+/// a good one now.
+pub(crate) fn on_lists_changed(inner: &Arc<Inner>) {
+    let communities: Vec<CommunityId> = {
+        let st = lock(&inner.soundboard().st);
+        st.reconciled.union(&st.reconciling).copied().collect()
+    };
+    for community in communities {
+        want_histories(inner, community);
+    }
+}
+
+/// The histories `community` waits for, from version 1, one after the other and each user's once. The core is asked anew
+/// after each: a record accepted by one may bring an edit whose editor is awaited next.
+async fn fetch_histories(inner: &Arc<Inner>, community: CommunityId) {
+    let c = community.0;
+    let rt = inner.soundboard();
+    let mut tried = HashSet::new();
+    let mut unknown = Vec::new();
+    loop {
+        let due = core_call(inner, move |core| core.asset_histories_due(&c)).await;
+        let Some((changed, due)) = due.ok().and_then(|raw| histories_due(&raw)) else {
+            log::warn!("soundboard: the awaited histories were not read");
+            return;
+        };
+        if changed {
+            reconcile_catalog(inner, community).await;
+        }
+        let next = lock(&rt.histories).pick(&due, &tried);
+        let Some((user, held)) = next else {
+            if unknown.is_empty() {
+                return;
+            }
+            // The trust pass reads the groups' unjudged leaves once; then each of them is offered again.
+            inner.engine().refresh_trust().await;
+            for (user, held, history) in std::mem::take(&mut unknown) {
+                if let Err(code) = offer_history(inner, community, user, history).await {
+                    history_refused(inner, user, held, &code);
+                }
+            }
+            continue;
+        };
+        if !tried.is_empty() {
+            tokio::time::sleep(HISTORY_GAP).await;
+        }
+        tried.insert(user);
+        let read = crate::sync::trust::read_history(inner.api(), &user, 1);
+        let history = match tokio::time::timeout(HISTORY_MAX, read).await {
+            Ok(Ok((_, history))) => history,
+            // The instance has none that holds together.
+            Ok(Err(e @ ReadFailure::Stale)) => {
+                history_refused(inner, user, held, e.code());
+                continue;
+            }
+            // Not its last word: asked for again when a list is read next.
+            Ok(Err(e)) => {
+                log::info!(
+                    "soundboard: a device-list history was not read: {}",
+                    e.code()
+                );
+                continue;
+            }
+            Err(_) => {
+                log::info!("soundboard: a device-list history was not read: E_TIMEOUT");
+                continue;
+            }
+        };
+        match offer_history(inner, community, user, history.clone()).await {
+            Ok(()) => {}
+            Err(code) if code == "E_DEVICE_LIST_STALE" => unknown.push((user, held, history)),
+            Err(code) => history_refused(inner, user, held, &code),
         }
     }
+}
+
+/// `asset_histories_due`'s answer: whether the catalog changed, and who is awaited.
+fn histories_due(raw: &[u8]) -> Option<(bool, Vec<Awaited>)> {
+    let v = Value::decode(raw).ok()?;
+    let a = arr(&v, 2).ok()?;
+    let due = a[1].as_array()?.iter().map(|row| {
+        let row = arr(row, 2).ok()?;
+        let held = match &row[1] {
+            Value::Null => None,
+            v => Some(uint(v).ok()?),
+        };
+        Some((bin16(&row[0]).ok()?, held))
+    });
+    Some((uint(&a[0]).ok()? == 1, due.collect::<Option<_>>()?))
+}
+
+/// Offers `user`'s history to the core and publishes what it settled, or answers why the core refused it.
+async fn offer_history(
+    inner: &Arc<Inner>,
+    community: CommunityId,
+    user: [u8; 16],
+    history: Vec<u8>,
+) -> Result<(), String> {
+    let c = community.0;
+    core_call(inner, move |core| {
+        core.asset_history_ingest(&c, &user, &history)
+    })
+    .await?;
+    reconcile_catalog(inner, community).await;
+    Ok(())
+}
+
+/// `user`'s history was of no use with version `held` of their list ([`Histories::refused`]).
+fn history_refused(inner: &Arc<Inner>, user: [u8; 16], held: Option<u64>, code: &str) {
+    log::info!("soundboard: a device-list history was refused: {code}");
+    lock(&inner.soundboard().histories).refused(user, held, code);
 }
 
 /// Entries dropped from `community`'s catalog here: clips deleted, favourites tombstoned; playing copies stop only when
@@ -1808,8 +2430,9 @@ fn tombstone(inner: &Arc<Inner>, key: &str) {
 /// repeat-request backoff; the prefetcher looks again. Several of these run beside each other, beside the downloads
 /// and beside a star being pressed: one that ends after a newer one has landed, or after the clip store or a favourite
 /// was written, publishes nothing and starts nothing ([`Runtime::end_read`]): a newer read has landed, or the writer
-/// reads the catalog again ([`downloaded`], [`publish_favourites`]), or the community was forgotten.
-pub(crate) async fn reconcile_catalog(inner: &Arc<Inner>, community: CommunityId) {
+/// reads the catalog again ([`downloaded`], [`publish_favourites`]), or the community was forgotten. Answers whether it
+/// published.
+pub(crate) async fn reconcile_catalog(inner: &Arc<Inner>, community: CommunityId) -> bool {
     let c = community.0;
     let rt = inner.soundboard();
     // Numbered before it reads the core: what it publishes is as old as its start.
@@ -1818,12 +2441,12 @@ pub(crate) async fn reconcile_catalog(inner: &Arc<Inner>, community: CommunityId
         Ok(r) => r,
         Err(code) => {
             log::info!("soundboard: the catalog was not read: {code}");
-            return;
+            return false;
         }
     };
     let Ok(rows) = catalog_rows(&raw) else {
         log::info!("soundboard: the catalog did not decode");
-        return;
+        return false;
     };
     let complete: bool = try_core(inner.engine().core(), move |core| core.assets_complete(&c))
         .await
@@ -1845,6 +2468,10 @@ pub(crate) async fn reconcile_catalog(inner: &Arc<Inner>, community: CommunityId
             st.signature.insert(community, sig);
             st.requests.entry(community).or_default().reset();
         }
+        let editable = st.edits == Some(true);
+        // These rows can be older than what is known to be gone; a sound is not shown as both.
+        let mut removed = rt.removers(community);
+        removed.retain(|a, _| !rows.iter().any(|r| r.asset == *a));
         inner.publish(move |s| {
             s.soundboard.catalogs.insert(
                 community,
@@ -1852,19 +2479,22 @@ pub(crate) async fn reconcile_catalog(inner: &Arc<Inner>, community: CommunityId
                     entries,
                     complete,
                     live_refs,
+                    editable,
+                    removed,
                 },
             );
         });
     });
     tell_landed(landed, lands);
     if !lands {
-        return;
+        return false;
     }
     prefetch(inner);
     // Wire 9: the same catalog holds the server icon.
     crate::features::avatars::runtime::icon_changed(inner, community);
     // Wire 10: and the custom emoji (read after the kind-3 list was ingested).
     crate::features::emoji::runtime::catalog_changed(inner, community);
+    true
 }
 
 /// An assets group's apply changed `assets.community`'s catalog.
@@ -1874,9 +2504,12 @@ pub(crate) fn on_assets_applied(inner: &Arc<Inner>, assets: AssetsApply) {
         let community = CommunityId(assets.community);
         if assets.hint_remove {
             refresh_list(&me, community).await;
+            if me.soundboard().hinted(community, &assets.removes) {
+                reconcile_catalog(&me, community).await;
+            }
         } else {
             if !assets.needs_history.is_empty() {
-                fetch_histories(&me, community, &assets.needs_history).await;
+                want_histories(&me, community);
             }
             reconcile_catalog(&me, community).await;
         }
@@ -2316,8 +2949,9 @@ async fn due(inner: &Arc<Inner>, community: CommunityId) {
                     .flatten()
                 {
                     observe_upload(inner, sent, &resp);
-                    let _ =
+                    let editors =
                         core_call(inner, move |core| core.asset_send_confirm(&asset, &resp)).await;
+                    awaited(inner, community, &editors.unwrap_or_default());
                 }
                 reconcile_catalog(inner, community).await;
             }

@@ -31,6 +31,10 @@ pub trait Section {
     fn save(&mut self) -> bool;
     /// Throws the draft away.
     fn reset(&mut self);
+    /// Whether the draft bar shows for it. Not for a section whose own buttons send what was typed: only leaving asks.
+    fn has_bar(&self) -> bool {
+        true
+    }
     /// A section that saves as you type (Profile) sends its last change before the workspace lets it go. `None` for a
     /// section with no such step; `Some(true)` when the change landed (leaving is then free).
     fn flush(&mut self) -> Option<bool> {
@@ -187,6 +191,7 @@ impl<T> Workspace<T> {
     /// no bar until an edit, as the design draws it (Jonas, 2026-12-18, final review Q1).
     pub fn footer(&self) -> Option<Footer> {
         let flags = self.flags.filter(|f| f.dirty || f.busy)?;
+        self.section.as_ref().filter(|s| s.has_bar())?;
         Some(Footer {
             busy: flags.busy,
             failed: self.save_error,

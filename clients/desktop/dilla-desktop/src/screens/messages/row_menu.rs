@@ -6,9 +6,7 @@
 use std::rc::Rc;
 
 use dilla_desktop_ui::components::action_menu::{ActionMenu, MenuItem};
-use gpui::{
-    AnyElement, App, Entity, FocusHandle, IntoElement, Pixels, Point, SharedString, Window,
-};
+use gpui::{AnyElement, App, Entity, FocusHandle, IntoElement, Pixels, Point, Window};
 
 use super::selection::Pane;
 use super::ui::MessageUi;
@@ -29,12 +27,10 @@ pub struct RowMenu {
 /// What an entry runs.
 pub type Run = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// One entry: its automation id (`menu-item-<id>`), label, danger look, and what it runs.
+/// One entry: what the menu draws (`menu-item-<id>`), and what it runs.
 #[derive(Clone)]
 pub struct Entry {
-    pub id: SharedString,
-    pub label: SharedString,
-    pub danger: bool,
+    pub item: MenuItem,
     pub run: Run,
 }
 
@@ -51,6 +47,7 @@ pub fn open(
     ui.update(cx, |u, cx| {
         u.links.close_menu();
         u.menu = None;
+        u.file_menu = None;
         u.row_menu = Some(RowMenu {
             pane,
             row: row.to_owned(),
@@ -101,10 +98,7 @@ pub fn menu(
     if selection_touches(ui.read(cx), pane, row) {
         items.push(MenuItem::new(COPY, t("messages.menu.copy")));
     }
-    items.extend(entries.iter().map(|e| {
-        let item = MenuItem::new(e.id.clone(), e.label.clone());
-        if e.danger { item.danger() } else { item }
-    }));
+    items.extend(entries.iter().map(|e| e.item.clone()));
     let (pick, change) = (ui.clone(), ui.clone());
     let back_to = back.cloned();
     let menu = ActionMenu::new("message-menu", t("messages.menu.label"), items)
@@ -120,7 +114,7 @@ pub fn menu(
                     window.focus(back, cx);
                 }
                 window.dispatch_action(Box::new(crate::screens::timeline::CopySelection), cx);
-            } else if let Some(e) = entries.iter().find(|e| e.id.as_ref() == id) {
+            } else if let Some(e) = entries.iter().find(|e| e.item.id.as_ref() == id) {
                 // The action runs from the row, not from the closing menu: what it opens (React's grid) remembers the
                 // focus it started from and gives it back there.
                 if let Some(back) = &back_to {

@@ -104,7 +104,7 @@ func TestAPasskeyStandsInForTheCodeAfterAPasswordLoginOwingIt(t *testing.T) {
 	pw := seedPassword(t, deps, u, "correct horse battery staple")
 	enrolTOTP(t, h, deps, token)
 	device := newVirtualAuthenticator(t, deps.Domain, true)
-	enrolPasskeyWith(t, h, token, device, stepUp(t, h, token, stepUpPassword, pw))
+	enrolPasskeyWith(t, h, token, device, codeStepUp(t, h, deps, token))
 
 	status, out := login(t, h, u.Username, pw)
 	if status != http.StatusOK || len(out) != 3 || out[1] != uint64(1) || out[2] != uint64(1) {

@@ -3,7 +3,7 @@
 //! Emoji & GIFs, New members) still drawing every row they took in, on the same drafts and handlers.
 
 use dilla_client::state::server_admin::Access;
-use dilla_desktop::router::{Route, ServerSection, UserSection};
+use dilla_desktop::router::{HostSection, Route, ServerSection, UserSection};
 use dilla_desktop::screens::server_settings::model;
 use dilla_desktop::screens::settings_map::{self, NavEntry};
 use dilla_desktop::slots::SectionId;
@@ -345,6 +345,7 @@ fn wide_sections_are_the_five() {
     assert!(!settings_map::wide(SectionId::User(
         UserSection::Diagnostics
     )));
+    assert!(settings_map::wide(SectionId::Host(HostSection::Reports)));
 }
 
 // ---- old values survive the merge ----

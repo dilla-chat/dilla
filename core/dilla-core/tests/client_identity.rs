@@ -806,6 +806,8 @@ fn open_creates_app_schema_v13_and_reopens_idempotently() {
             "app_account_kinds",
             // Wire 8: the server assets catalog (additive, no schema bump).
             "app_asset_catalog",
+            // The sounds' edits as the instance lists them (additive, no schema bump).
+            "app_asset_edits",
             // Wire 9: which catalog kinds' lists were read since the join (additive); wire 10
             // rebuilds it to admit kind 3 (`an_old_list_read_table_is_rebuilt`).
             "app_asset_list_read",
@@ -837,6 +839,12 @@ fn open_creates_app_schema_v13_and_reopens_idempotently() {
             "app_bot_keypackage_intents",
             "app_bot_keypackage_one_pending",
             "app_device_lists",
+            // Files a moderator removed, a feed of its own (additive).
+            "app_file_removal_cursor",
+            "app_file_removal_entries",
+            "app_file_removal_queue",
+            "app_file_removals",
+            "app_file_removals_by_target",
             "app_groups",
             "app_groups_by_community",
             "app_groups_by_interaction_device",
@@ -846,6 +854,7 @@ fn open_creates_app_schema_v13_and_reopens_idempotently() {
             "app_leaf_added",
             "app_leaf_checked",
             "app_leaf_seen",
+            "app_manual_file_evidence",
             "app_manual_removal_evidence",
             "app_manual_removal_evidence_pending",
             "app_manual_warning_evidence",
@@ -879,9 +888,12 @@ fn open_creates_app_schema_v13_and_reopens_idempotently() {
             "app_removal_actor_lists",
             "app_removal_cursor",
             "app_removal_entries",
+            "app_removal_entries_by_target",
             "app_removal_held",
+            "app_removal_refused",
             "app_removal_tombstones",
             "app_removal_unverified",
+            "app_reports_filed",
             "app_roles",
             "app_search",
             "app_search_config",

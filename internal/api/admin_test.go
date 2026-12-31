@@ -37,7 +37,7 @@ func (e *env) NewInstanceAdmin(username string) string {
 		e.t.Fatalf("CreateDevice: %v", err)
 	}
 	tok := uid.String()
-	e.sess[tok] = sessionFor(uid, did)
+	e.signIn(tok, uid, did)
 	return tok
 }
 

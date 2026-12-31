@@ -610,6 +610,10 @@ func DecodeServerFrame(raw []byte, maxBytes uint64) (Frame, error) {
 			return bad()
 		}
 		out.MessageDeleted = x
+	case opFilesRemoved:
+		if _, err := boundedUint(payload[0], 1, ^uint64(0)); err != nil {
+			return bad()
+		}
 	case OpMessagePlain:
 		x := &MessagePlain{}
 		if x.ChannelID, err = idAt(payload[0]); err != nil {
@@ -788,6 +792,8 @@ func serverSpec(op Opcode) (int, bool, bool, bool) {
 		return 6, true, true, true
 	case OpMessageDeleted:
 		return 2, true, true, true
+	case opFilesRemoved:
+		return 1, true, true, true
 	case OpMessagePlain:
 		return 7, false, true, true
 	case OpInteraction:
@@ -879,6 +885,12 @@ func uintsAt(raw cbor.RawMessage, maximum int) ([]uint64, error) {
 	return out, nil
 }
 func isNull(raw cbor.RawMessage) bool { return len(raw) == 1 && raw[0] == 0xf6 }
+
+// opFilesRemoved is the gateway's files_removed notice (op 23): a moderator removed files of a message of the group.
+// The instance does not send it to managed Bot connections, but another instance might. It is sequenced, so it cannot be
+// dropped unread as app_build is: its n would be missing, and the next frame would look like a gap in the replay. It is
+// decoded, counted and acknowledged, and nothing reads it.
+const opFilesRemoved Opcode = 23
 
 // opAppBuild is the gateway's app_build notice (op 56): the build the instance serves, pushed to web clients on wire 6.
 // The instance does not send it to managed Bot connections, but an older or other instance might; the Bot has no web

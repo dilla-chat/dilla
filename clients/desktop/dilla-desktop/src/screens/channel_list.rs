@@ -66,8 +66,8 @@ pub struct ListModel<'a> {
     pub state: &'a AppState,
     pub community: Option<CommunityId>,
     pub selected: Option<ChannelId>,
-    /// People online (the slice has no presence: this device's own account while connected).
-    pub online: usize,
+    /// People online ([`dilla_client::features::members::online_count`]); `None`: not known, and not said.
+    pub online: Option<usize>,
     /// People in the server's voice channels (the slice's state carries no voice occupancy: 0).
     pub in_voice: usize,
     /// The head's "+" (a new channel): for someone who can manage channels, in a server without categories (Shell.tsx;
@@ -416,13 +416,21 @@ fn row(
     let on_click = handlers.on_select.clone();
     let in_voice = voice.1;
     let badges: Vec<&'static str> = badges.iter().map(|k| t(k)).collect();
-    // ChannelList.tsx: the row is named with its notes ("city-wok, Bot").
+    // Who is away is in no call.
+    let called = (voice.0 > 0 && kind != RowKind::Afk)
+        .then(|| tf("voice.count", &[("n", &voice.0.to_string())]));
     let unknown = privacy_unread.then(|| t("chperm.privacyUnknown"));
+    // ChannelList.tsx: the row is named with its notes ("city-wok, Bot"), a voice row with how many are in its call.
     let named = std::iter::once(c.name.as_str())
+        .chain(called.as_deref())
         .chain(unknown)
         .chain(badges.iter().copied())
         .collect::<Vec<_>>()
         .join(", ");
+    let group = SharedString::from(format!("voice-item-{}", c.id.hex()));
+    // A voice row the device is not in offers its join. The AFK row offers none (Jonas): it lists who is away, and nobody
+    // joins it from the list.
+    let joins = c.kind == 1 && kind != RowKind::Afk && !in_voice;
     let row = Row::new(row_id(&c.name), c.name.clone(), kind)
         .badges(badges.iter().copied())
         .voice(voice.0, voice.1)
@@ -440,6 +448,11 @@ fn row(
                 crate::screens::voice::join(id, crate::screens::voice::wid(window), cx);
             }
         });
+    let row = if joins {
+        row.join_over_count(group.clone())
+    } else {
+        row
+    };
     // A lock after the name for a channel `@everyone` may not view (named "private" for a screen reader; not in the header).
     // One whose privacy is not known has a mark of its own: it looks neither private nor public.
     let row = if privacy_unread {
@@ -506,7 +519,6 @@ fn row(
         probe_id("focus-channel", &c.name),
         &focus,
     ));
-    let group = SharedString::from(format!("voice-item-{}", c.id.hex()));
     // `--list-gap` above the item: a text row's margin collapses out of its `<li>` (above it, and below it onto the next
     // item); a voice row's margins stay inside its `flow-root` item (VoiceChannelRow.css), so a voice item has a gap
     // above it only under a text row.
@@ -516,10 +528,9 @@ fn row(
         Pixels::ZERO
     };
     let mut item = div().relative().group(group.clone()).mt(gap).child(wrapper);
-    // A voice row the device is not in offers its join icon over the row's slot while hovered (VoiceChannelRow.css
-    // `.d-voice-row__join`); its click joins (17) and never opens the row. The AFK row offers none (Jonas): it lists who
-    // is away, and nobody joins it from the list.
-    if c.kind == 1 && kind != RowKind::Afk && !voice.1 {
+    // The join icon stands over the row's slot while hovered (VoiceChannelRow.css `.d-voice-row__join`); its click joins
+    // (17) and never opens the row.
+    if joins {
         item = item.child(
             div()
                 .debug_selector({
@@ -850,8 +861,11 @@ pub fn render(
         .pl(Pixels::from(css::STATS_LEFT))
         .pb(Pixels::from(css::STATS_BOTTOM))
         .gap(Pixels::from(css::STATS_GAP))
-        .child(
+        .children(model.online.map(|online| {
+            let words = tf("layout.sidebar.online", &[("n", &online.to_string())]);
+            let selector = words.clone();
             div()
+                .debug_selector(move || selector)
                 .flex()
                 .items_center()
                 .gap(Pixels::from(css::STAT_GAP))
@@ -859,14 +873,11 @@ pub fn render(
                     div()
                         .size(Pixels::from(css::LIVE_DOT))
                         .rounded_full()
-                        .bg(live_dot_colour(model.online)),
+                        .bg(live_dot_colour(online)),
                 )
-                .child(meta(tf(
-                    "layout.sidebar.online",
-                    &[("n", &model.online.to_string())],
-                ))),
-        )
-        .child(meta("·".to_owned()))
+                .child(meta(words))
+        }))
+        .children(model.online.map(|_| meta("·".to_owned())))
         .child(meta(tf(
             "layout.sidebar.inVoice",
             &[("n", &model.in_voice.to_string())],

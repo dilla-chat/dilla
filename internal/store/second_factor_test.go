@@ -11,6 +11,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -500,6 +501,35 @@ func TestTheFactorDeletesTouchOnlyTheirOwnAccount(t *testing.T) {
 			if n, err := repo.CountRecoveryCodes(ctx, mallory); err != nil || n != 1 {
 				t.Fatalf("mallory's recovery codes = %d, %v; want 1", n, err)
 			}
+		})
+	}
+}
+
+// TestListRecoveryCodes: the whole set with its time, used codes too; a new set takes the place of the old one.
+func TestListRecoveryCodes(t *testing.T) {
+	ctx := context.Background()
+	for name, repo := range engines(t) {
+		t.Run(name, func(t *testing.T) {
+			user, other := seedUser(ctx, t, repo).ID, seedUser(ctx, t, repo).ID
+			a, b, c := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32), bytes.Repeat([]byte{3}, 32)
+			want := func(rows ...store.RecoveryCodeRow) {
+				t.Helper()
+				if got, err := repo.ListRecoveryCodes(ctx, user); err != nil || !slices.EqualFunc(got, rows, func(x, y store.RecoveryCodeRow) bool {
+					return bytes.Equal(x.Hash, y.Hash) && x.Created == y.Created
+				}) {
+					t.Fatalf("ListRecoveryCodes = %v (%v), want %v", got, err, rows)
+				}
+			}
+			want()
+			if err := errors.Join(repo.PutRecoveryCodes(ctx, other, [][]byte{c}, 3), repo.PutRecoveryCodes(ctx, user, [][]byte{b, a}, 5),
+				repo.ConsumeRecoveryCode(ctx, user, a, 6)); err != nil {
+				t.Fatal(err)
+			}
+			want(store.RecoveryCodeRow{Hash: a, Created: 5}, store.RecoveryCodeRow{Hash: b, Created: 5})
+			if err := repo.PutRecoveryCodes(ctx, user, [][]byte{c}, 7); err != nil {
+				t.Fatal(err)
+			}
+			want(store.RecoveryCodeRow{Hash: c, Created: 7})
 		})
 	}
 }

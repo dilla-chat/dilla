@@ -170,7 +170,7 @@ pub fn server_of(invite: &str) -> Option<url::Url> {
 }
 
 /// `server`'s host as the person knows it, with its port when it has one of its own.
-fn host_of(server: &url::Url) -> String {
+pub(crate) fn host_of(server: &url::Url) -> String {
     let host = server.host_str().unwrap_or_default();
     match server.port() {
         Some(port) => format!("{host}:{port}"),

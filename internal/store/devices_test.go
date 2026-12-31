@@ -135,6 +135,25 @@ func TestCountLiveDevicesByUserSkipsRevokedAndOtherUsers(t *testing.T) {
 	}
 }
 
+// What a device of a deleted account is told hangs on when it was revoked.
+func TestASecondRevocationKeepsTheTimeOfTheFirst(t *testing.T) {
+	for engine, repo := range engines(t) {
+		t.Run(engine, func(t *testing.T) {
+			ctx := t.Context()
+			device := seedDeviceAt(ctx, t, repo, seedUser(ctx, t, repo).ID, 100, nil)
+			for _, at := range []int64{160, 170} {
+				if err := repo.RevokeDevice(ctx, device, at); err != nil {
+					t.Fatalf("RevokeDevice at %d: %v", at, err)
+				}
+			}
+			row, err := repo.GetDevice(ctx, device)
+			if err != nil || row.RevokedAt == nil || *row.RevokedAt != 160 {
+				t.Errorf("revoked at %v (%v), want 160", row.RevokedAt, err)
+			}
+		})
+	}
+}
+
 // L-SQL-21 for the enrolment rate (Q04): every enrolment since the cutoff, inclusive, ascending,
 // revoked devices included.
 func TestListDeviceCreationsSinceIsAscendingAndKeepsRevokedDevices(t *testing.T) {

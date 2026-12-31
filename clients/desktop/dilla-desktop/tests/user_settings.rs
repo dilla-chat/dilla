@@ -338,6 +338,47 @@ fn native_user_settings_sign_in() {
     assert!(report.text_lines > 0);
 }
 
+/// The same section with "Recent changes".
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_user_settings_changed_sign_in() {
+    dilla_parity::screen::assert_native_screen(
+        &fixture_path("sign-in-changes"),
+        "user-settings-sign-in-changes",
+        |app| {
+            app.wait_for("signin-changes-devices", Duration::from_secs(60));
+        },
+    )
+    .unwrap_or_else(|e| panic!("user-settings/sign-in-changes differs from its golden shot: {e}"));
+}
+
+/// "Confirm it is you" over it, before a change: on the passkey the account has, and after "Use a code instead".
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_user_settings_sign_in_confirm() {
+    for (golden, code) in [
+        ("user-settings-sign-in-confirm", false),
+        ("user-settings-sign-in-confirm-code", true),
+    ] {
+        dilla_parity::screen::assert_native_screen(&fixture_path("sign-in"), golden, |app| {
+            app.wait_for("signin-codes-make", Duration::from_secs(60));
+            app.click("signin-codes-make");
+            app.wait_for("stepup-other-way", Duration::from_secs(10));
+            if code {
+                app.click("stepup-other-way");
+                app.wait_for("stepup-code", Duration::from_secs(10));
+            }
+        })
+        .unwrap_or_else(|e| panic!("{golden} differs from its golden shot: {e}"));
+    }
+}
+
 /// Settings → Keyboard (`keyboard`, 1280x800, and `keyboard-b`): the shortcuts table with push to talk's row after Deafen
 /// and Change on the three voice rows. GPUI references since desktop polish 1 (Jonas 2026-11-29): the web's table has no
 /// rebinding.
@@ -434,7 +475,7 @@ fn keyboard_user_settings_focus_order(cx: &mut TestAppContext) {
 /// list in `keyboard_table_matches_bindings`).
 #[test]
 fn keyboard_user_settings_every_shortcut_is_a_keystroke() {
-    assert_eq!(SHORTCUTS.len(), 10);
+    assert_eq!(SHORTCUTS.len(), 12);
     for s in SHORTCUTS {
         let k = gpui::Keystroke::parse(s.keystroke).expect(s.keystroke);
         assert!(!k.key.is_empty(), "{}", s.keystroke);
@@ -462,6 +503,8 @@ fn keyboard_table_follows_the_registered_bindings(cx: &mut TestAppContext) {
             "signalSettings.keyboard.close" => None,
             "signalSettings.keyboard.jump" => Some("dilla_shell::JumpToPresent"),
             "keyboard.dmCallAction" => Some("dilla_shell::CallOpenDm"),
+            "signalSettings.keyboard.members" => Some("dilla_shell::ToggleMembers"),
+            "signalSettings.keyboard.threads" => Some("dilla_shell::ToggleThreads"),
             "keyboard.jumpUnreadAction" => Some("message_log::JumpUnread"),
             "settingsRedesign.keyboard.openSettings" => Some("dilla_shell::OpenSettings"),
             other => panic!("{other}: a Settings -> Keyboard row this test does not know"),
@@ -1593,5 +1636,660 @@ mod key_dialogs {
         let confirm = confirm.expect("its Remove");
         assert!(!confirm.disabled);
         // What it sends without a key is `dilla-client`'s own test against a host.
+    }
+}
+
+// ---- the Host side (moderation plan Task 1.4) ----
+
+/// The third side of the settings, for the people who run the host. It is on show while the host says so
+/// (`AppState::reports.host_admin`) and at no other time.
+#[cfg(feature = "automation")]
+mod host_side {
+    use std::cell::RefCell;
+    use std::path::Path;
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    use dilla_client::state::AppState;
+    use dilla_desktop::app::{AppView, Launch};
+    use dilla_desktop::edit_state::{Flags, Section};
+    use dilla_desktop::router::{HostSection, Route, UserSection};
+    use dilla_desktop::screens::settings_host::{
+        self, Dest, SettingsEvent, SettingsWorkspace, UserSettingsHost,
+    };
+    use dilla_desktop::slots::{SectionId, SlotCx};
+    use dilla_desktop::strings::t;
+    use dilla_desktop_ui::components::settings::nav::Audience;
+    use gpui::{Entity, TestAppContext, VisualTestContext};
+
+    use super::redesign::{COMMUNITY, centre_of, click_node, managed_state, says, tree_now};
+
+    const REPORTS: SectionId = SectionId::Host(HostSection::Reports);
+
+    /// The owner of Midgard, who runs the host or not.
+    fn person(host_admin: bool) -> AppState {
+        let mut s = managed_state(COMMUNITY);
+        s.account.username = "ada".into();
+        s.diagnostics.instance_name = Some("dilla.example".into());
+        s.reports.host_admin = host_admin;
+        s
+    }
+
+    type Routes = Rc<RefCell<Vec<Route>>>;
+
+    /// The user settings over `state`, opened over Midgard, with the routes they ask for.
+    fn settings(
+        cx: &mut TestAppContext,
+        state: AppState,
+    ) -> (Entity<UserSettingsHost>, &mut VisualTestContext, Routes) {
+        cx.update(dilla_desktop::install);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let ctx = SlotCx {
+            state: Arc::new(state),
+            ..SlotCx::default()
+        };
+        let (host, vcx) = cx.add_window_view(|_, cx| {
+            let mut h = UserSettingsHost::new(Some(UserSection::Appearance), None, ctx, cx);
+            h.set_opened_over(Some(COMMUNITY));
+            h
+        });
+        vcx.simulate_resize(gpui::size(gpui::px(1280.0), gpui::px(800.0)));
+        let routes = Routes::default();
+        let log = routes.clone();
+        vcx.update(|_, cx| {
+            cx.subscribe(&host, move |_, SettingsEvent::Navigate(route), _| {
+                log.borrow_mut().push(route.clone());
+            })
+            .detach();
+        });
+        vcx.run_until_parked();
+        (host, vcx, routes)
+    }
+
+    /// The app's shell over a server of the viewer's, who runs the host or not.
+    fn app(cx: &mut TestAppContext, host_admin: bool) -> (Entity<AppView>, &mut VisualTestContext) {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../parity/fixtures/shell/channel-view.json");
+        let mut loaded = dilla_desktop::fixture::Fixture::load(&path, None).expect("the fixture");
+        loaded.state.reports.host_admin = host_admin;
+        cx.update(dilla_desktop::install);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (app, vcx) =
+            cx.add_window_view(|window, cx| AppView::new(Launch::fixture(loaded), window, cx));
+        vcx.simulate_resize(gpui::size(gpui::px(1280.0), gpui::px(800.0)));
+        vcx.run_until_parked();
+        (app, vcx)
+    }
+
+    fn open(app: &Entity<AppView>, vcx: &mut VisualTestContext, route: &Route) {
+        app.update_in(vcx, |a, window, cx| a.open_route(route, window, cx));
+        vcx.run_until_parked();
+    }
+
+    fn user_host(app: &Entity<AppView>, vcx: &mut VisualTestContext) -> Entity<UserSettingsHost> {
+        app.read_with(vcx, |a, _| a.settings_host())
+            .expect("the user settings show")
+            .0
+    }
+
+    /// The names of the tabs drawn, the chosen one in brackets.
+    fn tabs(vcx: &mut VisualTestContext) -> String {
+        let tree = tree_now(vcx);
+        tree.nodes
+            .iter()
+            .filter(|n| n.role == "Tab")
+            .map(|n| match (n.name().unwrap_or_default(), n.selected) {
+                (name, Some(true)) => format!("[{name}]"),
+                (name, _) => name.to_owned(),
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn links(vcx: &mut VisualTestContext) -> Vec<String> {
+        let tree = tree_now(vcx);
+        tree.nodes
+            .iter()
+            .filter(|n| n.role == "Link")
+            .filter_map(|n| n.name().map(str::to_owned))
+            .collect()
+    }
+
+    fn shown(host: &Entity<UserSettingsHost>, vcx: &mut VisualTestContext) -> SectionId {
+        host.read_with(vcx, |h, _| h.shown())
+    }
+
+    fn set_flag(host: &Entity<UserSettingsHost>, vcx: &mut VisualTestContext, on: bool) {
+        host.update(vcx, |h, cx| h.set_state(Arc::new(person(on)), cx));
+        vcx.run_until_parked();
+    }
+
+    fn press(vcx: &mut VisualTestContext, key: &'static str) {
+        vcx.simulate_keystrokes(key);
+        vcx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse(key).expect("a key"),
+        });
+        vcx.run_until_parked();
+    }
+
+    fn focused(vcx: &mut VisualTestContext) -> Option<String> {
+        tree_now(vcx)
+            .focused()
+            .and_then(|n| n.name().map(str::to_owned))
+    }
+
+    fn announced(vcx: &mut VisualTestContext) -> Option<String> {
+        vcx.update(|window, cx| {
+            dilla_desktop_ui::a11y::last_announcement(window, cx).map(|s| s.to_string())
+        })
+    }
+
+    /// The focus is on something that is drawn, or on the settings themselves: Tab goes on from there.
+    fn focus_is_in(vcx: &mut VisualTestContext, host: &Entity<UserSettingsHost>) {
+        let root = host.read_with(vcx, gpui::Focusable::focus_handle);
+        assert!(
+            vcx.update(|window, cx| root.contains_focused(window, cx)),
+            "the keyboard is still in the settings"
+        );
+    }
+
+    /// Types in the server's name: an unsaved draft in a server's settings.
+    fn type_a_server_name(vcx: &mut VisualTestContext) {
+        let tree = tree_now(vcx);
+        let name = tree
+            .nodes
+            .iter()
+            .find(|n| n.role == "TextInput" && n.name() == Some(t("admin.overview.name")))
+            .expect("the server's name field");
+        let (x, y) = centre_of(name);
+        vcx.simulate_click(
+            gpui::point(gpui::px(x), gpui::px(y)),
+            gpui::Modifiers::none(),
+        );
+        vcx.simulate_input(" draft");
+        vcx.run_until_parked();
+    }
+
+    struct Draft(Rc<RefCell<usize>>);
+    impl Section for Draft {
+        fn save(&mut self) -> bool {
+            true
+        }
+        fn reset(&mut self) {
+            *self.0.borrow_mut() += 1;
+        }
+    }
+
+    /// An unsaved draft in the open section; the number counts its resets.
+    fn draft(ws: &SettingsWorkspace) -> Rc<RefCell<usize>> {
+        let resets = Rc::new(RefCell::new(0));
+        ws.borrow_mut().attach(Box::new(Draft(resets.clone())));
+        ws.borrow_mut().publish(Flags {
+            dirty: true,
+            busy: false,
+            can_save: true,
+        });
+        resets
+    }
+
+    #[gpui::test]
+    fn the_host_tab_is_there_only_for_people_who_run_the_host(cx: &mut TestAppContext) {
+        let (host, vcx, _) = settings(cx, person(false));
+        assert_eq!(tabs(vcx), "[You] Server");
+        // It comes with the flag, and does not move the person.
+        set_flag(&host, vcx, true);
+        assert_eq!(tabs(vcx), "[You] Server Host");
+        assert_eq!(shown(&host, vcx), SectionId::User(UserSection::Appearance));
+        set_flag(&host, vcx, false);
+        assert_eq!(tabs(vcx), "[You] Server");
+
+        // The server's settings have the same three sides.
+        for (admin, want) in [(true, "You [Server] Host"), (false, "You [Server]")] {
+            let (app, vcx) = app(cx, admin);
+            open(&app, vcx, &Route::Settings(None));
+            click_node(vcx, "Tab", "Server");
+            assert_eq!(
+                app.read_with(vcx, |a, _| a.screen_name()),
+                "server-settings"
+            );
+            assert_eq!(tabs(vcx), want);
+        }
+    }
+
+    /// The side as the boards draw it (q02): the host's name, one group with one entry, the page's head; no version line.
+    #[gpui::test]
+    fn the_host_side_shows_the_hosts_own_nav(cx: &mut TestAppContext) {
+        let (host, vcx, routes) = settings(cx, person(true));
+        click_node(vcx, "Tab", "Host");
+        assert_eq!(shown(&host, vcx), REPORTS);
+        assert_eq!(
+            *routes.borrow(),
+            [Route::HostSettings(HostSection::Reports)]
+        );
+        assert_eq!(tabs(vcx), "You Server [Host]");
+        assert_eq!(links(vcx), ["Reports"]);
+        assert!(vcx.debug_bounds("settings-identity-host").is_some());
+        assert!(vcx.debug_bounds("settings-version").is_none());
+        let tree = tree_now(vcx);
+        assert!(says(&tree, t("settingsRedesign.host.reports.intro")));
+        assert!(tree.find("Heading", "Reports").is_some());
+
+        // Back on You, the section that was open.
+        click_node(vcx, "Tab", "You");
+        assert_eq!(shown(&host, vcx), SectionId::User(UserSection::Appearance));
+        assert!(vcx.debug_bounds("settings-identity-person").is_some());
+    }
+
+    /// Between two sides of one view the focus stays on the tab that was pressed.
+    #[gpui::test]
+    fn the_host_side_opens_with_keys_alone(cx: &mut TestAppContext) {
+        let (host, vcx, _) = settings(cx, person(true));
+        press(vcx, "tab");
+        press(vcx, "left");
+        press(vcx, "enter");
+        assert_eq!(shown(&host, vcx), REPORTS);
+        assert_eq!(focused(vcx).as_deref(), Some("Host"));
+        // Then the search and the nav's one entry, and Escape closes.
+        press(vcx, "tab");
+        press(vcx, "tab");
+        assert_eq!(focused(vcx).as_deref(), Some("Reports"));
+    }
+
+    #[gpui::test]
+    fn the_reports_row_says_how_many_are_open(cx: &mut TestAppContext) {
+        let (host, vcx, _) = settings(cx, person(true));
+        host.update(vcx, |h, cx| h.request(Dest::Section(REPORTS), cx));
+        vcx.run_until_parked();
+        let set = |vcx: &mut VisualTestContext, n| {
+            vcx.update(|window, cx| settings_host::set_open_reports(n, window, cx));
+            vcx.run_until_parked();
+        };
+        assert_eq!(links(vcx), ["Reports"], "nothing was read yet");
+        set(vcx, Some(9));
+        assert_eq!(links(vcx), ["Reports, 9 open"]);
+        assert!(vcx.debug_bounds("nav-count-host:reports").is_some());
+        // None open: no number on the row (q02).
+        set(vcx, Some(0));
+        assert_eq!(links(vcx), ["Reports"]);
+        set(vcx, Some(9));
+        // The count goes with the page.
+        for away in [Dest::Audience(Audience::You), Dest::Section(REPORTS)] {
+            host.update(vcx, |h, cx| h.request(away, cx));
+            vcx.run_until_parked();
+        }
+        assert_eq!(links(vcx), ["Reports"]);
+        // A page that answers after the side closed leaves nothing behind.
+        host.update(vcx, |h, cx| h.request(Dest::Audience(Audience::You), cx));
+        set(vcx, Some(4));
+        host.update(vcx, |h, cx| h.request(Dest::Section(REPORTS), cx));
+        vcx.run_until_parked();
+        assert_eq!(links(vcx), ["Reports"]);
+    }
+
+    #[gpui::test]
+    fn losing_the_flag_leaves_the_host_side(cx: &mut TestAppContext) {
+        let (host, vcx, routes) = settings(cx, person(true));
+        click_node(vcx, "Tab", "Host");
+        vcx.update(|window, cx| settings_host::set_open_reports(Some(9), window, cx));
+        vcx.run_until_parked();
+        press(vcx, "tab");
+        press(vcx, "tab");
+        assert_eq!(focused(vcx).as_deref(), Some("Reports, 9 open"));
+        set_flag(&host, vcx, false);
+        assert_eq!(shown(&host, vcx), SectionId::User(UserSection::Appearance));
+        assert_eq!(
+            routes.borrow().last(),
+            Some(&Route::Settings(Some(UserSection::Appearance)))
+        );
+        assert_eq!(tabs(vcx), "[You] Server");
+        let tree = tree_now(vcx);
+        assert!(
+            !tree
+                .nodes
+                .iter()
+                .any(|n| n.name().is_some_and(|l| l.contains("eport"))),
+            "no trace of the reports"
+        );
+        assert!(!tree.nodes.iter().any(|n| n.role == "Alert"), "no error");
+        // The settings say what a server's say when the access there changed, and a reader hears it.
+        assert_eq!(
+            announced(vcx).as_deref(),
+            Some(t("settingsRedesign.access.changed"))
+        );
+        assert!(says(&tree, t("settingsRedesign.access.changed")));
+        // The focus was on the row that went.
+        focus_is_in(vcx, &host);
+        // The next section takes the line away.
+        host.update(vcx, |h, cx| {
+            h.request(Dest::Section(SectionId::User(UserSection::Keyboard)), cx)
+        });
+        vcx.run_until_parked();
+        assert!(!says(&tree_now(vcx), t("settingsRedesign.access.changed")));
+        // The flag that comes back moves nobody, and the count is gone.
+        set_flag(&host, vcx, true);
+        assert_eq!(shown(&host, vcx), SectionId::User(UserSection::Keyboard));
+        click_node(vcx, "Tab", "Host");
+        assert_eq!(links(vcx), ["Reports"]);
+    }
+
+    /// With the keyboard on the Host tab, not chosen, when it goes: the focus moves to the chosen tab, on both hosts.
+    #[gpui::test]
+    fn the_focus_of_a_tab_that_goes_moves_to_the_chosen_one(cx: &mut TestAppContext) {
+        let (host, vcx, _) = settings(cx, person(true));
+        press(vcx, "tab");
+        press(vcx, "left");
+        assert_eq!(focused(vcx).as_deref(), Some("Host"));
+        set_flag(&host, vcx, false);
+        assert_eq!(focused(vcx).as_deref(), Some("You"));
+
+        let (app, vcx) = app(cx, true);
+        open(&app, vcx, &Route::Settings(None));
+        click_node(vcx, "Tab", "Server");
+        press(vcx, "right");
+        assert_eq!(focused(vcx).as_deref(), Some("Host"));
+        let view = app
+            .read_with(vcx, |a, _| a.server_settings())
+            .expect("the server's settings")
+            .0;
+        let mut state = app
+            .read_with(vcx, |a, _| a.shell())
+            .expect("the shell")
+            .read_with(vcx, |s, _| (*s.slot_cx().state).clone());
+        state.reports.host_admin = false;
+        view.update(vcx, |v, cx| v.set_state(Arc::new(state), cx));
+        vcx.run_until_parked();
+        assert_eq!(tabs(vcx), "You [Server]");
+        assert_eq!(focused(vcx).as_deref(), Some("Server"));
+    }
+
+    /// With a search typed. (With a note typed: `host_reports`, `losing_the_flag_takes_the_note_and_its_question`.)
+    #[gpui::test]
+    fn losing_the_flag_takes_the_result_of_a_search(cx: &mut TestAppContext) {
+        let (host, vcx, _) = settings(cx, person(true));
+        host.update(vcx, |h, cx| h.request(Dest::Section(REPORTS), cx));
+        press(vcx, "tab");
+        press(vcx, "tab");
+        vcx.simulate_input("reports");
+        vcx.run_until_parked();
+        assert_eq!(links(vcx).len(), 1);
+        set_flag(&host, vcx, false);
+        assert!(links(vcx).is_empty(), "the result went too");
+        assert_eq!(
+            host.read_with(vcx, |h, _| h.search_query().to_owned()),
+            "reports"
+        );
+        focus_is_in(vcx, &host);
+    }
+
+    /// A way to the Host side that was waiting behind the question when the flag went leads nowhere.
+    #[gpui::test]
+    fn a_waiting_way_to_the_host_side_goes_with_the_flag(cx: &mut TestAppContext) {
+        let (host, vcx, routes) = settings(cx, person(true));
+        let ws = host.read_with(vcx, |h, _| h.workspace());
+        draft(&ws);
+        click_node(vcx, "Tab", "Host");
+        assert!(ws.borrow().prompt_open());
+        set_flag(&host, vcx, false);
+        assert!(
+            ws.borrow().prompt_open(),
+            "the draft on You is the person's"
+        );
+        host.update(vcx, |h, cx| h.discard(cx));
+        vcx.run_until_parked();
+        assert_eq!(shown(&host, vcx), SectionId::User(UserSection::Appearance));
+        assert!(routes.borrow().is_empty());
+    }
+
+    #[gpui::test]
+    fn unsaved_changes_are_asked_about_before_the_host_side_opens(cx: &mut TestAppContext) {
+        // From You.
+        let (host, vcx, _) = settings(cx, person(true));
+        let ws = host.read_with(vcx, |h, _| h.workspace());
+        let resets = draft(&ws);
+        click_node(vcx, "Tab", "Host");
+        assert!(ws.borrow().prompt_open());
+        assert_eq!(shown(&host, vcx), SectionId::User(UserSection::Appearance));
+        press(vcx, "escape");
+        assert!(!ws.borrow().prompt_open());
+        assert_eq!(*resets.borrow(), 0, "Keep editing keeps the draft");
+        click_node(vcx, "Tab", "Host");
+        host.update(vcx, |h, cx| h.discard(cx));
+        vcx.run_until_parked();
+        assert_eq!(*resets.borrow(), 1);
+        assert_eq!(shown(&host, vcx), REPORTS);
+
+        // From a server's settings.
+        let (app, vcx) = app(cx, true);
+        open(&app, vcx, &Route::Settings(None));
+        click_node(vcx, "Tab", "Server");
+        let view = app
+            .read_with(vcx, |a, _| a.server_settings())
+            .expect("the server's settings")
+            .0;
+        let ws = view.read_with(vcx, |v, _| v.workspace());
+        type_a_server_name(vcx);
+        click_node(vcx, "Tab", "Host");
+        assert!(ws.borrow().prompt_open());
+        assert_eq!(
+            app.read_with(vcx, |a, _| a.screen_name()),
+            "server-settings"
+        );
+        view.update(vcx, |v, cx| v.discard(cx));
+        vcx.run_until_parked();
+        assert_eq!(app.read_with(vcx, |a, _| a.screen_name()), "settings");
+        let host = user_host(&app, vcx);
+        assert_eq!(shown(&host, vcx), REPORTS);
+        assert_eq!(tabs(vcx), "You Server [Host]");
+        // Closing brings the shell back.
+        press(vcx, "escape");
+        assert_eq!(app.read_with(vcx, |a, _| a.screen_name()), "shell");
+    }
+
+    #[gpui::test]
+    fn settings_search_finds_reports_only_for_admins(cx: &mut TestAppContext) {
+        let find = |vcx: &mut VisualTestContext| {
+            press(vcx, "tab");
+            press(vcx, "tab");
+            vcx.simulate_input("reports");
+            vcx.run_until_parked();
+        };
+        let (host, vcx, _) = settings(cx, person(false));
+        find(vcx);
+        assert!(host.read_with(vcx, |h, _| h.search_results()).is_empty());
+
+        let (host, vcx, _) = settings(cx, person(true));
+        find(vcx);
+        let found = host.read_with(vcx, |h, _| h.search_results());
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].label, "Reports");
+        assert_eq!(found[0].breadcrumb, "Host / Reports");
+        press(vcx, "enter");
+        assert_eq!(shown(&host, vcx), REPORTS);
+
+        // A server's settings, and the search over the shell.
+        for admin in [true, false] {
+            let (app, vcx) = app(cx, admin);
+            let wid = vcx.update(|window, _| window.window_handle().window_id());
+            vcx.update(|_, cx| {
+                dilla_desktop::screens::search::request_open_with(wid, "reports".into(), cx)
+            });
+            vcx.run_until_parked();
+            let rows = vcx
+                .update(|window, cx| dilla_desktop::screens::search::inspect(window, cx))
+                .expect("the search is open")
+                .rows;
+            assert_eq!(
+                rows.iter()
+                    .any(|(_, sub)| sub.as_deref() == Some("Host / Reports")),
+                admin
+            );
+            if admin {
+                press(vcx, "enter");
+                let host = user_host(&app, vcx);
+                assert_eq!(shown(&host, vcx), REPORTS);
+            } else {
+                press(vcx, "escape");
+                open(&app, vcx, &Route::Settings(None));
+            }
+            click_node(vcx, "Tab", "Server");
+            // The keyboard is on the tab, and the search is next.
+            press(vcx, "tab");
+            vcx.simulate_input("reports");
+            vcx.run_until_parked();
+            let view = app
+                .read_with(vcx, |a, _| a.server_settings())
+                .expect("the server's settings")
+                .0;
+            let found = view.read_with(vcx, |v, _| v.search_results());
+            assert_eq!(found.len(), usize::from(admin));
+            if admin {
+                press(vcx, "enter");
+                let host = user_host(&app, vcx);
+                assert_eq!(shown(&host, vcx), REPORTS);
+            }
+        }
+    }
+
+    /// `/settings/host/reports` opens the side for who runs the host, and You for everybody else.
+    #[gpui::test]
+    fn the_host_route_opens_you_for_everybody_else(cx: &mut TestAppContext) {
+        let route = Route::parse("/settings/host/reports");
+        for (admin, want) in [
+            (true, REPORTS),
+            (false, SectionId::User(UserSection::Profile)),
+        ] {
+            let (app, vcx) = app(cx, admin);
+            open(&app, vcx, &route);
+            let host = user_host(&app, vcx);
+            assert_eq!(shown(&host, vcx), want);
+            assert_eq!(
+                app.read_with(vcx, |a, cx| a.settings_route(cx)),
+                Some(settings_host::route_of(want).expect("a route"))
+            );
+        }
+    }
+
+    /// The chosen side has the keyboard after the switch, whichever view draws it (keyboard board, "Whose settings").
+    #[gpui::test]
+    fn the_switch_keeps_the_keyboard_between_every_two_sides(cx: &mut TestAppContext) {
+        let (app, vcx) = app(cx, true);
+        open(&app, vcx, &Route::Settings(None));
+        press(vcx, "tab");
+        assert_eq!(focused(vcx).as_deref(), Some("You"));
+        // Every ordered pair of the three sides, with the arrows alone: the focus never has to be found again.
+        for (key, side) in [
+            ("right", "Server"),
+            ("right", "Host"),
+            ("right", "You"),
+            ("left", "Host"),
+            ("left", "Server"),
+            ("left", "You"),
+        ] {
+            press(vcx, key);
+            press(vcx, "enter");
+            assert!(tabs(vcx).contains(&format!("[{side}]")), "{side} is open");
+            assert_eq!(focused(vcx).as_deref(), Some(side), "after {key}");
+        }
+    }
+
+    /// A way that was no use of the switch leaves the focus as before, and so does the next opening.
+    #[gpui::test]
+    fn only_the_switch_moves_the_keyboard_to_a_side(cx: &mut TestAppContext) {
+        let (app, vcx) = app(cx, true);
+        open(&app, vcx, &Route::Settings(None));
+        click_node(vcx, "Tab", "Server");
+        press(vcx, "escape");
+        open(&app, vcx, &Route::Settings(None));
+        assert_ne!(focused(vcx).as_deref(), Some("You"));
+    }
+
+    /// The question between: Discard goes through, and the keyboard is on the side that opened.
+    #[gpui::test]
+    fn discard_on_the_way_to_a_side_ends_on_its_tab(cx: &mut TestAppContext) {
+        let (host, vcx, _) = settings(cx, person(true));
+        draft(&host.read_with(vcx, |h, _| h.workspace()));
+        press(vcx, "tab");
+        press(vcx, "left");
+        press(vcx, "enter");
+        click_node(vcx, "Button", t("settings.editing.discard"));
+        assert_eq!(shown(&host, vcx), REPORTS);
+        assert_eq!(focused(vcx).as_deref(), Some("Host"));
+    }
+
+    /// Discard, when the right went while the question was open: You stays, and it is said why.
+    #[gpui::test]
+    fn discard_says_where_it_leads_when_the_right_went(cx: &mut TestAppContext) {
+        let (host, vcx, _) = settings(cx, person(true));
+        draft(&host.read_with(vcx, |h, _| h.workspace()));
+        click_node(vcx, "Tab", "Host");
+        set_flag(&host, vcx, false);
+        assert!(!says(&tree_now(vcx), t("settingsRedesign.access.changed")));
+        click_node(vcx, "Button", t("settings.editing.discard"));
+        assert_eq!(shown(&host, vcx), SectionId::User(UserSection::Appearance));
+        assert!(says(&tree_now(vcx), t("settingsRedesign.access.changed")));
+        assert_eq!(
+            announced(vcx).as_deref(),
+            Some(t("settingsRedesign.access.changed"))
+        );
+        focus_is_in(vcx, &host);
+    }
+
+    /// The same from a server's settings: they stay open, and say it.
+    #[gpui::test]
+    fn a_waiting_way_out_of_a_servers_settings_goes_with_the_flag(cx: &mut TestAppContext) {
+        let (app, vcx) = app(cx, true);
+        open(&app, vcx, &Route::Settings(None));
+        click_node(vcx, "Tab", "Server");
+        let view = app
+            .read_with(vcx, |a, _| a.server_settings())
+            .expect("the server's settings")
+            .0;
+        type_a_server_name(vcx);
+        click_node(vcx, "Tab", "Host");
+        let mut state = app
+            .read_with(vcx, |a, _| a.shell())
+            .expect("the shell")
+            .read_with(vcx, |s, _| (*s.slot_cx().state).clone());
+        state.reports.host_admin = false;
+        view.update(vcx, |v, cx| v.set_state(Arc::new(state), cx));
+        vcx.run_until_parked();
+        click_node(vcx, "Button", t("settings.editing.discard"));
+        assert_eq!(
+            app.read_with(vcx, |a, _| a.screen_name()),
+            "server-settings"
+        );
+        assert_eq!(tabs(vcx), "You [Server]");
+        assert!(says(&tree_now(vcx), t("settingsRedesign.access.changed")));
+        assert_eq!(
+            announced(vcx).as_deref(),
+            Some(t("settingsRedesign.access.changed"))
+        );
+    }
+
+    /// The device was signed out: that is what is said, not that the access changed. An account that stopped says neither.
+    #[gpui::test]
+    fn a_signed_out_device_leaves_the_host_side_with_its_own_words(cx: &mut TestAppContext) {
+        use dilla_client::state::AccountPhase;
+        for (phase, words) in [
+            (AccountPhase::Revoked, Some(t("boot.revoked.status"))),
+            (AccountPhase::Failed, None),
+        ] {
+            let (host, vcx, _) = settings(cx, person(true));
+            click_node(vcx, "Tab", "Host");
+            // The Reports page says that it loads.
+            let before = announced(vcx);
+            let mut state = person(false);
+            state.account.phase = phase;
+            host.update(vcx, |h, cx| h.set_state(Arc::new(state), cx));
+            vcx.run_until_parked();
+            assert_eq!(shown(&host, vcx), SectionId::User(UserSection::Appearance));
+            let tree = tree_now(vcx);
+            assert!(!says(&tree, t("settingsRedesign.access.changed")));
+            assert_eq!(announced(vcx).as_deref(), words.or(before.as_deref()));
+            if let Some(words) = words {
+                assert!(says(&tree, words));
+            }
+            focus_is_in(vcx, &host);
+        }
     }
 }

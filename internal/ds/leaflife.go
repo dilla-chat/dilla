@@ -502,7 +502,7 @@ func (d *DS) removeEndedLocked(ctx context.Context, row store.GroupRow, ends map
 				continue
 			}
 		}
-		if err := d.proposeRemoveOfLocked(ctx, row.GroupID, m.LeafIndex, &m.DeviceID, id.New()); err != nil {
+		if _, err := d.askRemoveLocked(ctx, row.GroupID, row.Epoch, m.LeafIndex, &m.DeviceID, id.New(), nil); err != nil {
 			return n, err
 		}
 		if isBot {
@@ -573,25 +573,48 @@ func (d *DS) endedLeavesGoing(ctx context.Context, row store.GroupRow) ([]id.ID,
 		if !ok || !endsBy(end, d.opts.Clock.Now().Add(leafEndMargin)) || slices.Contains(going, *p.TargetDevice) {
 			continue
 		}
-		device, err := d.opts.Store.GetDevice(ctx, *p.TargetDevice)
-		if err != nil {
-			return going, err
-		}
-		if device.RevokedAt != nil || device.QuarantinedAt != nil {
-			continue
-		}
-		if bot, err := access.IsBotUser(ctx, d.opts.Store, device.UserID); err != nil {
-			return going, err
-		} else if bot {
-			continue
-		}
-		if ok, err := d.opts.ACL.Eligible(ctx, row.GroupID, device.UserID); err != nil {
+		if ok, err := d.joinsAnew(ctx, row.GroupID, *p.TargetDevice); err != nil {
 			return going, err
 		} else if ok {
-			going = append(going, device.ID)
+			going = append(going, *p.TargetDevice)
 		}
 	}
 	return going, nil
+}
+
+// joinsAnew reports whether the device, once it is out of the group, may come back and does so by itself: a
+// person's, in good standing and with access.
+func (d *DS) joinsAnew(ctx context.Context, groupID, deviceID id.ID) (bool, error) {
+	device, err := d.opts.Store.GetDevice(ctx, deviceID)
+	if err != nil {
+		return false, err
+	}
+	if device.RevokedAt != nil || device.QuarantinedAt != nil {
+		return false, nil
+	}
+	if bot, err := access.IsBotUser(ctx, d.opts.Store, device.UserID); err != nil || bot {
+		return false, err
+	}
+	return d.opts.ACL.Eligible(ctx, groupID, device.UserID)
+}
+
+// tellHealedAway is tellEndedLeaves for a heal that moved the group on from epoch. The commits that removed the
+// devices may be of several epochs, whose Removes the store does not have, so the reason is not asked.
+func (d *DS) tellHealedAway(ctx context.Context, groupID id.ID, epoch uint64, members memberView) {
+	if d.opts.Gateway == nil {
+		return
+	}
+	var told []id.ID
+	for _, device := range members.gone {
+		ok, err := d.joinsAnew(ctx, groupID, device)
+		if err != nil {
+			d.log().Error("reading whether a healed group's former member may join again failed; it is not told",
+				"group", groupID.String()[:8], "err", err)
+		} else if ok {
+			told = append(told, device)
+		}
+	}
+	d.tellEndedLeaves(groupID, epoch, told, members.leaves)
 }
 
 // tellEndedLeaves is called after a commit was stored, with the epoch it ended, endedLeavesGoing as it was

@@ -19,7 +19,7 @@ use crate::slots::SlotCx;
 use crate::strings::{t, tf};
 use crate::tracked_box;
 
-use super::{Nav, navigate};
+use super::{Nav, names, navigate};
 
 /// Who is in the conversation: a channel's community members, a DM's members.
 pub fn audience(state: &AppState, channel: ChannelId) -> Vec<UserId> {
@@ -51,7 +51,7 @@ pub fn composer_block(state: &AppState, channel: ChannelId) -> Option<&'static s
 }
 
 /// What trust draws over the conversation's log, in order.
-pub fn banners(ctx: &SlotCx, _window: &mut Window, _cx: &mut App) -> Vec<AnyElement> {
+pub fn banners(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
     let mut out = Vec::new();
     let state = &ctx.state;
     if let Some(client) = &ctx.client {
@@ -79,6 +79,8 @@ pub fn banners(ctx: &SlotCx, _window: &mut Window, _cx: &mut App) -> Vec<AnyElem
             });
         out.push(tracked_box("banner-root-mismatch", banner).into_any_element());
     }
+    // After the warnings of the account's keys: those say that somebody may read along.
+    out.extend(crate::screens::factor::changes::banner(ctx, window, cx));
     let Some(channel) = ctx.channel else {
         return out;
     };
@@ -94,14 +96,15 @@ pub fn banners(ctx: &SlotCx, _window: &mut Window, _cx: &mut App) -> Vec<AnyElem
         // D10: with a key to compare, the alert's copy names the contact itself; without one, the name stands in bold
         // before the longer explanation. The composer's paused line keeps `privacy.changed`.
         let id = ("trust-conversation", i);
+        let name = names::contact_name(state, row);
         let mut alert = if row.changed_umk.is_some() {
-            TrustAlert::sentence(id, tf("privacy.changedAlert", &[("name", &row.name)]))
+            TrustAlert::sentence(id, tf("privacy.changedAlert", &[("name", &name)]))
         } else {
-            TrustAlert::new(id, row.name.clone(), t("privacy.changedNoKey"))
+            TrustAlert::new(id, name.clone(), t("privacy.changedNoKey"))
         };
         if row.changed_umk.is_some() {
             alert = alert.compare(
-                tf("privacy.compare", &[("name", &row.name)]),
+                tf("privacy.compare", &[("name", &name)]),
                 |_, window, cx| navigate(Nav::Privacy, window, cx),
             );
         }

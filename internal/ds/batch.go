@@ -72,7 +72,7 @@ type groupSnapshot struct {
 }
 
 func (d *DS) groupSnapshot(ctx context.Context, groupID id.ID) (groupSnapshot, error) {
-	row, err := d.opts.Store.GetGroup(ctx, groupID)
+	row, err := d.opts.Store.GetGroupHead(ctx, groupID)
 	if errors.Is(err, store.ErrNotFound) {
 		return groupSnapshot{}, errNotFound("group")
 	}

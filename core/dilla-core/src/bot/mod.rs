@@ -1070,6 +1070,114 @@ impl RemovalProof {
     }
 }
 
+/// The most files one proof names.
+pub const FILE_REMOVAL_MAX_FILES: usize = 10;
+/// The longest proof: ten files at the largest sequence and expiry.
+pub const FILE_REMOVAL_PROOF_MAX: usize = 446;
+
+/// The proof of a signed file removal (protocol/10 § Signed file removal): a moderator removes files of the message at
+/// `target_seq` and leaves the message.
+#[derive(Clone, PartialEq, Eq)]
+pub struct FileRemovalProof {
+    pub request_id: MsgId,
+    pub actor_user: UserId,
+    pub actor_device: DeviceId,
+    pub community_id: CommunityId,
+    pub group_id: MsgId,
+    pub target_seq: u64,
+    /// 1 to [`FILE_REMOVAL_MAX_FILES`], strictly ascending.
+    pub blob_ids: Vec<[u8; 32]>,
+    pub expires: u64,
+}
+
+/// Hand-written: a proof names people, a message and its files.
+impl core::fmt::Debug for FileRemovalProof {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("FileRemovalProof")
+            .field("files", &self.blob_ids.len())
+            .finish()
+    }
+}
+
+impl FileRemovalProof {
+    pub fn encode(&self) -> Result<Vec<u8>, CodecError> {
+        self.validate()?;
+        let mut e = Encoder::new();
+        e.array(9)
+            .uint(1)
+            .bytes(self.request_id.as_bytes())
+            .bytes(self.actor_user.as_bytes())
+            .bytes(self.actor_device.as_bytes())
+            .bytes(self.community_id.as_bytes())
+            .bytes(self.group_id.as_bytes())
+            .uint(self.target_seq)
+            .array(self.blob_ids.len());
+        for id in &self.blob_ids {
+            e.bytes(id);
+        }
+        e.uint(self.expires);
+        Ok(e.into_vec())
+    }
+    pub fn decode(b: &[u8]) -> Result<Self, CodecError> {
+        if b.len() > FILE_REMOVAL_PROOF_MAX {
+            return Err(CodecError::Limit);
+        }
+        let (version, proof) = decode_strict(b, |d| {
+            d.array(9)?;
+            let version = d.uint()?;
+            let proof = Self {
+                request_id: read_msg(d)?,
+                actor_user: read_user(d)?,
+                actor_device: read_device(d)?,
+                community_id: read_comm(d)?,
+                group_id: read_msg(d)?,
+                target_seq: d.uint()?,
+                // The proof's length bounds the list.
+                blob_ids: (0..d.array_len()?)
+                    .map(|_| d.bytes_exact::<32>())
+                    .collect::<Result<_, _>>()?,
+                expires: d.uint()?,
+            };
+            Ok((version, proof))
+        })?;
+        if version != 1 {
+            return Err(CodecError::Format);
+        }
+        proof.validate()?;
+        Ok(proof)
+    }
+    fn validate(&self) -> Result<(), CodecError> {
+        for b in [
+            self.request_id.as_bytes(),
+            self.actor_user.as_bytes(),
+            self.actor_device.as_bytes(),
+            self.community_id.as_bytes(),
+            self.group_id.as_bytes(),
+        ] {
+            check_id16(b)?;
+        }
+        for n in [self.target_seq, self.expires] {
+            if n == 0 || n > i64::MAX as u64 {
+                return Err(CodecError::Value);
+            }
+        }
+        if !(1..=FILE_REMOVAL_MAX_FILES).contains(&self.blob_ids.len()) {
+            return Err(CodecError::Limit);
+        }
+        // Ascending, so only the first could be all zeros.
+        nonzero(self.blob_ids[0])?;
+        if !self.blob_ids.is_sorted_by(|a, b| a < b) {
+            return Err(CodecError::Value);
+        }
+        Ok(())
+    }
+    pub fn signature_preimage(&self) -> Result<Vec<u8>, CodecError> {
+        let mut p = b"dilla moderation file removal v1".to_vec();
+        p.extend(self.encode()?);
+        Ok(p)
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub enum EventData {
     Member {

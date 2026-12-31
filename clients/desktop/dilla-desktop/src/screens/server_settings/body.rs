@@ -7,13 +7,16 @@
 //! (a fixture) a section only draws.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use dilla_client::Client;
 use dilla_client::features::channel_access::{
-    AccessDraft, AccessView, ChipTarget, access_view, draft_of, save_plan, would_hide,
+    AccessDraft, AccessView, ChannelDraft, ChannelFields, ChipTarget, Held, HistoryChange,
+    access_view, changes, chip_of, draft_of, over_again, own, save_plan,
 };
+use dilla_client::features::channel_save::Part;
 use dilla_client::features::server_admin::PermContext;
 use dilla_client::features::server_admin::{
     AFK_DEFAULT_TIMEOUT, AdminError, CHANNEL_NAME_MAX_BYTES, COMMUNITY_NAME_MAX_BYTES, Direction,
@@ -34,6 +37,8 @@ use gpui_component::input::{InputEvent, InputState, TextareaState};
 use super::model;
 use super::welcome::WelcomeDraft;
 pub(super) mod draw;
+mod grid;
+mod partial;
 use crate::router::ServerSection;
 use crate::screens::messages::actions::failure_text;
 use crate::screens::shell::Clock;
@@ -234,7 +239,7 @@ pub fn bot_error(e: &ApiError) -> String {
 pub struct EditChoices {
     pub parent: Parent,
     pub slowmode: Option<u32>,
-    pub history: Option<i64>,
+    pub history: Option<HistoryChange>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -267,6 +272,16 @@ struct Made {
 /// "Active links" row and the card go together; beta.5's web left a dead link with a working Copy), else as it was.
 fn after_revoke(made: Option<Made>, revoked: InviteId) -> Option<Made> {
     made.filter(|m| m.id != revoked)
+}
+
+/// What an open Edit channel dialog would lose.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unsaved {
+    Nothing,
+    /// Only who can see the channel, or what they may do there.
+    Permissions,
+    /// The channel's own fields too.
+    Channel,
 }
 
 /// One Advanced permissions entry as the edit dialog's draft holds it: (kind, target) and its (allow, deny) masks.
@@ -304,6 +319,9 @@ pub struct Body {
     pub edit_name: Entity<InputState>,
     edit_topic: Entity<InputState>,
     edit_parent: String,
+    /// The channel as the Edit channel dialog found it, with what its Saves wrote since: only what differs from this is
+    /// sent, so an untouched field never goes over what somebody else wrote meanwhile.
+    edit_from: Option<Channel>,
     edit_slow: String,
     /// Part C wave 4: the "History for new members" choice (a depth in days, -1 all); empty while the channel's own is
     /// shown as read ([`dilla_client::state::server_admin::ServerAdminState::history`]).
@@ -328,10 +346,25 @@ pub struct Body {
     perm_choice: Option<(u8, [u8; 16])>,
     perm_error: Option<SharedString>,
     /// The access picker's chips as the manager left them (Task 8): `None` while untouched, written by the edit view's
-    /// Save ([`dilla_client::features::server_admin::ServerAdmin::save_access`]).
+    /// Save ([`dilla_client::features::server_admin::ServerAdmin::save_channel`]).
     access_draft: Option<AccessDraft>,
+    /// The entries of the open channel as they were at the first change of `access_draft` or `perm_draft`: what those are
+    /// drawn, compared and saved over ([`ChannelDraft::seen`]), whatever the state says since.
+    perm_seen: Option<(ChannelId, Vec<Overwrite>)>,
+    /// A Save was refused as somebody else changed the entries: "Show the changes" is offered.
+    perm_changed: bool,
+    /// What "Show the changes" could not keep of the draft, by name: said until the Save is whole.
+    perm_not_kept: Vec<String>,
+    /// The roles, by name, whose exception went with them when they were deleted: said as long as `perm_not_kept`.
+    perm_deleted: Vec<String>,
+    /// The names of all roles since the dialog was opened: a role that is gone has none in the state.
+    role_names: HashMap<[u8; 16], String>,
     /// The Advanced permissions disclosure (the grid and its Custom permissions list) is open.
     perm_advanced: bool,
+    /// The grid's groups that mean nothing in this kind of channel and were opened all the same (`PERM_GROUPS` ids).
+    perm_unfolded: Vec<String>,
+    /// "Set in Roles" was pressed with something unsaved in this channel's dialog: the question is up, over the dialog.
+    to_roles: Option<ChannelId>,
     gif_error: Option<SharedString>,
     // Invites.
     ttl: u64,
@@ -377,15 +410,33 @@ impl AccessInputs {
     }
 }
 
-/// The overwrites `draft`'s Save would leave: `rows` with [`save_plan`]'s writes applied (both masks 0 deletes).
+/// Makes `c` say what a Save wrote.
+fn write_fields(c: &mut Channel, fields: ChannelFields) {
+    if let Some(name) = fields.name {
+        c.name = name;
+    }
+    if let Some(topic) = fields.topic {
+        c.topic = topic;
+    }
+    if let Some(slowmode) = fields.slowmode {
+        c.slowmode = slowmode;
+    }
+    match fields.parent {
+        Parent::Keep => {}
+        Parent::Top => c.parent_id = None,
+        Parent::Category(id) => c.parent_id = Some(id),
+    }
+}
+
+/// The overwrites `draft`'s Save would leave: `rows` with its [`changes`] (both masks 0 deletes).
 fn drafted_rows(
     channel: ChannelId,
     rows: &[Overwrite],
     everyone: [u8; 16],
-    draft: &AccessDraft,
+    draft: &ChannelDraft,
 ) -> Vec<Overwrite> {
     let mut out = rows.to_vec();
-    for w in save_plan(channel, rows, everyone, draft) {
+    for w in changes(channel, rows, everyone, draft) {
         out.retain(|o| !(o.channel == channel && o.kind == w.kind && o.target == w.target));
         if w.allow != 0 || w.deny != 0 {
             out.push(Overwrite {
@@ -566,6 +617,7 @@ impl Body {
             edit_name,
             edit_topic,
             edit_parent: "top".into(),
+            edit_from: None,
             edit_slow: "0".into(),
             edit_history: String::new(),
             category_name,
@@ -583,7 +635,14 @@ impl Body {
             perm_choice: None,
             perm_error: None,
             access_draft: None,
+            perm_seen: None,
+            perm_changed: false,
+            perm_not_kept: Vec::new(),
+            perm_deleted: Vec::new(),
+            role_names: HashMap::new(),
             perm_advanced: false,
+            perm_unfolded: Vec::new(),
+            to_roles: None,
             gif_error: None,
             ttl: model::DEFAULT_TTL_S,
             uses: model::DEFAULT_USES,
@@ -617,6 +676,7 @@ impl Body {
         let access = dilla_client::state::server_admin::access_in(&state, self.community);
         let afk = state.server_admin.afk.get(&self.community).copied();
         self.state = state;
+        self.note_role_names();
         if self.client.is_none() && client.is_some() {
             self.client = client;
             self.load_access(cx);
@@ -643,6 +703,13 @@ impl Body {
                 d.timeout = afk.timeout_seconds;
             }
         }
+    }
+
+    /// Keeps the roles' names while a channel's dialog is open.
+    fn note_role_names(&mut self) {
+        let roles = self.state.server_admin.roles.get(&self.community);
+        let names = roles.into_iter().flatten().map(|r| (r.id, r.name.clone()));
+        self.role_names.extend(names);
     }
 
     /// The section on show; its data is read the first time it shows.
@@ -1283,7 +1350,7 @@ impl Body {
         }
         let typed = self.edit_name.read(cx).value().to_string();
         let slug = dilla_client::features::signup::slug_while_typing(&typed);
-        if slug != typed && typed != c.name {
+        if slug != typed && typed != self.edited_from(c).name {
             self.edit_name
                 .update(cx, |s, cx| s.set_value(slug, window, cx));
         }
@@ -1308,6 +1375,7 @@ impl Body {
             _ => "top".into(),
         };
         self.edit_slow = c.slowmode.to_string();
+        self.edit_from = Some(c.clone());
         self.edit_history.clear();
         self.dialogue_error = None;
         self.dialogue_busy = false;
@@ -1316,9 +1384,17 @@ impl Body {
         self.perm_choice = None;
         self.perm_error = None;
         self.access_draft = None;
+        self.perm_seen = None;
+        self.perm_changed = false;
+        self.perm_not_kept.clear();
+        self.perm_deleted.clear();
+        self.role_names.clear();
+        self.note_role_names();
         self.bot_draft = None;
         self.perm_draft.clear();
         self.perm_advanced = false;
+        self.perm_unfolded.clear();
+        self.to_roles = None;
         self.dialogue = Dialogue::Edit(channel);
         if let Some(client) = self.client.clone() {
             let reply = client.server_admin().load_access(self.community);
@@ -1498,10 +1574,11 @@ impl Body {
         let Some(c) = self.state.channel(channel).cloned() else {
             return;
         };
+        let from = self.edited_from(&c).clone();
         let kind = c.kind;
         let typed_name = self.edit_name.read(cx).value().to_string();
         // An existing name that was not edited stays as it is, whatever its form.
-        let shown = if typed_name == c.name {
+        let shown = if typed_name == from.name {
             typed_name.clone()
         } else {
             channel_name(kind, &typed_name)
@@ -1534,23 +1611,32 @@ impl Body {
                 return;
             }
         }
-        let name = (shown != c.name).then_some(shown);
-        let topic = (kind == 0 && topic_text != c.topic).then_some(topic_text);
+        let name = (shown != from.name).then_some(shown);
+        let topic = (kind == 0 && topic_text != from.topic).then_some(topic_text);
         let EditChoices {
             parent,
             slowmode,
             history,
         } = self.choices_for(&c);
-        // Task 8: the access picker's draft, when it changes anything; one that would hide the channel is held.
-        let access = self.access_change(channel);
-        if access.is_some() && self.access_hides(channel) {
+        // One Save of the picker's chips and Advanced permissions, when they change anything; a held one is not sent.
+        let perms = self.permissions_change(channel);
+        if self.access_held(channel).is_some() {
             return;
         }
-        let fields =
-            name.is_some() || topic.is_some() || parent != Parent::Keep || slowmode.is_some();
-        let bot = self.bot_draft;
-        let perms = self.perm_draft.clone();
-        if !fields && history.is_none() && access.is_none() && bot.is_none() && perms.is_empty() {
+        let fields = ChannelFields {
+            name,
+            topic,
+            parent,
+            slowmode,
+        };
+        let saved_perms = perms.is_some();
+        let draft = ChannelDraft {
+            fields: (!fields.change_nothing()).then_some(fields),
+            history,
+            bot: self.bot_draft,
+            ..perms.unwrap_or_default()
+        };
+        if draft == ChannelDraft::default() {
             self.dialogue = Dialogue::None;
             cx.notify();
             return;
@@ -1560,76 +1646,220 @@ impl Body {
         };
         self.dialogue_busy = true;
         self.dialogue_error = None;
-        let community = self.community;
-        let update = fields.then(|| {
-            admin.update_channel(channel, name.as_deref(), topic.as_deref(), parent, slowmode)
-        });
+        self.perm_changed = false;
         let said = tf("chperm.saved", &[("name", &c.name)]);
-        // The fields first, then the history depth (its own request), so a refused rename sends nothing else. Then
-        // Advanced permissions, entry by entry, and only then the access picker (`save_access`, which reads the rows
-        // again and changes VIEW_CHANNEL alone): the grid's bits stay. The picker owns VIEW_CHANNEL, which it guards
-        // against hiding the channel: the grid never offers VIEW (`channel_grid_bits`). The Bot channel mark last.
-        // Each landed step leaves the draft, so a Save after a refusal sends only what is left. An access refusal is
-        // worded as the permissions' own.
+        let parts = self.parts_of(channel, &draft);
+        let written = draft.fields.clone();
+        // One Save of all of it: the client puts its requests in an order that is safe wherever it stops
+        // (`channel_access::save_plan`). What landed leaves the draft, so a Save after a stop sends only what is left.
         cx.spawn_in(window, async move |this, cx| {
-            let mut result = Ok(());
-            if let Some(update) = update {
-                result = update.await;
-            }
-            if let (Ok(()), Some(depth)) = (&result, history) {
-                result = admin.set_history_policy(channel, depth).await;
-            }
-            let mut result = result.map_err(|e| edit_failure(&e));
-            let saved_access = access.is_some() || !perms.is_empty();
-            for (entry, (allow, deny)) in perms {
-                if result.is_err() {
-                    break;
-                }
-                result = admin
-                    .set_overwrite(community, channel, entry, allow, deny)
-                    .await
-                    .map_err(|e| permission_error(&e));
-                if result.is_ok() {
-                    let _ = this.update(cx, |this, _| {
-                        this.perm_draft.retain(|(e, _)| *e != entry);
-                    });
-                }
-            }
-            if let (Ok(()), Some(draft)) = (&result, access) {
-                result = admin
-                    .save_access(channel, draft)
-                    .await
-                    .map_err(|e| permission_error(&e));
-                if result.is_ok() {
-                    let _ = this.update(cx, |this, _| this.access_draft = None);
-                }
-            }
-            if let (Ok(()), Some(on)) = (&result, bot) {
-                if let Some(code) = admin.mark_bot_channel(community, channel, on).await {
-                    result = Err(tf("bot.channel.error", &[("code", &code)]));
-                } else {
-                    let _ = this.update(cx, |this, _| this.bot_draft = None);
-                }
-            }
+            let answer = admin.save_channel(channel, draft).await;
+            let done = answer.unwrap_or_else(|e| parts.unsent(e));
             let _ = this.update_in(cx, |this, _, cx| {
                 this.dialogue_busy = false;
-                match result {
-                    Ok(()) => {
+                let words = parts.words(&done);
+                let whole = done.stopped.is_none() && !done.changed;
+                if whole {
+                    this.access_draft = None;
+                    this.perm_draft.clear();
+                    this.perm_seen = None;
+                    this.perm_not_kept.clear();
+                    this.perm_deleted.clear();
+                } else if let Some(entries) = done.entries {
+                    this.perm_seen = Some((channel, entries));
+                }
+                let stopped = done.stopped.as_ref();
+                this.perm_changed =
+                    done.changed || stopped.is_some_and(|(_, e)| e.code == "E_ENTRIES_CHANGED");
+                if whole || done.saved.contains(&Part::Bot) {
+                    this.bot_draft = None;
+                }
+                if done.saved.contains(&Part::Fields)
+                    && let (Some(from), Some(fields)) = (&mut this.edit_from, written)
+                {
+                    write_fields(from, fields);
+                }
+                for user in done.gone {
+                    this.forget(user);
+                }
+                match words {
+                    None => {
                         this.dialogue = Dialogue::None;
-                        this.access_draft = None;
-                        this.bot_draft = None;
-                        this.perm_draft.clear();
-                        if saved_access {
+                        if saved_perms {
                             this.say(said, cx);
                         }
                     }
-                    Err(e) => this.dialogue_error = Some(e.into()),
+                    Some(words) => this.dialogue_error = Some(words.into()),
                 }
                 cx.notify();
             });
         })
         .detach();
         cx.notify();
+    }
+
+    /// Keeps the entries a first change of the permissions is made over.
+    fn perm_draft_starts(&mut self, channel: ChannelId) {
+        if self.perm_seen.is_none()
+            && let Some(inputs) = self.access_inputs()
+        {
+            self.perm_seen = Some((channel, own(channel, &inputs.rows)));
+        }
+    }
+
+    /// "Show the changes": reads the permissions again and lays over them what was changed here ([`over_again`]).
+    fn show_changes(&mut self, channel: ChannelId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dialogue_busy {
+            return;
+        }
+        let Some(admin) = self.admin() else {
+            return;
+        };
+        self.dialogue_busy = true;
+        let read = admin.load_access(self.community);
+        cx.spawn_in(window, async move |this, cx| {
+            let read = read.await.is_ok_and(|access| access.overwrites_loaded);
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.dialogue_busy = false;
+                // The window's state may be older than the answer.
+                if let Some(client) = this.client.clone() {
+                    let state = client.state().borrow().clone();
+                    this.sync(state, Some(client), cx);
+                }
+                if !read || !this.draft_over_again(channel) {
+                    this.dialogue_error = Some(t("chperm.error.unread").into());
+                    cx.notify();
+                    return;
+                }
+                this.perm_changed = false;
+                this.dialogue_error = None;
+                // The button that had the focus is gone.
+                this.edit_name.update(cx, |s, cx| s.focus(window, cx));
+                this.say(t("chperm.changed.shown").to_owned(), cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Lays the draft of the permissions over the entries as the state has them now; false where it has none.
+    fn draft_over_again(&mut self, channel: ChannelId) -> bool {
+        let draft = self.channel_draft();
+        let seen = self.perm_seen.take();
+        let Some(inputs) = self.access_inputs() else {
+            self.perm_seen = seen;
+            return false;
+        };
+        let (next, left_out) = over_again(channel, &inputs.rows, &draft, &inputs.ctx());
+        let private = |d: &ChannelDraft| d.access.as_ref().map(|a| a.private);
+        // Rights of everyone, beside who sees the channel.
+        let rights = |d: &ChannelDraft| d.entries.iter().any(|(e, _)| *e == (0, inputs.everyone));
+        let name = |names: &mut Vec<String>, name: String| {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        };
+        for chip in left_out.rights {
+            let mut own_name = true;
+            if chip == ChipTarget::Everyone && private(&draft) != private(&next) {
+                let closed = private(&draft) == Some(true);
+                let part = if closed {
+                    "chperm.part.private"
+                } else {
+                    "chperm.part.open"
+                };
+                name(&mut self.perm_not_kept, t(part).to_owned());
+                own_name = rights(&draft) && !rights(&next);
+            }
+            if own_name {
+                let chip = self.target_name(chip, &inputs);
+                name(&mut self.perm_not_kept, chip);
+            }
+        }
+        for role in left_out.deleted {
+            let label = self.role_names.get(&role).cloned().unwrap_or_default();
+            name(
+                &mut self.perm_deleted,
+                access_chips::spoken_name(ChipTarget::Role(role), &label),
+            );
+        }
+        self.access_draft = next.access;
+        self.perm_draft = next.entries;
+        self.perm_seen = Some((channel, next.seen));
+        true
+    }
+
+    /// The names the dialog gives what `draft` changes, should its Save stop half way.
+    fn parts_of(&self, channel: ChannelId, draft: &ChannelDraft) -> partial::Parts {
+        let own = |on: bool, part, key| on.then(|| (part, t(key).to_owned()));
+        let mut names: Vec<(Part, String)> = [
+            own(draft.fields.is_some(), Part::Fields, "chperm.part.fields"),
+            own(
+                draft.history.is_some(),
+                Part::History,
+                "chperm.part.history",
+            ),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let mut closes = false;
+        if let Some(inputs) = self.access_inputs().filter(|_| draft.sets_permissions()) {
+            let was_private = self.access_now(channel, &inputs).private;
+            closes = !was_private && draft.access.as_ref().is_some_and(|a| a.private);
+            let opens = was_private && draft.access.as_ref().is_some_and(|a| !a.private);
+            for w in changes(channel, &inputs.rows, inputs.everyone, draft) {
+                let chip = chip_of((w.kind, w.target), inputs.everyone);
+                let name = match chip {
+                    ChipTarget::Everyone if closes => t("chperm.part.private").to_owned(),
+                    ChipTarget::Everyone if opens => t("chperm.part.open").to_owned(),
+                    chip => self.target_name(chip, &inputs),
+                };
+                names.push((Part::Access(chip), name));
+            }
+        }
+        names.extend(own(draft.bot.is_some(), Part::Bot, "chperm.part.bot"));
+        partial::Parts { names, closes }
+    }
+
+    /// Takes a person who is no longer here out of what is left to save.
+    fn forget(&mut self, user: UserId) {
+        self.perm_draft
+            .retain(|((kind, target), _)| (*kind, *target) != (1, user.0));
+        if let Some(draft) = &mut self.access_draft {
+            draft.access.retain(|c| *c != ChipTarget::Member(user));
+            draft.except.retain(|c| *c != ChipTarget::Member(user));
+        }
+    }
+
+    /// Removing an entry in Advanced permissions takes its chip too: the entry is gone as a whole, and a chip left behind
+    /// would write it again. Not `@everyone`'s, whose chip is whether the channel is private.
+    fn drop_chip(&mut self, channel: ChannelId, entry: (u8, [u8; 16])) {
+        let Some(inputs) = self.access_inputs() else {
+            return;
+        };
+        let chip = chip_of(entry, inputs.everyone);
+        let mut draft = self
+            .access_draft
+            .clone()
+            .unwrap_or_else(|| draft_of(&self.access_now(channel, &inputs)));
+        if chip == ChipTarget::Everyone
+            || !(draft.access.contains(&chip) || draft.except.contains(&chip))
+        {
+            return;
+        }
+        draft.access.retain(|c| *c != chip);
+        draft.except.retain(|c| *c != chip);
+        self.access_draft = Some(draft);
+    }
+
+    /// What the open Edit channel dialog compares `c` with: the channel as it found it.
+    fn edited_from<'a>(&'a self, c: &'a Channel) -> &'a Channel {
+        self.edit_from
+            .as_ref()
+            .filter(|f| f.id == c.id)
+            .unwrap_or(c)
     }
 
     /// What the open Edit channel dialog's three selects would save (Category, Slow mode, History for new members), each
@@ -1642,7 +1872,8 @@ impl Body {
     }
 
     fn choices_for(&self, c: &Channel) -> EditChoices {
-        let initial_parent = c
+        let from = self.edited_from(c);
+        let initial_parent = from
             .parent_id
             .filter(|p| {
                 self.state
@@ -1662,7 +1893,7 @@ impl Body {
                 .find(|x| x.id.hex() == self.edit_parent)
                 .map_or(Parent::Keep, |x| Parent::Category(x.id))
         };
-        let slowmode = (c.kind == 0 && self.edit_slow != c.slowmode.to_string())
+        let slowmode = (c.kind == 0 && self.edit_slow != from.slowmode.to_string())
             .then(|| self.edit_slow.parse::<u32>().ok())
             .flatten();
         EditChoices {
@@ -1675,13 +1906,13 @@ impl Body {
 
     /// The history depth to save for `c`: the editor's choice when the setting is offered, the channel's own depth is
     /// read, and the choice differs from it.
-    fn history_change(&self, c: &Channel) -> Option<i64> {
+    fn history_change(&self, c: &Channel) -> Option<HistoryChange> {
         if !model::can_set_history(c, &self.access()) {
             return None;
         }
-        let base = *self.state.server_admin.history.get(&c.id)?;
-        let chosen = self.edit_history.parse::<i64>().ok()?;
-        (chosen != base).then_some(chosen)
+        let now = *self.state.server_admin.history.get(&c.id)?;
+        let to = self.edit_history.parse::<i64>().ok()?;
+        (to != now).then_some(HistoryChange { now, to })
     }
 
     /// The history setting's value as the editor shows it: the choice, else the channel's own depth once read.
@@ -1784,9 +2015,15 @@ impl Body {
             .find(|x| x.id == self.community)
             .map(|x| x.owner)?;
         let me = self.state.account.user_id?;
+        let mut rows =
+            dilla_client::state::server_admin::overwrites_in(&self.state, self.community)
+                .unwrap_or_default();
+        if let Some((channel, seen)) = &self.perm_seen {
+            rows.retain(|o| o.channel != *channel);
+            rows.extend(seen);
+        }
         Some(AccessInputs {
-            rows: dilla_client::state::server_admin::overwrites_in(&self.state, self.community)
-                .unwrap_or_default(),
+            rows,
             everyone,
             owner: access.owner,
             top: access.top,
@@ -1817,11 +2054,13 @@ impl Body {
     /// The channel's access as the draft would make it: the chips, counts and locks of the overwrites its Save would
     /// leave.
     pub(super) fn access_drafted(&self, channel: ChannelId, inputs: &AccessInputs) -> AccessView {
-        let Some(draft) = &self.access_draft else {
-            return self.access_now(channel, inputs);
-        };
         let afk = self.afk_channel() == Some(channel);
-        let rows = drafted_rows(channel, &inputs.rows, inputs.everyone, draft);
+        let rows = drafted_rows(
+            channel,
+            &inputs.rows,
+            inputs.everyone,
+            &self.channel_draft(),
+        );
         access_view(channel, &rows, &inputs.ctx(), afk)
     }
 
@@ -1844,20 +2083,31 @@ impl Body {
         }
     }
 
-    /// The draft, when saving it would write anything.
-    pub(super) fn access_change(&self, channel: ChannelId) -> Option<AccessDraft> {
-        let draft = self.access_draft.clone()?;
-        let inputs = self.access_inputs()?;
-        (!save_plan(channel, &inputs.rows, inputs.everyone, &draft).is_empty()).then_some(draft)
+    /// The dialog's draft of the permissions, whole.
+    fn channel_draft(&self) -> ChannelDraft {
+        ChannelDraft {
+            access: self.access_draft.clone(),
+            seen: self.perm_seen.clone().map_or_else(Vec::new, |s| s.1),
+            entries: self.perm_draft.clone(),
+            ..ChannelDraft::default()
+        }
     }
 
-    /// Whether saving the draft would hide the channel from this account (`chperm.access.wouldHide`, Save held).
-    pub fn access_hides(&self, channel: ChannelId) -> bool {
-        let (Some(draft), Some(inputs)) = (self.access_change(channel), self.access_inputs())
-        else {
-            return false;
+    /// The draft of the permissions, when saving it would write anything.
+    fn permissions_change(&self, channel: ChannelId) -> Option<ChannelDraft> {
+        let draft = self.channel_draft();
+        let changed = match self.access_inputs() {
+            Some(inputs) => !changes(channel, &inputs.rows, inputs.everyone, &draft).is_empty(),
+            // Not readable any more: the Save says so, and the draft is not dropped without a word.
+            None => draft.sets_permissions(),
         };
-        would_hide(channel, &inputs.rows, &draft, &inputs.ctx())
+        changed.then_some(draft)
+    }
+
+    /// Why saving the draft would write nothing at all ([`save_plan`]): said over Save, which is off.
+    pub fn access_held(&self, channel: ChannelId) -> Option<Held> {
+        let inputs = self.access_inputs()?;
+        save_plan(channel, &inputs.rows, &self.channel_draft(), &inputs.ctx()).err()
     }
 
     /// The name a target's announcement gives it.
@@ -1874,8 +2124,10 @@ impl Body {
                 .members
                 .iter()
                 .find(|m| m.user_id == user)
-                .map(access_chips::member_name)
-                .unwrap_or_default(),
+                .map_or_else(
+                    || t("chperm.left.name").to_owned(),
+                    access_chips::member_name,
+                ),
         };
         access_chips::spoken_name(target, &label)
     }
@@ -1889,6 +2141,7 @@ impl Body {
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut AccessDraft),
     ) {
+        self.perm_draft_starts(channel);
         let Some(inputs) = self.access_inputs() else {
             return;
         };
@@ -1903,7 +2156,11 @@ impl Body {
             .state
             .channel(channel)
             .map_or_else(String::new, |c| c.name.clone());
-        let key = if now_sees {
+        let left = matches!(target, ChipTarget::Member(user)
+            if !inputs.members.iter().any(|m| m.user_id == user));
+        let key = if left {
+            "chperm.left.removed"
+        } else if now_sees {
             "chperm.access.added"
         } else {
             "chperm.access.removed"
@@ -2012,19 +2269,22 @@ impl Body {
         if self.dialogue_busy {
             return;
         }
-        let Some(rows) =
-            dilla_client::state::server_admin::overwrites_in(&self.state, self.community)
-        else {
+        self.perm_draft_starts(channel);
+        let Some(inputs) = self.access_inputs() else {
             self.perm_error = Some(t("chperm.error.unread").into());
             cx.notify();
             return;
         };
         let now = self
-            .with_perm_draft(channel, &rows)
+            .with_perm_draft(channel, &inputs.rows)
             .into_iter()
             .find(|o| o.kind == entry.0 && o.target == entry.1)
             .map(|o| (o.allow, o.deny));
         let masks = dilla_client::features::server_admin::after_change(now, bit, value);
+        // With its last choice gone the entry stays on the page: only Remove takes the row from under the hand.
+        if masks == (0, 0) && !self.perm_added.contains(&entry) {
+            self.perm_added.push(entry);
+        }
         self.draft_perm(entry, masks);
         self.perm_error = None;
         cx.notify();
@@ -2033,7 +2293,7 @@ impl Body {
     /// ChannelPermissions.tsx `remove`: the entry leaves the draft's view; Save sends both masks 0, which deletes it.
     fn perm_remove(
         &mut self,
-        _channel: ChannelId,
+        channel: ChannelId,
         entry: (u8, [u8; 16]),
         _window: &mut Window,
         cx: &mut Context<Self>,
@@ -2045,8 +2305,77 @@ impl Body {
         if self.perm_open == Some(entry) {
             self.perm_open = None;
         }
+        self.perm_draft_starts(channel);
+        self.drop_chip(channel, entry);
         self.draft_perm(entry, (0, 0));
         self.perm_error = None;
+        cx.notify();
+    }
+
+    /// Opens a folded group of the grid, or folds it again.
+    fn perm_fold(&mut self, group: &str, cx: &mut Context<Self>) {
+        let open = self.perm_unfolded.len();
+        self.perm_unfolded.retain(|g| g != group);
+        if self.perm_unfolded.len() == open {
+            self.perm_unfolded.push(group.to_owned());
+        }
+        cx.notify();
+    }
+
+    /// What the channel's dialog holds that its Save has not sent.
+    fn unsaved(&self, channel: ChannelId, cx: &gpui::App) -> Unsaved {
+        let Some(c) = self.state.channel(channel) else {
+            return Unsaved::Nothing;
+        };
+        let EditChoices {
+            parent,
+            slowmode,
+            history,
+        } = self.choices_for(c);
+        let from = self.edited_from(c);
+        if self.edit_name.read(cx).value() != from.name.as_str()
+            || (c.kind == 0 && self.edit_topic.read(cx).value() != from.topic.as_str())
+            || parent != Parent::Keep
+            || slowmode.is_some()
+            || history.is_some()
+            || self.bot_draft.is_some()
+        {
+            Unsaved::Channel
+        } else if self.permissions_change(channel).is_some() {
+            Unsaved::Permissions
+        } else {
+            Unsaved::Nothing
+        }
+    }
+
+    /// "Set in Roles": the server's roles open in the dialog's place, after a question when something is unsaved.
+    pub fn ask_roles(&mut self, channel: ChannelId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dialogue_busy {
+            return;
+        }
+        if self.unsaved(channel, cx) == Unsaved::Nothing {
+            self.go_to_roles(window, cx);
+        } else {
+            self.to_roles = Some(channel);
+            cx.notify();
+        }
+    }
+
+    /// The question's words: what Discard changes throws away.
+    fn to_roles_body(&self, channel: ChannelId, cx: &gpui::App) -> String {
+        let name = self.state.channel(channel).map_or("", |c| c.name.as_str());
+        let key = match self.unsaved(channel, cx) {
+            Unsaved::Permissions => "chperm.toRoles.permissions",
+            Unsaved::Channel | Unsaved::Nothing => "chperm.toRoles.channel",
+        };
+        tf(key, &[("name", name)])
+    }
+
+    fn go_to_roles(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.to_roles = None;
+        self.dialogue = Dialogue::None;
+        self.dialogue_error = None;
+        cx.emit(BodyEvent::OpenSection(ServerSection::Roles));
         cx.notify();
     }
 
@@ -2327,7 +2656,13 @@ fn edit_failure(e: &AdminError) -> String {
 
 /// ChannelPermissions.tsx `refusalText`.
 fn permission_error(e: &AdminError) -> String {
-    if e.forbidden() {
+    if e.code == "E_ENTRIES_CHANGED" {
+        t("chperm.error.changed").to_owned()
+    } else if e.code == "E_MEMBERS_UNREAD" {
+        t("chperm.error.members").to_owned()
+    } else if e.code == "E_SHOWS_NEW" {
+        t("chperm.access.showsNew").to_owned()
+    } else if e.forbidden() {
         t("chperm.error.forbidden").to_owned()
     } else if e.code == "E_WOULD_HIDE" {
         t("chperm.error.hidden").to_owned()

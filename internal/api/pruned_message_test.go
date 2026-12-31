@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -47,7 +48,13 @@ type prunedFixture struct {
 
 func newPrunedFixture(t *testing.T, repo store.Repository) *prunedFixture {
 	t.Helper()
-	f := &prunedFixture{removalFixture: newRemovalFixture(t, repo), keys: newRotatingKeys()}
+	return newPrunedFixtureWired(t, repo, nil)
+}
+
+// newPrunedFixtureWired is newPrunedFixture with one more hook into the routes' dependencies.
+func newPrunedFixtureWired(t *testing.T, repo store.Repository, wire func(*api.Deps)) *prunedFixture {
+	t.Helper()
+	f := &prunedFixture{removalFixture: newRemovalFixtureWired(t, repo, wire), keys: newRotatingKeys()}
 	f.gw = gateway.New(gateway.Options{
 		Clock: f.deps.Clock, Store: apiListenStore{apiGatewayStore{repo}}, Generation: 1, Auth: f.deps.Sessions,
 		WireVersions: []uint64{10}, E2EEVersions: []uint64{1}, MediaVersions: []uint64{1},
@@ -174,7 +181,7 @@ func TestAReportOfAPrunedMessageIsVerified(t *testing.T) {
 		mustUnmarshal(t, rec.Body.Bytes(), &out)
 		var reportID id.ID
 		mustUnmarshal(t, out[0], &reportID)
-		row, err := repo.GetReport(t.Context(), reportID)
+		row, err := repo.GetReport(t.Context(), reportID, id.Zero)
 		if err != nil || row.VerificationResult != api.ReportVerified {
 			t.Fatalf("the stored report's verdict is %q, %v; want %q", row.VerificationResult, err, api.ReportVerified)
 		}
@@ -232,7 +239,7 @@ func TestAReportByAnOutsiderSaysNothingUnlessItVerifies(t *testing.T) {
 		}
 		filed := func() int {
 			t.Helper()
-			rows, err := repo.ListReports(t.Context(), 100)
+			rows, err := repo.ListReports(t.Context(), store.ReportPage{BeforeCreated: math.MaxInt64, Limit: 100})
 			if err != nil {
 				t.Fatalf("ListReports: %v", err)
 			}
@@ -329,7 +336,7 @@ func TestAnOutsidersReportNeedsAVerdictOfVerified(t *testing.T) {
 			}
 			answers(t, "an outsider's report that is "+m.verdict, f.report(t, outsider, seq, envelope, kf),
 				http.StatusNotFound, codeNotFound, detailNoSuchMessage)
-			if rows, err := repo.ListReports(t.Context(), 100); err != nil || len(rows) != i {
+			if rows, err := repo.ListReports(t.Context(), store.ReportPage{BeforeCreated: math.MaxInt64, Limit: 100}); err != nil || len(rows) != i {
 				t.Fatalf("after the outsider's report %d reports are filed, %v; want %d", len(rows), err, i)
 			}
 			if got := verdictOf(t, f.report(t, f.mod, seq, envelope, kf)); got != m.verdict {
@@ -381,7 +388,7 @@ func (s *tracedStore) GetModerationRemovalOfMessage(ctx context.Context, group i
 	return s.Repository.GetModerationRemovalOfMessage(ctx, group, seq)
 }
 
-func (s *tracedStore) PutReport(ctx context.Context, row store.ReportRow) error {
+func (s *tracedStore) PutReport(ctx context.Context, row store.ReportRow) (id.ID, error) {
 	s.saw("file")
 	return s.Repository.PutReport(ctx, row)
 }

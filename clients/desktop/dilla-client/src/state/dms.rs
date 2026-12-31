@@ -1,7 +1,7 @@
 //! `dms`: Task 13's slice of [`super::AppState`]: the DM list and the open DM.
 //!
-//! types.ts `DmSummary`, read from `GET /v1/dms` (routes.ts `listDms`) and named from the member lists the way
-//! controller.ts `publishDms` names them. A DM's timeline is `AppState::timelines` under its channel id, as a channel's;
+//! types.ts `DmSummary`, read from `GET /v1/dms` (routes.ts `listDms`) with the members the instance marks
+//! as deleted accounts. Whoever draws a DM names it, from the member lists and those marks. A DM's timeline is `AppState::timelines` under its channel id, as a channel's;
 //! its badge is `AppState::unread` under the same id. Nothing here holds key material.
 
 use std::collections::HashMap;
@@ -23,8 +23,8 @@ pub struct DmSummary {
     pub kind: u8,
     /// Every member, this account included.
     pub members: Vec<UserId>,
-    /// The other members' names joined by ", " (this account's own name in a DM with itself).
-    pub name: String,
+    /// The members whose accounts are deleted, by the instance's word. An older instance names none.
+    pub deleted: Vec<UserId>,
     pub group: ChannelGroupState,
 }
 
@@ -77,6 +77,11 @@ impl DmState {
         self.list.as_deref().unwrap_or_default()
     }
 
+    /// Whether a DM of this account marks `user` as a deleted account.
+    pub fn is_deleted(&self, user: UserId) -> bool {
+        self.all().iter().any(|d| d.deleted.contains(&user))
+    }
+
     /// The two-person DM with `user`, if any.
     pub fn with(&self, user: UserId, own: Option<UserId>) -> Option<&DmSummary> {
         self.all().iter().find(|d| d.peer(own) == Some(user))
@@ -101,9 +106,11 @@ pub(crate) struct DmRow {
     pub channel_id: [u8; 16],
     pub kind: u8,
     pub members: Vec<[u8; 16]>,
+    pub deleted: Vec<[u8; 16]>,
 }
 
-/// routes.ts `listDms`: `[[channel_id, kind 3|4, members|null, ...]]`.
+/// routes.ts `listDms`: `[[channel_id, kind 3|4, members|null, deleted?, ...]]`. An older instance ends a row before
+/// `deleted`.
 pub(crate) fn decode_dms(raw: &[u8]) -> Result<Vec<DmRow>, DecodeError> {
     Rows::of(raw)?
         .iter()
@@ -113,15 +120,16 @@ pub(crate) fn decode_dms(raw: &[u8]) -> Result<Vec<DmRow>, DecodeError> {
             if kind != 3 && kind != 4 {
                 return Err(DecodeError("dm kind"));
             }
-            let members = match &a[2] {
-                Value::Null => Vec::new(),
-                Value::Array(list) => list.iter().map(bin16).collect::<Result<_, _>>()?,
-                _ => return Err(DecodeError("dm members")),
+            let people = |v: Option<&Value>, what| match v {
+                None | Some(Value::Null) => Ok(Vec::new()),
+                Some(Value::Array(list)) => list.iter().map(bin16).collect(),
+                Some(_) => Err(DecodeError(what)),
             };
             Ok(DmRow {
                 channel_id: bin16(&a[0])?,
                 kind: kind as u8,
-                members,
+                members: people(a.get(2), "dm members")?,
+                deleted: people(a.get(3), "dm deleted")?,
             })
         })
         .collect()
@@ -167,26 +175,6 @@ pub(crate) fn queued_opt_in(outbox: &[super::messages::OutboxRow]) -> Option<boo
         .map(|r| r.body == "on")
 }
 
-/// The DM's name (controller.ts `publishDms`): the other members' names joined by ", ", else `own_name` (a DM with
-/// oneself).
-pub fn dm_name(
-    members: &[UserId],
-    own: Option<UserId>,
-    own_name: &str,
-    name_of: impl Fn(UserId) -> String,
-) -> String {
-    let others: Vec<String> = members
-        .iter()
-        .filter(|m| Some(**m) != own)
-        .map(|m| name_of(*m))
-        .collect();
-    if others.is_empty() {
-        own_name.to_owned()
-    } else {
-        others.join(", ")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -221,7 +209,7 @@ mod tests {
             id: ChannelId([id; 16]),
             kind,
             members,
-            name: String::new(),
+            deleted: Vec::new(),
             group: ChannelGroupState::Active,
         };
         let mut s = AppState::default();
@@ -286,26 +274,41 @@ mod tests {
     }
 
     #[test]
-    fn names_are_the_others_or_oneself() {
-        let me = UserId([1; 16]);
-        let name = |u: UserId| format!("u{}", u.0[0]);
-        assert_eq!(
-            dm_name(
-                &[me, UserId([2; 16]), UserId([3; 16])],
-                Some(me),
-                "me",
-                name
-            ),
-            "u2, u3"
-        );
-        assert_eq!(dm_name(&[me], Some(me), "me", name), "me");
-        let dm = DmSummary {
+    fn the_peer_is_the_other_of_two() {
+        let (me, other) = (UserId([1; 16]), UserId([2; 16]));
+        let mut dm = DmSummary {
             id: ChannelId([9; 16]),
             kind: DM_KIND_PAIR,
-            members: vec![me, UserId([2; 16])],
-            name: "u2".into(),
+            members: vec![me, other],
+            deleted: Vec::new(),
             group: ChannelGroupState::None,
         };
-        assert_eq!(dm.peer(Some(me)), Some(UserId([2; 16])));
+        assert_eq!(dm.peer(Some(me)), Some(other));
+        dm.kind = DM_KIND_GROUP;
+        assert_eq!(dm.peer(Some(me)), None);
+    }
+
+    /// A row of three elements is an older instance's: nobody is called deleted without the instance's word.
+    #[test]
+    fn an_older_hosts_row_marks_nobody() {
+        let raw = Value::Array(vec![row(1, 3, Some(vec![7, 8]))]).encode();
+        assert!(decode_dms(&raw).unwrap()[0].deleted.is_empty());
+    }
+
+    #[test]
+    fn a_row_marks_its_deleted_members() {
+        let marked = |mark: Value| {
+            let Value::Array(mut a) = row(1, 4, Some(vec![7, 8, 9])) else {
+                unreachable!()
+            };
+            a.push(mark);
+            decode_dms(&Value::Array(vec![Value::Array(a)]).encode())
+        };
+        let id = |n: u8| Value::Bytes(vec![n; 16]);
+        let rows = marked(Value::Array(vec![id(7), id(9)])).unwrap();
+        assert_eq!(rows[0].members.len(), 3);
+        assert_eq!(rows[0].deleted, vec![[7; 16], [9; 16]]);
+        assert!(marked(Value::Array(vec![])).unwrap()[0].deleted.is_empty());
+        assert!(marked(Value::Uint(1)).is_err());
     }
 }

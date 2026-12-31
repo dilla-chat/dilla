@@ -1,0 +1,156 @@
+{
+  "name": "voice/stage-members",
+  "window": [
+    1440,
+    900
+  ],
+  "viewer": "ada",
+  "route": "/c/{midgard}/{midgard/lounge}",
+  "clock": 1794481738,
+  "world": {
+    "people": [
+      {
+        "id": "ada",
+        "display": "Ada"
+      },
+      {
+        "id": "mira",
+        "display": "Mira",
+        "presence": "online"
+      },
+      {
+        "id": "bjorn",
+        "display": "Björn",
+        "presence": "online"
+      },
+      {
+        "id": "lin",
+        "display": "Lin",
+        "presence": "idle"
+      },
+      {
+        "id": "sam",
+        "display": "Sam",
+        "presence": "online",
+        "status": "shipping alpha.49"
+      },
+      {
+        "id": "ola",
+        "display": "Ola",
+        "presence": "dnd",
+        "status": "heads down until 3"
+      },
+      {
+        "id": "eva",
+        "display": "Eva",
+        "presence": "online"
+      },
+      {
+        "id": "kai",
+        "display": "Kai",
+        "presence": "offline"
+      },
+      {
+        "id": "nor",
+        "display": "Nor",
+        "presence": "online"
+      },
+      {
+        "id": "ivo",
+        "display": "Ivo",
+        "presence": "online"
+      },
+      {
+        "id": "tess",
+        "display": "Tess",
+        "presence": "online"
+      },
+      {
+        "id": "una",
+        "display": "Una",
+        "presence": "online"
+      },
+      {
+        "id": "glenn",
+        "display": "Glenn",
+        "bot": true,
+        "presence": "online"
+      }
+    ],
+    "servers": [
+      {
+        "id": "midgard",
+        "name": "Midgard Crew",
+        "owner": "ada",
+        "members": [
+          "ada",
+          "mira",
+          "bjorn",
+          "lin",
+          "sam",
+          "ola",
+          "eva",
+          "kai",
+          "glenn"
+        ],
+        "roles": [
+          {
+            "id": "helm",
+            "name": "Helm",
+            "colour": "#e8a050",
+            "members": [
+              "lin"
+            ],
+            "hoist": true
+          }
+        ],
+        "channels": [
+          {
+            "id": "lounge",
+            "kind": "voice",
+            "name": "Lounge"
+          },
+          {
+            "id": "general",
+            "kind": "text",
+            "name": "general"
+          },
+          {
+            "id": "upstairs",
+            "kind": "voice",
+            "name": "Upstairs"
+          },
+          {
+            "id": "afk",
+            "kind": "voice",
+            "name": "AFK",
+            "system": true,
+            "position": 1073741824
+          }
+        ]
+      }
+    ],
+    "calls": [
+      {
+        "channel": "midgard/lounge",
+        "participants": [
+          {
+            "person": "mira"
+          },
+          {
+            "person": "ada"
+          }
+        ]
+      },
+      {
+        "channel": "midgard/upstairs",
+        "participants": [
+          {
+            "person": "bjorn"
+          }
+        ]
+      }
+    ]
+  },
+  "steps": []
+}

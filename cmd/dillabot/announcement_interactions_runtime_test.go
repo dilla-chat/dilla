@@ -28,7 +28,7 @@ func TestRuntimeInteractionHandlersRegisterAnnouncementMutationsWithInHandlerRev
 		nil,
 		state,
 	)
-	if len(handlers) != 9 {
+	if len(handlers) != 10 {
 		t.Fatalf("runtime handlers has %d operations, want overview, announcements, welcome and moderation reads", len(handlers))
 	}
 	if handlers[protocol.OpOverviewGet].Handle == nil || handlers[protocol.OpAnnouncementsList].Handle == nil || handlers[protocol.OpWelcomePreview].Handle == nil || handlers[protocol.OpModerationCases].Handle == nil || handlers[protocol.OpModerationEvidenceList].Handle == nil || handlers[protocol.OpSettingsGet].Handle == nil {
@@ -46,8 +46,10 @@ func TestRuntimeInteractionHandlersRegisterAnnouncementMutationsWithInHandlerRev
 	if _, ok := handlers[protocol.OpModerationEvidence]; ok {
 		t.Fatal("runtime handlers registered moderation.evidence")
 	}
-	if _, ok := handlers[protocol.OpModerationEvidenceList]; !ok {
-		t.Fatal("runtime handlers omitted moderation.evidence.list")
+	for _, op := range []protocol.Operation{protocol.OpModerationEvidenceList, protocol.OpModerationManual} {
+		if _, ok := handlers[op]; !ok {
+			t.Fatalf("runtime handlers omitted the evidence page %d", op)
+		}
 	}
 	result, err := handlers[protocol.OpSettingsGet].Handle(context.Background(), service.InteractionActor{User: id.New()}, protocol.Request{CommunityID: community, Operation: protocol.OpSettingsGet, Args: []any{uint64(5)}})
 	if err != nil || result.Status != 0 || result.Revision == nil || *result.Revision != 0 || state.reads != 1 {
@@ -203,28 +205,27 @@ func TestRuntimeInteractionHandlersRegisterMusicOnlyWithCompleteAuthorityAndStor
 	}
 }
 
-func TestRuntimeInteractionHandlersRegisterManualEvidenceOnlyWithBothReceiptLookups(t *testing.T) {
+func TestRuntimeInteractionHandlersRegisterManualEvidenceOnlyWithEveryReceiptLookup(t *testing.T) {
 	community, installation := id.New(), id.New()
 	base := service.ModerationInteractions{CommunityID: community, InstallationID: installation,
 		EvidenceReader: runtimeModerationEvidenceReader{}, EvidenceWriter: runtimeManualEvidenceWriter{}}
 	build := func(m service.ModerationInteractions) map[protocol.Operation]service.InteractionHandlerSpec {
 		return runtimeInteractionHandlers(service.OverviewInteractions{CommunityID: community}, service.AnnouncementInteractions{CommunityID: community}, m, nil, nil)
 	}
-	for _, partial := range []service.ModerationInteractions{
-		base,
-		{CommunityID: community, InstallationID: installation, EvidenceReader: base.EvidenceReader,
-			EvidenceWriter: base.EvidenceWriter, ManualWarningLookup: runtimeManualWarningLookup{}},
-		{CommunityID: community, InstallationID: installation, EvidenceReader: base.EvidenceReader,
-			EvidenceWriter: base.EvidenceWriter, ManualRemovalLookup: runtimeManualRemovalLookup{}},
-	} {
-		if _, ok := build(partial)[protocol.OpModerationEvidence]; ok {
-			t.Fatal("manual evidence write registered without both accepted-action receipt lookups")
-		}
-	}
 	complete := base
 	complete.ManualRemovalLookup = runtimeManualRemovalLookup{}
+	complete.ManualFileRemovalLookup = runtimeManualRemovalLookup{}
 	complete.ManualWarningLookup = runtimeManualWarningLookup{}
 	if spec, ok := build(complete)[protocol.OpModerationEvidence]; !ok || spec.Handle == nil {
-		t.Fatalf("manual evidence write handler=%+v; want handler with both receipt lookups", spec)
+		t.Fatalf("manual evidence write handler=%+v; want handler with every receipt lookup", spec)
+	}
+	noRemovals, noFiles, noWarnings := complete, complete, complete
+	noRemovals.ManualRemovalLookup, noFiles.ManualFileRemovalLookup, noWarnings.ManualWarningLookup = nil, nil, nil
+	for name, partial := range map[string]service.ModerationInteractions{
+		"none": base, "no removals": noRemovals, "no files": noFiles, "no warnings": noWarnings,
+	} {
+		if _, ok := build(partial)[protocol.OpModerationEvidence]; ok {
+			t.Fatalf("%s: manual evidence write registered without every accepted-action receipt lookup", name)
+		}
 	}
 }

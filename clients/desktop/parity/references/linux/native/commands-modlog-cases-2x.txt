@@ -1,0 +1,65 @@
+DILLA
+Search or jump to…
+Ctrl K
+D
+general
+Threads
+3
+Midgard Crew
+11:08
+1 online
+·
+0 in voice
+Moderation log
+general
+MI
+11:08
+AFK
+MC
+Load automatic cases
+Load manual cases
+Load voice actions
+remove · rude, for the second time · Nov 12, 2026, 11:07
+BJ
+11:08
+remove · an address of somebody else, and the code of their door,	which is not for this channel or for any other · Nov 12, 2026,	11:06
+MI
+11:08
+remove · rude, for the second time · Nov 12, 2026, 11:05
+AD
+11:08
+Close
+BJ
+11:08
+approved, merging after ci
+Mira
+MI
+11:08
+thanks both
+Ada
+AD
+11:08
+ci is green, the tag goes out this afternoon
+Björn
+BJ
+11:08
+I'll upgrade the server tonight
+Mira
+MI
+11:08
+perfect, nothing else from me
+dilla
+BOT
+D
+11:08
+Moderation history opened.
+Done
+Only you can see this
+Dismiss
+›
+Message #general
+send ↵
+Ada
+AD
+⇧↵ new line
+idle

@@ -212,7 +212,7 @@ func TestConfigureBotReplayPrecedesCurrentManagedRoleCeiling(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		step, _ := deps.StepUps.Issue(user, sess.TokenHash)
+		step := issueStepUp(t, deps, user, sess.TokenHash)
 		return step
 	}
 	encode := func(request id.ID, revision *uint64, caps uint64, step string) []byte {
@@ -361,7 +361,7 @@ func testBotInstallationEnableRequiresStepUpAndReplaysOnlyTheSameRequest(t *test
 			t.Fatalf("enable with step-up %q unexpectedly succeeded", step)
 		}
 	}
-	step, _ := deps.StepUps.Issue(owner.ID, func() []byte {
+	step := issueStepUp(t, deps, owner.ID, func() []byte {
 		s, err := deps.Sessions.Resolve(ctx, token)
 		if err != nil {
 			t.Fatal(err)
@@ -811,7 +811,7 @@ func testRuntimeClaimEnrollmentAndReplayUseVerifiedBotCredential(t *testing.T, r
 	if err != nil {
 		t.Fatal(err)
 	}
-	step, _ := deps.StepUps.Issue(owner.ID, ownerSession.TokenHash)
+	step := issueStepUp(t, deps, owner.ID, ownerSession.TokenHash)
 	communityPath := "/v1/communities/" + cid.String() + "/bot"
 	configureID := id.New()
 	configure, _ := cborx.Marshal([]any{configureID, nil, uint64(0), step})

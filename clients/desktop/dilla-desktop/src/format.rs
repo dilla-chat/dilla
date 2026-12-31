@@ -224,6 +224,23 @@ pub fn relative_in(ts: u64, now: u64, zone: Zone, locale: &str) -> String {
     }
 }
 
+/// `Today 11:09`, `Thu 21:17` in the six days before, else the date: a row of the reports queue.
+pub fn recent_in(ts: u64, now: u64, zone: Zone, locale: &str) -> String {
+    let (when, now) = (at(ts, zone), at(now, zone));
+    let hhmm = fmt_time(&when);
+    match days_between(&when, &now) {
+        0 => tf("hostReports.row.today", &[("time", &hhmm)]),
+        1..=6 => format!("{} {hhmm}", weekday(&when)),
+        _ => fmt_day(&when, locale),
+    }
+}
+
+/// `Mon`.
+fn weekday(at: &DateTime) -> &'static str {
+    const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    WEEKDAYS[at.weekday().to_monday_zero_offset() as usize]
+}
+
 /// `Today, 14:05`, the reminders' form (`reminder.today` and `reminder.tomorrow`), for a time at or after `now`.
 pub fn reminder_in(ts: u64, now: u64, zone: Zone, locale: &str) -> String {
     let (when, now) = (at(ts, zone), at(now, zone));
@@ -239,14 +256,13 @@ pub fn reminder_in(ts: u64, now: u64, zone: Zone, locale: &str) -> String {
 /// 20:00`, `Tomorrow, 08:30`, else `Fri 30 Oct, 20:00` (en-GB's short weekday, day and month). `at` is the due time in
 /// the reader's zone, `days` the calendar days from today to it.
 pub fn reminder_when(at: DateTime, days: i64) -> String {
-    const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
     let hhmm = fmt_time(&at);
     match days {
         0 => tf("reminder.today", &[("time", &hhmm)]),
         1 => tf("reminder.tomorrow", &[("time", &hhmm)]),
         _ => format!(
             "{} {} {}, {hhmm}",
-            WEEKDAYS[at.weekday().to_monday_zero_offset() as usize],
+            weekday(&at),
             at.day(),
             EN[(at.month() - 1) as usize]
         ),

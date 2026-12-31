@@ -4,6 +4,8 @@ Ctrl K
 D
 Lounge
 1 in voice
+Chat
+3
 Harbour
 1 online
 ·
@@ -20,8 +22,8 @@ Replace
 AD
 Ada
 AFK
-0:02.4 – 0:06.0
 opus 48k
+0:02.4 – 0:06.0
 3.6 s of 10 s
 vuvuzela
 8 / 24

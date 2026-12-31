@@ -593,9 +593,13 @@ depth of all), newest first by `recv_ts`, then `seq`. Each is the original envel
 and compare sender, epoch and time with the instance's fingerprint row. Edits, deletes, reactions
 and pins are rows of their own and go as their own entries. An edit goes only when its message goes
 in the same bundle. The sharer may hold an edit of a message that was removed before it read it, and
-then cannot know that it was. A deleted row (its envelope is gone),
-a purged one (the sharer's own delete whose blobs it is removing), a row held or refused, and a
-history envelope or opt-in (types 7 and 8) never go. A row the sharer received live, or restored
+then cannot know that it was. A message with a file that a moderator removed (`10` § Removing files
+of a message) goes with its original envelope, so that the joiner can check its commitment. The
+envelope still holds the file's name, key and small picture. The joiner's client reads the feed of
+file removals and shows none of them; a changed client can. The instance no longer serves the file
+through this channel, unless somebody uploads the same bytes there again. A deleted row (its
+envelope is gone), a purged one (the sharer's own delete whose blobs it is removing), a row held or
+refused, and a history envelope or opt-in (types 7 and 8) never go. A row the sharer received live, or restored
 from its own archive, goes as provenance 0; a row it holds as shared history keeps provenance 2
 and its original `shared_by`. The joiner cannot verify that claim and ignores it: it labels every
 imported row with the sharer that sent the type 7 (`04` § Franking, the joiner's check). A

@@ -68,7 +68,15 @@ async fn forced_setup_adds_an_app_then_goes_ready() {
         factors.totp_confirm("12345").await.unwrap_err().code,
         "E_BAD_INPUT"
     );
-    let key = factors.totp_begin(None).await.unwrap();
+    // The password proves a first factor, over HTTP: there is no socket yet. A wrong one is 403 `E_STEP_UP`.
+    let e = factors
+        .step_up_first(z("not the password"), None)
+        .await
+        .unwrap_err();
+    assert!(e.is_step_up(), "{e:?}");
+    world::advance_clock(&host, 2).await;
+    let proof = factors.step_up_first(z(h::PASSWORD), None).await.unwrap();
+    let key = factors.totp_begin(Some(proof)).await.unwrap();
     assert!(key.uri.starts_with("otpauth://totp/"));
     let right = h::totp_code(&key.secret, world::host_now(&host).await / 30);
     let e = factors.totp_confirm(&wrong(&right)).await.unwrap_err();
@@ -82,6 +90,11 @@ async fn forced_setup_adds_an_app_then_goes_ready() {
     let f = s.factors.factors.clone().unwrap();
     assert!(f.totp.is_some());
     assert_eq!(f.backup_codes_left, 10);
+    let e = factors
+        .step_up_first(z(h::PASSWORD), None)
+        .await
+        .unwrap_err();
+    assert!(e.is(403, "E_STEP_UP_FACTOR"), "{e:?}");
     factors.setup_done().await.unwrap();
     client.factor_completed();
     world::wait_for(&client, Duration::from_secs(30), "ready and online", online).await;
@@ -90,8 +103,8 @@ async fn forced_setup_adds_an_app_then_goes_ready() {
 
 /// second-factor.spec.ts (Settings → Sign-in's client half): a wrong step-up is 403 `E_STEP_UP`; a code steps up; new
 /// backup codes; the spent token is refused and the factors read again; a backup code steps up and is used up; the only
-/// factor cannot be removed (409); the old password is the password change's step-up (a wrong one 403 `E_FORBIDDEN`);
-/// the new password signs in.
+/// factor cannot be removed (409); a changed password takes the old one (a wrong one is 403
+/// `E_FORBIDDEN`) and a factor (403 `E_STEP_UP_FACTOR` without); the new password signs in.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 async fn step_up_backup_codes_remove_and_password() {
@@ -150,14 +163,31 @@ async fn step_up_backup_codes_remove_and_password() {
     .await;
     assert_eq!(s.factors.factors.as_ref().unwrap().count(), 1);
 
-    // The password: the old one is its step-up.
+    // The password alone gives no step-up and changes no password.
+    let password = || z(h::PASSWORD);
     let e = factors
-        .change_password(Some(z("not the password")), z("a new password 1"), None)
+        .step_up(StepUpMethod::Password, password())
+        .await
+        .unwrap_err();
+    assert!(e.is(403, "E_STEP_UP_FACTOR"), "{e:?}");
+    let next = || z("a new password 1");
+    let e = factors
+        .change_password(Some(password()), next(), None)
+        .await
+        .unwrap_err();
+    assert!(e.is(403, "E_STEP_UP_FACTOR"), "{e:?}");
+    // With a factor it does. A wrong old one does not spend the token.
+    let token = factors
+        .step_up(StepUpMethod::Backup, z(&codes.0[1]))
+        .await
+        .unwrap();
+    let e = factors
+        .change_password(Some(z("not the password")), next(), Some(token.clone()))
         .await
         .unwrap_err();
     assert!(e.is(403, "E_FORBIDDEN"), "{e:?}");
     factors
-        .change_password(Some(z(h::PASSWORD)), z("a new password 1"), None)
+        .change_password(Some(password()), next(), Some(token))
         .await
         .unwrap();
     h::wait_for(&client, Duration::from_secs(5), "password changed", |s| {
@@ -595,6 +625,20 @@ async fn reset_factors(host: &h::Host, username: &str) {
     assert_eq!(answer.status().as_u16(), 204, "reset-factors");
 }
 
+/// `dillad admin user reset-password` by its twin on the test host: `password` is the one-time one.
+async fn reset_password(host: &h::Host, username: &str, password: &str) {
+    let answer = reqwest::Client::new()
+        .post(format!("{}/debug/reset-password", host.control))
+        .header("content-type", "application/json")
+        .body(format!(
+            r#"{{"username":"{username}","password":"{password}"}}"#
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status().as_u16(), 204, "reset-password");
+}
+
 /// The forced set-up of a client that owes its factor: an authenticator app (its code by the host's clock), the finish,
 /// then ready and online.
 async fn set_up_again(host: &h::Host, client: &dilla_client::Client) {
@@ -731,6 +775,99 @@ async fn after_a_reset_a_fresh_device_takes_the_password_then_the_setup() {
     );
 }
 
+/// A password that the host reset: Ada's other device is told, the old password is over, and the one-time one signs a new
+/// device in only with a new password, her code and her recovery key. After that neither of the two works. Somebody who
+/// owes a factor chooses the new one beside the one-time one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_reset_password_is_changed_before_anything_else() {
+    use dilla_client::state::factors::SignInChangeKind;
+    const ONE_TIME: &str = "one-time-0000";
+    const CHOSEN: &str = "a password of Ada's own";
+    let (host, mut ada, _) = ada_with_a_server("5b-reset").await;
+    let old = h::start(&ada).await;
+    h::wait_for(&old, Duration::from_secs(30), "ready and online", online).await;
+    reset_password(&host, "ada", ONE_TIME).await;
+    // The gateway looks at every beat (30 seconds), since the host's command is another process.
+    h::advance_clock(&host, 31);
+    h::wait_for(&old, Duration::from_secs(30), "the reset is told", |s| {
+        s.factors
+            .notice(s.account.device_id)
+            .is_some_and(|n| n.named.kind == SignInChangeKind::HostPassword)
+    })
+    .await;
+
+    let root = ScratchDir::in_target("5b-reset");
+    let cfg = Instances::load(&root)
+        .unwrap()
+        .add(url::Url::parse(&host.public).unwrap())
+        .unwrap();
+    let mut flow = SignIn::new(cfg, Arc::new(MemoryKeychain::new())).unwrap();
+    let e = flow.login("ada", h::PASSWORD).await.unwrap_err();
+    assert_eq!(e, SignInError::LoginFailed, "the old password is over");
+    assert_eq!(flow.login("ada", ONE_TIME).await.unwrap(), Owed::Code);
+    flow.code(&ada.next_code(&host)).await.unwrap();
+    let e = flow.add_device(&ada.recovery_key).await.unwrap_err();
+    assert_eq!(e, SignInError::NewPassword);
+    let e = flow.new_password(ONE_TIME).await.unwrap_err();
+    assert_eq!(e, SignInError::SamePassword);
+    flow.new_password(CHOSEN).await.unwrap();
+    flow.add_device(&ada.recovery_key).await.unwrap();
+    for over in [ONE_TIME, h::PASSWORD] {
+        let e = flow.login("ada", over).await.unwrap_err();
+        assert_eq!(e, SignInError::LoginFailed);
+    }
+    assert_eq!(flow.login("ada", CHOSEN).await.unwrap(), Owed::Code);
+    drop(flow);
+
+    // With a backup code: it is spent with the new password, so a sign-in that ends before that costs none.
+    let left = async || {
+        let read = old.factors().refresh().await.unwrap().unwrap();
+        read.backup_codes_left
+    };
+    let all = left().await;
+    reset_password(&host, "ada", ONE_TIME).await;
+    let root = ScratchDir::in_target("5b-reset-backup");
+    let cfg = Instances::load(&root)
+        .unwrap()
+        .add(url::Url::parse(&host.public).unwrap())
+        .unwrap();
+    let mut flow = SignIn::new(cfg, Arc::new(MemoryKeychain::new())).unwrap();
+    for again in [true, false] {
+        h::advance_clock(&host, 2);
+        assert_eq!(flow.login("ada", ONE_TIME).await.unwrap(), Owed::Code);
+        let e = flow
+            .add_device_with_backup(&ada.backup_codes[0], &ada.recovery_key)
+            .await
+            .unwrap_err();
+        assert_eq!(e, SignInError::NewPassword, "again: {again}");
+        assert_eq!(left().await, all, "again: {again}");
+    }
+    flow.new_password(CHOSEN).await.unwrap();
+    flow.add_device(&ada.recovery_key).await.unwrap();
+    assert_eq!(left().await, all - 1);
+    drop(flow);
+
+    // Signed in, owing a factor, with a forgotten password.
+    reset_factors(&host, "ada").await;
+    reset_password(&host, "ada", ONE_TIME).await;
+    h::wait_for(&old, Duration::from_secs(30), "the set-up", |s| {
+        s.account.phase == AccountPhase::FactorSetup
+    })
+    .await;
+    let factors = old.factors();
+    let e = factors.step_up_first(z(ONE_TIME), None).await.unwrap_err();
+    assert!(e.is(409, "E_NEW_PASSWORD"), "{e:?}");
+    // One a second for the account.
+    h::advance_clock(&host, 2);
+    let proof = factors
+        .step_up_first(z(ONE_TIME), Some(z(CHOSEN)))
+        .await
+        .unwrap();
+    factors.totp_begin(Some(proof)).await.unwrap();
+    world::stop(old).await;
+}
+
 /// Whether the store's sealed state object is marked uploaded (`sealed_objects`' third element). Opens the store, so
 /// the device's client must be stopped.
 fn state_uploaded(cfg: &dilla_client::seams::InstanceConfig, kc: &Arc<MemoryKeychain>) -> bool {
@@ -744,4 +881,65 @@ fn state_uploaded(cfg: &dilla_client::seams::InstanceConfig, kc: &Arc<MemoryKeyc
     })
     .expect("sealed objects shape")
         == 1
+}
+
+/// Every device is told of a change to the sign-in: another one within five seconds, on op 13's nudge alone, the one that
+/// made it at its next start. Whoever put a notice away has not done so for the other device. The end of a sign-up is
+/// told on no device but later ones.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_changed_sign_in_is_told_on_every_device() {
+    use dilla_client::state::factors::SignInChangeKind;
+    let told = |s: &AppState| {
+        s.factors
+            .notice(s.account.device_id)
+            .map(|n| (n.named.kind, n.more, n.own))
+    };
+    let start = Duration::from_secs(30);
+    let host = tokio::task::spawn_blocking(|| h::start_host("t4-told", "127.0.0.1:0", None))
+        .await
+        .unwrap();
+    let invite = host.invites.last().unwrap().clone();
+    let mut ada = h::sign_up(&host, &invite, "ada", "Ada", "t4-told").await;
+    let a = h::start(&ada).await;
+    let s = h::wait_for(&a, start, "a's factors", |s| {
+        online(s) && !s.factors.connected.is_empty()
+    })
+    .await;
+    assert!(s.factors.registered.is_some());
+    assert_eq!(told(&s), None, "the end of the sign-up");
+
+    let b = h::second_device(&host, &mut ada, "t4-told").await;
+    h::wait_for(&b, start, "b to list what is there", |s| {
+        online(s) && told(s) == Some((SignInChangeKind::AppAdded, 0, false))
+    })
+    .await;
+
+    let code = ada.next_code(&host);
+    let factors = a.factors();
+    let token = factors.step_up(StepUpMethod::Totp, z(&code)).await.unwrap();
+    factors.regenerate_backup_codes(token).await.unwrap();
+    // The added app is not answered yet, and weighs more than the codes.
+    let s = h::wait_for(&b, Duration::from_secs(5), "b to be told", |s| {
+        told(s) == Some((SignInChangeKind::AppAdded, 1, false))
+    })
+    .await;
+    assert_eq!(told(&a.state().borrow()), None, "whoever did it knows");
+    let app = s.factors.notice(s.account.device_id).unwrap().named;
+    b.factors().answer_change(app.key(), false);
+    let s = h::wait_for(&b, start, "b to go on to the codes", |s| {
+        told(s) == Some((SignInChangeKind::NewCodes, 0, false))
+    })
+    .await;
+    let codes = s.factors.notice(s.account.device_id).unwrap().named;
+    b.factors().answer_change(codes.key(), true);
+    h::wait_for(&b, start, "b to put it away", |s| told(s).is_none()).await;
+
+    world::stop(a).await;
+    let a = h::start(&ada).await;
+    h::wait_for(&a, start, "a to say what it did", |s| {
+        told(s) == Some((SignInChangeKind::NewCodes, 0, true))
+    })
+    .await;
+    world::stop(a).await;
 }

@@ -123,7 +123,8 @@ func SetMemberPageForTest(n int32) func() {
 // SetAFKHookForTest makes the AFK paths call f at their named points ("cut": the sweep's cut has
 // landed and the mark is not yet decided; "sweep-pending": the sweep recorded pending 1 and has not
 // yet asked the SFU to cut; "away-decided": PUT …/afk/away has decided and not yet marked;
-// "away-pending": the PUT marked the user away and recorded every pending 2, and cuts next).
+// "away-pending": the PUT marked the user away and recorded every pending 2, and cuts next; "admitted": an admission is
+// recorded and the device's pending reason is not yet cleared).
 func (h *Calls) SetAFKHookForTest(f func(stage string)) { h.afkHook = f }
 
 // AwayLockFreeForTest reports whether awayMu is free right now (a clear must not hold it while it
@@ -194,4 +195,20 @@ func (h *Reports) SetCommitmentHookForTest(f func()) {
 		f()
 		return Commitment(envelope, kf)
 	}
+}
+
+// SignInForTest is what a proof for the account is bound to now.
+func (d Deps) SignInForTest(ctx context.Context, user id.ID) ([32]byte, error) {
+	s, err := d.signIn(ctx, d.Repo, user)
+	return s.account.SignIn, err
+}
+
+// IssueStepUpForTest is a token for a change as POST /v1/auth/stepup issues it, without a factor to prove.
+func (d Deps) IssueStepUpForTest(ctx context.Context, user id.ID, sessHash []byte) (string, error) {
+	s, err := d.signIn(ctx, d.Repo, user)
+	if err != nil {
+		return "", err
+	}
+	token, _ := d.StepUps.Issue(user, sessHash, s.account.SignIn)
+	return token, nil
 }

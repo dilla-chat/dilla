@@ -10,19 +10,22 @@ use std::collections::HashMap;
 use dilla_client::state::members::{BanSummary, Presence};
 use dilla_client::state::profile::MyProfile;
 use dilla_client::state::{AppState, CommunityId, UserId};
-use dilla_client::testing::spec::WorldSpec;
+use dilla_client::testing::spec::{MembersRead, PresenceSpec, ScreenFixture};
+
+/// Every read of the people fails in this app, if the fixture says so: before a window draws.
+#[cfg(any(test, feature = "automation"))]
+pub fn hold(fixture: &ScreenFixture, cx: &mut gpui::App) {
+    if fixture.members_read == Some(MembersRead::Failed) {
+        cx.set_global(crate::screens::members::FailingReads::default());
+    }
+}
 
 /// Maps the facet into `state`. `now` is the frame's clock (the fixture's, lifted by the shot's shift): the parity world
 /// makes each ban at that clock (`seed/members.rs`), so it was created then and ends `hours` later.
 ///
 /// The ids come from the state the shell's mapping built (the effective ids, a shot's included), never re-derived here.
-pub(super) fn apply(
-    world: &WorldSpec,
-    viewer: &str,
-    ids: super::Ids<'_>,
-    now: u64,
-    state: &mut AppState,
-) {
+pub(super) fn apply(fixture: &ScreenFixture, ids: super::Ids<'_>, now: u64, state: &mut AppState) {
+    let (world, viewer) = (&fixture.world, fixture.viewer.as_str());
     for server in world
         .servers
         .iter()
@@ -80,13 +83,30 @@ pub(super) fn apply(
                 .map(|p| (ids.community(&s.id), ids.user(&p.id)))
         })
         .collect();
+    if fixture.members_read.is_some() {
+        return;
+    }
+    let set: HashMap<UserId, Presence> = world
+        .people
+        .iter()
+        .filter_map(|p| {
+            let presence = match p.presence? {
+                PresenceSpec::Online => Presence::Online,
+                PresenceSpec::Idle => Presence::Idle,
+                PresenceSpec::Dnd => Presence::Dnd,
+                PresenceSpec::Offline => Presence::Offline,
+            };
+            Some((ids.user(&p.id), presence))
+        })
+        .collect();
     let mut all: Vec<(CommunityId, HashMap<UserId, Presence>)> = Vec::new();
     for (community, members) in &state.members {
         let presence = members
             .iter()
             .map(|m| {
-                let p = if Some(m.user_id) == me || running_bots.contains(&(*community, m.user_id))
-                {
+                let p = if let Some(p) = set.get(&m.user_id) {
+                    *p
+                } else if Some(m.user_id) == me || running_bots.contains(&(*community, m.user_id)) {
                     Presence::Idle
                 } else {
                     Presence::Offline

@@ -56,7 +56,10 @@ pub(crate) struct ApplyResult {
 /// returns it, by its kind:
 /// - kind 1, `[sender_user, sender_device, 1, stream, height, fps, seq, recv_ts]`: `stream` is the
 ///   sender's own device (the owner rule held);
-/// - kind 2, `[sender_user, sender_device, 2, streams, seq, recv_ts]`: the sender's watched set.
+/// - kind 2, `[sender_user, sender_device, 2, streams, seq, recv_ts]`: the sender's watched set;
+/// - kind 3, `[sender_user, sender_device, 3, line, text, seq, recv_ts, log_seq]`: a line of the
+///   call's chat, in a community voice channel's call only. `log_seq` is its row's place in the
+///   group's log, by which lines stand: a sender learns its own line's from the upload's answer.
 ///
 /// `seq` is the sender's counter.
 pub(crate) struct AcceptedCallState {
@@ -64,6 +67,7 @@ pub(crate) struct AcceptedCallState {
     pub sender_device: [u8; 16],
     pub state: crate::assets::CallState,
     pub recv_ts: u64,
+    pub log_seq: u64,
 }
 /// One accepted play or stop of a call group (protocol/04 § Play payload), as `group_apply`
 /// returns it: `[sender_user, sender_device, op, play_id, asset_id|null, recv_ts, community_id]`.
@@ -274,6 +278,7 @@ pub(crate) struct ReplyView {
     pub target_seq: Option<u64>,
     pub target_user: Option<[u8; 16]>,
     pub excerpt: String,
+    /// 0 shown, 1 not held, 2 deleted, 3 removed by a moderator, 4 removed, and this device could not check by whom.
     pub state: u8,
     /// Fix round 1 (M3): the thread root of the quoted row when it shows in a thread.
     pub thread_root: Option<[u8; 16]>,
@@ -285,6 +290,8 @@ pub(crate) struct AttachmentView {
     pub h: Option<u64>,
     pub has_thumb: bool,
     pub name: String,
+    /// 0, or the number of a `file_removals::Removed`; the file's other fields are empty then.
+    pub removed: u64,
 }
 pub(crate) struct TimelineView {
     pub seq: u64,
@@ -419,14 +426,15 @@ fn timeline_row(e: &mut Encoder, r: &TimelineView) {
         }
         e.uint(u64::from(r.pinned)).array(r.attachments.len());
         for (i, a) in r.attachments.iter().enumerate() {
-            e.array(7)
+            e.array(8)
                 .uint(i as u64)
                 .uint(a.size)
                 .text(&a.mime)
                 .opt_uint(a.w)
                 .opt_uint(a.h)
                 .uint(u64::from(a.has_thumb))
-                .text(&a.name);
+                .text(&a.name)
+                .uint(a.removed);
         }
         e.uint(u64::from(r.mention));
         match r.thread {
@@ -726,6 +734,17 @@ pub(crate) fn encode_apply_result(r: &ApplyResult) -> Vec<u8> {
                         e.bytes(s);
                     }
                     e.uint(w.seq).uint(c.recv_ts);
+                }
+                CallState::Chat(l) => {
+                    e.array(8)
+                        .bytes(&c.sender_user)
+                        .bytes(&c.sender_device)
+                        .uint(c.state.kind())
+                        .bytes(&l.line)
+                        .text(&l.text)
+                        .uint(l.seq)
+                        .uint(c.recv_ts)
+                        .uint(c.log_seq);
                 }
             }
         }

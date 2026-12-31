@@ -8,9 +8,10 @@
 //! `DILLA_TESTHOST`; the tag adds the releases feed seam, `-version` and `/debug/releases/…`) and the WASI core
 //! (`DILLA_CORE_WASI`, else `target/wasm32-wasip1/release/dilla_core_wasi.wasm`).
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::Client;
@@ -57,6 +58,11 @@ impl Host {
         let _ = self.child.wait();
     }
 
+    /// The instance's database (SQLite, in WAL mode: a test may read it beside the instance).
+    pub fn database(&self) -> PathBuf {
+        self.data.join("dilla.db")
+    }
+
     /// Starts the instance again at the same address on the data it left ([`Host::kill`] first). Not with a Bot.
     pub fn start_again(&mut self) {
         assert!(self.bot.is_none(), "a Bot's host is not started again");
@@ -97,6 +103,19 @@ fn greeting(child: &mut std::process::Child) -> (String, String, Vec<String>) {
     }
     std::thread::spawn(move || for _ in lines {});
     (public.unwrap(), control.unwrap(), invites.unwrap())
+}
+
+impl Host {
+    /// Whether `who` runs the host: the flag that `dillad admin` sets. Their app hears of it when it next connects.
+    pub fn set_host_admin(&self, who: &Person, on: bool) {
+        let db = rusqlite::Connection::open(self.data.join("dilla.db")).unwrap();
+        db.busy_timeout(Duration::from_secs(10)).unwrap();
+        let changed = db.execute(
+            "UPDATE users SET flags = ?1 WHERE id = ?2",
+            rusqlite::params![i64::from(on), who.user_id.as_slice()],
+        );
+        assert_eq!(changed.unwrap(), 1);
+    }
 }
 
 impl Drop for Host {
@@ -330,15 +349,25 @@ pub fn totp_code(secret_b32: &str, counter: u64) -> String {
 
 /// The host's fake clock, in unix seconds.
 pub fn clock_now(host: &Host) -> u64 {
-    let body = reqwest::blocking_get(&format!("{}/debug/clock", host.control));
+    clock_at(&host.control)
+}
+
+/// [`clock_now`] by the host's control listener.
+fn clock_at(control: &str) -> u64 {
+    let body = reqwest::blocking_get(&format!("{control}/debug/clock"));
     let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
     v["now"].as_u64().unwrap()
 }
 
 /// Moves the host's fake clock `seconds` forward.
 pub fn advance_clock(host: &Host, seconds: u64) {
+    advance_clock_at(&host.control, seconds);
+}
+
+/// [`advance_clock`] by the host's control listener.
+fn advance_clock_at(control: &str, seconds: u64) {
     reqwest::blocking_post_json(
-        &format!("{}/debug/clock", host.control),
+        &format!("{control}/debug/clock"),
         &format!("{{\"seconds\":{seconds}}}"),
     );
 }
@@ -384,6 +413,40 @@ mod reqwest {
     }
 }
 
+/// The authenticator app of one account. The person has it, and so has a test helper that is given only the person's
+/// client ([`next_code_of`]): the instance takes no code twice, so both go on from the same counter.
+struct Authenticator {
+    control: String,
+    secret: String,
+    /// The last counter the instance accepted from this account.
+    last: Mutex<u64>,
+}
+
+impl Authenticator {
+    /// The next code the instance takes, moving the host's clock on when the replay guard needs it. Blocking.
+    fn next_code(&self) -> String {
+        let mut last = self.last.lock().unwrap();
+        loop {
+            let c = clock_at(&self.control) / 30;
+            let want = c.saturating_sub(1).max(*last + 1);
+            if want <= c + 1 {
+                *last = want;
+                return totp_code(&self.secret, want);
+            }
+            advance_clock_at(&self.control, 30);
+        }
+    }
+}
+
+/// The authenticators of the accounts this process signed up, by user id.
+static AUTHENTICATORS: Mutex<BTreeMap<[u8; 16], Arc<Authenticator>>> = Mutex::new(BTreeMap::new());
+
+/// [`Person::next_code`] for the account `user_id`, which this process signed up. Blocking.
+fn next_code_of(user_id: [u8; 16]) -> String {
+    let app = AUTHENTICATORS.lock().unwrap().get(&user_id).cloned();
+    app.expect("an account made by this fixture").next_code()
+}
+
 /// One person on one device: the instance's data root, its keychain, and what sign-up answered and showed.
 pub struct Person {
     pub username: String,
@@ -394,8 +457,9 @@ pub struct Person {
     pub token: String,
     pub recovery_key: String,
     pub totp_secret: String,
-    /// The last TOTP counter the instance accepted from this account.
-    pub totp_last: u64,
+    /// What the authenticator's confirmation answered. One works at once, where the authenticator's next code is 30 s away.
+    pub backup_codes: Vec<String>,
+    app: Arc<Authenticator>,
     /// The data root, which goes with the person and the clients [`start`] started for them; `None` when the caller owns
     /// it ([`sign_up_at`]).
     scratch: Option<Arc<ScratchDir>>,
@@ -404,15 +468,8 @@ pub struct Person {
 impl Person {
     /// The next code the instance takes from this account, moving the host's clock on when the replay guard needs it.
     pub fn next_code(&mut self, host: &Host) -> String {
-        loop {
-            let c = clock_now(host) / 30;
-            let want = c.saturating_sub(1).max(self.totp_last + 1);
-            if want <= c + 1 {
-                self.totp_last = want;
-                return totp_code(&self.totp_secret, want);
-            }
-            advance_clock(host, 30);
-        }
+        debug_assert_eq!(host.control, self.app.control, "the person's own host");
+        self.app.next_code()
     }
 }
 
@@ -620,17 +677,15 @@ async fn sign_up_with(
     })
     .unwrap();
     let control = control.to_owned();
-    let clock = tokio::task::spawn_blocking(move || {
-        let body = reqwest::blocking_get(&format!("{control}/debug/clock"));
-        serde_json::from_slice::<serde_json::Value>(&body).unwrap()["now"]
-            .as_u64()
-            .unwrap()
+    let clock = tokio::task::spawn_blocking({
+        let control = control.clone();
+        move || clock_at(&control)
     })
     .await
     .unwrap();
     let counter = clock / 30;
     let code = totp_code(&secret, counter);
-    authed
+    let Raw(codes) = authed
         .call::<r::TotpConfirm>(
             &[],
             r::Secret(zeroize::Zeroizing::new(cbor(|e| {
@@ -639,6 +694,12 @@ async fn sign_up_with(
         )
         .await
         .expect("totp confirm");
+    let backup_codes = decode_strict(&codes, |d| {
+        d.array(1)?;
+        let n = d.array_len()?;
+        (0..n).map(|_| Ok(d.text()?.to_owned())).collect()
+    })
+    .expect("the backup codes");
     // The sealed root and state objects, as the web worker uploads them on its first ready past the factor gate (ensureBackups; a factor owed refuses them): a new
     // device recovers from them.
     let sealed = core.sealed_objects().unwrap();
@@ -664,6 +725,12 @@ async fn sign_up_with(
     core.state_sealed_uploaded().unwrap();
 
     drop(core);
+    let app = Arc::new(Authenticator {
+        control,
+        secret: secret.clone(),
+        last: Mutex::new(counter),
+    });
+    AUTHENTICATORS.lock().unwrap().insert(user_id, app.clone());
     Person {
         username: username.to_owned(),
         cfg,
@@ -673,7 +740,8 @@ async fn sign_up_with(
         token,
         recovery_key,
         totp_secret: secret,
-        totp_last: counter,
+        backup_codes,
+        app,
         scratch: None,
     }
 }
@@ -950,6 +1018,40 @@ pub async fn asset_blobs(client: &Client, community: crate::state::CommunityId) 
                 .expect("asset references: a 32-byte blob id")
         })
         .collect()
+}
+
+/// `DELETE /v1/communities/{id}/assets/{blob}` as `client` and nothing else: no remove hint is sent.
+pub async fn delete_asset_as(
+    client: &Client,
+    community: crate::state::CommunityId,
+    blob: [u8; 32],
+) {
+    client
+        .inner()
+        .api()
+        .delete_asset(&community.0, &blob)
+        .await
+        .unwrap_or_else(|e| panic!("DELETE asset: status {} code {}", e.status, e.code));
+}
+
+/// Sends the remove hint of the sound `asset` as `client`, whose reference stays (any member can send one).
+pub async fn send_remove_hint(
+    client: &Client,
+    community: crate::state::CommunityId,
+    asset: crate::features::soundboard::AssetId,
+) {
+    let inner = client.inner();
+    let raw = crate::features::soundboard::core_call(inner, move |core| {
+        core.asset_send_remove(&community.0, &asset.0, dilla_core::assets::ASSET_KIND_SOUND)
+    })
+    .await
+    .expect("the hint is sealed");
+    let upload = crate::gateway::frames::Value::decode(&raw)
+        .ok()
+        .and_then(|v| crate::sync::assets::upload_of(&v).ok())
+        .expect("an upload");
+    let sent = inner.engine().post_uploads(vec![upload]).await.pop();
+    assert!(matches!(sent, Some(Ok(_))), "the hint is posted");
 }
 
 /// `GET /v1/users/{user}/avatar/{blob}` as `client` (an HTTP route the client's own fetch uses): the stored picture, or

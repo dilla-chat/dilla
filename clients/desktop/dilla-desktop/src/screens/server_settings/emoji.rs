@@ -27,7 +27,7 @@ use dilla_client::features::emoji::{
 use dilla_client::state::UserId;
 use dilla_client::state::emoji::CustomEmoji;
 use dilla_desktop_ui::IconName;
-use dilla_desktop_ui::a11y::{Accessible, Live, Role};
+use dilla_desktop_ui::a11y::{Accessible, Role};
 use dilla_desktop_ui::components::avatar::{bury, sweep};
 use dilla_desktop_ui::components::button::{Button, ButtonSize, ButtonVariant};
 use dilla_desktop_ui::components::confirm_dialog::{ConfirmDialog, Tone};
@@ -49,7 +49,7 @@ use gpui::{
 use gpui_component::input::InputState;
 use zeroize::Zeroizing;
 
-use super::body::draw::{act, act_click, alert, track_id};
+use super::body::draw::{act, act_click, refusal, track_id};
 use super::body::{Body, BodyEvent};
 use crate::screens::emoji_images;
 use crate::strings::{t, tf};
@@ -851,11 +851,7 @@ impl Body {
         if let Some(key) = self.emoji_error() {
             body = body.child(crate::tracked_box(
                 "emoji-error",
-                div()
-                    .id("emoji-error-line")
-                    .a11y(Role::Alert, t(key))
-                    .live(Live::Assertive)
-                    .child(alert(t(key))),
+                refusal("emoji-error-line", t(key)),
             ));
         }
         let ready = matches!(d.stage, Stage::Ready(_));

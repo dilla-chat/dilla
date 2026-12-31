@@ -21,6 +21,7 @@ pub(crate) const SYNC_CONSUMED: &[u8] = &[
     Op::MESSAGE_CT,
     Op::WELCOME,
     Op::MESSAGE_DELETED,
+    Op::FILES_REMOVED,
     Op::COMMUNITY_CHANGED,
     // Part C wave 2: the account record's nudge, for the account's sync (`crate::account::sync`).
     Op::ACCOUNT_CHANGED,

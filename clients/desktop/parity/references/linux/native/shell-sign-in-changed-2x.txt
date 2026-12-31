@@ -1,0 +1,76 @@
+DILLA
+Search or jump to…
+Ctrl K
+D
+The passkey “Work laptop” was added to your account, Oct 31, 2026, 11:08.
+Not me
+It was me
+general
+Threads
+3
+Members
+Midgard Crew
+1 online
+·
+0 in voice
+Ada
+AD
+ONLINE — 1
+11:08
+linux and windows yes, macos is still running
+general
+Ada
+AD
+idle
+Mira
+AFK
+MI
+MC
+11:08
+I pushed the fix for the sealed-command retry	it needs a second pair of eyes before merge
+OFFLINE — 2
+Björn
+BJ
+offline
+Björn
+BJ
+11:08
+on it, give me ten minutes
+Mira
+MI
+offline
+Mira
+MI
+11:08
+the core of the change is the outbox
+Ada
+AD
+11:08
+reads fine to me, the outbox keeps the order
+Björn
+BJ
+11:08
+approved, merging after ci
+Mira
+MI
+11:08
+thanks both
+Ada
+AD
+11:08
+ci is green, the tag goes out this afternoon
+Björn
+BJ
+11:08
+I'll upgrade the server tonight
+Mira
+MI
+11:08
+perfect, nothing else from me
+›
+Message #general
+send ↵
+Ada
+AD
+⇧↵ new line
+idle

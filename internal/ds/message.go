@@ -292,6 +292,11 @@ func (d *DS) Messages(ctx context.Context, groupID id.ID, session Session, from 
 	if err != nil {
 		return nil, err
 	}
+	// The messages of a call end with it (protocol/02 invariant 10): none is served once its group is closed, also
+	// while the sweep has not deleted them all yet.
+	if row.Kind == groupKindCall && row.ClosedAt != nil {
+		return nil, nil
+	}
 	if through := row.PrunedBelow; through > 0 && from <= through {
 		return nil, errPruned(from, through+1)
 	}
@@ -367,6 +372,21 @@ func (d *DS) NotifyMessageDeleted(groupID id.ID, seq uint64, at int64) {
 	}
 	d.opts.Gateway.DeliverGroup(groupID, gateway.Frame{
 		Op: gateway.OpMessageDeleted, GroupID: &groupID, Payload: payload, Replay: true,
+	})
+}
+
+// NotifyFilesRemoved tells the group's members that its feed of file removals has reached revision, after a caller
+// has committed the removal. No Bot is told (gateway.OpFilesRemoved).
+func (d *DS) NotifyFilesRemoved(groupID id.ID, revision uint64) {
+	if d.opts.Gateway == nil {
+		return
+	}
+	payload, err := gateway.FilesRemovedPayload(revision)
+	if err != nil {
+		return
+	}
+	d.opts.Gateway.DeliverGroup(groupID, gateway.Frame{
+		Op: gateway.OpFilesRemoved, GroupID: &groupID, Payload: payload, Replay: true,
 	})
 }
 

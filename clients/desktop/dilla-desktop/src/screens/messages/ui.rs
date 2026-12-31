@@ -11,19 +11,22 @@ use std::time::{Duration, Instant};
 
 use dilla_client::Client;
 use dilla_client::features::moderation::{
-    Evidence, Refusal, Removal, RemovalOutcome, removal_reason_ok,
+    Evidence, REMOVAL_REASON_MAX_BYTES, Refusal, Removal, RemovalOutcome, removal_reason_ok,
 };
 use dilla_client::features::sending;
+use dilla_client::state::messages::{KeptFiles, ReasonEnd};
 use dilla_client::state::{
-    ChannelId, CommunityId, Member, MessageId, TimelineItem, TimelineItemState, UserId,
+    AppState, ChannelId, CommunityId, Member, MessageId, TimelineItem, TimelineItemState, UserId,
 };
 use gpui::{
-    App, AppContext as _, Context, Entity, EntityInputHandler as _, Focusable as _, Subscription,
-    Task, Window,
+    App, AppContext as _, Context, Entity, EntityId, EntityInputHandler as _, FocusHandle,
+    Focusable as _, Subscription, Task, Window,
 };
 use gpui_component::input::{InputEvent, TextareaState};
 use zeroize::Zeroizing;
 
+use super::anew::{self, Edited, Now};
+use super::log_said::LogSaid;
 use super::markdown::Body;
 use super::mentions::{
     MentionMember, MentionRole, channel_links, edit_roles, editable_text_with_emoji,
@@ -31,6 +34,7 @@ use super::mentions::{
 };
 use super::selection::{Geometry, LogSelection};
 use crate::slots::SlotCx;
+use crate::strings::{t, tf};
 
 /// The message editor's budget (MessageEditor `maxLength`).
 pub const EDIT_MAX: usize = 4000;
@@ -151,54 +155,268 @@ pub enum ModPhase {
     Sending,
     /// The removal's and its evidence's outcome is shown, with a retry while either is not settled.
     Result,
+    /// The message was gone already: there is nothing left to ask, and the dialog only closes.
+    Gone,
 }
 
 /// A moderated removal of another person's message (Conversation.tsx `moderateFor`): the dialog while `open`, then, once
-/// closed on an unsettled result, the status line with its retry. The excerpt and the reason as sent are plaintext of a
-/// message, held in [`Zeroizing`] buffers; the field's own text goes with the entity when the removal is let go.
+/// closed on an unsettled result, the status line with its retry. The excerpt is plaintext of the message, shown and never
+/// sent; it and the reason as sent are held in [`Zeroizing`] buffers. The field's own text goes with the entity when the
+/// removal is let go. No `Debug`: it holds all of them.
 pub struct Moderating {
     pub channel: ChannelId,
     pub community: CommunityId,
     pub msg: MessageId,
     pub seq: u64,
-    /// What the dialog shows of the message, on this screen only: it is never sent.
-    pub excerpt: Zeroizing<String>,
-    /// The reason as sent (kept for "Retry evidence"); empty until the removal is sent.
+    /// `#general`.
+    pub place: String,
+    pub subject: RemovalSubject,
+    /// Who wrote the message, and its time in the log: all that names it once it is removed.
+    pub(super) author: String,
+    pub(super) time: String,
+    /// The text as the dialog drew it, and nothing read later: this is what a press removes. Empty for a file.
+    body: Zeroizing<String>,
+    /// The start of [`Self::body`]; `None` for a file, and once the message is gone.
+    pub excerpt: Option<Zeroizing<String>>,
+    pub(super) edited: Edited,
+    /// The reason as sent (kept for "Try again"); empty until the removal is sent.
     pub sent_reason: Zeroizing<String>,
+    /// What the last request says of the log.
+    #[cfg(test)]
+    pub sent_logged: Option<bool>,
+    /// What the dialog said when it was sent: whether a moderation log keeps the reason.
+    pub(crate) logged: LogSaid,
     pub reason: Entity<TextareaState>,
     pub phase: ModPhase,
     pub removal: Option<Removal>,
     pub proof: Option<[u8; 16]>,
+    /// What became of the reason; `None` while it is on its way.
     pub evidence: Option<Evidence>,
-    /// Why the last attempt was refused, said under the message's excerpt until the reason is changed or sent again.
+    /// An answer about the reason was lost, so the log may have it.
+    doubt: bool,
+    /// What the client says of its files that stay on the host ([`MessageUi::note_kept`]).
+    pub(super) kept: Option<KeptFiles>,
+    /// Why the last attempt was refused, said under the message's excerpt until the reason is changed or sent again. One that
+    /// no other reason mends stays ([`Moderating::stays`]).
     pub refused: Option<Refusal>,
     /// The dialog is open (`moderateDialogOpen`); closed on an unsettled result, the status line shows instead.
     pub open: bool,
     client: Option<Rc<Client>>,
+    /// The message's row, which gets the focus back.
+    back: Option<FocusHandle>,
+    /// The one line of the wait, while both buttons are off.
+    pub(super) text: FocusHandle,
+    /// The note that the message was edited.
+    pub(super) note: FocusHandle,
+    pub(super) cancel: FocusHandle,
+    /// Remove, or the one button of a result.
+    pub(super) act: FocusHandle,
+    /// What was last read out of the room for the reason.
+    room: Room,
     /// The reason's typing, which clears [`Moderating::refused`].
     _typed: Subscription,
 }
 
+/// How a removal in a drawn world ends.
+#[cfg(feature = "automation")]
+#[derive(Clone, Copy)]
+pub(crate) enum TestEnd {
+    Answered(RemovalOutcome),
+    /// It is accepted, and its reason is on its way for good.
+    Accepted,
+    /// The first for a message at an odd place, the second at an even one.
+    InTurn(RemovalOutcome, RemovalOutcome),
+}
+
+/// How much the reason still takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Room {
+    Enough,
+    /// About this many characters like those typed.
+    For(usize),
+    Full,
+    /// It is longer than that, and Remove is off.
+    Over,
+}
+
+impl Room {
+    /// It is said from this many bytes left.
+    const NEAR: usize = 200;
+
+    pub fn of(reason: &str) -> Self {
+        let used = reason.len();
+        match REMOVAL_REASON_MAX_BYTES.checked_sub(used) {
+            None => Self::Over,
+            Some(0) => Self::Full,
+            Some(left) if left > Self::NEAR => Self::Enough,
+            // A last byte still takes a plain letter.
+            Some(left) => Self::For((left * reason.chars().count() / used).max(1)),
+        }
+    }
+
+    pub fn said(self) -> String {
+        match self {
+            Self::Enough => String::new(),
+            Self::For(1) => t("shell.moderation.reason.room.one").to_owned(),
+            Self::For(n) => tf("shell.moderation.reason.room", &[("n", &n.to_string())]),
+            Self::Full | Self::Over => t("shell.moderation.reason.full").to_owned(),
+        }
+    }
+}
+
+/// What a dialog removes.
+pub enum RemovalSubject {
+    Message(FilesOf),
+    File(FileSubject),
+}
+
+/// One file of the message, in the words of the dialog. No `Debug` of its name: that is the author's word.
+pub struct FileSubject {
+    pub index: u32,
+    pub name: Zeroizing<String>,
+    pub size: String,
+    /// Whose message it is in.
+    pub author: String,
+    /// The button of its menu: the focus goes back there while the file stands.
+    button: FocusHandle,
+}
+
+impl std::fmt::Debug for RemovalSubject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Message(_) => "Message",
+            Self::File(_) => "File",
+        })
+    }
+}
+
+/// What becomes of a removed message's files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FilesOf {
+    /// It has none.
+    None,
+    GoToo,
+    /// The host is too old to delete them: the author's app does it later.
+    Stay,
+}
+
+/// The start of `item`'s text as its row shows it (names, no bidi or control characters). A spoiler stays hidden here too:
+/// it reads as one word.
+fn excerpt_of(state: &AppState, channel: ChannelId, item: &TimelineItem) -> Zeroizing<String> {
+    let plain = Zeroizing::new(super::mentions::preview_text(
+        state,
+        Some(channel),
+        None,
+        &item.body,
+    ));
+    Zeroizing::new(crate::screens::threads::excerpt(&plain))
+}
+
+#[cfg(feature = "automation")]
+thread_local! {
+    static TEST_END: std::cell::Cell<Option<TestEnd>> = const { std::cell::Cell::new(None) };
+}
+
+/// How every removal of this thread without a client ends (fixtures only).
+#[cfg(feature = "automation")]
+pub(crate) fn set_test_end(end: Option<TestEnd>) {
+    TEST_END.set(end);
+}
+
 impl Moderating {
+    pub(super) fn file(&self) -> Option<&FileSubject> {
+        match &self.subject {
+            RemovalSubject::File(file) => Some(file),
+            RemovalSubject::Message(_) => None,
+        }
+    }
+
+    /// The strings key that says of a file what `key` says of a message.
+    pub(super) fn word(&self, key: &'static str) -> &'static str {
+        if self.file().is_none() {
+            return key;
+        }
+        match key {
+            "shell.moderation.removeTitle" => "shell.moderation.removeTitle.file",
+            "shell.moderation.doneTitle" => "shell.moderation.doneTitle.file",
+            "shell.moderation.removed" => "shell.moderation.removed.file",
+            "shell.moderation.reason.kept" => "shell.moderation.reason.kept.file",
+            "shell.moderation.reason.noLog" => "shell.moderation.reason.noLog.file",
+            "shell.moderation.reason.shorten" => "shell.moderation.reason.shorten.file",
+            "shell.moderation.removalUnknown" => "shell.moderation.removalUnknown.file",
+            "shell.moderation.refusedNotAllowed" => "shell.moderation.refusedNotAllowed.file",
+            "shell.moderation.refusedGone" => "shell.moderation.refusedGone.file",
+            "shell.moderation.refusedClock" => "shell.moderation.refusedClock.file",
+            both => both,
+        }
+    }
+
+    /// What has the focus once the dialog is closed: the file's button while the file stands, else the message's row.
+    fn back(&self) -> Option<&FocusHandle> {
+        let went = self.phase == ModPhase::Gone || self.removal == Some(Removal::Accepted);
+        let button = self.file().filter(|_| !went).map(|f| &f.button);
+        button.or(self.back.as_ref())
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_back(&mut self, row: FocusHandle) {
+        self.back = Some(row);
+    }
+
     /// The reason typed so far.
     pub fn reason_text(&self, cx: &App) -> Zeroizing<String> {
         Zeroizing::new(self.reason.read(cx).value().to_string())
     }
 
-    /// Conversation.tsx: Remove acts on a non-blank reason of at most 1024 bytes.
+    /// Conversation.tsx: Remove acts on a non-blank reason of at most 1024 bytes. Where no log keeps one, none is needed.
     pub fn can_remove(&self, cx: &App) -> bool {
-        removal_reason_ok(&self.reason_text(cx))
+        let reason = !self.logged.logged() || removal_reason_ok(&self.reason_text(cx));
+        self.edited != Edited::Waiting && !self.stays() && reason
     }
 
-    /// What the result says: the outcome's strings key (Conversation.tsx's chain).
+    /// The file cannot be removed by itself, whatever the reason.
+    pub(super) fn stays(&self) -> bool {
+        use Refusal::{NotTheAuthors, ShownElsewhere};
+        matches!(self.refused, Some(NotTheAuthors | ShownElsewhere))
+    }
+
+    /// Which dialog it is: an answer can come after another one took its place.
+    pub(super) fn id(&self) -> EntityId {
+        self.reason.entity_id()
+    }
+
+    /// That the message was edited while the dialog was open.
+    pub(super) fn note(&self) -> Option<&'static str> {
+        match self.edited {
+            Edited::No => None,
+            Edited::Waiting => Some("shell.moderation.changed.waiting"),
+            Edited::Shown => Some("shell.moderation.changed"),
+        }
+    }
+
+    /// What the result says of the message or the file.
     pub fn result_key(&self) -> &'static str {
-        match self.evidence {
+        self.word(match self.removal {
+            Some(Removal::Accepted) => "shell.moderation.removed",
+            _ => "shell.moderation.removalUnknown",
+        })
+    }
+
+    /// And of the reason, once it is removed.
+    pub fn reason_key(&self) -> Option<&'static str> {
+        if self.removal != Some(Removal::Accepted) {
+            return None;
+        }
+        Some(match self.evidence {
+            // Nobody was asked for one.
+            _ if !self.logged.logged() => "shell.moderation.reason.noLog.unasked",
+            None => "shell.moderation.evidenceSending",
             Some(Evidence::Accepted) => "shell.moderation.evidenceSent",
             Some(Evidence::Pending) => "shell.moderation.evidencePending",
             Some(Evidence::Rejected) => "shell.moderation.evidenceRejected",
-            _ if self.removal == Some(Removal::Unknown) => "shell.moderation.removalUnknown",
-            _ => "shell.moderation.evidenceUnknown",
-        }
+            Some(Evidence::NoBot) => self.word("shell.moderation.reason.noLog"),
+            Some(Evidence::Unknown) => "shell.moderation.evidenceUnknown",
+        })
     }
 
     /// The result's action: Done once the evidence is stored, else the retry that fits.
@@ -210,19 +428,111 @@ impl Moderating {
         }
     }
 
+    /// Nothing is left to do: the reason is in the log, or it never gets there.
     pub fn settled(&self) -> bool {
-        self.evidence == Some(Evidence::Accepted)
+        use Evidence::{Accepted, NoBot, Rejected};
+        let ended = matches!(self.evidence, Some(Accepted | NoBot | Rejected));
+        self.removal == Some(Removal::Accepted) && (ended || !self.logged.logged())
+    }
+
+    /// It is removed, and the reason goes to the log without the person.
+    pub fn under_way(&self) -> bool {
+        self.removal == Some(Removal::Accepted) && self.evidence.is_none() && !self.settled()
+    }
+
+    /// The dialog is closed, and the person has to hear how it ended.
+    pub(super) fn untold(&self) -> bool {
+        !self.open && self.phase == ModPhase::Result && !self.under_way()
+    }
+
+    /// It is removed, and its reason is not in the log, or that is not known: the box under the log names it.
+    pub(super) fn reason_missing(&self) -> bool {
+        let there = self.evidence == Some(Evidence::Accepted);
+        self.untold() && self.removal == Some(Removal::Accepted) && !there && self.logged.logged()
+    }
+
+    /// `answer` about the reason, in the light of those before: once one was lost the log may have it, and only the answer that
+    /// it does ends that.
+    fn weighed(&self, answer: Evidence) -> Evidence {
+        match answer {
+            Evidence::Accepted => answer,
+            _ if self.doubt => Evidence::Unknown,
+            _ => answer,
+        }
+    }
+
+    /// Takes in an answer about the reason of what is removed.
+    fn hears(&mut self, answer: Evidence) {
+        self.evidence = Some(self.weighed(answer));
+        self.doubt = self.evidence == Some(Evidence::Unknown);
+    }
+
+    /// What became of a reason that the person was told is on its way or not confirmed, if `reasons` has it.
+    fn ended(&self, reasons: &[ReasonEnd]) -> Option<Evidence> {
+        let removed = self.phase == ModPhase::Result && self.removal == Some(Removal::Accepted);
+        let proof = self.proof.filter(|_| removed && !self.settled())?;
+        let told = reasons.iter().find(|r| r.proof == proof)?.evidence;
+        if told == Evidence::Unknown && self.evidence.is_none() {
+            // Of an earlier try; this one is on its way.
+            return None;
+        }
+        let ended = self.weighed(told);
+        (self.evidence != Some(ended)).then_some(ended)
+    }
+
+    /// The request goes out. Both buttons are off meanwhile, so the focus is on the one line.
+    pub(super) fn wait(&mut self, window: &mut Window, cx: &mut App) {
+        self.phase = ModPhase::Sending;
+        self.text.focus(window, cx);
+    }
+
+    /// [`Self::take`], and the focus goes to the way on; to Cancel while Remove can do nothing. What is said of the reason
+    /// later leaves the focus where it is.
+    fn answered(&mut self, outcome: RemovalOutcome, window: &mut Window, cx: &mut App) {
+        let waited = self.phase == ModPhase::Sending;
+        self.take(outcome);
+        if !waited {
+            return;
+        }
+        let on = match self.edited {
+            Edited::Waiting => &self.cancel,
+            _ if self.stays() => &self.cancel,
+            _ => &self.act,
+        };
+        on.focus(window, cx);
+    }
+
+    /// The message is gone: that ends the dialog, and the words are not shown any longer.
+    fn gone(&mut self) {
+        self.phase = ModPhase::Gone;
+        self.edited = Edited::No;
+        self.refused = Some(Refusal::Gone);
+        self.excerpt = None;
+        self.body = Zeroizing::default();
     }
 
     /// The answer of the attempt being sent. An accepted or unknown outcome is shown as the result; a refusal goes back to
     /// the reason and says why. One that comes while this dialog sends nothing belongs to a dialog it replaced: ignored.
+    ///
+    /// What was removed stays so: after that, an answer says something of the reason alone.
     pub(super) fn take(&mut self, outcome: RemovalOutcome) {
+        if self.removal == Some(Removal::Accepted) && outcome.removal != Removal::Accepted {
+            if self.phase == ModPhase::Sending || self.evidence.is_none() {
+                self.phase = ModPhase::Result;
+                self.hears(Evidence::Unknown);
+            }
+            return;
+        }
         if let Removal::Rejected(why) = outcome.removal {
             if self.phase != ModPhase::Sending {
                 return;
             }
-            self.refused = Some(why);
             self.phase = ModPhase::Confirm;
+            match why {
+                Refusal::Changed => self.edited = Edited::Waiting,
+                Refusal::Gone => self.gone(),
+                why => self.refused = Some(why),
+            }
             self.removal = None;
             self.proof = None;
             self.evidence = None;
@@ -231,12 +541,20 @@ impl Moderating {
         self.phase = ModPhase::Result;
         self.removal = Some(outcome.removal);
         self.proof = Some(outcome.proof_request_id);
-        self.evidence = Some(outcome.evidence);
+        if outcome.removal == Removal::Accepted {
+            self.hears(outcome.evidence);
+        } else {
+            // Nothing was sent to the log yet.
+            self.evidence = Some(outcome.evidence);
+        }
     }
 }
 
 /// What a `<#id>` pill's click or Enter calls with its channel ([`MessageUi::open_channel`]).
 pub type OnOpenChannel = Rc<dyn Fn(ChannelId, &mut gpui::App)>;
+
+/// Opens the message of the channel: loads the log back to it, no further than the time in unix seconds.
+pub type OnOpenMessage = Rc<dyn Fn(ChannelId, MessageId, u64, &mut gpui::App)>;
 
 /// The one loop that reads `channel`'s pins until none of `msgs`, unpinned in its dialog, is among them. Dropping it ends
 /// the loop.
@@ -255,6 +573,12 @@ pub struct MessageUi {
     pub deleting_busy: bool,
     /// The moderated removal asked for, being sent, or with its result.
     pub moderating: Option<Moderating>,
+    /// Removals before that one whose end was not told yet, the oldest first. Each keeps its own answer.
+    pub(super) earlier: Vec<Moderating>,
+    /// The removed messages whose files that stay the person was told of here.
+    pub(super) told_of_files: Vec<KeptFiles>,
+    /// The message asked about in the report dialog.
+    pub reporting: Option<super::report::Reporting>,
     /// The row whose "more" menu is open.
     pub menu: Option<String>,
     /// The channel whose pins dialog is open.
@@ -280,6 +604,14 @@ pub struct MessageUi {
     pub ctx: Option<SlotCx>,
     /// The log's focus: PageUp and PageDown act while it holds the focus.
     pub log_focus: Option<gpui::FocusHandle>,
+    /// The focus of each file that has a menu, by its message's key and its place there (kept as [`Self::row_focus`]).
+    pub file_focus: HashMap<(String, u32), crate::screens::attachments::file_menu::FileFocus>,
+    /// A file's open menu.
+    pub file_menu: Option<crate::screens::attachments::file_menu::FileMenu>,
+    /// The box of the reasons that did not reach the moderation log.
+    pub(super) reasons: super::removal::ReasonsBox,
+    /// What the log says of restored history when it is asked.
+    pub restored: crate::screens::restored::RestoredNote,
     /// The log's active row (Conversation.tsx `activeKey`): the row that is the log's one tab stop; the newest when
     /// it is `None` or no longer in the log.
     pub active: Option<String>,
@@ -340,6 +672,8 @@ pub struct MessageUi {
     /// What a `<#id>` pill's click or Enter does: the shell's `select` (set each time the shell draws the log; `None`
     /// before, and in a fixture drawn without a shell, where a pill opens nothing).
     pub open_channel: Option<OnOpenChannel>,
+    /// What "Go to message" of a case in the moderation log does: the shell's `open_case`, set as `open_channel` is.
+    pub open_message: Option<OnOpenMessage>,
 }
 
 /// Writers (b) and (c) of a surface's keyboard-focus latch (`field`) on `el`: a navigation key sets it, a mouse press
@@ -768,6 +1102,10 @@ pub fn release(client: &Rc<Client>, cx: &mut App) {
             if ui.moderating.as_ref().is_some_and(|m| holds(&m.client)) {
                 ui.moderating = None;
             }
+            ui.earlier.retain(|m| !holds(&m.client));
+            if ui.reporting.as_ref().is_some_and(|r| holds(&r.client)) {
+                ui.reporting = None;
+            }
             ui.editing.retain(|_, e| !holds(&e.client));
             // The selection names rows of what is let go.
             ui.selection = None;
@@ -1122,67 +1460,277 @@ impl MessageUi {
         cx.notify();
     }
 
-    /// Conversation.tsx `onRowEvent` `moderateRemove`: the dialog opens on `item` with an empty reason and the message's
-    /// excerpt (its readable text, first 120 characters, `plain` being what the row shows).
+    /// The dialog opens on `item` with an empty reason and the start of the message's text. `back` is the message's row. Nothing happens while another removal is being sent.
     pub fn ask_moderate(
         &mut self,
         ctx: &SlotCx,
         item: &TimelineItem,
-        plain: &str,
+        back: Option<FocusHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let files = if item.attachments.is_empty() {
+            FilesOf::None
+        } else if ctx.state.reports.features.file_removals() {
+            FilesOf::GoToo
+        } else {
+            FilesOf::Stay
+        };
+        self.ask_removal(ctx, item, RemovalSubject::Message(files), back, window, cx);
+    }
+
+    /// The same for the file `index` of `item`. The focus comes back to `button`, the file's own, or to the message's `row`
+    /// once the file is gone.
+    pub fn ask_remove_file(
+        &mut self,
+        ctx: &SlotCx,
+        item: &TimelineItem,
+        index: u32,
+        (row, button): (Option<FocusHandle>, FocusHandle),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use dilla_client::features::attachments::safe_name;
+        let Some(file) = item.attachments.iter().find(|a| a.index == index) else {
+            return;
+        };
+        let place = (ctx.channel).and_then(|c| Some(ctx.state.channel(c)?.community_id));
+        let members = crate::screens::timeline::author_book_in(&ctx.state, place);
+        let author = crate::screens::timeline::author(&ctx.state, &members, place, item);
+        let name = safe_name(&file.name, t("shell.attachment.unnamed"));
+        let subject = RemovalSubject::File(FileSubject {
+            index,
+            name: Zeroizing::new(super::report::plain(&name)),
+            size: crate::screens::attachments::ui::format_size(file.size),
+            author: super::report::plain(&author),
+            button,
+        });
+        self.ask_removal(ctx, item, subject, row, window, cx);
+    }
+
+    fn ask_removal(
+        &mut self,
+        ctx: &SlotCx,
+        item: &TimelineItem,
+        subject: RemovalSubject,
+        back: Option<FocusHandle>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let (Some(channel), Some(msg), Some(seq)) = (ctx.channel, item.msg_id, item.seq) else {
             return;
         };
-        let Some(community) = ctx.state.channel(channel).map(|c| c.community_id) else {
+        let Some(at) = ctx.state.channel(channel) else {
             return;
         };
-        // The dialog takes the focus when it opens (Dialog.tsx), not the field.
-        let reason = cx.new(|cx| TextareaState::new(window, cx));
-        let typed = cx.subscribe(&reason, |ui, input, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change)
-                && let Some(m) = ui.moderating.as_mut().filter(|m| m.reason == input)
-                && m.refused.take().is_some()
-            {
-                cx.notify();
-            }
+        if (self.moderating.as_ref()).is_some_and(|m| m.phase == ModPhase::Sending) {
+            return;
+        }
+        let community = at.community_id;
+        let (body, excerpt) = match subject {
+            RemovalSubject::Message(_) => (
+                Zeroizing::new(item.body.clone()),
+                Some(excerpt_of(&ctx.state, channel, item)),
+            ),
+            RemovalSubject::File(_) => (Zeroizing::default(), None),
+        };
+        let reason = cx.new(|cx| {
+            TextareaState::new(window, cx).placeholder(t("shell.moderation.reason.placeholder"))
         });
+        let typed = |ui: &mut Self,
+                     input: &Entity<TextareaState>,
+                     event: &InputEvent,
+                     window: &mut Window,
+                     cx: &mut Context<Self>| {
+            if !matches!(event, InputEvent::Change) {
+                return;
+            }
+            let Some(m) = ui.moderating.as_mut().filter(|m| m.reason == *input) else {
+                return;
+            };
+            if !m.stays() {
+                m.refused = None;
+            }
+            // Read out as it comes, when there is none left, and why Remove went off; not at each letter between.
+            let room = Room::of(&m.reason_text(cx));
+            let before = std::mem::replace(&mut m.room, room);
+            if room != Room::Enough
+                && std::mem::discriminant(&room) != std::mem::discriminant(&before)
+            {
+                let said = match room {
+                    Room::Over => super::removal::blocked_why(m, cx)
+                        .map_or_else(|| room.said(), str::to_owned),
+                    room => room.said(),
+                };
+                dilla_desktop_ui::a11y::announce(said, window, cx);
+            }
+            cx.notify();
+        };
+        let typed = cx.subscribe_in(&reason, window, typed);
         self.menu = None;
+        self.file_menu = None;
+        self.set_aside();
+        let members = crate::screens::timeline::author_book_in(&ctx.state, Some(community));
+        let author = crate::screens::timeline::author(&ctx.state, &members, Some(community), item);
+        let clock = ctx.clock;
+        let time = crate::format::time_in(item.ts, &|secs| clock.offset(secs));
         self.moderating = Some(Moderating {
             channel,
             community,
             msg,
             seq,
-            excerpt: Zeroizing::new(crate::screens::threads::excerpt(plain)),
+            place: super::report::plain(&format!("#{}", at.name)),
+            subject,
+            author: super::report::plain(&author),
+            time,
+            body,
+            excerpt,
+            edited: Edited::No,
             sent_reason: Zeroizing::new(String::new()),
+            #[cfg(test)]
+            sent_logged: None,
+            logged: LogSaid::default(),
+            kept: None,
             reason,
             phase: ModPhase::Confirm,
             removal: None,
             proof: None,
             evidence: None,
+            doubt: false,
             refused: None,
             open: true,
             client: ctx.client.clone(),
+            back,
+            text: cx.focus_handle().tab_stop(true),
+            note: cx.focus_handle(),
+            cancel: cx.focus_handle().tab_stop(true),
+            act: cx.focus_handle().tab_stop(true),
+            room: Room::Enough,
             _typed: typed,
         });
         cx.notify();
     }
 
-    /// Conversation.tsx `closeModerateDialog`: the dialog closes; what is still unsettled stays as the status line.
-    /// Nothing closes while the removal is being sent.
-    pub fn close_moderate(&mut self, cx: &mut Context<Self>) {
+    /// Conversation.tsx `closeModerateDialog`: the dialog closes; what is still unsettled stays as the status line, and a
+    /// reason on its way says nothing until it did not get there.
+    /// The row gets its focus back. Nothing closes while the removal is being sent.
+    pub fn close_moderate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(m) = self.moderating.as_mut() else {
             return;
         };
         if m.phase == ModPhase::Sending {
             return;
         }
+        if let Some(back) = m.back().filter(|_| m.open) {
+            back.focus(window, cx);
+        }
         m.open = false;
-        if m.phase == ModPhase::Confirm || m.settled() {
+        let told = m.kept.take();
+        if matches!(m.phase, ModPhase::Confirm | ModPhase::Gone) || m.settled() {
             self.moderating = None;
         }
+        if let Some(told) = told {
+            self.told_of_files([told], cx);
+        }
         cx.notify();
+    }
+
+    /// Another removal takes the place of the present one, whose end the person was not told, or can still act on.
+    fn set_aside(&mut self) {
+        let untold = |m: &Moderating| m.phase == ModPhase::Result && (!m.open || !m.settled());
+        if let Some(mut m) = self.moderating.take().filter(untold) {
+            m.open = false;
+            // Only its line under the log is left of it.
+            (m.body, m.excerpt) = (Zeroizing::new(String::new()), None);
+            self.earlier.push(m);
+        }
+    }
+
+    /// The removal `of`, whose line under the log was pressed, is the present one.
+    pub(super) fn take_up(&mut self, of: EntityId) {
+        if let Some(at) = self.earlier.iter().position(|m| m.id() == of) {
+            let m = self.earlier.remove(at);
+            self.set_aside();
+            self.moderating = Some(m);
+        }
+    }
+
+    /// The person has done with the removal `of`, whose dialog is closed. The button they pressed goes with it, so its
+    /// message's row has the focus; in the box of reasons the next row there ([`super::removal::ReasonsBox`]).
+    pub(super) fn put_away(&mut self, of: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        self.take_up(of);
+        let Some(mut m) = self.moderating.take_if(|m| m.id() == of) else {
+            return;
+        };
+        if let Some(row) = m.back().filter(|_| !m.reason_missing()) {
+            row.focus(window, cx);
+        }
+        self.told_of_files(m.kept.take(), cx);
+        cx.notify();
+    }
+
+    /// The person was told of `kept`: neither the dialog nor the line under the log says it again.
+    pub(super) fn told_of_files(
+        &mut self,
+        kept: impl IntoIterator<Item = KeptFiles>,
+        cx: &mut Context<Self>,
+    ) {
+        let client = self.ctx.as_ref().and_then(|ctx| ctx.client.clone());
+        for k in kept {
+            self.told_of_files.push(k);
+            if let Some(client) = &client {
+                client.moderation().told_of_files(k.channel, k.seq);
+            }
+        }
+        cx.notify();
+    }
+
+    /// The files that stay of the messages removed in `channel`, for the reasons that were not told yet; except of one
+    /// whose dialog says it itself.
+    pub(super) fn files_kept(&self, state: &AppState, channel: ChannelId) -> Vec<KeptFiles> {
+        let asked = |k: &KeptFiles| {
+            let m = (self.moderating.as_ref()).filter(|m| m.open && m.file().is_none());
+            m.is_some_and(|m| (m.channel, m.seq) == (k.channel, k.seq))
+        };
+        let untold = |mut k: KeptFiles| {
+            let told = self.told_of_files.iter();
+            for t in told.filter(|t| (t.channel, t.seq) == (k.channel, k.seq)) {
+                k.shown_elsewhere &= !t.shown_elsewhere;
+                k.anothers &= !t.anothers;
+            }
+            (k.shown_elsewhere || k.anothers).then_some(k)
+        };
+        let kept = state.messages.files_kept.iter().copied();
+        kept.filter(|k| k.channel == channel && !asked(k))
+            .filter_map(untold)
+            .collect()
+    }
+
+    /// What the message left on the host whose end the dialog shows, as the state says now.
+    fn kept_now(&self) -> Option<KeptFiles> {
+        let m = (self.moderating.as_ref())
+            .filter(|m| m.open && m.phase == ModPhase::Result && m.file().is_none())?;
+        let ctx = self.ctx.as_ref()?;
+        let mut kept = ctx.state.messages.files_kept.iter();
+        kept.find(|k| (k.channel, k.seq) == (m.channel, m.seq))
+            .copied()
+    }
+
+    fn kept_changed(&self) -> bool {
+        let m = self.moderating.as_ref().filter(|m| m.open);
+        m.is_some_and(|m| m.kept != self.kept_now())
+    }
+
+    fn note_kept(&mut self, cx: &mut Context<Self>) {
+        let kept = self.kept_now();
+        if let Some(m) = self
+            .moderating
+            .as_mut()
+            .filter(|m| m.open && m.kept != kept)
+        {
+            m.kept = kept;
+            cx.notify();
+        }
     }
 
     /// Conversation.tsx `removeForEveryone`: sends the removal with the typed reason. A refused removal goes back to the
@@ -1192,36 +1740,89 @@ impl MessageUi {
             return;
         };
         let reason = m.reason_text(cx);
-        if m.phase != ModPhase::Confirm || !removal_reason_ok(&reason) {
+        if m.phase != ModPhase::Confirm || !m.can_remove(cx) {
             return;
         }
-        m.phase = ModPhase::Sending;
         m.refused = None;
+        m.edited = Edited::No;
         m.sent_reason = reason.clone();
-        let (channel, msg, seq) = (m.channel, m.msg, m.seq);
+        let logged = m.logged.logged();
+        let (channel, msg, seq, shown) = (m.channel, m.msg, m.seq, m.body.clone());
+        let file = m.file().map(|f| f.index);
+        #[cfg(test)]
+        {
+            m.sent_logged = Some(logged);
+        }
         let Some(client) = m.client.clone() else {
             // A fixture: nothing is sent.
-            m.phase = ModPhase::Confirm;
+            #[cfg(feature = "automation")]
+            if let Some(end) = TEST_END.get() {
+                m.wait(window, cx);
+                let of = m.id();
+                let end = match end {
+                    TestEnd::InTurn(odd, even) => {
+                        TestEnd::Answered(if m.seq % 2 == 1 { odd } else { even })
+                    }
+                    end => end,
+                };
+                match end {
+                    TestEnd::InTurn(..) => {}
+                    TestEnd::Accepted => self.removal_accepted(of, [7; 16], window, cx),
+                    TestEnd::Answered(end) => {
+                        if end.removal == Removal::Rejected(Refusal::Changed) {
+                            // As if it had been another text that was asked about.
+                            m.body = Zeroizing::new(String::new());
+                        }
+                        self.removal_answered(end, window, cx);
+                    }
+                }
+            }
             cx.notify();
             return;
         };
+        let of = m.id();
+        let moderation = Self::telling(client.moderation(), of, window, cx);
         // The removal opts in to the unsent deadline: a socket that cannot take it fails it `E_NETWORK` after 15 s.
         let job = dilla_client::waited(|| {
-            client
-                .moderation()
-                .run(move |mo| async move { mo.remove_message(channel, msg, seq, &reason).await })
+            moderation.run(move |mo| async move {
+                match file {
+                    None => {
+                        mo.remove_shown(channel, msg, seq, shown, &reason, logged)
+                            .await
+                    }
+                    Some(index) => {
+                        mo.remove_file(channel, msg, (seq, index), &reason, logged)
+                            .await
+                    }
+                }
+            })
         });
+        let Some(m) = self.moderating.as_mut() else {
+            return;
+        };
+        m.wait(window, cx);
         let shown_in = Some(window.window_handle().window_id());
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let answer = job.await;
-            let _ = this.update(cx, |ui, cx| {
-                let Some(m) = ui.moderating.as_mut().filter(|m| m.msg == msg) else {
+            let _ = this.update_in(cx, |ui, window, cx| {
+                if ui.earlier_answered(of, answer.as_ref().ok(), cx) {
+                    return;
+                }
+                let Some(m) = ui.moderating.as_mut().filter(|m| m.id() == of) else {
                     return;
                 };
                 match answer {
-                    Ok(outcome) => m.take(outcome),
+                    Ok(outcome) => ui.removal_answered(outcome, window, cx),
+                    // It is removed: only the reason can have failed.
+                    Err(_) if m.removal == Some(Removal::Accepted) => {
+                        m.hears(Evidence::Unknown);
+                    }
                     Err(e) => {
                         m.phase = ModPhase::Confirm;
+                        match m.logged.logged() {
+                            true => m.reason.read(cx).focus_handle(cx).focus(window, cx),
+                            false => m.cancel.focus(window, cx),
+                        }
                         let text = super::actions::too_many_removals(&e.code)
                             .map_or_else(|| super::actions::failure_text(&e.code), str::to_owned);
                         dilla_desktop_ui::components::toast::show_error_toast_in(
@@ -1236,27 +1837,214 @@ impl MessageUi {
         cx.notify();
     }
 
+    /// `moderation`, which tells the dialog `of` that its message or file is removed, before its reason is dealt with.
+    fn telling(
+        moderation: dilla_client::features::moderation::Moderation,
+        of: EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> dilla_client::features::moderation::Moderation {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(proof) = rx.await else {
+                return;
+            };
+            let _ = this.update_in(cx, |ui, window, cx| {
+                ui.removal_accepted(of, proof, window, cx);
+            });
+        })
+        .detach();
+        let tx = std::sync::Mutex::new(Some(tx));
+        moderation.telling(move |proof| {
+            let tx = tx.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some(tx) = tx {
+                let _ = tx.send(proof);
+            }
+        })
+    }
+
+    /// The server took the removal of the dialog `of`. Its reason is on its way still.
+    pub(super) fn removal_accepted(
+        &mut self,
+        of: EntityId,
+        proof: [u8; 16],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let waits = |m: &&mut Moderating| m.id() == of && m.phase == ModPhase::Sending;
+        let Some(m) = self.moderating.as_mut().filter(waits) else {
+            return;
+        };
+        m.phase = ModPhase::Result;
+        m.removal = Some(Removal::Accepted);
+        m.proof = Some(proof);
+        m.evidence = None;
+        m.act.focus(window, cx);
+        self.note_the_end(cx);
+        cx.notify();
+    }
+
+    /// The answer of the removal `of` when another one took its place; whether that is so.
+    pub(super) fn earlier_answered(
+        &mut self,
+        of: EntityId,
+        outcome: Option<&RemovalOutcome>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(m) = self.earlier.iter_mut().find(|m| m.id() == of) else {
+            return false;
+        };
+        match outcome {
+            Some(outcome) => m.take(*outcome),
+            None => m.hears(Evidence::Unknown),
+        }
+        self.end_earlier();
+        cx.notify();
+        true
+    }
+
+    /// What became of the reasons of [`Self::earlier`]; one that is in the log needs no word.
+    fn end_earlier(&mut self) -> bool {
+        let mut ended = false;
+        let reasons = self.ctx.as_ref().map(|ctx| &ctx.state.messages.reasons);
+        self.earlier.retain_mut(|m| {
+            if let Some(evidence) = reasons.and_then(|r| m.ended(r)) {
+                m.hears(evidence);
+                ended = true;
+            }
+            m.evidence != Some(Evidence::Accepted)
+        });
+        ended
+    }
+
+    /// The reason of a dialog that was closed while it was on its way is in the log: nobody has to hear of it.
+    fn drop_told(&mut self, was_under_way: bool) {
+        let done = |m: &Moderating| !m.open && m.evidence == Some(Evidence::Accepted);
+        if was_under_way && self.moderating.as_ref().is_some_and(done) {
+            self.moderating = None;
+        }
+    }
+
+    /// The dialog's answer. Most often an edit that it names is in the log by now, and "wait for it" is never said.
+    pub(super) fn removal_answered(
+        &mut self,
+        outcome: RemovalOutcome,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(m) = self.moderating.as_mut() {
+            let was_under_way = m.under_way();
+            m.answered(outcome, window, cx);
+            self.reread_removal(window, cx);
+            self.note_the_end(cx);
+            self.drop_told(was_under_way);
+        }
+    }
+
+    /// For the sentence that is drawn now: whether the moderation log keeps the reason.
+    pub(super) fn say_of_the_log(&mut self) -> bool {
+        match (&self.ctx, &mut self.moderating) {
+            (Some(ctx), Some(m)) if m.phase == ModPhase::Confirm => {
+                m.logged.say(&ctx.state.bot, m.community)
+            }
+            _ => false,
+        }
+    }
+
+    /// What became of the reason that the open dialog still says is on its way.
+    fn reason_ended(&self) -> Option<Evidence> {
+        let reasons = &self.ctx.as_ref()?.state.messages.reasons;
+        self.moderating.as_ref()?.ended(reasons)
+    }
+
+    pub(super) fn news_of_the_end(&self) -> bool {
+        let reasons = self.ctx.as_ref().map(|ctx| &ctx.state.messages.reasons);
+        let earlier = |m: &Moderating| reasons.is_some_and(|r| m.ended(r).is_some());
+        self.kept_changed() || self.reason_ended().is_some() || self.earlier.iter().any(earlier)
+    }
+
+    pub(super) fn note_the_end(&mut self, cx: &mut Context<Self>) {
+        let ended = self.reason_ended();
+        if let (Some(evidence), Some(m)) = (ended, self.moderating.as_mut()) {
+            let was_under_way = m.under_way();
+            m.hears(evidence);
+            self.drop_told(was_under_way);
+            cx.notify();
+        }
+        if self.end_earlier() {
+            cx.notify();
+        }
+        self.note_kept(cx);
+    }
+
+    pub(super) fn removal_asks(&self) -> bool {
+        let asks = |m: &Moderating| m.open && m.phase == ModPhase::Confirm;
+        self.moderating.as_ref().is_some_and(asks)
+    }
+
+    /// While the dialog asks: a message that was removed leaves it at once. After a press that found the message edited, it
+    /// shows how that reads now, once the timeline does; an edit that no press found waits for one.
+    pub(super) fn reread_removal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.removal_asks() {
+            return;
+        }
+        let (Some(state), Some(m)) = (self.latest(), self.moderating.as_mut()) else {
+            return;
+        };
+        let now = match m.file().map(|f| f.index) {
+            Some(index) => anew::file_gone(&state, m.channel, m.msg, index).then_some(Now::Gone),
+            None => anew::now(&state, m.channel, m.msg, &m.body),
+        };
+        match now {
+            Some(Now::Gone) => {
+                m.gone();
+                m.act.focus(window, cx);
+            }
+            Some(Now::Reads(item)) if m.edited == Edited::Waiting => {
+                m.body = Zeroizing::new(item.body.clone());
+                m.excerpt = Some(excerpt_of(&state, m.channel, item));
+                m.edited = Edited::Shown;
+                // Not from somebody who went back to the reason meanwhile.
+                if m.cancel.is_focused(window) {
+                    m.note.focus(window, cx);
+                }
+            }
+            _ => return,
+        }
+        cx.notify();
+    }
+
     /// Conversation.tsx `retryModerationEvidence`: an unknown removal is checked or posted again with the same proof; an
     /// accepted one has its evidence sent again. The dialog opens again for it.
-    pub fn retry_moderation(&mut self, cx: &mut Context<Self>) {
+    pub fn retry_moderation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(m) = self.moderating.as_mut() else {
             return;
         };
         let (Some(proof), Some(client)) = (m.proof, m.client.clone()) else {
             return;
         };
-        if m.phase == ModPhase::Sending {
+        if m.phase == ModPhase::Sending || m.under_way() {
             return;
         }
         m.open = true;
-        m.phase = ModPhase::Sending;
-        let msg = m.msg;
-        let unknown = m.removal == Some(Removal::Unknown);
-        let (community, reason) = (m.community, m.sent_reason.clone());
+        if m.removal == Some(Removal::Accepted) {
+            m.evidence = None;
+            m.act.focus(window, cx);
+        } else {
+            m.wait(window, cx);
+        }
+        let of = m.id();
+        // Of a file, that asks for its reason too.
+        let resolves = m.removal == Some(Removal::Unknown) || m.file().is_some();
+        let (community, reason) = (
+            m.community,
+            m.logged.logged().then(|| m.sent_reason.clone()),
+        );
+        let moderation = Self::telling(client.moderation(), of, window, cx);
         // The retry (and its evidence, the dialog's own sealed request) opts in to the unsent deadline too.
         let job = dilla_client::waited(|| {
-            client.moderation().run(move |mo| async move {
-                if unknown {
+            moderation.run(move |mo| async move {
+                if resolves {
                     // manual-removal.ts `resolveManualRemoval`: any failure is an unknown outcome.
                     Ok(mo.resolve_removal(proof).await.unwrap_or(RemovalOutcome {
                         removal: Removal::Unknown,
@@ -1265,8 +2053,9 @@ impl MessageUi {
                         evidence: Evidence::Unknown,
                     }))
                 } else {
+                    let reason = reason.as_ref().map(|r| r.as_str());
                     let (request, evidence) =
-                        mo.send_removal_evidence(community, proof, &reason).await;
+                        mo.send_removal_evidence(community, proof, reason).await;
                     Ok(RemovalOutcome {
                         removal: Removal::Accepted,
                         proof_request_id: proof,
@@ -1276,17 +2065,23 @@ impl MessageUi {
                 }
             })
         });
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let answer = job.await;
-            let _ = this.update(cx, |ui, cx| {
-                let Some(m) = ui.moderating.as_mut().filter(|m| m.msg == msg) else {
+            let _ = this.update_in(cx, |ui, window, cx| {
+                if ui.earlier_answered(of, answer.as_ref().ok(), cx) {
+                    return;
+                }
+                let Some(m) = ui.moderating.as_mut().filter(|m| m.id() == of) else {
                     return;
                 };
                 match answer {
-                    Ok(outcome) => m.take(outcome),
+                    Ok(outcome) => ui.removal_answered(outcome, window, cx),
                     Err(_) => {
                         m.phase = ModPhase::Result;
-                        m.evidence = Some(Evidence::Unknown);
+                        m.hears(Evidence::Unknown);
+                        if m.open {
+                            m.act.focus(window, cx);
+                        }
                     }
                 }
                 cx.notify();
@@ -1384,10 +2179,21 @@ impl MessageUi {
         cx.notify();
     }
 
+    /// The same for the message of a case in the moderation log, which may also be in a thread, or gone.
+    pub fn case_not_found(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
+        self.notice = Some((channel, "shell.message.caseNotFound"));
+        cx.notify();
+    }
+
     /// The notice's Dismiss.
     pub fn dismiss_notice(&mut self, cx: &mut Context<Self>) {
         self.notice = None;
         cx.notify();
+    }
+
+    /// Closes the menu of a link, and forgets its address.
+    pub(crate) fn close_link_menu(&mut self) {
+        self.links.close_menu();
     }
 
     /// A jump to `key`: the log scrolls it into view and the row flashes the accent tint for 1.4 s.
@@ -1797,7 +2603,7 @@ mod trust_tests {
             id: channel,
             kind: DM_KIND_PAIR,
             members: vec![me, mira],
-            name: "Mira".into(),
+            deleted: Vec::new(),
             group: ChannelGroupState::Active,
         }]);
         s.trust.loaded = true;

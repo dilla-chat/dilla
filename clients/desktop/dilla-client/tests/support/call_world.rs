@@ -31,7 +31,7 @@ use dilla_client::http::routes::{self as r, NoBody, Raw};
 use dilla_client::http::{AuthToken, ReqwestHttp};
 use dilla_client::instances::{Instances, MAX_INSTANCES};
 use dilla_client::keychain::MemoryKeychain;
-use dilla_client::seams::{Http, InstanceConfig};
+use dilla_client::seams::{Http, InstanceConfig, Keychain as _};
 use dilla_client::store::open_store;
 use dilla_client::testing::host::ADDED_BEFORE_S;
 use dilla_client::testing::scratch::ScratchDir;
@@ -582,6 +582,39 @@ pub async fn start(p: &Person) -> Client {
     client
 }
 
+/// The columns (`table.column`) of `p`'s own encrypted store that hold one of `words`, read with the store's key.
+pub fn store_columns_with(p: &Person, words: &[&str]) -> Vec<String> {
+    let account = dilla_client::store::store_keychain_account(&p.cfg).unwrap();
+    let key = p.kc.get(&account).unwrap().expect("the store's key");
+    let key = key.as_slice().try_into().unwrap();
+    let path = p.cfg.data_dir.join(dilla_client::store::DB_FILE);
+    let store = dilla_core::native_store::open_keyed(&path, Default::default(), key, |conn| {
+        conn.busy_timeout(Duration::from_secs(10))
+    })
+    .expect("the store opens");
+    let names = |sql: &str| -> Vec<String> {
+        let mut q = store.conn.prepare(sql).unwrap();
+        let rows = q.query_map([], |r| r.get(0)).unwrap();
+        rows.map(Result::unwrap).collect()
+    };
+    let mut found = Vec::new();
+    for table in names("SELECT name FROM sqlite_schema WHERE type = 'table'") {
+        for column in names(&format!("SELECT name FROM pragma_table_info('{table}')")) {
+            let holds = |word: &&str| {
+                let sql = format!(
+                    "SELECT count(*) FROM \"{table}\" WHERE instr(CAST(\"{column}\" AS BLOB), CAST(?1 AS BLOB)) > 0"
+                );
+                let n: i64 = store.conn.query_row(&sql, [*word], |r| r.get(0)).unwrap();
+                n > 0
+            };
+            if words.iter().any(holds) {
+                found.push(format!("{table}.{column}"));
+            }
+        }
+    }
+    found
+}
+
 /// Waits until the client's gateway is ready (its socket carries requests).
 pub async fn connected(client: &Client) {
     let mut rx = client.state();
@@ -609,6 +642,36 @@ fn warnings() -> std::sync::MutexGuard<'static, Vec<(String, String)>> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Words that no log line may hold, and the level and target of each line that did ([`watch_the_log`]).
+#[derive(Default)]
+struct Watch {
+    words: Vec<String>,
+    said: Vec<String>,
+}
+
+static WATCH: Mutex<Watch> = Mutex::new(Watch {
+    words: Vec::new(),
+    said: Vec::new(),
+});
+
+fn watch() -> std::sync::MutexGuard<'static, Watch> {
+    WATCH
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// From now on every log line of this process is searched for `words`, at every level, printed or not
+/// ([`log_lines_with_them`]). After [`keep_warnings`].
+pub fn watch_the_log(words: &[&str]) {
+    watch().words = words.iter().map(|w| (*w).to_owned()).collect();
+    log::set_max_level(log::LevelFilter::Trace);
+}
+
+/// The level and target of each log line that held one of the watched words.
+pub fn log_lines_with_them() -> Vec<String> {
+    watch().said.clone()
+}
+
 /// Keeps this process's own warnings and errors for [`never`], and prints everybody's to stderr (a test shows them when
 /// it fails): the app's media layer says why a call's media did not start only in its log.
 pub fn keep_warnings() {
@@ -618,10 +681,15 @@ pub fn keep_warnings() {
             m.level() <= log::Level::Warn
         }
         fn log(&self, r: &log::Record<'_>) {
+            let line = format!("[{} {}] {}", r.level(), r.target(), r.args());
+            let mut watch = watch();
+            if watch.words.iter().any(|w| line.contains(w.as_str())) {
+                watch.said.push(format!("{} {}", r.level(), r.target()));
+            }
+            drop(watch);
             if !self.enabled(r.metadata()) {
                 return;
             }
-            let line = format!("[{} {}] {}", r.level(), r.target(), r.args());
             eprintln!("{line}");
             if r.target().starts_with("dilla") {
                 let thread = std::thread::current().name().unwrap_or("").to_owned();
@@ -635,17 +703,22 @@ pub fn keep_warnings() {
     }
 }
 
+/// What `client` warned of since [`start`] made the first client of this process.
+pub fn warned(client: &Client) -> Vec<String> {
+    let thread = format!("dilla-client-{}", client.instance().id.0);
+    warnings()
+        .iter()
+        .filter(|(t, _)| *t == thread)
+        .map(|(_, line)| line.clone())
+        .collect()
+}
+
 /// Fails a test whose wait on `client`'s state ended without `what`: which of the test's clients waited, where its call
 /// stood and what it warned of. No id: they say nothing here.
 pub fn never(client: &Client, what: &str) -> ! {
     let s = client.state().borrow().clone();
     let call = &s.voice.call;
-    let thread = format!("dilla-client-{}", client.instance().id.0);
-    let warned: Vec<String> = warnings()
-        .iter()
-        .filter(|(t, _)| *t == thread)
-        .map(|(_, line)| line.clone())
-        .collect();
+    let warned = warned(client);
     panic!(
         "{what}: never; {}'s client waited: call {:?}, error {:?}, epoch {:?}, {} in its roster; it warned: {warned:#?}",
         s.account.username,

@@ -84,6 +84,12 @@ func (s faultyStore) GetModerationRemovalByRequest(ctx context.Context, request 
 	})
 }
 
+func (s faultyStore) GetModerationFileRemovalByRequest(ctx context.Context, request id.ID) (store.ModerationRemovalRow, error) {
+	return faulty(s, "file removal by request", request, func() (store.ModerationRemovalRow, error) {
+		return s.Repository.GetModerationFileRemovalByRequest(ctx, request)
+	})
+}
+
 func (s faultyStore) GetManualWarningAction(ctx context.Context, cid, request id.ID) (store.ManualWarningActionRow, error) {
 	return faulty(s, "warning", request, func() (store.ManualWarningActionRow, error) {
 		return s.Repository.GetManualWarningAction(ctx, cid, request)
@@ -502,6 +508,7 @@ func TestTheBotsOwnRoutesAreNotRefusedForAStoreFault(t *testing.T) {
 			faults []faultCase
 		}{
 			{"removal receipt", ask(http.MethodGet, runtime+"/moderation/removals/"+id.New().String(), nil, f.token), []faultCase{{"the installation", active}, {"the removal", removal}}},
+			{"file removal receipt", ask(http.MethodGet, runtime+"/moderation/file-removals/"+id.New().String(), nil, f.token), []faultCase{{"the installation", active}, {"the removal", storeFault{read: "file removal by request"}}}},
 			{"warning receipt", ask(http.MethodGet, runtime+"/moderation/warnings/"+id.New().String(), nil, f.token), []faultCase{{"the installation", active}, {"the warning", warning}}},
 			{"credential", ask(http.MethodPut, runtime+"/credential", []any{id.New(), uint64(1), []byte{1}}, f.token), []faultCase{{"the installation", storeFault{read: "installation"}}}},
 			{"ready", ask(http.MethodPost, runtime+"/ready", []any{id.New(), uint64(1)}, f.token), []faultCase{{"the installation", storeFault{read: "installation"}}}},

@@ -259,9 +259,9 @@ pub fn run(
                 return finish(failed(RANK_CHANGED));
             }
             // builtin.ts:267: the command's request id.
-            let job = client
-                .moderation()
-                .run(move |mo| async move { mo.warn(community, user, request, &reason).await });
+            let job = client.moderation().run(move |mo| async move {
+                mo.warn(community, user, request, &reason, true).await
+            });
             let said = move |receipt| crate::screens::members::warned_text(&receipt, &name);
             moderated(job, said, finish, cx);
         }
@@ -985,7 +985,10 @@ async fn removal(
                 resolved = true;
             }
             RemovalStep::SendEvidence(proof) => {
-                o.evidence = mo.send_removal_evidence(community, proof, reason).await.1;
+                o.evidence = mo
+                    .send_removal_evidence(community, proof, Some(reason))
+                    .await
+                    .1;
                 evidence_sent = true;
             }
             RemovalStep::Done {
@@ -1076,7 +1079,7 @@ pub(super) mod tests {
         (s, dm, msg)
     }
 
-    /// builtin.ts `publish` and `edit` send `context.encodeMessage(text)`; a removal's reason is not encoded.
+    /// builtin.ts `publish` and `edit` send `context.encodeMessage(text)`. A removal's reason goes as it was typed.
     #[test]
     fn a_command_carries_the_encoded_text() {
         let encode = |t: &str| format!("<{t}>");

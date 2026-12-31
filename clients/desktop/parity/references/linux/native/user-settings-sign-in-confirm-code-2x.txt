@@ -1,0 +1,49 @@
+Ada
+AD
+ACCOUNT
+@ada
+Sign-in
+ESC
+You
+Password and second f
+Confirm it is you
+Search settings
+PASSWORD
+Type the code from your authenticator app, or a backup	code, to change how you sign in.
+ACCOUNT
+Password
+Change
+Profile
+Changed Sep 28, 2
+Code
+Sign-in
+Devices & sync
+SECOND FACTORS
+Neither at hand? Ask whoever runs dilla.test to reset	your second factor.
+You need at least on
+APP
+Use a passkey instead
+Authenticator ap
+Notifications
+Remove
+Added Oct 13, 202
+Cancel
+Confirm
+Voice & audio
+Passkeys
+Add passkey
+Keyboard
+Appearance
+Work laptop
+Remove
+Oct 31, 2026
+PRIVACY & SAFETY
+Privacy
+Backup codes
+New codes
+Safety numbers
+8 of 10 left
+SUPPORT
+About & updates
+Diagnostics
+Dilla 0.2.0-alpha.53

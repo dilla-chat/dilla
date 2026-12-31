@@ -102,8 +102,8 @@ func TestAccountAreaIsSocketOnly(t *testing.T) {
 		{http.MethodPost, "/v1/auth/stepup/passkey/finish", []any{"00", "{}"}, http.StatusNotImplemented},
 		{http.MethodPost, "/v1/auth/factors/remove", []any{"token", uint64(0), nil}, http.StatusForbidden},
 		{http.MethodPost, "/v1/auth/recovery/codes", []any{"token"}, http.StatusForbidden},
-		// Last: a deleted account ends every session after it.
-		{http.MethodDelete, "/v1/accounts/me", nil, http.StatusNoContent},
+		// Without a proof; TestADeletedAccountsLeavesAreProposedForRemovalAtOnce (internal/dillad) deletes one.
+		{http.MethodDelete, "/v1/accounts/me", []any{[]string{}}, http.StatusForbidden},
 	}
 	socketPatterns := map[string]bool{}
 	for _, p := range e.mux.SocketPatterns() {

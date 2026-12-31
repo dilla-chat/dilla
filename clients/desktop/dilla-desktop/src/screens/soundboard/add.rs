@@ -6,87 +6,48 @@
 //!    line. A file dropped anywhere on the dialog counts. A file that cannot be read keeps this step and says so in
 //!    `--danger` under the drop area.
 //! 2. **Trim, icon and name**: the file row with "Replace", the [`super::waveform`], the play button with the range and
-//!    the length against 10 s, the icon button with its popover of 24 icons, the name field (filled from the file's name
-//!    without its extension, at most 24 characters, with a counter), and the note.
+//!    the length against 10 s, the icon button and the name field ([`super::fields`]; the name filled from the file's
+//!    name without its extension), and the note.
 //!
 //! The picked file stays in memory: it is read into a [`Zeroizing`] buffer, decoded off the UI thread, and the decoded
 //! samples are zeroized when the dialog closes or the file is replaced. The canonical clip is made at the press of "Add sound", held in a
 //! [`Zeroizing`] buffer and handed to the client. Nothing here logs.
 
 use std::cell::Cell;
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dilla_client::features::soundboard::{AddError, NewSound, name_key, normalise_name};
+use dilla_client::features::soundboard::{AddError, NewSound, normalise_name};
+use dilla_client::state::soundboard::Catalog;
 use dilla_client::state::{AppState, CommunityId};
 use dilla_desktop_ui::IconName;
 use dilla_desktop_ui::a11y::{Accessible, Live, Role};
 use dilla_desktop_ui::components::button::{Button, ButtonSize, ButtonVariant};
-use dilla_desktop_ui::components::dialog::{Dialog, InitialFocus};
-use dilla_desktop_ui::components::icon_button::{IconButton, IconButtonSize};
-use dilla_desktop_ui::components::toast::show_toast_in;
+use dilla_desktop_ui::components::dialog::InitialFocus;
+use dilla_desktop_ui::components::toast::{show_error_toast_in, show_toast_in};
 use dilla_desktop_ui::icon::Icon;
-use dilla_desktop_ui::metrics::{focus_ring, shadow_menu};
+use dilla_desktop_ui::metrics::focus_ring;
 use dilla_desktop_ui::text::{line, root_line_height};
 use dilla_desktop_ui::tokens::{color, font, radius, text};
 use gpui::{
-    AnyElement, App, AppContext, Bounds, Entity, ExternalPaths, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, ParentElement, Pixels, StatefulInteractiveElement, Styled,
-    Subscription, Window, WindowId, anchored, deferred, div, px,
+    AnyElement, App, Bounds, ExternalPaths, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Window, WindowId, div, px,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::InputEvent;
 use zeroize::{Zeroize, Zeroizing};
 
 use super::clip::{self, DecodeError, Decoded, MAX_INPUT_BYTES, Selection};
+use super::fields::{NameProblem, SoundFields, alert, cut, dialog_frame, fit, round_play};
 use super::waveform::{self, Drag, Handle, WaveHandlers, WaveView};
 use super::{m, ui_mut, ui_of};
 use crate::strings::{t, tf};
 
-/// The 24 icons a sound may carry, in the popover's order (interface spec, Icon).
-pub const ICONS: [&str; 24] = [
-    "megaphone",
-    "bell",
-    "music",
-    "drum",
-    "zap",
-    "flame",
-    "star",
-    "heart",
-    "smile",
-    "frown",
-    "trophy",
-    "thumbs-up",
-    "thumbs-down",
-    "clock",
-    "crown",
-    "gift",
-    "sparkles",
-    "bug",
-    "wind",
-    "disc",
-    "arrow-up",
-    "activity",
-    "x",
-    "check",
-];
-
 /// A new sound's icon: the megaphone, the picker's first (docs/design/signal/voice-panel/png/add-sound.png).
 pub const DEFAULT_ICON: &str = "megaphone";
-
-/// The icon named `name`, or the speaker for a name that is not one of the app's icons (what a tile shows for an icon
-/// it does not know).
-pub fn icon_of(name: &str) -> IconName {
-    IconName::ALL
-        .iter()
-        .copied()
-        .find(|i| i.name() == name)
-        .unwrap_or(IconName::Volume2)
-}
-
-/// The longest name, in characters (spec § Limits).
-pub const NAME_MAX: usize = 24;
 
 /// The dialog's step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,27 +59,34 @@ pub enum Step {
 /// The dialog's focus handles.
 pub struct AddFocus {
     pub choose: FocusHandle,
-    pub icon: FocusHandle,
     pub wave: FocusHandle,
     pub start: FocusHandle,
     pub end: FocusHandle,
     pub play: FocusHandle,
-    pub cells: Vec<FocusHandle>,
 }
 
 /// The add dialog's state.
 pub struct AddDialog {
     pub community: CommunityId,
-    /// The call the dialog was opened in: a successful add opens the picker again only while this device is in it.
+    /// Its name, and whether this account is in it, as of the last draw ([`super::still_in`]).
+    server: String,
+    member: bool,
+    /// Whose sound it is.
+    pub(super) owner: super::Owner,
+    /// The call the dialog was opened in.
     call_id: Option<[u8; 16]>,
+    /// That call is over, and the dialog stayed: a successful add opens the picker nowhere.
+    outlived: bool,
+    /// Which dialog this is ([`super::next_number`]).
+    nr: u64,
     pub step: Step,
     pub file_name: String,
     decoded: Option<Arc<Decoded>>,
     peaks: Vec<f32>,
     pub selection: Selection,
     pub duration_ms: u32,
-    pub icon: &'static str,
-    pub name: Entity<InputState>,
+    /// The name and the icon; the dialog derefs to them.
+    pub fields: SoundFields,
     _name_events: Subscription,
     /// The name the field is set to at the next draw (a decode answered off the window).
     pending_name: Option<String>,
@@ -128,15 +96,29 @@ pub struct AddDialog {
     pub adding: bool,
     /// Why the last add did not land, in the spec's words.
     pub error: Option<String>,
-    pub icon_open: bool,
-    pub icon_sel: usize,
     drag: Option<Drag>,
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// The preview of the selection: when it started, from where, for how long.
     playing: Option<(Instant, u32, u32)>,
     /// Counts the files picked: a decode that answers after a newer pick is dropped.
     seq: u64,
+    /// A picked file is being read.
+    loading: bool,
     pub focus: AddFocus,
+}
+
+impl Deref for AddDialog {
+    type Target = SoundFields;
+
+    fn deref(&self) -> &SoundFields {
+        &self.fields
+    }
+}
+
+impl DerefMut for AddDialog {
+    fn deref_mut(&mut self) -> &mut SoundFields {
+        &mut self.fields
+    }
 }
 
 impl Drop for AddDialog {
@@ -160,6 +142,11 @@ impl AddDialog {
         self.peaks.clear();
     }
 
+    /// A file was chosen, or the sound is being added.
+    fn unsaved(&self) -> bool {
+        self.loading || self.adding || self.decoded.is_some()
+    }
+
     /// The dialog holds decoded samples (tests: a replacement lets them go).
     pub fn has_samples(&self) -> bool {
         self.decoded.is_some()
@@ -171,33 +158,35 @@ impl AddDialog {
     }
 }
 
-/// The name check (Review Focus 2): `name` names a sound of `community`'s catalog already, compared after NFC, trimming
-/// and case folding (`name_key`).
-pub fn taken(state: &AppState, community: CommunityId, name: &str) -> bool {
-    let key = name_key(name);
-    state
+/// What stands against the name, among the sounds of the dialog's server.
+fn problem(state: &AppState, d: &AddDialog, cx: &App) -> Option<NameProblem> {
+    let empty = Catalog::default();
+    let catalog = state
         .soundboard
         .catalogs
-        .get(&community)
-        .is_some_and(|c| c.entries.iter().any(|e| name_key(&e.name) == key))
+        .get(&d.community)
+        .unwrap_or(&empty);
+    d.fields.problem(catalog, None, cx)
 }
 
 /// Whether the dialog's sound can be added now.
 pub fn can_add(state: &AppState, d: &AddDialog, cx: &App) -> bool {
-    let name = d.name_value(cx);
     d.step == Step::Trim
+        && state.communities.iter().any(|c| c.id == d.community)
         && d.decoded.is_some()
         && !d.adding
         && !waveform::too_long(d.selection)
         && d.selection.end_ms.saturating_sub(d.selection.start_ms) >= clip::MIN_CLIP_MS
-        && normalise_name(&name).is_some_and(|n| n.chars().count() <= NAME_MAX)
-        && !taken(state, d.community, &name)
+        && problem(state, d, cx).is_none()
 }
 
 /// Opens the add dialog over `window`'s picker, for `community`.
 pub fn open(w: WindowId, community: CommunityId, window: &mut Window, cx: &mut App) {
-    let name = cx.new(|cx| InputState::new(window, cx));
-    let events = cx.subscribe(&name, move |_, event: &InputEvent, cx| match event {
+    let Some(owner) = super::owner_of(w, cx) else {
+        return;
+    };
+    let fields = SoundFields::new("", DEFAULT_ICON, window, cx);
+    let events = cx.subscribe(&fields.name, move |_, event: &InputEvent, cx| match event {
         InputEvent::Change => {
             if let Some(d) = ui_mut(w, cx).add.as_mut() {
                 d.error = None;
@@ -209,17 +198,22 @@ pub fn open(w: WindowId, community: CommunityId, window: &mut Window, cx: &mut A
     });
     let focus = AddFocus {
         choose: cx.focus_handle().tab_stop(true),
-        icon: cx.focus_handle().tab_stop(true),
         wave: cx.focus_handle().tab_stop(true),
         start: cx.focus_handle().tab_stop(true),
         end: cx.focus_handle().tab_stop(true),
         play: cx.focus_handle().tab_stop(true),
-        cells: (0..ICONS.len()).map(|_| cx.focus_handle()).collect(),
     };
     let call_id = crate::screens::voice::ui_of(w, cx).and_then(|u| u.state.voice.call.call_id);
-    ui_mut(w, cx).add = Some(AddDialog {
+    let ui = ui_mut(w, cx);
+    let nr = super::next_number();
+    ui.add = Some(AddDialog {
         community,
+        server: String::new(),
+        member: true,
+        owner,
         call_id,
+        outlived: false,
+        nr,
         step: Step::Choose,
         file_name: String::new(),
         decoded: None,
@@ -229,37 +223,52 @@ pub fn open(w: WindowId, community: CommunityId, window: &mut Window, cx: &mut A
             end_ms: 0,
         },
         duration_ms: 0,
-        icon: DEFAULT_ICON,
-        name,
+        fields,
         _name_events: events,
         pending_name: None,
         focus_name: false,
         unreadable: false,
         adding: false,
         error: None,
-        icon_open: false,
-        icon_sel: 0,
         drag: None,
         bounds: Rc::new(Cell::new(None)),
         playing: None,
         seq: 0,
+        loading: false,
         focus,
     });
     cx.refresh_windows();
 }
 
-/// Closes the dialog (Cancel, Escape, the close button): the picker shows again. Its decoded samples are zeroized.
-pub fn close(w: WindowId, cx: &mut App) {
-    let was_playing = ui_of(w, cx)
-        .and_then(|u| u.add.as_ref())
-        .is_some_and(|d| d.playing.is_some());
-    if ui_of(w, cx)
-        .and_then(|u| u.add.as_ref())
-        .is_some_and(|d| d.adding)
-    {
+/// The call the dialog was opened in is over in `state`: it closes, unless there is something unsaved in it.
+pub(super) fn follow_call(w: WindowId, state: &AppState, cx: &mut App) {
+    let Some(d) = ui_mut(w, cx).add.as_mut() else {
+        return;
+    };
+    if d.outlived || super::in_call(state, d.community, d.call_id) {
         return;
     }
-    if was_playing {
+    // The preview played into the call.
+    d.playing = None;
+    if d.unsaved() {
+        d.outlived = true;
+        // The picker under it was the other call's.
+        ui_mut(w, cx).shut();
+    } else {
+        ui_mut(w, cx).add = None;
+        cx.refresh_windows();
+    }
+}
+
+/// Closes the dialog (Cancel, Escape, the close button): the picker shows again. Its decoded samples are zeroized.
+pub fn close(w: WindowId, cx: &mut App) {
+    let Some(d) = ui_of(w, cx).and_then(|u| u.add.as_ref()) else {
+        return;
+    };
+    if d.adding {
+        return;
+    }
+    if d.playing.is_some() {
         super::stop_preview(w, cx);
     }
     ui_mut(w, cx).add = None;
@@ -282,8 +291,12 @@ fn mime_of(path: &Path) -> &'static str {
     }
 }
 
-/// Opens the system's file picker; the file picked is decoded into step 2.
+/// Opens the system's file picker; the file picked is decoded into step 2 of the dialog that asked, if it is still there.
 fn choose(w: WindowId, cx: &mut App) {
+    let asked = move |cx: &App| Some(ui_of(w, cx)?.add.as_ref()?.nr);
+    let Some(nr) = asked(cx) else {
+        return;
+    };
     let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
         files: true,
         directories: false,
@@ -295,7 +308,11 @@ fn choose(w: WindowId, cx: &mut App) {
             return;
         };
         if let Some(path) = paths.into_iter().next() {
-            cx.update(|cx| load_path(w, path, cx));
+            cx.update(|cx| {
+                if asked(cx) == Some(nr) {
+                    load_path(w, path, cx);
+                }
+            });
         }
     })
     .detach();
@@ -340,40 +357,41 @@ fn decode(w: WindowId, file_name: String, mime: &'static str, read: Read, cx: &m
         return;
     }
     d.seq += 1;
-    let seq = d.seq;
+    d.loading = true;
+    let (seq, nr) = (d.seq, d.nr);
     let task = cx.background_executor().spawn(async move {
         let bytes = read()?;
         let decoded = clip::decode_file(Arc::new(bytes), mime)?;
-        let peaks = clip::waveform(&decoded, m::WAVE_BARS);
+        let peaks = Zeroizing::new(clip::waveform(&decoded, m::WAVE_BARS));
         Ok::<_, DecodeError>((decoded, peaks))
     });
     cx.spawn(async move |cx| {
         let result = task.await;
-        cx.update(|cx| decoded(w, seq, file_name, result, cx));
+        cx.update(|cx| decoded(w, (nr, seq), file_name, result, cx));
     })
     .detach();
 }
 
-/// The file's name without its extension, cut to [`NAME_MAX`] characters: the name the field starts with.
+/// The file's name without its extension, cut to what the field takes: the name it starts with.
 pub fn name_from_file(file_name: &str) -> String {
     let stem = Path::new(file_name)
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
-    stem.trim().chars().take(NAME_MAX).collect()
+    cut("", &stem, "").trim_end().to_owned()
 }
 
 fn decoded(
     w: WindowId,
-    seq: u64,
+    pick: (u64, u64),
     file_name: String,
-    result: Result<(Decoded, Vec<f32>), DecodeError>,
+    result: Result<(Decoded, Zeroizing<Vec<f32>>), DecodeError>,
     cx: &mut App,
 ) {
     let Some(d) = ui_of(w, cx).and_then(|u| u.add.as_ref()) else {
         return;
     };
-    if d.seq != seq {
+    if (d.nr, d.seq) != pick {
         return;
     }
     // The file this one replaces goes: its preview stops and its samples are zeroized.
@@ -384,13 +402,13 @@ fn decoded(
         return;
     };
     d.playing = None;
+    d.loading = false;
     d.forget_samples();
     match result {
-        Ok((decoded, mut peaks)) => {
+        Ok((decoded, peaks)) => {
             // The bars are drawn against the file's own loudest part.
             let top = peaks.iter().fold(0f32, |a, p| a.max(*p)).max(1e-6);
             d.peaks = peaks.iter().map(|p| p / top).collect();
-            peaks.zeroize();
             d.duration_ms = decoded.duration_ms;
             d.selection = waveform::initial(decoded.duration_ms);
             d.decoded = Some(Arc::new(decoded));
@@ -447,8 +465,12 @@ fn selection_samples(decoded: &Decoded, sel: Selection) -> Option<Arc<[i16]>> {
     )
 }
 
-/// Plays the selection to this device only (the round button, Space on the waveform).
+/// Plays the selection to this device only (the round button, Space on the waveform), through the call's own player:
+/// without a call there is none.
 fn play_selection(w: WindowId, cx: &mut App) {
+    if super::call_of(w, cx).is_none() {
+        return;
+    }
     let Some(d) = ui_of(w, cx).and_then(|u| u.add.as_ref()) else {
         return;
     };
@@ -474,6 +496,7 @@ fn play_selection(w: WindowId, cx: &mut App) {
 /// the picker again with the new sound flashed once and toasts "Added {name}"; a failure keeps everything entered and
 /// says why.
 pub fn submit(w: WindowId, cx: &mut App) {
+    super::drop_foreign(w, cx);
     let Some(state) = crate::screens::voice::ui_of(w, cx).map(|u| u.state.clone()) else {
         return;
     };
@@ -489,7 +512,8 @@ pub fn submit(w: WindowId, cx: &mut App) {
     let Some(name) = normalise_name(&d.name_value(cx)) else {
         return;
     };
-    let (community, call_id, icon, sel) = (d.community, d.call_id, d.icon.to_owned(), d.selection);
+    let (community, icon, sel) = (d.community, d.icon().to_owned(), d.selection);
+    let asked = (d.owner, d.nr);
     let (wav, duration_ms) = match clip::canonical(&decoded, sel) {
         Ok((wav, ms)) => (Zeroizing::new(wav), ms),
         Err(_) => {
@@ -516,7 +540,7 @@ pub fn submit(w: WindowId, cx: &mut App) {
     let answer = super::add_sound(w, community, sound, cx);
     cx.spawn(async move |cx| {
         let result = answer.await;
-        cx.update(|cx| added(w, (community, call_id), name, result, cx));
+        cx.update(|cx| added(w, asked, name, result, cx));
     })
     .detach();
 }
@@ -533,77 +557,41 @@ pub fn add_error_text(e: AddError, name: &str) -> String {
     }
 }
 
-/// The add's answer. `call`: the community and the call the dialog was opened in. On success the picker opens again (and
-/// takes the focus, so Escape closes it) only while this device is still in that call of that community: an answer that
-/// arrives after the call was left, or in another call, opens nothing there.
+/// The add's answer, for dialog `nr` of `owner`: another account in this window learns nothing of it. On success the
+/// picker opens again (and takes the focus, so Escape closes it) only while this device is still in the call the dialog
+/// was opened in. A newer dialog is not touched: its older one's answer is told in a toast.
 fn added(
     w: WindowId,
-    call: (CommunityId, Option<[u8; 16]>),
+    (owner, nr): (super::Owner, u64),
     name: String,
     result: Result<dilla_client::features::soundboard::AssetId, AddError>,
     cx: &mut App,
 ) {
-    match result {
-        Ok(asset) => {
-            let same_call = crate::screens::voice::ui_of(w, cx).is_some_and(|u| {
-                let now = &u.state.voice.call;
-                now.community == Some(call.0) && now.call_id.is_some() && now.call_id == call.1
-            });
-            let ui = ui_mut(w, cx);
-            ui.add = None;
-            // The picker stayed open under the dialog; in another call it closes with it.
-            ui.open = same_call;
-            ui.focus_picker = same_call;
-            if same_call {
-                ui.flash = Some((asset, Instant::now()));
+    if super::owner_of(w, cx) != Some(owner) {
+        return;
+    }
+    let ui = ui_mut(w, cx);
+    match (result, ui.add.as_mut().filter(|d| d.nr == nr)) {
+        (Ok(asset), dialog) => {
+            if let Some(d) = dialog {
+                let here = !d.outlived;
+                ui.add = None;
+                // The picker stayed open under the dialog.
+                ui.open = here;
+                ui.focus_picker = here;
+                if here {
+                    ui.flash = Some((asset, Instant::now()));
+                }
             }
             show_toast_in(Some(w), tf("soundboard.add.added", &[("name", &name)]), cx);
         }
-        Err(e) => {
-            if let Some(d) = ui_mut(w, cx).add.as_mut() {
-                d.adding = false;
-                d.error = Some(add_error_text(e, &name));
-            }
+        (Err(e), Some(d)) => {
+            d.adding = false;
+            d.error = Some(add_error_text(e, &name));
         }
+        (Err(e), None) => show_error_toast_in(Some(w), add_error_text(e, &name), cx),
     }
     cx.refresh_windows();
-}
-
-/// The icon popover's next cell for `key` from `i` (eight a row, no wrapping), or `None` when the key is not its.
-pub fn icon_next(key: &str, i: usize) -> Option<usize> {
-    let (n, cols) = (ICONS.len(), m::ICON_COLS);
-    Some(match key {
-        "right" => (i + 1).min(n - 1),
-        "left" => i.saturating_sub(1),
-        "down" if i + cols < n => i + cols,
-        "up" if i >= cols => i - cols,
-        "down" | "up" => i,
-        "home" => 0,
-        "end" => n - 1,
-        _ => return None,
-    })
-}
-
-fn set_icon_open(w: WindowId, open: bool, window: &mut Window, cx: &mut App) {
-    let Some(d) = ui_mut(w, cx).add.as_mut() else {
-        return;
-    };
-    d.icon_open = open;
-    let target = if open {
-        d.icon_sel = ICONS.iter().position(|i| *i == d.icon).unwrap_or(0);
-        d.focus.cells[d.icon_sel].clone()
-    } else {
-        d.focus.icon.clone()
-    };
-    window.defer(cx, move |window, cx| target.focus(window, cx));
-    cx.refresh_windows();
-}
-
-fn pick_icon(w: WindowId, i: usize, window: &mut Window, cx: &mut App) {
-    if let Some(d) = ui_mut(w, cx).add.as_mut() {
-        d.icon = ICONS[i.min(ICONS.len() - 1)];
-    }
-    set_icon_open(w, false, window, cx);
 }
 
 fn on_wave_key(
@@ -648,13 +636,8 @@ pub fn draw(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<AnyElement> {
-    let d = ui_of(w, cx)?.add.as_ref()?;
-    let server = state
-        .communities
-        .iter()
-        .find(|c| c.id == d.community)
-        .map(|c| c.name.clone())
-        .unwrap_or_default();
+    let d = ui_mut(w, cx).add.as_mut()?;
+    d.member = super::still_in(state, d.community, &mut d.server);
     // What a decode answered off the window, applied now that there is one.
     let (pending, focus_name, name_input) = (d.pending_name.clone(), d.focus_name, d.name.clone());
     if let Some(name) = pending {
@@ -675,11 +658,13 @@ pub fn draw(
         }
     }
     let d = ui_of(w, cx)?.add.as_ref()?;
+    d.name.clone().update(cx, |s, cx| fit(s, window, cx));
+    let d = ui_of(w, cx)?.add.as_ref()?;
     let can = can_add(state, d, cx);
     let adding = d.adding;
     let lh = |size| root_line_height(size);
     let lead = line(
-        tf("soundboard.add.lead", &[("server", &server)]),
+        tf("soundboard.add.lead", &[("server", &d.server)]),
         text::UI,
         lh(text::UI),
         color::FG_2,
@@ -700,7 +685,10 @@ pub fn draw(
             }
         })
         .child(body);
-    if let Some(error) = d.error.clone() {
+    // An add that is out is told by its answer.
+    let gone = !d.member && !adding;
+    let error = gone.then(|| add_error_text(AddError::Forbidden, ""));
+    if let Some(error) = error.or_else(|| d.error.clone()) {
         body = body.child(
             div()
                 .id("add-sound-error")
@@ -728,31 +716,22 @@ pub fn draw(
         Step::Trim => InitialFocus::Handle(d.name.read(cx).focus_handle(cx)),
     };
     Some(
-        Dialog::new(
-            "add-sound-dialog",
+        dialog_frame(
+            w,
+            ("add-sound-dialog", "add-sound-close"),
             t("soundboard.add.title"),
             t("soundboard.add.cancel"),
+            adding,
+            close,
         )
-        .width(m::DIALOG_W)
-        .can_close(!adding)
         .initial_focus(initial)
         .description(lead)
-        // The header close button (add-sound.png): closes as Cancel and Escape do, and not while adding.
-        .trail(
-            div().debug_selector(|| "add-sound-close".to_owned()).child(
-                IconButton::new("add-sound-close-button", IconName::X, t("dialog.close"))
-                    .size(IconButtonSize::S28)
-                    .disabled(adding)
-                    .on_click(move |_, _, cx| close(w, cx)),
-            ),
-        )
         .body(body)
         .footer(
             div()
                 .debug_selector(|| "add-sound-submit".to_owned())
                 .child(submit_btn),
         )
-        .on_close(move |_, cx| close(w, cx))
         .into_any_element(),
     )
 }
@@ -942,29 +921,14 @@ fn trim_step(
         .flex()
         .items_center()
         .gap(px(m::ROW_GAP))
-        .child(
-            div()
-                .id("add-sound-play")
-                .debug_selector(|| "add-sound-play".to_owned())
-                .a11y(Role::Button, t("soundboard.add.playSelection"))
-                .track_focus(&d.focus.play)
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(m::PLAY_BTN))
-                .rounded(radius::PILL)
-                .border_1()
-                .border_color(color::CONTROL_EDGE_FIELD)
-                .cursor_pointer()
-                .hover(|s| s.bg(color::HOVER_ACTION))
-                .focus_visible(|s| s.shadow(focus_ring()))
-                .child(
-                    Icon::new(IconName::Play)
-                        .size(px(m::PLAY_GLYPH))
-                        .color(color::FG),
-                )
-                .on_click(move |_, _, cx| play_selection(w, cx)),
-        )
+        .child(round_play(
+            "add-sound-play",
+            t("soundboard.add.playSelection"),
+            &d.focus.play,
+            (m::PLAY_BTN, m::PLAY_GLYPH, color::CONTROL_EDGE_FIELD),
+            super::call_of(w, cx).is_some(),
+            move |cx| play_selection(w, cx),
+        ))
         .child(line(
             tf(
                 "soundboard.add.range",
@@ -991,92 +955,10 @@ fn trim_step(
                     if long { color::WARN } else { color::FG_3 },
                 )),
         );
-    let name = d.name_value(cx);
-    let count = name.chars().count();
-    let name_focused = d.name.read(cx).focus_handle(cx).is_focused(window);
-    let icon_btn = div()
-        .relative()
-        .flex_none()
-        .child(
-            div()
-                .id("add-sound-icon")
-                .debug_selector(|| "add-sound-icon".to_owned())
-                .a11y(Role::Button, t("soundboard.add.icon"))
-                .aria_expanded(d.icon_open)
-                .track_focus(&d.focus.icon)
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(m::ICON_BTN))
-                .rounded(radius::MD)
-                .border_1()
-                .border_color(if d.icon_open {
-                    color::ACCENT
-                } else {
-                    color::CONTROL_EDGE_FIELD
-                })
-                .bg(color::BG_2)
-                .cursor_pointer()
-                .focus_visible(|s| s.shadow(focus_ring()))
-                .child(
-                    Icon::new(icon_of(d.icon))
-                        .size(px(m::ICON_BTN_GLYPH))
-                        .color(color::FG),
-                )
-                .on_click(move |_, window, cx| {
-                    let open = ui_of(w, cx)
-                        .and_then(|u| u.add.as_ref())
-                        .is_some_and(|d| d.icon_open);
-                    set_icon_open(w, !open, window, cx);
-                })
-                .on_key_down(move |e, window, cx| {
-                    let k = &e.keystroke;
-                    if matches!(k.key.as_str(), "enter" | "space" | "down")
-                        && !k.modifiers.modified()
-                    {
-                        cx.stop_propagation();
-                        set_icon_open(w, true, window, cx);
-                    }
-                }),
-        )
-        .children(d.icon_open.then(|| icon_popover(w, d)));
-    let field = div()
-        .id("add-sound-name")
-        .debug_selector(|| "add-sound-name".to_owned())
-        .flex()
-        .flex_1()
-        .min_w_0()
-        .items_center()
-        .gap(px(m::ROW_GAP))
-        .h(px(m::NAME_H))
-        .px(px(m::NAME_PAD_X))
-        .bg(color::BG_2)
-        .border_1()
-        .border_color(if name_focused {
-            color::ACCENT
-        } else {
-            color::CONTROL_EDGE_FIELD
-        })
-        .rounded(radius::MD)
-        .text_size(text::INPUT)
-        .font_family(font::MONO)
-        .text_color(color::FG)
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(Input::new(&d.name).appearance(false)),
-        )
-        .child(line(
-            format!("{count} / {NAME_MAX}"),
-            text::META,
-            lh(text::META),
-            if count > NAME_MAX {
-                color::DANGER
-            } else {
-                color::FG_3
-            },
-        ));
+    let taken = (problem(state, d, cx) == Some(NameProblem::Taken)).then(|| {
+        let name = d.name_value(cx);
+        SharedString::from(tf("soundboard.add.taken", &[("name", name.trim())]))
+    });
     let mut col = div()
         .flex()
         .flex_col()
@@ -1084,23 +966,15 @@ fn trim_step(
         .child(file_row)
         .child(wave)
         .child(under)
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(m::ROW_GAP))
-                .child(icon_btn)
-                .child(field),
-        );
-    if taken(state, d.community, &name) {
-        let words = tf("soundboard.add.taken", &[("name", name.trim())]);
-        col = col.child(
-            div()
-                .id("add-sound-taken")
-                .debug_selector(|| "add-sound-taken".to_owned())
-                .a11y(Role::Alert, words.clone())
-                .child(line(words, text::UI, lh(text::UI), color::DANGER)),
-        );
+        .child(d.fields.draw(w, taken.clone(), window, cx));
+    if let Some(words) = taken {
+        col = col.child(alert(
+            "add-sound-taken",
+            0,
+            words.to_string(),
+            color::DANGER,
+            false,
+        ));
     }
     let (glyph, tint, words) = if long {
         (
@@ -1130,98 +1004,6 @@ fn trim_step(
     .into_any_element()
 }
 
-/// The icon popover under the icon button: 24 icons, eight a row in 30px cells; the chosen one `--accent` on
-/// `--accent-soft` with a 1px ring. A press picks and closes; the arrows move, Enter picks, Escape closes.
-fn icon_popover(w: WindowId, d: &AddDialog) -> AnyElement {
-    let cells = ICONS.iter().enumerate().map(|(i, name)| {
-        let chosen = *name == d.icon;
-        let selector = format!("add-sound-icon-{name}");
-        let mut cell = div()
-            .id(("add-sound-icon-cell", i))
-            .debug_selector(move || selector.clone())
-            .a11y(Role::Button, *name)
-            .toggled(chosen)
-            .track_focus(&d.focus.cells[i])
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(px(m::ICON_CELL))
-            .rounded(radius::MD)
-            .cursor_pointer()
-            .focus_visible(|s| s.shadow(focus_ring()))
-            .child(
-                Icon::new(icon_of(name))
-                    .size(px(m::ICON_CELL_GLYPH))
-                    .color(if chosen { color::ACCENT } else { color::FG_2 }),
-            )
-            .on_click(move |_, window, cx| pick_icon(w, i, window, cx));
-        cell = if chosen {
-            cell.bg(color::ACCENT_SOFT)
-                .border_1()
-                .border_color(color::ACCENT)
-        } else {
-            cell.hover(|s| s.bg(color::HOVER_ACTION))
-        };
-        cell
-    });
-    let panel = div()
-        .id("add-sound-icon-popover")
-        .debug_selector(|| "add-sound-icon-popover".to_owned())
-        .a11y(Role::Group, t("soundboard.add.icon"))
-        .occlude()
-        .p(px(m::ICON_POP_PAD))
-        .bg(color::SURFACE_2)
-        .border_1()
-        .border_color(color::CARD_EDGE)
-        .rounded(radius::XL)
-        .shadow(shadow_menu())
-        .grid()
-        .grid_cols(m::ICON_COLS as u16)
-        .gap(px(m::ICON_POP_GAP))
-        .children(cells)
-        // Seasonal effects: the popover is over the snow, at its deferred priority.
-        .child(dilla_desktop_ui::ledge::occluder(6))
-        .on_key_down(move |e, window, cx| {
-            let k = &e.keystroke;
-            if k.modifiers.modified() {
-                return;
-            }
-            let Some(d) = ui_of(w, cx).and_then(|u| u.add.as_ref()) else {
-                return;
-            };
-            let from = d.icon_sel;
-            let cells = d.focus.cells.clone();
-            match k.key.as_str() {
-                "escape" => {
-                    cx.stop_propagation();
-                    set_icon_open(w, false, window, cx);
-                }
-                "enter" | "space" => {
-                    cx.stop_propagation();
-                    pick_icon(w, from, window, cx);
-                }
-                key => {
-                    if let Some(next) = icon_next(key, from) {
-                        cx.stop_propagation();
-                        let target = cells[next].clone();
-                        if let Some(d) = ui_mut(w, cx).add.as_mut() {
-                            d.icon_sel = next;
-                        }
-                        target.focus(window, cx);
-                        window.refresh();
-                    }
-                }
-            }
-        })
-        .on_mouse_down_out(move |_, window, cx| set_icon_open(w, false, window, cx));
-    div()
-        .absolute()
-        .top(px(m::ICON_BTN + m::ICON_POP_GAP))
-        .left_0()
-        .child(deferred(anchored().child(panel)).with_priority(6))
-        .into_any_element()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1233,21 +1015,5 @@ mod tests {
             name_from_file("a really very long sound file name.ogg"),
             "a really very long sound"
         );
-    }
-
-    #[test]
-    fn the_icon_popover_moves_eight_a_row() {
-        assert_eq!(icon_next("right", 0), Some(1));
-        assert_eq!(icon_next("down", 0), Some(8));
-        assert_eq!(icon_next("down", 20), Some(20));
-        assert_eq!(icon_next("up", 3), Some(3));
-        assert_eq!(icon_next("enter", 3), None);
-    }
-
-    #[test]
-    fn every_icon_is_one_of_the_apps() {
-        for name in ICONS.iter().chain([&DEFAULT_ICON]) {
-            assert_eq!(icon_of(name).name(), *name, "{name}");
-        }
     }
 }

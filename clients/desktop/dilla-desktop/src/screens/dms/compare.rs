@@ -29,6 +29,7 @@ use dilla_desktop_ui::components::dialog::Dialog;
 use dilla_desktop_ui::components::dms::SafetyCompareBody;
 use dilla_desktop_ui::components::{Button, ButtonSize, ButtonVariant};
 
+use super::names;
 use crate::strings::{t, tf};
 
 /// What the open comparison holds. One per app: one dialog at a time.
@@ -289,9 +290,10 @@ pub fn compare_overlay(state: &AppState, window: &mut Window, cx: &mut App) -> O
         return Some(dialog().open(false).into_any_element());
     };
     let record = state.trust.contact(user).cloned();
-    let name = record
-        .as_ref()
-        .map_or_else(|| user.hex()[..8].to_owned(), |r| r.name.clone());
+    let name = record.as_ref().map_or_else(
+        || names::met_name(state, user),
+        |r| names::contact_name(state, r),
+    );
     let compare_state = record
         .as_ref()
         .map_or(CompareState::Unlisted, CompareState::of);

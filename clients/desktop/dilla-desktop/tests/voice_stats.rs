@@ -26,11 +26,11 @@ use dilla_desktop_ui::components::tooltip::SHOW_DELAY;
 use dilla_desktop_ui::tokens::motion;
 use dilla_media::room::{IceCandidateType, LinkPath, LinkProtocol};
 use dilla_media::{Limitation, ShareKind};
-use gpui::{
-    Context, InteractiveElement, IntoElement, KeyDownEvent, Keystroke, Modifiers, ParentElement,
-    Render, Styled, TestAppContext, VisualTestContext, Window, WindowId, div,
-};
+use gpui::{KeyDownEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext, WindowId};
 use std::time::Duration;
+
+#[path = "support/panel.rs"]
+mod panel;
 
 const VOICE: ChannelId = ChannelId([9; 16]);
 const COMMUNITY: CommunityId = CommunityId([1; 16]);
@@ -91,12 +91,16 @@ fn state() -> AppState {
                 duration_ms: 2_000,
                 uploader: ME,
                 suffix: 0,
+                edit_rev: 0,
+                editor: None,
                 cached: true,
                 bad: false,
                 favourite: false,
             }],
             complete: true,
             live_refs: 1,
+            editable: true,
+            removed: Default::default(),
         },
     );
     s
@@ -135,31 +139,6 @@ fn uneven() -> ConnSnapshot {
     }
 }
 
-/// The sidebar's column: the voice panel at the sidebar's width, Tab moves the focus.
-struct Host(gpui::FocusHandle);
-
-impl Render for Host {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .track_focus(&self.0)
-            .on_action(|_: &dilla_desktop::screens::FocusNext, window, cx| window.focus_next(cx))
-            .on_action(|_: &dilla_desktop::screens::FocusPrevious, window, cx| {
-                window.focus_prev(cx)
-            })
-            .size_full()
-            .flex()
-            .flex_col()
-            .justify_end()
-            .child(
-                div()
-                    .w(gpui::px(244.0))
-                    .flex()
-                    .flex_col()
-                    .children(voice::dock(|_, _, _| None, window, cx)),
-            )
-    }
-}
-
 struct Rig<'a> {
     vcx: &'a mut VisualTestContext,
     w: WindowId,
@@ -170,9 +149,9 @@ struct Rig<'a> {
 fn rig(cx: &mut TestAppContext, reduced: bool) -> Rig<'_> {
     cx.update(dilla_desktop::install);
     cx.update(|cx| cx.set_reduce_motion(reduced));
-    let (host, vcx) = cx.add_window_view(|_, cx| Host(cx.focus_handle()));
+    let (host, vcx) = cx.add_window_view(|_, cx| panel::Host(Some(cx.focus_handle())));
     // The window's own focus is the host's (not a Tab stop), so a key reaches the Tab action as in the shell.
-    let handle = host.read_with(vcx, |h, _| h.0.clone());
+    let handle = host.read_with(vcx, |h, _| h.0.clone().expect("the host's"));
     vcx.update(|window, cx| handle.focus(window, cx));
     let w = vcx.update(|window, _| voice::wid(window));
     let opened: Rc<RefCell<Vec<Route>>> = Rc::default();
@@ -221,7 +200,7 @@ impl Rig<'_> {
     }
 
     fn has(&mut self, id: &'static str) -> bool {
-        self.vcx.debug_bounds(id).is_some()
+        panel::has(self.vcx, id)
     }
 
     fn bounds(&mut self, id: &'static str) -> gpui::Bounds<gpui::Pixels> {
@@ -231,9 +210,7 @@ impl Rig<'_> {
     }
 
     fn click(&mut self, id: &'static str) {
-        let at = self.bounds(id).center();
-        self.vcx.simulate_click(at, Modifiers::none());
-        self.vcx.run_until_parked();
+        panel::click(self.vcx, id);
     }
 
     fn press(&mut self, keys: &str) {
@@ -313,19 +290,9 @@ impl Rig<'_> {
     /// The window's accessibility tree, in-process (bounds in logical px).
     fn tree(&mut self) -> dilla_parity::a11y::Tree {
         use gpui::accesskit::Action;
-        self.vcx.update(|window, cx| {
-            window.activate_a11y_for_test();
-            window.refresh();
-            window.draw(cx).clear(cx);
-        });
-        self.vcx.run_until_parked();
-        self.vcx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear(cx);
+        let update = panel::a11y(self.vcx);
+        self.vcx.update(|window, _| {
             let scale = f64::from(window.scale_factor());
-            let update = window
-                .a11y_tree_update()
-                .expect("a frame with accessibility on");
             dilla_parity::a11y::Tree {
                 root: update.tree.as_ref().map(|t| t.root.0),
                 focus: update.focus.0,

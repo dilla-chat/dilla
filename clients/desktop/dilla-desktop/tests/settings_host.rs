@@ -247,7 +247,9 @@ fn the_fixture_draws_the_host_for_a_ready_settings_route() {
     for &s in UserSection::ALL {
         assert_eq!(
             screen_of(&Route::Settings(Some(s)), Phase::Ready),
-            Ok(FixtureScreen::Settings { section: s })
+            Ok(FixtureScreen::Settings {
+                section: SectionId::User(s)
+            })
         );
     }
     assert!(screen_of(&Route::Settings(None), Phase::Ready).is_err());

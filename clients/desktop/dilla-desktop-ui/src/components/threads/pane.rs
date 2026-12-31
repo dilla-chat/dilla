@@ -87,6 +87,7 @@ pub struct PaneParts {
 
 /// The head: the glyph, the title, the place and the × (shared by the thread and the thread list).
 struct Head {
+    icon: Option<IconName>,
     title: SharedString,
     sub: Option<SharedString>,
     close_id: ElementId,
@@ -109,10 +110,10 @@ fn head(parts: Head) -> Div {
         .pr(px(HEAD_PAD_RIGHT))
         .border_b_1()
         .border_color(color::HAIRLINE)
-        .child(
-            Icon::new(IconName::MessagesSquare)
-                .size(px(GLYPH))
-                .color(color::FG),
+        .children(
+            parts
+                .icon
+                .map(|icon| Icon::new(icon).size(px(GLYPH)).color(color::FG)),
         )
         .child(
             div().flex_1().min_w_0().flex().child(
@@ -173,8 +174,10 @@ fn head(parts: Head) -> Div {
         })
 }
 
-/// What the thread list holds: the pane's head and a body under it.
+/// What a pane with a body of its own holds (the thread list, the chat of a call): the head and the body under it.
 pub struct ListParts {
+    /// Before the title, if the pane has one.
+    pub icon: Option<IconName>,
     pub title: SharedString,
     /// `#general`, after the title.
     pub sub: Option<SharedString>,
@@ -190,6 +193,7 @@ pub struct ListParts {
 /// The thread list: the pane's own frame (width, background, head) around a body of rows.
 pub fn list_pane(parts: ListParts) -> impl IntoElement {
     let head = head(Head {
+        icon: parts.icon,
         title: parts.title,
         sub: parts.sub,
         close_id: parts.close_id,
@@ -217,10 +221,53 @@ pub fn list_pane(parts: ListParts) -> impl IntoElement {
         )
 }
 
+/// `.d-composer__row`: gap 8px, padding 4px 4px 4px 10px.
+const BOX_GAP: f32 = 8.0;
+const BOX_LEFT: f32 = 10.0;
+const BOX_PAD: f32 = 4.0;
+
+/// The box a pane's text is typed in: the `›` (dim while nothing can be typed), the field, and what ends the row.
+/// Its border is the accent while the field has the keyboard.
+pub fn composer_box(
+    focused: bool,
+    can_type: bool,
+    field: impl IntoElement,
+    end: Option<AnyElement>,
+) -> Div {
+    let mark = if can_type { color::ACCENT } else { color::FG_3 };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(BOX_GAP))
+        .pl(px(BOX_LEFT))
+        .pr(px(BOX_PAD))
+        .py(px(BOX_PAD))
+        .bg(color::BG_3)
+        .border_1()
+        .border_color(if focused {
+            color::ACCENT
+        } else {
+            color::HAIRLINE_2
+        })
+        .rounded(radius::LG)
+        .child(
+            line(
+                "›",
+                text::BASE,
+                crate::text::line_height(text::BASE, 1.5),
+                mark,
+            )
+            .weight(font::WEIGHT_DISPLAY),
+        )
+        .child(field)
+        .children(end)
+}
+
 /// The pane.
 pub fn pane(parts: PaneParts) -> impl IntoElement {
     let area = parts.area.unwrap_or_else(|| Box::new(|d| d));
     let head = head(Head {
+        icon: Some(IconName::MessagesSquare),
         title: parts.title,
         sub: parts.sub,
         close_id: parts.close_id,

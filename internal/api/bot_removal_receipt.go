@@ -3,18 +3,23 @@ package api
 import (
 	"net/http"
 
-	"github.com/dilla-chat/dilla/internal/bot/protocol"
 	"github.com/dilla-chat/dilla/internal/server"
 	"github.com/dilla-chat/dilla/internal/store"
 )
 
 // A bot can attach encrypted evidence only after resolving an accepted,
-// immutable human action. This endpoint returns structural receipt data only.
+// immutable human action. These endpoints, one for each kind of removal, return
+// structural receipt data only.
 func (d Deps) registerBotRemovalReceipt(m *server.Mux) {
-	m.SocketAuthed("GET /v1/bot-runtime/installations/{installation}/moderation/removals/{request}", botSocketChain(d.Sessions, d.Limiter, "GET /v1/bot-runtime/installations/{installation}/moderation/removals/{request}"), http.HandlerFunc(d.getBotRemovalReceipt))
+	m.SocketAuthed("GET /v1/bot-runtime/installations/{installation}/moderation/removals/{request}", botSocketChain(d.Sessions, d.Limiter, "GET /v1/bot-runtime/installations/{installation}/moderation/removals/{request}"), d.botRemovalReceipt(messageRemoval))
+	m.SocketAuthed("GET /v1/bot-runtime/installations/{installation}/moderation/file-removals/{request}", botSocketChain(d.Sessions, d.Limiter, "GET /v1/bot-runtime/installations/{installation}/moderation/file-removals/{request}"), d.botRemovalReceipt(fileRemoval))
 }
 
-func (d Deps) getBotRemovalReceipt(w http.ResponseWriter, r *http.Request) {
+func (d Deps) botRemovalReceipt(kind removalKind) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { d.getBotRemovalReceipt(w, r, kind) })
+}
+
+func (d Deps) getBotRemovalReceipt(w http.ResponseWriter, r *http.Request, kind removalKind) {
 	w.Header().Set("Cache-Control", "no-store")
 	s, ok := session(r)
 	if !ok || s.Bot == nil || s.Bot.State != store.BotInstallationReady {
@@ -48,13 +53,17 @@ func (d Deps) getBotRemovalReceipt(w http.ResponseWriter, r *http.Request) {
 		server.WriteError(w, d.storeError(r, err))
 		return
 	}
-	row, err := d.Repo.GetModerationRemovalByRequest(r.Context(), requestID)
+	row, err := kind.receipt(d.Repo, r.Context(), requestID)
+	if err == nil && row.CommunityID != installation.CommunityID {
+		// Another server's removal: the answer is that of an id nobody used.
+		err = store.ErrNotFound
+	}
 	if err != nil {
 		server.WriteError(w, d.storeError(r, notFound(err)))
 		return
 	}
-	proof, err := protocol.DecodeRemovalProof(row.Proof)
-	if err != nil || row.RequestID != requestID || row.CommunityID != installation.CommunityID ||
+	proof, err := kind.decode(row.Proof)
+	if err != nil || row.RequestID != requestID ||
 		proof.RequestID != row.RequestID || proof.CommunityID != row.CommunityID || proof.GroupID != row.GroupID ||
 		proof.TargetSequence != row.TargetSequence || row.ActionID.IsZero() || row.Revision == 0 || row.AcceptedAt <= 0 {
 		server.WriteError(w, server.Errorf(server.CodeForbidden, "accepted removal receipt is unavailable"))

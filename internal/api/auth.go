@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -9,6 +10,7 @@ import (
 	"errors"
 	"net/http"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 	"unicode"
@@ -20,6 +22,7 @@ import (
 	"github.com/dilla-chat/dilla/internal/cborx"
 	"github.com/dilla-chat/dilla/internal/clock"
 	"github.com/dilla-chat/dilla/internal/id"
+	"github.com/dilla-chat/dilla/internal/ops"
 	"github.com/dilla-chat/dilla/internal/server"
 	"github.com/dilla-chat/dilla/internal/store"
 )
@@ -44,6 +47,12 @@ type assertion struct {
 	// firstFactor marks an assertion a first-factor login issued, a password or an OIDC login (IssueFirstFactor): the
 	// only kind a passkey finish may be bound to (PeekFirstFactor, wave B task 3; desktop merge review I1).
 	firstFactor bool
+	// password is the auth.PasswordMark of the password this login began with, nil when it began with none.
+	password []byte
+	// heldCode is the hash of the backup code that cleared the second factor of a login with a password that the host made.
+	// It is not spent yet: POST /v1/auth/password/new spends it with the write of the new password. Such a login makes no
+	// session (Spend).
+	heldCode []byte
 }
 
 // The `needs` of protocol/09 § Second factors: what a login still owes before its assertion is
@@ -64,12 +73,36 @@ func NewAssertions(clk clock.Clock, ttl time.Duration) *Assertions {
 	return &Assertions{clk: clk, ttl: ttl, items: map[string]assertion{}}
 }
 
-func (a *Assertions) Issue(userID id.ID, needs uint8) string { return a.issue(userID, needs, false) }
+func (a *Assertions) Issue(userID id.ID, needs uint8) string {
+	return a.issue(assertion{userID: userID, needs: needs})
+}
 
 // IssueFirstFactor is Issue for a first-factor login's answer (a password or an OIDC login), marked so a passkey
 // finish on the second step can be bound to it.
 func (a *Assertions) IssueFirstFactor(userID id.ID, needs uint8) string {
-	return a.issue(userID, needs, true)
+	return a.issue(assertion{userID: userID, needs: needs, firstFactor: true})
+}
+
+// IssuePassword is IssueFirstFactor for a login with the password whose hash is phc.
+func (a *Assertions) IssuePassword(userID id.ID, needs uint8, phc string) string {
+	return a.issue(assertion{userID: userID, needs: needs, firstFactor: true, password: auth.PasswordMark(phc)})
+}
+
+// PasswordOf is auth.AssertionSpender's.
+func (a *Assertions) PasswordOf(token string) (id.ID, []byte, bool, bool) {
+	item, ok := a.peek(token)
+	return item.userID, item.password, item.needs != needsNothing, ok
+}
+
+// peek is take without the spending.
+func (a *Assertions) peek(token string) (assertion, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	item, ok := a.items[token]
+	if !ok || a.clk.Now().After(item.expires) {
+		return assertion{}, false
+	}
+	return item, true
 }
 
 // PeekFirstFactor reports the account of a live assertion that a first-factor login issued and that still owes a
@@ -84,7 +117,7 @@ func (a *Assertions) PeekFirstFactor(token string) (id.ID, bool) {
 	return item.userID, true
 }
 
-func (a *Assertions) issue(userID id.ID, needs uint8, firstFactor bool) string {
+func (a *Assertions) issue(item assertion) string {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
 		panic("api: crypto/rand failed: " + err.Error())
@@ -93,39 +126,49 @@ func (a *Assertions) issue(userID id.ID, needs uint8, firstFactor bool) string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.sweepLocked()
-	a.items[token] = assertion{userID: userID, needs: needs, expires: a.clk.Now().Add(a.ttl), firstFactor: firstFactor}
+	item.expires = a.clk.Now().Add(a.ttl)
+	a.items[token] = item
 	return token
 }
 
 // Spend consumes an assertion and reports whether it still owes anything: the
 // auth.AssertionSpender view, for the session endpoint, which accepts only a
-// complete assertion.
+// complete assertion. One that holds an unspent backup code is not complete.
 func (a *Assertions) Spend(token string) (id.ID, bool, bool) {
-	userID, needs, ok := a.SpendNeeds(token)
-	return userID, needs != needsNothing, ok
+	item, ok := a.take(token)
+	return item.userID, item.needs != needsNothing || item.heldCode != nil, ok
 }
 
 // SpendNeeds consumes an assertion and returns what it still owes. It deletes
 // before it checks the expiry, so a replay of an expired token cannot be
 // distinguished from a replay of a live one, and neither can be retried.
 func (a *Assertions) SpendNeeds(token string) (id.ID, uint8, bool) {
+	item, ok := a.take(token)
+	return item.userID, item.needs, ok
+}
+
+// take is SpendNeeds with all that the assertion holds.
+func (a *Assertions) take(token string) (assertion, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	item, ok := a.items[token]
 	if !ok {
-		return id.ID{}, 0, false
+		return assertion{}, false
 	}
 	delete(a.items, token)
 	if a.clk.Now().After(item.expires) {
-		return id.ID{}, 0, false
+		return assertion{}, false
 	}
-	return item.userID, item.needs, true
+	return item, true
 }
 
-// Upgrade replaces an assertion that has cleared its second factor with a fresh
+// upgrade replaces an assertion that has cleared its second factor with a fresh
 // one that has not, so the TOTP and recovery routes hand back something the
-// session endpoint will accept.
-func (a *Assertions) Upgrade(userID id.ID) string { return a.Issue(userID, needsNothing) }
+// session endpoint will accept. It keeps the mark of the password that the login began with, and a backup code that is not
+// spent yet.
+func (a *Assertions) upgrade(cleared assertion) string {
+	return a.issue(assertion{userID: cleared.userID, needs: needsNothing, password: cleared.password, heldCode: cleared.heldCode})
+}
 
 func (a *Assertions) sweepLocked() {
 	now := a.clk.Now()
@@ -256,19 +299,17 @@ func (d Deps) PasswordLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var (
-		user  store.UserRow
-		found bool
-		phc   string
+		user   store.UserRow
+		found  bool
+		stored store.PasswordRow
 	)
 	if herr == nil {
 		u, err := d.Repo.GetUserByUsername(ctx, handle)
 		switch {
 		case err == nil && u.DisabledAt == nil:
 			user, found = u, true
-			if stored, perr := d.Repo.GetPasswordCredential(ctx, u.ID); perr == nil {
-				phc = stored
-			} else if !errors.Is(perr, store.ErrNotFound) {
-				server.WriteError(w, d.storeError(r, perr))
+			if stored, err = d.Repo.GetPassword(ctx, u.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
+				server.WriteError(w, d.storeError(r, err))
 				return
 			}
 		case err != nil && !errors.Is(err, store.ErrNotFound):
@@ -289,14 +330,15 @@ func (d Deps) PasswordLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ok, _, err := d.Hasher.Verify(ctx, req.Password, phc)
+	ok, _, err := d.Hasher.Verify(ctx, req.Password, stored.PHC)
 	if err != nil {
 		// The only error a bounded Hasher returns is E_RATE_LIMITED, which the
 		// client may retry; anything else is already a *server.Error.
 		server.WriteError(w, err)
 		return
 	}
-	if !ok || !found {
+	// A password of the host whose time is over is a wrong one, at the same cost.
+	if !ok || !found || stored.Expired(d.Clock.Now().Unix()) {
 		d.recordAttempt(r, user, found, addrKey, methodPassword, false)
 		server.WriteError(w, d.failure(ledger, ip))
 		return
@@ -321,7 +363,7 @@ func (d Deps) PasswordLogin(w http.ResponseWriter, r *http.Request) {
 			d.logf(r, "api: ClearLoginFailures", "err", cerr)
 		}
 	}
-	answer := []any{d.Assertions.IssueFirstFactor(user.ID, needs), uint64(needs)}
+	answer := []any{d.Assertions.IssuePassword(user.ID, needs, stored.PHC), uint64(needs)}
 	if needs != needsNothing {
 		flag := uint64(0)
 		if passkey {
@@ -449,24 +491,19 @@ func (d Deps) recordAttempt(r *http.Request, user store.UserRow, found bool, add
 // ChangePassword is POST /v1/auth/password: [old(tstr|null), new(tstr), stepup(tstr|null)?] → 204.
 // The third element is optional; a two-element body is a null step-up.
 //
-// protocol/09-http-api.md marks this route "E (step-up)", and it has two kinds
-// of account to step up. Where the account HAS a credential the old password is
-// the step-up, and it is required: a stolen session token must not be enough to
-// lock the owner out of their own account. Where it has none — registered
-// through a passkey or OIDC — there is no credential to re-present, so the
-// step-up falls back to the session's own freshness, exactly as DELETE
-// /v1/accounts/me does. An enrolled session alone must NOT be enough there
-// either: planting a password on a passkey-only account creates a second,
-// persistent login path that survives revoking the passkey.
+// Like every change to how an account signs in, it needs a step-up token once
+// the account holds a second factor: a stolen session, even together with the
+// password, must not be enough to lock the owner out of their own account or to
+// plant a second way in. The token is checked before anything else is looked at,
+// so a bad one costs no guess and no Argon2 work, and it is spent after the new
+// hash, so a wrong old password or a failed hash leaves it for the retry.
 //
-// Nor is freshness enough once the account holds a second factor (web3.6 review
-// M7): a browser re-establishes a fresh session from its device key at will, so
-// a stolen browser could plant a password, step up with it (method 0) and add or
-// remove factors the passkey step-up was meant to guard. A first password on
-// such an account also needs a step-up token (403 E_STEP_UP otherwise). It is
-// checked after the freshness check and before the hash, so a stale session
-// leaves the token unspent and a bad token costs no Argon2 work, and it is spent
-// after the hash, so a failed hash leaves it for the retry (web3.7 R33).
+// Beside the token it asks for what the account can show. Where the account HAS
+// a password, that is the old one; a request without any token is answered
+// E_STEP_UP_FACTOR there and not E_STEP_UP, because an app from before this rule
+// sends none and would ask for the password again and again. Where it has none —
+// registered through a passkey or OIDC — it is the session's own freshness,
+// checked before the token.
 func (d Deps) ChangePassword(w http.ResponseWriter, r *http.Request) {
 	sess, ok := session(r)
 	if !ok {
@@ -487,58 +524,48 @@ func (d Deps) ChangePassword(w http.ResponseWriter, r *http.Request) {
 		New    string
 		StepUp *string
 	}
-	var body []cbor.RawMessage
-	if err := server.DecodeBody(w, r, maxCBORBody, &body); err != nil {
+	if _, err := decodeWithOptional(w, r, "[old, new] or [old, new, stepup]", &req.Old, &req.New, &req.StepUp); err != nil {
 		server.WriteError(w, err)
-		return
-	}
-	if len(body) != 2 && len(body) != 3 {
-		server.WriteError(w, server.Errorf(server.CodeInvalidRequest, "the body is [old, new] or [old, new, stepup]"))
-		return
-	}
-	fields := []any{&req.Old, &req.New, &req.StepUp}
-	for i, raw := range body {
-		if err := cborx.Unmarshal(raw, fields[i]); err != nil {
-			server.WriteError(w, server.Errorf(server.CodeInvalidRequest, "body element %d: %v", i, err))
-			return
-		}
-	}
-	if req.New == "" {
-		server.WriteError(w, server.Errorf(server.CodeInvalidRequest, "the new password is empty"))
 		return
 	}
 	// Measured before the old password or the step-up is checked: a short new password spends no guess
 	// and no token. A stored password below the minimum still signs in; only the new one is measured.
-	if auth.PasswordTooShort(req.New) {
-		server.WriteError(w, server.Errorf(server.CodeInvalidRequest, "the new password is shorter than %d characters", auth.PasswordMinChars))
+	if err := newPasswordFits(req.New); err != nil {
+		server.WriteError(w, err)
 		return
 	}
 	ctx := r.Context()
-	phc, err := d.Repo.GetPasswordCredential(ctx, sess.UserID)
+	stored, err := d.Repo.GetPassword(ctx, sess.UserID)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		server.WriteError(w, d.storeError(r, err))
 		return
 	}
-	if phc != "" {
+	if stored.PHC != "" {
 		if req.Old == nil {
 			server.WriteError(w, server.Errorf(server.CodeForbidden, "changing a password needs the old one"))
 			return
 		}
-		// The old password is this route's step-up, so guesses at it are counted on the step-up
+		// Guesses at the old password are counted on the step-up
 		// ledgers (before the check, per account across addresses), never on the owner's login
 		// ledger: a thief behind a stolen session neither guesses freely nor locks the owner out.
+		//
+		// The token is checked, not spent, before the guess is counted.
+		if err := d.checkStepUp(ctx, sess, req.StepUp, factorRefusal()); err != nil {
+			server.WriteError(w, d.storeError(r, err))
+			return
+		}
 		try, gerr := d.stepUpGate(r, sess.UserID)
 		if gerr != nil {
 			server.WriteError(w, gerr)
 			return
 		}
-		valid, _, verr := d.Hasher.Verify(ctx, *req.Old, phc)
+		valid, _, verr := d.Hasher.Verify(ctx, *req.Old, stored.PHC)
 		if verr != nil {
 			try.cancel()
 			server.WriteError(w, verr)
 			return
 		}
-		if !valid {
+		if !valid || stored.Expired(d.Clock.Now().Unix()) {
 			if locked := try.fail(d, r); locked > 0 {
 				server.WriteError(w, server.RateLimitedAfter(locked))
 				return
@@ -547,6 +574,10 @@ func (d Deps) ChangePassword(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		try.pass()
+		if stored.ResetExpires != nil && req.New == *req.Old {
+			server.WriteError(w, sameAsReset())
+			return
+		}
 	} else {
 		now := d.Clock.Now().Unix()
 		row, serr := d.Repo.GetSessionByHash(ctx, sess.TokenHash, now)
@@ -560,7 +591,7 @@ func (d Deps) ChangePassword(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// Checked, not spent, before the hash: a missing or bad token costs no Argon2 work (R33).
-		if err := d.checkStepUp(ctx, sess, req.StepUp); err != nil {
+		if err := d.checkStepUp(ctx, sess, req.StepUp, stepUpRefusal()); err != nil {
 			server.WriteError(w, d.storeError(r, err))
 			return
 		}
@@ -570,24 +601,192 @@ func (d Deps) ChangePassword(w http.ResponseWriter, r *http.Request) {
 		server.WriteError(w, err)
 		return
 	}
-	if phc == "" {
-		// Spent after the hash, so a failed hash leaves the token for the retry. The spend is still
-		// the decision: of two requests that both passed the check, the one that finds the token
-		// spent is refused 403 E_STEP_UP. A store failure in ChangePasswordCredential after the spend
-		// still spends it: the person steps up again.
-		if _, err := d.requireStepUp(ctx, sess, req.StepUp); err != nil {
-			server.WriteError(w, d.storeError(r, err))
-			return
-		}
-	}
-	now := d.Clock.Now().Unix()
-	// Task 11 (Q7): Settings → Sign-in says "Changed {relative}" from the change time, written with the hash in one statement.
-	if err := d.Repo.ChangePasswordCredential(ctx, sess.UserID, next, now); err != nil {
+	// Spent after the hash, so a failed hash leaves the token for the retry. The spend is still
+	// the decision: of two requests that both passed the check, the one that finds the token
+	// spent is refused 403 E_STEP_UP. A store failure in ChangePasswordCredential after the spend
+	// still spends it: the person steps up again.
+	proof, err := d.requireStepUp(ctx, sess, req.StepUp)
+	if err != nil {
 		server.WriteError(w, d.storeError(r, err))
 		return
 	}
+	now := d.Clock.Now().Unix()
+	var change int64
+	// Task 11 (Q7): Settings → Sign-in says "Changed {relative}" from the change time, written with the hash in one statement.
+	if err := d.Repo.Tx(ctx, func(tx store.Repository) error {
+		if err := auth.HoldCaller(ctx, tx, sess, now); err != nil {
+			return err
+		}
+		if err := d.recheckStepUp(ctx, tx, sess.UserID, proof); err != nil {
+			return err
+		}
+		// The step-up says the same for an account with a factor. Without one nothing else notices that the host reset the
+		// password in between.
+		if err := samePassword(ctx, tx, sess.UserID, stored, now); err != nil {
+			return err
+		}
+		if err := tx.ChangePasswordCredential(ctx, sess.UserID, next, now); err != nil {
+			return err
+		}
+		change, err = noteSignInChange(ctx, tx, sess, store.SignInPasswordChanged, nil, nil, now)
+		return err
+	}); err != nil {
+		server.WriteError(w, d.storeError(r, err))
+		return
+	}
+	d.tellSignInChange(ctx, sess, change)
 	d.Throttle.Clear(sess.UserID)
 	d.noContent(w, r)
+}
+
+// samePassword refuses with 403 E_FORBIDDEN when the account's password is no longer stored, which a caller checked before
+// its transaction, or when its time is over.
+func samePassword(ctx context.Context, tx store.Repository, userID id.ID, stored store.PasswordRow, now int64) error {
+	current, err := tx.GetPassword(ctx, userID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	if current.PHC != stored.PHC || current.Expired(now) {
+		return server.Errorf(server.CodeForbidden, "the old password is wrong")
+	}
+	return nil
+}
+
+// sameAsReset refuses the password that the host made as the new one: whoever ran the command knows it.
+func sameAsReset() error {
+	return server.Errorf(server.CodeInvalidRequest, "the new password is the one-time password")
+}
+
+// newPasswordRequest is [assertion(tstr), new(tstr)].
+type newPasswordRequest struct {
+	_         struct{} `cbor:",toarray"`
+	Assertion string
+	New       string
+}
+
+// NewPassword is POST /v1/auth/password/new: [assertion(tstr), new(tstr)] → [assertion(tstr)]. It is the step of a login
+// with a password that the host made (E_NEW_PASSWORD): the person chooses one of their own, and the assertion in the answer
+// makes the session. It takes only a login that owes no factor any more, so a one-time password alone changes nothing.
+//
+// The one-time password ends in this write and not before, so whoever loses the connection tries again with it. Of two
+// logins that both hold it the first writes, and the other finds it gone and is refused as one that expired. A backup code
+// that this login was made with is spent in the same write (VerifyRecovery).
+func (d Deps) NewPassword(w http.ResponseWriter, r *http.Request) {
+	if d.Throttle == nil || d.Assertions == nil || d.Hasher == nil || d.Config == nil {
+		d.logf(r, "api: the new password route is not wired")
+		server.WriteError(w, server.Errorf(server.CodeInternal, "the new password route is not wired"))
+		return
+	}
+	var req newPasswordRequest
+	if err := server.DecodeBody(w, r, maxCBORBody, &req); err != nil {
+		server.WriteError(w, err)
+		return
+	}
+	addrKey := server.RateKey(server.RealIP(r, d.Config.Server.TrustedProxyCIDRs))
+	if ok, wait := d.Throttle.Allow(classLogin, secondFactorKey(addrKey)); !ok {
+		server.WriteError(w, server.RateLimitedAfter(wait))
+		return
+	}
+	if err := newPasswordFits(req.New); err != nil {
+		server.WriteError(w, err)
+		return
+	}
+	ctx := r.Context()
+	over := server.Errorf(server.CodeUnauthenticated, "")
+	login, ok := d.Assertions.peek(req.Assertion)
+	if !ok || login.needs != needsNothing || login.password == nil {
+		server.WriteError(w, over)
+		return
+	}
+	userID, mark := login.userID, login.password
+	// still is what the transaction asks again.
+	still := func(row store.PasswordRow, now int64) bool {
+		return row.ResetExpires != nil && !row.Expired(now) && bytes.Equal(auth.PasswordMark(row.PHC), mark)
+	}
+	stored, err := d.Repo.GetPassword(ctx, userID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		server.WriteError(w, d.storeError(r, err))
+		return
+	}
+	if !still(stored, d.Clock.Now().Unix()) {
+		server.WriteError(w, over)
+		return
+	}
+	next, err := d.hashOver(ctx, req.New, stored)
+	if err != nil {
+		server.WriteError(w, err)
+		return
+	}
+	now := d.Clock.Now().Unix()
+	var change int64
+	if err := d.Repo.Tx(ctx, func(tx store.Repository) error {
+		if err := tx.LockUserForDeviceRegistration(ctx, userID); err != nil {
+			return err
+		}
+		user, err := tx.GetUser(ctx, userID)
+		if err != nil {
+			return err
+		}
+		if user.DisabledAt != nil || user.DeletedAt != nil {
+			return over
+		}
+		row, err := tx.GetPassword(ctx, userID)
+		if err != nil {
+			return err
+		}
+		if !still(row, now) {
+			return over
+		}
+		if login.heldCode != nil {
+			// Somebody may have used it or made new codes since it was checked: then this login has no second factor.
+			if err := tx.ConsumeRecoveryCode(ctx, userID, login.heldCode, now); err != nil {
+				return err
+			}
+		}
+		if err := tx.ChangePasswordCredential(ctx, userID, next, now); err != nil {
+			return err
+		}
+		// No device: this login has made no session yet.
+		change, err = tx.AddSignInChange(ctx, store.SignInChangeRow{UserID: userID, Kind: store.SignInPasswordChanged, At: now})
+		return err
+	}); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			err = over
+		}
+		server.WriteError(w, d.storeError(r, err))
+		return
+	}
+	d.Assertions.take(req.Assertion)
+	if login.heldCode != nil {
+		// The end of a complete login, which VerifyRecovery could not say yet. Both the code and the one-time password are
+		// spent, so nobody does this twice.
+		d.Throttle.Clear(userID)
+	}
+	d.nudgeAccountChanged(ctx, userID, id.ID{}, accountChangedSignIn, uint64(change)) //nolint:gosec // G115: an id from 1 up
+	d.write(w, r, http.StatusOK, []any{d.Assertions.upgrade(assertion{userID: userID, password: auth.PasswordMark(next)})})
+}
+
+// newPasswordFits measures a new password.
+func newPasswordFits(password string) error {
+	switch {
+	case password == "":
+		return server.Errorf(server.CodeInvalidRequest, "the new password is empty")
+	case auth.PasswordTooShort(password):
+		return server.Errorf(server.CodeInvalidRequest, "the new password is shorter than %d characters", auth.PasswordMinChars)
+	}
+	return nil
+}
+
+// hashOver hashes the password that takes the place of reset, a password that the host made, and refuses the same one.
+func (d Deps) hashOver(ctx context.Context, password string, reset store.PasswordRow) (string, error) {
+	same, _, err := d.Hasher.Verify(ctx, password, reset.PHC)
+	if err != nil {
+		return "", err
+	}
+	if same {
+		return "", sameAsReset()
+	}
+	return d.Hasher.Hash(ctx, password)
 }
 
 // totpParams reads the instance's TOTP policy. The issuer falls back to the
@@ -620,7 +819,7 @@ func (d Deps) totpParams() auth.TOTPParams {
 //
 // When the account already holds a factor the enrolment needs a step-up token
 // (403 E_STEP_UP otherwise); when it holds none the token is ignored. Whether the
-// begin carried a valid step-up is recorded for the confirm, which re-checks the
+// begin carried a valid step-up, and which, is recorded for the confirm, which re-checks the
 // rule under the user lock (the begin/confirm window).
 //
 // The secret is stored as its base32 TEXT in the BLOB column, which is the same
@@ -647,7 +846,7 @@ func (d Deps) EnrollTOTP(w http.ResponseWriter, r *http.Request) {
 		server.WriteError(w, d.storeError(r, err))
 		return
 	}
-	steppedUp, err := d.requireStepUp(ctx, sess, req.StepUp)
+	proof, err := d.requireStepUpToAdd(ctx, sess, req.StepUp)
 	if err != nil {
 		server.WriteError(w, d.storeError(r, err))
 		return
@@ -666,10 +865,13 @@ func (d Deps) EnrollTOTP(w http.ResponseWriter, r *http.Request) {
 	}
 	now := d.Clock.Now().Unix()
 	if err := d.Repo.Tx(ctx, func(tx store.Repository) error {
-		if err := tx.LockUserForDeviceRegistration(ctx, sess.UserID); err != nil {
+		if err := auth.HoldCaller(ctx, tx, sess, d.Clock.Now().Unix()); err != nil {
 			return err
 		}
 		if err := refuseConfirmedTOTP(ctx, tx, sess.UserID); err != nil {
+			return err
+		}
+		if err := d.recheckStepUp(ctx, tx, sess.UserID, proof); err != nil {
 			return err
 		}
 		if err := tx.PutTOTP(ctx, store.TOTPRow{
@@ -682,7 +884,7 @@ func (d Deps) EnrollTOTP(w http.ResponseWriter, r *http.Request) {
 		// secret: a confirm inherits this step-up only for the secret this enroll wrote, never
 		// for one a racing enrolment put in the row since. A transaction that then fails to
 		// commit leaves a record bound to a secret no row holds, which nothing can match.
-		d.enrolments.record(totpEnrolment(sess.UserID), sess.UserID, steppedUp, []byte(secret))
+		d.enrolments.record(totpEnrolment(sess.UserID), sess.UserID, proof, []byte(secret))
 		return nil
 	}); err != nil {
 		server.WriteError(w, d.storeError(r, err))
@@ -735,8 +937,9 @@ func (d Deps) ConfirmTOTP(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	key := totpEnrolment(sess.UserID)
 	var codes []string
+	var change int64
 	if err := d.Repo.Tx(ctx, func(tx store.Repository) error {
-		if err := tx.LockUserForDeviceRegistration(ctx, sess.UserID); err != nil {
+		if err := auth.HoldCaller(ctx, tx, sess, d.Clock.Now().Unix()); err != nil {
 			return err
 		}
 		row, err := tx.GetTOTP(ctx, sess.UserID)
@@ -751,14 +954,17 @@ func (d Deps) ConfirmTOTP(w http.ResponseWriter, r *http.Request) {
 			return server.Errorf(server.CodeInvalidRequest, "the code does not match this secret")
 		}
 		// The enroll's step-up counts only for the secret that enroll wrote (M1).
-		steppedUp := d.enrolments.steppedUp(key, sess.UserID, row.Secret)
-		if err := d.recheckStepUp(ctx, tx, sess.UserID, steppedUp); err != nil {
+		proof := d.enrolments.proof(key, sess.UserID, row.Secret)
+		if err := d.recheckStepUp(ctx, tx, sess.UserID, proof); err != nil {
 			return err
 		}
 		now := d.Clock.Now().Unix()
 		row.ConfirmedAt = &now
 		row.LastCounter = counter
 		if err := tx.PutTOTP(ctx, row); err != nil {
+			return err
+		}
+		if change, err = noteSignInChange(ctx, tx, sess, store.SignInTOTPAdded, nil, nil, now); err != nil {
 			return err
 		}
 		codes, err = d.settleFirstFactor(ctx, tx, sess.UserID, now)
@@ -768,6 +974,7 @@ func (d Deps) ConfirmTOTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d.enrolments.drop(key)
+	d.tellSignInChange(ctx, sess, change)
 	d.write(w, r, http.StatusOK, []any{stringsAny(codes)})
 }
 
@@ -795,8 +1002,8 @@ func (d Deps) VerifyTOTP(w http.ResponseWriter, r *http.Request) {
 	// Only an assertion owing a code (needs 1): a needs-2 assertion's account had no confirmed
 	// TOTP at login, and a TOTP confirmed since must not stand in for the passkey it owes.
 	accept := func(needs uint8) bool { return needs == needsCode }
-	d.verifySecondFactor(w, r, methodTOTP, accept, func(userID id.ID, code string) error {
-		ctx := r.Context()
+	d.verifySecondFactor(w, r, methodTOTP, accept, func(login *assertion, code string) error {
+		ctx, userID := r.Context(), login.userID
 		row, err := d.Repo.GetTOTP(ctx, userID)
 		if err != nil {
 			return err
@@ -812,15 +1019,43 @@ func (d Deps) VerifyTOTP(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// errPasswordReplaced is a login on its way whose password is no longer the account's.
+var errPasswordReplaced = errors.New("the password was replaced during the login")
+
 // VerifyRecovery is POST /v1/auth/recovery/verify: [assertion, code] →
 // [assertion]. ConsumeRecoveryCode's UPDATE — `used_at IS NULL` — is the
 // single-use guard, exactly as the counter is TOTP's. A backup code clears an
 // assertion owing either a code or a passkey (needs 1 or 2).
+//
+// After a password that the host made, the code is only checked here and spent with the new password (NewPassword): until
+// then the login buys nothing, and an app that knows no E_NEW_PASSWORD would spend one code with each try. A login with a
+// password that is no longer the account's makes no session, so its code is not looked at.
 func (d Deps) VerifyRecovery(w http.ResponseWriter, r *http.Request) {
 	accept := func(needs uint8) bool { return needs == needsCode || needs == needsPasskey }
-	d.verifySecondFactor(w, r, methodRecovery, accept, func(userID id.ID, code string) error {
-		return d.Repo.ConsumeRecoveryCode(r.Context(), userID,
-			auth.RecoveryCodeHash(code), d.Clock.Now().Unix())
+	d.verifySecondFactor(w, r, methodRecovery, accept, func(login *assertion, code string) error {
+		ctx, hash := r.Context(), auth.RecoveryCodeHash(code)
+		held := errors.New("the code is right and stays unspent")
+		err := d.Repo.Tx(ctx, func(tx store.Repository) error {
+			row, err := tx.GetPassword(ctx, login.userID)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				return err
+			}
+			current := login.password == nil || bytes.Equal(auth.PasswordMark(row.PHC), login.password)
+			if !current {
+				return errPasswordReplaced
+			}
+			if err := tx.ConsumeRecoveryCode(ctx, login.userID, hash, d.Clock.Now().Unix()); err != nil {
+				return err
+			}
+			if login.password != nil && row.ResetExpires != nil {
+				return held // rolls the spending back
+			}
+			return nil
+		})
+		if errors.Is(err, held) {
+			login.heldCode, err = hash, nil
+		}
+		return err
 	})
 }
 
@@ -832,7 +1067,7 @@ func (d Deps) VerifyRecovery(w http.ResponseWriter, r *http.Request) {
 // assertion and a fresh password login. That is the point: without it the
 // assertion is a bearer token an attacker may brute-force six digits against.
 func (d Deps) verifySecondFactor(w http.ResponseWriter, r *http.Request, method uint8,
-	accept func(needs uint8) bool, check func(id.ID, string) error) {
+	accept func(needs uint8) bool, check func(*assertion, string) error) {
 	if d.Throttle == nil || d.Assertions == nil || d.Config == nil {
 		d.logf(r, "api: a second-factor route is not wired")
 		server.WriteError(w, server.Errorf(server.CodeInternal, "the second-factor routes are not wired"))
@@ -849,8 +1084,9 @@ func (d Deps) verifySecondFactor(w http.ResponseWriter, r *http.Request, method 
 		server.WriteError(w, server.RateLimitedAfter(wait))
 		return
 	}
-	userID, needs, ok := d.Assertions.SpendNeeds(req.Assertion)
-	if !ok || !accept(needs) {
+	login, ok := d.Assertions.take(req.Assertion)
+	userID := login.userID
+	if !ok || !accept(login.needs) {
 		// An unknown, expired, replayed or already-cleared assertion, or one owing
 		// something this route cannot clear, is one answer: there is nothing here
 		// a client can act on but "log in again".
@@ -866,7 +1102,12 @@ func (d Deps) verifySecondFactor(w http.ResponseWriter, r *http.Request, method 
 		server.WriteError(w, server.RateLimitedAfter(locked))
 		return
 	}
-	if err := check(userID, req.Code); err != nil {
+	if err := check(&login, req.Code); err != nil {
+		if errors.Is(err, errPasswordReplaced) {
+			attempt.Pass() // no guess: the code was not looked at
+			server.WriteError(w, server.Errorf(server.CodeUnauthenticated, ""))
+			return
+		}
 		if !errors.Is(err, store.ErrNotFound) && !errors.Is(err, store.ErrConflict) {
 			// Undecided: a store failure is not a guess, and refunds only itself.
 			attempt.Pass()
@@ -881,10 +1122,15 @@ func (d Deps) verifySecondFactor(w http.ResponseWriter, r *http.Request, method 
 		server.WriteError(w, server.Errorf(server.CodeUnauthenticated, ""))
 		return
 	}
-	// A complete login: the guess is refunded and the account's ledger cleared.
-	attempt.Pass(userID)
+	if login.heldCode != nil {
+		// The code is still good, so it forgives no guess before it: one code would buy guesses without end.
+		attempt.Pass()
+	} else {
+		// A complete login: the guess is refunded and the account's ledger cleared.
+		attempt.Pass(userID)
+	}
 	d.recordAttempt(r, store.UserRow{ID: userID}, true, addrKey, method, true)
-	d.write(w, r, http.StatusOK, []any{d.Assertions.Upgrade(userID)})
+	d.write(w, r, http.StatusOK, []any{d.Assertions.upgrade(login)})
 }
 
 // Passkeys (protocol/09-http-api.md § Auth ceremonies).
@@ -894,12 +1140,29 @@ func (d Deps) verifySecondFactor(w http.ResponseWriter, r *http.Request, method 
 // the WebAuthn JSON navigator.credentials produces and consumes, and dillad
 // neither re-encodes nor inspects them.
 
-// ceremonyRequest is the body both finish routes share:
-// [ceremony_id(bstr16), response(tstr)].
+// ceremonyRequest is what the bodies of both finish routes begin with: ceremony_id(bstr16), response(tstr).
 type ceremonyRequest struct {
-	_          struct{} `cbor:",toarray"`
 	CeremonyID id.ID
 	Response   string
+}
+
+// decodeWithOptional decodes a body whose last element may be left out, which is how a route gains an element that older
+// apps do not send. It reports whether the last one was sent, also when it is null; a field
+// that is left out keeps its value. shape names both forms for the refusal.
+func decodeWithOptional(w http.ResponseWriter, r *http.Request, shape string, fields ...any) (sent bool, err error) {
+	var body []cbor.RawMessage
+	if err := server.DecodeBody(w, r, maxCBORBody, &body); err != nil {
+		return false, err
+	}
+	if len(body) != len(fields)-1 && len(body) != len(fields) {
+		return false, server.Errorf(server.CodeInvalidRequest, "the body is %s", shape)
+	}
+	for i, raw := range body {
+		if err := cborx.Unmarshal(raw, fields[i]); err != nil {
+			return false, server.Errorf(server.CodeInvalidRequest, "body element %d: %v", i, err)
+		}
+	}
+	return len(body) == len(fields), nil
 }
 
 // methodPasskey is the login_attempts.method value of a passkey assertion. It
@@ -960,7 +1223,7 @@ func (d Deps) BeginPasskeyRegistration(w http.ResponseWriter, r *http.Request) {
 		server.WriteError(w, d.storeError(r, err))
 		return
 	}
-	steppedUp, err := d.requireStepUp(r.Context(), sess, req.StepUp)
+	proof, err := d.requireStepUpToAdd(r.Context(), sess, req.StepUp)
 	if err != nil {
 		server.WriteError(w, d.storeError(r, err))
 		return
@@ -970,7 +1233,7 @@ func (d Deps) BeginPasskeyRegistration(w http.ResponseWriter, r *http.Request) {
 		server.WriteError(w, d.storeError(r, err))
 		return
 	}
-	d.enrolments.record(passkeyEnrolment(ceremonyID), sess.UserID, steppedUp, nil)
+	d.enrolments.record(passkeyEnrolment(ceremonyID), sess.UserID, proof, nil)
 	d.write(w, r, http.StatusOK, []any{ceremonyID, string(options)})
 }
 
@@ -981,7 +1244,7 @@ func (d Deps) BeginPasskeyRegistration(w http.ResponseWriter, r *http.Request) {
 // instance recorded as begun by another account is refused before it is taken, so the account
 // that began it can still finish it; past a restart, when no record is left, the ceremony row's
 // own user decides after the take. The credential is then written in ConfirmTOTP's one
-// transaction under the user lock: the step-up re-check, the MaxPasskeys re-check (409), the
+// transaction under the user lock: the MaxPasskeys re-check (409), the step-up re-check, the
 // insert, factor_owed cleared, backup codes minted only when none is unused.
 func (d Deps) FinishPasskeyRegistration(w http.ResponseWriter, r *http.Request) {
 	sess, ok := session(r)
@@ -1022,7 +1285,7 @@ func (d Deps) FinishPasskeyRegistration(w http.ResponseWriter, r *http.Request) 
 			"the registration response was not accepted"))
 		return
 	}
-	steppedUp := d.enrolments.steppedUp(key, sess.UserID, nil)
+	proof := d.enrolments.proof(key, sess.UserID, nil)
 	d.enrolments.drop(key)
 	row, err := p.FinishRegistration(ctx, req.CeremonyID, []byte(req.Response), req.Name)
 	if err == nil && row.UserID != sess.UserID {
@@ -1038,25 +1301,31 @@ func (d Deps) FinishPasskeyRegistration(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var codes []string
+	var change int64
 	if err := d.Repo.Tx(ctx, func(tx store.Repository) error {
-		if err := tx.LockUserForDeviceRegistration(ctx, sess.UserID); err != nil {
-			return err
-		}
-		if err := d.recheckStepUp(ctx, tx, sess.UserID, steppedUp); err != nil {
+		now := d.Clock.Now().Unix()
+		if err := auth.HoldCaller(ctx, tx, sess, now); err != nil {
 			return err
 		}
 		if err := d.refuseAtPasskeyCap(ctx, tx, sess.UserID); err != nil {
 			return err
 		}
+		if err := d.recheckStepUp(ctx, tx, sess.UserID, proof); err != nil {
+			return err
+		}
 		if err := tx.PutWebauthnCredential(ctx, row); err != nil {
 			return err
 		}
-		codes, err = d.settleFirstFactor(ctx, tx, sess.UserID, d.Clock.Now().Unix())
+		if change, err = noteSignInChange(ctx, tx, sess, store.SignInPasskeyAdded, &row.Name, row.CredID, now); err != nil {
+			return err
+		}
+		codes, err = d.settleFirstFactor(ctx, tx, sess.UserID, now)
 		return err
 	}); err != nil {
 		server.WriteError(w, d.storeError(r, err))
 		return
 	}
+	d.tellSignInChange(ctx, sess, change)
 	d.write(w, r, http.StatusOK, []any{row.CredID, stringsAny(codes)})
 }
 
@@ -1162,23 +1431,12 @@ func (d Deps) FinishPasskeyLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	// [ceremony_id, response] or, on the code step (wave B task 3, Jonas), [ceremony_id, response, assertion]: the
 	// first-factor (password or OIDC) login's held assertion the passkey must belong to.
-	var raw []cbor.RawMessage
-	if err := server.DecodeBody(w, r, maxCBORBody, &raw); err != nil {
-		server.WriteError(w, err)
-		return
-	}
-	if len(raw) != 2 && len(raw) != 3 {
-		server.WriteError(w, server.Errorf(server.CodeInvalidRequest, "the body is [ceremony_id, response] or [ceremony_id, response, assertion]"))
-		return
-	}
 	var req ceremonyRequest
 	var bindTo string
-	fields := []any{&req.CeremonyID, &req.Response, &bindTo}
-	for i, el := range raw {
-		if err := cborx.Unmarshal(el, fields[i]); err != nil {
-			server.WriteError(w, server.Errorf(server.CodeInvalidRequest, "body element %d: %v", i, err))
-			return
-		}
+	bound, err := decodeWithOptional(w, r, "[ceremony_id, response] or [ceremony_id, response, assertion]", &req.CeremonyID, &req.Response, &bindTo)
+	if err != nil {
+		server.WriteError(w, err)
+		return
 	}
 	ctx := r.Context()
 	ip := server.RealIP(r, d.Config.Server.TrustedProxyCIDRs)
@@ -1198,7 +1456,7 @@ func (d Deps) FinishPasskeyLogin(w http.ResponseWriter, r *http.Request) {
 	// first-factor login (a password or OIDC) issued, is refused like any failed passkey login, saying nothing about
 	// which (and the ceremony is left for its own expiry).
 	var boundTo *id.ID
-	if len(raw) == 3 {
+	if bound {
 		owner, ok := d.Assertions.PeekFirstFactor(bindTo)
 		if !ok {
 			d.recordAttempt(r, store.UserRow{}, false, addrKey, methodPasskey, false)
@@ -1232,9 +1490,9 @@ func (d Deps) FinishPasskeyLogin(w http.ResponseWriter, r *http.Request) {
 		server.WriteError(w, server.Errorf(server.CodePasskeyOtherAccount, ""))
 		return
 	}
+	var login assertion // the first-factor login's, superseded by the passkey's: spent
 	if boundTo != nil {
-		// The first-factor login's assertion is superseded by the passkey's: spend it.
-		d.Assertions.SpendNeeds(bindTo)
+		login, _ = d.Assertions.take(bindTo)
 	}
 	needs := needsNothing
 	if !uv {
@@ -1257,7 +1515,7 @@ func (d Deps) FinishPasskeyLogin(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	d.recordAttempt(r, store.UserRow{ID: userID}, true, addrKey, methodPasskey, true)
-	d.write(w, r, http.StatusOK, []any{d.Assertions.Issue(userID, needs), uint64(needs)})
+	d.write(w, r, http.StatusOK, []any{d.Assertions.issue(assertion{userID: userID, needs: needs, password: login.password}), uint64(needs)})
 }
 
 // OIDC (protocol/09-http-api.md § Auth ceremonies).
@@ -1509,9 +1767,9 @@ func (d Deps) CallbackOIDC(w http.ResponseWriter, r *http.Request) {
 const StepUpTTL = 300 * time.Second
 
 // StepUps holds the short-lived step-up tokens POST /v1/auth/stepup and its passkey twin mint, and
-// the four factor-changing routes spend. A token is bound to the session that minted it (by the
-// session token's hash), is single use and lives StepUpTTL; like an assertion it lives only in
-// memory, so a restart asks the person to confirm again.
+// the routes that change how an account signs in, or a Bot's installation, spend. A token is bound
+// to the session that minted it (by the session token's hash), is single use and lives StepUpTTL;
+// like an assertion it lives only in memory, so a restart asks the person to confirm again.
 type StepUps struct {
 	clk clock.Clock
 	ttl time.Duration
@@ -1521,24 +1779,87 @@ type StepUps struct {
 }
 
 type stepUp struct {
-	userID  id.ID
-	session []byte // the minting session's token hash
-	expires time.Time
+	userID   id.ID
+	session  []byte // the minting session's token hash
+	expires  time.Time
+	signIn   [32]byte       // how the account signed in then (DeletionAccount.SignIn); a deletion's is in its proof
+	deletion *DeletionProof // set: good for deleting the account and for nothing else
+	first    bool           // made with the password: good for adding a first factor and for nothing else
 }
+
+// DeletionProof is what a confirmation for deleting the account proved, which can take two of them.
+type DeletionProof struct {
+	Half   StepUpProof
+	Added  int64    // when the factor was added; nothing for the password
+	SignIn [32]byte // how the account signed in then (DeletionAccount.SignIn)
+}
+
+// DeletionAccount is what the proofs for deleting an account are measured against.
+type DeletionAccount struct {
+	Created     int64
+	HasPassword bool
+	// SignIn is a digest of the password, the authenticator, the passkeys and the backup codes. A proof is worth nothing
+	// once one of them has changed, on whatever device: whoever changes the password because somebody else is at the
+	// computer is safe from what that person has already confirmed.
+	SignIn [32]byte
+}
+
+// countsNow refuses a factor that was added too short a time before now with E_FACTOR_TOO_NEW and the time from which it
+// counts.
+func (a DeletionAccount) countsNow(added int64, now time.Time) error {
+	// An account from the future is not young: the clock was wrong then or is wrong now, and that opens nothing.
+	created := time.Unix(a.Created, 0)
+	young := !now.Before(created) && now.Before(created.Add(DeletionFactorAge))
+	if counts := time.Unix(added, 0).Add(DeletionFactorAge); !young && now.Before(counts) {
+		return server.FactorTooNew(counts.Unix())
+	}
+	return nil
+}
+
+// DeletionFactorAge is how long a factor must have been on the account before it counts for deleting it. After the host
+// has reset an account's factors, any session it still has sets up the first new one, and nothing is asked for it, not even
+// the password. Without this wait, whoever sits at a signed-in device and knows the password would have both halves of the
+// proof. On an account younger than this, every factor counts.
+const DeletionFactorAge = 72 * time.Hour
+
+// StepUpProof is which half of a sign-in a step-up proved.
+type StepUpProof uint8
+
+const (
+	ProvedPassword StepUpProof = iota
+	ProvedFactor               // a code, a backup code or a passkey
+)
 
 func NewStepUps(clk clock.Clock, ttl time.Duration) *StepUps {
 	return &StepUps{clk: clk, ttl: ttl, items: map[string]stepUp{}}
 }
 
-// Issue mints a token for userID bound to the session whose token hashes to sessHash, and returns
-// it with its expiry in unix seconds.
-func (s *StepUps) Issue(userID id.ID, sessHash []byte) (string, int64) {
+// Issue mints a token for userID bound to the session whose token hashes to sessHash and to how the
+// account signs in (DeletionAccount.SignIn), and returns it with its expiry in unix seconds.
+func (s *StepUps) Issue(userID id.ID, sessHash []byte, signIn [32]byte) (string, int64) {
+	return s.mint(stepUp{userID: userID, session: sessHash, signIn: signIn})
+}
+
+// IssueForDeletion mints a token that only SpendForDeletion takes: a confirmation of one act is never good for another.
+func (s *StepUps) IssueForDeletion(userID id.ID, sessHash []byte, proof DeletionProof) (string, int64) {
+	return s.mint(stepUp{userID: userID, session: sessHash, deletion: &proof})
+}
+
+// IssueForFirstFactor mints a token that only SpendForFirstFactor takes. The password alone made it, so it must never count
+// as a proof of a factor.
+func (s *StepUps) IssueForFirstFactor(userID id.ID, sessHash []byte, signIn [32]byte) (string, int64) {
+	return s.mint(stepUp{userID: userID, session: sessHash, signIn: signIn, first: true})
+}
+
+// mint stores item under a new token, with its own copy of the session's hash and the expiry of now.
+func (s *StepUps) mint(item stepUp) (string, int64) {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
 		panic("api: crypto/rand failed: " + err.Error())
 	}
 	token := base64.RawURLEncoding.EncodeToString(raw)
-	expires := s.clk.Now().Add(s.ttl)
+	item.session = append([]byte(nil), item.session...)
+	item.expires = s.clk.Now().Add(s.ttl)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.clk.Now()
@@ -1547,18 +1868,30 @@ func (s *StepUps) Issue(userID id.ID, sessHash []byte) (string, int64) {
 			delete(s.items, k)
 		}
 	}
-	s.items[token] = stepUp{userID: userID, session: append([]byte(nil), sessHash...), expires: expires}
-	return token, expires.Unix()
+	s.items[token] = item
+	return token, item.expires.Unix()
 }
 
 // Spend consumes a token presented by the session whose token hashes to sessHash. The session is
 // compared in constant time. A token presented by another session is refused and NOT consumed: it
-// stays good for the session that minted it, which a holder of the other session cannot be.
-func (s *StepUps) Spend(token string, sessHash []byte) (id.ID, bool) {
+// stays good for the session that minted it, which a holder of the other session cannot be. A token
+// for deleting the account or for a first factor is refused in the same way, and stays good for that. A token made while
+// the account signed in otherwise than signIn is refused too: whoever removes a stolen passkey is
+// safe from what the thief has already confirmed with it.
+func (s *StepUps) Spend(token string, sessHash []byte, signIn [32]byte) (id.ID, bool) {
+	return s.spend(token, sessHash, signIn, false)
+}
+
+// SpendForFirstFactor is Spend for a token of IssueForFirstFactor, and for no other.
+func (s *StepUps) SpendForFirstFactor(token string, sessHash []byte, signIn [32]byte) (id.ID, bool) {
+	return s.spend(token, sessHash, signIn, true)
+}
+
+func (s *StepUps) spend(token string, sessHash []byte, signIn [32]byte, first bool) (id.ID, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	item, ok := s.items[token]
-	if !ok || subtle.ConstantTimeCompare(item.session, sessHash) != 1 {
+	if !ok || item.deletion != nil || item.first != first || item.signIn != signIn || subtle.ConstantTimeCompare(item.session, sessHash) != 1 {
 		return id.ID{}, false
 	}
 	delete(s.items, token)
@@ -1572,22 +1905,124 @@ func (s *StepUps) Spend(token string, sessHash []byte) (id.ID, bool) {
 // holds token, unexpired. It answers a route that must refuse a bad token before costly work;
 // Spend, after that work, stays the decision, so of two requests that both found the token valid
 // only one spends it.
-func (s *StepUps) Valid(token string, sessHash []byte) (id.ID, bool) {
+func (s *StepUps) Valid(token string, sessHash []byte, signIn [32]byte) (id.ID, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	item, ok := s.items[token]
-	if !ok || subtle.ConstantTimeCompare(item.session, sessHash) != 1 || s.clk.Now().After(item.expires) {
+	if !ok || item.deletion != nil || item.first || item.signIn != signIn || subtle.ConstantTimeCompare(item.session, sessHash) != 1 || s.clk.Now().After(item.expires) {
 		return id.ID{}, false
 	}
 	return item.userID, true
+}
+
+// SpendForDeletion consumes tokens when they are deletion tokens of this user and session, unexpired, each given once,
+// made while the account signed in as it does now, and together prove the second factor and, on an account with a
+// password, the password too. Else it refuses with E_STEP_UP. When all of that holds and only the factor was added too
+// short a time ago, the refusal is E_FACTOR_TOO_NEW, with the time from which it counts.
+//
+// A refusal consumes nothing, so that someone who has confirmed one half does not have to do it again. One lock covers
+// the check and the spending, so of two deletions with the same tokens one goes through.
+func (s *StepUps) SpendForDeletion(tokens []string, userID id.ID, sessHash []byte, account DeletionAccount) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.clk.Now()
+	spent := map[string]bool{}
+	var password, factor bool
+	var added int64 // of the oldest factor
+	for _, token := range tokens {
+		item, ok := s.items[token]
+		if !ok || spent[token] || item.deletion == nil || item.userID != userID || item.deletion.SignIn != account.SignIn ||
+			subtle.ConstantTimeCompare(item.session, sessHash) != 1 || now.After(item.expires) {
+			return stepUpRefusal()
+		}
+		spent[token] = true
+		switch {
+		case item.deletion.Half == ProvedPassword:
+			password = true
+		case !factor || item.deletion.Added < added:
+			factor, added = true, item.deletion.Added
+		}
+	}
+	if !factor || account.HasPassword && !password {
+		return stepUpRefusal()
+	}
+	if err := account.countsNow(added, now); err != nil {
+		return err
+	}
+	for token := range spent {
+		delete(s.items, token)
+	}
+	return nil
+}
+
+// signIn is how an account signs in, as far as the proofs of a step-up depend on it.
+type signIn struct {
+	account  DeletionAccount
+	totp     int64            // when the authenticator was confirmed
+	codes    int64            // when the backup codes were made: they come as one set
+	passkeys map[string]int64 // credential id to when it was added
+}
+
+// holdsFactor is the function of that name, from what was read.
+func (s signIn) holdsFactor() bool { return s.totp != 0 || len(s.passkeys) > 0 }
+
+// signIn reads it through repo, which is the transaction for a caller that holds the person's row.
+func (d Deps) signIn(ctx context.Context, repo store.Repository, userID id.ID) (signIn, error) {
+	s := signIn{passkeys: map[string]int64{}}
+	user, err := repo.GetUser(ctx, userID)
+	if err != nil {
+		return signIn{}, err
+	}
+	phc, err := repo.GetPasswordCredential(ctx, userID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return signIn{}, err
+	}
+	s.account.Created, s.account.HasPassword = user.Created, phc != ""
+	parts := []any{phc}
+	totp, err := repo.GetTOTP(ctx, userID)
+	switch {
+	case err == nil && totp.ConfirmedAt != nil:
+		// Not its created: that is when the first secret was stored, confirmed or not, and a later one keeps it.
+		s.totp = *totp.ConfirmedAt
+		parts = append(parts, totp.Secret, s.totp)
+	case err != nil && !errors.Is(err, store.ErrNotFound):
+		return signIn{}, err
+	default:
+		parts = append(parts, nil, nil)
+	}
+	keys, err := repo.ListWebauthnCredentials(ctx, userID, d.rpID())
+	if err != nil {
+		return signIn{}, err
+	}
+	ids := make([][]byte, 0, len(keys))
+	for _, k := range keys {
+		s.passkeys[string(k.CredID)] = k.Created
+		ids = append(ids, k.CredID)
+	}
+	slices.SortFunc(ids, bytes.Compare)
+	codes, err := repo.ListRecoveryCodes(ctx, userID)
+	if err != nil {
+		return signIn{}, err
+	}
+	hashes := make([][]byte, 0, len(codes))
+	for _, c := range codes { // used ones too, so that using a code changes nothing here
+		s.codes = max(s.codes, c.Created)
+		hashes = append(hashes, c.Hash)
+	}
+	encoded, err := cborx.Marshal(append(parts, ids, hashes))
+	if err != nil {
+		return signIn{}, err
+	}
+	s.account.SignIn = sha256.Sum256(encoded)
+	return s, nil
 }
 
 // enrolmentTTL is how long the record of an enrolment's begin is kept: a passkey ceremony's
 // lifetime (auth's ceremonyTTL), and the same for a TOTP enrolment.
 const enrolmentTTL = 5 * time.Minute
 
-// enrolments remembers, per enrolment in flight, whether its begin carried a valid step-up, so the
-// confirm or finish can re-check the step-up rule under the user lock. A TOTP enrolment is keyed by
+// enrolments remembers, per enrolment in flight, the proof its begin carried, so the confirm or
+// finish can re-check the step-up rule under the user lock. A TOTP enrolment is keyed by
 // its user (a new enrol replaces it), a passkey registration by its ceremony id. Memory only: a
 // missing record — after a restart, or past enrolmentTTL — counts as not stepped up.
 type enrolments struct {
@@ -1599,10 +2034,10 @@ type enrolments struct {
 }
 
 type enrolment struct {
-	userID    id.ID
-	steppedUp bool
-	secret    [32]byte // SHA-256 of the TOTP secret the enroll wrote; zero for a passkey
-	expires   time.Time
+	userID  id.ID
+	proof   *signInProof // nil: begun without a step-up
+	secret  [32]byte     // SHA-256 of the TOTP secret the enroll wrote; zero for a passkey
+	expires time.Time
 }
 
 // secretHash is what a TOTP enrolment record is bound to; nil (a passkey's) is the zero hash.
@@ -1620,7 +2055,7 @@ func newEnrolments(clk clock.Clock, ttl time.Duration) *enrolments {
 func totpEnrolment(userID id.ID) string        { return "totp\x00" + userID.String() }
 func passkeyEnrolment(ceremonyID id.ID) string { return "passkey\x00" + ceremonyID.String() }
 
-func (e *enrolments) record(key string, userID id.ID, steppedUp bool, secret []byte) {
+func (e *enrolments) record(key string, userID id.ID, proof *signInProof, secret []byte) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	now := e.clk.Now()
@@ -1629,17 +2064,19 @@ func (e *enrolments) record(key string, userID id.ID, steppedUp bool, secret []b
 			delete(e.items, k)
 		}
 	}
-	e.items[key] = enrolment{userID: userID, steppedUp: steppedUp, secret: secretHash(secret), expires: now.Add(e.ttl)}
+	e.items[key] = enrolment{userID: userID, proof: proof, secret: secretHash(secret), expires: now.Add(e.ttl)}
 }
 
-// steppedUp reports whether the enrolment under key was begun by userID with a valid step-up, for
-// this secret (nil for a passkey), and has not expired.
-func (e *enrolments) steppedUp(key string, userID id.ID, secret []byte) bool {
+// proof is the proof with which userID began the enrolment under key for this secret (nil for a
+// passkey), or nil when there was none or the record has expired.
+func (e *enrolments) proof(key string, userID id.ID, secret []byte) *signInProof {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	item, ok := e.items[key]
-	return ok && item.userID == userID && item.steppedUp && item.secret == secretHash(secret) &&
-		!e.clk.Now().After(item.expires)
+	if !ok || item.userID != userID || item.secret != secretHash(secret) || e.clk.Now().After(item.expires) {
+		return nil
+	}
+	return item.proof
 }
 
 // owner is the account a live enrolment record under key was begun by.
@@ -1670,59 +2107,96 @@ func stepUpRefusal() error {
 	return server.Errorf(server.CodeStepUp, "a valid step-up token is required")
 }
 
-// spendStepUp spends token for sess, or answers 403 E_STEP_UP.
-func (d Deps) spendStepUp(sess auth.Session, token *string) error {
-	if token == nil {
-		return stepUpRefusal()
-	}
-	if uid, ok := d.StepUps.Spend(*token, sess.TokenHash); !ok || uid != sess.UserID {
-		return stepUpRefusal()
-	}
-	return nil
+// factorRefusal answers who confirms a change to how the account signs in with the password and nothing else. It is the
+// same for a right and a wrong password.
+func factorRefusal() error {
+	return server.Errorf(server.CodeStepUpFactor, "this needs a passkey, a code or a backup code; the password is not enough")
 }
 
-// requireStepUp is the step-up rule at an enrolment's begin: when the account holds a factor a
-// valid token is spent (403 E_STEP_UP otherwise) and the begin is stepped up; when it holds none
-// the token is ignored and left unspent.
-func (d Deps) requireStepUp(ctx context.Context, sess auth.Session, token *string) (bool, error) {
-	holds, err := holdsFactor(ctx, d.Repo, sess.UserID, d.rpID())
-	if err != nil || !holds {
-		return false, err
+// signInProof is a token that was spent: how the account signed in when it was made and when it was
+// spent (DeletionAccount.SignIn). The write it is for looks again, under the user lock.
+type signInProof [32]byte
+
+// spendStepUp spends token for sess, or answers 403 E_STEP_UP.
+func (d Deps) spendStepUp(ctx context.Context, sess auth.Session, token *string) (*signInProof, error) {
+	now, err := d.signIn(ctx, d.Repo, sess.UserID)
+	if err != nil {
+		return nil, err
 	}
-	if err := d.spendStepUp(sess, token); err != nil {
-		return false, err
+	return d.spendStepUpAs(now, sess, token)
+}
+
+func (d Deps) spendStepUpAs(now signIn, sess auth.Session, token *string) (*signInProof, error) {
+	if token == nil {
+		return nil, stepUpRefusal()
 	}
-	return true, nil
+	if uid, ok := d.StepUps.Spend(*token, sess.TokenHash, now.account.SignIn); !ok || uid != sess.UserID {
+		return nil, stepUpRefusal()
+	}
+	proof := signInProof(now.account.SignIn)
+	return &proof, nil
+}
+
+// requireStepUp is the step-up rule: when the account holds a factor a
+// valid token is spent (403 E_STEP_UP otherwise) and its proof returned; when it holds none the
+// token is ignored and left unspent, and there is no proof.
+func (d Deps) requireStepUp(ctx context.Context, sess auth.Session, token *string) (*signInProof, error) {
+	now, err := d.signIn(ctx, d.Repo, sess.UserID)
+	if err != nil || !now.holdsFactor() {
+		return nil, err
+	}
+	return d.spendStepUpAs(now, sess, token)
+}
+
+// requireStepUpToAdd is requireStepUp for the begin of an enrolment. An account that holds no factor may give the password's
+// proof (StepUpFirstFactor). It is taken and used up, and the write is then bound to it. It is not required yet: the desktops
+// that are out cannot ask for the password there, and the person would be stuck. One that is given and not good is refused:
+// whoever sent it believes that it counts. The desktops that are out send none while a factor is owed.
+func (d Deps) requireStepUpToAdd(ctx context.Context, sess auth.Session, token *string) (*signInProof, error) {
+	now, err := d.signIn(ctx, d.Repo, sess.UserID)
+	if err != nil {
+		return nil, err
+	}
+	if now.holdsFactor() {
+		return d.spendStepUpAs(now, sess, token)
+	}
+	if token == nil {
+		return nil, nil
+	}
+	if uid, ok := d.StepUps.SpendForFirstFactor(*token, sess.TokenHash, now.account.SignIn); !ok || uid != sess.UserID {
+		return nil, stepUpRefusal()
+	}
+	proof := signInProof(now.account.SignIn)
+	return &proof, nil
 }
 
 // checkStepUp is requireStepUp without the spend: when the account holds a factor the token must
-// be one Spend would accept (403 E_STEP_UP otherwise); when it holds none the token is ignored.
-// A route that checks before costly work still spends with requireStepUp after it.
-func (d Deps) checkStepUp(ctx context.Context, sess auth.Session, token *string) error {
-	holds, err := holdsFactor(ctx, d.Repo, sess.UserID, d.rpID())
-	if err != nil || !holds {
+// be one Spend would accept (403 E_STEP_UP otherwise, or missing when there is none at all); when
+// it holds none the token is ignored. A route that checks before costly work still spends with
+// requireStepUp after it.
+func (d Deps) checkStepUp(ctx context.Context, sess auth.Session, token *string, missing error) error {
+	now, err := d.signIn(ctx, d.Repo, sess.UserID)
+	if err != nil || !now.holdsFactor() {
 		return err
 	}
 	if token == nil {
-		return stepUpRefusal()
+		return missing
 	}
-	if uid, ok := d.StepUps.Valid(*token, sess.TokenHash); !ok || uid != sess.UserID {
+	if uid, ok := d.StepUps.Valid(*token, sess.TokenHash, now.account.SignIn); !ok || uid != sess.UserID {
 		return stepUpRefusal()
 	}
 	return nil
 }
 
-// recheckStepUp is the same rule inside the confirm or finish transaction, under the user lock: a
-// factor that appeared since a begin that carried no step-up refuses the write with E_STEP_UP.
-func (d Deps) recheckStepUp(ctx context.Context, tx store.Repository, userID id.ID, steppedUp bool) error {
-	if steppedUp {
-		return nil
-	}
-	holds, err := holdsFactor(ctx, tx, userID, d.rpID())
+// recheckStepUp is the same rule inside the transaction that writes, under the user lock. With a
+// proof, the account must still sign in as it did when that was made. Without one, a factor that
+// appeared since the begin or the check refuses the write. Both are E_STEP_UP.
+func (d Deps) recheckStepUp(ctx context.Context, tx store.Repository, userID id.ID, proof *signInProof) error {
+	now, err := d.signIn(ctx, tx, userID)
 	if err != nil {
 		return err
 	}
-	if holds {
+	if proof == nil && now.holdsFactor() || proof != nil && *proof != signInProof(now.account.SignIn) {
 		return stepUpRefusal()
 	}
 	return nil
@@ -1744,6 +2218,26 @@ func (d Deps) settleFirstFactor(ctx context.Context, tx store.Repository, userID
 		return nil, err
 	}
 	return codes, nil
+}
+
+// signInChangesListed is how many changes GET /v1/auth/factors lists.
+const signInChangesListed = 100
+
+// noteSignInChange writes down a change to how the caller's account signs in, in the transaction that makes it and under
+// the lock auth.HoldCaller takes there. It returns the change's id for tellSignInChange, after the commit.
+//
+// There is no exception for the first factor of an account. A session alone is enough to add it, without the password, so
+// after a reset, or once a start has marked the account as owing, it is what the person most has to hear of; and nothing
+// here can tell a new account from those for certain.
+func noteSignInChange(ctx context.Context, tx store.Repository, sess auth.Session, kind store.SignInChange, name *string, credID []byte, now int64) (int64, error) {
+	return tx.AddSignInChange(ctx, store.SignInChangeRow{UserID: sess.UserID, Kind: kind, Name: name, DeviceID: &sess.DeviceID, Passkey: store.PasskeyMark(credID), At: now})
+}
+
+// tellSignInChange nudges the account's other devices to read the list, once the change is committed.
+func (d Deps) tellSignInChange(ctx context.Context, sess auth.Session, change int64) {
+	if change != 0 { // 0: an enrolment nobody confirmed was removed, which is no change
+		d.nudgeAccountChanged(ctx, sess.UserID, sess.DeviceID, accountChangedSignIn, uint64(change)) //nolint:gosec // G115: an id from 1 up
+	}
 }
 
 // settleOwedHolder clears the owed mark of an account that holds a usable factor and reports
@@ -1790,6 +2284,82 @@ const (
 	stepUpTOTP     uint64 = 1
 	stepUpBackup   uint64 = 2
 )
+
+// The acts of a step-up, its last element, which older apps leave out.
+const (
+	actSignIn   uint64 = 0 // a change to how one signs in
+	actDeletion uint64 = 1 // deleting the account
+)
+
+// checkAct refuses an act this server does not know. act is nil when an app sent null.
+func checkAct(act *uint64) error {
+	if act == nil || *act > actDeletion {
+		return server.Errorf(server.CodeInvalidRequest, "act is 0 (a change to how one signs in) or 1 (deleting the account)")
+	}
+	return nil
+}
+
+// ProveDeletion spends the tokens that confirm deleting the account of sess, or refuses as SpendForDeletion does.
+//
+// still is for the deletion's transaction, which begins later (ops.DeleteAccountOptions.Check). It refuses when the
+// session has ended, the account is disabled, or the account no longer signs in as it did when the proofs were taken.
+//
+// One thing can go unseen: a plain sign-out of this device (Sessions.DeleteDeviceSessions) holds neither the person's row
+// nor the device's, so it can commit between this look and the deletion's commit. That is accepted: this
+// very request carries the password and the factor, proved for this deletion a few minutes ago at most. A revocation of the device is always seen.
+func (d Deps) ProveDeletion(ctx context.Context, sess auth.Session, tokens []string) (still func(context.Context, store.Repository) error, err error) {
+	proved, err := d.signIn(ctx, d.Repo, sess.UserID)
+	if err != nil {
+		return nil, err
+	}
+	if err := d.StepUps.SpendForDeletion(tokens, sess.UserID, sess.TokenHash, proved.account); err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context, tx store.Repository) error {
+		if err := auth.HoldCaller(ctx, tx, sess, d.Clock.Now().Unix()); err != nil {
+			return err
+		}
+		now, err := d.signIn(ctx, tx, sess.UserID)
+		if err != nil {
+			return err
+		}
+		if now.account.SignIn != proved.account.SignIn {
+			return stepUpRefusal()
+		}
+		return nil
+	}, nil
+}
+
+// signInFor reads how the account signs in, for a step-up. The routes call it before they check the secret, so that a change
+// between the two makes the proof worthless and not the other way round.
+//
+// For a deletion it refuses who cannot delete the account at all, an owner or a Bot: a backup code works once and is not
+// used up for a sure no. The caller learns nothing by it. It has the account's session, which shows the communities, and
+// DeleteMe answers the same without a proof.
+func (d Deps) signInFor(ctx context.Context, act uint64, userID id.ID) (signIn, error) {
+	if act == actDeletion {
+		if err := ops.MayDeleteAccount(ctx, d.Repo, userID); err != nil {
+			return signIn{}, err
+		}
+	}
+	return d.signIn(ctx, d.Repo, userID)
+}
+
+// issueStepUp answers a step-up that succeeded with a token for the act and nothing else. added is when the factor that
+// proved it was added.
+func (d Deps) issueStepUp(w http.ResponseWriter, r *http.Request, sess auth.Session, act uint64, half StepUpProof, added int64, before signIn) {
+	var token string
+	var expires int64
+	if act == actDeletion {
+		if half == ProvedFactor && added == 0 {
+			added = d.Clock.Now().Unix() // it was added after signInFor looked
+		}
+		token, expires = d.StepUps.IssueForDeletion(sess.UserID, sess.TokenHash, DeletionProof{Half: half, Added: added, SignIn: before.account.SignIn})
+	} else {
+		token, expires = d.StepUps.Issue(sess.UserID, sess.TokenHash, before.account.SignIn)
+	}
+	d.write(w, r, http.StatusCreated, []any{token, uint64(expires)}) //nolint:gosec // G115: a unix time after 1970
+}
 
 // stepUpLedger is the failure ledger step-ups of userID are charged to. It is NOT the account's
 // own (loginLedger's user id): a thief failing step-ups behind a stolen session must not lock the
@@ -1853,10 +2423,12 @@ func (d Deps) stepUpFailure(r *http.Request, try stepUpTry) error {
 	return stepUpRefusal()
 }
 
-// StepUp is POST /v1/auth/stepup: [method(uint), secret(tstr)] → 201 [stepup(tstr), expires(uint)].
+// StepUp is POST /v1/auth/stepup: [method(uint), secret(tstr), act(uint)?] → 201 [stepup(tstr), expires(uint)].
 // Method 0 is the password, 1 a TOTP code (its counter consumed, as at /totp/verify), 2 a backup
-// code (spent). A wrong secret is 403 E_STEP_UP; past the step-up ledger's free attempts every
-// attempt, right or wrong, is 429 until the lockout runs out.
+// code (spent). The password confirms one half of a deletion (act 1) and nothing else: for a change
+// to how one signs in it is 403 E_STEP_UP_FACTOR, before it is looked at. A wrong secret is 403
+// E_STEP_UP; past the step-up ledger's free attempts every attempt, right or wrong, is 429 until the
+// lockout runs out.
 func (d Deps) StepUp(w http.ResponseWriter, r *http.Request) {
 	sess, ok := session(r)
 	if !ok {
@@ -1869,16 +2441,26 @@ func (d Deps) StepUp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		_      struct{} `cbor:",toarray"`
 		Method uint64
 		Secret string
 	}
-	if err := server.DecodeBody(w, r, maxCBORBody, &req); err != nil {
+	act := new(actSignIn)
+	if _, err := decodeWithOptional(w, r, "[method, secret] or [method, secret, act]", &req.Method, &req.Secret, &act); err != nil {
 		server.WriteError(w, err)
 		return
 	}
 	if req.Method > stepUpBackup {
 		server.WriteError(w, server.Errorf(server.CodeInvalidRequest, "method is 0, 1 or 2"))
+		return
+	}
+	if err := checkAct(act); err != nil {
+		server.WriteError(w, err)
+		return
+	}
+	// Whoever sits at a signed-in device and knows the password would add a factor of their own with it. The refusal comes
+	// before the guess is counted or a hash computed, so it tells nothing about the password and locks nobody out.
+	if req.Method == stepUpPassword && *act == actSignIn {
+		server.WriteError(w, factorRefusal())
 		return
 	}
 	try, err := d.stepUpGate(r, sess.UserID)
@@ -1887,7 +2469,96 @@ func (d Deps) StepUp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	good, err := d.checkStepUpSecret(ctx, sess.UserID, req.Method, req.Secret)
+	before, err := d.signInFor(ctx, *act, sess.UserID)
+	if err != nil {
+		try.cancel()
+		server.WriteError(w, d.deletionError(r, err))
+		return
+	}
+	var good bool
+	if req.Method == stepUpBackup && *act == actDeletion {
+		good, err = d.spendCodeForDeletion(ctx, sess.UserID, req.Secret)
+	} else {
+		good, err = d.checkStepUpSecret(ctx, sess.UserID, req.Method, req.Secret)
+	}
+	if err != nil {
+		try.cancel() // a right code of a set that is too new is no wrong guess either
+		server.WriteError(w, d.storeError(r, err))
+		return
+	}
+	if !good {
+		server.WriteError(w, d.stepUpFailure(r, try))
+		return
+	}
+	try.pass()
+	switch req.Method {
+	case stepUpPassword:
+		d.issueStepUp(w, r, sess, *act, ProvedPassword, 0, before)
+	case stepUpTOTP:
+		d.issueStepUp(w, r, sess, *act, ProvedFactor, before.totp, before)
+	default:
+		d.issueStepUp(w, r, sess, *act, ProvedFactor, before.codes, before)
+	}
+}
+
+// firstFactorProof is the bucket of StepUpFirstFactor, by account: one password a second. A right password is no guess and
+// no ledger counts it, but it costs a hash, and somebody who sends it without end must not take the slots (Hasher) that
+// other people sign in with. A person types slower than that. It is fixed: no operator needs another number.
+var firstFactorProof = server.Class{Name: "first_factor_proof", PerSecond: 1, Burst: 1}
+
+// StepUpFirstFactor is POST /v1/auth/stepup/first: [password(tstr)] or [password, new(tstr)] → 201 [stepup(tstr),
+// expires(uint)]. The token begins the enrolment of an account's first factor (requireStepUpToAdd) and opens nothing else.
+//
+// new goes with a password that the host made, and only with that: such a password alone is 409 E_NEW_PASSWORD, and with new
+// it is replaced here. So somebody who is signed in, owes a factor and forgot the password needs no sign-out.
+//
+// It is a route of its own because StepUp is answered on the gateway's socket, which an account that owes a factor does not
+// get. An account that holds a factor gets no token, whatever the password, before a guess is counted or a hash computed. A
+// wrong password counts as a guess at a step-up.
+func (d Deps) StepUpFirstFactor(w http.ResponseWriter, r *http.Request) {
+	sess, ok := session(r)
+	if !ok {
+		server.WriteError(w, server.Errorf(server.CodeUnauthenticated, ""))
+		return
+	}
+	if d.Config == nil || d.Throttle == nil || d.Hasher == nil || d.StepUps == nil || d.Limiter == nil {
+		d.logf(r, "api: the step-up route is not wired")
+		server.WriteError(w, server.Errorf(server.CodeInternal, "the step-up route is not wired"))
+		return
+	}
+	var password, next string
+	replace, err := decodeWithOptional(w, r, "[password] or [password, new]", &password, &next)
+	if err == nil && replace {
+		err = newPasswordFits(next)
+	}
+	if err != nil {
+		server.WriteError(w, err)
+		return
+	}
+	ctx := r.Context()
+	before, err := d.signIn(ctx, d.Repo, sess.UserID)
+	if err != nil {
+		server.WriteError(w, d.storeError(r, err))
+		return
+	}
+	if before.holdsFactor() {
+		server.WriteError(w, factorRefusal())
+		return
+	}
+	if !before.account.HasPassword {
+		server.WriteError(w, server.Errorf(server.CodeInvalidRequest, "this account has no password"))
+		return
+	}
+	if ok, wait := d.Limiter.Allow(firstFactorProof, sess.UserID.String()); !ok {
+		server.WriteError(w, server.RateLimitedAfter(wait))
+		return
+	}
+	try, err := d.stepUpGate(r, sess.UserID)
+	if err != nil {
+		server.WriteError(w, err)
+		return
+	}
+	stored, good, err := d.checkPassword(ctx, sess.UserID, password)
 	if err != nil {
 		try.cancel()
 		server.WriteError(w, d.storeError(r, err))
@@ -1898,8 +2569,97 @@ func (d Deps) StepUp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	try.pass()
-	token, expires := d.StepUps.Issue(sess.UserID, sess.TokenHash)
+	signIn := before.account.SignIn
+	switch reset := stored.ResetExpires != nil; {
+	case reset && !replace:
+		server.WriteError(w, server.Errorf(server.CodeNewPassword, "choose a new password with it"))
+		return
+	case !reset && replace:
+		server.WriteError(w, server.Errorf(server.CodeInvalidRequest, "a new password goes with a one-time password only"))
+		return
+	case reset:
+		if signIn, err = d.replaceReset(ctx, sess, stored, next); err != nil {
+			server.WriteError(w, d.storeError(r, err))
+			return
+		}
+	}
+	token, expires := d.StepUps.IssueForFirstFactor(sess.UserID, sess.TokenHash, signIn)
 	d.write(w, r, http.StatusCreated, []any{token, uint64(expires)}) //nolint:gosec // G115: a unix time after 1970
+}
+
+// replaceReset writes the password that the caller chose in the place of the host's, and answers how the account signs in
+// from then on. Like the proof that hangs on it, it is refused for an account that holds a factor by then.
+func (d Deps) replaceReset(ctx context.Context, sess auth.Session, stored store.PasswordRow, password string) ([32]byte, error) {
+	phc, err := d.hashOver(ctx, password, stored)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	now := d.Clock.Now().Unix()
+	var change int64
+	var after signIn
+	if err := d.Repo.Tx(ctx, func(tx store.Repository) error {
+		if err := auth.HoldCaller(ctx, tx, sess, now); err != nil {
+			return err
+		}
+		if err := samePassword(ctx, tx, sess.UserID, stored, now); err != nil {
+			if refusal := (*server.Error)(nil); errors.As(err, &refusal) {
+				return stepUpRefusal()
+			}
+			return err
+		}
+		if err := tx.ChangePasswordCredential(ctx, sess.UserID, phc, now); err != nil {
+			return err
+		}
+		if change, err = noteSignInChange(ctx, tx, sess, store.SignInPasswordChanged, nil, nil, now); err != nil {
+			return err
+		}
+		if after, err = d.signIn(ctx, tx, sess.UserID); err == nil && after.holdsFactor() {
+			return factorRefusal()
+		}
+		return err
+	}); err != nil {
+		return [32]byte{}, err
+	}
+	d.tellSignInChange(ctx, sess, change)
+	return after.account.SignIn, nil
+}
+
+// spendCodeForDeletion spends a backup code, or answers E_FACTOR_TOO_NEW and leaves it unspent when the set is too new to
+// confirm a deletion: a code works once, and this one would have bought nothing. The transaction spends it first and is
+// rolled back, so that only somebody who has a right code hears how old the set is. False is a wrong or a used code.
+func (d Deps) spendCodeForDeletion(ctx context.Context, userID id.ID, code string) (bool, error) {
+	now, good := d.Clock.Now(), false
+	err := d.Repo.Tx(ctx, func(tx store.Repository) error {
+		good = false
+		err := tx.ConsumeRecoveryCode(ctx, userID, auth.RecoveryCodeHash(code), now.Unix())
+		if errors.Is(err, store.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		s, err := d.signIn(ctx, tx, userID)
+		if err != nil {
+			return err
+		}
+		good = true
+		return s.account.countsNow(s.codes, now)
+	})
+	return good && err == nil, err
+}
+
+// checkPassword reports whether secret is the account's password now, and what is stored.
+func (d Deps) checkPassword(ctx context.Context, userID id.ID, secret string) (store.PasswordRow, bool, error) {
+	row, err := d.Repo.GetPassword(ctx, userID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return store.PasswordRow{}, false, err
+	}
+	// An account without a password still costs a (dummy) hash, as at login.
+	ok, _, err := d.Hasher.Verify(ctx, secret, row.PHC)
+	if err != nil {
+		return store.PasswordRow{}, false, err
+	}
+	return row, ok && row.PHC != "" && !row.Expired(d.Clock.Now().Unix()), nil
 }
 
 // checkStepUpSecret reports whether secret proves the account by method. A store failure is an
@@ -1913,16 +2673,9 @@ func (d Deps) checkStepUpSecret(ctx context.Context, userID id.ID, method uint64
 	}
 	switch method {
 	case stepUpPassword:
-		phc, err := d.Repo.GetPasswordCredential(ctx, userID)
-		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			return false, err
-		}
-		// An account without a password still costs a (dummy) hash, as at login.
-		ok, _, verr := d.Hasher.Verify(ctx, secret, phc)
-		if verr != nil {
-			return false, verr
-		}
-		return ok && phc != "", nil
+		// A password that the host made proves nothing here: whoever ran the command knows it too.
+		row, ok, err := d.checkPassword(ctx, userID, secret)
+		return ok && row.ResetExpires == nil, err
 	case stepUpTOTP:
 		row, err := d.Repo.GetTOTP(ctx, userID)
 		if err != nil {
@@ -1979,7 +2732,7 @@ func (d Deps) BeginPasskeyStepUp(w http.ResponseWriter, r *http.Request) {
 	d.write(w, r, http.StatusOK, []any{ceremonyID, string(options)})
 }
 
-// FinishPasskeyStepUp is POST /v1/auth/stepup/passkey/finish: [ceremony_id, response] → 201
+// FinishPasskeyStepUp is POST /v1/auth/stepup/passkey/finish: [ceremony_id, response, act(uint)?] → 201
 // [stepup, expires]. A ceremony that is not this account's step-up (a discoverable login's, or
 // another account's) and an assertion that does not verify are 403 E_STEP_UP, charged to the
 // step-up ledger like a wrong secret.
@@ -2000,7 +2753,12 @@ func (d Deps) FinishPasskeyStepUp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req ceremonyRequest
-	if err := server.DecodeBody(w, r, maxCBORBody, &req); err != nil {
+	act := new(actSignIn)
+	if _, err := decodeWithOptional(w, r, "[ceremony_id, response] or [ceremony_id, response, act]", &req.CeremonyID, &req.Response, &act); err != nil {
+		server.WriteError(w, err)
+		return
+	}
+	if err := checkAct(act); err != nil {
 		server.WriteError(w, err)
 		return
 	}
@@ -2009,14 +2767,20 @@ func (d Deps) FinishPasskeyStepUp(w http.ResponseWriter, r *http.Request) {
 		server.WriteError(w, err)
 		return
 	}
-	if err := p.FinishStepUp(r.Context(), req.CeremonyID, []byte(req.Response), sess.UserID); err != nil {
+	before, err := d.signInFor(r.Context(), *act, sess.UserID)
+	if err != nil {
+		try.cancel()
+		server.WriteError(w, d.deletionError(r, err))
+		return
+	}
+	passkey, err := p.FinishStepUp(r.Context(), req.CeremonyID, []byte(req.Response), sess.UserID)
+	if err != nil {
 		d.logf(r, "api: finish passkey step-up", "err", err)
 		server.WriteError(w, d.stepUpFailure(r, try))
 		return
 	}
 	try.pass()
-	token, expires := d.StepUps.Issue(sess.UserID, sess.TokenHash)
-	d.write(w, r, http.StatusCreated, []any{token, uint64(expires)}) //nolint:gosec // G115: a unix time after 1970
+	d.issueStepUp(w, r, sess, *act, ProvedFactor, before.passkeys[string(passkey)], before)
 }
 
 // Factors is GET /v1/auth/factors → [owed(uint), totp(uint|null), passkeys([[cred_id(bstr),
@@ -2095,7 +2859,26 @@ func (d Deps) Factors(w http.ResponseWriter, r *http.Request) {
 	if u.FactorOwed {
 		owed = 1
 	}
-	d.write(w, r, http.StatusOK, []any{owed, totp, passkeys, uint64(left), password, changed}) //nolint:gosec // G115: a count
+	rows, err := d.Repo.ListSignInChanges(ctx, sess.UserID, signInChangesListed)
+	if err != nil {
+		server.WriteError(w, d.storeError(r, err))
+		return
+	}
+	changes := make([]any, 0, len(rows))
+	for _, c := range rows {
+		var name, device, passkey any
+		if c.Name != nil {
+			name = *c.Name
+		}
+		if c.DeviceID != nil {
+			device = *c.DeviceID
+		}
+		if c.Passkey != nil {
+			passkey = c.Passkey
+		}
+		changes = append(changes, []any{uint64(c.ID), uint64(c.Kind), name, device, uint64(c.At), passkey}) //nolint:gosec // G115: an id from 1 up, a unix time after 1970
+	}
+	d.write(w, r, http.StatusOK, []any{owed, totp, passkeys, uint64(left), password, changed, changes}) //nolint:gosec // G115: a count
 }
 
 // The kinds of POST /v1/auth/factors/remove.
@@ -2139,23 +2922,39 @@ func (d Deps) RemoveFactor(w http.ResponseWriter, r *http.Request) {
 		server.WriteError(w, server.Errorf(server.CodeInvalidRequest, "kind is 0 (totp) or 1 (passkey)"))
 		return
 	}
-	if err := d.spendStepUp(sess, &req.StepUp); err != nil {
-		server.WriteError(w, err)
+	ctx := r.Context()
+	proof, err := d.spendStepUp(ctx, sess, &req.StepUp)
+	if err != nil {
+		server.WriteError(w, d.storeError(r, err))
 		return
 	}
-	ctx := r.Context()
+	var change int64
 	if err := d.Repo.Tx(ctx, func(tx store.Repository) error {
-		if err := tx.LockUserForDeviceRegistration(ctx, sess.UserID); err != nil {
+		now := d.Clock.Now().Unix()
+		if err := auth.HoldCaller(ctx, tx, sess, now); err != nil {
 			return err
 		}
+		if err := d.recheckStepUp(ctx, tx, sess.UserID, proof); err != nil {
+			return err
+		}
+		kind, name, credID, was := store.SignInTOTPRemoved, (*string)(nil), []byte(nil), true
 		if req.Kind == factorTOTP {
-			if _, err := tx.GetTOTP(ctx, sess.UserID); err != nil {
+			row, err := tx.GetTOTP(ctx, sess.UserID)
+			if err != nil {
 				return err
 			}
+			was = row.ConfirmedAt != nil // an enrolment nobody confirmed was never a way to sign in
 			if err := tx.DeleteTOTP(ctx, sess.UserID); err != nil {
 				return err
 			}
 		} else {
+			kind, credID = store.SignInPasskeyRemoved, req.CredID
+			switch row, err := tx.GetWebauthnCredential(ctx, req.CredID); {
+			case err == nil:
+				name = &row.Name
+			case !errors.Is(err, store.ErrNotFound): // the delete below answers for one nobody holds
+				return err
+			}
 			n, err := tx.DeleteWebauthnCredential(ctx, sess.UserID, req.CredID)
 			if err != nil {
 				return err
@@ -2172,11 +2971,16 @@ func (d Deps) RemoveFactor(w http.ResponseWriter, r *http.Request) {
 			return server.WithStatus(http.StatusConflict,
 				server.Errorf(server.CodeInvalidRequest, "this is the account's last second factor"))
 		}
-		return nil
+		if !was {
+			return nil
+		}
+		change, err = noteSignInChange(ctx, tx, sess, kind, name, credID, now)
+		return err
 	}); err != nil {
 		server.WriteError(w, d.storeError(r, err))
 		return
 	}
+	d.tellSignInChange(ctx, sess, change)
 	d.noContent(w, r)
 }
 
@@ -2199,20 +3003,32 @@ func (d Deps) RecoveryCodes(w http.ResponseWriter, r *http.Request) {
 		server.WriteError(w, err)
 		return
 	}
-	if err := d.spendStepUp(sess, req.StepUp); err != nil {
-		server.WriteError(w, err)
+	ctx := r.Context()
+	proof, err := d.spendStepUp(ctx, sess, req.StepUp)
+	if err != nil {
+		server.WriteError(w, d.storeError(r, err))
 		return
 	}
-	ctx := r.Context()
 	codes, hashes := auth.GenerateRecoveryCodes(d.Config.Auth.TOTP.RecoveryCodes)
+	var change int64
 	if err := d.Repo.Tx(ctx, func(tx store.Repository) error {
-		if err := tx.LockUserForDeviceRegistration(ctx, sess.UserID); err != nil {
+		now := d.Clock.Now().Unix()
+		if err := auth.HoldCaller(ctx, tx, sess, now); err != nil {
 			return err
 		}
-		return tx.PutRecoveryCodes(ctx, sess.UserID, hashes, d.Clock.Now().Unix())
+		if err := d.recheckStepUp(ctx, tx, sess.UserID, proof); err != nil {
+			return err
+		}
+		if err := tx.PutRecoveryCodes(ctx, sess.UserID, hashes, now); err != nil {
+			return err
+		}
+		var err error
+		change, err = noteSignInChange(ctx, tx, sess, store.SignInNewCodes, nil, nil, now)
+		return err
 	}); err != nil {
 		server.WriteError(w, d.storeError(r, err))
 		return
 	}
+	d.tellSignInChange(ctx, sess, change)
 	d.write(w, r, http.StatusOK, []any{stringsAny(codes)})
 }

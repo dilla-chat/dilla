@@ -133,7 +133,7 @@ pub(super) fn apply(world: &WorldSpec, viewer: &str, state: &mut AppState) {
                 name: r.name.clone(),
                 color: colour_of(r.colour.as_deref()),
                 position: i as u32 + 1,
-                hoist: false,
+                hoist: r.hoist,
                 mentionable: false,
                 allow: r
                     .permissions

@@ -107,7 +107,14 @@ impl Render for Host {
                     .children(voice::channel_people(&ch, window, cx))
                     .children(voice::dock(|_, _, _| None, window, cx)),
             )
-            .children(voice::stage(&ch, window, cx))
+            // As the shell's column: the stage is as wide as the room beside it, whatever stands in it.
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .children(voice::stage(&ch, window, cx)),
+            )
     }
 }
 
@@ -738,7 +745,7 @@ fn the_call_panel_name_opens_the_call(cx: &mut TestAppContext) {
         id: DM,
         kind: dilla_client::state::dms::DM_KIND_PAIR,
         members: vec![UserId([0; 16]), UserId([1; 16])],
-        name: "Bob".into(),
+        deleted: Vec::new(),
         group: ChannelGroupState::Active,
     }]);
     for (s, route, call, by_key) in [
@@ -805,7 +812,7 @@ fn area<R>(cx: &mut VisualTestContext, f: impl FnOnce(&mut VoiceUi) -> R) -> R {
 }
 
 fn stage_focus(cx: &mut VisualTestContext) -> FocusHandle {
-    area(cx, |ui| ui.stage_focus_handle().expect("the stage drew"))
+    area(cx, |ui| ui.tiles_focus_handle().expect("the stage drew"))
 }
 
 fn press(cx: &mut VisualTestContext, key: &'static str) {
@@ -1138,6 +1145,778 @@ fn the_film_strip_scrolls_when_its_tiles_do_not_fit(cx: &mut TestAppContext) {
     );
 }
 
+/// [`host`] with a stage `stage_w` wide in a window `h` high, drawn until it knows its body's height.
+fn host_stage(
+    cx: &mut TestAppContext,
+    s: Arc<AppState>,
+    stage_w: f32,
+    h: f32,
+) -> &mut VisualTestContext {
+    let cx = host(cx, s);
+    cx.simulate_resize(gpui::size(gpui::px(1240.0), gpui::px(h)));
+    stage_width(cx, stage_w);
+    cx
+}
+
+/// The shell's word on how wide the stage is.
+fn stage_width(cx: &mut VisualTestContext, stage_w: f32) {
+    cx.update(|window, cx| voice::set_stage_width(voice::wid(window), stage_w, cx));
+    redraw(cx);
+    // The tiles have come in: until then each is drawn a little under its place.
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(2));
+    for _ in 0..2 {
+        redraw(cx);
+    }
+}
+
+/// Twelve people beside an open pane in a low window: the tiles stay readable, the grid scrolls, and says how many are
+/// below. The keyboard's tile is brought into view.
+#[gpui::test]
+fn the_grid_scrolls_when_160_px_tiles_do_not_fit(cx: &mut TestAppContext) {
+    let cx = host_stage(cx, sharing(12, &[]), 375.0, 600.0);
+    let first = cx
+        .debug_bounds(selector(format!(
+            "voice-tile-box-{}",
+            DeviceId([100; 16]).hex()
+        )))
+        .expect("the first tile");
+    assert_eq!(first.size, gpui::size(gpui::px(168.0), gpui::px(94.0)));
+    let grid = cx.debug_bounds("voice-grid").expect("the grid");
+    assert!(first.top() >= grid.top(), "{first:?} in {grid:?}");
+    assert!(cx.debug_bounds("voice-grid-below-4").is_some());
+    let last = selector(format!("voice-tile-box-{}", DeviceId([111; 16]).hex()));
+    assert!(cx.debug_bounds(last).expect("it is drawn").bottom() > grid.bottom());
+    let focus = stage_focus(cx);
+    cx.update(|window, cx| focus.focus(window, cx));
+    for _ in 0..11 {
+        press(cx, "right");
+    }
+    let shown = cx.debug_bounds(last).expect("the last tile");
+    assert!(
+        shown.top() >= grid.top() && shown.bottom() <= grid.bottom(),
+        "{shown:?} in {grid:?}"
+    );
+    for n in [
+        "voice-grid-below-4",
+        "voice-grid-below-2",
+        "voice-grid-below-1",
+    ] {
+        assert!(cx.debug_bounds(n).is_none(), "nothing is below: {n}");
+    }
+    // The thumb went down with it, and one step up counts in the same draw.
+    let thumb = cx.debug_bounds("voice-grid-thumb").expect("the thumb");
+    // The grid's box has the ring's 2 px round its tiles.
+    assert_eq!(grid.bottom() - thumb.bottom(), gpui::px(2.0));
+    assert!(cx.debug_bounds("voice-grid-fade").is_none());
+    for _ in 0..11 {
+        press(cx, "left");
+    }
+    assert!(cx.debug_bounds("voice-grid-below-4").is_some());
+    assert!(cx.debug_bounds("voice-grid-fade").is_some());
+    let thumb = cx.debug_bounds("voice-grid-thumb").expect("the thumb");
+    assert_eq!(thumb.top() - grid.top(), gpui::px(2.0));
+    assert!(
+        !names(cx).iter().any(|n| n.contains("more below")),
+        "a screen reader has every tile"
+    );
+}
+
+/// Back in the grid the tile that had the stage is in sight: by Escape, and by a click on it.
+#[gpui::test]
+fn leaving_the_focused_tile_keeps_the_selected_one_in_sight(cx: &mut TestAppContext) {
+    let cx = host_stage(cx, sharing(12, &[]), 375.0, 600.0);
+    let last = selector(format!("voice-tile-box-{}", DeviceId([111; 16]).hex()));
+    let focus = stage_focus(cx);
+    cx.update(|window, cx| window.focus(&focus, cx));
+    for by_click in [false, true] {
+        area(cx, |ui| {
+            ui.selected = 11;
+            ui.focused = voice::tiles(&ui.state, VOICE).last().cloned();
+        });
+        redraw(cx);
+        assert!(cx.debug_bounds("voice-grid").is_none(), "the focus layout");
+        if by_click {
+            let at = cx.debug_bounds(last).expect("the focused tile").center();
+            cx.simulate_click(at, gpui::Modifiers::default());
+            cx.run_until_parked();
+        } else {
+            press(cx, "escape");
+        }
+        let grid = cx.debug_bounds("voice-grid").expect("the grid");
+        let tile = cx.debug_bounds(last).expect("the tile");
+        assert!(
+            tile.top() >= grid.top() && tile.bottom() <= grid.bottom(),
+            "click {by_click}: {tile:?} in {grid:?}"
+        );
+        // The grid goes back to its top for the next round.
+        area(cx, |ui| ui.selected = 1);
+        press(cx, "left");
+    }
+}
+
+/// Every word that can stand in the call bar at once, at every width a stage can have: nothing slides off, Mute and
+/// Leave are always there, and the words show whenever they fit.
+#[gpui::test]
+fn the_call_bar_never_slides_off(cx: &mut TestAppContext) {
+    use dilla_client::state::voice::moderation::{DEAFENED, MUTED};
+    let long = "A window with a name far too long to be shown whole in the call bar";
+    let cx = host(cx, state(3));
+    let controls = [
+        "voice-mute",
+        "voice-deafen",
+        "voice-camera",
+        "voice-share",
+        "voice-share-quality",
+        "voice-stage-leave",
+    ];
+    // 236: the least window with the widest sidebar and a pane beside the stage.
+    for stage_w in [
+        236.0f32, 260.0, 300.0, 384.0, 439.0, 440.0, 600.0, 640.0, 719.0, 720.0, 760.0, 830.0,
+        1010.0,
+    ] {
+        // The host draws the panel and the sidebar's rows in the 364 px beside the stage.
+        cx.simulate_resize(gpui::size(gpui::px(stage_w + 364.0), gpui::px(600.0)));
+        cx.update(|window, cx| voice::set_stage_width(voice::wid(window), stage_w, cx));
+        for (own, moderated) in [
+            (0, 0),
+            (flags::SELF_MUTE, 0),
+            (flags::SELF_MUTE | flags::SELF_DEAF, 0),
+            (0, MUTED),
+            (flags::SELF_MUTE | flags::SELF_DEAF, MUTED),
+            (0, MUTED | DEAFENED),
+        ] {
+            for share in [None, Some("your screen"), Some(long)] {
+                let mut s = (*state(3)).clone();
+                s.voice.self_mute = own & flags::SELF_MUTE != 0;
+                s.voice.self_deaf = own & flags::SELF_DEAF != 0;
+                s.voice.share.screen = share.is_some();
+                s.voice.call.community = Some(COMMUNITY);
+                s.voice
+                    .moderation
+                    .insert(COMMUNITY, [(UserId([0; 16]), moderated)].into());
+                area(cx, |ui| {
+                    ui.state = Arc::new(s);
+                    ui.share_name = share.map(Into::into);
+                });
+                redraw(cx);
+                let case = format!("{stage_w} px, {own}, {moderated}, {share:?}");
+                let bar = cx.debug_bounds("voice-call-bar").expect("the bar");
+                assert_eq!(
+                    f32::from(bar.size.width),
+                    stage_w,
+                    "{case}: the test's own window"
+                );
+                let drawn: Vec<_> = controls
+                    .into_iter()
+                    .filter_map(|c| cx.debug_bounds(c).map(|b| (c, b)))
+                    .collect();
+                assert_eq!(drawn[0].0, "voice-mute", "{case}");
+                assert_eq!(drawn[drawn.len() - 1].0, "voice-stage-leave", "{case}");
+                assert!(drawn[0].1.left() >= bar.left(), "{case}: {drawn:?}");
+                assert!(drawn[drawn.len() - 1].1.right() <= bar.right(), "{case}");
+                for pair in drawn.windows(2) {
+                    assert!(pair[0].1.right() <= pair[1].1.left(), "{case}: {pair:?}");
+                }
+                if stage_w >= 384.0 {
+                    let all = controls.len() - usize::from(share.is_none());
+                    assert_eq!(drawn.len(), all, "{case}: every control");
+                }
+                // The words the bar has room for.
+                let quiet = own == 0 && moderated == 0 && share.is_none();
+                let word = cx.debug_bounds("voice-mute-word").is_some();
+                if quiet || stage_w >= 1005.0 {
+                    assert_eq!(word, stage_w >= 600.0, "{case}");
+                }
+            }
+        }
+    }
+}
+
+/// Tab goes through the stage's controls: the names it stops at, `n` stops from where the focus is.
+fn tab_names(cx: &mut VisualTestContext, n: usize) -> Vec<String> {
+    (0..n)
+        .map(|_| {
+            cx.update(|window, cx| window.focus_next(cx));
+            redraw(cx);
+            a11y_focused(cx).unwrap_or_default()
+        })
+        .collect()
+}
+
+/// The tiles are one stop, the selected one; the next is the call bar.
+#[gpui::test]
+fn tab_reaches_the_tiles_once(cx: &mut TestAppContext) {
+    let cx = host_stage(cx, sharing(4, &[]), 907.0, 800.0);
+    cx.update(|window, _| window.activate_window());
+    let of = |cx: &mut VisualTestContext, i: u8| {
+        let p = area(cx, |ui| {
+            voice::name_of(&ui.state, Some(&channel()), UserId([i; 16]))
+        });
+        names(cx)
+            .into_iter()
+            .filter(|n| n.starts_with(&p))
+            .collect::<Vec<_>>()
+    };
+    let tiles: Vec<String> = (1..4).flat_map(|i| of(cx, i)).collect();
+    area(cx, |ui| ui.selected = 2);
+    redraw(cx);
+    let stops = tab_names(cx, 40);
+    let mute = stops
+        .iter()
+        .position(|n| n == "Mute")
+        .expect("the call bar");
+    assert!(tiles.contains(&stops[mute - 1]), "{stops:?}");
+    assert!(!tiles.contains(&stops[mute - 2]), "one stop: {stops:?}");
+}
+
+/// Enter gives a tile the stage and Enter again the grid; the tile keeps the focus. In between, Tab goes over the tile's
+/// tools to the strip, one stop again.
+#[gpui::test]
+fn enter_focuses_a_tile_and_enter_again_returns(cx: &mut TestAppContext) {
+    let cx = host_stage(cx, sharing(4, &[]), 907.0, 800.0);
+    cx.update(|window, _| window.activate_window());
+    let focus = stage_focus(cx);
+    cx.update(|window, cx| window.focus(&focus, cx));
+    press(cx, "right");
+    redraw(cx);
+    let tile = a11y_focused(cx).expect("a tile");
+    press(cx, "enter");
+    redraw(cx);
+    let key = area(cx, |ui| ui.focused.clone()).expect("it has the stage");
+    assert_eq!(a11y_focused(cx).as_ref(), Some(&tile), "in its new place");
+    let next = tab_names(cx, 4);
+    assert_eq!(next[..2], ["Grid", "full screen"], "{next:?}");
+    assert_ne!(next[2], tile, "the strip: {next:?}");
+    assert_eq!(next[3], "Mute", "one stop: {next:?}");
+    // Into the strip and along it, then back to the main tile.
+    let strip = area(cx, |ui| ui.strip_focus_handle().unwrap());
+    cx.update(|window, cx| window.focus(&strip, cx));
+    redraw(cx);
+    assert_eq!(a11y_focused(cx).as_ref(), Some(&next[2]));
+    for key in ["down", "up"] {
+        press(cx, key);
+        redraw(cx);
+        assert_eq!(a11y_focused(cx).as_ref(), Some(&next[2]), "{key}: one row");
+    }
+    press(cx, "end");
+    redraw(cx);
+    let last = a11y_focused(cx).expect("the last tile");
+    assert_ne!(last, next[2]);
+    cx.update(|window, cx| window.focus(&focus, cx));
+    redraw(cx);
+    assert_eq!(a11y_focused(cx).as_ref(), Some(&tile));
+    press(cx, "enter");
+    redraw(cx);
+    assert_eq!(area(cx, |ui| ui.focused.clone()), None, "the grid");
+    assert_eq!(a11y_focused(cx).as_ref(), Some(&tile));
+    // Space is the same press.
+    press(cx, "space");
+    assert_eq!(area(cx, |ui| ui.focused.clone()), Some(key));
+}
+
+/// Escape leaves the full screen, then the focused tile; the focus stays on the same tile.
+#[gpui::test]
+fn escape_leaves_full_screen_then_the_focused_tile(cx: &mut TestAppContext) {
+    let cx = host_stage(cx, sharing(4, &[]), 907.0, 800.0);
+    cx.update(|window, _| window.activate_window());
+    let focus = stage_focus(cx);
+    cx.update(|window, cx| window.focus(&focus, cx));
+    press(cx, "right");
+    press(cx, "enter");
+    redraw(cx);
+    let tile = a11y_focused(cx).expect("the tile");
+    let key = area(cx, |ui| ui.focused.clone()).unwrap();
+    cx.update(|window, cx| voice::toggle_tile_fullscreen(key.clone(), window, cx));
+    redraw(cx);
+    press(cx, "escape");
+    redraw(cx);
+    let w = cx.update(|window, _| voice::wid(window));
+    assert!(cx.update(|_, cx| voice::fullscreen_tile(w, cx)).is_none());
+    assert_eq!(area(cx, |ui| ui.focused.clone()), Some(key));
+    assert_eq!(a11y_focused(cx).as_ref(), Some(&tile));
+    // From its Grid tool too.
+    cx.update(|window, cx| window.focus_next(cx));
+    redraw(cx);
+    assert_eq!(a11y_focused(cx).as_deref(), Some("Grid"));
+    press(cx, "escape");
+    redraw(cx);
+    assert_eq!(area(cx, |ui| ui.focused.clone()), None);
+    assert_eq!(a11y_focused(cx).as_ref(), Some(&tile));
+}
+
+/// Shift+F10 opens the selected tile's menu under it; Escape gives the focus back to the tile.
+#[gpui::test]
+fn shift_f10_on_a_tile_opens_its_menu_under_it(cx: &mut TestAppContext) {
+    let cx = host_stage(cx, sharing(4, &[]), 907.0, 800.0);
+    cx.update(|window, _| window.activate_window());
+    let focus = stage_focus(cx);
+    cx.update(|window, cx| window.focus(&focus, cx));
+    press(cx, "right");
+    redraw(cx);
+    let tile = a11y_focused(cx).expect("a tile");
+    let key = area(cx, |ui| voice::tiles(&ui.state, VOICE)[1].clone());
+    press(cx, "shift-f10");
+    redraw(cx);
+    let open = area(cx, |ui| ui.menu.open.clone()).expect("the menu");
+    let at = area(cx, |ui| ui.menu.bounds.borrow()[&key]);
+    assert_eq!(open.key, key);
+    assert!(open.at.y >= at.bottom(), "under the tile");
+    press(cx, "escape");
+    redraw(cx);
+    assert!(area(cx, |ui| ui.menu.open.is_none()));
+    assert_eq!(a11y_focused(cx).as_ref(), Some(&tile));
+    // And from the film strip.
+    press(cx, "enter");
+    let strip = area(cx, |ui| ui.strip_focus_handle()).expect("the strip");
+    cx.update(|window, cx| window.focus(&strip, cx));
+    redraw(cx);
+    let small = a11y_focused(cx).expect("a tile of the strip");
+    assert_ne!(small, tile);
+    press(cx, "shift-f10");
+    redraw(cx);
+    assert!(area(cx, |ui| ui.menu.open.is_some()));
+    press(cx, "escape");
+    redraw(cx);
+    assert_eq!(a11y_focused(cx).as_ref(), Some(&small));
+}
+
+/// The tiles are a group of buttons; beside a focused tile the film strip is a group of its own.
+#[gpui::test]
+fn the_stage_s_groups_are_named(cx: &mut TestAppContext) {
+    use gpui::accesskit::Role;
+    let cx = host_stage(cx, sharing(4, &[]), 907.0, 800.0);
+    let nodes = |cx: &mut VisualTestContext| {
+        names(cx);
+        cx.update(|window, _| {
+            let tree = window.a11y_tree_update().expect("accessibility is on");
+            let of = |n: &gpui::accesskit::Node| (n.role(), n.label().unwrap_or("").to_owned());
+            tree.nodes.iter().map(|(_, n)| of(n)).collect::<Vec<_>>()
+        })
+    };
+    let group = |name: &str| (Role::Group, name.to_owned());
+    let people = area(cx, |ui| {
+        voice::people(&ui.state, &channel())
+            .into_iter()
+            .map(|p| p.name)
+            .collect::<Vec<_>>()
+    });
+    let grid = nodes(cx);
+    assert!(grid.contains(&group("tiles")), "{grid:?}");
+    assert!(!grid.contains(&group("other tiles")));
+    let tiles = |nodes: &[(Role, String)]| {
+        let starts = |n: &String| people.iter().any(|p| n.starts_with(p.as_str()));
+        nodes
+            .iter()
+            .filter(|(r, n)| *r == Role::Button && starts(n))
+            .map(|(_, n)| n.clone())
+            .collect::<Vec<_>>()
+    };
+    let all = tiles(&grid);
+    let each = 2 * people.len();
+    assert_eq!(all.len(), each, "a sidebar row and a tile each: {all:?}");
+    area(cx, |ui| {
+        ui.focused = voice::tiles(&ui.state, VOICE).first().cloned();
+        ui.user_focused = true;
+    });
+    redraw(cx);
+    let focus = nodes(cx);
+    assert!(focus.contains(&group("other tiles")), "{focus:?}");
+    assert_eq!(tiles(&focus).len(), each, "none is lost");
+}
+
+/// Someone who comes or goes does not move the selection to another person.
+#[gpui::test]
+fn the_selection_stays_with_its_tile(cx: &mut TestAppContext) {
+    let cx = host_stage(cx, sharing(4, &[]), 907.0, 800.0);
+    area(cx, |ui| ui.selected = 2);
+    let key = area(cx, |ui| voice::tiles(&ui.state, VOICE)[2].clone());
+    let mut s = (*sharing(4, &[1])).clone();
+    s.voice.call.phase = CallPhase::In;
+    cx.update(|window, cx| voice::sync(voice::wid(window), Arc::new(s), None, cx));
+    let now = area(cx, |ui| voice::tiles(&ui.state, VOICE)[ui.selected].clone());
+    assert_eq!(now, key);
+}
+
+/// The stage of `sharing(n, screens)` with the keyboard on tile `at`, and that tile's name.
+fn keyboard_on<'a>(
+    cx: &'a mut TestAppContext,
+    (n, screens): (u8, &[u8]),
+    at: usize,
+    (stage_w, h): (f32, f32),
+) -> (&'a mut VisualTestContext, String) {
+    let cx = host_stage(cx, sharing(n, screens), stage_w, h);
+    cx.update(|window, _| window.activate_window());
+    let focus = stage_focus(cx);
+    cx.update(|window, cx| window.focus(&focus, cx));
+    for _ in 0..at {
+        press(cx, "right");
+        redraw(cx);
+    }
+    let name = a11y_focused(cx).expect("a tile");
+    (cx, name)
+}
+
+fn sync_to(cx: &mut VisualTestContext, s: Arc<AppState>) {
+    cx.update(|window, cx| voice::sync(voice::wid(window), s, None, cx));
+    redraw(cx);
+    redraw(cx);
+}
+
+/// `s` without the person `i`.
+fn without(s: &AppState, i: u8) -> Arc<AppState> {
+    let mut s = s.clone();
+    let mut left = s.voice.participants(VOICE).to_vec();
+    left.retain(|p| p.user_id != UserId([i; 16]));
+    s.voice.place(VOICE, Some(VOICE.0), left);
+    // A tile is a device of the call's group and of its room.
+    let gone = DeviceId([100 + i; 16]);
+    s.voice.call.roster.retain(|(_, d, _)| *d != gone);
+    let left = |r: &SfuRemote| !matches!(r, SfuRemote::Device(d) if *d == gone);
+    s.voice.sfu_remotes.retain(left);
+    Arc::new(s)
+}
+
+/// A share that takes the stage by itself, and one that ends, leave the keyboard on the person it was on.
+#[gpui::test]
+fn a_share_that_starts_leaves_the_keyboard_where_it_was(cx: &mut TestAppContext) {
+    let (cx, person) = keyboard_on(cx, (4, &[]), 2, (907.0, 800.0));
+    let share = |i: u8| Some(DeviceId([100 + i; 16]));
+    let main = |cx: &mut VisualTestContext| {
+        area(cx, |ui| {
+            ui.focused.as_ref().filter(|k| k.screen).map(|k| k.device)
+        })
+    };
+    sync_to(cx, sharing(4, &[1]));
+    assert_eq!(main(cx), share(1), "the picture changes");
+    assert_eq!(a11y_focused(cx).as_ref(), Some(&person), "in the strip");
+    // Another share takes it from the first.
+    sync_to(cx, sharing(4, &[1, 3]));
+    assert_eq!(main(cx), share(3));
+    assert_eq!(a11y_focused(cx).as_ref(), Some(&person));
+    sync_to(cx, sharing(4, &[]));
+    assert_eq!(main(cx), None);
+    assert_eq!(a11y_focused(cx).as_ref(), Some(&person), "in the grid");
+    // With the keyboard on the call bar nothing is taken from it.
+    let bar = cx.update(|_, cx| cx.focus_handle());
+    cx.update(|window, cx| window.focus(&bar, cx));
+    sync_to(cx, sharing(4, &[1]));
+    assert!(cx.update(|window, _| bar.is_focused(window)));
+}
+
+/// The keyboard's tile stays in sight when the stage gets narrower or people come; the wheel may leave it.
+#[gpui::test]
+fn the_keyboard_s_tile_stays_in_sight(cx: &mut TestAppContext) {
+    let (cx, _) = keyboard_on(cx, (12, &[]), 11, (907.0, 600.0));
+    let last = selector(format!("voice-tile-box-{}", DeviceId([111; 16]).hex()));
+    let seen = |cx: &mut VisualTestContext| {
+        let grid = cx.debug_bounds("voice-grid").expect("the grid");
+        let tile = cx.debug_bounds(last).expect("the tile");
+        tile.top() >= grid.top() && tile.bottom() <= grid.bottom()
+    };
+    assert!(seen(cx));
+    stage_width(cx, 375.0);
+    assert!(seen(cx), "a narrower stage");
+    // The wheel goes to the top; draws in which nothing changed leave it there.
+    let at = cx.debug_bounds("voice-grid").expect("the grid").center();
+    cx.simulate_event(gpui::ScrollEvent {
+        position: at,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.0), gpui::px(2000.0))),
+        ..gpui::ScrollEvent::default()
+    });
+    for _ in 0..3 {
+        redraw(cx);
+    }
+    assert!(!seen(cx), "scrolled away by hand");
+    sync_to(cx, sharing(14, &[]));
+    assert!(seen(cx), "people came");
+}
+
+/// The same grid under the mouse: a clicked tile has the focus too, and nobody who comes undoes what the wheel did.
+#[gpui::test]
+fn who_clicked_and_scrolled_stays_where_they_are(cx: &mut TestAppContext) {
+    let cx = host_stage(cx, sharing(12, &[]), 375.0, 600.0);
+    cx.update(|window, _| window.activate_window());
+    let first = selector(format!("voice-tile-box-{}", DeviceId([100; 16]).hex()));
+    // Onto the stage, and back to the grid.
+    for _ in 0..2 {
+        let at = cx.debug_bounds(first).expect("the tile").center();
+        cx.simulate_click(at, gpui::Modifiers::none());
+        stage_width(cx, 375.0);
+    }
+    assert_eq!(area(cx, |ui| ui.focused.clone()), None);
+    let stage = stage_focus(cx);
+    assert!(cx.update(|window, _| stage.is_focused(window)));
+    let grid = cx.debug_bounds("voice-grid").expect("the grid");
+    cx.simulate_event(gpui::ScrollEvent {
+        position: grid.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.0), gpui::px(-2000.0))),
+        ..gpui::ScrollEvent::default()
+    });
+    redraw(cx);
+    let top = |cx: &mut VisualTestContext| cx.debug_bounds(first).expect("the tile").top();
+    let away = top(cx);
+    assert!(away < grid.top(), "scrolled away by hand");
+    sync_to(cx, sharing(14, &[]));
+    assert_eq!(top(cx), away, "people came");
+}
+
+/// A press that comes after a share took the stage, and before that was drawn, has the last word on the focus.
+#[gpui::test]
+fn a_press_before_the_draw_wins(cx: &mut TestAppContext) {
+    let (cx, person) = keyboard_on(cx, (4, &[]), 2, (907.0, 800.0));
+    let other = area(cx, |ui| voice::tiles(&ui.state, VOICE)[3].clone());
+    let at = selector(format!("voice-tile-box-{}", other.device.hex()));
+    let at = cx.debug_bounds(at).expect("the tile").center();
+    cx.update(|window, cx| {
+        voice::sync(voice::wid(window), sharing(4, &[1]), None, cx);
+        let (button, modifiers) = (gpui::MouseButton::Left, gpui::Modifiers::none());
+        let down = gpui::MouseDownEvent {
+            button,
+            position: at,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        };
+        window.dispatch_event(gpui::PlatformInput::MouseDown(down), cx);
+        let up = gpui::MouseUpEvent {
+            button,
+            position: at,
+            modifiers,
+            click_count: 1,
+        };
+        window.dispatch_event(gpui::PlatformInput::MouseUp(up), cx);
+    });
+    redraw(cx);
+    redraw(cx);
+    assert_eq!(area(cx, |ui| ui.focused.clone()), Some(other.clone()));
+    let on = a11y_focused(cx).expect("a tile");
+    let name = person_name(cx, other.user.0[0]);
+    assert!(on.starts_with(&name), "{on}, not {name}");
+    assert_ne!(on, person);
+}
+
+/// The same in the film strip, when a tile before the keyboard's pushes it aside.
+#[gpui::test]
+fn the_keyboard_s_strip_tile_stays_in_sight(cx: &mut TestAppContext) {
+    let cx = strip_of_nine(cx);
+    cx.update(|window, _| window.activate_window());
+    let strip = area(cx, |ui| ui.strip_focus_handle()).expect("the strip");
+    cx.update(|window, cx| window.focus(&strip, cx));
+    redraw(cx);
+    for _ in 0..3 {
+        press(cx, "right");
+        redraw(cx);
+    }
+    let name = a11y_focused(cx).expect("a tile");
+    let key = area(cx, |ui| voice::tiles(&ui.state, VOICE)[ui.selected].clone());
+    // Three shares come before it.
+    let mut more = (*state(10)).clone();
+    more.voice.screen_streams = [1u8, 2, 3].map(|i| DeviceId([100 + i; 16])).into();
+    area(cx, |ui| ui.user_focused = true);
+    sync_to(cx, Arc::new(more));
+    assert_eq!(a11y_focused(cx).as_ref(), Some(&name));
+    let area_ = cx.debug_bounds("voice-film-strip").expect("the strip");
+    let tile = selector(format!("voice-tile-box-{}", key.device.hex()));
+    let tile = cx.debug_bounds(tile).expect("the tile");
+    assert!(
+        tile.left() >= area_.left() && tile.right() <= area_.right(),
+        "{tile:?} in {area_:?}"
+    );
+}
+
+/// A screen reader's press on a tile, or on a control of one, that is scrolled away does what the tile or the control
+/// does, and nothing to what is drawn at its place.
+#[gpui::test]
+fn a_screen_reader_s_press_stays_on_its_tile(cx: &mut TestAppContext) {
+    let mut s = (*sharing(12, &[])).clone();
+    s.blocked.insert(UserId([10; 16]));
+    let cx = host_stage(cx, Arc::new(s), 375.0, 600.0);
+    let press_node = |cx: &mut VisualTestContext, name: &str| {
+        a11y_nodes(cx);
+        cx.update(|window, cx| {
+            let tree = window.a11y_tree_update().expect("a tree");
+            let node = tree.nodes.iter().rev();
+            let node = node.clone().find(|(_, n)| n.label() == Some(name));
+            let (id, _) = node.unwrap_or_else(|| panic!("{name} is in the tree"));
+            window.a11y_action_for_test(
+                gpui::accesskit::ActionRequest {
+                    action: gpui::accesskit::Action::Click,
+                    target_tree: gpui::accesskit::TreeId::ROOT,
+                    target_node: *id,
+                    data: None,
+                },
+                cx,
+            );
+        });
+        redraw(cx);
+    };
+    let grid = cx.debug_bounds("voice-grid").expect("the grid");
+    let last = selector(format!("voice-tile-box-{}", DeviceId([111; 16]).hex()));
+    let last = cx.debug_bounds(last).expect("the last tile");
+    assert!(last.center().y > grid.bottom(), "scrolled away");
+    // The blocked person's own control first: it opens no tile.
+    press_node(cx, "Mute for me");
+    assert_eq!(area(cx, |ui| ui.focused.clone()), None);
+    let name = person_name(cx, 11);
+    let name = names(cx).into_iter().rfind(|n| n.starts_with(&name));
+    press_node(cx, &name.expect("the last tile"));
+    let focused = area(cx, |ui| ui.focused.clone()).expect("a tile took the stage");
+    assert_eq!(focused.device, DeviceId([111; 16]));
+    assert!(area(cx, |ui| ui.state.voice.call.phase != CallPhase::Idle));
+}
+
+/// The person under the keyboard leaves: the focus is on the tile that took the place, or on the last one.
+#[gpui::test]
+fn the_keyboard_goes_to_the_tile_that_took_the_place(cx: &mut TestAppContext) {
+    let (cx, _) = keyboard_on(cx, (5, &[]), 2, (907.0, 800.0));
+    let who = |cx: &mut VisualTestContext| {
+        area(cx, |ui| voice::tiles(&ui.state, VOICE)[ui.selected].user)
+    };
+    let gone = who(cx).0[0];
+    let next = area(cx, |ui| voice::tiles(&ui.state, VOICE)[3].clone());
+    let s = without(&sharing(5, &[]), gone);
+    sync_to(cx, s.clone());
+    let name = person_name(cx, next.user.0[0]);
+    let on = a11y_focused(cx).expect("a tile");
+    assert!(on.starts_with(&name), "{on}, not {name}");
+    // Now the last one goes.
+    press(cx, "end");
+    redraw(cx);
+    let last = who(cx).0[0];
+    sync_to(cx, without(&s, last));
+    let left = area(cx, |ui| voice::tiles(&ui.state, VOICE).last().cloned()).unwrap();
+    let name = person_name(cx, left.user.0[0]);
+    let on = a11y_focused(cx).expect("a tile");
+    assert!(on.starts_with(&name), "{on}, not {name}");
+}
+
+/// The last person leaves the film strip with the keyboard on them: it goes to the one who is last now, as in the grid.
+#[gpui::test]
+fn the_strip_s_last_person_leaves(cx: &mut TestAppContext) {
+    let cx = strip_of_nine(cx);
+    cx.update(|window, _| window.activate_window());
+    let strip = area(cx, |ui| ui.strip_focus_handle()).expect("the strip");
+    cx.update(|window, cx| window.focus(&strip, cx));
+    redraw(cx);
+    press(cx, "end");
+    redraw(cx);
+    let tiles = area(cx, |ui| voice::tiles(&ui.state, VOICE));
+    let [.., before, last] = tiles.as_slice() else {
+        panic!("ten tiles")
+    };
+    sync_to(cx, without(&state(10), last.user.0[0]));
+    assert!(cx.update(|window, _| strip.is_focused(window)));
+    let name = person_name(cx, before.user.0[0]);
+    let on = a11y_focused(cx).expect("a tile");
+    assert!(on.starts_with(&name), "{on}, not {name}");
+}
+
+/// Home, End, Left and Right in the film strip stay in it: the main tile is a stop of its own.
+#[gpui::test]
+fn the_strip_s_keys_stay_in_the_strip(cx: &mut TestAppContext) {
+    let cx = strip_of_nine(cx);
+    cx.update(|window, _| window.activate_window());
+    let strip = area(cx, |ui| ui.strip_focus_handle()).expect("the strip");
+    let last = area(cx, |ui| voice::tiles(&ui.state, VOICE).len()) - 1;
+    // The main tile first, then in the middle.
+    for main in [0usize, 4] {
+        area(cx, |ui| {
+            ui.focused = Some(voice::tiles(&ui.state, VOICE)[main].clone())
+        });
+        redraw(cx);
+        cx.update(|window, cx| window.focus(&strip, cx));
+        redraw(cx);
+        let first = usize::from(main == 0);
+        for (key, at) in [
+            ("end", last),
+            ("home", first),
+            ("left", first),
+            ("right", first + 1),
+        ] {
+            press(cx, key);
+            redraw(cx);
+            assert_eq!(area(cx, |ui| ui.selected), at, "main {main}, {key}");
+            assert!(cx.update(|window, _| strip.is_focused(window)), "{key}");
+        }
+        for _ in 0..3 {
+            press(cx, "right");
+            redraw(cx);
+        }
+        assert_eq!(area(cx, |ui| ui.selected), 5, "over the main tile");
+    }
+}
+
+/// A call that ends while a tile fills the screen leaves nothing behind that takes the keyboard in the next one.
+#[gpui::test]
+fn the_next_call_does_not_take_the_keyboard(cx: &mut TestAppContext) {
+    let cx = host_stage(cx, sharing(4, &[1]), 907.0, 800.0);
+    cx.update(|window, _| window.activate_window());
+    let key = area(cx, |ui| voice::tiles(&ui.state, VOICE)[0].clone());
+    cx.update(|window, cx| voice::toggle_tile_fullscreen(key, window, cx));
+    redraw(cx);
+    let mut over = (*sharing(4, &[])).clone();
+    over.voice.call = Default::default();
+    sync_to(cx, Arc::new(over));
+    let typing = cx.update(|_, cx| cx.focus_handle());
+    cx.update(|window, cx| window.focus(&typing, cx));
+    sync_to(cx, sharing(4, &[]));
+    assert!(cx.update(|window, _| typing.is_focused(window)));
+}
+
+/// The own tile says "muted" from the press on, before the call does.
+#[gpui::test]
+fn the_own_tile_says_muted_at_once(cx: &mut TestAppContext) {
+    use dilla_client::features::voice::MicAsk;
+    let cx = host_stage(cx, sharing(3, &[]), 907.0, 800.0);
+    let own = area(cx, |ui| {
+        voice::tiles(&ui.state, VOICE)
+            .into_iter()
+            .find(|k| Some(k.user) == ui.state.account.user_id)
+            .expect("the own tile")
+    });
+    let own = person_name(cx, own.user.0[0]);
+    let said = |cx: &mut VisualTestContext| {
+        let muted = |n: &String| n.starts_with(&own) && n.contains("(you)") && n.contains("muted");
+        names(cx).iter().filter(|n| muted(n)).count()
+    };
+    let before = said(cx);
+    let open = MicAsk {
+        muted: false,
+        deafened: false,
+        ptt_held: true,
+    };
+    let (ask, asks) = tokio::sync::watch::channel(open);
+    cx.update(|window, cx| voice::follow_ask(voice::wid(window), asks, cx));
+    ask.send_replace(MicAsk {
+        muted: true,
+        ..open
+    });
+    redraw(cx);
+    assert!(said(cx) > before);
+}
+
+/// The call bar drops its keys, then its words, then its left block by the stage's own width; Leave keeps its word.
+#[gpui::test]
+fn the_call_bar_follows_the_stage_not_the_window(cx: &mut TestAppContext) {
+    let cx = host_stage(cx, state(3), 938.0, 800.0);
+    let mut drawn = |stage_w: f32| {
+        stage_width(cx, stage_w);
+        [
+            "voice-mute-word",
+            "voice-mute-keycap",
+            "voice-bar-place",
+            "voice-stage-leave-word",
+            "voice-mute",
+        ]
+        .map(|s| cx.debug_bounds(s).is_some())
+    };
+    assert_eq!(drawn(938.0), [true, true, true, true, true]);
+    assert_eq!(drawn(640.0), [true, false, true, true, true]);
+    assert_eq!(drawn(599.0), [false, false, true, true, true]);
+    assert_eq!(drawn(375.0), [false, false, false, true, true]);
+}
+
 /// #37 fix round 1: your own share without sound, in the film strip while another person's share has the focus (a
 /// narrow tile): Add sound stays whole inside the tile, the words give way first.
 #[gpui::test]
@@ -1235,7 +2014,7 @@ fn the_tile_menu_opens_with_the_person_s_items(cx: &mut TestAppContext) {
     other.id = ChannelId([10; 16]);
     other.name = "Upstairs".into();
     s.channels.push(other);
-    let cx = host(cx, Arc::new(s));
+    let cx = host(cx, in_midgard(Arc::new(s)));
     let tiles = area(cx, |ui| voice::tiles(&ui.state, VOICE));
     let person1 = tiles
         .iter()
@@ -1271,6 +2050,12 @@ fn the_tile_menu_opens_with_the_person_s_items(cx: &mut TestAppContext) {
     let focus = stage_focus(cx);
     cx.update(|window, cx| focus.focus(window, cx));
     cx.run_until_parked();
+    // The right click chose the tile it was on.
+    assert_eq!(
+        tiles[area(cx, |ui| ui.selected)].device,
+        DeviceId([101; 16])
+    );
+    press(cx, "home");
     assert_eq!(area(cx, |ui| ui.selected), 0, "the shared screen leads");
     press(cx, "right");
     assert_eq!(
@@ -1445,7 +2230,7 @@ fn the_stage_s_profile_card_closes_on_message_and_compare(cx: &mut TestAppContex
             id: DM,
             kind: DM_KIND_PAIR,
             members: vec![UserId([0; 16]), UserId([1; 16])],
-            name: "person1".into(),
+            deleted: Vec::new(),
             group: ChannelGroupState::Unsupported,
         }]),
         ..DmState::default()
@@ -1950,6 +2735,18 @@ fn moderating(mute: bool, mv: bool, bot: bool) -> Arc<AppState> {
     Arc::new(s)
 }
 
+/// `s` with the server of its channel, which the viewer owns: a person's card and their username are read from it.
+fn in_midgard(s: Arc<AppState>) -> Arc<AppState> {
+    let mut s = (*s).clone();
+    s.communities.push(dilla_client::state::Community {
+        id: COMMUNITY,
+        name: "Midgard".into(),
+        owner: UserId([0; 16]),
+        policy_version: 0,
+    });
+    Arc::new(s)
+}
+
 /// Opens person 1's menu by a right-click on their tile.
 fn open_person_menu(cx: &mut VisualTestContext) {
     let tiles = area(cx, |ui| voice::tiles(&ui.state, VOICE));
@@ -2085,18 +2882,14 @@ fn menu_offers_moderation_only_with_the_permission_and_rank(cx: &mut TestAppCont
 #[test]
 fn the_markers_name_a_moderator_s_mute_and_deafen() {
     use dilla_client::state::voice::moderation::{DEAFENED, MUTED};
-    assert_eq!(voice::moderator_marker(0), None);
-    assert_eq!(
-        voice::moderator_marker(MUTED),
-        Some((dilla_desktop_ui::IconName::MicOff, "Muted by a moderator"))
-    );
-    assert_eq!(
-        voice::moderator_marker(MUTED | DEAFENED),
-        Some((
-            dilla_desktop_ui::IconName::HeadphoneOff,
-            "Deafened by a moderator"
-        ))
-    );
+    let label = |moderated| {
+        let mut p = voice::people(&state(2), &channel()).remove(1);
+        (p.muted, p.deafened, p.moderated) = (true, true, moderated);
+        voice::person_state_label(&p).replacen(&p.name, "Bo", 1)
+    };
+    assert_eq!(label(0), "Bo, muted, deafened");
+    assert_eq!(label(MUTED), "Bo, muted by a moderator, deafened");
+    assert_eq!(label(MUTED | DEAFENED), "Bo, deafened by a moderator");
 }
 
 fn toast_in_vcx(cx: &mut VisualTestContext, id: WindowId) -> Option<String> {
@@ -3701,6 +4494,8 @@ struct CallWorld {
     alice: Rc<dilla_client::Client>,
     bob: Rc<dilla_client::Client>,
     voice: ChannelId,
+    /// Alice and bob, with the store and the data folder of each.
+    people: [call_world::Person; 2],
     /// A second voice channel, in a world made with [`call_world_with_upstairs`].
     upstairs: Option<ChannelId>,
     /// Declared last, so it is let go after everything above.
@@ -3806,7 +4601,7 @@ fn call_world_from(tag: &'static str, start: fn(&str) -> call_world::Host, two: 
         .enable_all()
         .build()
         .unwrap();
-    let (host, alice, bob, voice, upstairs) = rt.block_on(async {
+    let (host, a, b, voice, upstairs, people) = rt.block_on(async {
         let host = tokio::task::spawn_blocking(move || start(tag))
             .await
             .unwrap();
@@ -3839,14 +4634,15 @@ fn call_world_from(tag: &'static str, start: fn(&str) -> call_world::Host, two: 
             })
             .await;
         }
-        (host, a, b, voice, upstairs)
+        (host, a, b, voice, upstairs, [alice, bob])
     });
     CallWorld {
         rt,
         _host: host,
-        alice: Rc::new(alice),
-        bob: Rc::new(bob),
+        alice: Rc::new(a),
+        bob: Rc::new(b),
         voice,
+        people,
         upstairs,
         _media: media,
     }
@@ -4252,6 +5048,167 @@ fn a_join_in_another_window_leaves_this_window_s_call(cx: &mut TestAppContext) {
         s.voice.call.phase == CallPhase::In
     });
     assert_eq!(phase_of(&w.alice), CallPhase::Idle);
+}
+
+/// The files under `dir` that hold one of `words`, and how many files there are.
+fn files_with(dir: &std::path::Path, words: &[&str]) -> (Vec<std::path::PathBuf>, usize) {
+    let (mut found, mut files, mut dirs) = (Vec::new(), 0, vec![dir.to_owned()]);
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).expect("a folder") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            // A file that went meanwhile holds nothing.
+            let Ok(bytes) = std::fs::read(&path) else {
+                continue;
+            };
+            files += 1;
+            let holds = |w: &&str| bytes.windows(w.len()).any(|b| b == w.as_bytes());
+            if words.iter().any(holds) {
+                found.push(path);
+            }
+        }
+    }
+    (found, files)
+}
+
+/// The chat of a call between two windows of the app: what one writes the other shows, joining again shows nothing of it,
+/// and neither the clients' files nor any log line holds it.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn two_windows_chat_in_a_call(cx: &mut TestAppContext) {
+    use dilla_desktop::screens::shell::{Clock, ShellView};
+    const LINES: [&str; 2] = ["supper-at-seven-pelargonium", "bring-the-rhubarb-xylophone"];
+    let w = call_world("t-call-chat");
+    call_world::watch_the_log(&LINES);
+    cx.update(dilla_desktop::install);
+    let clients = [w.alice.clone(), w.bob.clone()];
+    let join = || {
+        for c in &clients {
+            w.rt.block_on(c.voice().join(w.voice))
+                .unwrap()
+                .expect("the join");
+        }
+        for c in &clients {
+            w.rt.block_on(until(c, "both are in the call group", |s| {
+                s.voice.call.roster.len() == 2
+            }));
+        }
+    };
+    join();
+    let windows = clients.each_ref().map(|c| {
+        let (client, voice) = (c.clone(), w.voice);
+        let window = cx.add_window(move |window, cx| {
+            // The process has media for one call, and the chat needs none.
+            voice::set_test_client(window.window_handle().window_id(), client.clone(), cx);
+            let state = client.state().borrow().clone();
+            ShellView::new(state, Some(client), Some(voice), Clock::Local, window, cx)
+        });
+        (window, VisualTestContext::from_window(window.into(), cx))
+    });
+    let [(a, mut a_cx), (b, mut b_cx)] = windows;
+    // What the app's own loop does with each new state.
+    let show = |i: usize, vcx: &mut VisualTestContext| {
+        let state = clients[i].state().borrow().clone();
+        let shell = [a, b][i];
+        shell
+            .update(vcx, |s, _, cx| s.set_state(state, cx))
+            .unwrap();
+        for _ in 0..2 {
+            vcx.update(|window, _| {
+                window.activate_a11y_for_test();
+                window.refresh();
+            });
+            vcx.run_until_parked();
+        }
+    };
+    let reads = |vcx: &mut VisualTestContext, text: &str| {
+        vcx.update(|window, _| {
+            let tree = window.a11y_tree_update().expect("a tree");
+            let mut nodes = tree.nodes.iter();
+            nodes.any(|(_, n)| {
+                [n.label(), n.value()]
+                    .into_iter()
+                    .flatten()
+                    .any(|t| t.contains(text))
+            })
+        })
+    };
+    let mut views = [&mut a_cx, &mut b_cx];
+    for (i, vcx) in views.iter_mut().enumerate() {
+        vcx.update(|window, _| window.activate_window());
+        vcx.simulate_resize(gpui::size(gpui::px(1240.0), gpui::px(800.0)));
+        show(i, vcx);
+        let button = vcx.debug_bounds("header-chat").expect("the Chat button");
+        vcx.simulate_click(button.center(), gpui::Modifiers::none());
+        show(i, vcx);
+        assert!(vcx.debug_bounds("call-chat-log").is_some(), "the pane");
+    }
+    for (from, text) in LINES.into_iter().enumerate() {
+        let vcx = &mut *views[from];
+        vcx.update(|window, _| window.activate_window());
+        vcx.simulate_input(text);
+        vcx.simulate_keystrokes("enter");
+        for (i, vcx) in views.iter_mut().enumerate() {
+            w.rt.block_on(until(&clients[i], "the line is there", |s| {
+                let mut lines = s.voice.chat.lines.iter();
+                lines.any(|l| l.text.as_str() == text && l.log_seq.is_some())
+            }));
+            show(i, vcx);
+            assert!(reads(vcx, text), "{i} shows line {from}");
+        }
+    }
+    for c in &clients {
+        w.rt.block_on(c.voice().leave())
+            .unwrap()
+            .expect("the leave");
+    }
+    join();
+    for (i, vcx) in views.iter_mut().enumerate() {
+        show(i, vcx);
+        assert!(vcx.debug_bounds("call-chat-log").is_some(), "{i}: open");
+        for text in LINES {
+            assert!(!reads(vcx, text), "{i}: gone");
+        }
+    }
+    // A message of a text channel is kept, so the search of the stores finds what they hold.
+    const KEPT: &str = "a-message-of-the-channel-that-is-kept";
+    let general = {
+        let state = w.alice.state().borrow().clone();
+        let mut channels = state.channels.iter();
+        channels.find(|c| c.name == "general").expect("general").id
+    };
+    for c in &clients {
+        w.rt.block_on(c.open_channel(general))
+            .unwrap()
+            .expect("opened");
+    }
+    w.rt.block_on(w.alice.send_text(general, KEPT.into()))
+        .unwrap()
+        .expect("sent");
+    let (kept, late) = (&w.people, std::time::Instant::now() + CALL_WAIT);
+    while !kept
+        .iter()
+        .all(|p| !call_world::store_columns_with(p, &[KEPT]).is_empty())
+    {
+        assert!(std::time::Instant::now() < late, "both stores have it");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    for person in kept {
+        let found = call_world::store_columns_with(person, &LINES);
+        assert!(found.is_empty(), "in the store: {found:?}");
+        // The store's own file is sealed: this is for the files beside it.
+        let (found, files) = files_with(&person.cfg.data_dir, &LINES);
+        assert!(files > 0, "there are files");
+        assert!(found.is_empty(), "{found:?}");
+    }
+    assert!(
+        call_world::log_lines_with_them().is_empty(),
+        "{:?}",
+        call_world::log_lines_with_them()
+    );
 }
 
 /// Task 28 item 3: quitting the app leaves the live calls (the leave sends the voice Remove to the instance), waiting
@@ -6817,6 +7774,103 @@ fn a_tile_that_is_not_heard_says_why(cx: &mut TestAppContext) {
     assert!(word(cx, 4), "unverified stream");
 }
 
+/// A narrow tile's caption stays in its tile: the name gives way with an ellipsis, and what says that somebody is not heard
+/// yet, or muted, stays whole. An unverified stream has its glyph alone there, so that a name can be read.
+#[gpui::test]
+fn a_caption_stays_in_a_narrow_tile(cx: &mut TestAppContext) {
+    let mut s = (*sharing(12, &[])).clone();
+    let dev = |i: u8| DeviceId([100 + i; 16]);
+    // 1: verified. 2: muted. 3: not heard yet. 4: unverified. 5: unverified, with a short name. 6: connecting.
+    let mut people = s.voice.participants(VOICE).to_vec();
+    people[2].flags |= flags::SELF_MUTE;
+    s.voice.place(VOICE, Some(VOICE.0), people);
+    s.voice.verified_peers.remove(&dev(3));
+    s.voice
+        .call
+        .roster
+        .retain(|(_, d, _)| ![dev(4), dev(5)].contains(d));
+    let not_there = |r: &SfuRemote| !matches!(r, SfuRemote::Device(d) if *d == dev(6));
+    s.voice.sfu_remotes.retain(not_there);
+    s.members.get_mut(&COMMUNITY).expect("members")[5].display = "Sam".into();
+    // 7: blocked, with the chip that mutes them.
+    s.blocked.insert(UserId([7; 16]));
+    let wide = {
+        let cx = host_stage(cx, Arc::new(s.clone()), 1000.0, 1200.0);
+        let width = |cx: &mut VisualTestContext, what, i| {
+            let id = format!("voice-tile-{what}-{}", dev(i).hex());
+            cx.debug_bounds(selector(id)).expect("drawn").size.width
+        };
+        (
+            [3, 6].map(|i| width(cx, "state", i)),
+            width(cx, "state", 5),
+            width(cx, "name", 5),
+        )
+    };
+    let (wide, mark, sam) = wide;
+    let cx = host_stage(cx, Arc::new(s), 375.0, 1200.0);
+    let within = |cx: &mut VisualTestContext, id: String| {
+        let tile = id.split('-').next_back().expect("a device");
+        let tile = selector(format!("voice-tile-box-{tile}"));
+        let tile = cx.debug_bounds(tile).expect("the tile");
+        assert_eq!(tile.size.width, gpui::px(168.0));
+        let at = cx.debug_bounds(selector(id.clone())).expect("it is drawn");
+        assert!(
+            at.left() >= tile.left() + gpui::px(8.0) && at.right() <= tile.right() - gpui::px(8.0),
+            "{id}: {at:?} in {tile:?}"
+        );
+        at.size.width
+    };
+    for i in 0..8 {
+        within(cx, format!("voice-tile-caption-{}", dev(i).hex()));
+    }
+    within(cx, format!("voice-tile-mic-off-{}", dev(2).hex()));
+    for (i, whole) in [3, 6].into_iter().zip(wide) {
+        let word = within(cx, format!("voice-tile-state-{}", dev(i).hex()));
+        // Edges snap to whole pixels, so the same word may come out one wider or narrower.
+        assert!(
+            (word - whole).abs() <= gpui::px(1.0),
+            "person {i}'s word: {word:?}, not {whole:?}"
+        );
+    }
+    for i in [4, 5] {
+        let glyph = within(cx, format!("voice-tile-state-{}", dev(i).hex()));
+        assert!(glyph < mark / 4.0, "{i}: {glyph:?} of {mark:?}");
+        cx.update(|window, _| window.activate_a11y_for_test());
+        redraw(cx);
+        let said = cx.update(|window, _| {
+            let tree = window.a11y_tree_update().expect("a tree");
+            let mut labels = tree.nodes.iter().filter_map(|(_, n)| n.label());
+            labels.any(|l| l.ends_with(", unverified stream"))
+        });
+        assert!(said, "a reader has the words");
+    }
+    let name = within(cx, format!("voice-tile-name-{}", dev(5).hex()));
+    assert!((name - sam).abs() <= gpui::px(1.0), "{name:?}, not {sam:?}");
+    within(cx, format!("voice-tile-blocked-mute-{}", dev(7).hex()));
+}
+
+/// A large tile's caption ends before Grid and full screen, however long the name is.
+#[gpui::test]
+fn a_large_tile_s_name_ends_before_its_buttons(cx: &mut TestAppContext) {
+    let mut s = (*sharing(3, &[])).clone();
+    let name = "Maximiliana-Alexandrina von Hohenlohe-Schillingsfuerst";
+    s.members.get_mut(&COMMUNITY).expect("members")[1].display = name.into();
+    let device = DeviceId([101; 16]).hex();
+    let cx = host_stage(cx, Arc::new(s), 375.0, 700.0);
+    let tile = selector(format!("voice-tile-box-{device}"));
+    let at = cx.debug_bounds(tile).expect("the tile").center();
+    cx.simulate_click(at, gpui::Modifiers::none());
+    redraw(cx);
+    let caption = selector(format!("voice-tile-caption-{device}"));
+    let caption = cx.debug_bounds(caption).expect("the caption");
+    let grid = cx.debug_bounds("voice-tile-grid").expect("Grid");
+    let gap = grid.left() - caption.right();
+    assert!(
+        (gpui::px(3.0)..=gpui::px(6.0)).contains(&gap),
+        "{caption:?} {grid:?}"
+    );
+}
+
 /// Jonas, "show both icons": a person muted and deafened shows mic-off then headphones-off, side by side, in the sidebar
 /// row and on their tile; a person muted only shows mic-off alone. The row's name says both states.
 #[gpui::test]
@@ -6949,7 +8003,11 @@ fn native_voice_tile_states() {
     ignore = "references are Linux and macOS only"
 )]
 fn parity_music_stage_bar() {
-    shoot_fixture("music-stage-bar", "music-stage-bar", &[]);
+    shoot_fixture(
+        "music-stage-bar",
+        "music-stage-bar",
+        &["media mira", "media glenn"],
+    );
 }
 
 /// Soundboard plan Task 12: the picker open over Ada's call in Harbour (`voice/soundboard`: three favourites among twelve
@@ -7072,6 +8130,59 @@ fn native_add_sound_trim() {
         },
     )
     .unwrap_or_else(|e| panic!("native/add-sound-trim differs from its golden shot: {e}"));
+}
+
+/// Editing a sound (voice room handoff): `sound-sim <step>` for each of `steps` over `fixture`. The focus stays where the
+/// app put it, for the pictures of the name selected and of its ring.
+fn shoot_sound(fixture: &str, golden: &str, steps: &[&str]) {
+    dilla_parity::screen::assert_native_screen_focused(
+        &parity_fixture(fixture),
+        golden,
+        |driver| {
+            driver.rest();
+            for step in steps {
+                let reply = driver.request(&format!("sound-sim {step}"));
+                assert_eq!(reply, "ok", "sound-sim {step}: {reply}");
+                driver.wait_idle();
+            }
+        },
+    )
+    .unwrap_or_else(|e| panic!("native/{golden} differs from its golden shot: {e}"));
+}
+
+macro_rules! native_sound {
+    ($($test:ident => $golden:literal, $fixture:literal, $steps:expr),* $(,)?) => {$(
+        #[test]
+        #[cfg_attr(
+            not(any(target_os = "linux", target_os = "macos")),
+            ignore = "references are Linux and macOS only"
+        )]
+        fn $test() {
+            shoot_sound($fixture, $golden, &$steps);
+        }
+    )*};
+}
+
+// The boards Sound-Edit (the tile's menu for a holder of Manage sounds, for the uploader and for anybody else; the dialog)
+// and Sound-Refusals (each answer of the instance, and an empty name).
+native_sound! {
+    native_sound_menu => "sound-menu", "soundboard", ["menu"],
+    native_sound_menu_uploader => "sound-menu-uploader", "soundboard-uploader", ["menu"],
+    native_sound_menu_other => "sound-menu-other", "soundboard-uploader", ["menu-other"],
+    native_sound_edit => "sound-edit", "soundboard", ["edit"],
+    native_sound_edit_icons => "sound-edit-icons", "soundboard", ["edit", "edit-icons"],
+    native_sound_edit_saving => "sound-edit-saving", "soundboard", ["edit", "edit-saving"],
+    native_sound_edit_full => "sound-edit-full", "soundboard", ["edit", "edit-full"],
+    native_sound_edit_empty => "sound-edit-empty", "soundboard", ["edit", "edit-empty"],
+    native_sound_edit_taken => "sound-edit-taken", "soundboard", ["edit", "edit-taken"],
+    native_sound_edit_offline => "sound-edit-offline", "soundboard", ["edit", "edit-offline"],
+    native_sound_edit_timed_out => "sound-edit-timed-out", "soundboard", ["edit", "edit-timed-out"],
+    native_sound_edit_forbidden => "sound-edit-forbidden", "soundboard", ["edit", "edit-forbidden"],
+    native_sound_edit_removed => "sound-edit-removed", "soundboard", ["edit", "edit-removed"],
+    native_sound_edit_removed_unnamed => "sound-edit-removed-unnamed", "soundboard", ["edit", "edit-removed-unnamed"],
+    native_sound_edit_changed => "sound-edit-changed", "soundboard", ["edit", "edit-changed"],
+    native_sound_edit_failed => "sound-edit-failed", "soundboard", ["edit", "edit-failed"],
+    native_sound_edit_unsure => "sound-edit-unsure", "soundboard", ["edit", "edit-unsure"],
 }
 
 /// #37 (desktop polish 1, Task 12): your own live share sends no sound (`voice/share-no-sound`: Ada alone in the Lounge,
@@ -7887,7 +8998,7 @@ fn row_focused(cx: &mut VisualTestContext, user: UserId) -> bool {
 /// with their volume and Mute for me, though no stage is open. Profile is the stage's card, so the sidebar leaves it out.
 #[gpui::test]
 fn a_right_click_on_a_voice_person_row_opens_their_menu(cx: &mut TestAppContext) {
-    let cx = sidebar(cx, state(3));
+    let cx = sidebar(cx, in_midgard(state(3)));
     let row = cx
         .debug_bounds(person_row(UserId([1; 16])))
         .expect("person 1's row");
@@ -7908,13 +9019,12 @@ fn a_right_click_on_a_voice_person_row_opens_their_menu(cx: &mut TestAppContext)
     ] {
         assert!(cx.debug_bounds(item).is_some(), "{item} is offered");
     }
-    assert!(
-        cx.debug_bounds("menu-item-profile").is_none(),
-        "Profile is the stage's card"
-    );
     assert!(cx.debug_bounds("menu-item-leave").is_none());
     press(cx, "escape");
     assert!(!menu_is_open(cx));
+    // Profile opens their card where the menu was.
+    right_click(cx, row.center());
+    assert!(cx.debug_bounds("menu-item-profile").is_some());
 }
 
 /// VoiceChannelRow.tsx fix rounds 1-2: a person row is a keyboard stop (outside the Tab order); Shift+F10 opens the menu
@@ -8035,7 +9145,7 @@ fn the_person_menu_opens_once_with_the_stage_and_the_sidebar_drawn(cx: &mut Test
 /// A full-screen tile's menu is drawn over the full-screen view: its items take the pointer.
 #[gpui::test]
 fn a_full_screen_tile_s_menu_is_drawn_over_it(cx: &mut TestAppContext) {
-    let cx = host(cx, state(3));
+    let cx = host(cx, in_midgard(state(3)));
     let focus = stage_focus(cx);
     cx.update(|window, cx| focus.focus(window, cx));
     press(cx, "enter");
@@ -8062,16 +9172,7 @@ fn a_full_screen_tile_s_menu_is_drawn_over_it(cx: &mut TestAppContext) {
 /// full-screen view: its Message button takes the click.
 #[gpui::test]
 fn the_profile_card_opens_over_a_full_screen_share(cx: &mut TestAppContext) {
-    let with_community = |screens: &[u8]| {
-        let mut s = (*sharing(3, screens)).clone();
-        s.communities.push(dilla_client::state::Community {
-            id: COMMUNITY,
-            name: "Midgard".into(),
-            owner: UserId([0; 16]),
-            policy_version: 0,
-        });
-        Arc::new(s)
-    };
+    let with_community = |screens: &[u8]| in_midgard(sharing(3, screens));
     let cx = host(cx, with_community(&[]));
     let key = voice::TileKey {
         user: UserId([1; 16]),
@@ -8118,12 +9219,15 @@ fn the_menu_and_the_card_are_layered_over_the_full_screen_view() {
 }
 
 /// The sidebar menu's volume, on a real instance: the slider (a press on it, then Home and Right) and Mute for me set
-/// bob's volume in this device's voice settings, with no stage open.
+/// bob's volume in this device's voice settings, with no stage open and alice in no call. It is what she hears him
+/// at once she joins.
 #[gpui::test]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 fn the_sidebar_person_menu_sets_their_volume(cx: &mut TestAppContext) {
+    // The call's media wakes the window's repaint loop from its own threads.
+    cx.executor().allow_parking();
     let w = call_world_with_peer("t12-sidebar-menu");
-    // Bob is in the call with his media; alice reads elsewhere (the voice list lists him once his media is up).
+    // Bob is in the call with his media (the voice list lists him once it is up); alice is in none yet.
     let bob_media = bob_with_media(&w);
     let bob = w.bob.state().borrow().account.user_id.unwrap();
     // The channel's voice list, as the shell reads it for the sidebar.
@@ -8181,6 +9285,19 @@ fn the_sidebar_person_menu_sets_their_volume(cx: &mut TestAppContext) {
     assert_eq!(volume(&w.alice), Some(0), "muted for alice");
     click(&mut vcx, "menu-item-mute-for-me");
     assert_eq!(volume(&w.alice), Some(1), "back to what it was");
+    press(&mut vcx, "escape");
+
+    vcx.update(|window, cx| voice::join(w.voice, voice::wid(window), cx));
+    vcx.run_until_parked();
+    let s = w.rt.block_on(until(&w.alice, "both are in the call", |s| {
+        let there = s.voice.participants(w.voice);
+        s.voice.call.phase == CallPhase::In && there.iter().any(|p| p.user_id == bob)
+    }));
+    assert_eq!(volume(&w.alice), Some(1), "still there in the call");
+    let there = s.voice.participants(w.voice).iter();
+    let device = there.clone().find(|p| p.user_id == bob).unwrap().device_id;
+    let gains = voice::session::gains(&w.alice.voice_prefs().values(), &s);
+    assert_eq!(gains[&(device.hex(), false)], 0.01);
     bob_media.quit();
 }
 
@@ -9187,4 +10304,474 @@ fn the_own_menu_names_the_press_as_soon_as_it_is_asked(cx: &mut TestAppContext) 
     });
     assert_eq!((count(vcx, "Mute"), count(vcx, "Unmute")), (0, 2));
     assert_eq!((count(vcx, "Deafen"), count(vcx, "Undeafen")), (0, 2));
+}
+
+// ---- Members beside the stage: docs/design/voice-room-handoff/return-2026-12-25, one picture a board or state ----
+
+/// `voice/stage-members` with `edit`, the simulations `sims`, and what `then` does with the window: [`beside_stage`].
+struct BesideStage {
+    golden: &'static str,
+    /// The button that opens the pane; empty: it stays closed.
+    button: &'static str,
+    edit: fn(&mut serde_json::Value),
+    sims: &'static [&'static str],
+    then: fn(&mut dilla_parity::Driver),
+}
+
+/// The picture `golden` of the stage with a pane open (a second press on its button closes it). The picture holds
+/// the focus only where `then` ends with a key.
+fn beside_stage(shot: BesideStage, focused: bool) {
+    let source = parity_fixture("stage-members");
+    let fixture = dilla_parity::fixture::Variant::of(&source, shot.edit);
+    let prepare = |driver: &mut dilla_parity::Driver| {
+        for sim in shot.sims {
+            let reply = driver.request(&format!("voice-sim {sim}"));
+            assert_eq!(reply, "ok", "voice-sim {sim}: {reply}");
+        }
+        if !shot.button.is_empty() {
+            driver.click(shot.button);
+            driver.wait_idle();
+        }
+        if focused {
+            driver.rest();
+        }
+        (shot.then)(driver);
+        driver.wait_idle();
+    };
+    let shoot = if focused {
+        dilla_parity::screen::assert_native_screen_focused(fixture.path(), shot.golden, prepare)
+    } else {
+        dilla_parity::screen::assert_native_screen(fixture.path(), shot.golden, prepare)
+    };
+    shoot.unwrap_or_else(|e| panic!("native/{} differs from its golden shot: {e}", shot.golden));
+}
+
+fn as_is(_: &mut serde_json::Value) {}
+fn no_more(_: &mut dilla_parity::Driver) {}
+
+fn window_of_size(json: &mut serde_json::Value, width: u32, height: u32) {
+    json["window"] = serde_json::json!([width, height]);
+}
+
+/// The server's one call: these people in the Lounge, each with their marks ("muted", "deafened", "sharing", "moderated").
+fn in_lounge(json: &mut serde_json::Value, people: &[(&str, &[&str])]) {
+    let rows: Vec<serde_json::Value> = people
+        .iter()
+        .map(|(person, marks)| {
+            let mut row = serde_json::json!({ "person": person });
+            for mark in *marks {
+                row[*mark] = match *mark {
+                    "moderated" => 1.into(),
+                    _ => true.into(),
+                };
+            }
+            row
+        })
+        .collect();
+    json["world"]["calls"] =
+        serde_json::json!([{ "channel": "midgard/lounge", "participants": rows }]);
+}
+
+fn members_are(json: &mut serde_json::Value, people: &[&str]) {
+    let server = &mut json["world"]["servers"][0];
+    server["members"] = serde_json::json!(people);
+    let with_role = people.contains(&"lin");
+    if !with_role {
+        server["roles"] = serde_json::json!([]);
+    }
+}
+
+fn person<'a>(json: &'a mut serde_json::Value, id: &str) -> &'a mut serde_json::Value {
+    let people = json["world"]["people"].as_array_mut().expect("people");
+    people
+        .iter_mut()
+        .find(|p| p["id"] == id)
+        .unwrap_or_else(|| panic!("nobody is `{id}`"))
+}
+
+const EIGHT: &[(&str, &[&str])] = &[
+    ("mira", &[]),
+    ("sam", &[]),
+    ("bjorn", &["muted"]),
+    ("lin", &["deafened"]),
+    ("ola", &[]),
+    ("eva", &["moderated"]),
+    ("kai", &[]),
+    ("ada", &[]),
+];
+
+fn eight(json: &mut serde_json::Value) {
+    person(json, "kai")["presence"] = "online".into();
+    in_lounge(json, EIGHT);
+}
+
+fn twelve_at_900(json: &mut serde_json::Value) {
+    window_of_size(json, 900, 600);
+    person(json, "kai")["presence"] = "online".into();
+    members_are(
+        json,
+        &[
+            "ada", "mira", "bjorn", "lin", "sam", "ola", "eva", "kai", "nor", "ivo", "tess", "una",
+            "glenn",
+        ],
+    );
+    let (own, others) = EIGHT.split_last().expect("eight people");
+    let more: [(&str, &[&str]); 4] = [
+        ("nor", &[]),
+        ("ivo", &["muted"]),
+        ("tess", &[]),
+        ("una", &[]),
+    ];
+    in_lounge(json, &[others, &more, &[*own]].concat());
+}
+
+const FIVE: &[(&str, &[&str])] = &[
+    ("mira", &[]),
+    ("sam", &[]),
+    ("bjorn", &["muted"]),
+    ("lin", &["deafened"]),
+    ("ada", &[]),
+];
+
+/// The boards' five people in the call, in a window of this size.
+fn five_at(json: &mut serde_json::Value, width: u32, height: u32) {
+    window_of_size(json, width, height);
+    in_lounge(json, FIVE);
+}
+
+/// Eight people in the narrowest window.
+fn eight_at_900(json: &mut serde_json::Value) {
+    window_of_size(json, 900, 600);
+    eight(json);
+}
+
+const FIVE_THERE: &[&str] = &[
+    "link ada 3",
+    "media mira",
+    "media sam",
+    "media bjorn",
+    "media lin",
+    "speaking mira",
+];
+/// And Sam shares, which makes the share large.
+const SAM_SHARES: &[&str] = &[
+    "link ada 3",
+    "media mira",
+    "media sam",
+    "media bjorn",
+    "media lin",
+    "speaking mira",
+    "screen sam test-pattern",
+    "quality sam 1080p60",
+];
+const TWO: &[&str] = &["link ada 3", "media mira", "speaking mira"];
+const EIGHT_THERE: &[&str] = &[
+    "link ada 3",
+    "media mira",
+    "media sam",
+    "media bjorn",
+    "media lin",
+    "media ola",
+    "media eva",
+    "media kai",
+    "speaking mira",
+];
+const TWELVE_THERE: &[&str] = &[
+    "link ada 3",
+    "media mira",
+    "media sam",
+    "media bjorn",
+    "media lin",
+    "media ola",
+    "media eva",
+    "media kai",
+    "media nor",
+    "media ivo",
+    "media tess",
+    "media una",
+    "speaking mira",
+];
+
+/// These lines in the chat of the Lounge's call: who, what, and "sent", "pending", "failed" or "unsure"; a minute apart
+/// when somebody else writes.
+fn in_chat(json: &mut serde_json::Value, lines: &[(&str, &str, &str)]) {
+    // 11:04 in the pictures.
+    let mut ts = 1_794_481_440u64;
+    let mut before = lines.first().map_or("", |l| l.0);
+    let rows: Vec<serde_json::Value> = lines
+        .iter()
+        .map(|(person, text, state)| {
+            if *person != before {
+                ts += 60;
+                before = person;
+            }
+            serde_json::json!({ "person": person, "text": text, "ts": ts, "state": state })
+        })
+        .collect();
+    json["world"]["calls"][0]["chat"] = rows.into();
+}
+
+/// The lines of the boards.
+const TALK: &[(&str, &str, &str)] = &[
+    (
+        "mira",
+        "anyone have the parity diff from this morning?",
+        "sent",
+    ),
+    ("sam", "https://git.midgard.example/dilla/pulls/310", "sent"),
+    ("sam", "frames are under parity/references/linux", "sent"),
+    ("ada", "got it, sharing in a sec", "sent"),
+];
+
+/// The chat with the boards' lines and people, in a window of this size.
+fn talk_at(json: &mut serde_json::Value, width: u32, height: u32) {
+    five_at(json, width, height);
+    in_chat(json, TALK);
+}
+
+/// And Sam's share, which the stage makes large.
+fn talk_and_share_at(json: &mut serde_json::Value, width: u32, height: u32) {
+    talk_at(json, width, height);
+    json["world"]["calls"][0]["participants"][1]["sharing"] = true.into();
+}
+
+/// The person menu of `row`, from the keyboard: the press opens their card, Escape closes it and leaves the row focused.
+fn menu_of(driver: &mut dilla_parity::Driver, row: &str) {
+    driver.click(row);
+    driver.wait_idle();
+    driver.press("escape");
+    driver.press("shift-f10");
+}
+
+macro_rules! beside_stage {
+    ($button:literal: $($(#[$doc:meta])* $test:ident => $golden:literal, $edit:expr, $sims:expr, $then:expr, $focused:literal;)*) => {$(
+        $(#[$doc])*
+        #[test]
+        #[cfg_attr(
+            not(any(target_os = "linux", target_os = "macos")),
+            ignore = "references are Linux and macOS only"
+        )]
+        fn $test() {
+            beside_stage(
+                BesideStage { golden: $golden, button: $button, edit: $edit, sims: $sims, then: $then },
+                $focused,
+            );
+        }
+    )*};
+}
+
+beside_stage! {
+    "header-members":
+    /// Board Main.
+    native_stage_members => "stage-members", as_is, TWO, no_more, false;
+    /// S-Eight, with the keyboard on Sam's tile.
+    native_stage_eight_members => "stage-eight-members", eight, EIGHT_THERE, |driver| {
+        driver.click("voice-tile-own");
+        driver.wait_idle();
+        driver.press("escape");
+        driver.press("home");
+        driver.press("right");
+    }, true;
+    /// S-NotJoined.
+    native_stage_preview_members => "stage-preview-members", |json| {
+        in_lounge(json, &[("mira", &[]), ("bjorn", &["muted"])]);
+    }, &[], no_more, false;
+    /// N-900-Closed.
+    native_stage_900 => "stage-900", eight_at_900, EIGHT_THERE,
+        |driver| driver.click("header-members"), false;
+    native_stage_900_members => "stage-900-members", eight_at_900, EIGHT_THERE, no_more, false;
+    native_stage_900_twelve => "stage-900-twelve", twelve_at_900, TWELVE_THERE, no_more, false;
+    native_stage_1024 => "stage-1024", |json| five_at(json, 1024, 640), FIVE_THERE, no_more, false;
+    native_stage_1239 => "stage-1239", |json| five_at(json, 1239, 800), FIVE_THERE,
+        |driver| driver.click("header-members"), false;
+    native_stage_1240 => "stage-1240", |json| five_at(json, 1240, 800), FIVE_THERE, no_more, false;
+    // States-Members.
+    native_stage_members_loading => "stage-members-loading", |json| {
+        json["members_read"] = "loading".into();
+        json["world"]["calls"] = serde_json::json!([]);
+    }, &[], no_more, false;
+    native_stage_members_failed => "stage-members-failed", |json| {
+        json["members_read"] = "failed".into();
+    }, TWO, no_more, false;
+    native_stage_members_alone_in_the_server => "stage-members-alone", |json| {
+        members_are(json, &["ada"]);
+        in_lounge(json, &[("ada", &[])]);
+    }, &["link ada 3"], no_more, false;
+    native_stage_members_alone_in_the_call => "stage-members-alone-in-call", |json| {
+        json["world"]["calls"][0]["participants"] = serde_json::json!([{ "person": "ada" }]);
+    }, &["link ada 3"], no_more, false;
+    native_stage_members_nobody_there => "stage-members-nobody", |json| {
+        json["world"]["calls"].as_array_mut().expect("calls").remove(0);
+    }, &[], no_more, false;
+    native_stage_members_private => "stage-members-private", |json| {
+        let lounge = &mut json["world"]["servers"][0]["channels"][0];
+        lounge["private"] = true.into();
+        lounge["allow_people"] = serde_json::json!(["mira", "sam"]);
+    }, TWO, no_more, false;
+    native_stage_members_long_names => "stage-members-long-names", |json| {
+        let mira = person(json, "mira");
+        mira["display"] = "Maximiliana-Alexandrina von Hohenstein-Waldburg the Younger".into();
+        mira["status"] = "reviewing the winter release, back after the call".into();
+        person(json, "lin")["display"] = "Bartholomew-Christopher Featherstonehaugh-Cholmondeley".into();
+        json["world"]["servers"][0]["roles"][0]["name"] = "Quartermasters of the northern fleet".into();
+        in_lounge(json, &[("mira", &["muted"]), ("ada", &[])]);
+    }, &["link ada 3", "media mira"], no_more, false;
+    native_stage_members_marks => "stage-members-marks", |json| {
+        in_lounge(json, &[
+            ("mira", &[]),
+            ("sam", &["sharing"]),
+            ("bjorn", &["muted"]),
+            ("eva", &["moderated"]),
+            ("lin", &["deafened"]),
+            ("ada", &[]),
+        ]);
+    }, &[
+        "link ada 3", "media mira", "media sam", "media bjorn", "media eva", "media lin",
+        "speaking mira", "screen sam test-pattern",
+    ], no_more, false;
+    // States-Menus.
+    native_stage_row_menu_member => "stage-row-menu-member", |json| {
+        json["world"]["servers"][0]["owner"] = "sam".into();
+        in_lounge(json, &[("mira", &[]), ("bjorn", &[]), ("ada", &[])]);
+    }, &["link ada 3", "media mira", "media bjorn"], |driver| menu_of(driver, "member-Björn"), false;
+    native_stage_row_menu_moderator => "stage-row-menu-moderator", |json| {
+        let server = &mut json["world"]["servers"][0];
+        server["owner"] = "sam".into();
+        server["roles"][0]["permissions"] =
+            serde_json::json!(["mute_members", "move_members", "moderate_members", "kick_members"]);
+        server["roles"][0]["members"] = serde_json::json!(["lin", "ada"]);
+        in_lounge(json, &[("mira", &[]), ("bjorn", &[]), ("ada", &[])]);
+    }, &["link ada 3", "media mira", "media bjorn"], |driver| menu_of(driver, "member-Björn"), false;
+    native_stage_row_menu_owner => "stage-row-menu-owner", |json| {
+        in_lounge(json, &[("mira", &[]), ("bjorn", &[]), ("ada", &[])]);
+    }, &["link ada 3", "media mira", "media bjorn"], |driver| menu_of(driver, "member-Björn"), false;
+    native_stage_row_menu_not_in_a_call => "stage-row-menu-away", |json| {
+        json["world"]["servers"][0]["owner"] = "sam".into();
+    }, TWO, |driver| menu_of(driver, "member-Kai"), false;
+    native_stage_row_menu_own => "stage-row-menu-own", as_is, TWO, |driver| menu_of(driver, "member-Ada"), false;
+}
+
+// The chat of a call: boards States-Chat, N-1240-Chat, S-Paused.
+beside_stage! {
+    "header-chat":
+    native_stage_chat => "stage-chat", |json| talk_at(json, 1440, 900), FIVE_THERE, no_more, false;
+    /// N-1240-Chat.
+    native_stage_chat_1240 => "stage-chat-1240", |json| talk_at(json, 1240, 800), FIVE_THERE, no_more, false;
+    /// 224 px, the narrowest.
+    native_stage_chat_900 => "stage-chat-900", |json| talk_at(json, 900, 600), FIVE_THERE, no_more, false;
+    /// S-Focus.
+    native_stage_chat_focus => "stage-chat-focus", |json| talk_and_share_at(json, 1440, 900), SAM_SHARES, no_more, false;
+    /// N-900-Focus.
+    native_stage_chat_focus_900 => "stage-chat-focus-900", |json| talk_and_share_at(json, 900, 600), SAM_SHARES, no_more, false;
+    /// 448 px, the widest.
+    native_stage_chat_widest => "stage-chat-widest", |json| talk_at(json, 1440, 900), FIVE_THERE, |driver| {
+        driver.click("splitter-aside");
+        driver.press("end");
+        driver.rest();
+    }, false;
+    native_stage_chat_empty => "stage-chat-empty", as_is, TWO, no_more, false;
+    native_stage_chat_late => "stage-chat-late", |json| {
+        in_chat(json, &TALK[1..]);
+        json["world"]["calls"][0]["joined_late"] = true.into();
+    }, TWO, no_more, false;
+    native_stage_chat_not_joined => "stage-chat-not-joined", |json| {
+        in_lounge(json, &[("mira", &[]), ("bjorn", &["muted"])]);
+    }, &[], no_more, false;
+    native_stage_chat_paused => "stage-chat-paused", |json| {
+        in_chat(json, TALK);
+        json["world"]["calls"][0]["paused"] = true.into();
+    }, &[], no_more, false;
+    native_stage_chat_failed => "stage-chat-failed", |json| in_chat(json, &[
+        TALK[0],
+        ("ada", "branch is fix/winter-followups", "failed"),
+        ("ada", "and the tag is not cut yet", "unsure"),
+        ("ada", "on its way", "pending"),
+    ]), TWO, no_more, false;
+    /// Eight lines wait: Send again is dimmed, and the words at the field say why.
+    native_stage_chat_busy => "stage-chat-busy", |json| {
+        let mut lines = vec![("ada", "branch is fix/winter-followups", "failed")];
+        lines.extend([("ada", "on its way", "pending"); 8]);
+        in_chat(json, &lines);
+    }, TWO, no_more, false;
+    /// The failed ones at 224 px: Send again stands under why.
+    native_stage_chat_failed_900 => "stage-chat-failed-900", |json| {
+        window_of_size(json, 900, 600);
+        in_chat(json, &[
+            ("ada", "branch is fix/winter-followups", "failed"),
+            ("ada", "and the tag is not cut yet", "unsure"),
+        ]);
+    }, TWO, no_more, false;
+    native_stage_chat_long => "stage-chat-long", |json| {
+        person(json, "mira")["display"] =
+            "Maximiliana-Alexandrina von Hohenzollern-Sigmaringen the Elder".into();
+        in_chat(json, &[
+            ("mira", "https://git.midgard.example/dilla/compare/main...fix/winter-followups?expand=1&diff=split#files-changed", "sent"),
+            ("ada", "thanks", "sent"),
+            ("sam", "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14", "sent"),
+        ]);
+    }, TWO, no_more, false;
+    native_stage_chat_blocked => "stage-chat-blocked", |json| {
+        in_chat(json, TALK);
+        json["world"]["blocked"] = serde_json::json!(["sam"]);
+    }, TWO, no_more, false;
+    /// More than a line can hold: the words under the field, and nothing to send it with.
+    native_stage_chat_too_long => "stage-chat-too-long", |json| in_chat(json, TALK), TWO, |driver| {
+        driver.type_focused(&"too long ".repeat(72));
+    }, false;
+    /// 224 px, where its sentences take two rows.
+    native_stage_chat_not_joined_900 => "stage-chat-not-joined-900", |json| {
+        window_of_size(json, 900, 600);
+        in_lounge(json, &[("mira", &[]), ("bjorn", &["muted"])]);
+    }, &[], no_more, false;
+}
+
+beside_stage! {
+    "":
+    /// Two lines while the pane is closed: the dot.
+    native_stage_chat_unread => "stage-chat-unread", |json| in_chat(json, &TALK[..2]), TWO, no_more, false;
+    /// The pointer on another channel's row: the join in the place of its count.
+    native_voice_row_hover => "voice-row-hover", as_is, TWO, |driver| {
+        driver.hover("channel-Upstairs");
+    }, true;
+    /// And an own line that may not have been sent: the triangle beside it (board E1).
+    native_stage_chat_marks => "stage-chat-marks", |json| in_chat(json, &[
+        TALK[0],
+        TALK[1],
+        ("ada", "back in two minutes", "unsure"),
+    ]), TWO, no_more, false;
+}
+
+/// S-Full: the members were open, and full screen shows the stream alone.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_stage_full_screen() {
+    beside_stage(
+        BesideStage {
+            golden: "stage-full-screen",
+            button: "header-members",
+            edit: |json| {
+                in_lounge(json, &[("sam", &["sharing"]), ("mira", &[]), ("ada", &[])]);
+            },
+            sims: &[
+                "link ada 3",
+                "media mira",
+                "media sam",
+                "screen sam test-pattern",
+                "quality sam 1080p60",
+            ],
+            then: |driver| {
+                let tree = driver.a11y_tree();
+                let button = tree.find("Button", dilla_desktop::strings::t("stage.fullscreen"));
+                let bounds = button
+                    .and_then(|b| b.bounds)
+                    .expect("a share has the button");
+                let [x, y, width, height] = bounds.map(|v| v as f32);
+                driver.click_at(x + width / 2.0, y + height / 2.0);
+            },
+        },
+        false,
+    );
 }

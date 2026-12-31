@@ -35,18 +35,9 @@ func RevokeAllDevices(ctx context.Context, repo store.Repository, uid id.ID, now
 		if _, err := tx.GetUser(ctx, uid); err != nil {
 			return err
 		}
-		rows, err := tx.ListDevicesByUser(ctx, uid)
-		if err != nil {
+		var err error
+		if res.Revoked, err = revokeLiveDevices(ctx, tx, uid, now); err != nil {
 			return err
-		}
-		for _, d := range rows {
-			if d.RevokedAt != nil {
-				continue
-			}
-			if err := tx.RevokeDevice(ctx, d.ID, now); err != nil {
-				return err
-			}
-			res.Revoked = append(res.Revoked, d.ID)
 		}
 		n, err := tx.DeleteSessionsByUser(ctx, uid)
 		if err != nil {
@@ -62,4 +53,24 @@ func RevokeAllDevices(ctx context.Context, repo store.Repository, uid id.ID, now
 		return RevokeAllResult{}, fmt.Errorf("ops: revoke every device of %s: %w", uid, err)
 	}
 	return res, nil
+}
+
+// revokeLiveDevices revokes every device of the person that is not revoked yet and returns those. The caller holds the
+// person's row, so no device is added in between.
+func revokeLiveDevices(ctx context.Context, tx store.Repository, uid id.ID, now int64) ([]id.ID, error) {
+	rows, err := tx.ListDevicesByUser(ctx, uid)
+	if err != nil {
+		return nil, err
+	}
+	var revoked []id.ID
+	for _, d := range rows {
+		if d.RevokedAt != nil {
+			continue
+		}
+		if err := tx.RevokeDevice(ctx, d.ID, now); err != nil {
+			return nil, err
+		}
+		revoked = append(revoked, d.ID)
+	}
+	return revoked, nil
 }

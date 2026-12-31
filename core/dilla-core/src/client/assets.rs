@@ -13,15 +13,19 @@
 //! uploader's history is not held waits for it (fail closed: a joiner that cannot get the history
 //! keeps it parked). A record that fails a rule is dropped silently; the debug counter
 //! `asset_dropped` counts it and nothing is logged with ids.
+//!
+//! A sound's name and icon can be edited (`edits`): the instance lists the sealed edits, and a taken
+//! one is laid over the record where the catalog is read, never written into it.
 
 use super::error::{E_CORE_INPUT, E_CORE_LIMIT, E_CORE_NOT_FOUND, E_CORE_STATE, E_CORE_STORAGE};
 use super::groups::{STATE_ACTIVE, checked};
 use super::{ClientCore, ClientError, schema, wire};
 use crate::assets::{
     AAD_ASSET_MLS, ASSET_KIND_AVATAR, ASSET_KIND_EMOJI, ASSET_KIND_ICON, ASSET_KIND_SOUND,
-    AssetError, AssetMeta, AssetOp, AssetRecord, AssetScope, MAX_DURATION_MS, MAX_ICON_BYTES,
-    MAX_SOUND_STORED, SoundMeta, UPLOAD_CLASS_ASSET, check_asset_id, decode_op, derive_asset_id,
-    encode_op, name_key, normalise_name, record_verifies, record_verifies_in, seal_sound,
+    AssetEdit, AssetError, AssetMeta, AssetOp, AssetRecord, AssetScope, EditPlace, MAX_DURATION_MS,
+    MAX_ICON_BYTES, MAX_SOUND_STORED, SoundMeta, UPLOAD_CLASS_ASSET, check_asset_id, decode_op,
+    derive_asset_id, edit_signing_bytes, encode_op, name_key, normalise_name, record_verifies,
+    record_verifies_in, seal_edit, seal_sound,
 };
 use crate::cbor::{Encoder, decode_strict};
 use crate::identity::{DeviceList, Kind};
@@ -32,6 +36,7 @@ use openmls_traits::random::OpenMlsRand;
 use rusqlite::{OptionalExtension, params};
 use std::collections::BTreeSet;
 
+pub(super) mod edits;
 pub(super) mod snapshot;
 
 /// The client's refusal of a name the catalog already holds (spec § 3 rule 5).
@@ -174,7 +179,8 @@ fn decode_refs(bytes: &[u8], kind: u8) -> Result<Vec<Reference>, ClientError> {
 }
 
 /// What the group_apply result reports for an assets group (its seventh element):
-/// `[community_id, added, hint_remove, requests, snapshot_seen_epoch|null, needs_history]`.
+/// `[community_id, added, hint_remove, requests, snapshot_seen_epoch|null, needs_history,
+/// removes]`.
 #[derive(Default)]
 pub(super) struct ApplyAssets {
     pub community: [u8; 16],
@@ -187,8 +193,12 @@ pub(super) struct ApplyAssets {
     pub requests: Vec<[u8; 16]>,
     /// The highest `epoch` of a snapshot part read (Task 3 answers by it).
     pub snapshot_seen_epoch: Option<u64>,
-    /// The uploaders whose device-list history a record now waits for.
+    /// The uploaders whose device-list history a record now waits for, and the editors an accepted
+    /// record's edit now waits for.
     pub needs_history: BTreeSet<[u8; 16]>,
+    /// `(asset_id, sender_user)` of each remove hint of a sound, for the caller to say who removed
+    /// it once the list no longer names it. The sender's word: any member can send one.
+    pub removes: Vec<([u8; 16], [u8; 16])>,
 }
 
 impl ApplyAssets {
@@ -198,10 +208,11 @@ impl ApplyAssets {
         self.requests.extend(row.requests);
         self.snapshot_seen_epoch = self.snapshot_seen_epoch.max(row.snapshot_seen_epoch);
         self.needs_history.extend(row.needs_history);
+        self.removes.extend(row.removes);
     }
 
     pub(super) fn encode_into(&self, e: &mut Encoder) {
-        e.array(6).bytes(&self.community).array(self.added.len());
+        e.array(7).bytes(&self.community).array(self.added.len());
         for a in &self.added {
             e.bytes(a);
         }
@@ -214,6 +225,10 @@ impl ApplyAssets {
             .array(self.needs_history.len());
         for u in &self.needs_history {
             e.bytes(u);
+        }
+        e.array(self.removes.len());
+        for (asset_id, sender_user) in &self.removes {
+            e.array(2).bytes(asset_id).bytes(sender_user);
         }
     }
 }
@@ -229,8 +244,8 @@ enum Outcome {
     ParkHistory([u8; 16]),
 }
 
-/// The key-validity verdict of one list, or of a whole history, for a record (add-time key
-/// validity, protocol/03 § Device list: asset records).
+/// The key-validity verdict of one list, or of a whole history, for a record or an edit (add-time
+/// key validity, protocol/03 § Device list: asset records).
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum KeyVerdict {
     Valid,
@@ -239,18 +254,18 @@ pub(super) enum KeyVerdict {
     Unlisted,
 }
 
-/// `sig` verifies under the `dsk_pub` some validated version names for `device` with
-/// `added_at <= created_ts`, and no version names it revoked at or before `created_ts`.
-/// Revocation is permanent, so a later version's `revoked_at` decides over an earlier one that had
-/// none: the device's state at `created_ts` is what counts. `scope` is the signature's: a
-/// community's for kinds 0 and 1, the user scope for a profile picture (kind 2).
-pub(super) fn key_verdict<'a>(
+/// The one rule for whose signature counts, of a record and of an edit: `verifies` holds under the
+/// `dsk_pub` some validated version names for `device` with `added_at <= at`, and no version names
+/// it revoked at or before `at`, the instance's time of the add or of the edit. Revocation is
+/// permanent, so a later version's `revoked_at` decides over an earlier one that had none: the
+/// device's state at `at` is what counts.
+fn listing_verdict<'a>(
     lists: impl IntoIterator<Item = &'a DeviceList>,
-    scope: &AssetScope,
-    record: &AssetRecord,
-    created_ts: u64,
+    device: &[u8; 16],
+    at: u64,
+    verifies: impl Fn(&[u8; 32]) -> bool,
 ) -> KeyVerdict {
-    let device = DeviceId::from_bytes(record.uploader_device);
+    let device = DeviceId::from_bytes(*device);
     let mut listed = false;
     let mut added_in_time = false;
     for list in lists {
@@ -258,13 +273,13 @@ pub(super) fn key_verdict<'a>(
             continue;
         };
         listed = true;
-        if !record_verifies_in(scope, record, &entry.dsk_pub) {
+        if !verifies(&entry.dsk_pub) {
             return KeyVerdict::Invalid;
         }
-        if entry.revoked_at.is_some_and(|r| r <= created_ts) {
+        if entry.revoked_at.is_some_and(|r| r <= at) {
             return KeyVerdict::Invalid;
         }
-        if entry.added_at <= created_ts {
+        if entry.added_at <= at {
             added_in_time = true;
         }
     }
@@ -273,6 +288,40 @@ pub(super) fn key_verdict<'a>(
         (true, true) => KeyVerdict::Valid,
         (true, false) => KeyVerdict::Invalid,
     }
+}
+
+/// `listing_verdict` for a record: its `uploader_device`, at the reference's `created_ts`. `scope`
+/// is the signature's: a community's for kinds 0, 1 and 3, the user scope for a profile picture
+/// (kind 2).
+pub(super) fn key_verdict<'a>(
+    lists: impl IntoIterator<Item = &'a DeviceList>,
+    scope: &AssetScope,
+    record: &AssetRecord,
+    created_ts: u64,
+) -> KeyVerdict {
+    listing_verdict(lists, &record.uploader_device, created_ts, |dsk_pub| {
+        record_verifies_in(scope, record, dsk_pub)
+    })
+}
+
+/// The verdict by the signer's whole validated `history` when the caller holds it, which settles it:
+/// a device no version names is refused. Without it the one list `held` decides, and a device it
+/// does not name, or no list at all, is `Unlisted`: the history may still tell.
+pub(super) fn judged_key(
+    history: Option<&[DeviceList]>,
+    held: impl FnOnce() -> Result<Option<DeviceList>, StorageError>,
+    verdict: impl Fn(&[DeviceList]) -> KeyVerdict,
+) -> Result<KeyVerdict, StorageError> {
+    if let Some(lists) = history {
+        return Ok(match verdict(lists) {
+            KeyVerdict::Unlisted => KeyVerdict::Invalid,
+            v => v,
+        });
+    }
+    Ok(match held()? {
+        Some(list) => verdict(&[list]),
+        None => KeyVerdict::Unlisted,
+    })
 }
 
 /// Final review I2: the strict key check every receiver runs (`key_verdict`), run by the uploader on
@@ -423,16 +472,11 @@ fn accept_record(
         return Ok(Outcome::Dropped);
     }
     let scope = AssetScope::Community(*community);
-    let verdict = match history {
-        Some(lists) => match key_verdict(lists, &scope, record, r.created_ts) {
-            KeyVerdict::Unlisted => KeyVerdict::Invalid,
-            v => v,
-        },
-        None => match super::trust::trusted_list(c, &r.uploader_user)? {
-            Ok(list) => key_verdict([&list], &scope, record, r.created_ts),
-            Err(_) => KeyVerdict::Unlisted,
-        },
-    };
+    let verdict = judged_key(
+        history,
+        || Ok(super::trust::trusted_list(c, &r.uploader_user)?.ok()),
+        |lists| key_verdict(lists, &scope, record, r.created_ts),
+    )?;
     match verdict {
         KeyVerdict::Invalid => Ok(Outcome::Dropped),
         KeyVerdict::Unlisted => Ok(Outcome::ParkHistory(r.uploader_user)),
@@ -443,6 +487,8 @@ fn accept_record(
     }
 }
 
+/// The one way into the catalog. An edit of the sound that was listed before its record is judged
+/// now (`edits::judge`).
 fn insert_entry(
     c: &rusqlite::Connection,
     community: &[u8; 16],
@@ -472,7 +518,27 @@ fn insert_entry(
             record.sig.as_slice(),
         ],
     )?;
-    Ok(())
+    edits::judge(c, community, &record.blob_id, None)
+}
+
+/// The one way out of the catalog: the entry goes, and the sound's edit with it. `blob_id` finds
+/// the edit through the derived `asset_id` of the entry itself.
+fn drop_entry(
+    c: &rusqlite::Connection,
+    community: &[u8; 16],
+    asset_id: &[u8; 16],
+) -> Result<(), StorageError> {
+    let blob_id: Option<[u8; 32]> = c
+        .query_row(
+            "DELETE FROM app_asset_catalog WHERE community_id=?1 AND asset_id=?2 RETURNING blob_id",
+            params![community.as_slice(), asset_id.as_slice()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match blob_id {
+        Some(blob_id) => edits::forget(c, community, &blob_id),
+        None => Ok(()),
+    }
 }
 
 /// How a record arrived: the MLS-authenticated device that sent the message carrying it (the
@@ -660,6 +726,9 @@ fn settle(
         Outcome::Accepted => {
             unpark(c, community, record)?;
             out.added.push(record.asset_id);
+            // The entry's edit was judged with it, and may wait for its editor's history.
+            out.needs_history
+                .extend(edits::needs_history(c, community, Some(&record.blob_id))?);
             Settled::Holds
         }
         Outcome::Held => {
@@ -855,7 +924,13 @@ pub(super) fn apply_row(
                 snapshot::on_snapshot(c, community, &part, &carried)?;
             }
             // Rule 3: a remove is a hint; the caller re-reads the list.
-            AssetOp::Remove { .. } => out.hint_remove = true,
+            AssetOp::Remove { asset_id, kind, .. } => {
+                out.hint_remove = true;
+                if *kind == ASSET_KIND_SOUND {
+                    out.removes
+                        .push((*asset_id, *raw.sender.user_id.as_bytes()));
+                }
+            }
             AssetOp::Request { for_device } => {
                 out.requests.push(*for_device);
                 snapshot::on_request(c, community, row.seq)?;
@@ -866,20 +941,17 @@ pub(super) fn apply_row(
     Ok((out, false))
 }
 
-/// `[dropped_asset_ids, needs_history_users, complete]` for the community.
+/// `[dropped_asset_ids, needs_history_users, complete]` for the community: the uploaders its parked
+/// records wait for, and `newly`, whose history something began to wait for in this very call. An
+/// edit that waited before is not repeated here: `asset_edits_ingest` reports those.
 fn report(
     c: &rusqlite::Connection,
     community: &[u8; 16],
     dropped: &[[u8; 16]],
+    newly: BTreeSet<[u8; 16]>,
 ) -> Result<Vec<u8>, StorageError> {
-    let users: Vec<[u8; 16]> = {
-        let mut stmt = c.prepare(
-            "SELECT DISTINCT uploader_user FROM app_asset_parked WHERE community_id=?1 \
-             AND waiting=?2 AND uploader_user IS NOT NULL ORDER BY uploader_user",
-        )?;
-        stmt.query_map(params![community.as_slice(), WAIT_HISTORY], |r| r.get(0))?
-            .collect::<Result<_, _>>()?
-    };
+    let mut users = newly;
+    users.extend(awaited_uploaders(c, community)?);
     let complete = snapshot::settle_join(c, community)?;
     let mut e = Encoder::new();
     e.array(3).array(dropped.len());
@@ -892,6 +964,20 @@ fn report(
     }
     e.uint(u64::from(complete));
     Ok(e.into_vec())
+}
+
+/// The uploaders whose device-list history a parked record of the community waits for.
+fn awaited_uploaders(
+    c: &rusqlite::Connection,
+    community: &[u8; 16],
+) -> Result<BTreeSet<[u8; 16]>, StorageError> {
+    let mut stmt = c.prepare(
+        "SELECT DISTINCT uploader_user FROM app_asset_parked WHERE community_id=?1 \
+         AND waiting=?2 AND uploader_user IS NOT NULL",
+    )?;
+    stmt.query_map(params![community.as_slice(), WAIT_HISTORY], |r| r.get(0))?
+        .collect::<Result<_, _>>()
+        .map_err(Into::into)
 }
 
 /// Spec § 4: the catalog holds an accepted entry for every live, confirmed reference of the lists
@@ -1099,6 +1185,64 @@ pub(super) fn current_icon_entry(
     .map(|(record, _, _)| record))
 }
 
+/// `assets_catalog`'s answer.
+fn catalog_answer(c: &rusqlite::Connection, community: &[u8; 16]) -> Result<Vec<u8>, StorageError> {
+    let sounds = edits::shown_sounds(c, community)?;
+    let mut seen: Vec<String> = Vec::with_capacity(sounds.len());
+    let mut e = Encoder::new();
+    e.array(sounds.len());
+    for sound in &sounds {
+        let key = name_key(&sound.name);
+        let earlier = seen.iter().filter(|k| **k == key).count() as u64;
+        seen.push(key);
+        e.array(13)
+            .bytes(&sound.record.asset_id)
+            .bytes(&sound.record.blob_id)
+            .bytes(&sound.record.key)
+            .bytes(&sound.record.nonce)
+            .uint(sound.record.size)
+            .text(&sound.name)
+            .text(&sound.icon)
+            .uint(u64::from(sound.duration_ms))
+            .bytes(&sound.uploader_user)
+            .uint(sound.created_ts)
+            .uint(if earlier == 0 { 0 } else { earlier + 1 })
+            .uint(sound.edit_rev)
+            .opt_bytes(sound.editor.as_ref().map(<[u8; 16]>::as_slice));
+    }
+    Ok(e.into_vec())
+}
+
+/// Whether a sound other than `except` shows `name` (compared by `name_key`), or an own sound that
+/// is prepared and not sent yet bears it.
+fn name_taken(
+    c: &rusqlite::Connection,
+    community: &[u8; 16],
+    name: &str,
+    except: Option<&[u8; 16]>,
+) -> Result<bool, StorageError> {
+    let key = name_key(name);
+    let shown = edits::shown_sounds(c, community)?;
+    let unsent: Vec<Vec<u8>> = {
+        let mut stmt =
+            c.prepare("SELECT record_cbor FROM app_asset_outbox WHERE community_id=?1 AND sent=0")?;
+        stmt.query_map([community.as_slice()], |r| r.get(0))?
+            .collect::<Result<_, _>>()?
+    };
+    // One the catalog holds already counts by the name it shows.
+    let unsent = unsent
+        .iter()
+        .filter_map(|b| AssetRecord::decode(b).ok())
+        .filter(|r| !shown.iter().any(|s| s.record.asset_id == r.asset_id))
+        .filter_map(|r| r.meta.sound().map(|m| name_key(&m.name)));
+    Ok(shown
+        .iter()
+        .filter(|s| Some(&s.record.asset_id) != except)
+        .map(|s| name_key(&s.name))
+        .chain(unsent)
+        .any(|held| held == key))
+}
+
 /// The kind-4 group of `community` this device holds, with its state.
 pub(super) fn assets_group(
     c: &rusqlite::Connection,
@@ -1169,9 +1313,9 @@ impl ClientCore {
 
     /// Stores the community's reference list of `kind` (`GET …/assets?kind=0` for sounds,
     /// `?kind=1` for the server icon, `?kind=3` for custom emoji), drops every catalog entry of that
-    /// kind whose `blob_id` has no live, confirmed reference in it (spec rule 3), and re-checks the
-    /// parked records of that kind against it: one whose reference is still missing or unconfirmed
-    /// is dropped now. The other kinds' references, entries and parked records are left as they
+    /// kind whose `blob_id` has no live, confirmed reference in it (spec rule 3) with the sound's
+    /// edit, and re-checks the parked records of that kind against it: one whose reference is still
+    /// missing or unconfirmed is dropped now. The other kinds' references, entries and parked records are left as they
     /// are. Answers `[dropped_asset_ids, needs_history_users, complete]`; `complete` needs all three
     /// kinds' lists read since the join, prune or gap. A kind other than 0, 1 or 3 is
     /// `E_ASSET_KIND` (profile pictures have their own list, `avatar_refs_ingest`).
@@ -1195,6 +1339,16 @@ impl ClientCore {
         }
         self.write(|_, u| {
             u.with_conn(|c| {
+                // A reference deleted and made again names the same bytes: it starts without the old
+                // one's edit (protocol/04 § Asset edit).
+                for r in &refs {
+                    let renewed = reference(c, community, &r.blob_id)?.is_some_and(|old| {
+                        (old.created_ts, old.uploader_device) != (r.created_ts, r.uploader_device)
+                    });
+                    if renewed {
+                        edits::forget(c, community, &r.blob_id)?;
+                    }
+                }
                 c.execute(
                     "DELETE FROM app_asset_refs WHERE community_id=?1 AND kind=?2",
                     params![community.as_slice(), i64::from(kind)],
@@ -1226,10 +1380,10 @@ impl ClientCore {
                         .collect::<Result<_, _>>()?
                 };
                 for asset in &dropped {
-                    c.execute(
-                        "DELETE FROM app_asset_catalog WHERE community_id=?1 AND asset_id=?2",
-                        params![community.as_slice(), asset.as_slice()],
-                    )?;
+                    drop_entry(c, community, asset)?;
+                }
+                if kind == ASSET_KIND_SOUND {
+                    edits::forget_unreferenced(c, community)?;
                 }
                 let mut out = ApplyAssets::default();
                 for (record, arrival) in parked(c, community, None)? {
@@ -1237,7 +1391,7 @@ impl ClientCore {
                         settle(c, community, &record, arrival, None, true, &mut out)?;
                     }
                 }
-                report(c, community, &dropped)
+                report(c, community, &dropped, out.needs_history)
             })
             .map_err(Into::into)
         })
@@ -1245,8 +1399,8 @@ impl ClientCore {
 
     /// Validates `user`'s signed device-list history (from version 1, `GET
     /// /v1/users/{user_id}/device-list?after=0`) against the SSK this device trusts for the user,
-    /// then judges that user's parked records by add-time key validity against it. A history that
-    /// does not validate changes nothing and is refused with its code; the records stay parked
+    /// then judges that user's parked records by add-time key validity against it, and the edits that
+    /// wait for it. A history that does not validate changes nothing and is refused with its code; the records stay parked
     /// (fail closed). Answers the same report as `asset_refs_ingest`.
     pub fn asset_history_ingest(
         &mut self,
@@ -1271,7 +1425,10 @@ impl ClientCore {
                         &mut out,
                     )?;
                 }
-                report(c, community, &[])
+                edits::judge_by_history(c, community, user, &lists)?;
+                // Nothing waits for this history any more.
+                out.needs_history.remove(user);
+                report(c, community, &[], out.needs_history)
             })
             .map_err(Into::into)
         })
@@ -1282,7 +1439,7 @@ impl ClientCore {
     /// in the asset outbox. Refuses a name `normalise_name`
     /// refuses, an icon over 32 bytes or a duration outside 1 to 10 000 ms (`E_ASSET_META`), a clip
     /// whose ciphertext would pass the 2 MiB cap (`E_CORE_LIMIT`), and a name whose `name_key` the
-    /// community's catalog already holds (`E_ASSET_NAME_TAKEN`). Answers `[asset_id, blob_id,
+    /// community's catalog already shows (`E_ASSET_NAME_TAKEN`). Answers `[asset_id, blob_id,
     /// stored]`: the caller `PUT`s `stored` under `blob_id` and confirms it, then calls
     /// `asset_send_add`.
     pub fn asset_prepare_sound(
@@ -1304,28 +1461,7 @@ impl ClientCore {
         if clip.len().saturating_add(crate::attachment::TAG_LEN) > MAX_SOUND_STORED {
             return Err(ClientError::new(E_CORE_LIMIT, "the clip is too large"));
         }
-        let key = name_key(&name);
-        let taken = self.read(|c| {
-            let held = catalog_entries(c, community)?;
-            let unsent: Vec<Vec<u8>> = {
-                let mut stmt = c.prepare(
-                    "SELECT record_cbor FROM app_asset_outbox WHERE community_id=?1 AND sent=0",
-                )?;
-                stmt.query_map([community.as_slice()], |r| r.get(0))?
-                    .collect::<Result<_, _>>()?
-            };
-            Ok(held
-                .iter()
-                .filter_map(|(r, _, _)| r.meta.sound().map(|m| m.name.clone()))
-                .chain(
-                    unsent
-                        .iter()
-                        .filter_map(|b| AssetRecord::decode(b).ok())
-                        .filter_map(|r| r.meta.sound().map(|m| m.name.clone())),
-                )
-                .any(|held| name_key(&held) == key))
-        })?;
-        if taken {
+        if self.read(|c| name_taken(c, community, &name, None))? {
             return Err(ClientError::new(E_ASSET_NAME_TAKEN, ""));
         }
         let sound_key = self.random_asset::<32>()?;
@@ -1433,12 +1569,13 @@ impl ClientCore {
     /// not hold the reference yet): otherwise every other member would refuse it, so it does not
     /// enter the catalog either, its outbox entry stays unsent, and the answer is `E_ASSET_CLOCK`
     /// (final review I2). The caller deletes the reference; failing that, the outbox's next retry
-    /// refuses again and asks for the delete (`assets_due` action 4).
+    /// refuses again and asks for the delete (`assets_due` action 4). Answers the editors whose
+    /// history an edit of the sound waits for: somebody can edit it before this answer is here.
     pub fn asset_send_confirm(
         &mut self,
         asset_id: &[u8; 16],
         response: &[u8],
-    ) -> Result<(), ClientError> {
+    ) -> Result<Vec<[u8; 16]>, ClientError> {
         let own = self.own()?;
         let response = wire::decode_send_response(response)?;
         checked("recv_ts", response.recv_ts)?;
@@ -1483,12 +1620,14 @@ impl ClientCore {
                     "UPDATE app_asset_outbox SET sent=1 WHERE asset_id=?1",
                     [asset_id.as_slice()],
                 )?;
-                Ok(Ok(()))
+                // The entry's edit was judged with it, and may wait for its editor's history.
+                let editors = edits::needs_history(c, &community, Some(&record.blob_id))?;
+                Ok(Ok(editors.into_iter().collect()))
             })?
         })
     }
 
-    /// Drops this device's catalog entry for `asset_id` and encrypts the remove hint (op 1) into
+    /// Drops this device's catalog entry for `asset_id`, a sound's edit with it, and encrypts the remove hint (op 1) into
     /// the community's assets group: `[group_id, upload_body]`. The caller deletes the reference
     /// first (spec § 3, removing a sound). `kind` is the entry's: 0 for a sound, 1 for the server
     /// icon or 3 for a custom emoji; a profile picture's remove is `avatar_send` (`E_ASSET_KIND`
@@ -1512,10 +1651,7 @@ impl ClientCore {
                 user: None,
             },
             move |c| {
-                c.execute(
-                    "DELETE FROM app_asset_catalog WHERE community_id=?1 AND asset_id=?2",
-                    params![community_id.as_slice(), id.as_slice()],
-                )?;
+                drop_entry(c, &community_id, &id)?;
                 c.execute(
                     "DELETE FROM app_asset_outbox WHERE asset_id=?1",
                     [id.as_slice()],
@@ -1544,37 +1680,127 @@ impl ClientCore {
     }
 
     /// The community's catalog: `[[asset_id, blob_id, key, nonce, size, name, icon, duration_ms,
-    /// uploader_user, created_ts, suffix]]` in reference-list order. `suffix` is 0, or for an entry
-    /// whose `name_key` an earlier entry already has, its place among them from 2 (" (2)", spec
-    /// rule 5).
+    /// uploader_user, created_ts, suffix, edit_rev, editor_user]]` in reference-list order. `name`
+    /// and `icon` are the shown ones: the taken edit's, else the record's (protocol/04 § Asset edit).
+    /// `suffix` is 0, or for an entry whose shown name's `name_key` an earlier entry already has, its
+    /// place among them from 2 (" (2)", spec rule 5). `edit_rev` is the `rev` the edit list names for
+    /// the sound, 0 for none, also while that edit is refused or waits: it is the next edit's
+    /// `base_rev`. `editor_user` is who made that very edit, and null unless this device took it.
     pub fn assets_catalog(&self, community: &[u8; 16]) -> Result<Vec<u8>, ClientError> {
-        let entries = self.read(|c| catalog_entries(c, community))?;
-        // The sound catalog: a picture's entry (wire 9) or an emoji's (wire 10) is not a sound.
-        let sounds: Vec<_> = entries
-            .iter()
-            .filter_map(|(r, user, ts)| r.meta.sound().map(|m| (r, m, user, ts)))
-            .collect();
-        let mut seen: Vec<String> = Vec::with_capacity(sounds.len());
-        let mut e = Encoder::new();
-        e.array(sounds.len());
-        for (record, meta, uploader_user, created_ts) in sounds {
-            let key = name_key(&meta.name);
-            let earlier = seen.iter().filter(|k| **k == key).count() as u64;
-            seen.push(key);
-            e.array(11)
-                .bytes(&record.asset_id)
-                .bytes(&record.blob_id)
-                .bytes(&record.key)
-                .bytes(&record.nonce)
-                .uint(record.size)
-                .text(&meta.name)
-                .text(&meta.icon)
-                .uint(u64::from(meta.duration_ms))
-                .bytes(uploader_user)
-                .uint(*created_ts)
-                .uint(if earlier == 0 { 0 } else { earlier + 1 });
+        self.read(|c| catalog_answer(c, community))
+    }
+
+    /// Prepares an edit of a sound: `[rev, sealed]` for `rev = base_rev + 1`, signed by this device
+    /// and sealed under a key derived from the record's. The caller `PUT`s `[base_rev, sealed]`, then
+    /// reads the edit list: nothing is laid over here before `asset_edits_ingest` has judged it, as
+    /// any receiver's. `base_rev` is the catalog's `edit_rev`. After a `409` the edit is prepared
+    /// again: `rev` is bound into the bytes. Refuses a name `normalise_name` refuses and an icon over
+    /// 32 bytes (`E_ASSET_META`), a sound this device holds no record of (`E_CORE_NOT_FOUND`), a
+    /// name another sound shows (`E_ASSET_NAME_TAKEN`; its own does not stand in its way), and a
+    /// `base_rev` with no `rev` after it (`E_CORE_INPUT`).
+    pub fn asset_prepare_edit(
+        &mut self,
+        community: &[u8; 16],
+        asset_id: &[u8; 16],
+        base_rev: u64,
+        name: &str,
+        icon: &str,
+    ) -> Result<Vec<u8>, ClientError> {
+        let own = self.own()?;
+        let rev = base_rev.saturating_add(1);
+        checked("base_rev", rev)?;
+        let meta_error = || ClientError::new(AssetError::Meta.code(), "");
+        let name = normalise_name(name).ok_or_else(meta_error)?;
+        if icon.len() > MAX_ICON_BYTES {
+            return Err(meta_error());
         }
+        let record = self
+            .read(|c| catalog_entry(c, community, asset_id, ASSET_KIND_SOUND))?
+            .ok_or_else(|| ClientError::new(E_CORE_NOT_FOUND, ""))?;
+        if self.read(|c| name_taken(c, community, &name, Some(asset_id)))? {
+            return Err(ClientError::new(E_ASSET_NAME_TAKEN, ""));
+        }
+        let place = EditPlace {
+            community: *community,
+            asset_id: *asset_id,
+            rev,
+        };
+        let sig = crate::bot::command::sign_ed25519(
+            self.signer()?,
+            &edit_signing_bytes(&place, &name, icon, &own.device_id),
+        )
+        .map_err(|_| ClientError::new(super::error::E_CORE_MLS, "signing failed"))?;
+        let edit = AssetEdit {
+            name,
+            icon: icon.to_owned(),
+            sig,
+        };
+        let sealed = seal_edit(&record.key, &self.random_asset::<12>()?, &place, &edit)
+            .map_err(|e| ClientError::new(e.code(), ""))?;
+        let mut e = Encoder::new();
+        e.array(2).uint(rev).bytes(&sealed);
         Ok(e.into_vec())
+    }
+
+    /// Takes the raw answer of `GET …/asset-edits?kind=0`, read after the sounds' reference list, in
+    /// the place of the list held before (protocol/04 § Asset edit, "The list is the current
+    /// state"). An answer of another shape is refused whole (`E_CORE_INPUT`) and changes nothing; in
+    /// any other each row is judged by itself, and one that fails touches its own sound only. Answers
+    /// `[changed, needs_history_users]`: 1 when `assets_catalog` answers otherwise than before, and
+    /// every editor whose device-list history an edit waits for (`asset_history_ingest`). The caller
+    /// never ingests an answer after that of a read it asked for later.
+    pub fn asset_edits_ingest(
+        &mut self,
+        community: &[u8; 16],
+        list: &[u8],
+        now_ms: u64,
+    ) -> Result<Vec<u8>, ClientError> {
+        self.own()?;
+        checked("now_ms", now_ms)?;
+        let rows = edits::decode_list(list)?;
+        self.write(|_, u| {
+            u.with_conn(|c| {
+                let before = catalog_answer(c, community)?;
+                edits::replace(c, community, &rows)?;
+                let changed = catalog_answer(c, community)? != before;
+                let users = edits::needs_history(c, community, None)?;
+                let mut e = Encoder::new();
+                e.array(2).uint(u64::from(changed)).array(users.len());
+                for user in &users {
+                    e.bytes(user);
+                }
+                Ok(e.into_vec())
+            })
+            .map_err(Into::into)
+        })
+    }
+
+    /// Whose device-list history the community's records and edits wait for: `[changed, [[user, version|null], ...]]`,
+    /// `version` being that of the list this device trusts for the user. First judges again, by that list, the edits it
+    /// may settle now: those that wait, and those refused by a history older than it (`edits::judge_again`); `changed`
+    /// is 1 when `assets_catalog` answers otherwise than before. A caller that fetched a user's history in vain need not
+    /// fetch it again while the version is the same.
+    pub fn asset_histories_due(&mut self, community: &[u8; 16]) -> Result<Vec<u8>, ClientError> {
+        self.own()?;
+        self.write(|_, u| {
+            u.with_conn(|c| {
+                let before = catalog_answer(c, community)?;
+                edits::judge_again(c, community)?;
+                let changed = catalog_answer(c, community)? != before;
+                let mut users = awaited_uploaders(c, community)?;
+                users.extend(edits::needs_history(c, community, None)?);
+                let mut e = Encoder::new();
+                e.array(2).uint(u64::from(changed)).array(users.len());
+                for user in &users {
+                    let held = super::avatars::owner_list(c, user)?;
+                    e.array(2)
+                        .bytes(user)
+                        .opt_uint(held.map(|list| list.unsigned.version));
+                }
+                Ok(e.into_vec())
+            })
+            .map_err(Into::into)
+        })
     }
 
     /// Encrypts `op` into the community's assets group as class 5, running `in_unit` in the same

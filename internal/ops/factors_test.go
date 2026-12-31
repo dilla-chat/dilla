@@ -3,6 +3,7 @@ package ops_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"slices"
 	"sync"
 	"testing"
@@ -307,5 +308,20 @@ func TestTheResetDeletesPasskeysUnderEveryRelyingParty(t *testing.T) {
 		if creds, _ := h.Repo.ListWebauthnCredentials(t.Context(), uid, rp); len(creds) != 0 {
 			t.Errorf("after the reset: %d passkeys under %s, want 0", len(creds), rp)
 		}
+	}
+}
+
+// The deletion took what the instance noted about the person, and nothing would take a change written after it.
+func TestADeletedAccountIsNotReset(t *testing.T) {
+	h := newOpsHarness(t)
+	uid, _ := seedFactorUser(t, h)
+	if _, err := ops.DeleteAccount(t.Context(), h.Repo, uid, h.Clock.Now().Unix(), ops.DeleteAccountOptions{}); err != nil {
+		t.Fatalf("DeleteAccount: %v", err)
+	}
+	if err := ops.ResetFactors(t.Context(), h.Repo, nil, uid, h.Clock.Now().Unix()); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("ResetFactors = %v, want ErrNotFound", err)
+	}
+	if rows, err := h.Repo.ListSignInChanges(t.Context(), uid, 10); err != nil || len(rows) != 0 {
+		t.Errorf("%d changes are kept for a deleted account (%v), want none", len(rows), err)
 	}
 }

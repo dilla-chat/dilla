@@ -1,0 +1,57 @@
+DILLA
+Search or jump to…
+Ctrl K
+D
+general
+Threads
+3
+Members
+Midgard Crew
+1 online
+·
+0 in voice
+TODAY
+ONLINE — 1
+Remove this message for everyone?
+general
+Ada
+AD
+AD
+11:02
+idle
+The message is removed from #general for everyone. The files its	author uploaded are then deleted from the host, unless another	message still shows them. Files somebody else uploaded stay.
+MC
+OFFLINE — 2
+BJ
+11:05
+Björn
+BJ
+offline
+Copies someone already saved stay with them. This cannot be undone.
+Mira
+This server keeps no moderation log.
+MI
+offline
+The message, so you can see it is the right one
+the map from saturday, and who gets what
+Shown here only.
+Cancel
+Remove
+and the drums
+war-drums.wav
+471 KB
+play war-drums.wav
+save
+Mira
+MI
+11:11
+everyone who was there
+everyone-we-know-of…
+18 KB · TXT
+›
+Message #general
+send ↵
+Ada
+AD
+⇧↵ new line
+idle

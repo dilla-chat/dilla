@@ -58,6 +58,7 @@ pub(crate) fn client_error_code(error: &crate::ClientError) -> &str {
         E::Store(_) => "E_STORE",
         E::NoIdentity => "E_NO_IDENTITY",
         E::Revoked => "E_REVOKED",
+        E::AccountDeleted { .. } => "E_ACCOUNT_DELETED",
         E::ServerRestored => "E_SERVER_RESTORED",
         E::FactorRequired => "E_FACTOR_REQUIRED",
         E::Network(_) => "E_NETWORK",
@@ -138,6 +139,12 @@ fn is_pattern(pattern: &str) -> bool {
         })
 }
 
+/// Whether the slowest routes may show `pattern`. The reports' may not: one there tells whoever looks at the screen that a
+/// report was filed from this device.
+fn may_show(pattern: &str) -> bool {
+    is_pattern(pattern) && !pattern.contains(" /v1/reports")
+}
+
 impl Diagnostics {
     /// Records one error code (controller.ts `recordError`): the last [`ERROR_LIMIT`] are kept.
     pub fn record_error(&self, code: &str) {
@@ -147,7 +154,7 @@ impl Diagnostics {
     /// Records the round trip of one socket request, by route pattern (`GET /v1/x/{id}`). It publishes only when the
     /// slowest [`SLOW_ROUTE_LIMIT`] change, so a busy socket does not wake the UI on every response.
     pub fn record_route(&self, pattern: &str, ms: f64) {
-        if !is_pattern(pattern) {
+        if !may_show(pattern) {
             return;
         }
         let top = {
@@ -259,6 +266,20 @@ mod tests {
         assert!(is_pattern("GET /v1/users/{user_id}/device-list"));
         assert!(!is_pattern("GET /v1/users/{UserId}"));
         assert!(!is_pattern(&format!("GET /v1/{}", "a".repeat(25))));
+    }
+
+    #[test]
+    fn a_reports_route_is_never_shown() {
+        use crate::http::routes::{self, TABLE};
+        assert!(may_show("GET /v1/channels/{id}"));
+        let shown: Vec<_> = TABLE
+            .iter()
+            .filter(|e| e.path.contains("report"))
+            .map(|e| format!("{} {}", e.method, e.path.split('?').next().unwrap()))
+            .filter(|pattern| may_show(pattern))
+            .collect();
+        assert_eq!(shown, Vec::<String>::new());
+        assert!(routes::lookup(&http::Method::POST, "/v1/reports").is_some());
     }
 
     fn state() -> AppState {

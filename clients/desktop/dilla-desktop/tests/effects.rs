@@ -1232,13 +1232,12 @@ fn the_selection_ring_does_not_move_a_ledge(cx: &mut TestAppContext) {
     let inner0 = inner(vcx, &tiles[0]);
     let focus = vcx.update(|_, cx| {
         voice::ui_of(id, cx)
-            .and_then(|u| u.stage_focus_handle())
+            .and_then(|u| u.tiles_focus_handle())
             .expect("the stage's focus")
     });
     vcx.update(|window, cx| {
         window.focus(&focus, cx);
         let ui = voice::ui_mut(id, cx);
-        ui.pointer = false;
         ui.selected = 0;
     });
     redraw_screen(vcx, &app);
@@ -1252,10 +1251,7 @@ fn the_selection_ring_does_not_move_a_ledge(cx: &mut TestAppContext) {
         "the card's box is the same"
     );
     let inner1 = inner(vcx, &tiles[0]);
-    assert!(
-        (f32::from(inner1.origin.x - inner0.origin.x) - 1.0).abs() < 0.01,
-        "the ring really widened: {inner0:?} -> {inner1:?}"
-    );
+    assert_eq!(inner1, inner0, "the ring is drawn round the card");
     frames(vcx, 16, 1);
     let now = heights(vcx, id);
     let tile_h = |h: &[(LedgeKind, Vec<f32>)]| -> Vec<f32> {
@@ -1640,22 +1636,6 @@ fn the_soundboard_picker_is_an_occluder_over_the_snow(cx: &mut TestAppContext) {
 
 // ---- Solid boxes, the top bar, the rail, and the viewers --------------------------------------------------------------
 
-/// Opens the lightbox on one image of the window's conversation (a drawn fixture has no client).
-fn open_viewer(vcx: &mut VisualTestContext, id: WindowId) {
-    let _ = id;
-    vcx.update(|window, cx| {
-        dilla_desktop::screens::attachments::ui::open_lightbox(
-            None,
-            ChannelId([3; 16]),
-            1,
-            vec![(0, "picture.png".to_owned(), 1000)],
-            0,
-            window,
-            cx,
-        );
-    });
-}
-
 /// The settled piles and the falling flakes of `name`, then a viewer over it: nothing of the snow is drawn, no frame is
 /// asked for; closed, the piles are back and the frames go on.
 fn viewer_blanks_the_snow(cx: &mut TestAppContext, name: &str) {
@@ -1670,7 +1650,7 @@ fn viewer_blanks_the_snow(cx: &mut TestAppContext, name: &str) {
     );
     let (flakes, piles) = vcx.update(|_, cx| layer::painted(id, cx)).expect("a layer");
     assert!(!flakes.is_empty() && !piles.is_empty(), "snow is drawn");
-    open_viewer(vcx, id);
+    open_viewer(vcx);
     redraw(vcx, &app);
     frames(vcx, 16, 3);
     assert_eq!(paused(vcx, id), Some(PauseReason::ViewerOpen));
@@ -1758,6 +1738,8 @@ fn the_top_bar_and_the_rail_hold_no_snow(cx: &mut TestAppContext) {
 fn snow_falls_around_the_cards_not_through_them(cx: &mut TestAppContext) {
     let (_, vcx, id) = two_card_stage(cx, false);
     let tiles = stage_tiles(vcx, id);
+    // The cards have come in: one that rises to its place may meet a flake there.
+    frames(vcx, 16, 60);
     let mut seen = 0;
     for _ in 0..500 {
         frames(vcx, 16, 1);
@@ -1841,7 +1823,7 @@ fn solid_boxes(vcx: &mut VisualTestContext, id: WindowId) -> Vec<Bounds<Pixels>>
 fn the_lightbox_wakes_the_snow_when_it_closes_and_not_while_open(cx: &mut TestAppContext) {
     let (app, vcx, id) = snow(cx, "messages/link-preview", dec(24), true);
     frames(vcx, 16, 20);
-    open_viewer(vcx, id);
+    open_viewer(vcx);
     redraw(vcx, &app);
     frames(vcx, 16, 3);
     assert_eq!(paused(vcx, id), Some(PauseReason::ViewerOpen));
@@ -2005,9 +1987,10 @@ fn boxes_of(
     boxes(vcx, id)
 }
 
-/// M10: the add dialog's icon popover is an occluder at priority 6.
+/// M10: the add dialog's icon popover is an occluder on the popovers' own layer.
 #[gpui::test]
 fn the_add_icon_popover_is_an_occluder_over_the_snow(cx: &mut TestAppContext) {
+    use dilla_desktop_ui::components::POPOVER_PRIORITY;
     let (app, vcx, id) = two_card_stage(cx, true);
     vcx.update(|window, cx| {
         let community = voice::ui_of(id, cx).expect("ui").state.voice.call.community;
@@ -2030,7 +2013,7 @@ fn the_add_icon_popover_is_an_occluder_over_the_snow(cx: &mut TestAppContext) {
     let (_, over) = boxes(vcx, id);
     assert!(
         over.iter()
-            .any(|(l, _, b)| *l == 6 && b.size.width > px(50.0)),
+            .any(|(l, _, b)| *l == POPOVER_PRIORITY && b.size.width > px(50.0)),
         "the popover is an occluder: {over:?}"
     );
 }
@@ -2124,7 +2107,7 @@ fn nothing_falls_under_a_viewer_but_none_is_lost(cx: &mut TestAppContext) {
     frames(vcx, 16, 900);
     let before = piled(vcx, id);
     assert!(before > 4.0);
-    open_viewer(vcx, id);
+    open_viewer(vcx);
     redraw_screen(vcx, &app);
     frames(vcx, 16, 3);
     assert_eq!(paused(vcx, id), Some(PauseReason::ViewerOpen));
@@ -2436,7 +2419,7 @@ fn a_lying_piece_falls_off_a_moved_ledge_under_battery_saver(cx: &mut TestAppCon
 #[gpui::test]
 fn a_viewer_keeps_what_lies_on_a_moved_ledge(cx: &mut TestAppContext) {
     let (app, vcx, id, size) = holiday_with_lying(cx);
-    open_viewer(vcx, id);
+    open_viewer(vcx);
     redraw(vcx, &app);
     frames(vcx, 16, 3);
     let before = lying_total(vcx, id);
@@ -2468,7 +2451,7 @@ fn a_viewer_stops_shedding_under_battery_saver(cx: &mut TestAppContext) {
     assert!(piled(vcx, id) > 4.0);
     vcx.update(|_, cx| effects::set_low_power(true, cx));
     frames(vcx, 16, 2);
-    open_viewer(vcx, id);
+    open_viewer(vcx);
     redraw_screen(vcx, &app);
     frames(vcx, 16, 3);
     vcx.update(|_, cx| voice::ui_mut(id, cx).state = Arc::new(AppState::default()));
@@ -2882,7 +2865,7 @@ fn nothing_reacts_under_a_viewer_or_a_covering_card(cx: &mut TestAppContext) {
     vcx.update(|window, cx| voice::toggle_tile_fullscreen(tiles[0].clone(), window, cx));
     redraw_screen(vcx, &app);
     frames(vcx, 16, 3);
-    open_viewer(vcx, id);
+    open_viewer(vcx);
     redraw_screen(vcx, &app);
     frames(vcx, 16, 3);
     assert_eq!(paused(vcx, id), Some(PauseReason::ViewerOpen));

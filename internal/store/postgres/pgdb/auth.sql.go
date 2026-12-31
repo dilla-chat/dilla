@@ -12,9 +12,39 @@ import (
 	id "github.com/dilla-chat/dilla/internal/id"
 )
 
+const addSignInChange = `-- name: AddSignInChange :one
+INSERT INTO sign_in_changes (user_id, kind, name, device_id, passkey, at) VALUES (
+  $1, $2, $3, $4, $5, $6)
+RETURNING id
+`
+
+type AddSignInChangeParams struct {
+	UserID   id.ID
+	Kind     int64
+	Name     sql.NullString
+	DeviceID *id.ID
+	Passkey  []byte
+	At       int64
+}
+
+func (q *Queries) AddSignInChange(ctx context.Context, arg AddSignInChangeParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, addSignInChange,
+		arg.UserID,
+		arg.Kind,
+		arg.Name,
+		arg.DeviceID,
+		arg.Passkey,
+		arg.At,
+	)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
 const changePasswordCredential = `-- name: ChangePasswordCredential :exec
 INSERT INTO password_credentials (user_id, phc, updated, changed_at) VALUES ($1, $2, $3, $4)
-ON CONFLICT (user_id) DO UPDATE SET phc = excluded.phc, updated = excluded.updated, changed_at = excluded.changed_at
+ON CONFLICT (user_id) DO UPDATE SET phc = excluded.phc, updated = excluded.updated, changed_at = excluded.changed_at,
+  reset_expires = NULL
 `
 
 type ChangePasswordCredentialParams struct {
@@ -146,6 +176,22 @@ func (q *Queries) CountRecoveryCodes(ctx context.Context, arg CountRecoveryCodes
 	return count, err
 }
 
+const deleteCeremoniesByUser = `-- name: DeleteCeremoniesByUser :execrows
+DELETE FROM webauthn_ceremonies WHERE user_id = $1
+`
+
+type DeleteCeremoniesByUserParams struct {
+	UserID *id.ID
+}
+
+func (q *Queries) DeleteCeremoniesByUser(ctx context.Context, arg DeleteCeremoniesByUserParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteCeremoniesByUser, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const deleteCeremony = `-- name: DeleteCeremony :execrows
 DELETE FROM webauthn_ceremonies WHERE id = $1
 `
@@ -162,7 +208,55 @@ func (q *Queries) DeleteCeremony(ctx context.Context, arg DeleteCeremonyParams) 
 	return result.RowsAffected()
 }
 
-const deleteRecoveryCodes = `-- name: DeleteRecoveryCodes :exec
+const deleteLoginAttemptsByUser = `-- name: DeleteLoginAttemptsByUser :execrows
+DELETE FROM login_attempts WHERE user_id = $1
+`
+
+type DeleteLoginAttemptsByUserParams struct {
+	UserID *id.ID
+}
+
+func (q *Queries) DeleteLoginAttemptsByUser(ctx context.Context, arg DeleteLoginAttemptsByUserParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteLoginAttemptsByUser, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const deleteOIDCIdentitiesByUser = `-- name: DeleteOIDCIdentitiesByUser :execrows
+DELETE FROM oidc_identities WHERE user_id = $1
+`
+
+type DeleteOIDCIdentitiesByUserParams struct {
+	UserID id.ID
+}
+
+func (q *Queries) DeleteOIDCIdentitiesByUser(ctx context.Context, arg DeleteOIDCIdentitiesByUserParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteOIDCIdentitiesByUser, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const deletePasswordCredential = `-- name: DeletePasswordCredential :execrows
+DELETE FROM password_credentials WHERE user_id = $1
+`
+
+type DeletePasswordCredentialParams struct {
+	UserID id.ID
+}
+
+func (q *Queries) DeletePasswordCredential(ctx context.Context, arg DeletePasswordCredentialParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deletePasswordCredential, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const deleteRecoveryCodes = `-- name: DeleteRecoveryCodes :execrows
 DELETE FROM recovery_codes WHERE user_id = $1
 `
 
@@ -170,12 +264,31 @@ type DeleteRecoveryCodesParams struct {
 	UserID id.ID
 }
 
-func (q *Queries) DeleteRecoveryCodes(ctx context.Context, arg DeleteRecoveryCodesParams) error {
-	_, err := q.db.ExecContext(ctx, deleteRecoveryCodes, arg.UserID)
-	return err
+func (q *Queries) DeleteRecoveryCodes(ctx context.Context, arg DeleteRecoveryCodesParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteRecoveryCodes, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
-const deleteTOTP = `-- name: DeleteTOTP :exec
+const deleteSignInChangesByUser = `-- name: DeleteSignInChangesByUser :execrows
+DELETE FROM sign_in_changes WHERE user_id = $1
+`
+
+type DeleteSignInChangesByUserParams struct {
+	UserID id.ID
+}
+
+func (q *Queries) DeleteSignInChangesByUser(ctx context.Context, arg DeleteSignInChangesByUserParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteSignInChangesByUser, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const deleteTOTP = `-- name: DeleteTOTP :execrows
 DELETE FROM totp_secrets WHERE user_id = $1
 `
 
@@ -183,9 +296,12 @@ type DeleteTOTPParams struct {
 	UserID id.ID
 }
 
-func (q *Queries) DeleteTOTP(ctx context.Context, arg DeleteTOTPParams) error {
-	_, err := q.db.ExecContext(ctx, deleteTOTP, arg.UserID)
-	return err
+func (q *Queries) DeleteTOTP(ctx context.Context, arg DeleteTOTPParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteTOTP, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const deleteWebauthnCredential = `-- name: DeleteWebauthnCredential :execrows
@@ -206,7 +322,7 @@ func (q *Queries) DeleteWebauthnCredential(ctx context.Context, arg DeleteWebaut
 	return result.RowsAffected()
 }
 
-const deleteWebauthnCredentialsByUser = `-- name: DeleteWebauthnCredentialsByUser :exec
+const deleteWebauthnCredentialsByUser = `-- name: DeleteWebauthnCredentialsByUser :execrows
 DELETE FROM webauthn_credentials WHERE user_id = $1
 `
 
@@ -214,9 +330,28 @@ type DeleteWebauthnCredentialsByUserParams struct {
 	UserID id.ID
 }
 
-func (q *Queries) DeleteWebauthnCredentialsByUser(ctx context.Context, arg DeleteWebauthnCredentialsByUserParams) error {
-	_, err := q.db.ExecContext(ctx, deleteWebauthnCredentialsByUser, arg.UserID)
-	return err
+func (q *Queries) DeleteWebauthnCredentialsByUser(ctx context.Context, arg DeleteWebauthnCredentialsByUserParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteWebauthnCredentialsByUser, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const deleteWebauthnUsersByUser = `-- name: DeleteWebauthnUsersByUser :execrows
+DELETE FROM webauthn_users WHERE user_id = $1
+`
+
+type DeleteWebauthnUsersByUserParams struct {
+	UserID id.ID
+}
+
+func (q *Queries) DeleteWebauthnUsersByUser(ctx context.Context, arg DeleteWebauthnUsersByUserParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteWebauthnUsersByUser, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const evictOldestDiscoverableLogins = `-- name: EvictOldestDiscoverableLogins :execrows
@@ -306,6 +441,26 @@ func (q *Queries) GetOIDCIdentity(ctx context.Context, arg GetOIDCIdentityParams
 	var user_id id.ID
 	err := row.Scan(&user_id)
 	return user_id, err
+}
+
+const getPassword = `-- name: GetPassword :one
+SELECT phc, reset_expires FROM password_credentials WHERE user_id = $1
+`
+
+type GetPasswordParams struct {
+	UserID id.ID
+}
+
+type GetPasswordRow struct {
+	Phc          string
+	ResetExpires sql.NullInt64
+}
+
+func (q *Queries) GetPassword(ctx context.Context, arg GetPasswordParams) (GetPasswordRow, error) {
+	row := q.db.QueryRowContext(ctx, getPassword, arg.UserID)
+	var i GetPasswordRow
+	err := row.Scan(&i.Phc, &i.ResetExpires)
+	return i, err
 }
 
 const getPasswordChangedAt = `-- name: GetPasswordChangedAt :one
@@ -423,6 +578,86 @@ func (q *Queries) GetWebauthnUserHandle(ctx context.Context, arg GetWebauthnUser
 	return user_handle, err
 }
 
+const listRecoveryCodes = `-- name: ListRecoveryCodes :many
+SELECT code_hash, created FROM recovery_codes WHERE user_id = $1 ORDER BY code_hash
+`
+
+type ListRecoveryCodesParams struct {
+	UserID id.ID
+}
+
+type ListRecoveryCodesRow struct {
+	CodeHash []byte
+	Created  int64
+}
+
+func (q *Queries) ListRecoveryCodes(ctx context.Context, arg ListRecoveryCodesParams) ([]ListRecoveryCodesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listRecoveryCodes, arg.UserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListRecoveryCodesRow{}
+	for rows.Next() {
+		var i ListRecoveryCodesRow
+		if err := rows.Scan(&i.CodeHash, &i.Created); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSignInChanges = `-- name: ListSignInChanges :many
+SELECT id, user_id, kind, name, device_id, passkey, at FROM sign_in_changes WHERE id IN (
+  SELECT c.id FROM sign_in_changes c WHERE c.user_id = $1 ORDER BY c.kind = 4, c.id DESC LIMIT $2::bigint
+) ORDER BY id DESC
+`
+
+type ListSignInChangesParams struct {
+	UserID  id.ID
+	MaxRows int64
+}
+
+// New backup codes (kind 4) take the places that the other kinds leave: one old code buys a whole set of new ones, so a
+// hundred such rows are cheap and would push the passkey that somebody added out of the list.
+func (q *Queries) ListSignInChanges(ctx context.Context, arg ListSignInChangesParams) ([]SignInChanges, error) {
+	rows, err := q.db.QueryContext(ctx, listSignInChanges, arg.UserID, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []SignInChanges{}
+	for rows.Next() {
+		var i SignInChanges
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.Kind,
+			&i.Name,
+			&i.DeviceID,
+			&i.Passkey,
+			&i.At,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listWebauthnCredentials = `-- name: ListWebauthnCredentials :many
 SELECT cred_id, rp_id, user_id, public_key, sign_count, attestation_type, attestation_format, transports, flags, extensions_json, name, created, last_used FROM webauthn_credentials WHERE rp_id = $1 AND user_id = $2 ORDER BY created
 `
@@ -498,6 +733,53 @@ func (q *Queries) PruneCeremonies(ctx context.Context, arg PruneCeremoniesParams
 	return result.RowsAffected()
 }
 
+const pruneLoginAttempts = `-- name: PruneLoginAttempts :execrows
+WITH oldest AS MATERIALIZED (
+  SELECT id FROM login_attempts ORDER BY id LIMIT $3::bigint FOR UPDATE SKIP LOCKED
+)
+DELETE FROM login_attempts
+WHERE id IN (SELECT oldest.id FROM oldest) AND (at < $1::bigint OR at > $2::bigint)
+`
+
+type PruneLoginAttemptsParams struct {
+	Before  int64
+	Later   int64
+	MaxRows int64
+}
+
+// Among the max_rows oldest rows alone, which the primary key finds: rows get their ids in the order of time. So the sweep
+// never reads the table, and needs no index on `at`. A row from after `later` was written by a clock that ran ahead; it
+// goes too, because it would stand before all that comes after it.
+// SKIP LOCKED: a sign-in or a deletion that is removing the same rows is not waited for, so the two cannot deadlock.
+func (q *Queries) PruneLoginAttempts(ctx context.Context, arg PruneLoginAttemptsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, pruneLoginAttempts, arg.Before, arg.Later, arg.MaxRows)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const pruneSignInChanges = `-- name: PruneSignInChanges :execrows
+WITH old AS MATERIALIZED (
+  SELECT id FROM sign_in_changes WHERE at < $1::bigint FOR UPDATE SKIP LOCKED
+)
+DELETE FROM sign_in_changes WHERE id IN (SELECT old.id FROM old)
+`
+
+type PruneSignInChangesParams struct {
+	Before int64
+}
+
+// It reads the whole table, once an hour. Nothing limits how many rows an account makes, but each is a confirmed request.
+// SKIP LOCKED: a deletion that is removing the same rows is not waited for, so the two cannot deadlock.
+func (q *Queries) PruneSignInChanges(ctx context.Context, arg PruneSignInChangesParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, pruneSignInChanges, arg.Before)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const putCeremony = `-- name: PutCeremony :exec
 INSERT INTO webauthn_ceremonies (id, kind, user_id, session_json, created, expires)
 VALUES ($1, $2, $3, $4, $5, $6)
@@ -548,7 +830,7 @@ func (q *Queries) PutOIDCIdentity(ctx context.Context, arg PutOIDCIdentityParams
 
 const putPasswordCredential = `-- name: PutPasswordCredential :exec
 INSERT INTO password_credentials (user_id, phc, updated) VALUES ($1, $2, $3)
-ON CONFLICT (user_id) DO UPDATE SET phc = excluded.phc, updated = excluded.updated
+ON CONFLICT (user_id) DO UPDATE SET phc = excluded.phc, updated = excluded.updated, reset_expires = NULL
 `
 
 type PutPasswordCredentialParams struct {
@@ -677,17 +959,21 @@ func (q *Queries) PutWebauthnUser(ctx context.Context, arg PutWebauthnUserParams
 }
 
 const recordLoginAttempt = `-- name: RecordLoginAttempt :exec
-INSERT INTO login_attempts (user_id, ip, method, ok, at) VALUES ($1, $2, $3, $4, $5)
+INSERT INTO login_attempts (user_id, ip, method, ok, at) VALUES (
+  (SELECT u.id FROM users u WHERE u.id = $1 AND u.deleted_at IS NULL FOR KEY SHARE),
+  $2, $3, $4, $5)
 `
 
 type RecordLoginAttemptParams struct {
-	UserID *id.ID
+	UserID id.ID
 	Ip     string
 	Method int64
 	Ok     int64
 	At     int64
 }
 
+// An attempt that ends after the account was deleted counts for the address alone, as one for a name nobody has.
+// FOR KEY SHARE waits for a deletion that is under way, and then sees it.
 func (q *Queries) RecordLoginAttempt(ctx context.Context, arg RecordLoginAttemptParams) error {
 	_, err := q.db.ExecContext(ctx, recordLoginAttempt,
 		arg.UserID,
@@ -697,6 +983,31 @@ func (q *Queries) RecordLoginAttempt(ctx context.Context, arg RecordLoginAttempt
 		arg.At,
 	)
 	return err
+}
+
+const resetPasswordCredential = `-- name: ResetPasswordCredential :execrows
+UPDATE password_credentials SET phc = $1, updated = $2, reset_expires = $3 WHERE user_id = $4
+`
+
+type ResetPasswordCredentialParams struct {
+	Phc          string
+	Updated      int64
+	ResetExpires sql.NullInt64
+	UserID       id.ID
+}
+
+// Only for an account that has a password.
+func (q *Queries) ResetPasswordCredential(ctx context.Context, arg ResetPasswordCredentialParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, resetPasswordCredential,
+		arg.Phc,
+		arg.Updated,
+		arg.ResetExpires,
+		arg.UserID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const updateWebauthnCredential = `-- name: UpdateWebauthnCredential :exec

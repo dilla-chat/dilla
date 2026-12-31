@@ -297,6 +297,122 @@ fn manual_evidence_carries_its_cursor_as_hex() {
     );
 }
 
+fn page_of(rows: Vec<Value>, cursor: Value) -> Vec<u8> {
+    arr_of(vec![u(1), arr_of(rows), cursor]).encode()
+}
+
+/// The Bot says `remove` for a file until every app has read this version. Any other word still refuses the page.
+#[test]
+fn a_page_with_remove_file_decodes() {
+    let page = |action: &str| {
+        let row = arr_of(vec![b(7), t(action), t("spam"), t(""), u(1_800_000_001)]);
+        decode_moderation_page(
+            MODERATION_EVIDENCE,
+            &page_of(vec![row], Value::Null),
+            &community(),
+        )
+    };
+    let (cases, _) = page("remove_file").unwrap();
+    assert_eq!(cases[0].action, "remove_file");
+    assert!(page("remove_all").is_err());
+}
+
+fn manual_row(action: &str, group: Value, seq: Value) -> Vec<Value> {
+    vec![
+        b(7),
+        t(action),
+        t("spam"),
+        u(1_800_000_001),
+        b(9),
+        group,
+        seq,
+    ]
+}
+
+fn manual_page(row: Vec<Value>) -> Result<(Vec<ManualCase>, Option<String>), DecodeError> {
+    decode_manual_page(&page_of(vec![arr_of(row)], Value::Bytes(vec![0xab, 0xcd])))
+}
+
+#[test]
+fn a_manual_case_says_where_and_by_whom() {
+    assert_eq!(MODERATION_MANUAL, 66);
+    assert_eq!(sealed_operation(MODERATION_MANUAL), 166);
+    let place = Some((GroupId([8; 16]), 44));
+    for (word, action) in [
+        ("remove", ManualAction::RemoveMessage),
+        ("remove_file", ManualAction::RemoveFile),
+        ("a later word", ManualAction::Other),
+    ] {
+        let (cases, cursor) = manual_page(manual_row(word, b(8), u(44))).unwrap();
+        assert_eq!(cursor.as_deref(), Some("abcd"));
+        assert_eq!(
+            cases,
+            vec![ManualCase {
+                key: format!("manual:{}", "07".repeat(16)),
+                action,
+                reason: "spam".to_owned(),
+                at: 1_800_000_001,
+                moderator: UserId([9; 16]),
+                place,
+            }]
+        );
+    }
+    let (cases, _) = manual_page(manual_row("warn", Value::Null, Value::Null)).unwrap();
+    assert_eq!(
+        (cases[0].action, cases[0].place),
+        (ManualAction::Warn, None)
+    );
+    let mut longer = manual_row("remove", b(8), u(44));
+    longer.push(t("a later element"));
+    assert_eq!(manual_page(longer).unwrap().0[0].place, place);
+}
+
+#[test]
+fn a_malformed_manual_page_is_refused() {
+    let good = || manual_row("remove", b(8), u(44));
+    let with = |i: usize, v: Value| {
+        let mut row = good();
+        row[i] = v;
+        row
+    };
+    for (what, row) in [
+        ("a short row", good()[..6].to_vec()),
+        (
+            "an id of the wrong length",
+            with(0, Value::Bytes(vec![7; 15])),
+        ),
+        ("an action that is no text", with(1, u(1))),
+        ("an empty reason", with(2, t(""))),
+        ("a reason that is too long", with(2, t(&"r".repeat(1025)))),
+        ("a moderator that is no id", with(4, Value::Null)),
+        ("a group with no message", with(6, Value::Null)),
+        ("a message with no group", with(5, Value::Null)),
+        (
+            "a removal with no place",
+            manual_row("remove", Value::Null, Value::Null),
+        ),
+        (
+            "a file's with no place",
+            manual_row("remove_file", Value::Null, Value::Null),
+        ),
+    ] {
+        assert!(manual_page(row).is_err(), "{what}");
+    }
+    let nine = (0..9).map(|_| arr_of(good())).collect();
+    assert!(decode_manual_page(&page_of(nine, Value::Null)).is_err());
+    let no_version = arr_of(vec![u(2), arr_of(vec![]), Value::Null]).encode();
+    assert!(decode_manual_page(&no_version).is_err());
+}
+
+#[test]
+fn a_manual_case_keeps_its_reason_and_moderator_out_of_debug() {
+    let (cases, _) = manual_page(manual_row("remove", b(8), u(44))).unwrap();
+    let shown = format!("{:?}", cases[0]);
+    assert!(
+        !shown.contains("spam") && !shown.contains("[9, 9") && !shown.contains(&"09".repeat(16))
+    );
+}
+
 #[test]
 fn a_case_from_another_community_and_a_malformed_page_are_refused() {
     let other = arr_of(vec![

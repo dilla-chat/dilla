@@ -20,6 +20,7 @@ import (
 	"github.com/dilla-chat/dilla/internal/cborx"
 	"github.com/dilla-chat/dilla/internal/clock"
 	"github.com/dilla-chat/dilla/internal/id"
+	"github.com/dilla-chat/dilla/internal/ops"
 	"github.com/dilla-chat/dilla/internal/server"
 	"github.com/dilla-chat/dilla/internal/store"
 )
@@ -289,6 +290,9 @@ func (c *Communities) create(w http.ResponseWriter, r *http.Request) {
 	}
 	var afk store.ChannelRow
 	err = c.repo.Tx(r.Context(), func(tx store.Repository) error {
+		if err := auth.HoldCaller(r.Context(), tx, s, now); err != nil {
+			return err
+		}
 		if err := tx.CreateCommunity(r.Context(), communityRow); err != nil {
 			return err
 		}
@@ -298,7 +302,7 @@ func (c *Communities) create(w http.ResponseWriter, r *http.Request) {
 		}); err != nil {
 			return err
 		}
-		if err := appendMemberEpisodeEvent(r.Context(), tx, protocol.EventMemberJoin, out.CommunityID, s.UserID, episode, now); err != nil {
+		if err := ops.AppendMemberEvent(r.Context(), tx, protocol.EventMemberJoin, out.CommunityID, s.UserID, episode, now); err != nil {
 			return err
 		}
 		if err := tx.PutRole(r.Context(), store.RoleRow{
@@ -528,6 +532,10 @@ func (c *Communities) join(w http.ResponseWriter, r *http.Request) {
 	joined := false
 	now := c.clk.Now().Unix()
 	if err := c.repo.Tx(r.Context(), func(tx store.Repository) error {
+		// Before the community, as a deletion does (ops.DeleteAccount): it holds the person and then their communities.
+		if err := auth.HoldCaller(r.Context(), tx, s, now); err != nil {
+			return err
+		}
 		if err := tx.LockCommunity(r.Context(), cid); err != nil {
 			return notFound(err)
 		}
@@ -562,7 +570,7 @@ func (c *Communities) join(w http.ResponseWriter, r *http.Request) {
 		}); err != nil {
 			return err
 		}
-		if err := appendMemberEpisodeEvent(r.Context(), tx, protocol.EventMemberJoin, cid, s.UserID, episode, now); err != nil {
+		if err := ops.AppendMemberEvent(r.Context(), tx, protocol.EventMemberJoin, cid, s.UserID, episode, now); err != nil {
 			return err
 		}
 		joined = true
@@ -655,10 +663,10 @@ func (c *Communities) admitByInvite(ctx context.Context, repo store.Repository, 
 }
 
 // joinGate enforces R17's stored gates: the account must not be banned from the
-// community (a ban whose expiry has passed no longer gates), must be live, and
-// at least min_account_age_seconds old. The screening flag is stored and
+// community (a ban whose expiry has passed no longer gates) and must be at least
+// min_account_age_seconds old. That it is live, auth.HoldCaller has checked. The screening flag is stored and
 // served, never enforced (R17); invite-only communities are admitByInvite's.
-// repo is the join's transaction, holding the
+// repo is the join's transaction, holding the person and the
 // community row lock, so the ban read here cannot go stale before the insert.
 func (c *Communities) joinGate(ctx context.Context, repo store.Repository, row store.CommunityRow, userID id.ID) error {
 	if ban, err := repo.GetBan(ctx, row.ID, userID); err == nil {
@@ -671,9 +679,6 @@ func (c *Communities) joinGate(ctx context.Context, repo store.Repository, row s
 	u, err := repo.GetUser(ctx, userID)
 	if err != nil {
 		return err
-	}
-	if u.DisabledAt != nil || u.DeletedAt != nil {
-		return server.Errorf(server.CodeForbidden, "account disabled")
 	}
 	if row.MinAccountAgeSeconds > 0 {
 		age := c.clk.Now().Unix() - u.Created
@@ -913,21 +918,12 @@ func (c *Communities) removeMember(w http.ResponseWriter, r *http.Request) {
 		if err := stillModerates(r.Context(), tx, m, PermKickMembers); err != nil {
 			return err
 		}
-		member, err := tx.GetMember(r.Context(), m.community, m.target)
+		was, err := ops.EndMembership(r.Context(), tx, m.community, m.target, c.clk.Now().Unix())
 		if err != nil {
 			return err
 		}
-		if err := appendMemberEpisodeEvent(r.Context(), tx, protocol.EventMemberLeave, m.community, m.target, member.EpisodeID, c.clk.Now().Unix()); err != nil {
-			return err
-		}
-		if err := tx.DeleteMember(r.Context(), m.community, m.target); err != nil {
-			return err
-		}
-		if _, err := tx.DeleteUserOverwrites(r.Context(), m.community, m.target); err != nil {
-			return err
-		}
-		if _, err := tx.DeleteCommunityChannelMembers(r.Context(), m.community, m.target); err != nil {
-			return err
+		if !was {
+			return store.ErrNotFound
 		}
 		return tx.Audit(r.Context(), store.AuditRow{
 			Actor: &m.session.UserID, Action: "member.kick",
@@ -960,6 +956,19 @@ func (c *Communities) removeFromGroups(r *http.Request, cid, userID id.ID) {
 	syncAfterMembership(ctx, c.calls, cid, userID, nil)
 }
 
+// ownerCannotGo refuses to let an owner leave, and to delete an owner's account.
+func ownerCannotGo() error {
+	return server.Errorf(server.CodeForbidden, "the owner must transfer ownership or delete the community")
+}
+
+// AfterMembershipEnded is what the others in a community notice when a member has gone without a kick, a ban or a leave
+// (the account was deleted): the person's call sessions and away mark go, and every member re-reads the member list.
+// Call it after the commit. The person is not told: there is no connection left to tell.
+func AfterMembershipEnded(ctx context.Context, calls *Calls, notify *StructureNotifier, communityID, userID id.ID) {
+	syncAfterMembership(ctx, calls, communityID, userID, nil)
+	notify.Changed(ctx, communityID)
+}
+
 func (c *Communities) leave(w http.ResponseWriter, r *http.Request) {
 	row, s, err := c.memberOnly(r)
 	if err != nil {
@@ -967,8 +976,7 @@ func (c *Communities) leave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if row.Owner == s.UserID {
-		server.WriteError(w, server.Errorf(server.CodeForbidden,
-			"the owner must transfer ownership or delete the community"))
+		server.WriteError(w, ownerCannotGo())
 		return
 	}
 	if err := requireCommunityWire(r.Context(), c.repo, s.WireVersion, &row.ID); err != nil {
@@ -985,24 +993,16 @@ func (c *Communities) leave(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if owner == s.UserID {
-			return server.Errorf(server.CodeForbidden,
-				"the owner must transfer ownership or delete the community")
+			return ownerCannotGo()
 		}
-		member, err := tx.GetMember(r.Context(), row.ID, s.UserID)
+		was, err := ops.EndMembership(r.Context(), tx, row.ID, s.UserID, c.clk.Now().Unix())
 		if err != nil {
 			return err
 		}
-		if err := appendMemberEpisodeEvent(r.Context(), tx, protocol.EventMemberLeave, row.ID, s.UserID, member.EpisodeID, c.clk.Now().Unix()); err != nil {
-			return err
+		if !was {
+			return store.ErrNotFound
 		}
-		if err := tx.DeleteMember(r.Context(), row.ID, s.UserID); err != nil {
-			return err
-		}
-		if _, err := tx.DeleteUserOverwrites(r.Context(), row.ID, s.UserID); err != nil {
-			return err
-		}
-		_, err = tx.DeleteCommunityChannelMembers(r.Context(), row.ID, s.UserID)
-		return err
+		return nil
 	}); err != nil {
 		c.fail(w, r, "leave", notFound(err))
 		return
@@ -1014,19 +1014,6 @@ func (c *Communities) leave(w http.ResponseWriter, r *http.Request) {
 	c.notify.Removed(afterCommit(r), row.ID, s.UserID)
 	c.notify.Changed(afterCommit(r), row.ID)
 	w.WriteHeader(http.StatusNoContent)
-}
-
-// appendMemberEpisodeEvent writes the membership event beside the membership row change. Its
-// payload is only the opaque account id and the episode id; profile data stays out.
-func appendMemberEpisodeEvent(ctx context.Context, tx store.Repository, kind protocol.EventKind, community, user, episode id.ID, at int64) error {
-	if episode.IsZero() || at < 0 {
-		return store.ErrConflict
-	}
-	_, err := tx.AppendBotStructuralEvent(ctx, protocol.Event{
-		ID: id.New(), CommunityID: community, Timestamp: uint64(at), Kind: kind,
-		Data: []any{user, episode},
-	})
-	return err
 }
 
 func (c *Communities) delete(w http.ResponseWriter, r *http.Request) {
@@ -1129,7 +1116,8 @@ type transferReq struct {
 // transfer is POST /v1/communities/{id}/owner [user_id]: 204. Only the owner hands the community
 // over, to another member who is not a bot; the previous owner stays a member with their roles,
 // and may then leave like anyone else. The new owner is read and written under the community row
-// lock, with an audit row naming the previous owner, and the members are told after the commit.
+// lock, with an audit row naming the previous owner, and the members are told after the commit. A
+// timeout of the new owner ends with it.
 func (c *Communities) transfer(w http.ResponseWriter, r *http.Request) {
 	row, s, err := c.memberOnly(r)
 	if err != nil {
@@ -1171,7 +1159,7 @@ func (c *Communities) transfer(w http.ResponseWriter, r *http.Request) {
 		if u.Kind != 0 {
 			return server.Errorf(server.CodeInvalidRequest, "a bot account cannot own a community")
 		}
-		// As joinGate: an account that may not join a community may not own one.
+		// As for a join (auth.HoldCaller): an account that may not join a community may not own one.
 		if u.DisabledAt != nil || u.DeletedAt != nil {
 			return server.Errorf(server.CodeInvalidRequest, "that account can no longer own a community")
 		}
@@ -1179,6 +1167,10 @@ func (c *Communities) transfer(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if err := tx.SetCommunityOwner(r.Context(), row.ID, req.UserID); err != nil {
+			return err
+		}
+		// Nobody may lift the owner's timeout, so becoming the owner ends it.
+		if err := tx.DeleteMemberTimeout(r.Context(), row.ID, req.UserID); err != nil && !errors.Is(err, store.ErrNotFound) {
 			return err
 		}
 		return tx.Audit(r.Context(), store.AuditRow{
@@ -1189,6 +1181,7 @@ func (c *Communities) transfer(w http.ResponseWriter, r *http.Request) {
 		c.fail(w, r, "transfer ownership", err)
 		return
 	}
+	c.notify.TimeoutChanged(row.ID, req.UserID)
 	c.notify.Changed(afterCommit(r), row.ID)
 	w.WriteHeader(http.StatusNoContent)
 }

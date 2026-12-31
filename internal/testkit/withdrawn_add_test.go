@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net/http"
 	"testing"
+	"time"
 
 	"github.com/dilla-chat/dilla/internal/dillad/dilladtest"
 	"github.com/dilla-chat/dilla/internal/id"
@@ -113,6 +115,78 @@ func TestAWithdrawnAddIsCommittedAndTakenOutWhateverTheReason(t *testing.T) {
 			t.Errorf("carol's Welcomes = %d, %v, want none", len(ws), err)
 		}
 	})
+}
+
+// The Remove of a device that came in without a Welcome is owed until the device is out, whatever becomes of the
+// Remove or of the instance, and also when the device may be in the group again.
+func TestADeviceWithoutAWelcomeIsTakenOutAndAddedAgain(t *testing.T) {
+	for name, lose := range map[string]func(ctx context.Context, h *dilladtest.Host, g store.GroupRow, remove []byte) error{
+		"the instance stopped before the Remove": func(ctx context.Context, h *dilladtest.Host, g store.GroupRow, remove []byte) error {
+			return errors.Join(h.Server().Repo().DeleteProposals(ctx, g.GroupID, [][]byte{remove}), h.Restart(ctx, ""))
+		},
+		"the Remove ran out": func(ctx context.Context, h *dilladtest.Host, _ store.GroupRow, _ []byte) error {
+			return h.Advance(ctx, 25*time.Hour)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			took := false
+			channel := mustID(t, withdrawnChannel)
+			removeOf := func(h *dilladtest.Host, device id.ID) []byte {
+				g := textGroupOf(t, h.Server().Repo(), withdrawnChannel)
+				live, err := h.Server().Repo().ListProposals(context.Background(), g.GroupID, g.Epoch, false)
+				if err != nil {
+					t.Fatalf("ListProposals: %v", err)
+				}
+				for _, p := range live {
+					if p.TargetLeaf != nil && p.TargetDevice != nil && *p.TargetDevice == device {
+						return p.Ref
+					}
+				}
+				return nil
+			}
+			h := runProduction(t, "withdrawn_add_owed_remove.scn", testkit.Options{
+				MarkRevoked: func(ctx context.Context, h *dilladtest.Host, device id.ID) error {
+					repo := h.Server().Repo()
+					alice := deviceOf(t, repo, "alice").ID
+					if !took {
+						took = true
+						return h.DenyView(ctx, channel, alice, device)
+					}
+					remove := removeOf(h, device)
+					if remove == nil {
+						t.Error("no Remove follows the commit")
+					}
+					dev, err := repo.GetDevice(ctx, device)
+					if err != nil {
+						return err
+					}
+					status, _, err := h.AsDevice(ctx, alice, http.MethodDelete,
+						"/v1/channels/"+channel.String()+"/overwrites/1/"+dev.UserID.String(), nil)
+					if err != nil || status/100 != 2 {
+						t.Errorf("giving the access back = %d, %v", status, err)
+					}
+					if err := lose(ctx, h, textGroupOf(t, repo, withdrawnChannel), remove); err != nil {
+						return err
+					}
+					for range 2 { // the first one may be what withdraws the Remove
+						if _, err := h.Server().DS().Sweep(ctx); err != nil {
+							return err
+						}
+					}
+					if removeOf(h, device) == nil {
+						t.Error("no Remove is proposed again")
+					}
+					return nil
+				},
+			})
+			repo := h.Repo()
+			carol := deviceOf(t, repo, "carol").ID
+			if ws, err := repo.ListWelcomes(context.Background(), carol, 0, 16); err != nil || len(ws) != 1 ||
+				!currentLeaf(t, repo, textGroupOf(t, repo, withdrawnChannel), carol) {
+				t.Errorf("carol's Welcomes = %d, %v, want a leaf and its Welcome", len(ws), err)
+			}
+		})
+	}
 }
 
 // protocol/02 invariant 11: the history that a heal replays is not judged by what holds today. Here the Add is in the

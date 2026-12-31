@@ -1,0 +1,116 @@
+{
+  "name": "messages/restored-history",
+  "window": [
+    1280,
+    800
+  ],
+  "viewer": "ada",
+  "route": "/c/{midgard}/{midgard/general}",
+  "clock": 1794481800,
+  "world": {
+    "people": [
+      {
+        "id": "ada",
+        "display": "Ada"
+      },
+      {
+        "id": "mira",
+        "display": "Mira"
+      },
+      {
+        "id": "bjorn",
+        "display": "Björn"
+      }
+    ],
+    "servers": [
+      {
+        "id": "midgard",
+        "name": "Midgard Crew",
+        "owner": "ada",
+        "members": [
+          "ada",
+          "mira",
+          "bjorn"
+        ],
+        "channels": [
+          {
+            "id": "general",
+            "kind": "text",
+            "name": "general"
+          },
+          {
+            "id": "afk",
+            "kind": "voice",
+            "name": "AFK",
+            "system": true,
+            "position": 1073741824
+          }
+        ]
+      }
+    ],
+    "messages": [
+      {
+        "key": "m1",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794222400,
+        "body": "the new shields came",
+        "restored": true
+      },
+      {
+        "key": "m2",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794222460,
+        "body": "all twelve of them?",
+        "restored": true
+      },
+      {
+        "key": "m3",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794222490,
+        "body": "eleven. one is on its way",
+        "restored": true
+      },
+      {
+        "key": "m4",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794308300,
+        "body": "raid on friday then",
+        "restored": true
+      },
+      {
+        "key": "m5",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794388000,
+        "body": "I am in",
+        "restored": true
+      },
+      {
+        "key": "m6",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794391600,
+        "body": "signed in on the new laptop, everything is here"
+      },
+      {
+        "key": "m7",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794391700,
+        "body": "nice"
+      },
+      {
+        "key": "m8",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794480400,
+        "body": "see you at eight"
+      }
+    ]
+  },
+  "steps": []
+}

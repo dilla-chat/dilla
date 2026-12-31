@@ -27,8 +27,8 @@ import (
 
 func classOf(v uint8) *uint8 { return &v }
 
-// policyEngines is newEnv's SQLite repository, plus a migrated Postgres one in a database of its
-// own when DILLA_TEST_PG names a server, so every policy case runs on both engines.
+// policyEngines is newEnv's SQLite repository, plus a migrated Postgres one when DILLA_TEST_PG names a server, so every
+// policy case runs on both engines.
 func policyEngines(t *testing.T) map[string]store.Repository {
 	t.Helper()
 	out := map[string]store.Repository{"sqlite": newEnv(t).Repo}
@@ -37,6 +37,13 @@ func policyEngines(t *testing.T) map[string]store.Repository {
 		t.Log("DILLA_TEST_PG is unset: the Postgres leg runs in CI's service container")
 		return out
 	}
+	out["postgres"] = postgresRepo(t, dsn, 4)
+	return out
+}
+
+// postgresRepo is a migrated Postgres repository in a database of its own, with a pool of conns connections.
+func postgresRepo(t *testing.T, dsn string, conns int) store.Repository {
+	t.Helper()
 	admin, err := postgres.Open(dsn, 1, time.Hour)
 	if err != nil {
 		t.Fatalf("postgres Open: %v", err)
@@ -55,7 +62,7 @@ func policyEngines(t *testing.T) map[string]store.Repository {
 		t.Fatalf("DILLA_TEST_PG is not a URL: %v", err)
 	}
 	u.Path = "/" + name
-	db, err := postgres.Open(u.String(), 4, time.Hour)
+	db, err := postgres.Open(u.String(), conns, time.Hour)
 	if err != nil {
 		t.Fatalf("postgres Open: %v", err)
 	}
@@ -68,8 +75,7 @@ func policyEngines(t *testing.T) map[string]store.Repository {
 	}
 	repo := postgres.New(db)
 	t.Cleanup(func() { _ = repo.Close() })
-	out["postgres"] = repo
-	return out
+	return repo
 }
 
 // policyFixture is a community owned by someone else, one text channel, the @everyone role, a

@@ -60,7 +60,7 @@ pub(super) fn resolve(
 
 /// The blob ids of a stored envelope's attachments, by structural walk (L-CORE-33 step 2,
 /// FACTS-SECURITY-06): never `Envelope::decode`, never an error.
-fn stored_blob_ids(envelope: &[u8]) -> Vec<[u8; 32]> {
+pub(super) fn stored_blob_ids(envelope: &[u8]) -> Vec<[u8; 32]> {
     decode_strict(envelope, |d| {
         d.array(9)?;
         for _ in 0..6 {
@@ -132,7 +132,7 @@ fn queue_purge(
 
 /// The files that the shown rows of `user` with the message id `msg_id`, but for the one at `seq`, name: one envelope stored
 /// twice is shown twice. A row that an unverified removal only hides counts as shown: it deletes no files.
-fn files_of_repeats(
+pub(super) fn files_of_repeats(
     c: &rusqlite::Connection,
     group_id: &[u8; 16],
     seq: u64,

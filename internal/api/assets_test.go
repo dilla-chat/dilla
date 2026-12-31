@@ -675,9 +675,10 @@ func TestAssetReadNonMember404LikeUnknownCommunity(t *testing.T) {
 	}
 }
 
-func TestAssetReadBot403or404(t *testing.T) {
-	a := newAssetEnv(t)
-	sum := a.mustPut(a.tok, 64)
+// bot is a managed Bot account that is a member of a's community, and its session.
+func (a *assetEnv) bot() string {
+	t := a.t
+	t.Helper()
 	uid := id.New()
 	u := newAPITestUser(uid, "bot", a.Clk.Now().Unix())
 	u.Kind = 1
@@ -695,6 +696,13 @@ func TestAssetReadBot403or404(t *testing.T) {
 	}
 	botTok := "asset-bot"
 	a.sess[botTok] = auth.Session{UserID: uid, DeviceID: dev, Scope: auth.ScopeEnrolled}
+	return botTok
+}
+
+func TestAssetReadBot403or404(t *testing.T) {
+	a := newAssetEnv(t)
+	sum := a.mustPut(a.tok, 64)
+	botTok := a.bot()
 	_, stranger := a.NewUser("stranger")
 	for _, path := range []string{assetURL(a.cid, sum), listURL(a.cid)} {
 		sb, bb := a.Do(http.MethodGet, path, botTok, nil)

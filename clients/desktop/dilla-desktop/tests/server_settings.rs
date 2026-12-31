@@ -770,7 +770,7 @@ fn chip_changes_are_a_draft_until_save(cx: &mut gpui::TestAppContext) {
 #[cfg(feature = "automation")]
 #[gpui::test]
 fn the_would_hide_warning_shows_before_save(cx: &mut gpui::TestAppContext) {
-    use dilla_client::features::channel_access::ChipTarget;
+    use dilla_client::features::channel_access::{ChipTarget, Held};
     let mut spec: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(fixture("channel-access-public")).unwrap())
             .unwrap();
@@ -784,7 +784,7 @@ fn the_would_hide_warning_shows_before_save(cx: &mut gpui::TestAppContext) {
     let path = dir.join("would-hide.json");
     std::fs::write(&path, serde_json::to_string(&spec).unwrap()).unwrap();
     let (body, vcx, dev, _, state) = access_body(cx, &path);
-    assert!(!body.read_with(vcx, |b, _| b.access_hides(dev)));
+    assert_eq!(body.read_with(vcx, |b, _| b.access_held(dev)), None);
     let (crew, crew_key) = role_key(&state, "crew");
     vcx.update(|window, cx| {
         body.update(cx, |b, cx| {
@@ -795,8 +795,9 @@ fn the_would_hide_warning_shows_before_save(cx: &mut gpui::TestAppContext) {
     });
     let draft = body.read_with(vcx, |b, _| b.access_draft()).unwrap();
     assert!(draft.private && draft.access == [ChipTarget::Role(crew)]);
-    assert!(
-        body.read_with(vcx, |b, _| b.access_hides(dev)),
+    assert_eq!(
+        body.read_with(vcx, |b, _| b.access_held(dev)),
+        Some(Held::WouldHide),
         "saving would hide #dev from mods"
     );
 }
@@ -1459,7 +1460,7 @@ fn the_picked_options_are_what_save_sends(cx: &mut gpui::TestAppContext) {
         Some(EditChoices {
             parent: Parent::Category(category),
             slowmode: Some(30),
-            history: Some(30)
+            history: Some(dilla_client::features::channel_access::HistoryChange { now: 7, to: 30 })
         })
     );
 }

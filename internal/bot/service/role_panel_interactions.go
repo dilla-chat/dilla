@@ -113,8 +113,8 @@ func (h RolePanelInteractions) publish(ctx context.Context, actor InteractionAct
 		return InteractionResult{Status: interactionStatusUnavailable}, nil
 	}
 	wait, poll := h.joinTiming()
-	deadline := time.Now().Add(wait)
-	group, err := resolveJoinedGroup(ctx, h.Destination, "role_panels", h.CommunityID, channel, deadline, poll)
+	mayWait := waitUntil(time.Now().Add(wait), poll)
+	group, err := resolveJoinedGroup(ctx, h.Destination, "role_panels", h.CommunityID, channel, mayWait, poll)
 	if err != nil || group.IsZero() {
 		slog.InfoContext(ctx, "bot role panel not posted", "stage", "resolve", "reason", refusalReason(err), "error", fmt.Sprint(err))
 		return InteractionResult{Status: interactionStatusUnavailable}, nil
@@ -144,7 +144,7 @@ func (h RolePanelInteractions) publish(ctx context.Context, actor InteractionAct
 	}
 	receipt, err := sendUntilAccepted(ctx, h.Sender, h.Session, SendInput{OperationID: request.RequestID, AttemptID: rolePanelAttemptID(request.RequestID),
 		GroupID: group, RequestBody: body, OriginalNow: uint64(created), ExpectedGeneration: discovery.Generation}, h.CommunityID,
-		func(n uint64) id.ID { return rolePanelSuccessorID(request.RequestID, n) }, deadline, poll)
+		func(n uint64) id.ID { return rolePanelSuccessorID(request.RequestID, n) }, mayWait, poll)
 	var busy *helper.StatusError
 	if errors.As(err, &busy) && busy.Status == helperStatusBusy {
 		// The coordinator already waited for the Bot's group to settle; it did not. Not confirmed posted; a retry reuses

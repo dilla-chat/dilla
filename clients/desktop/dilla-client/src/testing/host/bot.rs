@@ -578,10 +578,10 @@ impl Host {
     }
 }
 
-/// The owner enables the community's Bot with `capabilities` as Server settings → Bot does (a password step-up, then the
-/// configure route), and waits until the instance reads the installation ready (state 3, "admin.bot.status.ready") and
-/// this device holds the Bot's catalog with its command key verified against the pinned Bot user. Answers the
-/// installation.
+/// The owner enables the community's Bot with `capabilities` as Server settings → Bot does (a step-up with the account's
+/// authenticator, which [`super::sign_up`] made, then the configure route), and waits until the instance reads the
+/// installation ready (state 3, "admin.bot.status.ready") and this device holds the Bot's catalog with its command key
+/// verified against the pinned Bot user. Answers the installation.
 pub async fn enable_bot(
     client: &crate::Client,
     community: [u8; 16],
@@ -590,18 +590,19 @@ pub async fn enable_bot(
     use crate::features::factors::StepUpMethod;
     use crate::state::CommunityId;
     let community = CommunityId(community);
-    super::wait_for(client, Duration::from_secs(30), "the community", |s| {
+    let state = super::wait_for(client, Duration::from_secs(30), "the community", |s| {
         s.members.contains_key(&community)
     })
     .await;
+    let user = state.account.user_id.expect("a signed-in account").0;
+    let code = tokio::task::spawn_blocking(move || super::next_code_of(user))
+        .await
+        .unwrap();
     let token = client
         .factors()
-        .step_up(
-            StepUpMethod::Password,
-            zeroize::Zeroizing::new(super::PASSWORD.to_owned()),
-        )
+        .step_up(StepUpMethod::Totp, zeroize::Zeroizing::new(code))
         .await
-        .expect("the password steps up");
+        .expect("the code steps up");
     let admin = client.bot_admin();
     admin
         .configure_installation(

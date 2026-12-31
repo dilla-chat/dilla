@@ -5,7 +5,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"math"
+	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/pressly/goose/v3"
@@ -91,34 +96,115 @@ func TestAReadableMessageKeepsItsWholeFrankingTuple(t *testing.T) {
 	}
 }
 
+// wholeQueue is the first page of the report queue as reader sees it.
+func wholeQueue(reader id.ID, limit int32) store.ReportPage {
+	return store.ReportPage{Reader: reader, BeforeCreated: math.MaxInt64, Limit: limit}
+}
+
 // The report queue: newest first, ties broken by id descending, at most limit.
 func TestListReportsIsNewestFirstAndBounded(t *testing.T) {
 	for engine, repo := range engines(t) {
 		t.Run(engine, func(t *testing.T) {
 			ctx := context.Background()
-			if rows, err := repo.ListReports(ctx, 10); err != nil || rows == nil || len(rows) != 0 {
+			if rows, err := repo.ListReports(ctx, wholeQueue(id.Zero, 10)); err != nil || rows == nil || len(rows) != 0 {
 				t.Fatalf("an empty queue = %#v, %v; want an empty non-nil slice", rows, err)
 			}
 			var ids []id.ID
 			for i := range 3 {
 				r := store.ReportRow{
 					ID: id.New(), Reporter: id.New(), GroupID: id.New(), Seq: uint64(i),
-					RevealedEnvelope: []byte{}, KF: make([]byte, 32), FrankingKeyID: id.New(),
+					RevealedEnvelope: make([]byte, i), KF: make([]byte, 32), FrankingKeyID: id.New(),
 					VerificationResult: "verified", Created: int64(100 + i),
 				}
-				if err := repo.PutReport(ctx, r); err != nil {
+				if _, err := repo.PutReport(ctx, r); err != nil {
 					t.Fatalf("PutReport: %v", err)
 				}
 				ids = append(ids, r.ID)
 			}
-			rows, err := repo.ListReports(ctx, 2)
+			rows, err := repo.ListReports(ctx, wholeQueue(id.Zero, 2))
 			if err != nil || len(rows) != 2 || rows[0].ID != ids[2] || rows[1].ID != ids[1] {
 				t.Fatalf("ListReports(2) = %+v, %v", rows, err)
 			}
-			if len(rows[0].RevealedEnvelope) != 0 || rows[0].VerificationResult != "verified" || rows[0].Created != 102 {
+			if len(rows[0].RevealedEnvelope) != 2 || rows[0].VerificationResult != "verified" || rows[0].Created != 102 {
 				t.Fatalf("row = %+v", rows[0])
 			}
+			if sizes, err := repo.ListReportSizes(ctx, wholeQueue(id.Zero, 10)); err != nil || !slices.Equal(sizes, []int64{2, 1, 0}) {
+				t.Fatalf("ListReportSizes = %v, %v; want the envelopes' sizes in the list's order", sizes, err)
+			}
 		})
+	}
+}
+
+// generatedQuery is the SQL that the SQLite repository runs for one of its queries.
+func generatedQuery(t *testing.T, name string) string {
+	t.Helper()
+	src, err := os.ReadFile(filepath.Join("sqlite", "sqlitedb", "ops.sql.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, found := strings.Cut(string(src), "const "+name+" = `")
+	query, _, ended := strings.Cut(rest, "`")
+	if !found || !ended {
+		t.Fatalf("ops.sql.go has no query %s", name)
+	}
+	return query
+}
+
+// queryPlan is how SQLite would run a query, its steps in order.
+func queryPlan(t *testing.T, db *sql.DB, query string) string {
+	t.Helper()
+	args := make([]any, 0, 4)
+	for n := 1; strings.Contains(query, "?"+strconv.Itoa(n)); n++ {
+		args = append(args, 1)
+	}
+	rows, err := db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+query, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var plan []string
+	for rows.Next() {
+		var a, b, c int
+		var step string
+		if err := rows.Scan(&a, &b, &c, &step); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, step)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return strings.Join(plan, "; ")
+}
+
+// Skipping a withheld report must not cost reading its envelope, or the time of a list tells an admin how many there
+// are: SQLite reads a row front to back, so the envelope is its last column, and the list's index holds the author. The
+// sweep finds its reports and each one's notes by an index too, because nobody can send while it works.
+func TestReportQueriesUseTheirIndexes(t *testing.T) {
+	db := openSQLite(t)
+	p, err := goose.NewProvider(goose.DialectSQLite3, db, sqlitemigrations.FS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Up(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var last, index string
+	if err := db.QueryRowContext(t.Context(), `SELECT name FROM pragma_table_info('reports') ORDER BY cid DESC LIMIT 1`).Scan(&last); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(t.Context(), `SELECT group_concat(name) FROM pragma_index_info('reports_by_created')`).Scan(&index); err != nil {
+		t.Fatal(err)
+	}
+	if last != "revealed_envelope" || index != "created,id,author_user" {
+		t.Fatalf("the last column of reports is %s and its queue index is on %s", last, index)
+	}
+	for name, want := range map[string]string{"listReportSizes": "reports_by_created", "listReports": "reports_by_created",
+		"listReportsClosedBefore": "reports_by_closed_at", "emptyReportNotes": "audit_log_by_report",
+		"getOpenReport": "reports_open_once"} {
+		if all := queryPlan(t, db, generatedQuery(t, name)); !strings.Contains(all, want) || strings.Contains(all, "TEMP B-TREE") {
+			t.Errorf("%s is read by %q, want %s and no sort", name, all, want)
+		}
 	}
 }
 
@@ -184,7 +270,7 @@ func TestMigration00012BackfillsTheFrankingColumns(t *testing.T) {
 	if err != nil || len(rows) != 1 || rows[0].UploaderDevice != (id.ID{}) || rows[0].CommitmentC != nil {
 		t.Fatalf("the migrated readable row = %+v, %v", rows, err)
 	}
-	if _, err := repo.GetReport(ctx, id.New()); !errors.Is(err, store.ErrNotFound) {
+	if _, err := repo.GetReport(ctx, id.New(), id.Zero); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("GetReport(unknown) = %v, want ErrNotFound", err)
 	}
 }

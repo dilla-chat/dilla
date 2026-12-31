@@ -50,6 +50,22 @@
     ],
     "messages": [
       {
+        "key": "r1",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794394300,
+        "body": "who takes the release notes?",
+        "restored": true
+      },
+      {
+        "key": "r2",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794394360,
+        "body": "I can, tonight",
+        "restored": true
+      },
+      {
         "key": "m1",
         "channel": "midgard/general",
         "sender": "bjorn",

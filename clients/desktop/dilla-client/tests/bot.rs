@@ -1254,8 +1254,10 @@ async fn a_bot_authored_role_panel_reaction_grant_keeps_its_own_source() {
     let reaction = ("ff", action(last.1 - 1, true));
     store_actions(&pb, &[&reaction]).await;
     let b = start(&pb).await;
+    // A start shows the lists kept by the last one first, members and their roles included: only what this start read
+    // from the instance (`communities_loaded`) says what the instance holds now.
     wait_for(&b, Duration::from_secs(60), "the replayed grant", |s| {
-        holds(s, community, bjorn, readers)
+        s.communities_loaded && holds(s, community, bjorn, readers)
     })
     .await;
     stop_and_close(b).await;
@@ -1280,19 +1282,25 @@ async fn a_bot_authored_role_panel_reaction_grant_keeps_its_own_source() {
     // With the removal stored too, the reconnect sends only that: the role is off, and stays off.
     store_actions(&pb, &[&removal, &reaction]).await;
     let b = start(&pb).await;
+    // Read by this start (the kept lists may say so from before the replayed grant): the removal is applied.
     wait_for(&b, Duration::from_secs(60), "the members", |s| {
-        s.members.contains_key(&community) && !holds(s, community, bjorn, readers)
+        s.communities_loaded
+            && s.members.contains_key(&community)
+            && !holds(s, community, bjorn, readers)
     })
     .await;
-    tokio::time::sleep(Duration::from_secs(3)).await;
-    b.members()
-        .reload(community)
-        .await
-        .expect("bjorn reads the members");
-    assert!(
-        !holds(&b.state().borrow(), community, bjorn, readers),
-        "the older reaction was not sent after its removal"
-    );
+    // An older reaction sent after it would come in the same drain, right behind it: the role stays off.
+    for _ in 0..3 {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        b.members()
+            .reload(community)
+            .await
+            .expect("bjorn reads the members");
+        assert!(
+            !holds(&b.state().borrow(), community, bjorn, readers),
+            "the older reaction was not sent after its removal"
+        );
+    }
 
     // No timeline holds the panel any more: the confirmed reaction and its removal still give the role and take it.
     wait_for(&b, Duration::from_secs(120), "a page of messages", |s| {

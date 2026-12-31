@@ -82,7 +82,61 @@ Stated plainly in the product's documentation and onboarding:
   revocation. It still needs a record signed by that device's key, so only a stolen and later
   revoked device key, working with the instance, gains anything from it: such a pair can make a
   sound appear that the device's owner never added. A "Manage sounds" holder can remove it.
+- **Asset edits** (`04` § Asset edit). A sound's new name and icon are sealed and signed: the instance
+  never reads them and can make none by itself. It learns which sound's reference was edited, by whom, when
+  and how often. The edit list is the instance's, and a receiver shows what the list says now, so the
+  instance can:
+  - withhold an edit, or show an older one again, to everyone or to one member;
+  - show two members different edits;
+  - backdate an edit to before the editor device's revocation, as it can a record.
 
+  A receiver checks who made an edit, not whether they were allowed to. So with the instance's help, someone
+  who holds the sound's key but may not edit it can also set its name: a member without "Manage sounds", or a
+  former member who kept the key. A device of theirs that has since been revoked can do it too, because the
+  instance can backdate the edit. A former member who kept the key can also read later names, if the instance
+  hands them over. A "Manage sounds" holder can edit the name again, or remove the sound.
+
+  The signature names the editor's device, not the user, and nothing in a device list proves that its owner
+  holds the key of each device in it. So with the instance's help a user can **claim another's edit**: they
+  put that device's id and public key in their own device list, and the instance names them as the editor.
+  The members then read the wrong name in "… just changed this sound"; the sound's name and icon are still
+  the ones the device signed. The reverse does not work: nobody can be named as the editor of an edit by a
+  device that their own signed list does not name.
+
+  A device that joined after the editor had left cannot check that editor's edit, and shows the record's name
+  until the sound is edited again (`04` § Asset edit).
+
+- **Removed files** (`10` § Removing files of a message).
+  - The instance does not learn which message holds a file until the message is reported or a moderator removes the file.
+    A removal tells it that the named files belong to the message at one `seq`, beside who removed them and when. It knew
+    before who uploaded each file and who sent the message.
+  - Every member of the group, also one who joined later, can read in the feed which moderator removed how many files from
+    the message at which `seq`, and when, with the files' ids.
+  - A client checks who signed an entry, not whether they were allowed to. So the instance, together with anyone whose
+    device a client can verify, can have any file of a community channel shown as removed by a moderator, and the copies
+    that clients fetched deleted. It can also list a removal that it refused. An entry it forges alone is shown as one
+    that could not be checked.
+  - It can keep the files of a channel withheld for as long as it breaks the feed, but no message.
+  - It can withhold the newest entries, from everyone or from one member. A client then goes on showing the file's card,
+    and a copy it already fetched. An instance restored from a backup does the same without intent: revisions it gives out
+    again, up to the one a client has already read, never reach that client.
+
+  For the removal of a whole message it is the same. A client checks who signed the entry, not whether they were allowed to.
+  So the instance and a verifiable signer together can have any message of a community channel removed, and shown as
+  removed by a moderator. Only where the signer is the message's own sender does a client name no moderator, and it
+  cannot tell that where the instance served no more than the deleted row. The newest entries can be withheld or lost in
+  a restore. The instance alone can have no moderator named, but it can hide that there was one: it holds the entry back
+  and says that the message was deleted.
+- **A deleted account.** An instance that does not propose the `Remove`s of a deleted account keeps
+  its devices in the groups, and their keys go on opening what is sent there. Members cannot tell a
+  deletion that was not carried out from one that was never asked for: the devices are still in the
+  tree. An honest instance also needs time: until a member has committed the `Remove`s, messages are
+  sent under keys that those devices hold, and the instance's refusal is all that keeps them from
+  the devices (`09` § Accounts). That an account is deleted (`GET /v1/dms`, `E_ACCOUNT_DELETED`) is
+  the instance's word, and no client deletes anything on it.
+- **Who can delete an account.** Someone at an unlocked computer cannot delete the account without
+  its password and its second factor, or the factor alone when it has no password (`09` § Second
+  factors). Someone who also holds both can. The operator can always.
 - The instance may add any **legitimate** user's devices to groups it controls (adversary 1). This
   is visible: members see "X joined" and the leaf in the tree, and a pinned-UMK mismatch is a loud
   alert. It is not silent, but it is possible.
@@ -216,6 +270,10 @@ Stated plainly in the product's documentation and onboarding:
   - webhooks: the sender's text in transit. A webhook arrives over TLS at the instance, which forwards it to
     the Bot and keeps nothing of the body; the instance can read it while it passes;
   - the members, roles, permissions and device lists the Bot's feed carries, which the instance holds anyway.
+
+  A music Bot in a call is a member of the call's group and holds its keys, on the instance's host. An operator
+  with root there can hear that call and read the lines written in it (`04` § Call state payload) from the time
+  the Bot joined until it left. Without a Bot in the call, the host holds no key of it.
 - **Bot answers in a state slice (a stated exception).** The core worker opens each Bot answer and publishes it, its
   plain body as hex, in the `botAnswers` slice (the last 32 answers) for the page that shows it. A Bot answer is the
   Bot's reply to this device's own command, not group content, so it is not under the rule that keeps plaintext out of

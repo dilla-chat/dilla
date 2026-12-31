@@ -372,6 +372,9 @@ impl Render for Members {
                         color: None,
                         presence: Some(Presence::Online),
                         picture: None,
+                        voice: None,
+                        in_channel: None,
+                        said: "ada".into(),
                     }],
                 }],
             )

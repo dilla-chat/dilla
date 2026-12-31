@@ -1,7 +1,7 @@
 //! Soundboard plan Task 11: two clients end to end against a real dillad (dilla-testhost with its in-process LiveKit).
 //! A sound added on one device reaches the other; a press on one plays on the other's call mix; a member who joins
 //! later gets the catalog by snapshot; a moderator's remove empties both caches; a server mute mid-sound and a leave
-//! mid-sound stop it.
+//! mid-sound stop it. One person's window renames a sound, and the other's window shows and plays it.
 //!
 //! The listener's media is the desktop's own: a [`MediaSession`] in the real call (LiveKit room and all), with its
 //! soundboard sounds played into a recording sink ([`MediaSession::start_with_sink`], the `testing` feature) and its
@@ -18,6 +18,7 @@
 //! is appended to that file (hex, one per line), never printed, so a `grep` of the run's captured output for each of
 //! them must find nothing. The desktop's and the client's own log lines reach that output through [`StderrLog`].
 
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -30,16 +31,21 @@ use dilla_client::testing::host::{
     Host, Person, advance_clock, asset_blobs, clear_session, community_with, second_device,
     sign_up, start, start_sfu_host_logging, wait_for,
 };
+use dilla_desktop::screens::soundboard;
 use dilla_desktop::screens::soundboard::player::{Player, source_of};
 use dilla_desktop::screens::voice::session::{
     MediaSession, SOUND_LEAD, THEME_SOURCE, default_sources,
 };
+use dilla_desktop::screens::voice::{self, TestSoundSink};
 use dilla_desktop::screens::voice_settings::sounds;
 use dilla_media::playout::{PlayoutSink, Recorder, SinkCall};
+use gpui::{TestAppContext, VisualTestContext, WindowId};
 
 #[path = "support/media.rs"]
 mod media_slot;
 use media_slot::media_slot;
+#[path = "support/panel.rs"]
+mod panel;
 
 const WAIT: Duration = Duration::from_secs(60);
 
@@ -736,4 +742,189 @@ fn the_about_theme_moves_into_the_call_mix_and_back() {
     drop(listener);
     drop(rt);
     drop((a, b));
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Two windows.
+
+/// One person's window over their own client, kept current as the shell keeps it: each state the client publishes.
+struct Pane {
+    vcx: VisualTestContext,
+    w: WindowId,
+    client: Rc<Client>,
+}
+
+impl Pane {
+    /// `media`: the window runs the call's media, as the app does. One window of the process can.
+    fn open(cx: &mut TestAppContext, client: Client, media: bool) -> Pane {
+        let window = cx.add_window(|_, _| panel::Host::default());
+        let mut vcx = VisualTestContext::from_window(window.into(), cx);
+        let w = vcx.update(|window, _| voice::wid(window));
+        let client = Rc::new(client);
+        if !media {
+            vcx.update(|_, cx| voice::set_test_client(w, client.clone(), cx));
+        }
+        let mut pane = Pane { vcx, w, client };
+        pane.follow();
+        pane
+    }
+
+    fn follow(&mut self) {
+        let (w, client) = (self.w, self.client.clone());
+        self.vcx.update(|window, cx| {
+            voice::sync(w, state(&client), Some(&client), cx);
+            window.refresh();
+        });
+        self.vcx.run_until_parked();
+    }
+
+    /// Follows the client, whose answers come from its own threads, until `done`.
+    fn until(&mut self, what: &str, done: impl Fn(&mut Pane) -> bool) {
+        let deadline = Instant::now() + WAIT;
+        while !done(self) {
+            assert!(Instant::now() < deadline, "{what}: never");
+            std::thread::sleep(Duration::from_millis(20));
+            self.follow();
+        }
+    }
+
+    fn has(&mut self, id: &'static str) -> bool {
+        panel::has(&mut self.vcx, id)
+    }
+
+    fn click(&mut self, id: &'static str) {
+        panel::click(&mut self.vcx, id);
+    }
+
+    /// Opens the picker, once the window shows the call.
+    fn open_picker(&mut self) {
+        self.until("the panel's soundboard button", |p| {
+            p.has("voice-dock-soundboard")
+        });
+        self.click("voice-dock-soundboard");
+        assert!(self.has("soundboard-picker"));
+    }
+
+    /// The window has a control or a line called `name`, as a screen reader finds it.
+    fn named(&mut self, name: &str) -> bool {
+        let tree = panel::a11y(&mut self.vcx);
+        tree.nodes.iter().any(|(_, n)| n.label() == Some(name))
+    }
+}
+
+/// Alice and bob are in a call, each with a window. Alice renames a sound with F2 in hers; bob's tile shows the new name
+/// without a press, and pressing it plays the clip that was added, whole, on alice's call mix.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+fn a_rename_shows_in_the_other_window(cx: &mut TestAppContext) {
+    init_log();
+    let _slot = media_slot();
+    // The clients answer from their own threads.
+    cx.executor().allow_parking();
+    let rt = runtime();
+    let (host, people, c) = rt.block_on(world("sbe-edit", &["alice", "bob"]));
+    let (alice, bob) = (&people[0], &people[1]);
+    let (a, b) = rt.block_on(async { tokio::join!(start(alice), start(bob)) });
+    b.voice().start();
+    let (sink, rec) = PlayoutSink::recording();
+    cx.update(|cx| {
+        dilla_desktop::install(cx);
+        cx.set_reduce_motion(true);
+        voice::use_audio_host(Arc::new(NoAudio), cx);
+        cx.set_global(TestSoundSink(sink));
+    });
+    let mut hers = Pane::open(cx, a, true);
+    let mut his = Pane::open(cx, b, false);
+    let (a, b) = (hers.client.clone(), his.client.clone());
+    let heard = Listener {
+        player: None,
+        session: None,
+        rec,
+    };
+
+    const MS: usize = 1_500;
+    rt.block_on(async { tokio::join!(catalog_read(&a, c), catalog_read(&b, c)) });
+    let asset = rt
+        .block_on(a.soundboard().add(c, sound("bell", MS)))
+        .expect("the add lands");
+    // The test host's clock stands still between `advance_clock`s, and alice's estimate of it runs from her uploads: the
+    // add's, then the rename's. Before the press, the host's clock is moved on by the time since the add, as a real one
+    // would have moved, or every play would read as older than the five seconds a receiver takes (FRESHNESS) on a slow
+    // machine.
+    let added = Instant::now();
+    note_ids([hex(&asset.0)]);
+    rt.block_on(async {
+        note_blobs(&a, c).await;
+        cached(&b, c, asset).await;
+        let voice = room(&a, c).await;
+        room(&b, c).await;
+        join(&a, voice).await;
+        join(&b, voice).await;
+        sees(&a, UserId(bob.user_id)).await;
+    });
+    media_up(&heard, &a);
+    let clip = b.soundboard().clip(asset).expect("bob holds the clip");
+
+    his.open_picker();
+    assert!(his.named("play bell"));
+    hers.open_picker();
+    hers.vcx.update(|window, cx| {
+        let grid = soundboard::handles(voice::wid(window), cx).grid;
+        grid.expect("the tiles").focus(window, cx);
+    });
+    hers.vcx.simulate_keystrokes("f2");
+    hers.vcx.run_until_parked();
+    assert!(hers.has("edit-sound-dialog"));
+    hers.vcx.simulate_input("gong");
+    hers.vcx.simulate_keystrokes("enter");
+    hers.until("the save lands and the dialog closes", |p| {
+        !p.has("edit-sound-dialog")
+    });
+    hers.until("alice's tile has the new name", |p| p.named("play gong"));
+
+    his.until("bob's tile has the new name", |p| p.named("play gong"));
+    assert!(!his.named("play bell"));
+    let entry = state(&b).soundboard.catalogs[&c].entries[0].clone();
+    assert_eq!(entry.asset, asset, "the same sound");
+    assert_eq!(entry.icon, "🔔", "its icon was not touched");
+    let held = b.soundboard().clip(asset).expect("bob still holds it");
+    assert!(held[..] == clip[..], "the same clip");
+
+    advance_clock(&host, added.elapsed().as_secs());
+    his.click("soundboard-tile-0");
+    let source = source_of(UserId(bob.user_id));
+    let samples = MS * RATE / 1000;
+    // Its end is waited for: a second copy after the first would still come before it.
+    his.until("alice heard the clip to its end", |_| {
+        heard.removed(&source)
+    });
+    assert_eq!(heard.pushed(&source), samples, "every sample once");
+
+    // Alice signs out with an edit that is not saved: it is gone before the window draws again.
+    hers.vcx.update(|window, cx| {
+        let grid = soundboard::handles(voice::wid(window), cx).grid;
+        grid.expect("the tiles").focus(window, cx);
+    });
+    hers.vcx.simulate_keystrokes("f2");
+    hers.vcx.run_until_parked();
+    hers.vcx.simulate_input("cowbell");
+    let edits = |p: &mut Pane| {
+        p.vcx.update(|window, cx| {
+            soundboard::ui_of(voice::wid(window), cx).is_some_and(|u| u.edit.is_some())
+        })
+    };
+    assert!(edits(&mut hers));
+    hers.vcx
+        .update(|_, cx| dilla_desktop::release::release_client(&a, cx));
+    assert!(!edits(&mut hers));
+    hers.vcx.run_until_parked();
+    assert!(!hers.has("edit-sound-dialog"));
+
+    // The windows go before their clients' runtime.
+    for pane in [&mut hers, &mut his] {
+        pane.vcx.update(|window, _| window.remove_window());
+        pane.vcx.run_until_parked();
+    }
+    drop((hers, his, a, b));
+    drop(rt);
 }

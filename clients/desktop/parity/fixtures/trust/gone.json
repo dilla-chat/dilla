@@ -1,0 +1,61 @@
+{
+  "name": "trust/gone",
+  "window": [
+    1280,
+    800
+  ],
+  "viewer": "ada",
+  "route": "/settings/safetyNumbers",
+  "clock": 1794481738,
+  "world": {
+    "people": [
+      {
+        "id": "ada",
+        "display": "Ada"
+      },
+      {
+        "id": "mira",
+        "display": "Mira",
+        "gone": "deleted"
+      },
+      {
+        "id": "bjorn",
+        "display": "Björn"
+      },
+      {
+        "id": "sol",
+        "display": "Sol",
+        "gone": "left"
+      }
+    ],
+    "servers": [
+      {
+        "id": "midgard",
+        "name": "Midgard Crew",
+        "owner": "ada",
+        "members": [
+          "ada",
+          "mira",
+          "bjorn",
+          "sol"
+        ],
+        "channels": [
+          {
+            "id": "general",
+            "kind": "text",
+            "name": "general"
+          }
+        ]
+      }
+    ],
+    "dms": [
+      {
+        "id": "mira",
+        "members": [
+          "ada",
+          "mira"
+        ]
+      }
+    ]
+  }
+}

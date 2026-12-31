@@ -9,6 +9,7 @@
 //!
 //! Automation ids: `privacy-compare-<i>` (row `i`'s Compare in Safety numbers; a probe in the automation build).
 
+use dilla_client::state::AppState;
 use dilla_client::state::trust::{PrivacyRow, TrustSummary, privacy_row};
 use gpui::{AnyElement, App, InteractiveElement, IntoElement, ParentElement, Styled, Window, div};
 
@@ -22,6 +23,7 @@ use dilla_desktop_ui::components::tag::TagTone;
 use dilla_desktop_ui::components::{Button, ButtonSize, ButtonVariant};
 use dilla_desktop_ui::tokens::settings::GROUP_GAP;
 
+use super::names;
 use crate::router::UserSection;
 use crate::screens::settings_status::{self, RowKey};
 use crate::slots::{SectionId, SlotCx};
@@ -104,15 +106,16 @@ pub struct RowText {
 }
 
 /// [`RowText`] of `record`.
-pub fn row_text(record: &TrustSummary) -> RowText {
+pub fn row_text(state: &AppState, record: &TrustSummary) -> RowText {
+    let name = names::contact_name(state, record);
     let row = privacy_row(record);
     let line = trust_line(&row);
-    let compare = (row.compare || row.alert_compare)
-        .then(|| tf("privacy.compare", &[("name", &record.name)]));
+    let compare =
+        (row.compare || row.alert_compare).then(|| tf("privacy.compare", &[("name", &name)]));
     let detail = (row.changed.is_some() && compare.is_none() && !row.no_shared)
         .then(|| t("privacy.changedNoKey"));
     RowText {
-        name: record.name.clone(),
+        name,
         line,
         state: t(line.key()),
         compare,
@@ -226,6 +229,7 @@ fn blocked_group(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> AnyElement 
             .leading(Leading::Avatar(
                 Avatar::new(("privacy-blocked-avatar", i), name)
                     .picture(picture)
+                    .gone(names::person_is_gone(&ctx.state, user))
                     .into_any_element(),
             ));
             // The prototype's "@mira" under the name, when a shared server knows the person's username.
@@ -419,7 +423,7 @@ mod tests {
     #[test]
     fn no_row_shows_a_key() {
         for (r, _) in every_state() {
-            let text = row_text(&r);
+            let text = row_text(&AppState::default(), &r);
             let shown = [
                 Some(text.name.as_str()),
                 Some(text.state),
@@ -442,7 +446,7 @@ mod tests {
     fn compare_follows_privacy_row() {
         for (r, line) in every_state() {
             let row = privacy_row(&r);
-            let text = row_text(&r);
+            let text = row_text(&AppState::default(), &r);
             assert_eq!(
                 text.compare.is_some(),
                 row.compare || row.alert_compare,
@@ -459,9 +463,12 @@ mod tests {
     fn a_changed_row_without_a_key_says_why() {
         let mut no_key = record("Mira");
         no_key.blocked = Some(TrustBlock::UmkChanged);
-        assert_eq!(row_text(&no_key).detail, Some(t("privacy.changedNoKey")));
+        assert_eq!(
+            row_text(&AppState::default(), &no_key).detail,
+            Some(t("privacy.changedNoKey"))
+        );
         for (r, line) in every_state() {
-            let text = row_text(&r);
+            let text = row_text(&AppState::default(), &r);
             let expected = r.is_changed() && r.changed_umk.is_none() && r.shared;
             assert_eq!(text.detail.is_some(), expected, "{line:?}");
             if line == TrustLine::Changed {

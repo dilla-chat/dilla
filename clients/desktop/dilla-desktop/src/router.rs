@@ -77,6 +77,13 @@ sections!(
     }
 );
 
+sections!(
+    /// The sections of the settings' Host side, for the people who run the host (moderation plan Task 1.4).
+    HostSection {
+        Reports = "reports",
+    }
+);
+
 /// Ruling R6 (settings redesign): the ids of the sections merged into another, with the section that took each in and
 /// the anchor of its group there. Saved links and old routes open the merged section at that group.
 const USER_ALIASES: &[(&str, UserSection, &str)] = &[("sync", UserSection::Devices, "sync")];
@@ -133,6 +140,8 @@ pub enum Route {
         community: CommunityId,
         section: Option<ServerSection>,
     },
+    /// The settings' Host side. For somebody who does not run the host it opens You.
+    HostSettings(HostSection),
 }
 
 /// 32 lower-case hex digits (router.ts `HEX32`), as the 16 bytes they spell.
@@ -226,6 +235,14 @@ impl Route {
             ["", "activity"] => return Route::Activity,
             ["", "you"] => return Route::You,
             ["", "settings"] => return Route::Settings(None),
+            // `/settings/host[/<section>]`: an unknown section is the side's first.
+            ["", "settings", "host", rest @ ..] if rest.len() <= 1 => {
+                return Route::HostSettings(
+                    rest.first()
+                        .and_then(|s| HostSection::from_id(s))
+                        .unwrap_or(HostSection::Reports),
+                );
+            }
             // `/settings/<section>`: an unknown section is the settings' first; `/settings/` is no route.
             ["", "settings", section] if !section.is_empty() => {
                 return Route::Settings(UserSection::resolve(section).map(|(s, _)| s));
@@ -285,15 +302,19 @@ impl Route {
                 Some(section) => format!("/c/{community}/settings/{}", section.id()),
                 None => format!("/c/{community}/settings"),
             },
+            Route::HostSettings(section) => format!("/settings/host/{}", section.id()),
         }
     }
 }
 
 impl Route {
-    /// Whether this route is one of the settings screens (user or server), which the shell draws over the route it was
+    /// Whether this route is one of the settings screens (user, server or host), which the shell draws over the route it was
     /// opened from ([`History::settings_from`]).
     pub fn is_settings(&self) -> bool {
-        matches!(self, Route::Settings(_) | Route::ServerSettings { .. })
+        matches!(
+            self,
+            Route::Settings(_) | Route::ServerSettings { .. } | Route::HostSettings(_)
+        )
     }
 }
 
@@ -518,6 +539,19 @@ mod tests {
                 },
             ),
             ("/settings/".into(), Route::Root),
+            (
+                "/settings/host/reports".into(),
+                Route::HostSettings(HostSection::Reports),
+            ),
+            (
+                "/settings/host".into(),
+                Route::HostSettings(HostSection::Reports),
+            ),
+            (
+                "/settings/host/future".into(),
+                Route::HostSettings(HostSection::Reports),
+            ),
+            ("/settings/host/reports/x".into(), Route::Root),
             // routePath's `routeOf` examples.
             (
                 "/welcome?invite=a%20b%26c".into(),
@@ -602,6 +636,10 @@ mod tests {
         }
         for &section in UserSection::ALL {
             let route = Route::Settings(Some(section));
+            assert_eq!(Route::parse(&route.path()), route);
+        }
+        for &section in HostSection::ALL {
+            let route = Route::HostSettings(section);
             assert_eq!(Route::parse(&route.path()), route);
         }
         for &section in ServerSection::ALL {

@@ -24,9 +24,12 @@ type musicAuthoritySessionFake struct {
 	// with that channel's overwrites (control_music lives here). Owners and administrators resolve
 	// to every bit on the server, so the fake does the same.
 	channel uint64
+	// asked is the channel whose rights were read last.
+	asked id.ID
 }
 
-func (s *musicAuthoritySessionFake) BotActorChannelAuthority(context.Context, id.ID, id.ID, id.ID) (uint64, bool, error) {
+func (s *musicAuthoritySessionFake) BotActorChannelAuthority(_ context.Context, _, _, channel id.ID) (uint64, bool, error) {
+	s.asked = channel
 	if s.hidden {
 		return 0, true, nil
 	}
@@ -73,6 +76,11 @@ func TestMusicAuthorityRequiresCurrentChannelMemberAndControlMusic(t *testing.T)
 	binding := MusicCallBinding{CallID: callID, ChannelID: channel, Active: true}
 	if ok, err := authority.CanDJ(context.Background(), actor, binding); err != nil || !ok {
 		t.Fatalf("valid DJ = %v, %v", ok, err)
+	}
+	// Wherever the command was sent from: a Bot channel's own choice for control_music counts nowhere, so the vectors
+	// (protocol/vectors/permissions.json, channel_rights) name the voice channel only.
+	if session.asked != channel {
+		t.Fatal("control_music was not read in the call's channel")
 	}
 
 	session.call.Participants = nil

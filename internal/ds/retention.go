@@ -110,6 +110,16 @@ func (d *DS) Sweep(ctx context.Context) (SweepReport, error) {
 	}
 	report.WelcomesPruned = n
 
+	n, err = d.sweepEndedCalls(ctx)
+	if err != nil {
+		return report, err
+	}
+	report.MessagesPruned += n
+	// What a commit keeps for a device taken in without a Welcome (keepUnwelcomedTx) goes once nothing is owed.
+	if _, err := d.opts.Store.DeleteSettledOwedAdds(ctx, settledOwedRows); err != nil {
+		return report, err
+	}
+
 	// activeSince is the eligibility horizon: a device that is revoked, of a disabled user, or
 	// neither seen nor acknowledging for 90 days does not hold the floor. MinCursor applies all
 	// three, which is why it takes the timestamp rather than the DS filtering rows afterwards. A
@@ -164,6 +174,47 @@ func (d *DS) Sweep(ctx context.Context) (SweepReport, error) {
 		return report, err
 	}
 	return report, nil
+}
+
+// The oldest messages of an ended call go with the close of its group (store.EndedCallPortion). The sweep deletes the
+// rest, and those of the calls that ended in another way: with a restore, or before the server deleted any. After an
+// upgrade those can be many, so one sweep deletes a bounded number, and it asks only the calls that still hold some.
+var (
+	endedCallPortion int64 = store.EndedCallPortion // rows of one transaction
+	endedCallRows    int64 = 50_000                 // rows of one sweep
+)
+
+// settledOwedRows is how many rows of settled owed Removes one sweep deletes.
+const settledOwedRows = 1_000
+
+// sweepEndedCalls deletes up to endedCallRows messages of ended calls, endedCallPortion in each transaction.
+func (d *DS) sweepEndedCalls(ctx context.Context) (int64, error) {
+	var deleted int64
+	after := id.ID{}
+	for deleted < endedCallRows {
+		groups, err := d.opts.Store.ListEndedCallsWithMessages(ctx, after, sweepPage)
+		if err != nil {
+			return deleted, err
+		}
+		for _, g := range groups {
+			for deleted < endedCallRows {
+				portion := min(endedCallPortion, endedCallRows-deleted)
+				n, err := d.opts.Store.DeleteEndedCallMessages(ctx, g, portion)
+				if err != nil {
+					return deleted, err
+				}
+				deleted += n
+				if n < portion {
+					break
+				}
+			}
+			after = g
+		}
+		if len(groups) < sweepPage {
+			break
+		}
+	}
+	return deleted, nil
 }
 
 // removeInactive is protocol/01 § Cadence's inactivity rule: "a device that has not connected for

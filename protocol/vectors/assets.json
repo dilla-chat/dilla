@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "description": "wire 8 server assets, wire 9 pictures and wire 10 custom emoji (01 § Group kinds, 04 § Asset envelope, § Play payload, § Call state payload). A kind-3 record (a custom emoji) is community-authored, its meta [name, mime, animated, w, h, main, still], its blob sealed under \"dilla emoji v1\". A kind-2 record (a profile picture) has the empty community_id: its signing_bytes carry the empty bstr and its asset_id is SHA-256(\"dilla asset id v1\" || blob_id)[0..16]. picture_blobs: stored = AES-256-GCM(key, nonce, aad, plain) with its tag, aad \"dilla icon v1\", \"dilla avatar v1\" or \"dilla emoji v1\", blob_id = SHA-256(stored). binding_kind4 = the dilla_binding of a kind-4 group (target_id = community_id, media_version 0). records: sig = Ed25519(dsk, signing_bytes), signing_bytes = CBOR([\"dilla asset v1\", community_id, the record's first nine elements in place]); asset_id = the first 16 bytes of SHA-256(\"dilla asset id v1\" || community_id || blob_id). envelopes and plays = unpadded deterministic CBOR (padding is MLS's); MLS authenticated_data is \"dilla asset v1\" in a kind-4 group, \"dilla play v1\" for a play or stop and \"dilla call state v1\" for a call state (wire 10, class 6: kind 1 [v, 1, stream, height, fps, seq], kind 2 [v, 2, streams, seq] with at most 16 streams strictly ascending). sound_blob: stored = AES-256-GCM(key, nonce, aad \"dilla sound v1\", clip) with its tag, blob_id = SHA-256(stored), clip = canonical WAV (PCM 16-bit LE, mono, 48 kHz). rejects = inputs a decoder refuses with the named code; target names the decoder (record: the receiver's asset_id check under community_id).",
+  "description": "wire 8 server assets, wire 9 pictures and wire 10 custom emoji (01 § Group kinds, 04 § Asset envelope, § Asset edit, § Play payload, § Call state payload). A kind-3 record (a custom emoji) is community-authored, its meta [name, mime, animated, w, h, main, still], its blob sealed under \"dilla emoji v1\". A kind-2 record (a profile picture) has the empty community_id: its signing_bytes carry the empty bstr and its asset_id is SHA-256(\"dilla asset id v1\" || blob_id)[0..16]. picture_blobs: stored = AES-256-GCM(key, nonce, aad, plain) with its tag, aad \"dilla icon v1\", \"dilla avatar v1\" or \"dilla emoji v1\", blob_id = SHA-256(stored). binding_kind4 = the dilla_binding of a kind-4 group (target_id = community_id, media_version 0). records: sig = Ed25519(dsk, signing_bytes), signing_bytes = CBOR([\"dilla asset v1\", community_id, the record's first nine elements in place]); asset_id = the first 16 bytes of SHA-256(\"dilla asset id v1\" || community_id || blob_id). envelopes and plays = unpadded deterministic CBOR (padding is MLS's); MLS authenticated_data is \"dilla asset v1\" in a kind-4 group, \"dilla play v1\" for a play or stop and \"dilla call state v1\" for a call state (wire 10, class 6: kind 1 [v, 1, stream, height, fps, seq], kind 2 [v, 2, streams, seq] with at most 16 streams strictly ascending, kind 3 [v, 3, line, text, seq] with a text of 1 to 640 bytes, not only white space and invisible characters, and with no control character but the line feed). sound_blob: stored = AES-256-GCM(key, nonce, aad \"dilla sound v1\", clip) with its tag, blob_id = SHA-256(stored), clip = canonical WAV (PCM 16-bit LE, mono, 48 kHz). rejects = inputs a decoder refuses with the named code; target names the decoder (record: the receiver's asset_id check under community_id).",
   "aad_asset_mls": "64696c6c61206173736574207631",
   "aad_play_mls": "64696c6c6120706c6179207631",
   "aad_call_state_mls": "64696c6c612063616c6c207374617465207631",
@@ -158,6 +158,24 @@
         "8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d"
       ],
       "seq": 1765620003001
+    },
+    {
+      "name": "a line of the call's chat",
+      "class": 6,
+      "cbor": "850103508e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e781f7375707065722069732072656164790a696e2066697665206d696e757465731b0000019b172730ba",
+      "kind": 3,
+      "line": "8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e",
+      "text": "supper is ready\nin five minutes",
+      "seq": 1765620003002
+    },
+    {
+      "name": "a line of 640 bytes",
+      "class": 6,
+      "cbor": "850103508e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e790280c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a5c3a51b0000019b172730bb",
+      "kind": 3,
+      "line": "8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e",
+      "text": "åååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååå",
+      "seq": 1765620003003
     }
   ],
   "sound_blob": {
@@ -199,6 +217,86 @@
       "stored": "062f94ff581f8be601a92631d28a45655d3aa2d354acd1c557d3da93cd1e5aa5e72e329f4304d7207933068c5dc0e078a895e5eedb2fb5ca7f4156947cc60a9140589125404afede797ed30455eed01faa32ea437903fce5f9e185b079bfc8a92c15e5537be1ad1198e915f0e5bbfecf",
       "blob_id": "3539755f882c03243319535baee95a09a7806629196e32c8a2f83d4376290608",
       "size": 96
+    }
+  ],
+  "asset_edits": [
+    {
+      "name": "the sound Tada renamed Rimshot by another device",
+      "community_id": "82828282828282828282828282828282",
+      "asset_id": "e73415aac6f7113b95e45e6e6530082a",
+      "key": "8585858585858585858585858585858585858585858585858585858585858585",
+      "nonce": "b0b0b0b0b0b0b0b0b0b0b0b0",
+      "rev": 7,
+      "label": "Rimshot",
+      "icon": "drum",
+      "editor_device": "88888888888888888888888888888888",
+      "dsk_seed": "8484848484848484848484848484848484848484848484848484848484848484",
+      "dsk_pub": "3e6ea7acba59568c5f36acb41816fb16ab2b27ab13abd38b0924ca2691ad6599",
+      "signing_bytes": "877364696c6c612061737365742065646974207631508282828282828282828282828282828250e73415aac6f7113b95e45e6e6530082a076752696d73686f74646472756d5088888888888888888888888888888888",
+      "sig": "a6477aae88f474ee7d4e58545618f1987a28dec5a26af77cbe03f87646385dc4cc3226fa63029b251cf28cd8b17dfd4cd56575305fc75c30ea3bd4158d32130e",
+      "sealed": "b0b0b0b0b0b0b0b0b0b0b0b077207b59ef958218f7e3202cd800d99f42f92777b2d5aceb567fda89e2e5066cf5f2df35c932c249d2f09453ffecb55e61901caa38a7375ba04d753b058b9a2d86c957420269343f1c9acf5c47ab0ec92b099f309b2361fa82a89cf755ef331ef8cd99ed1035f065912ae8e4562e0395d4109b89875340d1897ac4aaad08d3747a7eb278bbe6a7f61a9f96bef88779d83f2d45759c6533c835e63d68cbbfcfb2ae984ebac36aa326bfc0d951f426f9fb30872811684c7ff6eea1280b8f435fd353860393d35cb2df479cff29097eb1e1202aa224306b108b9634924a3734cadc044d3be397e4632999654ee2eb4a5e21b6a3e56cba70e16f47b95d1e430b7b48d602713d9db2cdab67eea8d3e80d47af"
+    },
+    {
+      "name": "an edit at the limits: 24 four-byte emoji, a 32-byte icon, rev 2^40",
+      "community_id": "82828282828282828282828282828282",
+      "asset_id": "e73415aac6f7113b95e45e6e6530082a",
+      "key": "8585858585858585858585858585858585858585858585858585858585858585",
+      "nonce": "b1b1b1b1b1b1b1b1b1b1b1b1",
+      "rev": 1099511627776,
+      "label": "🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉",
+      "icon": "an-icon-name-of-exactly-32-bytes",
+      "editor_device": "87878787878787878787878787878787",
+      "dsk_seed": "8383838383838383838383838383838383838383838383838383838383838383",
+      "dsk_pub": "d76dfc6e3d5e78f46c54e9421c979dcdc0d9d03981b61a865ab202b1808dce90",
+      "signing_bytes": "877364696c6c612061737365742065646974207631508282828282828282828282828282828250e73415aac6f7113b95e45e6e6530082a1b00000100000000007860f09f8e89f09f8e89f09f8e89f09f8e89f09f8e89f09f8e89f09f8e89f09f8e89f09f8e89f09f8e89f09f8e89f09f8e89f09f8e89f09f8e89f09f8e89f09f8e89f09f8e89f09f8e89f09f8e89f09f8e89f09f8e89f09f8e89f09f8e89f09f8e897820616e2d69636f6e2d6e616d652d6f662d65786163746c792d33322d62797465735087878787878787878787878787878787",
+      "sig": "23dd42d026156a2439dddc7b2134bc2294fc0e5e842fd92cb972b82eb6aa64df3ef3aca217ba88c45c59a0d3cf9cfe4aa00a4734a4b5e39ab0d992e63002e406",
+      "sealed": "b1b1b1b1b1b1b1b1b1b1b1b130a92e5eee2cd2fae70d3dfaae502f79690ed6a56aa8e29fdce049c920191a30f48174ff61eded52b4c585af783c188cf68cc1feef6cbb6d4e6f5a5ca0083baa669ad6135470099b642867633f24406314c21450cbfa17f56034e27ae1f4a90a6e2e4394624c95a82063389d82412a19effc1432958f23934725c6c28c5b25e66c8f958d2deb9bbf775d252c8acb68734be94e948aad85aed2b4cd591fcd2d5683ba6521b073afcbcce8069a2029190e29876232a64b585038c16b97451dd5052fcf1285f6df2f147e7f071f6cb0652fb847128365c16192f20e9736fc8763ca17fcd02a5409d90f34918aad080b201b3ff42b2f86f1bef15cd59275762b55b1061058d3e20a3f8cc73474a80e7e7709"
+    }
+  ],
+  "edit_rejects": [
+    {
+      "name": "an edit listed under another rev",
+      "community_id": "82828282828282828282828282828282",
+      "asset_id": "e73415aac6f7113b95e45e6e6530082a",
+      "key": "8585858585858585858585858585858585858585858585858585858585858585",
+      "rev": 8,
+      "editor_device": "88888888888888888888888888888888",
+      "dsk_pub": "3e6ea7acba59568c5f36acb41816fb16ab2b27ab13abd38b0924ca2691ad6599",
+      "sealed": "b0b0b0b0b0b0b0b0b0b0b0b077207b59ef958218f7e3202cd800d99f42f92777b2d5aceb567fda89e2e5066cf5f2df35c932c249d2f09453ffecb55e61901caa38a7375ba04d753b058b9a2d86c957420269343f1c9acf5c47ab0ec92b099f309b2361fa82a89cf755ef331ef8cd99ed1035f065912ae8e4562e0395d4109b89875340d1897ac4aaad08d3747a7eb278bbe6a7f61a9f96bef88779d83f2d45759c6533c835e63d68cbbfcfb2ae984ebac36aa326bfc0d951f426f9fb30872811684c7ff6eea1280b8f435fd353860393d35cb2df479cff29097eb1e1202aa224306b108b9634924a3734cadc044d3be397e4632999654ee2eb4a5e21b6a3e56cba70e16f47b95d1e430b7b48d602713d9db2cdab67eea8d3e80d47af",
+      "error": "E_BLOB_OPEN"
+    },
+    {
+      "name": "an edit whose padding is not zero",
+      "community_id": "82828282828282828282828282828282",
+      "asset_id": "e73415aac6f7113b95e45e6e6530082a",
+      "key": "8585858585858585858585858585858585858585858585858585858585858585",
+      "rev": 7,
+      "editor_device": "88888888888888888888888888888888",
+      "dsk_pub": "3e6ea7acba59568c5f36acb41816fb16ab2b27ab13abd38b0924ca2691ad6599",
+      "sealed": "b0b0b0b0b0b0b0b0b0b0b0b077207b59ef958218f7e3202cd800d99f42f92777b2d5aceb567fda89e2e5066cf5f2df35c932c249d2f09453ffecb55e61901caa38a7375ba04d753b058b9a2d86c957420269343f1c9acf5c47ab0ec92b099f309b2361fa82a89cf755ef331ef8cd99ed1035f065912ae8e4562e0395d4109b89875340d1897ac4aaad08d3747a7eb278bbe6a7f61a9f96bef88779d83f2d45759c6533c835e63d68cbbfcfb2ae984ebac36aa326bfc0d951f426f9fb30872811684c7ff6eea1280b8f435fd353860393d35cb2df479cff29097eb1e1202aa224306b108b9634924a3734cadc044d3be397e4632999654ee2eb4a5e21b6a3e56cba70e16f47b95d1e430b7b4901b55a2539eca722421b991e8a09a641",
+      "error": "E_ASSET_STRUCTURE"
+    },
+    {
+      "name": "an edit to a name of 25 characters",
+      "community_id": "82828282828282828282828282828282",
+      "asset_id": "e73415aac6f7113b95e45e6e6530082a",
+      "key": "8585858585858585858585858585858585858585858585858585858585858585",
+      "rev": 7,
+      "editor_device": "88888888888888888888888888888888",
+      "dsk_pub": "3e6ea7acba59568c5f36acb41816fb16ab2b27ab13abd38b0924ca2691ad6599",
+      "sealed": "b0b0b0b0b0b0b0b0b0b0b0b0773f3051e3878b16e2e6253fcc0ce0be85df3cb85b40b9644a50e3bcd0998581e282414e72d85b73724c981fef1cf89f077ed8717a152df1441af24400d878311e0c79767d17c7490eacb210f6da758c2d4d13ed7811f0f61fb58ceaae771226a52690ed1035f065912ae8e4562e0395d4109b89875340d1897ac4aaad08d3747a7eb278bbe6a7f61a9f96bef88779d83f2d45759c6533c835e63d68cbbfcfb2ae984ebac36aa326bfc0d951f426f9fb30872811684c7ff6eea1280b8f435fd353860393d35cb2df479cff29097eb1e1202aa224306b108b9634924a3734cadc044d3be397e4632999654ee2eb4a5e21b6a3e56cba70e16f47b95d1e430b7b48c942f31d5cf21fbb27e8fd52fdda87a1",
+      "error": "E_ASSET_META"
+    },
+    {
+      "name": "an edit another device signed",
+      "community_id": "82828282828282828282828282828282",
+      "asset_id": "e73415aac6f7113b95e45e6e6530082a",
+      "key": "8585858585858585858585858585858585858585858585858585858585858585",
+      "rev": 7,
+      "editor_device": "88888888888888888888888888888888",
+      "dsk_pub": "d76dfc6e3d5e78f46c54e9421c979dcdc0d9d03981b61a865ab202b1808dce90",
+      "sealed": "b0b0b0b0b0b0b0b0b0b0b0b077207b59ef958218f7e3202cd800d99f42f92777b2d5aceb567fda89e2e5066cf5f2df35c932c249d2f09453ffecb55e61901caa38a7375ba04d753b058b9a2d86c957420269343f1c9acf5c47ab0ec92b099f309b2361fa82a89cf755ef331ef8cd99ed1035f065912ae8e4562e0395d4109b89875340d1897ac4aaad08d3747a7eb278bbe6a7f61a9f96bef88779d83f2d45759c6533c835e63d68cbbfcfb2ae984ebac36aa326bfc0d951f426f9fb30872811684c7ff6eea1280b8f435fd353860393d35cb2df479cff29097eb1e1202aa224306b108b9634924a3734cadc044d3be397e4632999654ee2eb4a5e21b6a3e56cba70e16f47b95d1e430b7b48d602713d9db2cdab67eea8d3e80d47af",
+      "error": "E_ASSET_SIG"
     }
   ],
   "rejects": [
@@ -431,7 +529,7 @@
       "error": "E_CALL_STATE_STRUCTURE"
     },
     {
-      "name": "a call state of kind 3",
+      "name": "a call state of kind 3 in six elements",
       "target": "call_state",
       "cbor": "860103508c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c190438183c1b0000019b172730b8",
       "error": "E_CALL_STATE_STRUCTURE"
@@ -494,6 +592,48 @@
       "name": "a watched set of five elements",
       "target": "call_state",
       "cbor": "85010281508c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c1b0000019b172730b800",
+      "error": "E_CALL_STATE_STRUCTURE"
+    },
+    {
+      "name": "a call state of kind 4",
+      "target": "call_state",
+      "cbor": "850104508e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e6f7375707065722069732072656164791b0000019b172730b8",
+      "error": "E_CALL_STATE_STRUCTURE"
+    },
+    {
+      "name": "a line with an empty text",
+      "target": "call_state",
+      "cbor": "850103508e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e601b0000019b172730b8",
+      "error": "E_CALL_STATE_STRUCTURE"
+    },
+    {
+      "name": "a line of white space only",
+      "target": "call_state",
+      "cbor": "850103508e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e65200ae280831b0000019b172730b8",
+      "error": "E_CALL_STATE_STRUCTURE"
+    },
+    {
+      "name": "a line of invisible characters only",
+      "target": "call_state",
+      "cbor": "850103508e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e6720e2808be2a0801b0000019b172730b8",
+      "error": "E_CALL_STATE_STRUCTURE"
+    },
+    {
+      "name": "a line of 641 bytes",
+      "target": "call_state",
+      "cbor": "850103508e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e79028161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161611b0000019b172730b8",
+      "error": "E_CALL_STATE_STRUCTURE"
+    },
+    {
+      "name": "a line with a NUL",
+      "target": "call_state",
+      "cbor": "850103508e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e636100621b0000019b172730b8",
+      "error": "E_CALL_STATE_STRUCTURE"
+    },
+    {
+      "name": "a line with an id of 15 bytes",
+      "target": "call_state",
+      "cbor": "8501034f8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e6f7375707065722069732072656164791b0000019b172730b8",
       "error": "E_CALL_STATE_STRUCTURE"
     },
     {

@@ -2914,23 +2914,29 @@ impl ClientCore {
         group_id: &[u8; 16],
         entry: &super::removals::RemovalFeedEntry,
     ) -> Result<u64, ClientError> {
+        self.actor_history_version::<crate::bot::RemovalProof>(group_id, entry)
+    }
+
+    /// [`Self::removal_actor_history_version`] for an entry of the feed of file removals.
+    pub fn file_removal_actor_history_version(
+        &self,
+        group_id: &[u8; 16],
+        entry: &super::removals::RemovalFeedEntry,
+    ) -> Result<u64, ClientError> {
+        self.actor_history_version::<crate::bot::FileRemovalProof>(group_id, entry)
+    }
+
+    fn actor_history_version<P: super::removals::FeedProof>(
+        &self,
+        group_id: &[u8; 16],
+        entry: &super::removals::RemovalFeedEntry,
+    ) -> Result<u64, ClientError> {
         self.own()?;
         if group_id == &[0; 16] {
             return Err(failure(super::error::E_CORE_INPUT));
         }
-        let community = super::removals::group_community(self, group_id)?;
-        let proof = crate::bot::RemovalProof::decode(&entry.proof)
-            .map_err(|_| failure(super::error::E_CORE_INPUT))?;
-        if proof.group_id.as_bytes() != group_id
-            || proof.community_id.as_bytes() != &community
-            || entry.accepted_at == 0
-            || entry.accepted_at > i64::MAX as u64
-            || entry.accepted_at >= proof.expires
-            || proof.expires - entry.accepted_at > super::moderation::REMOVAL_WINDOW_SECS
-        {
-            return Err(failure(super::error::E_CORE_INPUT));
-        }
-        let trusted = super::removals::trusted_actor(self, &proof.actor_user)?;
+        let actor = super::removals::claimed_actor::<P>(self, group_id, entry)?;
+        let trusted = super::removals::trusted_actor(self, &actor)?;
         Ok(trusted.list.unsigned.version)
     }
 
@@ -2945,23 +2951,43 @@ impl ClientCore {
         history_body: &[u8],
         head_list: &[u8],
     ) -> Result<u64, ClientError> {
+        self.refresh_actor_history::<crate::bot::RemovalProof>(
+            group_id,
+            entry,
+            history_body,
+            head_list,
+        )
+    }
+
+    /// [`Self::refresh_removal_actor_history`] for an entry of the feed of file removals. A signer's list is one for both.
+    pub fn refresh_file_removal_actor_history(
+        &mut self,
+        group_id: &[u8; 16],
+        entry: &super::removals::RemovalFeedEntry,
+        history_body: &[u8],
+        head_list: &[u8],
+    ) -> Result<u64, ClientError> {
+        self.refresh_actor_history::<crate::bot::FileRemovalProof>(
+            group_id,
+            entry,
+            history_body,
+            head_list,
+        )
+    }
+
+    fn refresh_actor_history<P: super::removals::FeedProof>(
+        &mut self,
+        group_id: &[u8; 16],
+        entry: &super::removals::RemovalFeedEntry,
+        history_body: &[u8],
+        head_list: &[u8],
+    ) -> Result<u64, ClientError> {
         self.own()?;
         if group_id == &[0; 16] || history_body.len() > 4 * 1024 * 1024 {
             return Err(failure(E_CORE_LIMIT));
         }
-        let community = super::removals::group_community(self, group_id)?;
-        let proof = crate::bot::RemovalProof::decode(&entry.proof)
-            .map_err(|_| failure(super::error::E_CORE_INPUT))?;
-        if proof.group_id.as_bytes() != group_id
-            || proof.community_id.as_bytes() != &community
-            || entry.accepted_at == 0
-            || entry.accepted_at > i64::MAX as u64
-            || entry.accepted_at >= proof.expires
-            || proof.expires - entry.accepted_at > super::moderation::REMOVAL_WINDOW_SECS
-        {
-            return Err(failure(super::error::E_CORE_INPUT));
-        }
-        let trusted = super::removals::trusted_actor(self, &proof.actor_user)?;
+        let actor = super::removals::claimed_actor::<P>(self, group_id, entry)?;
+        let trusted = super::removals::trusted_actor(self, &actor)?;
         let count = Decoder::new(history_body)
             .array_len()
             .map_err(|_| failure(E_DEVICE_LIST_STALE))?;
@@ -2990,7 +3016,7 @@ impl ClientCore {
                     .version
                     .checked_add(1)
                     .ok_or_else(|| failure(E_DEVICE_LIST_STALE))?
-                || list.unsigned.user_id != proof.actor_user
+                || list.unsigned.user_id != actor
                 || list.unsigned.version != row.version
                 || list.sig_ssk != row.ssk_signature
                 || list.unsigned.prev_hash != row.prev_hash
@@ -3002,7 +3028,7 @@ impl ClientCore {
             previous = list.clone();
         }
         let head = bounded_list(head_list)?;
-        if head.unsigned.user_id != proof.actor_user
+        if head.unsigned.user_id != actor
             || head.encode() != previous.encode()
             || head.verify(&trusted.credential.ssk_pub).is_err()
         {
@@ -3014,7 +3040,7 @@ impl ClientCore {
                 let prior: Option<(i64, Vec<u8>)> = c
                     .query_row(
                         "SELECT version,list FROM app_removal_actor_lists WHERE user_id=?1",
-                        [proof.actor_user.as_bytes().as_slice()],
+                        [actor.as_bytes().as_slice()],
                         |r| Ok((r.get(0)?, r.get(1)?)),
                     )
                     .optional()?;
@@ -3030,7 +3056,7 @@ impl ClientCore {
                     "INSERT INTO app_removal_actor_lists(user_id,version,list,credential) VALUES(?1,?2,?3,?4) \
                      ON CONFLICT(user_id) DO UPDATE SET version=excluded.version,list=excluded.list,credential=excluded.credential \
                      WHERE excluded.version>=app_removal_actor_lists.version",
-                    params![proof.actor_user.as_bytes().as_slice(), head.unsigned.version as i64, head.encode(), credential],
+                    params![actor.as_bytes().as_slice(), head.unsigned.version as i64, head.encode(), credential],
                 )?;
                 Ok(())
             })

@@ -300,6 +300,20 @@ pub(crate) fn open_person_in(
     crate::screens::members::open_card_for(w, community, user, at, opener, window, cx)
 }
 
+/// The least a target measures each way (WCAG 2.2 SC 2.5.8, the tree lint's `target-size`).
+const TARGET_MIN: f32 = 24.0;
+
+/// `(x, top, width, height)` grown to [`TARGET_MIN`] each way where it is smaller, around its own centre: a short name
+/// ("Ada") is a whole target. The drawn name does not move.
+fn press_box((x, top, width, height): (f32, f32, f32, f32)) -> (f32, f32, f32, f32) {
+    let grow = |at: f32, len: f32| match len < TARGET_MIN {
+        true => (at - (TARGET_MIN - len) / 2.0, TARGET_MIN),
+        false => (at, len),
+    };
+    let ((x, width), (top, height)) = (grow(x, width), grow(top, height));
+    (x, top, width, height)
+}
+
 /// The press areas over a message's author: the avatar and the name. The name is the head's one tab stop while the focus
 /// is in the row (`stop` is `Some(tab)` for it only). A press, or Enter or Space on the name, opens the author's profile
 /// card ([`open_person`]); the card gives the focus back to `handle`, the name's. `part` is `avatar` or `name` in the
@@ -316,6 +330,7 @@ pub(crate) fn author_press(
     window: &Window,
 ) -> AnyElement {
     let selector = format!("message-author-{part}-{row}");
+    let (x, top, width, height) = press_box((x, top, width, height));
     let opener = Some(handle.clone());
     let mut el = div()
         .id(ElementId::Name(selector.clone().into()))
@@ -1229,6 +1244,23 @@ pub fn menu(ui: &Entity<MessageUi>, row: &str, cx: &App) -> Option<AnyElement> {
 
 #[cfg(test)]
 mod tests {
+    /// A short name ("Ada") is still a 24 by 24 px target (WCAG 2.2 SC 2.5.8), centred on the name; a wide one keeps its box.
+    #[test]
+    fn an_authors_press_area_is_a_whole_target() {
+        assert_eq!(
+            super::press_box((100.0, 40.0, 23.0, 19.0)),
+            (99.5, 37.5, 24.0, 24.0)
+        );
+        assert_eq!(
+            super::press_box((100.0, 40.0, 80.0, 19.0)),
+            (100.0, 37.5, 80.0, 24.0)
+        );
+        assert_eq!(
+            super::press_box((10.0, 8.0, 32.0, 32.0)),
+            (10.0, 8.0, 32.0, 32.0)
+        );
+    }
+
     use super::*;
 
     /// Named links, in headings, lists and table cells too, are links: the link menu and the open action reach them.

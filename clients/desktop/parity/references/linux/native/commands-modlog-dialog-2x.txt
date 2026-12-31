@@ -17,7 +17,7 @@ MI
 AFK
 MC
 Load automatic cases
-Load manual evidence
+Load manual cases
 Load voice actions
 BJ
 11:08

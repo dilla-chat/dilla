@@ -250,6 +250,7 @@ async fn watch_loop(inner: Arc<Inner>, mut state: watch::Receiver<Arc<AppState>>
     let mut revisions = crate::sync::trust::revisions_of(inner.engine());
     let mut last_print = None;
     let mut last_readies = 0u64;
+    let mut peers = HashSet::new();
     let area = memory(&inner);
     // The DM list's poll (`dms::poll_interval`): from the last read, backing off until a ready or the DM view resets it.
     let mut last_poll = tokio::time::Instant::now();
@@ -280,14 +281,19 @@ async fn watch_loop(inner: Arc<Inner>, mut state: watch::Receiver<Arc<AppState>>
         let s = state.borrow_and_update().clone();
         let online = s.connection.status == crate::state::ConnectionStatus::Online;
         let ready = s.connection.readies != last_readies;
-        if online && (ready || polled) {
+        // Somebody this account has a DM with is in no server any more. Their account may be deleted, which only the list
+        // of DMs says: read it now, or the DM would be named by an id until the next poll.
+        let named = named_peers(&s);
+        let gone = !peers.is_subset(&named);
+        peers = named;
+        if online && (ready || polled || gone) {
             last_readies = s.connection.readies;
             {
                 let mut m = area.lock().await;
-                m.poll_step = if ready {
-                    0
-                } else {
-                    m.poll_step.saturating_add(1)
+                m.poll_step = match (ready, polled) {
+                    (true, _) => 0,
+                    (_, true) => m.poll_step.saturating_add(1),
+                    _ => m.poll_step,
                 };
             }
             last_poll = tokio::time::Instant::now();
@@ -332,9 +338,13 @@ pub(crate) fn dm_group_state(channel: ChannelId, groups: &[GroupRow]) -> Channel
     channel_group_state(&pseudo, groups, &|_| false, &|_| false)
 }
 
-/// controller.ts `nameOf`: a member's display name (else username) from the first loaded member list that has them, else
-/// the first 8 hex characters.
+/// controller.ts `nameOf`: [`known_name`], else the first 8 hex characters.
 pub(crate) fn name_of(s: &AppState, user: UserId) -> String {
+    known_name(s, user).unwrap_or_else(|| user.hex()[..8].to_owned())
+}
+
+/// A member's display name (else username) from the first loaded member list that has them; `None` when none has.
+pub fn known_name(s: &AppState, user: UserId) -> Option<String> {
     let mut communities: Vec<_> = s.communities.iter().map(|c| c.id).collect();
     communities.dedup();
     for c in communities {
@@ -349,17 +359,25 @@ pub(crate) fn name_of(s: &AppState, user: UserId) -> String {
                 &m.display
             });
             if !name.is_empty() {
-                return name;
+                return Some(name);
             }
         }
     }
-    user.hex()[..8].to_owned()
+    None
+}
+
+/// The people of this account's DMs whom a loaded member list names.
+fn named_peers(s: &AppState) -> HashSet<UserId> {
+    let lists = s.communities.iter().filter_map(|c| s.members.get(&c.id));
+    let named: HashSet<UserId> = lists.flatten().map(|m| m.user_id).collect();
+    let peers = s.dms.all().iter().flat_map(|d| d.members.iter().copied());
+    peers.filter(|u| named.contains(u)).collect()
 }
 
 /// A name as the trust surfaces show it: without control characters and without the invisible format characters
 /// (Unicode Cf: bidi embeddings, overrides and isolates, zero-width marks, the BOM, the soft hyphen) that could make one
 /// contact's name read as another's beside a security alert.
-pub(crate) fn visible(name: &str) -> String {
+pub fn visible(name: &str) -> String {
     let format = |c: char| {
         matches!(c,
             '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
@@ -652,6 +670,7 @@ async fn republish_timelines(inner: &Arc<Inner>) {
             }
         }
         let g = row.group_id;
+        let files = inner.engine().files().access(row);
         let Ok((rows, outbox)) = try_core(&core, move |c| {
             (c.timeline(&g, 0, TIMELINE_PAGE), c.outbox(&g))
         })
@@ -659,9 +678,10 @@ async fn republish_timelines(inner: &Arc<Inner>) {
         else {
             continue;
         };
-        let Some(rows) = rows.ok().and_then(|raw| decode_timeline(&raw).ok()) else {
+        let Some(mut rows) = rows.ok().and_then(|raw| decode_timeline(&raw).ok()) else {
             continue;
         };
+        crate::state::messages::withhold_files(&mut rows, files);
         let outbox = outbox
             .ok()
             .and_then(|raw| decode_outbox(&raw).ok())
@@ -695,6 +715,53 @@ async fn republish_timelines(inner: &Arc<Inner>) {
 mod tests {
     use super::*;
     use crate::sync::trust::PendingLeaf;
+
+    /// A person of a DM who leaves the last server that names them may have deleted the account: that is when the list of
+    /// DMs is read at once.
+    #[test]
+    fn a_dm_peer_who_leaves_the_last_server_is_missed() {
+        use crate::state::dms::{DM_KIND_PAIR, DmSummary};
+        use crate::state::{Community, CommunityId, Member};
+        let (me, peer, other) = (UserId([1; 16]), UserId([2; 16]), UserId([3; 16]));
+        let member = |user_id| Member {
+            user_id,
+            username: "x".into(),
+            display: String::new(),
+            kind: 0,
+            role_ids: Vec::new(),
+            status_msg: String::new(),
+            bio: String::new(),
+        };
+        let mut s = AppState::default();
+        let (a, b) = (CommunityId([10; 16]), CommunityId([11; 16]));
+        s.members
+            .insert(a, vec![member(me), member(peer), member(other)]);
+        s.members.insert(b, vec![member(peer)]);
+        s.communities = [a, b]
+            .map(|id| Community {
+                id,
+                name: String::new(),
+                owner: me,
+                policy_version: 0,
+            })
+            .to_vec();
+        assert!(named_peers(&s).is_empty(), "no DM");
+        s.dms.list = Some(vec![DmSummary {
+            id: ChannelId([9; 16]),
+            kind: DM_KIND_PAIR,
+            members: vec![me, peer],
+            deleted: Vec::new(),
+            group: ChannelGroupState::Active,
+        }]);
+        let before = named_peers(&s);
+        assert_eq!(before, HashSet::from([me, peer]));
+        s.members.insert(a, vec![member(me)]);
+        assert_eq!(named_peers(&s), before, "another server still names them");
+        assert_eq!(known_name(&s, peer).as_deref(), Some("x"));
+        s.members.remove(&b);
+        assert!(!before.is_subset(&named_peers(&s)));
+        assert_eq!(known_name(&s, peer), None);
+    }
 
     fn group(id: u8, state: u8) -> GroupRow {
         GroupRow {
@@ -867,5 +934,38 @@ mod tests {
         let raw = raw.await.unwrap();
         let named = crate::features::ring::decode_changed(&raw).unwrap();
         assert_eq!(named, [UserId(changed)]);
+    }
+
+    /// The files of a republished timeline wait for their feed, too.
+    #[tokio::test]
+    async fn a_trust_republish_withholds_files_that_wait() {
+        use crate::client::tests::{
+            SEED_CHANNEL, SEED_GROUP, offline_inner, request_with_file, seeded_community_store,
+            seeded_state, send_own_request,
+        };
+        use crate::state::messages::{FileState, Timeline};
+        let channel = crate::state::ChannelId(SEED_CHANNEL);
+        let mut state = seeded_state();
+        state.timelines.insert(
+            channel,
+            Timeline {
+                channel_id: channel,
+                group: Default::default(),
+                items: Vec::new(),
+                has_earlier: false,
+            },
+        );
+        let (store, _) = seeded_community_store();
+        let mut core = dilla_core::client::ClientCore::open(store.clone()).unwrap();
+        let request = request_with_file("a picture", None);
+        send_own_request(&mut core, SEED_GROUP, 3, &request);
+        let (inner, mut published, _dir) = offline_inner(store, state.clone());
+        for (file, name) in [(FileState::Waiting, ""), (FileState::Present, "a.png")] {
+            republish_timelines(&inner).await;
+            published.apply(&mut state);
+            let shown = &state.timelines[&channel].items.last().unwrap().attachments[0];
+            assert_eq!((shown.state, shown.name.as_str()), (file, name));
+            inner.engine().files().host(false);
+        }
     }
 }

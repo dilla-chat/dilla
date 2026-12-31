@@ -40,7 +40,7 @@ use gpui_component::input::{Input, InputEvent, InputState, MoveDown, MoveUp};
 
 use self::providers::{Group, Inputs, Item};
 use self::scope::Scope;
-use crate::router::{ServerSection, UserSection};
+use crate::router::{HostSection, ServerSection, UserSection};
 use crate::screens::FocusPrevious;
 use crate::slots::SlotCx;
 use crate::strings::{t, tf};
@@ -75,6 +75,8 @@ pub enum Navigate {
         community: CommunityId,
         section: ServerSection,
     },
+    /// Opens a section of the settings' Host side.
+    HostSettings(HostSection),
     /// The "Open settings" action: Profile.
     OpenSettings,
     /// The "Mute" action: toggles this device's microphone in the call.

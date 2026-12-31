@@ -9,11 +9,17 @@
 //!   present"); a text field keeps the chord (it moves the caret), an overlay keeps it. Ctrl on macOS too: the web returns
 //!   on `metaKey`, so Cmd+End does nothing.
 //! - Ctrl+Shift+Enter (Cmd+Shift+Enter) starts the open DM's call (Shell.tsx `dmCallKey`), as its header button does.
+//! - Ctrl+Shift+P (Cmd+Shift+P) shows or hides the members of the open channel ([`MEMBERS_CHORD`]), unless the person
+//!   chose that chord for a voice key.
+//! - Ctrl+Shift+T (Cmd+Shift+T) does the same for the pane of the button left of Members ([`THREADS_CHORD`]): the threads
+//!   of a text channel, the chat beside a stage.
 //!
 //! The rail, the channel list and the splitters take their own keys where they are focused (roving arrows, Enter, Home
 //! and End); Tab and Shift+Tab are the shared focus keys of `crate::screens::bind_keys`.
 
 use gpui::{App, KeyBinding, actions};
+
+use crate::native::ptt_key_up::let_go;
 
 actions!(
     dilla_shell,
@@ -24,9 +30,16 @@ actions!(
         HistoryForward,
         OpenSettings,
         JumpToPresent,
-        CallOpenDm
+        CallOpenDm,
+        ToggleMembers,
+        ToggleThreads
     ]
 );
+
+/// The chord of [`ToggleMembers`]; its Cmd twin is bound too.
+pub const MEMBERS_CHORD: &str = "ctrl-shift-p";
+/// The chord of [`ToggleThreads`]; its Cmd twin is bound too.
+pub const THREADS_CHORD: &str = "ctrl-shift-t";
 
 /// The key context of the shell's root.
 pub const CONTEXT: &str = "Shell";
@@ -37,6 +50,8 @@ pub const CONTEXT: &str = "Shell";
 #[derive(Debug, Default)]
 pub struct RepeatLatch {
     last: Option<std::time::Instant>,
+    /// [`let_go`] at the last press: on a Mac no window sees the key-up of a chord made with Cmd.
+    let_go: u64,
 }
 
 impl RepeatLatch {
@@ -47,7 +62,9 @@ impl RepeatLatch {
     pub fn press(&mut self, now: std::time::Instant) -> bool {
         let repeat = self
             .last
-            .is_some_and(|t| now.saturating_duration_since(t) < Self::QUIET);
+            .is_some_and(|t| now.saturating_duration_since(t) < Self::QUIET)
+            && self.let_go == let_go();
+        self.let_go = let_go();
         self.last = Some(now);
         !repeat
     }
@@ -56,6 +73,13 @@ impl RepeatLatch {
     pub fn release(&mut self) {
         self.last = None;
     }
+}
+
+/// Whether `binding` stands back for a voice key that someone has on its chord: the panes', which got their chords
+/// after people could choose them. Its row in Settings says so ([`crate::screens::user_settings::keys::Shortcut`]).
+pub fn stands_back(binding: &KeyBinding) -> bool {
+    let action = binding.action();
+    action.partial_eq(&ToggleMembers) || action.partial_eq(&ToggleThreads)
 }
 
 /// Registers the shell's bindings.
@@ -70,6 +94,10 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("ctrl-end", JumpToPresent, Some(CONTEXT)),
         KeyBinding::new("ctrl-shift-enter", CallOpenDm, Some(CONTEXT)),
         KeyBinding::new("cmd-shift-enter", CallOpenDm, Some(CONTEXT)),
+        KeyBinding::new(MEMBERS_CHORD, ToggleMembers, Some(CONTEXT)),
+        KeyBinding::new("cmd-shift-p", ToggleMembers, Some(CONTEXT)),
+        KeyBinding::new(THREADS_CHORD, ToggleThreads, Some(CONTEXT)),
+        KeyBinding::new("cmd-shift-t", ToggleThreads, Some(CONTEXT)),
     ]);
 }
 
@@ -152,5 +180,23 @@ mod tests {
         assert!(latch.press(t0 + Duration::from_secs(3)), "a new press acts");
         // A release the shell never saw: the next press after a quiet spell acts.
         assert!(latch.press(t0 + Duration::from_secs(3) + RepeatLatch::QUIET));
+        // A Mac's window gets no key-up of a chord made with Cmd; the app's key monitor does.
+        use crate::native::ptt_key_up::{note_key_down, note_key_up};
+        let mut latch = RepeatLatch::default();
+        note_key_down(35);
+        assert!(latch.press(t0));
+        note_key_down(35);
+        assert!(!latch.press(t0 + Duration::from_millis(40)), "held");
+        note_key_up(35);
+        note_key_down(35);
+        assert!(
+            latch.press(t0 + Duration::from_millis(300)),
+            "pressed again"
+        );
+        note_key_up(12);
+        assert!(
+            !latch.press(t0 + Duration::from_millis(340)),
+            "another key's"
+        )
     }
 }

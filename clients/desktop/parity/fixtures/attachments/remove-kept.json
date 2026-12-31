@@ -1,0 +1,110 @@
+{
+  "name": "attachments/remove-kept",
+  "window": [
+    1280,
+    800
+  ],
+  "viewer": "ada",
+  "route": "/c/{midgard}/{midgard/general}",
+  "clock": 1798197660,
+  "world": {
+    "people": [
+      {
+        "id": "ada",
+        "display": "Ada"
+      },
+      {
+        "id": "mira",
+        "display": "Mira"
+      },
+      {
+        "id": "bjorn",
+        "display": "Björn"
+      }
+    ],
+    "servers": [
+      {
+        "id": "midgard",
+        "name": "Midgard Crew",
+        "owner": "ada",
+        "members": [
+          "ada",
+          "mira",
+          "bjorn"
+        ],
+        "channels": [
+          {
+            "id": "general",
+            "kind": "text",
+            "name": "general"
+          }
+        ]
+      }
+    ],
+    "messages": [
+      {
+        "channel": "midgard/general",
+        "key": "m1",
+        "sender": "ada",
+        "ts": 1798196520,
+        "body": "raid tonight at 20:00? bring the good shields"
+      },
+      {
+        "channel": "midgard/general",
+        "key": "m2",
+        "sender": "bjorn",
+        "ts": 1798196700,
+        "body": "the map from saturday, and who gets what",
+        "attachments": [
+          {
+            "name": "map-saturday.png",
+            "mime": "image/png",
+            "size": 182000,
+            "width": 640,
+            "height": 360
+          },
+          {
+            "name": "loot-list.txt",
+            "mime": "text/plain",
+            "size": 1400
+          }
+        ]
+      },
+      {
+        "channel": "midgard/general",
+        "key": "m3",
+        "sender": "bjorn",
+        "ts": 1798196880,
+        "body": "and the drums",
+        "attachments": [
+          {
+            "name": "war-drums.wav",
+            "mime": "audio/wav",
+            "size": 482000
+          }
+        ]
+      },
+      {
+        "channel": "midgard/general",
+        "key": "m4",
+        "sender": "mira",
+        "ts": 1798197060,
+        "body": "everyone who was there",
+        "attachments": [
+          {
+            "name": "everyone-we-know-of-who-was-at-the-bridge-with-their-street-and-door-number-second-version.txt",
+            "mime": "text/plain",
+            "size": 18400
+          }
+        ]
+      }
+    ],
+    "file_removals": true,
+    "removal": "Kept"
+  },
+  "steps": [
+    {
+      "do": "settle"
+    }
+  ]
+}

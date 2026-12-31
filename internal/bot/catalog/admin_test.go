@@ -24,6 +24,7 @@ func TestAdminSurfacesAreHiddenEntriesWithTheirV1Rules(t *testing.T) {
 		"evidence (rm)":   {protocol.OpAppModerationEvidence, removal, 0, true},
 		"evidence (kick)": {protocol.OpAppModerationEvidence, kick, 0, true},
 		"evidence (ban)":  {protocol.OpAppModerationEvidence, ban, 0, true},
+		"manual cases":    {protocol.OpAppModerationManual, removal, permViewAuditLog, false},
 		"bot status":      {protocol.OpReadBotStatus, 0, permManageCommunity, false},
 	} {
 		rules := Operations(FeaturesOf(w.capability))
@@ -41,13 +42,14 @@ func TestAdminSurfacesAreHiddenEntriesWithTheirV1Rules(t *testing.T) {
 		}
 	}
 	none := Operations(FeaturesOf(0))
-	for _, op := range []protocol.Operation{protocol.OpAppSettingsGet, protocol.OpAppSettingsPut, protocol.OpAppModerationEvidence} {
+	for _, op := range []protocol.Operation{protocol.OpAppSettingsGet, protocol.OpAppSettingsPut, protocol.OpAppModerationEvidence, protocol.OpAppModerationManual} {
 		if _, ok := none[uint64(op)]; ok {
 			t.Fatalf("operation %d is offered with no feature", op)
 		}
 	}
 	if protocol.OpAppSettingsGet != protocol.OpSettingsGet+AppOperationBase || protocol.OpAppSettingsPut != protocol.OpSettingsPut+AppOperationBase ||
-		protocol.OpAppModerationEvidence != protocol.OpModerationEvidence+AppOperationBase {
+		protocol.OpAppModerationEvidence != protocol.OpModerationEvidence+AppOperationBase ||
+		protocol.OpAppModerationManual != protocol.OpModerationManual+AppOperationBase {
 		t.Fatal("an admin app operation is not 100 + its v1 operation")
 	}
 }

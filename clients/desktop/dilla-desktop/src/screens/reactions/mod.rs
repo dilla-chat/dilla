@@ -21,7 +21,7 @@ use std::rc::Rc;
 
 use dilla_client::Area;
 use dilla_client::state::messages::Reaction;
-use dilla_client::state::{AppState, CommunityId, Member, TimelineItem, TimelineItemState, UserId};
+use dilla_client::state::{TimelineItem, TimelineItemState, UserId};
 use dilla_desktop_ui::a11y::{Accessible, Role};
 use dilla_desktop_ui::components::reactions::{
     Chip, ChipPicture, ReactionBar, Slot, bar_height, chip_width,
@@ -38,7 +38,6 @@ use gpui::{
 
 use self::emoji::{chip_display, reaction_name};
 use self::picker::Target;
-use super::timeline;
 use crate::slots::{Extra, MessageAction, SlotCx};
 use crate::strings::{t, tf};
 use crate::{tracked_box, tracked_focus};
@@ -173,18 +172,13 @@ fn column_of(log: f32) -> f32 {
     log - CONTENT_X - ROW_RIGHT
 }
 
-fn members_of(state: &AppState, community: Option<CommunityId>) -> &[Member] {
-    community
-        .and_then(|c| state.members.get(&c))
-        .map_or(&[], Vec::as_slice)
-}
-
 /// How many names a sentence lists before it says "and n others" (the core sends at most this many reactors).
 const NAMED: usize = 3;
 
 /// The names the tooltip's sentence and the chip's name use for a reaction's `reactors` (the viewer first, as the core
 /// sends them): the viewer is "You", the others are named as the timeline names them. Names are drawn, never logged.
-fn reactor_names(state: &AppState, members: &[Member], reactors: &[UserId]) -> Vec<String> {
+pub(crate) fn reactor_names(ctx: &SlotCx, reactors: &[UserId]) -> Vec<String> {
+    let state = &ctx.state;
     reactors
         .iter()
         .take(NAMED)
@@ -192,10 +186,15 @@ fn reactor_names(state: &AppState, members: &[Member], reactors: &[UserId]) -> V
             if state.account.user_id == Some(*u) {
                 t("shell.message.reactorYou").to_owned()
             } else {
-                timeline::user_name(state, members, *u)
+                person(ctx, *u)
             }
         })
         .collect()
+}
+
+/// The name of somebody who reacted.
+fn person(ctx: &SlotCx, user: UserId) -> String {
+    crate::screens::dms::names::name_in(&ctx.state, ctx.channel, user)
 }
 
 /// "Mira", "Mira and Ana", "Mira, Ana and Kim" or, when `count` is more than the names shown, "Mira, Ana and 3 others".
@@ -304,19 +303,21 @@ type TipBuilder = Rc<dyn Fn(&mut Window, &mut App) -> gpui::AnyView>;
 /// The tooltip over a chip: its emoji, the sentence "{who} reacted with {emoji}" (the chip's own name when nobody is known
 /// by name) and the faces of the reactors, at most three.
 fn chip_tooltip(r: &Reaction, chip: &Chip, ctx: &SlotCx) -> TipBuilder {
-    let members = members_of(&ctx.state, ctx.community);
-    let names = reactor_names(&ctx.state, members, &r.reactors);
+    let names = reactor_names(ctx, &r.reactors);
     let text = if names.is_empty() {
         chip.name.to_string()
     } else {
         reacted_with(&reactor_phrase(&names, r.count), &chip.display)
     };
     // The faces carry the person's own name (their initials), the viewer's too, not "You".
-    let faces: Vec<SharedString> = r
+    let faces: Vec<Option<SharedString>> = r
         .reactors
         .iter()
         .take(NAMED)
-        .map(|u| SharedString::from(timeline::user_name(&ctx.state, members, *u)))
+        .map(|u| {
+            let gone = crate::screens::dms::names::is_gone_in(&ctx.state, ctx.channel, *u);
+            (!gone).then(|| person(ctx, *u).into())
+        })
         .collect();
     Rc::new(reaction_tooltip(chip.display.clone(), text, faces))
 }
@@ -352,8 +353,7 @@ pub(crate) fn chips_of(item: &TimelineItem, ctx: &SlotCx, window: &Window, cx: &
     item.reactions
         .iter()
         .map(|r| {
-            let members = members_of(&ctx.state, ctx.community);
-            let who = reactor_phrase(&reactor_names(&ctx.state, members, &r.reactors), r.count);
+            let who = reactor_phrase(&reactor_names(ctx, &r.reactors), r.count);
             let face = face_of(&r.emoji, ctx, window, cx);
             Chip {
                 display: face.display.into(),
@@ -678,7 +678,7 @@ fn hang(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dilla_client::state::TimelineItemState;
+    use dilla_client::state::{AppState, CommunityId, Member, TimelineItemState};
 
     fn item(reactions: &[(&str, u32, bool)]) -> TimelineItem {
         TimelineItem {
@@ -761,8 +761,8 @@ mod tests {
         );
     }
 
-    /// The row is the one source of reactors: the viewer is named "You", the others as the timeline names them, and an
-    /// unknown id falls back to its short hex (never an empty name).
+    /// The row is the one source of reactors: the viewer is named "You", the others as the timeline names them, somebody who
+    /// left as a former member (never an empty name).
     #[test]
     fn reactors_are_named_from_the_row() {
         let (me, mira, stranger) = (UserId([1; 16]), UserId([2; 16]), UserId([3; 16]));
@@ -777,10 +777,44 @@ mod tests {
             status_msg: String::new(),
             bio: String::new(),
         }];
-        let got = reactor_names(&state, &members, &[me, mira, stranger]);
+        let here = CommunityId([4; 16]);
+        state.members.insert(here, members);
+        let channel = dilla_client::state::Channel {
+            id: dilla_client::state::ChannelId([5; 16]),
+            community_id: here,
+            kind: 0,
+            mode: 0,
+            name: "general".into(),
+            topic: String::new(),
+            parent_id: None,
+            position: 0,
+            slowmode: 0,
+            text_group_id: None,
+            group: Default::default(),
+            private: false,
+        };
+        state.channels = vec![channel.clone()];
+        let ctx = SlotCx {
+            state: std::sync::Arc::new(state),
+            community: Some(here),
+            channel: Some(channel.id),
+            ..SlotCx::default()
+        };
+        let got = reactor_names(&ctx, &[me, mira, stranger]);
         assert_eq!(got[0], "You");
         assert_eq!(got[1], "Mira");
-        assert_eq!(got[2], stranger.hex()[..8]);
+        assert_eq!(got[2], "a former member");
+    }
+
+    /// Review of A7, I-1: the people of a DM are not looked up in the server that was looked at before it.
+    #[test]
+    fn a_reaction_in_a_dm_names_its_people() {
+        use crate::screens::dms::names::tests::dm_from_another_server;
+        let ctx = dm_from_another_server();
+        let [ada, mira, gone] = [1, 2, 5].map(|n| UserId([n; 16]));
+        let names = reactor_names(&ctx, &[ada, mira, gone]);
+        assert_eq!(names, ["You", "Mira", "a deleted account"]);
+        assert_eq!(person(&ctx, ada), "Ada", "a face carries the name");
     }
 
     /// A custom reaction chip draws its picture (an empty box while it decodes) when this server holds the emoji, and its

@@ -20,7 +20,7 @@ const EXPECTED = [
 ];
 // How many tests the files above run between them, exactly: with only a lower limit, tests added later
 // would hide one that was lost. Edit it when tests are added or removed on purpose.
-const COUNT = 181;
+const COUNT = 183;
 
 const found = readdirSync(import.meta.dirname, { recursive: true, encoding: 'utf8' }).filter((f) => /\.(test|spec)\.[cm]?[jt]s$/.test(f));
 const missing = EXPECTED.filter((f) => !found.includes(f));

@@ -233,6 +233,10 @@ type Options struct {
 	// (dilla-media task 12); nil means nobody is told.
 	CallEvictor CallEvictor
 
+	// BackInCall is asked before the Remove of a device that was only absent from its call is issued
+	// again. nil means that it always is.
+	BackInCall BackInCall
+
 	// OnQuarantine is told the device a fork quorum has just quarantined, after the flag is written
 	// and outside any group lock, on the fork-report request's goroutine, so it must return at once:
 	// the composition root's hook only queues the cut (api.Calls.CutDevice); nil means nobody is told.
@@ -331,11 +335,12 @@ type DS struct {
 	// leafCount is the sweeper's one walk over the leaves that came in before this start.
 	leafCount leafCount
 	// rehearsed is the KeyPackages that judgeProposal need not have built into a commit again.
-	rehearsed  rehearsals
-	leafLives  leafLives
-	epochEnds  epochEnds
-	unwelcomed unwelcomedDevices
-	listsRead  listsRead
+	rehearsed rehearsals
+	unfit     unfitPackages
+	absences  absences
+	leafLives leafLives
+	epochEnds epochEnds
+	listsRead listsRead
 
 	states *stateCache
 

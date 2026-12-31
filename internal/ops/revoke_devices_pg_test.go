@@ -13,16 +13,15 @@ import (
 	pgmigrations "github.com/dilla-chat/dilla/internal/store/postgres/migrations"
 )
 
-// TestRevokeAllDevicesOnPostgres runs the revoke-all on the Postgres engine: a database of the
-// test's own, migrated, with the same two-device person as the SQLite tests.
-func TestRevokeAllDevicesOnPostgres(t *testing.T) {
+// newPostgresOpsHarness is the opsHarness's store half on Postgres: a migrated database of the test's own. The test is
+// skipped where there is no server.
+func newPostgresOpsHarness(t *testing.T) *opsHarness {
+	t.Helper()
 	dsn := os.Getenv("DILLA_TEST_PG")
 	if dsn == "" {
 		t.Skip("DILLA_TEST_PG is unset: Postgres tests run in CI's service container")
 	}
-	ctx := t.Context()
-	dsn = freshPostgres(t, dsn)
-	db, err := postgres.Open(dsn, 8, time.Hour)
+	db, err := postgres.Open(freshPostgres(t, dsn), 8, time.Hour)
 	if err != nil {
 		t.Fatalf("postgres Open: %v", err)
 	}
@@ -30,12 +29,19 @@ func TestRevokeAllDevicesOnPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatalf("postgres provider: %v", err)
 	}
-	if _, err := p.Up(ctx); err != nil {
+	if _, err := p.Up(t.Context()); err != nil {
 		t.Fatalf("postgres up: %v", err)
 	}
 	repo := postgres.New(db)
 	t.Cleanup(func() { _ = repo.Close() })
-	h := &opsHarness{t: t, Repo: repo, Clock: clock.NewFake(time.Unix(1_790_000_000, 0).UTC())}
+	return &opsHarness{t: t, Repo: repo, Clock: clock.NewFake(time.Unix(1_790_000_000, 0).UTC()), write: db}
+}
+
+// TestRevokeAllDevicesOnPostgres runs the revoke-all on the Postgres engine, with the same two-device person as the
+// SQLite tests.
+func TestRevokeAllDevicesOnPostgres(t *testing.T) {
+	h := newPostgresOpsHarness(t)
+	ctx, repo := t.Context(), h.Repo
 
 	uid, devices := seedFactorUser(t, h)
 	res, err := ops.RevokeAllDevices(ctx, repo, uid, h.Clock.Now().Unix())

@@ -1,6 +1,7 @@
 //! The engine's event loop against a scripted gateway server: a slow decrypt on a group's lane must never leave a
 //! gateway event untaken (the gateway tears the connection down after `ack_timeout` of that, and reconnects).
 
+use std::collections::VecDeque;
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -11,6 +12,7 @@ use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
 
 use super::api::{Api, ApiError, CoreHandle, InstanceInfo, with_core};
+use super::file_removals::FileAccess;
 use super::requests::SocketRequests;
 use super::{
     COMMIT_RETRY_MAX, ConnectionEvent, CoreError, Engine, ExpectedGroup, Gid, HashMap, JoinPort,
@@ -221,6 +223,7 @@ fn engine_and_store(
         generation: 1,
         policy_version: 1,
         external_sender_pub: [0; 32],
+        features: Default::default(),
     };
     (Engine::new(core, api, hooks, instance), conn)
 }
@@ -1450,10 +1453,13 @@ async fn a_drain_between_prepare_and_queue_never_posts_the_new_row_first() {
 
 // ---- the ready's backlog, retried until it is read (history.md § 3, fixes 1 and 2) ----
 
+/// A status and a body.
+type Answer = (u64, Vec<u8>);
+
 /// An instance for the backlog tests: it answers a group's heal-state (the first `heal_fails` with 503) and its message
 /// and handshake pages (the first `message_fails` message pages with `message_refusal`, the rest empty), counting each
 /// read; every other request is answered 204.
-struct Backlog {
+pub(super) struct Backlog {
     socket: Arc<SocketRequests>,
     heal_fails: AtomicUsize,
     message_fails: AtomicUsize,
@@ -1478,6 +1484,19 @@ struct Backlog {
     epoch: AtomicU64,
     rejoin_refusal: Mutex<Option<(u64, Vec<u8>)>>,
     feeds: Feeds,
+    /// The answers to the next message pages of one group (its hex id), before those above.
+    pages: Mutex<(String, VecDeque<Answer>)>,
+    files: FileFeed,
+}
+
+/// What [`Backlog`] does with a read of the feed of removed files: empty pages, unless a test says otherwise.
+#[derive(Default)]
+struct FileFeed {
+    reads: AtomicUsize,
+    /// How many reads still fail with 503.
+    fails: AtomicUsize,
+    /// No read is answered.
+    silent: std::sync::atomic::AtomicBool,
 }
 
 /// The removal feed reads a [`Backlog`] answered.
@@ -1537,6 +1556,9 @@ impl super::requests::RequestSink for Backlog {
                 ]);
                 (200, state.encode())
             }
+        } else if let Some(scripted) = self.scripted_page(&route) {
+            self.message_reads.fetch_add(1, Ordering::AcqRel);
+            scripted
         } else if route.contains("/messages?") {
             self.message_reads.fetch_add(1, Ordering::AcqRel);
             takes = *self.message_takes.lock().unwrap();
@@ -1550,6 +1572,16 @@ impl super::requests::RequestSink for Backlog {
             }
         } else if route.contains("/handshakes?") {
             (200, Value::Array(Vec::new()).encode())
+        } else if let Some(query) = route.split("/moderation/file-removals?after=").nth(1) {
+            self.files.reads.fetch_add(1, Ordering::AcqRel);
+            if self.files.silent.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            if take(&self.files.fails) {
+                (503, Vec::new())
+            } else {
+                (200, empty_page(query))
+            }
         } else if let Some((group, query)) = route.split_once("/moderation/removals?after=") {
             let group = group.rsplit('/').next().unwrap().to_owned();
             takes = *self
@@ -1568,9 +1600,7 @@ impl super::requests::RequestSink for Backlog {
             } else if take(&self.feed_fails) {
                 (503, Vec::new())
             } else {
-                let after: u64 = query.split('&').next().unwrap().parse().unwrap();
-                let page = Value::Array(vec![Value::Array(Vec::new()), Value::Uint(after)]);
-                (200, page.encode())
+                (200, empty_page(query))
             }
         } else if route.ends_with("/info") {
             self.rejoins.fetch_add(1, Ordering::AcqRel);
@@ -1613,6 +1643,14 @@ impl super::requests::RequestSink for Backlog {
     }
 }
 
+impl Backlog {
+    fn scripted_page(&self, route: &str) -> Option<Answer> {
+        let mut pages = self.pages.lock().unwrap();
+        let its = !pages.0.is_empty() && route.contains(&format!("/{}/messages?", pages.0));
+        its.then(|| pages.1.pop_front()).flatten()
+    }
+}
+
 /// An error body as the instance writes it.
 fn refusal_body(code: &str, retry_after_ms: Option<u64>) -> Vec<u8> {
     Value::Array(vec![
@@ -1621,6 +1659,12 @@ fn refusal_body(code: &str, retry_after_ms: Option<u64>) -> Vec<u8> {
         retry_after_ms.map_or(Value::Null, Value::Uint),
     ])
     .encode()
+}
+
+/// The empty page of a removal feed read with `query`, which starts with the cursor.
+fn empty_page(query: &str) -> Vec<u8> {
+    let after: u64 = query.split('&').next().unwrap().parse().unwrap();
+    Value::Array(vec![Value::Array(Vec::new()), Value::Uint(after)]).encode()
 }
 
 /// An engine holding `G` active, and its scripted instance (generation 1, `G` read to its local end).
@@ -1635,6 +1679,7 @@ async fn backlog_engine(heal_fails: usize, message_fails: usize) -> (Arc<Engine>
         message_refusal: Mutex::new((503, Vec::new())),
         message_takes: Mutex::new(Duration::ZERO),
         messages_now: Arc::default(),
+        files: FileFeed::default(),
         messages_at_once: AtomicUsize::new(0),
         feed_fails: AtomicUsize::new(0),
         feed_gone: AtomicUsize::new(0),
@@ -1643,6 +1688,7 @@ async fn backlog_engine(heal_fails: usize, message_fails: usize) -> (Arc<Engine>
         epoch: AtomicU64::new(1),
         rejoin_refusal: Mutex::new(None),
         feeds: Feeds::default(),
+        pages: Mutex::default(),
     });
     socket.attach_sink(Some(sink.clone() as Arc<dyn super::requests::RequestSink>));
     socket.on_ready("one".into());
@@ -1670,7 +1716,7 @@ fn ready_info() -> crate::gateway::ReadyInfo {
 }
 
 /// Waits (in the paused clock) up to `within` for `done`.
-async fn eventually(within: Duration, done: impl Fn() -> bool) -> bool {
+pub(super) async fn eventually(within: Duration, done: impl Fn() -> bool) -> bool {
     let end = tokio::time::Instant::now() + within;
     while tokio::time::Instant::now() < end {
         if done() {
@@ -2368,6 +2414,48 @@ async fn an_ended_call_whose_messages_are_deleted_is_read_once() {
     engine.stop();
 }
 
+/// A running call is not settled by half a read: when the page after a full one fails, the rest stays owed and is read.
+#[tokio::test(start_paused = true)]
+async fn a_call_whose_read_fails_after_a_page_is_read_again() {
+    let (engine, sink) = backlog_engine(0, 0).await;
+    let call = [0xCA; 16];
+    hold_group(&engine, call, true);
+    // Deleted rows: they bring nothing but their numbers.
+    let row = |seq: u64| {
+        Value::Array(vec![
+            Value::Uint(seq),
+            Value::Uint(0),
+            Value::Bytes(vec![7; 16]),
+            Value::Null,
+            Value::Null,
+            Value::Bytes(vec![0; 32]),
+            Value::Uint(0),
+            Value::Uint(1),
+        ])
+    };
+    let first = engine.row(call).await.expect("the call").next_seq;
+    let full = first + super::timeline::MESSAGE_PAGE as u64;
+    let page = |from: u64, to: u64| (200, Value::Array((from..to).map(row).collect()).encode());
+    let end = full + 5;
+    let answers = [page(first, full), (503, Vec::new()), page(full, end)];
+    *sink.pages.lock().unwrap() = (crate::state::hex(&call), answers.into());
+    sink.next_seq.store(end, Ordering::Release);
+    engine.on_ready(ready_info());
+    let left = || sink.pages.lock().unwrap().1.len();
+    assert!(eventually(Duration::from_secs(1), || left() == 1).await);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(engine.row(call).await.expect("the call").next_seq, full);
+    assert!(engine.st().backlog_owed.contains_key(&call), "still owed");
+    assert!(
+        eventually(Duration::from_secs(7), || left() == 0).await,
+        "read again within the first backoff"
+    );
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(engine.row(call).await.expect("the call").next_seq, end);
+    assert!(!engine.st().backlog_owed.contains_key(&call), "settled");
+    engine.stop();
+}
+
 /// A group whose retry hangs gives its turn on, long before its request is given up.
 #[tokio::test(start_paused = true)]
 async fn stuck_groups_do_not_keep_the_turns_of_the_retries() {
@@ -2436,7 +2524,7 @@ fn a_community_group_is_read_only_while_active() {
 /// Hooks that record the removal gate's events and the group reports, in order, and, once `owed` is set, whether `G`
 /// was marked owed at each of them.
 #[derive(Default)]
-struct GateEvents {
+pub(super) struct GateEvents {
     seen: Mutex<Vec<&'static str>>,
     why: Mutex<Vec<super::removals::FeedFailure>>,
     owed: std::sync::OnceLock<super::RemovalsOwed>,
@@ -2444,7 +2532,7 @@ struct GateEvents {
 }
 
 impl GateEvents {
-    fn seen(&self) -> Vec<&'static str> {
+    pub(super) fn seen(&self) -> Vec<&'static str> {
         self.seen.lock().unwrap().clone()
     }
 
@@ -2485,7 +2573,7 @@ async fn gated_engine(feed_fails: usize) -> (Arc<Engine>, Arc<GateEvents>, Arc<B
 }
 
 /// [`gated_engine`] and its core's store connection.
-async fn gated_engine_and_store(
+pub(super) async fn gated_engine_and_store(
     feed_fails: usize,
 ) -> (
     Arc<Engine>,
@@ -2503,6 +2591,7 @@ async fn gated_engine_and_store(
         message_refusal: Mutex::new((503, Vec::new())),
         message_takes: Mutex::new(Duration::ZERO),
         messages_now: Arc::default(),
+        files: FileFeed::default(),
         messages_at_once: AtomicUsize::new(0),
         feed_fails: AtomicUsize::new(feed_fails),
         feed_gone: AtomicUsize::new(0),
@@ -2511,6 +2600,7 @@ async fn gated_engine_and_store(
         epoch: AtomicU64::new(1),
         rejoin_refusal: Mutex::new(None),
         feeds: Feeds::default(),
+        pages: Mutex::default(),
     });
     socket.attach_sink(Some(sink.clone() as Arc<dyn super::requests::RequestSink>));
     socket.on_ready("one".into());
@@ -2595,6 +2685,48 @@ async fn an_activation_after_the_feed_read_holds_only_a_group_marked_again() {
         assert!(!engine.removals_owed.contains(&G));
         engine.stop();
     }
+}
+
+/// A read of the file feed that fails is tried again after 5 s, and after 10 s when that fails, too. A frame meanwhile
+/// causes a read of its own, which neither shortens the pause nor adds a second timer.
+#[tokio::test(start_paused = true)]
+async fn the_file_feed_pauses_longer_after_each_failure() {
+    let (engine, _events, sink) = gated_engine(0).await;
+    sink.files.fails.store(3, Ordering::Release);
+    engine.files().host(true);
+    let start = tokio::time::Instant::now();
+    let reads_at = async |ms| {
+        tokio::time::sleep_until(start + Duration::from_millis(ms)).await;
+        sink.files.reads.load(Ordering::Acquire)
+    };
+    engine.request_file_read(G);
+    assert_eq!(reads_at(2_000).await, 1);
+    engine.files_removed(G);
+    assert_eq!(reads_at(4_500).await, 2, "the frame's own");
+    assert_eq!(reads_at(5_500).await, 3, "the first pause");
+    assert_eq!(reads_at(14_500).await, 3, "one timer, and a longer pause");
+    assert_eq!(reads_at(15_500).await, 4);
+    let row = engine.row(G).await.unwrap();
+    assert_eq!(engine.files().access(&row), FileAccess::Open);
+    assert_eq!(reads_at(600_000).await, 4, "a good read ends it");
+    engine.stop();
+}
+
+/// What moderators removed while the account was out came with no frame: after a rejoin the files wait for a new read.
+#[tokio::test(start_paused = true)]
+async fn the_files_wait_for_a_new_read_after_a_rejoin() {
+    let (engine, _events, sink) = gated_engine(0).await;
+    engine.files().host(true);
+    engine.request_file_read(G);
+    let row = engine.row(G).await.unwrap();
+    let access = || engine.files().access(&row);
+    let reads = || sink.files.reads.load(Ordering::Acquire);
+    assert!(eventually(Duration::from_secs(1), || access() == FileAccess::Open).await);
+    sink.files.silent.store(true, Ordering::Release);
+    engine.rejoined([8; 16]);
+    assert!(eventually(Duration::from_secs(1), || reads() == 2).await);
+    assert_eq!(access(), FileAccess::Waiting);
+    engine.stop();
 }
 
 /// Moves `G`'s row to `state` in the store, as the core's own transitions do (a removal leaves it gone, an external
@@ -2791,7 +2923,8 @@ async fn a_feed_that_waited_for_the_backlog_is_read_when_it_is_in() {
         let mut st = engine.st();
         (st.ready_gen, st.swept_gen) = (1, 1);
         st.backlog_owed.insert(G, Default::default());
-        st.feed_waits.insert(G);
+        st.feed_waits
+            .insert((crate::sync::removals::Feed::Messages, G));
     }
     engine.backlog_read(G).await;
     let read = || events.seen().contains(&"read");
@@ -2915,7 +3048,10 @@ async fn only_a_pass_nobody_waits_for_waits_for_the_page() {
     engine.refresh_group_trust([1; 16]).await;
     engine.refresh_joining_trust([1; 16]).await;
     engine
-        .refresh_trust_for(super::trust::Scope::All, Some([1; 16]))
+        .refresh_trust_for(
+            super::trust::Scope::All,
+            Some((super::removals::Feed::Messages, [1; 16])),
+        )
         .await;
     assert_eq!(at.elapsed(), Duration::ZERO, "somebody waits for these");
     tokio::join!(engine.refresh_trust(), async {

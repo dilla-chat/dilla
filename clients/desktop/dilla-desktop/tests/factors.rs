@@ -771,6 +771,130 @@ fn reopen<'a>(
     (app, vcx)
 }
 
+/// Somebody who gives up a sign-up at its factor step (Forget this device) and signs in with an account they had: a
+/// factor that one owes is not "New account, step 4 of 6".
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_given_up_sign_up_makes_no_later_account_new(cx: &mut gpui::TestAppContext) {
+    use dilla_client::features::signup::Signup;
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let host = world::start_host("given-up-sign-up", "127.0.0.1:0", None);
+    let invite = host.invites.last().unwrap().clone();
+    let root = scratch_dir("given-up-sign-up");
+    let cfg = dilla_client::instances::Instances::load(&root)
+        .unwrap()
+        .add(url::Url::parse(&host.public).unwrap())
+        .unwrap();
+    let kc = std::sync::Arc::new(dilla_client::keychain::MemoryKeychain::new());
+    let client = rt.block_on(async {
+        let mut signup = Signup::new(cfg.clone(), kc.clone()).unwrap();
+        signup.begin().await.expect("keys");
+        signup
+            .submit(&invite, "ada", Some(world::PASSWORD))
+            .await
+            .expect("the account");
+        let (cfg, kc) = (cfg.clone(), kc.clone());
+        tokio::task::spawn_blocking(move || dilla_client::Client::start(cfg, kc).expect("starts"))
+            .await
+            .unwrap()
+    });
+    cx.executor().allow_parking();
+    cx.update(dilla_desktop::install);
+    let mut launch = dilla_desktop::app::Launch::live(Some(root.to_path_buf()), kc.clone());
+    launch.shipping = false;
+    launch.resume = false;
+    launch.handoff = Some(std::rc::Rc::new(client));
+    launch.after_signup = true;
+    let (app, vcx) =
+        cx.add_window_view(move |window, cx| dilla_desktop::app::AppView::new(launch, window, cx));
+    pump_until(vcx, "the factor step", |vcx| {
+        app.read_with(vcx, |a, _| a.screen_name() == "factor")
+    });
+    assert!(app.read_with(vcx, |a, _| a.is_after_signup()));
+    let page = app.read_with(vcx, |a, _| a.factor()).expect("the page");
+    page.update(vcx, |_, cx| {
+        cx.emit(dilla_desktop::screens::factor::forced::ForcedEvent::Forget)
+    });
+    drop(page);
+    pump_until(vcx, "the sign-in", |vcx| {
+        app.read_with(vcx, |a, _| a.shows_sign_in())
+    });
+    assert!(!app.read_with(vcx, |a, _| a.is_after_signup()));
+}
+
+/// The workspace window of a new account does not open: this window goes on in its place, and the backup codes, which
+/// nobody has seen yet, are shown.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_workspace_that_does_not_open_loses_no_backup_codes(cx: &mut gpui::TestAppContext) {
+    use dilla_client::features::signup::Signup;
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let host = world::start_host("no-workspace", "127.0.0.1:0", None);
+    let invite = host.invites.last().unwrap().clone();
+    let root = scratch_dir("no-workspace");
+    let cfg = dilla_client::instances::Instances::load(&root)
+        .unwrap()
+        .add(url::Url::parse(&host.public).unwrap())
+        .unwrap();
+    let kc = std::sync::Arc::new(dilla_client::keychain::MemoryKeychain::new());
+    let client = rt.block_on(async {
+        let mut signup = Signup::new(cfg.clone(), kc.clone()).unwrap();
+        signup.begin().await.expect("keys");
+        signup
+            .submit(&invite, "ada", Some(world::PASSWORD))
+            .await
+            .expect("the account");
+        let (cfg, kc) = (cfg.clone(), kc.clone());
+        tokio::task::spawn_blocking(move || dilla_client::Client::start(cfg, kc).expect("starts"))
+            .await
+            .unwrap()
+    });
+    cx.executor().allow_parking();
+    cx.update(dilla_desktop::install);
+    let mut launch = dilla_desktop::app::Launch::live(Some(root.to_path_buf()), kc.clone());
+    launch.resume = false;
+    launch.handoff = Some(std::rc::Rc::new(client));
+    launch.after_signup = true;
+    let (app, vcx) =
+        cx.add_window_view(move |window, cx| dilla_desktop::app::AppView::new(launch, window, cx));
+    pump_until(vcx, "the factor step", |vcx| {
+        app.read_with(vcx, |a, _| a.screen_name() == "factor")
+    });
+    for _ in 0..40 {
+        pump(vcx);
+    }
+    let setup = app
+        .read_with(vcx, |a, _| a.factor())
+        .expect("the factor step")
+        .read_with(vcx, |f, _| f.setup());
+    setup.update_in(vcx, |s, window, cx| s.press_primary(window, cx));
+    let mut secret = None;
+    pump_until(vcx, "the app step's secret", |vcx| {
+        secret = setup.read_with(vcx, |s, _| s.shown_secret());
+        secret.is_some()
+    });
+    let code = world::totp_code(&secret.unwrap(), world::clock_now(&host) / 30);
+    dilla_desktop::REFUSE_WINDOW.set(true);
+    type_digits(vcx, &code);
+    pump_until(vcx, "the done step", |vcx| {
+        app.read_with(vcx, |a, _| a.screen_name() == "done")
+    });
+    assert!(
+        !dilla_desktop::REFUSE_WINDOW.get(),
+        "a window was asked for"
+    );
+    let done = app.read_with(vcx, |a, _| a.done()).expect("the done step");
+    assert_eq!(done.read_with(vcx, |d, _| d.code_count()), 10);
+}
+
 /// Types `digits` key by key into the focused element (each a key press of its own, as in the code boxes).
 fn type_digits(vcx: &mut gpui::VisualTestContext, digits: &str) {
     for d in digits.chars() {
@@ -972,12 +1096,16 @@ fn signup_factor_code_backup_code_wrong_code_settings(cx: &mut gpui::TestAppCont
     assert_eq!(factors.backup_codes_left, 10);
     assert!(!factors.owed);
     // The only factor cannot be removed (the Sign-in section's Remove is disabled with the reason; the instance agrees).
+    // The code that added the app does not work again.
+    world::advance_clock(&host, 30);
+    let code = world::totp_code(&secret, world::clock_now(&host) / 30);
     let token = rt
-        .block_on(client.factors().step_up(
-            StepUpMethod::Password,
-            Zeroizing::new(world::PASSWORD.to_owned()),
-        ))
-        .expect("the password steps up");
+        .block_on(
+            client
+                .factors()
+                .step_up(StepUpMethod::Totp, Zeroizing::new(code)),
+        )
+        .expect("the code steps up");
     let e = rt
         .block_on(client.factors().remove(token, FactorKind::Totp))
         .unwrap_err();
@@ -1177,5 +1305,248 @@ fn forced_setup_joins(cx: &mut gpui::TestAppContext, tag: &str, slow: bool) {
             .any(|k| k.id == c)
     });
     drop(client);
+    drop(app);
+}
+
+/// An instance in front of `upstream` that wants the password before a first factor, as a later one will: it answers the
+/// enrolment without a proof with 403 `E_STEP_UP` and hands everything else on.
+fn wants_the_password(upstream: &str) -> String {
+    use std::io::{Read as _, Write as _};
+    use std::net::{Shutdown, TcpListener, TcpStream};
+    fn copy(mut from: TcpStream, mut to: TcpStream) {
+        let _ = std::io::copy(&mut from, &mut to);
+        let _ = to.shutdown(Shutdown::Write);
+    }
+    fn serve(mut asked: TcpStream, upstream: &str) -> Option<()> {
+        let (mut got, mut buf) = (Vec::new(), [0; 4096]);
+        let (head, start) = loop {
+            let n = asked.read(&mut buf).ok().filter(|n| *n > 0)?;
+            got.extend_from_slice(&buf[..n]);
+            if let Some(end) = got.windows(4).position(|w| w == b"\r\n\r\n") {
+                break (String::from_utf8_lossy(&got[..end]).into_owned(), end + 4);
+            }
+        };
+        let header = |name: &str| {
+            let mut lines = head.lines().skip(1).filter_map(|l| l.split_once(':'));
+            lines.find_map(|(k, v)| k.eq_ignore_ascii_case(name).then(|| v.trim().to_owned()))
+        };
+        let length: usize = header("content-length").map_or(0, |v| v.parse().unwrap());
+        while got.len() < start + length {
+            let n = asked.read(&mut buf).ok().filter(|n| *n > 0)?;
+            got.extend_from_slice(&buf[..n]);
+        }
+        // `[null]`: no proof.
+        if head.starts_with("POST /v1/auth/totp/enroll ") && got[start..] == [0x81, 0xf6] {
+            let mut e = dilla_core::cbor::Encoder::new();
+            e.array(3).text("E_STEP_UP").text("").null();
+            let body = e.into_vec();
+            let head = format!(
+                "HTTP/1.1 403 Forbidden\r\ncontent-type: application/cbor\r\ncontent-length: {}\r\nconnection: \
+                 close\r\n\r\n",
+                body.len()
+            );
+            asked.write_all(head.as_bytes()).ok()?;
+            return asked.write_all(&body).ok();
+        }
+        // One request for each connection, so that each is looked at; the gateway's socket stays as it is.
+        if header("upgrade").is_none() {
+            let line = got.windows(2).position(|w| w == b"\r\n")? + 2;
+            got.splice(line..line, *b"connection: close\r\n");
+        }
+        let mut answers = TcpStream::connect(upstream).ok()?;
+        answers.write_all(&got).ok()?;
+        let (more, to) = (asked.try_clone().ok()?, answers.try_clone().ok()?);
+        std::thread::spawn(move || copy(more, to));
+        copy(answers, asked);
+        Some(())
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let public = format!("http://{}", listener.local_addr().unwrap());
+    let upstream = upstream
+        .trim_start_matches("http://")
+        .trim_end_matches('/')
+        .to_owned();
+    std::thread::spawn(move || {
+        for asked in listener.incoming().flatten() {
+            let upstream = upstream.clone();
+            std::thread::spawn(move || serve(asked, &upstream));
+        }
+    });
+    public
+}
+
+/// An account that owes its first factor, on an instance that wants the password for it (and takes the proof as the real
+/// one does): a wrong password is said, the right one goes on to the app, and the factor is there. The instance of
+/// today asks nobody ([`forced_setup_then_joins_invited_server`] goes from the choice to the app's key).
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn an_owed_factor_takes_the_password_and_goes_on(cx: &mut gpui::TestAppContext) {
+    use dilla_client::features::signup::Signup;
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let host = world::start_host("trust-owed", "127.0.0.1:0", None);
+    let public = wants_the_password(&host.public);
+    let root = scratch_dir("trust-owed-cleo");
+    let cfg = dilla_client::instances::Instances::load(&root)
+        .unwrap()
+        .add(url::Url::parse(&public).unwrap())
+        .unwrap();
+    let kc = std::sync::Arc::new(dilla_client::keychain::MemoryKeychain::new());
+    rt.block_on(async {
+        let mut signup = Signup::new(cfg, kc.clone()).unwrap();
+        signup.begin().await.expect("keys");
+        signup
+            .submit(&host.invites[0], "cleo", Some(world::PASSWORD))
+            .await
+            .expect("the account");
+    });
+    let (app, vcx) = reopen(cx, &root, &kc);
+    pump_until(vcx, "the forced screen", |vcx| {
+        app.read_with(vcx, |a, _| a.screen_name() == "factor")
+    });
+    // The client's first states may draw the screen again.
+    for _ in 0..40 {
+        pump(vcx);
+    }
+    let setup = app
+        .read_with(vcx, |a, cx| a.factor().map(|f| f.read(cx).setup()))
+        .expect("the forced screen's set-up");
+    setup.update_in(vcx, |s, window, cx| s.press_primary(window, cx));
+    let step = |vcx: &mut gpui::VisualTestContext| setup.read_with(vcx, |s, _| s.step_name());
+    pump_until(vcx, "the password's field", |vcx| step(vcx) == "Password");
+    vcx.simulate_input("not the password");
+    vcx.simulate_keystrokes("enter");
+    let wrong = "That password did not work.";
+    pump_until(vcx, "the wrong password said", |vcx| {
+        setup.read_with(vcx, |s, _| s.password_problem() == Some(wrong))
+    });
+    // The instance takes one password a second.
+    world::advance_clock(&host, 2);
+    vcx.simulate_input(world::PASSWORD);
+    vcx.simulate_keystrokes("enter");
+    let mut secret = None;
+    pump_until(vcx, "the app step's secret", |vcx| {
+        secret = setup.read_with(vcx, |s, _| s.shown_secret());
+        secret.is_some()
+    });
+    let code = world::totp_code(&secret.unwrap(), world::clock_now(&host) / 30);
+    vcx.simulate_input(&code);
+    pump_until(vcx, "the backup codes", |vcx| step(vcx) == "Codes");
+    drop(app);
+}
+
+/// The sign-in's changes on a real instance: the Bot page's question and a changed password each take a code, typed into
+/// the dialog. A wrong old password costs no second code; a proof that ran out is asked for again.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn the_bot_page_asks_the_same_way(cx: &mut gpui::TestAppContext) {
+    use dilla_client::features::factors::StepUpToken;
+    use dilla_client::signin::{Owed, SignIn};
+    use dilla_desktop::screens::factor::settings::{Showing, SignInSection};
+    use std::{cell::RefCell, rc::Rc};
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let host = world::start_host("trust-ask", "127.0.0.1:0", None);
+    let invite = host.invites.last().unwrap().clone();
+    let mut ada = rt.block_on(world::sign_up(&host, &invite, "ada", "Ada", "trust-ask"));
+    world::community(&host, &ada, "Midgard Crew", &[]);
+    world::clear_session(&ada);
+    let client = Rc::new(rt.block_on(world::start(&ada)));
+    rt.block_on(world::wait_for(&client, WAIT, "ada online", |s| {
+        s.connection.status == dilla_client::state::ConnectionStatus::Online
+            && !s.channels.is_empty()
+    }));
+    cx.executor().allow_parking();
+    cx.update(dilla_desktop::install);
+    let root = ada.cfg.data_dir.ancestors().nth(2).unwrap().to_path_buf();
+    let mut launch = dilla_desktop::app::Launch::live(Some(root), ada.kc.clone());
+    launch.shipping = false;
+    launch.resume = false;
+    launch.handoff = Some(client.clone());
+    let (app, vcx) =
+        cx.add_window_view(move |window, cx| dilla_desktop::app::AppView::new(launch, window, cx));
+    pump_until(vcx, "the shell", |vcx| {
+        app.read_with(vcx, |a, _| a.screen_name() == "shell")
+    });
+    let got = Rc::new(RefCell::new(None));
+    let keep = got.clone();
+    vcx.update(|window, cx| {
+        let then = Box::new(move |token, _: &mut gpui::Window, _: &mut gpui::App| {
+            *keep.borrow_mut() = Some(token);
+        });
+        dilla_desktop::screens::factor::ask_step_up(then, window, cx);
+    });
+    pump(vcx);
+    assert!(vcx.debug_bounds("stepup-code").is_some(), "a code's field");
+    vcx.simulate_input(&ada.next_code(&host));
+    vcx.simulate_keystrokes("enter");
+    pump_until(vcx, "the token", |_| got.borrow().is_some());
+    let token = StepUpToken(got.borrow_mut().take().unwrap());
+    let codes = rt
+        .block_on(client.factors().regenerate_backup_codes(token))
+        .expect("the token is good for a change");
+
+    let server = url::Url::parse(&host.public).unwrap();
+    let (section, vcx) = {
+        let (client, server) = (client.clone(), server.clone());
+        cx.add_window_view(move |window, cx| SignInSection::new(client, server, window, cx))
+    };
+    pump_until(vcx, "the section", |vcx| {
+        vcx.debug_bounds("signin-password-action").is_some()
+    });
+    let password = vcx.debug_bounds("signin-password-action").unwrap();
+    vcx.simulate_click(password.center(), gpui::Modifiers::none());
+    let shows = |vcx: &mut gpui::VisualTestContext, password: bool| {
+        section.read_with(vcx, |s, _| match s.showing() {
+            Showing::Password => password,
+            Showing::StepUp(_) => !password,
+            _ => false,
+        })
+    };
+    let confirm = |vcx: &mut gpui::VisualTestContext, code: &str| {
+        pump_until(vcx, "Confirm it is you", |vcx| shows(vcx, false));
+        vcx.simulate_input(code);
+        vcx.simulate_keystrokes("enter");
+        pump_until(vcx, "the password dialog", |vcx| shows(vcx, true));
+    };
+    let next = "a new password 1";
+    let change = |vcx: &mut gpui::VisualTestContext, old: &str| {
+        let fields = section.read_with(vcx, |s, _| s.password_fields());
+        for (field, text) in fields.iter().zip([old, next, next]) {
+            field.update_in(vcx, |f, window, cx| {
+                f.set_value(text.to_owned(), window, cx);
+                f.focus(window, cx);
+            });
+        }
+        vcx.simulate_keystrokes("enter");
+    };
+    confirm(vcx, &codes.0[0]);
+    // The proof runs out while the person types.
+    world::advance_clock(&host, 3600);
+    change(vcx, world::PASSWORD);
+    confirm(vcx, &codes.0[1]);
+    change(vcx, "not the password");
+    let said = dilla_desktop::strings::t("settings.password.error.wrong");
+    pump_until(vcx, "the wrong password said", |vcx| {
+        section.read_with(vcx, |s, _| s.password_problem() == Some(said))
+    });
+    change(vcx, world::PASSWORD);
+    pump_until(vcx, "the password changed", |vcx| {
+        section.read_with(vcx, |s, _| s.showing() == Showing::Nothing)
+    });
+    let new = scratch_dir("trust-ask-new");
+    let cfg = dilla_client::instances::Instances::load(&new)
+        .unwrap()
+        .add(server)
+        .unwrap();
+    let kc = std::sync::Arc::new(dilla_client::keychain::MemoryKeychain::new());
+    let mut flow = SignIn::new(cfg, kc).unwrap();
+    assert_eq!(rt.block_on(flow.login("ada", next)).unwrap(), Owed::Code);
     drop(app);
 }

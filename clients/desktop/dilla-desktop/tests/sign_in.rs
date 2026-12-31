@@ -400,6 +400,13 @@ fn native_sign_in_done() {
     native_pre_account("sign-in/done", "sign-in-done", "signin-open");
 }
 
+/// The sign-in with a password that the host made: a new one is chosen before the device is added
+/// (`sign-in/new-password`).
+#[test]
+fn native_sign_in_new_password() {
+    native_pre_account("sign-in/new-password", "sign-in-new-password", "signin-new");
+}
+
 /// The sign-up's step 4, the second-factor choice of a new account (`onboarding/factor-choose`): the authenticator app
 /// or a passkey, no skip, and Forget this device under it.
 #[test]
@@ -412,6 +419,17 @@ fn native_factor_choose() {
 #[test]
 fn native_factor_app() {
     native_pre_account("onboarding/factor-app", "factor-app", "factor-totp-code");
+}
+
+/// An instance that wants the password before a new account's first factor (`onboarding/factor-password`): why, the
+/// field, and Back beside Forget this device.
+#[test]
+fn native_factor_password() {
+    native_pre_account(
+        "onboarding/factor-password",
+        "factor-password",
+        "factor-password",
+    );
 }
 
 /// Desktop polish 1, Task 7: "Forget this device" sits 24px under the card's edge, not at the window's bottom.
@@ -462,6 +480,7 @@ fn the_typed_recovery_key_is_read_back_in_groups() {
 fn the_client_only_fixtures_start_on_their_screens() {
     for (name, start) in [
         ("sign-in/done", PreAccount::SignInDone),
+        ("sign-in/new-password", PreAccount::SignInNewPassword),
         (
             "onboarding/factor-choose",
             PreAccount::SignUpFactor { app: false },

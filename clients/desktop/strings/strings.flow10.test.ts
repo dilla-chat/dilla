@@ -11,7 +11,7 @@ describe('flow 10 (v0.1.0-web3.6, second factor)', () => {
   const pairs = [...copy.matchAll(/`([a-zA-Z][\w.]*)='([^`]*)'`/g)].map(m => [m[1], m[2]] as const);
   it('strings: every flow-10 copy key equals en.ts byte for byte, and every new key is in the flow', () => {
     const table = en as Readonly<Record<string, string>>;
-    assert.strictEqual(pairs.length, 147); // Wave B sign-up, desktop identity-provider copy and the desktop "instance needs an update" / rate-limit copy.
+    assert.strictEqual(pairs.length, 206); // A password that the host reset adds 10, Recent changes and the banner of a changed sign-in add 45, the confirm with a passkey or a code 4; Wave B sign-up, desktop identity-provider copy and the desktop "instance needs an update" / rate-limit copy.
     for (const [key, value] of pairs) assert.strictEqual(table[key], value, key);
     for (const [key, value] of pairs) {
       for (const f of FORBIDDEN as { word: string; re: RegExp }[]) assert.strictEqual(f.re.test(value), false, `${key}: ${f.word}`);

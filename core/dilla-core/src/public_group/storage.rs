@@ -25,6 +25,9 @@ pub enum PublicStoreError {
     StateVersion(u8),
     #[error("truncated state blob")]
     Truncated,
+    /// Two stored keys are one key as it is written now.
+    #[error("two stored keys are one key")]
+    KeysMeet,
 }
 
 /// The four entity discriminants the public trait stores, and nothing else.
@@ -150,6 +153,36 @@ impl PublicStore {
                 group_data,
                 proposals,
             }),
+        })
+    }
+
+    /// Writes every key again as `G` and `R` are written now. Rows are found by their encoded key, and an
+    /// OpenMLS that reads an older encoding of a key may write another. Two rows whose keys are then one key are
+    /// refused (`KeysMeet`): which of them OpenMLS meant is not known.
+    pub(crate) fn with_keys_of<G, R>(self) -> Result<Self, PublicStoreError>
+    where
+        G: Serialize + DeserializeOwned,
+        R: Serialize + DeserializeOwned,
+    {
+        fn again<T: Serialize + DeserializeOwned>(key: &[u8]) -> Result<Vec<u8>, PublicStoreError> {
+            PublicStore::enc(&PublicStore::dec::<T>(key)?)
+        }
+        let old = self.inner.into_inner().unwrap_or_else(|e| e.into_inner());
+        let mut inner = Inner::default();
+        for ((group_id, disc), value) in old.group_data {
+            let key = (again::<G>(&group_id)?, disc);
+            if inner.group_data.insert(key, value).is_some() {
+                return Err(PublicStoreError::KeysMeet);
+            }
+        }
+        for ((group_id, reference), entry) in old.proposals {
+            let key = (again::<G>(&group_id)?, again::<R>(&reference)?);
+            if inner.proposals.insert(key, entry).is_some() {
+                return Err(PublicStoreError::KeysMeet);
+            }
+        }
+        Ok(Self {
+            inner: Mutex::new(inner),
         })
     }
 
@@ -555,6 +588,85 @@ mod tests {
         // Dropping the proposal drops the kept bytes with it: the map is bounded by the queue.
         back.remove_proposal(&g, &r).unwrap();
         assert_eq!(back.received(&g, &r).unwrap(), None);
+    }
+
+    /// A key that reads what `TKey` wrote and writes another form.
+    #[derive(Clone, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+    #[serde(from = "EitherForm")]
+    struct NewForm {
+        key: Vec<u8>,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum EitherForm {
+        Old(Vec<u8>),
+        New { key: Vec<u8> },
+    }
+
+    impl From<EitherForm> for NewForm {
+        fn from(form: EitherForm) -> Self {
+            match form {
+                EitherForm::Old(key) | EitherForm::New { key } => Self { key },
+            }
+        }
+    }
+
+    impl openmls_traits::storage::Key<CURRENT_VERSION> for NewForm {}
+    impl openmls_traits::storage::Entity<CURRENT_VERSION> for NewForm {}
+    impl traits::GroupId<CURRENT_VERSION> for NewForm {}
+    impl traits::ProposalRef<CURRENT_VERSION> for NewForm {}
+
+    /// What was stored under an older encoding of its key is found, read and removed by the newer one.
+    #[test]
+    fn rows_are_found_when_a_key_is_written_in_another_form() {
+        let old = PublicStore::new();
+        let (g, r) = (gid(), TKey(b"ref-a".to_vec()));
+        old.write_tree(&g, &TVal(1)).unwrap();
+        old.queue_proposal(&g, &r, &TVal(5)).unwrap();
+        old.set_received(&g, &r, b"the-wire-bytes".to_vec())
+            .unwrap();
+
+        let (g, r) = (NewForm { key: g.0 }, NewForm { key: r.0 });
+        let s = PublicStore::import(&old.export())
+            .unwrap()
+            .with_keys_of::<NewForm, NewForm>()
+            .unwrap();
+        assert_eq!(s.tree(&g).unwrap(), Some(TVal(1)));
+        assert_eq!(
+            s.queued_references::<_, NewForm>(&g).unwrap(),
+            std::slice::from_ref(&r)
+        );
+        assert_eq!(s.queued_proposal(&g, &r).unwrap(), Some(TVal(5)));
+        assert_eq!(
+            s.received(&g, &r).unwrap().as_deref(),
+            Some(&b"the-wire-bytes"[..])
+        );
+        s.remove_proposal(&g, &r).unwrap();
+        assert_eq!(s.queued_proposal::<_, _, TVal>(&g, &r).unwrap(), None);
+    }
+
+    /// Two rows whose keys are two forms of one key are refused, not made one row: which of them OpenMLS meant is not
+    /// known.
+    #[test]
+    fn two_stored_forms_of_one_key_are_refused() {
+        let new = |k: &[u8]| NewForm { key: k.to_vec() };
+        let groups = PublicStore::new();
+        groups.write_tree(&gid(), &TVal(1)).unwrap();
+        groups.write_tree(&new(&gid().0), &TVal(2)).unwrap();
+        let proposals = PublicStore::new();
+        let r = TKey(b"ref-a".to_vec());
+        proposals.queue_proposal(&gid(), &r, &TVal(5)).unwrap();
+        proposals
+            .queue_proposal(&gid(), &new(&r.0), &TVal(6))
+            .unwrap();
+        for store in [groups, proposals] {
+            let refused = PublicStore::import(&store.export())
+                .unwrap()
+                .with_keys_of::<NewForm, NewForm>()
+                .err();
+            assert_eq!(refused, Some(PublicStoreError::KeysMeet));
+        }
     }
 
     #[test]

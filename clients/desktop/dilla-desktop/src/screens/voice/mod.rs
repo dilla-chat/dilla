@@ -9,9 +9,11 @@
 
 pub mod afk;
 pub mod badge;
+pub mod chat;
 pub mod conn;
 pub mod cues;
 pub mod frames;
+mod grid;
 pub mod keys;
 pub mod layer;
 pub mod menu;
@@ -20,6 +22,8 @@ pub mod session;
 mod stage;
 pub mod stats;
 mod stats_report;
+mod tile_name;
+pub(crate) use tile_name::mark_words;
 pub mod watching;
 mod your_share;
 
@@ -48,8 +52,11 @@ use gpui::{
 use dilla_desktop_ui::a11y::{Accessible, Role};
 use dilla_desktop_ui::components::icon_button::{IconButton, IconButtonSize};
 use dilla_desktop_ui::components::share_badge::{BadgeLook, ShareBadge as ShareBadgePill};
+pub(crate) use dilla_desktop_ui::components::voice::PersonMarks;
+use dilla_desktop_ui::components::voice::{Mark, live_tag, person_marks};
 use dilla_desktop_ui::components::{Avatar, AvatarShape, AvatarSize};
 use dilla_desktop_ui::metrics::{OPACITY_MUTED, focus_ring};
+use dilla_desktop_ui::roving::Follow;
 use dilla_desktop_ui::text::{Face, chromium_baseline, line, line_height};
 use dilla_desktop_ui::tokens::{color, font, layout, radius, text};
 use dilla_desktop_ui::{Icon, IconName};
@@ -57,6 +64,7 @@ use dilla_desktop_ui::{Icon, IconName};
 use crate::strings::{t, tf};
 use crate::{tracked, tracked_box};
 
+use grid::{BarSays, BarStep};
 use session::MediaSession;
 use stage::{refresh_images, repaint_on_video};
 pub use your_share::{
@@ -84,14 +92,12 @@ mod m {
     pub const PEOPLE_TOP: f32 = 1.0;
     /// `.d-call-tile__state`'s gap between its glyph and its word (0.25rem).
     pub const STATE_WORD_GAP: f32 = 4.0;
+    /// Under this width a tile has no room for "unverified stream" and a name: the words' glyph stands alone.
+    pub const UNVERIFIED_WORDS_FROM_W: f32 = 220.0;
     /// A person's row gap.
     pub const PERSON_GAP: f32 = 8.0;
     /// The camera, muted and deafened glyphs of a row and a tile caption.
     pub const GLYPH: f32 = 12.0;
-    /// A moderator marker's gap between its lock and its mute or deafen glyph.
-    pub const MARKER_GAP: f32 = 1.0;
-    /// The LIVE tag's side padding.
-    pub const LIVE_PAD_X: f32 = 4.0;
     /// Voice panel spec (2026-12-12), Layout: the status section's 10px top and bottom padding and 8px at the sides
     /// (no inset from the sidebar, no radius, no band under it).
     pub const PANEL_PAD_Y: f32 = 10.0;
@@ -125,20 +131,36 @@ mod m {
     pub const PANEL_H: f32 = 95.0;
     /// Voice panel spec, Motion, Connected 3: the connected line is 1px, drawn on the panel's top hairline.
     pub const CONNECTED_LINE_H: f32 = 1.0;
-    /// CallStage.css: 14px round the stage's title and body, 10px between tiles, the grid's 2px inset (the speaking
-    /// edge), the focus layout's 188px film-strip tiles.
+    /// CallStage.css: 14px round the stage's title and body, 10px between tiles, the focus layout's 188px film-strip
+    /// tiles.
     pub const STAGE_PAD: f32 = 14.0;
     pub const TILE_GAP: f32 = 10.0;
     /// The stage body's gap between the now-playing bar and the tiles (CallStage.css `--d-stage-gap`: 0.625rem).
     pub const STAGE_GAP: f32 = 10.0;
-    pub const GRID_PAD: f32 = 2.0;
     pub const FILM_TILE_W: f32 = 188.0;
-    /// CallTile.css: the caption 8px from the corner, 6px between its parts; the edge 1px,
-    /// 2px while speaking or selected.
+    /// Voice room (boards N-900 to N-1240): under these a tile's face is the smaller one, and the own tile's codec goes.
+    pub const FACE_FULL_FROM_W: f32 = 230.0;
+    pub const FOCUSED_FACE_FULL_FROM_H: f32 = 260.0;
+    pub const STAT_FROM_W: f32 = 150.0;
+    /// Board N-900-Twelve: "{n} more below", a 22px pill 6px over the grid's foot, 9px in, its 11px glyph 6px before it.
+    pub const BELOW_H: f32 = 22.0;
+    pub const BELOW_BOTTOM: f32 = 6.0;
+    pub const BELOW_PAD_X: f32 = 9.0;
+    pub const BELOW_GAP: f32 = 6.0;
+    pub const BELOW_GLYPH: f32 = 11.0;
+    /// The fade behind it, over the tiles that go on below.
+    pub const BELOW_FADE_H: f32 = 44.0;
+    /// The scroll thumb beside a grid that scrolls: in the stage's padding, off the tiles.
+    pub const THUMB_W: f32 = 4.0;
+    pub const THUMB_OUT: f32 = 9.0;
+    /// The title bar and the call bar round a stage's body, until the body was laid out once.
+    pub const BODY_LESS: f32 = 180.0;
+    /// CallTile.css: the caption 8px from the corner, 6px between its parts; the edge 1px.
     pub const CAPTION_INSET: f32 = 8.0;
     pub const CAPTION_GAP: f32 = 6.0;
     pub const TILE_EDGE: f32 = 1.0;
-    pub const TILE_EDGE_STRONG: f32 = 2.0;
+    /// Room for the keyboard's ring (`focus_ring`) round a tile in an area that clips.
+    pub const RING_ROOM: f32 = 2.0;
     /// CallStage.css `.d-call-stage__notice`: 12x10 in, a 12px column gap, the 14px pause glyph, the left edge 3px wide;
     /// its action a `md` button (`min-height: 2rem`); the media notice's 28px close button.
     pub const NOTICE_PAD_X: f32 = 12.0;
@@ -157,8 +179,8 @@ mod m {
     pub const BAR_DOT: f32 = 6.0;
     pub const BAR_ROOM_GAP: f32 = 6.0;
     /// CallControls.css `.d-call-controls--bar`: 40px controls at least 44px wide, 12px in (Leave 14px, set 8px further
-    /// apart), the glyph (16px), the word and the keycap 8px apart; the keycap at 0.6 (Signal's theme). Below a 1240px
-    /// (77.5rem) window only the glyphs show (Leave keeps its word).
+    /// apart), the glyph (16px), the word and the keycap 8px apart; the keycap at 0.6 (Signal's theme). What shows
+    /// follows the stage's width ([`grid::bar_step`]).
     pub const BAR_BUTTON_H: f32 = 40.0;
     pub const BAR_BUTTON_MIN_W: f32 = 44.0;
     pub const BAR_BUTTON_PAD_X: f32 = 12.0;
@@ -167,7 +189,6 @@ mod m {
     pub const BAR_BUTTON_GAP: f32 = 8.0;
     pub const BAR_GLYPH: f32 = 16.0;
     pub const KEYCAP_OPACITY: f32 = 0.6;
-    pub const BAR_WORDS_MIN_W: f32 = 1240.0;
     /// share-stop.html: the live share's label part is at least 164px wide (its "Stop sharing" fits in it), and a long
     /// name gives way with an ellipsis past 240px.
     pub const SHARE_LABEL_MIN_W: f32 = 164.0;
@@ -211,6 +232,8 @@ mod m {
     /// apart; each tool 28px; Grid 9px in, its 13px glyph 6px before the word; full screen's glyph 14px.
     pub const TOOLS_INSET: f32 = 10.0;
     pub const TOOLS_GAP: f32 = 4.0;
+    /// The room of Grid and full screen with the gap between them: a large tile's caption ends one gap before it.
+    pub const TOOLS_W: f32 = 96.0;
     /// Share quality badge Task 3: a row of a share's watchers list, 2px over and under its 20px avatar.
     pub const WATCHER_ROW_PAD_Y: f32 = 2.0;
     pub const TOOL: f32 = 28.0;
@@ -344,6 +367,8 @@ pub struct VoiceUi {
     pub state: Arc<AppState>,
     client: Option<Rc<Client>>,
     session: Option<Rc<MediaSession>>,
+    /// The chat of the own call.
+    pub(crate) chat: chat::ChatUi,
     /// The soundboard's player on that session (Task 9): plays the call's sounds and the previews.
     player: Option<Rc<crate::screens::soundboard::player::Player>>,
     /// The stage's focused stream (focus layout), `None`: the grid.
@@ -360,10 +385,31 @@ pub struct VoiceUi {
     pub selected: usize,
     /// The focus layout's film strip scroll, so an arrow selection can bring its tile into view ([`reveal_selected`]).
     pub strip_scroll: gpui::ScrollHandle,
-    /// The selection came from a pointer press, not the keyboard: no selection edge is drawn (the web's tile button shows
-    /// its ring only on `:focus-visible`).
-    pub pointer: bool,
-    stage_focus: Option<FocusHandle>,
+    /// The grid's scroll; its children are the rows.
+    grid_scroll: gpui::ScrollHandle,
+    /// The stage's column, as the shell last said ([`set_stage_width`]), and its body's height as last laid out; 0: not
+    /// yet.
+    stage_w: f32,
+    /// The buttons at the right of the stage's title bar, for this draw: the shell's.
+    title_end: Option<AnyElement>,
+    stage_body_h: f32,
+    /// The grid as last drawn.
+    grid_fit: Option<grid::GridFit>,
+    /// The grid's next draw brings the selected tile into view.
+    grid_reveal: bool,
+    /// The keyboard's stop on the tiles, held by the selected tile: in the focus layout by the focused one, whose film
+    /// strip has a stop of its own.
+    tiles_focus: Option<FocusHandle>,
+    strip_focus: Option<FocusHandle>,
+    /// The strip's stop, among the stage's keys.
+    strip_at: usize,
+    /// The next draw gives the tile the focus: what had it is gone (a tile's full screen).
+    tiles_take_focus: bool,
+    /// The tiles the two stops were on when another tile took the stage, or left it, without the person: the next draw
+    /// moves the focus to where that tile is now. A press before that draw has the last word.
+    stood_on: Option<(Option<TileKey>, Option<TileKey>)>,
+    /// Where the keyboard's tile was last drawn ([`Placed`]).
+    placed: Follow<Placed>,
     /// #37: the Tab stop of Add sound on the own share tile's caption.
     add_sound_focus: Option<FocusHandle>,
     /// Share quality badge Task 3: each share's watch count's Tab stop (its keyboard focus lists the watchers).
@@ -628,6 +674,15 @@ impl Sim {
     }
 }
 
+/// `state` with what `voice-sim` made up in `window`: for what draws the call outside the voice area.
+#[cfg(feature = "test-hooks")]
+pub fn with_sim(window: WindowId, state: Arc<AppState>, cx: &App) -> Arc<AppState> {
+    match ui_of(window, cx) {
+        Some(ui) => ui.sim.over(state),
+        None => state,
+    }
+}
+
 /// Every instance window's voice area, by window. A window that closes is let go at once (`windows::on_closed`: its
 /// call left, its media session and client dropped).
 #[derive(Default)]
@@ -727,6 +782,7 @@ fn in_a_call(ui: &VoiceUi) -> bool {
 /// no longer held.
 pub fn window_closed(window: WindowId, cx: &mut App) {
     release_ptt(window, cx);
+    crate::screens::soundboard::forget_window(window, cx);
     let Some(ui) = cx
         .try_global::<VoiceAreas>()
         .is_some()
@@ -824,6 +880,7 @@ pub fn toggle_tile_fullscreen(key: TileKey, window: &mut Window, cx: &mut App) {
     let ui = ui_mut(w, cx);
     ui.focused = Some(key.clone());
     ui.user_focused = true;
+    ui.tiles_take_focus = false;
     ui.fullscreen = Some(TileFullscreen {
         key,
         made_window,
@@ -843,9 +900,18 @@ pub fn exit_tile_fullscreen(w: WindowId, cx: &mut App) {
     else {
         return;
     };
+    ui_mut(w, cx).tiles_take_focus = true;
     crate::fullscreen::leave(w, f.made_window, cx);
     cx.refresh_windows();
     crate::screens::effects::wake(w, cx);
+}
+
+/// [`exit_tile_fullscreen`] for something beside the stage that takes the keyboard: the tiles do not.
+pub fn exit_tile_fullscreen_to(w: WindowId, cx: &mut App) {
+    exit_tile_fullscreen(w, cx);
+    if ui_of(w, cx).is_some() {
+        ui_mut(w, cx).tiles_take_focus = false;
+    }
 }
 
 /// Whether `w` shows this device's own camera or share large: full screen, or as the stage's one focused tile among
@@ -892,10 +958,21 @@ pub fn window_released_for_tests(window: WindowId, cx: &mut App) {
     let_go(cx, |w, _| *w == window);
 }
 
-/// Lets go of the voice areas `gone` picks; a tile one showed full screen gives its window back out of full screen.
+/// Lets go of the voice areas `gone` picks, each with its window's soundboard (an add or edit dialog stays open without a
+/// call, so the call's end does not close it); a tile one showed full screen gives its window back out of full screen.
 fn let_go(cx: &mut App, gone: impl Fn(&WindowId, &VoiceUi) -> bool) {
     if !cx.has_global::<VoiceAreas>() {
         return;
+    }
+    // While its player is still there: a preview is stopped.
+    let windows = &cx.global::<VoiceAreas>().windows;
+    let going: Vec<WindowId> = windows
+        .iter()
+        .filter(|(w, ui)| gone(w, ui))
+        .map(|(w, _)| *w)
+        .collect();
+    for w in going {
+        crate::screens::soundboard::forget_window(w, cx);
     }
     let mut restore = Vec::new();
     cx.global_mut::<VoiceAreas>().windows.retain(|w, ui| {
@@ -981,13 +1058,12 @@ fn afk_stage(channel: &Channel, w: WindowId, cx: &mut App) -> Option<AnyElement>
     };
     let ui = ui_of(w, cx)?;
     let community = channel.community_id;
-    let Some(snapshot) = ui.state.ring.afk.get(&community) else {
-        if let Some(client) = &ui.client {
+    if !shows_afk_page(&ui.state, channel) {
+        if let Some(client) = &ui.client
+            && !ui.state.ring.afk.contains_key(&community)
+        {
             drop(client.ring().load_afk(community));
         }
-        return None;
-    };
-    if snapshot.channel != Some(channel.id) {
         return None;
     }
     let ctx = stage_ctx(ui, channel);
@@ -1008,6 +1084,7 @@ fn afk_stage(channel: &Channel, w: WindowId, cx: &mut App) -> Option<AnyElement>
             channel,
             IconName::Moon,
             t("voice.header.afk").to_owned(),
+            None,
         ))
         .children(ring_notice(&ctx.state, channel))
         .child(div().flex_1().min_h_0().child(tracked(
@@ -1018,9 +1095,9 @@ fn afk_stage(channel: &Channel, w: WindowId, cx: &mut App) -> Option<AnyElement>
     Some(tracked("voice-stage-root", stage).into_any_element())
 }
 
-/// The stage's title bar (VoiceView.tsx: the voice channel's `ChannelHeader`, no controls): the 14px glyph, the name in
-/// 13.5px/700 and the topic in 12px --fg-2, on the 44px bar with its hairline.
-fn stage_title(channel: &Channel, glyph: IconName, topic: String) -> Div {
+/// The stage's title bar (VoiceView.tsx: the voice channel's `ChannelHeader`), with the buttons in `end`: the 14px glyph,
+/// the name in 13.5px/700 and the topic in 12px --fg-2, on the 44px bar with its hairline.
+fn stage_title(channel: &Channel, glyph: IconName, topic: String, end: Option<AnyElement>) -> Div {
     div()
         .flex_none()
         .h(layout::CHANNEL_HEADER_H)
@@ -1065,6 +1142,7 @@ fn stage_title(channel: &Channel, glyph: IconName, topic: String) -> Div {
                 .ellipsis(),
             ),
         )
+        .children(end)
 }
 
 /// CallStage.tsx `CallStageNotice.kind`: the RV-3 pause banner, a block notice, or a transient notice.
@@ -1249,18 +1327,70 @@ impl VoiceUi {
             .channel
             .map(|ch| tiles(&next, ch))
             .unwrap_or_default();
+        let main_before = self.focused.clone();
         if self.focused.as_ref().is_some_and(|f| !here.contains(f)) {
             self.focused = None;
         }
         if let Some(share) = auto_focus(&self.state, &next, self) {
             self.focused = Some(share);
         }
+        // The selection stays with its tile when others come and go, and the keyboard when the main tile changes.
+        let before = self.state.voice.call.channel;
+        let before = before.map(|ch| tiles(&self.state, ch)).unwrap_or_default();
+        let main = focused_at(&self.state, main_before.as_ref(), &before);
+        let now = focused_at(&next, self.focused.as_ref(), &here);
+        if self.stood_on.is_none() && main.map(|at| &before[at]) != now.map(|at| &here[at]) {
+            let strip = main.map(|main| strip_stop(self.strip_at, main, before.len()));
+            self.stood_on = Some((
+                before.get(main.unwrap_or(self.selected)).cloned(),
+                strip.and_then(|at| before.get(at)).cloned(),
+            ));
+        }
+        if before != here {
+            for at in [&mut self.selected, &mut self.strip_at] {
+                if let Some(now) = before
+                    .get(*at)
+                    .and_then(|k| here.iter().position(|h| h == k))
+                {
+                    *at = now;
+                }
+            }
+        }
         self.state = next;
     }
 
-    /// The stage's focus handle, once the stage has drawn (the arrows and Escape act while it holds the focus).
-    pub fn stage_focus_handle(&self) -> Option<FocusHandle> {
-        self.stage_focus.clone()
+    /// The tiles' focus handle, once the stage has drawn (the arrows and Enter act while it holds the focus).
+    pub fn tiles_focus_handle(&self) -> Option<FocusHandle> {
+        self.tiles_focus.clone()
+    }
+
+    /// The film strip's focus handle, once the stage has drawn.
+    pub fn strip_focus_handle(&self) -> Option<FocusHandle> {
+        self.strip_focus.clone()
+    }
+
+    /// The handle that tile `at` of `keys` has the focus by.
+    fn tile_focus(&self, keys: &[TileKey], at: usize) -> Option<FocusHandle> {
+        match focused_at(&self.state, self.focused.as_ref(), keys) {
+            Some(main) if main != at => self.strip_focus.clone(),
+            _ => self.tiles_focus.clone(),
+        }
+    }
+
+    /// The handle the tile `key` has the focus by.
+    fn focus_of(&self, key: &TileKey) -> Option<FocusHandle> {
+        let keys = tiles(&self.state, self.state.voice.call.channel?);
+        self.tile_focus(&keys, keys.iter().position(|k| k == key)?)
+    }
+
+    /// Selects tile `at`: it has the tiles' tab stop, or the strip's.
+    fn select(&mut self, at: usize) {
+        self.selected = at;
+        let keys = self.state.voice.call.channel;
+        let keys = keys.map(|ch| tiles(&self.state, ch)).unwrap_or_default();
+        if focused_at(&self.state, self.focused.as_ref(), &keys) != Some(at) {
+            self.strip_at = at;
+        }
     }
 
     /// #37: Add sound's focus handle (the own share tile's), once the stage drew.
@@ -1908,7 +2038,8 @@ pub fn sync(window: WindowId, state: Arc<AppState>, client: Option<&Rc<Client>>,
     let ui = ui_mut(window, cx);
     if ui.state.voice.call.phase != CallPhase::Idle && state.voice.call.phase == CallPhase::Idle {
         ui.focused = None;
-        ui.selected = 0;
+        (ui.selected, ui.strip_at) = (0, 0);
+        (ui.tiles_take_focus, ui.stood_on, ui.placed) = (false, None, Follow::default());
         // Review I4: no sound choice outlives the call.
         ui.share_sound = std::mem::take(&mut ui.share_sound).ended();
     }
@@ -1935,8 +2066,11 @@ pub fn sync(window: WindowId, state: Arc<AppState>, client: Option<&Rc<Client>>,
         ui.repainting = true;
         repaint_on_video(window, cx);
     }
+    let state = ui_mut(window, cx).state.clone();
+    crate::screens::soundboard::follow_call(window, &state, cx);
     // A picture that may no longer be shown (the call left or paused, a device unverified) goes at once.
     layer::follow(window, cx);
+    chat::follow(window, cx);
     follow_afk(window, cx);
     follow_notice(window, cx);
     if let Some(focus) = refocus {
@@ -2077,7 +2211,12 @@ pub fn call_room(state: &AppState) -> Option<String> {
         state
             .channel(channel)
             .map(|c| c.name.clone())
-            .or_else(|| state.dms.get(channel).map(|d| d.name.clone()))
+            .or_else(|| {
+                state
+                    .dms
+                    .get(channel)
+                    .map(|d| crate::screens::dms::names::dm_title(state, d))
+            })
             .unwrap_or_default(),
     )
 }
@@ -2261,88 +2400,49 @@ pub struct Person {
     pub device: Option<DeviceId>,
 }
 
-/// The marker a moderator's server mute or deafen draws, for the `bits` of [`Person::moderated`]: the glyph (the
-/// danger-coloured mic-off or headphone-off) and its words (`voiceMod.deafenedMarker`, `voiceMod.mutedMarker`), a
-/// deafen first (it also mutes). `None` when no moderator acted.
-pub fn moderator_marker(bits: u8) -> Option<(IconName, &'static str)> {
-    use dilla_client::state::voice::moderation::{DEAFENED, MUTED};
-    if bits & DEAFENED != 0 {
-        Some((IconName::HeadphoneOff, t("voiceMod.deafenedMarker")))
-    } else if bits & MUTED != 0 {
-        Some((IconName::MicOff, t("voiceMod.mutedMarker")))
-    } else {
-        None
-    }
-}
-
-/// A person's own state glyphs, in the danger colour (Jonas, "show both icons"): mic-off when muted, then headphones-off
-/// when deafened, so someone both muted and deafened shows the two side by side in every view.
-pub fn person_glyphs(muted: bool, deafened: bool) -> Vec<IconName> {
-    [
-        (muted, IconName::MicOff),
-        (deafened, IconName::HeadphoneOff),
-    ]
-    .into_iter()
-    .filter_map(|(on, icon)| on.then_some(icon))
-    .collect()
-}
-
-/// The words of a person's own state glyph: "muted" or "deafened".
-fn glyph_words(icon: IconName) -> &'static str {
-    t(if icon == IconName::HeadphoneOff {
-        "voice.state.deafened"
-    } else {
-        "voice.state.muted"
+/// The words of a mark's glyph.
+pub(crate) fn mark_label(mark: Mark) -> &'static str {
+    t(match mark {
+        Mark::Muted => "voice.state.muted",
+        Mark::Deafened => "voice.state.deafened",
+        Mark::MutedByModerator => "voiceMod.mutedMarker",
+        Mark::DeafenedByModerator => "voiceMod.deafenedMarker",
     })
 }
 
-/// A sidebar person row's accessible name: the name, then each own state its glyphs show ("Ada, muted, deafened"). A
-/// moderator's marker carries its own words in place of the glyphs.
-pub fn person_state_label(p: &Person) -> String {
-    let mut label = person_label(p);
-    if p.moderated == 0 {
-        for icon in person_glyphs(p.muted, p.deafened) {
-            label.push_str(", ");
-            label.push_str(glyph_words(icon));
-        }
+/// The marks of someone who is `muted` and `deafened` themselves, with a moderator's `moderated` bits: a moderator's mark
+/// stands in place of the person's own it covers, and a deafen covers both.
+pub(crate) fn marks_of(muted: bool, deafened: bool, moderated: u8) -> PersonMarks {
+    use dilla_client::state::voice::moderation::{DEAFENED, MUTED};
+    let deafen_by_moderator = moderated & DEAFENED != 0;
+    PersonMarks {
+        muted: muted && moderated == 0,
+        deafened: deafened && !deafen_by_moderator,
+        mute_by_moderator: moderated & MUTED != 0 && !deafen_by_moderator,
+        deafen_by_moderator,
+        ..PersonMarks::default()
     }
-    label
 }
 
-/// A person's own state glyph (`id` its selector), named with its words.
-fn state_glyph(id: String, icon: IconName) -> AnyElement {
-    div()
-        .id(ElementId::Name(id.clone().into()))
-        .debug_selector(move || id.clone())
-        .a11y(Role::Image, glyph_words(icon))
-        .flex_none()
-        .flex()
-        .child(Icon::new(icon).size(px(m::GLYPH)).color(color::DANGER))
-        .into_any_element()
+/// The marks of a person of a channel's call.
+pub(crate) fn marks_of_person(p: &Person) -> PersonMarks {
+    PersonMarks {
+        live: p.screen,
+        speaking: p.speaking,
+        ..marks_of(p.muted, p.deafened, p.moderated)
+    }
 }
 
-/// The marker drawn: the glyph in the danger colour, named and tipped with its words so it reads apart from a person's
-/// own mute.
-fn moderator_marker_element(id: String, bits: u8) -> Option<AnyElement> {
-    let (icon, words) = moderator_marker(bits)?;
-    Some(
-        div()
-            .id(ElementId::Name(id.into()))
-            .a11y(Role::Image, words)
-            .flex_none()
-            .tooltip(dilla_desktop_ui::components::tooltip::tooltip(words, &[]))
-            .flex()
-            .items_center()
-            .gap(px(m::MARKER_GAP))
-            // A server's hand on it, not the person's own: the design system's lock glyph before the mute or deafen one.
-            .child(
-                Icon::new(IconName::Lock)
-                    .size(px(m::GLYPH - 3.0))
-                    .color(color::DANGER),
-            )
-            .child(Icon::new(icon).size(px(m::GLYPH)).color(color::DANGER))
-            .into_any_element(),
-    )
+/// A sidebar person row's accessible name: the name, then what its glyphs show ("Ada, muted, deafened").
+pub fn person_state_label(p: &Person) -> String {
+    let marks = PersonMarks {
+        speaking: false,
+        ..marks_of_person(p)
+    };
+    std::iter::once(person_label(p).as_str())
+        .chain(mark_words(&marks))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// The people listed away under `channel` when it is its server's AFK channel, by the AFK snapshot's channel id (a
@@ -3775,16 +3875,6 @@ fn person_row(win: WindowId, p: &Person, nav: Option<RowNav>, cx: &App) -> gpui:
         crate::screens::avatars::person_picture(win, p.user, p.bot, FetchPriority::Call, cx),
     );
     // Speaking is only a ring on the avatar: 2px of the sidebar, then 1.5px of --ok.
-    // A moderator's server mute or deafen: the marker says so (and what), in the place of the person's own glyph.
-    let marker = moderator_marker_element(
-        format!("voice-person-moderated-{}", p.user.hex()),
-        p.moderated,
-    );
-    let glyphs = if marker.is_some() {
-        Vec::new()
-    } else {
-        person_glyphs(p.muted, p.deafened)
-    };
     // An away person (the AFK row): the avatar dimmed, the name in `--fg-2`, and the word "away" where the glyphs go.
     let dim = if person_dimmed(p) { OPACITY_MUTED } else { 1.0 };
     let (name_colour, name_opacity) = person_name_style(p);
@@ -3817,7 +3907,7 @@ fn person_row(win: WindowId, p: &Person, nav: Option<RowNav>, cx: &App) -> gpui:
                 .min_w_0()
                 .overflow_hidden()
                 .opacity(name_opacity)
-                .child(line(p.name.clone(), text::UI, 15.0, name_colour)),
+                .child(line(p.name.clone(), text::UI, 15.0, name_colour).ellipsis()),
         )
         // The away row is read as one: its name and the word.
         .when(p.away, |d| d.a11y(Role::Group, person_label(p)))
@@ -3841,13 +3931,12 @@ fn person_row(win: WindowId, p: &Person, nav: Option<RowNav>, cx: &App) -> gpui:
                     .color(color::FG_2),
             )
         })
-        .when_some(p.screen.then_some(()), |d, ()| d.child(live_tag()))
-        .children(
-            glyphs
-                .into_iter()
-                .map(|g| state_glyph(format!("voice-person-{}-{}", g.name(), p.user.hex()), g)),
-        )
-        .children(marker)
+        .children(person_marks(
+            "voice-person",
+            &p.user.hex(),
+            &marks_of_person(p),
+            mark_label,
+        ))
         // VoiceChannelRow.css `.d-voice-row__state[data-state="away"]`: `--fg-2`, beside the dimmed name.
         .when(p.away, |d| {
             d.child(
@@ -3878,15 +3967,6 @@ fn person_row(win: WindowId, p: &Person, nav: Option<RowNav>, cx: &App) -> gpui:
         }
         None => row,
     }
-}
-
-fn live_tag() -> Div {
-    div()
-        .flex_none()
-        .px(px(m::LIVE_PAD_X))
-        .rounded(radius::TAG)
-        .bg(color::DANGER)
-        .child(line("LIVE", text::MICRO, 14.0, color::DANGER_INK).weight(font::WEIGHT_LABEL))
 }
 
 use gpui::prelude::FluentBuilder as _;
@@ -4009,7 +4089,7 @@ pub fn dock(
     }
     let music = if live { music } else { None };
     let region = panel::draw(&drawn, music, live, &frame, connected, window, cx);
-    // The soundboard's picker hangs from the panel's top-left corner; its dialogs are modal (soundboard plan Task 10).
+    // The soundboard's picker hangs from the panel's top-left corner; the add and edit dialogs are the window's.
     let sounds = if live {
         crate::screens::soundboard::picker::overlay(w, &drawn, window, cx)
     } else {
@@ -4074,6 +4154,12 @@ pub fn set_ptt_key(window: WindowId, key: Option<(String, u32)>, cx: &mut App) {
     }
     // System-wide shortcuts register push to talk's key too (they compare and do nothing while it is unchanged).
     crate::native::global_keys::refresh(cx);
+}
+
+/// Push to talk's key in window `w`, in a call or not.
+fn ptt_chord(w: WindowId, cx: &App) -> Option<dilla_client::features::voice_prefs::ptt::Chord> {
+    let (chord, _) = ui_of(w, cx)?.ptt_key.as_ref()?;
+    Some(chord.clone())
 }
 
 /// Push to talk's key for system-wide shortcuts (#161): the one of the window in a call, else of any window that has one.
@@ -4548,15 +4634,13 @@ fn tile_caption(state: &AppState, channel: &Channel, k: &TileKey) -> (String, bo
 /// A DM call card's edge: the stage tile's, 1px soft while speaking (ruling: the Signal design wins); a card is never
 /// selected.
 fn dm_tile_edge(speaking: bool) -> (f32, gpui::Hsla) {
-    tile_edge(speaking, false)
+    tile_edge(speaking)
 }
 
-/// A stage tile's edge, its width and colour (§5.6): the keyboard's selection a 2px `--accent`, a speaking tile a 1px
-/// inset `rgba(124,255,142,.6)`, any other the 1px hairline.
-fn tile_edge(speaking: bool, selected: bool) -> (f32, gpui::Hsla) {
-    if selected {
-        (m::TILE_EDGE_STRONG, color::ACCENT)
-    } else if speaking {
+/// A stage tile's edge, its width and colour (§5.6): a speaking tile's a 1px inset `rgba(124,255,142,.6)`, any other's
+/// the 1px hairline. The keyboard's ring is drawn round it, so both show.
+fn tile_edge(speaking: bool) -> (f32, gpui::Hsla) {
+    if speaking {
         (
             m::TILE_EDGE,
             gpui::Hsla {
@@ -4604,13 +4688,193 @@ fn settle_meters(
     fading
 }
 
-/// The grid's band (CallStage.css): up to two tiles 46% (at most 560px) wide, up to four 46% (420px), more 31.5%
-/// (340px).
-pub fn band(n: usize) -> (f32, f32) {
-    match n {
-        0..=2 => (0.46, 560.0),
-        3..=4 => (0.46, 420.0),
-        _ => (0.315, 340.0),
+/// The stage's tab stop in `w`, once it drew.
+#[cfg(test)]
+pub(crate) fn tiles_focus(w: WindowId, cx: &App) -> Option<FocusHandle> {
+    ui_of(w, cx)?.tiles_focus_handle()
+}
+
+/// What stands at the right of the stage's title bar at the next draw of `w`.
+pub fn set_title_end(w: WindowId, end: Option<AnyElement>, cx: &mut App) {
+    if ui_of(w, cx).is_some() {
+        ui_mut(w, cx).title_end = end;
+    }
+}
+
+/// Whether `channel` shows the AFK page in place of a stage ([`afk_stage`]): once the server's AFK channel is read.
+pub fn shows_afk_page(state: &AppState, channel: &Channel) -> bool {
+    let afk = state.ring.afk.get(&channel.community_id);
+    afk.is_some_and(|afk| afk.channel == Some(channel.id))
+}
+
+/// How wide the stage of `w` is: the shell's column for it, less whatever is open beside it.
+pub fn set_stage_width(w: WindowId, width: f32, cx: &mut App) {
+    if ui_of(w, cx).is_some_and(|u| u.stage_w != width) {
+        ui_mut(w, cx).stage_w = width;
+    }
+}
+
+/// The stage's width and its body's height, for this draw. Before the shell and the first layout said so, the window's
+/// less what is round the stage.
+fn stage_room(w: WindowId, window: &Window, cx: &App) -> (f32, f32) {
+    let (stage_w, body_h) = ui_of(w, cx).map_or((0.0, 0.0), |u| (u.stage_w, u.stage_body_h));
+    let size = window.viewport_size();
+    let or = |known: f32, else_: f32| if known > 0.0 { known } else { else_ };
+    (
+        or(
+            stage_w,
+            f32::from(size.width - layout::RAIL - layout::SIDEBAR),
+        ),
+        or(body_h, f32::from(size.height) - m::BODY_LESS),
+    )
+}
+
+/// Keeps the height the stage's body was laid out at, and draws once more when it changed.
+fn body_probe(w: WindowId) -> impl IntoElement {
+    gpui::canvas(
+        move |bounds, window, cx| {
+            let h = f32::from(bounds.size.height);
+            if let Some(ui) = cx.global_mut::<VoiceAreas>().windows.get_mut(&w)
+                && (ui.stage_body_h - h).abs() > 0.5
+            {
+                ui.stage_body_h = h;
+                window.request_animation_frame();
+            }
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
+/// The rows of the grid, centred while they fit and scrolled when they do not, with how many tiles are below. That is
+/// for the eye: a screen reader has every tile.
+fn grid_rows(
+    tiles: Vec<Div>,
+    fit: &grid::GridFit,
+    scroll: &gpui::ScrollHandle,
+    body_h: f32,
+) -> Div {
+    let n = tiles.len();
+    let last = n.div_ceil(fit.cols) - 1;
+    let mut tiles = tiles.into_iter();
+    let rows = (0..=last).map(|row| {
+        // The rows are the scroll area's own children, which GPUI measures to scroll one into view. The auto margins
+        // centre them while they fit and leave the first reachable when they do not.
+        div()
+            .flex_none()
+            .flex()
+            .justify_center()
+            .gap(px(m::TILE_GAP))
+            .py(px(m::RING_ROOM))
+            .when(row == 0, |d| d.mt_auto())
+            .map(|d| {
+                if row == last {
+                    d.mb_auto()
+                } else {
+                    d.mb(px(m::TILE_GAP - 2.0 * m::RING_ROOM))
+                }
+            })
+            .children(tiles.by_ref().take(fit.cols))
+    });
+    let rows: Vec<Div> = rows.collect();
+    let at = -f32::from(scroll.offset().y);
+    let below = grid::below(fit, n, at, body_h);
+    let thumb = grid::thumb(fit, n, at, body_h);
+    div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .child(
+            div()
+                .id("voice-grid")
+                .a11y(Role::Group, t("callStage.tiles"))
+                .debug_selector(|| "voice-grid".into())
+                .track_scroll(scroll)
+                .absolute()
+                .top(px(-m::RING_ROOM))
+                .bottom(px(-m::RING_ROOM))
+                .left(px(-m::RING_ROOM))
+                .right(px(-m::RING_ROOM))
+                .flex()
+                .flex_col()
+                .overflow_y_scroll()
+                .children(rows),
+        )
+        .when(fit.scrolls, |d| {
+            d.child(
+                div()
+                    .debug_selector(|| "voice-grid-thumb".into())
+                    .absolute()
+                    .right(px(-m::THUMB_OUT))
+                    .top(px(thumb.0))
+                    .w(px(m::THUMB_W))
+                    .h(px(thumb.1))
+                    .rounded(radius::SM)
+                    .bg(color::LINE_STRONG),
+            )
+        })
+        .when(fit.scrolls && below > 0, |d| {
+            let fade = div()
+                .debug_selector(|| "voice-grid-fade".into())
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .h(px(m::BELOW_FADE_H))
+                .bg(gpui::linear_gradient(
+                    180.0,
+                    gpui::linear_color_stop(color::BG.opacity(0.0), 0.0),
+                    gpui::linear_color_stop(color::BG, 1.0),
+                ));
+            let pill = div()
+                .debug_selector(move || format!("voice-grid-below-{below}"))
+                .flex()
+                .items_center()
+                .gap(px(m::BELOW_GAP))
+                .h(px(m::BELOW_H))
+                .px(px(m::BELOW_PAD_X))
+                .rounded(radius::AVATAR)
+                .bg(color::SURFACE_2)
+                .border_1()
+                .border_color(color::CARD_EDGE)
+                .child(
+                    Icon::new(IconName::ChevronDown)
+                        .size(px(m::BELOW_GLYPH))
+                        .color(color::FG_STRONG),
+                )
+                .child(line(
+                    tf("callStage.below", &[("n", below.to_string().as_str())]),
+                    text::META,
+                    dilla_desktop_ui::text::root_line_height(text::META),
+                    color::FG_STRONG,
+                ));
+            d.child(fade).child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom(px(m::BELOW_BOTTOM))
+                    .flex()
+                    .justify_center()
+                    .child(pill),
+            )
+        })
+}
+
+/// The voice header's topic: how many people are in the call once joined, else "voice channel". As the sidebar's number,
+/// a person on two devices counts once (until the voice room they counted twice, as in the web client).
+fn stage_topic(state: &AppState, channel: ChannelId) -> String {
+    if joined(state, channel) {
+        tf(
+            "voice.count",
+            &[("n", count(state, channel).to_string().as_str())],
+        )
+    } else {
+        t("voice.header.idle").to_owned()
     }
 }
 
@@ -4624,9 +4888,11 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
     if let Some(page) = afk_stage(channel, w, cx) {
         return Some(page);
     }
-    if ui_of(w, cx)?.stage_focus.is_none() {
-        let handle = cx.focus_handle();
-        ui_mut(w, cx).stage_focus = Some(handle);
+    if ui_of(w, cx)?.tiles_focus.is_none() {
+        let handles = (cx.focus_handle(), cx.focus_handle());
+        let ui = ui_mut(w, cx);
+        ui.tiles_focus = Some(handles.0);
+        ui.strip_focus = Some(handles.1);
     }
     if ui_of(w, cx)?.add_sound_focus.is_none() {
         let handle = cx.focus_handle().tab_stop(true);
@@ -4690,22 +4956,44 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
     if enter.running {
         window.request_animation_frame();
     }
+    let (stage_w, body_h) = stage_room(w, window, cx);
+    settle_selection(w, channel, (stage_w, body_h), window, cx);
     let ui = ui_of(w, cx)?;
     let bounds = ui.menu.bounds.clone();
     let state = ui.state.clone();
-    let focus = ui.stage_focus.clone()?;
     let keys = tiles(&state, channel.id);
     // CallStage.tsx `focusedHere`: a pause or a block clears the focus.
     let hidden = media_hidden(&state, channel.id);
     let focused = ui.focused.clone().filter(|k| !hidden && keys.contains(k));
     let selected = ui.selected.min(keys.len().saturating_sub(1));
     let strip_scroll = ui.strip_scroll.clone();
-    let pointer = ui.pointer;
-    let joined = joined(&state, channel.id);
     // VoiceView.tsx `Stage`: a channel this device's call is not in (nor joining) shows the preview, no tiles and no bar.
     let in_call =
         state.voice.call.phase != CallPhase::Idle && state.voice.call.channel == Some(channel.id);
-    let stage_focused = focus.is_focused(window);
+    let grid_scroll = ui.grid_scroll.clone();
+    let fit = grid::fit_grid(stage_w, body_h, keys.len());
+    let focused_at = focused_at(&state, focused.as_ref(), &keys);
+    // The tiles' tab stop, and in the focus layout the strip's.
+    let stop_of = |i: usize| {
+        let stop = match focused_at {
+            Some(at) => i == at || i == strip_stop(ui.strip_at, at, keys.len()),
+            None => i == selected,
+        };
+        let focus = ui.tile_focus(&keys, i).filter(|_| stop)?;
+        Some(TileStop {
+            focus,
+            index: i,
+            n: keys.len(),
+            cols: fit.cols,
+            main: focused_at,
+        })
+    };
+    let focused_fit = grid::fit_focused(stage_w, body_h, window.scale_factor());
+    let size_of = |i: usize| match focused_at {
+        Some(at) if at == i => (focused_fit.w, focused_fit.h),
+        Some(_) => (m::FILM_TILE_W, focused_fit.strip_h),
+        None => (fit.tile_w, fit.tile_h),
+    };
     let tile_views: Vec<AnyElement> = keys
         .iter()
         .enumerate()
@@ -4714,11 +5002,7 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
                 &state,
                 channel,
                 k,
-                (
-                    stage_focused && !pointer && i == selected,
-                    focused.as_ref(),
-                    false,
-                ),
+                (stop_of(i), focused.as_ref(), false, size_of(i)),
                 &images,
                 (values.as_ref(), &bounds),
                 (silent(&state, k, &sound), own_hint.clone()),
@@ -4734,7 +5018,10 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
             &state,
             channel,
             &k,
-            (false, Some(&k), true),
+            (None, Some(&k), true, {
+                let size = window.viewport_size();
+                (size.width.into(), size.height.into())
+            }),
             &images,
             (values.as_ref(), &bounds),
             (silent(&state, &k, &sound), own_hint.clone()),
@@ -4782,10 +5069,9 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
                 color::FG_2,
             ))
             .into_any_element()
-    } else if let Some(f) = focused.as_ref().filter(|_| keys.len() > 1) {
+    } else if let Some(at) = focused_at {
         // CallStage.tsx `focusedLayout`: the focus layout needs another tile; a lone focused tile keeps its grid place
         // (and its focused caption, face and tools).
-        let at = keys.iter().position(|k| k == f).unwrap_or(0);
         let mut views = tile_views;
         let mut ages = enter.tiles.clone();
         let main = views.remove(at);
@@ -4793,9 +5079,9 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
         // CallStage.css:82: the focused tile's face rises in (`d-up` over `--duration-focus-in`) when it takes the focus; its
         // wrapper has no entrance (`animation-name: none`), and the filmstrip's tiles keep theirs.
         let main_box = div()
-            .h_full()
-            .aspect_ratio(16.0 / 9.0)
-            .max_w_full()
+            .flex_none()
+            .w(px(focused_fit.w))
+            .h(px(focused_fit.h))
             .child(main);
         let main_box = match enter.focus {
             Some(age) => dilla_desktop_ui::motion::rise_style(
@@ -4817,7 +5103,9 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
                 div()
                     .flex_1()
                     .min_h_0()
+                    .pt(px(focused_fit.top))
                     .flex()
+                    .items_start()
                     .justify_center()
                     .child(main_box),
             )
@@ -4833,11 +5121,14 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
                 let count = views.len();
                 div()
                     .id("voice-film-strip")
+                    .a11y(Role::Group, t("callStage.otherTiles"))
                     .debug_selector(|| "voice-film-strip".into())
                     .track_scroll(&strip_scroll)
                     .flex_1()
                     .min_w_0()
                     .mx(px(-m::TILE_GAP))
+                    .my(px(-m::RING_ROOM))
+                    .py(px(m::RING_ROOM))
                     .flex()
                     .overflow_x_scroll()
                     .children(
@@ -4856,7 +5147,7 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
                                             .debug_selector(move || format!("voice-strip-tile-{i}"))
                                             .flex_none()
                                             .w(px(m::FILM_TILE_W))
-                                            .aspect_ratio(16.0 / 9.0)
+                                            .h(px(focused_fit.strip_h))
                                             .child(v),
                                         age,
                                     ))
@@ -4865,83 +5156,53 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
             }))
             .into_any_element()
     } else {
-        let (share, max) = band(keys.len());
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_wrap()
-            .content_center()
-            .items_center()
-            .justify_center()
-            .gap(px(m::TILE_GAP))
-            .p(px(m::GRID_PAD))
-            .children(
-                tile_views
-                    .into_iter()
-                    .zip(enter.tiles.clone())
-                    .map(|(v, age)| {
-                        stage_tile_enter(
-                            div()
-                                .flex_none()
-                                .w(relative(share))
-                                .max_w(px(max))
-                                .aspect_ratio(16.0 / 9.0)
-                                .child(v),
-                            age,
-                        )
-                    }),
-            )
-            .into_any_element()
+        let tiles = tile_views
+            .into_iter()
+            .zip(enter.tiles.clone())
+            .map(|(v, age)| {
+                let tile = div()
+                    .flex_none()
+                    .w(px(fit.tile_w))
+                    .h(px(fit.tile_h))
+                    .child(v);
+                stage_tile_enter(tile, age)
+            })
+            .collect();
+        if std::mem::take(&mut ui_mut(w, cx).grid_reveal) {
+            let from = -f32::from(grid_scroll.offset().y);
+            let y = grid::reveal(&fit, keys.len(), selected, from, body_h);
+            grid_scroll.set_offset(gpui::point(gpui::Pixels::ZERO, px(-y)));
+        }
+        grid_rows(tiles, &fit, &grid_scroll, body_h).into_any_element()
     };
-    // Ruling Z: the voice header's topic is "{n} in voice" once joined, else "voice channel". Shell.tsx counts the
-    // call's participants (devices), so a person on two devices counts twice there.
-    let topic = if joined {
-        let devices = state.voice.participants(channel.id).len();
-        tf("voice.count", &[("n", devices.to_string().as_str())])
-    } else {
-        t("voice.header.idle").to_owned()
-    };
-    let title = stage_title(channel, IconName::Volume2, topic);
-    let n = keys.len();
-    let wide = f32::from(window.viewport_size().width) >= m::BAR_WORDS_MIN_W;
-    let share_control = share_control(w, wide, window, cx);
+    let body = div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .child(body)
+        .child(body_probe(w));
+    ui_mut(w, cx).grid_fit = (in_call && focused_at.is_none() && !keys.is_empty()).then_some(fit);
+    let end = ui_mut(w, cx).title_end.take();
+    let topic = stage_topic(&state, channel.id);
+    let title = stage_title(channel, IconName::Volume2, topic, end);
+    let step = bar_step_now(w, stage_w, cx);
+    let place = grid::bar_shows_place(stage_w);
+    let share_control = share_control(w, step, window, cx);
     let switches = own_switches(w, &state, cx);
-    let stage_keys = focus.clone();
     let stage = div()
         .id("voice-stage")
         .landmark(Role::Region, channel.name.clone())
         .relative()
-        .track_focus(&focus)
         .size_full()
         .flex()
         .flex_col()
         .bg(color::BG)
-        .on_key_down(move |e, window, cx| {
-            // #37 fix round 1: Enter and Space choose the selected tile only while the stage itself has the focus; on a
-            // control inside it (Add sound) they are that control's press.
-            if matches!(e.keystroke.key.as_str(), "enter" | "space")
-                && !stage_keys.is_focused(window)
-            {
-                return;
+        .on_key_down(|e, window, cx| {
+            if e.keystroke.key == "escape" && !e.keystroke.modifiers.modified() {
+                stage_escape(window, cx);
             }
-            if dilla_desktop_ui::components::action_menu::opens_context_menu(&e.keystroke) {
-                // Shift+F10 or the Menu key: the selected tile's person menu.
-                let w = wid(window);
-                let key = ui_of(w, cx).and_then(|u| {
-                    let ch = u.state.voice.call.channel?;
-                    let keys = tiles(&u.state, ch);
-                    keys.get(u.selected.min(keys.len().saturating_sub(1)))
-                        .cloned()
-                });
-                if let Some(key) = key {
-                    cx.stop_propagation();
-                    menu::open_from_key(w, key, cx);
-                }
-            } else {
-                stage_key(&e.keystroke.key, n, wid(window), cx);
-            }
-            window.refresh();
         })
         .child(title)
         // CallStage.tsx's one notice region: the stage notice, else the media notice.
@@ -4965,7 +5226,13 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
                 .child(body),
         )
         .when(in_call, |d| {
-            d.child(call_bar(&state, switches, channel, wide, share_control))
+            d.child(call_bar(
+                &state,
+                switches,
+                channel,
+                (step, place),
+                share_control,
+            ))
         })
         .children(menu)
         .children(person_menu)
@@ -4998,60 +5265,234 @@ fn strip_index(selected: usize, focused_at: Option<usize>) -> Option<usize> {
     }
 }
 
-/// Scrolls the film strip just enough to show the selected tile (GPUI's first-visible strategy: no centring). Selecting
-/// the main tile, which is not in the strip, scrolls nothing; so does a stage without a strip.
-fn reveal_selected(ui: &VoiceUi) {
+/// Scrolls the film strip, or the grid at its next draw, just enough to show the selected tile (no centring).
+/// Selecting the main tile, which is not in the strip, scrolls nothing.
+fn reveal_selected(ui: &mut VoiceUi) {
     let Some(channel) = ui.state.voice.call.channel else {
         return;
     };
     let keys = tiles(&ui.state, channel);
+    let selected = ui.selected.min(keys.len().saturating_sub(1));
     // The same test the stage draws its strip by: a focused, shown tile and another one beside it.
     let Some(focused) = ui
         .focused
         .as_ref()
         .filter(|k| keys.len() > 1 && !media_hidden(&ui.state, channel) && keys.contains(k))
     else {
+        ui.grid_reveal = true;
         return;
     };
-    let selected = ui.selected.min(keys.len().saturating_sub(1));
     let focused_at = keys.iter().position(|k| k == focused);
     if let Some(i) = strip_index(selected, focused_at) {
         ui.strip_scroll.scroll_to_item(i);
     }
 }
 
-/// The stage's keys: the arrows move between tiles, Enter focuses the selected one, Escape leaves focus mode.
-fn stage_key(key: &str, n: usize, window: WindowId, cx: &mut App) {
-    let Some(ui) = ui_of(window, cx) else { return };
-    if n == 0 {
+/// The focused tile's place among `keys`, when the stage draws the focus layout: it needs another tile, and media shown.
+fn focused_at(state: &AppState, focused: Option<&TileKey>, keys: &[TileKey]) -> Option<usize> {
+    let channel = state.voice.call.channel?;
+    if keys.len() < 2 || media_hidden(state, channel) {
+        return None;
+    }
+    let focused = focused?;
+    keys.iter().position(|k| k == focused)
+}
+
+/// The strip's tab stop: the tile it was last on, the last one when that is gone from the end, else its first.
+fn strip_stop(last: usize, main: usize, n: usize) -> usize {
+    let end = n.saturating_sub(1);
+    if last > end {
+        end - usize::from(main == end)
+    } else if last != main {
+        last
+    } else {
+        usize::from(main == 0)
+    }
+}
+
+/// A tile that is a tab stop, and its place for the arrows.
+struct TileStop {
+    focus: FocusHandle,
+    index: usize,
+    n: usize,
+    cols: usize,
+    /// The main tile's place in the focus layout.
+    main: Option<usize>,
+}
+
+impl TileStop {
+    /// The tile `key` goes to. In the film strip the keys pass over the main tile, a stop of its own; from that one Left
+    /// and Right go into the strip.
+    fn next(&self, key: &str) -> Option<usize> {
+        let Some(main) = self.main else {
+            return tile_name::step(self.index, self.n, self.cols, key);
+        };
+        let Some(from) = strip_index(self.index, self.main) else {
+            return tile_name::step(self.index, self.n, 0, key);
+        };
+        let to = tile_name::step(from, self.n - 1, 0, key)?;
+        Some(to + usize::from(to >= main))
+    }
+}
+
+/// What a tile's place on the screen follows from: its place among `n`, the main tile's, and the stage's room.
+#[derive(Clone, Copy, PartialEq)]
+struct Placed {
+    at: usize,
+    n: usize,
+    main: Option<usize>,
+    room: (f32, f32),
+}
+
+/// Before a draw: the selection is the tile that has the focus, a focus whose tile moved to another place goes with it,
+/// and the keyboard's tile, when it moved, is brought into view. One that did not is left where the wheel put it.
+fn settle_selection(
+    w: WindowId,
+    channel: &Channel,
+    room: (f32, f32),
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(ui) = ui_of(w, cx) else { return };
+    if ui.fullscreen.is_some() || ui.state.voice.call.channel != Some(channel.id) {
         return;
     }
-    let channel = ui.state.voice.call.channel;
-    let ui = ui_mut(window, cx);
-    ui.pointer = false;
-    match key {
-        "right" | "down" => {
-            ui.selected = (ui.selected + 1).min(n - 1);
-            reveal_selected(ui);
-        }
-        "left" | "up" => {
-            ui.selected = ui.selected.saturating_sub(1);
-            reveal_selected(ui);
-        }
-        "enter" | "space" => {
-            if let Some(ch) = channel {
-                ui.focused = tiles(&ui.state, ch).get(ui.selected).cloned();
-                ui.user_focused = true;
-            }
-        }
-        "escape" => {
-            // Back to the grid is the person's choice too; an Escape that only closes "Your share" is none.
-            ui.user_focused |= ui.focused.take().is_some();
-            ui.your_share = None;
-        }
-        _ => {}
+    let keys = tiles(&ui.state, channel.id);
+    let (Some(on_tile), Some(on_strip)) = (ui.tiles_focus.clone(), ui.strip_focus.clone()) else {
+        return;
+    };
+    if keys.is_empty() {
+        return;
     }
-    crate::screens::effects::wake(window, cx);
+    let on = (on_tile.is_focused(window), on_strip.is_focused(window));
+    let main = focused_at(&ui.state, ui.focused.as_ref(), &keys);
+    let stood_on = ui.stood_on.as_ref().and_then(|(tile, strip)| {
+        let key = if on.0 { tile } else { strip };
+        keys.iter().position(|k| Some(k) == key.as_ref())
+    });
+    let at = match (stood_on.filter(|_| on.0 || on.1), main) {
+        (Some(at), _) => at,
+        (None, Some(main)) if on.0 || ui.tiles_take_focus => main,
+        (None, Some(main)) if on.1 => strip_stop(ui.strip_at, main, keys.len()),
+        (None, _) => ui.selected.min(keys.len() - 1),
+    };
+    let ui = ui_mut(w, cx);
+    ui.stood_on = None;
+    ui.select(at);
+    let take = std::mem::take(&mut ui.tiles_take_focus);
+    let holds = on.0 || on.1 || take;
+    let placed = holds.then_some(Placed {
+        at,
+        n: keys.len(),
+        main,
+        room,
+    });
+    if ui.placed.moved(placed, window.last_input_was_keyboard()) {
+        reveal_selected(ui);
+    }
+    let focus = ui.tile_focus(&keys, at).filter(|_| holds);
+    if let Some(focus) = focus.filter(|f| !f.is_focused(window)) {
+        window.focus(&focus, cx);
+    }
+}
+
+/// Escape on the stage: "Your share" closes, and a focused tile goes back to the grid, which keeps the focus on the tile
+/// it was on. A focus elsewhere on the stage (the call bar) stays where it is.
+fn stage_escape(window: &mut Window, cx: &mut App) {
+    let w = wid(window);
+    let Some(ui) = ui_of(w, cx) else { return };
+    // Grid, full screen and Add sound are the focused tile's own.
+    let on_tile = ui.tiles_focus.clone();
+    let on_tile = on_tile.filter(|f| f.contains_focused(window, cx) && !f.is_focused(window));
+    let channel = ui.state.voice.call.channel;
+    let ui = ui_mut(w, cx);
+    ui.your_share = None;
+    ui.stood_on = None;
+    if let Some(gone) = ui.focused.take() {
+        // Back to the grid is the person's choice too; an Escape that only closes "Your share" is none.
+        ui.user_focused = true;
+        let keys = channel.map(|ch| tiles(&ui.state, ch)).unwrap_or_default();
+        if on_tile.is_some() {
+            ui.selected = keys.iter().position(|k| *k == gone).unwrap_or(ui.selected);
+        }
+        reveal_selected(ui);
+        if let Some(on_tile) = on_tile {
+            window.focus(&on_tile, cx);
+        }
+    }
+    window.refresh();
+    crate::screens::effects::wake(w, cx);
+}
+
+/// A key on a tile: the arrows, Home and End move the selection and the focus with it; Enter and Space give the tile the
+/// stage, and again the grid; Shift+F10 and the Menu key open the person menu under it. Handled keys stop here, so that
+/// the key-up is no click on the tile (the vendored GPUI's activation).
+fn tile_key(
+    e: &gpui::KeyDownEvent,
+    key: &TileKey,
+    at: &TileStop,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let k = &e.keystroke;
+    let w = wid(window);
+    if !at.focus.is_focused(window) || ui_of(w, cx).is_none() {
+        return;
+    }
+    if dilla_desktop_ui::components::action_menu::opens_context_menu(k) {
+        cx.stop_propagation();
+        menu::open_from_key(w, key.clone(), cx);
+    } else if k.modifiers.modified() {
+        return;
+    } else if matches!(k.key.as_str(), "enter" | "space") {
+        cx.stop_propagation();
+        if !e.is_held {
+            focus_or_grid(key, window, cx);
+        }
+    } else if let Some(next) = at.next(&k.key) {
+        cx.stop_propagation();
+        let ui = ui_mut(w, cx);
+        let keys = ui.state.voice.call.channel;
+        let keys = keys.map(|ch| tiles(&ui.state, ch)).unwrap_or_default();
+        let handle = ui.tile_focus(&keys, next);
+        ui.stood_on = None;
+        ui.select(next);
+        reveal_selected(ui);
+        if let Some(handle) = handle {
+            window.focus(&handle, cx);
+        }
+    }
+    window.refresh();
+    crate::screens::effects::wake(w, cx);
+}
+
+/// `key` takes the stage, or gives it back to the grid when it has it. The keyboard's focus stays on the tile.
+fn focus_or_grid(key: &TileKey, window: &mut Window, cx: &mut App) {
+    let w = wid(window);
+    if ui_of(w, cx).is_none() {
+        return;
+    }
+    let ui = ui_mut(w, cx);
+    let keys = ui.state.voice.call.channel;
+    let keys = keys.map(|ch| tiles(&ui.state, ch)).unwrap_or_default();
+    if let Some(at) = keys.iter().position(|k| k == key) {
+        ui.selected = at;
+    }
+    ui.stood_on = None;
+    ui.user_focused = true;
+    ui.focused = if ui.focused.as_ref() == Some(key) {
+        None
+    } else {
+        Some(key.clone())
+    };
+    // The tile that takes the stage is not in the strip: this scrolls the grid alone.
+    reveal_selected(ui);
+    let focus = ui.tiles_focus.clone();
+    if let Some(focus) = focus {
+        window.focus(&focus, cx);
+    }
+    window.refresh();
+    crate::screens::effects::wake(w, cx);
 }
 
 /// This device's id on the stage: the room's own row when it lists one, else the account's (as [`tiles`] keys the own
@@ -5139,6 +5580,7 @@ fn state_word(
     id: String,
     tile_state: TileState,
     silent_by_choice: bool,
+    glyph_alone: bool,
     size: gpui::Pixels,
     height: f32,
 ) -> Option<AnyElement> {
@@ -5161,12 +5603,30 @@ fn state_word(
         div()
             .id(ElementId::Name(id.into()))
             .debug_selector(move || selector.clone())
-            .flex_none()
+            // Whole while the name can give way; then the word is cut with an ellipsis, and its glyph stays.
+            .min_w_0()
             .flex()
             .items_center()
             .gap(px(m::STATE_WORD_GAP))
-            .child(glyph)
-            .child(line(t(text_key), size, height, tone).weight(font::WEIGHT_BODY))
+            .child(div().flex_none().child(glyph))
+            .map(|d| {
+                if glyph_alone {
+                    // The tile's name says the words to a reader.
+                    return d
+                        .flex_none()
+                        .tooltip(dilla_desktop_ui::components::tooltip::tooltip(
+                            t(text_key),
+                            &[],
+                        ));
+                }
+                d.child(
+                    div().min_w_0().child(
+                        line(t(text_key), size, height, tone)
+                            .weight(font::WEIGHT_BODY)
+                            .ellipsis(),
+                    ),
+                )
+            })
             .into_any_element(),
     )
 }
@@ -5220,7 +5680,7 @@ fn tile(
     state: &AppState,
     channel: &Channel,
     k: &TileKey,
-    (selected, focused, full): (bool, Option<&TileKey>, bool),
+    (stop, focused, full, (tile_w, tile_h)): (Option<TileStop>, Option<&TileKey>, bool, (f32, f32)),
     images: &TileImages,
     (values, bounds): (
         Option<&dilla_client::features::voice_prefs::values::VoiceValues>,
@@ -5263,6 +5723,7 @@ fn tile(
     // tile-stats.ts :17), so `withTileStats` leaves even the own tile's codec off.
     let codec = (own
         && !k.screen
+        && tile_w >= m::STAT_FROM_W
         && !media_hidden(state, channel.id)
         && state.voice.call.phase == CallPhase::In)
         .then(|| {
@@ -5294,8 +5755,16 @@ fn tile(
     let hint = hint.filter(|_| own_share);
     // The no-sound glyph is another person's share's (`silent`); your own share says it with the hint.
     let silent = silent && !own_share;
-    let muted = p.is_some_and(|p| p.muted() || p.deafened());
-    let deafened = p.is_some_and(VoiceParticipant::deafened);
+    // Your own are your switches as you last pressed them; the call's list says the same a moment later.
+    let (muted, deafened) = if own && !k.screen {
+        let own = own_switches(win, state, cx);
+        (own.muted || own.deafened, own.deafened)
+    } else {
+        (
+            p.is_some_and(|p| p.muted() || p.deafened()),
+            p.is_some_and(VoiceParticipant::deafened),
+        )
+    };
     // Jonas 2026-12-18: a Bot (playback only) is drawn as the sidebar draws it, with its face and its tag.
     let bot = !k.screen && is_bot(state, Some(channel), k.user);
     // Task 14: a moderator's server mute or deafen has its own marker on the person's tile, which takes the place of the
@@ -5305,11 +5774,24 @@ fn tile(
     } else {
         dilla_client::features::voice_moderation::moderated(state, channel.community_id, k.user)
     };
-    let mod_marker =
-        moderator_marker_element(format!("voice-tile-moderated-{}", k.device.hex()), mod_bits);
-    let glyph_muted = muted && mod_bits == 0;
-    let glyph_deafened =
-        deafened && mod_bits & dilla_client::state::voice::moderation::DEAFENED == 0;
+    let marks = PersonMarks {
+        speaking,
+        live,
+        ..marks_of(muted, deafened, mod_bits)
+    };
+    let by_choice = silent_by_choice(
+        muted,
+        bot && !music_plays(state, channel.id),
+        p.is_some_and(|p| p.video() || p.screen()),
+    );
+    let said = screen_name.unwrap_or_else(|| {
+        tile_name::tile_name(&tile_name::TileSaid {
+            name: &title,
+            marks,
+            playback_only: bot,
+            trust: state_word_text(tile_state, by_choice).map(|(_, word)| t(word)),
+        })
+    });
     // CallTile.tsx: another person's tile says their volume while it is not 100 (the own tile and a screen have none).
     let volume = values
         .filter(|_| !own && !k.screen)
@@ -5320,14 +5802,16 @@ fn tile(
     let is_focused = focused == Some(k);
     let face = if focused.is_some() && !is_focused {
         AvatarSize::Confirm
-    } else if is_focused {
+    } else if is_focused && tile_h >= m::FOCUSED_FACE_FULL_FROM_H {
         AvatarSize::StageFocused
-    } else {
+    } else if is_focused || tile_w >= m::FACE_FULL_FROM_W {
         AvatarSize::Stage
+    } else {
+        AvatarSize::StageSmall
     };
     // The web draws the tile's edge as an inset shadow, which moves nothing; here it is a border, inside which absolute
     // children are placed, so their insets are counted from the tile's outer edge.
-    let (edge, edge_color) = tile_edge(speaking, selected);
+    let (edge, edge_color) = tile_edge(speaking);
     // With the window's video layer the picture and the meter are the layer's; the full-screen view is itself drawn
     // deferred (`FULL_SCREEN_VIEW`), so its tile's picture and meter go to the layer's late pass at that priority, and
     // what sits over them is drawn deferred at it too.
@@ -5522,20 +6006,25 @@ fn tile(
         }
     };
     let caption_text = if is_focused { text::BTN } else { text::XS };
+    let caption_id = format!("voice-tile-caption-{}", k.device.hex());
+    // A stranger's stream has no name to make room for.
+    let glyph_alone = tile_state == TileState::Unverified
+        && tile_w < m::UNVERIFIED_WORDS_FROM_W
+        && !title.is_empty();
     let caption = caption
+        .debug_selector(move || caption_id)
         .overflow_hidden()
         .flex()
         .items_center()
         .gap(px(m::CAPTION_GAP))
         // CallTile.tsx's stage caption: a share's LIVE tag (the prototype's, §5.6), the mute and deafen glyphs (both when
         // both, Jonas), the name, then the three-bar live meter (drawn while speaking; it holds its room otherwise).
-        .when(live, |d| d.child(live_tag()))
-        .children(mod_marker)
-        .children(
-            person_glyphs(glyph_muted, glyph_deafened)
-                .into_iter()
-                .map(|g| state_glyph(format!("voice-tile-{}-{}", g.name(), k.device.hex()), g)),
-        )
+        .children(person_marks(
+            "voice-tile",
+            &k.device.hex(),
+            &marks,
+            mark_label,
+        ))
         // CallTile.tsx `noSound`: a remote screen that carries no sound says so (`--fg-2`, 12px).
         .when(silent, |d| {
             d.child(
@@ -5544,22 +6033,26 @@ fn tile(
                     .color(color::FG_2),
             )
         })
-        .child({
-            let title = line(
-                title,
-                caption_text,
-                dilla_desktop_ui::text::root_line_height(caption_text),
-                color::FG,
-            )
-            .weight(font::WEIGHT_LABEL);
-            // #37 fix round 1: beside the hint, on a tile too narrow even once the hint's words are gone, the title
-            // gives way with an ellipsis, so Add sound stays whole. Any other caption draws its title as before.
-            if hint.is_some() {
-                div().min_w_0().child(title.ellipsis()).into_any_element()
-            } else {
-                title.into_any_element()
-            }
-        })
+        // The first to give way on a narrow tile, with an ellipsis; beside the hint, after the hint's words.
+        .child(
+            div()
+                .debug_selector({
+                    let selector = format!("voice-tile-name-{}", k.device.hex());
+                    move || selector.clone()
+                })
+                .min_w_0()
+                .flex_shrink(if hint.is_some() { 1.0 } else { NAME_SHRINK })
+                .child(
+                    line(
+                        title,
+                        caption_text,
+                        dilla_desktop_ui::text::root_line_height(caption_text),
+                        color::FG,
+                    )
+                    .weight(font::WEIGHT_LABEL)
+                    .ellipsis(),
+                ),
+        )
         // VoiceChannelRow.tsx's tag after a Bot's name, as its sidebar row has it (Jonas 2026-12-18).
         .when(bot, |d| {
             d.child(
@@ -5584,28 +6077,29 @@ fn tile(
         // The bars bounce only while speaking (`d-bar`, the equaliser's helper); a silent tile holds the meter's room
         // and schedules no frames.
         // With the window's video layer, the layer draws and animates it (fix round 3: its frames redraw the layer alone).
-        .child(if speaking || meters_fading.contains(&k.device) {
-            let device = k.device;
-            let fading = !speaking;
-            let make: layer::MakeElement = Rc::new(move |cx: &App| bouncing(&device, fading, cx));
-            if layered {
-                let hold: layer::MakeElement = Rc::new(|_: &App| meter_room());
-                layer::element(make, hold, if full { over } else { layer::late::METER })
-                    .into_any_element()
+        // An unverified stream is never heard: its word has that room.
+        .when(tile_state != TileState::Unverified, |d| {
+            d.child(if speaking || meters_fading.contains(&k.device) {
+                let device = k.device;
+                let fading = !speaking;
+                let make: layer::MakeElement =
+                    Rc::new(move |cx: &App| bouncing(&device, fading, cx));
+                if layered {
+                    let hold: layer::MakeElement = Rc::new(|_: &App| meter_room());
+                    layer::element(make, hold, if full { over } else { layer::late::METER })
+                        .into_any_element()
+                } else {
+                    make(cx)
+                }
             } else {
-                make(cx)
-            }
-        } else {
-            meter_room()
+                meter_room()
+            })
         })
         .children(state_word(
             format!("voice-tile-state-{}", k.device.hex()),
             tile_state,
-            silent_by_choice(
-                muted,
-                bot && !music_plays(state, channel.id),
-                p.is_some_and(|p| p.video() || p.screen()),
-            ),
+            by_choice,
+            glyph_alone,
             caption_text,
             dilla_desktop_ui::text::root_line_height(caption_text),
         ))
@@ -5622,21 +6116,19 @@ fn tile(
                 .into_iter()
                 .flatten(),
         );
-    // #37 fix round 1: a caption with the hint is bounded by the tile (one inset from each side): the hint's words give
-    // way with an ellipsis, so "LIVE Your screen", the glyph and Add sound stay whole on a narrow tile. Any other caption
-    // keeps its own width, as before.
-    let caption = if hint.is_some() {
-        place(
-            div()
-                .absolute()
-                .left(px(caption_inset))
-                .right(px(caption_inset))
-                .flex(),
-        )
-        .child(caption.min_w_0())
-    } else {
-        place(caption.absolute().left(px(caption_inset)))
-    };
+    // Every caption is bounded by its tile, one inset from each side (board N-900-Twelve: `max-width: calc(100% - 16px)`).
+    let caption = place(
+        div()
+            .absolute()
+            .left(px(caption_inset))
+            .right(px(if is_focused {
+                caption_inset + m::TOOLS_W + m::TOOLS_GAP
+            } else {
+                caption_inset
+            }))
+            .flex(),
+    )
+    .child(caption.min_w_0());
     #[cfg(feature = "automation")]
     let probe = (own && !k.screen).then(|| crate::automation::bounds_probe("voice-tile-own"));
     #[cfg(not(feature = "automation"))]
@@ -5655,7 +6147,14 @@ fn tile(
             )
             .into(),
         ))
-        .when_some(screen_name, |d, name| d.a11y(Role::Group, name))
+        // Full screen, the region round it has the focus.
+        .a11y(if full { Role::Group } else { Role::Button }, said)
+        .when_some(stop, |d, stop| {
+            let key = k.clone();
+            d.track_focus(&stop.focus.clone().tab_stop(true))
+                .focus_visible(|s| s.shadow(focus_ring()))
+                .on_key_down(move |e, window, cx| tile_key(e, &key, &stop, window, cx))
+        })
         .debug_selector({
             let (device, screen) = (k.device, k.screen);
             move || {
@@ -5675,8 +6174,17 @@ fn tile(
         .border_color(edge_color)
         .cursor_pointer()
         .on_mouse_down(gpui::MouseButton::Right, move |e, window, cx| {
+            // The menu gives the focus back to the tile it was opened on.
+            let w = wid(window);
+            if ui_of(w, cx).is_some() {
+                let ui = ui_mut(w, cx);
+                let at = tiles(&ui.state, menu_channel);
+                if let Some(at) = at.iter().position(|k| *k == menu_key) {
+                    ui.select(at);
+                }
+            }
             menu::open(
-                wid(window),
+                w,
                 menu_key.clone(),
                 e.position,
                 (menu_channel, menu::Origin::Stage),
@@ -5684,7 +6192,7 @@ fn tile(
             );
             window.refresh();
         })
-        // The padding box's corner (tests: a selected card's wider border moves it, the outer box does not).
+        // The padding box's corner (tests: the border moves it, the outer box does not).
         .map(|tile| inner_probe(tile, k.device, k.screen))
         // Seasonal effects: snow piles on the card's top edge, its outer box (a speaking ring's border does not move it).
         .child(dilla_desktop_ui::ledge::ledge_outset(
@@ -5708,43 +6216,20 @@ fn tile(
             .right(px(-edge))
             .bottom(px(-edge)),
         )
+        .when(!full, |d| {
+            let key = k.clone();
+            // Not GPUI's press at the tile's middle: scrolled away, that is another control.
+            d.a11y_activate(move |window, cx| focus_or_grid(&key, window, cx))
+        })
         .on_click(move |e, window, cx| {
-            let w = wid(window);
             // CallTile.tsx: a double-click on a tile with media goes full screen (the second click of it focuses
             // nothing more).
             if e.click_count() == 2 && has_media {
                 toggle_tile_fullscreen(key.clone(), window, cx);
                 return;
             }
-            if ui_of(w, cx).is_some() {
-                // CallTile.tsx: the tile is a focus button: a press moves the keyboard there too (the arrows, Enter
-                // and Shift+F10 then act on it).
-                let stage = ui_of(w, cx).and_then(|u| u.stage_focus.clone());
-                let ui = ui_mut(w, cx);
-                if let Some(at) = ui
-                    .state
-                    .voice
-                    .call
-                    .channel
-                    .and_then(|ch| tiles(&ui.state, ch).iter().position(|t| *t == key))
-                {
-                    ui.selected = at;
-                }
-                ui.pointer = true;
-                ui.user_focused = true;
-                ui.focused = if ui.focused.as_ref() == Some(&key) {
-                    None
-                } else {
-                    Some(key.clone())
-                };
-                // The clicked tile is the main tile now, which is not in the strip: this scrolls nothing.
-                reveal_selected(ui);
-                if let Some(stage) = stage {
-                    window.focus(&stage, cx);
-                }
-                window.refresh();
-                crate::screens::effects::wake(w, cx);
-            }
+            // CallTile.tsx: the tile is a focus button: a press moves the keyboard there too.
+            focus_or_grid(&key, window, cx);
         })
         .child(media)
         // Over the picture, which the window's video layer draws over the shell: drawn after it.
@@ -5808,6 +6293,7 @@ fn tile_tools(edge: f32, key: TileKey, full: bool) -> AnyElement {
                         let ui = ui_mut(w, cx);
                         ui.focused = None;
                         ui.user_focused = true;
+                        ui.tiles_take_focus = true;
                     }
                     window.refresh();
                     crate::screens::effects::wake(w, cx);
@@ -6205,7 +6691,7 @@ fn notice_or_none(state: &AppState) -> Option<AnyElement> {
     state.voice.notice.is_some().then(|| notice(state))
 }
 
-/// The padding box's corner (tests: a selected card's wider border moves it, the outer box does not): a zero-size
+/// The padding box's corner (tests: the border moves it, the outer box does not): a zero-size
 /// element that only the tests' builds have.
 #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
 fn inner_probe<E: ParentElement>(tile: E, device: DeviceId, screen: bool) -> E {
@@ -6284,8 +6770,6 @@ fn card(
             .collect()
     } else {
         [
-            (muted, IconName::MicOff, color::DANGER),
-            (deafened, IconName::HeadphoneOff, color::DANGER),
             (
                 p.is_some_and(VoiceParticipant::video),
                 IconName::Video,
@@ -6324,20 +6808,26 @@ fn card(
             ),
         )
         // The mute and deafen glyphs are named images, as on a channel tile and in the sidebar (ruling R37).
-        .children(glyphs.into_iter().map(|(icon, tone)| {
-            if matches!(icon, IconName::MicOff | IconName::HeadphoneOff) {
-                state_glyph(format!("dm-tile-{}-{}", icon.name(), k.device.hex()), icon)
-            } else {
-                Icon::new(icon)
-                    .size(px(m::GLYPH))
-                    .color(tone)
-                    .into_any_element()
-            }
-        }))
+        .children(person_marks(
+            "dm-tile",
+            &k.device.hex(),
+            &PersonMarks {
+                muted: muted && !k.screen,
+                deafened: deafened && !k.screen,
+                ..PersonMarks::default()
+            },
+            mark_label,
+        ))
+        .children(
+            glyphs
+                .into_iter()
+                .map(|(icon, tone)| Icon::new(icon).size(px(m::GLYPH)).color(tone)),
+        )
         .children(state_word(
             format!("dm-tile-state-{}", k.device.hex()),
             tile_state,
             muted && !p.is_some_and(|p| p.video() || p.screen()),
+            false,
             text::XS,
             line_height(text::XS, 1.3),
         ));
@@ -6720,7 +7210,7 @@ fn watch_pill(
     Some(at.child(tip).into_any_element())
 }
 
-/// A stage tile's video, filling the tile inside its `edge` (a border of 1 or 2px). It carries the tile's rounded corners
+/// A stage tile's video, filling the tile inside its `edge` (a border of 1px). It carries the tile's rounded corners
 /// itself (radius `xl` less the edge): GPUI clips no child to its parent's corners, so a stream of the tile's aspect
 /// would otherwise show square corners past them.
 fn stage_video(image: Arc<RenderImage>, edge: f32) -> dilla_desktop_ui::picture::RoundedPicture {
@@ -7181,8 +7671,36 @@ fn preview(win: WindowId, state: &AppState, channel: &Channel, cx: &App) -> AnyE
     )
 }
 
+/// How much of the call bar a stage `stage_w` wide has room for, with what its buttons say now.
+fn bar_step_now(w: WindowId, stage_w: f32, cx: &App) -> BarStep {
+    let Some(ui) = ui_of(w, cx) else {
+        return BarStep::Glyphs;
+    };
+    let own = own_switches(w, &ui.state, cx);
+    let (mod_muted, mod_deaf) = dilla_client::features::voice_moderation::own_locked(&ui.state);
+    let (mute_key, deafen_key) = keycaps();
+    let sharing = ui.state.voice.share.screen;
+    let live = tf(
+        "callStage.share.sharingName",
+        &[("name", &your_share::share_name_of(ui))],
+    );
+    let says = BarSays {
+        mute: (t(mic_word(own.muted, mod_muted)), mute_key),
+        deafen: (t(speaker_word(own.deafened, mod_deaf)), deafen_key),
+        camera: t("callStage.bar.camera"),
+        share: if sharing {
+            &live
+        } else {
+            t("callStage.bar.share")
+        },
+        sharing,
+        leave: t("callStage.bar.leave"),
+    };
+    grid::bar_step(stage_w, &says)
+}
+
 /// The shortcut keycaps of the call bar's mute and deafen (shortcuts.ts `voiceKeycapText`).
-fn keycaps() -> (&'static str, &'static str) {
+pub fn keycaps() -> (&'static str, &'static str) {
     crate::key_labels::voice_keycaps(crate::key_labels::IS_APPLE)
 }
 
@@ -7229,9 +7747,8 @@ enum Tint {
     Leave,
 }
 
-/// One control of the call bar: the 16px glyph, its word and (mute, deafen) the shortcut's keycap. Below a 1240px window
-/// the words and keycaps are not drawn (Leave keeps its word), as CallControls.css's `max-width: 77.49rem`. A `toggle`
-/// (on, opening) reports pressed while on; while opening (the camera on its way up) the glyph is dimmed and the control
+/// One control of the call bar: the 16px glyph, its word and (mute, deafen) the shortcut's keycap. What is drawn beside
+/// the glyph follows `step`. A `toggle` (on, opening) reports pressed while on; while opening (the camera on its way up) the glyph is dimmed and the control
 /// is marked `<id>-opening`.
 #[allow(clippy::too_many_arguments)]
 fn bar_control(
@@ -7241,12 +7758,12 @@ fn bar_control(
     keycap: Option<&'static str>,
     tint: Tint,
     toggle: Option<(bool, bool)>,
-    wide: bool,
+    step: BarStep,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     tracked_box(
         id,
-        bar_button(id, glyph, word, keycap, tint, toggle, wide)
+        bar_button(id, glyph, word, keycap, tint, toggle, step)
             .tab_index(0)
             .on_click(on_click),
     )
@@ -7260,7 +7777,7 @@ fn bar_button(
     keycap: Option<&'static str>,
     tint: Tint,
     toggle: Option<(bool, bool)>,
-    wide: bool,
+    step: BarStep,
 ) -> gpui::Stateful<Div> {
     let (fg, bg, edge) = match tint {
         Tint::Idle => (color::FG, color::SURFACE_TILE, Some(color::HAIRLINE_2)),
@@ -7273,7 +7790,7 @@ fn bar_button(
         Tint::Leave => (color::DANGER_INK, color::DANGER, None),
     };
     let leave = tint == Tint::Leave;
-    let words = wide || leave;
+    let words = step.words() || leave && step == BarStep::Glyphs;
     let opening = toggle.is_some_and(|(_, opening)| opening);
     div()
         .id(id)
@@ -7309,42 +7826,49 @@ fn bar_button(
                 .color(dim_if(fg, opening)),
         )
         .when(words, |d| {
+            let word = line(
+                word.to_owned(),
+                text::BTN,
+                dilla_desktop_ui::text::root_line_height(text::BTN),
+                fg,
+            )
+            .weight(if leave {
+                font::WEIGHT_DISPLAY
+            } else {
+                font::WEIGHT_BTN
+            });
             d.child(
-                line(
-                    word.to_owned(),
-                    text::BTN,
-                    dilla_desktop_ui::text::root_line_height(text::BTN),
-                    fg,
-                )
-                .weight(if leave {
-                    font::WEIGHT_DISPLAY
-                } else {
-                    font::WEIGHT_BTN
-                }),
+                div()
+                    .debug_selector(move || format!("{id}-word"))
+                    .child(word),
             )
         })
-        .when_some(keycap.filter(|_| words), |d, keycap| {
+        .when_some(keycap.filter(|_| step == BarStep::Keycaps), |d, keycap| {
             // The web's JetBrains Mono has no ⇧: Chromium draws it in DejaVu Sans (`Face::Symbol`), the rest in the mono.
             let ink = fg.opacity(m::KEYCAP_OPACITY);
             let lh = dilla_desktop_ui::text::root_line_height(text::MICRO);
-            d.child(div().flex().children(keycap_runs(keycap).into_iter().map(
-                move |(run, symbol)| {
-                    let l = line(run.to_owned(), text::MICRO, lh, ink);
-                    if symbol { l.face(Face::Symbol) } else { l }
-                },
-            )))
+            let runs = keycap_runs(keycap).into_iter().map(move |(run, symbol)| {
+                let l = line(run.to_owned(), text::MICRO, lh, ink);
+                if symbol { l.face(Face::Symbol) } else { l }
+            });
+            d.child(
+                div()
+                    .debug_selector(move || format!("{id}-keycap"))
+                    .flex()
+                    .children(runs),
+            )
         })
 }
 
 /// The 64px call bar (CallStage.tsx `bar`, Signal §5.6): the room with its `--ok` dot and the stats line under it on the
-/// left, then mute, deafen, camera, share (with the stream-quality chevron while sharing) and leave, worded. The stats
+/// left while there is room for them (`place`), then mute, deafen, camera, share (with the stream-quality chevron while sharing) and leave, worded. The stats
 /// are the dock's link line ([`link_text`]: the ping and the rate once read, nothing before). `share` is the Share
 /// control ([`share_control`]), `own` [`own_switches`].
 fn call_bar(
     state: &AppState,
     own: MicAsk,
     channel: &Channel,
-    wide: bool,
+    (step, place): (BarStep, bool),
     share: AnyElement,
 ) -> AnyElement {
     let v = &state.voice;
@@ -7353,6 +7877,7 @@ fn call_bar(
     let (mod_muted, mod_deaf) = dilla_client::features::voice_moderation::own_locked(state);
     let (mute_key, deafen_key) = keycaps();
     let where_ = div()
+        .debug_selector(|| "voice-bar-place".into())
         .flex_1()
         .min_w_0()
         .mr_auto()
@@ -7394,6 +7919,7 @@ fn call_bar(
         );
     div()
         .id("voice-call-bar")
+        .debug_selector(|| "voice-call-bar".into())
         .landmark(Role::Region, t("voice.controls.region"))
         .flex_none()
         .min_h(px(m::CONTROLS_H))
@@ -7406,7 +7932,7 @@ fn call_bar(
         .border_t_1()
         .border_color(color::HAIRLINE)
         .bg(color::BG_2)
-        .child(where_)
+        .children(place.then_some(where_))
         .child(bar_control(
             "voice-mute",
             if own.muted || mod_muted {
@@ -7422,28 +7948,30 @@ fn call_bar(
                 Tint::Idle
             },
             None,
-            wide,
+            step,
             |_, window, cx| toggle_mute_in(wid(window), cx),
         ))
-        .child(bar_control(
-            "voice-deafen",
-            if own.deafened || mod_deaf {
-                IconName::HeadphoneOff
-            } else {
-                IconName::Headphones
-            },
-            t(speaker_word(own.deafened, mod_deaf)),
-            Some(deafen_key),
-            if own.deafened || mod_deaf {
-                Tint::Danger
-            } else {
-                Tint::Idle
-            },
-            None,
-            wide,
-            |_, window, cx| toggle_deafen_in(wid(window), cx),
-        ))
-        .child({
+        .children((step < BarStep::MuteAndLeave).then(|| {
+            bar_control(
+                "voice-deafen",
+                if own.deafened || mod_deaf {
+                    IconName::HeadphoneOff
+                } else {
+                    IconName::Headphones
+                },
+                t(speaker_word(own.deafened, mod_deaf)),
+                Some(deafen_key),
+                if own.deafened || mod_deaf {
+                    Tint::Danger
+                } else {
+                    Tint::Idle
+                },
+                None,
+                step,
+                |_, window, cx| toggle_deafen_in(wid(window), cx),
+            )
+        }))
+        .children((step < BarStep::NoCamera).then(|| {
             // As the panel's camera button: on, and dimmed, while the camera is on its way up.
             let (on, opening) = session::camera_button(&v.share, v.camera_start);
             bar_control(
@@ -7457,11 +7985,11 @@ fn call_bar(
                 None,
                 if on { Tint::Accent } else { Tint::Idle },
                 Some((on, opening)),
-                wide,
+                step,
                 |_, window, cx| toggle_share(ShareKind::Camera, window, cx),
             )
-        })
-        .child(share)
+        }))
+        .children((step < BarStep::NoShare).then_some(share))
         .child(bar_control(
             "voice-stage-leave",
             IconName::PhoneOff,
@@ -7469,7 +7997,7 @@ fn call_bar(
             None,
             Tint::Leave,
             None,
-            wide,
+            step,
             |_, window, cx| leave(wid(window), cx),
         ))
         .into_any_element()
@@ -7483,7 +8011,7 @@ fn call_bar(
 /// "Your share" hangs from them.
 ///
 /// [`motion::PRESS`]: dilla_desktop_ui::tokens::motion::PRESS
-fn share_control(w: WindowId, wide: bool, window: &mut Window, cx: &mut App) -> AnyElement {
+fn share_control(w: WindowId, step: BarStep, window: &mut Window, cx: &mut App) -> AnyElement {
     if ui_of(w, cx).is_some_and(|u| u.share_bar_focus.is_none()) {
         let handles = (
             cx.focus_handle().tab_stop(true),
@@ -7509,7 +8037,7 @@ fn share_control(w: WindowId, wide: bool, window: &mut Window, cx: &mut App) -> 
         ui_mut(w, cx).share_was_red = true;
     }
     let label = if sharing {
-        share_label(&name, (stop, was_red), wide, &label_focus, cx)
+        share_label(&name, (stop, was_red), step, &label_focus, cx)
     } else {
         tracked_box(
             "voice-share",
@@ -7520,7 +8048,7 @@ fn share_control(w: WindowId, wide: bool, window: &mut Window, cx: &mut App) -> 
                 None,
                 Tint::Idle,
                 None,
-                wide,
+                step,
             )
             .track_focus(&label_focus)
             .on_click(|_, window, cx| press_bar_share(window, cx)),
@@ -7611,12 +8139,13 @@ fn share_control(w: WindowId, wide: bool, window: &mut Window, cx: &mut App) -> 
 fn share_label(
     name: &str,
     (stop, was_red): (bool, bool),
-    wide: bool,
+    step: BarStep,
     focus: &FocusHandle,
     cx: &App,
 ) -> AnyElement {
     use dilla_desktop_ui::motion::transition_in;
     use dilla_desktop_ui::tokens::motion;
+    let wide = step.words();
     let stop_name = tf("callStage.share.stopName", &[("name", name)]);
     let words = |glyph: IconName, word: String, fg: gpui::Hsla| {
         div()
@@ -7752,6 +8281,13 @@ pub fn set_test_session(window: WindowId, session: Rc<MediaSession>, cx: &mut Ap
     ui_mut(window, cx).session = Some(session);
 }
 
+/// Tests: `window` acts through `client` and has no media session: one live call per process has media, so another
+/// person's window of the same test goes without.
+#[cfg(feature = "test-hooks")]
+pub fn set_test_client(window: WindowId, client: Rc<Client>, cx: &mut App) {
+    ui_mut(window, cx).client = Some(client);
+}
+
 /// #37: the hint of `window`'s own live share ([`sound_hint`]): the running session's application sound, where
 /// application audio exists.
 fn own_sound_hint(window: WindowId, cx: &App) -> Option<SoundHint> {
@@ -7829,7 +8365,8 @@ fn blocked_tags(k: &TileKey, muted: bool, size: gpui::Pixels) -> Vec<AnyElement>
             .debug_selector(move || selector.clone())
             .a11y(Role::Button, t("callStage.menu.muteForMe"))
             .tab_stop(true)
-            .flex_none()
+            // Beside "blocked" on the narrowest tile its words give way; its name says them whole.
+            .min_w_0()
             .px(px(m::CAPTION_CHIP_PAD_X))
             .rounded(radius::MD)
             .bg(if muted {
@@ -7839,17 +8376,24 @@ fn blocked_tags(k: &TileKey, muted: bool, size: gpui::Pixels) -> Vec<AnyElement>
             })
             .cursor_pointer()
             .focus_visible(|s| s.shadow(focus_ring()))
+            .a11y_activate(move |window, cx| {
+                menu::toggle_mute_for_me(wid(window), user, false, cx);
+                window.refresh();
+            })
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
                 menu::toggle_mute_for_me(wid(window), user, false, cx);
                 window.refresh();
             })
-            .child(line(
-                t("callStage.menu.muteForMe"),
-                size,
-                lh,
-                if muted { color::BG } else { color::FG_2 },
-            ))
+            .child(
+                line(
+                    t("callStage.menu.muteForMe"),
+                    size,
+                    lh,
+                    if muted { color::BG } else { color::FG_2 },
+                )
+                .ellipsis(),
+            )
             .into_any_element(),
     ]
 }
@@ -7857,6 +8401,10 @@ fn blocked_tags(k: &TileKey, muted: bool, size: gpui::Pixels) -> Vec<AnyElement>
 /// #37 fix round 1: how much faster the hint's words shrink than the tile's title on a narrow tile, so the words go
 /// first (to their ellipsis) and "Your screen" gives way only after them.
 const HINT_WORDS_SHRINK: f32 = 1000.0;
+
+/// How much faster a caption's name shrinks than what stands beside it. So much, that the rest loses nothing at all while
+/// the name can still give: a hundredth of a pixel would cost a word its last letters.
+const NAME_SHRINK: f32 = 1e9;
 
 /// #37: Add sound, in `--accent`: a Tab stop with the app's focus ring; a press, Enter or Space opens "Your share" (share
 /// flow: its sound pills), which gives the focus back here when it closes (and nothing under it: the tile's own press
@@ -7877,6 +8425,12 @@ fn add_sound_button(
             .rounded(radius::SM)
             .cursor_pointer()
             .focus_visible(|s| s.shadow(focus_ring()))
+            .a11y_activate({
+                let back = focus.clone();
+                move |window, cx| {
+                    open_your_share(YourShareAt::Bar, Some(back.clone()), window, cx);
+                }
+            })
             .on_click({
                 let back = focus.clone();
                 move |_, window, cx| {
@@ -7986,7 +8540,7 @@ mod tests {
     }
 
     /// A video's picture carries its tile's rounded corners itself, at the border's inside (GPUI clips no child to its
-    /// parent's corners): a stage tile's (`xl` less its edge, 1 or 2px) and a DM call tile's (`md`, no border).
+    /// parent's corners): a stage tile's (`xl` less its edge, 1px) and a DM call tile's (`md`, no border).
     #[gpui::test]
     fn a_video_follows_its_tile_s_rounded_corners(cx: &mut gpui::TestAppContext) {
         use gpui::{IntoElement, ParentElement, Styled, div, px};
@@ -8026,24 +8580,23 @@ mod tests {
                 px(min / w.painted_scale_factor())
             })
         };
-        for edge in [super::m::TILE_EDGE, super::m::TILE_EDGE_STRONG] {
-            let image = frame();
-            let got = corner(
-                cx,
-                Box::new(move || {
-                    div()
-                        .w(px(PROBE_W))
-                        .h(px(PROBE_H))
-                        .child(super::stage_video(image.clone(), edge))
-                        .into_any_element()
-                }),
-            );
-            assert_eq!(
-                got,
-                dilla_desktop_ui::tokens::radius::XL - px(edge),
-                "stage, edge {edge}"
-            );
-        }
+        let edge = super::m::TILE_EDGE;
+        let image = frame();
+        let got = corner(
+            cx,
+            Box::new(move || {
+                div()
+                    .w(px(PROBE_W))
+                    .h(px(PROBE_H))
+                    .child(super::stage_video(image.clone(), edge))
+                    .into_any_element()
+            }),
+        );
+        assert_eq!(
+            got,
+            dilla_desktop_ui::tokens::radius::XL - px(edge),
+            "stage, edge {edge}"
+        );
         let image = frame();
         let got = corner(
             cx,
@@ -8755,11 +9308,14 @@ mod tests {
         assert_eq!(resumed, running);
     }
 
+    /// One person on two devices is one person, in the stage's title as in the sidebar.
     #[test]
-    fn the_grid_band_follows_the_tile_count() {
-        assert_eq!(band(2), (0.46, 560.0));
-        assert_eq!(band(4), (0.46, 420.0));
-        assert_eq!(band(12), (0.315, 340.0));
+    fn the_topic_counts_people() {
+        let (mut s, ch) = state_with(&[(1, 1, flags::IN_CALL), (1, 2, flags::IN_CALL)]);
+        in_call(&mut s, &ch, 1, (&[2], &[2], &[2], &[]));
+        s.voice.call.phase = CallPhase::In;
+        assert_eq!(stage_topic(&s, ch.id), "1 in voice");
+        assert_eq!(count(&s, ch.id), 1);
     }
 
     /// Task 11: `state_with`'s call with this device (1) and person 2 heard, in phase `In`; `screens` are the devices a
@@ -8854,11 +9410,10 @@ mod tests {
         assert_eq!(tile_caption(&s, &ch, &person), (name, false));
     }
 
-    /// Desktop polish 1 (§5.6): the speaking edge is a 1px inset `rgba(124,255,142,.6)`; the keyboard's selection keeps
-    /// its 2px `--accent`; a quiet tile its 1px hairline.
+    /// Desktop polish 1 (§5.6): the speaking edge is a 1px inset `rgba(124,255,142,.6)`, a quiet tile's the 1px hairline.
     #[test]
     fn the_speaking_edge_is_one_px_soft() {
-        let (w, c) = tile_edge(true, false);
+        let (w, c) = tile_edge(true);
         assert_eq!(w, 1.0);
         assert_eq!(
             c,
@@ -8867,15 +9422,13 @@ mod tests {
                 ..color::OK
             }
         );
-        assert_eq!(tile_edge(false, true), (m::TILE_EDGE_STRONG, color::ACCENT));
-        assert_eq!(tile_edge(true, true), (m::TILE_EDGE_STRONG, color::ACCENT));
-        assert_eq!(tile_edge(false, false), (m::TILE_EDGE, color::HAIRLINE));
+        assert_eq!(tile_edge(false), (m::TILE_EDGE, color::HAIRLINE));
     }
 
     /// Ruling (Signal design wins): a DM call card's speaking edge is the stage tile's 1px soft one.
     #[test]
     fn a_dm_card_s_speaking_edge_is_the_stage_s() {
-        assert_eq!(dm_tile_edge(true), tile_edge(true, false));
+        assert_eq!(dm_tile_edge(true), tile_edge(true));
         assert_eq!(dm_tile_edge(false), (m::TILE_EDGE, color::HAIRLINE));
     }
 

@@ -120,14 +120,7 @@ pub fn toolbar(
     if !more.is_empty() {
         let items: Vec<MenuItem> = more
             .iter()
-            .map(|a| {
-                let item = MenuItem::new(a.id.clone(), t(a.label));
-                if a.id == "delete" || a.id == super::actions::MODERATE_REMOVE {
-                    item.danger()
-                } else {
-                    item
-                }
-            })
+            .map(|a| super::actions::menu_item(&a.id, a.label))
             .collect();
         let runs: Vec<(gpui::SharedString, crate::slots::OnAction)> =
             more.iter().map(|a| (a.id.clone(), a.run.clone())).collect();

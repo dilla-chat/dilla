@@ -3,11 +3,16 @@
 //! shell hosts them with the other overlays (`slots::overlays` calls [`overlays`]).
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use dilla_client::state::messages::PinnedItem;
-use dilla_client::state::{AppState, ChannelId, Member, MessageId};
-use gpui::{AnyElement, App, IntoElement, ParentElement, Pixels, Styled, Window, div};
+use dilla_client::state::{AppState, ChannelId, MessageId};
+use gpui::{
+    AnyElement, App, InteractiveElement, IntoElement, ParentElement, Pixels,
+    StatefulInteractiveElement, Styled, Window, div,
+};
 
+use dilla_desktop_ui::a11y::{Accessible, Live, Role};
 use dilla_desktop_ui::components::button::{Button, ButtonSize, ButtonVariant};
 use dilla_desktop_ui::components::dialog::Dialog;
 use dilla_desktop_ui::components::settings::states::{CouldNotLoad, Skeleton};
@@ -15,23 +20,27 @@ use dilla_desktop_ui::text::{columns, line, paragraph, text_advance, wrap};
 use dilla_desktop_ui::tokens::{color, font, text};
 
 use super::actions::{failure_code, report_failure};
-use super::moderation;
+use super::removal;
 use super::ui::{self, handle};
 use crate::format;
 use crate::screens::messages::css::len;
 use crate::slots::SlotCx;
 use crate::strings::{t, tf};
 
-/// The dialogs the state asks for, in paint order: the delete confirmation, then the pins. They draw with what the
-/// timeline was last drawn with.
-pub fn overlays(window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
+/// The dialogs the state asks for, in paint order: the delete confirmation, the pins, the removal, the report. They
+/// draw with what the timeline was last drawn with, but `state` is this frame's: they are drawn before the timeline, and
+/// what is behind by a frame stays so until something else changes.
+pub fn overlays(state: &Arc<AppState>, window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
     let Some(ui) = handle(window, cx) else {
         return Vec::new();
     };
-    let Some(ctx) = ui.read(cx).ctx.clone() else {
+    let Some(drawn) = ui.read(cx).ctx.clone() else {
         return Vec::new();
     };
-    let ctx = &ctx;
+    let ctx = &SlotCx {
+        state: state.clone(),
+        ..drawn
+    };
     let (deleting, pins, busy) = {
         let s = ui.read(cx);
         (s.deleting, s.pins, s.deleting_busy)
@@ -69,32 +78,22 @@ pub fn overlays(window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
     if let Some(channel) = pins {
         out.push(pins_dialog(ctx, channel, &ui, window, cx));
     }
-    if let Some(dialog) = moderation::dialog(&ui, window, cx) {
+    if let Some(dialog) = removal::dialog(&ui, window, cx) {
         out.push(dialog);
     }
+    out.extend(super::report::dialog(&ui, window, cx));
     out
 }
 
-fn name_of(
+pub(crate) fn name_of(
     state: &AppState,
     channel: ChannelId,
     user: Option<dilla_client::state::UserId>,
 ) -> String {
-    let members: &[Member] = state
-        .channel(channel)
-        .and_then(|c| state.members.get(&c.community_id))
-        .map_or(&[], Vec::as_slice);
-    user.and_then(|u| members.iter().find(|m| m.user_id == u))
-        .map_or_else(
-            || t("shell.status.unknown").to_owned(),
-            |m| {
-                if m.display.is_empty() {
-                    m.username.clone()
-                } else {
-                    m.display.clone()
-                }
-            },
-        )
+    user.map_or_else(
+        || t("shell.status.unknown").to_owned(),
+        |user| crate::screens::dms::names::name_in(state, Some(channel), user),
+    )
 }
 
 /// What the pins dialog shows for a channel: told apart so a read that has not landed (or failed) never reads as
@@ -186,6 +185,10 @@ fn pins_dialog(
     if view == PinsView::Empty {
         list = list.child(
             div()
+                .id("pins-empty")
+                .role(Role::Status)
+                .live(Live::Polite)
+                .aria_label(t("shell.pins.empty"))
                 .w_full()
                 .py(len(12.))
                 .flex()
@@ -708,7 +711,9 @@ mod tests {
             window: &mut Window,
             cx: &mut gpui::Context<Self>,
         ) -> impl IntoElement {
-            div().size_full().children(overlays(window, cx))
+            let ctx = handle(window, cx).and_then(|ui| ui.read(cx).ctx.clone());
+            let shown = ctx.map(|ctx| overlays(&ctx.state, window, cx));
+            div().size_full().children(shown.unwrap_or_default())
         }
     }
 
@@ -772,5 +777,16 @@ mod tests {
         assert_eq!(pins_gate(Some(read)), (false, Some("perm.pinsNote")));
         assert_eq!(pins_gate(Some(read | PIN)), (true, Some("perm.pinsNote")));
         assert_eq!(pins_gate(None), (true, None));
+    }
+
+    /// Review of A7, I-1: the people of a DM are not looked up in the server that was looked at before it.
+    #[test]
+    fn a_pin_in_a_dm_names_its_people() {
+        use crate::screens::dms::names::tests::dm_from_another_server;
+        let ctx = dm_from_another_server();
+        for (user, want) in [(2, "Mira"), (1, "Ada"), (5, "a deleted account")] {
+            let user = Some(dilla_client::state::UserId([user; 16]));
+            assert_eq!(name_of(&ctx.state, ctx.channel.unwrap(), user), want);
+        }
     }
 }

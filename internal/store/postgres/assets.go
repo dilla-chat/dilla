@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"math"
 
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/store"
@@ -98,6 +99,52 @@ func (r *Repo) ListCommunityBlobRefsOfDeletedCommunities(ctx context.Context, li
 		return nil, wrap(err)
 	}
 	return communityBlobRefs(rows)
+}
+
+// Asset edits (00072_asset_edits.sql, store.CommunityAssets).
+
+func (r *Repo) PutAssetEdit(ctx context.Context, e store.AssetEdit, base uint64) (uint64, error) {
+	if base >= math.MaxInt64 {
+		return 0, store.ErrConflict // no stored rev has a successor there
+	}
+	var n int64
+	var err error
+	if base == 0 {
+		n, err = r.w.InsertAssetEdit(ctx, pgdb.InsertAssetEditParams{
+			CommunityID: e.Community, BlobID: e.Blob[:], EditorUser: e.EditorUser, EditorDevice: e.EditorDevice,
+			EditedAt: e.EditedAt, Sealed: e.Sealed,
+		})
+	} else {
+		n, err = r.w.ReplaceAssetEdit(ctx, pgdb.ReplaceAssetEditParams{
+			CommunityID: e.Community, BlobID: e.Blob[:], EditorUser: e.EditorUser, EditorDevice: e.EditorDevice,
+			EditedAt: e.EditedAt, Sealed: e.Sealed, Base: int64(base),
+		})
+	}
+	if err != nil {
+		return 0, wrap(err)
+	}
+	if n == 0 {
+		return 0, store.ErrConflict
+	}
+	return base + 1, nil
+}
+
+func (r *Repo) ListAssetEdits(ctx context.Context, community id.ID, kind uint8) ([]store.AssetEdit, error) {
+	rows, err := r.r.ListAssetEdits(ctx, pgdb.ListAssetEditsParams{CommunityID: community, Kind: int64(kind)})
+	if err != nil {
+		return nil, wrap(err)
+	}
+	out := make([]store.AssetEdit, 0, len(rows))
+	for _, row := range rows {
+		if len(row.BlobID) != 32 {
+			return nil, errBlobIDSize
+		}
+		out = append(out, store.AssetEdit{
+			Community: row.CommunityID, Blob: [32]byte(row.BlobID), Rev: uint64(row.Rev),
+			EditorUser: row.EditorUser, EditorDevice: row.EditorDevice, EditedAt: row.EditedAt, Sealed: row.Sealed,
+		})
+	}
+	return out, nil
 }
 
 // Profile pictures' user blob references (00069_user_avatar_refs.sql, store.UserAvatars).

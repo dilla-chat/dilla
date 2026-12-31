@@ -322,7 +322,7 @@ fn fixed_shortcut_labels_and_keys(cx: &mut TestAppContext) {
         (false, ["Ctrl", "K"], ["Ctrl", "/"], ["Ctrl", ","]),
         (true, ["⌘", "K"], ["Ctrl", "/"], ["⌘", ","]),
     ] {
-        let fixed = keyboard::fixed_rows(apple);
+        let fixed = keyboard::fixed_rows(apple, &VoiceKeys::default());
         let find = |label: &str| {
             fixed
                 .iter()
@@ -365,14 +365,14 @@ fn open_settings_row_matches_the_binding_in_shell_keys(_cx: &mut TestAppContext)
     let mac = settings_bindings(true)[0].keystrokes()[0].inner().clone();
     assert!(mac.modifiers.platform && mac.key == ",");
     assert_eq!(
-        keyboard::fixed_rows(true)
+        keyboard::fixed_rows(true, &VoiceKeys::default())
             .iter()
             .find(|r| r.action == "Open settings")
             .map(|r| r.keys.clone()),
         Some(vec!["⌘".to_owned(), ",".to_owned()])
     );
     assert_eq!(
-        keyboard::fixed_rows(false)
+        keyboard::fixed_rows(false, &VoiceKeys::default())
             .iter()
             .find(|r| r.action == "Open settings")
             .map(|r| r.keys.clone()),

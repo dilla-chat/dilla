@@ -40,6 +40,7 @@ use dilla_desktop_ui::components::commands::chips::{
 
 use super::copy;
 use super::picker::{self, Entry};
+use crate::screens::dms::names::dm_title;
 use crate::slots::SlotCx;
 
 /// The automation ids of the fields (the registry's commands have at most a handful of arguments).
@@ -493,11 +494,12 @@ pub fn provided_suggestions(
         }
         (ArgKind::User, None) if command.id == "dm" => {
             let me = state.account.user_id;
-            let mut peers: Vec<(UserId, &str)> = Vec::new();
+            let mut peers: Vec<(UserId, String)> = Vec::new();
             for dm in state.dms.all().iter().filter(|d| d.kind == DM_KIND_PAIR) {
-                for user in dm.members.iter().filter(|u| Some(**u) != me) {
+                let open = |u: &&UserId| Some(**u) != me && !dm.deleted.contains(u);
+                for user in dm.members.iter().filter(open) {
                     if !peers.iter().any(|(u, _)| u == user) {
-                        peers.push((*user, dm.name.as_str()));
+                        peers.push((*user, dm_title(state, dm)));
                     }
                 }
             }
@@ -505,7 +507,7 @@ pub fn provided_suggestions(
                 .into_iter()
                 .filter(|(u, name)| matches(&u.hex(), name))
                 .take(20)
-                .map(|(u, name)| named(u.hex(), name, "", true))
+                .map(|(u, name)| named(u.hex(), &name, "", true))
                 .collect()
         }
         // CommandHost.tsx `suggest` for an `announcement` option (bot-handlers.ts:571-575): the schedules the Bot last
@@ -2586,17 +2588,17 @@ mod tests {
         use dilla_client::state::dms::{DM_KIND_GROUP, DM_KIND_PAIR, DmSummary};
         use dilla_client::state::{ChannelGroupState, ChannelId, UserId};
         let (mut s, _) = alexes();
-        let dm = |n: u8, kind: u8, members: &[u8], name: &str| DmSummary {
+        let dm = |n: u8, kind: u8, members: &[u8]| DmSummary {
             id: ChannelId([n; 16]),
             kind,
             members: members.iter().map(|m| UserId([*m; 16])).collect(),
-            name: name.into(),
+            deleted: Vec::new(),
             group: ChannelGroupState::Active,
         };
         s.dms.list = Some(vec![
-            dm(0x60, DM_KIND_PAIR, &[1, 2], "Alex"),
-            dm(0x61, DM_KIND_PAIR, &[1, 4], "bea"),
-            dm(0x62, DM_KIND_GROUP, &[1, 2, 4], "Alex, bea"),
+            dm(0x60, DM_KIND_PAIR, &[1, 2]),
+            dm(0x61, DM_KIND_PAIR, &[1, 4]),
+            dm(0x62, DM_KIND_GROUP, &[1, 2, 4]),
         ]);
         let user = option("user", ArgKind::User, None);
         let got = provided(&s, None, None, "dm", &user, "", &[]);
@@ -2613,6 +2615,11 @@ mod tests {
         );
         let one = provided(&s, None, None, "dm", &user, "be", &[]);
         assert_eq!(one.len(), 1);
+        // Nobody can be messaged whose account was deleted.
+        s.dms.list.as_mut().unwrap()[1].deleted = vec![UserId([4; 16])];
+        let left = provided(&s, None, None, "dm", &user, "", &[]);
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].label, "Alex");
     }
 
     /// builtin.ts:329 and CommandHost.tsx:347: `/timeout`, `/untimeout` and `/warn` list the members this account may

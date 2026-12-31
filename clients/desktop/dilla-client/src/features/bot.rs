@@ -535,8 +535,8 @@ pub enum Builtin {
     Edit { msg: MessageId, text: String },
     /// `/delete` of this account's own message.
     DeleteOwn { msg: MessageId },
-    /// `/delete` of another person's message (builtin.ts `removeOtherMessage`): removed for everyone with `reason`,
-    /// which is its moderation evidence ([`removal_step`]).
+    /// `/delete` of another person's message (builtin.ts `removeOtherMessage`): removed for everyone with `reason` for
+    /// the moderation log ([`removal_step`]).
     RemoveOther {
         msg: MessageId,
         seq: u64,
@@ -795,6 +795,12 @@ pub fn removal_step(o: &RemovalOutcome, resolved: bool, evidence_sent: bool) -> 
         Removal::Accepted if o.evidence == Evidence::Accepted => done(
             ResultStatus::Success,
             "Message removed and moderation evidence recorded.".to_owned(),
+            false,
+        ),
+        Removal::Accepted if o.evidence == Evidence::NoBot => done(
+            ResultStatus::Success,
+            "Message removed. This server keeps no moderation log, so the reason was not kept."
+                .to_owned(),
             false,
         ),
         // builtin.ts sends the evidence again only with the removal's evidence request id.
@@ -1230,7 +1236,9 @@ fn message_plan(
                     verb: Some("Delete".to_owned()),
                     danger: true,
                     title,
-                    body: format!("Remove this message from everyone? Reason: {reason}"),
+                    body: format!(
+                        "Remove this message for everyone? Copies someone already saved stay with them. This cannot be undone. Reason: {reason}"
+                    ),
                 }),
             )
         }
@@ -1450,7 +1458,10 @@ fn navigation_plan(
             None => failed("GIF search is available only in a community channel."),
         },
         "invite" => match community {
-            Some(community) if has(perm::CREATE_INVITE) => run(Builtin::Invite { community }),
+            // The server's own right, as the instance asks it: a channel neither gives nor takes it.
+            Some(community) if state.roles.access_of(community).create_invite => {
+                run(Builtin::Invite { community })
+            }
             _ => failed("You cannot create invites here."),
         },
         "search" => {
@@ -2457,6 +2468,7 @@ mod tests {
                 loaded: true,
                 top: 5,
                 everyone_id: Some(everyone),
+                create_invite: allow & perm::CREATE_INVITE != 0,
                 ..CommunityAccess::default()
             },
         );
@@ -2610,7 +2622,7 @@ mod tests {
                     verb: Some("Delete".into()),
                     danger: true,
                     title: "Delete this message?".into(),
-                    body: "Remove this message from everyone? Reason: spam".into(),
+                    body: "Remove this message for everyone? Copies someone already saved stay with them. This cannot be undone. Reason: spam".into(),
                 }),
             }
         );
@@ -2864,7 +2876,7 @@ mod tests {
                 verb: None,
                 danger: false,
                 title: "Delete this message?".into(),
-                body: "Remove this message from everyone? Reason: secret reason".into(),
+                body: "Remove this message for everyone? Copies someone already saved stay with them. This cannot be undone. Reason: secret reason".into(),
             }),
         };
         // A warning's reason is its question's body.
@@ -3093,6 +3105,7 @@ mod tests {
                     sender_name: "Ada".into(),
                     body: SECRET.into(),
                     ts: 1,
+                    seq: 1,
                 }
             ),
             format!(
@@ -3988,6 +4001,42 @@ mod tests {
             }
             assert!(b.dismissed_on_cancel(), "{variant}");
         }
+    }
+
+    /// An invite is to the whole server, and the instance asks the server's right (invites.go), so what a channel stores
+    /// for Create invites neither stops `/invite` there nor allows it.
+    #[test]
+    fn the_invite_command_reads_the_servers_right() {
+        use crate::features::roles::perm;
+        let store = |s: &mut AppState, c, ch: crate::state::ChannelId, allow, deny| {
+            s.roles.overwrites.insert(
+                c,
+                std::collections::HashMap::from([(
+                    ch,
+                    vec![crate::state::roles::OverwriteSummary {
+                        kind: 1,
+                        target_id: s.account.user_id.unwrap().0,
+                        allow,
+                        deny,
+                    }],
+                )]),
+            );
+        };
+        let (mut s, c, ch) = message_world(perm::CREATE_INVITE);
+        store(&mut s, c, ch, 0, perm::CREATE_INVITE);
+        assert!(matches!(
+            plan_in(&s, Some(c), Some(ch), "/invite"),
+            Plan::Builtin {
+                run: Builtin::Invite { .. },
+                ..
+            }
+        ));
+        let (mut s, c, ch) = message_world(0);
+        store(&mut s, c, ch, perm::CREATE_INVITE, 0);
+        assert!(matches!(
+            plan_in(&s, Some(c), Some(ch), "/invite"),
+            Plan::Private(..)
+        ));
     }
 
     /// builtin.ts:88-130, :153-162, :272-277: the navigation, UI-opening and voice built-ins check before they run. Each

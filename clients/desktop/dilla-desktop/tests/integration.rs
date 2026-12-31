@@ -1394,6 +1394,67 @@ impl Moderation {
     }
 }
 
+/// Bea edits their message while Ada's removal dialog is open. Ada's press removes nothing: the dialog shows the new text and
+/// asks again, and only the next press removes it.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_removal_never_takes_words_the_moderator_did_not_see(cx: &mut TestAppContext) {
+    use dilla_client::state::TimelineItemState;
+    use dilla_desktop::screens::messages::{actions::MODERATE_REMOVE, ui::ModPhase};
+    const EDITED: &str = "Bea's other words";
+    let m = moderation_world("edit-meanwhile");
+    let (app, vcx) = window_on(cx, &m.w.ada, &m.ada);
+    until(vcx, "the shell", |vcx| {
+        app.read_with(vcx, |a, _| a.shell().is_some())
+    });
+    go_to(&app, vcx, m.w.community, m.general);
+    let item = until_item(vcx, &m.ada, m.general, m.theirs, "Ada holds it", |i| {
+        i.seq.is_some()
+    });
+    run_action(&app, vcx, &item, MODERATE_REMOVE);
+    vcx.update(|window, cx| {
+        let ui = dilla_desktop::screens::messages::ui::handle(window, cx).expect("the log drew");
+        let reason = ui.read(cx).moderating.as_ref().unwrap().reason.clone();
+        reason.update(cx, |s, cx| s.set_value("spam", window, cx));
+    });
+    m.w.rt
+        .block_on(m.bea.messages().edit(m.general, m.theirs, EDITED.into()))
+        .expect("Bea's app answers")
+        .expect("Bea edits it");
+    until_item(vcx, &m.ada, m.general, m.theirs, "Ada has the edit", |i| {
+        i.body == EDITED
+    });
+    let excerpt = |vcx: &mut VisualTestContext| {
+        message_ui(vcx, |ui| {
+            let m = ui.moderating.as_ref().expect("the dialog");
+            m.excerpt.as_ref().map(|e| e.to_string())
+        })
+    };
+    let press = |vcx: &mut VisualTestContext| {
+        pump(vcx);
+        let remove = vcx
+            .debug_bounds("message-moderate-confirm")
+            .expect("the dialog's Remove is drawn");
+        vcx.simulate_click(remove.center(), gpui::Modifiers::none());
+    };
+    assert_eq!(excerpt(vcx).as_deref(), Some("Bea's message"));
+    press(vcx);
+    until(vcx, "the dialog asks over the new text", |vcx| {
+        excerpt(vcx).as_deref() == Some(EDITED)
+            && message_ui(vcx, |ui| {
+                (ui.moderating.as_ref()).is_some_and(|m| m.phase == ModPhase::Confirm)
+            })
+    });
+    let still = by_id(&m.bea, m.general, m.theirs).expect("Bea holds it");
+    assert_eq!(still.state, TimelineItemState::Ok, "nothing was removed");
+    press(vcx);
+    until_item(vcx, &m.bea, m.general, m.theirs, "it is removed", |i| {
+        i.state == TimelineItemState::Deleted
+    });
+    drop(app);
+    m.bea.stop();
+}
+
 /// Ada asks to remove Bea's message for everyone while her gateway is down and confirms. The request is never written,
 /// so after 15 s the dialog is not busy any more, Escape closes it, and the window's toast says the server could not
 /// be reached. After the link is back the message is still there on both sides: the removal never landed.
@@ -1459,6 +1520,58 @@ fn a_busy_dialog_unlocks_when_its_request_cannot_be_sent(cx: &mut TestAppContext
     m.bea.stop();
 }
 
+/// Asks `kind`'s question about `user`, as the person menu does.
+fn ask(
+    client: &Rc<Client>,
+    kind: dilla_desktop::screens::members::ModKind,
+    community: CommunityId,
+    user: dilla_client::state::UserId,
+    vcx: &mut VisualTestContext,
+) {
+    let ctx = dilla_desktop::slots::SlotCx {
+        state: client.state().borrow().clone(),
+        client: Some(client.clone()),
+        community: Some(community),
+        ..Default::default()
+    };
+    vcx.update(|window, cx| {
+        let w = window.window_handle().window_id();
+        dilla_desktop::screens::members::ask(w, &ctx, kind, community, user, cx);
+    });
+}
+
+/// A push-to-talk key stored by a build whose Ctrl+Shift+P was free (alpha.51) is still push to talk's after the member
+/// list got that shortcut: through the preferences on disk and the shell's own sync. The press leaves the list alone.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_stored_push_to_talk_key_keeps_its_chord(cx: &mut TestAppContext) {
+    use dilla_desktop::screens::{members, voice};
+    let w = world("t-ptt-chord", 0);
+    let prefs = w.ada.cfg.data_dir.join("prefs.json");
+    std::fs::write(
+        &prefs,
+        r#"{"voice.mode":"ptt","voice.pttChord":"ctrl-shift-p"}"#,
+    )
+    .unwrap();
+    let ada = Rc::new(w.start(&w.ada));
+    let general = w.general(&ada);
+    let (app, vcx) = window_on(cx, &w.ada, &ada);
+    until(vcx, "the shell", |vcx| {
+        app.read_with(vcx, |a, _| a.shell().is_some())
+    });
+    let shell = shell_of(&app, vcx);
+    shell.update(vcx, |s, cx| s.select(general, cx));
+    let id = vcx.update(|window, _| window.window_handle().window_id());
+    until(vcx, "the stored key listens", |vcx| {
+        vcx.update(|_, cx| voice::global_ptt_chord(cx)).as_deref() == Some("ctrl-shift-p")
+    });
+    let open = vcx.update(|_, cx| members::is_open(id, cx));
+    vcx.simulate_keystrokes("ctrl-shift-p");
+    pump(vcx);
+    assert_eq!(vcx.update(|_, cx| members::is_open(id, cx)), open);
+    drop(app);
+}
+
 /// The same for a `ConfirmDialog`: Ada kicks Bea while her gateway is down. The dialog unlocks after 15 s with the
 /// copy inline, Escape closes it, and Bea is still a member once the link is back.
 #[gpui::test]
@@ -1486,7 +1599,7 @@ fn a_confirm_dialog_unlocks_the_same_way(cx: &mut TestAppContext) {
     });
     // An active window: a dialog takes the focus only in one that has it.
     vcx.update(|window, _| window.activate_window());
-    vcx.update(|window, cx| members::choose(id, community, bea, "kick", window, cx));
+    ask(&m.ada, members::ModKind::Kick, community, bea, vcx);
     pump(vcx);
     assert!(
         vcx.update(|_, cx| members::moderation_dialog(id, cx))
@@ -1674,7 +1787,7 @@ fn a_full_outbox_stops_removals_and_never_warnings(cx: &mut TestAppContext) {
     let filled = m.w.rt.block_on(moderation.leave_unanswered(m.general, bea));
     let full = filled.unwrap_err();
     assert_eq!(full.code, "E_CORE_LIMIT");
-    vcx.update(|window, cx| members::choose(id, community, bea, "warn", window, cx));
+    ask(&m.ada, members::ModKind::Warn, community, bea, vcx);
     pump(vcx);
     vcx.simulate_keystrokes("shift-tab");
     vcx.simulate_input("spam");
@@ -1867,7 +1980,13 @@ fn own_devices_fold_everything() {
             reply.excerpt.as_str(),
             reply.seq
         ),
-        (hi, 0, Some(UserId(w.bjorn.user_id)), "peer says hi", hi_seq)
+        (
+            hi,
+            dilla_client::state::messages::Quoted::Shown,
+            Some(UserId(w.bjorn.user_id)),
+            "peer says hi",
+            hi_seq
+        )
     );
     let at_peer = wait_item(&peer, answer, "the reply at the peer", &|i| {
         i.reply.is_some()

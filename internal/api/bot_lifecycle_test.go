@@ -212,7 +212,7 @@ func testManagedBotIdentityLifecycle(t *testing.T, repo store.Repository, remove
 	if err != nil {
 		t.Fatal(err)
 	}
-	step, _ := deps.StepUps.Issue(owner.ID, ownerSession.TokenHash)
+	step := issueStepUp(t, deps, owner.ID, ownerSession.TokenHash)
 	configureBody, err := cborx.Marshal([]any{id.New(), nil, uint64(1 << 5), step})
 	if err != nil {
 		t.Fatal(err)

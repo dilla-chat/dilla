@@ -18,6 +18,7 @@ pub mod compare;
 pub mod conversation;
 pub mod home;
 pub mod keys;
+pub(crate) mod names;
 pub mod picker;
 pub mod privacy;
 pub mod safety_numbers;
@@ -39,6 +40,8 @@ pub enum Nav {
     Privacy,
     /// Settings → Devices (the own-account banner's action).
     Devices,
+    /// Settings → Sign-in, at its list ("Not me" on a notice of a changed sign-in).
+    SignIn,
     /// The DM, open (after the picker opened or made it).
     Dm(ChannelId),
     /// A server's channel, open (an OS notification's click, GPUI parity Package 4).

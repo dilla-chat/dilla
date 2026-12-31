@@ -32,6 +32,8 @@ pub enum PreAccount {
     SignInFactor,
     /// The login refused: the instance answered the password with a refusal.
     SignInError,
+    /// The sign-in's page for a new password: the password was one that the host made.
+    SignInNewPassword,
     /// The sign-in's last step, "You're signed in": the recovery key added this device.
     SignInDone,
 }
@@ -51,11 +53,13 @@ pub fn start(fixture: &ScreenFixture) -> PreAccount {
         // the screen holds without the network and moves on to the recovery key.
         "sign-in/factor" | "sign-in/key" => PreAccount::SignInFactor,
         "sign-in/error" => PreAccount::SignInError,
+        "sign-in/new-password" => PreAccount::SignInNewPassword,
         "sign-in/done" => PreAccount::SignInDone,
         "onboarding/identity" => PreAccount::SignUpIdentity,
         "onboarding/keys" => PreAccount::SignUpKeys,
         "onboarding/factor-choose" => PreAccount::SignUpFactor { app: false },
         "onboarding/factor-app" => PreAccount::SignUpFactor { app: true },
+        "onboarding/factor-password" => PreAccount::SignUpFactor { app: false },
         "onboarding/done" => PreAccount::SignUpDone,
         "onboarding/restoring" => PreAccount::SignUpRestoring,
         _ => PreAccount::SignUp,

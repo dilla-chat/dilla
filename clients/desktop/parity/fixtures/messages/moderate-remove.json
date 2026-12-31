@@ -114,6 +114,10 @@
     },
     {
       "do": "key",
+      "chord": "up"
+    },
+    {
+      "do": "key",
       "chord": "enter"
     },
     {

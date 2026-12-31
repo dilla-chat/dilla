@@ -14,6 +14,7 @@
 
 use std::rc::Rc;
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
     RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, deferred,
@@ -152,6 +153,12 @@ pub mod layout {
     /// The content column: 720, wide sections 920, left aligned.
     pub const COLUMN: f32 = 720.0;
     pub const COLUMN_WIDE: f32 = 920.0;
+    /// A page that fills the pane (the reports queue): padding 36 / 96 / 24 / 44, and 20 / 64 / 14 / 22 in a window below
+    /// 1100 wide. It scrolls inside itself, and in the pane only when that is lower than its least height.
+    pub const FILL_COMPACT_BELOW: f32 = 1100.0;
+    pub const FILL_PAD_BOTTOM: f32 = 24.0;
+    pub const FILL_COMPACT_PAD: (f32, f32, f32, f32) = (20.0, 64.0, 14.0, 22.0);
+    pub const FILL_MIN: f32 = 420.0;
     /// The return-to-call bar: at most 720, padding 8 / 8 / 8 / 12, radius 8, 20 above the header.
     pub const CALL_BAR_MAX: f32 = 720.0;
     pub const CALL_BAR_PAD: f32 = 8.0;
@@ -191,6 +198,30 @@ pub fn section_width(wide: bool) -> f32 {
     }
 }
 
+/// Whether a page that fills the pane is drawn for little room, in a window `width` wide.
+pub fn fills_compact(width: f32) -> bool {
+    width < layout::FILL_COMPACT_BELOW
+}
+
+/// How wide a page is that fills the pane, in a window `width` wide.
+pub fn filled_width(width: f32) -> f32 {
+    let (_, right, _, left) = fill_padding(fills_compact(width));
+    (width.min(layout::FRAME_MAX) - layout::SIDE - left - right).min(layout::COLUMN_WIDE)
+}
+
+/// Top, right, bottom and left.
+fn fill_padding(compact: bool) -> (f32, f32, f32, f32) {
+    match compact {
+        true => layout::FILL_COMPACT_PAD,
+        false => (
+            layout::PAD_TOP,
+            layout::PAD_RIGHT,
+            layout::FILL_PAD_BOTTOM,
+            layout::PAD_LEFT,
+        ),
+    }
+}
+
 #[derive(IntoElement)]
 pub struct SettingsFrame {
     id: ElementId,
@@ -207,6 +238,7 @@ pub struct SettingsFrame {
     footer: Option<AnyElement>,
     draft_bar: Option<AnyElement>,
     wide: bool,
+    fill: bool,
     /// Whether the frame is narrow; `None` decides it from the window (below 860 wide).
     narrow: Option<bool>,
     on_close: Option<CloseHandler>,
@@ -236,6 +268,7 @@ impl SettingsFrame {
             footer: None,
             draft_bar: None,
             wide: false,
+            fill: false,
             narrow: None,
             on_close: None,
             on_escape: None,
@@ -283,6 +316,12 @@ impl SettingsFrame {
 
     pub fn wide(mut self, wide: bool) -> Self {
         self.wide = wide;
+        self
+    }
+
+    /// The section fills the pane down to its end and scrolls inside itself ([`filled_width`]).
+    pub fn fill(mut self, fill: bool) -> Self {
+        self.fill = fill;
         self
     }
 
@@ -619,7 +658,9 @@ impl RenderOnce for SettingsFrame {
         let narrow = self
             .narrow
             .unwrap_or(f32::from(window.viewport_size().width) < layout::NARROW_BELOW);
-        let (pad_top, pad_right, pad_bottom, pad_left) = if narrow {
+        let (pad_top, pad_right, pad_bottom, pad_left) = if self.fill {
+            fill_padding(fills_compact(f32::from(window.viewport_size().width)))
+        } else if narrow {
             (
                 layout::NARROW_PAD_TOP,
                 layout::NARROW_PAD_RIGHT,
@@ -762,7 +803,10 @@ impl RenderOnce for SettingsFrame {
                         .debug_selector(|| "settings-column".to_owned())
                         .flex()
                         .flex_col()
-                        .flex_none()
+                        .map(|column| match self.fill {
+                            true => column.flex_1().min_h(px(layout::FILL_MIN)),
+                            false => column.flex_none(),
+                        })
                         .gap(px(14.0))
                         .w_full()
                         .max_w(px(section_width(self.wide)))

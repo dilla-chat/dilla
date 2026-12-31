@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"math"
 	"net/http"
@@ -12,8 +13,18 @@ import (
 	"github.com/dilla-chat/dilla/internal/store"
 )
 
-// MemberTimeouts serves the human timeout routes. Bot moderation remains unavailable until
-// capability approval and live installation hierarchy can be proved for this action.
+// maxTimeoutSeconds is the longest timeout one request gives, 28 days (protocol/10). timeoutClockSlack lets the
+// longest one through from an app whose clock is a little ahead: it counts the end from its own reading of the time.
+const (
+	maxTimeoutSeconds = 28 * 24 * 60 * 60
+	timeoutClockSlack = 60
+)
+
+// MemberTimeouts serves the human timeout routes. A timeout stands until its end or until it is lifted, also through
+// a leave or a kick: only a ban, being handed the community and the end of the account or the community take it away.
+//
+// Bot moderation remains unavailable until capability approval and live installation hierarchy can be proved for
+// this action.
 type MemberTimeouts struct {
 	repo   store.Repository
 	clk    clock.Clock
@@ -65,10 +76,11 @@ func (h *MemberTimeouts) put(w http.ResponseWriter, r *http.Request) {
 		server.WriteError(w, server.Errorf(server.CodeUnavailable, "server clock is unavailable"))
 		return
 	}
-	if !expiresOK || req.RequestID.IsZero() || req.Expires <= nowUnix || req.Expires-nowUnix > maxBanSeconds || req.Expires > math.MaxInt64 {
-		server.WriteError(w, server.Errorf(server.CodeInvalidRequest, "request_id and a future expires timestamp are required"))
+	if !expiresOK || req.RequestID.IsZero() || req.Expires <= nowUnix || req.Expires-nowUnix > maxTimeoutSeconds+timeoutClockSlack || req.Expires > math.MaxInt64 {
+		server.WriteError(w, server.Errorf(server.CodeInvalidRequest, "request_id and an expires timestamp in the future, at most 28 days away, are required"))
 		return
 	}
+	var member bool
 	if err := h.repo.Tx(r.Context(), func(tx store.Repository) error {
 		if err := tx.LockCommunity(r.Context(), m.community); err != nil {
 			return notFound(err)
@@ -76,8 +88,15 @@ func (h *MemberTimeouts) put(w http.ResponseWriter, r *http.Request) {
 		if err := stillModerates(r.Context(), tx, m, PermModerateMembers); err != nil {
 			return err
 		}
-		if _, err := tx.GetMember(r.Context(), m.community, m.target); err != nil {
-			return notFound(err)
+		var err error
+		if member, err = isMember(r.Context(), tx, m.community, m.target); err != nil {
+			return err
+		}
+		if !member {
+			// Somebody who left: the timeout they left with can be changed, a new one is not given.
+			if _, err := tx.GetMemberTimeout(r.Context(), m.community, m.target, now); err != nil {
+				return notFound(err)
+			}
 		}
 		if err := tx.PutMemberTimeout(r.Context(), store.MemberTimeoutRow{CommunityID: m.community, UserID: m.target, ByUser: m.session.UserID, Created: now, Expires: expires}); err != nil {
 			return err
@@ -87,7 +106,7 @@ func (h *MemberTimeouts) put(w http.ResponseWriter, r *http.Request) {
 		server.WriteError(w, err)
 		return
 	}
-	h.notify.ChangedUser(r.Context(), m.community, m.target)
+	h.changed(r, m, member)
 	_ = server.WriteCBOR(w, http.StatusOK, []any{req.RequestID, expires})
 }
 
@@ -107,11 +126,16 @@ func (h *MemberTimeouts) delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := h.clk.Now().Unix()
+	var member bool
 	if err := h.repo.Tx(r.Context(), func(tx store.Repository) error {
 		if err := tx.LockCommunity(r.Context(), m.community); err != nil {
 			return notFound(err)
 		}
 		if err := stillModerates(r.Context(), tx, m, PermModerateMembers); err != nil {
+			return err
+		}
+		var err error
+		if member, err = isMember(r.Context(), tx, m.community, m.target); err != nil {
 			return err
 		}
 		if err := tx.DeleteMemberTimeout(r.Context(), m.community, m.target); err != nil {
@@ -127,8 +151,31 @@ func (h *MemberTimeouts) delete(w http.ResponseWriter, r *http.Request) {
 		server.WriteError(w, err)
 		return
 	}
-	h.notify.ChangedUser(r.Context(), m.community, m.target)
+	h.changed(r, m, member)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// changed announces a committed change. member is whether the target was one under the community lock, which a join
+// takes too: somebody who left is told nothing, and reads the timeout as it is when they come back.
+func (h *MemberTimeouts) changed(r *http.Request, m moderation, member bool) {
+	if member {
+		h.notify.ChangedUser(r.Context(), m.community, m.target)
+		return
+	}
+	h.notify.TimeoutChanged(m.community, m.target)
+}
+
+// isMember is whether user is in community. A deleted account is not, though its membership may still be stored.
+func isMember(ctx context.Context, repo store.Repository, community, user id.ID) (bool, error) {
+	_, err := repo.GetMember(ctx, community, user)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	row, err := repo.GetUser(ctx, user)
+	return err == nil && row.DeletedAt == nil, err
 }
 
 func (h *MemberTimeouts) get(w http.ResponseWriter, r *http.Request) {

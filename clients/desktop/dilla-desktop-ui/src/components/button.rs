@@ -22,6 +22,8 @@ pub enum ButtonVariant {
     /// A dialog's confirm that is neither the accent nor destructive (a confirmation settings asks, Task 21): filled
     /// `--surface-hi`, `--fg`, bold.
     Neutral,
+    /// A dialog's action that is not the one it asks for: `--fg` with an edge and no fill.
+    Outline,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -80,7 +82,7 @@ pub(crate) fn palette(variant: ButtonVariant, pressed: bool, disabled: bool) -> 
         };
     }
     match variant {
-        ButtonVariant::Default | ButtonVariant::Neutral => Palette {
+        ButtonVariant::Default | ButtonVariant::Neutral | ButtonVariant::Outline => Palette {
             fg: color::FG,
             bg: clear,
             border: color::CONTROL_EDGE,
@@ -129,6 +131,13 @@ pub(crate) fn dialog_palette(variant: ButtonVariant, disabled: bool) -> Palette 
             border: clear,
             hover_fg: color::FG,
             hover_bg: color::HOVER_HI,
+        },
+        ButtonVariant::Outline => Palette {
+            fg: color::FG,
+            bg: clear,
+            border: color::EDGE,
+            hover_fg: color::FG,
+            hover_bg: color::HOVER,
         },
         ButtonVariant::Ghost | ButtonVariant::Default => Palette {
             fg: color::FG_CHIP,
@@ -198,6 +207,8 @@ pub struct Button {
     focus: Option<FocusHandle>,
     /// The accessible name when the visible label alone does not tell the button apart (`aria-label`).
     name: Option<SharedString>,
+    /// `aria-description`.
+    description: Option<SharedString>,
 }
 
 impl Button {
@@ -216,6 +227,7 @@ impl Button {
             on_click: None,
             focus: None,
             name: None,
+            description: None,
         }
     }
 
@@ -223,6 +235,12 @@ impl Button {
     /// which link it revokes).
     pub fn a11y_name(mut self, name: impl Into<SharedString>) -> Self {
         self.name = Some(name.into());
+        self
+    }
+
+    /// What a screen reader says after the name: why the button is blocked.
+    pub fn described(mut self, text: impl Into<SharedString>) -> Self {
+        self.description = Some(text.into());
         self
     }
 
@@ -370,7 +388,8 @@ impl RenderOnce for Button {
         if !matches!(
             self.size,
             ButtonSize::Bar | ButtonSize::Dialog | ButtonSize::Panel
-        ) {
+        ) || (dialog && self.variant == ButtonVariant::Outline)
+        {
             base = base.border_1().border_color(p.border);
         }
         if let Some(icon) = self.icon {
@@ -380,6 +399,9 @@ impl RenderOnce for Button {
                 14.0
             };
             base = base.child(Icon::new(icon).size(px(glyph)).color(p.fg));
+        }
+        if let Some(text) = self.description {
+            base = base.aria_description(text);
         }
         if let Some(on) = self.pressed {
             base = base.toggled(on);

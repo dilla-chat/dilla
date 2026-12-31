@@ -262,6 +262,36 @@ fn a_discarded_group_leaves_no_search_rows() {
     assert_eq!(rows(&a), 1, "another group's row stays");
 }
 
+/// The memory of a filed report goes with the group's messages, and another group's stays.
+#[test]
+fn a_discarded_group_forgets_its_filed_reports() {
+    let instance = Instance::generate();
+    let mut a = ready_core(0xa1, "alice");
+    a.core
+        .group_create(
+            &GROUP,
+            Some(&COMMUNITY),
+            &CHANNEL,
+            POLICY,
+            &instance.public(),
+        )
+        .expect("create");
+    for group in [GROUP, OTHER_GROUP] {
+        a.probe
+            .lock()
+            .expect("lock")
+            .execute(
+                "INSERT INTO app_reports_filed (group_id, seq, at) VALUES (?1, 7, 9)",
+                [group.as_slice()],
+            )
+            .expect("a filed report");
+    }
+    assert_eq!(a.core.report_filed_at(&GROUP, 7).unwrap(), Some(9));
+    a.core.group_discard(&GROUP).expect("discard");
+    assert_eq!(a.core.report_filed_at(&GROUP, 7).unwrap(), None);
+    assert_eq!(a.core.report_filed_at(&OTHER_GROUP, 7).unwrap(), Some(9));
+}
+
 /// web3.5 R1: a discarded group takes its role view with it, so a later group with the same id
 /// starts under the former rule until the view is pushed again.
 #[test]
@@ -1684,8 +1714,28 @@ fn a_stored_kind3_group_is_removed_at_open() {
                 "INSERT INTO app_removal_unverified(group_id,seq,revision) VALUES(?1,1,1)",
             ),
             (
+                "refused",
+                "INSERT INTO app_removal_refused(group_id,revision) VALUES(?1,1)",
+            ),
+            (
                 "held",
                 "INSERT INTO app_removal_held(group_id,seq,target,status,reason,body,edit_seq,archived) VALUES(?1,1,1,0,'','hi',0,0)",
+            ),
+            (
+                "file cursor",
+                "INSERT INTO app_file_removal_cursor(group_id,revision) VALUES(?1,1)",
+            ),
+            (
+                "file entry",
+                "INSERT INTO app_file_removal_entries(group_id,revision,seq,proof,signature,accepted_at) VALUES(?1,1,1,x'01',zeroblob(64),1)",
+            ),
+            (
+                "removed file",
+                "INSERT INTO app_file_removals(group_id,blob_id,target_seq,revision,verified) VALUES(?1,zeroblob(32),1,1,1)",
+            ),
+            (
+                "queued files",
+                "INSERT INTO app_file_removal_queue(group_id,seq,blob_id,tries_from) VALUES(?1,1,zeroblob(32),1)",
             ),
             (
                 "intent",
@@ -1701,6 +1751,11 @@ fn a_stored_kind3_group_is_removed_at_open() {
                 "evidence",
                 "INSERT INTO app_manual_removal_evidence(proof_request_id,evidence_request_id,actor_user_id,actor_device_id,community_id,group_id,channel_id,message_id,target_sequence,reason,excerpt,signed_body,state,created_at,expires) \
               VALUES(x'02020202020202020202020202020202',x'03030303030303030303030303030303',x'04040404040404040404040404040404',x'05050505050505050505050505050505',x'06060606060606060606060606060606',?1,x'07070707070707070707070707070707',x'08080808080808080808080808080808',1,'r','',x'01',0,1,2)",
+            ),
+            (
+                "a file's evidence",
+                "INSERT INTO app_manual_file_evidence(proof_request_id,evidence_request_id,community_id,group_id,target_sequence,blob_id,reason,signed_body,state,created_at,logged) \
+              VALUES(x'02020202020202020202020202020202',x'03030303030303030303030303030303',x'06060606060606060606060606060606',?1,1,zeroblob(32),'r',x'01',0,1,1)",
             ),
         ];
         for (name, statement) in sql {
@@ -1721,7 +1776,13 @@ fn a_stored_kind3_group_is_removed_at_open() {
             "app_removal_entries",
             "app_removal_unverified",
             "app_removal_held",
+            "app_removal_refused",
+            "app_file_removal_cursor",
+            "app_file_removal_entries",
+            "app_file_removals",
+            "app_file_removal_queue",
             "app_manual_removal_evidence",
+            "app_manual_file_evidence",
             "app_awaiting_kind",
         ] {
             let n: i64 = c

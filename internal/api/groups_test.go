@@ -423,7 +423,7 @@ func newGroupsAPIWithHandler(t *testing.T, handler http.Handler, deps api.Deps, 
 	}
 	// And the fixtures' text groups name the generator's external-sender key, which Register
 	// requires to be this instance's (protocol/02 invariant 1, DS-MEMBERSHIP-01).
-	keys.ExternalSenderPriv = fixtureExternalSenderKey()
+	keys.ExternalSenderPriv = dstest.FixtureSenderKey()
 	d, err := ds.New(ds.Options{
 		Store: deps.Repo, Wasm: wasm, Gateway: gw, Clock: clk, BotCapability: botCapability,
 		Policy: ds.DefaultPolicy(), Keys: keys, Channels: channels(deps.Repo), PostPolicy: postPolicy,

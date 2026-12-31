@@ -21,11 +21,9 @@ import (
 	sqlitemigrations "github.com/dilla-chat/dilla/internal/store/sqlite/migrations"
 )
 
-// Bot v2 Task 23 fix round 1 (L5): nothing reads bot_structural_events any more (the Bot's v1 polling went; op 65 does
-// not read them), so the maintenance tick prunes them past BotStructuralEventRetention. A warning's revision is the
-// stream's high water (bot_event_streams), which pruning keeps, so the next sequence still follows the last.
-func TestTheMaintenanceTickPrunesOldBotStructuralEvents(t *testing.T) {
-	ctx := context.Background()
+// sweepServer is as much of a Server as the maintenance tick's sweep needs, on an empty SQLite database.
+func sweepServer(t *testing.T) (*Server, *clock.Fake) {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "prune.db")
 	write, err := sqlite.OpenWrite(path)
 	if err != nil {
@@ -35,7 +33,7 @@ func TestTheMaintenanceTickPrunesOldBotStructuralEvents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := provider.Up(ctx); err != nil {
+	if _, err := provider.Up(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	read, err := sqlite.OpenRead(path)
@@ -46,11 +44,20 @@ func TestTheMaintenanceTickPrunesOldBotStructuralEvents(t *testing.T) {
 	t.Cleanup(func() { repo.Close() })
 	clk := clock.NewFake(time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC))
 	cfg := config.Default()
-	s := &Server{
-		o:        Options{Repo: repo, Clock: clk, Log: slog.New(slog.NewTextHandler(io.Discard, nil))},
+	return &Server{
+		o:        Options{Config: cfg, Repo: repo, Clock: clk, Log: slog.New(slog.NewTextHandler(io.Discard, nil))},
 		throttle: auth.NewThrottle(cfg.Limits.Rate, cfg.Auth.Lockout, clk),
 		limiter:  server.NewRateLimiter(cfg.Limits.Rate, clk),
-	}
+	}, clk
+}
+
+// Bot v2 Task 23 fix round 1 (L5): nothing reads bot_structural_events any more (the Bot's v1 polling went; op 65 does
+// not read them), so the maintenance tick prunes them past BotStructuralEventRetention. A warning's revision is the
+// stream's high water (bot_event_streams), which pruning keeps, so the next sequence still follows the last.
+func TestTheMaintenanceTickPrunesOldBotStructuralEvents(t *testing.T) {
+	ctx := context.Background()
+	s, clk := sweepServer(t)
+	repo := s.o.Repo
 	owner := store.UserRow{ID: id.New(), Username: "ada", Display: "Ada", UMKPub: make([]byte, 32), SSKPub: make([]byte, 32),
 		SigUMKSSK: make([]byte, 64), Created: 1}
 	if err := repo.CreateUser(ctx, owner); err != nil {

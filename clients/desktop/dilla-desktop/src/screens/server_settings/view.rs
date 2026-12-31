@@ -20,14 +20,13 @@ use gpui::{
 };
 
 use dilla_desktop_ui::components::settings::frame::SettingsFrame;
-use dilla_desktop_ui::components::settings::group::{Banner, BannerTone};
 use dilla_desktop_ui::components::settings::nav::{Audience, SettingsNav};
 
 use super::body::{Body, BodyEvent, JoinRoleDraft, OverviewDraft};
 use super::model;
 use super::welcome::{WelcomeDraft, WelcomeInputs, welcome_inputs};
 use crate::edit_state::{Flags, Nav, Section, Workspace};
-use crate::router::{Route, ServerSection, UserSection};
+use crate::router::{HostSection, Route, ServerSection, UserSection};
 use crate::screens::search::settings_index::{Access as SearchAccess, Found};
 use crate::screens::settings_host::{
     self as host, Dest, FrameSearch, SavedFlash, SearchKey, SettingsWorkspace,
@@ -183,6 +182,8 @@ pub struct ServerSettingsView {
     pending_announce: bool,
     /// The access-changed info banner at the top of the first allowed section, until the next navigation.
     access_banner: bool,
+    /// The way out that is being taken was the switch: the side that opens has the keyboard on its tab.
+    by_switch: bool,
     saved: SavedFlash,
     pointer: host::FocusMemory,
     search: FrameSearch,
@@ -290,6 +291,7 @@ impl ServerSettingsView {
             announced_loss: None,
             pending_announce: false,
             access_banner: false,
+            by_switch: false,
             saved: SavedFlash::default(),
             pointer: host::FocusMemory::default(),
             search: FrameSearch::default(),
@@ -412,6 +414,11 @@ impl ServerSettingsView {
         self.search.query()
     }
 
+    /// Whether this account runs the host, as the host last said: the switch and the search then have the Host side.
+    fn runs_host(&self) -> bool {
+        self.state.reports.host_admin
+    }
+
     /// The person's access here, as the search reads it, under the server's name.
     fn search_server(&self) -> Option<(String, SearchAccess)> {
         Some((
@@ -420,11 +427,13 @@ impl ServerSettingsView {
         ))
     }
 
-    /// What the search finds now, in both audiences (empty while the field is).
+    /// What the search finds now, in every audience (empty while the field is).
     pub fn search_results(&self) -> Vec<Found> {
         let server = self.search_server();
-        self.search
-            .results(server.as_ref().map(|(n, a)| (n.as_str(), a)))
+        self.search.results(
+            server.as_ref().map(|(n, a)| (n.as_str(), a)),
+            self.runs_host(),
+        )
     }
 
     fn search_input(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -494,7 +503,13 @@ impl ServerSettingsView {
     pub fn discard(&mut self, cx: &mut Context<Self>) {
         let waiting = self.workspace.borrow_mut().discard();
         if let Some(dest) = waiting.into_iter().next() {
-            self.go(dest, cx);
+            // The right to the Host side may have gone while the question was open: these settings stay, and say so.
+            if host::leads_to_host_side(&dest) && !self.runs_host() {
+                self.access_banner = true;
+                self.pending_announce = true;
+            } else {
+                self.go(dest, cx);
+            }
         }
         cx.notify();
     }
@@ -507,7 +522,13 @@ impl ServerSettingsView {
         self.access_banner = false;
     }
 
+    /// Whether the way out these settings just took was the switch (the app asks when it opens the other side).
+    pub fn left_by_switch(&self) -> bool {
+        self.by_switch
+    }
+
     fn go(&mut self, to: Dest, cx: &mut Context<Self>) {
+        self.by_switch = matches!(to, Dest::Audience(_));
         match to {
             Dest::Section(SectionId::Server(section)) => {
                 self.let_go();
@@ -522,6 +543,8 @@ impl ServerSettingsView {
                 cx.emit(SettingsEvent::OpenUser(UserSection::Profile));
             }
             Dest::Audience(Audience::Server) => {}
+            Dest::Audience(Audience::Host) => self.open_host_side(HostSection::Reports, cx),
+            Dest::Section(SectionId::Host(section)) => self.open_host_side(section, cx),
             Dest::Server(community) if community == self.community => {
                 self.let_go();
                 self.requested = None;
@@ -544,6 +567,8 @@ impl ServerSettingsView {
                     section: Some(section),
                 }));
             }
+            // Only the Reports page leads to a message, and it is not drawn here.
+            Dest::Message(_) => {}
             Dest::Call => {
                 if let Some(route) = crate::screens::voice::call_route(&self.state) {
                     self.let_go();
@@ -560,6 +585,14 @@ impl ServerSettingsView {
             }
         }
         cx.notify();
+    }
+
+    /// The user settings draw the Host side; only the people who run the host get there.
+    fn open_host_side(&mut self, section: HostSection, cx: &mut Context<Self>) {
+        if self.runs_host() {
+            self.let_go();
+            cx.emit(SettingsEvent::Navigate(Route::HostSettings(section)));
+        }
     }
 
     fn nav(&self, active: Option<ServerSection>, cx: &mut Context<Self>) -> AnyElement {
@@ -866,6 +899,7 @@ impl Render for ServerSettingsView {
             ))
             .audience(host::audience_switch(
                 server.is_some(),
+                self.runs_host(),
                 Audience::Server,
                 move |a, window, app| {
                     let _ =
@@ -897,11 +931,7 @@ impl Render for ServerSettingsView {
         }
         // Design §9 "Access changed": the info banner at the top of the first section still allowed.
         if self.access_banner && active.is_some() {
-            frame = frame.child(Banner::new(
-                "access-changed",
-                BannerTone::Info,
-                t("settingsRedesign.access.changed"),
-            ));
+            frame = frame.child(host::access_changed());
         }
         match active {
             None => {

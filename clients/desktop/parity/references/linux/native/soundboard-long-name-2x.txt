@@ -4,6 +4,8 @@ Ctrl K
 D
 Lounge
 1 in voice
+Chat
+3
 Harbour
 1 online
 ·

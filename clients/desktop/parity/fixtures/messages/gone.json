@@ -1,0 +1,104 @@
+{
+  "name": "messages/gone",
+  "window": [
+    1280,
+    800
+  ],
+  "viewer": "ada",
+  "route": "/c/{midgard}/{midgard/general}",
+  "clock": 1794481738,
+  "world": {
+    "people": [
+      {
+        "id": "ada",
+        "display": "Ada"
+      },
+      {
+        "id": "mira",
+        "display": "Mira",
+        "gone": "deleted"
+      },
+      {
+        "id": "bjorn",
+        "display": "Björn"
+      },
+      {
+        "id": "sol",
+        "display": "Sol",
+        "gone": "left"
+      }
+    ],
+    "servers": [
+      {
+        "id": "midgard",
+        "name": "Midgard Crew",
+        "owner": "ada",
+        "members": [
+          "ada",
+          "mira",
+          "bjorn",
+          "sol"
+        ],
+        "channels": [
+          {
+            "id": "general",
+            "kind": "text",
+            "name": "general"
+          },
+          {
+            "id": "afk",
+            "kind": "voice",
+            "name": "AFK",
+            "system": true,
+            "position": 1073741824
+          }
+        ]
+      }
+    ],
+    "dms": [
+      {
+        "id": "mira",
+        "members": [
+          "ada",
+          "mira"
+        ]
+      },
+      {
+        "id": "crew",
+        "members": [
+          "ada",
+          "bjorn",
+          "mira"
+        ]
+      }
+    ],
+    "messages": [
+      {
+        "key": "m1",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794481338,
+        "body": "the core of the change is the outbox"
+      },
+      {
+        "key": "m2",
+        "channel": "midgard/general",
+        "sender": "sol",
+        "ts": 1794481438,
+        "body": "I can bring the release checklist"
+      },
+      {
+        "key": "m3",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794481538,
+        "body": "thanks both"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "do": "settle"
+    }
+  ]
+}

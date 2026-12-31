@@ -11,12 +11,13 @@ import (
 )
 
 type AuditLog struct {
-	ID     int64
-	Actor  *id.ID
-	Action string
-	Target string
-	Detail string
-	At     int64
+	ID        int64
+	Actor     *id.ID
+	Action    string
+	Target    string
+	Detail    string
+	At        int64
+	AboutUser *id.ID
 }
 
 type Backups struct {
@@ -327,6 +328,16 @@ type CommunityAfkAway struct {
 	Since       int64
 }
 
+type CommunityAssetEdits struct {
+	CommunityID  id.ID
+	BlobID       []byte
+	Rev          int64
+	EditorUser   id.ID
+	EditorDevice id.ID
+	EditedAt     int64
+	Sealed       []byte
+}
+
 type CommunityBlobRefs struct {
 	BlobID         []byte
 	CommunityID    id.ID
@@ -634,6 +645,23 @@ type MlsWelcomes struct {
 	DeliveredAt sql.NullInt64
 }
 
+type ModerationFileRemovalHeads struct {
+	GroupID  id.ID
+	Revision int64
+}
+
+type ModerationFileRemovals struct {
+	RequestID   id.ID
+	ActionID    id.ID
+	CommunityID id.ID
+	GroupID     id.ID
+	TargetSeq   int64
+	Revision    int64
+	Proof       []byte
+	Signature   []byte
+	AcceptedAt  int64
+}
+
 type ModerationRemovalHeads struct {
 	GroupID  id.ID
 	Revision int64
@@ -659,10 +687,11 @@ type OidcIdentities struct {
 }
 
 type PasswordCredentials struct {
-	UserID    id.ID
-	Phc       string
-	Updated   int64
-	ChangedAt sql.NullInt64
+	UserID       id.ID
+	Phc          string
+	Updated      int64
+	ChangedAt    sql.NullInt64
+	ResetExpires sql.NullInt64
 }
 
 type PendingJoins struct {
@@ -734,6 +763,8 @@ type Reports struct {
 	VerificationResult string
 	Status             int64
 	Created            int64
+	AuthorUser         *id.ID
+	ClosedAt           sql.NullInt64
 }
 
 type RolePanelOptions struct {
@@ -786,6 +817,16 @@ type Sessions struct {
 	WireVersion  int64
 }
 
+type SignInChanges struct {
+	ID       int64
+	UserID   id.ID
+	Kind     int64
+	Name     sql.NullString
+	DeviceID *id.ID
+	Passkey  []byte
+	At       int64
+}
+
 type SlowmodeMarks struct {
 	ChannelID  id.ID
 	UserID     id.ID
@@ -818,21 +859,22 @@ type UserPresence struct {
 }
 
 type Users struct {
-	ID         id.ID
-	Username   string
-	Display    string
-	Kind       int64
-	UmkPub     []byte
-	SskPub     []byte
-	SigUmkSsk  []byte
-	Flags      int64
-	AgeBracket int64
-	Created    int64
-	DisabledAt sql.NullInt64
-	DeletedAt  sql.NullInt64
-	FactorOwed int64
-	StatusMsg  string
-	Bio        string
+	ID                 id.ID
+	Username           string
+	Display            string
+	Kind               int64
+	UmkPub             []byte
+	SskPub             []byte
+	SigUmkSsk          []byte
+	Flags              int64
+	AgeBracket         int64
+	Created            int64
+	DisabledAt         sql.NullInt64
+	DeletedAt          sql.NullInt64
+	FactorOwed         int64
+	StatusMsg          string
+	Bio                string
+	DeletionFinishedAt sql.NullInt64
 }
 
 type VoiceModeration struct {

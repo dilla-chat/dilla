@@ -17,12 +17,12 @@ use gpui::{
 
 use dilla_desktop_ui::IconName;
 
-use crate::router::{Route, ServerSection, UserSection};
+use crate::router::{HostSection, Route, ServerSection, UserSection};
 use crate::screens::settings_host::SettingsWorkspace;
 use crate::screens::shell::Clock;
 use crate::screens::{
-    attachments, bot_admin, commands, diagnostics, dms, factor, members, messages, notify,
-    reactions, search, server_settings, threads, user_settings, voice, voice_settings,
+    attachments, bot_admin, commands, diagnostics, dms, factor, host_reports, members, messages,
+    notify, reactions, search, server_settings, threads, user_settings, voice, voice_settings,
 };
 
 /// What a slot's guests may read about the view they draw in. Cheap to clone.
@@ -72,11 +72,12 @@ pub struct MessageAction {
     pub run: OnAction,
 }
 
-/// A settings section's id, in the user or the server registry.
+/// A settings section's id, in the user, the server or the host registry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SectionId {
     User(UserSection),
     Server(ServerSection),
+    Host(HostSection),
 }
 
 /// Draws a settings section.
@@ -193,7 +194,7 @@ pub fn stack_after(
 }
 
 /// The message toolbar's and context menu's entries: the message's own (9), then reply and thread (11), then react
-/// (10).
+/// (10), and last report (9).
 pub fn message_actions(item: &TimelineItem, ctx: &SlotCx) -> Vec<MessageAction> {
     let bits = ctx.channel.and_then(|c| {
         dilla_client::features::moderation::bits_over_message(&ctx.state, c, item.sender_user)
@@ -204,6 +205,7 @@ pub fn message_actions(item: &TimelineItem, ctx: &SlotCx) -> Vec<MessageAction> 
     let mut out = messages::message_actions(item, ctx.state.account.user_id, bits, copyable);
     out.extend(threads::message_actions(item, ctx));
     out.extend(reactions::message_actions(item));
+    out.extend(messages::report_action(item, ctx));
     out
 }
 
@@ -211,6 +213,11 @@ pub fn message_actions(item: &TimelineItem, ctx: &SlotCx) -> Vec<MessageAction> 
 /// normal flow, so a non-empty guest makes the composer taller and the log above it shorter.
 pub fn composer_leading(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> AnyElement {
     column([messages::moderation_status(ctx, window, cx)])
+}
+
+/// Under the log, over all that belongs to the composer: the reasons that did not reach the moderation log (9).
+pub fn composer_told(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+    messages::reasons_box(ctx, window, cx)
 }
 
 /// The attachment tray (12) over the composer's box, outside it, after the reply bar: ComposerArea.tsx's `top` order.
@@ -308,7 +315,7 @@ pub fn overlays(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Vec<AnyEleme
     .into_iter()
     .flatten()
     .collect();
-    out.extend(messages::overlays(window, cx));
+    out.extend(messages::overlays(&ctx.state, window, cx));
     // The moderation commands' confirmation (Task 28 wave 2).
     out.extend(commands::confirm::overlay(ctx, window, cx));
     // The poll form `/poll create` opens (Task 26).
@@ -319,6 +326,8 @@ pub fn overlays(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Vec<AnyEleme
     out.extend(commands::role_panel_form::overlay(ctx, window, cx));
     // The moderation history `/modlog` opens (Task 24).
     out.extend(commands::modlog_dialog::overlay(ctx, window, cx));
+    // The soundboard's add and edit dialogs, which may outlive the call and its panel.
+    out.extend(crate::screens::soundboard::dialogs(window, cx));
     // The screen-share picker (parity Package 2), over everything of its window.
     out.extend(crate::screens::share_picker::overlay(window, cx));
     out
@@ -343,7 +352,7 @@ pub fn banners(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Vec<AnyElemen
     out
 }
 
-/// The user and server settings registries, in the sections' order (the settings redesign's, `router`); each entry points
+/// The user, server and host settings registries, in the sections' order (the settings redesign's, `router`); each entry points
 /// into its area's module.
 pub fn settings_sections() -> Vec<SettingsSection> {
     let user = |section: UserSection| {
@@ -388,10 +397,21 @@ pub fn settings_sections() -> Vec<SettingsSection> {
             view,
         }
     };
+    let host = |section: HostSection| {
+        let (area, view): (Area, SectionView) = match section {
+            HostSection::Reports => (Area::Messages, host_reports::settings_section),
+        };
+        SettingsSection {
+            id: SectionId::Host(section),
+            area,
+            view,
+        }
+    };
     UserSection::ALL
         .iter()
         .map(|&s| user(s))
         .chain(ServerSection::ALL.iter().map(|&s| server(s)))
+        .chain(HostSection::ALL.iter().map(|&s| host(s)))
         .collect()
 }
 

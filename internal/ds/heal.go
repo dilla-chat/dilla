@@ -156,12 +156,22 @@ func (d *DS) HealStatus(ctx context.Context, s Session, groupID id.ID) (HealStat
 	if err != nil {
 		return HealStatus{}, err
 	}
+	next, needFrom, needsHeal := row.Seq+1, row.Seq+1, row.EpochUnknown
+	if row.Kind == groupKindCall && row.ClosedAt != nil {
+		// The call is over and none of its messages is served: a client that has read its handshakes is done, and a
+		// heal would be refused.
+		last, err := d.opts.Store.LastHandshakeSeq(ctx, groupID)
+		if err != nil {
+			return HealStatus{}, err
+		}
+		next, needFrom, needsHeal = last+1, last+1, false
+	}
 	return HealStatus{
 		Epoch:       row.Epoch,
-		NextSeq:     row.Seq + 1,
+		NextSeq:     next,
 		Generation:  instance.Generation,
-		NeedFromSeq: row.Seq + 1,
-		NeedsHeal:   row.EpochUnknown,
+		NeedFromSeq: needFrom,
+		NeedsHeal:   needsHeal,
 	}, nil
 }
 
@@ -470,6 +480,8 @@ func (d *DS) HealWithGuard(ctx context.Context, s Session, groupID id.ID, h Heal
 		d.log().Error("reconciling a healed group's leaves failed; the sweeper retries it",
 			"group", groupID.String()[:8], "err", err)
 	}
+
+	d.tellHealedAway(context.WithoutCancel(ctx), groupID, row.Epoch, members)
 
 	// §2.5's POST /heal response is [epoch, next_seq], so the result carries the NEW high-water.
 	return CommitResult{Seq: high, Epoch: state.Epoch}, nil

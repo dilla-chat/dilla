@@ -234,16 +234,23 @@ pub type RefusalHook = Arc<dyn Fn(&str) + Send + Sync>;
 pub type PinRefusedHook = Arc<dyn Fn() + Send + Sync>;
 
 /// Called when the instance refused this device's own proof as an HTTP call established its session again
-/// ([`SessionError::Revoked`]). No verdict yet: the client asks once more ([`crate::client::REVOKE_CONFIRM`]).
+/// ([`SessionError::Revoked`], [`SessionError::Deleted`]). No verdict yet: the client asks once more ([`crate::client::REVOKE_CONFIRM`]).
 pub type DeviceRefusedHook = Arc<dyn Fn() + Send + Sync>;
 
 /// The codes of a 401 to `POST /v1/devices/{id}/sessions` that are the instance's own word that this device may not sign
 /// in again: it was removed, or its account was deleted. Any other 401 (a proxy's, a login page's, a code this client does
 /// not know) says nothing about the device.
-const DEVICE_REFUSED: [&str; 2] = ["E_UNAUTHENTICATED", "E_ACCOUNT_DELETED"];
+const DEVICE_REFUSED: [&str; 2] = ["E_UNAUTHENTICATED", ACCOUNT_DELETED];
+const ACCOUNT_DELETED: &str = "E_ACCOUNT_DELETED";
 
 pub(crate) fn device_refused(e: &HttpError) -> bool {
     DEVICE_REFUSED.iter().any(|code| e.is(401, code))
+}
+
+/// The instance refused this device's own proof ([`DEVICE_REFUSED`]).
+struct DeviceRefused {
+    /// It said that the account was deleted, which it says only to a device that proved its key.
+    deleted: bool,
 }
 
 /// Why a session could not be established.
@@ -254,6 +261,8 @@ pub enum SessionError {
     /// The instance refused this device's own proof ([`DEVICE_REFUSED`]), twice in a row; the stored session was cleared.
     /// A running client asks once more before it believes it ([`crate::client::REVOKE_CONFIRM`]).
     Revoked,
+    /// As [`SessionError::Revoked`], and the instance said why: the account was deleted.
+    Deleted,
     /// The answer's scope is not one this phase accepts (session.ts E_SESSION_SCOPE).
     Scope,
     /// The instance that issued the session, or refused one, is not the pinned one ([`Api::refuse_pin`]): final.
@@ -280,6 +289,46 @@ pub struct Api {
     establishing: tokio::sync::Mutex<Option<Established>>,
     /// How many establishments ended: a caller that waited sees by it that one did.
     established: std::sync::atomic::AtomicU64,
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) faults: Faults,
+}
+
+/// Tests and feature `testing`: what an instance may do to the requests of a sound's edit.
+#[cfg(any(test, feature = "testing"))]
+#[derive(Default)]
+pub(crate) struct Faults {
+    /// The statuses the next answers to an edit's `PUT` are replaced by, 0 for an answer that is lost. The instance has
+    /// handled the request.
+    pub(crate) edit_answers: Mutex<std::collections::VecDeque<u16>>,
+    /// The user whose device-list history is held: a read of it (its head first, then the versions before) waits until
+    /// it is not.
+    pub(crate) held_history: tokio::sync::watch::Sender<Option<[u8; 16]>>,
+    /// How many of these reads began, by user.
+    pub(crate) history_reads: Mutex<std::collections::HashMap<[u8; 16], u32>>,
+}
+
+#[cfg(any(test, feature = "testing"))]
+impl Faults {
+    /// A read of `user`'s history begins: it is counted, and waits while it is held.
+    pub(super) async fn history_read(&self, user: [u8; 16]) {
+        let mut held = self.held_history.subscribe();
+        *self.history_reads.lock().unwrap().entry(user).or_default() += 1;
+        let _ = held.wait_for(|h| *h != Some(user)).await;
+    }
+
+    fn after<R: Route>(
+        &self,
+        answer: Result<R::Response, HttpError>,
+    ) -> Result<R::Response, HttpError> {
+        if R::PATH != <r::PutAssetEdit as Route>::PATH {
+            return answer;
+        }
+        match self.edit_answers.lock().unwrap().pop_front() {
+            None => answer,
+            Some(0) => Err(HttpError::Transport("the answer was lost (test)".into())),
+            Some(status) => Err(crate::http::refused(status, None)),
+        }
+    }
 }
 
 fn jitter(max: u64) -> u64 {
@@ -336,6 +385,8 @@ impl Api {
             device_refused: std::sync::OnceLock::new(),
             establishing: tokio::sync::Mutex::new(None),
             established: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(any(test, feature = "testing"))]
+            faults: Faults::default(),
         }
     }
 
@@ -590,6 +641,8 @@ impl Api {
                         .await
                 }
             };
+            #[cfg(any(test, feature = "testing"))]
+            let answer = self.faults.after::<R>(answer);
             let error = match answer {
                 Ok(v) => return Ok(v),
                 Err(e) => ApiError::of_http(&e),
@@ -604,7 +657,7 @@ impl Api {
                         }
                         return Err(refused);
                     }
-                    Err(SessionError::Revoked) => {
+                    Err(SessionError::Revoked | SessionError::Deleted) => {
                         if let Some(hook) = self.device_refused.get() {
                             hook();
                         }
@@ -744,13 +797,19 @@ impl Api {
             return Err(SessionError::NoIdentity);
         };
         let mut result = self.attempt_session(&device).await?;
-        if result.is_none() {
+        if result.is_err() {
             result = self.attempt_session(&device).await?;
         }
-        let Some(answer) = result else {
-            let _ = with_core(&self.core, |c| c.session_clear()).await;
-            self.auth.clear();
-            return Err(SessionError::Revoked);
+        let answer = match result {
+            Ok(answer) => answer,
+            Err(DeviceRefused { deleted }) => {
+                let _ = with_core(&self.core, |c| c.session_clear()).await;
+                self.auth.clear();
+                return Err(match deleted {
+                    true => SessionError::Deleted,
+                    false => SessionError::Revoked,
+                });
+            }
         };
         // session.ts: past the publication of the own list only scope 0 is accepted; before it, a pending session too.
         let accepted: &[u8] = if id.list_published { &[0] } else { &[0, 1] };
@@ -779,7 +838,7 @@ impl Api {
     async fn attempt_session(
         &self,
         device: &[u8; 16],
-    ) -> Result<Option<r::SessionAnswer>, SessionError> {
+    ) -> Result<Result<r::SessionAnswer, DeviceRefused>, SessionError> {
         let device_hex = hex(device);
         let nonce = self
             .challenge(&device_hex)
@@ -794,8 +853,10 @@ impl Api {
             .call::<r::PostSession>(&[&device_hex], Raw(body))
             .await
         {
-            Ok(answer) => Ok(Some(answer)),
-            Err(e) if device_refused(&e) => Ok(None),
+            Ok(answer) => Ok(Ok(answer)),
+            Err(e) if device_refused(&e) => Ok(Err(DeviceRefused {
+                deleted: e.is(401, ACCOUNT_DELETED),
+            })),
             Err(e) => Err(SessionError::Api(ApiError::of_http(&e))),
         }
     }
@@ -839,8 +900,8 @@ impl Api {
         instance
     }
 
-    /// What must hold before a confirmed refusal of this device ([`SessionError::Revoked`], [`SessionError::Scope`]) counts
-    /// as its removal. The instance that refuses must be the pinned one, or the refusal says nothing about this account;
+    /// What must hold before a confirmed refusal of this device ([`SessionError::Revoked`], [`SessionError::Deleted`],
+    /// [`SessionError::Scope`]) counts as its removal. The instance that refuses must be the pinned one, or the refusal says nothing about this account;
     /// and of the generation this device was last connected to: an instance restored from a backup refuses every device
     /// younger than the backup, though nobody removed it. An answer that says neither (a fault, no answer) is an error to
     /// ask again after. An instance that shows its document to its members only refuses this read as well: its generation
@@ -906,7 +967,11 @@ impl Api {
     ) -> Result<Option<DeviceListHead>, ApiError> {
         #[cfg(feature = "testing")]
         if let Some(e) = super::trust::faults::device_list_read(&self.core, user).await {
-            return Err(e);
+            return if e.is(404, "E_NOT_FOUND") {
+                Ok(None)
+            } else {
+                Err(e)
+            };
         }
         let reply = self
             .http_call::<r::GetDeviceList>(&[&hex(user)], NoBody, true)
@@ -968,6 +1033,31 @@ impl Api {
             .socket_call::<r::ListAssets>(&[&hex(community)], None, None, true)
             .await?
             .body)
+    }
+
+    /// The raw list of the sounds' edits, for the core's `asset_edits_ingest`. An instance older than the route answers
+    /// `404` with no error body (`E_HTTP`).
+    pub async fn list_asset_edits(&self, community: &[u8; 16]) -> Result<Vec<u8>, ApiError> {
+        Ok(self
+            .socket_call::<r::ListAssetEdits>(&[&hex(community)], None, None, true)
+            .await?
+            .body)
+    }
+
+    /// Stores `body`, `[base_rev, sealed]`, as the newest edit of the sound `blob`: its `rev`. `409` when `base_rev` is
+    /// not the newest, which a request sent again after its answer was lost gets for its own edit.
+    pub async fn put_asset_edit(
+        &self,
+        community: &[u8; 16],
+        blob: &[u8; 32],
+        body: Vec<u8>,
+    ) -> Result<u64, ApiError> {
+        let Raw(raw) = self
+            .http_call::<r::PutAssetEdit>(&[&hex(community), &hex(blob)], Raw(body), true)
+            .await?;
+        let v = value::decode(&raw).map_err(ApiError::decode)?;
+        let a = arr(&v, 1).map_err(ApiError::decode)?;
+        uint(&a[0]).map_err(ApiError::decode)
     }
 
     /// routes.ts `putAsset`: the sealed sound under its `blob_id`, as a pending reference of kind 0.
@@ -1444,6 +1534,7 @@ pub struct InstanceInfo {
     pub generation: u64,
     pub policy_version: u64,
     pub external_sender_pub: [u8; 32],
+    pub features: crate::state::reports::Features,
 }
 
 /// core-port.ts `IdentityInfo`: `[phase, instance_id|null, user_id|null, device_id|null, username, list_published]`.
@@ -1530,7 +1621,7 @@ pub(crate) fn pin_after_establish(
 }
 
 /// routes.ts `getInstance`'s document: the instance id, the generation, the policy version and the external sender's key.
-fn decode_instance(raw: &[u8]) -> Result<InstanceInfo, ApiError> {
+pub(crate) fn decode_instance(raw: &[u8]) -> Result<InstanceInfo, ApiError> {
     let v = value::decode(raw).map_err(ApiError::decode)?;
     let a = at_least(&v, 11).map_err(ApiError::decode)?;
     Ok(InstanceInfo {
@@ -1538,6 +1629,7 @@ fn decode_instance(raw: &[u8]) -> Result<InstanceInfo, ApiError> {
         generation: uint(&a[4]).map_err(ApiError::decode)?,
         policy_version: uint(&a[8]).map_err(ApiError::decode)?,
         external_sender_pub: bin32(&a[10]).map_err(ApiError::decode)?,
+        features: crate::state::reports::Features::of(a.get(12)),
     })
 }
 
@@ -1708,8 +1800,11 @@ mod tests {
             (vec![own(), page()], Err("E_HTTP")),
             (vec![own(), other()], Err("E_PASSKEY_UNKNOWN")),
             (vec![deleted(), page()], Err("E_HTTP")),
-            (vec![own(), own()], Ok(())),
-            (vec![deleted(), deleted()], Ok(())),
+            // The last word says whether the account was deleted.
+            (vec![own(), own()], Ok(false)),
+            (vec![deleted(), deleted()], Ok(true)),
+            (vec![own(), deleted()], Ok(true)),
+            (vec![deleted(), own()], Ok(false)),
         ];
         for (n, (bodies, verdict)) in cases.into_iter().enumerate() {
             let asked = bodies.len();
@@ -1742,8 +1837,11 @@ mod tests {
                     assert_eq!(session().await, stored, "case {n}: the session is kept");
                     assert!(api.auth.is_set(), "case {n}");
                 }
-                Ok(()) => {
-                    assert!(matches!(refused, SessionError::Revoked), "{refused:?}");
+                Ok(gone) => {
+                    match gone {
+                        true => assert!(matches!(refused, SessionError::Deleted), "{refused:?}"),
+                        false => assert!(matches!(refused, SessionError::Revoked), "{refused:?}"),
+                    }
                     assert_ne!(session().await, stored, "the session is gone");
                     assert!(!api.auth.is_set());
                 }

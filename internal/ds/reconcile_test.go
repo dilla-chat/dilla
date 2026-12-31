@@ -2,11 +2,14 @@ package ds_test
 
 import (
 	"context"
+	"database/sql"
 	"testing"
 
 	"github.com/dilla-chat/dilla/internal/ds"
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/mlswasi"
+	"github.com/dilla-chat/dilla/internal/ops"
+	"github.com/dilla-chat/dilla/internal/store"
 )
 
 // C3 (fix wave): a kick, ban or leave issues its Removes after the change commits, and a Remove
@@ -217,4 +220,167 @@ func TestTheReconcileProposesNothingForAQuarantinedDeviceWithNoLeaf(t *testing.T
 	if rows := h.proposals(t, reg.GroupID, true); len(rows) != 0 {
 		t.Fatalf("proposals %+v, want none", rows)
 	}
+}
+
+// listEveryDeviceOf rewrites user's one device list to name every device of theirs under its key, as an honest app's
+// does: the reconcile removes a leaf whose device the list does not name (unlisted.go). SQLite only.
+func (h *dsHarness) listEveryDeviceOf(t *testing.T, user id.ID) {
+	t.Helper()
+	devices, err := h.repo.ListDevicesByUser(t.Context(), user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := make([]listEntry, 0, len(devices))
+	for _, d := range devices {
+		entries = append(entries, listEntry{DeviceID: d.ID[:], DSKPub: d.DSKPub, Tier: uint64(d.Tier), AddedAt: 1})
+	}
+	f := registrationFixture(t)
+	blob := signedDeviceList(t, fixtureSSK(f.deviceID), user, entries)
+	db, err := sql.Open("sqlite", h.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.ExecContext(t.Context(), `UPDATE device_lists SET blob = ?, ssk_signature = ? WHERE user_id = ?`,
+		blob, blob[len(blob)-64:], user[:]); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A deleted account's leaves go even if the server died right after the deletion committed and proposed nothing: the
+// deletion revoked the devices, and the sweep removes revoked devices from a community's group and from a direct
+// message alike. The access rule admits the person to both throughout, so it is the revocation that does it.
+func TestTheSweepRemovesADeletedAccountsLeaves(t *testing.T) {
+	h := newDSHarness(t)
+	ctx := context.Background()
+	dm, _ := h.mustRegister(t) // names no community, as a direct message does
+	text, person := h.mustRegisterOneLeaf(t, "one-leaf-0")
+	h.acl.allow(person.UserID)
+	community, owner := id.New(), id.New()
+	h.repo.bindCommunity(text.GroupID, community)
+	h.account(t, owner, id.New())
+	if err := h.repo.CreateCommunity(ctx, store.CommunityRow{
+		ID: community, Owner: owner, Name: "c", PolicyJSON: []byte(`{}`), PolicyVersion: 1, Created: 1,
+	}); err != nil {
+		t.Fatalf("CreateCommunity: %v", err)
+	}
+	if err := h.repo.PutMember(ctx, store.MemberOfCommunityRow{CommunityID: community, UserID: person.UserID, Joined: 1}); err != nil {
+		t.Fatalf("PutMember: %v", err)
+	}
+	leaves := func(group id.ID) (out []uint32) {
+		members, err := h.repo.ListMembers(ctx, group)
+		if err != nil {
+			t.Fatalf("ListMembers: %v", err)
+		}
+		for _, m := range members {
+			if m.UserID == person.UserID {
+				h.accountWithKey(t, m.UserID, m.DeviceID, m.SignatureKey)
+				out = append(out, m.LeafIndex)
+			}
+		}
+		return out
+	}
+	want := map[id.ID][]uint32{text.GroupID: leaves(text.GroupID), dm.GroupID: leaves(dm.GroupID)}
+	total := len(want[text.GroupID]) + len(want[dm.GroupID])
+	if len(want[text.GroupID]) == 0 || len(want[dm.GroupID]) == 0 {
+		t.Fatalf("the person's leaves are %v, want some in both groups", want)
+	}
+	h.listEveryDeviceOf(t, person.UserID)
+	if n, err := ds.ReconcileLeavesForTest(h.ds, ctx); err != nil || n != 0 {
+		t.Fatalf("before the deletion the sweep proposed %d (%v), want 0", n, err)
+	}
+
+	if _, err := ops.DeleteAccount(ctx, h.repo, person.UserID, h.clk.Now().Unix(), ops.DeleteAccountOptions{}); err != nil {
+		t.Fatalf("DeleteAccount: %v", err)
+	}
+	if n, err := ds.ReconcileLeavesForTest(h.ds, ctx); err != nil || n != total {
+		t.Fatalf("the sweep proposed %d (%v), want %d, one for each leaf", n, err, total)
+	}
+	for group, targets := range want {
+		row, err := h.repo.GetGroup(ctx, group)
+		if err != nil {
+			t.Fatalf("GetGroup: %v", err)
+		}
+		removes := map[uint32]int{}
+		for _, p := range h.proposalsAt(t, group, row.Epoch, false) {
+			if p.Origin == 0 && p.TargetLeaf != nil && mlswasi.ProposalKind(p.Kind) == mlswasi.ProposalRemove {
+				removes[*p.TargetLeaf]++
+			}
+		}
+		for _, leaf := range targets {
+			if removes[leaf] != 1 {
+				t.Errorf("%d Removes of leaf %d, want 1", removes[leaf], leaf)
+			}
+		}
+		if len(removes) != len(targets) {
+			t.Errorf("Removes of leaves %v, want only %v", removes, targets)
+		}
+	}
+	if n, err := ds.ReconcileLeavesForTest(h.ds, ctx); err != nil || n != 0 {
+		t.Fatalf("a second pass proposed %d (%v), want 0", n, err)
+	}
+}
+
+// The groups of revoked devices go first, and they never take the whole tick. Here the first ones cannot take a Remove
+// at all (they have no group state), so they are owed one for good; the walk still comes to every other group.
+func TestGroupsThatCannotTakeTheirRemoveDoNotStopTheWalk(t *testing.T) {
+	h := newDSHarness(t)
+	ctx := context.Background()
+	reg, _ := h.mustRegister(t)
+	const stuck = 100
+	user, device := id.New(), id.New()
+	h.account(t, user, device)
+	for i := range stuck {
+		gid := id.ID{0, 0, 1, byte(i)}
+		if err := h.repo.CreateGroup(ctx, store.GroupRow{GroupID: gid, Binding: []byte{0x80}, TargetID: gid, Ciphersuite: 1,
+			ExternalSenderKeyID: id.New(), E2EEVersion: 1, MediaVersion: 1, PolicyVersion: 1, Created: 1}); err != nil {
+			t.Fatalf("CreateGroup: %v", err)
+		}
+		if err := h.repo.ReplaceMembers(ctx, gid, 0, []store.MemberRow{{GroupID: gid, UserID: user, DeviceID: device, SignatureKey: make([]byte, 32)}}); err != nil {
+			t.Fatalf("ReplaceMembers: %v", err)
+		}
+	}
+	if err := h.repo.RevokeDevice(ctx, device, h.clk.Now().Unix()); err != nil {
+		t.Fatalf("RevokeDevice: %v", err)
+	}
+	// A user who lost access keeps their devices, so only the walk finds this group.
+	h.acl.forbid(h.memberSession(t, reg.GroupID, 5).UserID)
+
+	// A tick gives the walk 32 groups at least: 101 groups are 4 ticks.
+	for range 4 {
+		n, err := ds.ReconcileLeavesForTest(h.ds, ctx)
+		if err != nil {
+			t.Fatalf("reconcile: %v", err)
+		}
+		if n > 0 {
+			return
+		}
+	}
+	t.Fatal("the walk never came to the group behind those that cannot take their Remove")
+}
+
+// A closed group keeps its member rows, and a group of an unknown epoch heals first: no Remove can be proposed there, and
+// asking for one is no error.
+func TestARemoveWhereNoneCanBeProposedIsNoError(t *testing.T) {
+	h := newDSHarness(t)
+	ctx := context.Background()
+	reg, _ := h.mustRegister(t)
+	device := h.memberSession(t, reg.GroupID, 1).DeviceID
+	ask := func(what string) {
+		t.Helper()
+		if err := h.ds.ProposeRemoveDevice(ctx, reg.GroupID, device, id.New()); err != nil {
+			t.Errorf("%s: %v, want nil", what, err)
+		}
+		if rows := h.instanceRemovesOf(t, reg.GroupID, 1); len(rows) != 0 {
+			t.Errorf("%s: %d Removes, want none", what, len(rows))
+		}
+	}
+	if err := h.repo.MarkAllGroupsEpochUnknown(ctx, h.clk.Now().Unix()+3600); err != nil {
+		t.Fatalf("MarkAllGroupsEpochUnknown: %v", err)
+	}
+	ask("a group of an unknown epoch")
+	if err := h.repo.CloseGroup(ctx, reg.GroupID, h.clk.Now().Unix()); err != nil {
+		t.Fatalf("CloseGroup: %v", err)
+	}
+	ask("a closed group")
 }

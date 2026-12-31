@@ -1044,7 +1044,8 @@ func (h *Calls) settle(ctx context.Context, ch store.ChannelRow, row store.Voice
 	return h.reconcileOutcome(ctx, d, ch, row, identity, nil, dropSlot)
 }
 
-// reconcileJoiner reconciles a participant LiveKit reports joined and reports whether it was cut.
+// reconcileJoiner reconciles a participant LiveKit reports joined and reports whether it was cut. A participant whose
+// token is older than a moderator's move or disconnect of its device is cut again (cutSinceMint).
 func (h *Calls) reconcileJoiner(ctx context.Context, row store.VoiceSessionRow, identity string) (bool, error) {
 	if h.sfu == nil {
 		return false, nil
@@ -1056,6 +1057,10 @@ func (h *Calls) reconcileJoiner(ctx context.Context, row store.VoiceSessionRow, 
 		return false, err
 	}
 	defer unlock()
+	// The /rtc gate let the join through just before a moderator's cut, which found nobody to remove: it lands now.
+	if dev, err := id.Parse(identity); err == nil && h.cutSinceMint(cur.LivekitRoom, dev) {
+		return true, h.removeDevice(lctx, h.deps(), cur, dev, true)
+	}
 	return h.settle(lctx, ch, cur, identity, false)
 }
 

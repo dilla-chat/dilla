@@ -1,7 +1,7 @@
 //! `ConfirmDialog` (packages/ui/src/ConfirmDialog): a confirmation over [`Dialog`]. Focus goes to the first field the caller
 //! passes (`field_focus`), otherwise to Cancel, never to the destructive button. The confirm button is disabled while
 //! `can_confirm` is false or the action is busy. A refusal is shown under the fields; when it arrives with the end of a busy
-//! state, focus moves to Cancel, next to it.
+//! state, focus moves to Cancel, next to it, unless the caller names where the person goes on (`keyboard`).
 
 use std::rc::Rc;
 
@@ -96,6 +96,8 @@ pub struct ConfirmDialog {
     person_picture: Option<AvatarPicture>,
     fields: Option<AnyElement>,
     field_focus: Option<FocusHandle>,
+    confirm_focus: Option<FocusHandle>,
+    keyboard: Option<FocusHandle>,
     on_confirm: Option<Handler>,
     on_close: Option<Handler>,
     on_backdrop: Option<Handler>,
@@ -128,6 +130,8 @@ impl ConfirmDialog {
             person_picture: None,
             fields: None,
             field_focus: None,
+            confirm_focus: None,
+            keyboard: None,
             on_confirm: None,
             on_close: None,
             on_backdrop: None,
@@ -188,6 +192,19 @@ impl ConfirmDialog {
         self
     }
 
+    /// The confirm button's focus, for a dialog that moves the keyboard to it.
+    pub fn confirm_focus(mut self, handle: &FocusHandle) -> Self {
+        self.confirm_focus = Some(handle.clone());
+        self
+    }
+
+    /// Where the person goes on, when that is neither the first field nor Cancel: focus goes there as the dialog opens
+    /// and after a refusal. Never a destructive button.
+    pub fn keyboard(mut self, handle: &FocusHandle) -> Self {
+        self.keyboard = Some(handle.clone());
+        self
+    }
+
     pub fn on_confirm(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_confirm = Some(Rc::new(handler));
         self
@@ -221,7 +238,7 @@ impl RenderOnce for ConfirmDialog {
         let was_busy = memory.read(cx).was_busy;
         memory.update(cx, |m, _| m.was_busy = self.busy);
         if self.open && refusal_arrived(was_busy, self.busy, self.error.is_some()) {
-            let target = cancel.clone();
+            let target = self.keyboard.clone().unwrap_or_else(|| cancel.clone());
             window.defer(cx, move |window, cx| target.focus(window, cx));
         }
 
@@ -236,6 +253,9 @@ impl RenderOnce for ConfirmDialog {
             .variant(variant)
             .size(ButtonSize::Dialog)
             .disabled(disabled);
+        if let Some(handle) = &self.confirm_focus {
+            confirm = confirm.focus_handle(handle);
+        }
         if let Some(handler) = self.on_confirm {
             confirm = confirm.on_click(move |_, window, cx| handler(window, cx));
         }
@@ -275,7 +295,7 @@ impl RenderOnce for ConfirmDialog {
                 Some(wrap) => wrap(confirm.into_any_element()),
                 None => confirm.into_any_element(),
             })
-            .initial_focus(match &self.field_focus {
+            .initial_focus(match self.keyboard.as_ref().or(self.field_focus.as_ref()) {
                 Some(h) => InitialFocus::Handle(h.clone()),
                 None => InitialFocus::Close,
             });

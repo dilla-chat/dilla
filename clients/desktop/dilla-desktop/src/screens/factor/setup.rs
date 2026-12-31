@@ -17,6 +17,7 @@ use dilla_client::features::factors::{
     BackupCodes, FactorError, Factors, InstanceDoc, StepUpToken, TotpKey, is_six_digits,
     passkey_name_fits,
 };
+use dilla_client::state::factors::Factors as FactorsView;
 use gpui::{
     AnyElement, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, EventEmitter,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString,
@@ -114,6 +115,8 @@ enum Step {
     Choose,
     Totp,
     Passkey,
+    /// The instance wants the password before an account's first factor.
+    Password,
     Codes,
     Done,
 }
@@ -130,12 +133,26 @@ pub struct FactorSetupView {
     step: Step,
     choice: Choice,
     busy: bool,
+    /// The passkey was made, and the instance is asked to keep it.
+    finishing: bool,
     problem: Option<String>,
     key: Option<TotpKey>,
     code: Entity<CodeField>,
     code_error: Option<&'static str>,
     name: Entity<InputState>,
     name_error: Option<&'static str>,
+    password: Entity<InputState>,
+    password_error: Option<String>,
+    /// The password was one that the host made ([`Self::one_time`] holds it): a new one goes with it.
+    choose: bool,
+    one_time: Option<Zeroizing<String>>,
+    /// The new password, typed twice.
+    next: Entity<InputState>,
+    again: Entity<InputState>,
+    /// What the password gave, for the next begin, which spends it.
+    proof: Option<StepUpToken>,
+    /// The password was given before, and nothing was added with it.
+    proved: bool,
     codes: Zeroizing<Vec<String>>,
     ack: bool,
     added: Added,
@@ -168,6 +185,15 @@ pub fn shared_refusal(e: &FactorError) -> Option<String> {
         return Some(t("factor.error.network").to_owned());
     }
     None
+}
+
+/// The factor of an account that owes none, only where the instance says both.
+fn in_place(f: &FactorsView) -> Option<Added> {
+    (!f.owed && f.holds_factor()).then_some(if f.totp.is_some() {
+        Added::Totp
+    } else {
+        Added::Passkey
+    })
 }
 
 /// What a confirm dialog's refused request says: the unreachable-server copy for `E_NETWORK` (every dialog says it the
@@ -227,6 +253,11 @@ impl FactorSetupView {
         format!("{:?}", self.step)
     }
 
+    /// Whether an answer of the instance, or of the browser, is still to come.
+    pub fn is_busy(&self) -> bool {
+        self.busy
+    }
+
     /// The authenticator app's secret the step shows (a person's app reads it from the QR code).
     pub fn shown_secret(&self) -> Option<String> {
         self.secret_text.as_ref().map(ToString::to_string)
@@ -245,6 +276,16 @@ impl FactorSetupView {
     /// The app step's Back: the choice again.
     pub fn press_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_choice(window, cx);
+    }
+
+    /// The password step's field.
+    pub fn password_field(&self) -> Entity<InputState> {
+        self.password.clone()
+    }
+
+    /// The password step's error.
+    pub fn password_problem(&self) -> Option<&str> {
+        self.password_error.as_deref()
     }
 
     /// Whether the code field has the keyboard.
@@ -310,6 +351,12 @@ impl FactorSetupView {
         this
     }
 
+    /// Automation: the instance wants the password before the authenticator app.
+    #[cfg(feature = "automation")]
+    pub fn wants_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ask_password(Choice::App, window, cx);
+    }
+
     /// The view at its first step, before anything is asked of the instance: [`Self::new`] and [`Self::fixture`] both
     /// start here, `factors` the only difference (the factors snapshot is the `AppState::factors` slice either way).
     fn build(
@@ -322,7 +369,23 @@ impl FactorSetupView {
     ) -> Self {
         let code = cx.new(|cx| CodeField::new("factor-totp-code", cx));
         let name = cx.new(|cx| InputState::new(window, cx));
+        let [password, next, again] =
+            [(); 3].map(|()| cx.new(|cx| InputState::new(window, cx).masked(true)));
+        let typed = |field: &Entity<InputState>, window: &mut Window, cx: &mut Context<Self>| {
+            cx.subscribe_in(
+                field,
+                window,
+                |this: &mut Self, _, e: &InputEvent, window, cx| match e {
+                    InputEvent::PressEnter { .. } => this.submit_password(window, cx),
+                    InputEvent::Change if this.password_error.take().is_some() => cx.notify(),
+                    _ => {}
+                },
+            )
+        };
         let subscriptions = vec![
+            typed(&password, window, cx),
+            typed(&next, window, cx),
+            typed(&again, window, cx),
             cx.subscribe_in(
                 &code,
                 window,
@@ -369,12 +432,21 @@ impl FactorSetupView {
             step,
             choice,
             busy: false,
+            finishing: false,
             problem: None,
             key: None,
             code,
             code_error: None,
             name,
             name_error: None,
+            password,
+            password_error: None,
+            choose: false,
+            one_time: None,
+            next,
+            again,
+            proof: None,
+            proved: false,
             codes: Zeroizing::new(Vec::new()),
             ack: false,
             added: Added::Totp,
@@ -400,6 +472,12 @@ impl FactorSetupView {
         self
     }
 
+    /// Whether this holds backup codes, or waits for an answer that may bring them.
+    pub fn may_bring_codes(&self) -> bool {
+        let confirming = self.step == Step::Totp && self.key.is_some();
+        !self.codes.is_empty() || (self.busy && (confirming || self.finishing))
+    }
+
     fn embedded(&self) -> bool {
         matches!(self.origin, Origin::Settings { .. })
     }
@@ -422,18 +500,11 @@ impl FactorSetupView {
                 if let Ok(Some(f)) = read {
                     this.has_password = f.has_password;
                     this.passkey_count = f.passkeys.len();
-                    // Only a read that says the account owes nothing is trusted; when in doubt, the choice.
                     if this.step == Step::Choose
                         && !this.embedded()
-                        && !f.owed
-                        && f.holds_factor()
                         && !this.completed
+                        && let Some(added) = in_place(&f)
                     {
-                        let added = if f.totp.is_some() {
-                            Added::Totp
-                        } else {
-                            Added::Passkey
-                        };
                         this.finish(added, window, cx);
                     }
                 }
@@ -463,29 +534,45 @@ impl FactorSetupView {
         self.generation += 1;
         self.problem = None;
         self.busy = false;
+        self.finishing = false;
         self.step = step;
         cx.notify();
     }
 
-    fn show_choice(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    fn show_choice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_step(window, cx);
+        self.go(Step::Choose, cx);
+    }
+
+    /// Lets go of what the step on show holds: the setup key, what was typed, the ceremony. A passkey's name stays.
+    fn leave_step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_ceremony();
         self.key = None;
         self.secret_text = None;
         self.code_error = None;
         self.name_error = None;
+        self.password_error = None;
         self.code.update(cx, |c, cx| c.clear(cx));
-        self.go(Step::Choose, cx);
+        self.choose = false;
+        self.one_time = None;
+        self.empty_passwords(window, cx);
     }
 
-    fn stepup(&self) -> Option<StepUpToken> {
-        match &self.origin {
-            Origin::Settings { stepup, .. } => Some(stepup.clone()),
-            _ => None,
+    fn empty_passwords(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for field in [&self.password, &self.next, &self.again] {
+            field.update(cx, |s, cx| s.set_value("", window, cx));
         }
     }
 
-    /// A refused token in Settings hands back to the host; in the set-up origins (which send none) a 403 `E_STEP_UP`
-    /// means another device added a factor: the factors are read again and the choice shows.
+    fn stepup(&mut self) -> Option<StepUpToken> {
+        match &self.origin {
+            Origin::Settings { stepup, .. } => Some(stepup.clone()),
+            _ => self.proof.take(),
+        }
+    }
+
+    /// A refused token in Settings hands back to the host. In the set-up origins a 403 `E_STEP_UP` means that another
+    /// device added a factor, or that the instance wants the password first: the factors are read again and tell which.
     fn step_up_refused(
         &mut self,
         e: &FactorError,
@@ -498,15 +585,201 @@ impl FactorSetupView {
         if self.embedded() {
             cx.emit(SetupEvent::StepUpLost(Lost::Expired));
         } else {
-            self.show_choice(window, cx);
-            self.load(window, cx);
+            let chosen = match self.step {
+                Step::Passkey => Choice::Passkey,
+                _ => Choice::App,
+            };
+            self.look_again(chosen, None, window, cx);
         }
         true
     }
 
+    /// Reads the factors after a refusal of what the person had `chosen` ([`Self::looked_again`]).
+    fn look_again(
+        &mut self,
+        chosen: Choice,
+        over: Option<FactorError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(factors) = &self.factors else {
+            return;
+        };
+        let read = factors.refresh();
+        self.generation += 1;
+        self.busy = true;
+        let g = self.generation;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let read = read.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.generation == g {
+                    this.looked_again(chosen, over, read, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Nothing is owed any more: the set-up ends. Still owed: the password is asked for, unless there is none or `over`
+    /// says that the instance takes none; then the choice shows, and why.
+    fn looked_again(
+        &mut self,
+        chosen: Choice,
+        over: Option<FactorError>,
+        read: Result<Option<FactorsView>, FactorError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.busy = false;
+        let refused = |e: &FactorError| {
+            shared_refusal(e).unwrap_or_else(|| tf("factor.error.other", &[("code", &e.code)]))
+        };
+        let problem = match read {
+            Ok(Some(f)) => {
+                self.has_password = f.has_password;
+                self.passkey_count = f.passkeys.len();
+                if let Some(added) = in_place(&f) {
+                    self.leave_step(window, cx);
+                    self.generation += 1;
+                    return self.finish(added, window, cx);
+                }
+                match over {
+                    None if f.has_password => return self.ask_password(chosen, window, cx),
+                    None => refused(&FactorError::new(403, "E_STEP_UP")),
+                    Some(e) => refused(&e),
+                }
+            }
+            // The account left; the window shows what became of it.
+            Ok(None) => return self.show_choice(window, cx),
+            Err(e) => refused(&e),
+        };
+        self.show_choice(window, cx);
+        self.problem = Some(problem);
+        cx.notify();
+    }
+
+    fn ask_password(&mut self, chosen: Choice, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_step(window, cx);
+        self.choice = chosen;
+        self.go(Step::Password, cx);
+        self.password.update(cx, |s, cx| s.focus(window, cx));
+    }
+
+    fn submit_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || self.step != Step::Password {
+            return;
+        }
+        let read = |field: &Entity<InputState>| Zeroizing::new(field.read(cx).value().to_string());
+        let held = if self.choose {
+            self.one_time.clone()
+        } else {
+            None
+        };
+        let (typed, next, problem) = match held {
+            Some(one_time) => {
+                let next = read(&self.next);
+                let problem = super::settings::new_password_problem(&next, &read(&self.again));
+                (one_time, Some(next), problem)
+            }
+            None => {
+                let typed = read(&self.password);
+                let problem = typed.is_empty().then_some("factor.error.required");
+                (typed, None, problem)
+            }
+        };
+        if let Some(problem) = problem {
+            self.password_error = Some(t(problem).to_owned());
+            return cx.notify();
+        }
+        let Some(factors) = &self.factors else {
+            return;
+        };
+        self.one_time = Some(typed.clone());
+        let reply = dilla_client::waited(|| factors.step_up_first(typed, next));
+        self.empty_passwords(window, cx);
+        self.password_error = None;
+        self.busy = true;
+        let g = self.generation;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = reply.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.generation == g {
+                    this.password_answered(answer, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The password was right: on with what the person had chosen. It was wrong: another try.
+    fn password_answered(
+        &mut self,
+        answer: Result<StepUpToken, FactorError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.busy = false;
+        let e = match answer {
+            Ok(token) => {
+                self.choose = false;
+                self.one_time = None;
+                self.proof = Some(token);
+                self.proved = true;
+                match self.choice {
+                    Choice::App => self.begin_totp(window, cx),
+                    Choice::Passkey => {
+                        self.go(Step::Passkey, cx);
+                        self.submit_passkey(window, cx);
+                    }
+                }
+                return;
+            }
+            Err(e) => e,
+        };
+        // The password is one that the host made: it goes again with a new one. Asked for once; a second time is an error.
+        if e.code == "E_NEW_PASSWORD" && self.one_time.is_some() && !self.choose {
+            self.choose = true;
+            self.next.update(cx, |s, cx| s.focus(window, cx));
+            return cx.notify();
+        }
+        if self.choose && e.is(400, "E_INVALID_REQUEST") {
+            self.password_error = Some(t("factor.password.same").to_owned());
+            self.next.update(cx, |s, cx| s.focus(window, cx));
+            return cx.notify();
+        }
+        // Its time is over, or the new one was written and the answer to that was lost: a password is asked for again.
+        let perhaps_saved = self.choose && e.is_step_up();
+        if perhaps_saved {
+            self.choose = false;
+        }
+        if !self.choose {
+            self.one_time = None;
+        }
+        // The account has no password, or a factor by now, or the instance is an older one: nothing to ask for.
+        if e.status == 404 || e.is(400, "E_INVALID_REQUEST") || e.is(403, "E_STEP_UP_FACTOR") {
+            return self.look_again(self.choice, Some(e), window, cx);
+        }
+        self.password_error = Some(if perhaps_saved {
+            t("factor.password.over").to_owned()
+        } else if e.is_step_up() {
+            t("factorSettings.stepUp.failed").to_owned()
+        } else {
+            shared_refusal(&e).unwrap_or_else(|| tf("factor.error.other", &[("code", &e.code)]))
+        });
+        let field = if self.choose {
+            &self.next
+        } else {
+            &self.password
+        };
+        field.update(cx, |s, cx| s.focus(window, cx));
+        cx.notify();
+    }
+
     fn begin_totp(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.go(Step::Totp, cx);
-        let Some(factors) = &self.factors else {
+        let Some(factors) = self.factors.clone() else {
             return;
         };
         let reply = factors.totp_begin(self.stepup());
@@ -654,6 +927,7 @@ impl FactorSetupView {
         self.name_error = None;
         self.problem = None;
         self.busy = true;
+        self.finishing = false;
         self.added_name = Some(name.clone());
         self.token_spent = self.embedded();
         let g = self.generation;
@@ -702,6 +976,7 @@ impl FactorSetupView {
                 if finish_guard.is_cancelled() {
                     return Err(Ended::Browser(BrowserAuthError::Cancelled));
                 }
+                let _ = this.update(cx, |this, _| this.finishing = this.generation == g);
                 factors
                     .passkey_finish(ceremony.id, response, &name)
                     .await
@@ -803,6 +1078,7 @@ impl FactorSetupView {
             }
             Step::Totp => self.submit_totp(window, cx),
             Step::Passkey => self.submit_passkey(window, cx),
+            Step::Password => self.submit_password(window, cx),
             Step::Codes => {
                 if self.ack {
                     let added = self.added;
@@ -832,6 +1108,8 @@ impl FactorSetupView {
                 "factor.totp.title"
             }),
             Step::Passkey => t("factor.passkey.title"),
+            Step::Password if self.choose => t("factorSignin.newPassword.title"),
+            Step::Password => t("factorSettings.stepUp.title"),
             Step::Codes => t("factor.codes.title"),
             Step::Done => t("factor.done.title"),
         }
@@ -1076,6 +1354,69 @@ impl FactorSetupView {
                 };
                 primary(label, !self.busy, cx)
             }
+            Step::Password if self.choose => {
+                let why = tf("factor.password.newBody", &[("instance", &instance)]);
+                push_part(&mut body, lead(embedded, why));
+                let mut next = TextField::new(
+                    "factor-password-new",
+                    t("settings.password.new"),
+                    &self.next,
+                )
+                .hint(t("settings.password.newHint"));
+                if let Some(e) = self.password_error.clone() {
+                    next = next.error(e);
+                }
+                let again = TextField::new(
+                    "factor-password-again",
+                    t("settings.password.confirm"),
+                    &self.again,
+                );
+                for (id, field) in [
+                    ("factor-password-new", next),
+                    ("factor-password-again", again),
+                ] {
+                    push_part(&mut body, tracked_box(id, field).into_any_element());
+                }
+                below.push(nav_row(back(cx), None));
+                let label = if self.busy {
+                    t("settings.password.busy")
+                } else {
+                    t("factorSignin.newPassword.submit")
+                };
+                primary(label, !self.busy, cx)
+            }
+            Step::Password => {
+                if self.proved {
+                    push_part(&mut body, lead(embedded, t("factorSettings.stepUp.again")));
+                }
+                let why = tf("factor.password.body", &[("instance", &instance)]);
+                push_part(&mut body, lead(embedded, why));
+                let mut field = TextField::new(
+                    "factor-password",
+                    t("factorSettings.stepUp.password"),
+                    &self.password,
+                );
+                if let Some(e) = self.password_error.clone() {
+                    field = field.error(e);
+                }
+                push_part(
+                    &mut body,
+                    tracked_box("factor-password", field).into_any_element(),
+                );
+                let forgot = tf("factor.password.forgot", &[("instance", &instance)]);
+                push_part(
+                    &mut body,
+                    tracked_box("factor-password-forgot", lead(embedded, forgot))
+                        .into_any_element(),
+                );
+                below.push(nav_row(back(cx), None));
+                let label = if self.busy {
+                    t("factorSettings.stepUp.working")
+                } else {
+                    t("factorSettings.stepUp.confirm")
+                };
+                primary(label, !self.busy, cx)
+            }
             Step::Codes => {
                 push_part(&mut body, lead(embedded, t("factor.codes.body")));
                 push_part(&mut body, lead(embedded, t("factor.codes.notKey")));
@@ -1292,6 +1633,47 @@ mod step_tests {
     }
 }
 
+/// Where a set-up in Settings stands, for the tests of the section that holds it.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+pub(super) enum UnderWay {
+    Nothing,
+    Begin,
+    Confirm,
+    Browser,
+    Finish,
+}
+
+#[cfg(test)]
+impl FactorSetupView {
+    pub(super) fn under_way(w: UnderWay, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let start = match w {
+            UnderWay::Browser | UnderWay::Finish => Choice::Passkey,
+            _ => Choice::App,
+        };
+        let origin = Origin::Settings {
+            stepup: StepUpToken(Zeroizing::new("proof".to_owned())),
+            start,
+        };
+        let server = url::Url::parse("https://dilla.test").unwrap();
+        let mut this = Self::build(None, None, server, origin, window, cx);
+        this.busy = !matches!(w, UnderWay::Nothing);
+        this.finishing = matches!(w, UnderWay::Finish);
+        this.key = matches!(w, UnderWay::Nothing | UnderWay::Confirm).then(|| TotpKey {
+            secret: Zeroizing::new("KEY".into()),
+            uri: Zeroizing::new("otpauth://totp/x".into()),
+        });
+        this
+    }
+
+    /// The instance answered: with codes, or with a refusal.
+    pub(super) fn answered(&mut self, codes: &[&str], cx: &mut Context<Self>) {
+        self.busy = false;
+        self.codes = Zeroizing::new(codes.iter().map(|c| (*c).to_owned()).collect());
+        cx.notify();
+    }
+}
+
 #[cfg(all(test, feature = "automation"))]
 mod tests {
     use super::*;
@@ -1377,5 +1759,222 @@ mod tests {
                 Some("DILLAFIXTURETOTPKEYFORDOCSHOTSAA")
             );
         });
+    }
+
+    /// A set-up like a live one's at `origin`, on the step of `chosen`.
+    fn at_step(
+        origin: Origin,
+        chosen: Choice,
+        cx: &mut gpui::TestAppContext,
+    ) -> (Entity<FactorSetupView>, &mut gpui::VisualTestContext) {
+        cx.update(crate::install);
+        cx.add_window_view(|window, cx| {
+            let server = url::Url::parse("https://dilla.test").unwrap();
+            let doc = InstanceDoc {
+                name: "dilla.test".into(),
+                passkeys: true,
+                oidc: false,
+            };
+            let mut v = FactorSetupView::fixture(server, origin, doc, None, None, window, cx);
+            match chosen {
+                Choice::App => v.begin_totp(window, cx),
+                Choice::Passkey => {
+                    v.open_passkey(window, cx);
+                    v.name
+                        .update(cx, |s, cx| s.set_value("Work laptop", window, cx));
+                }
+            }
+            v
+        })
+    }
+
+    fn origins() -> [Origin; 3] {
+        let (step, progress) = (String::new(), (4, 6));
+        [
+            Origin::Required,
+            Origin::SignIn {
+                step: step.clone(),
+                progress,
+            },
+            Origin::Signup { step, progress },
+        ]
+    }
+
+    fn holds(
+        owed: bool,
+        app: bool,
+        has_password: bool,
+    ) -> Result<Option<FactorsView>, FactorError> {
+        Ok(Some(FactorsView {
+            owed,
+            totp: app.then_some(5),
+            has_password,
+            ..FactorsView::default()
+        }))
+    }
+
+    fn proof() -> StepUpToken {
+        StepUpToken(Zeroizing::new("proof".to_owned()))
+    }
+
+    /// Whether the window draws `selector`.
+    fn draws(selector: &'static str, cx: &mut gpui::VisualTestContext) -> bool {
+        cx.run_until_parked();
+        cx.debug_bounds(selector).is_some()
+    }
+
+    #[gpui::test]
+    fn an_owed_factor_asks_for_the_password_when_the_server_wants_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        for origin in origins() {
+            for (chosen, step) in [(Choice::App, "Totp"), (Choice::Passkey, "Passkey")] {
+                let (view, vcx) = at_step(origin.clone(), chosen, cx);
+                view.update_in(vcx, |v, window, cx| {
+                    v.looked_again(chosen, None, holds(true, false, true), window, cx);
+                    assert_eq!(v.step_name(), "Password");
+                    assert!(v.problem.is_none());
+                });
+                assert!(
+                    draws("factor-password-forgot", vcx),
+                    "whoever forgot it is told"
+                );
+                // A way back beside the field; the forced screen's "Forget this device" is not the only one.
+                assert!(draws("factor-password", vcx) && draws("factor-back", vcx));
+                let typed = |vcx: &mut gpui::VisualTestContext| {
+                    vcx.simulate_input("not it");
+                    view.read_with(vcx, |v, cx| v.password.read(cx).value().to_string())
+                };
+                assert_eq!(typed(vcx), "not it", "the field has the keyboard");
+                view.update_in(vcx, |v, window, cx| {
+                    let wrong = FactorError::new(403, "E_STEP_UP");
+                    v.password_answered(Err(wrong), window, cx);
+                    assert_eq!(v.step_name(), "Password", "asked for again");
+                    assert_eq!(v.password_problem(), Some("That password did not work."));
+                    v.password_answered(Ok(proof()), window, cx);
+                    assert_eq!(v.step_name(), step, "on with what was chosen");
+                    if chosen == Choice::Passkey {
+                        assert_eq!(v.passkey_name(cx), "Work laptop");
+                    }
+                    assert!(v.stepup().is_some(), "the begin sends it");
+                    assert!(v.stepup().is_none(), "once");
+                    // Refused all the same, or the passkey was cancelled and tried again: asked again, saying so.
+                    v.looked_again(chosen, None, holds(true, false, true), window, cx);
+                    assert!(v.step_name() == "Password" && v.proved);
+                });
+            }
+        }
+    }
+
+    /// A password that the host made takes a new one beside it; it is held only while that is chosen.
+    #[gpui::test]
+    fn a_one_time_password_asks_for_a_new_one(cx: &mut gpui::TestAppContext) {
+        let new_first = || FactorError::new(409, "E_NEW_PASSWORD");
+        let (view, vcx) = at_step(Origin::Required, Choice::App, cx);
+        view.update_in(vcx, |v, window, cx| {
+            v.looked_again(Choice::App, None, holds(true, false, true), window, cx);
+            v.one_time = Some(Zeroizing::new("one-time".to_owned()));
+            v.password_answered(Err(new_first()), window, cx);
+            assert!(v.choose && v.password_problem().is_none());
+        });
+        assert!(draws("factor-password-new", vcx) && draws("factor-password-again", vcx));
+        assert!(!draws("factor-password", vcx), "not asked for twice");
+        vcx.simulate_input("short");
+        view.update_in(vcx, |v, window, cx| {
+            v.submit_password(window, cx);
+            assert_eq!(
+                v.password_problem(),
+                Some(t("settings.password.error.short"))
+            );
+            for (field, text) in [(&v.next, "twelve letters"), (&v.again, "twelve lettres")] {
+                field.update(cx, |s, cx| s.set_value(text, window, cx));
+            }
+            v.submit_password(window, cx);
+            assert_eq!(
+                v.password_problem(),
+                Some(t("settings.password.error.mismatch"))
+            );
+            // The one-time password again, and a network that broke: still choosing, and it is still held.
+            for (e, says) in [
+                (
+                    FactorError::new(400, "E_INVALID_REQUEST"),
+                    t("factor.password.same"),
+                ),
+                (FactorError::new(0, "E_NETWORK"), t("factor.error.network")),
+            ] {
+                v.password_answered(Err(e), window, cx);
+                assert!(v.step_name() == "Password" && v.choose && v.one_time.is_some());
+                assert_eq!(v.password_problem(), Some(says));
+            }
+            // Asked for a new one again after a new one was sent: said, not silently round in a circle.
+            v.password_answered(Err(new_first()), window, cx);
+            assert!(v.step_name() == "Password" && v.choose);
+            let other = tf("factor.error.other", &[("code", "E_NEW_PASSWORD")]);
+            assert_eq!(v.password_problem(), Some(other.as_str()));
+            // It is over: a password is asked for again, and nothing is held.
+            v.password_answered(Err(FactorError::new(403, "E_STEP_UP")), window, cx);
+            assert!(!v.choose && v.one_time.is_none());
+            assert_eq!(v.step_name(), "Password");
+            // Perhaps the new one was written and only the answer was lost.
+            assert_eq!(
+                v.password_problem(),
+                Some(
+                    "That did not work. Your new password may already be saved: try it, or the one-time password."
+                )
+            );
+            // Back while choosing.
+            v.one_time = Some(Zeroizing::new("one-time".to_owned()));
+            v.password_answered(Err(new_first()), window, cx);
+            v.press_back(window, cx);
+            assert!(!v.choose && v.one_time.is_none());
+            assert_eq!(v.step_name(), "Choose");
+            // Chosen: on with the app.
+            v.looked_again(Choice::App, None, holds(true, false, true), window, cx);
+            v.one_time = Some(Zeroizing::new("one-time".to_owned()));
+            v.password_answered(Err(new_first()), window, cx);
+            v.password_answered(Ok(proof()), window, cx);
+            assert!(!v.choose && v.one_time.is_none());
+            assert_eq!(v.step_name(), "Totp");
+        });
+    }
+
+    #[gpui::test]
+    fn an_owed_factor_added_elsewhere_ends_the_page(cx: &mut gpui::TestAppContext) {
+        for over in [None, Some(FactorError::new(403, "E_STEP_UP_FACTOR"))] {
+            let (view, vcx) = at_step(Origin::Required, Choice::Passkey, cx);
+            view.update_in(vcx, |v, window, cx| {
+                v.looked_again(Choice::Passkey, over, holds(false, true, true), window, cx);
+                assert_eq!(v.step_name(), "Done");
+                assert_eq!(v.added, Added::Totp, "what was added there");
+            });
+        }
+    }
+
+    /// The person is never sent back to the choice without a word, and never round in a circle.
+    #[gpui::test]
+    fn a_password_that_cannot_be_asked_for_is_said(cx: &mut gpui::TestAppContext) {
+        let other = |code: &str| tf("factor.error.other", &[("code", code)]);
+        let step_up = || FactorError::new(403, "E_STEP_UP");
+        for (over, read, says) in [
+            (None, holds(true, false, false), other("E_STEP_UP")),
+            (
+                Some(FactorError::new(404, "E_NOT_FOUND")),
+                holds(true, false, true),
+                other("E_NOT_FOUND"),
+            ),
+            (
+                None,
+                Err(FactorError::new(0, "E_NETWORK")),
+                t("factor.error.network").to_owned(),
+            ),
+            (None, Err(step_up()), other("E_STEP_UP")),
+        ] {
+            let (view, vcx) = at_step(Origin::Required, Choice::App, cx);
+            view.update_in(vcx, |v, window, cx| {
+                v.looked_again(Choice::App, over, read, window, cx);
+                assert_eq!(v.step_name(), "Choose");
+                assert_eq!(v.problem, Some(says));
+            });
+        }
     }
 }

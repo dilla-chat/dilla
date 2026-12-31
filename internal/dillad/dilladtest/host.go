@@ -631,8 +631,11 @@ func (h *Host) AsDevice(ctx context.Context, device id.ID, method, path string, 
 	if err != nil {
 		return 0, nil, fmt.Errorf("dilladtest: device %s: %w", device, err)
 	}
-	tok, err := s.Sessions().NewDeviceSession(ctx, s.Repo(), dev.UserID, dev.ID, dev.Tier)
-	if err != nil {
+	var tok auth.Token
+	if err := s.Repo().Tx(ctx, func(tx store.Repository) error {
+		tok, err = s.Sessions().NewDeviceSession(ctx, tx, dev.UserID, dev.ID, dev.Tier)
+		return err
+	}); err != nil {
 		return 0, nil, fmt.Errorf("dilladtest: a session for %s: %w", device, err)
 	}
 	var rd io.Reader
@@ -871,6 +874,19 @@ func (h *Host) ClearPassword(ctx context.Context, username string) error {
 		return fmt.Errorf("dilladtest: clear a password: %w", err)
 	}
 	return nil
+}
+
+// ResetPassword is `dillad admin user reset-password` for the account called username, with password as the one-time one.
+func (h *Host) ResetPassword(ctx context.Context, username, password string) error {
+	u, err := h.Server().Repo().GetUserByUsername(ctx, username)
+	if err != nil {
+		return fmt.Errorf("dilladtest: reset a password: %w", err)
+	}
+	phc, err := auth.NewHasher(auth.ParamsFromConfig(h.cfg.Auth.Password), 1).Hash(ctx, password)
+	if err != nil {
+		return fmt.Errorf("dilladtest: reset a password: %w", err)
+	}
+	return ops.ResetPassword(ctx, h.Server().Repo(), u.ID, phc, h.Clock().Now().Unix())
 }
 
 // WebhookURL is where the in-process LiveKit posts its webhooks: the host's own loopback receiver,

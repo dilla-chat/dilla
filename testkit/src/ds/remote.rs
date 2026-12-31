@@ -450,7 +450,7 @@ pub struct InstanceDocument {
 }
 
 /// `GET /v1/instance`: elements 3 (instance_id), 9 (external_sender_key_id) and 10
-/// (external_sender_pub) of the discovery document (twelve elements since wire 8).
+/// (external_sender_pub) of the discovery document. What an instance adds after them is skipped.
 fn instance_document_of(agent: &ureq::Agent, base: &str) -> Result<InstanceDocument, DsError> {
     let (status, out) = call(agent, "GET", &format!("{base}/v1/instance"), None, None)?;
     check_status(status, &out)?;
@@ -459,11 +459,11 @@ fn instance_document_of(agent: &ureq::Agent, base: &str) -> Result<InstanceDocum
 
 fn decode_instance_document(body: &[u8]) -> Result<InstanceDocument, CborError> {
     decode_strict(body, |d| {
-        // Wire 8 appends upload_classes as a twelfth element, information only and skipped.
+        // A client reads the elements it knows and skips any after them (upload_classes, features).
         let len = d.array_len()?;
-        if len != 11 && len != 12 {
+        if len < 11 {
             return Err(CborError::WrongArrayLen {
-                expected: 12,
+                expected: 11,
                 actual: len,
             });
         }
@@ -476,7 +476,7 @@ fn decode_instance_document(body: &[u8]) -> Result<InstanceDocument, CborError> 
         }
         let external_sender_key_id = d.bytes_exact::<16>()?;
         let external_sender_pub = d.bytes_exact::<32>()?;
-        if len == 12 {
+        for _ in 11..len {
             d.skip()?;
         }
         Ok(InstanceDocument {
@@ -1156,16 +1156,26 @@ fn decode_backups(bytes: &[u8]) -> Result<Vec<BackupItem>, CborError> {
     })
 }
 
+/// Elements after the third are read past, as the released apps do: a newer instance may add some.
 fn decode_dms(bytes: &[u8]) -> Result<Vec<DmInfo>, CborError> {
     decode_strict(bytes, |d| {
         (0..array_or_null(d)?)
             .map(|_| {
-                d.array(3)?;
+                let len = d.array_len()?;
+                if len < 3 {
+                    return Err(CborError::WrongArrayLen {
+                        expected: 3,
+                        actual: len,
+                    });
+                }
                 let channel_id = d.bytes_exact::<16>()?;
                 let kind = d.uint()?;
                 let members = (0..array_or_null(d)?)
                     .map(|_| d.bytes_exact::<16>())
                     .collect::<Result<Vec<_>, _>>()?;
+                for _ in 3..len {
+                    d.skip()?;
+                }
                 Ok(DmInfo {
                     channel_id,
                     kind,
@@ -1585,12 +1595,12 @@ fn enrol_second_factor_on(
             None,
         )?;
         check_status(status, &out)?;
-        // Five elements, or six since Task 11 added password_changed: only owed is read here.
+        // Five elements, six since Task 11 added password_changed, seven since the list of changes: only owed is read here.
         let owed = decode_strict(&out, |d: &mut Decoder<'_>| {
             let len = d.array_len()?;
-            if !(5..=6).contains(&len) {
+            if !(5..=7).contains(&len) {
                 return Err(CborError::WrongArrayLen {
-                    expected: 6,
+                    expected: 7,
                     actual: len,
                 });
             }
@@ -1908,6 +1918,13 @@ impl HttpDs {
                 e.array(0);
             }),
         )
+    }
+
+    /// `DELETE /v1/calls/{call_id}` (`204`): the call ends for everybody in it.
+    pub fn end_call(&mut self, call_id: &[u8; 16]) -> Result<(), DsError> {
+        let path = format!("/v1/calls/{}", hex::encode(call_id));
+        let (status, out) = self.socket_call("DELETE", &path, &[])?;
+        check_status(status, &out)
     }
 
     /// `PUT /v1/users/{user_id}/device-list`: `[version, blob, ssk_signature, prev_hash]`, where
@@ -3824,18 +3841,28 @@ mod tests {
                 external_sender_pub: [0x33; 32],
             }
         );
-        // Wire 8's twelve-element document, upload_classes last, reads the same.
-        let wire8 = cbor(|e| {
-            e.array(12);
-            e.array(1).uint(8);
-            e.array(1).uint(1);
-            e.array(1).uint(1);
-            e.bytes(&[0x11; 16]).uint(1).text("dilla.test").uint(0);
-            e.array(2).uint(0).uint(1);
-            e.uint(1).bytes(&[0x22; 16]).bytes(&[0x33; 32]);
-            e.array(1).array(2).uint(4).array(1).uint(5);
-        });
-        assert_eq!(decode_instance_document(&wire8).unwrap(), got);
+        // A longer document reads the same: upload_classes as the twelfth element, features as the thirteenth, and
+        // whatever a later instance adds.
+        for len in 12..=14 {
+            let longer = cbor(|e| {
+                e.array(len);
+                e.array(1).uint(8);
+                e.array(1).uint(1);
+                e.array(1).uint(1);
+                e.bytes(&[0x11; 16]).uint(1).text("dilla.test").uint(0);
+                e.array(2).uint(0).uint(1);
+                e.uint(1).bytes(&[0x22; 16]).bytes(&[0x33; 32]);
+                e.array(1).array(2).uint(4).array(1).uint(5);
+                for _ in 12..len {
+                    e.uint(1);
+                }
+            });
+            assert_eq!(
+                decode_instance_document(&longer).unwrap(),
+                got,
+                "{len} elements"
+            );
+        }
         // The nine-element document of before the key was published is refused, not misread.
         let old = cbor(|e| {
             e.array(9);
@@ -5235,6 +5262,51 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// A row of `GET /v1/dms` may be longer than this client knows, never shorter. The row after a longer one is read
+    /// from its own start.
+    #[test]
+    fn a_dm_row_may_grow_and_not_shrink() {
+        let rows = |len: usize| {
+            cbor(|e| {
+                e.array(2);
+                for id in [0x06, 0x08] {
+                    e.array(len).bytes(&[id; 16]);
+                    if len > 1 {
+                        e.uint(4);
+                    }
+                    if len > 2 {
+                        e.array(2).bytes(&[0x01; 16]).bytes(&[0x02; 16]);
+                    }
+                    if len > 3 {
+                        e.array(1).bytes(&[0x02; 16]);
+                    }
+                    if len > 4 {
+                        e.array(2).uint(7).null();
+                    }
+                }
+            })
+        };
+        let known: Vec<DmInfo> = [0x06, 0x08]
+            .map(|id| DmInfo {
+                channel_id: [id; 16],
+                kind: 4,
+                members: vec![[0x01; 16], [0x02; 16]],
+            })
+            .into();
+        for len in 3..=5 {
+            assert_eq!(decode_dms(&rows(len)).unwrap(), known, "{len} elements");
+        }
+        for len in 1..3 {
+            assert!(
+                matches!(
+                    decode_dms(&rows(len)),
+                    Err(CborError::WrongArrayLen { expected: 3, actual }) if actual == len
+                ),
+                "{len} elements"
+            );
+        }
     }
 
     /// web-3 L-GW-33: op 53 `[call_id, channel_id, user_id, state, expires_ts]` decodes into a ring; any other

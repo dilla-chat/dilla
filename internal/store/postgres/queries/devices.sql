@@ -11,11 +11,14 @@ SELECT * FROM devices WHERE user_id = $1 ORDER BY created;
 -- name: SetDeviceLabel :execrows
 UPDATE devices SET label = sqlc.narg(label) WHERE id = sqlc.arg(id) AND user_id = sqlc.arg(user_id) AND revoked_at IS NULL;
 
+-- name: ClearDeviceLabelsByUser :execrows
+UPDATE devices SET label = NULL WHERE user_id = $1 AND label IS NOT NULL;
+
 -- name: TouchDevice :exec
 UPDATE devices SET last_seen = $1 WHERE id = $2;
 
 -- name: RevokeDevice :exec
-UPDATE devices SET revoked_at = $1 WHERE id = $2;
+UPDATE devices SET revoked_at = $1 WHERE id = $2 AND revoked_at IS NULL;
 
 -- name: PutDeviceList :exec
 INSERT INTO device_lists (user_id, version, blob, ssk_signature, prev_hash, created)

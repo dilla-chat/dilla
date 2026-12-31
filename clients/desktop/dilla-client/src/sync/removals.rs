@@ -15,8 +15,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use dilla_core::bot::RemovalProof;
-use dilla_core::client::RemovalFeedEntry;
+use dilla_core::bot::{FileRemovalProof, RemovalProof};
+use dilla_core::client::{ClientCore, Rechecked, RemovalFeedEntry};
 
 use crate::client::Inner;
 use crate::http::routes as r;
@@ -32,6 +32,121 @@ use super::value::{self, DecodeError, arr};
 pub const PAGE_LIMIT: u64 = 250;
 /// removals.ts `PAGE_BUDGET`: pages read per recovery before it gives up (E_REMOVAL_SYNC_LIMIT).
 pub const PAGE_BUDGET: u32 = 8;
+
+/// The two feeds of a community group that one reader follows. They share how a page is read and judged and the wait for a
+/// signer's list; each has its own revisions, cursor and entries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Feed {
+    /// Removed messages.
+    Messages,
+    /// Files removed from messages ([`super::file_removals`]).
+    Files,
+}
+
+type CoreAnswer<T> = Result<T, dilla_core::client::ClientError>;
+
+impl Feed {
+    /// Ingests `entries` and answers the cursor; none of them moves nothing.
+    fn ingest(
+        self,
+        c: &mut ClientCore,
+        group: &[u8; 16],
+        entries: &[RemovalFeedEntry],
+    ) -> CoreAnswer<u64> {
+        match self {
+            Self::Messages => c.ingest_removals(group, entries),
+            Self::Files => c.ingest_file_removals(group, entries),
+        }
+    }
+
+    fn ingest_unchecked(
+        self,
+        c: &mut ClientCore,
+        group: &[u8; 16],
+        entry: &RemovalFeedEntry,
+    ) -> CoreAnswer<u64> {
+        match self {
+            Self::Messages => c.ingest_unchecked_removal(group, entry),
+            Self::Files => c.ingest_unchecked_file_removal(group, entry),
+        }
+    }
+
+    /// The stored entries after `after` that this device could not check, a page of them.
+    pub(super) fn unverified(
+        self,
+        c: &ClientCore,
+        group: &[u8; 16],
+        after: u64,
+    ) -> CoreAnswer<Vec<RemovalFeedEntry>> {
+        let limit = PAGE_LIMIT as u32;
+        match self {
+            Self::Messages => c.unverified_removals(group, after, limit),
+            Self::Files => c.unverified_file_removals(group, after, limit),
+        }
+    }
+
+    /// Judges a page of `signer`'s unchecked entries after `after` and up to `upto` ([`ClientCore::recheck_removals`]).
+    pub(super) fn recheck(
+        self,
+        c: &mut ClientCore,
+        group: &[u8; 16],
+        signer: &[u8; 16],
+        after: u64,
+        upto: u64,
+    ) -> CoreAnswer<Rechecked> {
+        match self {
+            Self::Messages => c.recheck_removals(group, signer, after, upto),
+            Self::Files => c.recheck_file_removals(group, signer, after, upto),
+        }
+    }
+
+    fn verifies(
+        self,
+        c: &ClientCore,
+        group: &[u8; 16],
+        entry: &RemovalFeedEntry,
+    ) -> CoreAnswer<bool> {
+        match self {
+            Self::Messages => c.removal_verifies(group, entry),
+            Self::Files => c.file_removal_verifies(group, entry),
+        }
+    }
+
+    fn actor_history_version(
+        self,
+        c: &ClientCore,
+        group: &[u8; 16],
+        entry: &RemovalFeedEntry,
+    ) -> CoreAnswer<u64> {
+        match self {
+            Self::Messages => c.removal_actor_history_version(group, entry),
+            Self::Files => c.file_removal_actor_history_version(group, entry),
+        }
+    }
+
+    fn refresh_actor_history(
+        self,
+        c: &mut ClientCore,
+        group: &[u8; 16],
+        entry: &RemovalFeedEntry,
+        history: &[u8],
+        head: &[u8],
+    ) -> CoreAnswer<u64> {
+        match self {
+            Self::Messages => c.refresh_removal_actor_history(group, entry, history, head),
+            Self::Files => c.refresh_file_removal_actor_history(group, entry, history, head),
+        }
+    }
+
+    /// The moderator that `proof` names.
+    fn actor(self, proof: &[u8]) -> Result<[u8; 16], SyncError> {
+        let actor = match self {
+            Self::Messages => RemovalProof::decode(proof).map(|p| p.actor_user),
+            Self::Files => FileRemovalProof::decode(proof).map(|p| p.actor_user),
+        };
+        Ok(*actor.map_err(|_| feed_error("malformed proof"))?.as_bytes())
+    }
+}
 
 /// One page of the feed: `[removal_rows, next_revision]`, each row `[revision, proof, signature64, accepted_at]`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -196,16 +311,14 @@ fn check_page(page: &RemovalPage, cursor: u64) -> Result<(), SyncError> {
 /// A moderator, by user id, and their entries of one page.
 type ActorEntries = ([u8; 16], Vec<RemovalFeedEntry>);
 
-fn actor_of(row: &RemovalFeedEntry) -> Result<[u8; 16], SyncError> {
-    let proof = RemovalProof::decode(&row.proof).map_err(|_| feed_error("malformed proof"))?;
-    Ok(*proof.actor_user.as_bytes())
-}
-
-/// The entries of `page` by actor, in the order the actors first appear.
-fn actors_of(page: &RemovalPage) -> Result<Vec<ActorEntries>, SyncError> {
+/// The entries of `rows` by actor, in the order the actors first appear.
+pub(super) fn actors_of(
+    feed: Feed,
+    rows: &[RemovalFeedEntry],
+) -> Result<Vec<ActorEntries>, SyncError> {
     let mut out: Vec<ActorEntries> = Vec::new();
-    for row in &page.rows {
-        let actor = actor_of(row)?;
+    for row in rows {
+        let actor = feed.actor(&row.proof)?;
         match out.iter_mut().find(|(a, _)| *a == actor) {
             Some((_, rows)) => rows.push(row.clone()),
             None => out.push((actor, vec![row.clone()])),
@@ -215,29 +328,37 @@ fn actors_of(page: &RemovalPage) -> Result<Vec<ActorEntries>, SyncError> {
 }
 
 async fn read_page(
+    feed: Feed,
     #[cfg_attr(not(feature = "testing"), allow(unused_variables))] core: &CoreHandle,
     api: &Api,
     group: &[u8; 16],
     after: u64,
 ) -> Result<RemovalPage, SyncError> {
     #[cfg(feature = "testing")]
-    if let Some((status, code)) = faults::take(core, group).await {
+    if let Some((status, code)) = faults::take(feed, core, group).await {
         return Err(SyncError::Api(ApiError::local(
             status,
             code,
             "injected feed failure",
         )));
     }
-    let answer = api
-        .socket_call::<r::GetModerationRemovals>(
-            &[&hex(group), &after.to_string(), &PAGE_LIMIT.to_string()],
-            None,
-            None,
-            true,
-        )
-        .await?;
+    let (hexed, from, limit) = (hex(group), after.to_string(), PAGE_LIMIT.to_string());
+    let params = [hexed.as_str(), from.as_str(), limit.as_str()];
+    let answer = match feed {
+        Feed::Messages => {
+            api.socket_call::<r::GetModerationRemovals>(&params, None, None, true)
+                .await?
+        }
+        Feed::Files => {
+            api.socket_call::<r::GetFileRemovals>(&params, None, None, true)
+                .await?
+        }
+    };
     #[cfg(feature = "testing")]
-    if let Some(code) = faults::late(group).await {
+    // Of the feed of messages, the one the delay is for.
+    if feed == Feed::Messages
+        && let Some(code) = faults::late(group).await
+    {
         let late = ApiError::local(0, code, "injected feed failure");
         return Err(SyncError::Api(late));
     }
@@ -263,18 +384,27 @@ pub(crate) enum KnownLater {
 }
 
 /// What a read of a moderator's history came to ([`refresh_actor`]).
-enum Refreshed {
-    /// The instance answered, whatever its answer is worth.
-    Answered,
+pub(super) enum Refreshed {
+    /// The instance answered, whatever its answer is worth. `taken` when this device now holds the list it answered.
+    Answered { taken: bool },
     /// This device trusts no list of theirs to go on from: nothing was asked.
     NotAsked,
-    /// No request got it, or it was refused.
-    Unanswered,
+    /// No request got it, or it was refused. `later` when the same request may be answered yet.
+    Unanswered { later: bool },
 }
 
-/// A core error that says nothing about the entry: the store could not be read or written.
-fn store_failed(e: &SyncError) -> bool {
-    !matches!(e, SyncError::Core(c) if !store_code(c.code))
+/// A core error that says nothing about the entry: the store could not be read or written, or a commit of the group is
+/// pending.
+fn not_now(e: &SyncError) -> bool {
+    !matches!(e, SyncError::Core(c) if !store_code(c.code) && c.code != "E_CORE_STATE")
+}
+
+/// The error of a store that could not be read.
+pub(super) fn store_unread() -> SyncError {
+    SyncError::Core(dilla_core::client::ClientError {
+        code: "E_CORE_STORAGE",
+        detail: String::new(),
+    })
 }
 
 /// The core's codes of a store that could not be read or written.
@@ -284,63 +414,69 @@ pub(super) fn store_code(code: &str) -> bool {
 
 /// Refreshes the signed device-list history of `actor` before `entries`, their removals of one page, are judged. It
 /// extends a list this device already trusts; what it cannot do (no such list, a history that does not chain or is too
-/// long to read) leaves the entries to be judged by what is there. A store that failed is an error, tried again.
-async fn refresh_actor(
+/// long to read) leaves the entries to be judged by what is there. A store that failed, or a pending commit, is an error,
+/// tried again.
+pub(super) async fn refresh_actor(
+    feed: Feed,
     core: &CoreHandle,
     api: &Api,
     group: [u8; 16],
     actor: [u8; 16],
-    entries: Vec<RemovalFeedEntry>,
+    entries: &[RemovalFeedEntry],
 ) -> Result<Refreshed, SyncError> {
     let mut read = None;
     // An entry with a fault of its own answers for itself only: another one of the page may carry the refresh.
     for entry in entries {
+        let entry = entry.clone();
         if read.is_none() {
             let e = entry.clone();
-            let cached = with_core(core, move |c| c.removal_actor_history_version(&group, &e));
+            let cached = with_core(core, move |c| feed.actor_history_version(c, &group, &e));
             let cached = match cached.await.map_err(SyncError::from) {
                 Ok(version) => version,
-                Err(e) if store_failed(&e) => return Err(e),
+                Err(e) if not_now(&e) => return Err(e),
                 Err(_) => continue,
             };
             let (head, history) = match read_history(api, &actor, cached).await {
                 Ok(read) => read,
-                Err(ReadFailure::Api(_)) => return Ok(Refreshed::Unanswered),
-                Err(ReadFailure::Stale) => return Ok(Refreshed::Answered),
+                Err(ReadFailure::Api(e)) => {
+                    let later = transient(&e);
+                    return Ok(Refreshed::Unanswered { later });
+                }
+                Err(ReadFailure::Stale) => return Ok(Refreshed::Answered { taken: false }),
             };
             ingest_account_kind(core, actor, &head).await;
             let Ok(list) = signed_head_list(&head) else {
-                return Ok(Refreshed::Answered);
+                return Ok(Refreshed::Answered { taken: false });
             };
             read = Some(Arc::new((history, list)));
         }
         let Some(signed) = read.clone() else { continue };
         let refreshed = with_core(core, move |c| {
-            c.refresh_removal_actor_history(&group, &entry, &signed.0, &signed.1)
+            feed.refresh_actor_history(c, &group, &entry, &signed.0, &signed.1)
         });
         match refreshed.await.map_err(SyncError::from) {
-            Ok(_) => return Ok(Refreshed::Answered),
-            Err(e) if store_failed(&e) => return Err(e),
+            Ok(_) => return Ok(Refreshed::Answered { taken: true }),
+            Err(e) if not_now(&e) => return Err(e),
             Err(_) => {}
         }
     }
     Ok(if read.is_some() {
-        Refreshed::Answered
+        Refreshed::Answered { taken: false }
     } else {
         Refreshed::NotAsked
     })
 }
 
-/// removals.ts `recoverModerationRemovals` for one community group: reads the feed from the core's durable cursor and
+/// removals.ts `recoverModerationRemovals` for one community group: reads `feed` from the core's durable cursor and
 /// ingests every entry, each moderator's history refreshed first. Answers how many entries were ingested. Must run on
 /// the group's lane (it reads and moves the group's cursor). Any error means the timeline is not to be published yet
 /// (the next apply, ready or open tries again).
 ///
 /// The feed waits for a moderator's list only so long ([`TrustMemory::list_wait_over`]): then their entries are ingested as
-/// ones that cannot be checked, until the list is answered, and those stay so. While `behind`, that time is not meant
+/// ones that cannot be checked, until the list is answered; those get their second look then ([`super::second_look`]). While `behind`, that time is not meant
 /// to count; up to five minutes of each such gap can, for a moderator whose user key is not pinned (protocol/10).
-/// Judging stored unverified removals again is in the backlog.
 pub(crate) async fn recover_group(
+    feed: Feed,
     core: &CoreHandle,
     api: &Api,
     trust: &tokio::sync::Mutex<TrustMemory>,
@@ -349,10 +485,10 @@ pub(crate) async fn recover_group(
     unchecked: Unchecked,
 ) -> Result<u64, SyncError> {
     // core-port.ts `removalCursor`: an ingest of nothing answers the cursor.
-    let mut cursor = with_core(core, move |c| c.ingest_removals(&group, &[])).await?;
+    let mut cursor = with_core(core, move |c| feed.ingest(c, &group, &[])).await?;
     let mut ingested = 0u64;
     for _ in 0..PAGE_BUDGET {
-        let page = read_page(core, api, &group, cursor).await?;
+        let page = read_page(feed, core, api, &group, cursor).await?;
         check_page(&page, cursor)?;
         if page.rows.is_empty() {
             return Ok(ingested);
@@ -360,25 +496,34 @@ pub(crate) async fn recover_group(
         // Each previously trusted actor's signed history is refreshed before any proof of the page is verified.
         // Every actor is tried before the feed stops for one, so that the waits run side by side.
         let mut refreshed = HashMap::new();
-        for (actor, entries) in actors_of(&page)? {
-            let read = refresh_actor(core, api, group, actor, entries).await?;
-            refreshed.insert(actor, read);
+        for (actor, entries) in actors_of(feed, &page.rows)? {
+            let asked = trust.lock().await.list_asked();
+            let read = refresh_actor(feed, core, api, group, actor, &entries).await?;
+            refreshed.insert(actor, (read, asked));
         }
         // The entries judged by no list, those that wait for one, and those that wait unless what is here vouches.
         let (mut unread, mut waits, mut held) = (HashSet::new(), HashSet::new(), HashSet::new());
         for row in &page.rows {
-            let actor = actor_of(row)?;
+            let actor = feed.actor(&row.proof)?;
             let mut trust = trust.lock().await;
             let now = tokio::time::Instant::now();
             match (refreshed.get(&actor), &unchecked) {
-                (Some(Refreshed::Unanswered), _) => {
+                (Some((Refreshed::Unanswered { .. }, _)), _) => {
                     if trust.list_wait_over(group, actor, now, !behind) {
                         unread.insert(row.revision);
                     } else {
                         waits.insert(row.revision);
                     }
                 }
-                (Some(Refreshed::Answered), _) => trust.list_answered(&actor),
+                (Some((Refreshed::Answered { taken }, asked)), _) => {
+                    trust.list_answered(&actor);
+                    if *taken {
+                        trust.list_taken(actor, *asked);
+                    } else {
+                        // What this device holds may be older than the entry.
+                        trust.list_older(group, actor);
+                    }
+                }
                 (_, Unchecked::Hide { known_later }) => {
                     let later = match known_later {
                         KnownLater::Anyone => true,
@@ -411,14 +556,13 @@ pub(crate) async fn recover_group(
             };
             let must_verify = passed_over.is_some();
             let persisted = with_core(core, move |c| {
-                if must_verify && !c.removal_verifies(&group, &one)? {
+                if must_verify && !feed.verifies(c, &group, &one)? {
                     return Ok(None);
                 }
                 if uncheckable {
-                    return c.ingest_unchecked_removal(&group, &one).map(Some);
+                    return feed.ingest_unchecked(c, &group, &one).map(Some);
                 }
-                c.ingest_removals(&group, std::slice::from_ref(&one))
-                    .map(Some)
+                feed.ingest(c, &group, std::slice::from_ref(&one)).map(Some)
             })
             .await?;
             let Some(persisted) = persisted else {
@@ -485,9 +629,10 @@ pub mod faults {
     use std::sync::Mutex;
 
     use super::super::api::{CoreHandle, Identity, with_core};
+    use super::Feed;
 
-    /// Per group: how many reads still fail, with what status and code, and how many were failed so far.
-    type Faults = HashMap<[u8; 16], (u32, u16, &'static str, u32)>;
+    /// Per feed and group: how many reads still fail, with what status and code, and how many were failed so far.
+    type Faults = HashMap<(Feed, [u8; 16]), (u32, u16, &'static str, u32)>;
     static FAIL: Mutex<Option<Faults>> = Mutex::new(None);
 
     fn faults() -> std::sync::MutexGuard<'static, Option<Faults>> {
@@ -502,16 +647,37 @@ pub mod faults {
 
     /// The next `n` reads of `group`'s removal feed are refused with `status` and `code` (0 for a local failure).
     pub fn fail_next_feed_reads_with(group: [u8; 16], n: u32, status: u16, code: &'static str) {
+        fail_next_reads_of(Feed::Messages, group, n, status, code);
+    }
+
+    /// [`fail_next_feed_reads_with`] of `feed`.
+    pub fn fail_next_reads_of(
+        feed: Feed,
+        group: [u8; 16],
+        n: u32,
+        status: u16,
+        code: &'static str,
+    ) {
         faults()
             .get_or_insert_with(HashMap::new)
-            .insert(group, (n, status, code, 0));
+            .insert((feed, group), (n, status, code, 0));
+    }
+
+    /// How many pages of each group's file feed were asked for in this process, those that failed here included.
+    static FILE_READS: Mutex<Option<HashMap<[u8; 16], u32>>> = Mutex::new(None);
+
+    pub fn file_reads(group: [u8; 16]) -> u32 {
+        let reads = FILE_READS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        reads.as_ref().and_then(|m| m.get(&group)).map_or(0, |n| *n)
     }
 
     /// How many reads of `group`'s feed were failed so far.
     pub fn failed_reads(group: [u8; 16]) -> u32 {
         faults()
             .as_ref()
-            .and_then(|m| m.get(&group))
+            .and_then(|m| m.get(&(Feed::Messages, group)))
             .map_or(0, |f| f.3)
     }
 
@@ -576,12 +742,24 @@ pub mod faults {
         code
     }
 
-    pub(super) async fn take(core: &CoreHandle, group: &[u8; 16]) -> Option<(u16, &'static str)> {
-        if let Some(code) = broken(core, group).await {
+    pub(super) async fn take(
+        feed: Feed,
+        core: &CoreHandle,
+        group: &[u8; 16],
+    ) -> Option<(u16, &'static str)> {
+        if feed == Feed::Files {
+            let mut reads = FILE_READS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *reads
+                .get_or_insert_with(HashMap::new)
+                .entry(*group)
+                .or_default() += 1;
+        } else if let Some(code) = broken(core, group).await {
             return Some((0, code));
         }
         let mut fail = faults();
-        match fail.as_mut().and_then(|m| m.get_mut(group)) {
+        match fail.as_mut().and_then(|m| m.get_mut(&(feed, *group))) {
             Some((n, status, code, done)) if *n > 0 => {
                 *n -= 1;
                 *done += 1;

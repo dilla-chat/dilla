@@ -2,16 +2,17 @@
 //! groups of redesign rows, Password, and Second factors (the authenticator app, the passkeys, each passkey an ordinary
 //! row, and the backup codes) under its note. Every change that touches a factor asks "Confirm it is you" first
 //! ([`StepUpDialog`]), then shows its own dialog, and spends the token on that one change; a refused token (spent,
-//! expired) asks again, saying so. The password change is its own step-up (the old password); a first password on an
-//! account that holds a factor asks first. New backup codes are shown once, in a dialog, from a zeroizing buffer.
+//! expired) asks again, saying so. A password asks first too, a changed one also for the old password. New backup codes are shown once, in a dialog, from a zeroizing buffer.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use dilla_client::Client;
 use dilla_client::features::factors::{
     BackupCodes, FactorError, FactorKind, InstanceDoc, StepUpToken,
 };
-use dilla_client::state::factors::Factors as FactorsView;
+use dilla_client::state::AppState;
+use dilla_client::state::factors::{Factors as FactorsView, Standing};
 use gpui::{
     AnyElement, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, Focusable as _,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Subscription,
@@ -31,18 +32,32 @@ use dilla_desktop_ui::components::settings::row::SettingsRow;
 use dilla_desktop_ui::components::text_field::TextField;
 use dilla_desktop_ui::icon_names::IconName;
 
+use super::changes;
 use super::setup::{Choice, FactorSetupView, Lost, Origin, SetupEvent, dialog_refusal};
-use super::step_up::{Notice, Proof, StepUpDialog, StepUpEvent};
+use super::step_up::{Notice, StepUpDialog, StepUpEvent};
 use crate::screens::settings_reveal::RevealTarget;
 use crate::strings::{t, tf};
 use crate::tracked_box;
 
 /// The password dialog's rhythm: 12px between its fields; the codes dialog's between its parts.
 const GAP: f32 = 12.0;
+/// Between "Not me" and "It was me" on a row of Recent changes.
+const ANSWERS_GAP: f32 = 8.0;
 /// A settings dialog's content width, for the code list's columns (`Dialog` form width less its padding).
 const DIALOG_CONTENT: f32 = 432.0;
 /// The shortest password the instance takes (`settings.password.error.short`).
 const PASSWORD_MIN: usize = 12;
+
+/// Whether `new`, typed twice, may be a password: the copy key of what is wrong with it.
+pub(crate) fn new_password_problem(new: &str, again: &str) -> Option<&'static str> {
+    if new.chars().count() < PASSWORD_MIN {
+        Some("settings.password.error.short")
+    } else if new != again {
+        Some("settings.password.error.mismatch")
+    } else {
+        None
+    }
+}
 
 /// What the person asked for, waiting for its step-up.
 #[derive(Clone, Debug)]
@@ -54,16 +69,15 @@ enum Purpose {
         name: String,
     },
     Codes,
-    /// A first password on an account that holds a factor.
-    FirstPassword,
+    /// A first or a changed password on an account that holds a factor.
+    Password,
 }
 
 #[derive(Clone)]
 enum Modal {
     None,
-    /// "Confirm it is you", asked for the section's `purpose`. A screen fixture has no client to ask with: it waits here
-    /// with no dialog to draw.
-    StepUp(Option<Entity<StepUpDialog>>),
+    /// "Confirm it is you", asked for the section's `purpose`.
+    StepUp(Entity<StepUpDialog>),
     Confirm(Purpose),
     Add(Entity<FactorSetupView>),
     Codes,
@@ -77,6 +91,9 @@ fn factors_of(state: &dilla_client::state::AppState) -> Option<FactorsView> {
 }
 
 pub struct SignInSection {
+    /// What the section was last drawn from: the changes and the devices of "Recent changes", and what the client read
+    /// since this section's own read ([`Self::follow`]).
+    state: Arc<AppState>,
     /// `None` only for a screen fixture (automation): the section draws the factors slice and asks nothing.
     client: Option<Rc<Client>>,
     server: url::Url,
@@ -102,6 +119,8 @@ pub struct SignInSection {
     waiting: bool,
     /// The open modal's subscription (the step-up dialog or the add dialog): one at a time, replaced.
     modal_sub: Option<Subscription>,
+    /// The section is not on the screen ([`SignInSection::left`]).
+    away: bool,
     /// Enter in any of the password dialog's fields submits it (README §7 rule 6).
     _enter: [Subscription; 3],
 }
@@ -114,9 +133,35 @@ impl SignInSection {
         cx: &mut Context<Self>,
     ) -> Self {
         let factors = factors_of(&client.state().borrow());
-        let mut this = Self::build(Some(client), factors, server, window, cx);
-        this.refresh(window, cx);
-        this
+        Self::build(Some(client), factors, server, window, cx)
+    }
+
+    /// The section comes on the screen: what it shows is read again, the devices too, whose names "Recent changes" says.
+    pub fn arrived(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.away = false;
+        if let Modal::Add(view) = &self.modal
+            && !view.read(cx).may_bring_codes()
+        {
+            self.end(window, cx);
+        }
+        self.read_devices();
+        self.refresh(window, cx);
+    }
+
+    /// The section left the screen, and is kept for the next time: nothing that was typed or confirmed waits there. New
+    /// backup codes do: they are shown once, and are there when the person comes back. So does what the instance was asked
+    /// already, until it answers: the answer may be the codes.
+    pub fn left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.away = true;
+        let asked = match &self.modal {
+            Modal::None | Modal::Codes => true,
+            Modal::Add(view) => view.read(cx).may_bring_codes(),
+            _ => self.busy,
+        };
+        if !asked {
+            self.modal_sub = None;
+            self.end(window, cx);
+        }
     }
 
     /// Automation (screen fixtures, `fixture::factors`): the section with no client, drawn from the factors slice the
@@ -162,6 +207,7 @@ impl SignInSection {
             enter(&again, window, cx),
         ];
         Self {
+            state: Arc::default(),
             old,
             new,
             again,
@@ -183,6 +229,32 @@ impl SignInSection {
             password_refused: None,
             waiting: false,
             modal_sub: None,
+            away: false,
+        }
+    }
+
+    /// Draws from `state`. The factors that the client read since the last draw (another device changed them) are taken,
+    /// but not under an open dialog, whose question they would change.
+    pub fn follow(&mut self, state: &Arc<AppState>) {
+        if !matches!(self.modal, Modal::None) || self.waiting {
+            return;
+        }
+        let new = factors_of(state);
+        if new.is_some() && new != factors_of(&self.state) {
+            let listed = |f: &Option<FactorsView>| f.as_ref().map(|f| f.changes.clone());
+            // A change by a device that is newer than the list of devices.
+            if listed(&new) != listed(&self.factors) {
+                self.read_devices();
+            }
+            self.factors = new;
+        }
+        self.state = state.clone();
+    }
+
+    /// The devices, for the names in "Recent changes"; without them a row says "another device".
+    fn read_devices(&self) {
+        if let Some(client) = &self.client {
+            drop(client.devices().refresh());
         }
     }
 
@@ -215,14 +287,6 @@ impl SignInSection {
         .detach();
     }
 
-    fn proof(&self) -> Proof {
-        match &self.factors {
-            Some(f) if !f.has_password && !f.passkeys.is_empty() => Proof::Passkey,
-            Some(f) if !f.has_password => Proof::Code,
-            _ => Proof::Password,
-        }
-    }
-
     fn ask(
         &mut self,
         purpose: Purpose,
@@ -233,17 +297,12 @@ impl SignInSection {
         self.purpose = Some(purpose);
         self.token = None;
         self.error = None;
-        let Some(client) = self.client.clone() else {
-            // A screen fixture: asked, with nobody to ask (the dialog needs the client's factors).
-            self.modal = Modal::StepUp(None);
-            cx.notify();
-            return;
-        };
+        self.password_error = None;
         let dialog = cx.new(|cx| {
             StepUpDialog::new(
-                client.factors(),
+                self.client.as_ref().map(|c| c.factors()),
                 self.server.clone(),
-                self.proof(),
+                self.factors.as_ref(),
                 notice,
                 window,
                 cx,
@@ -254,10 +313,10 @@ impl SignInSection {
             window,
             |this, _, e: &StepUpEvent, window, cx| match e {
                 StepUpEvent::Token(token) => this.got_token(token.clone(), window, cx),
-                StepUpEvent::Close => this.end(cx),
+                StepUpEvent::Close => this.end(window, cx),
             },
         ));
-        self.modal = Modal::StepUp(Some(dialog));
+        self.modal = Modal::StepUp(dialog);
         cx.notify();
     }
 
@@ -268,7 +327,7 @@ impl SignInSection {
         // Only a change this section makes itself keeps the token; an add hands it to its dialog.
         if matches!(
             purpose,
-            Purpose::Remove { .. } | Purpose::Codes | Purpose::FirstPassword
+            Purpose::Remove { .. } | Purpose::Codes | Purpose::Password
         ) {
             self.token = Some(token.clone());
         }
@@ -297,41 +356,69 @@ impl SignInSection {
                         cx,
                     )
                 });
-                self.modal_sub = Some(cx.subscribe_in(
-                    &view,
-                    window,
-                    |this, _, e: &SetupEvent, window, cx| match e {
-                        SetupEvent::Done { added, name, .. } => {
-                            this.status = Some(match (added, name) {
-                                (super::setup::Added::Passkey, Some(name)) => {
-                                    tf("factorSettings.added.passkey", &[("name", name)])
-                                }
-                                _ => t("factorSettings.added.totp").to_owned(),
-                            });
-                            this.end(cx);
-                            this.refresh(window, cx);
-                        }
-                        SetupEvent::StepUpLost(why) => {
-                            let purpose = this.purpose.clone().unwrap_or(Purpose::Totp);
-                            let notice = match why {
-                                Lost::Expired => Notice::Expired,
-                                Lost::Again => Notice::Again,
-                            };
-                            this.ask(purpose, Some(notice), window, cx);
-                        }
-                        SetupEvent::Close => this.end(cx),
-                    },
-                ));
-                self.modal = Modal::Add(view);
+                self.hold_setup(view, window, cx);
             }
             // README §7 rule 6: the step-up first, then the change's own confirm.
             Purpose::Remove { .. } | Purpose::Codes => self.modal = Modal::Confirm(purpose),
-            Purpose::FirstPassword => self.open_password(window, cx),
+            Purpose::Password => self.open_password(window, cx),
         }
         cx.notify();
     }
 
-    fn end(&mut self, cx: &mut Context<Self>) {
+    /// The dialog that adds a factor. Once the section has left the screen, it lasts only while an answer may still bring
+    /// backup codes.
+    fn hold_setup(
+        &mut self,
+        view: Entity<FactorSetupView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let events = cx.subscribe_in(
+            &view,
+            window,
+            |this, _, e: &SetupEvent, window, cx| match e {
+                SetupEvent::Done { added, name, .. } => {
+                    this.status = Some(match (added, name) {
+                        (super::setup::Added::Passkey, Some(name)) => tf(
+                            "factorSettings.added.passkey",
+                            &[("name", &changes::quoted(name))],
+                        ),
+                        _ => t("factorSettings.added.totp").to_owned(),
+                    });
+                    this.end(window, cx);
+                    this.refresh(window, cx);
+                }
+                SetupEvent::StepUpLost(_) if this.away => this.end(window, cx),
+                SetupEvent::StepUpLost(why) => {
+                    let purpose = this.purpose.clone().unwrap_or(Purpose::Totp);
+                    let notice = match why {
+                        Lost::Expired => Notice::Expired,
+                        Lost::Again => Notice::Again,
+                    };
+                    this.ask(purpose, Some(notice), window, cx);
+                }
+                SetupEvent::Close => this.end(window, cx),
+            },
+        );
+        let ends = cx.observe_in(&view, window, |this, view, window, cx| {
+            if this.away && matches!(this.modal, Modal::Add(_)) && !view.read(cx).may_bring_codes()
+            {
+                this.end(window, cx);
+            }
+        });
+        self.modal_sub = Some(Subscription::join(events, ends));
+        self.modal = Modal::Add(view);
+    }
+
+    fn empty_passwords(&self, window: &mut Window, cx: &mut Context<Self>) {
+        for field in [&self.old, &self.new, &self.again] {
+            field.update(cx, |s, cx| s.set_value("", window, cx));
+        }
+    }
+
+    /// Whatever was open is over: nothing it held or was told stays.
+    fn end(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.empty_passwords(window, cx);
         self.modal = Modal::None;
         self.purpose = None;
         self.token = None;
@@ -344,6 +431,9 @@ impl SignInSection {
     /// SignInFactors `refusedChange`: by status and code, never by detail.
     fn refused(&mut self, e: &FactorError, window: &mut Window, cx: &mut Context<Self>) {
         self.busy = false;
+        if self.away {
+            return self.refused_away(e, window, cx);
+        }
         if e.is_step_up() {
             let purpose = self.purpose.clone().unwrap_or(Purpose::Codes);
             self.ask(purpose, Some(Notice::Expired), window, cx);
@@ -362,6 +452,12 @@ impl SignInSection {
             self.refresh(window, cx);
         }
         cx.notify();
+    }
+
+    /// A refusal for somebody who has left: no dialog waits for them, and what did not happen is said on the page.
+    fn refused_away(&mut self, e: &FactorError, window: &mut Window, cx: &mut Context<Self>) {
+        self.end(window, cx);
+        self.status = Some(tf("factorSettings.error.other", &[("code", &e.code)]));
     }
 
     fn remove(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -383,11 +479,12 @@ impl SignInSection {
                 Ok(()) => {
                     this.status = Some(match kind {
                         FactorKind::Totp => t("factorSettings.removed.totp").to_owned(),
-                        FactorKind::Passkey(_) => {
-                            tf("factorSettings.removed.passkey", &[("name", &name)])
-                        }
+                        FactorKind::Passkey(_) => tf(
+                            "factorSettings.removed.passkey",
+                            &[("name", &changes::quoted(&name))],
+                        ),
                     });
-                    this.end(cx);
+                    this.end(window, cx);
                     this.refresh(window, cx);
                 }
                 Err(e) => this.refused(&e, window, cx),
@@ -433,15 +530,13 @@ impl SignInSection {
         self.password_error = None;
         self.password_refused = None;
         self.status = None;
-        for field in [&self.old, &self.new, &self.again] {
-            field.update(cx, |s, cx| s.set_value("", window, cx));
-        }
+        self.empty_passwords(window, cx);
         if self.has_password() {
-            return self.open_password(window, cx);
+            return self.confirm_password(window, cx);
         }
         // A screen fixture has nobody to ask for a session.
         let Some(factors) = self.client.as_ref().map(|c| c.factors()) else {
-            return self.first_password(window, cx);
+            return self.confirm_password(window, cx);
         };
         let fresh = async move {
             factors.fresh_session().await?;
@@ -473,7 +568,7 @@ impl SignInSection {
                     }
                     // The person opened something else meanwhile.
                     Ok(()) if !matches!(this.modal, Modal::None) => {}
-                    Ok(()) => this.first_password(window, cx),
+                    Ok(()) => this.confirm_password(window, cx),
                 }
                 cx.notify();
             });
@@ -481,9 +576,10 @@ impl SignInSection {
         .detach();
     }
 
-    fn first_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.factors.as_ref().is_some_and(FactorsView::holds_factor) {
-            self.ask(Purpose::FirstPassword, None, window, cx);
+    /// "Confirm it is you" before the password dialog, unless the account is known to have nothing to confirm it with.
+    fn confirm_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.factors.as_ref().is_none_or(FactorsView::holds_factor) {
+            self.ask(Purpose::Password, None, window, cx);
         } else {
             self.open_password(window, cx);
         }
@@ -516,12 +612,8 @@ impl SignInSection {
         let again = Zeroizing::new(self.again.read(cx).value().to_string());
         let problem = if has && old.is_empty() {
             Some("settings.password.error.oldRequired")
-        } else if new.chars().count() < PASSWORD_MIN {
-            Some("settings.password.error.short")
-        } else if *new != *again {
-            Some("settings.password.error.mismatch")
         } else {
-            None
+            new_password_problem(&new, &again)
         };
         if let Some(p) = problem {
             self.password_error = Some(t(p).to_owned());
@@ -531,11 +623,10 @@ impl SignInSection {
         let Some(client) = self.client.clone() else {
             return;
         };
-        for field in [&self.old, &self.new, &self.again] {
-            field.update(cx, |s, cx| s.set_value("", window, cx));
-        }
+        self.empty_passwords(window, cx);
         self.busy = true;
-        let token = self.token.take();
+        // Kept until the change is made: a wrong old password does not spend it.
+        let token = self.token.clone();
         let reply = dilla_client::waited(|| {
             client
                 .factors()
@@ -559,6 +650,9 @@ impl SignInSection {
         cx: &mut Context<Self>,
     ) {
         self.busy = false;
+        if let (true, Err(e)) = (self.away, &answer) {
+            return self.refused_away(e, window, cx);
+        }
         match answer {
             Ok(()) => {
                 self.status = Some(
@@ -572,7 +666,7 @@ impl SignInSection {
                 if let Some(factors) = &mut self.factors {
                     factors.has_password = true;
                 }
-                self.end(cx);
+                self.end(window, cx);
                 self.refresh(window, cx);
             }
             Err(e) if e.is(403, "E_FORBIDDEN") && has => {
@@ -585,7 +679,7 @@ impl SignInSection {
             // The session got too old while the dialog was open, or there is a password by now; or no answer came. What
             // the instance holds decides what is said, and the next press starts on a new session.
             Err(e) if e.is(403, "E_FORBIDDEN") || e.is(0, "E_OUTCOME_UNKNOWN") => {
-                self.end(cx);
+                self.end(window, cx);
                 let read = self.client.as_ref().map(|c| c.factors().refresh());
                 let read = async move {
                     match read {
@@ -596,7 +690,12 @@ impl SignInSection {
                 self.look_for_password(e.status == 0, read, window, cx);
             }
             Err(e) if e.is_step_up() => {
-                self.ask(Purpose::FirstPassword, Some(Notice::Expired), window, cx)
+                self.ask(Purpose::Password, Some(Notice::Expired), window, cx)
+            }
+            // The account holds a factor by now, which this device did not know.
+            Err(e) if e.is(403, "E_STEP_UP_FACTOR") => {
+                self.ask(Purpose::Password, None, window, cx);
+                self.refresh(window, cx);
             }
             Err(e) => self.password_error = Some(password_refusal(&e)),
         }
@@ -777,13 +876,17 @@ impl SignInSection {
             let detail = crate::format::day(p.created);
             let row = SettingsRow::new(
                 gpui::ElementId::Name(format!("signin-passkey-{i}").into()),
-                p.name.clone(),
+                changes::plain(&p.name),
             );
             let selector = format!("signin-passkey-remove-{i}");
             let button = Button::new(
                 gpui::ElementId::Name(selector.clone().into()),
                 t("factorSettings.passkeys.remove"),
             )
+            .a11y_name(tf(
+                "factorSettings.passkeys.removeLabel",
+                &[("name", &changes::quoted(&p.name))],
+            ))
             .variant(ButtonVariant::Danger)
             .size(ButtonSize::SettingsRow);
             let (row, button) = match only {
@@ -841,6 +944,7 @@ impl SignInSection {
         )
         .note(t("settingsRedesign.signin.factors.note"))
         .card(rows);
+        let changes = self.changes_group(&f);
         div()
             .flex()
             .flex_col()
@@ -848,14 +952,101 @@ impl SignInSection {
             .gap(dilla_desktop_ui::tokens::settings::GROUP_GAP)
             .child(password_group)
             .child(factors_group)
+            .children(changes)
             .into_any_element()
+    }
+
+    /// "Recent changes": what the instance listed, newest first, and what to do about one that nobody here made. No
+    /// group without a change (an older instance lists none).
+    fn changes_group(&self, f: &FactorsView) -> Option<AnyElement> {
+        if f.changes.is_empty() {
+            return None;
+        }
+        let mut rows: Vec<AnyElement> = changes::rows(
+            &self.state,
+            self.server.host_str().unwrap_or_default(),
+            &f.changes,
+        )
+        .into_iter()
+        .enumerate()
+        .map(|(i, row)| {
+            let id = format!("signin-change-{i}");
+            SettingsRow::new(gpui::ElementId::Name(id.into()), row.what.clone())
+                .hint(row.detail.clone())
+                .children(self.answers(i, &row))
+                .into_any_element()
+        })
+        .collect();
+        rows.push(
+            SettingsRow::new("signin-not-you", t("factorSettings.changes.notYou"))
+                .hint(t("factorSettings.changes.note"))
+                .child(tracked_box(
+                    "signin-changes-devices",
+                    Button::new(
+                        "signin-changes-devices",
+                        t("factorSettings.changes.devices"),
+                    )
+                    .size(ButtonSize::SettingsRow)
+                    .on_click(|_, window, cx| {
+                        crate::screens::dms::navigate(
+                            crate::screens::dms::Nav::Devices,
+                            window,
+                            cx,
+                        );
+                    }),
+                ))
+                .into_any_element(),
+        );
+        Some(
+            RevealTarget::block(
+                changes::ANCHOR,
+                SettingsGroup::new("signin-group-changes", t("factorSettings.changes")).card(rows),
+            )
+            .into_any_element(),
+        )
+    }
+
+    /// The answers to a change that the person still has to say something about: both, or after "Not me" only the other.
+    fn answers(&self, i: usize, row: &changes::ChangeRow) -> Option<AnyElement> {
+        let button = |name: &str, label: &'static str, mine: bool| {
+            let selector = format!("signin-change-{i}-{name}");
+            let (client, change) = (self.client.clone(), row.change);
+            let button = Button::new(gpui::ElementId::Name(selector.clone().into()), t(label))
+                .size(ButtonSize::SettingsRow)
+                .variant(if mine {
+                    ButtonVariant::Ghost
+                } else {
+                    ButtonVariant::Default
+                })
+                // Each says which change it is about.
+                .a11y_name(format!("{}: {}", t(label), row.what))
+                .on_click(move |_, _, cx| changes::answer(client.as_ref(), change, mine, cx));
+            div()
+                .debug_selector(move || selector.clone())
+                .flex_none()
+                .child(button)
+        };
+        let not_me = match row.standing {
+            Standing::Settled => return None,
+            Standing::New => Some(button("not-me", "factorSettings.change.notMe", false)),
+            Standing::NotMine => None,
+        };
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(ANSWERS_GAP))
+                .children(not_me)
+                .child(button("me", changes::yes(row.own), true))
+                .into_any_element(),
+        )
     }
 
     fn modal(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let this = cx.entity().downgrade();
         match self.modal.clone() {
             Modal::None => None,
-            Modal::StepUp(dialog) => dialog.map(IntoElement::into_any_element),
+            Modal::StepUp(dialog) => Some(dialog.into_any_element()),
             Modal::Add(view) => Some(view.into_any_element()),
             Modal::Confirm(purpose) => {
                 let (title, body, confirm, busy) = match &purpose {
@@ -869,7 +1060,10 @@ impl SignInSection {
                         t("factorSettings.removeBusy"),
                     ),
                     Purpose::Remove { name, .. } => (
-                        tf("factorSettings.removeTitle.passkey", &[("name", name)]),
+                        tf(
+                            "factorSettings.removeTitle.passkey",
+                            &[("name", &changes::quoted(name))],
+                        ),
                         t("factorSettings.removeBody").to_owned(),
                         t("factorSettings.removeConfirm"),
                         t("factorSettings.removeBusy"),
@@ -906,8 +1100,8 @@ impl SignInSection {
                             }
                         });
                     })
-                    .on_close(move |_, cx| {
-                        let _ = close.update(cx, |this, cx| this.end(cx));
+                    .on_close(move |window, cx| {
+                        let _ = close.update(cx, |this, cx| this.end(window, cx));
                     })
                     .into_any_element(),
                 )
@@ -944,8 +1138,8 @@ impl SignInSection {
                                 ),
                             ),
                     )
-                    .on_close(move |_, cx| {
-                        let _ = close.update(cx, |this, cx| this.end(cx));
+                    .on_close(move |window, cx| {
+                        let _ = close.update(cx, |this, cx| this.end(window, cx));
                     })
                     .into_any_element(),
                 )
@@ -1005,8 +1199,8 @@ impl SignInSection {
                     .on_confirm(move |window, cx| {
                         let _ = save.update(cx, |this, cx| this.save_password(window, cx));
                     })
-                    .on_close(move |_, cx| {
-                        let _ = close.update(cx, |this, cx| this.end(cx));
+                    .on_close(move |window, cx| {
+                        let _ = close.update(cx, |this, cx| this.end(window, cx));
                     })
                     .into_any_element(),
                 )
@@ -1024,7 +1218,7 @@ pub enum Asked {
     RemoveApp,
     RemovePasskey,
     NewCodes,
-    FirstPassword,
+    Password,
 }
 
 /// Automation: what the section shows over its rows.
@@ -1059,7 +1253,7 @@ impl Purpose {
             } => Asked::RemoveApp,
             Self::Remove { .. } => Asked::RemovePasskey,
             Self::Codes => Asked::NewCodes,
-            Self::FirstPassword => Asked::FirstPassword,
+            Self::Password => Asked::Password,
         }
     }
 }
@@ -1084,19 +1278,32 @@ impl SignInSection {
         }
     }
 
+    /// The "Confirm it is you" on show.
+    pub fn step_up(&self) -> Option<Entity<StepUpDialog>> {
+        match &self.modal {
+            Modal::StepUp(dialog) => Some(dialog.clone()),
+            _ => None,
+        }
+    }
+
     /// The step-up answered with `token`, as the dialog's [`StepUpEvent::Token`] does.
     pub fn stepped_up(&mut self, token: StepUpToken, window: &mut Window, cx: &mut Context<Self>) {
         self.got_token(token, window, cx);
     }
 
     /// Whatever is open closes, as its Cancel does.
-    pub fn close(&mut self, cx: &mut Context<Self>) {
-        self.end(cx);
+    pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.end(window, cx);
     }
 
     /// The password dialog's fields: the old password, the new one, the new one again.
     pub fn password_fields(&self) -> [Entity<InputState>; 3] {
         [self.old.clone(), self.new.clone(), self.again.clone()]
+    }
+
+    /// The password dialog's error.
+    pub fn password_problem(&self) -> Option<&str> {
+        self.password_error.as_deref()
     }
 
     /// What the section holds between a step-up and its change: whether a token is held, whether a change is waiting
@@ -1121,7 +1328,7 @@ fn confirm_tone(purpose: &Purpose) -> Tone {
     match purpose {
         Purpose::Remove { .. } | Purpose::Codes => Tone::Danger,
         // No confirm asks for these; an add or a password has its own dialog.
-        Purpose::Totp | Purpose::Passkey | Purpose::FirstPassword => Tone::Accent,
+        Purpose::Totp | Purpose::Passkey | Purpose::Password => Tone::Accent,
     }
 }
 
@@ -1237,7 +1444,7 @@ mod tests {
         view.update_in(vcx, |v, window, cx| v.ask_password(window, cx));
         assert_eq!(refused(&view, vcx), None);
         view.update_in(vcx, |v, window, cx| {
-            v.end(cx);
+            v.end(window, cx);
             v.open_password(window, cx);
             v.password_answered(true, late(), window, cx);
             assert!(matches!(v.modal, Modal::Password), "the dialog stays");
@@ -1341,7 +1548,7 @@ mod tests {
         assert!(!asks(vcx), "a second press while it waits does nothing");
         answer.send(Ok(None)).unwrap();
         assert!(asks(vcx));
-        view.update(vcx, |v, cx| v.end(cx));
+        view.update_in(vcx, |v, window, cx| v.end(window, cx));
         for (error, says) in [
             (
                 FactorError::new(0, "E_CORE_STATE"),
@@ -1358,13 +1565,119 @@ mod tests {
         }
     }
 
-    /// The old password is the proof for a change, so nothing is waited for.
+    /// A change needs no new session, so nothing is waited for: the factor is asked for at once. What it gave is kept
+    /// for the next try when the old password is wrong, and asked for again, saying why, when it ran out.
     #[gpui::test]
-    fn changing_a_known_password_starts_at_once(cx: &mut gpui::TestAppContext) {
+    fn a_changed_password_keeps_its_proof_until_it_is_spent(cx: &mut gpui::TestAppContext) {
         let (view, vcx) = section(cx, true);
+        let token = || StepUpToken(Zeroizing::new("proof".to_owned()));
         view.update_in(vcx, |v, window, cx| {
             v.ask_password(window, cx);
-            assert!(!v.waiting && matches!(v.modal, Modal::Password));
+            assert!(!v.waiting && matches!(v.modal, Modal::StepUp(_)));
+            v.got_token(token(), window, cx);
+            assert!(matches!(v.modal, Modal::Password) && v.token.is_some());
+            let wrong = Err(FactorError::new(403, "E_FORBIDDEN"));
+            v.password_answered(true, wrong, window, cx);
+            assert!(matches!(v.modal, Modal::Password) && v.token.is_some());
+            let expired = Err(FactorError::new(403, "E_STEP_UP"));
+            v.password_answered(true, expired, window, cx);
+            assert!(matches!(v.modal, Modal::StepUp(_)) && v.token.is_none());
+            v.got_token(token(), window, cx);
+            assert!(matches!(v.modal, Modal::Password));
+            assert_eq!(v.password_error, None, "a new dialog");
+            v.password_answered(true, Ok(()), window, cx);
+            assert!(matches!(v.modal, Modal::None) && v.token.is_none());
+        });
+    }
+
+    /// Codes that are shown once wait for somebody who left the page; a refusal waits as a line, not as a dialog.
+    #[gpui::test]
+    fn who_left_the_page_finds_the_codes_and_no_dialog(cx: &mut gpui::TestAppContext) {
+        let (view, vcx) = section(cx, true);
+        view.update_in(vcx, |v, window, cx| {
+            v.modal = Modal::Codes;
+            v.codes = Zeroizing::new(vec!["code".into()]);
+            v.left(window, cx);
+            assert!(matches!(v.modal, Modal::Codes) && v.codes.len() == 1);
+            v.end(window, cx);
+
+            // The instance was asked: the answer is waited for.
+            v.purpose = Some(Purpose::Codes);
+            v.modal = Modal::Confirm(Purpose::Codes);
+            v.busy = true;
+            v.left(window, cx);
+            assert!(matches!(v.modal, Modal::Confirm(_)));
+            v.refused(&FactorError::new(403, "E_STEP_UP"), window, cx);
+            assert!(matches!(v.modal, Modal::None) && !v.busy);
+            assert!(v.status.as_ref().is_some_and(|s| s.contains("E_STEP_UP")));
+
+            v.arrived(window, cx);
+            v.purpose = Some(Purpose::Codes);
+            v.refused(&FactorError::new(403, "E_STEP_UP"), window, cx);
+            assert!(matches!(v.modal, Modal::StepUp(_)), "who is here is asked");
+        });
+    }
+
+    /// Adding a factor was confirmed with "Confirm it is you": that lives on for nobody but the codes.
+    #[gpui::test]
+    fn a_dialog_that_adds_a_factor_waits_only_for_its_codes(cx: &mut gpui::TestAppContext) {
+        use crate::screens::factor::setup::UnderWay;
+        let (view, vcx) = section(cx, true);
+        let open = |under_way, vcx: &mut gpui::VisualTestContext| {
+            view.update_in(vcx, |v, window, cx| {
+                v.arrived(window, cx);
+                let setup = cx.new(|cx| FactorSetupView::under_way(under_way, window, cx));
+                v.hold_setup(setup.clone(), window, cx);
+                v.left(window, cx);
+                setup
+            })
+        };
+        let held = |vcx: &mut gpui::VisualTestContext| {
+            vcx.run_until_parked();
+            view.read_with(vcx, |v, _| matches!(v.modal, Modal::Add(_)))
+        };
+        // The setup key, the start of a passkey and the browser bring no codes.
+        for nothing in [UnderWay::Nothing, UnderWay::Begin, UnderWay::Browser] {
+            open(nothing, vcx);
+            assert!(!held(vcx), "{nothing:?}");
+        }
+        for asked in [UnderWay::Confirm, UnderWay::Finish] {
+            // The answer was no.
+            let setup = open(asked, vcx);
+            assert!(held(vcx), "{asked:?}");
+            setup.update(vcx, |s, cx| s.answered(&[], cx));
+            assert!(!held(vcx), "{asked:?}");
+            // The answer brought codes, and they wait for the person.
+            let setup = open(asked, vcx);
+            setup.update(vcx, |s, cx| s.answered(&["code"], cx));
+            assert!(held(vcx), "{asked:?}");
+            view.update_in(vcx, |v, window, cx| v.arrived(window, cx));
+            assert!(held(vcx), "{asked:?}");
+            // Back before the answer: it is still waited for, and a no is said in the dialog.
+            view.update_in(vcx, |v, window, cx| v.end(window, cx));
+            let setup = open(asked, vcx);
+            view.update_in(vcx, |v, window, cx| v.arrived(window, cx));
+            setup.update(vcx, |s, cx| s.answered(&[], cx));
+            assert!(held(vcx), "{asked:?}");
+            view.update_in(vcx, |v, window, cx| v.end(window, cx));
+        }
+    }
+
+    /// Who is known to hold no factor has nothing to confirm with; who is not yet known is asked.
+    #[gpui::test]
+    fn a_password_asks_for_what_the_account_has(cx: &mut gpui::TestAppContext) {
+        let (view, vcx) = section(cx, true);
+        view.update_in(vcx, |v, window, cx| {
+            v.factors = None;
+            v.ask_password(window, cx);
+            assert!(matches!(v.modal, Modal::StepUp(_)));
+            v.end(window, cx);
+            v.factors = Some(FactorsView {
+                has_password: true,
+                ..FactorsView::default()
+            });
+            v.ask_password(window, cx);
+            assert!(matches!(v.modal, Modal::Password));
         });
     }
 }

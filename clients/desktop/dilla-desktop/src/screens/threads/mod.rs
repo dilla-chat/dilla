@@ -12,6 +12,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use dilla_client::state::messages::{Gone, Quoted, ReplyRef};
 use dilla_client::state::{
     AppState, ChannelId, CommunityId, MessageId, TimelineItem, TimelineItemState, UserId,
     threads::{OpenThread, ReplyTarget},
@@ -38,6 +39,7 @@ mod pills;
 mod view;
 
 pub use view::PaneView;
+pub(crate) use view::{Act, collapsed_line};
 
 /// The width the shell gives the aside column's content, once it says so ([`set_pane_width`]).
 struct PaneWidth(f32);
@@ -450,6 +452,11 @@ fn close_list(window: &mut Window, cx: &mut App) {
     }
 }
 
+/// Whether `f` is in the pane, as it was last drawn: the pane's own action reaches it.
+pub fn holds(f: &FocusHandle, window: &Window) -> bool {
+    window.is_action_available_in(&keys::ClosePane, f)
+}
+
 /// Opens or closes the aside of the shell whose view is `ctx`. The channel header's button (Task 8) calls it: with a
 /// thread or the list shown it closes them and the focus returns to the button; otherwise it lists the channel's threads
 /// (a Discord-like list, Jonas 2026-12-10; this reverses wave B's Q9, which reopened the last thread with no list).
@@ -497,31 +504,11 @@ pub fn take_jump(window: &Window, cx: &mut App) -> Option<MessageId> {
     ui(cx).windows.get_mut(&wid(window))?.jump.take()
 }
 
-/// The name a person goes by in `community`.
-pub(crate) fn name_of(
-    state: &AppState,
-    community: Option<CommunityId>,
-    user: Option<UserId>,
-) -> String {
-    let Some(user) = user else {
-        return String::new();
-    };
-    community
-        .and_then(|c| state.members.get(&c))
-        .into_iter()
-        .flatten()
-        .find(|m| m.user_id == user)
-        .map_or_else(
-            // The log (timeline.rs) names a sender no member list holds the same way.
-            || "unknown".to_owned(),
-            |m| {
-                if m.display.is_empty() {
-                    m.username.clone()
-                } else {
-                    m.display.clone()
-                }
-            },
-        )
+/// Who wrote what a reply answers: the reply line's name, and the reply bar's.
+fn reply_author(ctx: &SlotCx, sender: Option<UserId>) -> String {
+    sender.map_or_else(String::new, |user| {
+        crate::screens::dms::names::name_in(&ctx.state, ctx.channel, user)
+    })
 }
 
 /// `HH:MM` in the clock's zone.
@@ -539,6 +526,44 @@ fn readable(item: &TimelineItem) -> bool {
     )
 }
 
+/// What the line quotes; for an original that is gone, the same as its row says.
+pub(crate) fn quoted(
+    state: &AppState,
+    channel: Option<ChannelId>,
+    community: Option<CommunityId>,
+    reply: &ReplyRef,
+) -> String {
+    let key = match reply.state {
+        Quoted::Shown => return excerpt_line(state, channel, community, &reply.excerpt),
+        Quoted::Missing => "shell.message.replyMissing",
+        Quoted::Gone(Gone::ByModerator) => "shell.message.replyDeletedByModerator",
+        Quoted::Gone(Gone::Unverified) => "shell.message.replyDeletedUnverified",
+        Quoted::Gone(Gone::ByAuthor) => "shell.message.replyDeleted",
+    };
+    t(key).to_owned()
+}
+
+/// What the reply line says: its state, the original's author and its words. A blocked person's message is neither named
+/// nor quoted (the phones' rule): the line reads "Blocked message".
+fn reply_words(ctx: &SlotCx, reply: &ReplyRef) -> (ReplyState, String, String) {
+    let blocked = |user| dilla_client::features::blocks::is_blocked(&ctx.state, user);
+    let state = match reply.state {
+        Quoted::Shown if reply.sender_user.is_some_and(blocked) => {
+            return (
+                ReplyState::Blocked,
+                String::new(),
+                t("shell.message.replyBlocked").to_owned(),
+            );
+        }
+        Quoted::Shown => ReplyState::Ok,
+        Quoted::Missing => ReplyState::Missing,
+        Quoted::Gone(_) => ReplyState::Deleted,
+    };
+    let place = crate::screens::dms::names::place_of(&ctx.state, ctx.channel);
+    let text = quoted(&ctx.state, ctx.channel, place, reply);
+    (state, reply_author(ctx, reply.sender_user), text)
+}
+
 /// The reply line above a reply's head (`slots::message_extras`, first).
 pub fn reply_chip(
     item: &TimelineItem,
@@ -549,28 +574,20 @@ pub fn reply_chip(
     let win = window.window_handle().window_id();
     remember(ctx, cx);
     let reply = item.reply.as_ref()?;
-    let state = match reply.state {
-        0 => ReplyState::Ok,
-        1 => ReplyState::Missing,
-        _ => ReplyState::Deleted,
-    };
-    let author = name_of(&ctx.state, ctx.community, reply.sender_user);
-    let text = match state {
-        ReplyState::Ok => excerpt_line(&ctx.state, ctx.channel, ctx.community, &reply.excerpt),
-        ReplyState::Missing => t("shell.message.replyMissing").to_owned(),
-        ReplyState::Deleted => t("shell.message.replyDeleted").to_owned(),
-    };
+    let (state, author, text) = reply_words(ctx, reply);
     let target = reply.msg_id;
-    let mut line = ReplyLine::new("reply-line", author, text, state).picture(
-        reply.sender_user.and_then(|user| {
+    let shown = reply.sender_user.filter(|_| state != ReplyState::Blocked);
+    let mut line =
+        ReplyLine::new("reply-line", author, text, state).picture(shown.and_then(|user| {
             crate::screens::avatars::user_picture(
                 win,
                 user,
                 dilla_client::features::avatars::FetchPriority::Visible,
                 cx,
             )
-        }),
-    );
+        }));
+    let gone = |user| crate::screens::dms::names::is_gone_in(&ctx.state, ctx.channel, user);
+    line = line.gone(reply.sender_user.is_some_and(gone));
     if state != ReplyState::Missing {
         line = line.on_jump(move |_, window, cx| {
             per_window(wid(window), cx).jump = Some(target);
@@ -648,7 +665,12 @@ pub fn message_actions(item: &TimelineItem, ctx: &SlotCx) -> Vec<MessageAction> 
     };
     let target = (
         item.sender_user,
-        reply_quote(&ctx.state, ctx.channel, ctx.community, &item.body),
+        reply_quote(
+            &ctx.state,
+            ctx.channel,
+            crate::screens::dms::names::place_of(&ctx.state, ctx.channel),
+            &item.body,
+        ),
     );
     let reply = MessageAction {
         id: "reply".into(),
@@ -694,7 +716,7 @@ pub fn reply_bar(ctx: &SlotCx, _window: &mut Window, cx: &mut App) -> Option<Any
         set_replying(None, ctx, cx);
         return None;
     }
-    let name = name_of(&ctx.state, ctx.community, target.sender);
+    let name = reply_author(ctx, target.sender);
     let label = tf("shell.composer.replying", &[("name", &name)]);
     let cleared = ctx.clone();
     let bar = ReplyBar::new(
@@ -805,17 +827,15 @@ pub(crate) fn pane_revealed(
 
 /// The pane row's context menu entries (Decision D11): **Copy text** when the row has text, then the toolbar's own
 /// actions ([`view::row_actions`]) in the toolbar's order, each running the code of its IconButton ([`view::mark_unread_row`],
-/// [`view::edit_row`], [`view::delete_row`], `ask_moderate_remove`). The root row has no Mark unread.
+/// [`view::edit_row`], [`view::delete_row`], `ask_moderate_remove`), and last Report. The root row has no Mark unread.
 pub(crate) fn pane_entries(
     item: &TimelineItem,
     ctx: &SlotCx,
     thread: Option<MessageId>,
 ) -> Vec<row_menu::Entry> {
     use crate::screens::messages::actions::{self, MARK_UNREAD, MODERATE_REMOVE};
-    let entry = |id: &str, label: &str, danger: bool, run: row_menu::Run| row_menu::Entry {
-        id: id.to_owned().into(),
-        label: t(label).into(),
-        danger,
+    let entry = |id: &str, label: &str, run: row_menu::Run| row_menu::Entry {
+        item: actions::menu_item(id, label),
         run,
     };
     let mut out = Vec::new();
@@ -824,7 +844,6 @@ pub(crate) fn pane_entries(
         out.push(entry(
             actions::COPY_TEXT,
             "messages.menu.copyText",
-            false,
             Rc::new(move |window, cx| {
                 let revealed = pane_revealed(thread, &item, cx);
                 if let Some(text) = pane_copy_text(&item, &ctx, thread, &revealed) {
@@ -846,7 +865,6 @@ pub(crate) fn pane_entries(
             MARK_UNREAD => entry(
                 id,
                 "shell.message.markUnread",
-                false,
                 Rc::new(move |window, cx| {
                     if let Some(root) = thread {
                         view::mark_unread_row(&ctx, root, &item, window, cx);
@@ -856,30 +874,42 @@ pub(crate) fn pane_entries(
             "edit" => entry(
                 id,
                 "shell.message.edit",
-                false,
                 Rc::new(move |window, cx| view::edit_row(&ctx, &item, window, cx)),
             ),
             "delete" => entry(
                 id,
                 "shell.message.delete",
-                true,
                 Rc::new(move |window, cx| view::delete_row(channel, &item, window, cx)),
             ),
             "react" => entry(
                 id,
                 "shell.message.react",
-                false,
                 Rc::new(move |window, cx| view::react_row(&ctx, &item, window, cx)),
             ),
             _ => entry(
                 id,
                 "shell.message.moderateRemove",
-                true,
                 Rc::new(move |window, cx| {
-                    crate::screens::messages::actions::ask_moderate_remove(&ctx, &item, window, cx)
+                    // The menu gave the row its focus back.
+                    let row = window.focused(cx);
+                    crate::screens::messages::actions::ask_moderate_remove(
+                        &ctx, &item, row, window, cx,
+                    )
                 }),
             ),
         });
+    }
+    if crate::screens::messages::report::may_report(item, ctx) {
+        let (item, ctx) = (item.clone(), ctx.clone());
+        out.push(entry(
+            actions::REPORT,
+            "report.menu",
+            Rc::new(move |window, cx| {
+                // The menu gave the row its focus back.
+                let row = window.focused(cx);
+                crate::screens::messages::report::ask_report(&ctx, &item, row, window, cx);
+            }),
+        ));
     }
     out
 }
@@ -915,6 +945,54 @@ mod tests {
             assert_eq!(excerpt(short), short);
             assert_eq!(excerpt_line(&s, None, None, &core(short)), short);
         }
+    }
+
+    /// Review of A7, I-1: the people of a DM are not looked up in the server that was looked at before it.
+    #[test]
+    fn a_reply_in_a_dm_names_its_author() {
+        use crate::screens::dms::names::tests::dm_from_another_server;
+        let ctx = dm_from_another_server();
+        let user = |n: u8| Some(UserId([n; 16]));
+        assert_eq!(reply_author(&ctx, user(2)), "Mira");
+        assert_eq!(reply_author(&ctx, user(1)), "Ada");
+        assert_eq!(reply_author(&ctx, user(5)), "a deleted account");
+    }
+
+    /// A reply to a message of somebody this person blocked shows neither their name nor their words, as the phones do: the
+    /// line reads "Blocked message". A reply to one that is gone says so, whoever wrote it.
+    #[test]
+    fn a_reply_to_a_blocked_persons_message_shows_neither_name_nor_words() {
+        use crate::screens::dms::names::tests::dm_from_another_server;
+        use dilla_client::state::messages::{Quoted, ReplyRef};
+        let mut ctx = dm_from_another_server();
+        let reply = ReplyRef {
+            msg_id: MessageId([7; 16]),
+            state: Quoted::Shown,
+            sender_user: Some(UserId([2; 16])),
+            excerpt: "cheap gold".into(),
+            seq: Some(1),
+        };
+        let (state, author, text) = reply_words(&ctx, &reply);
+        assert_eq!(
+            (state, author.as_str(), text.as_str()),
+            (ReplyState::Ok, "Mira", "cheap gold")
+        );
+        let mut s = (*ctx.state).clone();
+        s.blocked.insert(UserId([2; 16]));
+        ctx.state = Arc::new(s);
+        assert_eq!(
+            reply_words(&ctx, &reply),
+            (
+                ReplyState::Blocked,
+                String::new(),
+                "Blocked message".to_owned()
+            )
+        );
+        let missing = ReplyRef {
+            state: Quoted::Missing,
+            ..reply
+        };
+        assert_eq!(reply_words(&ctx, &missing).0, ReplyState::Missing);
     }
 
     /// The reply quote and the reply bar show a mention as a name, an unknown one as "@unknown user".
@@ -1037,19 +1115,17 @@ mod tests {
             );
             assert_eq!(take_reply(&ctx, channel, cx), Some(MessageId([7; 16])));
             assert!(reply_bar(&ctx, window, cx).is_none(), "taken once");
-            assert_eq!(
-                name_of(&ctx.state, ctx.community, Some(UserId([2; 16]))),
-                "Björn"
-            );
+            assert_eq!(reply_author(&ctx, Some(UserId([2; 16]))), "Björn");
         });
     }
 
     fn ids_of(entries: &[row_menu::Entry]) -> Vec<String> {
-        entries.iter().map(|e| e.id.to_string()).collect()
+        entries.iter().map(|e| e.item.id.to_string()).collect()
     }
 
     /// Ruling R22: a reply's menu is Copy text, then the toolbar's actions in its order (Mark unread first, no Mark unread on
-    /// the root row); another person's message for a moderator offers Remove for everyone.
+    /// the root row); another person's message for a moderator offers Remove for everyone; Report is last on other
+    /// people's.
     #[test]
     fn pane_entries_start_with_copy_text_then_the_toolbar_actions() {
         let root = MessageId([9; 16]);
@@ -1068,7 +1144,7 @@ mod tests {
         let other = item(TimelineItemState::Ok, "hello there");
         assert_eq!(
             ids_of(&pane_entries(&other, &ctx, Some(root))),
-            ["copy-text", "mark-unread", "react"]
+            ["copy-text", "mark-unread", "react", "report"]
         );
         // The community's owner holds every bit, manage_messages included.
         let (mut moderator, _) = channel_ctx(None);
@@ -1083,7 +1159,13 @@ mod tests {
         moderator.state = Arc::new(state);
         assert_eq!(
             ids_of(&pane_entries(&other, &moderator, Some(root))),
-            ["copy-text", "mark-unread", "moderateRemove", "react"]
+            [
+                "copy-text",
+                "mark-unread",
+                "moderateRemove",
+                "react",
+                "report"
+            ]
         );
         // Copy text is the row's text; a pending row offers only that.
         assert_eq!(
@@ -1853,6 +1935,81 @@ mod tests {
             "the pane is drawn"
         );
         vcx
+    }
+
+    /// A reply that came back from the backup says so in its name, as in the log; for the eye one line stands where that
+    /// ends, or over the thread when all that the pane holds came back.
+    #[gpui::test]
+    fn the_thread_pane_marks_what_was_restored(cx: &mut TestAppContext) {
+        use crate::screens::messages::removal::tests::says;
+        let title = crate::strings::t("archive.restored.title");
+        let up_to = crate::strings::t("archive.restored.upTo");
+        for (live, line, not) in [(true, up_to, title), (false, title, up_to)] {
+            let mut replies = vec![
+                pane_reply("s2", 8, 2, true),
+                pane_reply("s3", 9, 3, false),
+                pane_reply("s4", 10, 4, false),
+            ];
+            for (n, reply) in replies.iter_mut().enumerate() {
+                if n < 2 || !live {
+                    reply.provenance = dilla_client::state::Provenance::Archive;
+                }
+            }
+            let vcx = open_pane(cx, replies);
+            let said = says(vcx);
+            let named = said.iter().filter(|s| s.ends_with(": a reply (restored)"));
+            assert_eq!(named.count(), if live { 2 } else { 3 }, "{said:?}");
+            assert_eq!(said.iter().filter(|s| *s == line).count(), 1, "{said:?}");
+            assert!(!said.iter().any(|s| s == not));
+            let row = if live {
+                "thread-row-s4"
+            } else {
+                "thread-row-s2"
+            };
+            let line = vcx.debug_bounds("thread-restored").expect("the line");
+            let row = vcx.debug_bounds(row).expect("the row under it");
+            let gap = row.top() - line.bottom();
+            assert!(
+                gap >= gpui::Pixels::from(0.0) && gap <= gpui::Pixels::from(12.0),
+                "{gap:?}"
+            );
+        }
+    }
+
+    /// Replies that another member shared have one line over them and one where they end. Each reply says so in its name, so
+    /// the lines are for the eye only.
+    #[gpui::test]
+    fn the_thread_pane_marks_what_was_shared(cx: &mut TestAppContext) {
+        use crate::screens::messages::removal::tests::says;
+        let mut replies: Vec<_> = (2..7)
+            .map(|n| pane_reply(&format!("s{n}"), n + 6, u64::from(n), false))
+            .collect();
+        for reply in &mut replies[1..3] {
+            reply.provenance = dilla_client::state::Provenance::Shared { by: None };
+        }
+        let vcx = open_pane(cx, replies);
+        let said = says(vcx);
+        let by = "hared by a former member";
+        let named = said
+            .iter()
+            .filter(|s| s.ends_with(&format!(": a reply (S{by})")));
+        assert_eq!(named.count(), 2, "{said:?}");
+        let lines = said
+            .iter()
+            .filter(|s| s.contains(by) && !s.contains("a reply"));
+        assert_eq!(lines.count(), 0, "{said:?}");
+        for (line, row) in [
+            ("thread-shared", "thread-row-s3"),
+            ("thread-shared-end", "thread-row-s5"),
+        ] {
+            let line = vcx.debug_bounds(line).expect("the line");
+            let row = vcx.debug_bounds(row).expect("the row under it");
+            let gap = row.top() - line.bottom();
+            assert!(
+                gap >= gpui::Pixels::from(0.0) && gap <= gpui::Pixels::from(12.0),
+                "{gap:?}"
+            );
+        }
     }
 
     /// Review HL item 12 (weak test) and A M4, driven through the drawn pane as a person does: hovering a row shows its

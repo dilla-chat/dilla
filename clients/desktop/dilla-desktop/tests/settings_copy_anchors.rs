@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 mod support;
 
 #[cfg(feature = "automation")]
-use dilla_desktop::router::{Route, ServerSection, UserSection};
+use dilla_desktop::router::{HostSection, Route, ServerSection, UserSection};
 #[cfg(feature = "automation")]
 use dilla_desktop::screens::search::settings_index::Section;
 use dilla_desktop::screens::search::settings_index::{self, Access};
@@ -285,6 +285,7 @@ fn fixture_of(section: Section) -> &'static str {
             ServerSection::Bans => "server-settings/bans.json",
             ServerSection::Danger => "server-settings/danger.json",
         },
+        Section::Host(HostSection::Reports) => "user-settings/host-reports.json",
     }
 }
 
@@ -363,6 +364,7 @@ fn every_anchor_resolves_and_none_is_a_value(cx: &mut gpui::TestAppContext) {
         for (section, id) in anchors {
             let route = match section {
                 Section::User(s) => Route::Settings(Some(s)),
+                Section::Host(s) => Route::HostSettings(s),
                 Section::Server(s) => {
                     let community = app
                         .read_with(vcx, |a, _| a.server_settings())

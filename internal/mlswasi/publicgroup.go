@@ -554,12 +554,9 @@ type QueueVerdict struct {
 	Fits bool
 	// Missing: the guest's queue holds no such proposal, so nothing was judged.
 	Missing bool
-	Rule    string
-}
-
-// MayBeLife reports whether a refusal may be for the KeyPackage's life, which the guest judges by its clock.
-func (v QueueVerdict) MayBeLife() bool {
-	return v.Rule == "the KeyPackage does not suit the group" || v.Rule == "a commit cannot be built with the KeyPackage"
+	// OutOfLife: the refusal is for the KeyPackage's lifetime, which the guest judges by its clock (ABI v13).
+	OutOfLife bool
+	Rule      string
 }
 
 func oneIf(b bool) uint64 {
@@ -604,14 +601,14 @@ func (g *PublicGroup) QueueJudge(ctx context.Context, againstQueue bool, judged 
 		if err != nil {
 			return nil, err
 		}
-		if code > 2 {
+		if code > 3 {
 			return nil, fmt.Errorf("mlswasi: queue verdict %d is unknown", code)
 		}
 		rule, err := rawText(fields[1])
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, QueueVerdict{Fits: code == 0, Missing: code == 2, Rule: rule})
+		out = append(out, QueueVerdict{Fits: code == 0, Missing: code == 2, OutOfLife: code == 3, Rule: rule})
 	}
 	return out, nil
 }

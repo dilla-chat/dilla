@@ -17,6 +17,7 @@ use dilla_desktop_ui::components::empty_state::EmptyState;
 use dilla_desktop_ui::text::{line, line_height, root_line_height};
 use dilla_desktop_ui::tokens::{color, font, layout, text};
 
+use crate::screens::dms::names::absent_name;
 use crate::strings::{t, tf};
 
 mod css {
@@ -76,7 +77,7 @@ pub fn row_text(state: &AppState, row: &MentionRow) -> RowText {
             }
         })
         .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| row.sender.hex()[..8].to_owned());
+        .unwrap_or_else(|| absent_name(state, row.community, row.sender));
     let place = match row.community {
         Some(community) => {
             let server = state

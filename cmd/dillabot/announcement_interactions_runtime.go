@@ -21,8 +21,10 @@ func runtimeInteractionHandlers(overview service.OverviewInteractions, announcem
 		handlers[protocol.OpModerationCases] = cases
 	}
 	if moderationInteractions.EvidenceReader != nil {
-		if evidence, ok := moderationInteractions.Handlers()[protocol.OpModerationEvidenceList]; ok {
-			handlers[protocol.OpModerationEvidenceList] = evidence
+		for _, operation := range []protocol.Operation{protocol.OpModerationEvidenceList, protocol.OpModerationManual} {
+			if page, ok := moderationInteractions.Handlers()[operation]; ok {
+				handlers[operation] = page
+			}
 		}
 	}
 	if moderationInteractions.VoiceReader != nil {
@@ -30,7 +32,8 @@ func runtimeInteractionHandlers(overview service.OverviewInteractions, announcem
 			handlers[protocol.OpModerationVoice] = voice
 		}
 	}
-	if moderationInteractions.ManualRemovalLookup != nil && moderationInteractions.ManualWarningLookup != nil && moderationInteractions.EvidenceWriter != nil {
+	if moderationInteractions.ManualRemovalLookup != nil && moderationInteractions.ManualFileRemovalLookup != nil &&
+		moderationInteractions.ManualWarningLookup != nil && moderationInteractions.EvidenceWriter != nil {
 		if evidence, ok := moderationInteractions.Handlers()[protocol.OpModerationEvidence]; ok {
 			handlers[protocol.OpModerationEvidence] = evidence
 		}

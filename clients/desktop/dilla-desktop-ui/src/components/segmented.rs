@@ -6,8 +6,8 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    App, BoxShadow, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use crate::a11y::{Accessible, Role};
@@ -40,6 +40,12 @@ pub struct Segmented {
     option_child: Option<OptionChild>,
     /// The group's accessible name (`aria-label` of the web's radio group).
     label: Option<SharedString>,
+    /// Options whose accessible name is not their label, by value.
+    said: Vec<(SharedString, SharedString)>,
+    description: Option<SharedString>,
+    locked: bool,
+    only: Option<&'static str>,
+    handles: Option<Vec<FocusHandle>>,
 }
 
 impl Segmented {
@@ -68,7 +74,43 @@ impl Segmented {
             on_change: None,
             option_child: None,
             label: None,
+            said: Vec::new(),
+            description: None,
+            locked: false,
+            only: None,
+            handles: None,
         }
+    }
+
+    /// What a screen reader adds to the group's name: the hint drawn beside it.
+    pub fn description(mut self, text: impl Into<SharedString>) -> Self {
+        self.description = Some(text.into());
+        self
+    }
+
+    /// Not changeable for a reason the row gives: [`Segmented::disabled`] in colours that stay readable, so the choice in
+    /// force can still be read.
+    pub fn locked(mut self, locked: bool) -> Self {
+        self.locked = locked;
+        self
+    }
+
+    /// The one option that can still be chosen while the group is locked.
+    pub fn only(mut self, value: Option<&'static str>) -> Self {
+        self.only = value;
+        self
+    }
+
+    /// The caller's focus handles, one per option, for a row that puts the focus here itself.
+    pub fn focus_handles(mut self, handles: Vec<FocusHandle>) -> Self {
+        self.handles = Some(handles);
+        self
+    }
+
+    /// What a screen reader reads for the option `value` instead of its label.
+    pub fn said(mut self, value: impl Into<SharedString>, name: impl Into<SharedString>) -> Self {
+        self.said.push((value.into(), name.into()));
+        self
     }
 
     /// Adds `f(value)` to each option (absolutely placed over it), as the app's automation build names the options.
@@ -115,21 +157,41 @@ impl Segmented {
     }
 }
 
+/// The 1px ring inside a locked group's chosen option (`inset 0 0 0 1px`).
+fn inner_edge() -> BoxShadow {
+    BoxShadow {
+        color: color::EDGE,
+        offset: gpui::point(px(0.0), px(0.0)),
+        blur_radius: px(0.0),
+        spread_radius: px(1.0),
+        inset: true,
+    }
+}
+
 impl RenderOnce for Segmented {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let count = self.options.len();
         // One focus handle per option, kept across frames, so an arrow can move focus to the next option.
-        let handles = crate::roving::focus_handles((self.id.clone(), "focus"), count, window, cx);
+        let handles = self.handles.unwrap_or_else(|| {
+            crate::roving::focus_handles((self.id.clone(), "focus"), count, window, cx)
+        });
         let values: Vec<&str> = self.options.iter().map(|(v, _)| v.as_ref()).collect();
         let stop = tab_stop(&values, &self.value);
-        let (disabled, on_change) = (self.disabled, self.on_change);
+        let locked = self.locked;
+        let closed: Vec<bool> = self
+            .options
+            .iter()
+            .map(|(v, _)| self.disabled || locked && self.only != Some(v.as_ref()))
+            .collect();
+        let on_change = self.on_change;
         let group_values: Vec<SharedString> = self.options.iter().map(|(v, _)| v.clone()).collect();
-        let group_handles = handles.clone();
+        let (group_handles, group_closed) = (handles.clone(), closed.clone());
         let key_change = on_change.clone();
         let mut group = div()
             .id(self.id.clone())
             .role(Role::RadioGroup)
             .when_some(self.label.clone(), |g, label| g.aria_label(label))
+            .when_some(self.description.clone(), |g, text| g.aria_description(text))
             .flex()
             .flex_none()
             // The options wrap as the web's do when the row is too narrow (`flex-wrap: wrap`).
@@ -158,7 +220,7 @@ impl RenderOnce for Segmented {
                 return;
             };
             cx.stop_propagation();
-            if disabled {
+            if group_closed[next] {
                 return;
             }
             group_handles[next].focus(window, cx);
@@ -170,17 +232,21 @@ impl RenderOnce for Segmented {
         });
         for (i, (value, label)) in self.options.iter().enumerate() {
             let checked = *value == self.value;
+            let disabled = closed[i];
+            let name = self.said.iter().find(|(v, _)| v == value);
+            let name = name.map_or(label, |(_, n)| n).clone();
             // Segmented.tsx: a click chooses the option (`onClick={() => { if (!disabled) onChange(o.value); }}`); the
             // press itself focuses it, as a browser focuses a clicked button.
             let (on_click, picked) = (on_change.clone(), value.clone());
-            let fg = if checked {
-                color::ACCENT_INK
-            } else {
-                color::FG_STRONG
+            let fg = match (locked && disabled, checked) {
+                (true, true) => color::FG_2,
+                (true, false) => color::FG_3,
+                (false, true) => color::ACCENT_INK,
+                (false, false) => color::FG_STRONG,
             };
             let mut option = div()
                 .id((self.id.clone(), format!("option-{i}")))
-                .a11y(Role::RadioButton, label.clone())
+                .a11y(Role::RadioButton, name)
                 .toggled(checked)
                 .aria_position_in_set(i + 1)
                 .aria_size_of_set(count)
@@ -216,12 +282,15 @@ impl RenderOnce for Segmented {
                 .pt(px(if self.tall || self.settings { 0.0 } else { 3.0 }))
                 .pb(px(if self.tall || self.settings { 0.0 } else { 5.0 }))
                 .rounded(radius::SEG - px(2.0))
-                .when(checked, |o| o.bg(color::ACCENT))
+                .when(checked && !locked, |o| o.bg(color::ACCENT))
+                .when(checked && locked, |o| {
+                    o.bg(color::SURFACE_HI).shadow(vec![inner_edge()])
+                })
                 .focus_visible(|s| s.shadow(focus_ring()))
                 .relative()
                 .child({
                     let l = line(label.clone(), text::BTN, root_line_height(text::BTN), fg);
-                    if self.settings && checked {
+                    if (self.settings || locked) && checked {
                         l.weight(font::WEIGHT_LABEL)
                     } else {
                         l
@@ -249,7 +318,7 @@ impl RenderOnce for Segmented {
                 // A reader hears it cannot be changed (`aria-disabled`), as a held Switch or Select says.
                 option
                     .cursor_not_allowed()
-                    .opacity(OPACITY_MUTED)
+                    .when(!locked, |o| o.opacity(OPACITY_MUTED))
                     .node_props(|n| n.set_disabled())
             } else if checked {
                 option.cursor_pointer()

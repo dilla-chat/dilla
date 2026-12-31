@@ -38,6 +38,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/dilla-chat/dilla/internal/api"
+	"github.com/dilla-chat/dilla/internal/auth"
 	"github.com/dilla-chat/dilla/internal/cborx"
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/store"
@@ -283,8 +284,8 @@ func TestWebDriverCallStartRingsADMPeer(t *testing.T) {
 	peerUser, secondUser := mustID(t, sp["user_id"]), mustID(t, ss["user_id"])
 	dm := peer.ok("open_dm", map[string]any{"user_id": ss["user_id"]})
 	channel := mustID(t, dm["channel_id"])
-	peerGW := dialGatewayAs(t, h, "peer", peerUser, mustID(t, sp["device_id"]))
-	secondGW := dialGatewayAs(t, h, "second", secondUser, mustID(t, ss["device_id"]))
+	peerGW := dialGatewayAs(t, h, "peer", mustID(t, sp["device_id"]))
+	secondGW := dialGatewayAs(t, h, "second", mustID(t, ss["device_id"]))
 
 	if j := peer.ok("call_join", map[string]any{"actor": "peer", "channel": channel.String()}); j["leaf"] != float64(0) {
 		t.Fatalf("the peer's call_join in the DM answered %v, want leaf 0", j)
@@ -438,14 +439,23 @@ type gatewayReader struct {
 	err   error
 }
 
-func dialGatewayAs(t *testing.T, h *testkit.Harness, name string, user, device id.ID) *gatewayReader {
+// newDeviceSession is a session for a registered device, as POST /v1/accounts mints one.
+func newDeviceSession(ctx context.Context, h *testkit.Harness, dev store.DeviceRow) (token auth.Token, err error) {
+	err = h.Repo().Tx(ctx, func(tx store.Repository) error {
+		token, err = h.Server().Sessions().NewDeviceSession(ctx, tx, dev.UserID, dev.ID, dev.Tier)
+		return err
+	})
+	return token, err
+}
+
+func dialGatewayAs(t *testing.T, h *testkit.Harness, name string, device id.ID) *gatewayReader {
 	t.Helper()
 	ctx := context.Background()
 	dev, err := h.Repo().GetDevice(ctx, device)
 	if err != nil {
 		t.Fatalf("%s's device row: %v", name, err)
 	}
-	token, err := h.Server().Sessions().NewDeviceSession(ctx, h.Repo(), user, device, dev.Tier)
+	token, err := newDeviceSession(ctx, h, dev)
 	if err != nil {
 		t.Fatalf("a session for %s's device: %v", name, err)
 	}
@@ -967,7 +977,7 @@ func TestTheWebDriverPeersExchangeMessagesUnderTheProductionACL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	token, err := h.Server().Sessions().NewDeviceSession(ctx, repo, bobRow.UserID, bobRow.ID, bobRow.Tier)
+	token, err := newDeviceSession(ctx, h, bobRow)
 	if err != nil {
 		t.Fatalf("a session for bob's device: %v", err)
 	}

@@ -117,7 +117,7 @@ func (d Deps) CreateDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err := d.Repo.Tx(r.Context(), func(tx store.Repository) error {
-		if err := d.Sessions.AdmitEnrolledDevice(r.Context(), tx, sess.UserID, entries, noList, req.DSKPub, now); err != nil {
+		if err := d.Sessions.AdmitEnrolledDevice(r.Context(), tx, sess, entries, noList, req.DSKPub, now); err != nil {
 			return err
 		}
 		return tx.CreateDevice(r.Context(), row)
@@ -383,6 +383,10 @@ func (d Deps) PutDeviceList(w http.ResponseWriter, r *http.Request) {
 	}
 	var revoked []id.ID
 	err = d.Repo.Tx(ctx, func(tx store.Repository) error {
+		// Before the list's row, which names the person too: a deletion holds the person and then the devices.
+		if err := auth.HoldCaller(ctx, tx, sess, row.Created); err != nil {
+			return err
+		}
 		var newestBlob []byte
 		newest, err := tx.GetDeviceList(ctx, userID)
 		switch {

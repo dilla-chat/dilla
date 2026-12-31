@@ -748,6 +748,7 @@ async fn find_loaded_reaches_an_old_message() {
         .find(|i| i.body == "m0")
         .unwrap();
     let (seq0, key0) = (m0.seq.unwrap(), m0.key.clone());
+    let (id0, m0_ts) = (m0.msg_id.unwrap(), m0.ts);
     alice.close_page(ch);
     alice.open_page(ch);
     wait_for(&alice, SHORT, "one page again", |s| {
@@ -755,13 +756,30 @@ async fn find_loaded_reaches_an_old_message() {
     })
     .await;
     let found = alice.find_loaded(ch, seq0).await.unwrap();
-    assert_eq!(found, Some(key0), "the key of the row holding m0");
+    assert_eq!(found, Some(key0.clone()), "the key of the row holding m0");
     let s = alice.state().borrow().clone();
     let t = &s.timelines[&ch];
     assert_eq!(t.items.len(), 151);
     assert!(t.items.iter().any(|i| i.body == "m0"));
     // A seq no row has: the page grows until it stops, then the answer is `None`.
     assert_eq!(alice.find_loaded(ch, 999_999).await.unwrap(), None);
+
+    // By its id the message is found too, and not in a log that began later than asked: nothing earlier is loaded then.
+    let one_page = async || {
+        alice.close_page(ch);
+        alice.open_page(ch);
+        wait_for(&alice, SHORT, "one page again", |s| {
+            s.timelines.get(&ch).is_some_and(|t| t.items.len() == 100)
+        })
+        .await;
+    };
+    let loaded = || alice.state().borrow().timelines[&ch].items.len();
+    one_page().await;
+    let later = m0_ts + 60 * 60;
+    assert_eq!(alice.find_message(ch, id0, later).await.unwrap(), None);
+    assert_eq!(loaded(), 100);
+    let found = alice.find_message(ch, id0, m0_ts).await.unwrap();
+    assert_eq!((found, loaded()), (Some(key0), 151));
 }
 
 type Seen = std::sync::Arc<std::sync::Mutex<Vec<String>>>;

@@ -14,6 +14,10 @@ assets	a device watching two screen shares	cbor
 assets	a device watching two screen shares	class
 assets	a full snapshot part of 48 records	cbor
 assets	a full snapshot part of 48 records	length
+assets	a line of 640 bytes	cbor
+assets	a line of 640 bytes	class
+assets	a line of the call's chat	cbor
+assets	a line of the call's chat	class
 assets	a name of 24 four-byte emoji (96 bytes)	asset_id
 assets	a name of 24 four-byte emoji (96 bytes)	dsk_pub
 assets	a name of 24 four-byte emoji (96 bytes)	record_cbor
@@ -60,16 +64,31 @@ assets	an animated custom emoji (kind 3) with a still part, the emoji picture bl
 assets	an animated custom emoji (kind 3) with a still part, the emoji picture blob	sig
 assets	an animated custom emoji (kind 3) with a still part, the emoji picture blob	signing_bytes
 assets	an animated custom emoji (kind 3) with a still part, the emoji picture blob	verify
+assets	an edit at the limits: 24 four-byte emoji, a 32-byte icon, rev 2^40	open
+assets	an edit at the limits: 24 four-byte emoji, a 32-byte icon, rev 2^40	sealed
+assets	an edit at the limits: 24 four-byte emoji, a 32-byte icon, rev 2^40	sig
+assets	an edit at the limits: 24 four-byte emoji, a 32-byte icon, rev 2^40	signing_bytes
+assets	asset edit reject: an edit another device signed	error
+assets	asset edit reject: an edit listed under another rev	error
+assets	asset edit reject: an edit to a name of 25 characters	error
+assets	asset edit reject: an edit whose padding is not zero	error
 assets	assets reject: a GIF that says it is not animated	error
 assets	assets reject: a JPEG emoji	error
 assets	assets reject: a call state 0 high	error
 assets	assets reject: a call state 8641 high	error
 assets	assets reject: a call state at 241 fps	error
 assets	assets reject: a call state of kind 2 in six elements	error
-assets	assets reject: a call state of kind 3	error
+assets	assets reject: a call state of kind 3 in six elements	error
+assets	assets reject: a call state of kind 4	error
 assets	assets reject: a call state of seven elements	error
 assets	assets reject: a call state of v 2	error
 assets	assets reject: a call state with a stream of 15 bytes	error
+assets	assets reject: a line of 641 bytes	error
+assets	assets reject: a line of invisible characters only	error
+assets	assets reject: a line of white space only	error
+assets	assets reject: a line with a NUL	error
+assets	assets reject: a line with an empty text	error
+assets	assets reject: a line with an id of 15 bytes	error
 assets	assets reject: a name holding a control character	error
 assets	assets reject: a name of 24 scalar values after NFC but 97 raw bytes	error
 assets	assets reject: a name of 25 scalar values	error
@@ -133,6 +152,10 @@ assets	sound blob	open
 assets	sound blob	stored
 assets	stop	cbor
 assets	stop	class
+assets	the sound Tada renamed Rimshot by another device	open
+assets	the sound Tada renamed Rimshot by another device	sealed
+assets	the sound Tada renamed Rimshot by another device	sig
+assets	the sound Tada renamed Rimshot by another device	signing_bytes
 attachment	a 1000-byte file with a thumbnail	blob_id
 attachment	a 1000-byte file with a thumbnail	open
 attachment	a 1000-byte file with a thumbnail	stored
@@ -198,6 +221,7 @@ frames	call_ring state 2	frame
 frames	commit_ack	frame
 frames	community_changed	frame
 frames	error	frame
+frames	files_removed	frame
 frames	heartbeat	frame
 frames	heartbeat_ack	frame
 frames	hello	frame

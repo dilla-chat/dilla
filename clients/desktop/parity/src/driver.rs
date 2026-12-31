@@ -573,8 +573,9 @@ impl Driver {
         rest.split(';')
             .filter(|r| !r.is_empty())
             .map(|r| {
-                let parts: Vec<&str> = r.split(' ').collect();
-                let [id, x, y, width, height] = parts[..] else {
+                // An id may hold a name with spaces ("member-Dilla Bot"): the four numbers are the last.
+                let parts: Vec<&str> = r.rsplitn(5, ' ').collect();
+                let [height, width, y, x, id] = parts[..] else {
                     panic!("bad elements reply: {reply}");
                 };
                 let n = |v: &str| v.parse::<f32>().expect("a number");

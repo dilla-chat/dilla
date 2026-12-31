@@ -255,3 +255,35 @@ func TestToarrayStructReproducesTheEnvelopeVector(t *testing.T) {
 		t.Errorf("round trip lost fields: %+v", back)
 	}
 }
+
+// UnmarshalExact refuses what Unmarshal reads leniently: only the encoding of the decoded value passes.
+func TestUnmarshalExactRefusesAnotherEncoding(t *testing.T) {
+	type item struct {
+		_    struct{} `cbor:",toarray"`
+		N    uint64
+		Data []byte
+		List [][]byte
+	}
+	for _, c := range []struct {
+		name, hex string
+		want      error
+	}{
+		{"its own encoding", "83074201028143030405", nil},
+		{"null in place of bytes, left to the caller", "8307f68143030405", nil},
+		{"an array of numbers in place of bytes", "83078201028143030405", ErrNotExact},
+		{"an array of numbers in a list of byte strings", "8307420102818303" + "0405", ErrNotExact},
+		{"a longer head", "831807" + "4201028143030405", ErrNonMinimalInt},
+		{"a trailing byte", "8307420102814303040500", ErrTrailingBytes},
+	} {
+		data := mustHex(t, c.hex)
+		var v item
+		if err := UnmarshalExact(data, &v); !errors.Is(err, c.want) {
+			t.Errorf("%s: %v, want %v", c.name, err, c.want)
+		}
+		if errors.Is(c.want, ErrNotExact) {
+			if err := Unmarshal(data, &v); err != nil {
+				t.Errorf("%s: Unmarshal refuses it too (%v), so this case shows nothing", c.name, err)
+			}
+		}
+	}
+}

@@ -1,0 +1,52 @@
+DILLA
+Search or jump to…
+Ctrl K
+D
+general
+Threads
+3
+Members
+Midgard Crew
+1 online
+·
+0 in voice
+TODAY
+ONLINE — 1
+Remove this message for everyone?
+general
+Ada
+AD
+AD
+11:02
+idle
+MC
+The message was edited while this was open, so nothing was	removed. This is how it reads now.
+OFFLINE — 2
+BJ
+11:05
+Björn
+BJ
+offline
+the map from saturday, and who gets what
+Mira
+MI
+offline
+Remove takes this version away from #general for everyone. The	files its author uploaded are then deleted from the host, unless	another message still shows them. Files somebody else uploaded	stay. Copies someone already saved stay with them. This cannot be	undone.
+Reason (required)
+it has an address in it
+Kept in the moderation log for 90 days, for people with View audit log.	The message’s words are not kept.
+Cancel
+Remove
+Mira
+MI
+11:11
+everyone who was there
+everyone-we-know-of…
+18 KB · TXT
+›
+Message #general
+send ↵
+Ada
+AD
+⇧↵ new line
+idle

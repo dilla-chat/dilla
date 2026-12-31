@@ -318,16 +318,49 @@ func (r *Repo) SetUserDisabled(ctx context.Context, userID id.ID, at *int64) err
 	}))
 }
 
+func (r *Repo) ListUnfinishedDeletions(ctx context.Context, until int64, after id.ID, limit int64) ([]id.ID, error) {
+	ids, err := r.r.ListUnfinishedDeletions(ctx, pgdb.ListUnfinishedDeletionsParams{AfterID: after, Until: sql.NullInt64{Int64: until, Valid: true}, MaxRows: limit})
+	return ids, wrap(err)
+}
+
+func (r *Repo) SetDeletionFinished(ctx context.Context, userID id.ID, at int64) error {
+	n, err := r.w.SetDeletionFinished(ctx, pgdb.SetDeletionFinishedParams{Finished: sql.NullInt64{Int64: at, Valid: true}, ID: userID})
+	if err != nil {
+		return wrap(err)
+	}
+	if n != 1 {
+		return store.ErrNotFound
+	}
+	return nil
+}
+
 func (r *Repo) TombstoneUser(ctx context.Context, userID id.ID, at int64) error {
 	if r.inTx {
 		if err := r.LockUserForDeviceRegistration(ctx, userID); err != nil {
 			return err
 		}
 	}
-	return wrap(r.w.TombstoneUser(ctx, pgdb.TombstoneUserParams{
+	if err := r.w.TombstoneUser(ctx, pgdb.TombstoneUserParams{
 		DeletedAt: nullInt64(&at),
 		ID:        userID,
-	}))
+	}); err != nil {
+		return wrap(err)
+	}
+	if _, err := r.w.DeleteTimeoutsOfUser(ctx, pgdb.DeleteTimeoutsOfUserParams{UserID: userID}); err != nil {
+		return wrap(err)
+	}
+	if _, err := r.w.DeleteOverwritesOfUser(ctx, pgdb.DeleteOverwritesOfUserParams{UserID: userID}); err != nil {
+		return wrap(err)
+	}
+	return wrap(r.w.ClearAuditAbout(ctx, pgdb.ClearAuditAboutParams{AboutUser: &userID}))
+}
+
+func (r *Repo) LockUser(ctx context.Context, userID id.ID) error {
+	if !r.inTx {
+		return errors.New("store: LockUser outside a transaction")
+	}
+	_, err := r.w.LockUser(ctx, pgdb.LockUserParams{ID: userID})
+	return wrap(err)
 }
 
 // UpdateProfile reports changes from the UPDATE predicate, never from a prior read.
@@ -698,18 +731,19 @@ func (r *Repo) GetSessionByHash(ctx context.Context, tokenHash []byte, now int64
 		return store.SessionRow{}, wrap(err)
 	}
 	return store.SessionRow{
-		TokenHash:    row.TokenHash,
-		DeviceID:     row.DeviceID,
-		UserID:       row.UserID,
-		Scope:        uint8(row.Scope),
-		Tier:         uint8(row.Tier),
-		Created:      row.Created,
-		Expires:      row.Expires,
-		IdleExpires:  row.IdleExpires,
-		WireVersion:  uint64(row.WireVersion),
-		E2EEVersion:  uint64(row.E2eeVersion),
-		MediaVersion: uint64(row.MediaVersion),
-		FactorOwed:   row.FactorOwed == 1,
+		TokenHash:     row.TokenHash,
+		DeviceID:      row.DeviceID,
+		UserID:        row.UserID,
+		Scope:         uint8(row.Scope),
+		Tier:          uint8(row.Tier),
+		Created:       row.Created,
+		Expires:       row.Expires,
+		IdleExpires:   row.IdleExpires,
+		WireVersion:   uint64(row.WireVersion),
+		E2EEVersion:   uint64(row.E2eeVersion),
+		MediaVersion:  uint64(row.MediaVersion),
+		FactorOwed:    row.FactorOwed == 1,
+		PasswordReset: ptrInt64(row.ResetExpires),
 	}, nil
 }
 
@@ -803,6 +837,24 @@ func (r *Repo) GetPasswordCredential(ctx context.Context, userID id.ID) (string,
 	return phc, wrap(err)
 }
 
+func (r *Repo) GetPassword(ctx context.Context, userID id.ID) (store.PasswordRow, error) {
+	row, err := r.r.GetPassword(ctx, pgdb.GetPasswordParams{UserID: userID})
+	return store.PasswordRow{PHC: row.Phc, ResetExpires: ptrInt64(row.ResetExpires)}, wrap(err)
+}
+
+func (r *Repo) ResetPasswordCredential(ctx context.Context, userID id.ID, phc string, now, expires int64) error {
+	n, err := r.w.ResetPasswordCredential(ctx, pgdb.ResetPasswordCredentialParams{
+		UserID:       userID,
+		Phc:          phc,
+		Updated:      now,
+		ResetExpires: sql.NullInt64{Int64: expires, Valid: true},
+	})
+	if err == nil && n == 0 {
+		return store.ErrNotFound
+	}
+	return wrap(err)
+}
+
 func (r *Repo) PutTOTP(ctx context.Context, t store.TOTPRow) error {
 	return wrap(r.w.PutTOTP(ctx, pgdb.PutTOTPParams{
 		UserID:      t.UserID,
@@ -873,7 +925,7 @@ func (r *Repo) PutRecoveryCodes(ctx context.Context, userID id.ID, hashes [][]by
 }
 
 func (r *Repo) putRecoveryCodesTx(ctx context.Context, q *pgdb.Queries, userID id.ID, hashes [][]byte, created int64) error {
-	if err := q.DeleteRecoveryCodes(ctx, pgdb.DeleteRecoveryCodesParams{UserID: userID}); err != nil {
+	if _, err := q.DeleteRecoveryCodes(ctx, pgdb.DeleteRecoveryCodesParams{UserID: userID}); err != nil {
 		return wrap(err)
 	}
 	for _, h := range hashes {
@@ -904,11 +956,13 @@ func (r *Repo) ConsumeRecoveryCode(ctx context.Context, userID id.ID, hash []byt
 }
 
 func (r *Repo) DeleteRecoveryCodes(ctx context.Context, userID id.ID) error {
-	return wrap(r.w.DeleteRecoveryCodes(ctx, pgdb.DeleteRecoveryCodesParams{UserID: userID}))
+	_, err := r.w.DeleteRecoveryCodes(ctx, pgdb.DeleteRecoveryCodesParams{UserID: userID})
+	return wrap(err)
 }
 
 func (r *Repo) DeleteTOTP(ctx context.Context, userID id.ID) error {
-	return wrap(r.w.DeleteTOTP(ctx, pgdb.DeleteTOTPParams{UserID: userID}))
+	_, err := r.w.DeleteTOTP(ctx, pgdb.DeleteTOTPParams{UserID: userID})
+	return wrap(err)
 }
 
 func (r *Repo) DeleteWebauthnCredential(ctx context.Context, userID id.ID, credID []byte) (int64, error) {
@@ -917,7 +971,122 @@ func (r *Repo) DeleteWebauthnCredential(ctx context.Context, userID id.ID, credI
 }
 
 func (r *Repo) DeleteWebauthnCredentialsByUser(ctx context.Context, userID id.ID) error {
-	return wrap(r.w.DeleteWebauthnCredentialsByUser(ctx, pgdb.DeleteWebauthnCredentialsByUserParams{UserID: userID}))
+	_, err := r.w.DeleteWebauthnCredentialsByUser(ctx, pgdb.DeleteWebauthnCredentialsByUserParams{UserID: userID})
+	return wrap(err)
+}
+
+func (r *Repo) DeleteSignInSecrets(ctx context.Context, userID id.ID) (removed int64, err error) {
+	if !r.inTx {
+		err = r.Tx(ctx, func(tx store.Repository) error {
+			removed, err = tx.DeleteSignInSecrets(ctx, userID)
+			return err
+		})
+		return removed, err
+	}
+	return sumRows(
+		func() (int64, error) {
+			return r.w.DeletePasswordCredential(ctx, pgdb.DeletePasswordCredentialParams{UserID: userID})
+		},
+		func() (int64, error) {
+			return r.w.DeleteTOTP(ctx, pgdb.DeleteTOTPParams{UserID: userID})
+		},
+		func() (int64, error) {
+			return r.w.DeleteRecoveryCodes(ctx, pgdb.DeleteRecoveryCodesParams{UserID: userID})
+		},
+		func() (int64, error) {
+			return r.w.DeleteWebauthnCredentialsByUser(ctx, pgdb.DeleteWebauthnCredentialsByUserParams{UserID: userID})
+		},
+		func() (int64, error) {
+			return r.w.DeleteWebauthnUsersByUser(ctx, pgdb.DeleteWebauthnUsersByUserParams{UserID: userID})
+		},
+		func() (int64, error) {
+			return r.w.DeleteCeremoniesByUser(ctx, pgdb.DeleteCeremoniesByUserParams{UserID: &userID})
+		},
+		func() (int64, error) {
+			return r.w.DeleteOIDCIdentitiesByUser(ctx, pgdb.DeleteOIDCIdentitiesByUserParams{UserID: userID})
+		},
+	)
+}
+
+func (r *Repo) DeletePersonalTraces(ctx context.Context, userID id.ID) (changed int64, err error) {
+	if !r.inTx {
+		err = r.Tx(ctx, func(tx store.Repository) error {
+			changed, err = tx.DeletePersonalTraces(ctx, userID)
+			return err
+		})
+		return changed, err
+	}
+	return sumRows(
+		func() (int64, error) {
+			return r.w.DeleteLoginAttemptsByUser(ctx, pgdb.DeleteLoginAttemptsByUserParams{UserID: &userID})
+		},
+		func() (int64, error) {
+			return r.w.DeleteSignInChangesByUser(ctx, pgdb.DeleteSignInChangesByUserParams{UserID: userID})
+		},
+		func() (int64, error) {
+			return r.w.DeleteReadStateByUser(ctx, pgdb.DeleteReadStateByUserParams{UserID: userID})
+		},
+		func() (int64, error) {
+			return r.w.DeleteCursorsByUser(ctx, pgdb.DeleteCursorsByUserParams{UserID: userID})
+		},
+		func() (int64, error) {
+			return r.w.DeleteSlowmodeMarksByUser(ctx, pgdb.DeleteSlowmodeMarksByUserParams{UserID: userID})
+		},
+		func() (int64, error) {
+			return r.w.DeleteUserPresence(ctx, pgdb.DeleteUserPresenceParams{UserID: userID})
+		},
+		func() (int64, error) {
+			return r.w.DeleteInviteSignupsByUser(ctx, pgdb.DeleteInviteSignupsByUserParams{UserID: userID})
+		},
+		func() (int64, error) {
+			return r.w.ClearDeviceLabelsByUser(ctx, pgdb.ClearDeviceLabelsByUserParams{UserID: userID})
+		},
+		func() (int64, error) {
+			return r.w.DeleteKeyPackagesByUser(ctx, pgdb.DeleteKeyPackagesByUserParams{UserID: userID})
+		},
+		// A timeout and a deny outlast the membership, so they can stand where the person is no member; an account that
+		// an older server deleted still has them.
+		func() (int64, error) {
+			return r.w.DeleteTimeoutsOfUser(ctx, pgdb.DeleteTimeoutsOfUserParams{UserID: userID})
+		},
+		func() (int64, error) {
+			return r.w.DeleteOverwritesOfUser(ctx, pgdb.DeleteOverwritesOfUserParams{UserID: userID})
+		},
+		func() (int64, error) {
+			return r.w.DeleteOverwritesInDeletedCommunities(ctx, pgdb.DeleteOverwritesInDeletedCommunitiesParams{UserID: userID})
+		},
+		func() (int64, error) {
+			return r.w.DeleteChannelRowsInDeletedCommunities(ctx, pgdb.DeleteChannelRowsInDeletedCommunitiesParams{UserID: userID})
+		},
+		func() (int64, error) {
+			return r.w.DeleteMembershipsInDeletedCommunities(ctx, pgdb.DeleteMembershipsInDeletedCommunitiesParams{UserID: userID})
+		},
+	)
+}
+
+// sumRows runs the statements in order, stops at the first that fails, and adds up the rows they changed.
+func sumRows(statements ...func() (int64, error)) (int64, error) {
+	var sum int64
+	for _, run := range statements {
+		n, err := run()
+		if err != nil {
+			return 0, wrap(err)
+		}
+		sum += n
+	}
+	return sum, nil
+}
+
+func (r *Repo) ListRecoveryCodes(ctx context.Context, userID id.ID) ([]store.RecoveryCodeRow, error) {
+	rows, err := r.r.ListRecoveryCodes(ctx, pgdb.ListRecoveryCodesParams{UserID: userID})
+	if err != nil {
+		return nil, wrap(err)
+	}
+	out := make([]store.RecoveryCodeRow, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, store.RecoveryCodeRow{Hash: row.CodeHash, Created: row.Created})
+	}
+	return out, nil
 }
 
 func (r *Repo) CountRecoveryCodes(ctx context.Context, userID id.ID) (int64, error) {
@@ -1150,8 +1319,12 @@ func (r *Repo) RecordLoginAttempt(ctx context.Context, a store.LoginAttemptRow) 
 	if a.OK {
 		ok = 1
 	}
+	var user id.ID // the zero id is nobody's, and nobody is stored as NULL
+	if a.UserID != nil {
+		user = *a.UserID
+	}
 	return wrap(r.w.RecordLoginAttempt(ctx, pgdb.RecordLoginAttemptParams{
-		UserID: a.UserID,
+		UserID: user,
 		Ip:     a.IP,
 		Method: int64(a.Method),
 		Ok:     ok,
@@ -1164,6 +1337,37 @@ func (r *Repo) CountLoginFailures(ctx context.Context, userID id.ID, since int64
 		UserID: &userID,
 		At:     since,
 	})
+	return n, wrap(err)
+}
+
+func (r *Repo) PruneLoginAttempts(ctx context.Context, before, after, limit int64) (int64, error) {
+	n, err := r.w.PruneLoginAttempts(ctx, pgdb.PruneLoginAttemptsParams{MaxRows: limit, Before: before, Later: after})
+	return n, wrap(err)
+}
+
+func (r *Repo) AddSignInChange(ctx context.Context, c store.SignInChangeRow) (int64, error) {
+	n, err := r.w.AddSignInChange(ctx, pgdb.AddSignInChangeParams{
+		UserID: c.UserID, Kind: int64(c.Kind), Name: nullString(c.Name), DeviceID: c.DeviceID, Passkey: c.Passkey, At: c.At,
+	})
+	return n, wrap(err)
+}
+
+func (r *Repo) ListSignInChanges(ctx context.Context, userID id.ID, limit int64) ([]store.SignInChangeRow, error) {
+	rows, err := r.r.ListSignInChanges(ctx, pgdb.ListSignInChangesParams{UserID: userID, MaxRows: limit})
+	if err != nil {
+		return nil, wrap(err)
+	}
+	out := make([]store.SignInChangeRow, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, store.SignInChangeRow{
+			ID: row.ID, UserID: row.UserID, Kind: store.SignInChange(row.Kind), Name: ptrString(row.Name), DeviceID: row.DeviceID, Passkey: row.Passkey, At: row.At,
+		})
+	}
+	return out, nil
+}
+
+func (r *Repo) PruneSignInChanges(ctx context.Context, before int64) (int64, error) {
+	n, err := r.w.PruneSignInChanges(ctx, pgdb.PruneSignInChangesParams{Before: before})
 	return n, wrap(err)
 }
 
@@ -1218,6 +1422,11 @@ func (r *Repo) RevokeInvite(ctx context.Context, inviteID id.ID, at int64) error
 	}))
 }
 
+func (r *Repo) RevokeAdminInvitesBy(ctx context.Context, creator id.ID, at int64) (int64, error) {
+	n, err := r.w.RevokeAdminInvitesBy(ctx, pgdb.RevokeAdminInvitesByParams{At: nullInt64(&at), CreatedBy: &creator})
+	return n, wrap(err)
+}
+
 func (r *Repo) ListInvites(ctx context.Context, communityID *id.ID) ([]store.InviteRow, error) {
 	var rows []pgdb.Invites
 	var err error
@@ -1268,47 +1477,50 @@ func inviteRow(row pgdb.Invites) store.InviteRow {
 
 // ---------------------------------------------------------------- Ops
 
-func (r *Repo) PutReport(ctx context.Context, rep store.ReportRow) error {
-	return wrap(r.w.PutReport(ctx, pgdb.PutReportParams{
-		ID:                 rep.ID,
-		Reporter:           rep.Reporter,
-		GroupID:            rep.GroupID,
-		Seq:                int64(rep.Seq),
-		RevealedEnvelope:   rep.RevealedEnvelope,
-		KF:                 rep.KF,
-		FrankingKeyID:      rep.FrankingKeyID,
-		VerificationResult: rep.VerificationResult,
-		Status:             int64(rep.Status),
-		Created:            rep.Created,
-	}))
+func (r *Repo) PutReport(ctx context.Context, rep store.ReportRow) (id.ID, error) {
+	for range putReportTries {
+		n, err := r.w.PutReport(ctx, pgdb.PutReportParams{
+			ID:                 rep.ID,
+			Reporter:           rep.Reporter,
+			AuthorUser:         rep.AuthorUser,
+			GroupID:            rep.GroupID,
+			Seq:                int64(rep.Seq),
+			KF:                 rep.KF,
+			FrankingKeyID:      rep.FrankingKeyID,
+			VerificationResult: rep.VerificationResult,
+			Status:             int64(rep.Status),
+			Created:            rep.Created,
+			RevealedEnvelope:   rep.RevealedEnvelope,
+		})
+		if err != nil {
+			return id.Zero, wrap(err)
+		}
+		if n == 1 {
+			return rep.ID, nil
+		}
+		open, err := r.w.GetOpenReport(ctx, pgdb.GetOpenReportParams{
+			Reporter: rep.Reporter, GroupID: rep.GroupID, Seq: int64(rep.Seq), VerificationResult: rep.VerificationResult,
+		})
+		if !errors.Is(err, sql.ErrNoRows) {
+			return open, wrap(err)
+		}
+		// It was closed between the two statements, so there is room for this one.
+	}
+	return id.Zero, store.ErrConflict
 }
 
-func (r *Repo) GetReport(ctx context.Context, reportID id.ID) (store.ReportRow, error) {
-	row, err := r.r.GetReport(ctx, pgdb.GetReportParams{ID: reportID})
+// putReportTries bounds PutReport: each further try needs somebody to have closed a report in the moment before.
+const putReportTries = 8
+
+func (r *Repo) GetReport(ctx context.Context, reportID, reader id.ID) (store.ReportRow, error) {
+	row, err := r.r.GetReport(ctx, pgdb.GetReportParams{ID: reportID, Reader: &reader})
 	if err != nil {
 		return store.ReportRow{}, wrap(err)
 	}
-	return reportRow(row), nil
-}
-
-// ListReports is the report queue, newest first (Plan 2 task 17).
-func (r *Repo) ListReports(ctx context.Context, limit int32) ([]store.ReportRow, error) {
-	rows, err := r.r.ListReports(ctx, pgdb.ListReportsParams{MaxRows: int64(limit)})
-	if err != nil {
-		return nil, wrap(err)
-	}
-	out := make([]store.ReportRow, 0, len(rows))
-	for _, row := range rows {
-		out = append(out, reportRow(row))
-	}
-	return out, nil
-}
-
-// reportRow is the one place `reports` becomes store.ReportRow.
-func reportRow(row pgdb.Reports) store.ReportRow {
 	return store.ReportRow{
 		ID:                 row.ID,
 		Reporter:           row.Reporter,
+		AuthorUser:         row.AuthorUser,
 		GroupID:            row.GroupID,
 		Seq:                uint64(row.Seq),
 		RevealedEnvelope:   row.RevealedEnvelope,
@@ -1317,29 +1529,102 @@ func reportRow(row pgdb.Reports) store.ReportRow {
 		VerificationResult: row.VerificationResult,
 		Status:             int32(row.Status),
 		Created:            row.Created,
-	}
+		ClosedAt:           ptrInt64(row.ClosedAt),
+	}, nil
 }
 
-func (r *Repo) UpdateReportStatus(ctx context.Context, reportID id.ID, status int32, result string) error {
-	return wrap(r.w.UpdateReportStatus(ctx, pgdb.UpdateReportStatusParams{
-		Status:             int64(status),
-		VerificationResult: result,
-		ID:                 reportID,
-	}))
+func (r *Repo) ListReportSizes(ctx context.Context, p store.ReportPage) ([]int64, error) {
+	sizes, err := r.r.ListReportSizes(ctx, pgdb.ListReportSizesParams{
+		Reader: &p.Reader, BeforeCreated: p.BeforeCreated, BeforeID: p.BeforeID, MaxRows: int64(p.Limit),
+	})
+	return sizes, wrap(err)
+}
+
+func (r *Repo) ListReports(ctx context.Context, p store.ReportPage) ([]store.ReportListing, error) {
+	rows, err := r.r.ListReports(ctx, pgdb.ListReportsParams{
+		Reader: &p.Reader, BeforeCreated: p.BeforeCreated, BeforeID: p.BeforeID, MaxRows: int64(p.Limit),
+	})
+	if err != nil {
+		return nil, wrap(err)
+	}
+	out := make([]store.ReportListing, 0, len(rows))
+	for _, row := range rows {
+		l := store.ReportListing{
+			ID:                 row.ID,
+			Reporter:           row.Reporter,
+			GroupID:            row.GroupID,
+			Seq:                uint64(row.Seq),
+			RevealedEnvelope:   row.RevealedEnvelope,
+			VerificationResult: row.VerificationResult,
+			Status:             int32(row.Status),
+			Created:            row.Created,
+			ReporterName:       row.ReporterName,
+			AuthorName:         row.AuthorName,
+			ChannelName:        row.ChannelName,
+			CommunityName:      row.CommunityName,
+		}
+		if len(row.Channel) > 0 {
+			l.ChannelID = new(id.ID)
+			if err := l.ChannelID.Scan(row.Channel); err != nil {
+				return nil, err
+			}
+		}
+		out = append(out, l)
+	}
+	return out, nil
+}
+
+func (r *Repo) UpdateReportStatus(ctx context.Context, reportID, reader id.ID, seen, status int32, closing *int64) error {
+	n, err := r.w.UpdateReportStatus(ctx, pgdb.UpdateReportStatusParams{
+		Status: int64(status), Closing: nullInt64(closing), ID: reportID, Seen: int64(seen), Reader: &reader,
+	})
+	if err != nil {
+		return wrap(err)
+	}
+	if n != 1 {
+		return store.ErrNotFound
+	}
+	return nil
+}
+
+func (r *Repo) ListReportsClosedBefore(ctx context.Context, at int64, limit int32) ([]store.ReportDue, error) {
+	rows, err := r.w.ListReportsClosedBefore(ctx, pgdb.ListReportsClosedBeforeParams{ClosedAt: nullInt64(&at), MaxRows: int64(limit)})
+	if err != nil {
+		return nil, wrap(err)
+	}
+	out := make([]store.ReportDue, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, store.ReportDue{ID: row.ID, Author: row.AuthorUser})
+	}
+	return out, nil
+}
+
+func (r *Repo) DeleteReportClosedBefore(ctx context.Context, reportID id.ID, at int64) (bool, error) {
+	n, err := r.w.DeleteReportClosedBefore(ctx, pgdb.DeleteReportClosedBeforeParams{ID: reportID, ClosedAt: nullInt64(&at)})
+	return n == 1, wrap(err)
+}
+
+func (r *Repo) EmptyReportNotes(ctx context.Context, reportID id.ID) error {
+	return wrap(r.w.EmptyReportNotes(ctx, pgdb.EmptyReportNotesParams{Target: reportID.String()}))
 }
 
 func (r *Repo) Audit(ctx context.Context, a store.AuditRow) error {
 	return wrap(r.w.InsertAudit(ctx, pgdb.InsertAuditParams{
-		Actor:  a.Actor,
-		Action: a.Action,
-		Target: a.Target,
-		Detail: a.Detail,
-		At:     a.At,
+		Actor:     a.Actor,
+		Action:    a.Action,
+		Target:    a.Target,
+		Detail:    a.Detail,
+		At:        a.At,
+		AboutUser: a.AboutUser,
 	}))
 }
 
 func (r *Repo) ListAudit(ctx context.Context, since int64, limit int32) ([]store.AuditRow, error) {
-	rows, err := r.r.ListAudit(ctx, pgdb.ListAuditParams{At: since, MaxRows: int64(limit)})
+	return r.ListAuditFor(ctx, id.Zero, since, limit)
+}
+
+func (r *Repo) ListAuditFor(ctx context.Context, reader id.ID, since int64, limit int32) ([]store.AuditRow, error) {
+	rows, err := r.r.ListAudit(ctx, pgdb.ListAuditParams{At: since, Reader: &reader, MaxRows: int64(limit)})
 	if err != nil {
 		return nil, wrap(err)
 	}
@@ -1438,6 +1723,22 @@ func (r *Repo) GetGroup(ctx context.Context, groupID id.ID) (store.GroupRow, err
 	return mlsGroupRow(row), nil
 }
 
+// GetGroupHead is GetGroup without PublicGroupState and GroupInfoBlob.
+func (r *Repo) GetGroupHead(ctx context.Context, groupID id.ID) (store.GroupRow, error) {
+	m, err := r.r.GetGroupHead(ctx, pgdb.GetGroupHeadParams{GroupID: groupID})
+	if err != nil {
+		return store.GroupRow{}, wrap(err)
+	}
+	return mlsGroupRow(pgdb.MlsGroups{
+		GroupID: m.GroupID, Binding: m.Binding, Kind: m.Kind, CommunityID: m.CommunityID, TargetID: m.TargetID,
+		CallID: m.CallID, Ciphersuite: m.Ciphersuite, Epoch: m.Epoch, Seq: m.Seq, TreeHash: m.TreeHash,
+		ExternalSenderKeyID: m.ExternalSenderKeyID, E2eeVersion: m.E2eeVersion, MediaVersion: m.MediaVersion,
+		PolicyVersion: m.PolicyVersion, EpochUnknown: m.EpochUnknown, HealDeadline: m.HealDeadline,
+		Created: m.Created, ClosedAt: m.ClosedAt, PrunedBelow: m.PrunedBelow,
+		HandshakesPrunedThrough: m.HandshakesPrunedThrough,
+	}), nil
+}
+
 // GroupsForTarget is P2-D3 (Plan 2 task 4): the open groups of one kind bound
 // to one target, oldest first.
 func (r *Repo) GroupsForTarget(ctx context.Context, targetID id.ID, kind uint8) ([]store.GroupRow, error) {
@@ -1491,10 +1792,18 @@ func (r *Repo) ListGroupsForRetention(ctx context.Context, after id.ID, limit in
 	return out, nil
 }
 
+// CloseGroup closes the group. A call's oldest messages go in the same transaction, up to store.EndedCallPortion;
+// the retention sweep deletes the rest.
 func (r *Repo) CloseGroup(ctx context.Context, groupID id.ID, at int64) error {
-	return wrap(r.w.CloseGroup(ctx, pgdb.CloseGroupParams{
-		ClosedAt: sql.NullInt64{Int64: at, Valid: true},
-		GroupID:  groupID,
+	return wrap(r.atomically(ctx, func(q *pgdb.Queries) error {
+		if err := q.CloseGroup(ctx, pgdb.CloseGroupParams{
+			ClosedAt: sql.NullInt64{Int64: at, Valid: true},
+			GroupID:  groupID,
+		}); err != nil {
+			return err
+		}
+		_, err := q.DeleteEndedCallMessages(ctx, pgdb.DeleteEndedCallMessagesParams{GroupID: groupID, MaxRows: store.EndedCallPortion})
+		return err
 	}))
 }
 
@@ -1544,6 +1853,11 @@ func (r *Repo) PutGroupState(ctx context.Context, groupID id.ID, epoch uint64, s
 		TreeHash:         treeHash,
 		GroupID:          groupID,
 	}))
+}
+
+// PutQueuedState writes the state after a proposal was queued.
+func (r *Repo) PutQueuedState(ctx context.Context, groupID id.ID, state []byte) error {
+	return wrap(r.w.PutQueuedState(ctx, pgdb.PutQueuedStateParams{PublicGroupState: state, GroupID: groupID}))
 }
 
 func (r *Repo) AppendHandshake(ctx context.Context, h store.HandshakeRow) error {
@@ -1617,6 +1931,12 @@ func (r *Repo) GetCommitAtEpoch(ctx context.Context, groupID id.ID, epoch uint64
 		Blob:         m.Blob,
 		Created:      m.Created,
 	}, nil
+}
+
+// LastHandshakeSeq is the highest seq of the group's stored handshakes, or 0.
+func (r *Repo) LastHandshakeSeq(ctx context.Context, groupID id.ID) (uint64, error) {
+	seq, err := r.r.LastHandshakeSeq(ctx, pgdb.LastHandshakeSeqParams{GroupID: groupID})
+	return uint64(seq), wrap(err)
 }
 
 // OldestHandshakeSeq is the retention floor a resync is refused below. An empty
@@ -1728,6 +2048,32 @@ func (r *Repo) ListProposals(ctx context.Context, groupID id.ID, epoch uint64, i
 	return out, nil
 }
 
+func (r *Repo) GetProposal(ctx context.Context, groupID id.ID, ref []byte) (store.ProposalRow, error) {
+	m, err := r.r.GetProposal(ctx, pgdb.GetProposalParams{GroupID: groupID, Ref: ref})
+	if err != nil {
+		return store.ProposalRow{}, wrap(err)
+	}
+	return mlsProposalRow(m)
+}
+
+func (r *Repo) ListDeviceProposals(ctx context.Context, groupID id.ID, epoch uint64, deviceID id.ID) ([]store.ProposalRow, error) {
+	rows, err := r.r.ListDeviceProposals(ctx, pgdb.ListDeviceProposalsParams{
+		GroupID: groupID, Epoch: int64(epoch), TargetDevice: idBytes(&deviceID),
+	})
+	if err != nil {
+		return nil, wrap(err)
+	}
+	out := make([]store.ProposalRow, 0, len(rows))
+	for _, m := range rows {
+		p, err := mlsProposalRow(m)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, nil
+}
+
 func (r *Repo) ListClosedGroupLiveProposals(ctx context.Context, limit int32) ([]store.ProposalRow, error) {
 	rows, err := r.r.ListClosedGroupLiveProposals(ctx, pgdb.ListClosedGroupLiveProposalsParams{MaxRows: int64(limit)})
 	if err != nil {
@@ -1821,10 +2167,35 @@ func (r *Repo) ListMembers(ctx context.Context, groupID id.ID) ([]store.MemberRo
 	return memberRows(rows), nil
 }
 
+// GetLiveLeaf is the leaf that the device holds in the group now.
+func (r *Repo) GetLiveLeaf(ctx context.Context, groupID, deviceID id.ID) (store.MemberRow, error) {
+	m, err := r.r.GetLiveLeaf(ctx, pgdb.GetLiveLeafParams{GroupID: groupID, DeviceID: deviceID})
+	if err != nil {
+		return store.MemberRow{}, wrap(err)
+	}
+	return memberRows([]pgdb.MlsMembers{m})[0], nil
+}
+
 // ListBarredMembers is the group's live leaves whose device is quarantined or revoked, or whose account is
 // deleted.
 func (r *Repo) ListBarredMembers(ctx context.Context, groupID id.ID) ([]store.MemberRow, error) {
 	rows, err := r.r.ListBarredMembers(ctx, pgdb.ListBarredMembersParams{GroupID: groupID})
+	if err != nil {
+		return nil, wrap(err)
+	}
+	return memberRows(rows), nil
+}
+
+// DeleteSettledOwedAdds deletes up to limit rows of Removes owed to devices taken in without a Welcome that owe
+// nothing any more.
+func (r *Repo) DeleteSettledOwedAdds(ctx context.Context, limit int64) (int64, error) {
+	n, err := r.w.DeleteSettledOwedAdds(ctx, pgdb.DeleteSettledOwedAddsParams{MaxRows: limit})
+	return n, wrap(err)
+}
+
+// ListUnwelcomedMembers is the group's live leaves that a commit brought in with a withdrawn Add.
+func (r *Repo) ListUnwelcomedMembers(ctx context.Context, groupID id.ID) ([]store.MemberRow, error) {
+	rows, err := r.r.ListUnwelcomedMembers(ctx, pgdb.ListUnwelcomedMembersParams{GroupID: groupID})
 	if err != nil {
 		return nil, wrap(err)
 	}
@@ -1845,6 +2216,13 @@ func memberRows(rows []pgdb.MlsMembers) []store.MemberRow {
 		})
 	}
 	return out
+}
+
+// ListGroupsOwedARemove is the open groups in which a revoked device holds a leaf that no instance Remove stands for:
+// those of deleted accounts first, then those of the device revoked last.
+func (r *Repo) ListGroupsOwedARemove(ctx context.Context, limit int32) ([]id.ID, error) {
+	rows, err := r.r.ListGroupsOwedARemove(ctx, pgdb.ListGroupsOwedARemoveParams{MaxRows: int64(limit)})
+	return rows, wrap(err)
 }
 
 func (r *Repo) GroupsForDevice(ctx context.Context, deviceID id.ID) ([]id.ID, error) {
@@ -2261,6 +2639,18 @@ func (r *Repo) TombstoneAppMessage(ctx context.Context, groupID id.ID, seq uint6
 		GroupID:   groupID,
 		Seq:       int64(seq),
 	}))
+}
+
+// DeleteEndedCallMessages deletes up to limit of the messages of a call whose group is closed.
+func (r *Repo) DeleteEndedCallMessages(ctx context.Context, groupID id.ID, limit int64) (int64, error) {
+	n, err := r.w.DeleteEndedCallMessages(ctx, pgdb.DeleteEndedCallMessagesParams{GroupID: groupID, MaxRows: limit})
+	return n, wrap(err)
+}
+
+// ListEndedCallsWithMessages lists up to limit closed call groups after `after` that still hold a message.
+func (r *Repo) ListEndedCallsWithMessages(ctx context.Context, after id.ID, limit int32) ([]id.ID, error) {
+	rows, err := r.r.ListEndedCallsWithMessages(ctx, pgdb.ListEndedCallsWithMessagesParams{After: after, MaxRows: int64(limit)})
+	return rows, wrap(err)
 }
 
 func (r *Repo) PruneAppMessages(ctx context.Context, groupID id.ID,
@@ -2719,7 +3109,10 @@ func (r *Repo) SoftDeleteCommunity(ctx context.Context, communityID id.ID, at in
 	if n == 0 {
 		return store.ErrNotFound
 	}
-	return nil
+	if err := r.w.DeleteUserOverwritesOfCommunity(ctx, pgdb.DeleteUserOverwritesOfCommunityParams{CommunityID: &communityID}); err != nil {
+		return wrap(err)
+	}
+	return wrap(r.w.DeleteTimeoutsOfCommunity(ctx, pgdb.DeleteTimeoutsOfCommunityParams{CommunityID: communityID}))
 }
 
 func (r *Repo) SetCommunityOwner(ctx context.Context, communityID, owner id.ID) error {
@@ -3245,11 +3638,14 @@ func (r *Repo) PutChannelMember(ctx context.Context, channelID, userID id.ID, at
 	}))
 }
 
-func (r *Repo) DeleteUserOverwrites(ctx context.Context, communityID, userID id.ID) (int64, error) {
-	n, err := r.w.DeleteUserOverwrites(ctx, pgdb.DeleteUserOverwritesParams{
-		UserID: userID, CommunityID: &communityID,
-	})
-	return n, wrap(err)
+func (r *Repo) EndUserAllows(ctx context.Context, communityID, userID id.ID) error {
+	if !r.inTx {
+		return r.Tx(ctx, func(tx store.Repository) error { return tx.EndUserAllows(ctx, communityID, userID) })
+	}
+	if err := r.w.ClearUserAllows(ctx, pgdb.ClearUserAllowsParams{UserID: userID, CommunityID: &communityID}); err != nil {
+		return wrap(err)
+	}
+	return wrap(r.w.DeleteEmptyUserOverwrites(ctx, pgdb.DeleteEmptyUserOverwritesParams{UserID: userID, CommunityID: &communityID}))
 }
 
 func (r *Repo) DeleteCommunityChannelMembers(ctx context.Context, communityID, userID id.ID) (int64, error) {
@@ -3291,6 +3687,11 @@ func (r *Repo) ListChannelsForUser(ctx context.Context, userID id.ID) ([]store.C
 		out = append(out, channelRow(row))
 	}
 	return out, nil
+}
+
+func (r *Repo) ListDeletedDMParticipants(ctx context.Context, userID id.ID) ([]id.ID, error) {
+	ids, err := r.r.ListDeletedDMParticipants(ctx, pgdb.ListDeletedDMParticipantsParams{UserID: userID})
+	return ids, wrap(err)
 }
 
 // QueuePendingJoins is the pending-join queue's write (Plan 1 follow-up card 8): every device of
@@ -3976,6 +4377,10 @@ func (r *Repo) DeleteMemberTimeout(ctx context.Context, cid, uid id.ID) error {
 		return store.ErrNotFound
 	}
 	return nil
+}
+
+func (r *Repo) DeleteEndedMemberTimeouts(ctx context.Context, now int64) error {
+	return wrap(r.w.DeleteEndedMemberTimeouts(ctx, pgdb.DeleteEndedMemberTimeoutsParams{Now: now}))
 }
 
 // voiceModerationReader is the read pool, or the transaction inside Tx.

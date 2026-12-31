@@ -53,6 +53,8 @@ pub enum Blocked {
     /// The core's trust gate holds sends in the conversation (a member whose identity changed, a failed leaf, the own
     /// account's): the `strings.rs` key of the reason, [`crate::screens::dms::conversation::composer_block`]'s.
     Trust(&'static str),
+    /// A DM with one other person whose account was deleted: nobody would read it.
+    Deleted,
 }
 
 /// Shell.tsx `timeoutReason`: in a text channel of a community where the viewer's own timeout (the advisory read of
@@ -61,14 +63,7 @@ pub fn timed_out(state: &AppState, channel: &Channel, now_s: u64) -> Option<u64>
     if channel.kind != 0 {
         return None;
     }
-    let me = state.account.user_id?;
-    state
-        .people
-        .timeouts
-        .get(&channel.community_id)
-        .and_then(|m| m.get(&me))
-        .copied()
-        .filter(|&expires| expires > now_s)
+    dilla_client::features::members::own_timeout(state, channel.community_id, now_s)
 }
 
 /// Why the viewer cannot post in `channel` at `now_s`: a timeout first (Shell.tsx: `timeoutReason ?? blockReason`),
@@ -89,11 +84,24 @@ pub fn blocked_in(state: &AppState, channel: ChannelId, now_s: u64) -> Option<Bl
     }
 }
 
-/// The trust gate's pause in `channel` (Shell.tsx `blockReason` of the core's send gate): the part of [`blocked_in`] that
-/// every way of sending into the conversation shares (the thread's reply composer, the inline editor's save), since the
-/// core refuses each of them on the same gate.
+/// A DM with nobody left to read it, else the trust gate's pause in `channel` (Shell.tsx `blockReason` of the core's send
+/// gate): the part of [`blocked_in`] that every way of sending into the conversation shares (the thread's reply composer,
+/// the inline editor's save), since the core refuses each of them on the same gate.
 pub fn trust_block(state: &AppState, channel: ChannelId) -> Option<Blocked> {
+    if nobody_left(state, channel) {
+        return Some(Blocked::Deleted);
+    }
     crate::screens::dms::conversation::composer_block(state, channel).map(Blocked::Trust)
+}
+
+/// Whether `channel` is a DM in which every other account was deleted. An older instance marks none.
+fn nobody_left(state: &AppState, channel: ChannelId) -> bool {
+    let Some(dm) = state.dms.get(channel) else {
+        return false;
+    };
+    let own = state.account.user_id;
+    let mut others = dm.members.iter().filter(|m| Some(**m) != own).peekable();
+    others.peek().is_some() && others.all(|m| dm.deleted.contains(m))
 }
 
 /// Whether the viewer may post in `channel`, in this order: a releases channel, or resolved channel bits without Send
@@ -572,7 +580,7 @@ mod tests {
             id: dm,
             kind: DM_KIND_PAIR,
             members: vec![me, mira],
-            name: "Mira".into(),
+            deleted: Vec::new(),
             group: ChannelGroupState::Active,
         }]);
         let text = channel(0, 0);
@@ -627,5 +635,42 @@ mod tests {
             Some(Blocked::Trust("privacy.changed")),
             "the gate holds after the timeout ran out"
         );
+    }
+
+    /// Every way of sending shares the answer: the composer, a thread's reply and the editor's save.
+    #[test]
+    fn a_dm_with_a_deleted_account_takes_no_message() {
+        use dilla_client::state::dms::{DM_KIND_GROUP, DM_KIND_PAIR, DmSummary};
+        let id = |n: u8| UserId([n; 16]);
+        let dm = |n: u8, kind: u8, members: &[u8], deleted: &[u8]| DmSummary {
+            id: ChannelId([n; 16]),
+            kind,
+            members: members.iter().map(|n| id(*n)).collect(),
+            deleted: deleted.iter().map(|n| id(*n)).collect(),
+            group: ChannelGroupState::Active,
+        };
+        let mut s = AppState::default();
+        s.account.user_id = Some(id(1));
+        s.trust.loaded = true;
+        s.dms.list = Some(vec![
+            dm(0xa0, DM_KIND_PAIR, &[1, 5], &[5]),
+            dm(0xb0, DM_KIND_PAIR, &[1, 3], &[]),
+            dm(0xc0, DM_KIND_GROUP, &[1, 3, 5], &[5]),
+            dm(0xd0, DM_KIND_GROUP, &[1, 5, 6], &[5, 6]),
+        ]);
+        for (n, want, what) in [
+            (0xa0, Some(Blocked::Deleted), "nobody is left to read it"),
+            (0xb0, None, "an older instance marks nobody"),
+            (0xc0, None, "Cleo is there"),
+            (
+                0xd0,
+                Some(Blocked::Deleted),
+                "a group whose others are all gone",
+            ),
+        ] {
+            let channel = ChannelId([n; 16]);
+            assert_eq!(blocked_in(&s, channel, 100), want, "{what}");
+            assert_eq!(trust_block(&s, channel), want, "{what}");
+        }
     }
 }

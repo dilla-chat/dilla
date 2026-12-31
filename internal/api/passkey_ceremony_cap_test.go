@@ -163,7 +163,7 @@ func TestABoundPasskeyFinishWithItsOwnAccountSignsInAndSpendsThePasswordAssertio
 	pw := seedPassword(t, deps, u, "correct horse battery staple")
 	enrolTOTP(t, h, deps, token)
 	device := newVirtualAuthenticator(t, deps.Domain, true)
-	enrolPasskeyWith(t, h, token, device, stepUp(t, h, token, stepUpPassword, pw))
+	enrolPasskeyWith(t, h, token, device, codeStepUp(t, h, deps, token))
 
 	_, out := login(t, h, u.Username, pw)
 	held, _ := out[0].(string)
@@ -187,7 +187,7 @@ func TestABadBindingIsRefusedGenerically(t *testing.T) {
 	u, _, token := seedAPISession(t, deps)
 	pw := seedPassword(t, deps, u, "correct horse battery staple")
 	device := newVirtualAuthenticator(t, deps.Domain, true)
-	enrolPasskeyWith(t, h, token, device, stepUp(t, h, token, stepUpPassword, pw))
+	enrolPasskey(t, h, token, device)
 
 	// A password login now owes a passkey (needs 2): a live binding, used as the control below.
 	login(t, h, u.Username, pw)
@@ -200,7 +200,7 @@ func TestABadBindingIsRefusedGenerically(t *testing.T) {
 	live, _ := out[0].(string)
 
 	var bodies [][]byte
-	for name, bad := range map[string]string{"unknown": "not-a-token", "expired": expired, "complete": complete, "a passkey login's": passkeyOwn} {
+	for name, bad := range map[string]any{"null": nil, "unknown": "not-a-token", "expired": expired, "complete": complete, "a passkey login's": passkeyOwn} {
 		ceremony, options := beginCeremony(t, h)
 		parts, _ := cborx.Marshal([]any{ceremony, device.login(t, options), bad})
 		res := postCBOR(h, "/v1/auth/passkey/login/finish", parts)
@@ -228,7 +228,7 @@ func TestABadBindingLeavesTheCeremonyUnspent(t *testing.T) {
 	pw := seedPassword(t, deps, u, "correct horse battery staple")
 	enrolTOTP(t, h, deps, token)
 	device := newVirtualAuthenticator(t, deps.Domain, true)
-	enrolPasskeyWith(t, h, token, device, stepUp(t, h, token, stepUpPassword, pw))
+	enrolPasskeyWith(t, h, token, device, codeStepUp(t, h, deps, token))
 	_, out := login(t, h, u.Username, pw)
 	held, _ := out[0].(string)
 

@@ -77,8 +77,24 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) error {
 	return err
 }
 
+const deleteUserPresence = `-- name: DeleteUserPresence :execrows
+DELETE FROM user_presence WHERE user_id = $1
+`
+
+type DeleteUserPresenceParams struct {
+	UserID id.ID
+}
+
+func (q *Queries) DeleteUserPresence(ctx context.Context, arg DeleteUserPresenceParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteUserPresence, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const getUser = `-- name: GetUser :one
-SELECT id, username, display, kind, umk_pub, ssk_pub, sig_umk_ssk, flags, age_bracket, created, disabled_at, deleted_at, factor_owed, status_msg, bio FROM users WHERE id = $1
+SELECT id, username, display, kind, umk_pub, ssk_pub, sig_umk_ssk, flags, age_bracket, created, disabled_at, deleted_at, factor_owed, status_msg, bio, deletion_finished_at FROM users WHERE id = $1
 `
 
 type GetUserParams struct {
@@ -104,12 +120,13 @@ func (q *Queries) GetUser(ctx context.Context, arg GetUserParams) (Users, error)
 		&i.FactorOwed,
 		&i.StatusMsg,
 		&i.Bio,
+		&i.DeletionFinishedAt,
 	)
 	return i, err
 }
 
 const getUserByUsername = `-- name: GetUserByUsername :one
-SELECT id, username, display, kind, umk_pub, ssk_pub, sig_umk_ssk, flags, age_bracket, created, disabled_at, deleted_at, factor_owed, status_msg, bio FROM users WHERE username = $1
+SELECT id, username, display, kind, umk_pub, ssk_pub, sig_umk_ssk, flags, age_bracket, created, disabled_at, deleted_at, factor_owed, status_msg, bio, deletion_finished_at FROM users WHERE username = $1
 `
 
 type GetUserByUsernameParams struct {
@@ -135,6 +152,7 @@ func (q *Queries) GetUserByUsername(ctx context.Context, arg GetUserByUsernamePa
 		&i.FactorOwed,
 		&i.StatusMsg,
 		&i.Bio,
+		&i.DeletionFinishedAt,
 	)
 	return i, err
 }
@@ -154,8 +172,44 @@ func (q *Queries) GetUserKind(ctx context.Context, arg GetUserKindParams) (int64
 	return kind, err
 }
 
+const listUnfinishedDeletions = `-- name: ListUnfinishedDeletions :many
+SELECT id FROM users
+WHERE kind = 0 AND deleted_at IS NOT NULL AND deletion_finished_at IS NULL
+  AND id > $1 AND deleted_at <= $2
+ORDER BY id LIMIT $3::bigint
+`
+
+type ListUnfinishedDeletionsParams struct {
+	AfterID id.ID
+	Until   sql.NullInt64
+	MaxRows int64
+}
+
+func (q *Queries) ListUnfinishedDeletions(ctx context.Context, arg ListUnfinishedDeletionsParams) ([]id.ID, error) {
+	rows, err := q.db.QueryContext(ctx, listUnfinishedDeletions, arg.AfterID, arg.Until, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []id.ID{}
+	for rows.Next() {
+		var id id.ID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listUsers = `-- name: ListUsers :many
-SELECT id, username, display, kind, umk_pub, ssk_pub, sig_umk_ssk, flags, age_bracket, created, disabled_at, deleted_at, factor_owed, status_msg, bio FROM users WHERE id > $1 ORDER BY id LIMIT $2::bigint
+SELECT id, username, display, kind, umk_pub, ssk_pub, sig_umk_ssk, flags, age_bracket, created, disabled_at, deleted_at, factor_owed, status_msg, bio, deletion_finished_at FROM users WHERE id > $1 ORDER BY id LIMIT $2::bigint
 `
 
 type ListUsersParams struct {
@@ -188,6 +242,7 @@ func (q *Queries) ListUsers(ctx context.Context, arg ListUsersParams) ([]Users, 
 			&i.FactorOwed,
 			&i.StatusMsg,
 			&i.Bio,
+			&i.DeletionFinishedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -233,6 +288,23 @@ func (q *Queries) LockOwedHumans(ctx context.Context) ([]id.ID, error) {
 	return items, nil
 }
 
+const lockUser = `-- name: LockUser :one
+SELECT id FROM users WHERE id = $1 FOR NO KEY UPDATE
+`
+
+type LockUserParams struct {
+	ID id.ID
+}
+
+// FOR NO KEY UPDATE, as LockCommunity: it waits for LockUserForDeviceRegistration and the reverse, but a
+// transaction that only writes a row naming the user (a foreign-key check, FOR KEY SHARE) passes it.
+func (q *Queries) LockUser(ctx context.Context, arg LockUserParams) (id.ID, error) {
+	row := q.db.QueryRowContext(ctx, lockUser, arg.ID)
+	var id id.ID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const markFactorOwedWithoutFactor = `-- name: MarkFactorOwedWithoutFactor :execrows
 UPDATE users SET factor_owed = 1
  WHERE kind = 0 AND deleted_at IS NULL AND factor_owed = 0
@@ -248,6 +320,23 @@ type MarkFactorOwedWithoutFactorParams struct {
 // TOTP secret and no passkey registered for the instance's rp_id owes a second factor.
 func (q *Queries) MarkFactorOwedWithoutFactor(ctx context.Context, arg MarkFactorOwedWithoutFactorParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, markFactorOwedWithoutFactor, arg.RpID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const setDeletionFinished = `-- name: SetDeletionFinished :execrows
+UPDATE users SET deletion_finished_at = $1 WHERE id = $2 AND deleted_at IS NOT NULL
+`
+
+type SetDeletionFinishedParams struct {
+	Finished sql.NullInt64
+	ID       id.ID
+}
+
+func (q *Queries) SetDeletionFinished(ctx context.Context, arg SetDeletionFinishedParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setDeletionFinished, arg.Finished, arg.ID)
 	if err != nil {
 		return 0, err
 	}

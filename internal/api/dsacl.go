@@ -51,7 +51,7 @@ const (
 )
 
 func (a ResolverACL) Eligible(ctx context.Context, groupID, userID id.ID) (bool, error) {
-	g, err := a.Repo.GetGroup(ctx, groupID)
+	g, err := a.Repo.GetGroupHead(ctx, groupID)
 	if errors.Is(err, store.ErrNotFound) {
 		return false, nil
 	}

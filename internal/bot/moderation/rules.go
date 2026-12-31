@@ -30,6 +30,8 @@ const (
 	ActionRemove  Action = "remove"
 	ActionWarn    Action = "warn"
 	ActionTimeout Action = "timeout"
+	// ActionRemoveFile is a moderator's removal of files from a message that stays. No automatic case has it.
+	ActionRemoveFile Action = "remove_file"
 )
 
 func validRule(rule Rule) bool {

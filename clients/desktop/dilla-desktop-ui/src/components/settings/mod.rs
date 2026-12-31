@@ -6,6 +6,7 @@ pub mod footer;
 pub mod frame;
 pub mod group;
 pub mod nav;
+pub mod report_row;
 pub mod row;
 pub mod search;
 pub mod states;

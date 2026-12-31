@@ -319,8 +319,10 @@ the mention list): they are not keys of `en.ts` and have no row in this table.
 | `shell.message.replyLabel` | `reply to {name}` | the reply line's description (first part) |
 | `shell.message.replyMissing` | `the original message cannot be shown here` | the reply line, original not received or not readable here |
 | `shell.message.replyDeleted` | `the original message was deleted` | the reply line, original deleted |
+| `shell.message.replyBlocked` | `Blocked message` | the reply line, original by somebody this person blocked: no name, no picture, no words (as on the phones) |
 | `shell.message.replyJump` | `go to the original message` | the reply line's description (second part); the button is named by its visible text |
 | `shell.message.replyNotLoaded` | `The original message is further back. Load earlier messages to reach it.` | info banner above the log after a jump, with dismiss |
+| `shell.message.caseNotFound` | `This message is not in the conversation here. It may be in a thread, further back, or removed.` | the same banner, after "Go to message" in the moderation log |
 | `history.unchecked` | `Some messages could not be checked yet.` | one line where shared messages wait for their sender's device list; gone once they show or are refused |
 | `shell.send.textBack` | `Your text is back in the message field of {place}.` | after the reason a message was not sent. Words of our own; the drawing follows (desktop round 4). |
 | `shell.send.placeGone` | `{place} is gone. Copy your text to keep it.` | the same, when its channel is gone. Words of our own; the drawing follows (desktop round 4). |
@@ -405,3 +407,129 @@ the mention list): they are not keys of `en.ts` and have no row in this table.
 | `shell.lightbox.label` | `{name}, {size}` | the lightbox's name and caption |
 
 `@here` counts as everyone in the conversation until presence exists (ruling 29); the mention list offers only `@everyone`, and a received `<@here>` renders as `@here`.
+
+## Removing for everyone
+
+The dialog that removes a message or one of its files for everyone, its end, and the box under the log for a reason that
+did not arrive. Where no reason was asked for, no sentence mentions one. The box names what was removed by its message's
+author and time only: neither the words nor a file's name come back. The files of one message that ended alike share a row,
+and what is pressed there is done for each. Each button's name ends in the row it is for.
+
+Where the answer about a reason was lost, the reason may be in the log: the heading then says that the reasons are not
+confirmed, and each row how it is. Such a row has `Dismiss` from the start. It puts away the line only; Dilla still sends the
+reason again by itself. Once an answer was lost, only the answer that the reason is there ends the doubt.
+
+Deviation from the drawing: its other button stays `Try again`, not `Check again`, since it sends the reason once more.
+Where nothing is left to try (no moderation log, or it refused the reason) the row says why and has `Done`.
+
+Our own, not the drawing's: a single removal is told in one sentence, as before; the rows scroll in the box when there are
+many; and a row that goes by itself while it has the focus gives it to the next one, the last to the log.
+
+Deviation from the drawing: "This server keeps no moderation log, so nothing about this removal is kept" is not true, as the
+host keeps the signed record of every moderator's removal. What stands is `This server keeps no moderation log.`
+
+| Key | String |
+| --- | --- |
+| `shell.moderation.removeTitle` | `Remove this message for everyone?` |
+| `shell.moderation.removeBody` | `The message is removed from {channel} for everyone.` |
+| `shell.moderation.removeBody.version` | `Remove takes this version away from {channel} for everyone.` |
+| `shell.moderation.removeBody.files` | `The files its author uploaded are then deleted from the host, unless another message still shows them. Files somebody else uploaded stay.` |
+| `shell.moderation.removeBody.filesStay` | `Its files stay on the host, where Dilla no longer shows them, until the author’s app next connects and deletes them.` |
+| `shell.moderation.copies` | `Copies someone already saved stay with them. This cannot be undone.` |
+| `shell.moderation.removeConfirm` | `Remove` |
+| `shell.moderation.doneTitle` | `Message removed` |
+| `shell.moderation.goneTitle` | `Nothing was removed` |
+| `shell.moderation.unknownTitle` | `Not confirmed yet` |
+| `shell.moderation.reason` | `Reason (required)` |
+| `shell.moderation.reason.said` | `Reason, required` |
+| `shell.moderation.reason.placeholder` | `What was wrong with it` |
+| `shell.moderation.reason.room` | `room for about {n} more characters` |
+| `shell.moderation.reason.room.one` | `room for one more character` |
+| `shell.moderation.reason.full` | `The reason is full.` |
+| `shell.moderation.reason.kept` | `Kept in the moderation log for 90 days, for people with View audit log. The message’s words are not kept.` |
+| `shell.moderation.reason.noLog` | `This server keeps no moderation log, so neither your reason nor the message’s words are kept.` |
+| `shell.moderation.reason.noLog.unasked` | `This server keeps no moderation log.` |
+| `shell.moderation.reason.add` | `Add a reason to remove.` |
+| `shell.moderation.reason.shorten` | `The reason is too long. Shorten it to remove the message.` |
+| `shell.moderation.excerptLabel` | `The message, so you can see it is the right one` |
+| `shell.moderation.shownHere` | `Shown here only.` |
+| `shell.moderation.emptyExcerpt` | `(no text)` |
+| `shell.moderation.submitting` | `Removing…` |
+| `shell.moderation.removed` | `Message removed.` |
+| `shell.moderation.evidenceSending` | `Sending your reason to the moderation log…` |
+| `shell.moderation.evidenceSent` | `Your reason is in the moderation log.` |
+| `shell.moderation.evidencePending` | `Your reason has not reached the moderation log yet. Try again to check or send it again.` |
+| `shell.moderation.evidenceRejected` | `The moderation log did not take your reason, so it was not kept.` |
+| `shell.moderation.fileHeld` | `One of its files stays for now: another message in this channel still shows it. It goes when that message is removed too.` |
+| `shell.moderation.fileAnothers` | `One of its files was uploaded by somebody else, so that file stays on the host.` |
+| `shell.moderation.fileHeld.later` | `A file of a message you removed stays on the host until another message in this channel, which still shows it, is removed too.` |
+| `shell.moderation.fileAnothers.later` | `A file of a message you removed stays on the host, because somebody else uploaded it.` |
+| `shell.moderation.evidenceUnknown` | `Dilla could not confirm that your reason reached the moderation log. Try again to check or send it again.` |
+| `shell.moderation.notArrived` | `{what} was removed, but your reason did not reach the moderation log.` |
+| `shell.moderation.notArrived.many` | `{n} removals: your reasons did not reach the moderation log.` |
+| `shell.moderation.notKnown` | `Your reason for 1 removal is not confirmed in the moderation log.` |
+| `shell.moderation.notKnown.many` | `Your reasons for {n} removals are not confirmed in the moderation log.` |
+| `shell.moderation.notArrived.message` | `{author}’s message from {time}` |
+| `shell.moderation.notArrived.file` | `A file in {author}’s message from {time}` |
+| `shell.moderation.notArrived.files` | `{n} files in {author}’s message from {time}` |
+| `shell.moderation.notArrived.state` | `did not arrive` |
+| `shell.moderation.notKnown.state` | `Dilla does not know whether it arrived` |
+| `shell.moderation.dismiss` | `Dismiss` |
+| `shell.moderation.dismiss.what` | `Dismiss puts only that line away. The removal itself stands either way.` |
+| `shell.moderation.notArrived.action` | `{action}, {message}` |
+| `shell.moderation.removalUnknown` | `Dilla could not confirm whether the message was removed. Check again with this same request; do not start another removal.` |
+| `shell.moderation.retryEvidence` | `Try again` |
+| `shell.moderation.retryRemoval` | `Check again` |
+| `shell.moderation.refusedNotAllowed` | `You can’t remove this message. Your role must be above the author’s, and you need Manage messages in this channel.` |
+| `shell.moderation.refusedGone` | `This message is already gone, or you can no longer see the channel. Nothing was removed.` |
+| `shell.moderation.changed` | `The message was edited while this was open, so nothing was removed. This is how it reads now.` |
+| `shell.moderation.changed.waiting` | `The message was edited while this was open, so nothing was removed. Dilla cannot show how it reads now. Close this and try again in a moment.` |
+| `shell.moderation.refusedNotTheAuthors` | `Somebody else uploaded this file, so it stays on the host. Nothing was removed.` |
+| `shell.moderation.refusedShownElsewhere` | `Another message in this channel shows this file too, so it stays. Remove that message first, or remove this whole message.` |
+| `shell.moderation.fileStays` | `This file cannot be removed by itself.` |
+| `shell.moderation.refusedClock` | `This device’s clock was ahead when you signed in, so it can’t remove messages yet. Nothing was removed. If the clock was an hour ahead, try again an hour after you signed in.` |
+| `shell.moderation.refusedOther` | `The server refused this. Nothing was removed. Try again.` |
+| `shell.moderation.removeTitle.file` | `Remove this file for everyone?` |
+| `shell.moderation.removeBody.file` | `{name} ({size}) is removed from {author}’s message in {channel} for everyone and deleted from the host. The rest of the message stays.` |
+| `shell.moderation.doneTitle.file` | `File removed` |
+| `shell.moderation.removed.file` | `File removed.` |
+| `shell.moderation.reason.kept.file` | `Kept in the moderation log for 90 days, for people with View audit log. The file’s name is not kept.` |
+| `shell.moderation.reason.noLog.file` | `This server keeps no moderation log, so neither your reason nor the file’s name is kept.` |
+| `shell.moderation.reason.shorten.file` | `The reason is too long. Shorten it to remove the file.` |
+| `shell.moderation.removalUnknown.file` | `Dilla could not confirm whether the file was removed. Check again with this same request; do not start another removal.` |
+| `shell.moderation.refusedNotAllowed.file` | `You can’t remove this file. Your role must be above the author’s, and you need Manage messages in this channel.` |
+| `shell.moderation.refusedGone.file` | `This file is already gone, or you can no longer see the channel. Nothing was removed.` |
+| `shell.moderation.refusedClock.file` | `This device’s clock was ahead when you signed in, so it can’t remove files yet. Nothing was removed. If the clock was an hour ahead, try again an hour after you signed in.` |
+| `shell.moderation.done` | `Done` |
+
+## Restored history
+
+A day that came back whole from the history backup says so on its divider; one line shows where restored history ends or
+begins inside a day, or under the last message. Both open the same popover. A restored message says "restored" in its
+spoken name only. "The messages above this line" is said only where every message above it came back.
+
+The Tab key stops only at the marks in view. A mark that gets the focus, or whose popover opens, is scrolled into view.
+When it goes, the log has the focus, not the message field: an Enter that was meant for the mark would send the draft.
+The thread pane has no days: `Restored from your history backup` stands over a thread that came back whole, else a line at
+each change, without a popover.
+
+Replies that another member shared have one line over their run in the thread pane, `Shared by {name}`, and one where the run
+ends and other replies follow. The replies carry no caption there. Each says who shared it in its spoken name, so a screen
+reader is not given the lines.
+
+| Key | String |
+| --- | --- |
+| `archive.label` | `restored` |
+| `archive.restored.word` | `restored` |
+| `archive.restored.day` | `restored from your history backup, what is this` |
+| `archive.restored.upTo` | `Up to here: restored from your history backup` |
+| `archive.restored.from` | `From here: restored from your history backup` |
+| `archive.restored.what` | `{line}, what is this` |
+| `archive.restored.title` | `Restored from your history backup` |
+| `archive.restored.body` | `When you signed in on this device, Dilla brought back your earlier messages from your history backup.` |
+| `archive.restored.where` | `The messages above this line, and the days marked “restored”, came from there.` |
+| `archive.restored.quiet` | `Restored messages are history. They never count as unread and never notify you. Nothing else about them is different.` |
+| `archive.restored.settings` | `History backup settings` |
+| `archive.restored.close` | `close` |
+| `history.sharedBy` | `Shared by {name}` |
+| `history.sharedBy.upTo` | `Up to here: shared by {name}` |

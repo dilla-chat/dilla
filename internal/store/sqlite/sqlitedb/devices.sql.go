@@ -12,6 +12,22 @@ import (
 	id "github.com/dilla-chat/dilla/internal/id"
 )
 
+const clearDeviceLabelsByUser = `-- name: ClearDeviceLabelsByUser :execrows
+UPDATE devices SET label = NULL WHERE user_id = ? AND label IS NOT NULL
+`
+
+type ClearDeviceLabelsByUserParams struct {
+	UserID id.ID
+}
+
+func (q *Queries) ClearDeviceLabelsByUser(ctx context.Context, arg ClearDeviceLabelsByUserParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, clearDeviceLabelsByUser, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const countLiveDevicesByUser = `-- name: CountLiveDevicesByUser :one
 SELECT COUNT(*) FROM devices WHERE user_id = ? AND revoked_at IS NULL
 `
@@ -307,7 +323,7 @@ func (q *Queries) PutDeviceList(ctx context.Context, arg PutDeviceListParams) er
 }
 
 const revokeDevice = `-- name: RevokeDevice :exec
-UPDATE devices SET revoked_at = ? WHERE id = ?
+UPDATE devices SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL
 `
 
 type RevokeDeviceParams struct {

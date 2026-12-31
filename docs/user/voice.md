@@ -149,20 +149,24 @@ With reduced motion the panel appears and goes at once, with no stagger and no b
 
 The stage has a call bar of its own along the bottom. On the left it names the channel, with your ping and your rates;
 on the right are **Mute**, **Deafen**, **Camera**, **Share** and **Leave**. Its mute and deafen are the same ones as
-in the user panel, shown again where your hands are. In a wide window each button has its word, and Mute and Deafen
-show their shortcut; in a narrow one the others are icons and **Leave** keeps its word.
+in the user panel, shown again where your hands are. On a wide stage each button has its word, and Mute and Deafen
+show their shortcut; where the stage is narrow the others are icons and **Leave** keeps its word, and where it is
+narrower still **Leave** is an icon too, and at the least width only Mute and Leave are left: the sidebar still has the
+others. What counts is the room the stage has beside an open side panel, not the window.
 
 ### The stage
 
 ![Ada's own tile focused on the stage in Lounge, with Grid and full screen in its corner and "opus
 48k"](screenshots/voice-stage-focused.png)
 
-The stage has one tile for each camera or screen, filling the stage. A person has one tile for themself (their camera,
+The stage has one tile for each camera or screen, in the size that fits the room it has. A person has one tile for
+themself (their camera,
 or their initials without one), and, while they share, one more for the screen, named "{name} · screen" with a LIVE
-tag. With no one sharing it is a grid.
+tag. With no one sharing it is a grid. When there are more people than fit, the grid scrolls, and a line at its foot
+says how many are left ("4 more below"): scroll, or use the arrow keys, to get to them.
 
 - **Focus.** Click a tile to make it large; the others sit in a strip below it. Click it again, or press Escape, for
-  the grid. With the keyboard, Tab to the stage, move between the tiles with the arrow keys and press Enter or Space.
+  the grid.
 - **A new screen share** from someone else comes to the front on its own, when no tile is focused. It happens once
   for a share: if you unfocus it, it stays a tile. Your own share does not take the focus when you start it, and a share someone starts while another tile is
   focused does not take over.
@@ -173,6 +177,71 @@ tag. With no one sharing it is a grid.
   `1080p60` ([Quality and who is watching](#sharing-your-screen)). Another person's camera shows nothing there.
 - **Your own share** is named "Your screen". A new share from someone else takes the focus on its own; yours does not
   take it from what you are watching. The film strip of the other tiles scrolls when they do not fit, and it scrolls to show the tile you select.
+
+With the keyboard the tiles are one Tab stop:
+
+| Key | What it does |
+|---|---|
+| Arrow keys | Move between the tiles; in the strip under a large tile, Arrow Left and Arrow Right |
+| Home, End | Go to the first and the last tile |
+| Enter or Space | Makes the tile large; again, back to the grid |
+| Shift+F10 or the Menu key | Opens the person's menu under the tile ([Your voice menu](#your-voice-menu)) |
+| Escape | Closes an open menu, leaves full screen, or takes a large tile back to the grid |
+
+### Members beside the stage
+
+![Ada and Mira in the call in Lounge, with the members open beside the stage: "In Lounge" with Mira and Ada, then Helm,
+Online, Bots and Offline, and a speaker on Björn's row, who is in Upstairs](screenshots/voice-stage-members.png)
+
+**Members**, at the right of the stage's title, opens the server's member list beside the call. The number on it is how
+many people can see the channel. Control/⌘+Shift+P does the same, from a voice or a text channel, unless you chose that
+key for Mute, Deafen or push to talk.
+
+- **The first section is the call**: "In Lounge", with everybody who is in it. Nobody is listed twice; the people who
+  are not in it follow as in a text channel, by role, online and offline. It works before you join too.
+- **The marks on a row** are those of the channel list: a green ring for who is speaking, a crossed-out microphone or
+  headphones, a lock when a moderator did it, and LIVE while they share. A small speaker says that somebody is in another
+  voice channel; point at it, or let a screen reader read the row, for which one.
+- **A row** opens the person's profile card with a click or Enter, and their menu with right-click, Shift+F10 or the Menu
+  key, the same menu as on their tile. The list is one Tab stop: the arrows, Home and End move in it.
+- **When the list cannot be read**, the people in the call stay, and under them it says "Couldn’t load the rest of the
+  server." Dilla keeps trying; **Try again** asks at once.
+- **In a narrow window** (under 1024 points) the list closes once by itself, so that the stage keeps its room. You can
+  open it again there.
+- Making a tile large leaves the list open. Full screen shows the picture alone, and the list is back after it.
+- The stage remembers its list apart from the text channels': there it starts closed.
+
+### The call's chat
+
+![Five people in the call in Lounge, with Chat open beside the stage: the note that only people in the call, and the Bot,
+see it, a few lines, and the field "Message the call"](screenshots/call-chat.png)
+
+**Chat**, beside Members in the stage's title, opens a chat for the people in the call, for the link or the word that is
+hard to say aloud. Control/⌘+Shift+T does the same. Chat and Members take turns in the same place.
+
+- **Who sees it.** The people who are in the call when a line is sent, and the Bot when it plays music there. Lines are
+  end-to-end encrypted, like the call.
+- **It is gone when the call ends** for you. The apps keep the lines in memory only, and they are gone from them when the
+  call ends: they are in no history, no search and no notification, and no other device of yours shows them later. When
+  you leave and come back, the chat is empty. So it is when dilla loses the call and joins it again by itself.
+- **The server** holds the lines sealed, without a key to read them. From server 0.7.0, the messages in a voice room's
+  chat are deleted from the server when the call ends. On an older server they can stay for up to 30 days.
+- **Who joins later** sees what is written from then on, and "Messages sent before you joined are not shown."
+- **Not promised:** anybody in the call can copy a line or take a picture of the screen.
+- **Everybody needs a new enough app.** Somebody whose app does not have the chat yet does not see the lines, and gets no
+  hint that there are any. If you are not answered, say it aloud.
+- **Writing.** Enter sends, Shift+Enter makes a new line. A line holds up to 640 bytes, about 640 plain letters; accented
+  letters and emoji take more. Over that it says "That is too long for the call’s chat."
+- **When a line does not go.** It stays with "Not sent." and **Send again**. "This may not have been sent." means that
+  dilla got no answer: the others may have it, and sending it again does not show it twice. A line that was not taken
+  within 30 seconds is not sent later by itself.
+- **While you are muted** you can write. In a **timeout** you can read, but not write: the field says until when.
+- **While the chat is closed** a dot on the button says that there are new lines, and a triangle that one of yours may not
+  have been sent. There is no sound.
+- **With a screen reader** the lines that arrive while the chat is open are read out with the writer's name. While it is
+  closed you hear how many are new.
+- Lines of people you blocked are folded into one row, as in a text channel.
+- In a direct message's call there is no such chat: you have the conversation.
 
 An open voice channel's call setup that nobody has used for 10 minutes is renewed by the instance the next time
 someone joins. You do not have to do anything.
@@ -199,6 +268,8 @@ Closing the app leaves the call; the others see you leave. Join again to come ba
 |---|---|
 | Control/⌘+Shift+M | Mutes or unmutes, from anywhere in the app, in a call or out of one |
 | Control/⌘+Shift+D | Deafens or undeafens, from anywhere in the app, in a call or out of one |
+| Control/⌘+Shift+P | Opens or closes the members beside the stage or the conversation, unless you chose that key for Mute, Deafen or push to talk |
+| Control/⌘+Shift+T | Opens or closes the call's chat beside the stage, and the threads beside a text channel, unless you chose that key for Mute, Deafen or push to talk |
 | Arrow Left, Arrow Right, Home, End | Move between the buttons of the call panel, the user panel or the stage's controls |
 
 Control or ⌘ works on every system. There are no single-key shortcuts. Settings → Keyboard lists them under **Voice
@@ -486,14 +557,15 @@ or, while you are in it, **leave call** and **call code**, then **Edit channel**
 
 ### Your voice menu
 
-Open your own tile or voice row’s menu with right-click, Shift+F10 or the Menu key. In the channel list, the people
-under a voice channel open the same menus, even while you read a text channel: right-click a person, or press Arrow
+A person in a call has one menu, wherever you open it: on their tile, on their line under the voice channel, or on their
+row in the member list. Open it with right-click, Shift+F10 or the Menu key. In the channel list, the people
+under a voice channel have it even while you read a text channel: right-click a person, or press Arrow
 Right on the voice channel to reach its people (Arrow Up and Down move between them, Arrow Left goes back) and press
-Shift+F10 or the Menu key. There, Profile is left out (it opens from a tile on the stage), and a person listed away
-under AFK has no menu. The menu offers **Mute**, **Deafen** (with their keyboard shortcuts), **Profile**, **Move to**
-with channel counts, and **Leave voice**. Mute and Deafen change to their undo actions while active. Other people’s
+Shift+F10 or the Menu key. Only a person who is away, on their line under the AFK channel, has none. Your own menu offers
+**Mute**, **Deafen** (with their keyboard shortcuts), **Profile**, **Move to** with channel counts, and **Leave voice**. Mute and Deafen change to their undo actions while active. Other people’s
 menus offer **User volume**, Profile, Message, **Mute for me** (checked while muted), Copy username and **Block**, and
-what a moderator may do ([Moderating voice](#moderating-voice)).
+what a moderator may do ([Moderating voice](#moderating-voice)). User volume and Mute for me are there for anyone who is
+in a call, also one that you are not in: you can turn somebody down before you join.
 
 ## AFK channels
 
@@ -589,18 +661,31 @@ play).
 
   ![The add dialog with a trimmed selection, an icon and a name](screenshots/add-sound.png)
 
+- **Editing a sound.** Right-click its tile and choose **Edit sound**, or select the tile with the arrow keys and press
+  F2. Give it a new name, a new icon or both, and press **Save** or Enter. Everyone on the server sees the change, and
+  everyone's favourites stay. The clip stays as it is: to change the clip, add the sound again. The dialog shows how
+  long the clip is and who added it, and its play button previews it to you alone. The name follows the same rules as
+  when you add a sound.
+
+  ![The Edit sound dialog with the clip, the icon and the name](screenshots/edit-sound.png)
+
+  If the change cannot be saved, the dialog stays open and says why. When someone else changed the sound a moment
+  before you, their name and icon take the place of what you entered, so you can look before you save over it: enter
+  yours again. If the call ends while you edit, the dialog stays open when something in it is not saved yet, and you can
+  still save it. The same goes for a file you chose in **Add sound**. **Edit sound** needs server
+  v0.7.0 or newer; on an older one it is not in the menu. Someone with an older app keeps seeing the old name.
 - **Who may do what.** Two permissions in the server's roles, both on for everyone at first. **Use soundboard** lets a
-  person play sounds; it is set per channel, like Speak. **Manage sounds** lets a person add sounds and remove any
-  sound. A sound's uploader can also remove their own, unless they are under a timeout.
-- **Removing a sound.** Right-click a tile, or press Shift+F10 on it, for its menu: Favourite, Preview and **Remove
-  sound**, which asks you to confirm ("It is removed for everyone in {server}. This can’t be undone.").
+  person play sounds; it is set per channel, like Speak. **Manage sounds** lets a person add sounds, and edit and
+  remove any sound. A sound's uploader can also edit and remove their own. Nobody can while they are under a timeout.
+- **Removing a sound.** Right-click a tile, or press Shift+F10 on it, for its menu: Favourite, Preview, Edit
+  sound and **Remove sound**, which asks you to confirm ("It is removed for everyone in {server}. This can’t be undone.").
 - **The limit.** A server holds 48 sounds. At 48 the picker says so, and **Add sound** is off until someone removes one.
 - **Sounds are on their way.** The sounds are end-to-end encrypted: the server stores them but cannot play them, and
   the keys travel between members. When you join a server or open dilla after a while, the picker may say "Sounds are on their way. They arrive when
   another member is online." and fill up when another member's dilla answers.
 - **Muted, deafened or timed out.** A moderator's server mute or server deafen stops your sounds: one that is already
-  playing stops at once, and you cannot play another until it is lifted. A member under a timeout cannot play, add or
-  remove sounds, their own included.
+  playing stops at once, and you cannot play another until it is lifted. A member under a timeout cannot play, add,
+  edit or remove sounds, their own included.
 
 ## Sounds
 

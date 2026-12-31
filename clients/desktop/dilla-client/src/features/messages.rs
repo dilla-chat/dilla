@@ -186,12 +186,13 @@ fn now_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-/// The pins reads of a client: those asked while their group could not be read (read again on a release, under the
-/// dialog generation they were asked in), and each channel's dialog generation, raised when its dialog closes
-/// ([`Messages::close_pins`]): a read asked before the close neither waits for a release nor publishes.
+/// The pins reads of a client: the open dialogs, and each channel's dialog generation, raised when its dialog closes
+/// ([`Messages::close_pins`]): a read asked before the close neither keeps the dialog as open nor publishes.
 #[derive(Debug, Default)]
 pub(crate) struct PinReads {
-    pub(crate) waiting: HashMap<ChannelId, (u64, [u8; 16])>,
+    /// The open dialogs' channels and their groups, once a read got as far as the group: read again when it changes, and
+    /// on every release ([`stored_changed`]).
+    open: HashMap<ChannelId, [u8; 16]>,
     closed: HashMap<ChannelId, u64>,
 }
 
@@ -205,7 +206,7 @@ impl PinReads {
 /// `channel`'s pins dialog generation now ([`PinReads`]).
 fn pins_generation(inner: &Inner, channel: ChannelId) -> u64 {
     inner
-        .pins_waiting()
+        .pin_reads()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .generation(channel)
@@ -218,7 +219,7 @@ async fn read_pins(inner: Arc<Inner>, channel: ChannelId, asked: u64) -> Result<
 }
 
 /// The pins of `channel`'s opened group `g`, unless the group may not be shown now: then they are read again on a
-/// release ([`on_released`]). Asked in dialog generation `asked`: once the dialog closed since, nothing is kept or
+/// release ([`stored_changed`]). Asked in dialog generation `asked`: once the dialog closed since, nothing is kept or
 /// published.
 async fn pins_of(
     inner: Arc<Inner>,
@@ -226,20 +227,16 @@ async fn pins_of(
     g: [u8; 16],
     asked: u64,
 ) -> Result<(), ClientError> {
-    let reads = inner.pins_waiting().clone();
-    // Whether the dialog the read was asked for is still open; parks the read for a release (`on`) or forgets it.
-    let waiting = |on: bool| {
+    let reads = inner.pin_reads().clone();
+    // Whether the dialog the read was asked for is still open.
+    let still_open = || {
         let mut w = reads
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if w.generation(channel) != asked {
             return false;
         }
-        if on {
-            w.waiting.insert(channel, (asked, g));
-        } else {
-            w.waiting.remove(&channel);
-        }
+        w.open.insert(channel, g);
         true
     };
     // A pin is a stored message: none of a group that may not be shown ([`Inner::stored_access`]). A held group's are
@@ -248,15 +245,18 @@ async fn pins_of(
     let row = inner.engine().row(g).await;
     let access = row.as_ref().map(|row| inner.stored_access(row));
     if access != Some(crate::client::StoredAccess::Read) {
-        waiting(true);
+        still_open();
         if access != Some(crate::client::StoredAccess::Wait) {
             inner.publish(move |s| crate::client::take_down_stored(s, channel));
         }
         return Ok(());
     }
-    if !waiting(false) {
+    if !still_open() {
         return Ok(());
     }
+    // Counted after the dialog is known as open: a change is either in what is read, or asks for the next read.
+    let changes = inner.stored_changes().clone();
+    let seen = changes.of(&g);
     let raw = try_core(inner.engine().core(), move |c| c.pins(&g))
         .await
         .map_err(|e| ClientError::Runtime(e.to_string()))?
@@ -270,23 +270,27 @@ async fn pins_of(
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .generation(channel)
             == asked;
-        if open && readable(&g) {
+        if open && changes.of(&g) == seen && readable(&g) {
             s.messages.pins.insert(channel, items);
         }
     });
     Ok(())
 }
 
-/// The gate released a group: the pins asked while their group could not be read are read again (every check anew).
-pub(crate) fn on_released(inner: &Arc<Inner>) {
-    let channels: Vec<(ChannelId, (u64, [u8; 16]))> = inner
-        .pins_waiting()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .waiting
-        .drain()
-        .collect();
-    for (channel, (asked, g)) in channels {
+/// Stored messages changed ([`crate::features::stored`]): the pins of an open dialog are read again, every check anew. A
+/// release may have ended the wait of any of them, or overtaken its read.
+pub(crate) fn stored_changed(inner: &Arc<Inner>, what: crate::features::stored::Change) {
+    use crate::features::stored::Change;
+    let open: Vec<(ChannelId, [u8; 16], u64)> = {
+        let reads = inner.pin_reads().lock();
+        let reads = reads.unwrap_or_else(std::sync::PoisonError::into_inner);
+        let which = reads.open.iter().filter(|(_, held)| match what {
+            Change::Group(g) => **held == g,
+            Change::Released => true,
+        });
+        which.map(|(c, g)| (*c, *g, reads.generation(*c))).collect()
+    };
+    for (channel, g, asked) in open {
         drop(inner.spawn(pins_of(inner.clone(), channel, g, asked)));
     }
 }
@@ -438,9 +442,8 @@ impl Messages {
     }
 
     /// Reads the channel's pins into [`crate::state::messages::MessagesState::pins`]. The caller asks: when the pins
-    /// dialog opens and after it unpins; a pin that folds while the dialog is open shows at the next open (no refresh
-    /// is wired to the fold). Asked while the channel's group cannot be read, the pins are read again once the gate
-    /// releases a group ([`on_released`]).
+    /// dialog opens and after it unpins. Until [`Messages::close_pins`] they are read again whenever the group's stored
+    /// messages change, and once the removal gate releases a group ([`stored_changed`]).
     pub fn load_pins(&self, channel: ChannelId) -> oneshot::Receiver<Result<(), ClientError>> {
         let inner = self.inner.clone();
         // The generation is taken now, not when the read starts: a close before it starts still stops it.
@@ -455,10 +458,10 @@ impl Messages {
         {
             let mut reads = self
                 .inner
-                .pins_waiting()
+                .pin_reads()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            reads.waiting.remove(&channel);
+            reads.open.remove(&channel);
             let next = reads.generation(channel).wrapping_add(1);
             reads.closed.insert(channel, next);
         }
@@ -517,7 +520,7 @@ fn name_of(state: &crate::state::AppState, channel: ChannelId, user: UserId) -> 
         .get(&listed.community_id)
         .and_then(|m| m.iter().find(|m| m.user_id == user))
         .map_or_else(
-            // A person no member list names yet: the first eight digits of the id, as the log names an unknown author.
+            // A person no member list names yet: the first eight digits of the id.
             || user.hex()[..8].to_owned(),
             |m| {
                 if !m.display.is_empty() {
@@ -813,6 +816,34 @@ mod tests {
         );
     }
 
+    /// A release may overtake a read that began before it, which then publishes nothing, and it may follow on a hold that
+    /// took the pins down: an open dialog is read again on every release, not only one whose read had to wait.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_pins_of_an_open_dialog_are_read_again_on_a_release() {
+        use crate::client::tests::{
+            SEED_CHANNEL, SEED_GROUP, offline_inner, seeded_community_store, seeded_state,
+        };
+        let (store, _) = seeded_community_store();
+        let (inner, mut published, _dir) = offline_inner(store, seeded_state());
+        let channel = ChannelId(SEED_CHANNEL);
+        pins_of(inner.clone(), channel, SEED_GROUP, 0)
+            .await
+            .unwrap();
+        let mut state = seeded_state();
+        published.apply(&mut state);
+        assert!(state.messages.pins.remove(&channel).is_some(), "read once");
+        stored_changed(&inner, crate::features::stored::Change::Released);
+        let again = async {
+            while !state.messages.pins.contains_key(&channel) {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                published.apply(&mut state);
+            }
+        };
+        let within = std::time::Duration::from_secs(20);
+        let ended = tokio::time::timeout(within, again).await;
+        ended.expect("the dialog loads for good");
+    }
+
     /// Copilot round (PR #294): pins asked while the channel's group waits for the first feed read show nothing, and
     /// are read again when the gate releases (no second open needed).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -836,14 +867,14 @@ mod tests {
         );
         assert!(
             inner
-                .pins_waiting()
+                .pin_reads()
                 .lock()
                 .unwrap()
-                .waiting
+                .open
                 .contains_key(&channel)
         );
         open_removals(&inner);
-        on_released(&inner);
+        stored_changed(&inner, crate::features::stored::Change::Released);
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
                 published.apply(&mut state);
@@ -855,7 +886,6 @@ mod tests {
         })
         .await
         .expect("the pins are read once the gate opened");
-        assert!(inner.pins_waiting().lock().unwrap().waiting.is_empty());
     }
 
     /// A closed pins dialog forgets its waiting read: a later release reads nothing for it.
@@ -873,19 +903,19 @@ mod tests {
             .unwrap();
         assert!(
             inner
-                .pins_waiting()
+                .pin_reads()
                 .lock()
                 .unwrap()
-                .waiting
+                .open
                 .contains_key(&channel)
         );
         Messages {
             inner: inner.clone(),
         }
         .close_pins(channel);
-        assert!(inner.pins_waiting().lock().unwrap().waiting.is_empty());
+        assert!(inner.pin_reads().lock().unwrap().open.is_empty());
         open_removals(&inner);
-        on_released(&inner);
+        stored_changed(&inner, crate::features::stored::Change::Released);
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         let mut state = seeded_state();
         published.apply(&mut state);
@@ -913,7 +943,7 @@ mod tests {
             .await
             .unwrap();
         assert!(
-            inner.pins_waiting().lock().unwrap().waiting.is_empty(),
+            inner.pin_reads().lock().unwrap().open.is_empty(),
             "a closed dialog's read waits for nothing"
         );
         // The gate is open: the stale read publishes nothing.
@@ -1002,7 +1032,7 @@ mod tests {
             "a read asked before the close publishes nothing"
         );
         assert!(
-            inner.pins_waiting().lock().unwrap().waiting.is_empty(),
+            inner.pin_reads().lock().unwrap().open.is_empty(),
             "and parks for nothing"
         );
         // Control: a read asked after the reopen lands, so the harness does publish pins.
@@ -1067,7 +1097,7 @@ mod tests {
             !state.messages.pins.contains_key(&channel),
             "a closed dialog's read publishes nothing"
         );
-        assert!(inner.pins_waiting().lock().unwrap().waiting.is_empty());
+        assert!(inner.pin_reads().lock().unwrap().open.is_empty());
         // Control: a read asked after the reopen lands.
         messages.load_pins(channel).await.unwrap().unwrap();
         published.apply(&mut state);
