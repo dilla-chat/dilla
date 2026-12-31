@@ -77,7 +77,7 @@ private let whole = ["שָׁלוֹם מי בא?", "مرحبا.pdf", "👩‍👩
     #expect(opened["one"] == Opened(hidden: [0, 2], blocked: true, reactions: true))
     #expect(opened["other"] == Opened())
     opened.edited("one")
-    #expect(opened["one"] == Opened(blocked: true, reactions: true), "another text in it is hidden again")
+    #expect(opened["one"] == Opened(reactions: true), "another text: what is hidden and a blocked author's words close again; all reactions stay")
   }
 
   @Test func onlyWhatIsReadyCanBeSent() {
