@@ -1,4 +1,5 @@
 import Foundation
+import ScreenModels
 
 // A voice call on the iPhone's side (clients/phone-engine/SURFACE.md, "The platform's side"): the system's call (CallKit) and the
 // audio session, each answered with the engine's calls. The engine never calls the phone; the phone calls it from these. CallKit
@@ -192,6 +193,30 @@ public enum CallAction: Equatable, Sendable { case start(UUID), mute(UUID, Bool)
 /// The system's call: Join asks CallKit for a start, and the engine joins once the system has activated the audio session (the audio
 /// unit starts only then); CallKit's mute, hold and end are the engine's. Without CallKit (`CallRoute.inApp`) the app activates
 /// the session itself and the same calls follow. One call at a time.
+/// Where the sound goes, the phone's own (AVAudioSession): never the engine's.
+@MainActor public protocol AudioRoutes: AnyObject {
+  /// The kind in use, for the dock.
+  var current: OutputKind { get }
+  /// What the sound can go to now, the one in use marked; `more`: the system's picker has others.
+  func outputs() -> OutputState
+  func choose(_ id: String)
+  /// The system's own picker (AVRoutePickerView).
+  func more()
+}
+
+/// The call as the pages drive it: CallKitController, and the tests' own.
+@MainActor public protocol PhoneCall: AnyObject {
+  var isLive: Bool { get }
+  func join(channelId: String) async
+  func setMuted(_ on: Bool) async
+  func setDeafened(_ on: Bool)
+  func leave() async
+  func engineEnded() async
+  func engineMuted(_ on: Bool) async
+}
+
+extension CallKitController: PhoneCall {}
+
 @MainActor public final class CallKitController {
   public var note: @MainActor (VoiceNote) -> Void = { _ in }
   /// The route calls are made by from now on: told once no call lives (the app lets CallKit's provider go without it).
@@ -209,7 +234,7 @@ public enum CallAction: Equatable, Sendable { case start(UUID), mute(UUID, Bool)
 
   private struct Call {
     let id: UUID
-    let channelId: String
+    var channelId: String
     let micAllowed: Bool
     var joining = false
     var joined = false
@@ -218,6 +243,10 @@ public enum CallAction: Equatable, Sendable { case start(UUID), mute(UUID, Bool)
     var pauses: Set<Pause> = []
     /// The mute CallKit is asked for to put back what the engine did not take: it is not put back in turn.
     var restoring: Bool?
+    /// What CallKit shows: muted or not.
+    var shownMuted = false
+    /// The mute CallKit is asked for to show the engine's (a moderator's mute, a deafen): the engine is not told it again.
+    var showing: Bool?
   }
   private var call: Call?
   private var nextRoute: CallRoute?
@@ -244,9 +273,20 @@ public enum CallAction: Equatable, Sendable { case start(UUID), mute(UUID, Bool)
 
   // MARK: The app's buttons
 
-  /// Join: a refused microphone joins listen-only.
+  /// Join: a refused microphone joins listen-only. In a call already, the engine moves to the other channel (it leaves the first
+  /// itself) and the system's call stays the same.
   public func join(channelId: String) async {
-    guard call == nil else { return }
+    if let current = call {
+      guard current.joined, !current.ending, current.channelId != channelId else { return }
+      call?.channelId = channelId
+      let micAllowed = current.micAllowed
+      line.send({ try $0.voiceJoin(channelId: channelId, micAllowed: micAllowed) }) { [weak self] done in
+        guard !done, let self, let now = self.call, now.id == current.id, !now.ending else { return }
+        self.note(.joinFailed)
+        self.end(report: true)
+      }
+      return
+    }
     let micAllowed = await microphone()
     guard call == nil else { return }
     let id = UUID()
@@ -277,6 +317,22 @@ public enum CallAction: Equatable, Sendable { case start(UUID), mute(UUID, Bool)
       }
     case .inApp: mute(on)
     }
+  }
+
+  /// The person's deafen: CallKit has none of its own; the lock screen shows it as muted (`engineMuted`).
+  public func setDeafened(_ on: Bool) {
+    guard let current = call, !current.ending else { return }
+    line.send { try $0.voiceDeafen(on: on) }
+  }
+
+  /// What the engine says of the microphone (any but on, or deafened): CallKit is asked to show the same, and the engine is not
+  /// told it again, so a moderator's mute lifted leaves the person's own switch as it was.
+  public func engineMuted(_ on: Bool) async {
+    guard route == .callKit, let current = call, current.joined, !current.ending, current.restoring == nil, current.showing == nil,
+      current.shownMuted != on
+    else { return }
+    call?.showing = on
+    do { try await system.request(.mute(current.id, on)) } catch { if call?.id == current.id { call?.showing = nil } }
   }
 
   /// Leave: through CallKit, as the system's own end. Where CallKit refuses, the engine leaves and the system is told the call ended.
@@ -314,7 +370,13 @@ public enum CallAction: Equatable, Sendable { case start(UUID), mute(UUID, Bool)
 
   /// CXSetMutedCallAction, answered with whether it was this call's (fulfil) or an earlier one's (fail).
   public func performMute(_ id: UUID, _ on: Bool) -> Bool {
-    guard call?.id == id else { return false }
+    guard let current = call, current.id == id else { return false }
+    call?.shownMuted = on
+    // The engine's own, come back: nothing to tell it. Any other is the person's, and the engine's stays awaited, even behind theirs.
+    if current.showing == on {
+      call?.showing = nil
+      return true
+    }
     mute(on)
     return true
   }

@@ -4,7 +4,7 @@ import StoreKit
 import UIKit
 
 /// A voice call's parts, made once: the engine's calls in order, the audio session, and the system's call, CallKit or, where the
-/// storefront has none, the app alone. The room's screens (task I4) call `calls`. The route is the storefront last known, at once
+/// storefront has none, the app alone. The room's pages call `calls` through the session. The route is the storefront last known, at once
 /// and offline; StoreKit's answers change it for the next call.
 @MainActor final class VoiceStack {
   let calls: CallKitController
@@ -13,6 +13,8 @@ import UIKit
   private let events: AudioSessionEvents
   private let storefront: StorefrontRoute
   private var watching: Task<Void, Never>?
+  private let routes = SystemAudioRoutes()
+  private var rerouted: (any NSObjectProtocol)?
 
   init(session: Session, remembered: any Remembers = UserDefaults.standard) {
     let line = VoiceLine { [weak session] in session?.voice }
@@ -29,13 +31,22 @@ import UIKit
     audio.note = Self.note
     calls.note = Self.note
     events = AudioSessionEvents(audio)
+    // The room's pages drive the call, and show where its sound goes.
+    session.phoneCall = calls
+    session.routes = routes
+    rerouted = NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak session] _ in
+      MainActor.assumeIsolated { session?.routesChanged() }
+    }
     watching = Task { [weak self] in
       self?.storefrontChanged(await Storefront.current?.countryCode)
       for await now in Storefront.updates { self?.storefrontChanged(now.countryCode) }
     }
   }
 
-  isolated deinit { watching?.cancel() }
+  isolated deinit {
+    watching?.cancel()
+    if let rerouted { NotificationCenter.default.removeObserver(rerouted) }
+  }
 
   /// A storefront StoreKit named: remembered, and the next call goes by it.
   private func storefrontChanged(_ country: String?) {
