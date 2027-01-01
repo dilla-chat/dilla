@@ -868,6 +868,11 @@ object Words {
     fun a4NewServerInTheDesktopApp(): String =
         stringResource(R.string.a4_new_server_in_the_desktop_app)
 
+    /** {n} conversations to go · for one: {n} conversation to go */
+    @Composable
+    fun a4RestoreNConversationsToGo(n: Int): String =
+        pluralStringResource(R.plurals.a4_restore_n_conversations_to_go, n, n)
+
     /** No history backup was found. */
     @Composable
     fun a4RestoreNoHistoryBackupWasFound(): String =

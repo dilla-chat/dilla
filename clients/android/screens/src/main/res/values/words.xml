@@ -179,6 +179,10 @@
     <string name="a4_instance_name">%1$s · @%2$s</string>
     <string name="a4_join_one_with_an_invite">Join one with an invite someone sent you.</string>
     <string name="a4_new_server_in_the_desktop_app">A new server is made in the desktop app.</string>
+    <plurals name="a4_restore_n_conversations_to_go">
+        <item quantity="one">%1$,d conversation to go</item>
+        <item quantity="other">%1$,d conversations to go</item>
+    </plurals>
     <string name="a4_restore_no_history_backup_was_found">No history backup was found.</string>
     <string name="a4_restore_this_phone_has_your_messages">This phone has your messages from now on. Older ones come only from your own history backup: turn on Sync in Devices &amp; sync on a device that still has them.</string>
     <string name="a5_continue">Continue</string>

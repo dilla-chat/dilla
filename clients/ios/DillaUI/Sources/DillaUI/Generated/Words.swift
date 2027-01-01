@@ -530,6 +530,9 @@ public enum Words {
   /// A new server is made in the desktop app.
   public static func a4NewServerInTheDesktopApp() -> String { Self.text("a4.new_server_in_the_desktop_app") }
 
+  /// {n} conversations to go · for one: {n} conversation to go
+  public static func a4RestoreNConversationsToGo(n: Int) -> String { Self.text("a4_restore.n_conversations_to_go", n) }
+
   /// No history backup was found.
   public static func a4RestoreNoHistoryBackupWasFound() -> String { Self.text("a4_restore.no_history_backup_was_found") }
 

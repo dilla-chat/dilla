@@ -456,6 +456,7 @@
     "a4.new_server_in_the_desktop_app": { "text": "A new server is made in the desktop app.", "where": "States-A-7" },
     "c4.sign_in": { "text": "Sign in", "where": "T-C" },
     "b1.scan_text": { "text": "Scan text", "where": "AddDevice" },
+    "a4_restore.n_conversations_to_go": { "text": "{n} conversations to go", "one": "{n} conversation to go", "where": "R5-4-restoring" },
     "b1.history_restored": { "text": "History restored", "where": "Added" },
     "c1_home.server_switch_server": { "text": "{server}. Switch server", "where": "HomeVoice" },
     "c1_home.microphone_off": { "text": "Microphone off", "where": "Main" },

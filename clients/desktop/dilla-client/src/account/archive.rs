@@ -20,7 +20,8 @@
 //!    **A new own device** (protocol/06 § Archive): at every tick the writer reads the own device list the core
 //!    accepted ([`Writer::note_own_list`]). An unrevoked device other than this one, added within
 //!    [`NEW_DEVICE_WINDOW`] by the instance's clock and not before this device, that it has not answered yet, is
-//!    answered: kept first in [`ADDED_FILE`], so a restart or a replayed list never answers it again, then the new
+//!    answered: kept first in the store's encrypted settings ([`ANSWERED_KEY`]), so a restart or a replayed list never
+//!    answers it again (an older version's plaintext [`ADDED_FILE`] is moved there and deleted), then the new
 //!    entries go up one chunk a tick, at most [`DRAIN`] chunks, ending at the first tick with nothing new (with nothing
 //!    new at all, nothing goes up). Then the 1 MiB and slot rules apply again. The list is accepted on a ready, on op 13
 //!    kind 1 and when a trust pass caches a newer own list than the accepted one (`Upkeep::own_list_changed`).
@@ -126,9 +127,15 @@ pub const RESTORE_MARKER: &str = "archive-restore";
 /// When the writer first saw a new entry after its previous upload, in Unix seconds as decimal text, in the instance's
 /// data directory (rulings R59 and R62); absent while nothing new waits.
 pub const WRITER_FILE: &str = "archive-writer";
-/// The own devices this writer answered with an early upload (protocol/06 § Archive, "A new own device"), in the
-/// instance's data directory: their device ids, 16 bytes each, so a restart or a replayed list never answers one again.
+/// Where an older version kept the own devices it answered, in plaintext in the instance's data directory (16 bytes an
+/// id). Moved into the store's settings ([`ANSWERED_KEY`]) at the first tick, then deleted.
 pub const ADDED_FILE: &str = "archive-writer-added";
+/// The store's setting (inside the encrypted store) that keeps the own devices this writer answered with an early
+/// upload (protocol/06 § Archive, "A new own device"), so a restart or a replayed list never answers one again:
+/// `1:` and their ids in hex. A value that does not read so answers nothing.
+pub const ANSWERED_KEY: &str = "archive.answered_devices";
+/// The most answered ids kept: the newest by `added_at`, of those still in the window (the value's size bound).
+pub const ANSWERED_MAX: usize = 30;
 /// An own device added longer ago than this, by the instance's clock, is not answered (protocol/06 § Archive).
 pub const NEW_DEVICE_WINDOW: u64 = 2 * DAY;
 /// The most chunks an answer to a new own device drains, one a tick, before the 1 MiB and daily-slot rules apply again.
@@ -453,11 +460,12 @@ pub struct Writer {
     quota_dropped: bool,
     /// This device's daily slot, seconds into the UTC day ([`daily_slot`]): the only time the day trigger fires.
     slot: u64,
-    /// Where [`Writer::added`] is kept ([`ADDED_FILE`]); `None` keeps it in memory only.
-    added_path: Option<PathBuf>,
-    /// The own devices answered already with an early upload, or found when the kept set could not be read.
-    added: BTreeSet<[u8; 16]>,
-    /// The kept set could not be read: the next devices found are taken as answered, and answer nothing.
+    /// An older version's plaintext set ([`ADDED_FILE`]), moved into the store at the first read of the set.
+    legacy_path: Option<PathBuf>,
+    /// The own devices answered already with an early upload, as the store keeps them ([`ANSWERED_KEY`]); `None` until
+    /// read (at the first list noted).
+    added: Option<BTreeSet<[u8; 16]>>,
+    /// The kept set could not be read: nothing is answered until the next start.
     added_unread: bool,
     /// Chunks an answer to a new own device may still drain, one a tick, while new entries wait ([`DRAIN`]).
     drain: u8,
@@ -539,25 +547,62 @@ fn write_since(path: &Path, secs: u64) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-/// The answered own devices kept in `path` ([`ADDED_FILE`]): none when it is absent, `Err` when it cannot be read or is
-/// not whole device ids.
-fn read_added(path: &Path) -> Result<BTreeSet<[u8; 16]>, ()> {
+/// An older version's plaintext set in `path` ([`ADDED_FILE`]): `None` when it is absent, `Some(Err)` when it cannot be
+/// read, is empty or is not whole device ids.
+fn read_legacy_added(path: &Path) -> Option<Result<BTreeSet<[u8; 16]>, ()>> {
     let raw = match std::fs::read(path) {
         Ok(raw) => raw,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
-        Err(_) => return Err(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(_) => return Some(Err(())),
     };
     let (ids, rest) = raw.as_chunks::<16>();
-    if !rest.is_empty() {
-        return Err(());
+    if raw.is_empty() || !rest.is_empty() {
+        return Some(Err(()));
     }
-    Ok(ids.iter().copied().collect())
+    Some(Ok(ids.iter().copied().collect()))
 }
 
-fn write_added(path: &Path, added: &BTreeSet<[u8; 16]>) -> std::io::Result<()> {
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, added.iter().flatten().copied().collect::<Vec<u8>>())?;
-    std::fs::rename(&tmp, path)
+/// [`ANSWERED_KEY`]'s value for `ids`.
+fn encode_answered(ids: &BTreeSet<[u8; 16]>) -> String {
+    let mut v = String::from("1:");
+    for id in ids {
+        v.push_str(&hex16(id));
+    }
+    v
+}
+
+/// [`ANSWERED_KEY`]'s value read back: `Err` for anything but `1:` and whole hex ids.
+fn decode_answered(v: &str) -> Result<BTreeSet<[u8; 16]>, ()> {
+    let hex = v.strip_prefix("1:").ok_or(())?;
+    if hex.len() % 32 != 0 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(());
+    }
+    (0..hex.len() / 32)
+        .map(|i| {
+            let mut id = [0u8; 16];
+            for (j, byte) in id.iter_mut().enumerate() {
+                let at = i * 32 + j * 2;
+                *byte = u8::from_str_radix(&hex[at..at + 2], 16).map_err(|_| ())?;
+            }
+            Ok(id)
+        })
+        .collect()
+}
+
+/// The store's value of `key` among its settings (`[[key, value]…]`), if any.
+fn setting_of(raw: &[u8], key: &str) -> Result<Option<String>, value::DecodeError> {
+    let v = value::decode(raw)?;
+    let rows = v.as_array().ok_or(value::DecodeError("settings"))?;
+    for row in rows {
+        let kv = at_least(row, 2)?;
+        if matches!(&kv[0], Value::Text(k) if k == key) {
+            return match &kv[1] {
+                Value::Text(v) => Ok(Some(v.clone())),
+                _ => Err(value::DecodeError("a setting's value")),
+            };
+        }
+    }
+    Ok(None)
 }
 
 /// A core refusal that every later pass would meet again: the writer stops until the next start (reported once).
@@ -576,16 +621,7 @@ impl Writer {
     ) -> Self {
         let since_path = data_dir.map(|d| d.join(WRITER_FILE));
         let since = since_path.as_deref().and_then(read_since);
-        let added_path = data_dir.map(|d| d.join(ADDED_FILE));
-        let kept = added_path
-            .as_deref()
-            .map_or(Ok(BTreeSet::new()), read_added);
-        if kept.is_err() {
-            log::warn!(
-                "archive: the answered own devices were not read; none is answered until the next one"
-            );
-        }
-        let added_unread = kept.is_err();
+        let legacy_path = data_dir.map(|d| d.join(ADDED_FILE));
         Self {
             core,
             port,
@@ -603,19 +639,62 @@ impl Writer {
             sweep: true,
             quota_dropped: false,
             slot: daily_slot(&device),
-            added_path,
-            added: kept.unwrap_or_default(),
-            added_unread,
+            legacy_path,
+            added: None,
+            added_unread: false,
             drain: 0,
         }
+    }
+
+    /// The answered set, read from the store once a start; an older version's plaintext file is moved into it and
+    /// deleted. A value or file that does not read answers nothing until the next start.
+    async fn load_added(&mut self) {
+        if self.added.is_some() {
+            return;
+        }
+        let kept = core(&self.core, |c| c.settings())
+            .await
+            .and_then(|raw| setting_of(&raw, ANSWERED_KEY).map_err(core_decode));
+        let mut set = match kept {
+            Ok(Some(v)) => decode_answered(&v),
+            Ok(None) => Ok(BTreeSet::new()),
+            Err(_) => Err(()),
+        };
+        if let Some(path) = self.legacy_path.clone()
+            && let Some(legacy) = read_legacy_added(&path)
+        {
+            set = match (set, legacy) {
+                (Ok(mut set), Ok(old)) => {
+                    set.extend(old);
+                    let v = encode_answered(&set);
+                    match core(&self.core, move |c| c.setting_put(ANSWERED_KEY, &v)).await {
+                        Ok(()) => Ok(set),
+                        Err(_) => Err(()),
+                    }
+                }
+                _ => Err(()),
+            };
+            // Moved (or unreadable, which answers nothing anyway): the plaintext copy goes either way, but only after a
+            // move that worked or a set that answers nothing.
+            if let Err(e) = std::fs::remove_file(&path)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                log::warn!("archive: an older answered-devices file was not removed ({})", e.kind());
+            }
+        }
+        if set.is_err() {
+            log::warn!("archive: the answered own devices were not read; none is answered until the next start");
+        }
+        self.added_unread = set.is_err();
+        self.added = Some(set.unwrap_or_default());
     }
 
     /// protocol/06 § Archive, "A new own device": `list` is the own device list this device accepted. Each unrevoked
     /// device other than this one, added (by the instance's clock) within [`NEW_DEVICE_WINDOW`], not before this
     /// device was, and not answered before, is answered: the next ticks drain the new entries, at most [`DRAIN`]
-    /// chunks, and with none nothing goes up. It is kept as answered first ([`ADDED_FILE`]); when that fails, nothing is
-    /// answered now, so a restart answers it at most once.
-    pub fn note_own_list(&mut self, list: &[OwnEntry]) {
+    /// chunks, and with none nothing goes up. It is kept as answered first, in the store ([`ANSWERED_KEY`]); when that
+    /// fails, or the kept set could not be read, nothing is answered.
+    pub async fn note_own_list(&mut self, list: &[OwnEntry]) {
         let Some(me) = list.iter().find(|e| e.device == self.device && !e.revoked) else {
             return;
         };
@@ -623,34 +702,39 @@ impl Writer {
             .port
             .instance_now_s()
             .unwrap_or_else(|| self.cadence.now());
-        let new: Vec<[u8; 16]> = list
+        let within =
+            |e: &OwnEntry| e.added_at >= me.added_at && now.saturating_sub(e.added_at) <= NEW_DEVICE_WINDOW;
+        let candidates: Vec<&OwnEntry> = list
             .iter()
-            .filter(|e| {
-                e.device != self.device
-                    && !e.revoked
-                    && e.added_at >= me.added_at
-                    && now.saturating_sub(e.added_at) <= NEW_DEVICE_WINDOW
-                    && !self.added.contains(&e.device)
-            })
-            .map(|e| e.device)
+            .filter(|e| e.device != self.device && !e.revoked && within(e))
             .collect();
-        if new.is_empty() {
+        if candidates.is_empty() {
             return;
         }
-        let unread = std::mem::take(&mut self.added_unread);
-        self.added.extend(new);
-        if let Some(path) = &self.added_path
-            && let Err(e) = write_added(path, &self.added)
-        {
-            log::warn!(
-                "archive: the answered own devices were not kept ({}); no early upload",
-                e.kind()
-            );
+        self.load_added().await;
+        let added = self.added.get_or_insert_default();
+        if candidates.iter().all(|e| added.contains(&e.device)) {
             return;
         }
-        if unread {
+        if self.added_unread {
             return;
         }
+        // Kept: the answered ids still in the window (an id out of it is never answered again), the newest first.
+        let mut keep: Vec<&OwnEntry> = candidates.clone();
+        keep.sort_by(|a, b| b.added_at.cmp(&a.added_at).then(a.device.cmp(&b.device)));
+        keep.truncate(ANSWERED_MAX);
+        let next: BTreeSet<[u8; 16]> = keep.iter().map(|e| e.device).collect();
+        if candidates.iter().any(|e| !next.contains(&e.device)) {
+            // More new devices in two days than the value holds: none is answered rather than one twice.
+            log::warn!("archive: too many own devices added at once; no early upload");
+            return;
+        }
+        let v = encode_answered(&next);
+        if let Err(code) = core(&self.core, move |c| c.setting_put(ANSWERED_KEY, &v)).await {
+            log::warn!("archive: the answered own devices were not kept ({code}); no early upload");
+            return;
+        }
+        self.added = Some(next);
         // No count and no id: only that an answer is under way.
         log::debug!("archive: an own device was added; the new entries go up early");
         self.drain = DRAIN;
@@ -663,7 +747,7 @@ impl Writer {
             .await
             .and_then(|raw| decode_own_entries(&raw).map_err(core_decode));
         match list {
-            Ok(list) => self.note_own_list(&list),
+            Ok(list) => self.note_own_list(&list).await,
             Err(code) => log::debug!("archive: the own device list was not read ({code})"),
         }
     }
@@ -2321,7 +2405,7 @@ pub(crate) mod tests {
         add_row(&r.conn, 1, 200);
         assert_eq!(r.tick().await.chunks, 0, "the slot is a day away");
         let list = own_list(&r, &[entry(NEW, ADD_NOW - 3600, false)]);
-        r.writer.note_own_list(&list);
+        r.writer.note_own_list(&list).await;
         let report = r.tick().await;
         assert_eq!(
             (report.chunks, report.failed.clone()),
@@ -2332,9 +2416,9 @@ pub(crate) mod tests {
         // Nothing new: the answer is over.
         assert_eq!(r.tick().await.chunks, 1);
         add_row(&r.conn, 2, 200);
-        r.writer.note_own_list(&list);
+        r.writer.note_own_list(&list).await;
         assert_eq!(r.tick().await.chunks, 1, "answered already");
-        r.writer.note_own_list(&list);
+        r.writer.note_own_list(&list).await;
         assert_eq!(r.tick().await.chunks, 1, "a replayed list answers nothing");
         let later = own_list(
             &r,
@@ -2343,7 +2427,7 @@ pub(crate) mod tests {
                 entry(NEWER, ADD_NOW - 60, false),
             ],
         );
-        r.writer.note_own_list(&later);
+        r.writer.note_own_list(&later).await;
         assert_eq!(r.tick().await.chunks, 2, "the next device is answered");
     }
 
@@ -2360,15 +2444,21 @@ pub(crate) mod tests {
                 entry(NEW, ADD_NOW - 3600, true),
                 entry(NEWER, ADD_NOW - 40 * DAY, true),
             ],
-        ));
+        )).await;
         for _ in 0..3 {
             assert_eq!(r.tick().await.chunks, 0);
         }
         assert_eq!(r.fake.s().chunk_puts, 0, "nothing went up");
     }
 
-    /// The answered devices are kept in the data directory: after a restart the same list (a ready reads it again)
-    /// uploads nothing.
+    /// The store's value of [`ANSWERED_KEY`].
+    fn answered_value(r: &Rig) -> Option<String> {
+        let raw = r.core.lock().unwrap().settings().unwrap();
+        setting_of(&raw, ANSWERED_KEY).unwrap()
+    }
+
+    /// The answered devices are kept in the store's encrypted settings, never in a plaintext file: after a restart the
+    /// same list (a ready reads it again) uploads nothing.
     #[tokio::test]
     async fn an_answered_device_is_not_answered_again_after_a_restart() {
         let dir = tempfile::tempdir().unwrap();
@@ -2377,16 +2467,53 @@ pub(crate) mod tests {
         r.cadence.set_now(ADD_NOW);
         add_row(&r.conn, 1, 200);
         let list = own_list(&r, &[entry(NEW, ADD_NOW - 3600, false)]);
-        r.writer.note_own_list(&list);
+        r.writer.note_own_list(&list).await;
         assert_eq!(r.tick().await.chunks, 1);
-        assert!(dir.path().join(ADDED_FILE).exists(), "the answer is kept");
+        assert!(!dir.path().join(ADDED_FILE).exists(), "no plaintext file");
+        assert_eq!(answered_value(&r), Some(format!("1:{}", hex16(&NEW))), "kept in the store");
         restart(&mut r, Some(dir.path()));
         add_row(&r.conn, 2, 200);
-        r.writer.note_own_list(&list);
+        r.writer.note_own_list(&list).await;
         for _ in 0..2 {
             assert_eq!(r.tick().await.chunks, 0, "not after a restart");
         }
         assert_eq!(r.fake.s().chunk_puts, 1);
+    }
+
+    /// An older version's plaintext file is moved into the store and deleted: the device it names is not answered
+    /// again. An empty or broken file answers nothing, and goes too.
+    #[tokio::test]
+    async fn an_older_plaintext_answered_file_is_moved_into_the_store() {
+        for (file, answered) in [(NEW.to_vec(), true), (Vec::new(), false), (vec![1; 5], false)] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join(ADDED_FILE), &file).unwrap();
+            let mut r = rig();
+            restart(&mut r, Some(dir.path()));
+            r.cadence.set_now(ADD_NOW);
+            add_row(&r.conn, 1, 200);
+            r.writer
+                .note_own_list(&own_list(&r, &[entry(NEW, ADD_NOW - 3600, false)]))
+                .await;
+            assert_eq!(r.tick().await.chunks, 0, "answered before, or unreadable");
+            assert!(!dir.path().join(ADDED_FILE).exists(), "the plaintext file is gone");
+            let moved = answered_value(&r);
+            assert_eq!(moved.is_some(), answered, "{moved:?}");
+        }
+    }
+
+    /// A kept value that does not read (empty, or not `1:` and hex ids) answers nothing.
+    #[tokio::test]
+    async fn an_unreadable_answered_value_answers_nothing() {
+        for bad in ["", "1:abc", "2:", "garbage"] {
+            let mut r = rig();
+            r.core.lock().unwrap().setting_put(ANSWERED_KEY, bad).unwrap();
+            r.cadence.set_now(ADD_NOW);
+            add_row(&r.conn, 1, 200);
+            r.writer
+                .note_own_list(&own_list(&r, &[entry(NEW, ADD_NOW - 3600, false)]))
+                .await;
+            assert_eq!(r.tick().await.chunks, 0, "{bad:?}");
+        }
     }
 
     /// The first start of this release answers no device added before the 48-hour window (the answered set is empty
@@ -2404,12 +2531,12 @@ pub(crate) mod tests {
                 entry(NEW, ADD_NOW - NEW_DEVICE_WINDOW - 1, false),
                 entry(NEWER, ADD_NOW - 3 * DAY, false),
             ],
-        ));
+        )).await;
         assert_eq!(r.tick().await.chunks, 0, "older than 48 hours");
         // A device signed in an hour ago finds one added two hours ago: listed before it, so no list it took added it.
         let me = entry(r.fake.device, ADD_NOW - 3600, false);
         r.writer
-            .note_own_list(&[me, entry(NEW, ADD_NOW - 7200, false)]);
+            .note_own_list(&[me, entry(NEW, ADD_NOW - 7200, false)]).await;
         assert_eq!(r.tick().await.chunks, 0, "listed before this device");
         assert_eq!(r.fake.s().chunk_puts, 0);
     }
@@ -2421,7 +2548,7 @@ pub(crate) mod tests {
         let mut r = rig();
         r.cadence.set_now(ADD_NOW);
         r.writer
-            .note_own_list(&own_list(&r, &[entry(NEW, ADD_NOW - 3600, false)]));
+            .note_own_list(&own_list(&r, &[entry(NEW, ADD_NOW - 3600, false)])).await;
         for n in 1..=u64::from(DRAIN) {
             add_row(&r.conn, n, 200);
             let report = r.tick().await;
@@ -2447,7 +2574,7 @@ pub(crate) mod tests {
         r.cadence.set_now(ADD_NOW);
         add_row(&r.conn, 1, 200);
         r.writer
-            .note_own_list(&own_list(&r, &[entry(NEW, ADD_NOW - 3600, false)]));
+            .note_own_list(&own_list(&r, &[entry(NEW, ADD_NOW - 3600, false)])).await;
         assert_eq!(r.tick().await.chunks, 1);
         assert_eq!(r.tick().await.chunks, 1, "nothing new");
         add_row(&r.conn, 2, 200);
@@ -2461,7 +2588,7 @@ pub(crate) mod tests {
         let mut r = rig();
         r.cadence.set_now(ADD_NOW);
         r.writer
-            .note_own_list(&own_list(&r, &[entry(NEW, ADD_NOW - 3600, false)]));
+            .note_own_list(&own_list(&r, &[entry(NEW, ADD_NOW - 3600, false)])).await;
         assert_eq!(r.tick().await.chunks, 0);
         let puts = {
             let s = r.fake.s();
