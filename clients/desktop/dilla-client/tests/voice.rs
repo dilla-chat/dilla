@@ -1745,6 +1745,44 @@ async fn a_waiting_line_reaches_no_later_call() {
     }
 }
 
+/// A line written the moment somebody joined is delivered, to the joiner too: the writer's call gate may still hold the
+/// joiner's leaf pending (`E_DEVICE_LIST_STALE`, their device list not read yet), or the line be sealed for the epoch
+/// before the join (422, rule `"epoch"`), and the send is built again once per cause rather than failed for good. Three
+/// joins, each as close to the line as a person could be.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_line_just_after_a_join_is_delivered() {
+    let w = world("voice-line-join").await;
+    let (a, b) = (client(&w.alice).await, client(&w.bob).await);
+    enter(&a, w.voice).await;
+    until(&a, "alice is in", |s| s.voice.call.phase == CallPhase::In).await;
+    listed(&b, w.voice).await;
+    // Three lines from one device: under the instance's limit (four per ten seconds) while its clock stands still.
+    for n in 0..3 {
+        together(&[&a], 1).await;
+        b.voice().join(w.voice).await.unwrap().expect("bob joins");
+        let text = format!("just now {n}");
+        // As soon as the window lets her: while her call's gate holds bob's leaf pending her call is paused, and the
+        // chat refuses to be written into (the published state a writer sees). A line written before the pause is
+        // published is the one the rebuild carries.
+        if say(&a, &text) == Err(ChatRefused::Paused) {
+            until(&a, "alice's call is not paused", |s| !s.voice.call.paused()).await;
+            say(&a, &text).expect("written");
+        }
+        let ended = until(&a, "alice's line is answered", |s| {
+            line_in(s, &text)
+                .is_some_and(|l| matches!(l.state, LineState::Sent | LineState::Failed))
+        })
+        .await;
+        let state = line_in(&ended, &text).unwrap().state;
+        assert_eq!(state, LineState::Sent, "line {n}");
+        until(&b, "bob reads it", |s| line_in(s, &text).is_some()).await;
+        b.voice().leave().await.unwrap().expect("bob leaves");
+        until(&b, "bob is out", |s| s.voice.call.phase == CallPhase::Idle).await;
+    }
+    drop((a, b));
+}
+
 /// Writes `text` into the chat of the call `client` is in.
 fn say(client: &Client, text: &str) -> Result<[u8; 16], ChatRefused> {
     let call = client.state().borrow().voice.call.group_id;

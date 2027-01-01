@@ -661,6 +661,68 @@ fn leaving_the_call_stops_a_playing_sound() {
     drop((a, b));
 }
 
+/// Alice's sound plays on bob's call mix; carol joins, and alice stops it the moment she does. Alice's call gate may
+/// still hold carol's leaf pending, or the stop be sealed for the epoch before her join: the stop is built again once
+/// per cause, so it lands and bob's mix drops the sound long before it would have played out.
+#[test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+fn a_stop_just_after_a_join_stops_the_sound() {
+    init_log();
+    let _slot = media_slot();
+    let rt = runtime();
+    let (_host, people, c) = rt.block_on(world("sbe-stop", &["alice", "bob", "carol"]));
+    let (alice, bob, carol) = (&people[0], &people[1], &people[2]);
+    let (a, b, k) = rt.block_on(async { tokio::join!(start(alice), start(bob), start(carol)) });
+    for x in [&a, &b, &k] {
+        x.voice().start();
+    }
+    rt.block_on(async {
+        tokio::join!(
+            catalog_read(&a, c),
+            catalog_read(&b, c),
+            catalog_read(&k, c)
+        )
+    });
+    let listener = Listener::start(&b);
+    const MS: usize = 9_000;
+    let asset = rt
+        .block_on(a.soundboard().add(c, sound("drone", MS)))
+        .expect("the add lands");
+    note_ids([hex(&asset.0)]);
+    rt.block_on(note_blobs(&a, c));
+    rt.block_on(cached(&b, c, asset));
+    let voice = rt.block_on(async {
+        let voice = room(&a, c).await;
+        room(&b, c).await;
+        room(&k, c).await;
+        join(&a, voice).await;
+        join(&b, voice).await;
+        sees(&b, UserId(alice.user_id)).await;
+        sees(&a, UserId(bob.user_id)).await;
+        voice
+    });
+    media_up(&listener, &b);
+    let play = rt
+        .block_on(a.soundboard().play(asset))
+        .expect("the play lands");
+    note_ids([hex(&play.0)]);
+    let source = source_of(UserId(alice.user_id));
+    listener.until("B starts alice's sound", WAIT, |l| l.pushed(&source) > 0);
+    let started = Instant::now();
+
+    rt.block_on(join(&k, voice));
+    rt.block_on(a.soundboard().stop()).expect("the stop lands");
+    listener.until("the stop ends the sound on B", WAIT, |l| l.removed(&source));
+    assert!(
+        started.elapsed() < Duration::from_millis(MS as u64),
+        "stopped before it would have played out"
+    );
+
+    drop(listener);
+    drop(rt);
+    drop((a, b, k));
+}
+
 /// About theme A4 (2026-12-20), through the session's real wiring: the call's loop watches the app's loop and moves
 /// it into bob's call mix as `about-theme` (the echo canceller's render reference) at the same position; the leave
 /// gives it back to the sounds player, still the same loop, and nothing more of it reaches the call's mix.
