@@ -11,8 +11,11 @@
 //   2. a pendingApplicationSubmission: still PendingCommit (a stale draft) is DELETEd; any other status (in
 //      certification, publishing...) skips with a warning: the next release catches up, each MSIX replaces the last
 //   3. POST .../submissions                                     a new submission, cloned from the last published one, so
-//      the listing text, screenshots, pricing and age rating stay as they are; only the packages change:
-//   4. PUT  .../submissions/<id>                                every existing package PendingDelete, plus
+//      the listing text, screenshots, pricing and age rating stay as they are; only the packages and "What's new in
+//      this version" (each listing's releaseNotes) change. The latter is the first paragraph of the release's public
+//      notes, docs/releases/desktop/<version>.md, as plain text (storeReleaseNotes); notes that are missing or give no
+//      text fail the job before any request, so the listing never keeps an older release's text
+//   4. PUT  .../submissions/<id>                                those release notes, every existing package PendingDelete, plus
 //      {fileName: "dilla-<v>-win-x64.msix", fileStatus: "PendingUpload"}; refused when the Store already has a package
 //      at or above this release's Store version (store-identity.mjs storeVersion, the MSIX's own Identity Version)
 //   5. PUT  <fileUploadUrl>                                     a zip with that one file, x-ms-blob-type: BlockBlob; a
@@ -58,6 +61,8 @@ const POLL_ON = ['CommitStarted', 'PendingCommit', 'None'];
 const FAILED = ['CommitFailed', 'Canceled', 'PreProcessingFailed', 'CertificationFailed', 'PublishFailed', 'ReleaseFailed'];
 const SUBMITTED = ['PreProcessing', 'Certification', 'PendingPublication', 'Publishing', 'Published', 'Release'];
 const MAX_MSIX_BYTES = 1024 * 1024 * 1024;
+/** Partner Center's limit for "What's new in this version". */
+export const STORE_NOTES_LIMIT = 1500;
 /** Partner Center ids (numeric strings in practice); anything else never enters a path. */
 const ID = /^[0-9A-Za-z-]{1,64}$/;
 const STATUS = /^[A-Za-z]{1,40}$/;
@@ -108,6 +113,69 @@ export function zipOne(name, data) {
   return Buffer.concat([local, nameBytes, data, central, nameBytes, end]);
 }
 
+/** Markdown inline syntax as plain text. Code spans and backslash escapes are set aside first, so their content stays. */
+function plainText(markdown) {
+  const kept = [];
+  const keep = (text) => `\0${kept.push(text) - 1}\0`;
+  return markdown
+    .replaceAll('\0', '')
+    .replace(/(`+)([\s\S]*?)\1/g, (_, ticks, code) => keep(code.trim()))
+    .replace(/\\([!-/:-@[-`{-~])/g, (_, char) => keep(char))
+    .replace(/!?\[([^\]]*)\](?:\((?:[^()]|\([^()]*\))*\)|\[[^\]]*\])/g, '$1')
+    .replace(/<((?:https?|mailto):[^>\s]+)>/g, (_, url) => keep(url))
+    .replace(/<\/?[A-Za-z][^>]*>/g, '')
+    .replace(/(\*\*|~~)(?=\S)([\s\S]*?\S)\1/g, '$2')
+    .replace(/(?<!\w)__(?=\S)([\s\S]*?\S)__(?!\w)/g, '$1')
+    .replace(/(?<![\w*])\*(?=[^\s*])([^*]*?[^\s*])\*(?![\w*])/g, '$1')
+    .replace(/(?<!\w)_(?=\S)([\s\S]*?\S)_(?!\w)/g, '$1')
+    .replace(/\0(\d+)\0/g, (_, i) => kept[Number(i)])
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** A line that is not running text: a heading, list, table, quote, code fence or the notes' `Wire:`/`Server:` trailer. */
+const NOT_PROSE = /^\s*(?:#|[-*+] |\d+[.)] |\||>|```|~~~|(?:Wire|Server):)/;
+
+/**
+ * The Store's "What's new in this version" from a release's notes: the first paragraph below the title, as plain text,
+ * cut after the last sentence that fits STORE_NOTES_LIMIT. Throws when there is no such paragraph or sentence.
+ */
+export function storeReleaseNotes(markdown) {
+  const lines = markdown.replace(/^\uFEFF/, '').replace(/<!--[\s\S]*?(?:-->|$)/g, '').split(/\r?\n/);
+  let at = 0;
+  const blank = () => at < lines.length && lines[at].trim() === '';
+  while (blank()) at++;
+  if (/^# /.test(lines[at] ?? '')) at++;
+  while (blank()) at++;
+  const paragraph = [];
+  for (; at < lines.length && lines[at].trim() !== '' && !NOT_PROSE.test(lines[at]); at++) paragraph.push(lines[at]);
+  const text = plainText(paragraph.join('\n'));
+  if (!text) throw new Error('the release notes have no first paragraph below the title');
+  if (text.length <= STORE_NOTES_LIMIT) return text;
+  // One character past the limit shows whether a sentence ends exactly on it.
+  const ends = [...text.slice(0, STORE_NOTES_LIMIT + 1).matchAll(/[.!?][)"'\u201d\u2019]*(?= )/g)];
+  const last = ends.at(-1);
+  if (!last) throw new Error(`the release notes' first paragraph is too long and no sentence ends within ${STORE_NOTES_LIMIT} characters`);
+  return text.slice(0, last.index + last[0].length);
+}
+
+const notesOf = (version) => readFile(new URL(`../docs/releases/desktop/${version}.md`, import.meta.url), 'utf8');
+
+/** The submission's listings with `notes` as every language's release notes (and in a platform override that has its own). */
+function withReleaseNotes(listings, notes) {
+  const refuse = () => { throw new Error('Store API: the new submission\'s listings are not listings with a baseListing'); };
+  if (!isObject(listings) || Object.keys(listings).length === 0) refuse();
+  return Object.fromEntries(Object.entries(listings).map(([language, listing]) => {
+    if (!isObject(listing) || !isObject(listing.baseListing)) refuse();
+    const next = { ...listing, baseListing: { ...listing.baseListing, releaseNotes: notes } };
+    if (isObject(listing.platformOverrides)) {
+      next.platformOverrides = Object.fromEntries(Object.entries(listing.platformOverrides).map(([platform, override]) =>
+        [platform, isObject(override) && 'releaseNotes' in override ? { ...override, releaseNotes: notes } : override]));
+    }
+    return [language, next];
+  }));
+}
+
 /** Partner Center's error code from a body, only in its fixed shape. */
 const codeOf = (json) => (typeof json?.code === 'string' && CODE.test(json.code) ? json.code : undefined);
 const isObject = (json) => json !== null && typeof json === 'object' && !Array.isArray(json);
@@ -142,7 +210,7 @@ const atOrAbove = (a, b) => { for (let i = 0; i < 4; i++) if (a[i] !== b[i]) ret
  * turns that into one ::error line and exit 1). `out` receives every log line (notices and ::add-mask:: commands),
  * `summary` the step-summary lines.
  */
-export async function submit({ env, msix, fetch, sleep = sleepFor, out = defaultOut, summary = () => {}, identity, readMsix = readFile, pollLimit = POLL_LIMIT, pollIntervalMs = POLL_INTERVAL_MS }) {
+export async function submit({ env, msix, fetch, sleep = sleepFor, out = defaultOut, summary = () => {}, identity, readMsix = readFile, readNotes = notesOf, pollLimit = POLL_LIMIT, pollIntervalMs = POLL_INTERVAL_MS }) {
   const skip = (reason, level = 'notice') => {
     out(`::${level} title=${TITLE}::Store submission skipped: ${reason}`);
     summary(`Microsoft Store: submission skipped: ${reason}`);
@@ -164,6 +232,10 @@ export async function submit({ env, msix, fetch, sleep = sleepFor, out = default
   let bytes;
   try { bytes = await readMsix(msix); } catch { throw new Error('the MSIX cannot be read'); }
   if (bytes.length < 1 || bytes.length > MAX_MSIX_BYTES) throw new Error('the MSIX size is out of bounds');
+  // storeVersion accepted the version above, so it is safe in the notes' path.
+  let markdown;
+  try { markdown = await readNotes(env.VERSION); } catch { throw new Error('the release notes (docs/releases/desktop/<version>.md) cannot be read'); }
+  const releaseNotes = storeReleaseNotes(markdown);
 
   const got = await storeToken({ env, fetch, out });
   if (got.skip) return skip(got.detail ? `${got.skip} (${got.detail})` : got.skip);
@@ -198,6 +270,7 @@ export async function submit({ env, msix, fetch, sleep = sleepFor, out = default
     }
     const update = {
       ...created,
+      listings: withReleaseNotes(created.listings, releaseNotes),
       applicationPackages: [
         ...created.applicationPackages.map((p) => ({ ...p, fileStatus: 'PendingDelete' })),
         { fileName, fileStatus: 'PendingUpload' },
@@ -245,14 +318,14 @@ export async function submit({ env, msix, fetch, sleep = sleepFor, out = default
 }
 
 /** The CLI: `--msix <path>`. Returns the exit code (0 submitted or skipped, 1 failed, 2 bad usage); never throws. */
-export async function run({ argv, env, fetch, sleep, identity, out = defaultOut, err = (line) => process.stderr.write(`${line}\n`), summary, pollLimit }) {
+export async function run({ argv, env, fetch, sleep, identity, readNotes, out = defaultOut, err = (line) => process.stderr.write(`${line}\n`), summary, pollLimit }) {
   if (argv.length !== 2 || argv[0] !== '--msix' || !argv[1]) {
     err('usage: node scripts/msstore-submit.mjs --msix <dir>/dilla-<version>-win-x64.msix');
     return 2;
   }
   const toSummary = summary ?? ((line) => { if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `${line}\n`); });
   try {
-    await submit({ env, msix: argv[1], fetch, out, summary: toSummary, ...(sleep ? { sleep } : {}), ...(identity ? { identity } : {}), ...(pollLimit ? { pollLimit } : {}) });
+    await submit({ env, msix: argv[1], fetch, out, summary: toSummary, ...(sleep ? { sleep } : {}), ...(identity ? { identity } : {}), ...(readNotes ? { readNotes } : {}), ...(pollLimit ? { pollLimit } : {}) });
     return 0;
   } catch (error) {
     const message = error instanceof Error ? error.message : 'failed';

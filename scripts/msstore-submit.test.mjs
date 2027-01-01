@@ -11,7 +11,7 @@ import { crc32 } from 'node:zlib';
 
 import { STORE_API } from './msstore-auth.mjs';
 import { readFileSync } from 'node:fs';
-import { POLL_INTERVAL_MS, POLL_LIMIT, WORST_CASE_MS, run, submit, zipOne } from './msstore-submit.mjs';
+import { POLL_INTERVAL_MS, POLL_LIMIT, STORE_NOTES_LIMIT, WORST_CASE_MS, run, storeReleaseNotes, submit, zipOne } from './msstore-submit.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./msstore-submit.mjs', import.meta.url));
 const TENANT = '0b1c2d3e-4f50-4617-8293-a4b5c6d7e8f9';
@@ -31,6 +31,17 @@ const IDENTITY = { productId: PRODUCT };
 const VERSION = '0.2.0-alpha.40';
 const MSIX_NAME = `dilla-${VERSION}-win-x64.msix`;
 const MSIX_BYTES = Buffer.from('an msix package, already compressed\n');
+
+const NOTES = `# dilla desktop ${VERSION}
+
+Works with **server v0.5.0** and newer. See [the guide](https://example.invalid/guide).
+
+## Calls
+
+- Not for the Store listing.
+`;
+const NOTES_TEXT = 'Works with server v0.5.0 and newer. See the guide.';
+const readNotes = async () => NOTES;
 
 const temps = [];
 after(() => { for (const dir of temps) rmSync(dir, { recursive: true, force: true }); });
@@ -61,7 +72,7 @@ const cloned = (over = {}) => ({
   id: SUBMISSION,
   applicationCategory: 'SocialNetworking',
   pricing: { trialPeriod: 'NoFreeTrial', priceId: 'Free' },
-  listings: { 'en-us': { baseListing: { description: 'listing text kept as is' } } },
+  listings: { 'en-us': { baseListing: { description: 'listing text kept as is', releaseNotes: 'First Microsoft Store release of Dilla (alpha 39).' } } },
   applicationPackages: [{ fileName: 'dilla-0.2.0-alpha.39-win-x64.msix', fileStatus: 'Uploaded', id: '1152921504620138797', version: '2.0.39.0', architecture: 'x64' }],
   fileUploadUrl: SAS,
   status: 'PendingCommit',
@@ -121,9 +132,9 @@ async function capture(fn) {
 const noSleep = () => { const slept = []; return { slept, sleep: async (ms) => { slept.push(ms); } }; };
 
 /** run() as the CLI runs it: returns the exit code; summary lines are collected. */
-async function runSubmit({ env = envFor(), msix = msixFile(), fetch, sleep = noSleep().sleep, identity = IDENTITY, pollLimit } = {}) {
+async function runSubmit({ env = envFor(), msix = msixFile(), fetch, sleep = noSleep().sleep, identity = IDENTITY, pollLimit, notes = readNotes } = {}) {
   const summary = [];
-  const got = await capture((sink) => run({ argv: ['--msix', msix], env, fetch, sleep, identity, out: sink, err: sink, summary: (l) => summary.push(l), ...(pollLimit ? { pollLimit } : {}) }));
+  const got = await capture((sink) => run({ argv: ['--msix', msix], env, fetch, sleep, identity, readNotes: notes, out: sink, err: sink, summary: (l) => summary.push(l), ...(pollLimit ? { pollLimit } : {}) }));
   return { ...got, summary };
 }
 function assertNoLeak(visible, summary = []) {
@@ -156,7 +167,7 @@ test('auth_skip_passes_through', async () => {
   await runSubmit({ env: envFor({ STORE_LISTED: 'false' }), fetch });
   assert.equal(calls.length, 0);
   // The function's own result names the skip.
-  const direct = await capture((sink) => submit({ env: envFor({ STORE_LISTED: 'false' }), msix: msixFile(), fetch, sleep: noSleep().sleep, identity: IDENTITY, out: sink }));
+  const direct = await capture((sink) => submit({ env: envFor({ STORE_LISTED: 'false' }), msix: msixFile(), fetch, sleep: noSleep().sleep, identity: IDENTITY, readNotes, out: sink }));
   assert.deepEqual(direct.result, { status: 'skipped', reason: 'not listed yet' });
 });
 
@@ -164,7 +175,7 @@ test('submits_and_commits', async () => {
   const { fetch, calls, store } = mockStore(happyApi());
   const { slept, sleep } = noSleep();
   const msix = msixFile();
-  const got = await capture((sink) => submit({ env: envFor(), msix, fetch, sleep, identity: IDENTITY, out: sink }));
+  const got = await capture((sink) => submit({ env: envFor(), msix, fetch, sleep, identity: IDENTITY, readNotes, out: sink }));
   assert.equal(got.error, undefined, got.error?.stack);
   assert.deepEqual(got.result, { status: 'submitted', reason: 'PreProcessing' });
   assert.deepEqual(store(), [
@@ -179,12 +190,13 @@ test('submits_and_commits', async () => {
   ]);
   // Bearer token from storeToken (the federated one) on every Store request.
   for (const call of calls.filter((c) => c.url.origin === STORE_API)) assert.equal(call.headers.Authorization, `Bearer ${ACCESS}`);
-  // The update keeps the clone (listing, pricing) and replaces only the packages.
+  // The update keeps the clone (listing, pricing) and replaces only the packages and the release notes.
   const put = calls.find((c) => c.method === 'PUT' && c.url.origin === STORE_API);
   const body = JSON.parse(put.body);
-  const { applicationPackages, ...rest } = body;
-  const { applicationPackages: _old, ...clonedRest } = cloned();
+  const { applicationPackages, listings, ...rest } = body;
+  const { applicationPackages: _old, listings: oldListings, ...clonedRest } = cloned();
   assert.deepEqual(rest, clonedRest);
+  assert.deepEqual(listings, { 'en-us': { baseListing: { ...oldListings['en-us'].baseListing, releaseNotes: NOTES_TEXT } } });
   assert.deepEqual(applicationPackages, [
     { ...cloned().applicationPackages[0], fileStatus: 'PendingDelete' },
     { fileName: MSIX_NAME, fileStatus: 'PendingUpload' },
@@ -429,7 +441,7 @@ test('after the commit, PendingCommit and None keep polling; only past-commit st
   assert.equal(polls, 4);
   // Every past-commit status submits; every failed status and an unknown one fail.
   for (const status of ['PreProcessing', 'Certification', 'PendingPublication', 'Publishing', 'Published', 'Release']) {
-    const got = await capture((sink) => submit({ env: envFor(), msix: msixFile(), fetch: mockStore(happyApi({ [`GET ${APP}/submissions/${SUBMISSION}/status`]: () => Response.json({ status }) })).fetch, sleep: noSleep().sleep, identity: IDENTITY, out: sink }));
+    const got = await capture((sink) => submit({ env: envFor(), msix: msixFile(), fetch: mockStore(happyApi({ [`GET ${APP}/submissions/${SUBMISSION}/status`]: () => Response.json({ status }) })).fetch, sleep: noSleep().sleep, identity: IDENTITY, readNotes, out: sink }));
     assert.deepEqual(got.result, { status: 'submitted', reason: status }, status);
   }
   for (const [status, needle] of [['CommitFailed', /commit failed/], ['PreProcessingFailed', /commit failed/], ['CertificationFailed', /commit failed/], ['Canceled', /commit failed/], ['SomethingNew', /unknown status SomethingNew/]]) {
@@ -447,4 +459,84 @@ test('store-submit\'s job timeout exceeds the script\'s worst case with margin',
   // Upload (20 min) plus every poll's sleep and request (60 x 1 min) plus the requests around them.
   assert.equal(WORST_CASE_MS, 86 * 60_000);
   assert.ok(minutes * 60_000 >= WORST_CASE_MS + 10 * 60_000, `timeout-minutes ${minutes} leaves under 10 minutes of margin over ${WORST_CASE_MS / 60_000}`);
+});
+
+test('the Store release notes are the notes\' first paragraph as plain text', () => {
+  assert.equal(storeReleaseNotes(NOTES), NOTES_TEXT);
+  const markdown = [
+    '\uFEFF# dilla desktop 1.0.0',
+    '',
+    '<!-- internal: never in the listing -->',
+    'A **bold** and __strong__ *start*, _too_: [a link](https://x.invalid/a_(b)), [ref][1], ![alt](y.png),',
+    '<https://dilla.invalid>, `**literal**`, `<#id>`, snake_case_name, 2 * 3 * 4 and a \\*star\\*<br>.',
+    'Second line ~~gone~~.',
+    '## Next',
+    'not this',
+  ].join('\r\n');
+  assert.equal(storeReleaseNotes(markdown),
+    'A bold and strong start, too: a link, ref, alt, https://dilla.invalid, **literal**, <#id>, snake_case_name, 2 * 3 * 4 and a *star*. Second line gone.');
+  // The repo's own notes give a paragraph with no markdown left in it.
+  const real = storeReleaseNotes(readFileSync(new URL('../docs/releases/desktop/0.2.0-alpha.54.md', import.meta.url), 'utf8'));
+  assert.match(real, /^Works with server v0\.5\.0 and newer \(wire 10\)\..*to wait for the other\.$/);
+});
+
+test('long release notes are cut at a sentence end within the Store limit', () => {
+  assert.equal(STORE_NOTES_LIMIT, 1500);
+  const sentence = `${'x'.repeat(98)}. `; // 100 characters each
+  const cut = storeReleaseNotes(`# t\n\n${sentence.repeat(20)}`);
+  assert.equal(cut, sentence.repeat(15).trimEnd());
+  assert.ok(cut.length <= STORE_NOTES_LIMIT);
+  const exact = `${'y'.repeat(1499)}.`;
+  assert.equal(storeReleaseNotes(`# t\n\n${exact} And more.`), exact);
+  // A version number's dots are no sentence end; no sentence end within the limit is an error, never a cut word.
+  assert.throws(() => storeReleaseNotes(`# t\n\n${'v0.5.0 '.repeat(300)}.`), /no sentence ends within 1500 characters/);
+});
+
+test('notes without a first paragraph are refused', () => {
+  for (const markdown of ['', '# title only\n', '# t\n\n## Calls\n\n- a\n', '# t\n\n- a list\n', '# t\n\nWire: 10\n', '# t\n\n<!-- hidden -->\n', '# t\n\n| a |\n', '# t\n\n```\ncode\n```\n']) {
+    assert.throws(() => storeReleaseNotes(markdown), /no first paragraph/, JSON.stringify(markdown));
+  }
+});
+
+test('missing or empty release notes fail before any request', async () => {
+  for (const [notes, needle] of [
+    [async () => { throw Object.assign(new Error('/secret/path'), { code: 'ENOENT' }); }, /release notes \(docs\/releases\/desktop\/<version>\.md\) cannot be read/],
+    [async () => '# title only\n', /no first paragraph/],
+  ]) {
+    const mock = mockStore(happyApi());
+    const out = await runSubmit({ fetch: mock.fetch, notes });
+    assert.equal(out.result, 1, String(needle));
+    assert.ok(out.visible.some((l) => l.startsWith('::error title=Microsoft Store::') && needle.test(l)), `${needle}: ${out.visible.join(' | ')}`);
+    assert.equal(mock.calls.length, 0);
+  }
+  // By default the notes are this version's file in the repo; a version without one fails.
+  const version = '0.9.9-alpha.1';
+  const mock = mockStore(happyApi());
+  const got = await capture((sink) => submit({ env: envFor({ VERSION: version }), msix: msixFile(`dilla-${version}-win-x64.msix`), fetch: mock.fetch, sleep: noSleep().sleep, identity: IDENTITY, out: sink }));
+  assert.match(got.error?.message ?? '', /cannot be read/);
+  assert.equal(mock.calls.length, 0);
+});
+
+test('every listing language gets the release notes', async () => {
+  const listings = {
+    'en-us': { baseListing: { title: 'Dilla', releaseNotes: 'old' }, platformOverrides: { Windows80: { releaseNotes: 'old' }, Unknown: { description: 'kept' } } },
+    'sv-se': { baseListing: { title: 'Dilla' } },
+  };
+  const mock = mockStore(happyApi({ [`POST ${APP}/submissions`]: () => Response.json(cloned({ listings }), { status: 201 }) }));
+  const out = await runSubmit({ fetch: mock.fetch });
+  assert.equal(out.result, 0, out.visible.join(' | '));
+  const body = JSON.parse(mock.calls.find((c) => c.method === 'PUT' && c.url.origin === STORE_API).body);
+  assert.deepEqual(body.listings, {
+    'en-us': { baseListing: { title: 'Dilla', releaseNotes: NOTES_TEXT }, platformOverrides: { Windows80: { releaseNotes: NOTES_TEXT }, Unknown: { description: 'kept' } } },
+    'sv-se': { baseListing: { title: 'Dilla', releaseNotes: NOTES_TEXT } },
+  });
+  // A submission without a listing to write into is refused and its draft deleted: never committed with stale text.
+  for (const bad of [undefined, {}, [], { 'en-us': {} }, { 'en-us': { baseListing: 'x' } }]) {
+    const refused = mockStore(happyApi({ [`POST ${APP}/submissions`]: () => Response.json(cloned({ listings: bad }), { status: 201 }) }));
+    const failed = await runSubmit({ fetch: refused.fetch });
+    assert.equal(failed.result, 1, JSON.stringify(bad));
+    assert.ok(failed.visible.some((l) => l.startsWith('::error title=Microsoft Store::') && /listings/.test(l)), failed.visible.join(' | '));
+    assert.equal(refused.store().at(-1), `DELETE ${APP}/submissions/${SUBMISSION}`);
+    assert.ok(!refused.store().some((r) => r.startsWith('PUT')));
+  }
 });

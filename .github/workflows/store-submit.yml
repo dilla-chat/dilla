@@ -6,7 +6,8 @@ name: store submit
 # successful desktop-sign run on main and its published release, downloads that run's desktop-gpui-win-msix artifact,
 # and checks the file is the one that run's build-win attested (gh attestation verify: signed by main's desktop-sign.yml
 # in exactly that run, on a GitHub-hosted runner). Then, last, scripts/msstore-submit.mjs submits it (it deletes a stale
-# PendingCommit draft and refuses a version at or below the Store's). Re-running is safe for the same reasons. The MSIX
+# PendingCommit draft and refuses a version at or below the Store's). The listing's "What's new in this version" comes
+# from main's docs/releases/desktop/<version>.md. Re-running is safe for the same reasons. The MSIX
 # artifact lives 30 days. Run by hand on main; the desktop-release environment admits only main. Pinned by
 # checkStoreSubmitWorkflow in scripts/check-ci-workflow.mjs.
 run-name: store submit ${{ inputs.tag }}
@@ -89,6 +90,7 @@ jobs:
             scripts/msstore-auth.mjs
             scripts/store-identity.mjs
             clients/desktop/packaging/windows/store-identity.json
+            docs/releases/desktop/*.md
           sparse-checkout-cone-mode: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
