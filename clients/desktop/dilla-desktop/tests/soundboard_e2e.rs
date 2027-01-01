@@ -377,7 +377,10 @@ fn a_adds_b_online_sees_it_and_hears_a_press() {
         room(&b, c).await;
         join(&a, voice).await;
         join(&b, voice).await;
+        // Both ways: alice's play is built under her call's gate, which holds bob's leaf pending until his device list
+        // is read (and seals for the epoch of his join only once she has applied it); her roster names him after both.
         sees(&b, UserId(alice.user_id)).await;
+        sees(&a, UserId(bob.user_id)).await;
     });
     media_up(&listener, &b);
     let play = rt
@@ -555,7 +558,9 @@ fn a_server_mute_mid_sound_stops_it_on_b() {
         room(&k, c).await;
         join(&k, voice).await;
         join(&b, voice).await;
+        // Both ways: carol's play is built under her call's gate, and her roster names bob once it has keyed his leaf.
         sees(&b, UserId(carol.user_id)).await;
+        sees(&k, UserId(bob.user_id)).await;
     });
     media_up(&listener, &b);
     let play = rt
@@ -621,7 +626,10 @@ fn leaving_the_call_stops_a_playing_sound() {
         room(&b, c).await;
         join(&a, voice).await;
         join(&b, voice).await;
+        // Both ways: alice's play is built under her call's gate, which holds bob's leaf pending until his device list
+        // is read (and seals for the epoch of his join only once she has applied it); her roster names him after both.
         sees(&b, UserId(alice.user_id)).await;
+        sees(&a, UserId(bob.user_id)).await;
     });
     media_up(&listener, &b);
     let play = rt
