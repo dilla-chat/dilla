@@ -107,7 +107,7 @@ export const PATH_RULES = [
   { areas: ['ci'], patterns: ['scripts/cargo.*', 'scripts/target-cap.mjs', 'scripts/doctor-rust.sh', 'scripts/private-pipewire-burst.sh'] },
   // desktop-gpui.yml's gpui job: the token and string generators' tests, the behaviour gates, the strings tests that
   // import check-ui-copy's FORBIDDEN, the log-privacy guard (check-log-privacy, its test and allowlist), the one-call-driver guard (check-one-call-driver), the macOS audio-device probe; the emoji table generator (dilla-emoji).
-  { areas: ['desktop'], patterns: ['scripts/gen-gpui-*', 'scripts/behaviour-gates*', 'scripts/check-ui-copy*', 'scripts/check-log-privacy*', 'scripts/check-one-call-driver*', 'scripts/gen-emoji-data.mjs', 'scripts/mac-*.swift'] },
+  { areas: ['desktop'], patterns: ['scripts/gen-gpui-*', 'scripts/behaviour-gates*', 'scripts/check-ui-copy*', 'scripts/check-log-privacy*', 'scripts/check-one-call-driver*', 'scripts/check-phone-engine-patches*', 'scripts/gen-emoji-data.mjs', 'scripts/mac-*.swift'] },
   // The phones' generator and source check, and the tool that shoots their screens. The desktop's string generator is theirs
   // too: they take the words both clients share through it. The one-call-driver guard runs in mobile.yml's engine job too.
   { areas: ['mobile'], patterns: ['scripts/check-one-call-driver*', 'scripts/gen-phone-*', 'scripts/check-phone-*', 'scripts/phone-shots*', 'scripts/phone-walk*', 'scripts/testdata/phone-*', 'scripts/gen-gpui-strings*'] },
@@ -131,7 +131,7 @@ export const PATH_RULES = [
   // its fonts (gen-phone-design.test.mjs compares them). Their job runs npm scripts on the Node of .nvmrc.
   { areas: ['mobile'], patterns: ['clients/ios/**', 'clients/android/**', 'clients/phone-core/**', 'clients/phone-engine/**', 'clients/desktop/strings/**', 'clients/desktop/dilla-desktop-ui/assets/fonts/**', 'clients/desktop/dilla-desktop-ui/src/components/avatar.rs', 'package.json', '.nvmrc'] },
   // What the phones' engine builds from beyond the phones' own folders (it has its own lock: the root Cargo.lock is not one).
-  { areas: ['phone-engine'], patterns: ['clients/desktop/dilla-client/**', 'clients/desktop/dilla-emoji/**', 'core/dilla-core/**', 'core/vendor/libsqlite3-sys/**', 'rust-toolchain.toml'] },
+  { areas: ['phone-engine'], patterns: ['clients/desktop/dilla-client/**', 'clients/desktop/dilla-emoji/**', 'core/dilla-core/**', 'core/vendor/libsqlite3-sys/**', 'clients/desktop/dilla-media/**', 'core/vendor/webrtc-sys/**', 'core/vendor/libwebrtc/**', 'core/vendor/livekit/**', 'core/vendor/cpal/**', 'rust-toolchain.toml'] },
   // What cmd/dilla-testhost builds from, which dilla-client's real-server suites run against. `go list -deps
   // ./cmd/dilla-testhost` reaches far beyond the wire-facing packages (internal/store, internal/web, internal/bot/...,
   // internal/ops, internal/obs and more) and no other cmd/ package, so every Go package under internal/ counts (fix

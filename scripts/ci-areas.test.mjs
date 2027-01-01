@@ -95,7 +95,8 @@ test('the Android job runs for a phone file and is skipped for any other change'
   }
   // What the engine builds from outside the phones' folders runs the Android job and the engine's own checks, never the phones'
   // design job.
-  for (const file of ['clients/desktop/dilla-client/src/tls.rs', 'clients/desktop/dilla-emoji/src/lib.rs', 'core/dilla-core/src/lib.rs', 'core/vendor/libsqlite3-sys/build.rs', 'rust-toolchain.toml']) {
+  for (const file of ['clients/desktop/dilla-client/src/tls.rs', 'clients/desktop/dilla-emoji/src/lib.rs', 'core/dilla-core/src/lib.rs', 'core/vendor/libsqlite3-sys/build.rs', 'rust-toolchain.toml',
+    'clients/desktop/dilla-media/src/lib.rs', 'core/vendor/webrtc-sys/build.rs', 'core/vendor/libwebrtc/src/lib.rs', 'core/vendor/livekit/src/lib.rs', 'core/vendor/cpal/src/lib.rs']) {
     assert.ok(areasFor([file])['phone-engine'], file);
     assert.equal(areasFor([file]).mobile, false, file);
     assert.deepEqual(mobileJobs([file]), ['android', 'engine'], file);
@@ -144,7 +145,9 @@ test('a desktop-only PR runs no server job', () => {
   assert.deepEqual(ranJobs('desktop-gpui', outputs).sort(), ['gpui', 'gpui-mac-package', 'gpui-win-package']);
   // The experiments are desktop too.
   for (const file of ['experiments/gpui-pixel-proof/src/main.rs', 'clients/desktop/dilla-media/src/x.rs']) {
-    assert.deepEqual(areasFor([file]), out(['desktop']), file);
+    // The phones' engine builds from dilla-media too (voice).
+    const engine = file.startsWith('clients/desktop/dilla-media/') ? ['phone-engine'] : [];
+    assert.deepEqual(areasFor([file]), out(['desktop', ...engine]), file);
     assert.deepEqual(ranJobs('server', areasFor([file])), [], file);
   }
 });
@@ -425,8 +428,8 @@ test('a change to the sign run\'s watchdog or to the starved re-run runs server-
 });
 
 test('a mixed change is the union of its files, and docs files add nothing', () => {
-  assert.deepEqual(areasFor(['docs/a.md', 'clients/desktop/dilla-media/src/a.rs']), out(['desktop']));
-  assert.deepEqual(areasFor(['README.md', 'cmd/dillad/main.go', 'clients/desktop/dilla-media/src/a.rs']), out(['server', 'desktop']));
+  assert.deepEqual(areasFor(['docs/a.md', 'clients/desktop/dilla-media/src/a.rs']), out(['desktop', 'phone-engine']));
+  assert.deepEqual(areasFor(['README.md', 'cmd/dillad/main.go', 'clients/desktop/dilla-media/src/a.rs']), out(['server', 'desktop', 'phone-engine']));
   assert.deepEqual(areasFor(['deploy/install.sh']), out(['server']));
 });
 

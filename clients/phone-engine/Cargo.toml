@@ -21,10 +21,13 @@ crate-type = ["lib", "cdylib", "staticlib"]
 testing = []
 # Voice, v1 (SURFACE.md): the voice channels' calls and records. On in the shipped phone builds once E2 runs the call
 # driver under them; until then (task E1) the calls answer E_VOICE_NOT_READY and the views are empty.
-voice = []
+voice = ["dep:dilla-media"]
 
 [dependencies]
 dilla-client = { path = "../desktop/dilla-client", default-features = false }
+# The desktop's media (voice): no screen or camera sources and no application sound; DeepFilterNet3 as on the desktop
+# (phone voice plan, owner 2027-01-01). It is what the LiveKit patches below are for.
+dilla-media = { path = "../desktop/dilla-media", default-features = false, features = ["enhanced-noise"], optional = true }
 uniffi = "=0.33.0"
 tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
 url = "2"
@@ -75,3 +78,20 @@ openmls_memory_storage = { git = "https://github.com/openmls/openmls", rev = "e0
 openmls_serialization_helpers = { git = "https://github.com/openmls/openmls", rev = "e0b21a70a55a9014b8de2772b36bf3d638adad51" }
 openmls_rust_crypto = { git = "https://github.com/openmls/openmls", rev = "e0b21a70a55a9014b8de2772b36bf3d638adad51" }
 openmls_basic_credential = { git = "https://github.com/openmls/openmls", rev = "e0b21a70a55a9014b8de2772b36bf3d638adad51" }
+# LiveKit's webrtc-sys 0.3.54 with the dilla-sframe/1 encoded-frame hook (Tasks 2 and 11): every
+# RtpSender and RtpReceiver gets dilla's transformer, and no PeerConnection is created without one
+# installed. core/vendor/README.md, "webrtc-sys 0.3.54".
+webrtc-sys = { path = "../../core/vendor/webrtc-sys" }
+# LiveKit's libwebrtc 0.4.1 with a track's C++ handle public (Task 11), so a receiver is bound by
+# its own track object, never by a track id the SFU chose. core/vendor/README.md, "libwebrtc 0.4.1".
+libwebrtc = { path = "../../core/vendor/libwebrtc" }
+# LiveKit's Rust SDK 0.11.0 with two changes. Its fast-publish negotiation stops when its session closes: it waited up to
+# 10 s for an answer a closed room never gets, holding the closed PeerConnections and their frame transformers. And a
+# first video publish hands its start bitrate to libwebrtc's API: the SDK wrote it into every video section of the offer,
+# which made libwebrtc rebuild the receive stream of every video being watched. core/vendor/README.md, "livekit 0.11.0".
+livekit = { path = "../../core/vendor/livekit" }
+# cpal 0.18.2 with a PulseAudio record stream's `max_length` left to the server, as its unreleased master has it: capped at
+# one 10 ms fragment, pipewire-pulse threw away all but 10 ms of every graph cycle over 40 ms (a Pro Audio headset's 2048
+# samples), and the microphone was robotic and choppy. Drop when a cpal release after 0.18.2 leaves a record stream's
+# max_length open. core/vendor/README.md, "cpal 0.18.2".
+cpal = { path = "../../core/vendor/cpal" }

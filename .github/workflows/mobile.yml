@@ -134,6 +134,10 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: .nvmrc
+      # The phones link the desktop's patched LiveKit (the dilla-sframe hook) and the same pinned libwebrtc: the engine's
+      # workspace has its own patches and lock, held equal to the root's.
+      - run: node --test scripts/check-phone-engine-patches.test.mjs
+      - run: npm run check:phone-engine-patches
       # One call driver (phone voice plan, section 2): the engine joins only through `Client::voice().join`, so a phone-only
       # change that reaches `Calls::join` or `media_epoch`, or copies the call driver, fails here as it does in desktop-gpui.yml.
       - run: node --test scripts/check-one-call-driver.test.mjs
@@ -155,6 +159,26 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - name: sccache server, with a local-only fallback
         run: bash scripts/ci-sccache-start.sh
+      # Voice builds the desktop's media (libwebrtc's glue, cpal, PipeWire): what desktop-gpui.yml installs for the same
+      # crates. LiveKit's libc++ needs clang 21 or later; LLVM's own apt repository, verified by its signing key.
+      - name: Add the LLVM 21 apt repository
+        run: |
+          curl -fsSL --retry 5 --retry-all-errors https://apt.llvm.org/llvm-snapshot.gpg.key \
+            | sudo gpg --dearmor -o /usr/share/keyrings/llvm-archive-keyring.gpg
+          echo "deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg] http://apt.llvm.org/noble/ llvm-toolchain-noble-21 main" \
+            | sudo tee /etc/apt/sources.list.d/llvm-21.list
+          echo "CC=clang-21" >> "$GITHUB_ENV"
+          echo "CXX=clang++-21" >> "$GITHUB_ENV"
+      - name: Install the media build dependencies
+        env:
+          DILLA_APT_FETCH_TIMEOUT: '600'
+        run: >-
+          node scripts/retry-on.mjs --attempts 5 --wait 10
+          --pattern 'Temporary failure resolving|Could not resolve|Failed to fetch|Unable to fetch'
+          -- bash scripts/ci-apt-install.sh
+          clang-21 libclang-21-dev pkg-config libssl-dev libdbus-1-dev libasound2-dev
+          libgbm-dev libdrm-dev libglib2.0-dev libwayland-dev libpipewire-0.3-dev
+          libx11-dev libx11-xcb-dev libxcb1-dev libxext-dev libxdamage-dev libxfixes-dev libxcomposite-dev libxrandr-dev
       # The live tests' server (dilla-client's testing host starts it): the test host on the WASI core of this commit.
       - name: Build the test host and the WASI core
         run: |

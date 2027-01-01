@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# LiveKit's prebuilt libwebrtc for a release build, pinned by SHA-256 (GPUI release plan D14).
+# LiveKit's prebuilt libwebrtc for a release build (desktop and phones), pinned by SHA-256 (GPUI release plan D14).
 #
 # webrtc-sys's build.rs downloads this archive itself (webrtc_sys_build::download_webrtc) with no digest check. A
 # release build instead fetches it here, checks the checked-in digest, unpacks it and points LK_CUSTOM_WEBRTC at it, so
@@ -7,7 +7,8 @@
 #
 # The archives are the ones webrtc-sys-build 0.3.21 (webrtc-sys 0.3.54, Cargo.lock) names: tag WEBRTC_TAG =
 # webrtc-a545de4 of livekit/rust-sdks, asset webrtc-<os>-<arch>-release.zip, root directory <os>-<arch>-release/.
-# The digests were taken from the downloaded archives on 2026-11-15 and match GitHub's own asset digests. When
+# The digests were taken from the downloaded archives on 2026-11-15 (desktop) and 2027-01-01 (Android, iOS) and match
+# GitHub's own asset digests. The phones' archives have the same root layout; Android's holds libwebrtc.jar too. When
 # Cargo.lock moves webrtc-sys-build, scripts/fetch-libwebrtc.test.mjs fails until the tag and digests here move too.
 #
 # Usage: fetch-libwebrtc.sh <target-triple> <out-dir> [--archive FILE]
@@ -33,6 +34,22 @@ case "$target" in
   x86_64-pc-windows-msvc)
     triple=win-x64-release
     sha256=862403fcb248c7d8803487e4c22b8821c6130e89100cb9c69be95ef45ff46146
+    ;;
+  aarch64-linux-android)
+    triple=android-arm64-release
+    sha256=1e481a9bf70bf885464844e9ff53a5e62ca84619fe5ddf48531ddf3f5b5b68f3
+    ;;
+  x86_64-linux-android)
+    triple=android-x64-release
+    sha256=1f6ef7fbcf2613411d2bab973ffe0ec2b7df67c40c41abed6cafef8cb079c783
+    ;;
+  aarch64-apple-ios)
+    triple=ios-device-arm64-release
+    sha256=a4297461202fabb4d024809a8f958068e0779e2df2502021032c37c5d86428a3
+    ;;
+  aarch64-apple-ios-sim)
+    triple=ios-simulator-arm64-release
+    sha256=3a1e245f9aeb176c451b6f6a654e74b3d4ad7db3ee6e43d5ade1df077d8d240a
     ;;
   *) echo "fetch-libwebrtc: no pinned libwebrtc for target $target" >&2; exit 1 ;;
 esac

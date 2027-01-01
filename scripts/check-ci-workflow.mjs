@@ -215,6 +215,11 @@ const REQUIRED_STEPS = {
     // The one-call-driver gate also runs for a phone-only change (desktop-gpui.yml runs it for a desktop one).
     '- run: node --test scripts/check-one-call-driver.test.mjs',
     '- run: npm run check:one-call-driver',
+    // The engine's workspace patches and lock equal the root's (the dilla-sframe hook, the pinned libwebrtc).
+    '- run: node --test scripts/check-phone-engine-patches.test.mjs',
+    '- run: npm run check:phone-engine-patches',
+    // What the voice feature's build of the desktop's media needs on the runner.
+    'clang-21 libclang-21-dev pkg-config libssl-dev libdbus-1-dev libasound2-dev',
     'cargo build -p dilla-core-wasi --target wasm32-wasip1 --release --locked',
     'go build -tags dilla_testhost -o target/dilla-testhost ./cmd/dilla-testhost',
     'echo "DILLA_TESTHOST=$GITHUB_WORKSPACE/target/dilla-testhost"',
@@ -1420,6 +1425,8 @@ export const GPUI_PINNED_STEPS = {
   // One call driver (phone voice plan, section 2): the gate that keeps dilla-call-session the only copy of the call driver,
   // and the shipping code outside dilla-client off `Calls::join` and `media_epoch`. Never cut (plan section 11).
   oneCallDriver: ['# Linux only: the check reads source text, the same on every OS.', "- if: runner.os == 'Linux'", '  run: node --test scripts/check-one-call-driver.test.mjs', "- if: runner.os == 'Linux'", '  run: npm run check:one-call-driver'].join('\n'),
+  // The phones' workspace patches what the root patches, with the same pinned LiveKit and libwebrtc (phone voice plan, B2).
+  phoneEnginePatches: ["- if: runner.os == 'Linux'", '  run: node --test scripts/check-phone-engine-patches.test.mjs', "- if: runner.os == 'Linux'", '  run: npm run check:phone-engine-patches'].join('\n'),
   // Node without npm packages (gpuiNoNpmProblems): the scripts these jobs run need none.
   node: ['- uses: actions/setup-node@<commit>', '  with:', '    node-version-file: .nvmrc'].join('\n'),
   build: gpuiHostBuild(),
@@ -1654,7 +1661,7 @@ export const GPUI_PINNED_STEPS = {
 };
 
 /** The job(s) each GPUI_PINNED_STEPS entry must be in; an entry not named here belongs to the gpui-linux job. */
-const GPUI_PIN_JOBS = { rustfmt: ['gpui'], macParity: ['gpui'], macVideoToolbox: ['gpui'], tokens: ['gpui'], strings: ['gpui'], desktopNodeTests: ['gpui'], behaviourGates: ['gpui'], oneCallDriver: ['gpui'], callDriverPhones: ['gpui'], node: ['gpui', 'gpui-linux'], build: ['gpui'], macAudio: ['gpui'], macCalls: ['gpui'], linuxNotifications: ['gpui'], audioFigures: ['gpui'], linuxGlobalMenu: ['gpui'], linuxPackageFormat: ['gpui'] };
+const GPUI_PIN_JOBS = { rustfmt: ['gpui'], macParity: ['gpui'], macVideoToolbox: ['gpui'], tokens: ['gpui'], strings: ['gpui'], desktopNodeTests: ['gpui'], behaviourGates: ['gpui'], oneCallDriver: ['gpui'], phoneEnginePatches: ['gpui'], callDriverPhones: ['gpui'], node: ['gpui', 'gpui-linux'], build: ['gpui'], macAudio: ['gpui'], macCalls: ['gpui'], linuxNotifications: ['gpui'], audioFigures: ['gpui'], linuxGlobalMenu: ['gpui'], linuxPackageFormat: ['gpui'] };
 
 /** The GPUI crates' integration-test directories (relative to the repository root) and the `cargo test -p` crate each one's `--ignored` run names. */
 const GPUI_IGNORED_TEST_DIRS = [['clients/desktop/dilla-client/tests', 'dilla-client'], ['clients/desktop/dilla-desktop/tests', 'dilla-desktop'], ['clients/desktop/dilla-media/tests', 'dilla-media'], ['clients/desktop/dilla-call-session/tests', 'dilla-call-session'], ['clients/desktop/dilla-desktop-ui/tests', 'dilla-desktop-ui'], ['clients/desktop/parity/tests', 'dilla-parity']];

@@ -105,7 +105,9 @@ livekit 0.11.0 (Task 3 of the GPUI GUI-gaps plan, 2026-11-19) by applying upstre
 0.3.54 diff over the patched copy: `KeyProvider` refuses an out-of-range key index and clamps
 `key_ring_size` (`include/livekit/frame_cryptor.h`, `src/frame_cryptor.{cpp,rs}`), plus the version
 and changelog. It touches none of the dilla changes below and names the same `webrtc-sys-build
-0.3.21`, so the prebuilt libwebrtc is the same archive.
+0.3.21`, so the prebuilt libwebrtc is the same archive. `Cargo.toml` asks for it exactly
+(`=0.3.21`, DILLA PATCH), and `clients/phone-engine`, a workspace of its own, patches these copies too
+(`scripts/check-phone-engine-patches.mjs`).
 
 Patched into the root workspace (`[patch.crates-io]` in `Cargo.toml`, Task 11) for `dilla-media`,
 which installs its hook (`dilla_media::transform::Router`) before the process's first
