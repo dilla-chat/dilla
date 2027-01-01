@@ -121,6 +121,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         voiceJoin = VoiceJoin(this, app.voice)
+        BluetoothAsk(this, app.voice)
         val bars = SystemBarStyle.dark(Color.Transparent.toArgb())
         enableEdgeToEdge(bars, bars)
         lifecycle.addObserver(LifecycleEventObserver { _, event ->

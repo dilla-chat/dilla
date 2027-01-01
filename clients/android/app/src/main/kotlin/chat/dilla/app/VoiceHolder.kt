@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.PowerManager
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
@@ -31,13 +32,49 @@ class VoiceHolder(context: Context, private val session: Session) {
     var client: () -> VoiceCalls? = { runCatching { session.client() }.getOrNull() as? VoiceCalls }
 
     val system = AndroidCallSystem(context)
-    val controller = CallController(system, VoiceLine(scope, calls, urgent) { held }, object : CallLife {
-        override fun callStarted() = session.callStarted()
+    val controller: CallController = CallController(system, VoiceLine(scope, calls, urgent) { held }, object : CallLife {
+        override fun callStarted() {
+            session.callStarted()
+            routes.callStarted()
+        }
         override fun callEnded() {
             held = null
+            // Every way a call ends comes here: its routes go, and the screen is never left off at the ear.
+            routes.callEnded()
             session.callEnded()
         }
     })
+
+    /** The screen off at the ear while the route is the earpiece and a call lives (PROXIMITY_SCREEN_OFF_WAKE_LOCK, where the phone has it). */
+    private val atTheEar = context.getSystemService(PowerManager::class.java)
+        ?.takeIf { it.isWakeLockLevelSupported(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK) }
+        ?.newWakeLock(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK, "dilla:proximity")
+        ?.apply { setReferenceCounted(false) }
+
+    /** Asks the person for BLUETOOTH_CONNECT: the activity in sight sets it (BluetoothAsk), null while none is. */
+    var bluetoothAsker: (suspend () -> Boolean)? = null
+
+    private val bluetooth = object : BluetoothAccess {
+        private var refused = false
+        override val permission: BluetoothPermission get() = when {
+            Build.VERSION.SDK_INT < 31 || ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED -> BluetoothPermission.Allowed
+            refused -> BluetoothPermission.Refused
+            else -> BluetoothPermission.NotAsked
+        }
+        override suspend fun ask(): Boolean {
+            // With nothing in sight to ask from, nothing is asked and nothing is taken as refused.
+            val asker = bluetoothAsker ?: return false
+            val allowed = asker()
+            if (!allowed) refused = true
+            return allowed
+        }
+    }
+
+    /** The call's routes: the Outputs sheet's and the dock's state for the room (A6), and the person's pick. */
+    val routes: AudioRoutes = AudioRoutes(system, { on -> atTheEar?.let { lock -> if (on) lock.acquire(AT_THE_EAR_MS) else if (lock.isHeld) lock.release() } }, bluetooth) { controller.routeChanged() }
+
+    /** The room's pick in the Outputs sheet, by its Output.id. */
+    fun pickOutput(outputId: String) { scope.launch { routes.pick(outputId) } }
 
     init {
         controller.note = { note ->
@@ -72,6 +109,34 @@ class VoiceHolder(context: Context, private val session: Session) {
             val view = withContext(Dispatchers.IO) { try { voice.callView() } catch (stopped: EngineException) { null } }
             controller.roomChanged(joined, view)
         }
+    }
+}
+
+/** The longest a call holds the screen off at the ear without a change of route: its end releases it long before. */
+private const val AT_THE_EAR_MS = 12 * 60 * 60 * 1000L
+
+/**
+ * BLUETOOTH_CONNECT asked from the activity in sight, at the first pick of a headset (Android 12 and later). Made with the activity, before it
+ * starts; while it is gone nothing is asked.
+ */
+class BluetoothAsk(activity: ComponentActivity, private val holder: VoiceHolder) {
+    private var answer: kotlinx.coroutines.CompletableDeferred<Boolean>? = null
+    private val ask = activity.registerForActivityResult(ActivityResultContracts.RequestPermission()) { allowed -> answer?.complete(allowed); answer = null }
+    private val asker: suspend () -> Boolean = {
+        val waiting = kotlinx.coroutines.CompletableDeferred<Boolean>().also { answer?.complete(false); answer = it }
+        ask.launch(Manifest.permission.BLUETOOTH_CONNECT)
+        waiting.await()
+    }
+
+    init {
+        holder.bluetoothAsker = asker
+        activity.lifecycle.addObserver(androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_DESTROY) {
+                if (holder.bluetoothAsker === asker) holder.bluetoothAsker = null
+                answer?.complete(false)
+                answer = null
+            }
+        })
     }
 }
 
