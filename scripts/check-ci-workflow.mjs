@@ -207,6 +207,10 @@ const REQUIRED_STEPS = {
     "'ndk;28.2.13676358'",
     '- run: rustup target add x86_64-linux-android',
     '- run: bash clients/phone-engine/build-android.sh x86_64',
+    // The library as it ships: the JNI exports of the libwebrtc it linked, the engine's JNI entry points, UniFFI, 16 KB
+    // pages, no testing probe (phone voice plan, A1).
+    '- run: node --test scripts/check-engine-so.test.mjs',
+    '- run: bash scripts/check-engine-so.sh "$PHONE_ENGINE_OUT/jniLibs/x86_64/libphone_engine.so" "$CARGO_TARGET_DIR/libwebrtc/android-x64-release/lib/libwebrtc.a"',
     'run: ./gradlew --no-daemon --dependency-verification strict :screens:testDebugUnitTest :gallery:testDebugUnitTest :app:testDebugUnitTest :engine:assembleDebug',
   ],
   // mobile.yml: the phone engine's own checks, in its own workspace, the live tests against a test host and the WASI core
