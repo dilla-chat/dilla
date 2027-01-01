@@ -157,8 +157,10 @@ public enum CallAction: Equatable, Sendable { case start(UUID), mute(UUID, Bool)
   func setSpeaker(_ on: Bool) throws
 }
 
-/// Why the route changed, as `AVAudioSession.routeChangeNotification` says: a headset in, a headset out, or the system's own.
-public enum RouteChange: Sendable { case newDevice, deviceGone, other }
+/// Why the route changed, as `AVAudioSession.routeChangeNotification` says: a headset in, a headset out, the system's own reset of
+/// the route (a category set, a wake from sleep), or anything else (an override, a way picked in the system's picker or Control
+/// Center, a new configuration).
+public enum RouteChange: Sendable { case newDevice, deviceGone, reset, other }
 
 /// The audio session's side: its notifications, handed to the call (CallKitController), and the screen's proximity sensor at the ear.
 @MainActor public final class AudioSessionController {
@@ -185,10 +187,11 @@ public enum RouteChange: Sendable { case newDevice, deviceGone, other }
   }
 
   /// An `AVAudioSession.routeChangeNotification`. A headset put in is the person's choice over the speaker; a headset taken out
-  /// leaves the sound where the system puts it.
+  /// leaves the sound where the system puts it. Only the system's own reset drops the speaker the person picked: a way picked
+  /// outside the sheet is theirs too, and stays.
   public func routeChanged(_ why: RouteChange = .other) {
     if why == .newDevice { speaker = false }
-    if why == .other { keepSpeaker() }
+    if why == .reset { keepSpeaker() }
     sense()
     routesChanged()
     guard live else { return }

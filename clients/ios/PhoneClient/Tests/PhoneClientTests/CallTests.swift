@@ -287,17 +287,28 @@ import Testing
     w.calls.didActivate()
     #expect(w.port.speakerAsked == [true], "after an activation")
     w.port.onSpeaker = false
-    w.audio.routeChanged(.other)
+    w.audio.routeChanged(.reset)
     #expect(w.port.speakerAsked == [true, true], "after the system's own change")
-    w.audio.routeChanged(.other)
+    w.audio.routeChanged(.reset)
     #expect(w.port.speakerAsked == [true, true], "on the speaker already: nothing asked")
     w.port.onSpeaker = false
     w.audio.routeChanged(.deviceGone)
     #expect(w.port.speakerAsked == [true, true], "a headset out goes where the system puts it")
     w.audio.routeChanged(.newDevice)
-    w.audio.routeChanged(.other)
+    w.audio.routeChanged(.reset)
     w.calls.didActivate()
     #expect(w.port.speakerAsked == [true, true], "a headset put in is chosen over the speaker")
+  }
+
+  /// A way the person picks outside the sheet (the system's picker, Control Center) comes as an override or a new configuration of
+  /// the route: the speaker is not forced back over it (the re-review's I-a).
+  @Test func aPickOutsideTheSheetIsNotUndone() async throws {
+    let w = World()
+    await w.running()
+    w.audio.chose(speaker: true)
+    w.port.onSpeaker = false
+    w.audio.routeChanged(.other)
+    #expect(w.port.speakerAsked.isEmpty, "the person's own pick stands")
   }
 
   @Test func anotherOutputChosenOrTheCallsEndForgetsTheSpeaker() async throws {
@@ -312,7 +323,7 @@ import Testing
     await w.settled()
     await w.running()
     #expect(w.port.speakerAsked.isEmpty, "a new call starts where the system puts it")
-    w.audio.routeChanged(.other)
+    w.audio.routeChanged(.reset)
     #expect(w.port.speakerAsked.isEmpty)
   }
 
@@ -332,7 +343,7 @@ import Testing
     var told = 0
     w.audio.routesChanged = { told += 1 }
     w.audio.routeChanged(.newDevice)
-    w.audio.routeChanged(.other)
+    w.audio.routeChanged(.reset)
     #expect(told == 2)
   }
 
