@@ -104,6 +104,49 @@ test('only the item after a test attribute is exempt, not the code after it', ()
   assert.deepEqual(bypasses('#[cfg(feature = "testing")]\nfn f() { calls.media_epoch(&g); }\n').map((b) => b.line), [2]);
 });
 
+// Security review of S1: an exempt item that `;` or its own block does not end (a field, a literal's field, a match arm) may
+// not take the shipping code after it along.
+const SHIPPING = '\nfn shipping() {\n    let m = calls.media_epoch(&g);\n}\n';
+// The shipping call is the fixture's last.
+const shippingLine = (src) => src.split('\n').findLastIndex((l) => l.includes('media_epoch')) + 1;
+
+test('a test-only struct field, literal field or match arm ends at its comma or its closing bracket', () => {
+  for (const [what, src] of [
+    ['a struct field', 'struct S {\n    a: u8,\n    #[cfg(test)]\n    probe: u8,\n}\n'],
+    ['the last struct field, without a comma', 'struct S {\n    a: u8,\n    #[cfg(test)]\n    probe: u8\n}\n'],
+    ['a generic struct field', 'struct S {\n    #[cfg(test)]\n    probe: HashMap<u8, Vec<(u8, u16)>>,\n    b: u8,\n}\n'],
+    ['a tuple struct field', 'struct T(u8, #[cfg(test)] u16);\n'],
+    ['a struct literal field', 'fn make() -> S {\n    S {\n        a: 1,\n        #[cfg(test)]\n        probe: 2,\n    }\n}\n'],
+    ['the last literal field', 'fn make() -> S {\n    S {\n        a: 1,\n        #[cfg(test)]\n        probe: Probe::new(1, 2)\n    }\n}\n'],
+    ['a match arm', 'fn pick(x: u8) -> u8 {\n    match x {\n        #[cfg(test)]\n        0 => 1,\n        _ => 2,\n    }\n}\n'],
+    ['a match arm with a guard that compares', 'fn pick(x: u8) -> u8 {\n    match x {\n        #[cfg(test)]\n        n if n < 3 => 1,\n    }\n}\n'],
+    ['a match arm with a block', 'fn pick(x: u8) -> u8 {\n    match x {\n        #[cfg(test)]\n        0 => { 1 }\n        _ => 2,\n    }\n}\n'],
+    ['an enum variant', 'enum E {\n    A,\n    #[cfg(test)]\n    B(u8, u8)\n}\n'],
+    ['an array element', 'const A: [u8; 1] = [\n    #[cfg(test)]\n    1\n];\n'],
+    // The `<` is a comparison: the next arm, whose block ships, is not the exempt arm's.
+    ['a compared arm before a shipping arm with a block', 'fn pick(x: u8) -> u8 {\n    match x {\n        #[cfg(test)]\n        n if n < 3 => 1,\n        _ => { let m = calls.media_epoch(&g); 2 }\n    }\n}\n'],
+  ]) {
+    const full = `${src}${SHIPPING}`;
+    const every = full.split('\n').flatMap((l, n) => (l.includes('media_epoch') ? [n + 1] : []));
+    assert.deepEqual(bypasses(full).map((b) => b.line), every, what);
+  }
+});
+
+test('a test-only item with a where clause or generics is exempt up to its own block, no further', () => {
+  const fns = [
+    '#[cfg(test)]\nfn t<T: Into<u8>, U>(t: T, u: U) -> u8\nwhere\n    T: Copy,\n    U: Clone,\n{\n    calls.media_epoch(&g);\n    1\n}\n',
+    '#[test]\nfn t() {\n    calls.media_epoch(&g);\n}\n',
+    '#[cfg(test)]\nimpl<A, B> Tr for S<A, B> where A: X, B: Y {\n    fn f() { calls.media_epoch(&g); }\n}\n',
+    '#[cfg(test)]\nstruct P<A, B> where A: X, B: Y {\n    a: A,\n}\n',
+  ];
+  for (const f of fns) {
+    const full = `${f}${SHIPPING}`;
+    assert.deepEqual(bypasses(full).map((b) => b.line), [shippingLine(full)], f);
+  }
+  // A test function's body is exempt: only the shipping call is reported.
+  assert.deepEqual(bypasses(fns[0]), []);
+});
+
 test('build output, dependencies and the vendored crates are not read', () => tree({
   ...ONE,
   'target/debug/build/x/out/a.rs': 'fn apply_epoch() {}\n',

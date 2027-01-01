@@ -11,7 +11,9 @@
  * Out of scope for the second rule: dilla-client (it owns the calls), core/ (the core's own `DillaGroup::media_epoch` is
  * what dilla-client's call gate wraps), testkit/ (test support), and test code: files under a tests/, benches/ or
  * examples/ folder, a `tests.rs` or `*_tests.rs` module, and the item after `#[test]`, `#[<runtime>::test…]` or a
- * `#[cfg(…)]` that needs `test` (`cfg(test)`, `cfg(all(test, …))`). A cfg on a feature alone ("testing") is shipping code
+ * `#[cfg(…)]` that needs `test` (`cfg(test)`, `cfg(all(test, …))`): an item to its `;` or its own block, a field, a literal's
+ * field, a match arm or a variant to its comma, and never past a bracket it did not open; in doubt, less is exempt. A cfg on a
+ * feature alone ("testing") is shipping code
  * here. Comments and the text of strings are blanked first, so a name in either counts for nothing.
  * Never read: dot folders, target*, node_modules, build, core/vendor (third-party source).
  * `node scripts/check-one-call-driver.mjs [root]`: exit 1 on a finding.
@@ -100,14 +102,16 @@ export function definitions(src) {
   return [...code.matchAll(re)].map((m) => ({ name: m[1], line: lineOf(code, m.index) }));
 }
 
-/** Where the bracket at `at` closes, one past it (masked code: no bracket in a string or a comment). */
+const CLOSE = { '{': '}', '(': ')', '[': ']' };
+
+/** Where the bracket at `at` closes, one past it, or -1 when it never does (masked code: no bracket in a string or a comment). */
 function closing(code, at) {
-  const open = code[at], close = { '{': '}', '(': ')', '[': ']' }[open];
+  const open = code[at], close = CLOSE[open];
   for (let i = at, depth = 0; i < code.length; i += 1) {
     if (code[i] === open) depth += 1;
     else if (code[i] === close && (depth -= 1) === 0) return i + 1;
   }
-  return code.length;
+  return -1;
 }
 
 /** An attribute that makes the item after it test code. */
@@ -121,21 +125,66 @@ function testAttribute(attr) {
   return expr === 'test' || /^all\s*\(\s*(?:[^]*,\s*)?test\s*(?:,[^]*)?\)$/.test(expr) && !/\b(?:any|not)\s*\(/.test(expr);
 }
 
+// An item that `;` or its own block ends: a comma at its level (generics, a where clause) does not end it.
+const ITEM = /^(?:pub(?:\s*\([^()]*\))?\s+)?(?:(?:const|async|unsafe|default|extern(?:\s+"\s*")?)\s+)*(?:fn|struct|enum|union|trait|impl|mod|type|const|static|use|macro_rules\s*!)(?![\w])/;
+
+/**
+ * Where the thing an attribute stands on ends, from `from` (just past the attribute). An item (`fn`, `struct`, `impl`, `mod`,
+ * …) ends at its `;` or with its own `{…}`. Anything else (a field, a literal's field, a match arm, a variant, an element, a
+ * statement) also ends at a `,` at its own level. Both end before a bracket they did not open. Commas inside a field's generics
+ * (`HashMap<K, V>`) are skipped; where a `<` may be a comparison and no `>` closes it, the first comma ends it: when the
+ * extent is in doubt, less is exempt.
+ */
+function itemEnd(code, from) {
+  let k = from;
+  // Further attributes on the same item.
+  for (;;) {
+    while (k < code.length && /\s/.test(code[k])) k += 1;
+    if (!code.startsWith('#[', k)) break;
+    const end = closing(code, k + 1);
+    if (end < 0) return k;
+    k = end;
+  }
+  const item = ITEM.test(code.slice(k, k + 200));
+  let firstComma = -1, angles = 0;
+  for (let i = k; i < code.length; i += 1) {
+    const c = code[i];
+    // A `<` that no `>` closed was a comparison: the exempt part ends at the first comma after it.
+    const doubt = !item && angles > 0 && firstComma >= 0;
+    if (c === ';') return doubt ? firstComma : i + 1;
+    if (c === '{') {
+      if (doubt) return firstComma;
+      const end = closing(code, i);
+      return end < 0 ? i : end;
+    }
+    if (c === '(' || c === '[') {
+      const end = closing(code, i);
+      if (end < 0) return i;
+      i = end - 1;
+      continue;
+    }
+    if (c === '}' || c === ')' || c === ']') return item || angles === 0 || firstComma < 0 ? i : firstComma;
+    if (item) continue;
+    if (c === '<') angles += 1;
+    else if (c === '>' && code[i - 1] !== '-' && code[i - 1] !== '=' && angles > 0) angles -= 1;
+    else if (c === ',') {
+      if (angles === 0) return i;
+      if (firstComma < 0) firstComma = i;
+    }
+  }
+  return item || angles === 0 || firstComma < 0 ? code.length : firstComma;
+}
+
 /** `code` (masked) with every item after a test attribute blanked. */
 function withoutTests(code) {
   let out = code;
   for (let i = code.indexOf('#['); i >= 0; i = code.indexOf('#[', i + 1)) {
     const end = closing(code, i + 1);
+    if (end < 0) break;
     if (!testAttribute(code.slice(i, end))) continue;
-    // The item: up to the `;` or the end of the first `{…}` at its own level, whichever comes first.
-    let k = end;
-    for (; k < code.length; k += 1) {
-      if (code[k] === ';') { k += 1; break; }
-      if (code[k] === '{') { k = closing(code, k); break; }
-      if (code[k] === '(' || code[k] === '[') k = closing(code, k) - 1;
-    }
+    const k = itemEnd(code, end);
     out = out.slice(0, i) + out.slice(i, k).replace(/[^\n]/g, ' ') + out.slice(k);
-    i = k - 1;
+    i = Math.max(i, k - 1);
   }
   return out;
 }

@@ -2157,6 +2157,8 @@ test('mobile-ok reports on every change, and passes when no phone job had to run
     ['no unit tests', '        run: cargo test --locked --workspace\n', '        run: "true"\n', 'job "engine" is missing: working-directory: clients/phone-engine\n        run: cargo test --locked --workspace'],
     ['the live tests left out', ' --test live -- --ignored --test-threads=2', ' --test live --test-threads=2', 'job "engine" is missing: working-directory: clients/phone-engine\n        run: cargo test --locked --test live -- --ignored'],
     ['the live tests in the root workspace', '      - name: Live tests against the test host\n        working-directory: clients/phone-engine\n', '      - name: Live tests against the test host\n', 'run: cargo test --locked --test live -- --ignored'],
+    ['the one-call-driver test gone from the engine job', '      - run: node --test scripts/check-one-call-driver.test.mjs\n', '', 'job "engine" is missing: - run: node --test scripts/check-one-call-driver.test.mjs'],
+    ['the one-call-driver check gone from the engine job', '      - run: npm run check:one-call-driver\n      - uses: actions/setup-go', '      - uses: actions/setup-go', 'job "engine" is missing: - run: npm run check:one-call-driver'],
     ['no test host', '          go build -tags dilla_testhost -o target/dilla-testhost ./cmd/dilla-testhost\n', '', 'job "engine" is missing: go build -tags dilla_testhost'],
     ['an old WASI core', '          cargo build -p dilla-core-wasi --target wasm32-wasip1 --release --locked\n', '', 'job "engine" is missing: cargo build -p dilla-core-wasi'],
     ['the test host not handed on', '            echo "DILLA_TESTHOST=$GITHUB_WORKSPACE/target/dilla-testhost"\n', '', 'job "engine" is missing: echo "DILLA_TESTHOST='],

@@ -76,6 +76,14 @@ test('a phone file runs the mobile area alone', () => {
   }
 });
 
+// The one-call-driver guard runs in desktop-gpui.yml's gpui job and mobile.yml's engine job: a change to it runs both.
+test('the one-call-driver check runs the desktop and the mobile areas', () => {
+  for (const file of ['scripts/check-one-call-driver.mjs', 'scripts/check-one-call-driver.test.mjs']) {
+    assert.deepEqual(areaNames([file]), ['desktop', 'mobile'], file);
+    assert.ok(jobRuns('mobile', 'engine', areasFor([file])), file);
+  }
+});
+
 // mobile.yml's Android job: run by a phone file, and skipped (so mobile-ok passes with it skipped) when no phone file changed.
 test('the Android job runs for a phone file and is skipped for any other change', () => {
   const mobileJobs = (files) => Object.keys(JOB_GATES.mobile).filter((job) => jobRuns('mobile', job, areasFor(files)));

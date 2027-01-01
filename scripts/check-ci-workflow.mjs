@@ -212,6 +212,9 @@ const REQUIRED_STEPS = {
   // mobile.yml: the phone engine's own checks, in its own workspace, the live tests against a test host and the WASI core
   // built in the job.
   engine: [
+    // The one-call-driver gate also runs for a phone-only change (desktop-gpui.yml runs it for a desktop one).
+    '- run: node --test scripts/check-one-call-driver.test.mjs',
+    '- run: npm run check:one-call-driver',
     'cargo build -p dilla-core-wasi --target wasm32-wasip1 --release --locked',
     'go build -tags dilla_testhost -o target/dilla-testhost ./cmd/dilla-testhost',
     'echo "DILLA_TESTHOST=$GITHUB_WORKSPACE/target/dilla-testhost"',

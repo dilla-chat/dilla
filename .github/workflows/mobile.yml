@@ -134,6 +134,10 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: .nvmrc
+      # One call driver (phone voice plan, section 2): the engine joins only through `Client::voice().join`, so a phone-only
+      # change that reaches `Calls::join` or `media_epoch`, or copies the call driver, fails here as it does in desktop-gpui.yml.
+      - run: node --test scripts/check-one-call-driver.test.mjs
+      - run: npm run check:one-call-driver
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
