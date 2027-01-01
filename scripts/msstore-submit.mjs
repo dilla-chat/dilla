@@ -12,9 +12,9 @@
 //      certification, publishing...) skips with a warning: the next release catches up, each MSIX replaces the last
 //   3. POST .../submissions                                     a new submission, cloned from the last published one, so
 //      the listing text, screenshots, pricing and age rating stay as they are; only the packages and "What's new in
-//      this version" (each listing's releaseNotes) change. The latter is the first paragraph of the release's public
-//      notes, docs/releases/desktop/<version>.md, as plain text (storeReleaseNotes); notes that are missing or give no
-//      text fail the job before any request, so the listing never keeps an older release's text
+//      this version" (each listing's releaseNotes) change. The latter is the `## What's new` section of the release's
+//      public notes, docs/releases/desktop/<version>.md, as plain text (storeReleaseNotes); notes or a section that
+//      are missing or empty fail the job before any request, so the listing never keeps an older release's text
 //   4. PUT  .../submissions/<id>                                those release notes, every existing package PendingDelete, plus
 //      {fileName: "dilla-<v>-win-x64.msix", fileStatus: "PendingUpload"}; refused when the Store already has a package
 //      at or above this release's Store version (store-identity.mjs storeVersion, the MSIX's own Identity Version)
@@ -133,29 +133,49 @@ function plainText(markdown) {
     .trim();
 }
 
-/** A line that is not running text: a heading, list, table, quote, code fence or the notes' `Wire:`/`Server:` trailer. */
-const NOT_PROSE = /^\s*(?:#|[-*+] |\d+[.)] |\||>|```|~~~|(?:Wire|Server):)/;
+const STORE_HEADING = /^## What's new[ \t]*$/;
+/** The section ends at the next heading of its level or above, or at the notes' `Wire:`/`Server:` trailer. */
+const SECTION_END = /^(?:#{1,2} |(?:Wire|Server):)/;
+const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])(?:\s+|$)/;
+/** What the listing cannot show as plain text: a subheading, table, quote or code fence. */
+const NOT_PROSE = /^\s*(?:#{3,6} |\||>|```|~~~)/;
+
+/** The section's paragraphs and list items (`item`), each with its wrapped lines joined. */
+function blocksOf(lines) {
+  const blocks = [];
+  let open;
+  for (const line of lines) {
+    if (line.trim() === '') { open = undefined; continue; }
+    if (NOT_PROSE.test(line)) throw new Error('the "## What\'s new" section may hold only paragraphs and lists');
+    const marker = LIST_ITEM.exec(line)?.[0];
+    if (marker === undefined && open) { open.text += `\n${line}`; continue; }
+    open = { item: marker !== undefined, text: line.slice(marker?.length ?? 0) };
+    blocks.push(open);
+  }
+  return blocks;
+}
 
 /**
- * The Store's "What's new in this version" from a release's notes: the first paragraph below the title, as plain text,
- * cut after the last sentence that fits STORE_NOTES_LIMIT. Throws when there is no such paragraph or sentence.
+ * The Store's "What's new in this version": the `## What's new` section of a release's notes as plain text, one line per
+ * paragraph or list item ("• "), cut after the last sentence or line that fits STORE_NOTES_LIMIT. Throws when the
+ * section is missing or empty, holds anything else, or nothing of it fits. check-release-notes.mjs asks the same of it.
  */
 export function storeReleaseNotes(markdown) {
   const lines = markdown.replace(/^\uFEFF/, '').replace(/<!--[\s\S]*?(?:-->|$)/g, '').split(/\r?\n/);
-  let at = 0;
-  const blank = () => at < lines.length && lines[at].trim() === '';
-  while (blank()) at++;
-  if (/^# /.test(lines[at] ?? '')) at++;
-  while (blank()) at++;
-  const paragraph = [];
-  for (; at < lines.length && lines[at].trim() !== '' && !NOT_PROSE.test(lines[at]); at++) paragraph.push(lines[at]);
-  const text = plainText(paragraph.join('\n'));
-  if (!text) throw new Error('the release notes have no first paragraph below the title');
+  const heading = lines.findIndex((line) => STORE_HEADING.test(line));
+  if (heading < 0) throw new Error('the release notes have no "## What\'s new" section');
+  const end = lines.findIndex((line, i) => i > heading && SECTION_END.test(line));
+  const text = blocksOf(lines.slice(heading + 1, end < 0 ? lines.length : end))
+    .map(({ item, text: block }) => ({ item, plain: plainText(block) }))
+    .filter(({ plain }) => plain)
+    .map(({ item, plain }) => (item ? `\u2022 ${plain}` : plain))
+    .join('\n');
+  if (!text) throw new Error('the release notes\' "## What\'s new" section is empty');
   if (text.length <= STORE_NOTES_LIMIT) return text;
-  // One character past the limit shows whether a sentence ends exactly on it.
-  const ends = [...text.slice(0, STORE_NOTES_LIMIT + 1).matchAll(/[.!?][)"'\u201d\u2019]*(?= )/g)];
+  // One character past the limit shows whether a sentence or line ends exactly on it.
+  const ends = [...text.slice(0, STORE_NOTES_LIMIT + 1).matchAll(/[.!?][)"'\u201d\u2019]*(?=\s)|(?=\n)/g)];
   const last = ends.at(-1);
-  if (!last) throw new Error(`the release notes' first paragraph is too long and no sentence ends within ${STORE_NOTES_LIMIT} characters`);
+  if (!last) throw new Error(`the "## What's new" section is too long and no sentence ends within ${STORE_NOTES_LIMIT} characters`);
   return text.slice(0, last.index + last[0].length);
 }
 

@@ -34,13 +34,20 @@ const MSIX_BYTES = Buffer.from('an msix package, already compressed\n');
 
 const NOTES = `# dilla desktop ${VERSION}
 
-Works with **server v0.5.0** and newer. See [the guide](https://example.invalid/guide).
+Works with server v0.5.0 and newer (wire 10).
+
+## What's new
+
+- **History** arrives on a new device within minutes. See [the guide](https://example.invalid/guide).
+- No wait after reconnecting.
 
 ## Calls
 
 - Not for the Store listing.
+
+Wire: 10
 `;
-const NOTES_TEXT = 'Works with server v0.5.0 and newer. See the guide.';
+const NOTES_TEXT = '\u2022 History arrives on a new device within minutes. See the guide.\n\u2022 No wait after reconnecting.';
 const readNotes = async () => NOTES;
 
 const temps = [];
@@ -461,47 +468,72 @@ test('store-submit\'s job timeout exceeds the script\'s worst case with margin',
   assert.ok(minutes * 60_000 >= WORST_CASE_MS + 10 * 60_000, `timeout-minutes ${minutes} leaves under 10 minutes of margin over ${WORST_CASE_MS / 60_000}`);
 });
 
-test('the Store release notes are the notes\' first paragraph as plain text', () => {
+const section = (body) => `# t\n\nWorks with server v0.5.0.\n\n## What's new\n\n${body}`;
+
+test('the Store release notes are the What\'s new section as plain text', () => {
   assert.equal(storeReleaseNotes(NOTES), NOTES_TEXT);
   const markdown = [
     '\uFEFF# dilla desktop 1.0.0',
     '',
+    'Works with server v0.5.0 (wire 10).',
+    '',
+    '## What\'s new  ',
     '<!-- internal: never in the listing -->',
     'A **bold** and __strong__ *start*, _too_: [a link](https://x.invalid/a_(b)), [ref][1], ![alt](y.png),',
     '<https://dilla.invalid>, `**literal**`, `<#id>`, snake_case_name, 2 * 3 * 4 and a \\*star\\*<br>.',
-    'Second line ~~gone~~.',
+    '',
+    '* one ~~gone~~',
+    '  that wraps',
+    '1. two',
+    '   - nested',
+    'Wire: 10',
+    'Server: 1.0.0',
     '## Next',
     'not this',
   ].join('\r\n');
-  assert.equal(storeReleaseNotes(markdown),
-    'A bold and strong start, too: a link, ref, alt, https://dilla.invalid, **literal**, <#id>, snake_case_name, 2 * 3 * 4 and a *star*. Second line gone.');
-  // The repo's own notes give a paragraph with no markdown left in it.
-  const real = storeReleaseNotes(readFileSync(new URL('../docs/releases/desktop/0.2.0-alpha.54.md', import.meta.url), 'utf8'));
-  assert.match(real, /^Works with server v0\.5\.0 and newer \(wire 10\)\..*to wait for the other\.$/);
+  assert.equal(storeReleaseNotes(markdown), [
+    'A bold and strong start, too: a link, ref, alt, https://dilla.invalid, **literal**, <#id>, snake_case_name, 2 * 3 * 4 and a *star*.',
+    '\u2022 one gone that wraps',
+    '\u2022 two',
+    '\u2022 nested',
+  ].join('\n'));
+  // The section may be the last thing in the file.
+  assert.equal(storeReleaseNotes(section('Faster.')), 'Faster.');
 });
 
-test('long release notes are cut at a sentence end within the Store limit', () => {
+test('long release notes are cut at a sentence or item end within the Store limit', () => {
   assert.equal(STORE_NOTES_LIMIT, 1500);
   const sentence = `${'x'.repeat(98)}. `; // 100 characters each
-  const cut = storeReleaseNotes(`# t\n\n${sentence.repeat(20)}`);
+  const cut = storeReleaseNotes(section(sentence.repeat(20)));
   assert.equal(cut, sentence.repeat(15).trimEnd());
   assert.ok(cut.length <= STORE_NOTES_LIMIT);
   const exact = `${'y'.repeat(1499)}.`;
-  assert.equal(storeReleaseNotes(`# t\n\n${exact} And more.`), exact);
-  // A version number's dots are no sentence end; no sentence end within the limit is an error, never a cut word.
-  assert.throws(() => storeReleaseNotes(`# t\n\n${'v0.5.0 '.repeat(300)}.`), /no sentence ends within 1500 characters/);
+  assert.equal(storeReleaseNotes(section(`${exact} And more.`)), exact);
+  // Items without a full stop end at their line.
+  const items = storeReleaseNotes(section(`- ${'z'.repeat(97)}\n`.repeat(20)));
+  assert.equal(items, Array(15).fill(`\u2022 ${'z'.repeat(97)}`).join('\n'));
+  // A version number's dots are no sentence end; no end within the limit is an error, never a cut word.
+  assert.throws(() => storeReleaseNotes(section(`${'v0.5.0 '.repeat(300)}.`)), /no sentence ends within 1500 characters/);
 });
 
-test('notes without a first paragraph are refused', () => {
-  for (const markdown of ['', '# title only\n', '# t\n\n## Calls\n\n- a\n', '# t\n\n- a list\n', '# t\n\nWire: 10\n', '# t\n\n<!-- hidden -->\n', '# t\n\n| a |\n', '# t\n\n```\ncode\n```\n']) {
-    assert.throws(() => storeReleaseNotes(markdown), /no first paragraph/, JSON.stringify(markdown));
+test('notes without a What\'s new section are refused', () => {
+  for (const markdown of ['', '# t\n\nOnly the compatibility line.\n\nWire: 10\n', '# t\n\n## Whats new\n\nx\n', '# t\n\n### What\'s new\n\nx\n', '<!--\n## What\'s new\n\nhidden\n-->\n']) {
+    assert.throws(() => storeReleaseNotes(markdown), /no "## What's new" section/, JSON.stringify(markdown));
+  }
+  for (const body of ['', '\n## Calls\n\n- a\n', 'Wire: 10\n', '<!-- hidden -->\n', '- \n']) {
+    assert.throws(() => storeReleaseNotes(section(body)), /section is empty/, JSON.stringify(body));
+  }
+  // Only paragraphs and lists: anything else is refused, never dropped in silence.
+  for (const body of ['Text.\n\n| a |\n', '```\ncode\n```\n', '> quoted\n', 'Text.\n\n### More\n\n- a\n']) {
+    assert.throws(() => storeReleaseNotes(section(body)), /only paragraphs and lists/, JSON.stringify(body));
   }
 });
 
 test('missing or empty release notes fail before any request', async () => {
   for (const [notes, needle] of [
     [async () => { throw Object.assign(new Error('/secret/path'), { code: 'ENOENT' }); }, /release notes \(docs\/releases\/desktop\/<version>\.md\) cannot be read/],
-    [async () => '# title only\n', /no first paragraph/],
+    [async () => '# title only\n', /no "## What's new" section/],
+    [async () => '## What\'s new\n', /section is empty/],
   ]) {
     const mock = mockStore(happyApi());
     const out = await runSubmit({ fetch: mock.fetch, notes });
