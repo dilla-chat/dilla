@@ -4175,6 +4175,9 @@ const ANDROID_VERIFY = [
 ];
 const ANDROID_SIGNING = '--v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true --v4-signing-enabled false';
 const ANDROID_SDK_INSTALL = "/usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager --install 'build-tools;35.0.0'";
+/** `yes` dies of SIGPIPE once sdkmanager stops reading, and under pipefail `yes | sdkmanager` fails the step
+ *  (android-v0.1.0-alpha.1); fed through process substitution, only sdkmanager's own status counts. */
+const ANDROID_SDK_LICENSES = '/usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null < <(yes)';
 export const ANDROID_RELEASE_STEPS = {
   build: [
     'git merge-base --is-ancestor "$GITHUB_SHA" origin/main',
@@ -4188,6 +4191,7 @@ export const ANDROID_RELEASE_STEPS = {
     'name: android-unsigned',
   ],
   sign: [
+    ANDROID_SDK_LICENSES,
     ANDROID_SDK_INSTALL,
     'run: echo "$UNSIGNED  $RUNNER_TEMP/unsigned/app-release-unsigned.apk" | sha256sum -c',
     "trap 'rm -f \"$ks\"' EXIT",
