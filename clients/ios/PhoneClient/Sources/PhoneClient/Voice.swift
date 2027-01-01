@@ -47,12 +47,15 @@ public enum VoiceNote: Equatable, Sendable { case startRefused, joinFailed, leav
   public init(_ voice: @escaping @MainActor () -> (any VoiceCalls)?) { self.voice = voice }
 
   /// Makes `body` after every call asked for before it, then `then` with whether it went through (false without a client).
+  /// `while`: asked on the main actor just before `body` would run; false leaves out `body` and `then` both.
   @discardableResult public func send(
-    _ body: @escaping @Sendable (any VoiceCalls) throws -> Void, then: @escaping @MainActor (Bool) async -> Void = { _ in }
+    _ body: @escaping @Sendable (any VoiceCalls) throws -> Void, then: @escaping @MainActor (Bool) async -> Void = { _ in },
+    while live: (@MainActor @Sendable () -> Bool)? = nil
   ) -> Task<Bool, Never> {
     let (previous, voice, calls) = (last, voice, calls)
     let task = Task { @MainActor in
       _ = await previous?.value
+      if let live, !live() { return false }
       return await Self.make(body, on: voice(), calls, then)
     }
     last = task
@@ -324,11 +327,21 @@ extension CallKitController: PhoneCall {}
       call?.channelId = channelId
       guard current.joined || current.joining else { return }
       let micAllowed = current.micAllowed
-      line.send({ try $0.voiceJoin(channelId: channelId, micAllowed: micAllowed) }) { [weak self] done in
-        guard !done, let self, let now = self.call, now.id == current.id, !now.ending else { return }
-        self.note(.joinFailed)
-        self.end(report: true)
-      }
+      // A move waits behind the join and the moves before it: it is left out once its call is over or ending, so the engine is never
+      // sent into a room without the system's call. One that reached the engine all the same is left again.
+      let live: @MainActor @Sendable () -> Bool = { [weak self] in self?.call.map { $0.id == current.id && !$0.ending } ?? false }
+      line.send(
+        { try $0.voiceJoin(channelId: channelId, micAllowed: micAllowed) },
+        then: { [weak self] done in
+          guard let self else { return }
+          guard live() else {
+            if done, self.call == nil || self.call?.id == current.id { self.line.sendNow { try $0.voiceLeave() } }
+            return
+          }
+          guard !done else { return }
+          self.note(.joinFailed)
+          self.end(report: true)
+        }, while: live)
       return
     }
     guard pressed == nil else {

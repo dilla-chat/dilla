@@ -189,6 +189,72 @@ import Testing
     #expect(w.voice.said.filter { if case .join = $0 { true } else { false } } == [.join(channel, micAllowed: true), .join(other, micAllowed: true)])
   }
 
+  /// A move asked for during the join never outlives the call: a leave before it runs takes it away, so the engine is never left in
+  /// a room without the system's call (the re-review's C1).
+  @Test func aLeaveDuringTheJoinTakesTheMoveAway() async throws {
+    let w = World()
+    let other = String(repeating: "d", count: 32)
+    await w.calls.join(channelId: channel)
+    w.calls.didActivate()
+    await w.calls.join(channelId: other)
+    await w.calls.leave()
+    await w.settled()
+    #expect(!w.voice.said.contains(.join(other, micAllowed: true)), "\(w.voice.said)")
+    #expect(!w.calls.isLive)
+  }
+
+  @Test func aJoinThatFailsTakesTheMoveAway() async throws {
+    let w = World()
+    let other = String(repeating: "d", count: 32)
+    w.voice.refusesJoin = true
+    await w.calls.join(channelId: channel)
+    w.calls.didActivate()
+    await w.calls.join(channelId: other)
+    await w.settled()
+    #expect(!w.voice.said.contains(.join(other, micAllowed: true)), "\(w.voice.said)")
+    #expect(!w.calls.isLive)
+  }
+
+  @Test func aLeaveTakesEveryMoveAway() async throws {
+    let w = World()
+    let (second, third) = (String(repeating: "d", count: 32), String(repeating: "e", count: 32))
+    await w.calls.join(channelId: channel)
+    w.calls.didActivate()
+    await w.calls.join(channelId: second)
+    await w.calls.join(channelId: third)
+    await w.calls.leave()
+    await w.settled()
+    #expect(!w.voice.said.contains(.join(second, micAllowed: true)) && !w.voice.said.contains(.join(third, micAllowed: true)), "\(w.voice.said)")
+  }
+
+  /// The same from a joined call: two moves, then a leave.
+  @Test func aLeaveTakesTheMovesOfAJoinedCallAway() async throws {
+    let w = World()
+    let (second, third) = (String(repeating: "d", count: 32), String(repeating: "e", count: 32))
+    await w.running()
+    w.voice.joinWaitsForALeave = true
+    await w.calls.join(channelId: second)
+    await w.calls.join(channelId: third)
+    await w.calls.leave()
+    await w.settled()
+    #expect(!w.voice.said.contains(.join(third, micAllowed: true)), "\(w.voice.said)")
+    #expect(w.voice.said.last == .leave || !w.voice.said.suffix(from: (w.voice.said.lastIndex(of: .leave) ?? 0)).contains { if case .join = $0 { true } else { false } }, "no join after the leave: \(w.voice.said)")
+  }
+
+  /// A move that the engine took just as the leave came is left again: the engine ends outside every room.
+  @Test func aMoveTheEngineTookAsTheLeaveCameIsLeftAgain() async throws {
+    let w = World()
+    await w.running()
+    w.voice.joinSucceedsAsALeaveComes = true
+    let other = String(repeating: "d", count: 32)
+    await w.calls.join(channelId: other)
+    while !w.voice.said.contains(.join(other, micAllowed: true)) { await Task.yield() }
+    await w.calls.leave()
+    await w.settled()
+    let said = w.voice.said, moved = try #require(said.lastIndex(of: .join(other, micAllowed: true)))
+    #expect(said[moved...].contains(.leave) && said.last == .leave && said.filter { $0 == .leave }.count == 2, "\(said)")
+  }
+
   /// Another room pressed while the microphone is being asked for: the call goes there.
   @Test func anotherRoomWhileTheMicrophoneIsAskedGoesThere() async throws {
     let gate = Gate()
