@@ -26,6 +26,7 @@
     "check:phone-design": "node scripts/gen-phone-design.mjs --check",
     "check:copy": "node scripts/check-ui-copy.mjs",
     "check:log-privacy": "node scripts/check-log-privacy.mjs",
+    "check:one-call-driver": "node scripts/check-one-call-driver.mjs",
     "test:copy-check": "node --test scripts/check-ui-copy.test.mjs",
     "check:ci": "node scripts/check-ci-workflow.mjs",
     "check:bot-ops": "node scripts/check-bot-operations.mjs",

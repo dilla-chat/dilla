@@ -1410,6 +1410,9 @@ export const GPUI_PINNED_STEPS = {
   desktopNodeTests: ["# Linux only, as in the old web CI: they read docs and generated CSS byte for byte, and a Windows checkout is CRLF.", "- if: runner.os == 'Linux'", `  run: ${DESKTOP_NODE_TESTS}`].join('\n'),
   // Every behaviour-gate test title has a row in clients/desktop/BEHAVIOUR-GATES.md (scripts/behaviour-gates.test.mjs, Task 28).
   behaviourGates: '- run: node --test scripts/behaviour-gates.test.mjs',
+  // One call driver (phone voice plan, section 2): the gate that keeps dilla-call-session the only copy of the call driver,
+  // and the shipping code outside dilla-client off `Calls::join` and `media_epoch`. Never cut (plan section 11).
+  oneCallDriver: ['- run: node --test scripts/check-one-call-driver.test.mjs', '- run: npm run check:one-call-driver'].join('\n'),
   // Node without npm packages (gpuiNoNpmProblems): the scripts these jobs run need none.
   node: ['- uses: actions/setup-node@<commit>', '  with:', '    node-version-file: .nvmrc'].join('\n'),
   build: gpuiHostBuild(),
@@ -1642,7 +1645,7 @@ export const GPUI_PINNED_STEPS = {
 };
 
 /** The job(s) each GPUI_PINNED_STEPS entry must be in; an entry not named here belongs to the gpui-linux job. */
-const GPUI_PIN_JOBS = { rustfmt: ['gpui'], macParity: ['gpui'], macVideoToolbox: ['gpui'], tokens: ['gpui'], strings: ['gpui'], desktopNodeTests: ['gpui'], behaviourGates: ['gpui'], node: ['gpui', 'gpui-linux'], build: ['gpui'], macAudio: ['gpui'], macCalls: ['gpui'], linuxNotifications: ['gpui'], audioFigures: ['gpui'], linuxGlobalMenu: ['gpui'], linuxPackageFormat: ['gpui'] };
+const GPUI_PIN_JOBS = { rustfmt: ['gpui'], macParity: ['gpui'], macVideoToolbox: ['gpui'], tokens: ['gpui'], strings: ['gpui'], desktopNodeTests: ['gpui'], behaviourGates: ['gpui'], oneCallDriver: ['gpui'], node: ['gpui', 'gpui-linux'], build: ['gpui'], macAudio: ['gpui'], macCalls: ['gpui'], linuxNotifications: ['gpui'], audioFigures: ['gpui'], linuxGlobalMenu: ['gpui'], linuxPackageFormat: ['gpui'] };
 
 /** The GPUI crates' integration-test directories (relative to the repository root) and the `cargo test -p` crate each one's `--ignored` run names. */
 const GPUI_IGNORED_TEST_DIRS = [['clients/desktop/dilla-client/tests', 'dilla-client'], ['clients/desktop/dilla-desktop/tests', 'dilla-desktop'], ['clients/desktop/dilla-media/tests', 'dilla-media'], ['clients/desktop/dilla-desktop-ui/tests', 'dilla-desktop-ui'], ['clients/desktop/parity/tests', 'dilla-parity']];

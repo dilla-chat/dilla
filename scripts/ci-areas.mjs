@@ -106,8 +106,8 @@ export const PATH_RULES = [
   // Local tools for both products, run by no workflow: the cargo wrapper, the target/ cap, the toolchain doctor.
   { areas: ['ci'], patterns: ['scripts/cargo.*', 'scripts/target-cap.mjs', 'scripts/doctor-rust.sh', 'scripts/private-pipewire-burst.sh'] },
   // desktop-gpui.yml's gpui job: the token and string generators' tests, the behaviour gates, the strings tests that
-  // import check-ui-copy's FORBIDDEN, the log-privacy guard (check-log-privacy, its test and allowlist), the macOS audio-device probe; the emoji table generator (dilla-emoji).
-  { areas: ['desktop'], patterns: ['scripts/gen-gpui-*', 'scripts/behaviour-gates*', 'scripts/check-ui-copy*', 'scripts/check-log-privacy*', 'scripts/gen-emoji-data.mjs', 'scripts/mac-*.swift'] },
+  // import check-ui-copy's FORBIDDEN, the log-privacy guard (check-log-privacy, its test and allowlist), the one-call-driver guard (check-one-call-driver), the macOS audio-device probe; the emoji table generator (dilla-emoji).
+  { areas: ['desktop'], patterns: ['scripts/gen-gpui-*', 'scripts/behaviour-gates*', 'scripts/check-ui-copy*', 'scripts/check-log-privacy*', 'scripts/check-one-call-driver*', 'scripts/gen-emoji-data.mjs', 'scripts/mac-*.swift'] },
   // The phones' generator and source check, and the tool that shoots their screens. The desktop's string generator is theirs
   // too: they take the words both clients share through it.
   { areas: ['mobile'], patterns: ['scripts/gen-phone-*', 'scripts/check-phone-*', 'scripts/phone-shots*', 'scripts/phone-walk*', 'scripts/testdata/phone-*', 'scripts/gen-gpui-strings*'] },
