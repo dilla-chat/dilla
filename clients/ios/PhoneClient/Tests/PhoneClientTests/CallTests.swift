@@ -465,7 +465,7 @@ extension CallTests.World {
 
 /// The engine's voice calls, as said.
 final class FakeVoice: VoiceCalls, @unchecked Sendable {
-  enum Said: Equatable { case join(String, micAllowed: Bool), leave, mute(Bool), interrupted(Bool), routeChanged }
+  enum Said: Equatable { case join(String, micAllowed: Bool), leave, mute(Bool), deafen(Bool), interrupted(Bool), routeChanged }
   private let lock = NSLock()
   private var all: [Said] = []
   private var flags = (join: false, mute: false, waits: false, endedByLeave: false, inAsALeaveComes: false, muteAsALeaveComes: false)
@@ -532,6 +532,17 @@ final class FakeVoice: VoiceCalls, @unchecked Sendable {
   }
   func voiceInterrupted(on: Bool) throws { note(.interrupted(on)) }
   func voiceRouteChanged() throws { note(.routeChanged) }
+  func voiceDeafen(on: Bool) throws { note(.deafen(on)) }
+  func voicePreview(channelId: String) throws -> VoicePreviewView { throw EngineError("E_UNKNOWN_CHANNEL") }
+  /// The room the engine answers with.
+  var room: RoomView? {
+    get { lock.withLock { shown } }
+    set { lock.withLock { shown = newValue } }
+  }
+  private var shown: RoomView?
+  func voiceRoom() -> RoomView? { room }
+  func voicePersonVolume(personId: String, percent: UInt32) throws {}
+  func voiceMuteForMe(personId: String, on: Bool) throws {}
 }
 
 /// CallKit as the controller sees it: a request is answered with the provider's perform call at once, as CXCallController does

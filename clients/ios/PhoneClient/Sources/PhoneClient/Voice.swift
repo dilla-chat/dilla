@@ -17,6 +17,15 @@ public protocol VoiceCalls: AnyObject, Sendable {
   func voiceInterrupted(on: Bool) throws
   /// The microphone and the speaker reopen on the current default.
   func voiceRouteChanged() throws
+  /// A deafened person is muted too. A moderator's deafen is not lifted by it.
+  func voiceDeafen(on: Bool) throws
+  /// The channel before joining it; sends nothing.
+  func voicePreview(channelId: String) throws -> VoicePreviewView
+  /// The room while a call joins, runs or has just ended; nil with no call. Cheap.
+  func voiceRoom() -> RoomView?
+  /// For this person alone: 0 to 200 %.
+  func voicePersonVolume(personId: String, percent: UInt32) throws
+  func voiceMuteForMe(personId: String, on: Bool) throws
 }
 
 /// What the app may note of a call: a code, nothing else (App/Dilla/Diag.swift).

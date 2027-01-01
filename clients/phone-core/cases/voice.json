@@ -1,0 +1,68 @@
+{
+  "note": [
+    "What both phones make of the engine's voice records (clients/phone-engine/SURFACE.md, Voice v1). Read by the iPhone's PhoneClient and ScreenModels tests; Android's will read the same.",
+    "Inputs use the engine's names (phase Live, mic MutedByModerator); what a page shows uses words of its own, named below. A field that is not named is false, null or empty.",
+    "people: the one sign a person carries besides speaking, by what matters most: a moderator's mute before one's own deafen, a deafen before a mute (a deafened person is muted too), idle last.",
+    "bar: the call bar of Home and a conversation, from the room. Rejoining wins; then any microphone but On is muted; no bar once the call has ended.",
+    "line: the room header's line under the name. notConnected while an end is set or the media is not in; paused for a joined but paused call; connecting while rejoining; weak with a Weak banner; connectedMs with a ping; else connected.",
+    "systemMuted: whether the system's call (CallKit, Telecom) shows muted, from the dock: any microphone but On, and a deafened person, is muted there.",
+    "told: what the room says by itself between two lists. Who joins or leaves, by name, only while five are here at most before and after, never oneself; nothing while the call cannot tell (not connected, paused or rejoining), and the first list after that begins again. One's own microphone only between On and Muted, also while paused, and never while the banner is NoMicrophone or MicrophoneBlocked."
+  ],
+  "people": [
+    { "view": {}, "mark": "none" },
+    { "view": { "speaking": true }, "mark": "none", "speaking": true },
+    { "view": { "muted": true }, "mark": "muted" },
+    { "view": { "muted": true, "deafened": true }, "mark": "deafened" },
+    { "view": { "muted": true, "mutedByModerator": true }, "mark": "mutedByModerator" },
+    { "view": { "deafened": true, "mutedByModerator": true }, "mark": "mutedByModerator" },
+    { "view": { "idle": true }, "mark": "idle" },
+    { "view": { "idle": true, "muted": true }, "mark": "muted" },
+    { "view": { "isYou": true, "speaking": true }, "mark": "none", "speaking": true, "you": true }
+  ],
+  "bar": [
+    { "phase": "Live", "mic": "On", "bar": "connected" },
+    { "phase": "Joining", "mic": "On", "bar": "connected" },
+    { "phase": "Live", "mic": "Muted", "bar": "muted" },
+    { "phase": "Live", "mic": "Off", "bar": "muted" },
+    { "phase": "Live", "mic": "MutedByModerator", "bar": "muted" },
+    { "phase": "Rejoining", "mic": "Muted", "bar": "rejoining" },
+    { "phase": "Rejoining", "mic": "On", "bar": "rejoining" },
+    { "phase": "Ended", "mic": "On", "end": "Lost", "bar": null },
+    { "phase": "Live", "mic": "On", "end": "Over", "bar": null }
+  ],
+  "line": [
+    { "connected": true, "ping": 24, "line": "connectedMs" },
+    { "connected": true, "line": "connected" },
+    { "connected": false, "line": "notConnected" },
+    { "connected": true, "ping": 24, "end": "Lost", "line": "notConnected" },
+    { "connected": true, "ping": 24, "paused": true, "banner": "OnHoldForPhoneCall", "line": "paused" },
+    { "connected": true, "paused": true, "banner": "MutedByModerator", "line": "paused" },
+    { "connected": true, "ping": 24, "banner": "Rejoining", "line": "connecting" },
+    { "connected": true, "ping": 320, "banner": { "Weak": 320 }, "line": "weak" },
+    { "connected": true, "ping": 24, "banner": "NoMicrophone", "line": "connectedMs" }
+  ],
+  "systemMuted": [
+    { "dock": { "mic": "On" }, "muted": false },
+    { "dock": { "mic": "Muted" }, "muted": true },
+    { "dock": { "mic": "Off" }, "muted": true },
+    { "dock": { "mic": "MutedByModerator" }, "muted": true },
+    { "dock": { "mic": "On", "deafened": true }, "muted": true },
+    { "dock": { "mic": "Muted", "deafened": true, "deafenedByModerator": true }, "muted": true }
+  ],
+  "told": [
+    { "before": { "people": ["you", "mira"] }, "after": { "people": ["you", "mira", "sam"] }, "told": [{ "joined": "sam" }] },
+    { "before": { "people": ["you", "mira", "sam"] }, "after": { "people": ["you", "sam"] }, "told": [{ "left": "mira" }] },
+    { "before": { "people": ["you", "mira"] }, "after": { "people": ["you", "sam", "lin"] }, "told": [{ "joined": "sam" }, { "joined": "lin" }, { "left": "mira" }] },
+    { "before": { "people": ["you", "mira", "sam", "lin", "kari"] }, "after": { "people": ["you", "mira", "sam", "lin", "kari", "tor"] }, "told": [] },
+    { "before": { "people": ["you", "mira", "sam", "lin", "kari", "tor"] }, "after": { "people": ["you", "mira", "sam", "lin", "kari"] }, "told": [] },
+    { "before": { "people": ["mira"] }, "after": { "people": ["you", "mira"] }, "told": [] },
+    { "before": { "people": ["you", "mira"], "cannotTell": true }, "after": { "people": ["you", "mira", "sam"] }, "told": [] },
+    { "before": { "people": ["you", "mira"] }, "after": { "people": ["you", "mira", "sam"], "cannotTell": true }, "told": [] },
+    { "before": { "people": ["you"], "mic": "On" }, "after": { "people": ["you"], "mic": "Muted" }, "told": [{ "microphone": "muted" }] },
+    { "before": { "people": ["you"], "mic": "Muted" }, "after": { "people": ["you"], "mic": "On" }, "told": [{ "microphone": "on" }] },
+    { "before": { "people": ["you"], "mic": "Muted", "cannotTell": true }, "after": { "people": ["you"], "mic": "On", "cannotTell": true }, "told": [{ "microphone": "on" }] },
+    { "before": { "people": ["you"], "mic": "On" }, "after": { "people": ["you"], "mic": "Off" }, "told": [] },
+    { "before": { "people": ["you"], "mic": "On" }, "after": { "people": ["you"], "mic": "Muted", "banner": "MicrophoneBlocked" }, "told": [] },
+    { "before": { "people": ["you"], "mic": "On" }, "after": { "people": ["you"], "mic": "MutedByModerator" }, "told": [] }
+  ]
+}
