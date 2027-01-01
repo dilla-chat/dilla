@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use dilla_client::Client;
-use dilla_client::features::voice::{MediaLink, MicAsk, Voice};
+use dilla_client::features::voice::{MediaLink, Voice};
 use dilla_client::features::voice_prefs::values::{InputMode, NoisePreference, VoiceValues};
 use dilla_client::features::voice_prefs::volume::{GainState, gain_of};
 use dilla_client::state::voice::{CameraStart, LocalShare, SfuRemote, ShareSetting, VoiceNotice};
@@ -24,38 +24,19 @@ use dilla_media::sources::OpenError;
 use dilla_media::sources::desktop::{self, DesktopSource};
 use dilla_media::stop::{StopTicket, Stoppable, Stops, Stream};
 use dilla_media::{
-    Call, CallOptions, CaptureSource, EpochFeed, IceServer, LiveKitToken, LocalVideos, MediaEvent,
-    Mic, MuteSwitch, RemoteVideos, ShareKind, ShareOptions, Side,
+    Call, CallOptions, CaptureSource, LocalVideos, MediaEvent, Mic, MuteSwitch, RemoteVideos,
+    ShareKind, ShareOptions, Side,
 };
 use tokio::sync::{mpsc, watch};
-use zeroize::Zeroizing;
 
 use super::frames::FrameFeed;
 
-/// session.ts `ownGate`: the microphone sends (not muted, deafened or with push to talk up) and the call is not paused.
-pub fn own_gate(s: &AppState, ptt_mode: bool) -> bool {
-    mic_open(s, ptt_mode) && !s.voice.call.paused()
-}
-
-/// The devices drawn speaking: the remote ones whose ring the call lit (`remote`, hex, [`Call::remote_speaking`]: any
-/// of their audio played over the line; this device's own entry, should the SFU ever send one back, is left out) and
-/// this device while its own ring is lit and its microphone sends (`own_on`, [`Call::local_speaking`] and
-/// [`own_gate`]).
-pub fn speaking_set(
-    remote: &BTreeSet<String>,
-    own: Option<DeviceId>,
-    own_on: bool,
-) -> BTreeSet<DeviceId> {
-    let mut set: BTreeSet<DeviceId> = remote
-        .iter()
-        .filter_map(|h| unhex(h).map(DeviceId))
-        .collect();
-    set.retain(|d| Some(*d) != own);
-    if let (Some(own), true) = (own, own_on) {
-        set.insert(own);
-    }
-    set
-}
+// The one call driver (phone voice plan, section 2): what of the call needs neither a window nor a share.
+use dilla_call_session::{
+    CallOver, feed_epochs, follow_apart, follow_call, hex, is_current, mic_want, same_join,
+    session_closed, speaking_set, superseded, token_of, unhex, until_over,
+};
+pub use dilla_call_session::{own_gate, own_switches};
 
 /// The call's microphone from Task 19's voice values: the chosen input, its noise choice (Automatic is the enhanced
 /// suppressor where it runs, Lightweight libwebrtc's), echo cancellation and gain control as set, and the input stage
@@ -223,7 +204,7 @@ impl CallMic for Call {
 }
 
 /// The voice settings the call's loop applied to the microphone. The mute and the deafen are not the loop's
-/// ([`follow_mute`]).
+/// ([`dilla_call_session::follow_mute`]).
 pub struct MicApplied {
     settings: MicSettings,
 }
@@ -289,146 +270,6 @@ impl MicApplied {
         }
         self.settings = now;
     }
-}
-
-/// The person's own switches as the published state has them.
-fn published(s: &AppState) -> MicAsk {
-    MicAsk {
-        muted: s.voice.self_mute,
-        deafened: s.voice.self_deaf,
-        ptt_held: s.voice.ptt_held,
-    }
-}
-
-/// The person's own switches as they count now, for the microphone and for what is drawn alike: each is closed when the
-/// published state or what was last asked closes it, and open only when both are open. So a press that closes counts at
-/// once, and one that opens counts when the state says so too. A deafened device is muted. A moderator's mute is not in it.
-pub fn own_switches(s: &AppState, ask: MicAsk) -> MicAsk {
-    let state = published(s);
-    let deafened = state.deafened || ask.deafened;
-    MicAsk {
-        muted: state.muted || ask.muted || deafened,
-        deafened,
-        ptt_held: state.ptt_held && ask.ptt_held,
-    }
-}
-
-/// What the call's microphone should be now, `(muted, deafened)`, from the state and the ask ([`own_switches`]) and the
-/// settings as they are now (review I2: the mode is read on every change of the state, so a switch to push to talk
-/// mid-call applies at once, as session.ts `setMode` does). A moderator's mute closes it whatever is asked.
-pub fn mic_want(prefs: &dilla_client::prefs::Prefs, s: &AppState, ask: MicAsk) -> (bool, bool) {
-    let ptt = VoiceValues::read(prefs).mode == InputMode::Ptt;
-    let (_, server_deaf) = dilla_client::features::voice_moderation::own_locked(s);
-    let own = own_switches(s, ask);
-    (!opens(s, own, ptt), own.deafened || server_deaf)
-}
-
-/// Applies `(muted, deafened)` ([`mic_want`]) as it is now and on every change of the state or the ask, and awaits nothing
-/// else: nothing the call's loop or the client's publisher waits for can hold a mute back. Once no state can come any more
-/// it applies `(true, true)` and returns; ended from outside (the call is over) or by a panic it applies the same as it
-/// goes, also when it never ran. Nothing starts it again: a microphone whose follower is gone stays closed for the rest of its call. The ask's
-/// sender says nothing of an end: it may outlive the client, and once it is gone the last ask stands.
-fn follow_mute<F: FnMut((bool, bool))>(
-    mut states: watch::Receiver<Arc<AppState>>,
-    mut asks: watch::Receiver<MicAsk>,
-    prefs: dilla_client::prefs::Prefs,
-    apply: F,
-) -> impl std::future::Future<Output = ()> + use<F> {
-    let mut apply = EndsClosed(apply);
-    async move {
-        let mut applied = None;
-        let mut asking = true;
-        loop {
-            // The ask last: it is the newer of the two.
-            let s = states.borrow_and_update().clone();
-            let ask = *asks.borrow_and_update();
-            let want = mic_want(&prefs, &s, ask);
-            if applied != Some(want) {
-                (apply.0)(want);
-                applied = Some(want);
-            }
-            tokio::select! {
-                r = states.changed() => if r.is_err() { return },
-                r = asks.changed(), if asking => asking = r.is_ok(),
-            }
-        }
-    }
-}
-
-/// [`follow_mute`]'s end, whichever way it comes: the last thing applied is `(true, true)`.
-struct EndsClosed<F: FnMut((bool, bool))>(F);
-
-impl<F: FnMut((bool, bool))> Drop for EndsClosed<F> {
-    fn drop(&mut self) {
-        // Also when a panic ended it. A second panic, here, may not leave this drop: it would end the process.
-        let close = std::panic::AssertUnwindSafe(|| (self.0)((true, true)));
-        let _ = std::panic::catch_unwind(close);
-    }
-}
-
-/// [`follow_mute`] for one call's `switch`, until `link`'s join is over ([`superseded`]): a leave or a move closes the
-/// switch at once, also while the call still joins. The call's loop ends on the same condition ([`until_over`]), so a rejoin
-/// of the same call gets a switch and a follower of its own.
-fn follow_call(
-    states: watch::Receiver<Arc<AppState>>,
-    asks: watch::Receiver<MicAsk>,
-    prefs: dilla_client::prefs::Prefs,
-    links: watch::Receiver<Option<Arc<MediaLink>>>,
-    link: Arc<MediaLink>,
-    switch: MuteSwitch,
-) -> impl std::future::Future<Output = ()> {
-    let mute = follow_mute(
-        states,
-        asks,
-        prefs,
-        drive(switch, links.clone(), link.clone()),
-    );
-    async move {
-        tokio::select! {
-            biased;
-            () = superseded(links, &link) => {}
-            () = mute => {}
-        }
-    }
-}
-
-/// Runs a call's `follower` as a task of its own, ended when the set is dropped. It has run once when this returns: a task
-/// that was only spawned waits until the caller does, and a join opens its devices first.
-async fn follow_apart(
-    follower: impl std::future::Future<Output = ()> + Send + 'static,
-) -> tokio::task::JoinSet<()> {
-    let mut set = tokio::task::JoinSet::new();
-    set.spawn(follower);
-    tokio::task::yield_now().await;
-    set
-}
-
-/// What [`follow_call`] applies to: the call's own switch. The check here is for a leave or a move that lands after
-/// [`follow_call`] looked at the link and before [`follow_mute`] reads the state, in one poll: that state has lost the call,
-/// and with it a moderator's mute, and may not open the switch. (The client takes the link away before it publishes it.)
-fn drive(
-    switch: MuteSwitch,
-    links: watch::Receiver<Option<Arc<MediaLink>>>,
-    link: Arc<MediaLink>,
-) -> impl FnMut((bool, bool)) {
-    move |(muted, deafened)| {
-        let over = !is_current(&links, &link);
-        // The mute first: it is the one that may not wait.
-        switch.set_muted(muted || over);
-        switch.set_deafened(deafened || over);
-    }
-}
-
-/// The microphone is open: not muted or deafened by this person or by a moderator (the call's community), and in
-/// push-to-talk mode only while the key is held.
-pub fn mic_open(s: &AppState, ptt_mode: bool) -> bool {
-    opens(s, published(s), ptt_mode)
-}
-
-/// [`mic_open`] with the person's own switches as `own` has them.
-fn opens(s: &AppState, own: MicAsk, ptt_mode: bool) -> bool {
-    let (server_mute, _) = dilla_client::features::voice_moderation::own_locked(s);
-    !(own.muted || own.deafened || server_mute) && (!ptt_mode || own.ptt_held)
 }
 
 /// stats.ts `LINK_EVERY_MS`: how often the link's ping is read.
@@ -1300,10 +1141,6 @@ pub fn gains(v: &VoiceValues, s: &AppState) -> std::collections::BTreeMap<(Strin
     out
 }
 
-fn hex(b: &[u8; 16]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
-}
-
 impl MediaSession {
     pub fn start(client: &Client, sources: SourceFactory) -> std::io::Result<MediaSession> {
         Self::start_on(client, sources, dilla_media::devices::system())
@@ -1913,11 +1750,6 @@ impl Drop for LiveGuard {
     }
 }
 
-/// Resolves once the session is dropped (`Ctx::closed`'s sender is gone).
-async fn session_closed(mut closed: watch::Receiver<()>) {
-    while closed.changed().await.is_ok() {}
-}
-
 impl Ctx {
     /// Task 19's validated voice settings (`voice.*` in the instance's prefs): what Settings -> Voice wrote.
     fn values(&self) -> VoiceValues {
@@ -2085,86 +1917,6 @@ fn with_share_cap(options: CallOptions, link: &MediaLink) -> CallOptions {
         share_cap_bps: link.max_share_bitrate_bps,
         ..options
     }
-}
-
-fn token_of(link: &MediaLink) -> LiveKitToken {
-    LiveKitToken {
-        url: link.url.clone(),
-        token: link.token.clone(),
-        ice_servers: link
-            .ice_servers
-            .iter()
-            .map(|(urls, username, credential)| IceServer {
-                urls: urls.clone(),
-                username: username.clone(),
-                // livekit's `IceServer` takes a plain `String`: this copy is not zeroized (the TURN credential is a
-                // short-lived per-call secret the SFU minted, not a key).
-                password: credential.to_string(),
-            })
-            .collect(),
-    }
-}
-
-/// Where the epoch feeder drops the keys once the call's media exists.
-type MediaSlot = Arc<std::sync::OnceLock<Arc<dilla_media::transform::CallMedia>>>;
-
-/// Hands each epoch the call group reaches to the media, in order; an epoch the core's gate refused (the link's epochs
-/// turn `None`) drops every media key (WB security I1) until the next one.
-fn feed_epochs(link: &MediaLink) -> (Arc<EpochFeed>, MediaSlot, tokio::task::JoinHandle<()>) {
-    let feed = EpochFeed::new();
-    let slot: MediaSlot = Arc::default();
-    let mut epochs = link.epochs.clone();
-    let out = feed.clone();
-    let media = slot.clone();
-    let task = tokio::spawn(async move {
-        let mut suspended = false;
-        loop {
-            let e = epochs.borrow_and_update().clone();
-            apply_epoch(
-                e.as_deref(),
-                &mut suspended,
-                &out,
-                media.get().map(|m| &**m),
-            );
-            if epochs.changed().await.is_err() {
-                return;
-            }
-        }
-    });
-    (feed, slot, task)
-}
-
-/// One step of the epoch feeder: `None` (the gate refused the newest epoch) suspends the call's keys; an epoch goes to
-/// the feed, and (ruling R24) the epoch a refusal suspended, passing again, is installed into the call's media directly
-/// (the feed already has it), so its suspended sender resumes with its counter.
-pub fn apply_epoch(
-    e: Option<&dilla_client::calls::MediaEpoch>,
-    suspended: &mut bool,
-    out: &EpochFeed,
-    media: Option<&dilla_media::transform::CallMedia>,
-) {
-    let Some(e) = e else {
-        if let Some(m) = media {
-            m.drop_keys();
-            *suspended = true;
-        }
-        return;
-    };
-    let roster: Vec<(u16, [u8; 16])> = e.roster.iter().map(|(l, d, _)| (*l, *d)).collect();
-    if *suspended
-        && out.current() == Some(e.epoch)
-        && let Some(m) = media
-        && let Err(err) = m.install_epoch(e.epoch, &e.base_key, &roster, e.own_leaf)
-    {
-        log::warn!("voice: the epoch did not resume ({})", err.code());
-    }
-    *suspended = false;
-    out.publish(dilla_media::MediaEpoch {
-        epoch: e.epoch,
-        base_key: Zeroizing::new(*e.base_key),
-        roster,
-        own_leaf: e.own_leaf,
-    });
 }
 
 async fn in_call(
@@ -2805,61 +2557,6 @@ async fn handle_command(
     }
 }
 
-/// Whether two links are of one join. The call's id does not say: a rejoin within the seconds a call outlives its last
-/// member is the same call. The epochs do: each join hands on a channel of its own, and a link renewed within a join (a
-/// new token) could only go on with that one.
-fn same_join(a: &MediaLink, b: &MediaLink) -> bool {
-    a.call_id == b.call_id && a.epochs.same_channel(&b.epochs)
-}
-
-/// Whether `link`'s join is still what this device's media should be in.
-fn is_current(links: &watch::Receiver<Option<Arc<MediaLink>>>, link: &MediaLink) -> bool {
-    links.borrow().as_ref().is_some_and(|l| same_join(l, link))
-}
-
-/// Resolves once `link`'s join is no longer the current one (left, or replaced by another call's or a rejoin's).
-async fn superseded(mut links: watch::Receiver<Option<Arc<MediaLink>>>, link: &MediaLink) {
-    loop {
-        if !is_current(&links, link) {
-            return;
-        }
-        if links.changed().await.is_err() {
-            return;
-        }
-    }
-}
-
-/// Why a call's loop ended.
-#[derive(Debug, PartialEq, Eq)]
-enum CallOver {
-    /// The session was dropped.
-    SessionClosed,
-    /// The person left, moved, or left and came back: the client has done all of that call's end.
-    Superseded,
-    /// The room ended on its own (`None`: its events stopped with no reason).
-    Room(Option<dilla_media::RoomEnd>),
-    /// The loop itself: nothing can reach it any more.
-    Loop,
-}
-
-/// Runs `session`, the loop of `link`'s join, until the call is over, and drops it then with whatever it awaits: no answer
-/// it waits for holds an end back. Of ends that come together the first in [`CallOver`]'s order counts.
-async fn until_over(
-    closed: watch::Receiver<()>,
-    links: watch::Receiver<Option<Arc<MediaLink>>>,
-    link: &MediaLink,
-    mut room_end: watch::Receiver<Option<dilla_media::RoomEnd>>,
-    session: impl std::future::Future<Output = ()>,
-) -> CallOver {
-    tokio::select! {
-        biased;
-        () = session_closed(closed) => CallOver::SessionClosed,
-        () = superseded(links, link) => CallOver::Superseded,
-        end = async { room_end.wait_for(Option::is_some).await.map_or(None, |end| *end) } => CallOver::Room(end),
-        () = session => CallOver::Loop,
-    }
-}
-
 /// The media layer's peers as the voice state lists them ([`Voice::set_media_peers`]).
 #[derive(Debug)]
 struct MediaPeers {
@@ -2915,33 +2612,13 @@ fn video_peers_of(
     (of(false), of(true))
 }
 
+/// [`dilla_call_session::publish_speaking`] with this session's last published set, state and voice.
+fn publish_speaking(ctx: &Ctx, devices: BTreeSet<DeviceId>) {
+    dilla_call_session::publish_speaking(&ctx.speaking_sent, &ctx.states, &ctx.voice, devices);
+}
+
 /// Tells the state which remote devices are in the call's SFU room, which of them are verified (an authenticated audio or
 /// video stream) and which send a screen: the stage's tiles (`voice::tiles`).
-/// Publishes the speaking set when it changes what the state says (re-review 3: every level, about 100 ms per remote
-/// device, published the same set, and each publish redrew the shell's panels).
-fn publish_speaking(ctx: &Ctx, devices: BTreeSet<DeviceId>) {
-    let mut sent = ctx.speaking_sent.lock().unwrap_or_else(|p| p.into_inner());
-    if speaking_due(&ctx.states.borrow().voice, sent.as_ref(), &devices) {
-        *sent = Some(devices.clone());
-        ctx.voice.set_speaking(devices);
-    }
-}
-
-/// Whether publishing `devices` changes the speaking set: what was last sent (`sent`, as the state it is read from may
-/// not have caught up with it yet: a quick on and off publishes both) or the state's (nobody speaks while the call is
-/// paused).
-fn speaking_due(
-    voice: &dilla_client::state::voice::VoiceState,
-    sent: Option<&BTreeSet<DeviceId>>,
-    devices: &BTreeSet<DeviceId>,
-) -> bool {
-    if voice.call.paused() {
-        !voice.speaking.is_empty()
-    } else {
-        sent.is_some_and(|s| s != devices) || voice.speaking != *devices
-    }
-}
-
 fn publish_peers(ctx: &Ctx, peers: Option<MediaPeers>) {
     if let Some(peers) = peers {
         ctx.voice
@@ -3745,20 +3422,10 @@ fn notice_of(e: MediaEvent) -> Option<VoiceNotice> {
     })
 }
 
-fn unhex(h: &str) -> Option<[u8; 16]> {
-    if h.len() != 32 {
-        return None;
-    }
-    let mut out = [0u8; 16];
-    for (i, b) in out.iter_mut().enumerate() {
-        *b = u8::from_str_radix(h.get(2 * i..2 * i + 2)?, 16).ok()?;
-    }
-    Some(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zeroize::Zeroizing;
 
     /// Review M5: the share-quality glue runs when the client's state moved or a badge did (the own share's height or
     /// setting among them), not on every wake of the loop (a frame, a level).
@@ -4693,16 +4360,6 @@ mod tests {
         assert!(!live.room_open());
     }
 
-    fn epoch(n: u64, key: u8) -> dilla_client::calls::MediaEpoch {
-        dilla_client::calls::MediaEpoch {
-            epoch: n,
-            base_key: Zeroizing::new([key; 16]),
-            own_leaf: 0,
-            roster: vec![(0, [1; 16], [2; 16]), (1, [3; 16], [4; 16])],
-            code: String::new(),
-        }
-    }
-
     /// session.ts `publishRtt` / `reportRtt`: a sample goes to the instance when it moved by [`RTT_STEP_MS`] or more
     /// since the last stored one (the first always), one report in flight at most; a refused one (429, 404) is not
     /// counted as sent, so the next sample tries again; clamped to 0..=5000.
@@ -4830,83 +4487,6 @@ mod tests {
             [.., Command::ConnStats(true), Command::ConnStats(false)]
         ));
         assert_eq!(session.conn_snapshot(), None);
-    }
-
-    /// The production feeder (ruling R24): a refusal suspends the call's keys, the same epoch passing again resumes
-    /// them (through the direct install: the feed refuses an epoch it has), and a newer epoch installs normally.
-    #[test]
-    fn the_feeder_suspends_and_resumes_the_same_epoch_and_installs_a_newer_one() {
-        use dilla_media::EpochKeys as _;
-        let media = dilla_media::transform::CallMedia::new();
-        let feed = EpochFeed::new();
-        let target = Arc::downgrade(&media);
-        feed.on_epoch_while(Box::new(move |e, k, r, l| {
-            target
-                .upgrade()
-                .is_some_and(|m| m.install_epoch(e, k, &r, l).is_ok())
-        }));
-        let mut suspended = false;
-        apply_epoch(Some(&epoch(4, 7)), &mut suspended, &feed, Some(&media));
-        assert_eq!(media.sending_epoch(), Some(4));
-        apply_epoch(None, &mut suspended, &feed, Some(&media));
-        assert_eq!(media.sending_epoch(), None, "suspended: nothing seals");
-        assert!(suspended);
-        apply_epoch(Some(&epoch(4, 7)), &mut suspended, &feed, Some(&media));
-        assert_eq!(media.sending_epoch(), Some(4), "the same epoch resumes");
-        assert!(!suspended);
-        apply_epoch(None, &mut suspended, &feed, Some(&media));
-        apply_epoch(Some(&epoch(5, 9)), &mut suspended, &feed, Some(&media));
-        assert_eq!(media.sending_epoch(), Some(5), "a newer epoch installs");
-        // A refusal then an older epoch never seals again.
-        apply_epoch(None, &mut suspended, &feed, Some(&media));
-        apply_epoch(Some(&epoch(4, 7)), &mut suspended, &feed, Some(&media));
-        assert_eq!(media.sending_epoch(), None);
-    }
-
-    const OWN: DeviceId = DeviceId([7; 16]);
-
-    /// Task 5: this device is drawn speaking while its own ring is lit, beside the remote devices whose ring the call
-    /// lit; the remotes' own entry for this device never does.
-    #[test]
-    fn own_device_speaks_from_its_own_ring() {
-        let remote = BTreeSet::from([hex(&[2; 16]), hex(&OWN.0)]);
-        assert_eq!(
-            speaking_set(&remote, Some(OWN), false),
-            BTreeSet::from([DeviceId([2; 16])]),
-            "the own device is never taken from the remote rings"
-        );
-        assert_eq!(
-            speaking_set(&remote, Some(OWN), true),
-            BTreeSet::from([DeviceId([2; 16]), OWN])
-        );
-    }
-
-    /// The own device counts only while the mic sends (session.ts `ownGate`): never muted, deafened, paused, or with
-    /// push to talk up. The session draws the own ring as `own ring && own_gate`.
-    #[test]
-    fn own_device_never_speaks_while_muted_deafened_paused_or_ptt_up() {
-        let open = AppState::default();
-        assert!(own_gate(&open, false));
-        let mut muted = AppState::default();
-        muted.voice.self_mute = true;
-        let mut deafened = AppState::default();
-        deafened.voice.self_deaf = true;
-        let mut paused = AppState::default();
-        paused.voice.call.phase = dilla_client::calls::CallPhase::In;
-        paused.voice.call.error = Some("E_EPOCH_REFUSED".into());
-        assert!(paused.voice.call.paused());
-        let ptt_up = AppState::default();
-        let mut ptt_held = AppState::default();
-        ptt_held.voice.ptt_held = true;
-        assert!(own_gate(&ptt_held, true));
-        for (what, s, ptt) in [
-            ("muted", &muted, false),
-            ("deafened", &deafened, false),
-            ("paused", &paused, false),
-            ("push to talk up", &ptt_up, true),
-        ] {
-            assert!(!own_gate(s, ptt), "{what}");
-        }
     }
 
     /// The rings come from the call, which measures what is played and sent (dilla-media `speaking`): the session runs
@@ -5179,596 +4759,6 @@ mod tests {
         assert_eq!(mic.settings().output, None);
     }
 
-    /// Review I2 (session.ts `setMode` applies live): what the call's mic does is read from the settings on every change
-    /// of the state, so switching to push to talk mid-call mutes it at once (the switch publishes the voice values,
-    /// which wakes the follower).
-    #[test]
-    fn a_mode_switch_mid_call_is_applied() {
-        let dir = std::env::temp_dir().join(format!("dilla-i2-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let prefs = dilla_client::prefs::Prefs::instance(&dir);
-        let s = AppState::default();
-        let ask = MicAsk::default();
-        assert_eq!(
-            mic_want(&prefs, &s, ask),
-            (false, false),
-            "voice activity: open"
-        );
-        prefs.set("voice.mode", &"ptt").unwrap();
-        assert_eq!(
-            mic_want(&prefs, &s, ask),
-            (true, false),
-            "push to talk, key up: muted"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// [`follow_mute`] polled by hand, once after each change, so a test sees what every single change applied.
-    struct Followed {
-        states: watch::Sender<Arc<AppState>>,
-        asks: watch::Sender<MicAsk>,
-        prefs: dilla_client::prefs::Prefs,
-        follower: std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>,
-        applied: std::sync::mpsc::Receiver<(bool, bool)>,
-        dir: std::path::PathBuf,
-    }
-
-    impl Followed {
-        /// In push-to-talk mode, the key held in the state and in the ask.
-        fn start(tag: &str) -> Self {
-            Self::applying(tag, |_| {})
-        }
-
-        /// As [`start`](Followed::start), where `apply` gets each value once it is recorded.
-        fn applying(tag: &str, mut apply: impl FnMut((bool, bool)) + 'static) -> Self {
-            let dir =
-                std::env::temp_dir().join(format!("dilla-follow-{tag}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).unwrap();
-            let prefs = dilla_client::prefs::Prefs::instance(&dir);
-            prefs.set("voice.mode", &"ptt").unwrap();
-            let mut s = AppState::default();
-            s.voice.ptt_held = true;
-            s.voice.call.community = Some(COMMUNITY);
-            s.account.user_id = Some(ME);
-            let (states, rx) = watch::channel(Arc::new(s));
-            let (asks, asked) = watch::channel(HELD);
-            let (tx, applied) = std::sync::mpsc::channel();
-            let follower = Box::pin(follow_mute(rx, asked, prefs.clone(), move |want| {
-                let _ = tx.send(want);
-                apply(want);
-            }));
-            Self {
-                states,
-                asks,
-                prefs,
-                follower,
-                applied,
-                dir,
-            }
-        }
-
-        /// Runs the follower until it waits again; whether it returned.
-        fn poll(&mut self) -> bool {
-            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-            self.follower.as_mut().poll(&mut cx).is_ready()
-        }
-
-        /// One change of the state, and what the follower applied for it.
-        fn change(&mut self, change: impl FnOnce(&mut AppState)) -> Vec<(bool, bool)> {
-            self.states.send_modify(|s| change(Arc::make_mut(s)));
-            assert!(!self.poll(), "it follows on");
-            self.applied.try_iter().collect()
-        }
-
-        /// As [`change`](Followed::change), of the ask alone.
-        fn ask(&mut self, ask: MicAsk) -> Vec<(bool, bool)> {
-            self.asks.send_replace(ask);
-            assert!(!self.poll(), "it follows on");
-            self.applied.try_iter().collect()
-        }
-    }
-
-    impl Drop for Followed {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.dir);
-        }
-    }
-
-    /// Nothing asked closed, the push-to-talk key held.
-    const HELD: MicAsk = MicAsk {
-        muted: false,
-        deafened: false,
-        ptt_held: true,
-    };
-    const COMMUNITY: dilla_client::state::CommunityId = dilla_client::state::CommunityId([9; 16]);
-    const ME: dilla_client::state::UserId = dilla_client::state::UserId([5; 16]);
-
-    fn moderate(s: &mut AppState, bits: u8) {
-        s.voice
-            .moderation
-            .insert(COMMUNITY, [(ME, bits)].into_iter().collect());
-    }
-
-    /// Every way a microphone closes reaches the call's switch with the change that made it, and so does the opening
-    /// again.
-    #[test]
-    fn the_follower_applies_every_mute() {
-        const OPEN: (bool, bool) = (false, false);
-        let mut f = Followed::start("every");
-        assert_eq!(f.change(|_| {}), vec![OPEN], "as it is at the start");
-        assert_eq!(f.change(|s| s.voice.self_mute = true), vec![(true, false)]);
-        assert_eq!(f.change(|s| s.voice.self_mute = false), vec![OPEN]);
-        assert_eq!(f.change(|s| s.voice.self_deaf = true), vec![(true, true)]);
-        assert_eq!(f.change(|s| s.voice.self_deaf = false), vec![OPEN]);
-        assert_eq!(
-            f.change(|s| s.voice.ptt_held = false),
-            vec![(true, false)],
-            "the key is let go"
-        );
-        assert_eq!(f.change(|s| s.voice.ptt_held = true), vec![OPEN]);
-        assert_eq!(
-            f.change(|s| moderate(s, 1)),
-            vec![(true, false)],
-            "muted by a moderator"
-        );
-        assert_eq!(
-            f.change(|s| moderate(s, 2)),
-            vec![(true, true)],
-            "deafened by one"
-        );
-        assert_eq!(f.change(|s| moderate(s, 0)), vec![OPEN]);
-        // The mode is read with each change (the switch in Settings publishes the voice values).
-        f.prefs.set("voice.mode", &"vad").unwrap();
-        assert_eq!(
-            f.change(|s| s.voice.ptt_held = false),
-            vec![],
-            "no key needed"
-        );
-        f.prefs.set("voice.mode", &"ptt").unwrap();
-        assert_eq!(
-            f.change(|_| {}),
-            vec![(true, false)],
-            "back to push to talk"
-        );
-    }
-
-    /// Review Focus 2: the person's own unmute never opens the microphone under a moderator's mute.
-    #[test]
-    fn a_local_unmute_does_not_open_a_moderators_mute() {
-        let mut f = Followed::start("moderator");
-        let mut applied = f.change(|s| {
-            s.voice.self_mute = true;
-            moderate(s, 1);
-        });
-        applied.extend(f.change(|s| s.voice.self_mute = false));
-        applied.extend(f.change(|s| s.voice.self_deaf = true));
-        assert_eq!(applied.last(), Some(&(true, true)), "the deafen is applied");
-        assert!(applied.iter().all(|(muted, _)| *muted), "{applied:?}");
-    }
-
-    /// The published state is behind (the client's publisher is busy): each press that closes reaches the switch by the ask
-    /// alone.
-    #[test]
-    fn an_ask_closes_the_microphone_before_the_state_says_so() {
-        for (ask, want) in [
-            (
-                MicAsk {
-                    muted: true,
-                    ..HELD
-                },
-                (true, false),
-            ),
-            (
-                MicAsk {
-                    deafened: true,
-                    ..HELD
-                },
-                (true, true),
-            ),
-            (
-                MicAsk {
-                    ptt_held: false,
-                    ..HELD
-                },
-                (true, false),
-            ),
-        ] {
-            let mut f = Followed::start("asked");
-            assert_eq!(f.change(|_| {}), vec![(false, false)], "open");
-            assert_eq!(f.ask(ask), vec![want], "{ask:?}");
-        }
-    }
-
-    /// The ask only closes: an unmute opens nothing until the state says it too.
-    #[test]
-    fn an_unmute_waits_for_the_state() {
-        let mut f = Followed::start("unmuted");
-        f.ask(MicAsk {
-            muted: true,
-            ..HELD
-        });
-        f.change(|s| s.voice.self_mute = true);
-        assert_eq!(f.ask(HELD), vec![], "the state is still muted");
-        assert_eq!(
-            f.change(|s| s.voice.self_mute = false),
-            vec![(false, false)],
-            "it opens with the state"
-        );
-        // A second press before the first is published: the state that opens comes while a mute is asked.
-        f.change(|s| s.voice.self_mute = true);
-        f.applied.try_iter().for_each(drop);
-        assert_eq!(
-            f.ask(MicAsk {
-                muted: true,
-                ..HELD
-            }),
-            vec![]
-        );
-        assert_eq!(f.change(|s| s.voice.self_mute = false), vec![]);
-    }
-
-    /// Review Focus 2, with the ask: whatever the person asks, a moderator's mute stays closed.
-    #[test]
-    fn an_ask_never_opens_a_moderators_mute() {
-        let mut f = Followed::start("ask-moderator");
-        let mut applied = f.change(|s| moderate(s, 1));
-        applied.extend(f.ask(MicAsk {
-            deafened: true,
-            ..HELD
-        }));
-        applied.extend(f.ask(HELD));
-        assert_eq!(applied.last(), Some(&(true, false)), "the ask is all open");
-        assert!(applied.iter().all(|(muted, _)| *muted), "{applied:?}");
-    }
-
-    /// The ask's sender is kept apart from the client's end: gone, it ends nothing and the state is followed on; alive, it
-    /// keeps nothing up once the states end.
-    #[test]
-    fn the_follower_ends_with_the_states_not_with_the_ask() {
-        let mut f = Followed::start("ask-gone");
-        f.change(|_| {});
-        f.asks = watch::channel(HELD).0;
-        assert!(!f.poll(), "the ask's sender is gone, the states are not");
-        assert_eq!(f.change(|s| s.voice.self_mute = true), vec![(true, false)]);
-
-        let mut f = Followed::start("ask-kept");
-        f.change(|_| {});
-        f.states = watch::channel(Arc::new(AppState::default())).0;
-        assert!(f.poll(), "the states are gone, the ask's sender is not");
-        assert_eq!(f.applied.try_iter().last(), Some((true, true)));
-    }
-
-    /// No state can come any more, so no mute can either: the microphone closes.
-    #[test]
-    fn the_follower_ends_closed() {
-        let mut f = Followed::start("ends");
-        assert_eq!(f.change(|_| {}), vec![(false, false)]);
-        f.states = watch::channel(Arc::new(AppState::default())).0;
-        assert!(f.poll(), "it returns once the states' sender is gone");
-        assert_eq!(f.applied.try_iter().last(), Some((true, true)));
-    }
-
-    /// The call ends while the follower waits (its task is aborted): the microphone closes as well.
-    #[test]
-    fn a_follower_ended_with_its_call_ends_closed() {
-        let mut f = Followed::start("aborted");
-        assert_eq!(f.change(|_| {}), vec![(false, false)]);
-        f.follower = Box::pin(std::future::pending());
-        assert_eq!(f.applied.try_iter().last(), Some((true, true)));
-    }
-
-    /// A panic ends the follower and nothing starts it again: the microphone it had opened is closed, and stays closed.
-    /// Also when closing it panics too.
-    #[test]
-    fn a_follower_that_panics_closes_the_microphone() {
-        for again in [false, true] {
-            let switch = MuteSwitch::new(true, true);
-            let driven = switch.clone();
-            let mut f = Followed::applying("panics", move |(muted, deafened)| {
-                driven.set_muted(muted);
-                driven.set_deafened(deafened);
-                assert!(muted && !again, "a panic of the test's own");
-            });
-            // As a runtime runs a task: the panic is caught and the future dropped.
-            let polled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f.poll()));
-            assert!(polled.is_err(), "it panicked");
-            f.follower = Box::pin(std::future::pending());
-            assert_eq!(
-                f.applied.try_iter().collect::<Vec<_>>(),
-                vec![(false, false), (true, true)],
-                "opened, then closed; again: {again}"
-            );
-            assert!(switch.is_muted() && switch.is_deafened());
-        }
-    }
-
-    /// The call `call_id` as the client hands it to the media layer.
-    fn media_link(call_id: [u8; 16]) -> Arc<MediaLink> {
-        Arc::new(MediaLink {
-            channel: dilla_client::state::ChannelId([1; 16]),
-            call_id,
-            group_id: [3; 16],
-            url: String::new(),
-            token: Zeroizing::new(String::new()),
-            ice_servers: Vec::new(),
-            max_share_bitrate_bps: None,
-            epochs: watch::channel(None).1,
-        })
-    }
-
-    /// `link` again with a new token, within the same join.
-    fn renewed(link: &MediaLink) -> Arc<MediaLink> {
-        Arc::new(MediaLink {
-            channel: link.channel,
-            call_id: link.call_id,
-            group_id: link.group_id,
-            url: link.url.clone(),
-            token: Zeroizing::new("renewed".to_owned()),
-            ice_servers: Vec::new(),
-            max_share_bitrate_bps: None,
-            epochs: link.epochs.clone(),
-        })
-    }
-
-    /// Both halves of what the follower applies reach the call's switch.
-    #[test]
-    fn a_mute_and_a_deafen_both_reach_the_calls_switch() {
-        let link = media_link([2; 16]);
-        let (_links, rx) = watch::channel(Some(link.clone()));
-        let switch = MuteSwitch::new(false, false);
-        let mut f = Followed::applying("both", drive(switch.clone(), rx, link));
-        let now = || (switch.is_muted(), switch.is_deafened());
-        f.change(|s| s.voice.self_mute = true);
-        assert_eq!(now(), (true, false));
-        f.change(|s| s.voice.self_deaf = true);
-        assert_eq!(now(), (true, true));
-        f.change(|s| {
-            s.voice.self_mute = false;
-            s.voice.self_deaf = false;
-        });
-        assert_eq!(now(), (false, false));
-    }
-
-    /// Only a moderator muted this member. A leave or a move takes the call, and so that mute, out of the state while the
-    /// old call still ends: the old call's switch never opens.
-    #[test]
-    fn a_call_that_was_left_never_opens_a_moderators_mute() {
-        for next in [None, Some([4; 16])] {
-            let link = media_link([2; 16]);
-            let (links, rx) = watch::channel(Some(link.clone()));
-            let switch = MuteSwitch::new(true, false);
-            let mut f = Followed::applying("left", drive(switch.clone(), rx, link));
-            f.change(|s| moderate(s, 1));
-            assert!(switch.is_muted(), "muted by a moderator");
-            // As the client does both: the link first, then the state.
-            links.send_replace(next.map(media_link));
-            let applied = f.change(|s| s.voice.call = Default::default());
-            assert_eq!(applied, vec![(false, false)], "the state says open");
-            assert!(switch.is_muted(), "left for {next:?}");
-        }
-    }
-
-    /// A leave, a move, and a leave with a rejoin of the same call seen as one change: each closes the microphone of an
-    /// unmuted person with no change of the state at all, and the follower is done: nothing opens that switch again.
-    #[test]
-    fn a_call_that_is_left_closes_an_open_microphone() {
-        for next in [None, Some([4; 16]), Some([2; 16])] {
-            let link = media_link([2; 16]);
-            let (links, rx) = watch::channel(Some(link.clone()));
-            let switch = MuteSwitch::new(false, false);
-            let mut f = Followed::start("over");
-            f.follower = Box::pin(follow_call(
-                f.states.subscribe(),
-                f.asks.subscribe(),
-                f.prefs.clone(),
-                rx,
-                link,
-                switch.clone(),
-            ));
-            assert!(!f.poll() && !switch.is_muted(), "open in the call");
-            links.send_replace(next.map(media_link));
-            assert!(f.poll(), "it ends with its call, left for {next:?}");
-            assert!(switch.is_muted() && switch.is_deafened());
-        }
-    }
-
-    /// Left before its follower ever ran, on a busy machine or while the join opens its devices: the switch closes all the
-    /// same, whether the follower still gets a turn or is dropped with the join.
-    #[test]
-    fn a_call_left_before_its_follower_began_is_closed_too() {
-        for runs in [true, false] {
-            let link = media_link([2; 16]);
-            let (links, rx) = watch::channel(Some(link.clone()));
-            let switch = MuteSwitch::new(false, false);
-            let mut f = Followed::start("unbegun");
-            f.follower = Box::pin(follow_call(
-                f.states.subscribe(),
-                f.asks.subscribe(),
-                f.prefs.clone(),
-                rx,
-                link,
-                switch.clone(),
-            ));
-            links.send_replace(None);
-            if runs {
-                assert!(f.poll(), "it ends with its call");
-            }
-            f.follower = Box::pin(std::future::pending());
-            assert!(switch.is_muted() && switch.is_deafened(), "ran: {runs}");
-        }
-    }
-
-    /// The same call's link comes again (a new token): the microphone stays open, and is followed on.
-    #[test]
-    fn a_link_renewed_for_the_same_call_keeps_the_microphone_open() {
-        let link = media_link([2; 16]);
-        let (links, rx) = watch::channel(Some(link.clone()));
-        let switch = MuteSwitch::new(false, false);
-        let mut f = Followed::start("renewed");
-        f.follower = Box::pin(follow_call(
-            f.states.subscribe(),
-            f.asks.subscribe(),
-            f.prefs.clone(),
-            rx,
-            link.clone(),
-            switch.clone(),
-        ));
-        assert!(!f.poll() && !switch.is_muted(), "open in the call");
-        links.send_replace(Some(renewed(&link)));
-        assert!(!f.poll() && !switch.is_muted(), "still open");
-        f.change(|s| s.voice.self_mute = true);
-        assert!(switch.is_muted(), "a mute still reaches it");
-    }
-
-    /// A mute pressed as the call starts, while the join opens its devices: it holds its worker without a wait, and what was
-    /// only queued on that worker would not run before the join first waits.
-    #[test]
-    fn a_mute_pressed_as_the_call_starts_is_heard_before_the_joins_first_wait() {
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .unwrap();
-        let link = media_link([2; 16]);
-        let (_links, rx) = watch::channel(Some(link.clone()));
-        let switch = MuteSwitch::new(false, false);
-        let f = Followed::start("starts");
-        let follower = follow_call(
-            f.states.subscribe(),
-            f.asks.subscribe(),
-            f.prefs.clone(),
-            rx,
-            link,
-            switch.clone(),
-        );
-        let (opening, opens) = std::sync::mpsc::channel();
-        let (heard, hears) = std::sync::mpsc::channel::<()>();
-        let join = rt.spawn(async move {
-            let _follower = follow_apart(follower).await;
-            let _ = opening.send(());
-            // The devices open: no wait of the runtime's.
-            let _ = hears.recv();
-        });
-        opens.recv().unwrap();
-        // From the interface's thread.
-        f.asks.send_replace(MicAsk {
-            muted: true,
-            ..HELD
-        });
-        let end = Instant::now() + std::time::Duration::from_secs(5);
-        while !switch.is_muted() && Instant::now() < end {
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-        let muted = switch.is_muted();
-        drop(heard);
-        rt.block_on(join).unwrap();
-        assert!(muted, "heard while the devices open");
-    }
-
-    /// Told when it is dropped: what the call's loop awaited was let go.
-    struct LetGo(Arc<AtomicBool>);
-
-    impl Drop for LetGo {
-        fn drop(&mut self) {
-            self.0.store(true, Ordering::SeqCst);
-        }
-    }
-
-    /// Something the call's loop awaits that never answers, and whether it was let go.
-    fn held() -> (impl std::future::Future<Output = ()>, Arc<AtomicBool>) {
-        let gone = Arc::new(AtomicBool::new(false));
-        let guard = LetGo(gone.clone());
-        let session = async move {
-            let _guard = guard;
-            std::future::pending().await
-        };
-        (session, gone)
-    }
-
-    /// Whatever the call's loop awaits, a leave, a move, a rejoin of the same call, the room's own end and the session's end
-    /// each end it at once and let that go.
-    #[test]
-    fn a_leave_a_move_and_a_room_end_cancel_what_the_loop_awaits() {
-        let removed = dilla_media::RoomEnd::Removed;
-        type Change = Box<dyn FnOnce(&mut Ends)>;
-        struct Ends {
-            links: watch::Sender<Option<Arc<MediaLink>>>,
-            room: Option<watch::Sender<Option<dilla_media::RoomEnd>>>,
-            closed: Option<watch::Sender<()>>,
-        }
-        let to = |next: Option<[u8; 16]>| -> Change {
-            Box::new(move |e: &mut Ends| drop(e.links.send_replace(next.map(media_link))))
-        };
-        let cases: [(&str, Change, CallOver); 6] = [
-            ("a leave", to(None), CallOver::Superseded),
-            ("a move", to(Some([4; 16])), CallOver::Superseded),
-            ("a rejoin", to(Some([2; 16])), CallOver::Superseded),
-            (
-                "the room's end",
-                Box::new(move |e: &mut Ends| {
-                    e.room.as_ref().unwrap().send_replace(Some(removed));
-                }),
-                CallOver::Room(Some(removed)),
-            ),
-            (
-                "the room's events stop",
-                Box::new(|e: &mut Ends| e.room = None),
-                CallOver::Room(None),
-            ),
-            (
-                "the session's end",
-                Box::new(|e: &mut Ends| e.closed = None),
-                CallOver::SessionClosed,
-            ),
-        ];
-        for (what, change, over) in cases {
-            let link = media_link([2; 16]);
-            let (links, links_rx) = watch::channel(Some(link.clone()));
-            let (room, room_rx) = watch::channel(None);
-            let (closed, closed_rx) = watch::channel(());
-            let mut ends = Ends {
-                links,
-                room: Some(room),
-                closed: Some(closed),
-            };
-            let (session, gone) = held();
-            let mut until = Box::pin(until_over(closed_rx, links_rx, &link, room_rx, session));
-            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-            assert!(until.as_mut().poll(&mut cx).is_pending(), "{what}");
-            ends.links.send_replace(Some(renewed(&link)));
-            assert!(until.as_mut().poll(&mut cx).is_pending(), "renewed: {what}");
-            assert!(!gone.load(Ordering::SeqCst), "{what}");
-            change(&mut ends);
-            assert_eq!(until.as_mut().poll(&mut cx), std::task::Poll::Ready(over));
-            drop(until);
-            assert!(gone.load(Ordering::SeqCst), "let go: {what}");
-        }
-    }
-
-    /// The person is back in the same call, and the left join's room says it ended, both seen at once: the old room's end
-    /// is no end of the new join.
-    #[test]
-    fn a_rejoin_counts_before_the_old_rooms_end() {
-        let link = media_link([2; 16]);
-        let (_links, links) = watch::channel(Some(media_link(link.call_id)));
-        let (_room, room) = watch::channel(Some(dilla_media::RoomEnd::Removed));
-        let (_closed, closed) = watch::channel(());
-        let mut until = Box::pin(until_over(
-            closed,
-            links,
-            &link,
-            room,
-            std::future::ready(()),
-        ));
-        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-        assert_eq!(
-            until.as_mut().poll(&mut cx),
-            std::task::Poll::Ready(CallOver::Superseded)
-        );
-    }
-
     /// The call ends while a source still opens (the system's own picker, a camera that takes its time): it is told to give
     /// up.
     #[tokio::test]
@@ -5916,20 +4906,6 @@ mod tests {
         assert_eq!(g[&(dev, true)], 0.0, "the stream mute");
         s.voice.call.channel = None;
         assert!(gains(&v, &s).is_empty(), "no call, no gains");
-    }
-
-    #[test]
-    fn the_mic_is_open_only_unmuted_undeafened_and_while_ptt_is_held_in_ptt_mode() {
-        let mut s = AppState::default();
-        assert!(mic_open(&s, false));
-        assert!(!mic_open(&s, true));
-        s.voice.ptt_held = true;
-        assert!(mic_open(&s, true));
-        s.voice.self_deaf = true;
-        assert!(!mic_open(&s, true));
-        s.voice.self_deaf = false;
-        s.voice.self_mute = true;
-        assert!(!mic_open(&s, false));
     }
 
     /// What the camera's way up did, in order ([`Steps`]).
@@ -7015,45 +5991,6 @@ mod soundboard_feed {
         // Outside a call nothing lights.
         s.voice.call.channel = None;
         assert_eq!(sound_ring(&s, t0), (BTreeSet::new(), None));
-    }
-
-    /// Re-review 3: the remote levels arm runs about every 100 ms per device; a tick that leaves the speaking set as it is
-    /// publishes nothing (each publish redraws the shell's panels). 50 ticks of one set publish it once.
-    #[test]
-    fn an_unchanged_speaking_set_is_not_published_again() {
-        let mut voice = dilla_client::state::voice::VoiceState::default();
-        let set: BTreeSet<DeviceId> = [DeviceId([7; 16])].into_iter().collect();
-        let mut published = 0;
-        let mut sent = None;
-        for _ in 0..50 {
-            if speaking_due(&voice, sent.as_ref(), &set) {
-                published += 1;
-                sent = Some(set.clone());
-                voice.speaking = set.clone();
-            }
-        }
-        assert_eq!(published, 1, "the set is published once, when it changes");
-        assert!(!speaking_due(&voice, sent.as_ref(), &set));
-        assert!(
-            speaking_due(&voice, sent.as_ref(), &BTreeSet::new()),
-            "a change is published"
-        );
-    }
-
-    /// Re-review of 5f581b912: a quick on and off, before the state caught up with the on, publishes the off too (the
-    /// state still reads off: compared with it alone, the off was skipped and the ring stayed lit).
-    #[test]
-    fn a_quick_on_and_off_publishes_both() {
-        let voice = dilla_client::state::voice::VoiceState::default();
-        let on: BTreeSet<DeviceId> = [DeviceId([7; 16])].into_iter().collect();
-        let off = BTreeSet::new();
-        assert!(speaking_due(&voice, None, &on), "on");
-        // The state has not caught up: it still says nobody speaks.
-        assert!(speaking_due(&voice, Some(&on), &off), "off");
-        assert!(
-            !speaking_due(&voice, Some(&off), &off),
-            "off again: nothing"
-        );
     }
 }
 

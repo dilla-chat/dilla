@@ -250,8 +250,8 @@ const REQUIRED_STEPS = {
   // The testkit artifact hand-off: rust-native builds and uploads it, go downloads it.
   'rust-native': [
     'cargo fmt --all --check',
-    'cargo clippy --workspace --exclude dilla-desktop --exclude dilla-media --exclude dilla-desktop-ui --exclude dilla-parity --exclude dilla-client --all-targets --all-features --locked -- -D warnings',
-    'cargo test --workspace --exclude dilla-desktop --exclude dilla-media --exclude dilla-desktop-ui --exclude dilla-parity --exclude dilla-client --all-features --locked',
+    'cargo clippy --workspace --exclude dilla-desktop --exclude dilla-media --exclude dilla-call-session --exclude dilla-desktop-ui --exclude dilla-parity --exclude dilla-client --all-targets --all-features --locked -- -D warnings',
+    'cargo test --workspace --exclude dilla-desktop --exclude dilla-media --exclude dilla-call-session --exclude dilla-desktop-ui --exclude dilla-parity --exclude dilla-client --all-features --locked',
     'cargo build -p dilla-testkit --release --locked',
     // The native release binaries must run on the consumers' ubuntu-24.04 (glibc 2.39).
     'bash scripts/check-glibc-max.sh 2.39 target/release/dilla-bot-core target/release/dilla-testkit',

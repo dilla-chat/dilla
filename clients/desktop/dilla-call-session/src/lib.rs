@@ -1,0 +1,58 @@
+//! One call driver for every client (phone voice plan, section 2): the parts of a call's media session that need
+//! neither a window nor a share, moved (not copied) out of dilla-desktop's `screens/voice/session.rs`. The desktop
+//! and the phones join only through `Client::voice().join`; what the client hands the media layer ([`MediaLink`]) is
+//! followed here: its epochs into the media ([`feed_epochs`]), the person's switches into the call's
+//! [`MuteSwitch`] ([`follow_call`], closed on every way out), who speaks ([`speaking_set`]), and the join's end
+//! ([`until_over`]). `scripts/check-one-call-driver.mjs` keeps it the only copy.
+//!
+//! [`MediaLink`]: dilla_client::features::voice::MediaLink
+//! [`MuteSwitch`]: dilla_media::MuteSwitch
+
+mod epochs;
+mod link;
+mod mic;
+mod speaking;
+
+pub use epochs::{MediaSlot, apply_epoch, feed_epochs, token_of};
+pub use link::{CallOver, is_current, same_join, session_closed, superseded, until_over};
+pub use mic::{
+    drive, follow_apart, follow_call, follow_mute, mic_open, mic_want, own_gate, own_switches,
+};
+pub use speaking::{hex, publish_speaking, speaking_due, speaking_set, unhex};
+
+#[cfg(test)]
+mod test_support {
+    use std::sync::Arc;
+
+    use dilla_client::features::voice::MediaLink;
+    use tokio::sync::watch;
+    use zeroize::Zeroizing;
+
+    /// The call `call_id` as the client hands it to the media layer.
+    pub(crate) fn media_link(call_id: [u8; 16]) -> Arc<MediaLink> {
+        Arc::new(MediaLink {
+            channel: dilla_client::state::ChannelId([1; 16]),
+            call_id,
+            group_id: [3; 16],
+            url: String::new(),
+            token: Zeroizing::new(String::new()),
+            ice_servers: Vec::new(),
+            max_share_bitrate_bps: None,
+            epochs: watch::channel(None).1,
+        })
+    }
+
+    /// `link` again with a new token, within the same join.
+    pub(crate) fn renewed(link: &MediaLink) -> Arc<MediaLink> {
+        Arc::new(MediaLink {
+            channel: link.channel,
+            call_id: link.call_id,
+            group_id: link.group_id,
+            url: link.url.clone(),
+            token: Zeroizing::new("renewed".to_owned()),
+            ice_servers: Vec::new(),
+            max_share_bitrate_bps: None,
+            epochs: link.epochs.clone(),
+        })
+    }
+}

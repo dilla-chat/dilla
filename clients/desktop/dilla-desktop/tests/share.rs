@@ -991,7 +991,7 @@ fn a_deafen_closes_it_while_a_camera_stop_waits(cx: &mut TestAppContext) {
 }
 
 /// The client's publisher is busy, so no state says what was pressed: each press closes the microphone all the same. (That
-/// an unmute waits for the state is `an_unmute_waits_for_the_state`'s, in `session.rs`.)
+/// an unmute waits for the state is `an_unmute_waits_for_the_state`'s, in dilla-call-session's `mic.rs`.)
 #[gpui::test]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 fn a_mute_closes_the_microphone_while_the_publisher_is_busy(cx: &mut TestAppContext) {

@@ -1,0 +1,26 @@
+[package]
+name = "dilla-call-session"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "The one call driver every dilla client runs: epochs into the media, the microphone's switches, who speaks, the join's end"
+
+[lints]
+workspace = true
+
+# The phone voice plan, section 2: moved (not copied) out of dilla-desktop's screens/voice/session.rs; the phones' engine
+# takes it as a path dependency. scripts/check-one-call-driver.mjs keeps it the only copy.
+[dependencies]
+dilla-client = { path = "../dilla-client" }
+dilla-media = { path = "../dilla-media" }
+# All already in the lock (dilla-desktop and dilla-media use the same).
+tokio = { version = "1", features = ["sync", "rt", "macros"] }
+zeroize = "1"
+log = "0.4"
+
+[dev-dependencies]
+# a_mute_pressed_as_the_call_starts_is_heard_before_the_joins_first_wait runs the follower on a two-thread runtime.
+tokio = { version = "1", features = ["rt-multi-thread"] }
