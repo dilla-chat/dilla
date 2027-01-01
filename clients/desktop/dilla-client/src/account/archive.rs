@@ -21,7 +21,7 @@
 //!    accepted ([`Writer::note_own_list`]). An unrevoked device other than this one, added within
 //!    [`NEW_DEVICE_WINDOW`] by the instance's clock and not before this device, that it has not answered yet, is
 //!    answered: kept first in the store's encrypted settings ([`ANSWERED_KEY`]), so a restart or a replayed list never
-//!    answers it again (an older version's plaintext [`ADDED_FILE`] is moved there and deleted), then the new
+//!    answers it again, then the new
 //!    entries go up one chunk a tick, at most [`DRAIN`] chunks, ending at the first tick with nothing new (with nothing
 //!    new at all, nothing goes up). Then the 1 MiB and slot rules apply again. The list is accepted on a ready, on op 13
 //!    kind 1 and when a trust pass caches a newer own list than the accepted one (`Upkeep::own_list_changed`).
@@ -51,8 +51,9 @@
 //! index is read and this device's stored chunks that neither the held manifest lists nor the writer still has in
 //! hand are deleted (a crash's chunk, a drop whose delete failed); a delete that fails is tried on the next tick.
 //!
-//! **Restore** ([`run_restore`]), owed after a recovery-key sign-in ([`mark_restore_owed`]: a marker file in the data
-//! directory, so a restore cut short by a quit runs again at the next start), started by the first ready pass of a device
+//! **Restore** ([`run_restore`]), owed after a recovery-key sign-in ([`mark_restore_owed`]: a marker kept in the encrypted
+//! store, so a restore cut short by a quit runs again at the next start; an older version's marker file is moved into
+//! the store at the start, [`migrate_marker_file`]), started by the first ready pass of a device
 //! that holds K_backup: the manifest is fetched and opened, every chunk it lists downloaded newest first and handed to
 //! `archive_import`, and [`RestoreState`] published as it goes (`Running` only once the list's length is known). Live
 //! sync runs beside it. A chunk that is missing, or that the core reports as a gap, is listed in
@@ -64,8 +65,8 @@
 //!
 //! **Chunks for groups this device does not hold yet** (`unheld_group > 0`): a new device holds none of the account's
 //! groups until it joins them (a Welcome, or opening the channel), so most of a restore's entries are unheld at first.
-//! Such a chunk is kept (its device, `chunk_seq` and `blob_id`, never its bytes) in a pending list, written to the marker
-//! file, so it survives a restart. While the list is not empty, every group change the engine reports nudges the
+//! Such a chunk is kept (its device, `chunk_seq` and `blob_id`, never its bytes) in a pending list, kept in the store's
+//! marker, so it survives a restart. While the list is not empty, every group change the engine reports nudges the
 //! restore; it reads this device's groups and, when one appeared since its last import, downloads the pending chunks
 //! again and imports them (the core takes what it now holds and skips what it took already). A chunk leaves the list
 //! once an import finds no unheld entry in it; the marker goes with the last. A chunk whose groups this device never
@@ -130,9 +131,6 @@ pub const RESTORE_MARKER: &str = "archive-restore";
 /// When the writer first saw a new entry after its previous upload, in Unix seconds as decimal text, in the instance's
 /// data directory (rulings R59 and R62); absent while nothing new waits.
 pub const WRITER_FILE: &str = "archive-writer";
-/// Where an older version kept the own devices it answered, in plaintext in the instance's data directory (16 bytes an
-/// id). Moved into the store's settings ([`ANSWERED_KEY`]) at the first tick, then deleted.
-pub const ADDED_FILE: &str = "archive-writer-added";
 /// The store's setting (inside the encrypted store) that keeps the own devices this writer answered with an early
 /// upload (protocol/06 § Archive, "A new own device"), so a restart or a replayed list never answers one again:
 /// `1:` and their ids in hex. A value that does not read so answers nothing.
@@ -185,10 +183,6 @@ pub trait ArchivePort: Send + Sync {
     fn instance_now_s(&self) -> Option<u64> {
         None
     }
-}
-
-fn hex16(b: &[u8; 16]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
 fn decode_err(e: value::DecodeError) -> ApiError {
@@ -258,7 +252,7 @@ impl ArchivePort for Live {
         let reply = self
             .api
             .http_call::<r::GetArchiveChunk>(
-                &[&chunk_seq.to_string(), &hex16(device)],
+                &[&chunk_seq.to_string(), &crate::state::hex(device)],
                 NoBody,
                 true,
             )
@@ -274,7 +268,7 @@ impl ArchivePort for Live {
     async fn delete_chunk(&self, device: &[u8; 16], chunk_seq: u64) -> Result<(), ApiError> {
         self.api
             .http_call::<r::DeleteArchiveChunk>(
-                &[&chunk_seq.to_string(), &hex16(device)],
+                &[&chunk_seq.to_string(), &crate::state::hex(device)],
                 NoBody,
                 true,
             )
@@ -405,35 +399,7 @@ struct Built {
     put: bool,
 }
 
-/// One entry of the own device list this device accepted (`own_device_list`), as the writer's trigger for a new own
-/// device reads it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct OwnEntry {
-    pub device: [u8; 16],
-    /// Unix seconds, stamped by the adding device from the instance's clock (inside the SSK-signed list).
-    pub added_at: u64,
-    pub revoked: bool,
-}
-
-/// core-port.ts `ownDeviceList`: `[version, published, [[device_id, dsk_pub, tier, added_at, revoked_at|null]]]`.
-pub fn decode_own_entries(raw: &[u8]) -> Result<Vec<OwnEntry>, value::DecodeError> {
-    let v = value::decode(raw)?;
-    let a = at_least(&v, 3)?;
-    let entries = a[2]
-        .as_array()
-        .ok_or(value::DecodeError("own list entries"))?;
-    entries
-        .iter()
-        .map(|entry| {
-            let e = at_least(entry, 5)?;
-            Ok(OwnEntry {
-                device: value::bin16(&e[0])?,
-                added_at: uint(&e[3])?,
-                revoked: !matches!(e[4], Value::Null),
-            })
-        })
-        .collect()
-}
+pub use super::backups::{OwnEntry, decode_own_entries};
 
 /// This device's archive writer, run by the sync engine on its tick ([`Writer::tick`]).
 pub struct Writer {
@@ -463,8 +429,6 @@ pub struct Writer {
     quota_dropped: bool,
     /// This device's daily slot, seconds into the UTC day ([`daily_slot`]): the only time the day trigger fires.
     slot: u64,
-    /// An older version's plaintext set ([`ADDED_FILE`]), moved into the store at the first read of the set.
-    legacy_path: Option<PathBuf>,
     /// The own devices answered already with an early upload, as the store keeps them ([`ANSWERED_KEY`]); `None` until
     /// read (at the first list noted).
     added: Option<BTreeSet<[u8; 16]>>,
@@ -550,45 +514,23 @@ fn write_since(path: &Path, secs: u64) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-/// An older version's plaintext set in `path` ([`ADDED_FILE`]): `None` when it is absent, `Some(Err)` when it cannot be
-/// read, is empty or is not whole device ids.
-fn read_legacy_added(path: &Path) -> Option<Result<BTreeSet<[u8; 16]>, ()>> {
-    let raw = match std::fs::read(path) {
-        Ok(raw) => raw,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(_) => return Some(Err(())),
-    };
-    let (ids, rest) = raw.as_chunks::<16>();
-    if raw.is_empty() || !rest.is_empty() {
-        return Some(Err(()));
-    }
-    Some(Ok(ids.iter().copied().collect()))
-}
-
 /// [`ANSWERED_KEY`]'s value for `ids`.
 fn encode_answered(ids: &BTreeSet<[u8; 16]>) -> String {
     let mut v = String::from("1:");
     for id in ids {
-        v.push_str(&hex16(id));
+        v.push_str(&crate::state::hex(id));
     }
     v
 }
 
-/// [`ANSWERED_KEY`]'s value read back: `Err` for anything but `1:` and whole hex ids.
+/// [`ANSWERED_KEY`]'s value read back: `Err` for anything but `1:` and whole lower-case hex ids.
 fn decode_answered(v: &str) -> Result<BTreeSet<[u8; 16]>, ()> {
     let hex = v.strip_prefix("1:").ok_or(())?;
-    if hex.len() % 32 != 0 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if hex.len() % 32 != 0 || !hex.is_ascii() {
         return Err(());
     }
     (0..hex.len() / 32)
-        .map(|i| {
-            let mut id = [0u8; 16];
-            for (j, byte) in id.iter_mut().enumerate() {
-                let at = i * 32 + j * 2;
-                *byte = u8::from_str_radix(&hex[at..at + 2], 16).map_err(|_| ())?;
-            }
-            Ok(id)
-        })
+        .map(|i| crate::features::server_admin::unhex_id(&hex[i * 32..(i + 1) * 32]).ok_or(()))
         .collect()
 }
 
@@ -624,7 +566,6 @@ impl Writer {
     ) -> Self {
         let since_path = data_dir.map(|d| d.join(WRITER_FILE));
         let since = since_path.as_deref().and_then(read_since);
-        let legacy_path = data_dir.map(|d| d.join(ADDED_FILE));
         Self {
             core,
             port,
@@ -642,15 +583,14 @@ impl Writer {
             sweep: true,
             quota_dropped: false,
             slot: daily_slot(&device),
-            legacy_path,
             added: None,
             added_unread: false,
             drain: 0,
         }
     }
 
-    /// The answered set, read from the store once a start; an older version's plaintext file is moved into it and
-    /// deleted. A value or file that does not read answers nothing until the next start.
+    /// The answered set, read from the store once a start. A value that does not read answers nothing until the next
+    /// start.
     async fn load_added(&mut self) {
         if self.added.is_some() {
             return;
@@ -658,36 +598,11 @@ impl Writer {
         let kept = core(&self.core, |c| c.settings())
             .await
             .and_then(|raw| setting_of(&raw, ANSWERED_KEY).map_err(core_decode));
-        let mut set = match kept {
+        let set = match kept {
             Ok(Some(v)) => decode_answered(&v),
             Ok(None) => Ok(BTreeSet::new()),
             Err(_) => Err(()),
         };
-        if let Some(path) = self.legacy_path.clone()
-            && let Some(legacy) = read_legacy_added(&path)
-        {
-            set = match (set, legacy) {
-                (Ok(mut set), Ok(old)) => {
-                    set.extend(old);
-                    let v = encode_answered(&set);
-                    match core(&self.core, move |c| c.setting_put(ANSWERED_KEY, &v)).await {
-                        Ok(()) => Ok(set),
-                        Err(_) => Err(()),
-                    }
-                }
-                _ => Err(()),
-            };
-            // Moved (or unreadable, which answers nothing anyway): the plaintext copy goes either way, but only after a
-            // move that worked or a set that answers nothing.
-            if let Err(e) = std::fs::remove_file(&path)
-                && e.kind() != std::io::ErrorKind::NotFound
-            {
-                log::warn!(
-                    "archive: an older answered-devices file was not removed ({})",
-                    e.kind()
-                );
-            }
-        }
         if set.is_err() {
             log::warn!(
                 "archive: the answered own devices were not read; none is answered until the next start"
@@ -754,7 +669,11 @@ impl Writer {
     async fn note_accepted_list(&mut self) {
         let list = core(&self.core, |c| c.own_device_list())
             .await
-            .and_then(|raw| decode_own_entries(&raw).map_err(core_decode));
+            .and_then(|raw| {
+                decode_own_entries(&raw)
+                    .map(|(_, entries)| entries)
+                    .map_err(core_decode)
+            });
         match list {
             Ok(list) => self.note_own_list(&list).await,
             Err(code) => log::debug!("archive: the own device list was not read ({code})"),
@@ -1690,6 +1609,10 @@ pub async fn run_restore(
             sink.publish(RestoreState::Done { gaps: gaps.clone() });
         }
         settle(&c, &owing, following).await;
+        // No chunk waits for a group any more (imported, or dropped by a newer manifest): nothing is left to join.
+        if owing.pending.is_empty() && joins.any() {
+            joins.clear(sink.as_ref());
+        }
         // After each round of imports: the channels its waiting entries name (a join is a group change, which the
         // next round imports again for).
         if following && !owing.pending.is_empty() && joins.any() {
@@ -2591,10 +2514,9 @@ pub(crate) mod tests {
         let list = own_list(&r, &[entry(NEW, ADD_NOW - 3600, false)]);
         r.writer.note_own_list(&list).await;
         assert_eq!(r.tick().await.chunks, 1);
-        assert!(!dir.path().join(ADDED_FILE).exists(), "no plaintext file");
         assert_eq!(
             answered_value(&r),
-            Some(format!("1:{}", hex16(&NEW))),
+            Some(format!("1:{}", crate::state::hex(&NEW))),
             "kept in the store"
         );
         restart(&mut r, Some(dir.path()));
@@ -2604,34 +2526,6 @@ pub(crate) mod tests {
             assert_eq!(r.tick().await.chunks, 0, "not after a restart");
         }
         assert_eq!(r.fake.s().chunk_puts, 1);
-    }
-
-    /// An older version's plaintext file is moved into the store and deleted: the device it names is not answered
-    /// again. An empty or broken file answers nothing, and goes too.
-    #[tokio::test]
-    async fn an_older_plaintext_answered_file_is_moved_into_the_store() {
-        for (file, answered) in [
-            (NEW.to_vec(), true),
-            (Vec::new(), false),
-            (vec![1; 5], false),
-        ] {
-            let dir = tempfile::tempdir().unwrap();
-            std::fs::write(dir.path().join(ADDED_FILE), &file).unwrap();
-            let mut r = rig();
-            restart(&mut r, Some(dir.path()));
-            r.cadence.set_now(ADD_NOW);
-            add_row(&r.conn, 1, 200);
-            r.writer
-                .note_own_list(&own_list(&r, &[entry(NEW, ADD_NOW - 3600, false)]))
-                .await;
-            assert_eq!(r.tick().await.chunks, 0, "answered before, or unreadable");
-            assert!(
-                !dir.path().join(ADDED_FILE).exists(),
-                "the plaintext file is gone"
-            );
-            let moved = answered_value(&r);
-            assert_eq!(moved.is_some(), answered, "{moved:?}");
-        }
     }
 
     /// A kept value that does not read (empty, or not `1:` and hex ids) answers nothing.
@@ -3049,6 +2943,8 @@ pub(crate) mod tests {
         let (_nudge, run) = o.run();
         o.imported(OTHER, 3).await;
         assert_eq!(*o.sink.joined.lock().unwrap(), vec![OTHER]);
+        // Nothing is still to join: the phones' card gives way to Done.
+        assert_eq!(o.sink.left.lock().unwrap().last(), Some(&0));
         run.abort();
     }
 

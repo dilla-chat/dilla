@@ -2225,6 +2225,21 @@ impl NewOwnDevice {
         CoreHandle,
         tempfile::TempDir,
     ) {
+        self.client_failing(served, 0).await
+    }
+
+    /// [`NewOwnDevice::client`] whose first `failing` reads of the own list's head answer `503`.
+    async fn client_failing(
+        &self,
+        served: Vec<u8>,
+        failing: u32,
+    ) -> (
+        Arc<Inner>,
+        Hooks,
+        Arc<AtomicU32>,
+        CoreHandle,
+        tempfile::TempDir,
+    ) {
         let reads = Arc::new(AtomicU32::new(0));
         let counted = reads.clone();
         let base = http_host(move |r| match (r.method.as_str(), r.path.as_str()) {
@@ -2234,7 +2249,9 @@ impl NewOwnDevice {
                 (200, page)
             }
             ("GET", p) if p.ends_with("/device-list") => {
-                counted.fetch_add(1, Ordering::SeqCst);
+                if counted.fetch_add(1, Ordering::SeqCst) < failing {
+                    return (503, refusal("E_UNAVAILABLE"));
+                }
                 (200, served.clone())
             }
             _ => (404, refusal("E_NOT_FOUND")),
@@ -2325,6 +2342,29 @@ async fn op_13_kind_1_adopts_the_own_list_and_the_writer_answers_the_new_device(
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
     assert_eq!(reads.load(Ordering::SeqCst), 2, "once for the version");
+}
+
+/// Final review m1: a read of the own list that failed does not count for its version. The same version named again
+/// (here by the trust pass, after op 13's read met a 503) is read again, and the list that adds B is adopted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_own_list_read_is_read_again_for_the_same_version() {
+    let a = NewOwnDevice::new();
+    let (_inner, hooks, reads, core, _dir) = a.client_failing(a.v2.clone(), 1).await;
+    hooks.account_changed(crate::gateway::frames::ACCOUNT_CHANGED_OWN_LIST, 2);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while reads.load(Ordering::SeqCst) == 0 {
+        assert!(tokio::time::Instant::now() < deadline, "no read");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(NewOwnDevice::accepted(&core), 1, "the read failed");
+    hooks.own_list_cached(2);
+    NewOwnDevice::accepts(&core, 2).await;
+    assert_eq!(
+        reads.load(Ordering::SeqCst),
+        2,
+        "read again for the same version"
+    );
 }
 
 /// The fallback with no op 13 at all: a trust pass cached the own list at version 2, newer than the accepted one, and

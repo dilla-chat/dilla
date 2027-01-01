@@ -115,8 +115,8 @@ pub(crate) struct Upkeep {
     restore_runs: tokio::sync::watch::Sender<u64>,
     /// One read of the own device list at a time for [`Upkeep::own_list_changed`].
     own_refresh: Arc<tokio::sync::Mutex<()>>,
-    /// The last version [`Upkeep::own_list_changed`] was asked for: the same version named again is not read again,
-    /// whatever the served list came back at.
+    /// The last version [`Upkeep::own_list_changed`] read the own list for, and the read succeeded: the same version
+    /// named again is not read again, whatever the served list came back at.
     own_asked: AtomicU64,
 }
 
@@ -549,17 +549,20 @@ impl Upkeep {
                     .and_then(|raw| backups::decode_own_list(&raw, &device).ok())
                     .map(|l| l.version);
                 // Once per version the instance names, even one the served list never reaches: a nudge that names
-                // `u64::MAX` again and again is read once, and a later honest version is still read.
-                let asked = me.own_asked.swap(version, Ordering::AcqRel);
+                // `u64::MAX` again and again is read once, and a later honest version is still read. Only a read that
+                // succeeded counts: after a failed one the same version is read again at its next nudge (another op
+                // 13, or the trust pass, whose leaves wait their own backoff).
+                let asked = me.own_asked.load(Ordering::Acquire);
                 if me.stopped() || held.is_some_and(|held| held >= version) || asked == version {
                     return;
                 }
                 use backups::ReadyPort as _;
-                if let Err(e) = me.live().refresh_own_list().await {
-                    log::warn!(
+                match me.live().refresh_own_list().await {
+                    Ok(_) => me.own_asked.store(version, Ordering::Release),
+                    Err(e) => log::warn!(
                         "account: the own device list was not read again ({})",
                         backups::code_of(&e)
-                    );
+                    ),
                 }
             }
             if fetch {

@@ -2109,7 +2109,6 @@ impl Inner {
         })
     }
 
-    /// The channel's text group, opened.
     /// A restore's join pass: `channel`'s text group, when the structure names one, joined as [`Inner::open`] opens it
     /// (on the channel's lane); `None`, with nothing asked, when it names none. Never registers a group: the group is
     /// passed to the engine, which only joins a named group.
@@ -2134,6 +2133,7 @@ impl Inner {
         Ok(Some(g))
     }
 
+    /// The channel's text group, opened.
     pub(crate) async fn open(&self, channel: ChannelId) -> Result<[u8; 16], ClientError> {
         let mut kept = self.engine.lists_kept();
         let known = self.state.borrow().channel(channel).cloned();

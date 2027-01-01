@@ -17,11 +17,13 @@
 //!   channel a pass; a longer hint ends the pass).
 //! - **No polling of what cannot be joined:** the DM list is read once a run ([`JoinPort::held_channels`]). A pass that
 //!   is not after a round of imports runs only while a join failed in a way that may pass later ([`JoinPass::due`]),
-//!   [`FIRST_BACKOFF`] after it and then twice as long each time, up to [`MAX_BACKOFF`]. A channel that is not known or
-//!   has no group waits for a group change, never for a timer.
+//!   [`FIRST_BACKOFF`] after it and then twice as long each time, up to [`MAX_BACKOFF`], or when the last pass stopped
+//!   at [`PER_PASS`] with channels left ([`PAUSE`] after it). A channel that is not known or has no group waits for a
+//!   group change, never for a timer.
 //!
-//! How many channels are still to join is told to the port after every step ([`JoinPort::joining`]): the phone
-//! engine's restore line reads it. The pass logs one line at its end with the outcome codes it met: no channel, no
+//! How many channels are still to join now is told to the port after every step ([`JoinPort::joining`]): the phone
+//! engine's restore line reads it. A channel waiting for a backoff, or with no group, is not counted; at the end of a
+//! pass the count is what a cut pass left for its next one, else 0, so the restore's Done shows. The pass logs one line at its end with the outcome codes it met: no channel, no
 //! group and no count.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -102,6 +104,8 @@ pub struct JoinPass {
     /// Channels whose join failed in a way that may pass later: asked after the others, and the only reason for a
     /// pass outside a round of imports.
     failed: BTreeSet<[u8; 16]>,
+    /// The last pass stopped at [`PER_PASS`] with channels it did not reach: the next pass is due a [`PAUSE`] after it.
+    more: bool,
     /// Joins asked of the instance in this run.
     asked: u32,
     /// The DM list was read in this run.
@@ -117,6 +121,7 @@ impl Default for JoinPass {
             waiting: BTreeMap::new(),
             dropped: BTreeSet::new(),
             failed: BTreeSet::new(),
+            more: false,
             asked: 0,
             lists_read: false,
             next: None,
@@ -139,22 +144,32 @@ impl JoinPass {
         port.joining(0);
     }
 
+    /// No chunk waits for a group any more (a newer manifest dropped them, or they were imported): nothing is left to
+    /// join for, and nothing is still to join.
+    pub fn clear(&mut self, port: &dyn JoinPort) {
+        self.waiting.clear();
+        self.failed.clear();
+        self.more = false;
+        self.next = None;
+        port.joining(0);
+    }
+
     /// Whether any channel waits to be joined.
     pub fn any(&self) -> bool {
         !self.waiting.is_empty()
     }
 
-    /// Whether a pass outside a round of imports is due now: only while a join failed in a way that may pass later,
-    /// once its backoff is over, and while the run's cap is not spent.
+    /// Whether a pass outside a round of imports is due now: only while a join failed in a way that may pass later, or
+    /// the last pass stopped at its cap with channels left, once its wait is over, and while the run's cap is not spent.
     pub fn due(&self) -> bool {
         self.asked < PER_RUN
-            && !self.failed.is_empty()
+            && (self.more || !self.failed.is_empty())
             && self.next.is_some_and(|at| Instant::now() >= at)
     }
 
     /// How long until [`JoinPass::due`] may turn true (`None`: nothing to wait for).
     pub fn wait(&self) -> Option<Duration> {
-        if self.failed.is_empty() || self.asked >= PER_RUN {
+        if (self.failed.is_empty() && !self.more) || self.asked >= PER_RUN {
             return None;
         }
         self.next
@@ -202,14 +217,21 @@ impl JoinPass {
             .map(|(_, _, c)| (Target::Dm, c))
             .chain(texts.into_iter().map(|(_, _, c)| (Target::Text, c)))
             .collect();
-        let mut left = u32::try_from(order.len()).unwrap_or(u32::MAX);
+        let total = order.len();
+        let mut left = u32::try_from(total).unwrap_or(u32::MAX);
         port.joining(left);
+        // Channels this pass did not reach because it stopped at its cap.
+        let mut unreached = 0usize;
         let (mut asked, mut paused_for, mut joined) = (0u32, false, false);
         // The outcome codes this pass met, logged once at its end.
         let mut met: BTreeSet<&'static str> = BTreeSet::new();
         let mut cut = false;
-        for (target, channel) in order {
-            if cut || asked >= PER_PASS || self.asked >= PER_RUN {
+        for (i, (target, channel)) in order.into_iter().enumerate() {
+            if cut || self.asked >= PER_RUN {
+                break;
+            }
+            if asked >= PER_PASS {
+                unreached = total - i;
                 break;
             }
             let mut tries = 0;
@@ -263,23 +285,30 @@ impl JoinPass {
                     self.failed.remove(&channel);
                     left -= 1;
                 }
-                // Tried again later: still to join.
+                // Tried again after a backoff: not joinable now, so not counted as still to join.
                 Joined::Failed | Joined::RetryAfter(_) => {
                     met.insert("failed");
                     self.failed.insert(channel);
+                    left -= 1;
                 }
             }
             port.joining(left);
         }
-        // The run's cap spent, or nothing left that a later pass could join: no more joins come of this run, so
-        // nothing is "still to join" (the phones' card clears).
-        if self.asked >= PER_RUN || self.failed.is_empty() {
-            port.joining(0);
-        }
+        // Still to join now: only the channels a pass cut at its cap did not reach, which its own next pass asks (a
+        // failed one waits for its backoff, and is not counted). The run's cap spent, nothing is (the phones' card
+        // clears, and Done shows).
+        self.more = unreached > 0 && self.asked < PER_RUN;
+        port.joining(if self.more {
+            u32::try_from(unreached).unwrap_or(u32::MAX)
+        } else {
+            0
+        });
         if joined {
             self.backoff = FIRST_BACKOFF;
         }
-        if self.failed.is_empty() {
+        if self.more {
+            self.next = Some(Instant::now() + PAUSE);
+        } else if self.failed.is_empty() {
             self.next = None;
         } else {
             self.next = Some(Instant::now() + self.backoff);
@@ -433,6 +462,11 @@ mod tests {
         pass.note(&waiting);
         pass.run(&port).await;
         assert_eq!(port.asked().len(), PER_PASS as usize);
+        assert_eq!(
+            port.left.lock().unwrap().last(),
+            Some(&210),
+            "the rest, for the next pass"
+        );
         for _ in 0..10 {
             pass.run(&port).await;
         }
@@ -444,22 +478,75 @@ mod tests {
         );
     }
 
-    /// While a failed join may pass later, it is still to join; once none is left, the count is 0.
+    /// Final review m2: a channel waiting for a backoff, or with no group, is not "still to join": the pass ends at 0
+    /// (the restore's Done shows) though the failed one is tried again later; and once no chunk waits any more
+    /// ([`JoinPass::clear`]) nothing is, and no pass is due.
     #[tokio::test(start_paused = true)]
-    async fn the_count_still_to_join_clears_when_nothing_can_be_joined_any_more() {
+    async fn only_channels_joinable_now_are_counted() {
         let port = Port::with(&[(TEXT_NEW, Target::Text), (TEXT_OLD, Target::Text)]);
-        port.answer(TEXT_NEW, &[Joined::Failed, Joined::Dropped]);
-        port.answer(TEXT_OLD, &[Joined::NoGroup, Joined::NoGroup]);
+        port.answer(TEXT_NEW, &[Joined::Failed; 4]);
+        port.answer(TEXT_OLD, &[Joined::NoGroup; 4]);
         let mut pass = JoinPass::default();
         pass.note(&[(TEXT_NEW, 2), (TEXT_OLD, 1)]);
-        pass.run(&port).await;
-        assert_eq!(port.left.lock().unwrap().last(), Some(&1), "the failed one");
         pass.run(&port).await;
         assert_eq!(
             port.left.lock().unwrap().last(),
             Some(&0),
-            "dropped; the other has no group"
+            "nothing joinable now"
         );
+        assert_eq!(
+            pass.wait(),
+            Some(FIRST_BACKOFF),
+            "the failed one is tried again"
+        );
+        pass.clear(&port);
+        assert_eq!(port.left.lock().unwrap().last(), Some(&0));
+        assert!(!pass.any());
+        assert_eq!(pass.wait(), None, "nothing to wait for");
+        tokio::time::advance(MAX_BACKOFF).await;
+        assert!(!pass.due());
+    }
+
+    /// Final review m3: a pass cut at [`PER_PASS`] whose channels were all refused still counts the ones it did not
+    /// reach, and its own next pass is due a [`PAUSE`] later, with no group change, and asks them.
+    #[tokio::test(start_paused = true)]
+    async fn a_pass_cut_at_its_cap_schedules_the_rest() {
+        let channels: Vec<[u8; 16]> = (0..45u32)
+            .map(|n| {
+                let mut c = [0u8; 16];
+                c[..4].copy_from_slice(&n.to_be_bytes());
+                c[15] = 0xdd;
+                c
+            })
+            .collect();
+        let targets: Vec<([u8; 16], Target)> =
+            channels.iter().map(|c| (*c, Target::Text)).collect();
+        let port = Port::with(&targets);
+        for c in &channels[..40] {
+            port.answer(*c, &[Joined::Dropped]);
+        }
+        let mut pass = JoinPass::default();
+        let waiting: Vec<([u8; 16], u64)> = channels
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (*c, 1_000 - i as u64))
+            .collect();
+        pass.note(&waiting);
+        assert!(!pass.run(&port).await, "all refused");
+        assert_eq!(port.asked().len(), 40);
+        assert_eq!(
+            port.left.lock().unwrap().last(),
+            Some(&5),
+            "five not reached"
+        );
+        assert!(!pass.due());
+        assert_eq!(pass.wait(), Some(PAUSE));
+        tokio::time::advance(PAUSE).await;
+        assert!(pass.due(), "its own next pass");
+        assert!(pass.run(&port).await);
+        assert_eq!(port.asked()[40..], channels[40..]);
+        assert_eq!(port.left.lock().unwrap().last(), Some(&0));
+        assert!(!pass.any());
     }
 
     /// A `429` is obeyed for its `retry_after_ms`, then the same channel is joined; a refusal drops a channel for good;

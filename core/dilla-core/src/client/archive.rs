@@ -1278,8 +1278,6 @@ impl ClientCore {
         })
     }
 
-    /// The `chunk_seq` of the chunk this device last built and has not confirmed, kept in the store:
-    /// after a restart, the client finds it here to confirm it once a manifest listing it is
     /// The restore marker the client keeps (protocol/06 § Restore: what an owed restore still owes, chunk references
     /// only): opaque local bytes in the encrypted store, never sent. `None` when no restore is owed.
     pub fn archive_restore_marker(&self) -> Result<Option<Vec<u8>>, ClientError> {
@@ -1302,6 +1300,8 @@ impl ClientCore {
         self.write(|_, u| Ok(u.with_conn(|c| schema::meta_del(c, RESTORE_MARKER))?))
     }
 
+    /// The `chunk_seq` of the chunk this device last built and has not confirmed, kept in the store:
+    /// after a restart, the client finds it here to confirm it once a manifest listing it is
     /// accepted. `None` when none waits.
     pub fn archive_chunk_pending(&self) -> Result<Option<u64>, ClientError> {
         let Some(raw) = self.read(|c| schema::meta_get(c, PENDING))? else {
