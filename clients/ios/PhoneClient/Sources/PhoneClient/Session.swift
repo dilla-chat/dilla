@@ -54,6 +54,8 @@ import ScreenModels
   @ObservationIgnored private var joining = false
   /// The refresh that runs last: the next waits for it.
   @ObservationIgnored private var lastRefresh: Task<Void, Never>?
+  /// A refresh asked for that has not begun to read yet: those asked meanwhile are this one.
+  @ObservationIgnored private var waitingRefresh: Task<Void, Never>?
 
   @ObservationIgnored private let engine: any Engine
   @ObservationIgnored private let calls = Calls()
@@ -296,14 +298,18 @@ import ScreenModels
 
   /// Asks the client again for all that is shown.
   /// Each change starts one, and they run one after another: an older view never lands after a newer one, though a refresh
-  /// may wait on CallKit in between. Awaited, it is done when the newest asked for so far is.
+  /// may wait on CallKit in between. One asked for while another waits to begin is that one, as it reads after both were asked.
+  /// Awaited, it is done when the newest asked for so far is.
   public func refresh() async {
+    if let waitingRefresh { return await waitingRefresh.value }
     let before = lastRefresh
     let this = Task { [weak self] in
       await before?.value
+      // It reads from now on: what is asked later needs a newer view.
+      self?.waitingRefresh = nil
       await self?.refreshNow()
     }
-    lastRefresh = this
+    (lastRefresh, waitingRefresh) = (this, this)
     await this.value
   }
 

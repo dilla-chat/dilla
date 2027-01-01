@@ -384,6 +384,20 @@ import Testing
     #expect(engine.client != nil && time.begun == 1)
   }
 
+  /// Refreshes asked for while one already waits to start join it: each still ends with the newest, and the engine is read less
+  /// often than it was asked (the re-review's M-5).
+  @Test func refreshesThatWaitTogetherAreOne() async throws {
+    let keys = KeysInMemory(), engine = StandIn(keys: keys, answerAfter: nil)
+    let session = try await signedIn(keys, engine: engine)
+    let client = try #require(engine.client)
+    func homes() -> Int { client.asked.filter { $0 == "home" }.count }
+    let before = homes()
+    let asks = (0..<3).map { _ in Task { await session.refresh() } }
+    for ask in asks { await ask.value }
+    #expect(homes() - before < 3, "\(homes() - before) reads for three asks")
+    #expect(homes() - before >= 1)
+  }
+
   /// What is unread stays so until its newest message has been shown, not when the conversation opens.
   @Test func aConversationIsReadOnceItsNewestMessageWasShown() async throws {
     let keys = KeysInMemory(), engine = StandIn(keys: keys, answerAfter: nil)
