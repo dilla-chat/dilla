@@ -1149,11 +1149,8 @@ impl Voice {
                         let code = e.code.clone();
                         this.inner
                             .publish(move |s| hold_call(s, live.group_id, code, None));
-                        let _ = tokio::time::timeout(
-                            crate::calls::session::WAIT_LIST,
-                            this.inner.engine().refresh_group_trust(live.group_id),
-                        )
-                        .await;
+                        crate::features::call_send::refresh_leaves(&this.inner, live.group_id)
+                            .await;
                         if this.inner.engine().stopped()
                             || lock(&this.rt()).generation != generation
                         {

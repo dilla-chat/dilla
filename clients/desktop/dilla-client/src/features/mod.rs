@@ -10,6 +10,7 @@ pub mod bot;
 pub mod bot_admin;
 pub mod browser_auth;
 pub mod call_chat;
+pub(crate) mod call_send;
 pub mod channel_access;
 pub mod channel_grid;
 pub mod channel_save;

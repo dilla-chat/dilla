@@ -34,11 +34,11 @@ use tokio::time::Instant;
 use crate::calls::CallPhase;
 use crate::client::Inner;
 use crate::features::call_chat::{self, ChatText};
+use crate::features::call_send::{self, SendError};
 use crate::features::moderation::Moderation;
 use crate::gateway::frames::Value;
 use crate::state::voice::{PendingCallState, ReceivedShare, ShareSetting, VoiceState};
 use crate::state::{AppState, CommunityId, DeviceId, UserId};
-use crate::sync::assets::upload_of;
 use crate::sync::requests::ENDS_WITH_CALLER;
 use crate::sync::timeline::{CallStateBody, CallStateRow};
 
@@ -671,10 +671,20 @@ impl Refused {
         }
     }
 
-    /// The core's refusal to seal. `E_CORE_STATE`: a commit or a proposal is pending, as when somebody joins or leaves. A
-    /// leaf's verdict: somebody's new device, whose signed list is being read; a changed identity is none, and stays.
+    /// The instance's refusal, after the send's one rebuild ([`call_send`]). A send sealed for the epoch before a join
+    /// whose catch-up did not pass it (422 rule `"epoch"`) is passed by the next try, sealed anew, as 409 and 425 are.
+    fn of_refusal(e: &crate::sync::api::ApiError) -> Self {
+        if call_send::epoch_refused(e) {
+            return Self::NotNow;
+        }
+        Self::of_answer(e.status, &e.code, e.retry_after_ms)
+    }
+
+    /// The core's refusal to seal, after the send's one rebuild ([`call_send`]). `E_CORE_STATE`: a commit or a proposal
+    /// is pending, as when somebody joins or leaves. A pending leaf or a leaf's verdict ([`call_send::gate_pending`]):
+    /// somebody's new device, whose signed list is being read; a changed identity is none, and stays.
     fn of_core(code: &str) -> Self {
-        if code == "E_CORE_STATE" || crate::features::voice::is_leaf_verdict(code) {
+        if code == "E_CORE_STATE" || call_send::gate_pending(code) {
             Self::NotNow
         } else {
             Self::Never
@@ -871,40 +881,43 @@ async fn post(inner: &Arc<Inner>, s: &Sender, send: Send) -> Result<(u64, u64), 
             Err(now) => last = now,
         }
     };
-    let raw = crate::features::soundboard::core_call(inner, move |core| match what {
-        What::Quality(setting) => core.call_state_send(
-            &group,
-            u32::from(setting.height),
-            u32::from(setting.fps),
-            seq,
-        ),
-        What::Watching(streams) => core.call_watching_send(&group, &streams, seq),
-        What::Chat { line, text } => core.call_chat_send(&group, &line, text.as_str(), seq),
-    })
-    .await
-    .map_err(|code| Refused::of_core(&code))?;
-    let upload = Value::decode(&raw)
-        .ok()
-        .and_then(|v| upload_of(&v).ok())
-        .ok_or(Refused::Never)?;
+    // Built again once per cause a join outran ([`call_send`]): a line just after a join is delivered, not failed.
+    let build = move || {
+        let what = what.clone();
+        move |core: &mut dilla_core::client::ClientCore| match what {
+            What::Quality(setting) => core.call_state_send(
+                &group,
+                u32::from(setting.height),
+                u32::from(setting.fps),
+                seq,
+            ),
+            What::Watching(streams) => core.call_watching_send(&group, &streams, seq),
+            What::Chat { line, text } => core.call_chat_send(&group, &line, text.as_str(), seq),
+        }
+    };
     let answer = ENDS_WITH_CALLER
-        .scope((), inner.engine().post_uploads(vec![upload]))
-        .await
-        .pop();
+        .scope((), call_send::send(inner, group, build))
+        .await;
     match answer {
         // `[seq, franking_tag, recv_ts]` (protocol/02).
-        Some(Ok(body)) => Value::decode(&body)
+        Ok(body) => Value::decode(&body)
             .ok()
             .and_then(|v| {
                 let a = v.as_array()?;
                 Some((a.first()?.as_uint()?, a.get(2)?.as_uint()?))
             })
             .ok_or(Refused::Lost),
-        Some(Err(e)) => {
-            log::debug!("calls: a call state was not taken ({})", e.code);
-            Err(Refused::of_answer(e.status, &e.code, e.retry_after_ms))
+        Err(SendError::Core(code)) => Err(Refused::of_core(&code)),
+        Err(SendError::Undecodable) => Err(Refused::Never),
+        Err(SendError::Api(e)) => {
+            log::debug!(
+                "calls: a call state was not taken ({})",
+                call_send::api_code(&e.code)
+            );
+            Err(Refused::of_refusal(&e))
         }
-        None => Err(Refused::Lost),
+        Err(SendError::Unanswered) => Err(Refused::Lost),
+        Err(SendError::Left) => Err(Refused::Left),
     }
 }
 
@@ -1625,10 +1638,27 @@ mod tests {
         for (lost, code) in [(0, "E_OUTCOME_UNKNOWN"), (500, ""), (503, "")] {
             assert_eq!(Refused::of_answer(lost, code, None), Lost);
         }
-        for soon in ["E_CORE_STATE", "E_DEVICE_UNLISTED"] {
+        for soon in ["E_CORE_STATE", "E_DEVICE_UNLISTED", "E_DEVICE_LIST_STALE"] {
             assert_eq!(Refused::of_core(soon), NotNow, "{soon}");
         }
         assert_eq!(Refused::of_core("E_UMK_CHANGED"), Never);
+        // A send sealed for the epoch before a join (the one rebuild's catch-up did not pass it): the next try is
+        // sealed anew, so a line is not failed for good. Any other 422 rule is.
+        let epoch = crate::sync::api::ApiError {
+            extra: vec![Value::Text("epoch".into())],
+            ..crate::sync::api::ApiError::local(422, "E_COMMIT_INVALID", "")
+        };
+        assert_eq!(Refused::of_refusal(&epoch), NotNow);
+        let rule = crate::sync::api::ApiError {
+            extra: vec![Value::Text("content_type".into())],
+            ..crate::sync::api::ApiError::local(422, "E_COMMIT_INVALID", "")
+        };
+        assert_eq!(Refused::of_refusal(&rule), Never);
+        let limited = crate::sync::api::ApiError {
+            retry_after_ms: Some(1_700),
+            ..crate::sync::api::ApiError::local(429, "E_RATE_LIMITED", "")
+        };
+        assert_eq!(Refused::of_refusal(&limited), Limited(wait));
     }
 
     /// The timeout is asked about when it ends by the instance's clock, and at least once a minute: it may be lifted.

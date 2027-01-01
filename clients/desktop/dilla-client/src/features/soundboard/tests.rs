@@ -134,7 +134,7 @@ fn play_refusals_keep_their_cause() {
         play_refused_of_core("E_CORE_NOT_FOUND"),
         PlayRefused::NotInCall
     );
-    for code in PLAY_CORE_CODES {
+    for code in call_send::CORE_CODES {
         assert!(
             !matches!(play_refused_of_core(code), PlayRefused::Forbidden),
             "{code}"
@@ -142,25 +142,40 @@ fn play_refusals_keep_their_cause() {
     }
 }
 
-/// What a press builds again, once: a leaf the gate holds pending or judged, and a play refused for its epoch alone.
+/// A play's and a stop's refused send keep their cause: only a call left is "not in a call".
 #[test]
-fn a_press_builds_again_only_for_a_join_it_outran() {
-    assert!(play_gate_pending("E_DEVICE_LIST_STALE"));
-    assert!(play_gate_pending("E_DEVICE_UNLISTED"));
-    assert!(!play_gate_pending("E_CORE_STATE"));
-    assert!(!play_gate_pending("E_UMK_CHANGED"));
-    let epoch = ApiError {
-        extra: vec![Value::Text("epoch".into())],
-        ..api(422, "E_COMMIT_INVALID")
-    };
-    assert!(play_epoch_refused(&epoch));
-    let other_rule = ApiError {
-        extra: vec![Value::Text("content_type".into())],
-        ..api(422, "E_COMMIT_INVALID")
-    };
-    assert!(!play_epoch_refused(&other_rule));
-    assert!(!play_epoch_refused(&api(422, "E_COMMIT_INVALID")));
-    assert!(!play_epoch_refused(&api(403, "E_FORBIDDEN")));
+fn a_refused_send_keeps_its_cause() {
+    use call_send::SendError;
+    assert_eq!(
+        play_refused_of_send(&SendError::Core("E_DEVICE_LIST_STALE".into())),
+        PlayRefused::Core("E_DEVICE_LIST_STALE")
+    );
+    assert_eq!(
+        play_refused_of_send(&SendError::Api(api(422, "E_COMMIT_INVALID"))),
+        PlayRefused::Refused {
+            status: 422,
+            code: "E_COMMIT_INVALID"
+        }
+    );
+    assert_eq!(
+        play_refused_of_send(&SendError::Api(api(403, "E_FORBIDDEN"))),
+        PlayRefused::Forbidden
+    );
+    assert_eq!(
+        play_refused_of_send(&SendError::Undecodable),
+        PlayRefused::Core("E_CORE_OTHER")
+    );
+    assert_eq!(
+        play_refused_of_send(&SendError::Unanswered),
+        PlayRefused::Refused {
+            status: 0,
+            code: "E_OTHER"
+        }
+    );
+    assert_eq!(
+        play_refused_of_send(&SendError::Left),
+        PlayRefused::NotInCall
+    );
 }
 
 #[test]
