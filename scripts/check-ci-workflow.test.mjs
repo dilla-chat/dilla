@@ -5140,6 +5140,8 @@ test('a CI cache path that could take in the phone engine\'s build folder or its
     'target*', 'target-*', '*-phone', './target*', '${{ github.workspace }}/target*', '**/libwebrtc', '${{ github.workspace }}/**/libwebrtc',
     'target-phon?', 'target-[p]hone', '{target-phone,x}', '~/**', '~/work', '~/./work', '/home/runner/work', '~/.cargo/../work', '${{ matrix.dir }}', '${{ runner.temp }}/../work',
     'libwebrtc', '${{ runner.temp }}/libwebrtc',
+    // The parent of build-android.sh's default CARGO_TARGET_DIR (~/.cache/dg/target-phone-app).
+    '~/.cache', '~/.cache/', '~/.cache/dg', '~/.cache/dg/', '~/.cache/dg/target-phone-app',
   ]) {
     const problems = add(path);
     assert.ok(problems.some((p) => p.startsWith('mobile.yml: job "android"') && p.includes('the phone engine\'s build folder')), `${path}: ${problems.join('|')}`);

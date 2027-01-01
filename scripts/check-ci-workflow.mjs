@@ -4144,7 +4144,8 @@ const SCCACHE_EXEMPT_JOBS = new Set(['server.yml:deny']);
  * part of it, a glob, `..`, an expression that names a folder at run time. Refusing those needs no glob matching.
  */
 const CACHE_PATH = /^(?:~\/\.[\w.-]+|\$\{\{\s*runner\.temp\s*\}\})(?:\/[\w.-]+)*\/?$/;
-const safeCachePath = (p) => CACHE_PATH.test(p) && !/(?:^|\/)\.\.?(?:\/|$)|target-phone|libwebrtc/.test(p);
+// Nor ~/.cache itself or ~/.cache/dg…: build-android.sh's default CARGO_TARGET_DIR, with its libwebrtc, lies in there.
+const safeCachePath = (p) => CACHE_PATH.test(p) && !/^~\/\.cache(?:\/?$|\/dg)/.test(p) && !/(?:^|\/)\.\.?(?:\/|$)|target-phone|libwebrtc/.test(p);
 /** Scripts a CI step runs that compile with cargo themselves. */
 const CARGO_SCRIPTS = /(?:^|\s)(?:bash\s+)?clients\/phone-engine\/build-android\.sh(?:\s|$)/;
 /** A step that compiles: cargo on a command line, or a script that runs it (the install-ci-tool.sh downloads are prebuilt binaries). */
