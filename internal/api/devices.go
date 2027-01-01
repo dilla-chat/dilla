@@ -456,6 +456,8 @@ func (d Deps) PutDeviceList(w http.ResponseWriter, r *http.Request) {
 	if d.BotFeed != nil {
 		d.BotFeed.DeviceListChanged(userID)
 	}
+	// The user's other devices read their own list again, so one that stayed connected learns of a new device.
+	d.nudgeAccountChanged(context.WithoutCancel(r.Context()), userID, sess.DeviceID, accountChangedDeviceList, req.Version)
 	d.noContent(w, r)
 	if d.AfterDeviceList != nil {
 		_ = http.NewResponseController(w).Flush()
