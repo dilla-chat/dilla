@@ -24,11 +24,14 @@ enum class BluetoothPermission { NotAsked, Allowed, Refused }
 data class Routes(val outputs: List<Output> = emptyList(), val inUse: OutputKind? = null)
 
 /**
- * The routes the person may pick, one rule (the shared `outputs` cases of clients/phone-core/cases/voice.json are to test it once they land):
- * the earpiece, the speaker, a wired headset, each Bluetooth device by its system name, in that order. The earpiece is hidden while a wired
- * headset is there (the phone sends the earpiece's sound to the cable). Bluetooth is hidden once its permission was refused. A route Telecom
- * gives no kind the app knows (streaming, unknown) is not offered. Every route but Bluetooth is worded by the app ([Output.name] null), and a
- * Bluetooth device whose name the system does not give is too.
+ * The routes the person may pick (the shared `outputs` cases of clients/phone-core/cases/voice.json): the speaker, the earpiece, then each other
+ * route Telecom offers in its order. The earpiece is hidden while a wired headset is there (the phone sends the earpiece's sound to the cable).
+ * Bluetooth is hidden once its permission was refused. A Bluetooth device and a route of a kind the app has no word for (a cast, say) are named as
+ * the system names them; such a route without a name is not offered, and a Bluetooth device without one is worded by the app ([Output.name] null).
+ *
+ * The cases name the iPhone's ports. Telecom's endpoint types stand for them: TYPE_EARPIECE is "receiver", TYPE_SPEAKER "speaker",
+ * TYPE_WIRED_HEADSET "headphones"/"headsetMic", TYPE_BLUETOOTH "bluetooth"/"a2dp", and every other type ("usb", "carPlay", "airPlay": streaming
+ * or unknown here) is [EndpointKind.Other].
  */
 fun routesOf(available: List<Endpoint>, current: Endpoint?, bluetooth: BluetoothPermission): Routes {
     val wired = available.any { it.kind == EndpointKind.Wired }
@@ -37,24 +40,23 @@ fun routesOf(available: List<Endpoint>, current: Endpoint?, bluetooth: Bluetooth
             EndpointKind.Earpiece -> !wired
             EndpointKind.Bluetooth -> bluetooth != BluetoothPermission.Refused
             EndpointKind.Speaker, EndpointKind.Wired -> true
-            EndpointKind.Other -> false
+            EndpointKind.Other -> route.name.isNotBlank()
         }
-    }.sortedBy { ORDER.indexOf(it.kind) }
+    }.sortedBy { if (it.kind == EndpointKind.Speaker) 0 else if (it.kind == EndpointKind.Earpiece) 1 else 2 }
     val outputs = shown.map { route ->
-        val kind = kindOf(route.kind)!!
-        Output(route.id, kind, route.name.takeIf { kind == OutputKind.Bluetooth && it.isNotBlank() }, inUse = route.id == current?.id)
+        val kind = kindOf(route.kind)
+        val named = (kind == OutputKind.Bluetooth || kind == OutputKind.Other) && route.name.isNotBlank()
+        Output(route.id, kind, route.name.takeIf { named }, inUse = route.id == current?.id)
     }
     return Routes(outputs, current?.let { kindOf(it.kind) })
 }
 
-private val ORDER = listOf(EndpointKind.Earpiece, EndpointKind.Speaker, EndpointKind.Wired, EndpointKind.Bluetooth)
-
-private fun kindOf(kind: EndpointKind): OutputKind? = when (kind) {
+private fun kindOf(kind: EndpointKind): OutputKind = when (kind) {
     EndpointKind.Earpiece -> OutputKind.Earpiece
     EndpointKind.Speaker -> OutputKind.Speaker
     EndpointKind.Wired -> OutputKind.Wired
     EndpointKind.Bluetooth -> OutputKind.Bluetooth
-    EndpointKind.Other -> null
+    EndpointKind.Other -> OutputKind.Other
 }
 
 /** Telecom's side of the routes (VoiceCallService.kt): asks it to move the call's sound to [endpoint]; whether it did. */
@@ -67,10 +69,10 @@ fun interface Proximity {
     fun hold(on: Boolean)
 }
 
-/** BLUETOOTH_CONNECT as the phone has it now, and the question put to the person: whether it was allowed. */
+/** BLUETOOTH_CONNECT as the phone has it now, and the question put to the person: whether it was allowed, null where nothing was answered. */
 interface BluetoothAccess {
     val permission: BluetoothPermission
-    suspend fun ask(): Boolean
+    suspend fun ask(): Boolean?
 }
 
 /**
@@ -132,7 +134,7 @@ class AudioRoutes(
                 BluetoothPermission.NotAsked -> {
                     val allowed = bluetooth.ask()
                     show()
-                    if (!allowed || !live) return false
+                    if (allowed != true || !live) return false
                 }
                 BluetoothPermission.Allowed -> Unit
             }

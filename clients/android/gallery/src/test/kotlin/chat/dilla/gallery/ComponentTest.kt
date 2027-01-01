@@ -514,8 +514,9 @@ class ComponentTest : OnStage() {
     @Test fun somebodyInACallIsSaidWithAllThatLasts() {
         val sam = Cast.sam.person()
         val cases = listOf(
-            VoicePerson(sam, microphoneOff = true, live = true) to "Sam · muted · sharing a screen", VoicePerson(sam, soundOff = true, microphoneOff = true, live = true) to "Sam · deafened · sharing a screen",
-            VoicePerson(sam, isYou = true, live = true) to "Sam · you · sharing a screen", VoicePerson(sam, speaking = true, live = true) to "Sam · sharing a screen", VoicePerson(sam, speaking = true) to "Sam · speaking",
+            VoicePerson(sam, microphoneOff = true, live = true) to "Sam, muted · sharing a screen", VoicePerson(sam, soundOff = true, microphoneOff = true, live = true) to "Sam, deafened · sharing a screen",
+            VoicePerson(sam, isYou = true, live = true) to "Sam, you · sharing a screen", VoicePerson(sam, speaking = true, live = true) to "Sam, sharing a screen", VoicePerson(sam, speaking = true) to "Sam, speaking",
+            VoicePerson(sam, microphoneOff = true, mutedByModerator = true) to "Sam, muted by a moderator",
         )
         show { Column { for ((person) in cases) RoomPerson(person, 48.dp, {}) } }
         assertEquals(cases.map { it.second }, said())
@@ -617,8 +618,9 @@ class ComponentTest : OnStage() {
             }
         }
         val said = said()
-        assertEquals(listOf("Mute", "Unmute", "Mic off", "Muted by a moderator"), said.filter { it in setOf("Mute", "Unmute", "Mic off", "Muted by a moderator") }.distinct())
-        assertEquals(listOf("Deafen", "Undeafen"), said.filter { "eafen" in it }.distinct())
+        // The word says what a tap does, the state how things are.
+        assertEquals(listOf("Mute, microphone on", "Unmute, muted", "Mic off", "Muted by a moderator"), said.filter { it.startsWith("Mute") || it.startsWith("Unmute") || it == "Mic off" }.distinct())
+        assertEquals(listOf("Deafen", "Undeafen, deafened"), said.filter { "eafen" in it }.distinct())
         assertEquals(listOf("Switch, On", "Switch, Off"), said.filter { it.startsWith("Switch") })
         // What nobody knows has no word, and is not said to be offline.
         assertEquals(listOf("online", "idle", "do not disturb", "offline").map { "Mira · $it · @mira" } + "Mira · @mira", said.filter { it.startsWith("Mira") })

@@ -26,6 +26,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -64,10 +65,10 @@ internal fun Disc(icon: Int, look: DiscLook, size: Dp, sign: Dp) {
 
 /** A disc with its [word] under it. [name]: what a reader hears, where the word alone does not say what a tap does. */
 @Composable
-fun DockButton(icon: Int, word: String, onClick: () -> Unit, modifier: Modifier = Modifier, look: DiscLook = DiscLook.Rest, name: String = word, enabled: Boolean = true, disc: Dp = Sizes.dockDisc) {
+fun DockButton(icon: Int, word: String, onClick: () -> Unit, modifier: Modifier = Modifier, look: DiscLook = DiscLook.Rest, name: String = word, enabled: Boolean = true, disc: Dp = Sizes.dockDisc, state: String? = null) {
     val large = Dilla.look.stacks
     Column(
-        modifier.widthIn(min = Sizes.dockDiscWidth).clickable(null, Touch.raised(Sizes.radiusCard), enabled = enabled, role = Role.Button, onClick = onClick).semantics { spokenName = name },
+        modifier.widthIn(min = Sizes.dockDiscWidth).clickable(null, Touch.raised(Sizes.radiusCard), enabled = enabled, role = Role.Button, onClick = onClick).semantics { spokenName = name; if (state != null) stateDescription = state },
         Arrangement.spacedBy(Sizes.dockDiscGap), Alignment.CenterHorizontally,
     ) {
         Disc(icon, look, if (large) Sizes.largestDockDisc else disc, if (large) Sizes.largestRowSign else Sizes.dockIcon)
@@ -78,16 +79,17 @@ fun DockButton(icon: Int, word: String, onClick: () -> Unit, modifier: Modifier 
 /** The microphone: its word is what a tap does, but where a tap does nothing about it, it says how things are. */
 @Composable
 fun MicButton(mic: Mic, onAction: (DockAction) -> Unit, modifier: Modifier = Modifier) = when (mic) {
-    Mic.On -> DockButton(Icons.microphone, Words.androidMute(), { onAction(DockAction.Mute) }, modifier)
-    Mic.Muted -> DockButton(Icons.microphoneOff, Words.voiceRoomUnmute(), { onAction(DockAction.Unmute) }, modifier, DiscLook.Off)
+    // The word is what a tap does; the state says how things are.
+    Mic.On -> DockButton(Icons.microphone, Words.androidMute(), { onAction(DockAction.Mute) }, modifier, state = Words.s48CallMicrophoneOn())
+    Mic.Muted -> DockButton(Icons.microphoneOff, Words.voiceRoomUnmute(), { onAction(DockAction.Unmute) }, modifier, DiscLook.Off, state = Words.voiceRoomMuted())
     Mic.Off -> DockButton(Icons.microphoneOff, Words.voiceRoomMicOff(), { onAction(DockAction.WhyMicOff) }, modifier, DiscLook.Off)
     Mic.MutedByModerator -> DockButton(Icons.microphoneOff, Words.voiceStateMuted(), {}, modifier, DiscLook.Off, name = Words.voiceModMutedMarker(), enabled = false)
 }
 
 @Composable
-fun DeafenButton(deafened: Boolean, onAction: (DockAction) -> Unit, modifier: Modifier = Modifier) =
-    if (deafened) DockButton(Icons.headsetOff, Words.voiceRoomUndeafen(), { onAction(DockAction.Undeafen) }, modifier, DiscLook.Off)
-    else DockButton(Icons.headset, Words.callStageBarDeafen(), { onAction(DockAction.Deafen) }, modifier)
+fun DeafenButton(deafened: Boolean, onAction: (DockAction) -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) =
+    if (deafened) DockButton(Icons.headsetOff, Words.voiceRoomUndeafen(), { onAction(DockAction.Undeafen) }, modifier, DiscLook.Off, enabled = enabled, state = Words.voiceRoomDeafened())
+    else DockButton(Icons.headset, Words.callStageBarDeafen(), { onAction(DockAction.Deafen) }, modifier, enabled = enabled)
 
 /** It names where the sound goes, and opens the other places. */
 @Composable
@@ -95,7 +97,7 @@ fun OutputButton(output: OutputKind, onAction: (DockAction) -> Unit, modifier: M
     val (word, icon) = when (output) {
         OutputKind.Speaker -> Words.voiceRoomSpeaker() to Icons.speaker
         OutputKind.Earpiece -> Words.voiceRoomEarpiece() to Icons.call
-        OutputKind.Bluetooth, OutputKind.Wired -> Words.voiceRoomHeadset() to Icons.headset
+        OutputKind.Bluetooth, OutputKind.Wired, OutputKind.Other -> Words.voiceRoomHeadset() to Icons.headset
     }
     DockButton(icon, word, { onAction(DockAction.ChooseOutput) }, modifier, name = Words.voiceRoomSoundOutputRouteChange(word))
 }
@@ -113,7 +115,7 @@ fun Dock(state: DockState, onAction: (DockAction) -> Unit, modifier: Modifier = 
     ) {
         val each = Modifier.weight(1f)
         MicButton(state.mic, onAction, each)
-        DeafenButton(state.deafened, onAction, each)
+        DeafenButton(state.deafened, onAction, each, enabled = !state.deafenedByModerator)
         OutputButton(state.output, onAction, each)
         LeaveButton(onAction, each)
     }
@@ -129,6 +131,7 @@ fun OutputSheet(outputs: List<Output>, onPick: (String) -> Unit, onClose: () -> 
                 OutputKind.Earpiece -> Words.voiceRoomEarpiece() to Words.voiceRoomHeldToTheEar()
                 OutputKind.Bluetooth -> (output.name ?: Words.voiceRoomEarbuds()) to Words.voiceRoomBluetooth()
                 OutputKind.Wired -> Words.voiceRoomWiredHeadset() to Words.voiceRoomPluggedIn()
+                OutputKind.Other -> output.name.orEmpty() to null
             }
             val large = Dilla.look.stacks
             val inUse: @Composable () -> Unit = {
@@ -140,7 +143,7 @@ fun OutputSheet(outputs: List<Output>, onPick: (String) -> Unit, onClose: () -> 
             SheetLine(Sizes.outputRow, Sizes.rowGap, Modifier.selectable(output.inUse, null, Touch.raised(Sizes.radiusCard), role = Role.RadioButton) { onPick(output.id) }) {
                 Column(Modifier.weight(1f)) {
                     DillaText(name, if (output.inUse) Type.row.copy(weight = BOLD) else Type.row, color = Colors.text)
-                    DillaText(about, Type.extraSmall, color = Dilla.colors.textQuiet)
+                    if (about != null) DillaText(about, Type.extraSmall, color = Dilla.colors.textQuiet)
                     if (large && output.inUse) inUse()
                 }
                 if (!large && output.inUse) inUse()
@@ -161,9 +164,10 @@ fun roomAvatar(count: Int): Dp = when {
 /** Somebody in a voice channel, in a disc of [size] with the name under it, and with large text in a row. What lasts stands as a sign on the disc and as a word. */
 @Composable
 fun RoomPerson(person: VoicePerson, size: Dp, onOpen: () -> Unit, modifier: Modifier = Modifier) {
-    val sign = if (person.soundOff) Icons.headsetOff else if (person.microphoneOff) Icons.microphoneOff else if (person.idle) Icons.moonAfk else null
+    val sign = if (person.mutedByModerator) Icons.microphoneOff else if (person.soundOff) Icons.headsetOff else if (person.microphoneOff) Icons.microphoneOff else if (person.idle) Icons.moonAfk else null
     // Whoever hears nothing is muted as well, without saying. Who speaks changes too fast to stand beside what lasts.
     val off = when {
+        person.mutedByModerator -> listOfNotNull(Words.voiceRoomYou().takeIf { person.isYou }, Words.voiceRoomMutedByAModerator()).joinToString(" · ")
         person.isYou && person.soundOff -> Words.voiceRoomYouDeafened()
         person.isYou && person.microphoneOff -> Words.voiceRoomYouMuted()
         person.soundOff -> Words.voiceRoomDeafened()
@@ -173,10 +177,11 @@ fun RoomPerson(person: VoicePerson, size: Dp, onOpen: () -> Unit, modifier: Modi
         else -> null
     }
     val how = listOfNotNull(off, Words.j1BeforeJoiningSharingAScreen().takeIf { person.live }).joinToString(" · ").ifEmpty { if (person.speaking) Words.voiceRoomSpeaking() else null }
-    val name = listOfNotNull(person.person.name, how).joinToString(" · ")
-    val color = if (person.speaking && !person.microphoneOff && !person.isYou) Colors.liveText else Dilla.colors.textQuiet
+    // One node: the name, and how they are as its state, so that a change of who speaks changes the state alone and is told to nobody.
+    val name = person.person.name
+    val color = if (person.speaking && !person.microphoneOff && !person.mutedByModerator && !person.isYou) Colors.liveText else Dilla.colors.textQuiet
     val large = Dilla.look.stacks
-    val whole = modifier.clickable(null, Touch.raised(Sizes.radiusCard), role = Role.Button, onClick = onOpen).semantics { spokenName = name }
+    val whole = modifier.clickable(null, Touch.raised(Sizes.radiusCard), role = Role.Button, onClick = onOpen).semantics { spokenName = name; if (how != null) stateDescription = how }
     val disc: @Composable (Dp) -> Unit = { across ->
         Box {
             Avatar(person.person, across, speaking = person.speaking)

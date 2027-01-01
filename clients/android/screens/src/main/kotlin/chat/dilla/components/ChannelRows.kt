@@ -144,7 +144,7 @@ fun VoiceRow(row: HomeRow.Voice, current: Boolean, onOpen: () -> Unit, onActions
 @Composable
 private fun VoicePerson.spoken(): String = listOfNotNull(
     person.name, Words.voiceRoomYou().takeIf { isYou }, Words.j1BeforeJoiningSharingAScreen().takeIf { live },
-    if (soundOff) Words.voiceRoomDeafened() else if (microphoneOff) Words.voiceRoomMuted() else null,
+    if (mutedByModerator) Words.voiceRoomMutedByAModerator() else if (soundOff) Words.voiceRoomDeafened() else if (microphoneOff) Words.voiceRoomMuted() else null,
 ).joinToString()
 
 /**
@@ -155,6 +155,7 @@ private fun VoicePerson.spoken(): String = listOfNotNull(
 private fun VoicePersonRow(person: VoicePerson) {
     val you = if (person.isYou) Words.workspaceGroupYou() else null
     val sign: (@Composable () -> Unit)? = when {
+        person.mutedByModerator -> ({ Sign(Icons.microphoneOff, Sizes.spinner, Colors.danger) })
         person.soundOff -> ({ Sign(Icons.headsetOff, Sizes.spinner, Colors.danger) })
         person.microphoneOff -> ({ Sign(Icons.microphoneOff, Sizes.spinner, Colors.danger) })
         person.live -> ({ TagView(Tag.Live, silent = true) })

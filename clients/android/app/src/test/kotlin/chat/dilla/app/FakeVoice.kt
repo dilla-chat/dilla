@@ -37,8 +37,15 @@ class FakeVoice : VoiceCalls {
     /** Opens once a leave has been asked (with the join still under way, in the leave-beside-a-join case). */
     val left = CountDownLatch(1)
 
+    /** The channels joins were made for, in order. */
+    val channels: MutableList<String> = Collections.synchronizedList(mutableListOf())
+    /** Runs as a join reaches the engine, before it has taken it up: what lands here lands ahead of the join. */
+    @Volatile var beforeJoin: (() -> Unit)? = null
+
     override fun voiceJoin(channelId: String, micAllowed: Boolean) {
         asked += "join $micAllowed"
+        channels += channelId
+        beforeJoin?.invoke()
         cancelled = false
         inCall = true
         joining = true
@@ -79,6 +86,13 @@ class FakeVoice : VoiceCalls {
 
     override fun voiceRouteChanged() { asked += "route" }
     override fun callView(): CallView? = view
+
+    @Volatile var room: RoomView? = null
+    var preview = VoicePreviewView("0123456789abcdef0123456789abcdef", "Lounge", "Midgard Crew", emptyList(), VoiceDoor.Open())
+    override fun voiceRoom(): RoomView? = room
+    override fun voicePreview(channelId: String): VoicePreviewView { asked += "preview"; return preview.copy(channelId = channelId) }
+    override fun voicePersonVolume(personId: String, percent: Int) { asked += "volume $personId $percent" }
+    override fun voiceMuteForMe(personId: String, on: Boolean) { asked += "forme $personId $on" }
 
     /** The engine ended the call itself (a remove, a lost room): the microphone is closed and the room says it ended. */
     fun endsByItself() {

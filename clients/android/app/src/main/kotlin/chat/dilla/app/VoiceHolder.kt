@@ -12,6 +12,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
@@ -21,7 +23,7 @@ import java.util.concurrent.Executors
  * held until the call ends, so that a call is never asked of another client. The session keeps that client running while the call lives, out
  * of sight too (Session's CallLife). After each change of the client it reads the call: the engine's end of it ends the service.
  */
-class VoiceHolder(context: Context, private val session: Session) {
+class VoiceHolder(context: Context, private val session: Session) : CallControls {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val calls = Executors.newSingleThreadExecutor { Thread(it, "voice").apply { isDaemon = true } }.asCoroutineDispatcher()
     private val urgent = Executors.newSingleThreadExecutor { Thread(it, "voice-now").apply { isDaemon = true } }.asCoroutineDispatcher()
@@ -31,17 +33,26 @@ class VoiceHolder(context: Context, private val session: Session) {
     /** Where a new call's client comes from: the session's running one. A test on the phone gives its own. */
     var client: () -> VoiceCalls? = { runCatching { session.client() }.getOrNull() as? VoiceCalls }
 
+    private val count = MutableStateFlow(0L)
+    /** Counts the calls that started and ended: the pages read anew. */
+    override val changes: StateFlow<Long> = count
+    override val isLive: Boolean get() = controller.isLive
+    /** The room as the engine had it when a call was seen to be over: the pages keep what ended where no page read it. */
+    var ended: (RoomView?) -> Unit = {}
+
     val system = AndroidCallSystem(context)
     val controller: CallController = CallController(system, VoiceLine(scope, calls, urgent) { held }, object : CallLife {
         override fun callStarted() {
             session.callStarted()
             routes.callStarted()
+            count.value++
         }
         override fun callEnded() {
             held = null
             // Every way a call ends comes here: its routes go, and the screen is never left off at the ear.
             routes.callEnded()
             session.callEnded()
+            count.value++
         }
     })
 
@@ -52,7 +63,7 @@ class VoiceHolder(context: Context, private val session: Session) {
         ?.apply { setReferenceCounted(false) }
 
     /** Asks the person for BLUETOOTH_CONNECT: the activity in sight sets it (BluetoothAsk), null while none is. */
-    var bluetoothAsker: (suspend () -> Boolean)? = null
+    var bluetoothAsker: (suspend () -> Boolean?)? = null
 
     private val bluetooth = object : BluetoothAccess {
         private var refused = false
@@ -61,11 +72,11 @@ class VoiceHolder(context: Context, private val session: Session) {
             refused -> BluetoothPermission.Refused
             else -> BluetoothPermission.NotAsked
         }
-        override suspend fun ask(): Boolean {
-            // With nothing in sight to ask from, nothing is asked and nothing is taken as refused.
-            val asker = bluetoothAsker ?: return false
+        override suspend fun ask(): Boolean? {
+            // With nothing in sight to ask from, or no answer (the activity went meanwhile), nothing is taken as refused: only a real no is.
+            val asker = bluetoothAsker ?: return null
             val allowed = asker()
-            if (!allowed) refused = true
+            if (allowed == false) refused = true
             return allowed
         }
     }
@@ -74,7 +85,11 @@ class VoiceHolder(context: Context, private val session: Session) {
     val routes: AudioRoutes = AudioRoutes(system, { on -> atTheEar?.let { lock -> if (on) lock.acquire(AT_THE_EAR_MS) else if (lock.isHeld) lock.release() } }, bluetooth) { controller.routeChanged() }
 
     /** The room's pick in the Outputs sheet, by its Output.id. */
-    fun pickOutput(outputId: String) { scope.launch { routes.pick(outputId) } }
+    override fun pickOutput(outputId: String) { scope.launch { routes.pick(outputId) } }
+    override val routeState: StateFlow<Routes> get() = routes.state
+    override fun setMuted(on: Boolean) = controller.setMuted(on)
+    override fun setDeafened(on: Boolean) = controller.setDeafened(on)
+    override fun leave() = controller.leave()
 
     init {
         controller.note = { note ->
@@ -88,15 +103,17 @@ class VoiceHolder(context: Context, private val session: Session) {
         scope.launch { session.changes.collect { check() } }
     }
 
-    /** Join, from the app in sight (the service may start only then). Null, or the code: E_CALL_BUSY while a call lives, E_STOPPED without a client. */
+    /**
+     * Join, from the app in sight (the service may start only then): another channel while a call lives moves the call there. Null, or the code:
+     * E_CALL_BUSY for the channel the call is in or while it ends, E_STOPPED without a client.
+     */
     suspend fun join(channelId: String, micAllowed: Boolean): String? {
-        if (controller.isLive) return "E_CALL_BUSY"
-        held = client() ?: return "E_STOPPED"
+        if (!controller.isLive) held = client() ?: return "E_STOPPED"
         return controller.join(channelId, micAllowed)
     }
 
     /** The room's Resume: a hold Telecom left after a phone call is lifted where it can be (never by the app coming into sight). */
-    fun resume() { scope.launch { controller.resume() } }
+    override fun resume() { scope.launch { controller.resume() } }
 
     /** Join on the holder's own scope: nothing of an activity's lifecycle cancels the call's start. */
     fun launchJoin(channelId: String, micAllowed: Boolean, answer: (String?) -> Unit) { scope.launch { answer(join(channelId, micAllowed)) } }
@@ -107,6 +124,7 @@ class VoiceHolder(context: Context, private val session: Session) {
         val voice = held ?: return
         scope.launch {
             val view = withContext(Dispatchers.IO) { try { voice.callView() } catch (stopped: EngineException) { null } }
+            if (view?.ended == true) ended(withContext(Dispatchers.IO) { try { voice.voiceRoom() } catch (stopped: EngineException) { null } })
             controller.roomChanged(joined, view)
         }
     }
@@ -120,21 +138,25 @@ private const val AT_THE_EAR_MS = 12 * 60 * 60 * 1000L
  * starts; while it is gone nothing is asked.
  */
 class BluetoothAsk(activity: ComponentActivity, private val holder: VoiceHolder) {
-    private var answer: kotlinx.coroutines.CompletableDeferred<Boolean>? = null
+    private var answer: kotlinx.coroutines.CompletableDeferred<Boolean?>? = null
     private val ask = activity.registerForActivityResult(ActivityResultContracts.RequestPermission()) { allowed -> answer?.complete(allowed); answer = null }
-    private val asker: suspend () -> Boolean = {
-        val waiting = kotlinx.coroutines.CompletableDeferred<Boolean>().also { answer?.complete(false); answer = it }
+    private val asker: suspend () -> Boolean? = {
+        val waiting = kotlinx.coroutines.CompletableDeferred<Boolean?>().also { answer?.complete(null); answer = it }
         ask.launch(Manifest.permission.BLUETOOTH_CONNECT)
         waiting.await()
     }
 
     init {
-        holder.bluetoothAsker = asker
+        // Only an activity in sight asks. A destroyed one gives no answer (a turn of the phone during the question is not a no).
         activity.lifecycle.addObserver(androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_DESTROY) {
-                if (holder.bluetoothAsker === asker) holder.bluetoothAsker = null
-                answer?.complete(false)
-                answer = null
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_START -> holder.bluetoothAsker = asker
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> if (holder.bluetoothAsker === asker) holder.bluetoothAsker = null
+                androidx.lifecycle.Lifecycle.Event.ON_DESTROY -> {
+                    answer?.complete(null)
+                    answer = null
+                }
+                else -> Unit
             }
         })
     }

@@ -64,7 +64,7 @@ class FakeFlow : SignInFlow {
     override fun end() { got += "end"; open = false }
 }
 
-class FakeClient : PhoneClient {
+class FakeClient(val voice: FakeVoice = FakeVoice()) : PhoneClient, VoiceCalls by voice {
     @Volatile var stopped = true
     @Volatile var status = StatusView(Phase.Ready, null, Connection.Online, "u1", "ada")
     var homeView = HomeView(loaded = false, emptyList(), Badge(0, 0))
