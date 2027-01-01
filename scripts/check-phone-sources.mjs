@@ -408,7 +408,7 @@ function isName(code, at) {
 const unescaped = (text) => text.replace(/\\u\{?([0-9A-Fa-f]{1,8})\}?/g, (whole, code) => (parseInt(code, 16) <= 0x10FFFF ? String.fromCodePoint(parseInt(code, 16)) : whole)).replace(/\\[nrt]/g, '');
 
 /** What a source holds that it may not: [{ line, what }]. */
-export function check(source, language, { rules = 'views', palette = false, keys = false, ownsSecure = false, diag = false, callKit = false, telecom = false, voice = false, app = false } = {}) {
+export function check(source, language, { rules = 'views', palette = false, keys = false, ownsSecure = false, diag = false, callKit = false, telecom = false, voice = false, app = false, testCode = false } = {}) {
   const { code, texts } = read(source, language);
   const found = new Map();
   const line = (at) => source.slice(0, at).split('\n').length;
@@ -475,6 +475,8 @@ export function check(source, language, { rules = 'views', palette = false, keys
     const given = source.slice(m.index + m[0].length, to - 1).trim();
     if (!(language === 'kt' ? /^DiagCode\.\w+$/ : /^(?:DiagCode)?\.\w+$/).test(given)) add(m.index, 'Diag.note takes a DiagCode case, nothing else');
   }
+  // The seams of VoiceCallService.kt that a test on a phone takes: the app gives them nothing, or a call could start without its service.
+  if (language === 'kt' && !testCode) for (const m of code.matchAll(/\b(?:beforeAddCall|startService)\s*=(?!=)/g)) add(m.index, "the call's test hook is given by tests alone");
   for (const m of code.matchAll(NETWORK[language])) add(m.index, 'the network: the shell calls nothing');
   for (const m of code.matchAll(KEEPS_OR_TELLS[language])) add(m.index, TELLS);
   for (const m of code.matchAll(LOCK_SCREEN[language])) if (!(callKit && m[0].startsWith('CX')) && !(telecom && TELECOM_MAY.test(m[0]))) add(m.index, LOCKED);
@@ -557,7 +559,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const named = (path) => relative(ROOT, path).replaceAll('\\', '/');
     for (const path of paths.filter((each) => !GENERATED.has(named(each)))) {
       files += 1;
-      for (const { line, what } of check(readFileSync(path, 'utf8'), path.endsWith('.swift') ? 'swift' : 'kt', { rules: given.length > 0 ? 'views' : rulesOf(named(path)), palette: buildsPalette(named(path)), ownsSecure: /\/design\/(?:SecureWindow|WatchCover)\.kt$|\/src\/test\//.test(named(path)), keys: keysRows(named(path)), diag: DIAG.has(named(path)), callKit: named(path) === CALLKIT, telecom: named(path) === TELECOM, voice: named(path).startsWith('clients/ios/App/Dilla/Voice/'), app: named(path).startsWith('clients/ios/App/') })) {
+      for (const { line, what } of check(readFileSync(path, 'utf8'), path.endsWith('.swift') ? 'swift' : 'kt', { rules: given.length > 0 ? 'views' : rulesOf(named(path)), palette: buildsPalette(named(path)), ownsSecure: /\/design\/(?:SecureWindow|WatchCover)\.kt$|\/src\/test\//.test(named(path)), keys: keysRows(named(path)), diag: DIAG.has(named(path)), callKit: named(path) === CALLKIT, telecom: named(path) === TELECOM, voice: named(path).startsWith('clients/ios/App/Dilla/Voice/'), testCode: /\/src\/(?:test|androidTest\w*)\//.test(named(path)), app: named(path).startsWith('clients/ios/App/') })) {
         wrong += 1;
         console.error(`${relative(process.cwd(), path)}:${line}: ${what}`);
       }
