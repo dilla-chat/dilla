@@ -91,6 +91,16 @@ test('the testing probe fails a shipped library, and is what --probe asks for', 
   assert.equal(run([plain, a, '--probe']).status, 1);
 });
 
+test('the iPhone\'s test-host hook fails an Android library, with --probe too', { skip }, () => {
+  const a = archive(JNI);
+  const hooked = library([...JNI, ...ENGINE, 'phone_engine_voice_factory_check']);
+  for (const extra of [[], ['--probe']]) {
+    const r = run([hooked, a, ...extra]);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /exports phone_engine_voice_factory_check/);
+  }
+});
+
 test('LOAD segments aligned under 16 KB fail', { skip }, () => {
   const r = run([library([...JNI, ...ENGINE], 4096), archive(JNI)]);
   assert.equal(r.status, 1);

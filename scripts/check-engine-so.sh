@@ -7,7 +7,8 @@
 #     of an UnsatisfiedLinkError in the first call);
 #   - it exports JNI_OnLoad and Java_chat_dilla_engine_NativeInit_initAndroid (src/android.rs);
 #   - it exports UniFFI's entry points (the contract version and at least one function of the surface);
-#   - it has no testing probe (`voice_factory_probe`, the feature factory-probe), unless --probe asks for a probe build;
+#   - it has no testing probe (`voice_factory_probe`, the feature factory-probe), unless --probe asks for a probe build,
+#     and never the iPhone's test-host hook `phone_engine_voice_factory_check`;
 #   - every LOAD segment is aligned to 16 KB or more (Google Play's 16 KB page rule, Android 15+);
 #   - its size is within clients/phone-engine/size-budget.json (ENGINE_SIZE_BUDGET overrides the path) where that file
 #     exists: `.android["<abi>"].stripped` in bytes, <abi> arm64-v8a or x86_64. The size, and its gzip -9 size, are printed
@@ -56,6 +57,8 @@ for sym in JNI_OnLoad Java_chat_dilla_engine_NativeInit_initAndroid ffi_phone_en
   grep -qx -- "$sym" <<<"$exported" || finding "does not export $sym"
 done
 grep -qE '^uniffi_phone_engine_fn_' <<<"$exported" || finding "exports no UniFFI function (uniffi_phone_engine_fn_*)"
+# The iPhone's test-host check is for Apple's static library alone; a shipped Android library exports no such hook.
+grep -qx 'phone_engine_voice_factory_check' <<<"$exported" && finding "exports phone_engine_voice_factory_check (the iPhone's test-host hook)"
 if grep -q 'voice_factory_probe' <<<"$exported"; then
   [ "$probe" = --probe ] || finding "carries the testing probe voice_factory_probe (the feature factory-probe is compiled in)"
 elif [ "$probe" = --probe ]; then
