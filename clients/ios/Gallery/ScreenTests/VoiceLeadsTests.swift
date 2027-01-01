@@ -1,4 +1,4 @@
-import DillaUI
+@testable import DillaUI
 import ScreenFixtures
 import ScreenModels
 import SwiftUI
@@ -20,6 +20,23 @@ import Testing
       id: lounge, room: Cast.Rooms.lounge, server: Cast.midgard.name, people: [bjorn, ada], ping: 24, sheet: sheet, banner: banner,
       paused: banner == .pausedSafetyNumber(name: Cast.mira.name), offers: offers)
     return await Hosted(RoomState.screen(Played<RoomState, RoomAction>(state))).stops.map(\.label)
+  }
+
+  /// The call's end takes whoever hears the screen to why, once the heading that says it is there: also when the room opens ended.
+  @Test func theEndTakesTheReaderToWhy() async throws {
+    let live = RoomState(id: lounge, room: Cast.Rooms.lounge, server: Cast.midgard.name, people: [bjorn, ada], ping: 24)
+    let reader = Reader(), model = Played<RoomState, RoomAction>(live)
+    let page = await Hosted(RoomState.screen(model), reader: reader)
+    #expect(reader.moves.isEmpty, "a live room moves nobody")
+    model.state.end = .lost
+    await page.settle(frames: 30)
+    let why = try page.stop(Words.jTheConnectionWasLost())
+    #expect(reader.moves.last.map { $0 === why.element } == true, "\(reader.moves.map { $0?.accessibilityLabel })")
+    var ended = live
+    ended.end = .closed
+    let opened = Reader(), again = await Hosted(RoomState.screen(Played<RoomState, RoomAction>(ended)), reader: opened)
+    await again.settle(frames: 30)
+    #expect(opened.moves.last.map { $0 === (try? again.stop(Words.voiceRoomThisCallHasEnded()))?.element } == true, "\(opened.moves.map { $0?.accessibilityLabel })")
   }
 
   @Test func theButtonsWithoutTheirPageAreNotDrawn() async {

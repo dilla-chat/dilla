@@ -212,7 +212,6 @@ private struct RoomHeader: View {
 struct RoomScreen: View {
   @Environment(\.look) private var look
   @Environment(\.announce) private var announce
-  @AccessibilityFocusState private var endIsRead: Bool
   /// The room as it was drawn last, to say what changed.
   @State private var before: RoomState?
   let state: RoomState
@@ -254,8 +253,6 @@ struct RoomScreen: View {
         }
       }
       if !told.isEmpty { announce(told.joined(separator: " "), .usual) }
-      // The end takes the reader to why.
-      if now.end != nil, before?.end == nil { endIsRead = true }
     }
   }
 
@@ -323,7 +320,8 @@ struct RoomScreen: View {
       .fixedSize(horizontal: false, vertical: true)
       .accessibilityElement(children: .ignore).accessibilityAddTraits(.isHeader)
       .accessibilityLabel(Text(said: title)).accessibilityValue(Text(said: text))
-      .accessibilityFocused($endIsRead)
+      // The end takes the reader to why, once its heading is in the reader's tree (review M6).
+      .readerGoes(toHeader: title)
     }
     VStack(spacing: Sizes.chipGap) {
       switch end {

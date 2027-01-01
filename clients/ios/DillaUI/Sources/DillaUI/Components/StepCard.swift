@@ -82,6 +82,8 @@ private struct PageStart: ViewModifier {
   @Environment(\.accessibilityVoiceOverEnabled) private var isVoiceOverOn
   @State private var anchor = Anchor()
   let title: String
+  /// Any header that says it, not only the screen's first (a part of a page that comes in place of another).
+  var anywhere = false
 
   func body(content: Content) -> some View {
     content.background { AnchorView(anchor: anchor).accessibilityHidden(true) }
@@ -93,7 +95,8 @@ private struct PageStart: ViewModifier {
         while true {
           try? await Task.sleep(for: pause)
           guard !Task.isCancelled else { return }
-          if let found = anchor.view?.window?.firstHeader, found.accessibilityLabel?.plain.hasPrefix(title.plain) == true { return reader.move(found) }
+          let says = { (header: NSObject) in header.accessibilityLabel?.plain.hasPrefix(title.plain) == true }
+          if let found = anchor.view?.window?.firstHeader(where: anywhere ? says : { _ in true }), says(found) { return reader.move(found) }
           pause = min(pause * 1.25, .milliseconds(250))
         }
       }
@@ -113,14 +116,20 @@ private struct PageStart: ViewModifier {
 }
 
 extension NSObject {
-  /// The first header below this in the order of the reader.
-  @MainActor fileprivate var firstHeader: NSObject? {
+  /// The first header below this in the order of the reader, of those that `pass`.
+  @MainActor fileprivate func firstHeader(where pass: (NSObject) -> Bool) -> NSObject? {
     if accessibilityElementsHidden || (self as? UIView)?.isHidden == true { return nil }
-    if isAccessibilityElement { return accessibilityTraits.contains(.header) ? self : nil }
+    if isAccessibilityElement { return accessibilityTraits.contains(.header) && pass(self) ? self : nil }
     let count = accessibilityElementCount()
     let below = count != NSNotFound && count > 0 ? (0..<count).compactMap { accessibilityElement(at: $0) as? NSObject } : (self as? UIView)?.subviews ?? []
-    return below.lazy.compactMap(\.firstHeader).first
+    for element in below { if let found = element.firstHeader(where: pass) { return found } }
+    return nil
   }
+}
+
+extension View {
+  /// Takes whoever hears the screen to the header that says `title` when this comes, once that header is there.
+  func readerGoes(toHeader title: String) -> some View { modifier(PageStart(title: title, anywhere: true)) }
 }
 
 /// A swipe from the left edge does what the way back in the header does. Where nothing leads back it does nothing, and
