@@ -81,7 +81,7 @@ extension CallTests {
   @Test func aRefusedUnmuteIsAskedOnceMoreLater() async throws {
     let w = World()
     var waited: [Double] = []
-    w.calls.pause = { waited.append($0) }
+    w.calls.later = { waited.append($0) }
     await w.running()
     await w.calls.engineMuted(true)
     await w.settled()

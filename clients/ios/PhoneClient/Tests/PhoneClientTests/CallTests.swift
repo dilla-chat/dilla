@@ -327,6 +327,27 @@ import Testing
     #expect(w.port.speakerAsked.isEmpty)
   }
 
+  /// Without CallKit, an interruption's end whose session will not activate again keeps the call held: it is tried once more a while
+  /// later, and the app in sight again tries anew (the re-review's M-6).
+  @Test func anInAppResumeThatWillNotActivateStaysHeld() async throws {
+    let w = World(route: .inApp)
+    var waited = 0
+    w.calls.later = { _ in waited += 1 }
+    await w.running()
+    w.audio.interruption(began: true)
+    await w.settled()
+    w.port.refusesActive = true
+    let asked = w.port.activationsAsked
+    w.audio.interruption(began: false)
+    await w.settled()
+    #expect(w.voice.said.last == .interrupted(true), "still held: \(w.voice.said)")
+    #expect(w.port.activationsAsked - asked == 2 && waited == 1, "tried, and once more later")
+    w.port.refusesActive = false
+    w.calls.foreground()
+    await w.settled()
+    #expect(w.voice.said.suffix(2) == [.interrupted(false), .routeChanged], "\(w.voice.said)")
+  }
+
   /// A call without CallKit: the app's own activation keeps the speaker too.
   @Test func anInAppActivationKeepsTheSpeaker() async throws {
     let w = World(route: .inApp)
@@ -796,7 +817,10 @@ final class FakeVoice: VoiceCalls, @unchecked Sendable {
   func configureForCall() throws { configured += 1 }
   /// An activation the system refuses (a carrier call holds the session).
   var refusesActive = false
+  /// Each activation asked for, taken or refused.
+  var activationsAsked = 0
   func setActive(_ on: Bool) throws {
+    if on { activationsAsked += 1 }
     if on, refusesActive { throw CocoaError(.featureUnsupported) }
     active.append(on)
   }

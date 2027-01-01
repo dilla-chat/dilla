@@ -264,7 +264,7 @@ extension CallKitController: PhoneCall {}
 @MainActor public final class CallKitController {
   public var note: @MainActor (VoiceNote) -> Void = { _ in }
   /// Lets seconds pass: a test has a clock of its own.
-  public var pause: @MainActor (Double) async -> Void = { try? await Task.sleep(for: .seconds($0)) }
+  public var later: @MainActor (Double) async -> Void = { try? await Task.sleep(for: .seconds($0)) }
   /// The route calls are made by from now on: told once no call lives (the app lets CallKit's provider go without it).
   public var routeTaken: @MainActor (CallRoute) -> Void = { _ in }
   /// How the next call is made (`use`).
@@ -415,7 +415,7 @@ extension CallKitController: PhoneCall {}
       guard call?.id == current.id else { return }
       call?.showing = nil
       if !on, !retried {
-        await pause(Self.retryAfter)
+        await later(Self.retryAfter)
         guard call?.id == current.id else { return }
         return await show(retried: true)
       }
@@ -520,10 +520,19 @@ extension CallKitController: PhoneCall {}
     if began { pause(.interruption, true) } else if shouldResume { resume() }
   }
 
-  private func resume() {
-    guard call?.pauses.contains(.interruption) == true else { return }
-    // Without CallKit nothing activates the session again but the app.
-    if route == .inApp { audio.activate(true) }
+  /// The interruption is over. Without CallKit nothing activates the session again but the app: where it will not, the call stays
+  /// held, and it is tried once more a while later (`retried`); the app in sight again tries anew.
+  private func resume(retried: Bool = false) {
+    guard let current = call, current.pauses.contains(.interruption) else { return }
+    if route == .inApp, !audio.activate(true) {
+      guard !retried else { return }
+      Task { [weak self] in
+        guard let self else { return }
+        await self.later(Self.retryAfter)
+        if self.call?.id == current.id { self.resume(retried: true) }
+      }
+      return
+    }
     pause(.interruption, false)
   }
 
