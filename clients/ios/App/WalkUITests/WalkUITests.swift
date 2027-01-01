@@ -37,6 +37,15 @@ import XCTest
   }
 
   /// The app follows the phone's text size: at the smallest, the start page's words are smaller than at the normal size.
+  /// The voice engine's LiveKit runtime comes up in the app as it is linked: its video encoder factory answers, where an
+  /// app linked without libwebrtc's Objective-C categories aborts with an "unrecognized selector" (task I1). No network.
+  func testTheVoiceFactoryComesUpInTheAppAsLinked() throws {
+    app.launchArguments = ["-voiceFactoryCheck", "-asNew", "-standIn"]
+    app.launch()
+    XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30), "the app is gone: the factory aborted")
+    XCTAssertTrue(app.buttons.firstMatch.waitForExistence(timeout: 30), "the app shows its first page after the check")
+  }
+
   func testTheAppFollowsThePhonesTextSize() throws {
     func connectHeight(_ size: String) -> CGFloat {
       app.launchArguments = ["-asNew", "-standIn", "-UIPreferredContentSizeCategoryName", size]
