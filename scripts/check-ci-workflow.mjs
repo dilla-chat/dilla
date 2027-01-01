@@ -220,6 +220,20 @@ const REQUIRED_STEPS = {
     '- run: npm run check:phone-engine-patches',
     // What the voice feature's build of the desktop's media needs on the runner.
     'clang-21 libclang-21-dev pkg-config libssl-dev libdbus-1-dev libasound2-dev',
+    // That clang comes from LLVM's apt repository, verified by its signing key.
+    [
+      '- name: Add the LLVM 21 apt repository',
+      '        run: |',
+      '          curl -fsSL --retry 5 --retry-all-errors https://apt.llvm.org/llvm-snapshot.gpg.key \\',
+      '            | sudo gpg --dearmor -o /usr/share/keyrings/llvm-archive-keyring.gpg',
+      '          echo "deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg] http://apt.llvm.org/noble/ llvm-toolchain-noble-21 main" \\',
+      '            | sudo tee /etc/apt/sources.list.d/llvm-21.list',
+      '          echo "CC=clang-21" >> "$GITHUB_ENV"',
+      '          echo "CXX=clang++-21" >> "$GITHUB_ENV"',
+    ].join('\n'),
+    // The engine's own lock: advisories and sources, on the platforms the phones build for.
+    '- run: bash scripts/install-ci-tool.sh cargo-deny',
+    'for target in x86_64-unknown-linux-gnu aarch64-linux-android x86_64-linux-android aarch64-apple-ios aarch64-apple-ios-sim; do\n            cargo deny --manifest-path clients/phone-engine/Cargo.toml --locked --all-features --target "$target" check advisories sources\n          done',
     'cargo build -p dilla-core-wasi --target wasm32-wasip1 --release --locked',
     'go build -tags dilla_testhost -o target/dilla-testhost ./cmd/dilla-testhost',
     'echo "DILLA_TESTHOST=$GITHUB_WORKSPACE/target/dilla-testhost"',

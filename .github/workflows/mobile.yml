@@ -188,6 +188,15 @@ jobs:
             echo "DILLA_TESTHOST=$GITHUB_WORKSPACE/target/dilla-testhost"
             echo "DILLA_CORE_WASI=$GITHUB_WORKSPACE/target/wasm32-wasip1/release/dilla_core_wasi.wasm"
           } >> "$GITHUB_ENV"
+      # The engine's lock is its own, so the root's deny job (server.yml) does not see it: the same advisories and sources,
+      # with the root's deny.toml, once per platform the phones build for (deny.toml's targets are the desktop's).
+      - run: bash scripts/install-ci-tool.sh cargo-deny
+      - name: Advisories and sources of the engine's lock
+        run: |
+          for attempt in 1 2 3; do cargo deny fetch && break; sleep 15; done
+          for target in x86_64-unknown-linux-gnu aarch64-linux-android x86_64-linux-android aarch64-apple-ios aarch64-apple-ios-sim; do
+            cargo deny --manifest-path clients/phone-engine/Cargo.toml --locked --all-features --target "$target" check advisories sources
+          done
       # The engine's two crates: `--all` would also take in every path dependency, the desktop's crates among them.
       - name: Format
         working-directory: clients/phone-engine

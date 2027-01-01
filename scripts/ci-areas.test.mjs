@@ -96,7 +96,7 @@ test('the Android job runs for a phone file and is skipped for any other change'
   // What the engine builds from outside the phones' folders runs the Android job and the engine's own checks, never the phones'
   // design job.
   for (const file of ['clients/desktop/dilla-client/src/tls.rs', 'clients/desktop/dilla-emoji/src/lib.rs', 'core/dilla-core/src/lib.rs', 'core/vendor/libsqlite3-sys/build.rs', 'rust-toolchain.toml',
-    'clients/desktop/dilla-media/src/lib.rs', 'core/vendor/webrtc-sys/build.rs', 'core/vendor/libwebrtc/src/lib.rs', 'core/vendor/livekit/src/lib.rs', 'core/vendor/cpal/src/lib.rs']) {
+    'clients/desktop/dilla-media/src/lib.rs', 'core/vendor/webrtc-sys/build.rs', 'core/vendor/libwebrtc/src/lib.rs', 'core/vendor/livekit/src/lib.rs', 'core/vendor/cpal/src/lib.rs', '.cargo/config.toml', 'deny.toml']) {
     assert.ok(areasFor([file])['phone-engine'], file);
     assert.equal(areasFor([file]).mobile, false, file);
     assert.deepEqual(mobileJobs([file]), ['android', 'engine'], file);
@@ -375,7 +375,7 @@ test('a server-only PR turns no desktop area on except through shared', () => {
 
 test('a shared change runs both products', () => {
   for (const file of ['core/dilla-core/src/lib.rs', 'Cargo.lock', 'testkit/src/main.rs', 'protocol/vectors/groups.json', 'deny.toml', 'packages/protocol-vectors/src/x.ts']) {
-    const engine = file.startsWith('core/dilla-core/') ? ['phone-engine'] : [];
+    const engine = file.startsWith('core/dilla-core/') || file === 'deny.toml' ? ['phone-engine'] : [];
     assert.deepEqual(areasFor([file]), out(['server', 'shared', 'desktop', ...engine, ...(file === 'Cargo.lock' ? ['lock'] : [])]), file);
     for (const job of ['vectors', 'deny', 'go', 'rust-native']) assert.ok(jobRuns('server', job, areasFor([file])), `${file}: ${job}`);
   }

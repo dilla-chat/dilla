@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { checkPhoneEnginePatches, PINNED, read } from './check-phone-engine-patches.mjs';
+import { checkPhoneEnginePatches, FILES, PINNED, read } from './check-phone-engine-patches.mjs';
 
 const texts = read(join(dirname(fileURLToPath(import.meta.url)), '..'));
 
@@ -32,6 +34,49 @@ test('a lock on webrtc-sys-build 0.3.22 fails, in either workspace', () => {
   const from = /name = "webrtc-sys-build"\nversion = "0\.3\.21"/;
   for (const key of ['rootLock', 'phoneLock']) {
     found(edit(key, from, 'name = "webrtc-sys-build"\nversion = "0.3.22"'), /webrtc-sys-build must resolve to 0\.3\.21 alone, found 0\.3\.22/);
+  }
+});
+
+test('webrtc-sys-build from any other registry fails', () => {
+  const source = /(name = "webrtc-sys-build"\nversion = "0\.3\.21"\nsource = )"[^"]*"/;
+  for (const other of ['registry+https://example.com/index', 'registry+https://github.com/rust-lang/crates.io-index-fork', 'git+https://github.com/livekit/rust-sdks']) {
+    for (const key of ['rootLock', 'phoneLock']) found(edit(key, source, `$1"${other}"`), /webrtc-sys-build must come from crates\.io/);
+  }
+  assert.deepEqual(edit('phoneLock', source, '$1"sparse+https://index.crates.io/"'), []);
+});
+
+// Dependabot bumps the root's lock only.
+test('a root bump the phone lock did not follow fails', () => {
+  found(edit('rootLock', /name = "zbus"\nversion = "5\.19\.3"/, 'name = "zbus"\nversion = "5.19.4"'), /zbus 5\.19\.3 is not in the root's lock/);
+  found(edit('phoneLock', /$/, '\n[[package]]\nname = "not-in-root"\nversion = "1.0.0"\n'), /not-in-root 1\.0\.0 is not in the root's lock/);
+  found(edit('rootLock', /$/, '\n[[package]]\nname = "uniffi"\nversion = "0.99.0"\n'), /uniffi 0\.33\.0 is not in the root's lock/);
+});
+
+test('a dotted patch key outside a table fails', () => {
+  for (const line of ['patch.crates-io.serde = { path = "x" }', 'patch = { crates-io = { serde = { path = "x" } } }', '"patch".crates-io.serde.path = "x"', 'replace."serde:1.0.0" = { path = "x" }']) {
+    found(checkPhoneEnginePatches({ ...texts, phoneManifest: `${line}\n${texts.phoneManifest}` }), /only \[patch\.crates-io\] may patch/);
+  }
+  found(edit('phoneManifest', /\[patch\.crates-io\]\n/, '["patch".crates-io.serde]\npath = "x"\n$&'), /only \[patch\.crates-io\] may patch/);
+});
+
+test('a Cargo configuration that patches or replaces a source fails', () => {
+  for (const file of ['.cargo/config.toml', 'clients/phone-engine/.cargo/config']) {
+    for (const text of ['[patch.crates-io]\n', '[source.crates-io]\nreplace-with = "x"\n', 'source.crates-io.replace-with = "x"\n', 'patch.crates-io.serde.path = "x"\n', 'paths = ["x"]\n']) {
+      found(checkPhoneEnginePatches({ ...texts, cargoConfigs: { [file]: `# a comment\n${text}` } }), /may not patch or replace a source/);
+    }
+  }
+});
+
+test('the Cargo configurations of both workspaces are read', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dilla-phone-patches-'));
+  try {
+    for (const file of [...Object.values(FILES), '.cargo/config.toml', 'clients/phone-engine/.cargo/config']) {
+      mkdirSync(dirname(join(dir, file)), { recursive: true });
+      writeFileSync(join(dir, file), file);
+    }
+    assert.deepEqual(Object.keys(read(dir).cargoConfigs), ['.cargo/config.toml', 'clients/phone-engine/.cargo/config']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

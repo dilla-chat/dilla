@@ -7,12 +7,15 @@
  *   - the phone's patches are the root's (the gpui-pre* ones apart: the phones draw no GPUI), entry for entry: the same
  *     folder, or the same git and rev, and everything else written in the entry;
  *   - both locks hold exactly one of each PINNED crate at its version, the patched ones from a folder (no `source`),
- *     none left as an unused patch;
+ *     webrtc-sys-build from crates.io's own index, none left as an unused patch;
+ *   - every crate of the phone's lock is in the root's at the same version, the PHONE_ONLY ones apart: a bump in the
+ *     root (Dependabot's) cannot leave the phones behind;
+ *   - no .cargo/config of the repository patches or replaces a source (it would override all of the above);
  *   - the vendored webrtc-sys asks for exactly that webrtc-sys-build;
  *   - scripts/fetch-libwebrtc.sh pins the archive of that version.
  * `node scripts/check-phone-engine-patches.mjs [root]`: exit 1 on a finding.
  */
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -24,6 +27,16 @@ export const PINNED = {
   livekit: { version: '0.11.0' },
   cpal: { version: '0.18.2' },
 };
+/** Crates the root has at no version: the phones' bindings (UniFFI) and what only its generator takes. */
+export const PHONE_ONLY = new Set([
+  'askama', 'askama_derive', 'askama_macros', 'askama_parser', 'basic-toml', 'camino', 'cargo-platform', 'cargo_metadata',
+  'fs-err', 'goblin', 'phone-engine', 'phone-engine-bindgen', 'plain', 'scroll', 'scroll_derive', 'smawk', 'textwrap',
+  'uniffi', 'uniffi_bindgen', 'uniffi_core', 'uniffi_internal_macros', 'uniffi_macros', 'uniffi_meta', 'uniffi_parse_rs',
+  'uniffi_pipeline', 'uniffi_udl', 'weedle2',
+]);
+const CRATES_IO = ['registry+https://github.com/rust-lang/crates.io-index', 'sparse+https://index.crates.io/'];
+/** Where Cargo reads a configuration from, for a build in the root or in the phones' workspace. */
+export const CARGO_CONFIGS = ['.cargo', 'clients/.cargo', 'clients/phone-engine/.cargo'].flatMap((dir) => [`${dir}/config`, `${dir}/config.toml`]);
 /** The root's patches the phones do not take. */
 const DESKTOP_ONLY = /^gpui-pre/;
 
@@ -43,13 +56,17 @@ export const FILES = {
 export function patches(manifest, folder, problems, label) {
   const found = new Map();
   let inside = false;
+  let top = true;
   for (const raw of manifest.split('\n')) {
     const line = raw.trim();
     if (line.startsWith('[')) {
+      top = false;
       inside = line === '[patch.crates-io]';
-      if (!inside && /^\[+\s*(patch|replace)\b/.test(line)) problems.push(`${label}: only [patch.crates-io] may patch, not ${line}`);
+      if (!inside && /^\[+\s*["']?(patch|replace)["']?\s*[.\]]/.test(line)) problems.push(`${label}: only [patch.crates-io] may patch, not ${line}`);
       continue;
     }
+    // Before the first table, `patch.crates-io.x = …` or `patch = {…}` patches too.
+    if (top && /^["']?(patch|replace)["']?\s*[.=]/.test(line)) problems.push(`${label}: only [patch.crates-io] may patch, not ${line}`);
     if (!inside || line === '' || line.startsWith('#')) continue;
     const entry = /^([A-Za-z0-9_-]+)\s*=\s*\{(.*)\}$/.exec(line);
     if (!entry) {
@@ -102,12 +119,27 @@ export function checkPhoneEnginePatches(texts) {
         problems.push(`${FILES[key]}: ${name} must resolve to ${want.version} alone, found ${seen}`);
         continue;
       }
-      const registry = got[0].source?.startsWith('registry+') === true;
-      if (want.registry ? !registry : got[0].source !== undefined) {
+      if (want.registry ? !CRATES_IO.includes(got[0].source) : got[0].source !== undefined) {
         problems.push(`${FILES[key]}: ${name} must come from ${want.registry ? 'crates.io' : 'core/vendor, not ' + got[0].source}`);
       }
     }
     for (const name of unused.filter((n) => n in PINNED)) problems.push(`${FILES[key]}: the patch of ${name} is unused`);
+  }
+
+  const rootPackages = lockPackages(texts.rootLock).packages;
+  const rootVersions = new Set(rootPackages.map((p) => `${p.name} ${p.version}`));
+  const rootNames = new Set(rootPackages.map((p) => p.name));
+  for (const { name, version } of lockPackages(texts.phoneLock).packages) {
+    if (rootVersions.has(`${name} ${version}`) || (PHONE_ONLY.has(name) && !rootNames.has(name))) continue;
+    problems.push(`${FILES.phoneLock}: ${name} ${version} is not in the root's lock (cargo update -p ${name}@${version} --precise <the root's>)`);
+  }
+
+  for (const [file, text] of Object.entries(texts.cargoConfigs)) {
+    for (const line of text.split('\n')) {
+      if (/^\s*(\[+\s*)?["']?(patch|source|paths)["']?\s*[.\]=]/.test(line)) {
+        problems.push(`${file}: a Cargo configuration may not patch or replace a source: ${line.trim()}`);
+      }
+    }
   }
 
   const build = PINNED['webrtc-sys-build'].version;
@@ -122,7 +154,10 @@ export function checkPhoneEnginePatches(texts) {
 }
 
 export function read(root) {
-  return Object.fromEntries(Object.entries(FILES).map(([key, file]) => [key, readFileSync(join(root, file), 'utf8').replaceAll('\r\n', '\n')]));
+  const text = (file) => readFileSync(join(root, file), 'utf8').replaceAll('\r\n', '\n');
+  const texts = Object.fromEntries(Object.entries(FILES).map(([key, file]) => [key, text(file)]));
+  texts.cargoConfigs = Object.fromEntries(CARGO_CONFIGS.filter((file) => existsSync(join(root, file))).map((file) => [file, text(file)]));
+  return texts;
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
