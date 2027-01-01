@@ -557,19 +557,22 @@ func (d Deps) writeStored(w http.ResponseWriter, r *http.Request, status int, ki
 	d.write(w, r, status, []any{blobID, size})
 }
 
+// accountChangedDeviceList is the kind of op 13 for the user's own device list: version is the stored list's.
+const accountChangedDeviceList int32 = 1
+
 // accountChangedSignIn is the kind of op 13 that is no backup kind: how the account signs in changed, and version is the
 // id of the change in GET /v1/auth/factors.
 const accountChangedSignIn int32 = 255
 
 // nudgeAccountChanged sends op 13 account_changed [kind, version] to every connection of the
-// user's other devices after a committed section or manifest write, or a change to how the account
-// signs in. It is not replayed: a device that misses it reads GET /v1/backups/index, or
-// GET /v1/auth/factors, on its next ready.
+// user's other devices after a committed section or manifest write, device list publish, or change
+// to how the account signs in. It is not replayed: a device that misses it reads GET /v1/backups/index,
+// its device list, or GET /v1/auth/factors, on its next ready.
 func (d Deps) nudgeAccountChanged(ctx context.Context, userID, writer id.ID, kind int32, version uint64) {
 	if d.AccountChanged == nil {
 		return
 	}
-	payload, err := cborx.Marshal([]any{uint64(kind), version}) //nolint:gosec // G115: kind is 3 to 7, or 255
+	payload, err := cborx.Marshal([]any{uint64(kind), version}) //nolint:gosec // G115: kind is 1, 3 to 7, or 255
 	if err != nil {
 		d.Log.ErrorContext(ctx, "encode account_changed", "err", err)
 		return

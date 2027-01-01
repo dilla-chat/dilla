@@ -294,6 +294,9 @@ pub struct AppState {
     pub blocked_unreadable: bool,
     /// Part C wave 3: the restore of the account's history archive on this device ([`restore::RestoreState`]).
     pub restore: restore::RestoreState,
+    /// protocol/06 § Restore, "Joining for waiting entries": how many conversations the restore's join pass still has to
+    /// join (0 when none waits); the phone engine's restore line reads it.
+    pub restore_joining: u32,
     /// Part C wave 3: the account's archive storage as the instance last reported it (`None`: not known yet).
     pub archive_usage: Option<restore::ArchiveUsage>,
     /// Part C wave 4: the import of history shared with this device, per channel ([`messages::SharedImport`]).

@@ -104,10 +104,11 @@ internal fun chat.dilla.engine.StatusView.mine() = StatusView(
         when (restore.phase) {
             chat.dilla.engine.RestorePhase.NONE -> RestorePhase.None
             chat.dilla.engine.RestorePhase.RESTORING -> RestorePhase.Restoring
+            chat.dilla.engine.RestorePhase.JOINING -> RestorePhase.Joining
             chat.dilla.engine.RestorePhase.DONE -> RestorePhase.Done
             chat.dilla.engine.RestorePhase.NO_ARCHIVE -> RestorePhase.NoArchive
         },
-        restore.done.toInt(), restore.total.toInt(), restore.gaps.toInt(),
+        restore.done.toInt(), restore.total.toInt(), restore.gaps.toInt(), restore.joining.toInt(),
     ),
 )
 

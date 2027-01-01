@@ -625,9 +625,18 @@ impl TrustMemory {
     /// What somebody who asks for `scope` wants read whatever an earlier pass did.
     fn asked(&mut self, scope: Scope) {
         match scope {
-            Scope::All => {}
-            Scope::Group { id, anew: true } => self.forget_group(&id),
-            Scope::Group { id, anew: false } => self.ask_again_for(&id),
+            Scope::Group {
+                id,
+                again: Again::Every,
+            } => self.forget_group(&id),
+            Scope::Group {
+                id,
+                again: Again::Failed,
+            } => self.ask_again_for(&id),
+            Scope::All
+            | Scope::Group {
+                again: Again::Due, ..
+            } => {}
         }
     }
 
@@ -723,9 +732,20 @@ impl TrustMemory {
 pub enum Scope {
     /// Every leaf that is due. Between two people it steps aside for a [`Scope::Group`].
     All,
-    /// Only the leaves of the group `id`, for somebody who waits for them (a send, a call, a join). With `anew` those read
-    /// before are read again ([`TrustMemory::forget_group`]), else those that failed ([`TrustMemory::ask_again_for`]).
-    Group { id: [u8; 16], anew: bool },
+    /// Only the leaves of the group `id`, for somebody who waits for them (a send, a call, a join, a held message).
+    /// `again` says which of those read before are read again.
+    Group { id: [u8; 16], again: Again },
+}
+
+/// Which leaves read before a pass of one group ([`Scope::Group`]) reads again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Again {
+    /// Every one ([`TrustMemory::forget_group`]).
+    Every,
+    /// Those that failed, without this device's own backoff ([`TrustMemory::ask_again_for`]).
+    Failed,
+    /// None: only those that are due, a failed one once its backoff is over.
+    Due,
 }
 
 /// How long the trust passes nobody waits for stay back after a ready, if no page is shown before.
@@ -775,6 +795,12 @@ impl PageWait {
         self.expected
             .store(false, std::sync::atomic::Ordering::Release);
         self.waiting.send_replace(None);
+    }
+
+    /// Whether the passes stay back now ([`Self::over`] would wait).
+    pub fn holds(&self) -> bool {
+        let now = tokio::time::Instant::now();
+        self.waiting.borrow().is_some_and(|(_, until)| until > now)
     }
 
     /// Waits as long as the passes stay back.
@@ -901,8 +927,14 @@ pub(crate) async fn refresh(
             return true;
         }
         let (api, core, memory) = (&engine.api, &engine.core, &engine.trust);
-        let Refreshed { ingested, whole } =
-            refresh_once(api, core, memory, &engine.trust_pass, scope, now_s).await;
+        let Refreshed {
+            ingested,
+            whole,
+            own_cached,
+        } = refresh_once(api, core, memory, &engine.trust_pass, scope, now_s).await;
+        if let Some(version) = own_cached {
+            engine.hooks.own_list_cached(version);
+        }
         if ingested {
             engine.hooks.trust_changed();
             for g in engine.groups().await.iter().filter(|g| g.state == 2) {
@@ -960,6 +992,9 @@ pub struct Refreshed {
     pub ingested: bool,
     /// Whether every leaf in its scope had its turn; not if it stepped aside ([`TrustPass::first_waits`]).
     pub whole: bool,
+    /// The own user's list this pass cached, when it is newer than the one the core accepted (a device added since):
+    /// its version. The core accepts it only through `own_device_list_update`, which the client runs then.
+    pub own_cached: Option<u64>,
 }
 
 /// The retry of the groups that did not load ([`every_leaf`]), among those of the leaves.
@@ -1010,6 +1045,7 @@ pub async fn refresh_once(
             return Refreshed {
                 ingested: false,
                 whole: true,
+                own_cached: None,
             };
         }
     };
@@ -1043,6 +1079,7 @@ pub async fn refresh_once(
         *v = (*v).min(leaf.cached_version);
     }
     let mut ingested = false;
+    let mut own_cached: Option<u64> = None;
     let now = tokio::time::Instant::now();
     // The outcome codes logged this pass: one line per code, however many leaves share it.
     let mut logged: HashSet<String> = HashSet::new();
@@ -1225,6 +1262,9 @@ pub async fn refresh_once(
             accepted = true;
         }
         ingested |= accepted;
+        if accepted && own == Some(user) {
+            own_cached = own_list_ahead(core, user).await.max(own_cached);
+        }
         if accepted {
             memory.lock().await.none_accepted.remove(&user);
         } else {
@@ -1249,7 +1289,30 @@ pub async fn refresh_once(
     if ingested || after != before {
         pass.bump();
     }
-    Refreshed { ingested, whole }
+    Refreshed {
+        ingested,
+        whole,
+        own_cached,
+    }
+}
+
+/// The version of `user`'s (the own user's) list the trust cache holds, when it is newer than the own list the core
+/// accepted.
+pub(super) async fn own_list_ahead(core: &CoreHandle, user: [u8; 16]) -> Option<u64> {
+    with_core(core, move |c| {
+        let cached = c
+            .trusted_device_list(&user)
+            .ok()
+            .flatten()?
+            .unsigned
+            .version;
+        let raw = c.own_device_list().ok()?;
+        let accepted = crate::account::backups::decode_own_list(&raw, &[0; 16])
+            .ok()?
+            .version;
+        (cached > accepted).then_some(cached)
+    })
+    .await
 }
 
 /// Lets go the shared history that is owed ([`dilla_core::client::ClientCore::shared_history_owed`]) of those `who` names,

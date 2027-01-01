@@ -39,7 +39,7 @@ mod wire;
 pub use account_record::{
     SECTION_BUCKETS, SYNCED_SETTING_PREFIXES, SYNCED_SETTINGS, synced_setting,
 };
-pub use archive::CHUNK_BUCKETS;
+pub use archive::{CHUNK_BUCKETS, MAX_RESTORE_MARKER};
 pub use avatars::AvatarSend;
 pub use error::ClientError;
 pub use excerpt::{

@@ -2218,6 +2218,11 @@ device backs up when Sync is on ([Sync](#sync)). The instance cannot read the ba
 your devices with Sync on backs up its own messages. A device signed in without your recovery key, and so with Sync off,
 does not back up. The backup runs in the background, about once a day or sooner when there is a lot.
 
+**Your newest messages.** When you add a device, each of your other devices with Sync on sends what it had not backed up
+yet, within minutes and once for that device. The new device keeps following the backup for 72 hours, and joins the
+direct messages and text channels that its history names, so that their messages can be shown. The others in them see
+your new device join.
+
 **On a new device.** Sign in with your recovery key. When the sign-in is done the app shows "Restoring your history"
 with a count ("3 of 10"), and you can use the app meanwhile: newest messages come back first. Restored messages are
 history, not news: they never count as unread, never count as a mention and never make a notification. The line above a day

@@ -224,34 +224,28 @@ struct OwnList {
     live: Vec<[u8; 16]>,
 }
 
-/// core `own_device_list`: `[version, published, [[id, dsk_pub, tier, added_at, revoked_at|null], ...]]`.
+/// core `own_device_list` ([`crate::account::backups::decode_own_entries`]): its version and the ids it names without
+/// a revocation.
 fn decode_own_list(raw: &[u8]) -> Result<OwnList, ClientError> {
-    let v = value::decode(raw).map_err(decode_fail)?;
-    let a = arr(&v, 3).map_err(decode_fail)?;
-    let entries = a[2]
-        .as_array()
-        .ok_or_else(|| ClientError::Sync("E_DECODE own list".into()))?;
-    let mut live = Vec::new();
-    for e in entries {
-        let e = at_least(e, 5).map_err(decode_fail)?;
-        if matches!(e[4], crate::gateway::frames::Value::Null) {
-            live.push(bin16(&e[0]).map_err(decode_fail)?);
-        }
-    }
+    let (version, entries) =
+        crate::account::backups::decode_own_entries(raw).map_err(decode_fail)?;
     Ok(OwnList {
-        version: uint(&a[0]).map_err(decode_fail)?,
-        live,
+        version,
+        live: entries
+            .iter()
+            .filter(|e| !e.revoked)
+            .map(|e| e.device)
+            .collect(),
     })
 }
 
-/// When the list of [`decode_own_list`]'s shape says that `device` was added (unix seconds).
+/// When the own list says that `device` was added (unix seconds).
 pub(super) fn added_at(raw: &[u8], device: &[u8; 16]) -> Option<u64> {
-    let v = value::decode(raw).ok()?;
-    let rows = arr(&v, 3).ok()?[2].as_array()?;
-    rows.iter().find_map(|row| {
-        let row = at_least(row, 5).ok()?;
-        (bin16(&row[0]).ok()? == *device).then(|| uint(&row[3]).ok())?
-    })
+    let (_, entries) = crate::account::backups::decode_own_entries(raw).ok()?;
+    entries
+        .iter()
+        .find(|e| e.device == *device)
+        .map(|e| e.added_at)
 }
 
 /// What a signed revocation is: the list to publish, the re-sealed state object and an interrupted publication.

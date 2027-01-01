@@ -93,7 +93,8 @@ sealed interface TrustStop {
 }
 
 /** [done] of [total] parts, which are at least one: from the last one on, everything is there. */
-data class Progress(val done: Int, val total: Int)
+/** [joining]: conversations still to join, once all parts are read. */
+data class Progress(val done: Int, val total: Int, val joining: Int = 0)
 
 enum class SecondFactor { AuthenticatorApp, Passkey }
 

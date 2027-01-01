@@ -284,8 +284,14 @@ pub trait SyncHooks: Send + Sync {
     /// `community.changed` (op 54): the community's structure changed; the model reads it again.
     fn community_changed(&self, community: Gid);
     /// `account_changed` (op 13, Part C wave 2): another device of this account wrote an account section, or (kind 255)
-    /// changed how the account signs in.
-    fn account_changed(&self, _kind: u8) {}
+    /// changed how the account signs in, or (kind 1) the account's own device list changed; `version` is the frame's.
+    fn account_changed(&self, _kind: u8, _version: u64) {}
+    /// A trust pass cached the account's own device list at `version`, newer than the one the core accepted (a leaf of
+    /// a device added since, on an instance that sends no op 13 kind 1): the client reads its own list again.
+    fn own_list_cached(&self, _version: u64) {}
+    /// The core took the newest signed lists of `users` (a trust pass, or a removal feed's read): what waited for one of
+    /// them may go on. Each must return at once.
+    fn lists_taken(&self, _users: &std::collections::HashSet<[u8; 16]>) {}
     /// `history_wanted` (op 22, Part C wave 4): a device gained a channel and wants its history; the sharer decides.
     fn history_wanted(&self, _wanted: frames::HistoryWantedFrame) {}
     /// A frame the engine does not consume, for the area [`route::route`] names (presence, typing, voice state, rings,
@@ -400,6 +406,12 @@ struct St {
     timers: Vec<AbortHandle>,
     /// The trust pass armed for the earliest failed leaf's retry ([`Engine::arm_trust_retry`]), and when it runs.
     trust_retry: Option<(Instant, AbortHandle)>,
+    /// The groups whose pass for a held message runs ([`Engine::refresh_held_trust`]): `true` once another such
+    /// message came meanwhile, which asks for one pass more.
+    held_passes: HashMap<Gid, bool>,
+    /// Tests: how many of those passes started.
+    #[cfg(test)]
+    held_passes_run: usize,
     join_all: JoinAllState,
     /// Wire 8: the assets groups this engine knows (from `GET …/assets-group`), each with its community.
     assets_groups: HashMap<Gid, Gid>,
@@ -1314,8 +1326,8 @@ impl Engine {
             return;
         }
         if f.op == Op::ACCOUNT_CHANGED {
-            if let Ok((kind, _)) = frames::account_changed_of(&f) {
-                self.hooks.account_changed(kind);
+            if let Ok((kind, version)) = frames::account_changed_of(&f) {
+                self.hooks.account_changed(kind, version);
             }
             return;
         }
@@ -2136,11 +2148,17 @@ impl Engine {
             if r.epoch_changed || !r.new_seqs.is_empty() {
                 let this = Arc::clone(&self);
                 let members_changed = r.epoch_changed;
+                let seqs = r.new_seqs;
                 self.spawn_watched(async move {
-                    // A running call is silent until its new member is judged: somebody waits for that. Its messages
-                    // bring no member, and each such read makes the pass of everything step aside.
-                    if members_changed && this.row(g).await.is_some_and(|row| row.kind == 1) {
+                    // Somebody waits for these, so the group is read at once, not after the page: a running call is
+                    // silent until its new member is judged, and a new message held for its sender's list is not shown
+                    // (nor told of). Each such read makes the pass of everything step aside.
+                    let call_member =
+                        members_changed && this.row(g).await.is_some_and(|row| row.kind == 1);
+                    if call_member {
                         this.refresh_joining_trust(g).await;
+                    } else if this.held_for_list(g, &seqs).await {
+                        this.refresh_held_trust(g).await;
                     }
                     this.refresh_trust().await;
                 });
@@ -4177,6 +4195,23 @@ impl Engine {
         self.refresh_trust_for(trust::Scope::All, None).await;
     }
 
+    /// Whether a row at one of `seqs` of `g` (the newest of them) waits for a read of its sender's list: this device has
+    /// none yet (`E_DEVICE_LIST_STALE`), or the one it holds does not name the sending device (`E_DEVICE_UNLISTED`, a
+    /// device added since), and the core releases either once a list read names it. Asked only while the passes stay
+    /// back for the page ([`trust::PageWait::holds`]): else the pass that reads the list runs at once anyway. The core
+    /// looks at the rows' status and reason only (`rows_wait_for_list`), never their bodies: an apply that brings no
+    /// held row costs one small look, so the engine's other work (the passes, the page) keeps its pace.
+    async fn held_for_list(&self, g: Gid, seqs: &[u64]) -> bool {
+        if seqs.is_empty() || !self.page.holds() {
+            return false;
+        }
+        let seqs = seqs.to_vec();
+        matches!(
+            with_core(&self.core, move |c| c.rows_wait_for_list(&g, &seqs)).await,
+            Ok(true)
+        )
+    }
+
     /// The pass of `scope` at once, for the feed of `reading` when that is what asks. Any other feed that waited for a
     /// list this answered is read again at once.
     async fn refresh_trust_for(&self, scope: trust::Scope, reading: Option<(removals::Feed, Gid)>) {
@@ -4275,8 +4310,50 @@ impl Engine {
     /// [`Engine::refresh_trust`] of `g` at once, for a join of it that a leaf without a list holds up: a read of the
     /// group's leaves that failed before is tried again now, unless the instance asked to wait.
     pub(crate) async fn refresh_joining_trust(&self, g: Gid) {
-        let scope = trust::Scope::Group { id: g, anew: false };
+        let scope = trust::Scope::Group {
+            id: g,
+            again: trust::Again::Failed,
+        };
         self.refresh_group_scope(scope).await;
+    }
+
+    /// The pass of `g` at once, not after the page, for a new message in it held for its sender's list
+    /// ([`Engine::held_for_list`]). One at a time per group: a message that comes while it runs asks for one pass more
+    /// (its row may be stored after the pass read the list), and a storm of them for no more than that. The leaves'
+    /// backoff stands ([`trust::Again::Due`]): a list that cannot be read now is not asked for with every message.
+    async fn refresh_held_trust(&self, g: Gid) {
+        {
+            let mut st = self.st();
+            if let Some(again) = st.held_passes.get_mut(&g) {
+                *again = true;
+                return;
+            }
+            st.held_passes.insert(g, false);
+        }
+        let scope = trust::Scope::Group {
+            id: g,
+            again: trust::Again::Due,
+        };
+        loop {
+            #[cfg(test)]
+            {
+                self.st().held_passes_run += 1;
+            }
+            self.refresh_group_scope(scope).await;
+            let mut st = self.st();
+            if st.held_passes.get(&g) == Some(&true) {
+                st.held_passes.insert(g, false);
+            } else {
+                st.held_passes.remove(&g);
+                return;
+            }
+        }
+    }
+
+    /// Feature `testing`: whether the passes nobody waits for stay back for the page now ([`trust::PageWait::holds`]).
+    #[cfg(feature = "testing")]
+    pub fn passes_stay_back(&self) -> bool {
+        self.page.holds()
     }
 
     /// The pass of everything at once, for an import of `g`'s history by `senders` whose lists this device does not hold.
@@ -4300,7 +4377,10 @@ impl Engine {
     /// at, and what it did for `g` does not count: this never returns before the group's leaves were read after the
     /// call.
     pub async fn refresh_group_trust(&self, g: Gid) {
-        let scope = trust::Scope::Group { id: g, anew: true };
+        let scope = trust::Scope::Group {
+            id: g,
+            again: trust::Again::Every,
+        };
         self.refresh_group_scope(scope).await;
     }
 }

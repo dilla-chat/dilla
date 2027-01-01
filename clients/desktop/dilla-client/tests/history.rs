@@ -523,6 +523,47 @@ async fn a_returning_member_on_a_new_device_gets_thirty_days() {
     drop(b);
 }
 
+/// CI on #338: the sharer could not read the joiner's device list when the request came (here every read of Bea's list
+/// by Ada's device is refused until it is lifted), so the request was refused as `JOINER_LIST_UNTRUSTED`. It is not
+/// forgotten until the next ready: once a trust pass takes Bea's list (the failed leaf is read again on its backoff),
+/// Ada answers the same request again, with no new request or ready, and shares the channel's thirty days.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+async fn a_request_waits_for_the_joiners_list_instead_of_being_dropped() {
+    use dilla_client::sync::trust::faults::fail_device_list_reads;
+    let tag = "t12-list-late";
+    let host = host(tag).await;
+    let pa = person(&host, "ada", tag).await;
+    let mut pb = person(&host, "bea", tag).await;
+    let c = made(&host, &pa, &[&pb], &[]).await;
+    tokio::task::block_in_place(|| advance_clock(&host, 60));
+    clear_session(&pa);
+    let a = start(&pa).await;
+    let general = channel_named(&a, c, "general").await;
+    post(&a, general, "first").await;
+    post(&a, general, "second").await;
+    let lists = fail_device_list_reads(pa.device_id, pb.user_id);
+
+    tokio::task::block_in_place(|| advance_clock(&host, 60));
+    let b = second_device(&host, &mut pb, tag).await;
+    channel_named(&b, c, "general").await;
+    open(&b, general).await;
+    let refused = outcome(&a, "JOINER_LIST_UNTRUSTED").await;
+    assert!(!claimed(&refused), "{refused:?}");
+    lists.lift();
+
+    outcome(&a, "SHARED").await;
+    let ada = UserId(pa.user_id);
+    wait_for(&b, WAIT, "the history Ada shared", |s| {
+        ["first", "second"]
+            .iter()
+            .all(|body| shared_by(s, general, body) == Some(ada))
+    })
+    .await;
+    b.halt();
+    drop(b);
+}
+
 /// The peer publishes a device list without its own device: the sharer reads the list again and answers nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]

@@ -106,7 +106,6 @@ export const hostReports = {
   'hostReports.files.waiting': 'Dilla is checking whether the files were removed since.',
   'hostReports.files.unchecked': 'Dilla could not check whether the files were removed since.',
   'hostReports.files.show': 'Show files',
-  'hostReports.file.open': 'Open',
   'hostReports.file.open.said': 'open {name}',
   'hostReports.file.opening': 'Opening…',
   'hostReports.file.preview': 'small preview of {name}',

@@ -294,6 +294,8 @@ struct RtState {
     /// The users whose list was read since the last ready, and whether it held a reference.
     lists: HashMap<UserId, bool>,
     listing: HashSet<UserId>,
+    /// The users whose list was asked for again while a read of it was under way: read once more after it.
+    list_again: HashSet<UserId>,
     requests: RequestBook,
     reread: Reread,
     /// Blobs whose cache status is known: held (plaintext cached) or bad.
@@ -379,16 +381,28 @@ impl Runtime {
         lock(&self.st).lists.remove(&user);
     }
 
+    /// Whether a read of `user`'s list may start now; if one is under way, it is asked to read once more after it.
     fn begin_list(&self, user: UserId) -> bool {
-        lock(&self.st).listing.insert(user)
+        let mut st = lock(&self.st);
+        if st.listing.insert(user) {
+            return true;
+        }
+        st.list_again.insert(user);
+        false
     }
 
-    fn end_list(&self, user: UserId, has_refs: Option<bool>) {
+    /// A read of `user`'s list ended (`has_refs`: what it found, `None` when it failed). Whether to read it once more: an
+    /// ask came while it was under way ([`Runtime::begin_list`]). Then the read stays under way.
+    fn end_list(&self, user: UserId, has_refs: Option<bool>) -> bool {
         let mut st = lock(&self.st);
-        st.listing.remove(&user);
         if let Some(has) = has_refs {
             st.lists.insert(user, has);
         }
+        if st.list_again.remove(&user) {
+            return true;
+        }
+        st.listing.remove(&user);
+        false
     }
 
     /// The cache status of `blob`, read from the cache once.
@@ -963,30 +977,37 @@ pub(crate) async fn record_synced(rt: &Runtime, p: &dyn Ports, value: Option<Str
 
 /// Reads `user`'s list, gives it to the core (and the device-list history it needs), then publishes the picture.
 pub(crate) async fn refresh_user(rt: &Runtime, p: &dyn Ports, user: UserId) {
+    // One read of a user's list at a time. An ask while one is under way is not dropped: that read may have read the
+    // list before what the ask is for (a removal), so the list is read once more after it ([`Runtime::end_list`]).
     if !rt.begin_list(user) {
         return;
     }
-    let has = match p.list_avatar(user).await {
-        Ok(list) => {
-            let has = !owner_refs(&list).is_empty();
-            match p.refs_ingest(user, list).await {
-                Ok((_, true)) => p.history_ingest(user).await,
-                Ok((_, false)) => {}
-                Err(code) => log::info!("avatars: a list was not ingested: {code}"),
+    loop {
+        let has = match p.list_avatar(user).await {
+            Ok(list) => {
+                let has = !owner_refs(&list).is_empty();
+                match p.refs_ingest(user, list).await {
+                    Ok((_, true)) => p.history_ingest(user).await,
+                    Ok((_, false)) => {}
+                    Err(code) => log::info!("avatars: a list was not ingested: {code}"),
+                }
+                Some(has)
             }
-            Some(has)
+            Err(e) => {
+                log::info!(
+                    "avatars: a list was not read: status {} code {}",
+                    e.status,
+                    e.code
+                );
+                None
+            }
+        };
+        let again = rt.end_list(user, has);
+        publish_target(rt, p, AvatarTarget::User(user)).await;
+        if !again {
+            return;
         }
-        Err(e) => {
-            log::info!(
-                "avatars: a list was not read: status {} code {}",
-                e.status,
-                e.code
-            );
-            None
-        }
-    };
-    rt.end_list(user, has);
-    publish_target(rt, p, AvatarTarget::User(user)).await;
+    }
 }
 
 /// Publishes `target`'s current picture as the core holds it.

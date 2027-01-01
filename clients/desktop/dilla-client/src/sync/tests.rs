@@ -3253,6 +3253,123 @@ async fn only_a_new_epoch_of_a_running_call_is_read_at_once() {
     engine.stop();
 }
 
+/// Plan held-message-wait: stores the rows `seqs` of `G` as received and held with `reason` (a sender's list to read).
+fn store_held(
+    store: &Mutex<rusqlite::Connection>,
+    seqs: std::ops::RangeInclusive<u64>,
+    reason: &str,
+) {
+    let held = "INSERT INTO app_messages(group_id,seq,epoch,recv_ts,status,reason,sender_user,sender_device,franking_tag) \
+                VALUES(?1,?2,1,1,?3,?4,?5,?6,x'')";
+    let status = if reason.is_empty() { 0 } else { 1 };
+    let c = store.lock().unwrap();
+    for seq in seqs {
+        let row = rusqlite::params![
+            G.as_slice(),
+            seq as i64,
+            status,
+            reason,
+            [7u8; 16].as_slice(),
+            [8u8; 16].as_slice()
+        ];
+        assert_eq!(c.execute(held, row).unwrap(), 1);
+    }
+}
+
+/// An apply of the messages `seqs` of `G`, as a live frame brings them.
+async fn apply_messages(engine: &Arc<Engine>, seqs: Vec<u64>) {
+    let applied = super::timeline::ApplyResult {
+        state: 2,
+        epoch: 1,
+        next_seq: seqs.iter().max().map_or(1, |s| s + 1),
+        new_seqs: seqs,
+        ..Default::default()
+    };
+    let applied = engine.clone().apply_hook(G, applied, super::Source::Frame);
+    applied.await.expect("applied");
+}
+
+/// Plan held-message-wait: a new message held for its sender's list (none read yet, or one that does not name the
+/// device) is what the look finds, a readable one is not, and with no page to wait for nothing is looked at.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_message_is_found_only_while_the_passes_wait_for_the_page() {
+    let (engine, _events, _sink, store) = gated_engine_and_store(0).await;
+    store_held(&store, 1..=1, "E_DEVICE_LIST_STALE");
+    store_held(&store, 2..=2, "E_DEVICE_UNLISTED");
+    store_held(&store, 3..=3, "");
+    store_held(&store, 4..=4, "E_DEVICE_REVOKED");
+    // No page expected: nothing is looked at, though a held row is there.
+    assert!(!engine.held_for_list(G, &[1]).await, "no page, no look");
+    engine.expect_page();
+    engine.st().ready_gen = 1;
+    engine.page.ready(1);
+    assert!(engine.held_for_list(G, &[1]).await, "no list yet");
+    assert!(
+        engine.held_for_list(G, &[2]).await,
+        "a list without the device"
+    );
+    assert!(!engine.held_for_list(G, &[3]).await, "readable");
+    assert!(!engine.held_for_list(G, &[4]).await, "final");
+    assert!(!engine.held_for_list(G, &[3, 4]).await);
+    assert!(!engine.held_for_list(G, &[]).await);
+    engine.page_shown(1);
+    assert!(!engine.held_for_list(G, &[1]).await, "the page is shown");
+    engine.stop();
+}
+
+/// Plan held-message-wait: after a ready whose page is not shown, a new message held for its sender's list has the list
+/// read at once; a readable one waits for the page, as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_message_is_read_at_once_a_readable_one_waits_for_the_page() {
+    let (engine, _events, _sink, store) = gated_engine_and_store(0).await;
+    let lists = refused_lists(&engine).await;
+    engine.expect_page();
+    engine.st().ready_gen = 1;
+    engine.page.ready(1);
+    store_held(&store, 1..=1, "");
+    apply_messages(&engine, vec![1]).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(lists.refused(), 0, "a readable message waits for the page");
+    store_held(&store, 2..=2, "E_DEVICE_LIST_STALE");
+    apply_messages(&engine, vec![2]).await;
+    assert!(eventually(AT_ONCE, || lists.refused() > 0).await, "at once");
+    assert!(engine.page.holds(), "before the page");
+    engine.stop();
+}
+
+/// Review of 8c6dd6ffc, I1: after a reconnect a sender whose list cannot be read sends many messages: one pass of the
+/// group (and one more for those that came while it ran) reads the list, and its backoff stands, so the list is not
+/// asked for with every message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn many_held_messages_read_the_list_once() {
+    let (engine, _events, _sink, store) = gated_engine_and_store(0).await;
+    let lists = refused_lists(&engine).await;
+    engine.expect_page();
+    engine.st().ready_gen = 1;
+    engine.page.ready(1);
+    store_held(&store, 1..=20, "E_DEVICE_LIST_STALE");
+    // The first message's pass reads the list at once, and the read takes long: the other 19 come while it runs.
+    lists.hold_trust_reads();
+    apply_messages(&engine, vec![1]).await;
+    assert!(lists.trust_read_waiting(AT_ONCE).await, "at once");
+    for seq in 2..=20 {
+        apply_messages(&engine, vec![seq]).await;
+    }
+    lists.fail_held_then_lift();
+    assert!(eventually(AT_ONCE, || lists.refused() > 0).await, "read");
+    assert!(
+        eventually(AT_ONCE, || engine.st().held_passes.is_empty()).await,
+        "the passes end"
+    );
+    let reads = lists.refused();
+    assert!(reads <= 2, "{reads} reads for 20 messages");
+    // The guard itself, not only the backoff: one pass, and one more for the messages that came while it ran.
+    let passes = engine.st().held_passes_run;
+    assert!((1..=2).contains(&passes), "{passes} passes for 20 messages");
+    assert!(engine.page.holds(), "before the page");
+    engine.stop();
+}
+
 /// Review of step 3a, M2: a pass that has to step aside reads somebody first, or groups that ask again and again would
 /// keep it from its end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3371,6 +3488,64 @@ fn owe_a_release(store: &Mutex<rusqlite::Connection>, user: [u8; 16], seq: i64) 
             &key.as_slice(),
         ],
     );
+}
+
+/// `user`'s list at `version` in the trust cache, as a trust pass stores it after an ingest (pinned, SSK-signed).
+fn cache_list(store: &Mutex<rusqlite::Connection>, user: [u8; 16], version: u64) {
+    use dilla_core::identity::{DeviceList, DeviceListUnsigned, SskSigner};
+    let ssk = SskSigner::from_bytes(&[8; 32]);
+    let unsigned = DeviceListUnsigned {
+        v: 1,
+        user_id: dilla_core::ids::UserId::from_bytes(user),
+        version,
+        prev_hash: [0; 32],
+        entries: Vec::new(),
+    };
+    let list = DeviceList {
+        sig_ssk: ssk.sign_device_list(&unsigned),
+        unsigned,
+    };
+    let (umk, key) = ([9_u8; 32], ssk.public());
+    let store = store.lock().unwrap();
+    store
+        .execute(
+            "INSERT OR REPLACE INTO app_trust_pins(user_id,umk_pub,first_seen,verified) VALUES(?1,?2,1,0)",
+            rusqlite::params![user.as_slice(), umk.as_slice()],
+        )
+        .unwrap();
+    store
+        .execute(
+            "INSERT OR REPLACE INTO app_device_lists(user_id,version,list,umk_pub,ssk_pub) VALUES(?1,?2,?3,?4,?5)",
+            rusqlite::params![
+                user.as_slice(),
+                version as i64,
+                list.encode(),
+                umk.as_slice(),
+                key.as_slice()
+            ],
+        )
+        .unwrap();
+}
+
+/// protocol/06 § Archive, "A new own device", on an instance that sends no op 13 kind 1: a trust pass that cached the
+/// own user's list newer than the one the core accepted names its version (the client then adopts it); at the accepted
+/// version or below, it names none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cached_own_list_newer_than_the_accepted_one_is_named() {
+    let (engine, _events, _sink, store) = gated_engine_and_store(0).await;
+    let (_, user) = own_ids(&engine).await;
+    let raw = super::api::with_core(&engine.core, |c| c.own_device_list()).await;
+    let accepted = crate::account::backups::decode_own_list(&raw.unwrap(), &[0; 16])
+        .unwrap()
+        .version;
+    cache_list(&store, user, accepted);
+    assert_eq!(super::trust::own_list_ahead(&engine.core, user).await, None);
+    cache_list(&store, user, accepted + 1);
+    assert_eq!(
+        super::trust::own_list_ahead(&engine.core, user).await,
+        Some(accepted + 1)
+    );
+    engine.stop();
 }
 
 /// This device's own device and user: the only leaf of the group.
