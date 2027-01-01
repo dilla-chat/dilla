@@ -634,6 +634,11 @@ async fn a_held_message_does_not_wait_for_the_page() {
     })
     .await;
     let took = sent.elapsed();
+    // Still before the page's pass: only the pass of the held message can have read a's list.
+    assert!(
+        b.trust_passes_stay_back(),
+        "b's wait for its page ended first"
+    );
     assert!(
         took < Duration::from_millis(1500),
         "b showed it after {took:?}"

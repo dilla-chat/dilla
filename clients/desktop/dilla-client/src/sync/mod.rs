@@ -407,6 +407,9 @@ struct St {
     /// The groups whose pass for a held message runs ([`Engine::refresh_held_trust`]): `true` once another such
     /// message came meanwhile, which asks for one pass more.
     held_passes: HashMap<Gid, bool>,
+    /// Tests: how many of those passes started.
+    #[cfg(test)]
+    held_passes_run: usize,
     join_all: JoinAllState,
     /// Wire 8: the assets groups this engine knows (from `GET …/assets-group`), each with its community.
     assets_groups: HashMap<Gid, Gid>,
@@ -4344,6 +4347,10 @@ impl Engine {
             again: trust::Again::Due,
         };
         loop {
+            #[cfg(test)]
+            {
+                self.st().held_passes_run += 1;
+            }
             self.refresh_group_scope(scope).await;
             let mut st = self.st();
             if st.held_passes.get(&g) == Some(&true) {

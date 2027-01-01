@@ -3348,16 +3348,24 @@ async fn many_held_messages_read_the_list_once() {
     engine.st().ready_gen = 1;
     engine.page.ready(1);
     store_held(&store, 1..=20, "E_DEVICE_LIST_STALE");
-    for seq in 1..=20 {
+    // The first message's pass reads the list at once, and the read takes long: the other 19 come while it runs.
+    lists.hold_trust_reads();
+    apply_messages(&engine, vec![1]).await;
+    assert!(lists.trust_read_waiting(AT_ONCE).await, "at once");
+    for seq in 2..=20 {
         apply_messages(&engine, vec![seq]).await;
     }
-    assert!(eventually(AT_ONCE, || lists.refused() > 0).await, "at once");
+    lists.fail_held_then_lift();
+    assert!(eventually(AT_ONCE, || lists.refused() > 0).await, "read");
     assert!(
         eventually(AT_ONCE, || engine.st().held_passes.is_empty()).await,
         "the passes end"
     );
     let reads = lists.refused();
     assert!(reads <= 2, "{reads} reads for 20 messages");
+    // The guard itself, not only the backoff: one pass, and one more for the messages that came while it ran.
+    let passes = engine.st().held_passes_run;
+    assert!((1..=2).contains(&passes), "{passes} passes for 20 messages");
     assert!(engine.page.holds(), "before the page");
     engine.stop();
 }
