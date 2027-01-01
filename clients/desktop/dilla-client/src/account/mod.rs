@@ -504,8 +504,8 @@ impl Upkeep {
     /// The account's own device list changed: op 13 kind 1 at `version` (then `fetch`: the backup index is read after
     /// it, protocol/02 § Control), or a trust pass cached an own list at `version`, newer than the accepted one (an
     /// instance that sends no kind 1). The list is read again and adopted ([`backups::ReadyPort::refresh_own_list`]),
-    /// once per version: not when the accepted list is at `version` already. The archive writer's next tick answers a
-    /// device it adds (protocol/06 § Archive, "A new own device").
+    /// once per version: when the accepted list is at `version` already, nothing is done (no read, no fetch). The
+    /// archive writer's next tick answers a device it adds (protocol/06 § Archive, "A new own device").
     pub(crate) fn own_list_changed(&self, version: u64, fetch: bool) {
         let Some(me) = self.me.upgrade() else {
             return;
@@ -523,14 +523,15 @@ impl Upkeep {
                     .and_then(Result::ok)
                     .and_then(|raw| backups::decode_own_list(&raw, &device).ok())
                     .map(|l| l.version);
-                if !me.stopped() && held.is_none_or(|held| held < version) {
-                    use backups::ReadyPort as _;
-                    if let Err(e) = me.live().refresh_own_list().await {
-                        log::warn!(
-                            "account: the own device list was not read again ({})",
-                            backups::code_of(&e)
-                        );
-                    }
+                if me.stopped() || held.is_some_and(|held| held >= version) {
+                    return;
+                }
+                use backups::ReadyPort as _;
+                if let Err(e) = me.live().refresh_own_list().await {
+                    log::warn!(
+                        "account: the own device list was not read again ({})",
+                        backups::code_of(&e)
+                    );
                 }
             }
             if fetch {

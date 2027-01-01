@@ -3490,6 +3490,64 @@ fn owe_a_release(store: &Mutex<rusqlite::Connection>, user: [u8; 16], seq: i64) 
     );
 }
 
+/// `user`'s list at `version` in the trust cache, as a trust pass stores it after an ingest (pinned, SSK-signed).
+fn cache_list(store: &Mutex<rusqlite::Connection>, user: [u8; 16], version: u64) {
+    use dilla_core::identity::{DeviceList, DeviceListUnsigned, SskSigner};
+    let ssk = SskSigner::from_bytes(&[8; 32]);
+    let unsigned = DeviceListUnsigned {
+        v: 1,
+        user_id: dilla_core::ids::UserId::from_bytes(user),
+        version,
+        prev_hash: [0; 32],
+        entries: Vec::new(),
+    };
+    let list = DeviceList {
+        sig_ssk: ssk.sign_device_list(&unsigned),
+        unsigned,
+    };
+    let (umk, key) = ([9_u8; 32], ssk.public());
+    let store = store.lock().unwrap();
+    store
+        .execute(
+            "INSERT OR REPLACE INTO app_trust_pins(user_id,umk_pub,first_seen,verified) VALUES(?1,?2,1,0)",
+            rusqlite::params![user.as_slice(), umk.as_slice()],
+        )
+        .unwrap();
+    store
+        .execute(
+            "INSERT OR REPLACE INTO app_device_lists(user_id,version,list,umk_pub,ssk_pub) VALUES(?1,?2,?3,?4,?5)",
+            rusqlite::params![
+                user.as_slice(),
+                version as i64,
+                list.encode(),
+                umk.as_slice(),
+                key.as_slice()
+            ],
+        )
+        .unwrap();
+}
+
+/// protocol/06 § Archive, "A new own device", on an instance that sends no op 13 kind 1: a trust pass that cached the
+/// own user's list newer than the one the core accepted names its version (the client then adopts it); at the accepted
+/// version or below, it names none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cached_own_list_newer_than_the_accepted_one_is_named() {
+    let (engine, _events, _sink, store) = gated_engine_and_store(0).await;
+    let (_, user) = own_ids(&engine).await;
+    let raw = super::api::with_core(&engine.core, |c| c.own_device_list()).await;
+    let accepted = crate::account::backups::decode_own_list(&raw.unwrap(), &[0; 16])
+        .unwrap()
+        .version;
+    cache_list(&store, user, accepted);
+    assert_eq!(super::trust::own_list_ahead(&engine.core, user).await, None);
+    cache_list(&store, user, accepted + 1);
+    assert_eq!(
+        super::trust::own_list_ahead(&engine.core, user).await,
+        Some(accepted + 1)
+    );
+    engine.stop();
+}
+
 /// This device's own device and user: the only leaf of the group.
 async fn own_ids(engine: &Engine) -> ([u8; 16], [u8; 16]) {
     let raw = super::api::with_core(&engine.core, |c| c.identity()).await;

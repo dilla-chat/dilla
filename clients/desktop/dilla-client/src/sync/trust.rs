@@ -1298,7 +1298,7 @@ pub async fn refresh_once(
 
 /// The version of `user`'s (the own user's) list the trust cache holds, when it is newer than the own list the core
 /// accepted.
-async fn own_list_ahead(core: &CoreHandle, user: [u8; 16]) -> Option<u64> {
+pub(super) async fn own_list_ahead(core: &CoreHandle, user: [u8; 16]) -> Option<u64> {
     with_core(core, move |c| {
         let cached = c
             .trusted_device_list(&user)

@@ -1634,7 +1634,7 @@ async fn full_list(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// The core takes a chunk list ascending by `(device_id, chunk_seq)` with no repeats, whatever order it was built in.
@@ -1718,13 +1718,13 @@ mod tests {
         0x1f, 0x9f, 0x2e, 0x1e, 0xce, 0x7d, 0xf4, 0xcb, 0x2a, 0xc0, 0x51, 0x90, 0xf3, 0x7f, 0xcc,
         0x1f, 0x9d,
     ];
-    type Conn = Arc<std::sync::Mutex<rusqlite::Connection>>;
-    const GROUP: [u8; 16] = [0x44; 16];
+    pub(crate) type Conn = Arc<std::sync::Mutex<rusqlite::Connection>>;
+    pub(crate) const GROUP: [u8; 16] = [0x44; 16];
     const PEER: [u8; 16] = [0x55; 16];
 
     /// The instance's archive routes, in memory: one manifest under compare-and-swap, this device's chunks, an
     /// optional quota on chunk bytes (`507` with `[used, quota]`), and deletes that can be made to fail.
-    struct Fake {
+    pub(crate) struct Fake {
         device: [u8; 16],
         s: std::sync::Mutex<Server>,
         /// The device a restore takes itself for: another one than the chunks' writer, unless a test says so.
@@ -1753,7 +1753,7 @@ mod tests {
     }
 
     impl Fake {
-        fn new(device: [u8; 16]) -> Arc<Self> {
+        pub(crate) fn new(device: [u8; 16]) -> Arc<Self> {
             Arc::new(Self {
                 device,
                 s: std::sync::Mutex::default(),
@@ -1877,7 +1877,7 @@ mod tests {
     }
 
     /// A stored message row at `seq` with an envelope of `len` bytes.
-    fn add_row(conn: &Conn, seq: u64, len: usize) {
+    pub(crate) fn add_row(conn: &Conn, seq: u64, len: usize) {
         conn.lock()
             .unwrap()
             .execute(

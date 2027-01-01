@@ -478,7 +478,9 @@ after the first new entry since the device's previous upload, and only on the fi
 **A new own device.** A device also uploads a chunk at the first sync tick after it accepts an own
 device list (`03-identity.md` § Device list) that adds an unrevoked device other than itself,
 whose `added_at` is within the last 48 hours by the instance's clock, and that it has not answered
-before. It answers each such device once, and only while it has new entries: with none, nothing is
+before. A device listed with an `added_at` earlier than the answering device's own entry is never
+answered: no list the answering device accepted added it. It answers each such device once, and only
+while it has new entries: with none, nothing is
 uploaded and the device counts as answered. That upload, and the ones after it, drain its new
 entries one chunk a tick, at most 8 chunks; after that the 1 MiB and daily-slot rules apply again,
 from the next new entry. The answered device ids are kept in the device's local store, so a
