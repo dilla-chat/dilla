@@ -615,6 +615,47 @@ async fn a_catch_up_a_send_gave_up_on_still_reads_to_the_end() {
     );
 }
 
+/// Waits until nothing is queued or running on `group`'s lane in `c`'s engine.
+async fn lane_settled(c: &Client, group: [u8; 16], what: &str) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !dilla_client::client::read_faults::lane_idle(c, group) {
+        assert!(Instant::now() < deadline, "{what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// The catch-ups sends ask for are merged (re-review minor 1): while one waits for its turn on the group's lane, a later
+/// ask shares its answer. Five sends give up while b's catch-ups are held: the one running and one queued are all that
+/// read, not five.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn the_catch_ups_of_sends_that_gave_up_are_merged() {
+    use dilla_client::client::read_faults;
+    let (_host, pa, pb, c) = two_people("send-catch-ups").await;
+    let a = start(&pa).await;
+    let b = start(&pb).await;
+    let channel = general(&a, c).await;
+    general(&b, c).await;
+    both_in(&a, &b, channel).await;
+    let group = read_faults::group_of(&b, channel).await.expect("b's group");
+    lane_settled(&b, group, "the join's jobs end").await;
+    let read = read_faults::catch_ups_read(pb.device_id, group);
+    let mut hold = read_faults::hold_catch_up(pb.device_id);
+    for _ in 0..5 {
+        let answered =
+            read_faults::catch_up_for_a_send(&b, group, Duration::from_millis(100)).await;
+        assert!(!answered, "each send stops waiting");
+    }
+    hold.engaged().await;
+    drop(hold);
+    lane_settled(&b, group, "the catch-ups end").await;
+    assert_eq!(
+        read_faults::catch_ups_read(pb.device_id, group) - read,
+        2,
+        "the one running and one queued"
+    );
+}
+
 /// The start (plan 2026-12-29, step 3a): a device that comes back reads everybody's device lists again, but not before the
 /// page a person opened is shown, which it does at once then and not only when the longest wait is over.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

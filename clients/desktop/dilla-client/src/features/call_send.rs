@@ -93,8 +93,9 @@ pub(crate) async fn catch_up_within(
     group: [u8; 16],
     within: std::time::Duration,
 ) -> bool {
-    let answer = inner.engine().catch_up_detached(group);
-    matches!(tokio::time::timeout(within, answer).await, Ok(Ok(true)))
+    let mut answer = inner.engine().catch_up_detached(group);
+    let read = tokio::time::timeout(within, answer.wait_for(Option::is_some)).await;
+    matches!(read, Ok(Ok(r)) if *r == Some(true))
 }
 
 /// Why a send was not taken.
@@ -446,26 +447,73 @@ mod tests {
     /// Review I-B: a leaf that stays pending is read again once per epoch and [`WAIT_LIST`], however often it is asked.
     #[test]
     fn a_pending_leaf_is_read_again_a_bounded_number_of_times() {
-        let mut memo = crate::sync::LeafRefreshes::default();
+        use crate::sync::{LeafRefreshes, RefreshAsk};
+        let mut memo = LeafRefreshes::default();
         let t = tokio::time::Instant::now();
-        let reads = |memo: &mut crate::sync::LeafRefreshes, epoch, from: u64, to: u64| {
-            (from..to)
-                .filter(|ms| memo.due(GROUP, epoch, t + Duration::from_millis(*ms), WAIT_LIST))
-                .count()
+        // Each read that starts ends at once.
+        let reads = |memo: &mut LeafRefreshes, g, epoch, ms: u64| match memo.ask(
+            g,
+            epoch,
+            t + Duration::from_millis(ms),
+            WAIT_LIST,
+        ) {
+            RefreshAsk::Start(tx) => {
+                tx.send_replace(true);
+                1
+            }
+            RefreshAsk::Wait(_) => panic!("no read runs"),
+            RefreshAsk::Fresh => 0,
         };
         // A second for a minute, at one epoch: once per WAIT_LIST.
         let asked: usize = (0..60)
-            .map(|s| reads(&mut memo, Some(3), s * 1000, s * 1000 + 1))
+            .map(|s| reads(&mut memo, GROUP, Some(3), s * 1000))
             .sum();
         assert_eq!(asked, 6);
         // A new epoch is read at once, and then held back as well.
-        assert_eq!(reads(&mut memo, Some(4), 60_000, 60_500), 1);
+        let new: usize = (0..5)
+            .map(|n| reads(&mut memo, GROUP, Some(4), 60_000 + n * 100))
+            .sum();
+        assert_eq!(new, 1);
         // Another group is its own.
-        assert!(memo.due(
-            [8; 16],
-            Some(3),
-            t + Duration::from_millis(60_600),
-            WAIT_LIST
+        assert_eq!(reads(&mut memo, [8; 16], Some(3), 60_600), 1);
+    }
+
+    /// Re-review minor 2: a caller that comes while a read of the same epoch runs waits for that read and is answered
+    /// when it ends (its send is then built again), rather than getting nothing at once; a read whose task went without
+    /// ending does not count.
+    #[tokio::test]
+    async fn a_caller_during_a_running_read_waits_for_it() {
+        use crate::sync::{LeafRefreshes, RefreshAsk};
+        let mut memo = LeafRefreshes::default();
+        let t = tokio::time::Instant::now();
+        let at = |ms| t + Duration::from_millis(ms);
+        let RefreshAsk::Start(tx) = memo.ask(GROUP, Some(3), at(0), WAIT_LIST) else {
+            panic!("the first caller reads");
+        };
+        let RefreshAsk::Wait(mut done) = memo.ask(GROUP, Some(3), at(1_000), WAIT_LIST) else {
+            panic!("the second caller waits for that read");
+        };
+        let waiter = tokio::spawn(async move { done.wait_for(|read| *read).await.is_ok() });
+        tokio::task::yield_now().await;
+        assert!(!waiter.is_finished(), "not before the read ends");
+        tx.send_replace(true);
+        assert!(waiter.await.unwrap(), "answered once it ends");
+        assert!(matches!(
+            memo.ask(GROUP, Some(3), at(2_000), WAIT_LIST),
+            RefreshAsk::Fresh
+        ));
+        assert!(matches!(
+            memo.ask(GROUP, Some(3), at(11_000), WAIT_LIST),
+            RefreshAsk::Start(_)
+        ));
+        // A read whose task went without ending: the next caller reads.
+        let RefreshAsk::Start(gone) = memo.ask(GROUP, Some(5), at(12_000), WAIT_LIST) else {
+            panic!("a new epoch reads");
+        };
+        drop(gone);
+        assert!(matches!(
+            memo.ask(GROUP, Some(5), at(12_500), WAIT_LIST),
+            RefreshAsk::Start(_)
         ));
     }
 

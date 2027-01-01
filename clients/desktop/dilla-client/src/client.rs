@@ -2457,6 +2457,11 @@ pub mod read_faults {
             .unwrap_or(0)
     }
 
+    /// Whether nothing is queued or running on `group`'s lane in `client`'s engine.
+    pub fn lane_idle(client: &super::Client, group: [u8; 16]) -> bool {
+        client.inner.engine.lane_idle(group)
+    }
+
     /// The catch-up a call send asks for after an epoch refusal ([`crate::features::call_send`]), waited for `within`
     /// at most: whether it answered that it read `group` to its end in time.
     pub async fn catch_up_for_a_send(
