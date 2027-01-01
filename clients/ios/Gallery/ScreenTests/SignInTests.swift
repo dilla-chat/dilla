@@ -20,7 +20,7 @@ private let largest = 3.1
   // MARK: Forms
 
   /// The smallest phone, the largest text and a keyboard: the main button can still be brought into view, and the field in use is seen.
-  @Test(arguments: [("SignIn", "Continue"), ("SignInCode", "Verify"), ("AddDevice", "Add device")])
+  @Test(arguments: [("Start", "Connect"), ("SignIn", "Continue"), ("SignInCode", "Verify"), ("AddDevice", "Add device")])
   func theMainButtonIsReachableAtTheWorst(id: String, button: String) async throws {
     let hosted = try await Hosted.open(id, text: largest, size: CGSize(width: 360, height: 640), keyboard: 236)
     let field = try #require(hosted.views(UITextField.self).last)
@@ -34,6 +34,21 @@ private let largest = 3.1
     let frame = try hosted.stop(button).frame
     #expect(hosted.free.insetBy(dx: 0, dy: -0.5).contains(frame), "\(button): \(frame) of \(hosted.free)")
     #expect(frame.height >= Sizes.touchTarget)
+  }
+
+  /// An iPhone SE with its keyboard up: typing in the last field leaves the main button in sight above the keys, with the field, so
+  /// that one taps it without putting the keyboard away first.
+  @Test(arguments: [("Start", "Connect"), ("SignIn", "Continue")])
+  func theMainButtonStandsAboveTheKeyboard(id: String, button: String) async throws {
+    let hosted = try await Hosted.open(id, size: CGSize(width: 375, height: 667), keyboard: 260)
+    let field = try #require(hosted.views(UITextField.self).last)
+    field.inputView = UIView()
+    field.becomeFirstResponder()
+    await hosted.settle(frames: 12)
+    let shown = field.convert(field.bounds, to: nil)
+    #expect(hosted.free.contains(shown), "the field in use: \(shown) of \(hosted.free)")
+    let frame = try hosted.stop(button).frame
+    #expect(hosted.free.insetBy(dx: 0, dy: -0.5).contains(frame), "\(button): \(frame) of \(hosted.free)")
   }
 
   @Test func whatWasTypedSurvivesEveryStateOfTheScreen() async throws {

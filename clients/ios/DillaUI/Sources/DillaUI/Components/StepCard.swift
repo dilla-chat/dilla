@@ -10,6 +10,11 @@ struct FormScreen<Content: View, Foot: View>: View {
   @ViewBuilder let content: Content
   @ViewBuilder let foot: Foot
 
+  /// The field that has the keyboard, and the foot, where they stand in the form.
+  @State private var inUse: CGRect?
+  @State private var footFrame: CGRect?
+  @State private var position = ScrollPosition()
+
   var body: some View {
     GeometryReader { space in
       ScrollView {
@@ -18,18 +23,54 @@ struct FormScreen<Content: View, Foot: View>: View {
           VStack(alignment: .leading, spacing: 0) { content }.fixedSize(horizontal: false, vertical: true)
           Spacer(minLength: Sizes.formButtonTop)
           VStack(spacing: 0) { foot }.frame(maxWidth: .infinity).fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(FormSpace.form)) } action: { footFrame = $0 }
         }
         .padding(.horizontal, Sizes.marginForm).padding(.bottom, Sizes.buttonBelow)
         .frame(maxWidth: .infinity, minHeight: space.size.height, alignment: .topLeading)
+        .coordinateSpace(.named(FormSpace.form))
       }
       .scrollBounceBehavior(.basedOnSize)
       .scrollDismissesKeyboard(.interactively)
+      .scrollPosition($position)
+      .onPreferenceChange(FieldInUse.self) { inUse = $0 }
+      // The keyboard comes, or another field takes it: as much of what follows the field as there is room for, its foot's button
+      // above the keys where that fits, and the field always in sight.
+      .onChange(of: Reach(height: space.size.height, field: inUse)) { _, now in
+        guard let field = now.field, let footFrame else { return }
+        let below = footFrame.maxY + Sizes.buttonBelow - now.height, above = field.minY - Sizes.marginForm
+        position.scrollTo(y: max(0, min(below, above)))
+      }
     }
     .modifier(PageStart(title: title))
     .id(title)
     .modifier(EdgeBack(back: back))
     .background { Glow(token: Colors.glowOnboarding).ignoresSafeArea() }
     .background { Colors.ground.ignoresSafeArea() }
+  }
+}
+
+/// The form's own coordinates, where its field in use and its foot stand.
+enum FormSpace: Hashable { case form }
+
+extension FormScreen {
+  private struct Reach: Equatable {
+    let height: CGFloat
+    let field: CGRect?
+  }
+}
+
+/// Where the field that has the keyboard stands in its form (`FormScreen`): nil while none has it.
+struct FieldInUse: PreferenceKey {
+  static let defaultValue: CGRect? = nil
+  static func reduce(value: inout CGRect?, nextValue: () -> CGRect?) { value = value ?? nextValue() }
+}
+
+extension View {
+  /// Tells the form where this field is while it has the keyboard.
+  func tellsTheFormWhenInUse(_ isInUse: Bool) -> some View {
+    background {
+      GeometryReader { field in Color.clear.preference(key: FieldInUse.self, value: isInUse ? field.frame(in: .named(FormSpace.form)) : nil) }
+    }
   }
 }
 
