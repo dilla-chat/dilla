@@ -2062,9 +2062,9 @@ async fn in_call(
     let mut sound_lit: BTreeSet<DeviceId> = BTreeSet::new();
     #[cfg(feature = "sounds")]
     let mut sound_ends: Option<Instant> = None;
-    // The platform's audio route: a change reopens the microphone and the speaker on the devices the settings name.
-    let mut route = ctx.platform.route.clone();
-    let mut routing = true;
+    // The platform's hold and audio route: a hold set or released wakes this loop (its next pass reads the own ring's
+    // gate again), a route change reopens the microphone and the speaker on the devices the settings name.
+    let mut platform = PlatformWatch::new(&ctx.platform);
     // The loop is cancelled outright once the call is over ([`until_over`]) or the session is dropped: whatever an arm was
     // awaiting (a share being published, an answer from the client) is let go, and the call's media ends at once below.
     let session = async {
@@ -2102,7 +2102,7 @@ async fn in_call(
             // (`follow_mute`): while this loop awaits something, a ring that was lit stays lit, and the AFK clock goes on
             // counting it as speech.
             // A call the platform holds sends nothing either.
-            own_sending = own_gate(&s, ctx.ptt_mode()) && !ctx.platform.held();
+            own_sending = own_sends(&s, ctx.ptt_mode(), ctx.platform.held());
             #[cfg(feature = "sounds")]
             let lit_changed = {
                 let (lit, ends) = sound_ring(&s, Instant::now());
@@ -2311,11 +2311,13 @@ async fn in_call(
                     #[cfg(feature = "share")]
                     Some(c) => handle_command(ctx, &call, &mut opens, &opened_tx, &mut sound, c).await,
                 },
-                // The platform's audio route changed: the microphone and the speaker reopen where the settings point.
-                r = route.changed(), if routing => match r {
-                    Ok(()) => mic_applied.reopen(&call, &switched_tx),
-                    Err(_) => routing = false,
-                },
+                // The platform held or released the call: the next pass says whether this device speaks. Its audio route
+                // changed: the microphone and the speaker reopen where the settings point.
+                change = platform.changed() => {
+                    if change == PlatformChange::Route {
+                        mic_applied.reopen(&call, &switched_tx);
+                    }
+                }
                 #[cfg(feature = "share")]
                 Some(done) = opened.recv() => {
                     if let Some(result) = opens.finish(done.kind, done.generation, done.result) {
@@ -2520,6 +2522,58 @@ async fn handle_command(
                 && let Err(e) = call.configure_video(ShareKind::Screen, options).await
             {
                 log::warn!("voice: the new stream quality did not apply ({})", e.code());
+            }
+        }
+    }
+}
+
+/// Whether this device's own ring may light: its microphone sends ([`own_gate`]) and the platform does not hold the
+/// call.
+fn own_sends(s: &AppState, ptt_mode: bool, held: bool) -> bool {
+    own_gate(s, ptt_mode) && !held
+}
+
+/// What of the platform changed ([`PlatformWatch::changed`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlatformChange {
+    /// The hold was set or released.
+    Hold,
+    /// The audio route changed.
+    Route,
+}
+
+/// The platform's hold and route as a call's loop watches them.
+struct PlatformWatch {
+    hold: watch::Receiver<bool>,
+    holding: bool,
+    route: watch::Receiver<u64>,
+    routing: bool,
+}
+
+impl PlatformWatch {
+    fn new(platform: &Platform) -> Self {
+        Self {
+            hold: platform.hold.clone(),
+            holding: true,
+            route: platform.route.clone(),
+            routing: true,
+        }
+    }
+
+    /// The next change of the hold or the route. Once neither can change any more (their senders are gone) it never
+    /// resolves: the last hold stands.
+    async fn changed(&mut self) -> PlatformChange {
+        loop {
+            tokio::select! {
+                r = self.hold.changed(), if self.holding => match r {
+                    Ok(()) => return PlatformChange::Hold,
+                    Err(_) => self.holding = false,
+                },
+                r = self.route.changed(), if self.routing => match r {
+                    Ok(()) => return PlatformChange::Route,
+                    Err(_) => self.routing = false,
+                },
+                else => std::future::pending::<()>().await,
             }
         }
     }
@@ -5765,5 +5819,43 @@ mod tests {
         let on_phone = MicSettings::of(&ptt, &phone);
         assert_eq!(on_phone.mode, InputMode::Vad);
         assert!(on_phone.stage.gate.enabled);
+    }
+
+    /// Review M1 of S2: the call's loop wakes when the platform's hold is set or released, with nothing else changing, and
+    /// its pass then lights the own ring again; a route change wakes it as a route change. With both senders gone it
+    /// waits on nothing.
+    #[tokio::test(start_paused = true)]
+    async fn a_released_hold_wakes_the_loop_and_gives_the_ring_back() {
+        let (platform, controls) = Platform::new(
+            Arc::new(|| false),
+            true,
+            stage,
+            std::time::Duration::from_secs(3),
+        );
+        let mut watch = PlatformWatch::new(&platform);
+        let open = AppState::default();
+        assert!(own_sends(&open, false, platform.held()));
+        controls.hold(true);
+        assert_eq!(watch.changed().await, PlatformChange::Hold);
+        assert!(
+            !own_sends(&open, false, platform.held()),
+            "held: the ring stays dark"
+        );
+        controls.hold(false);
+        assert_eq!(
+            watch.changed().await,
+            PlatformChange::Hold,
+            "the release alone wakes it"
+        );
+        assert!(
+            own_sends(&open, false, platform.held()),
+            "released: the ring may light again"
+        );
+        controls.route_changed();
+        assert_eq!(watch.changed().await, PlatformChange::Route);
+        drop(controls);
+        let waited =
+            tokio::time::timeout(std::time::Duration::from_secs(60), watch.changed()).await;
+        assert!(waited.is_err(), "nothing can change any more");
     }
 }

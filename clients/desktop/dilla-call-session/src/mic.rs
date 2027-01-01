@@ -801,4 +801,31 @@ mod tests {
             "a mute still mutes"
         );
     }
+
+    /// Review M3 of S2: where push to talk does not apply, a held key never opens a mute: a muted person whose state
+    /// says the key is held stays muted, and so does one who asked for the mute.
+    #[test]
+    fn a_held_key_never_opens_a_mute_where_push_to_talk_does_not_apply() {
+        let mut f = Followed::on("no-ptt-muted", false, |_| {});
+        assert_eq!(f.change(|_| {}), vec![(false, false)], "open");
+        assert_eq!(
+            f.change(|s| {
+                s.voice.self_mute = true;
+                s.voice.ptt_held = true;
+            }),
+            vec![(true, false)],
+            "muted, key held: still muted"
+        );
+        assert_eq!(
+            f.ask(HELD),
+            vec![],
+            "an ask with the key held opens nothing"
+        );
+        let s = f.states.borrow().clone();
+        let muted = MicAsk {
+            muted: true,
+            ..HELD
+        };
+        assert_eq!(mic_want(&f.prefs, &s, muted, false), (true, false));
+    }
 }

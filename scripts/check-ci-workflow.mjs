@@ -221,6 +221,8 @@ const REQUIRED_STEPS = {
     'echo "DILLA_CORE_WASI=$GITHUB_WORKSPACE/target/wasm32-wasip1/release/dilla_core_wasi.wasm"',
     'working-directory: clients/phone-engine\n        run: cargo fmt --check -p phone-engine -p phone-engine-bindgen',
     'working-directory: clients/phone-engine\n        run: cargo clippy --locked --workspace --all-targets -- -D warnings',
+    'cargo clippy --locked --workspace --all-targets --features phone-engine/voice -- -D warnings',
+    'cargo test --locked --workspace --lib --features phone-engine/voice',
     'working-directory: clients/phone-engine\n        run: cargo test --locked --workspace\n',
     'working-directory: clients/phone-engine\n        run: cargo test --locked --test live -- --ignored --test-threads=2',
   ],
@@ -1414,7 +1416,7 @@ export const GPUI_PINNED_STEPS = {
   // Every behaviour-gate test title has a row in clients/desktop/BEHAVIOUR-GATES.md (scripts/behaviour-gates.test.mjs, Task 28).
   behaviourGates: '- run: node --test scripts/behaviour-gates.test.mjs',
   // The call driver as the phones build it (phone voice plan, S2): its library without the share and sounds features.
-  callDriverPhones: ['# The call driver as the phones build it (phone voice plan, S2): without its share and sounds features, which the', "# desktop's build above turns on.", '- name: The call driver without share and sounds (Linux)', "  if: runner.os == 'Linux' && !cancelled()", '  run: cargo clippy -p dilla-call-session --lib --locked -- -D warnings'].join('\n'),
+  callDriverPhones: ['# The call driver as the phones build it (phone voice plan, S2): without its share and sounds features, which the', "# desktop's build above turns on.", '- name: The call driver without share and sounds (Linux)', "  if: runner.os == 'Linux' && !cancelled()", '  run: cargo clippy -p dilla-call-session --lib --locked -- -D warnings', "# The phones' gates build it with the test hooks and the recording sink but still without share and sounds.", '- name: The call driver with the test hooks, without share and sounds (Linux)', "  if: runner.os == 'Linux' && !cancelled()", '  run: cargo check -p dilla-call-session --lib --features test-hooks,testing --locked'].join('\n'),
   // One call driver (phone voice plan, section 2): the gate that keeps dilla-call-session the only copy of the call driver,
   // and the shipping code outside dilla-client off `Calls::join` and `media_epoch`. Never cut (plan section 11).
   oneCallDriver: ['# Linux only: the check reads source text, the same on every OS.', "- if: runner.os == 'Linux'", '  run: node --test scripts/check-one-call-driver.test.mjs', "- if: runner.os == 'Linux'", '  run: npm run check:one-call-driver'].join('\n'),
