@@ -2,7 +2,7 @@
 /**
  * The phones' views hold no word and no value of their own: those come from the design's data (gen-phone-design.mjs).
  * Refuses in .kt and .swift files a text, a colour, a length other than 0 and 1, a text style of the system's, a resource
- * taken by hand (R.string, stringResource), a tap without a role, a log call, the network, and what tells the phone which file
+ * taken by hand (R.string, stringResource), a tap without a role, a log call (but in Diag: see below), the network, and what tells the phone which file
  * plays or keeps files by itself (a media session, Now Playing, the disk cache of a loader). For the last it reads the settings of
  * the apps too: what Gradle and Swift packages bring in, Info.plist and what it is made from, and the manifests.
  *   - Signs without a letter or a digit (‹ · +) are no text: the design draws them, and its data has no word for them.
@@ -14,6 +14,10 @@
  *   - Every source under clients/android and clients/ios is read, and a new folder counts as views until RULES says otherwise. The
  *     gallery and its fixtures invent their texts and lengths: there those two rules do not hold. Tests, models and package
  *     files hold no view, or one that is wrong on purpose: there only the last three rules hold.
+ *   - The one log is Diag (clients/android/app/…/Diag.kt, clients/ios/App/Dilla/Diag.swift; phone voice plan, section 6): it
+ *     logs only in a debug build (Kotlin: under `if (on)`, which only a debuggable build turns on; Swift: inside `#if DEBUG`),
+ *     and it takes a DiagCode alone, an enum with no value of its own, never a name, an id or an error's text. A call of it
+ *     anywhere names a DiagCode case, nothing else.
  *   - What the generator wrote for the views is left out, file by file.
  *   - No file that a tool makes for one person or one Mac is in git: Xcode's per-user state (it names devices) and what
  *     generate.sh writes. Ignoring them is not enough, as `git add -f` takes them anyway.
@@ -45,9 +49,13 @@ const RULES = [
   ['clients/ios/PhoneClient/', 'code'],
   ['clients/ios/App/WalkUITests/', 'code'],
   ['clients/ios/App/Dilla/DillaApp.swift', 'code'],
+  // The app's one log draws nothing.
+  ['clients/ios/App/Dilla/Diag.swift', 'code'],
   ['clients/ios/App/TestHost/', 'code'],
   ['clients/ios/DillaUI/Package.swift', 'code'],
 ];
+/** The one file of each phone that may log (the rules above). */
+export const DIAG = new Set(['clients/android/app/src/main/kotlin/chat/dilla/app/Diag.kt', 'clients/ios/App/Dilla/Diag.swift']);
 export const rulesOf = (path) => RULES.find(([start]) => path.startsWith(start))?.[1] ?? 'views';
 const GENERATED = new Set(['Values', 'Words', 'Icons', 'Fonts'].flatMap((name) => [`${SOURCES[0]}/chat/dilla/design/${name}.kt`, `${SOURCES[1]}/Generated/${name}.swift`]));
 
@@ -325,7 +333,7 @@ function isName(code, at) {
 const unescaped = (text) => text.replace(/\\u\{?([0-9A-Fa-f]{1,8})\}?/g, (whole, code) => (parseInt(code, 16) <= 0x10FFFF ? String.fromCodePoint(parseInt(code, 16)) : whole)).replace(/\\[nrt]/g, '');
 
 /** What a source holds that it may not: [{ line, what }]. */
-export function check(source, language, { rules = 'views', palette = false, keys = false, ownsSecure = false } = {}) {
+export function check(source, language, { rules = 'views', palette = false, keys = false, ownsSecure = false, diag = false } = {}) {
   const { code, texts } = read(source, language);
   const found = new Map();
   const line = (at) => source.slice(0, at).split('\n').length;
@@ -361,7 +369,32 @@ export function check(source, language, { rules = 'views', palette = false, keys
     const given = key && source.slice(key.from, key.to).trim();
     if (given && !/^(?:"[^"$]*"|[A-Z]\w*(?:\.[A-Z]\w*)*(?:::class)?)$/.test(given)) add(m.index, 'rows with a key: one that comes from what the row shows may come twice, so it goes through rows(…) of Lists.kt');
   }
-  for (const m of code.matchAll(LOGS[language])) add(m.index, 'a log call: the shell logs nothing');
+  // Diag's own log, where a debug build alone reaches it: Kotlin under `if (on)` on its line, Swift inside `#if DEBUG`.
+  const debugOnly = language === 'kt'
+    ? (at) => /\bif\s*\(\s*on\s*\)/.test(lines[line(at) - 1].slice(0, at - source.lastIndexOf('\n', at - 1) - 1))
+    : (at) => [...code.matchAll(/#if\s+DEBUG\b[^]*?#endif/g)].some((m) => at > m.index && at < m.index + m[0].length);
+  for (const m of code.matchAll(LOGS[language])) {
+    if (diag && (debugOnly(m.index) || /^\s*import\s/.test(lines[line(m.index) - 1]))) continue;
+    add(m.index, diag ? 'a log call outside the debug build: Diag logs only under `if (on)` (Kotlin) or `#if DEBUG` (Swift)' : 'a log call: the shell logs nothing, but through Diag with a DiagCode');
+  }
+  if (diag) {
+    // What Diag takes: a DiagCode alone, an enum with no value of its own.
+    const params = language === 'kt' ? /\bfun\s+\w+\s*\(([^)]*)\)/g : /\bfunc\s+\w+\s*\(([^)]*)\)/g;
+    for (const m of code.matchAll(params)) {
+      const given = m[1].split(',').map((p) => p.trim()).filter(Boolean);
+      if (given.some((p) => !(language === 'kt' ? /^\w+\s*:\s*(?:DiagCode|Boolean)$/ : /^(?:_\s+)?\w+\s*:\s*(?:DiagCode|Bool)$/).test(p))) add(m.index, 'Diag takes a DiagCode, never a text, a name or an id');
+    }
+    const enumStart = language === 'kt' ? /\benum\s+class\s+DiagCode\b\s*(\()?/ : /\benum\s+DiagCode\b/;
+    const e = enumStart.exec(code);
+    if (!e) add(0, 'Diag without its DiagCode enum');
+    else if (e[1] || (language === 'swift' && /\bcase\s+\w+\s*\(/.test(code.slice(e.index, closing(code, code.indexOf('{', e.index)))))) add(e.index, 'a DiagCode that holds a value: codes only');
+  }
+  // A call of Diag names a code and nothing else.
+  for (const m of code.matchAll(/\bDiag\s*\.\s*note\s*\(/g)) {
+    const to = closing(code, m.index + m[0].length - 1);
+    const given = source.slice(m.index + m[0].length, to - 1).trim();
+    if (!(language === 'kt' ? /^DiagCode\.\w+$/ : /^(?:DiagCode)?\.\w+$/).test(given)) add(m.index, 'Diag.note takes a DiagCode case, nothing else');
+  }
   for (const m of code.matchAll(NETWORK[language])) add(m.index, 'the network: the shell calls nothing');
   for (const m of code.matchAll(KEEPS_OR_TELLS[language])) add(m.index, TELLS);
   for (const m of code.matchAll(LOCK_SCREEN[language])) add(m.index, LOCKED);
@@ -423,7 +456,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const named = (path) => relative(ROOT, path).replaceAll('\\', '/');
     for (const path of paths.filter((each) => !GENERATED.has(named(each)))) {
       files += 1;
-      for (const { line, what } of check(readFileSync(path, 'utf8'), path.endsWith('.kt') ? 'kt' : 'swift', { rules: given.length > 0 ? 'views' : rulesOf(named(path)), palette: buildsPalette(named(path)), ownsSecure: /\/design\/(?:SecureWindow|WatchCover)\.kt$|\/src\/test\//.test(named(path)), keys: keysRows(named(path)) })) {
+      for (const { line, what } of check(readFileSync(path, 'utf8'), path.endsWith('.kt') ? 'kt' : 'swift', { rules: given.length > 0 ? 'views' : rulesOf(named(path)), palette: buildsPalette(named(path)), ownsSecure: /\/design\/(?:SecureWindow|WatchCover)\.kt$|\/src\/test\//.test(named(path)), keys: keysRows(named(path)), diag: DIAG.has(named(path)) })) {
         wrong += 1;
         console.error(`${relative(process.cwd(), path)}:${line}: ${what}`);
       }

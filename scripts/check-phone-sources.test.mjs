@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { buildsPalette, keysRows, check, checkSettings, checkShipping, madeByATool, rulesOf } from './check-phone-sources.mjs';
+import { DIAG, buildsPalette, keysRows, check, checkSettings, checkShipping, madeByATool, rulesOf } from './check-phone-sources.mjs';
 
 const refused = (language, what, sources) => {
   for (const source of sources) {
@@ -219,6 +219,44 @@ test('a log call is refused', () => {
   // Where only this rule and the next hold, a text is no matter.
   assert.deepEqual(check('enum A: String { case a = "one" }', 'swift', { rules: 'code' }), []);
   assert.equal(check('print("one")', 'swift', { rules: 'code' }).length, 1);
+});
+
+test('the app logs through Diag alone: a code, in a debug build (phone voice plan, section 6)', () => {
+  const app = { rules: rulesOf('clients/android/app/src/main/kotlin/chat/dilla/app/Session.kt') };
+  const ios = { rules: rulesOf('clients/ios/App/Dilla/Root.swift') };
+  // In the app's own files every log call is refused: Kotlin Log, println, Timber; Swift print, os_log, Logger, NSLog.
+  for (const source of ['Log.d("dilla", channelId)', 'println(name)', 'Timber.d(name)', 'android.util.Log.i(a, b)']) {
+    const found = check(source, 'kt', app);
+    assert.equal(found.length, 1, source);
+    assert.match(found[0].what, /log call.*Diag/, source);
+  }
+  for (const source of ['print(name)', 'os_log("%@", name)', 'Logger().info("\\(id)")', 'NSLog(name)']) {
+    const found = check(source, 'swift', ios);
+    assert.ok(found.some(({ what }) => /log call/.test(what)), `${source}: ${JSON.stringify(found)}`);
+  }
+  // A call of Diag names a code and nothing else.
+  assert.deepEqual(check('Diag.note(DiagCode.VoiceJoinFailed)', 'kt', app), []);
+  assert.deepEqual(check('Diag.note(.voiceJoinFailed)', 'swift', { rules: 'code' }), []);
+  for (const [source, language] of [['Diag.note(DiagCode.valueOf(name))', 'kt'], ['Diag.note(code(channelId))', 'kt'], ['Diag.note(DiagCode(rawValue: name)!)', 'swift']]) {
+    assert.ok(check(source, language, { rules: 'code' }).some(({ what }) => /Diag\.note takes a DiagCode/.test(what)), source);
+  }
+  // Diag itself: the real ones pass, and each way out of the rules is refused.
+  assert.deepEqual([...DIAG], ['clients/android/app/src/main/kotlin/chat/dilla/app/Diag.kt', 'clients/ios/App/Dilla/Diag.swift']);
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const [kt, swift] = [...DIAG].map((path) => readFileSync(join(root, path), 'utf8'));
+  const diag = (source, language) => check(source, language, { rules: 'code', diag: true }).map(({ what }) => what);
+  assert.deepEqual(diag(kt, 'kt'), []);
+  assert.deepEqual(diag(swift, 'swift'), []);
+  const wrong = (source, language, what) => assert.ok(diag(source, language).some((w) => what.test(w)), `${what}: ${source}`);
+  wrong(kt.replace('if (on) Log.d', 'Log.d'), 'kt', /outside the debug build/);
+  wrong(kt.replace('fun note(code: DiagCode)', 'fun note(code: DiagCode, name: String)'), 'kt', /takes a DiagCode/);
+  wrong(kt.replace('fun note(code: DiagCode)', 'fun note(text: String)'), 'kt', /takes a DiagCode/);
+  wrong(kt.replace('enum class DiagCode {', 'enum class DiagCode(val text: String) {'), 'kt', /holds a value/);
+  wrong(kt.replace('enum class DiagCode', 'enum class Codes'), 'kt', /without its DiagCode/);
+  wrong(swift.replace('#if DEBUG', '#if true'), 'swift', /outside the debug build/);
+  wrong(swift.replace('static func note(_ code: DiagCode)', 'static func note(_ text: String)'), 'swift', /takes a DiagCode/);
+  wrong(swift.replace('case audioRouteChanged', 'case audioRouteChanged(String)'), 'swift', /holds a value/);
+  wrong(`${swift}\nfunc more() { print("x") }\n`, 'swift', /outside the debug build/);
 });
 
 test('a network import is refused', () => {
