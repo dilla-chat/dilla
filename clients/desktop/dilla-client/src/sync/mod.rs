@@ -107,10 +107,6 @@ pub const CURSOR_DEBOUNCE: Duration = Duration::from_millis(30_000);
 pub const JOIN_ALL_RETRY: Duration = Duration::from_millis(60_000);
 /// engine.ts `HELD_MAX`: frames held per group while it registers or joins.
 pub const HELD_MAX: usize = 512;
-/// How many timeline rows, down from an apply's newest, are looked at for a new one held for its sender's list
-/// ([`Engine::held_for_list`]). Only the newest, on purpose: a live frame brings one, and they are what a notification
-/// tells of; a held row further down a backlog page waits for the page's pass as before, so a start stays fast.
-const HELD_LOOK: u32 = 16;
 /// How many groups' backlogs are retried at once ([`Engine::retry_backlog`]): an outage fails many together.
 const BACKLOG_RETRIES: usize = 4;
 /// How long one of them keeps its turn at most: a retry that only waits (for its lane, or for an answer) goes on without.
@@ -4196,35 +4192,21 @@ impl Engine {
         self.refresh_trust_for(trust::Scope::All, None).await;
     }
 
-    /// Whether a row at one of `seqs` of `g` (among the newest [`HELD_LOOK`] of its timeline) waits for a read of its
-    /// sender's list: this device has none yet (`E_DEVICE_LIST_STALE`), or the one it holds does not name the sending
-    /// device (`E_DEVICE_UNLISTED`, a device added since), and the core releases either once a list read names it. Asked
-    /// only while the passes stay back for the page ([`trust::PageWait::holds`]): else the pass that reads the list runs
-    /// at once anyway.
+    /// Whether a row at one of `seqs` of `g` (the newest of them) waits for a read of its sender's list: this device has
+    /// none yet (`E_DEVICE_LIST_STALE`), or the one it holds does not name the sending device (`E_DEVICE_UNLISTED`, a
+    /// device added since), and the core releases either once a list read names it. Asked only while the passes stay
+    /// back for the page ([`trust::PageWait::holds`]): else the pass that reads the list runs at once anyway. The core
+    /// looks at the rows' status and reason only (`rows_wait_for_list`), never their bodies: an apply that brings no
+    /// held row costs one small look, so the engine's other work (the passes, the page) keeps its pace.
     async fn held_for_list(&self, g: Gid, seqs: &[u64]) -> bool {
-        let Some(&newest) = seqs.iter().max() else {
-            return false;
-        };
-        if !self.page.holds() {
+        if seqs.is_empty() || !self.page.holds() {
             return false;
         }
-        let before = newest.saturating_add(1);
-        let raw = with_core(&self.core, move |c| {
-            c.timeline(&g, before, HELD_LOOK)
-                .map(zeroize::Zeroizing::new)
-        })
-        .await;
-        let Ok(Ok(rows)) = raw.map(|raw| crate::state::messages::decode_timeline(&raw)) else {
-            return false;
-        };
-        rows.into_iter().any(|row| {
-            drop(zeroize::Zeroizing::new(row.body));
-            let waits = matches!(
-                row.reason.as_str(),
-                "E_DEVICE_LIST_STALE" | "E_DEVICE_UNLISTED"
-            );
-            row.status == 1 && waits && seqs.contains(&row.seq)
-        })
+        let seqs = seqs.to_vec();
+        matches!(
+            with_core(&self.core, move |c| c.rows_wait_for_list(&g, &seqs)).await,
+            Ok(true)
+        )
     }
 
     /// The pass of `scope` at once, for the feed of `reading` when that is what asks. Any other feed that waited for a

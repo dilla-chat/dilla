@@ -709,8 +709,32 @@ async fn an_unrelated_publish_triggers_no_reads() {
         s.threads.threads.contains_key(&root)
     })
     .await;
-    // Let the loop settle: everything the opening published has been looked at.
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    // Let the loop settle: everything the opening published has been looked at. The trust passes a ready holds back for
+    // its page (up to `PAGE_WAIT`, as no page is shown here) run first: their reads of the lists and the removal feeds
+    // report the groups changed, which the loop reads for, and they are no publish of this test's. A held root that the
+    // other device takes at once (it reads its sender's list then) brings the test here before they ran.
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while a.trust_passes_stay_back() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the passes never went"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // Then until the reads stand still for two seconds: what those passes reported has been read.
+    let mut seen = a.threads().reads();
+    let mut still = tokio::time::Instant::now();
+    while still.elapsed() < Duration::from_secs(2) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the reads never settled"
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let now = a.threads().reads();
+        if now != seen {
+            (seen, still) = (now, tokio::time::Instant::now());
+        }
+    }
     let before = a.threads().reads();
     for _ in 0..5 {
         a.threads().set_replying(None);
