@@ -29,15 +29,32 @@ android {
     }
     lint.checkReleaseBuilds = false
     buildTypes {
-        // Not debuggable, so the app takes no loopback address (MainActivity: FLAG_DEBUGGABLE). Not shrunk in v0: the
-        // UniFFI glue reaches the engine through JNA, which finds its classes and methods by reflection, and R8 would need
-        // keep rules for both. Signed by android-release.yml, never here.
+        // Not debuggable, so the app takes no loopback address (MainActivity: FLAG_DEBUGGABLE). Shrunk by R8: the engine's
+        // consumer rules (clients/android/engine/consumer-rules.pro) keep what native code and JNA reach by name, LiveKit's
+        // livekit.org classes among them (FactoryOnThePhone runs against this shrinking). Signed by android-release.yml,
+        // never here.
         getByName("release") {
             isDebuggable = false
-            isMinifyEnabled = false
+            isMinifyEnabled = true
             isShrinkResources = false
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
             signingConfig = null
         }
+        // The release as R8 makes it, signed with the debug key so that an instrumented test can run against it
+        // (-PdillaReleaseTest: FactoryOnThePhone). Never published.
+        create("releaseTest") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += "release"
+            proguardFile("proguard-releasetest-rules.pro")
+            testProguardFiles("proguard-test-rules.pro")
+        }
+    }
+    // -PdillaReleaseTest: the instrumented tests run against releaseTest, with the probe's test (src/androidTestProbe),
+    // which needs an engine built with PHONE_ENGINE_PROBE=1 (build-android.sh).
+    if (providers.gradleProperty("dillaReleaseTest").isPresent) {
+        testBuildType = "releaseTest"
+        sourceSets.getByName("androidTest").kotlin.srcDir("src/androidTestProbe/kotlin")
     }
 }
 kotlin {

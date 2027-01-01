@@ -53,6 +53,14 @@ import chat.dilla.screens.R as ScreensR
 
 /** What lives as long as the process: the engine, its keys and the pages. The engine's folder and the keys are in noBackupFilesDir. */
 class DillaApp : Application() {
+    /** The engine's library is loaded by the system first, before the glue (JNA) touches it: only then does its JNI_OnLoad
+     *  run, which voice needs, as it needs the application context (NativeInit). */
+    override fun onCreate() {
+        super.onCreate()
+        System.loadLibrary("phone_engine")
+        chat.dilla.engine.NativeInit.initAndroid(this)
+    }
+
     val keys: KeyStore by lazy { SealedKeys(noBackupFilesDir.resolve("keys"), KeystoreSealer()) }
     /** The roots go first, before the engine opens and before any sign-in or start. */
     private val library: EngineLibrary by lazy { EngineCalls.also { it.setRoots(systemRoots()) } }

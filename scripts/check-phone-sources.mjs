@@ -34,6 +34,8 @@ const RULES = [
   // The app: its models, the engine's adapter and the activity that hosts the screens draw nothing themselves.
   ['clients/android/app/src/test/', 'code'],
   ['clients/android/app/src/androidTest/', 'code'],
+  // The instrumented test of the release as R8 shrinks it (-PdillaReleaseTest): it draws nothing either.
+  ['clients/android/app/src/androidTestProbe/', 'code'],
   ['clients/android/app/src/main/kotlin/chat/dilla/app/', 'code'],
   // The engine's module: its Kotlin is generated outside the repository, and its own tests draw nothing.
   ['clients/android/engine/', 'code'],

@@ -2,6 +2,8 @@
 //! SURFACE.md. Everything is synchronous and blocks for its answer, each call with its own time limit; state is pulled by
 //! one loop per client (`PhoneClient::next_change`), never pushed; errors carry a code and nothing else.
 
+#[cfg(target_os = "android")]
+mod android;
 mod changes;
 mod client;
 mod engine;

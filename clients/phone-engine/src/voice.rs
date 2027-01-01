@@ -262,9 +262,29 @@ fn phone_stage(v: &VoiceValues) -> dilla_media::gate::InputConfig {
     }
 }
 
-/// Whether the phone's audio stack can open media now. Android waits for `initAndroid` (task A2).
+/// Whether the phone's audio stack can open media now. Android waits for `initAndroid` (task A2, `android.rs`): before
+/// it, libwebrtc has no Java VM and cpal no context, and opening media would crash the app.
 fn media_ready() -> bool {
-    cfg!(not(target_os = "android"))
+    #[cfg(target_os = "android")]
+    let ready = crate::android::ready();
+    #[cfg(not(target_os = "android"))]
+    let ready = true;
+    ready
+}
+
+/// Testing only, never in a shipped library (`factory-probe`, built by `PHONE_ENGINE_PROBE=1 build-android.sh`;
+/// check-engine-so.sh fails a shipped library that has it): builds LiveKit's runtime, its WebRTC peer connection factory,
+/// on a thread of its own, the way a call's media does, and touches no network. `E_VOICE_NOT_READY` before `initAndroid`;
+/// without `JNI_OnLoad` it crashes, which is what the app's instrumented test (FactoryOnThePhone) is there to catch.
+#[cfg(feature = "factory-probe")]
+#[uniffi::export]
+pub fn voice_factory_probe() -> Result<(), EngineError> {
+    if !media_ready() {
+        return Err(refused(VOICE_NOT_READY));
+    }
+    std::thread::spawn(|| drop(livekit::rtc_engine::lk_runtime::LkRuntime::instance()))
+        .join()
+        .map_err(|_| refused("E_CALL_MEDIA"))
 }
 
 /// Whether another call of this process holds the media router (one call per process): a probe the router takes and
