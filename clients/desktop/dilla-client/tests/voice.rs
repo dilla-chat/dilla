@@ -137,6 +137,17 @@ async fn join_with_media_args(
     .unwrap()
 }
 
+/// The call `c` joined, once its state shows it. The join answers before the snapshot that carries the call is published
+/// (the publisher applies it a moment later: `a_join_right_after_a_leave_joins`), and a busy publisher can take longer
+/// than the media takes to connect, so the state is waited for, never read at once.
+async fn in_own_call(c: &Client) -> [u8; 16] {
+    let s = until(c, "the call is shown", |s| {
+        s.voice.call.phase == CallPhase::In && s.voice.call.call_id.is_some()
+    })
+    .await;
+    s.voice.call.call_id.expect("the call's id")
+}
+
 fn in_call(s: &AppState, voice: ChannelId, device: [u8; 16], bits: u8) -> bool {
     s.voice
         .participants(voice)
@@ -1277,7 +1288,7 @@ async fn a_moderator_move_rejoins_the_new_channel() {
     let (a, b) = (client(&w.alice).await, client(&w.bob).await);
     listed(&b, target).await;
     let b_media = join_with_media(&w.host, &b, w.voice, 440).await;
-    let call = b.state().borrow().voice.call.call_id.expect("bob's call");
+    let call = in_own_call(&b).await;
     a.voice_moderation()
         .move_member(w.voice, UserId(w.bob.user_id), target)
         .await
@@ -1303,7 +1314,7 @@ async fn a_deafened_members_call_restarts_when_its_room_gives_up() {
     let (w, community, _) = moderated_world("voice-mod-restart").await;
     let (a, b) = (client(&w.alice).await, client(&w.bob).await);
     let b_media = join_with_media(&w.host, &b, w.voice, 440).await;
-    let first = b.state().borrow().voice.call.call_id.expect("bob's call");
+    let first = in_own_call(&b).await;
     a.voice_moderation()
         .set(community, UserId(w.bob.user_id), false, true)
         .await
@@ -1357,7 +1368,7 @@ async fn a_given_up_room_that_may_not_restart_is_a_plain_idle() {
     let w = world("voice-lost-plain").await;
     let b = client(&w.bob).await;
     let b_media = join_with_media(&w.host, &b, w.voice, 440).await;
-    let call = b.state().borrow().voice.call.call_id.expect("bob's call");
+    let call = in_own_call(&b).await;
     let seen = record_calls(&b);
     b.voice()
         .lost(call, "E_CALL_ENDED")
@@ -1383,7 +1394,7 @@ async fn a_disconnected_room_that_is_not_restarted_settles_its_move() {
     let w = world("voice-lost-settle").await;
     let b = client(&w.bob).await;
     let b_media = join_with_media(&w.host, &b, w.voice, 440).await;
-    let call = b.state().borrow().voice.call.call_id.expect("bob's call");
+    let call = in_own_call(&b).await;
     let seen = record_calls(&b);
     b.voice()
         .lost(call, "E_DISCONNECTED")
