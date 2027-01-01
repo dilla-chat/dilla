@@ -207,11 +207,11 @@ const REQUIRED_STEPS = {
     "'ndk;28.2.13676358'",
     '- run: rustup target add x86_64-linux-android',
     '- run: bash clients/phone-engine/build-android.sh x86_64',
-    // The library as it ships: the JNI exports of the libwebrtc it linked, the engine's JNI entry points, UniFFI, 16 KB
-    // pages, no testing probe (phone voice plan, A1).
-    '- run: node --test scripts/check-engine-so.test.mjs',
-    '- run: bash scripts/check-engine-so.sh "$PHONE_ENGINE_OUT/jniLibs/x86_64/libphone_engine.so" "$CARGO_TARGET_DIR/libwebrtc/android-x64-release/lib/libwebrtc.a"',
-    'run: ./gradlew --no-daemon --dependency-verification strict :screens:testDebugUnitTest :gallery:testDebugUnitTest :app:testDebugUnitTest :engine:assembleDebug',
+    // The library as it ships (build-android.sh runs check-engine-so.sh) and the release APK as R8 makes it: the checks'
+    // tests, and the APK's ABI folders, stored 16 KB-aligned libraries and kept classes (phone voice plan, A1/A2).
+    '- run: node --test scripts/check-engine-so.test.mjs scripts/check-android-apk.test.mjs',
+    'run: ./gradlew --no-daemon --dependency-verification strict -PdillaAbis=x86_64 :screens:testDebugUnitTest :gallery:testDebugUnitTest :app:testDebugUnitTest :engine:assembleDebug :app:assembleRelease',
+    '- run: bash scripts/check-android-apk.sh clients/android/app/build/outputs/apk/release/app-release-unsigned.apk x86_64',
   ],
   // mobile.yml: the phone engine's own checks, in its own workspace, the live tests against a test host and the WASI core
   // built in the job.
@@ -4190,7 +4190,8 @@ export function checkSccache(root) {
  * android-release.yml: the Android app's pre-release, from a tag android-v<X.Y.Z>-alpha.<N> on main (a dispatch on main is
  * the dry run). Pinned: the triggers, a read-only workflow token, the four jobs and their conditions and needs.
  * - build: outside every environment and read-only, with the load-bearing commands (the version and main checks, the
- *   engine for both ABIs, Gradle with strict verification, the debuggable check, the unsigned APK's SHA-256).
+ *   engine for arm64 alone, Gradle with strict verification and -PdillaAbis=arm64-v8a, the APK check (arm64-v8a alone,
+ *   stored 16 KB-aligned libraries, the classes kept by R8), the debuggable check, the unsigned APK's SHA-256).
  * - sign: a tag push only, in the environment android-release, read-only, with the release certificate's fingerprint.
  *   It runs no build tool and no checkout: its actions are the two artifact actions, and no step runs Gradle, cargo,
  *   rustup, a repository script, node, npm or go. It checks the unsigned APK's hash, signs with v2 and v3 by the SDK's
@@ -4223,9 +4224,11 @@ export const ANDROID_RELEASE_STEPS = {
     'git merge-base --is-ancestor "$GITHUB_SHA" origin/main',
     'test -f "docs/releases/android/$version.md"',
     "'ndk;28.2.13676358'",
-    '- run: rustup target add aarch64-linux-android x86_64-linux-android',
-    '- run: bash clients/phone-engine/build-android.sh arm64 x86_64',
-    'run: ./gradlew --no-daemon --dependency-verification strict -PdillaVersionName="$VERSION" -PdillaVersionCode="$CODE" :app:assembleRelease',
+    '- run: rustup target add aarch64-linux-android',
+    // arm64 alone: the alpha ships no x86_64 (the emulator's).
+    '- run: bash clients/phone-engine/build-android.sh arm64\n',
+    'run: ./gradlew --no-daemon --dependency-verification strict -PdillaVersionName="$VERSION" -PdillaVersionCode="$CODE" -PdillaAbis=arm64-v8a :app:assembleRelease',
+    'run: bash scripts/check-android-apk.sh clients/android/app/build/outputs/apk/release/app-release-unsigned.apk arm64-v8a',
     "if grep -q 'android:debuggable' <<<\"$manifest\"; then",
     'echo "sha256=$sum" >> "$GITHUB_OUTPUT"',
     'name: android-unsigned',

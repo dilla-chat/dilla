@@ -2169,8 +2169,9 @@ test('mobile-ok reports on every change, and passes when no phone job had to run
     ['the test host not handed on', '            echo "DILLA_TESTHOST=$GITHUB_WORKSPACE/target/dilla-testhost"\n', '', 'job "engine" is missing: echo "DILLA_TESTHOST='],
     ['the engine\'s inputs missing from the filter', '      phone-engine: ${{ steps.areas.outputs.phone-engine }}\n', '', 'job "changes" is missing: phone-engine:'],
     ['no engine before Gradle', '      - run: bash clients/phone-engine/build-android.sh x86_64\n', '', 'job "android" is missing: - run: bash clients/phone-engine/build-android.sh x86_64'],
-    ['the engine library check gone', '      - run: bash scripts/check-engine-so.sh "$PHONE_ENGINE_OUT/jniLibs/x86_64/libphone_engine.so" "$CARGO_TARGET_DIR/libwebrtc/android-x64-release/lib/libwebrtc.a"\n', '', 'job "android" is missing: - run: bash scripts/check-engine-so.sh'],
-    ['the engine library check\'s test gone', '      - run: node --test scripts/check-engine-so.test.mjs\n', '', 'job "android" is missing: - run: node --test scripts/check-engine-so.test.mjs'],
+    ['the APK check gone', '      - run: bash scripts/check-android-apk.sh clients/android/app/build/outputs/apk/release/app-release-unsigned.apk x86_64\n', '', 'job "android" is missing: - run: bash scripts/check-android-apk.sh'],
+    ['no release APK built', ' :engine:assembleDebug :app:assembleRelease', ' :engine:assembleDebug', 'job "android" is missing: run: ./gradlew'],
+    ['the library checks\' tests gone', '      - run: node --test scripts/check-engine-so.test.mjs scripts/check-android-apk.test.mjs\n', '', 'job "android" is missing: - run: node --test scripts/check-engine-so.test.mjs'],
     ['the engine for both ABIs, without the Rust target of the phones', '      - run: rustup target add x86_64-linux-android\n', '', 'job "android" is missing: - run: rustup target add x86_64-linux-android'],
     ['no NDK', " 'ndk;28.2.13676358'", '', "job \"android\" is missing: 'ndk;28.2.13676358'"],
     ['Gradle without the verification metadata in force', ' --dependency-verification strict', ' --dependency-verification lenient', 'job "android" is missing: run: ./gradlew'],
@@ -2634,6 +2635,8 @@ const UNFOLLOWED = {
   'scripts/phone-shots-list.test.mjs': { calls: 1, starts: ['scripts/phone-shots-list.mjs'] },
   // The engine library check, run by its test through bash on libraries it builds with cc and ar (no package imported).
   'scripts/check-engine-so.test.mjs': { calls: 2, starts: ['scripts/check-engine-so.sh'] },
+  // The APK check, run by its test through bash on zips python3 writes, with stand-in tools (no package imported).
+  'scripts/check-android-apk.test.mjs': { calls: 2, starts: ['scripts/check-android-apk.sh'] },
 };
 
 /**
@@ -5467,7 +5470,9 @@ test('the Android pre-release builds without the key, signs on a runner of its o
     ['v3 off', inSign('--v3-signing-enabled true --v4', '--v3-signing-enabled false --v4'), 'job "sign" is missing: --v1-signing-enabled false'],
     ['a sign job that writes', inSign('    permissions:\n      contents: read\n', '    permissions:\n      contents: write\n'), 'job "sign" must have permissions: contents: read'],
     ['lenient verification', (t) => mustChange(t, ' --dependency-verification strict ', ' --dependency-verification lenient '), 'job "build" is missing: run: ./gradlew'],
-    ['one ABI', (t) => mustChange(t, 'build-android.sh arm64 x86_64', 'build-android.sh arm64'), 'job "build" is missing: - run: bash clients/phone-engine/build-android.sh arm64 x86_64'],
+    ['the emulator\'s ABI released too', (t) => mustChange(t, 'build-android.sh arm64\n', 'build-android.sh arm64 x86_64\n'), 'job "build" is missing: - run: bash clients/phone-engine/build-android.sh arm64\n'],
+    ['both ABIs in the APK', (t) => mustChange(t, ' -PdillaAbis=arm64-v8a :app:assembleRelease', ' :app:assembleRelease'), 'job "build" is missing: run: ./gradlew'],
+    ['no APK check', (t) => mustChange(t, 'run: bash scripts/check-android-apk.sh clients/android/app/build/outputs/apk/release/app-release-unsigned.apk arm64-v8a', 'run: "true"'), 'job "build" is missing: run: bash scripts/check-android-apk.sh'],
     ['no debuggable check', (t) => mustChange(t, "if grep -q 'android:debuggable' <<<\"$manifest\"; then", 'if false; then'), 'android:debuggable'],
     ['a tag off main', (t) => mustChange(t, 'git merge-base --is-ancestor "$GITHUB_SHA" origin/main', 'true'), 'git merge-base'],
     ['a dry run with the real key', (t) => mustChange(t, "    if: github.event_name == 'workflow_dispatch'\n", "    if: github.event_name == 'workflow_dispatch'\n    environment: android-release\n"), 'job "rehearse" must enter no environment'],

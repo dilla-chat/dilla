@@ -8,6 +8,10 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val bothAbis = listOf("arm64-v8a", "x86_64")
+val releaseAbis: List<String> =
+    providers.gradleProperty("dillaAbis").map { it.split(',').map(String::trim).filter(String::isNotEmpty) }.getOrElse(bothAbis)
+
 android {
     namespace = "chat.dilla.app"
     compileSdk = 36
@@ -19,9 +23,7 @@ android {
         versionCode = providers.gradleProperty("dillaVersionCode").map(String::toInt).getOrElse(1)
         versionName = providers.gradleProperty("dillaVersionName").getOrElse("0.0.0-v0")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        // The ABIs the engine is built for (build-android.sh): the libraries JNA brings for others would let a phone install
-        // an app whose engine it cannot load.
-        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+        // No ABIs here: AGP joins defaultConfig's filters to each build type's, and the release names its own (below).
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -30,12 +32,20 @@ android {
     lint.checkReleaseBuilds = false
     // BuildConfig.DEBUG: Diag logs in a debug build alone, fixed when the app is built (check-phone-sources.mjs).
     buildFeatures.buildConfig = true
+    // The native libraries stay uncompressed in the APK: the phone maps them from it (the smallest install, Play's layout;
+    // build-android.sh links them 16 KB aligned, and scripts/check-android-apk.sh checks both).
+    packaging { jniLibs { useLegacyPackaging = false } }
     buildTypes {
+        // Only the ABIs the engine is built for (build-android.sh): the libraries JNA brings for others would let a phone
+        // install an app whose engine it cannot load. Debug and releaseTest run on the emulator too.
+        getByName("debug") { ndk { abiFilters += bothAbis } }
         // Not debuggable, so the app takes no loopback address (MainActivity: FLAG_DEBUGGABLE). Shrunk by R8: the engine's
         // consumer rules (clients/android/engine/consumer-rules.pro) keep what native code and JNA reach by name, LiveKit's
         // livekit.org classes among them (FactoryOnThePhone runs against this shrinking). Signed by android-release.yml,
         // never here.
+        // The release: -PdillaAbis (android-release.yml: arm64-v8a, the phones; the alpha ships arm64 only), else both.
         getByName("release") {
+            ndk { abiFilters += releaseAbis }
             isDebuggable = false
             isMinifyEnabled = true
             isShrinkResources = false
@@ -46,6 +56,8 @@ android {
         // (-PdillaReleaseTest: FactoryOnThePhone). Never published.
         create("releaseTest") {
             initWith(getByName("release"))
+            // The emulator's ABI too, whatever -PdillaAbis says.
+            ndk { abiFilters.clear(); abiFilters += bothAbis }
             signingConfig = signingConfigs.getByName("debug")
             matchingFallbacks += "release"
             proguardFile("proguard-releasetest-rules.pro")

@@ -101,6 +101,18 @@ test('the iPhone\'s test-host hook fails an Android library, with --probe too', 
   }
 });
 
+for (const marker of ['dilla_testing_build_phone_engine', 'dilla_testing_build_media', 'dilla_testing_build_call_session_hooks']) {
+  test(`a build with test hooks (${marker}) fails, with --probe too`, { skip }, () => {
+    const a = archive(JNI);
+    const hooked = library([...JNI, ...ENGINE, 'uniffi_phone_engine_fn_func_voice_factory_probe', marker]);
+    for (const extra of [[], ['--probe']]) {
+      const r = run([hooked, a, ...extra]);
+      assert.equal(r.status, 1);
+      assert.match(r.stderr, new RegExp(`a build with test hooks: it exports ${marker}`));
+    }
+  });
+}
+
 test('LOAD segments aligned under 16 KB fail', { skip }, () => {
   const r = run([library([...JNI, ...ENGINE], 4096), archive(JNI)]);
   assert.equal(r.status, 1);

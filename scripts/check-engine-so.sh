@@ -9,11 +9,16 @@
 #   - it exports UniFFI's entry points (the contract version and at least one function of the surface);
 #   - it has no testing probe (`voice_factory_probe`, the feature factory-probe), unless --probe asks for a probe build,
 #     and never the iPhone's test-host hook `phone_engine_voice_factory_check`;
+#   - it is no build with the test hooks: phone-engine's `testing`, dilla-media's `testing` and dilla-call-session's
+#     `testing` and `test-hooks` each export a `dilla_testing_build_*` marker, refused here whatever else was asked;
 #   - every LOAD segment is aligned to 16 KB or more (Google Play's 16 KB page rule, Android 15+);
 #   - its size is within clients/phone-engine/size-budget.json (ENGINE_SIZE_BUDGET overrides the path) where that file
 #     exists: `.android["<abi>"].stripped` in bytes, <abi> arm64-v8a or x86_64. The size, and its gzip -9 size, are printed
 #     either way.
-# The expected JNI count is read from libwebrtc.a, never written here.
+# The expected JNI count is read from libwebrtc.a, never written here. Only Java_livekit_org_webrtc_* counts:
+# libwebrtc.a also defines Java_livekit_J_N_*, jni_zero's multiplexed proxy natives, for a class livekit.J.N that
+# libwebrtc.jar does not ship (LiveKit builds without jni_zero's multiplexing), so nothing can call them and they are not
+# exported. What jni_zero itself needs is Java: livekit.org.jni_zero, which JNI_OnLoad looks up (the engine's R8 rules).
 # Usage: check-engine-so.sh <libphone_engine.so> <libwebrtc.a> [--probe]
 # llvm-nm and llvm-readelf: LLVM_BIN's, else the NDK's under ANDROID_HOME (28.2.13676358), else on PATH.
 # Exit: 0 passes, 1 a finding, 2 usage or tooling error.
@@ -57,6 +62,8 @@ for sym in JNI_OnLoad Java_chat_dilla_engine_NativeInit_initAndroid ffi_phone_en
   grep -qx -- "$sym" <<<"$exported" || finding "does not export $sym"
 done
 grep -qE '^uniffi_phone_engine_fn_' <<<"$exported" || finding "exports no UniFFI function (uniffi_phone_engine_fn_*)"
+grep -qE '^dilla_testing_build_' <<<"$exported" &&
+  finding "is a build with test hooks: it exports $(grep -E '^dilla_testing_build_' <<<"$exported" | paste -sd, -)"
 # The iPhone's test-host check is for Apple's static library alone; a shipped Android library exports no such hook.
 grep -qx 'phone_engine_voice_factory_check' <<<"$exported" && finding "exports phone_engine_voice_factory_check (the iPhone's test-host hook)"
 if grep -q 'voice_factory_probe' <<<"$exported"; then

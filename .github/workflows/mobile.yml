@@ -102,22 +102,25 @@ jobs:
         run: bash scripts/ci-sccache-start.sh
       # With voice: libwebrtc from scripts/fetch-libwebrtc.sh (its SHA-256 pinned), linked through LK_CUSTOM_WEBRTC.
       - run: bash clients/phone-engine/build-android.sh x86_64
-      # The library as it ships (phone voice plan, A1; build-android.sh runs it too): every Java_livekit_org_webrtc_* of the
-      # libwebrtc.a it linked exported, JNI_OnLoad and initAndroid, UniFFI, 16 KB LOAD alignment, no testing probe, the size.
+      # build-android.sh checks each library as it ships with scripts/check-engine-so.sh (phone voice plan, A1): every
+      # Java_livekit_org_webrtc_* of the libwebrtc.a it linked exported, JNI_OnLoad and initAndroid, UniFFI, 16 KB LOAD
+      # alignment, no testing probe or test hooks, the size. Its test, and the APK check's, run here.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: .nvmrc
-      - run: node --test scripts/check-engine-so.test.mjs
-      - run: bash scripts/check-engine-so.sh "$PHONE_ENGINE_OUT/jniLibs/x86_64/libphone_engine.so" "$CARGO_TARGET_DIR/libwebrtc/android-x64-release/lib/libwebrtc.a"
+      - run: node --test scripts/check-engine-so.test.mjs scripts/check-android-apk.test.mjs
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
           key: mobile-gradle-${{ runner.os }}-${{ hashFiles('clients/android/gradle/verification-metadata.xml', 'clients/android/gradle/wrapper/gradle-wrapper.properties', 'clients/android/**/*.gradle.kts') }}
-      - name: Unit tests of :screens, :gallery and :app, and the :engine library
+      - name: Unit tests of :screens, :gallery and :app, the :engine library, and the release APK
         working-directory: clients/android
-        run: ./gradlew --no-daemon --dependency-verification strict :screens:testDebugUnitTest :gallery:testDebugUnitTest :app:testDebugUnitTest :engine:assembleDebug
+        run: ./gradlew --no-daemon --dependency-verification strict -PdillaAbis=x86_64 :screens:testDebugUnitTest :gallery:testDebugUnitTest :app:testDebugUnitTest :engine:assembleDebug :app:assembleRelease
+      # The release as R8 shrinks it (for the one ABI built here): lib/ holds x86_64 alone, stored and 16 KB aligned, and the
+      # classes native code and JNA reach by name kept unrenamed.
+      - run: bash scripts/check-android-apk.sh clients/android/app/build/outputs/apk/release/app-release-unsigned.apk x86_64
       - name: sccache statistics
         if: always()
         run: sccache --show-stats

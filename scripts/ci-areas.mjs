@@ -110,8 +110,9 @@ export const PATH_RULES = [
   { areas: ['desktop'], patterns: ['scripts/gen-gpui-*', 'scripts/behaviour-gates*', 'scripts/check-ui-copy*', 'scripts/check-log-privacy*', 'scripts/check-one-call-driver*', 'scripts/check-phone-engine-patches*', 'scripts/gen-emoji-data.mjs', 'scripts/mac-*.swift'] },
   // The phones' generator and source check, and the tool that shoots their screens. The desktop's string generator is theirs
   // too: they take the words both clients share through it. The one-call-driver guard runs in mobile.yml's engine job too,
-  // and the Android job builds the engine over fetch-libwebrtc.sh and checks it with check-engine-so.sh.
-  { areas: ['mobile'], patterns: ['scripts/check-one-call-driver*', 'scripts/gen-phone-*', 'scripts/check-phone-*', 'scripts/phone-shots*', 'scripts/phone-walk*', 'scripts/testdata/phone-*', 'scripts/gen-gpui-strings*', 'scripts/check-engine-so*', 'scripts/fetch-libwebrtc*'] },
+  // and the Android job builds the engine over fetch-libwebrtc.sh, then checks it and the release APK (check-engine-so,
+  // check-android-apk).
+  { areas: ['mobile'], patterns: ['scripts/check-one-call-driver*', 'scripts/gen-phone-*', 'scripts/check-phone-*', 'scripts/phone-shots*', 'scripts/phone-walk*', 'scripts/testdata/phone-*', 'scripts/gen-gpui-strings*', 'scripts/check-engine-so*', 'scripts/check-android-apk*', 'scripts/fetch-libwebrtc*'] },
   // The desktop packaging, smoke and store steps of desktop-gpui.yml (gpui-linux, gpui-mac-package, gpui-win-package)
   // and of desktop-release.yml, desktop-sign.yml and store-submit.yml; the Linux apt and LLVM installers only desktop jobs run.
   { areas: ['desktop'], patterns: ['scripts/desktop-gpui-*', 'scripts/desktop-third-party*', 'scripts/check-desktop-release-binary*', 'scripts/check-exe-icon*', 'scripts/fetch-libwebrtc*', 'scripts/ci-hdiutil*', 'scripts/ci-apt-*', 'scripts/ci-audio-server.sh', 'scripts/msix-logos*', 'scripts/store-identity*', 'scripts/msstore-*'] },

@@ -136,6 +136,12 @@ pub(crate) fn client_code(code: &str) -> String {
     }
 }
 
+/// A build with the test hooks says so (scripts/check-engine-so.sh refuses a phone library that exports it): this crate's
+/// `testing` feature is on. Never called.
+#[cfg(feature = "testing")]
+#[unsafe(no_mangle)]
+pub extern "C" fn dilla_testing_build_phone_engine() {}
+
 #[cfg(test)]
 mod tests {
     use super::client_code;
