@@ -1415,7 +1415,7 @@ export const GPUI_PINNED_STEPS = {
   behaviourGates: '- run: node --test scripts/behaviour-gates.test.mjs',
   // One call driver (phone voice plan, section 2): the gate that keeps dilla-call-session the only copy of the call driver,
   // and the shipping code outside dilla-client off `Calls::join` and `media_epoch`. Never cut (plan section 11).
-  oneCallDriver: ['- run: node --test scripts/check-one-call-driver.test.mjs', '- run: npm run check:one-call-driver'].join('\n'),
+  oneCallDriver: ['# Linux only: the check reads source text, the same on every OS.', "- if: runner.os == 'Linux'", '  run: node --test scripts/check-one-call-driver.test.mjs', "- if: runner.os == 'Linux'", '  run: npm run check:one-call-driver'].join('\n'),
   // Node without npm packages (gpuiNoNpmProblems): the scripts these jobs run need none.
   node: ['- uses: actions/setup-node@<commit>', '  with:', '    node-version-file: .nvmrc'].join('\n'),
   build: gpuiHostBuild(),

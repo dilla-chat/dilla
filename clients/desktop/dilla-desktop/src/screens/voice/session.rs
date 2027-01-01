@@ -204,7 +204,7 @@ impl CallMic for Call {
 }
 
 /// The voice settings the call's loop applied to the microphone. The mute and the deafen are not the loop's
-/// ([`dilla_call_session::follow_mute`]).
+/// (dilla-call-session's `follow_mute`, run by [`dilla_call_session::follow_call`]).
 pub struct MicApplied {
     settings: MicSettings,
 }

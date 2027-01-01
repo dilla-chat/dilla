@@ -47,7 +47,7 @@ pub fn publish_speaking(
 /// Whether publishing `devices` changes the speaking set: what was last sent (`sent`, as the state it is read from may
 /// not have caught up with it yet: a quick on and off publishes both) or the state's (nobody speaks while the call is
 /// paused).
-pub fn speaking_due(
+pub(crate) fn speaking_due(
     voice: &dilla_client::state::voice::VoiceState,
     sent: Option<&BTreeSet<DeviceId>>,
     devices: &BTreeSet<DeviceId>,

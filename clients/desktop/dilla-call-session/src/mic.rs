@@ -54,7 +54,7 @@ pub fn mic_want(prefs: &dilla_client::prefs::Prefs, s: &AppState, ask: MicAsk) -
 /// it applies `(true, true)` and returns; ended from outside (the call is over) or by a panic it applies the same as it
 /// goes, also when it never ran. Nothing starts it again: a microphone whose follower is gone stays closed for the rest of its call. The ask's
 /// sender says nothing of an end: it may outlive the client, and once it is gone the last ask stands.
-pub fn follow_mute<F: FnMut((bool, bool))>(
+pub(crate) fn follow_mute<F: FnMut((bool, bool))>(
     mut states: watch::Receiver<Arc<AppState>>,
     mut asks: watch::Receiver<MicAsk>,
     prefs: dilla_client::prefs::Prefs,
@@ -92,7 +92,7 @@ impl<F: FnMut((bool, bool))> Drop for EndsClosed<F> {
     }
 }
 
-/// [`follow_mute`] for one call's `switch`, until `link`'s join is over ([`superseded`]): a leave or a move closes the
+/// `follow_mute` for one call's `switch`, until `link`'s join is over ([`superseded`]): a leave or a move closes the
 /// switch at once, also while the call still joins. The call's loop ends on the same condition ([`until_over`](crate::until_over)), so a rejoin
 /// of the same call gets a switch and a follower of its own.
 pub fn follow_call(
@@ -132,7 +132,7 @@ pub async fn follow_apart(
 /// What [`follow_call`] applies to: the call's own switch. The check here is for a leave or a move that lands after
 /// [`follow_call`] looked at the link and before [`follow_mute`] reads the state, in one poll: that state has lost the call,
 /// and with it a moderator's mute, and may not open the switch. (The client takes the link away before it publishes it.)
-pub fn drive(
+pub(crate) fn drive(
     switch: MuteSwitch,
     links: watch::Receiver<Option<Arc<MediaLink>>>,
     link: Arc<MediaLink>,
@@ -147,7 +147,7 @@ pub fn drive(
 
 /// The microphone is open: not muted or deafened by this person or by a moderator (the call's community), and in
 /// push-to-talk mode only while the key is held.
-pub fn mic_open(s: &AppState, ptt_mode: bool) -> bool {
+pub(crate) fn mic_open(s: &AppState, ptt_mode: bool) -> bool {
     opens(s, published(s), ptt_mode)
 }
 

@@ -88,11 +88,54 @@ test('test code, dilla-client itself, the core below it and the testkit may reac
     'clients/desktop/dilla-client/src/features/voice.rs': call,
     'core/dilla-core/src/mls/group.rs': 'pub fn media_epoch(&self) {}\n',
     'testkit/src/client.rs': call,
+    'clients/desktop/dilla-media/Cargo.toml': '[package]\n',
     'clients/desktop/dilla-media/tests/e2e_call.rs': `use dilla_client::calls::Calls;\n${call}`,
+    'clients/desktop/dilla-media/tests/support/live.rs': call,
     'clients/desktop/dilla-media/examples/call-peer.rs': call,
+    'clients/desktop/dilla-media/benches/b.rs': call,
+    'clients/desktop/dilla-desktop/src/screens/effects/sim/mod.rs': '#[cfg(test)]\nmod tests;\n#[cfg(all(test, feature = "x"))]\npub(crate) mod more_tests;\n#[cfg(test)]\nmod fixtures;\n',
     'clients/desktop/dilla-desktop/src/screens/effects/sim/tests.rs': call,
+    'clients/desktop/dilla-desktop/src/screens/effects/sim/more_tests.rs': call,
+    'clients/desktop/dilla-desktop/src/screens/effects/sim/fixtures/mod.rs': 'mod deep;\n',
+    'clients/desktop/dilla-desktop/src/screens/effects/sim/fixtures/deep.rs': call,
     'clients/desktop/dilla-desktop/src/a.rs': `#[cfg(test)]\nmod tests {\n    ${call}}\n\n#[test]\n${call}\n#[cfg(all(test, feature = "testing"))]\nmod more { ${call} }\n#[tokio::test(start_paused = true)]\nasync ${call}`,
   }, checkOneCallDriver), []);
+});
+
+// Opus review I2: ways past the first version of the check, each from the phone engine's sources.
+test('a Calls handle however it is named or reached, in shipping code, is reported', () => {
+  for (const code of [
+    'let calls = client.calls();\n    calls.join(t);',
+    'let calls = client.calls_with(http);',
+    'use dilla_client::{calls::{Calls, CallTarget}, Client};',
+    'use dilla_client::calls::*;\n    let c: Calls = make();',
+    'use dilla_client::calls::*;',
+    'use dilla_client::calls::Calls as Handle;',
+    'fn hold(c: Calls) {}',
+  ]) {
+    const problems = tree({ ...ONE, 'clients/phone-engine/src/voice.rs': `fn f() {\n    ${code}\n}\n` }, checkOneCallDriver);
+    // Reported where the handle is first reached (a glob and a later use of `Calls` are two findings).
+    assert.ok(problems.length >= 1, code);
+    assert.match(problems[0], /^clients\/phone-engine\/src\/voice\.rs:2: /, problems[0]);
+  }
+});
+
+test('a file is test code by its place next to a Cargo.toml or by a cfg(test) mod declaration, not by its name', () => {
+  const call = 'pub fn f() { let m = calls.media_epoch(&g); }\n';
+  const engine = 'clients/phone-engine';
+  for (const [what, files, file] of [
+    ['a tests.rs its parent declares without cfg(test)', { [`${engine}/src/lib.rs`]: 'pub mod tests;\n', [`${engine}/src/tests.rs`]: call }, `${engine}/src/tests.rs`],
+    ['a *_tests.rs nobody declares', { [`${engine}/src/voice_tests.rs`]: call }, `${engine}/src/voice_tests.rs`],
+    ['a tests.rs under a module declared without cfg(test)', { [`${engine}/src/lib.rs`]: 'mod voice;\n', [`${engine}/src/voice.rs`]: '#[cfg(feature = "testing")]\nmod tests;\n', [`${engine}/src/voice/tests.rs`]: call }, `${engine}/src/voice/tests.rs`],
+    ['a tests folder under src', { [`${engine}/src/lib.rs`]: 'pub mod tests;\n', [`${engine}/src/tests/mod.rs`]: 'pub mod x;\n', [`${engine}/src/tests/x.rs`]: call }, `${engine}/src/tests/x.rs`],
+    ['an examples folder under src', { [`${engine}/Cargo.toml`]: '[package]\n', [`${engine}/src/examples/x.rs`]: call }, `${engine}/src/examples/x.rs`],
+    ['a benches folder without a Cargo.toml beside it', { [`${engine}/src/benches/x.rs`]: call }, `${engine}/src/benches/x.rs`],
+    ['a tests folder of a folder that is no crate', { [`${engine}/Cargo.toml`]: '[package]\n', [`${engine}/src/tests/x.rs`]: call }, `${engine}/src/tests/x.rs`],
+    ['a cfg(test) mod of another name', { [`${engine}/src/lib.rs`]: '#[cfg(test)]\nmod other;\npub mod tests;\n', [`${engine}/src/tests.rs`]: call }, `${engine}/src/tests.rs`],
+  ]) {
+    const problems = tree({ ...ONE, ...files }, checkOneCallDriver);
+    assert.deepEqual(problems.map((p) => p.split(':')[0]), [file], what);
+  }
 });
 
 test('only the item after a test attribute is exempt, not the code after it', () => {

@@ -13,12 +13,11 @@ mod link;
 mod mic;
 mod speaking;
 
-pub use epochs::{MediaSlot, apply_epoch, feed_epochs, token_of};
+// apply_epoch, follow_mute, drive, mic_open and speaking_due stay inside the crate until S2's driver needs them outside.
+pub use epochs::{MediaSlot, feed_epochs, token_of};
 pub use link::{CallOver, is_current, same_join, session_closed, superseded, until_over};
-pub use mic::{
-    drive, follow_apart, follow_call, follow_mute, mic_open, mic_want, own_gate, own_switches,
-};
-pub use speaking::{hex, publish_speaking, speaking_due, speaking_set, unhex};
+pub use mic::{follow_apart, follow_call, mic_want, own_gate, own_switches};
+pub use speaking::{hex, publish_speaking, speaking_set, unhex};
 
 #[cfg(test)]
 mod test_support {

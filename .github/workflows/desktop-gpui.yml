@@ -242,8 +242,11 @@ jobs:
       - run: npm run check:log-privacy
       # One call driver (phone voice plan, section 2): apply_epoch, feed_epochs and follow_mute are defined once (dilla-call-session),
       # and no code that ships outside dilla-client joins a call or reads a media epoch past the voice feature.
-      - run: node --test scripts/check-one-call-driver.test.mjs
-      - run: npm run check:one-call-driver
+      # Linux only: the check reads source text, the same on every OS.
+      - if: runner.os == 'Linux'
+        run: node --test scripts/check-one-call-driver.test.mjs
+      - if: runner.os == 'Linux'
+        run: npm run check:one-call-driver
       - name: sccache
         if: ${{ !cancelled() }}  # the !cancelled() cargo steps below run with RUSTC_WRAPPER=sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11

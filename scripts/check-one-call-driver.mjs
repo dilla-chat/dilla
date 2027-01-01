@@ -5,12 +5,14 @@
  * fail-closed one. Fails when
  *   - `fn apply_epoch`, `fn follow_mute` or `fn feed_epochs` is defined other than once in the repository's Rust sources
  *     (a second copy is a driver that the gates do not test; none at all means the check has lost what it guards), or
- *   - code that ships, outside clients/desktop/dilla-client, reaches past the voice feature to the calls: `Calls::join`,
- *     `.calls().join(…)`, the `Calls` handle itself (`calls::Calls`, or `Calls` imported from dilla_client::calls), or
- *     anything named `media_epoch`.
+ *   - code that ships, outside clients/desktop/dilla-client, reaches past the voice feature to the calls: any `.calls()`
+ *     or `calls_with` (the way to a `Calls` handle), the name `Calls` however it is imported (nested, aliased, a glob of
+ *     dilla_client::calls, which is flagged too), or anything named `media_epoch`.
+ * The duplicate rule matches by name: any `fn` of one of those names counts, whatever its signature or module.
  * Out of scope for the second rule: dilla-client (it owns the calls), core/ (the core's own `DillaGroup::media_epoch` is
- * what dilla-client's call gate wraps), testkit/ (test support), and test code: files under a tests/, benches/ or
- * examples/ folder, a `tests.rs` or `*_tests.rs` module, and the item after `#[test]`, `#[<runtime>::test…]` or a
+ * what dilla-client's call gate wraps), testkit/ (test support), and test code: a crate's tests/, benches/ and examples/
+ * folders (beside its Cargo.toml, nowhere else), a module file whose parent declares it under a test cfg
+ * (`#[cfg(test)] mod name;`, whatever its name) and every file below one, and the item after `#[test]`, `#[<runtime>::test…]` or a
  * `#[cfg(…)]` that needs `test` (`cfg(test)`, `cfg(all(test, …))`): an item to its `;` or its own block, a field, a literal's
  * field, a match arm or a variant to its comma, and never past a bracket it did not open; in doubt, less is exempt. A cfg on a
  * feature alone ("testing") is shipping code
@@ -18,8 +20,8 @@
  * Never read: dot folders, target*, node_modules, build, core/vendor (third-party source).
  * `node scripts/check-one-call-driver.mjs [root]`: exit 1 on a finding.
  */
-import { readdirSync, readFileSync } from 'node:fs';
-import { join, relative, sep } from 'node:path';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const GUARDED = ['apply_epoch', 'feed_epochs', 'follow_mute'];
@@ -190,10 +192,11 @@ function withoutTests(code) {
 }
 
 const BYPASSES = [
-  [/\bCalls(?:\s*::\s*<[^<>]*>)?\s*::\s*join\b/g, '`Calls::join`: join through `Client::voice().join`'],
-  [/\.\s*calls\s*\(\s*\)\s*\.\s*join\s*\(/g, '`.calls().join(…)`: join through `Client::voice().join`'],
-  [/\bcalls\s*::\s*Calls\b/g, 'the `Calls` handle: calls are reached through `Client::voice()`'],
-  [/\buse\s+dilla_client\s*::\s*calls\s*::\s*\{[^}]*\bCalls\b[^}]*\}/g, 'the `Calls` handle: calls are reached through `Client::voice()`'],
+  [/\bCalls\s*::\s*(?:<[^<>]*>\s*::\s*)?join\b/g, '`Calls::join`: join through `Client::voice().join`'],
+  [/\.\s*calls(?:_with)?\s*\(/g, '`.calls()`: the `Calls` handle is dilla-client\'s; join through `Client::voice().join`'],
+  [/\bcalls_with\b/g, '`calls_with`: the `Calls` handle is dilla-client\'s; join through `Client::voice().join`'],
+  [/\bCalls\b/g, 'the `Calls` handle: calls are reached through `Client::voice()`'],
+  [/\bdilla_client\s*::\s*calls\s*::\s*\*/g, 'a glob of dilla_client::calls: calls are reached through `Client::voice()`'],
   [/\bmedia_epoch\b/g, '`media_epoch`: the media takes its keys from the `MediaLink`\'s epochs (dilla-call-session `feed_epochs`)'],
 ];
 
@@ -211,8 +214,55 @@ export function bypasses(src) {
   return found.sort((a, b) => a.line - b.line);
 }
 
-/** Whether a file is test code as a whole. */
-const testFile = (rel) => /(?:^|\/)(?:tests|benches|examples)\//.test(rel) || /(?:^|\/)(?:\w+_)?tests\.rs$/.test(rel);
+/** Whether `rel` is in a crate's own tests/, benches/ or examples/ folder: the folder sits beside a Cargo.toml. */
+function cargoTestTarget(root, rel) {
+  for (const m of rel.matchAll(/(?:^|\/)(?:tests|benches|examples)\//g)) {
+    const crate = rel.slice(0, m.index);
+    if (existsSync(join(root, crate, 'Cargo.toml'))) return true;
+  }
+  return false;
+}
+
+/** Whether `code` (masked) declares `mod name;` with a test attribute on it. */
+function declaresTestMod(code, name) {
+  const re = new RegExp(String.raw`((?:#\[[^\]]*\]\s*)*)(?:pub(?:\s*\([^()]*\))?\s+)?mod\s+${name}\s*;`, 'g');
+  for (const m of code.matchAll(re)) {
+    if ((m[1].match(/#\[[^\]]*\]/g) ?? []).some(testAttribute)) return true;
+  }
+  return false;
+}
+
+/**
+ * Whether the module file `rel` is test code as a whole: a parent module declares it `#[cfg(test)] mod name;`, or the parent
+ * is such a file itself. A crate root (lib.rs, main.rs) or a file no module file beside it declares never is.
+ */
+function testModule(root, rel, seen = new Map()) {
+  if (seen.has(rel)) return seen.get(rel);
+  seen.set(rel, false);
+  const dir = dirname(rel);
+  const file = rel.slice(dir.length + 1);
+  let name, parentDir;
+  if (file === 'mod.rs') {
+    name = dir.slice(dirname(dir).length + 1);
+    parentDir = dirname(dir);
+  } else {
+    name = file.replace(/\.rs$/, '');
+    parentDir = dir;
+  }
+  if (!/^\w+$/.test(name) || (file !== 'mod.rs' && ['lib', 'main'].includes(name))) return false;
+  // The module file that holds `mod name;`: `<dir>.rs` or `<dir>/mod.rs`, or the crate root in the folder.
+  const here = parentDir === '.' ? '' : `${parentDir}/`;
+  const parents = [`${parentDir}.rs`, `${here}mod.rs`, `${here}lib.rs`, `${here}main.rs`].filter((p) => p !== rel && existsSync(join(root, p)));
+  let test = false;
+  for (const parent of parents) {
+    const code = maskRust(readFileSync(join(root, parent), 'utf8'));
+    if (declaresTestMod(code, name)) test = true;
+    else if (new RegExp(String.raw`\bmod\s+${name}\s*;`).test(code) && testModule(root, parent, seen)) test = true;
+    if (test) break;
+  }
+  seen.set(rel, test);
+  return test;
+}
 
 /** The findings for the tree at `root`. */
 export function checkOneCallDriver(root) {
@@ -221,7 +271,7 @@ export function checkOneCallDriver(root) {
   for (const rel of rustFiles(root)) {
     const src = readFileSync(join(root, rel), 'utf8');
     for (const { name, line } of definitions(src)) defined[name].push(`${rel}:${line}`);
-    if (rel.startsWith(OWNER) || BELOW.some((b) => rel.startsWith(b)) || testFile(rel)) continue;
+    if (rel.startsWith(OWNER) || BELOW.some((b) => rel.startsWith(b)) || cargoTestTarget(root, rel) || testModule(root, rel)) continue;
     for (const { line, why } of bypasses(src)) problems.push(`${rel}:${line}: ${why}`);
   }
   for (const [name, at] of Object.entries(defined)) {

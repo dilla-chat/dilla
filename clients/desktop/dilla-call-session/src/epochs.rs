@@ -57,7 +57,7 @@ pub fn feed_epochs(link: &MediaLink) -> (Arc<EpochFeed>, MediaSlot, tokio::task:
 /// One step of the epoch feeder: `None` (the gate refused the newest epoch) suspends the call's keys; an epoch goes to
 /// the feed, and (ruling R24) the epoch a refusal suspended, passing again, is installed into the call's media directly
 /// (the feed already has it), so its suspended sender resumes with its counter.
-pub fn apply_epoch(
+pub(crate) fn apply_epoch(
     e: Option<&dilla_client::calls::MediaEpoch>,
     suspended: &mut bool,
     out: &EpochFeed,
