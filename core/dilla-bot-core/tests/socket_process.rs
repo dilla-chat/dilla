@@ -170,14 +170,16 @@ fn read_staged_result(
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 fn temp_dir() -> PathBuf {
+    // The counter and the time are separate parts of the name: added together, the counter of one call and
+    // the clock of another could sum to the same number and name the same folder ("File exists").
     let p = std::env::temp_dir().join(format!(
-        "dilla-bot-proc-{}-{}",
+        "dilla-bot-proc-{}-{}-{}",
         std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-            + std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos() as u64
+        NEXT.fetch_add(1, Ordering::Relaxed),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
     ));
     fs::create_dir(&p).unwrap();
     fs::set_permissions(&p, fs::Permissions::from_mode(0o700)).unwrap();
