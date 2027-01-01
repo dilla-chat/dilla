@@ -29,6 +29,8 @@ class FakeVoice : VoiceCalls {
     /** Whether the engine was told of a hold while the join was still under way. */
     @Volatile var heldDuringJoin = false
         private set
+    /** Runs on the engine's thread once the join's outcome is decided, before it answers (a failed join's call is already over then). */
+    @Volatile var beforeJoinAnswers: (() -> Unit)? = null
     @Volatile private var joining = false
     val leaves get() = asked.count { it == "leave" }
     val joins get() = asked.count { it.startsWith("join") }
@@ -42,7 +44,9 @@ class FakeVoice : VoiceCalls {
         joining = true
         try { joinGate.await(10, TimeUnit.SECONDS) } finally { joining = false }
         if (cancelled) throw EngineException("E_CANCELLED")
-        joinFails?.let { inCall = false; throw EngineException(it) }
+        // A failed join's call is over in the engine, its hold with it.
+        joinFails?.let { inCall = false; engineHeld = false; beforeJoinAnswers?.invoke(); throw EngineException(it) }
+        beforeJoinAnswers?.invoke()
         // A call starts held while the engine keeps a hold: its microphone stays closed.
         microphoneOpen = micAllowed && !engineHeld
         view = if (roomGoneAfterJoin) null else CallView(CallPhase.Live, connected = true, mic = if (micAllowed) MicView.On else MicView.Off, ended = false, paused = engineHeld)
@@ -101,11 +105,15 @@ class FakeSystem : CallSystem {
     override suspend fun start(call: UUID, micAllowed: Boolean) {
         told += "start $micAllowed"
         this.call = call
+        onStart(call)
         serviceRunning = true
         notificationShown = true
         startGate?.await()
         if (startFails) throw IllegalStateException("refused")
     }
+
+    /** What Telecom does while it adds the call (on the main thread, as the controller's calls). */
+    var onStart: (UUID) -> Unit = {}
 
     /** A start that waits until it is let through. */
     @Volatile var startGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
