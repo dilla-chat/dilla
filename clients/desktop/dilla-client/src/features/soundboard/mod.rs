@@ -1918,7 +1918,7 @@ async fn play_flow(inner: Arc<Inner>, asset: AssetId) -> Result<PlayId, PlayRefu
     // A press just after a join is built again once per cause the join outran (`call_send`); `sent` is the last build's.
     let sent = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let stamp = sent.clone();
-    let answer = call_send::send(&inner, group, move || {
+    let answer = call_send::send(&inner, group, None, move || {
         let at = now_ms();
         stamp.store(at, std::sync::atomic::Ordering::Relaxed);
         move |core: &mut dilla_core::client::ClientCore| {
@@ -2000,7 +2000,7 @@ async fn stop_flow(inner: Arc<Inner>) -> Result<(), PlayRefused> {
     let sent = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let stamp = sent.clone();
     let OwnPlay { play_id, group, .. } = own;
-    let answer = call_send::send(&inner, group, move || {
+    let answer = call_send::send(&inner, group, None, move || {
         let at = now_ms();
         stamp.store(at, std::sync::atomic::Ordering::Relaxed);
         move |core: &mut dilla_core::client::ClientCore| {

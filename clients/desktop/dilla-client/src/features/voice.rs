@@ -198,6 +198,12 @@ impl Default for Runtime {
 
 type Registry = Mutex<Vec<(Weak<Inner>, Arc<Mutex<Runtime>>)>>;
 
+/// The join this device's voice area is in now: bumped by every join and leave, so a task of an older one can tell
+/// ([`crate::features::call_send`]: an old press never lands in a rejoined call of the same group).
+pub(crate) fn join_generation(inner: &Arc<Inner>) -> u64 {
+    lock(&runtime(inner)).generation
+}
+
 /// The area's runtime for `inner`'s client (created on first use; entries of stopped clients are dropped).
 fn runtime(inner: &Arc<Inner>) -> Arc<Mutex<Runtime>> {
     static REGISTRY: OnceLock<Registry> = OnceLock::new();

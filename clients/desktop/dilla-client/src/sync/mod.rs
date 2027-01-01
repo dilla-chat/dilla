@@ -716,6 +716,8 @@ pub struct Engine {
     prepare_gate: tokio::sync::Mutex<()>,
     /// The community groups turned active whose removal feed is still owed (the publisher's gate reads it).
     removals_owed: RemovalsOwed,
+    /// When each group's leaves were last read again for a send or the voice loop ([`Engine::refresh_group_trust_once`]).
+    leaf_refreshes: Mutex<LeafRefreshes>,
     /// Feature `testing` ([`Engine::hold_trust_passes`]): while held, a trust pass (and a commit's Add check) waits
     /// before it reads anything; the readers already past that wait are counted.
     #[cfg(feature = "testing")]
@@ -816,6 +818,7 @@ impl Engine {
             fold_refusals: std::sync::atomic::AtomicU64::new(0),
             prepare_gate: tokio::sync::Mutex::const_new(()),
             removals_owed: RemovalsOwed::default(),
+            leaf_refreshes: Mutex::default(),
             gateway: Mutex::new(None),
             looked_at: Mutex::new(None),
             feeds_out: Arc::new(tokio::sync::Semaphore::new(FEEDS_OUT)),
@@ -1882,6 +1885,22 @@ impl Engine {
         }
     }
 
+    /// [`Self::catch_up`] as a job of its own on `g`'s lane: it runs to its end (the apply hook's work, the cursor armed
+    /// again) whoever waits for it, and the answer comes on the receiver. A caller that stops waiting (a send that gives
+    /// up) cuts nothing.
+    pub(crate) fn catch_up_detached(
+        self: &Arc<Self>,
+        g: Gid,
+    ) -> tokio::sync::oneshot::Receiver<bool> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let this = Arc::clone(self);
+        self.lane_spawn(&key(&g), async move {
+            let read = this.catch_up_now(g, Source::CatchUp).await;
+            let _ = tx.send(read);
+        });
+        rx
+    }
+
     /// Reads `g` to the end after what its lane holds now, for a task that is on no lane; answers as
     /// [`Self::catch_up_now`].
     pub async fn catch_up(self: &Arc<Self>, g: Gid) -> bool {
@@ -1975,6 +1994,10 @@ impl Engine {
                     self.settle_commit(g).await;
                     self.backlog_read(g).await;
                     self.cursor_step(g).await;
+                    #[cfg(feature = "testing")]
+                    if let Some(device) = device {
+                        crate::client::read_faults::caught_up(device, g);
+                    }
                     CatchUpEnd::Read
                 }
                 Err(e) => {
@@ -4376,12 +4399,51 @@ impl Engine {
     /// and only them, for somebody who waits (a send, a call). A pass already running steps aside after the person it is
     /// at, and what it did for `g` does not count: this never returns before the group's leaves were read after the
     /// call.
+    /// [`Self::refresh_group_trust`], unless `g`'s leaves were read again at its current epoch less than `within` ago
+    /// ([`LeafRefreshes`]): a leaf that stays pending is not read again and again. Answers whether it read them.
+    pub async fn refresh_group_trust_once(&self, g: Gid, within: Duration) -> bool {
+        let epoch = self.row(g).await.map(|r| r.epoch);
+        let due = self
+            .leaf_refreshes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .due(g, epoch, Instant::now(), within);
+        if due {
+            self.refresh_group_trust(g).await;
+        }
+        due
+    }
+
     pub async fn refresh_group_trust(&self, g: Gid) {
         let scope = trust::Scope::Group {
             id: g,
             again: trust::Again::Every,
         };
         self.refresh_group_scope(scope).await;
+    }
+}
+
+/// When each group's leaves were last read again, and at which epoch ([`Engine::refresh_group_trust_once`]).
+#[derive(Default)]
+pub(crate) struct LeafRefreshes(HashMap<Gid, (Option<u64>, Instant)>);
+
+impl LeafRefreshes {
+    /// Whether `g`'s leaves are to be read again at `epoch` now: not when they were at the same epoch less than `within`
+    /// ago. A new epoch (somebody joined or left) is read at once. A due read is noted; entries older than `within` go.
+    pub(crate) fn due(
+        &mut self,
+        g: Gid,
+        epoch: Option<u64>,
+        now: Instant,
+        within: Duration,
+    ) -> bool {
+        self.0
+            .retain(|_, (_, at)| now.saturating_duration_since(*at) < within);
+        if self.0.get(&g).is_some_and(|(e, _)| *e == epoch) {
+            return false;
+        }
+        self.0.insert(g, (epoch, now));
+        true
     }
 }
 

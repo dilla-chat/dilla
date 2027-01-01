@@ -2434,6 +2434,39 @@ pub mod read_faults {
         pass((Point::CatchUp, device, [0; 16]), 1).await;
     }
 
+    /// Catch-ups read to their end (the apply hook's work done and the cursor stepped), by device and group.
+    static CAUGHT_UP: Left = Mutex::new(None);
+
+    /// A catch-up of `group` by `device`'s engine was read to its end.
+    pub(crate) fn caught_up(device: [u8; 16], group: [u8; 16]) {
+        *CAUGHT_UP
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_or_insert_with(HashMap::new)
+            .entry((device, group))
+            .or_default() += 1;
+    }
+
+    /// How many catch-ups of `group` by `device`'s engine were read to their end so far.
+    pub fn catch_ups_read(device: [u8; 16], group: [u8; 16]) -> u32 {
+        CAUGHT_UP
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .and_then(|m| m.get(&(device, group)).copied())
+            .unwrap_or(0)
+    }
+
+    /// The catch-up a call send asks for after an epoch refusal ([`crate::features::call_send`]), waited for `within`
+    /// at most: whether it answered that it read `group` to its end in time.
+    pub async fn catch_up_for_a_send(
+        client: &super::Client,
+        group: [u8; 16],
+        within: std::time::Duration,
+    ) -> bool {
+        crate::features::call_send::catch_up_within(&client.inner, group, within).await
+    }
+
     pub(crate) async fn second_look(device: [u8; 16]) {
         pass((Point::SecondLook, device, [0; 16]), 1).await;
     }
@@ -2499,6 +2532,15 @@ pub mod read_faults {
     /// before it.
     pub fn lose_next_frame(device: [u8; 16], group: [u8; 16]) {
         arm(&LOST, device, group, 1);
+    }
+
+    /// Whether [`lose_next_frame`] still waits for its frame.
+    pub fn frame_still_to_lose(device: [u8; 16], group: [u8; 16]) -> bool {
+        LOST.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .and_then(|m| m.get(&(device, group)))
+            .is_some_and(|left| *left > 0)
     }
 
     /// Whether this frame of `group` to `device` is to be lost ([`lose_next_frame`]).

@@ -13,6 +13,7 @@
 //! second send. Before each rebuild the call must still be in the same group; a send whose call was left is dropped.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::calls::CallPhase;
 pub(crate) use crate::calls::session::WAIT_LIST;
@@ -75,9 +76,25 @@ pub fn epoch_refused(e: &ApiError) -> bool {
     e.is(422, "E_COMMIT_INVALID") && e.extra.first().and_then(Value::as_text) == Some("epoch")
 }
 
-/// Reads `group`'s leaves again, within [`WAIT_LIST`] (the voice loop's and a send's answer to a pending leaf).
+/// Reads `group`'s leaves again, within [`WAIT_LIST`] (the voice loop's and a send's answer to a pending leaf), unless
+/// they were read again at the group's current epoch less than [`WAIT_LIST`] ago: a leaf that stays pending (a list that
+/// cannot be read) is not read again at every send and every poll ([`crate::sync::Engine::refresh_group_trust_once`]).
 pub(crate) async fn refresh_leaves(inner: &Inner, group: [u8; 16]) {
-    let _ = tokio::time::timeout(WAIT_LIST, inner.engine().refresh_group_trust(group)).await;
+    let once = inner.engine().refresh_group_trust_once(group, WAIT_LIST);
+    let _ = tokio::time::timeout(WAIT_LIST, once).await;
+}
+
+/// Reads `group` to its end for a send, waiting `within` at most for the answer: whether it was read in time. The
+/// catch-up is a job of its own on the group's lane ([`crate::sync::Engine::catch_up_detached`]): only the wait is
+/// bounded, so a send that gives up (this bound, or its caller dropping it) never cuts the apply hook's work or leaves
+/// the cursor disarmed.
+pub(crate) async fn catch_up_within(
+    inner: &Arc<Inner>,
+    group: [u8; 16],
+    within: std::time::Duration,
+) -> bool {
+    let answer = inner.engine().catch_up_detached(group);
+    matches!(tokio::time::timeout(within, answer).await, Ok(Ok(true)))
 }
 
 /// Why a send was not taken.
@@ -147,10 +164,13 @@ pub(crate) async fn send_with(port: &mut dyn Port) -> Result<Vec<u8>, SendError>
     }
 }
 
-/// The client's [`Port`] for the call group `group`; `build` seals under the core's lock.
+/// The client's [`Port`] for the call group `group` in the join `generation`; `build` seals under the core's lock;
+/// `in_flight`, when given, is set while an upload is out.
 struct Live<'a, F> {
     inner: &'a Arc<Inner>,
     group: [u8; 16],
+    generation: u64,
+    in_flight: Option<&'a AtomicBool>,
     build: F,
 }
 
@@ -173,7 +193,14 @@ where
     }
 
     async fn post(&mut self, upload: Upload) -> Option<Result<Vec<u8>, ApiError>> {
-        self.inner.engine().post_uploads(vec![upload]).await.pop()
+        if let Some(f) = self.in_flight {
+            f.store(true, Ordering::Release);
+        }
+        let answer = self.inner.engine().post_uploads(vec![upload]).await.pop();
+        if let Some(f) = self.in_flight {
+            f.store(false, Ordering::Release);
+        }
+        answer
     }
 
     async fn refresh_leaves(&mut self) {
@@ -181,22 +208,26 @@ where
     }
 
     async fn catch_up(&mut self) -> bool {
-        tokio::time::timeout(WAIT_LIST, self.inner.engine().catch_up(self.group))
-            .await
-            .unwrap_or(false)
+        catch_up_within(self.inner, self.group, WAIT_LIST).await
     }
 
+    /// The same join too (M3): a leave and a rejoin of the same call keep its group, and a press of the first join must
+    /// not land in the second.
     fn still_in(&self) -> bool {
         let s = self.inner.snapshot();
-        s.voice.call.phase == CallPhase::In && s.voice.call.group_id == Some(self.group)
+        s.voice.call.phase == CallPhase::In
+            && s.voice.call.group_id == Some(self.group)
+            && crate::features::voice::join_generation(self.inner) == self.generation
     }
 }
 
 /// Builds with `build` and posts into this device's call group `group`, building again once per cause a join outran
-/// (see the module). Answers the instance's answer body.
+/// (see the module). Answers the instance's answer body. `in_flight`, when given, is set while an upload is out: a caller
+/// that gives up can tell a send that cannot have gone from one that may have.
 pub(crate) async fn send<F, G>(
     inner: &Arc<Inner>,
     group: [u8; 16],
+    in_flight: Option<&AtomicBool>,
     build: F,
 ) -> Result<Vec<u8>, SendError>
 where
@@ -207,9 +238,12 @@ where
         + std::marker::Send
         + 'static,
 {
+    let generation = crate::features::voice::join_generation(inner);
     send_with(&mut Live {
         inner,
         group,
+        generation,
+        in_flight,
         build,
     })
     .await
@@ -218,6 +252,7 @@ where
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
+    use std::time::Duration;
 
     use super::*;
 
@@ -406,6 +441,32 @@ mod tests {
             assert!(matches!(run(&mut s), Err(SendError::Api(_))));
             assert_eq!(s.log, ["build", "post"]);
         }
+    }
+
+    /// Review I-B: a leaf that stays pending is read again once per epoch and [`WAIT_LIST`], however often it is asked.
+    #[test]
+    fn a_pending_leaf_is_read_again_a_bounded_number_of_times() {
+        let mut memo = crate::sync::LeafRefreshes::default();
+        let t = tokio::time::Instant::now();
+        let reads = |memo: &mut crate::sync::LeafRefreshes, epoch, from: u64, to: u64| {
+            (from..to)
+                .filter(|ms| memo.due(GROUP, epoch, t + Duration::from_millis(*ms), WAIT_LIST))
+                .count()
+        };
+        // A second for a minute, at one epoch: once per WAIT_LIST.
+        let asked: usize = (0..60)
+            .map(|s| reads(&mut memo, Some(3), s * 1000, s * 1000 + 1))
+            .sum();
+        assert_eq!(asked, 6);
+        // A new epoch is read at once, and then held back as well.
+        assert_eq!(reads(&mut memo, Some(4), 60_000, 60_500), 1);
+        // Another group is its own.
+        assert!(memo.due(
+            [8; 16],
+            Some(3),
+            t + Duration::from_millis(60_600),
+            WAIT_LIST
+        ));
     }
 
     #[test]

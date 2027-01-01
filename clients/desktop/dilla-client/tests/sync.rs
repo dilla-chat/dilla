@@ -572,6 +572,49 @@ async fn a_gap_in_a_quiet_channel_is_closed_after_a_failed_read() {
     .await;
 }
 
+/// The catch-up a call send asks for after an epoch refusal (`call_send`) is a job of its own on the group's lane: a send
+/// that stops waiting for it (its bound, or the line's) cuts none of its work. b misses a's message; b's send asks for a
+/// catch-up that is held and gives up on it; let go, the catch-up still reads the message and ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_catch_up_a_send_gave_up_on_still_reads_to_the_end() {
+    use dilla_client::client::read_faults;
+    let (_host, pa, pb, c) = two_people("send-catch-up").await;
+    let a = start(&pa).await;
+    let b = start(&pb).await;
+    let channel = general(&a, c).await;
+    general(&b, c).await;
+    both_in(&a, &b, channel).await;
+    let group = read_faults::group_of(&b, channel).await.expect("b's group");
+    read_faults::lose_next_frame(pb.device_id, group);
+    a.send_text(channel, "missed".into())
+        .await
+        .unwrap()
+        .expect("queued");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while read_faults::frame_still_to_lose(pb.device_id, group) {
+        assert!(Instant::now() < deadline, "the frame never reached b");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let read = read_faults::catch_ups_read(pb.device_id, group);
+    let mut hold = read_faults::hold_catch_up(pb.device_id);
+    let answered = read_faults::catch_up_for_a_send(&b, group, Duration::from_millis(300)).await;
+    assert!(!answered, "the send stopped waiting");
+    hold.engaged().await;
+    drop(hold);
+    wait_for(
+        &b,
+        Duration::from_secs(20),
+        "the catch-up reads the message",
+        |s| bodies_from(s, channel, pa.user_id) == ["missed"],
+    )
+    .await;
+    assert!(
+        read_faults::catch_ups_read(pb.device_id, group) > read,
+        "read to its end"
+    );
+}
+
 /// The start (plan 2026-12-29, step 3a): a device that comes back reads everybody's device lists again, but not before the
 /// page a person opened is shown, which it does at once then and not only when the longest wait is over.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
