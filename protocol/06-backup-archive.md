@@ -483,7 +483,7 @@ answered: no list the answering device accepted added it. It answers each such d
 while it has new entries: with none, nothing is
 uploaded and the device counts as answered. That upload, and the ones after it, drain its new
 entries one chunk a tick, at most 8 chunks; after that the 1 MiB and daily-slot rules apply again,
-from the next new entry. The answered device ids are kept in the device's local store, so a
+from the next new entry. The answered device ids are kept in the device's encrypted local store, so a
 restart, a second refresh or a replayed list never fires it again, and a list that only revokes
 never fires it. With the 48-hour window, the first start of a release that has this rule does not
 fire for devices added long before.
@@ -495,7 +495,13 @@ signature and the device checks its chain, so the instance can neither forge nor
 learns one bit per added device and answering device, "this device had at least one un-archived
 entry since its last upload", over a window of at most about two days: a little finer than the
 slot rule's "an entry 1 to 2 days before". The buckets are those the next slot would have shown,
-only sooner. This is accepted. An empty padded chunk to hide the bit would cost 64 KiB per device
+only sooner. The drain after it tells a little more: each later chunk of the answer, at most 7,
+says that new entries came within the last sync tick, so for up to 8 minutes the instance learns
+at tick resolution whether the device stored anything new (mostly messages it delivered itself).
+The 48-hour window is kept by the instance's own clock (the `added_at` stamps come from it too), so
+it bounds nothing against a dishonest instance: one that sets its clock back can have each own
+device added since the answering one answered once, at a moment it picks, and never a second time.
+This is accepted. An empty padded chunk to hide the bit would cost 64 KiB per device
 added for almost nothing, and jitter would hide nothing, since the instance knows the trigger. Someone
 holding the recovery key and a session gets the last 1 to 2 days at once instead of within 2 days,
 which is no new ability: their device reads the archive and joins channels live anyway.
@@ -596,15 +602,23 @@ count as unread or as a mention and raise no notification.
 
 **Joining for waiting entries.** After each round of imports, a device that restored joins the
 channels whose entries wait for a group: the channels the `waiting` of its results name, less
-those it holds a group for. It joins no other channel. DMs and group DMs go first, then community
+those it holds a group for. It joins no other channel, and only while it follows the manifest
+(Restore step 4): after the 72 hours it joins nothing, and the entries wait for the user to open
+their channel. DMs and group DMs go first, then community
 text channels, each by the newest `recv_ts`, newest first. It only joins an existing group
 (`01-groups.md` § Joining) and never registers one: a channel with no active text group is
 skipped, and waits until the user opens it. Only channels that carry history are joined; a voice
-channel is dropped for good, and so is a channel whose join answers `403 E_FORBIDDEN` (the user
-is no longer a member, or may not read it).
+channel is dropped, and so is a channel whose join is refused because the user is no longer a
+member or may not read it: the instance answers a device its access rules do not admit `404
+E_NOT_FOUND` (`02` § Errors: it never says that the group exists), and a `403 E_FORBIDDEN` or a
+closed group count the same. A dropped channel is not asked again while the app runs. A join that
+fails otherwise is asked again after the channels not asked yet, after a wait that doubles from a
+minute up to an hour; a channel not known yet, or with no group, is looked at again only when a
+group appears, never on a timer.
 Each external join is a commit that every member of the channel receives, so the pass is capped:
 one join at a time on the channel's lane, a 2-second pause between joins, at most 40 joins a pass
-and 200 a sign-in, and a `429` is obeyed for its `retry_after_ms`. Importing a chunk again after
+and 200 from each start of the app, and a `429` is obeyed for its `retry_after_ms` up to 60 seconds
+(a longer one ends the pass). Importing a chunk again after
 its group was joined takes the entries that waited (above); a DM's group is usually there already,
 because the instance proposes the new device into the user's DMs after its list `PUT`.
 

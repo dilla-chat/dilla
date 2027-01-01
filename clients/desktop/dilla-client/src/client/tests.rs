@@ -2319,6 +2319,12 @@ async fn op_13_kind_1_adopts_the_own_list_and_the_writer_answers_the_new_device(
     assert_eq!(reads.load(Ordering::SeqCst), 1, "no read");
     assert_eq!(fetches.load(Ordering::SeqCst), 1, "no fetch");
     assert_eq!(NewOwnDevice::accepted(&core), 2);
+    // T8 M6: an instance that names a version its list never reaches is read once for it, not at every nudge.
+    for _ in 0..3 {
+        hooks.account_changed(crate::gateway::frames::ACCOUNT_CHANGED_OWN_LIST, u64::MAX);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(reads.load(Ordering::SeqCst), 2, "once for the version");
 }
 
 /// The fallback with no op 13 at all: a trust pass cached the own list at version 2, newer than the accepted one, and
@@ -2334,6 +2340,42 @@ async fn a_newer_cached_own_list_is_adopted_and_the_writer_answers_without_op_13
     assert_eq!(a.writer_tick(&core, dir.path()).await, 1, "B answered");
     assert_eq!(reads.load(Ordering::SeqCst), 1);
     assert_eq!(fetches.load(Ordering::SeqCst), 0, "no op 13, no fetch");
+}
+
+/// T8 I2: the instance answers a join by a device its ACL does not admit with `404 E_NOT_FOUND` (internal/ds/resync.go,
+/// `errNotFound("group")`, written by server.WriteError as `[code, detail, null]`), on the GroupInfo read and the commit
+/// alike: the join pass drops that channel for the run, as it does a 403, a closed group and a refused rejoin. A 429 is
+/// waited out; anything else is tried again later.
+#[test]
+fn the_join_pass_drops_the_instances_404_for_a_device_it_does_not_admit() {
+    use crate::account::restore_join::Joined;
+    use crate::sync::SyncError;
+    let body = |code: &str, detail: &str| {
+        let mut e = dilla_core::cbor::Encoder::new();
+        e.array(3).text(code).text(detail).null();
+        e.into_vec()
+    };
+    let api = |status: u16, code: &str, detail: &str| {
+        SyncError::Api(ApiError::from_body(status, &body(code, detail)))
+    };
+    assert_eq!(
+        joined_of(&api(404, "E_NOT_FOUND", "group")),
+        Joined::Dropped
+    );
+    assert_eq!(joined_of(&api(403, "E_FORBIDDEN", "")), Joined::Dropped);
+    assert_eq!(joined_of(&api(409, "E_GROUP_CLOSED", "")), Joined::Dropped);
+    assert_eq!(joined_of(&SyncError::ChannelGone), Joined::Dropped);
+    assert_eq!(joined_of(&api(503, "E_UNAVAILABLE", "")), Joined::Failed);
+    assert_eq!(
+        joined_of(&api(404, "E_KEYPACKAGES_EXHAUSTED", "")),
+        Joined::Failed
+    );
+    let mut limited = ApiError::from_body(429, &body("E_RATE_LIMITED", ""));
+    limited.retry_after_ms = Some(1500);
+    assert_eq!(
+        joined_of(&SyncError::Api(limited)),
+        Joined::RetryAfter(Duration::from_millis(1500))
+    );
 }
 
 /// Kind 255 is how the account signs in; the others are the account's records.

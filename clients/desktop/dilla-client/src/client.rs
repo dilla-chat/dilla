@@ -394,18 +394,12 @@ impl crate::account::sync::SyncSink for AccountSyncSink {
 /// device holds, every group's timeline read again once restored rows were stored, and the app state's restore slice.
 pub(crate) struct RestoreTo {
     inner: Weak<Inner>,
-    /// When the join pass last read the DM list ([`DM_LIST_EVERY`] apart at most).
-    dm_list_read: std::sync::Mutex<Option<tokio::time::Instant>>,
 }
-
-/// The join pass reads the DM list at most this often.
-const DM_LIST_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
 
 impl RestoreTo {
     pub(crate) fn new(inner: &Arc<Inner>) -> Self {
         Self {
             inner: Arc::downgrade(inner),
-            dm_list_read: std::sync::Mutex::default(),
         }
     }
 }
@@ -420,8 +414,16 @@ fn joined_of(e: &crate::sync::SyncError) -> crate::account::restore_join::Joined
                 a.retry_after_ms
                     .map_or(DEFAULT_RETRY, std::time::Duration::from_millis),
             ),
-            // The user may not read the channel (any more): 403, or a join the instance refused the device itself.
-            Some(a) if a.status == 403 || a.code == "E_FORBIDDEN" || a.code == "E_NOT_MEMBER" => {
+            // The user may not read the channel (any more): the instance answers a device its ACL does not admit `404
+            // E_NOT_FOUND` on the GroupInfo read and the commit alike (it never says that the group exists), a closed
+            // group is gone, and a 403 or a refused rejoin is final too.
+            Some(a)
+                if a.is(404, "E_NOT_FOUND")
+                    || a.code == "E_GROUP_CLOSED"
+                    || a.status == 403
+                    || a.code == "E_FORBIDDEN"
+                    || a.code == "E_NOT_MEMBER" =>
+            {
                 Joined::Dropped
             }
             _ => Joined::Failed,
@@ -434,25 +436,13 @@ fn joined_of(e: &crate::sync::SyncError) -> crate::account::restore_join::Joined
 /// names, never registering one.
 #[async_trait::async_trait]
 impl crate::account::restore_join::JoinPort for RestoreTo {
-    async fn held_channels(&self) -> std::collections::BTreeSet<[u8; 16]> {
+    async fn held_channels(&self, read_lists: bool) -> std::collections::BTreeSet<[u8; 16]> {
         let Some(inner) = self.inner.upgrade() else {
             return std::collections::BTreeSet::new();
         };
-        // The DM list read at a pass (at most every DM_LIST_EVERY): a DM this device has not listed yet is then known,
-        // with its group.
-        let due = {
-            let mut read = self
-                .dm_list_read
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let now = tokio::time::Instant::now();
-            let due = read.is_none_or(|at| now.duration_since(at) >= DM_LIST_EVERY);
-            if due {
-                *read = Some(now);
-            }
-            due
-        };
-        if due && let Err(e) = crate::features::dms::reload(&inner).await {
+        // The DM list once a run (the pass asks at its first): a DM this device has not listed yet is then known, with
+        // its group. Later DM list reads come from the client's own events, never from a wake of the restore.
+        if read_lists && let Err(e) = crate::features::dms::reload(&inner).await {
             log::debug!("restore: the DM list was not read ({})", e.code());
         }
         let engine = inner.engine().clone();
@@ -498,13 +488,11 @@ impl crate::account::restore_join::JoinPort for RestoreTo {
             Target::Text => inner.join_existing(ChannelId(channel)).await,
             Target::NoHistory | Target::Unknown => return Joined::Failed,
         };
+        // The pass logs its outcomes once, as codes: nothing per channel here.
         match joined {
             Ok(Some(_)) => Joined::Joined,
             Ok(None) => Joined::NoGroup,
-            Err(e) => {
-                log::debug!("restore: a join did not finish ({})", e.code());
-                joined_of(&e)
-            }
+            Err(e) => joined_of(&e),
         }
     }
 

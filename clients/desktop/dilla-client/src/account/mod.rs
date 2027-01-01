@@ -15,7 +15,7 @@ pub mod restore_join;
 pub mod search_index;
 pub mod sync;
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -115,6 +115,9 @@ pub(crate) struct Upkeep {
     restore_runs: tokio::sync::watch::Sender<u64>,
     /// One read of the own device list at a time for [`Upkeep::own_list_changed`].
     own_refresh: Arc<tokio::sync::Mutex<()>>,
+    /// The last version [`Upkeep::own_list_changed`] was asked for: the same version named again is not read again,
+    /// whatever the served list came back at.
+    own_asked: AtomicU64,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -190,6 +193,7 @@ impl Upkeep {
             archive_cadence: Arc::default(),
             restore_runs: tokio::sync::watch::channel(0).0,
             own_refresh: Arc::default(),
+            own_asked: AtomicU64::new(0),
             #[cfg(test)]
             panic_next: AtomicBool::new(false),
         })
@@ -524,7 +528,10 @@ impl Upkeep {
                     .and_then(Result::ok)
                     .and_then(|raw| backups::decode_own_list(&raw, &device).ok())
                     .map(|l| l.version);
-                if me.stopped() || held.is_some_and(|held| held >= version) {
+                // Once per version the instance names, even one the served list never reaches: a nudge that names
+                // `u64::MAX` again and again is read once, and a later honest version is still read.
+                let asked = me.own_asked.swap(version, Ordering::AcqRel);
+                if me.stopped() || held.is_some_and(|held| held >= version) || asked == version {
                     return;
                 }
                 use backups::ReadyPort as _;
