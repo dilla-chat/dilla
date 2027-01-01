@@ -5,6 +5,8 @@ import os
 enum DiagCode: String {
     case voiceJoinFailed
     case voiceLeaveFailed
+    case voiceStartRefused
+    case voiceMuteFailed
     case audioSessionInterrupted
     case audioRouteChanged
     case audioSessionFailed

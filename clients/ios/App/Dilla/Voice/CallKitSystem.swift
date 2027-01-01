@@ -1,30 +1,41 @@
 import AVFoundation
 import CallKit
+import DillaUI
 import PhoneClient
 
 /// CallKit itself, for CallKitController (PhoneClient/Voice.swift): a voice channel is an outgoing call with the one generic handle
 /// "Dilla voice", never in Recents, no video, no grouping, no holding beyond mute. Nothing of a channel, a server or a person ever
-/// reaches the system, a car or a watch: a call is its own UUID and this name.
+/// reaches the system, a car or a watch: a call is its own UUID and this name. The provider is made at the first request, so where
+/// the storefront has no CallKit nothing of it is ever made.
 @MainActor final class CallKitSystem: NSObject, CallSystem, CXProviderDelegate {
-  /// The system's name for every call (SURFACE.md: always "Dilla voice"). Not a word of the design's yet: reported as missing.
-  private static let name = "Dilla voice"
+  /// The system's name for every call (SURFACE.md: always "Dilla voice"), the design's word, the same Android gives Telecom.
+  private static let name = Words.callsystemDillaVoice()
   weak var controller: CallKitController?
-  private let provider: CXProvider
+  private var made: CXProvider?
   private let requests = CXCallController()
 
-  override init() {
+  private var provider: CXProvider {
+    if let made { return made }
     let configuration = CXProviderConfiguration()
     configuration.includesCallsInRecents = false
     configuration.supportsVideo = false
     configuration.maximumCallGroups = 1
     configuration.maximumCallsPerCallGroup = 1
     configuration.supportedHandleTypes = [.generic]
-    provider = CXProvider(configuration: configuration)
-    super.init()
+    let provider = CXProvider(configuration: configuration)
     provider.setDelegate(self, queue: nil)  // nil: the main queue
+    made = provider
+    return provider
+  }
+
+  /// The storefront has no CallKit now: the provider goes.
+  func invalidate() {
+    made?.invalidate()
+    made = nil
   }
 
   func request(_ action: CallAction) async throws {
+    _ = provider
     let transaction = CXTransaction(action: Self.action(action))
     try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, any Error>) in
       requests.request(transaction) { error in
@@ -33,16 +44,16 @@ import PhoneClient
     }
   }
 
-  func reportConnected(_ call: UUID) { provider.reportOutgoingCall(with: call, connectedAt: nil) }
+  func reportConnected(_ call: UUID) { made?.reportOutgoingCall(with: call, connectedAt: nil) }
 
   func reportEnded(_ call: UUID, failed: Bool) {
-    provider.reportCall(with: call, endedAt: nil, reason: failed ? .failed : .remoteEnded)
+    made?.reportCall(with: call, endedAt: nil, reason: failed ? .failed : .remoteEnded)
   }
 
   private static func action(_ action: CallAction) -> CXAction {
     switch action {
     case .start(let call):
-      let start = CXStartCallAction(call: call, handle: CXHandle(type: .generic, value: name))
+      let start = CXStartCallAction(call: call, handle: CXHandle(type: .generic, value: Self.name))
       start.isVideo = false
       return start
     case .mute(let call, let on): return CXSetMutedCallAction(call: call, muted: on)
@@ -54,8 +65,8 @@ import PhoneClient
   /// What the lock screen shows of the call: the generic name, and nothing it cannot do.
   private static var shown: CXCallUpdate {
     let update = CXCallUpdate()
-    update.remoteHandle = CXHandle(type: .generic, value: name)
-    update.localizedCallerName = name
+    update.remoteHandle = CXHandle(type: .generic, value: Self.name)
+    update.localizedCallerName = Self.name
     update.hasVideo = false
     update.supportsHolding = false
     update.supportsGrouping = false
@@ -72,8 +83,8 @@ import PhoneClient
     let call = action.callUUID
     let taken = MainActor.assumeIsolated { () -> Bool in
       guard controller?.performStart(call) == true else { return false }
-      self.provider.reportCall(with: call, updated: Self.shown)
-      self.provider.reportOutgoingCall(with: call, startedConnectingAt: nil)
+      self.made?.reportCall(with: call, updated: Self.shown)
+      self.made?.reportOutgoingCall(with: call, startedConnectingAt: nil)
       return true
     }
     if taken { action.fulfill() } else { action.fail() }
@@ -103,11 +114,4 @@ import PhoneClient
   nonisolated func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
     MainActor.assumeIsolated { controller?.didDeactivate() }
   }
-}
-
-/// Where the storefront has no CallKit (China's): nothing is asked of the system, and nothing of it is made.
-@MainActor final class NoCallKit: CallSystem {
-  func request(_ action: CallAction) async throws {}
-  func reportConnected(_ call: UUID) {}
-  func reportEnded(_ call: UUID, failed: Bool) {}
 }

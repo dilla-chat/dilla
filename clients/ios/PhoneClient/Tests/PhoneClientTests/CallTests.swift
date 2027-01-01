@@ -1,5 +1,6 @@
 import Foundation
 import PhoneClient
+import StandInEngine
 import Testing
 
 /// Gate G11 (the phone voice plan): the system's call (CallKit) and the audio session reach the engine as SURFACE.md's "The
@@ -14,6 +15,7 @@ import Testing
     let port = FakePort()
     let life = FakeLife()
     var proximity: [Bool] = []
+    var notes: [VoiceNote] = []
     let line: VoiceLine
     let audio: AudioSessionController
     let calls: CallKitController
@@ -21,9 +23,10 @@ import Testing
     init(route: CallRoute = .callKit, microphone: Bool = true) {
       let voice = voice
       line = VoiceLine { voice }
-      audio = AudioSessionController(port: port, line: line)
+      audio = AudioSessionController(port: port)
       calls = CallKitController(route: route, system: system, audio: audio, line: line, life: life, microphone: { microphone })
       audio.proximity = { [unowned self] in proximity.append($0) }
+      calls.note = { [unowned self] in notes.append($0) }
       system.controller = calls
     }
 
@@ -63,7 +66,7 @@ import Testing
     await w.settled()
     #expect(w.voice.said == [.join(channel, micAllowed: true), .mute(true), .mute(false), .leave])
     #expect(w.life.ended == 1, "the rest of the app hears the call ended")
-    #expect(w.system.call == nil)
+    #expect(w.system.ended == 0, "the system ended it itself: nothing to report")
   }
 
   /// Leave in the app is a CXEndCallAction, answered as the system's own end.
@@ -131,7 +134,8 @@ import Testing
     await w.calls.join(channelId: channel)
     w.calls.didActivate()
     await w.settled()
-    #expect(w.voice.said == [.join(channel, micAllowed: false)])
+    #expect(w.voice.said == [.join(channel, micAllowed: false), .mute(true)])
+    #expect(w.system.requests.last == .mute(w.system.call!, true), "CallKit shows muted, as the dock does")
   }
 
   // MARK: The audio session
@@ -200,6 +204,169 @@ import Testing
     #expect(w.port.active == [true, false])
     #expect(w.life.started == 1 && w.life.ended == 1)
   }
+
+  // MARK: Ends, refusals and races
+
+  /// providerDidReset: the system forgot every call; the engine leaves.
+  @Test func aResetOfTheSystemLeaves() async throws {
+    let w = World()
+    await w.running()
+    w.calls.providerReset()
+    await w.settled()
+    #expect(w.voice.said.last == .leave)
+    #expect(w.life.ended == 1 && !w.calls.isLive)
+  }
+
+  /// The engine's own end (the room's `end`) is told to the system, and nothing is asked of the engine.
+  @Test func theEnginesEndIsToldToTheSystem() async throws {
+    let w = World()
+    w.port.atTheEar = true
+    await w.running()
+    await w.calls.engineEnded()
+    #expect(w.system.ended == 1 && w.system.failed == 0)
+    #expect(w.voice.said == [.join(channel, micAllowed: true)])
+    #expect(w.life.ended == 1)
+    #expect(w.proximity.last == false)
+  }
+
+  /// A start the system refuses ends the call at once: the engine was never asked.
+  @Test func aRefusedStartEndsTheCall() async throws {
+    let w = World()
+    w.system.refuses = true
+    await w.calls.join(channelId: channel)
+    await w.settled()
+    #expect(!w.calls.isLive && w.life.started == 1 && w.life.ended == 1)
+    #expect(w.voice.said.isEmpty)
+    #expect(w.notes.contains(.startRefused))
+  }
+
+  /// An end the system refuses: the engine leaves anyway, and the system is told the call ended, so it does not stay on screen.
+  @Test func aRefusedEndStillEndsTheSystemsCall() async throws {
+    let w = World()
+    await w.running()
+    w.system.refuses = true
+    await w.calls.leave()
+    await w.settled()
+    #expect(w.voice.said.last == .leave)
+    #expect(w.system.ended == 1 && w.system.call == nil)
+    #expect(w.life.ended == 1)
+  }
+
+  /// A mute the engine does not take is put back on CallKit, once: the lock screen never shows muted with the microphone open.
+  @Test func aMuteTheEngineRefusesIsPutBack() async throws {
+    let w = World()
+    await w.running()
+    w.voice.refusesMute = true
+    w.system.perform(.mute(w.system.call!, true))
+    await w.settled()
+    #expect(w.system.requests.filter { if case .mute = $0 { true } else { false } } == [.mute(w.system.call!, false)], "asked back, once")
+    #expect(w.voice.said.suffix(2) == [.mute(true), .mute(false)])
+  }
+
+  /// Leave while the join is still under way: the engine leaves at once (beside the join, which it ends), and nothing the join
+  /// answers afterwards counts: the system never hears the ended call connected.
+  @Test func leavingDuringASlowJoin() async throws {
+    let w = World()
+    w.voice.joinWaitsForALeave = true
+    await w.calls.join(channelId: channel)
+    w.calls.didActivate()
+    w.system.perform(.end(w.system.call!))
+    await w.settled()
+    #expect(w.voice.said.contains(.leave))
+    #expect(w.voice.joinEndedByALeave, "the leave did not wait behind the join")
+    #expect(w.system.connected == 0 && w.system.failed == 0)
+    #expect(w.life.ended == 1 && !w.calls.isLive)
+  }
+
+  /// A join that answers "in" once a leave was already asked (the media came just before the leave): it counts for nothing, the
+  /// system never hears the ended call connected, and the call ends as the leave says.
+  @Test func aJoinThatAnswersAfterALeaveCountsForNothing() async throws {
+    let w = World()
+    w.voice.joinSucceedsAsALeaveComes = true
+    await w.calls.join(channelId: channel)
+    w.calls.didActivate()
+    w.system.perform(.end(w.system.call!))
+    await w.settled()
+    #expect(w.system.connected == 0 && w.system.failed == 0)
+    #expect(w.life.ended == 1 && !w.calls.isLive)
+  }
+
+  /// A deactivation while the join is under way is kept: the media closes once it is in.
+  @Test func aDeactivationDuringTheJoinIsKept() async throws {
+    let w = World()
+    await w.calls.join(channelId: channel)
+    w.calls.didActivate()
+    w.calls.didDeactivate()
+    await w.settled()
+    #expect(w.voice.said == [.join(channel, micAllowed: true), .interrupted(true)])
+  }
+
+  /// A hold and an interruption are apart: the end of one leaves the media closed while the other lasts.
+  @Test func aHoldAndAnInterruptionAreApart() async throws {
+    let w = World()
+    await w.running()
+    w.calls.performHold(true)
+    w.audio.interruption(began: true)
+    w.calls.performHold(false)
+    await w.settled()
+    #expect(w.voice.said.suffix(1) == [.interrupted(true)], "still closed: the interruption lasts")
+    w.audio.interruption(began: false)
+    await w.settled()
+    #expect(w.voice.said.suffix(3) == [.interrupted(true), .interrupted(false), .routeChanged])
+  }
+
+  /// An interruption because the app was suspended never ends with a notification: it holds nothing. One that ends without
+  /// `.shouldResume` waits until the app is in sight.
+  @Test func interruptionsAsTheSystemMeansThem() async throws {
+    let w = World()
+    await w.running()
+    w.audio.interruption(began: true, appWasSuspended: true)
+    await w.settled()
+    #expect(w.voice.said == [.join(channel, micAllowed: true)], "a suspension holds nothing")
+    w.audio.interruption(began: true)
+    w.audio.interruption(began: false, shouldResume: false)
+    await w.settled()
+    #expect(w.voice.said.last == .interrupted(true), "not resumed")
+    w.calls.foreground()
+    await w.settled()
+    #expect(w.voice.said.suffix(2) == [.interrupted(false), .routeChanged])
+  }
+
+  /// Without CallKit nothing activates the session after an interruption but the app: it does before the media opens again.
+  @Test func withoutCallKitAnInterruptionsEndActivatesTheSession() async throws {
+    let w = World(route: .inApp)
+    await w.calls.join(channelId: channel)
+    await w.settled()
+    w.audio.interruption(began: true)
+    w.audio.interruption(began: false)
+    await w.settled()
+    #expect(w.port.active == [true, true])
+    #expect(w.voice.said.suffix(3) == [.interrupted(true), .interrupted(false), .routeChanged])
+  }
+
+  /// A storefront that changes during a call changes the next one: this one ends as it began, through CallKit.
+  @Test func aNewStorefrontWaitsForTheNextCall() async throws {
+    let w = World()
+    await w.running()
+    w.calls.use(.inApp)
+    #expect(w.calls.route == .callKit)
+    let call = w.system.call!
+    await w.calls.leave()
+    await w.settled()
+    #expect(w.system.requests.last == .end(call), "ended through CallKit")
+    #expect(w.calls.route == .inApp, "the next call goes without it")
+  }
+
+  /// The storefront remembered: China's routes without CallKit from the start, also offline; an unknown one changes nothing.
+  @Test func theStorefrontIsRemembered() {
+    let memory = StorefrontRoute(RememberedInMemory())
+    #expect(memory.route == .callKit)
+    memory.remember("CHN")
+    memory.remember(nil)
+    #expect(memory.route == .inApp, "offline: still China's")
+    memory.remember("SWE")
+    #expect(memory.route == .callKit)
+  }
 }
 
 extension CallTests.World {
@@ -218,20 +385,56 @@ final class FakeVoice: VoiceCalls, @unchecked Sendable {
   enum Said: Equatable { case join(String, micAllowed: Bool), leave, mute(Bool), interrupted(Bool), routeChanged }
   private let lock = NSLock()
   private var all: [Said] = []
-  private var refuses = false
+  private var flags = (join: false, mute: false, waits: false, endedByLeave: false, inAsALeaveComes: false)
+  private let left = DispatchSemaphore(value: 0)
+  private let joinAnswered = DispatchSemaphore(value: 0)
+  /// A join that answers "in" just as a leave comes, and that leave answers only after it.
+  var joinSucceedsAsALeaveComes: Bool {
+    get { lock.withLock { flags.inAsALeaveComes } }
+    set { lock.withLock { flags.inAsALeaveComes = newValue } }
+  }
   var said: [Said] { lock.withLock { all } }
   var refusesJoin: Bool {
-    get { lock.withLock { refuses } }
-    set { lock.withLock { refuses = newValue } }
+    get { lock.withLock { flags.join } }
+    set { lock.withLock { flags.join = newValue } }
   }
+  var refusesMute: Bool {
+    get { lock.withLock { flags.mute } }
+    set { lock.withLock { flags.mute = newValue } }
+  }
+  /// A join that lasts until a leave comes, as the engine's does while the media is not in; the leave ends it (E_CANCELLED).
+  var joinWaitsForALeave: Bool {
+    get { lock.withLock { flags.waits } }
+    set { lock.withLock { flags.waits = newValue } }
+  }
+  var joinEndedByALeave: Bool { lock.withLock { flags.endedByLeave } }
 
   private func note(_ s: Said) { lock.withLock { all.append(s) } }
   func voiceJoin(channelId: String, micAllowed: Bool) throws {
     note(.join(channelId, micAllowed: micAllowed))
     if refusesJoin { throw EngineError("E_NETWORK") }
+    if joinSucceedsAsALeaveComes {
+      _ = left.wait(timeout: .now() + 5)
+      joinAnswered.signal()
+      return
+    }
+    if joinWaitsForALeave {
+      // The bound is the test's own failure, not a wait for something: with the leave behind the join it never comes.
+      if left.wait(timeout: .now() + 5) == .success {
+        lock.withLock { flags.endedByLeave = true }
+        throw EngineError("E_CANCELLED")
+      }
+    }
   }
-  func voiceLeave() throws { note(.leave) }
-  func voiceMute(on: Bool) throws { note(.mute(on)) }
+  func voiceLeave() throws {
+    note(.leave)
+    left.signal()
+    if joinSucceedsAsALeaveComes { _ = joinAnswered.wait(timeout: .now() + 5) }
+  }
+  func voiceMute(on: Bool) throws {
+    note(.mute(on))
+    if refusesMute { throw EngineError("E_NETWORK") }
+  }
   func voiceInterrupted(on: Bool) throws { note(.interrupted(on)) }
   func voiceRouteChanged() throws { note(.routeChanged) }
 }
@@ -241,13 +444,17 @@ final class FakeVoice: VoiceCalls, @unchecked Sendable {
 @MainActor final class FakeSystem: CallSystem {
   weak var controller: CallKitController?
   var requests: [CallAction] = []
-  var fulfilled = 0, connected = 0, failed = 0
-  /// The call the system holds.
+  var fulfilled = 0, connected = 0, failed = 0, ended = 0
+  /// Every request refused, as CXCallController does with an error.
+  var refuses = false
+  /// The call the system holds: it goes with an end the system took, or a report.
   var call: UUID?
 
   func request(_ action: CallAction) async throws {
     requests.append(action)
+    if refuses { throw CocoaError(.featureUnsupported) }
     perform(action)
+    if case .end = action { call = nil }
   }
 
   /// The provider's delegate, as CallKit calls it.
@@ -258,13 +465,13 @@ final class FakeVoice: VoiceCalls, @unchecked Sendable {
       if controller.performStart(id) { call = id; fulfilled += 1 }
     case .mute(_, let on): controller.performMute(on)
     case .hold(_, let on): controller.performHold(on)
-    case .end: controller.performEnd(); call = nil
+    case .end: controller.performEnd()
     }
   }
 
   func reportConnected(_ call: UUID) { connected += 1 }
   func reportEnded(_ call: UUID, failed: Bool) {
-    if failed { self.failed += 1 }
+    if failed { self.failed += 1 } else { ended += 1 }
     self.call = nil
   }
 }
