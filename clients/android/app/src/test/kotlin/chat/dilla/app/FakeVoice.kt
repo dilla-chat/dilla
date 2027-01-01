@@ -23,7 +23,7 @@ class FakeVoice : VoiceCalls {
     @Volatile var view: CallView? = null
     /** The client stops as the join answers: the join went through, the room is gone by the time it is read. */
     @Volatile var roomGoneAfterJoin = false
-    /** The engine's platform hold as it keeps it: across calls, until it is told otherwise (clients/phone-engine/src/voice.rs, `held`). */
+    /** The engine's platform hold: it ends with its call, by the leave or the engine's own end (clients/phone-engine/SURFACE.md, voiceInterrupted). */
     @Volatile var engineHeld = false
         private set
     /** Whether the engine was told of a hold while the join was still under way. */
@@ -53,6 +53,7 @@ class FakeVoice : VoiceCalls {
         cancelled = true
         microphoneOpen = false
         inCall = false
+        engineHeld = false
         view = null
         left.countDown()
     }
@@ -72,8 +73,6 @@ class FakeVoice : VoiceCalls {
         if (on) microphoneOpen = false
     }
 
-    /** What a call before this one left in the engine. */
-    fun heldBefore() { engineHeld = true }
     override fun voiceRouteChanged() { asked += "route" }
     override fun callView(): CallView? = view
 
@@ -81,6 +80,7 @@ class FakeVoice : VoiceCalls {
     fun endsByItself() {
         microphoneOpen = false
         inCall = false
+        engineHeld = false
         view = view?.copy(phase = CallPhase.Ended, ended = true)
     }
 }

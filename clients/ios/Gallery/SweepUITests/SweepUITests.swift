@@ -22,6 +22,8 @@ import XCTest
   /// down, in one look. Each was looked at. One more or one less on any part fails: then somebody has to look again. To find out
   /// which one it is, open the page without `looseLines`: then the audit has its name.
   private let nameless = [("Main", [2, 2]), ("C-1.2", [2]), ("410-1.1", [2]), ("A-7.2", [2]), ("41-3.1", [2])].map { Nameless(id: $0, look: "small", counts: $1, why: "the preview of general and the long channel name, each on one line") } + [
+    Nameless(id: "HomeVoice", look: "small", counts: [2, 2, 2], why: "Main's two, the preview of general and the long channel name, on each part: the call bar makes three"),
+    Nameless(id: "J-6.3", look: "small", counts: [2, 2, 2], why: "Main's two on each part: the lost call's banner makes three"),
     Nameless(id: "DMs", look: "small", counts: [1], why: "the preview of Mira's message"),
     Nameless(id: "Activity", look: "small", counts: [3, 3], why: "“#general · Midgard Crew”, “#random · Midgard Crew” and “#loot · Midgard Crew”, on a row's first line; the audit fears for it with larger text, where it has a line of its own"),
     Nameless(id: "Activity:state=kinds", look: "small", counts: [4], why: "the same three places, the last of them ends in …, and the “Sam, Lin, Björn” beside the missed call"),

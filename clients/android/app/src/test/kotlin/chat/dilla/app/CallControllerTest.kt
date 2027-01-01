@@ -251,17 +251,36 @@ class CallControllerTest {
         assertFalse(voice.microphoneOpen)
     }
 
-    @Test fun aHoldLeftInTheEngineByTheLastCallIsLiftedBeforeTheNextJoin() {
+    @Test fun aCallThatEndedHeldTellsTheNextJoinNothingOfIt() {
         val call = joined()
         onMain { controller.telecomInactive(call, true) }
-        // The engine's end of a held call: nobody tells it the hold is over.
+        settle()
+        // The engine's end of a held call: the hold ends with it, in the engine.
         voice.endsByItself()
         onMain { controller.roomChanged(call, voice.callView()) }
         settle()
-        assertTrue(voice.engineHeld)
+        voice.asked.clear()
         joined()
-        assertFalse(voice.engineHeld)
+        assertEquals("nothing of the last call's hold is told", listOf("join true"), voice.asked)
         assertTrue("the new call's microphone opens", voice.microphoneOpen)
+    }
+
+    @Test fun aHoldDuringTheJoinAfterAHeldCallIsStillTold() {
+        val call = joined()
+        onMain { controller.telecomInactive(call, true) }
+        settle()
+        onMain { controller.leave() }
+        settle()
+        voice.asked.clear()
+        // The next call: Telecom holds it while its join runs (nothing of the last call's hold is remembered).
+        voice.joinGate = CountDownLatch(1)
+        onMain { controller.join(CHANNEL, true) }
+        val next = system.call!!
+        onMain { controller.telecomInactive(next, true) }
+        voice.joinGate.countDown()
+        settle()
+        assertEquals("interrupted true", voice.asked.first { it.startsWith("interrupted") })
+        assertFalse(voice.microphoneOpen)
     }
 
     @Test fun aJoinWhoseRoomIsGoneWhenReadEndsTheCall() {

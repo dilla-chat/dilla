@@ -2116,7 +2116,7 @@ for (const [workflow, text] of [['server', REAL_SERVER]]) {
 const mobileProblems = (change) => checkMobileWorkflow(workflowsRoot({ 'mobile.yml': change }));
 
 test('mobile.yml holds its change filter and its ok check, and the checker is wired to it', () => {
-  assert.deepEqual(REQUIRED_JOBS.mobile, ['changes', 'design', 'android', 'engine', 'mobile-ok']);
+  assert.deepEqual(REQUIRED_JOBS.mobile, ['changes', 'design', 'android', 'engine', 'ios', 'mobile-ok']);
   assert.deepEqual(checkMobileWorkflow(REPO_ROOT), []);
   const cli = spawnSync(process.execPath, [SCRIPT_PATH, workflowsRoot({ 'mobile.yml': (text) => mustChange(text, 'name: mobile\n', 'name: phones\n') })], { encoding: 'utf8' });
   assert.notEqual(cli.status, 0);
@@ -2127,8 +2127,8 @@ test('mobile-ok reports on every change, and passes when no phone job had to run
   const { jobs } = yaml.load(readFileSync(join(REPO_ROOT, '.github', 'workflows', 'mobile.yml'), 'utf8'));
   const ok = jobs['mobile-ok'];
   assert.equal(ok.if, 'always()');
-  assert.deepEqual(ok.needs, ['changes', 'design', 'android', 'engine']);
-  const of = (changes, design, android, engine = android) => ({ changes: { result: changes }, design: { result: design }, android: { result: android }, engine: { result: engine } });
+  assert.deepEqual(ok.needs, ['changes', 'design', 'android', 'engine', 'ios']);
+  const of = (changes, design, android, engine = android, ios = android) => ({ changes: { result: changes }, design: { result: design }, android: { result: android }, engine: { result: engine }, ios: { result: ios } });
   for (const github of [SAME_REPO_PR, FORK_PR, MAIN_PUSH]) {
     assert.equal(okJobPasses(ok, of('success', 'success', 'success'), github), true);
     assert.equal(okJobPasses(ok, of('success', 'skipped', 'skipped'), github), true, 'the phone jobs skipped by their area');
@@ -2137,6 +2137,7 @@ test('mobile-ok reports on every change, and passes when no phone job had to run
       assert.equal(okJobPasses(ok, of('success', result, 'success'), github), false, `changes green, design ${result}`);
       assert.equal(okJobPasses(ok, of('success', 'success', result), github), false, `changes green, android ${result}`);
       assert.equal(okJobPasses(ok, of('success', 'success', 'success', result), github), false, `changes green, engine ${result}`);
+      assert.equal(okJobPasses(ok, of('success', 'success', 'success', 'success', result), github), false, `changes green, ios ${result}`);
     }
   }
   for (const [what, from, to, needle] of [
@@ -2144,8 +2145,8 @@ test('mobile-ok reports on every change, and passes when no phone job had to run
     ['no pull request at all', '  pull_request:\n', '', 'with no paths'],
     ['a schedule', '  pull_request:\n', "  pull_request:\n  schedule:\n    - cron: '17 2 * * *'\n", 'with no paths'],
     ['an ok job that a failed need skips', '\n    if: always()\n', '\n', 'job "mobile-ok" must carry the job-level if: always()'],
-    ['an ok job that needs nothing', '    needs: [changes, design, android, engine]\n', '    needs: []\n', 'job "mobile-ok" must list every other job'],
-    ['an ok job that leaves a phone job out', '    needs: [changes, design, android, engine]\n', '    needs: [changes, design, android]\n', 'job "mobile-ok" must list every other job'],
+    ['an ok job that needs nothing', '    needs: [changes, design, android, engine, ios]\n', '    needs: []\n', 'job "mobile-ok" must list every other job'],
+    ['an ok job that leaves a phone job out', '    needs: [changes, design, android, engine, ios]\n', '    needs: [changes, design, android, engine]\n', 'job "mobile-ok" must list every other job'],
     ['a phone job without its gate', "    if: needs.changes.outputs.mobile != 'false'\n", '', 'job "design"'],
     ['the Android job without its gate', " if: needs.changes.outputs.mobile != 'false' || needs.changes.outputs.phone-engine != 'false'\n", '\n', 'job "android" must carry the job-level if: needs.changes.outputs.mobile != \'false\' || needs.changes.outputs.phone-engine != \'false\''],
     ['the Android job on another area', " if: needs.changes.outputs.mobile != 'false' || needs.changes.outputs.phone-engine != 'false'\n", " if: needs.changes.outputs.desktop != 'false'\n", 'job "android" must carry the job-level if:'],
@@ -2178,6 +2179,19 @@ test('mobile-ok reports on every change, and passes when no phone job had to run
     ['Gradle without the verification metadata in force', ' --dependency-verification strict', ' --dependency-verification lenient', 'job "android" is missing: run: ./gradlew'],
     ['a module left untested', ' :gallery:testDebugUnitTest', '', 'job "android" is missing: run: ./gradlew'],
     ['a third-party Gradle action', '      - name: Unit tests of', '      - uses: gradle/actions/setup-gradle@0000000000000000000000000000000000000000 # v5\n      - name: Unit tests of', 'gradle/actions/setup-gradle@0000000000000000000000000000000000000000 is not a GitHub-owned action'],
+    // The iOS job (C1): one Mac, a named Xcode, the engine with voice over the checked libwebrtc, XcodeGen by digest, both packages' tests, the app.
+    ['the iOS job without its gate', "  ios:\n    needs: [changes]\n    if: needs.changes.outputs.mobile != 'false'\n", '  ios:\n    needs: [changes]\n', 'job "ios" must carry the job-level if:'],
+    ['the iOS job on the engine\'s inputs too, a Mac for every dilla-client change', "  ios:\n    needs: [changes]\n    if: needs.changes.outputs.mobile != 'false'\n", "  ios:\n    needs: [changes]\n    if: needs.changes.outputs.mobile != 'false' || needs.changes.outputs.phone-engine != 'false'\n", 'job "ios" must carry the job-level if:'],
+    ['the iOS job on the image\'s default Xcode', '      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer\n', '', 'job "ios" is missing: DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer'],
+    ['the iOS job on another image', '    runs-on: xcode-27\n', '    runs-on: macos-15\n', 'job "ios" is missing: runs-on: xcode-27'],
+    ['the iOS engine without its checked libwebrtc', '      - run: bash scripts/fetch-libwebrtc.sh aarch64-apple-ios-sim "$PHONE_ENGINE_LIBWEBRTC"\n', '', 'job "ios" is missing: - run: bash scripts/fetch-libwebrtc.sh aarch64-apple-ios-sim'],
+    ['the checked libwebrtc where the engine does not look', '      PHONE_ENGINE_LIBWEBRTC: ${{ github.workspace }}/target-phone/libwebrtc\n', '', 'job "ios" is missing: PHONE_ENGINE_LIBWEBRTC:'],
+    ['no iOS engine', '      - run: bash clients/phone-engine/build-ios.sh simulator\n', '', 'job "ios" is missing: - run: bash clients/phone-engine/build-ios.sh simulator'],
+    ['an XcodeGen of the image, unchecked', '      - run: sh clients/ios/scripts/fetch-xcodegen.sh "$RUNNER_TEMP/xcodegen" >> "$GITHUB_ENV"\n', '', 'job "ios" is missing: - run: sh clients/ios/scripts/fetch-xcodegen.sh'],
+    ['the projects not generated', '      - run: sh clients/ios/scripts/generate.sh\n', '', 'job "ios" is missing: - run: sh clients/ios/scripts/generate.sh'],
+    ['PhoneClient untested', '          swift test --package-path PhoneClient --scratch-path "$RUNNER_TEMP/swiftpm/pc"\n', '', 'job "ios" is missing: swift test --package-path PhoneClient'],
+    ['ScreenModels untested', '          swift test --package-path ScreenModels --scratch-path "$RUNNER_TEMP/swiftpm/sm"\n', '', 'job "ios" is missing: swift test --package-path ScreenModels'],
+    ['no app built', ' CODE_SIGNING_ALLOWED=NO build\n', ' CODE_SIGNING_ALLOWED=NO -showBuildSettings\n', 'job "ios" is missing: run: xcodebuild -project App/Dilla.xcodeproj'],
     ['the stale check gone', '      - run: npm run check:phone-design\n', '', 'job "design" is missing: - run: npm run check:phone-design'],
     ['the source check gone', '      - run: node scripts/check-phone-sources.mjs\n', '', 'job "design" is missing: - run: node scripts/check-phone-sources.mjs'],
     ['one test file gone', ' scripts/check-phone-sources.test.mjs\n', '\n', 'job "design" is missing: - run: node --test'],
@@ -5100,11 +5114,22 @@ test('every Rust CI job uses sccache, and no release build does', () => {
   assert.ok(sccacheProblems({ 'desktop-gpui.yml': (t) => mustChange(t, action, '\n') }).some((p) => p.includes('desktop-gpui.yml') && p.includes('must run mozilla-actions/sccache-action')));
   assert.ok(sccacheProblems({ 'mobile.yml': (t) => mustChange(t, action, '\n') }).some((p) => p.includes('mobile.yml') && p.includes('"android" must run mozilla-actions/sccache-action')));
   assert.ok(sccacheProblems({ 'mobile.yml': (t) => mustChange(t, '      RUSTC_WRAPPER: sccache\n', '') }).some((p) => p.includes('mobile.yml') && p.includes('"android" must set env RUSTC_WRAPPER')));
-  const engineJob = (t) => t.slice(t.indexOf('\n  engine:\n'), t.indexOf('\n  mobile-ok:\n'));
+  const engineJob = (t) => t.slice(t.indexOf('\n  engine:\n'), t.indexOf('\n  ios:\n'));
   const inEngine = (from, to) => (t) => t.replace(engineJob(t), mustChange(engineJob(t), from, to));
   assert.ok(sccacheProblems({ 'mobile.yml': inEngine(action, '\n') }).some((p) => p.includes('mobile.yml') && p.includes('"engine" must run mozilla-actions/sccache-action')));
   assert.ok(sccacheProblems({ 'mobile.yml': inEngine('      RUSTC_WRAPPER: sccache\n', '') }).some((p) => p.includes('mobile.yml') && p.includes('"engine" must set env RUSTC_WRAPPER')));
   assert.ok(sccacheProblems({ 'mobile.yml': inEngine('        run: sccache --show-stats\n', '        run: echo done\n') }).some((p) => p.includes('"engine" must end with a step')));
+  // The iOS job compiles the engine through build-ios.sh: a Rust job like the others, though no cargo stands in it.
+  const iosJob = (t) => t.slice(t.indexOf('\n  ios:\n'), t.indexOf('\n  mobile-ok:\n'));
+  const inIos = (from, to) => (t) => t.replace(iosJob(t), mustChange(iosJob(t), from, to));
+  assert.ok(sccacheProblems({ 'mobile.yml': inIos(action, '\n') }).some((p) => p.includes('"ios" must run mozilla-actions/sccache-action')));
+  assert.ok(sccacheProblems({ 'mobile.yml': inIos('      RUSTC_WRAPPER: sccache\n', '') }).some((p) => p.includes('"ios" must set env RUSTC_WRAPPER')));
+  assert.ok(sccacheProblems({ 'mobile.yml': inIos('        run: sccache --show-stats\n', '        run: echo done\n') }).some((p) => p.includes('"ios" must end with a step')));
+  // SwiftPM's build folders are cached under runner.temp, never in the workspace, where the engine's build folder lies.
+  for (const path of ['clients/ios/.build', '${{ github.workspace }}/swiftpm', '${{ env.PHONE_ENGINE_OUT }}']) {
+    const problems = sccacheProblems({ 'mobile.yml': inIos('          path: ${{ runner.temp }}/swiftpm\n', `          path: ${path}\n`) });
+    assert.ok(problems.some((p) => p.startsWith('mobile.yml: job "ios"') && p.includes('the phone engine\'s build folder')), `${path}: ${problems.join('|')}`);
+  }
   assert.ok(sccacheProblems({ 'server.yml': (t) => mustChange(t, 'run: sccache --show-stats', 'run: true') }).some((p) => p.includes('must end with a step `if: always()`')));
   for (const file of RELEASE_BUILD_FILES) {
     const problems = sccacheProblems({ [file]: (t) => `${t}\n# RUSTC_WRAPPER: sccache\n` });

@@ -50,7 +50,16 @@ struct HomeScreen: View {
       // The card keeps all of its words: the list under it gives way on a short screen, and scrolls.
       .fixedSize(horizontal: false, vertical: true)
       list.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-      if let bar = state.callBar { CallBarView(bar: bar) { send(.openCall) } mute: { send(.toggleMute) } leave: { send(.leaveCall) }.transition(look.reducedMotion ? .identity : .move(edge: .bottom)) }
+      if let bar = state.callBar {
+        CallBarView(bar: bar) { send(.openCall) } mute: { send(.toggleMute) } leave: { send(.leaveCall) }.transition(look.reducedMotion ? .identity : .move(edge: .bottom))
+      } else if let lost = state.callLost {
+        // Only a dropped connection is said to be one, and only there is Rejoin: an end the engine does not name is said neutrally.
+        BannerView(
+          kind: lost.dropped ? .warning : .news, text: lost.dropped ? Words.j3YouAreNoLongerIn(room: lost.room.isolated) : Words.removedNotice(server: lost.room.isolated),
+          button: lost.dropped ? (title: Words.j3Rejoin(), action: { send(.rejoin) }) : nil
+        )
+        .padding(.horizontal, Sizes.marginBanner).padding(.bottom, Sizes.bannerMarginTop).fixedSize(horizontal: false, vertical: true)
+      }
       TabsBar(active: .home, marks: state.tabs, isCovered: state.servers != nil) { send(.tab($0)) }
     }
   }

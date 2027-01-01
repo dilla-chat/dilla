@@ -44,10 +44,10 @@ class CallController(private val system: CallSystem, private val line: VoiceLine
         /** A leave was asked for: nothing the join answers after it counts. */
         var ending = false
         val pauses = mutableSetOf<Pause>()
+        /** The hold as the engine was told it for this call. The engine starts every call un-held: a hold ends with its call (SURFACE.md, voiceInterrupted). */
+        var engineHeld = false
     }
     private var call: Call? = null
-    /** The platform hold as the engine was last told it. The engine keeps it across calls (its `held`), so the next join is told first. */
-    private var engineHeld = false
 
     /** Whether a call lives: starting, joined, or held. */
     val isLive: Boolean get() = call != null
@@ -135,8 +135,8 @@ class CallController(private val system: CallSystem, private val line: VoiceLine
 
     private fun joinNow(current: Call, channelId: String) {
         current.joining = true
-        // The engine starts the call held or not as it was last told: a hold an earlier call left there is lifted first.
-        tellHold(current.pauses.isNotEmpty(), urgent = false)
+        // A hold Telecom gave while the call was being added is told before the join: the engine holds the call it starts.
+        tellHold(current, current.pauses.isNotEmpty(), urgent = false)
         line.send({ it.voiceJoin(channelId, current.micAllowed) }) { done ->
             // A leave asked for while the join was under way ends the call: nothing the join answers counts.
             if (call !== current || current.ending) return@send
@@ -150,7 +150,7 @@ class CallController(private val system: CallSystem, private val line: VoiceLine
             // Told only where nothing holds it: a call held during its join (a carrier call answered meanwhile) waits for Telecom's
             // onSetActive or the room's Resume.
             if (current.pauses.isEmpty()) system.connected(current.id)
-            tellHold(current.pauses.isNotEmpty(), urgent = false)
+            tellHold(current, current.pauses.isNotEmpty(), urgent = false)
             shown(current)
         }
     }
@@ -184,17 +184,17 @@ class CallController(private val system: CallSystem, private val line: VoiceLine
         val now = current.pauses.isNotEmpty()
         if (current.ending || now == was) return
         if (current.joined) {
-            tellHold(now, urgent = false)
+            tellHold(current, now, urgent = false)
             if (!now) line.send({ it.voiceRouteChanged() })
         } else if (current.joining) {
             // Beside the join under way: the engine holds the call it is starting, so its microphone never opens meanwhile.
-            tellHold(now, urgent = true)
+            tellHold(current, now, urgent = true)
         }
     }
 
-    private fun tellHold(on: Boolean, urgent: Boolean) {
-        if (on == engineHeld) return
-        engineHeld = on
+    private fun tellHold(current: Call, on: Boolean, urgent: Boolean) {
+        if (on == current.engineHeld) return
+        current.engineHeld = on
         if (urgent) line.sendNow({ it.voiceInterrupted(on) }) else line.send({ it.voiceInterrupted(on) })
     }
 

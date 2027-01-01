@@ -14,7 +14,7 @@
 # hold an engine built with PHONE_ENGINE_PROBE=1 (the probe's own test is in that test APK too).
 # Usage: live.sh [passes]   (default 1; the plan asks for three in a row)
 # Needs SHELL_OUT (the Gradle build folder), ANDROID_HOME, JAVA_HOME, PHONE_ENGINE_OUT as build-android.sh wrote it, WALK_HOST (the built
-# walk-host) with DILLA_TESTHOST and DILLA_CORE_WASI for it, and node. Every step has a time limit. Exit: 0 every pass passed, 1 a step failed,
+# walk-host) with DILLA_TESTHOST and DILLA_CORE_WASI for it, call-peer beside it (or DILLA_CALL_PEER; WALK.md), and node. Every step has a time limit. Exit: 0 every pass passed, 1 a step failed,
 # 2 usage.
 set -euo pipefail
 : "${SHELL_OUT:?}" "${ANDROID_HOME:?}" "${JAVA_HOME:?}" "${WALK_HOST:?set WALK_HOST to the built walk-host}"

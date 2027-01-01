@@ -276,6 +276,8 @@ export const JOB_GATES = {
     android: ['mobile', 'phone-engine'],
     // The phone engine's own fmt, clippy, unit and live tests, on the same areas.
     engine: ['mobile', 'phone-engine'],
+    // The iOS app, on a Mac: for a phone change alone (a Mac minute is dear; the Android job catches an engine input's change).
+    ios: ['mobile'],
   },
 };
 
