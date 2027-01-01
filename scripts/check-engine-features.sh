@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Fails a phone engine build that would turn on dilla-client's `testing` or `testing-host` (a store that reads as open,
-# the test host and its accounts). clients/phone-engine/build-android.sh runs it before it compiles, with the features and
-# target it builds with. dilla-client is `#![forbid(unsafe_code)]`, so unlike the crates check-engine-so.sh reads it can
+# the test host and its accounts). clients/phone-engine/build-android.sh and build-ios.sh run it before they compile, with
+# the features and target they build with. dilla-client is `#![forbid(unsafe_code)]`, so unlike the crates check-engine-so.sh reads it can
 # export no marker; this asks cargo instead. cargo tree resolves the features as the build does, through any chain of
 # crates and features, which reading the Cargo.toml files would not; `-e normal,features` leaves the dev-dependencies out,
 # and with them what their features turn on (phone-engine's tests enable `testing-host` that way).

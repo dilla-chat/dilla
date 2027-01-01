@@ -85,17 +85,18 @@ case "$machine" in
   *X86-64*) abi=x86_64 ;;
   *) abi=unknown ;;
 esac
-size=$(stat -c %s "$so")
+size=$(stat -c %s "$so") && [[ $size =~ ^[0-9]+$ ]] || { echo "check-engine-so: cannot read the size of $so" >&2; exit 2; }
 gz=$(gzip -9 -c "$so" | wc -c)
 echo "check-engine-so: $abi: $size bytes stripped, $gz bytes gzip -9; $have Java_livekit_org_webrtc_* exported of $want"
 budget_file=${ENGINE_SIZE_BUDGET:-$here/../clients/phone-engine/size-budget.json}
 if [ -f "$budget_file" ]; then
   command -v jq >/dev/null 2>&1 || { echo "check-engine-so: jq is not installed (reads size-budget.json)" >&2; exit 2; }
-  # A whole number of bytes above 0, or nothing: anything else would pass a comparison that cannot be made.
-  budget=$(jq -r --arg abi "$abi" '.android[$abi].stripped | if type == "number" and . > 0 and . == floor then . else empty end' "$budget_file") ||
+  # Only plain digits can be compared: bash reads 1000.0 or 1E+30 (as jq prints them) as an error, which an `elif`
+  # takes for "not over". -s reads every document of the file, and only a file of one counts.
+  budget=$(jq -rs --arg abi "$abi" 'if length == 1 then .[0].android[$abi].stripped | numbers else empty end' "$budget_file") ||
     { echo "check-engine-so: $budget_file does not parse" >&2; exit 2; }
-  if [ -z "$budget" ]; then
-    finding "size-budget.json has no android[\"$abi\"].stripped (a whole number of bytes)"
+  if ! [[ $budget =~ ^[1-9][0-9]{0,17}$ ]]; then
+    finding "size-budget.json has no android[\"$abi\"].stripped (a whole number of bytes in plain digits, in one JSON document)"
   elif [ "$size" -gt "$budget" ]; then
     finding "is $size bytes, over the budget of $budget (raising it is a reviewed change)"
   fi

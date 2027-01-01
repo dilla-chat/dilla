@@ -48,6 +48,11 @@ test('a shipped build without dilla-client\'s test features passes, though the d
   assert.equal(r.status, 0, r.stderr);
 });
 
+test('no features at all (build-ios.sh with PHONE_ENGINE_FEATURES empty) passes', { skip }, () => {
+  const r = guard(workspace(), '');
+  assert.equal(r.status, 0, r.stderr);
+});
+
 test('a feature that turns on dilla-client/testing through another crate fails', { skip }, () => {
   const r = guard(workspace(), 'leak');
   assert.equal(r.status, 1);
@@ -103,4 +108,11 @@ test('build-android.sh runs the guard before it compiles, and keeps libwebrtc by
   const at = script.indexOf('check-engine-features.sh" "$here/Cargo.toml" "$features" "$target"');
   assert.ok(at > 0 && at < script.indexOf('nice -n 19 cargo'), 'the guard, before the first compile');
   assert.equal(script.match(/tree-manifest\.sh" "\$webrtc"/g)?.length, 2, 'the list written and compared');
+});
+
+test('build-ios.sh runs the guard for every target before it compiles', () => {
+  const script = readFileSync(join(here, '..', 'clients', 'phone-engine', 'build-ios.sh'), 'utf8');
+  const loop = script.indexOf('for target in "${targets[@]}"; do\n');
+  const at = script.indexOf('check-engine-features.sh" "$here/Cargo.toml" "$wanted" "$target"');
+  assert.ok(loop > 0 && at > loop && at < script.indexOf('nice -n 19 cargo'), 'the guard, in the targets\' loop and before the first compile');
 });

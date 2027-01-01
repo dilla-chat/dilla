@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 const TEST_ROOT = mkdtempSync(join(tmpdir(), 'dilla-ci-run-'));
 process.on('exit', () => rmSync(TEST_ROOT, { recursive: true, force: true }));
 import { areasFor, BOT_AREA, BOT_SHARDS, FORCES, gateExpression, gpuiLinuxShards, JOB_GATES, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
-import { checkAndroidReleaseWorkflow, ANDROID_CERT_SHA256, checkMobileWorkflow, audioFigureProblems, BOT_HELPER_BUILD, botShardProblems, GO_POSTGRES_DSN, desktopAutomationSuiteProblems, checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_ASK_FEED, GPUI_SIGN_WATCHDOG, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, DESKTOP_PUBLISH_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, GPUI_SIGN_JOBS, GPUI_SIGN_NEEDS, GPUI_SIGN_ENVIRONMENTS, GPUI_SIGN_FIRST_ATTEMPT_JOBS, GPUI_SIGN_RERUN_JOBS, GPUI_SIGN_PUBLISH_IF, GPUI_SIGN_PUBLISH_RECHECK, GPUI_SIGN_PUBLISH_RECHECK_ENV, GPUI_SIGN_GATE_OUTPUTS, GPUI_SIGN_PUBLISH_JOB_KEYS, GPUI_SIGN_PUBLISH_STEP_KEYS, GPUI_SIGN_RUNS_ON, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_RENDER_FONTS, GPUI_RENDER_FONT_LEFT_OUT, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkActionPins, unpinned, ARTIFACT_MAJORS, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, OK_NEEDS_RULE, OK_NEEDS_STEP, GPUI_SHARE_FPS_END, GPUI_SHARE_FPS_LINES, GPUI_SHARE_FPS_60, GPUI_SHARE_FPS_30, GPUI_SHARE_FPS_COMMENT, GPUI_NIGHTLY_REPORT_IF, GPUI_NIGHTLY_REPORT_STEP } from './check-ci-workflow.mjs';
+import { checkSizeBudgetOverride, checkAndroidReleaseWorkflow, ANDROID_CERT_SHA256, checkMobileWorkflow, audioFigureProblems, BOT_HELPER_BUILD, botShardProblems, GO_POSTGRES_DSN, desktopAutomationSuiteProblems, checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_ASK_FEED, GPUI_SIGN_WATCHDOG, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, DESKTOP_PUBLISH_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, GPUI_SIGN_JOBS, GPUI_SIGN_NEEDS, GPUI_SIGN_ENVIRONMENTS, GPUI_SIGN_FIRST_ATTEMPT_JOBS, GPUI_SIGN_RERUN_JOBS, GPUI_SIGN_PUBLISH_IF, GPUI_SIGN_PUBLISH_RECHECK, GPUI_SIGN_PUBLISH_RECHECK_ENV, GPUI_SIGN_GATE_OUTPUTS, GPUI_SIGN_PUBLISH_JOB_KEYS, GPUI_SIGN_PUBLISH_STEP_KEYS, GPUI_SIGN_RUNS_ON, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_RENDER_FONTS, GPUI_RENDER_FONT_LEFT_OUT, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkActionPins, unpinned, ARTIFACT_MAJORS, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, OK_NEEDS_RULE, OK_NEEDS_STEP, GPUI_SHARE_FPS_END, GPUI_SHARE_FPS_LINES, GPUI_SHARE_FPS_60, GPUI_SHARE_FPS_30, GPUI_SHARE_FPS_COMMENT, GPUI_NIGHTLY_REPORT_IF, GPUI_NIGHTLY_REPORT_STEP } from './check-ci-workflow.mjs';
 import { SIGN_BUILD_JOBS, SIGN_CANCEL_STEP, SIGN_STARVED_MARKER, SIGN_WATCHDOG_JOB } from './ci-rerun-starved.mjs';
 import { conclusionOf, PASSING_RESULTS, resultsOfNeeds } from './ci-nightly-issue.mjs';
 import { POSTGRES_ENV, SETS as GO_SHARD_SETS } from './go-shard.mjs';
@@ -2168,11 +2168,12 @@ test('mobile-ok reports on every change, and passes when no phone job had to run
     ['an old WASI core', '          cargo build -p dilla-core-wasi --target wasm32-wasip1 --release --locked\n', '', 'job "engine" is missing: cargo build -p dilla-core-wasi'],
     ['the test host not handed on', '            echo "DILLA_TESTHOST=$GITHUB_WORKSPACE/target/dilla-testhost"\n', '', 'job "engine" is missing: echo "DILLA_TESTHOST='],
     ['the engine\'s inputs missing from the filter', '      phone-engine: ${{ steps.areas.outputs.phone-engine }}\n', '', 'job "changes" is missing: phone-engine:'],
-    ['no engine before Gradle', '      - run: bash clients/phone-engine/build-android.sh x86_64\n', '', 'job "android" is missing: - run: bash clients/phone-engine/build-android.sh x86_64'],
+    ['no engine before Gradle', '      - run: bash clients/phone-engine/build-android.sh x86_64 arm64\n', '', 'job "android" is missing: - run: bash clients/phone-engine/build-android.sh x86_64 arm64'],
+    ['the phones\' ABI, and its size budget, left out of pull requests', 'build-android.sh x86_64 arm64\n', 'build-android.sh x86_64\n', 'job "android" is missing: - run: bash clients/phone-engine/build-android.sh x86_64 arm64'],
     ['the APK check gone', '      - run: bash scripts/check-android-apk.sh clients/android/app/build/outputs/apk/release/app-release-unsigned.apk x86_64\n', '', 'job "android" is missing: - run: bash scripts/check-android-apk.sh'],
     ['no release APK built', ' :engine:assembleDebug :app:assembleRelease', ' :engine:assembleDebug', 'job "android" is missing: run: ./gradlew'],
     ['the library checks\' tests gone', '      - run: node --test scripts/check-engine-so.test.mjs scripts/check-android-apk.test.mjs scripts/phone-engine-build.test.mjs\n', '', 'job "android" is missing: - run: node --test scripts/check-engine-so.test.mjs'],
-    ['the engine for both ABIs, without the Rust target of the phones', '      - run: rustup target add x86_64-linux-android\n', '', 'job "android" is missing: - run: rustup target add x86_64-linux-android'],
+    ['the engine for both ABIs, without the Rust target of the phones', '      - run: rustup target add x86_64-linux-android aarch64-linux-android\n', '', 'job "android" is missing: - run: rustup target add x86_64-linux-android aarch64-linux-android'],
     ['no NDK', " 'ndk;28.2.13676358'", '', "job \"android\" is missing: 'ndk;28.2.13676358'"],
     ['Gradle without the verification metadata in force', ' --dependency-verification strict', ' --dependency-verification lenient', 'job "android" is missing: run: ./gradlew'],
     ['a module left untested', ' :gallery:testDebugUnitTest', '', 'job "android" is missing: run: ./gradlew'],
@@ -5130,6 +5131,34 @@ test('no CI cache holds the phone engine\'s build folder', () => {
     const problems = sccacheProblems({ 'mobile.yml': (t) => mustChange(t, registry, `${registry}            ${path}\n`) });
     assert.ok(problems.some((p) => p.startsWith('mobile.yml: job "android"') && p.includes('the phone engine\'s build folder')), `${path}: ${problems.join('|')}`);
   }
+});
+
+test('a CI cache path that could take in the phone engine\'s build folder or its libwebrtc is refused', () => {
+  const registry = '            ~/.cargo/git\n';
+  const add = (path) => sccacheProblems({ 'mobile.yml': (t) => mustChange(t, registry, `${registry}            ${path}\n`) });
+  for (const path of [
+    'target*', 'target-*', '*-phone', './target*', '${{ github.workspace }}/target*', '**/libwebrtc', '${{ github.workspace }}/**/libwebrtc',
+    'target-phon?', 'target-[p]hone', '{target-phone,x}', '~/**', '~/work', '~/./work', '/home/runner/work', '~/.cargo/../work', '${{ matrix.dir }}', '${{ runner.temp }}/../work',
+    'libwebrtc', '${{ runner.temp }}/libwebrtc',
+  ]) {
+    const problems = add(path);
+    assert.ok(problems.some((p) => p.startsWith('mobile.yml: job "android"') && p.includes('the phone engine\'s build folder')), `${path}: ${problems.join('|')}`);
+  }
+  for (const path of ['~/.gradle/caches', '~/.cache/sccache', '${{ runner.temp }}/ucd']) assert.deepEqual(add(path), [], path);
+});
+
+test('no workflow sets ENGINE_SIZE_BUDGET: the size checks read the committed budget', () => {
+  assert.deepEqual(checkSizeBudgetOverride(REPO_ROOT), []);
+  for (const [file, from, to] of [
+    ['mobile.yml', "      CARGO_INCREMENTAL: '0'\n", "      CARGO_INCREMENTAL: '0'\n      ENGINE_SIZE_BUDGET: /dev/null\n"],
+    ['android-release.yml', '      - run: bash clients/phone-engine/build-android.sh arm64\n', '      - run: echo "ENGINE_SIZE_BUDGET=x" >> "$GITHUB_ENV"\n      - run: bash clients/phone-engine/build-android.sh arm64\n'],
+    ['server.yml', 'jobs:\n', 'env:\n  ENGINE_SIZE_BUDGET: x\njobs:\n'],
+  ]) {
+    const problems = checkSizeBudgetOverride(sccacheRoot({ [file]: (t) => mustChange(t, from, to) }));
+    assert.ok(problems.some((p) => p.startsWith(`${file}:`) && p.includes('ENGINE_SIZE_BUDGET')), `${file}: ${problems.join('|')}`);
+  }
+  const cli = spawnSync(process.execPath, [SCRIPT_PATH, workflowsRoot({ 'mobile.yml': (t) => mustChange(t, "      CARGO_INCREMENTAL: '0'\n", "      CARGO_INCREMENTAL: '0'\n      ENGINE_SIZE_BUDGET: x\n") })], { encoding: 'utf8' });
+  assert.match(cli.stderr, /^mobile\.yml:\d+: sets ENGINE_SIZE_BUDGET/m);
 });
 
 test('sccache falls back on cache I/O errors', () => {

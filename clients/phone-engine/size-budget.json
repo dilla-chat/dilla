@@ -12,7 +12,7 @@
     "x86_64": {
       "stripped": 64500000,
       "stripped_measured": 61409368,
-      "stripped_source": "libphone_engine.so as clients/phone-engine/build-android.sh x86_64 writes it (the emulator's ABI, which CI builds; not released), Linux, 2027-01-01"
+      "stripped_source": "libphone_engine.so as clients/phone-engine/build-android.sh x86_64 writes it (the emulator's ABI; not released), Linux, 2027-01-01"
     }
   },
   "ios": {

@@ -148,6 +148,24 @@ test('size-budget.json missing, empty, malformed or not a whole number of bytes 
   }
 });
 
+test('a budget bash cannot compare, or a file of two JSON documents, never passes', { skip }, () => {
+  const so = library([...JNI, ...ENGINE]);
+  const a = archive(JNI);
+  const abi = process.arch === 'arm64' ? 'arm64-v8a' : 'x86_64';
+  const doc = (value) => `{"android":{"${abi}":{"stripped":${value}}}}`;
+  // Written as text: JSON.stringify writes none of these spellings.
+  for (const [what, body] of [
+    ['1000.0', doc('1000.0')], ['1e3', doc('1e3')], ['1e30', doc('1e30')], ['5.6e7', doc('5.6e7')],
+    ['two documents', `${doc(1)}\n${doc('1000000000')}\n`], ['two documents, the first roomy', `${doc('1000000000')}\n${doc(1)}\n`],
+  ]) {
+    const file = join(dir, `odd${++n}.json`);
+    writeFileSync(file, body);
+    const r = run([so, a], { ENGINE_SIZE_BUDGET: file });
+    assert.notEqual(r.status, 0, `${what}: ${r.stdout}${r.stderr}`);
+    assert.doesNotMatch(r.stdout, /passes/, what);
+  }
+});
+
 test('the committed size-budget.json holds a budget for both ABIs and the release APK', () => {
   const b = JSON.parse(readFileSync(join(dirname(script), '..', 'clients/phone-engine/size-budget.json'), 'utf8'));
   for (const [abi, key] of [['arm64-v8a', 'stripped'], ['x86_64', 'stripped'], ['arm64-v8a', 'apk']]) {

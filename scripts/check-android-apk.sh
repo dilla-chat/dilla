@@ -10,8 +10,9 @@
 #     livekit.org.jni_zero.JniZero (what webrtc::InitAndroid looks up in JNI_OnLoad), chat.dilla.engine.UniffiLib (the
 #     glue's JNA library), chat.dilla.engine.NativeInit (its native method is bound by name) and com.sun.jna.Native
 #     (libjnidispatch.so binds to it by name);
-#   - it kept the method names bound by name too: NativeInit.initAndroid, and UniffiLib's uniffi_phone_engine_fn_* (JNA's
-#     direct mapping finds each in the library under the method's own name);
+#   - it kept the method names bound by name too: NativeInit.initAndroid, and every uniffi_phone_engine_fn_* of UniffiLib
+#     that the generated Kotlin declares ($PHONE_ENGINE_OUT/kotlin, as build-android.sh writes it), for JNA's direct
+#     mapping finds each in the library under the method's own name;
 #   - the release APK (the ABI arm64-v8a alone) is within `.android["arm64-v8a"].apk` bytes of
 #     clients/phone-engine/size-budget.json (ENGINE_SIZE_BUDGET overrides the path). A missing file, or one without that
 #     number, fails. Other ABI sets (CI's x86_64 build, which is not released) have no APK budget.
@@ -66,20 +67,26 @@ for class in Llivekit/org/webrtc/PeerConnectionFactory\; Llivekit/org/jni_zero/J
 done
 grep -qxF -- "M Lchat/dilla/engine/NativeInit; initAndroid" <<<"$dexed" ||
   finding "R8 removed or renamed the method Lchat/dilla/engine/NativeInit; initAndroid"
-grep -q -- "^M Lchat/dilla/engine/UniffiLib; uniffi_phone_engine_fn_" <<<"$dexed" ||
-  finding "R8 removed or renamed every method Lchat/dilla/engine/UniffiLib; uniffi_phone_engine_fn_*"
+glue=${PHONE_ENGINE_OUT:-$HOME/.cache/dg/target-phone-app/android}/kotlin
+bound=$(grep -rhoE 'external fun `?uniffi_phone_engine_fn_[A-Za-z0-9_]+' "$glue" 2>/dev/null | grep -oE 'uniffi_.*' | LC_ALL=C sort -u)
+[ -n "$bound" ] || { echo "check-android-apk: no uniffi_phone_engine_fn_* in the generated Kotlin under $glue (set PHONE_ENGINE_OUT)" >&2; exit 2; }
+kept=$(sed -n 's/^M Lchat\/dilla\/engine\/UniffiLib; //p' <<<"$dexed" | LC_ALL=C sort -u)
+gone=$(LC_ALL=C comm -23 <(echo "$bound") <(echo "$kept"))
+[ -z "$gone" ] ||
+  finding "R8 removed or renamed $(grep -c . <<<"$gone") of the $(grep -c . <<<"$bound") methods of Lchat/dilla/engine/UniffiLib;: $(head -5 <<<"$gone" | paste -sd' ' -)"
 
 # The release's size (arm64-v8a alone).
-size=$(stat -c %s "$apk")
+size=$(stat -c %s "$apk") && [[ $size =~ ^[0-9]+$ ]] || { echo "check-android-apk: cannot read the size of $apk" >&2; exit 2; }
 echo "check-android-apk: $size bytes"
 if [ "$want" = arm64-v8a ]; then
   budget_file=${ENGINE_SIZE_BUDGET:-$here/../clients/phone-engine/size-budget.json}
   if [ -f "$budget_file" ]; then
     command -v jq >/dev/null 2>&1 || { echo "check-android-apk: jq is not installed (reads size-budget.json)" >&2; exit 2; }
-    budget=$(jq -r '.android["arm64-v8a"].apk | if type == "number" and . > 0 and . == floor then . else empty end' "$budget_file") ||
+    # Plain digits from a file of one document: see check-engine-so.sh.
+    budget=$(jq -rs 'if length == 1 then .[0].android["arm64-v8a"].apk | numbers else empty end' "$budget_file") ||
       { echo "check-android-apk: $budget_file does not parse" >&2; exit 2; }
-    if [ -z "$budget" ]; then
-      finding "size-budget.json has no android[\"arm64-v8a\"].apk (a whole number of bytes)"
+    if ! [[ $budget =~ ^[1-9][0-9]{0,17}$ ]]; then
+      finding "size-budget.json has no android[\"arm64-v8a\"].apk (a whole number of bytes in plain digits, in one JSON document)"
     elif [ "$size" -gt "$budget" ]; then
       finding "is $size bytes, over the budget of $budget (raising it is a reviewed change)"
     fi

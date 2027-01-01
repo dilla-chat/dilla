@@ -55,6 +55,8 @@ slices=$out/slices
 rm -rf -- "$slices"
 for target in "${targets[@]}"; do
   webrtc=$(webrtc_of "$target")
+  # No dilla-client test code in what ships (as build-android.sh checks).
+  bash "$here/../../scripts/check-engine-features.sh" "$here/Cargo.toml" "$wanted" "$target"
   # The cc crate (SQLite, aws-lc) takes the deployment target from here; the generator below is built for the Mac apart.
   # The static library alone, with the profile phone-lto: where the crate types include lib or cdylib (Cargo.toml), LTO
   # does not apply, and the app linked one object per crate with every Rust symbol exported.

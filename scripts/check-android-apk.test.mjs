@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { after } from 'node:test';
@@ -40,6 +40,17 @@ const dex = (classes, natives) => tool('dexdump', classes.map((c, i) => [
   ...natives.filter(([of]) => of === c).flatMap(([, method], m) => [`    #${m}              : (in ${c})`, `      name          : '${method}'`, "      type          : '()V'"]),
   '  Virtual methods   -', '  source_file_idx   : 1',
 ].join('\n')).join('\n'));
+/** A PHONE_ENGINE_OUT whose generated Kotlin declares these functions in UniffiLib, as UniFFI writes them. */
+function glue(functions) {
+  const out = join(dir, `out${++n}`);
+  mkdirSync(join(out, 'kotlin', 'chat', 'dilla', 'engine'), { recursive: true });
+  writeFileSync(join(out, 'kotlin', 'chat', 'dilla', 'engine', 'phone_engine.kt'), [
+    'internal object IntegrityCheckingUniffiLib {', '    external fun uniffi_phone_engine_checksum_func_canonical_address(', '    ): Short', '}',
+    'internal object UniffiLib {', ...functions.map((f) => `    external fun ${f}(uniffi_out_err: Pointer,\n    ): Long`), '}',
+  ].join('\n'));
+  return out;
+}
+const GLUE = glue(NATIVES.filter(([of]) => of.endsWith('UniffiLib;')).map(([, method]) => method));
 /** A size budget for the arm64 release APK. */
 function budget(json) {
   const path = join(dir, `budget${++n}.json`);
@@ -47,8 +58,8 @@ function budget(json) {
   return path;
 }
 const apkBudget = (bytes) => budget({ android: { 'arm64-v8a': { apk: bytes } } });
-const run = (args, { classes = KEPT, natives = NATIVES, aligned = true, sizes = apkBudget(1e9) } = {}) => spawnSync('bash', [script, ...args], {
-  encoding: 'utf8', env: { ...process.env, DEXDUMP: dex(classes, natives), ZIPALIGN: tool('zipalign', '', aligned ? 0 : 1), ENGINE_SIZE_BUDGET: sizes },
+const run = (args, { classes = KEPT, natives = NATIVES, aligned = true, sizes = apkBudget(1e9), kotlin = GLUE } = {}) => spawnSync('bash', [script, ...args], {
+  encoding: 'utf8', env: { ...process.env, DEXDUMP: dex(classes, natives), ZIPALIGN: tool('zipalign', '', aligned ? 0 : 1), ENGINE_SIZE_BUDGET: sizes, PHONE_ENGINE_OUT: kotlin },
 });
 const arm64 = [['classes.dex'], ['lib/arm64-v8a/libphone_engine.so'], ['lib/arm64-v8a/libjnidispatch.so']];
 
@@ -112,6 +123,29 @@ test('the arm64 release APK with no usable budget fails', { skip }, () => {
     assert.notEqual(r.status, 0, `${what}: ${r.stdout}`);
     assert.doesNotMatch(r.stdout, /passes/, what);
   }
+});
+
+test('a budget bash cannot compare, or a file of two JSON documents, never passes', { skip }, () => {
+  const doc = (value) => `{"android":{"arm64-v8a":{"apk":${value}}}}`;
+  for (const [what, body] of [
+    ['1000.0', doc('1000.0')], ['1e3', doc('1e3')], ['1e30', doc('1e30')], ['5.6e7', doc('5.6e7')],
+    ['two documents', `${doc(1)}\n${doc('1000000000')}\n`], ['two documents, the first roomy', `${doc('1000000000')}\n${doc(1)}\n`],
+  ]) {
+    const r = run([apk(arm64), 'arm64-v8a'], { sizes: budget(body) });
+    assert.notEqual(r.status, 0, `${what}: ${r.stdout}${r.stderr}`);
+    assert.doesNotMatch(r.stdout, /passes/, what);
+  }
+});
+
+test('every UniFFI function of the generated Kotlin must be in the APK, not one of them', { skip }, () => {
+  const two = glue(['uniffi_phone_engine_fn_func_canonical_address', 'uniffi_phone_engine_fn_method_phoneclient_sign_out']);
+  const r = run([apk(arm64), 'arm64-v8a'], { kotlin: two });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /R8 removed or renamed 1 of the 2 .*uniffi_phone_engine_fn_method_phoneclient_sign_out/);
+});
+
+test('no generated Kotlin to list the functions from is a tool error (exit 2)', { skip }, () => {
+  for (const kotlin of [join(dir, 'absent'), glue([])]) assert.equal(run([apk(arm64), 'arm64-v8a'], { kotlin }).status, 2);
 });
 
 test('the x86_64 APK (the CI build, not released) has no APK budget', { skip }, () => {
