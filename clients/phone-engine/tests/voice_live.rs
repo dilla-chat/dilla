@@ -1037,3 +1037,137 @@ fn a_leave_during_a_slow_join_acts_at_once() {
     std::thread::sleep(Duration::from_secs(2));
     assert_eq!(p.host.inputs(), 0, "the abandoned join opened nothing");
 }
+
+/// Re-review of 61fc20026 (M1): a join that waited for the lock while a leave came does nothing of its own: the leave's
+/// microphone-off stays (the join's own choice never lands after it), and the join answers `E_CANCELLED`.
+#[test]
+#[ignore = "needs dilla-testhost and the WASI core: see the top of this file"]
+fn a_cancelled_join_never_undoes_the_leaves_microphone_off() {
+    let mut w = world("undo-off");
+    let p = phone(&mut w, false, "undo-off");
+    joins(&p);
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
+    p.client.before_voice_session_for_test(Box::new(move || {
+        let _ = held_tx.send(());
+        let _ = go_rx.recv_timeout(Duration::from_secs(40));
+    }));
+    let joiner = {
+        let (c, room) = (p.client.clone(), p.room.clone());
+        std::thread::spawn(move || c.voice_join(room, true))
+    };
+    held_rx.recv_timeout(WAIT).expect("the join holds the lock");
+    let leaver = {
+        let c = p.client.clone();
+        std::thread::spawn(move || c.voice_leave())
+    };
+    wait("the leave turned the microphone off", WAIT, || {
+        p.client.voice_mic_off_for_test()
+    });
+    go_tx.send(()).unwrap();
+    assert_eq!(
+        joiner.join().unwrap().unwrap_err().to_string(),
+        "E_CANCELLED"
+    );
+    assert!(
+        p.client.voice_mic_off_for_test(),
+        "the hang-up's microphone-off stays"
+    );
+    let _ = leaver.join().unwrap();
+    assert!(
+        p.client.voice_mic_off_for_test(),
+        "and stays after the leave"
+    );
+    assert_eq!(p.host.inputs(), 0);
+}
+
+/// Re-review of 61fc20026 (M2): a join whose leave landed after its last check but before the client's join was issued
+/// does not sit in the room: its wait for the media ends at the leave (`E_CANCELLED`), before the media joins.
+#[test]
+#[ignore = "needs dilla-testhost and the WASI core: see the top of this file"]
+fn a_join_cancelled_before_it_connects_never_sits_in_the_room() {
+    let mut w = world("no-sit");
+    let p = phone(&mut w, false, "no-sit");
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
+    p.client.before_voice_issue_for_test(Box::new(move || {
+        let _ = held_tx.send(());
+        let _ = go_rx.recv_timeout(Duration::from_secs(40));
+    }));
+    let joiner = {
+        let (c, room) = (p.client.clone(), p.room.clone());
+        std::thread::spawn(move || c.voice_join(room, true))
+    };
+    held_rx
+        .recv_timeout(WAIT)
+        .expect("the join is about to be issued");
+    let leaver = {
+        let c = p.client.clone();
+        std::thread::spawn(move || c.voice_leave())
+    };
+    wait("the leave turned the microphone off", WAIT, || {
+        p.client.voice_mic_off_for_test()
+    });
+    go_tx.send(()).unwrap();
+    assert_eq!(
+        joiner.join().unwrap().unwrap_err().to_string(),
+        "E_CANCELLED"
+    );
+    let _ = leaver.join().unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(
+        p.client.voice_media_joins_for_test(),
+        0,
+        "the media never joined the room"
+    );
+    assert_eq!(p.host.inputs(), 0);
+    assert!(p.client.voice_room().is_none(), "no room is drawn");
+}
+
+/// Re-review of 61fc20026 (M3): after the microphone's follower died, the others stay told muted and deafened through a
+/// platform hold and its release, also while the session's lock is held elsewhere (as a `voiceRoom` poll holds it).
+#[test]
+#[ignore = "needs dilla-testhost and the WASI core: see the top of this file"]
+fn a_dead_follower_stays_told_muted_through_a_hold_release() {
+    let mut w = world("dead-hold");
+    let (p, bob, device) = in_a_call(&mut w, "dead-hold");
+    p.client.panic_voice_follower_for_test();
+    p.client.voice_mute(true).unwrap();
+    let room = channel(&p.room);
+    let told = |bob: &dilla_client::Client| {
+        bob.state()
+            .borrow()
+            .voice
+            .participants(room)
+            .iter()
+            .any(|v| v.device_id == device && v.muted() && v.deafened())
+    };
+    wait("bob is told muted and deafened", WAIT, || told(&bob));
+    p.client.voice_mute(false).unwrap();
+    // The hold comes and goes while the session's lock is held (as a `voiceRoom` poll holds it).
+    p.client.voice_interrupted(true).unwrap();
+    let released = std::cell::Cell::new(None);
+    p.client.with_voice_session_locked_for_test(|| {
+        released.set(Some(p.client.voice_interrupted(false)))
+    });
+    released.take().unwrap().unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(
+        told(&bob),
+        "still told muted and deafened after the release"
+    );
+    let own = p
+        .client
+        .with_client_for_test(|c| {
+            c.state()
+                .borrow()
+                .voice
+                .participants(room)
+                .iter()
+                .any(|v| v.device_id == device && v.muted() && v.deafened())
+        })
+        .unwrap();
+    assert!(own, "the phone's own view agrees");
+    p.client.voice_leave().unwrap();
+    bob.stop();
+}

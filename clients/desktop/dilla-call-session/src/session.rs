@@ -758,6 +758,9 @@ pub struct CallSession {
     /// Test hook: the current call's media ([`CallSession::sending_epoch_for_test`]).
     #[cfg(feature = "test-hooks")]
     media_now: Arc<Mutex<Option<Arc<dilla_media::transform::CallMedia>>>>,
+    /// Test hook: how many calls' media joined their room ([`CallSession::media_joins_for_test`]).
+    #[cfg(feature = "test-hooks")]
+    media_joins: Arc<std::sync::atomic::AtomicU64>,
     #[cfg(feature = "share")]
     videos: Arc<Mutex<RemoteVideos>>,
     /// What this device sends, for its own tiles ([`CallSession::local_videos`]).
@@ -1086,12 +1089,16 @@ impl CallSession {
         let mic_dead = Arc::new(std::sync::atomic::AtomicBool::new(false));
         #[cfg(feature = "test-hooks")]
         let media_now = Arc::new(Mutex::new(None));
+        #[cfg(feature = "test-hooks")]
+        let media_joins = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let ctx = Ctx {
             joined: joined.clone(),
             listening: listening.clone(),
             mic_dead: mic_dead.clone(),
             #[cfg(feature = "test-hooks")]
             media_now: media_now.clone(),
+            #[cfg(feature = "test-hooks")]
+            media_joins: media_joins.clone(),
             voice: client.voice(),
             states: client.state(),
             prefs: client.prefs(),
@@ -1140,6 +1147,8 @@ impl CallSession {
             mic_dead,
             #[cfg(feature = "test-hooks")]
             media_now,
+            #[cfg(feature = "test-hooks")]
+            media_joins,
             #[cfg(feature = "share")]
             videos,
             #[cfg(feature = "share")]
@@ -1182,6 +1191,7 @@ impl CallSession {
             listening: Arc::default(),
             mic_dead: Arc::default(),
             media_now: Arc::default(),
+            media_joins: Arc::default(),
             #[cfg(feature = "share")]
             videos: Arc::new(Mutex::new(RemoteVideos::new())),
             #[cfg(feature = "share")]
@@ -1431,6 +1441,18 @@ impl CallSession {
         self.mic_dead.load(Ordering::Acquire)
     }
 
+    /// The flag behind [`CallSession::mic_closed_for_good`], to read without the session: set and cleared under the
+    /// platform's telling lock ([`Platform::telling`]).
+    pub fn mic_dead_flag(&self) -> Arc<std::sync::atomic::AtomicBool> {
+        self.mic_dead.clone()
+    }
+
+    /// Test hook: how many calls' media have joined their room in this session.
+    #[cfg(feature = "test-hooks")]
+    pub fn media_joins_for_test(&self) -> u64 {
+        self.media_joins.load(Ordering::Acquire)
+    }
+
     /// Test hook: the epoch the current call's media seals under (`None`: it holds no sending key, or no call).
     #[cfg(feature = "test-hooks")]
     pub fn sending_epoch_for_test(&self) -> Option<u64> {
@@ -1596,6 +1618,9 @@ struct Ctx {
     /// Test hook ([`CallSession::sending_epoch_for_test`]).
     #[cfg(feature = "test-hooks")]
     media_now: Arc<Mutex<Option<Arc<dilla_media::transform::CallMedia>>>>,
+    /// Test hook ([`CallSession::media_joins_for_test`]).
+    #[cfg(feature = "test-hooks")]
+    media_joins: Arc<std::sync::atomic::AtomicU64>,
     voice: Voice,
     states: watch::Receiver<Arc<AppState>>,
     prefs: dilla_client::prefs::Prefs,
@@ -1982,8 +2007,11 @@ async fn in_call(
     #[cfg(not(feature = "test-hooks"))]
     let before = |_: (bool, bool)| {};
     // A new call starts with the microphone's follower alive: the others are told only what the platform holds.
-    ctx.mic_dead.store(false, Ordering::Release);
-    ctx.voice.set_platform_hold(ctx.platform.held());
+    {
+        let _one = ctx.platform.telling();
+        ctx.mic_dead.store(false, Ordering::Release);
+        ctx.voice.set_platform_hold(ctx.platform.held());
+    }
     let mut follower = follow_apart(crate::mic::follow_call_then(
         ctx.mic_inputs(asks),
         links.clone(),
@@ -2085,6 +2113,8 @@ async fn in_call(
     ctx.listening
         .store(call.mic_mode().is_none(), Ordering::Release);
     ctx.joined.store(true, Ordering::Release);
+    #[cfg(feature = "test-hooks")]
+    ctx.media_joins.fetch_add(1, Ordering::AcqRel);
     let _ = slot.set(call.media());
     #[cfg(feature = "test-hooks")]
     {
@@ -2269,6 +2299,7 @@ async fn in_call(
                 // the session says so.
                 done = follower.join_next(), if !ctx.mic_dead.load(Ordering::Acquire) && is_current(links, link) => {
                     if done.is_some() {
+                        let _one = ctx.platform.telling();
                         ctx.mic_dead.store(true, Ordering::Release);
                         ctx.voice.set_platform_hold(true);
                     }

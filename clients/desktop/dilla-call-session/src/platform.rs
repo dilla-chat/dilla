@@ -30,6 +30,10 @@ pub struct Platform {
     pub mic_stage: fn(&VoiceValues) -> InputConfig,
     /// How long a dropped session waits for its call's media to end, and then gives the call's leave.
     pub quit_wait: Duration,
+    /// Held while the hold is changed and the others are told of it ([`PlatformControls::hold_then`],
+    /// [`Platform::telling`]): a session telling the others at a call's start, or after its microphone's follower
+    /// ended, never crosses a hold change.
+    telling: Arc<std::sync::Mutex<()>>,
 }
 
 /// The platform's handles on its sessions' hold and route ([`Platform::new`]): the phones' engine calls these from the
@@ -38,6 +42,7 @@ pub struct PlatformControls {
     hold: watch::Sender<bool>,
     route: watch::Sender<u64>,
     mic_off: watch::Sender<bool>,
+    telling: Arc<std::sync::Mutex<()>>,
 }
 
 impl Platform {
@@ -52,6 +57,7 @@ impl Platform {
         let (hold_tx, hold) = watch::channel(false);
         let (route_tx, route) = watch::channel(0);
         let (mic_off_tx, mic_off) = watch::channel(false);
+        let telling = Arc::new(std::sync::Mutex::new(()));
         (
             Platform {
                 microphone_denied,
@@ -61,11 +67,13 @@ impl Platform {
                 mic_off,
                 mic_stage,
                 quit_wait,
+                telling: telling.clone(),
             },
             PlatformControls {
                 hold: hold_tx,
                 route: route_tx,
                 mic_off: mic_off_tx,
+                telling,
             },
         )
     }
@@ -79,12 +87,26 @@ impl Platform {
     pub fn held(&self) -> bool {
         *self.hold.borrow()
     }
+
+    /// The lock a hold change and its telling take ([`PlatformControls::hold_then`]): held while a session reads the
+    /// hold and tells the others, no hold change lands between the read and the telling.
+    pub fn telling(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.telling.lock().unwrap_or_else(|p| p.into_inner())
+    }
 }
 
 impl PlatformControls {
     /// Puts every session of the platform on hold (`true`) or takes it off.
     pub fn hold(&self, on: bool) {
         self.hold.send_replace(on);
+    }
+
+    /// [`PlatformControls::hold`], then `tell` (what the others are told), both under the platform's telling lock
+    /// ([`Platform::telling`]), so a session's own telling never lands between them.
+    pub fn hold_then(&self, on: bool, tell: impl FnOnce()) {
+        let _one = self.telling.lock().unwrap_or_else(|p| p.into_inner());
+        self.hold.send_replace(on);
+        tell();
     }
 
     /// The person allows the microphone (`true`) or not: not allowed, every session's call is listen-only from now on
