@@ -1,0 +1,202 @@
+import Foundation
+import PhoneClient
+import ScreenFixtures
+import ScreenModels
+import StandInEngine
+import Testing
+
+// Task I4: the engine's mute on the lock screen, deafen, a move to another room, and the voice pages of the session.
+extension CallTests {
+  /// A moderator's mute (or a deafen) shows on the lock screen as CallKit's mute, and the engine is not told to mute in turn: once
+  /// the moderator lifts it, the person's own switch is as it was.
+  @Test func theEnginesMuteShowsOnTheLockScreenAndMutesNothingMore() async throws {
+    let w = World()
+    await w.running()
+    let call = try #require(w.system.call)
+    await w.calls.engineMuted(true)
+    await w.settled()
+    #expect(w.system.requests.last == .mute(call, true), "CallKit shows muted")
+    await w.calls.engineMuted(true)
+    #expect(w.system.requests.filter { if case .mute = $0 { true } else { false } }.count == 1, "asked once")
+    await w.calls.engineMuted(false)
+    await w.settled()
+    #expect(w.system.requests.last == .mute(call, false))
+    #expect(!w.voice.said.contains { if case .mute = $0 { true } else { false } }, "the engine is told nothing: \(w.voice.said)")
+  }
+
+  /// The lock screen's own unmute after such a mute is the person's, and reaches the engine.
+  @Test func theLockScreensUnmuteAfterTheEnginesMuteReachesTheEngine() async throws {
+    let w = World()
+    await w.running()
+    let call = try #require(w.system.call)
+    await w.calls.engineMuted(true)
+    w.system.perform(.mute(call, false))
+    await w.settled()
+    #expect(w.voice.said.last == .mute(false))
+    // And their mute after it is theirs too: the engine's came back and is done with.
+    w.system.perform(.mute(call, true))
+    await w.settled()
+    #expect(w.voice.said.last == .mute(true))
+  }
+
+  /// The person unmutes on the lock screen while the engine's mute is still on its way: theirs is the one the engine hears.
+  @Test func anUnmutePressedWhileTheEnginesMuteIsOnItsWayReachesTheEngine() async throws {
+    let w = World()
+    await w.running()
+    let call = try #require(w.system.call)
+    w.system.onMuteRequest = { [system = w.system] in system.onMuteRequest = {}; system.perform(.mute(call, false)) }
+    await w.calls.engineMuted(true)
+    await w.settled()
+    #expect(w.voice.said.last == .mute(false))
+  }
+
+  /// Without CallKit there is no lock screen to show it on.
+  @Test func withoutCallKitTheEnginesMuteAsksNothing() async throws {
+    let w = World(route: .inApp)
+    await w.running()
+    await w.calls.engineMuted(true)
+    #expect(w.system.requests.isEmpty)
+  }
+
+  @Test func deafenReachesTheEngine() async throws {
+    let w = World()
+    await w.running()
+    w.calls.setDeafened(true)
+    await w.settled()
+    #expect(w.voice.said.last == .deafen(true))
+  }
+
+  /// Joining another room in a call: the engine moves (it leaves the first itself) and the system's call stays the one it was.
+  @Test func anotherRoomIsJoinedInTheSameSystemCall() async throws {
+    let w = World()
+    await w.running()
+    let other = String(repeating: "d", count: 32)
+    await w.calls.join(channelId: other)
+    await w.settled()
+    #expect(w.voice.said.last == .join(other, micAllowed: true))
+    #expect(w.system.requests.filter { if case .start = $0 { true } else { false } }.count == 1, "one system call")
+    #expect(w.calls.isLive)
+  }
+}
+
+extension SessionTests {
+  /// A session with a voice channel, and its call through CallKit's fake.
+  @MainActor final class Voice {
+    let keys = KeysInMemory()
+    let engine: StandIn
+    let session: Session
+    let system = FakeSystem()
+    let calls: CallKitController
+
+    init(_ make: (StandIn) -> Session) {
+      engine = StandIn(keys: keys, answerAfter: nil)
+      engine.hasVoice = true
+      session = make(engine)
+      let line = VoiceLine { [weak session] in session?.voice }
+      calls = CallKitController(
+        route: .callKit, system: system, audio: AudioSessionController(port: FakePort()), line: line, life: session, microphone: { true })
+      system.controller = calls
+      session.phoneCall = calls
+    }
+
+    var lounge: RemoteId? {
+      guard case .ready(let rows) = session.home.state.rows else { return nil }
+      return rows.lazy.compactMap { if case .voice(let row) = $0 { row.id } else { nil } }.first
+    }
+  }
+
+  func inLounge() async throws -> Voice {
+    let v = Voice(session)
+    try await signIn(v.session)
+    try await until("the voice channel on Home") { v.lounge != nil }
+    v.session.home.send(.openVoice(id: try #require(v.lounge)))
+    try await until("the preview, with Mira") { v.session.place == .voicePreview && v.session.preview?.state.people?.count == 1 }
+    v.session.preview?.send(.join)
+    try await until("the system's call") { v.system.call != nil }
+    v.calls.didActivate()
+    try await until("the room, with both") { v.session.place == .room && v.session.room?.state.people.count == 2 }
+    return v
+  }
+
+  /// Join, mute and unmute, leave: from the pages to the engine and back, the room and the call's bar as the engine has them.
+  @Test func aCallIsJoinedMutedAndLeftFromThePages() async throws {
+    let v = try await inLounge()
+    let session = v.session
+    #expect(session.home.state.callBar?.state == .connected, "Home's call bar")
+    session.room?.send(.mic)
+    try await until("muted") { session.room?.state.dock.mic == .muted }
+    #expect(session.home.state.callBar?.state == .muted)
+    session.room?.send(.magicTap)
+    try await until("Magic Tap unmutes") { session.room?.state.dock.mic == .on }
+    session.room?.send(.deafen)
+    try await until("deafened") { session.room?.state.dock.deafened == true }
+    session.room?.send(.leave)
+    try await until("Home, with no call") { session.place == .home && session.room == nil && session.home.state.callBar == nil }
+    try await until("the engine left") { v.engine.dock == nil }
+    #expect(!v.calls.isLive)
+  }
+
+  /// A moderator's mute reaches the lock screen, and the room's mute button cannot lift it.
+  @Test func aModeratorsMuteShowsOnTheLockScreen() async throws {
+    let v = try await inLounge()
+    let call = try #require(v.system.call)
+    v.engine.moderatorMutes(true)
+    try await until("the room says so") { v.session.room?.state.dock.mic == .mutedByModerator }
+    try await until("CallKit shows muted") { v.system.requests.last == .mute(call, true) }
+    v.session.room?.send(.mic)
+    await v.session.refresh()
+    #expect(v.session.room?.state.dock.mic == .mutedByModerator)
+    #expect(v.engine.client?.asked.contains("voiceMute") == false, "nothing of the person's own switch")
+  }
+
+  /// The engine ends the call while the room is not in sight: the system is told, and Home offers to join again.
+  @Test func aLostCallEndsTheSystemsCallAndHomeOffersItAgain() async throws {
+    let v = try await inLounge()
+    v.session.room?.send(.back)
+    #expect(v.session.place == .home)
+    v.engine.callEnds(.lost)
+    try await until("Home's notice") { v.session.home.state.callLost == CallLost(room: Cast.Rooms.lounge, dropped: true) }
+    #expect(!v.calls.isLive, "the system's call ended with the engine's")
+    #expect(v.system.ended == 1)
+    v.session.home.send(.rejoin)
+    try await until("a call again") { v.system.call != nil }
+    v.calls.didActivate()
+    try await until("the call's bar again") { v.session.home.state.callBar != nil && v.session.home.state.callLost == nil }
+  }
+
+  /// The room's own end is shown until it is closed, and the system's call goes at once.
+  @Test func anEndInSightIsShownUntilClosed() async throws {
+    let v = try await inLounge()
+    v.engine.callEnds(.closed)
+    try await until("why") { v.session.room?.state.end == .closed }
+    #expect(!v.calls.isLive)
+    v.session.room?.send(.close)
+    #expect(v.session.place == .home && v.session.room == nil)
+    await v.session.refresh()
+    #expect(v.session.room == nil, "what the engine still says of it does not open it again")
+  }
+
+  /// This phone taken off the account: the call ends with the client, and the system's with it.
+  @Test func aRemovedPhoneEndsTheCall() async throws {
+    let v = try await inLounge()
+    v.engine.client?.revoke()
+    try await until("the start") { v.session.place == .start }
+    #expect(!v.calls.isLive)
+    #expect(v.session.room == nil && v.session.preview == nil)
+  }
+
+  /// The person sheet: volume and mute for me reach the engine, and the sheet keeps them for the call.
+  @Test func thePersonSheetTunesOnePerson() async throws {
+    let v = try await inLounge()
+    let room = try #require(v.session.room)
+    let mira = try #require(room.state.people.first { !$0.you }).id
+    room.send(.openPerson(mira))
+    room.send(.volume(mira, percent: 250))
+    room.send(.muteForMe(mira, on: true))
+    #expect(room.state.sheet == .personMenu(person: room.state.people.first { $0.id == mira }!, volume: 200, mutedForMe: true))
+    room.send(.closeSheet)
+    room.send(.openPerson(mira))
+    if case .personMenu(_, let volume, let muted) = room.state.sheet { #expect(volume == 200 && muted) } else { Issue.record("no sheet") }
+    try await until("the engine heard both") { v.engine.client?.asked.contains("voiceMuteForMe") == true && v.engine.client?.asked.contains("voicePersonVolume") == true }
+  }
+}

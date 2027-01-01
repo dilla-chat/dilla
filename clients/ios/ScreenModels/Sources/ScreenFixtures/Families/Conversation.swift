@@ -239,6 +239,11 @@ extension Fixtures {
     + [.new] + said(theMap, packed, message("bridge", ada, "20:15", text(Cast.Messages.atTheBridge), marks: [.sending], actions: unsent)))))) { $0.typing = .one(name: Cast.bjorn.name) }
   /// The conversation of the board `DM`.
   public static let miraDm = dm(mira, "@\(mira.handle) · online", [today] + said(retry, standup) + [.new] + said(outbox, sendMap))
+  /// Writing to Mira while in a voice channel (`J-6.2`): the call's bar above the field.
+  static let writingInACall = with(dm(mira, "@\(mira.handle) · online", [today] + said(outbox, sendMap))) {
+    $0.field = .open(OpenField(text: String(Cast.Messages.foundIt.prefix(13)), place: .dm(mira.name)))
+    $0.callBar = CallBar(place: .room(name: Cast.Rooms.lounge, server: Cast.midgard.name), state: .connected)
+  }
   /// Mira has asked for something to be sent.
   private static let asked = dm(mira, "@\(mira.handle) · online", [today] + said(message("send", mira, "20:12", text(Cast.Messages.sendTheMap))))
   private static let emojiOfTheServer = EmojiState(tab: .server, server: Cast.midgard.name, groups: [

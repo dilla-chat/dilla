@@ -68,6 +68,7 @@ struct LabelledField: View {
         ProblemLine(text: problem, before: before, turn: turn).padding(.top, Sizes.fieldErrorGap)
       }
     }
+    .tellsTheFormWhenInUse(focused)
   }
 }
 
@@ -170,6 +171,7 @@ struct CodeField: View {
       }
     }
     .accessibilityHidden(true)
+    .tellsTheFormWhenInUse(focused)
     .overlay {
       TextInput(text: digits, label: label, value: [digits, Words.s413NOf6Digits(n: digits.count)].filter { !$0.isEmpty }.joined(separator: " · "), placeholder: "", kind: .code, token: Type.heading, isDrawn: false, isOff: isOff, clean: clean, submit: submit, focus: { focused = $0 }, edit: edit)
     }

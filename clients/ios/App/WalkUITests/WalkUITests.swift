@@ -67,6 +67,85 @@ import XCTest
     app.typeText(text) // to what has the keyboard: a field drawn by itself may stand over the one that takes the letters
   }
 
+  /// Typing the address leaves Connect in sight above the keyboard, on the smallest phone too (an iPhone SE): one taps it
+  /// without first putting the keyboard away.
+  func testConnectStandsAboveTheKeyboard() throws {
+    app.launchArguments = ["-asNew", "-standIn"]
+    app.launch()
+    let field = app.textFields["Instance address"]
+    XCTAssertTrue(field.waitForExistence(timeout: time))
+    field.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+    app.typeText("chat.midgard.example")
+    let keys = app.keyboards.firstMatch
+    XCTAssertTrue(keys.waitForExistence(timeout: time), "the keyboard")
+    let connect = app.buttons["Connect"]
+    let top = keys.keys.allElementsBoundByIndex.map(\.frame.minY).min() ?? keys.frame.minY
+    XCTAssertLessThanOrEqual(connect.frame.maxY, top, "Connect \(connect.frame) is under the keys from \(top)")
+    XCTAssertGreaterThanOrEqual(field.frame.minY, app.windows.firstMatch.frame.minY, "the field stays in sight")
+  }
+
+  /// A voice call through the pages and the stand-in: the channel before joining, the room with Mira speaking, the microphone off and
+  /// on, the room's audit, and Leave back to Home with no call. The simulator never activates CallKit's audio session, so the call
+  /// goes the way of a storefront without CallKit (its own setting, in the arguments' defaults); CallKit's side is CallTests'.
+  func testAVoiceCallIsJoinedMutedAndLeft() throws {
+    app.launchArguments = ["-asNew", "-standIn", "-standInVoice", "-voice.storefrontHasNoCallKit", "YES"]
+    app.launch()
+    type("chat.midgard.example", into: app.textFields["Instance address"])
+    tap(app.buttons["Connect"])
+    type("ada", into: app.textFields["Username"])
+    type("correct-horse-battery\n", into: app.secureTextFields["Password"])
+    declineToKeepThePassword()
+    type("902715", into: app.textFields["Six-digit code"])
+    tap(app.buttons["Verify"])
+    type("0123456789ABCDEFGHJKMNPQRSTVWXYZ0123456789ABCDEFGHJK", into: app.textFields["Recovery key"])
+    tap(app.buttons["Add device"])
+    tap(button("Open Dilla"))
+
+    tap(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Lounge'")).firstMatch)
+    tap(app.buttons["Join voice"])
+    allowTheMicrophone()
+    XCTAssertNotNil(inSight("Mute"), "the room")
+    let mira = app.buttons.matching(NSPredicate(format: "label == 'Mira' AND value == 'speaking'")).firstMatch
+    XCTAssertTrue(mira.waitForExistence(timeout: time), "Mira speaking, as the engine hears her")
+
+    tap(try XCTUnwrap(inSight("Mute")))
+    tap(try XCTUnwrap(inSight("Unmute"), "muted"))
+    XCTAssertNotNil(inSight("Mute"), "unmuted")
+
+    // What the gallery's sweep audits (Gallery/SweepUITests): the design's colours are checked against its own contrast rules.
+    // Home and the messages lie under the room, hidden from a reader (the simulator's reader tree has none of them) but not from
+    // the audit: what it finds of them, covered and out of reach, is not the room's.
+    var found: [String] = []
+    try app.performAccessibilityAudit(for: [.sufficientElementDescription, .trait, .hitRegion, .textClipped]) { issue in
+      if let element = issue.element, element.exists, !element.isHittable { return true }
+      found.append("\(issue.compactDescription): \(issue.element?.label ?? "an element the system does not name")")
+      return true
+    }
+    XCTAssertEqual(found, [], "the room's audit")
+
+    tap(try XCTUnwrap(inSight("Leave")))
+    XCTAssertTrue(app.staticTexts["Midgard Crew"].waitForExistence(timeout: time), "Home")
+    XCTAssertFalse(app.buttons["Leave"].exists, "no call's bar")
+  }
+
+  /// The button of that name that is in sight: Home and the messages stay under a page, where the walk's queries still find theirs
+  /// (a reader does not: they are hidden from it).
+  private func inSight(_ label: String) -> XCUIElement? {
+    let end = Date(timeIntervalSinceNow: time)
+    repeat {
+      if let found = app.buttons.matching(identifier: label).allElementsBoundByIndex.first(where: \.isHittable) { return found }
+      _ = app.buttons[label].waitForExistence(timeout: 0.5)
+    } while Date() < end
+    return nil
+  }
+
+  /// The system asks once whether the app may use the microphone: yes.
+  private func allowTheMicrophone() {
+    let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+    let allow = springboard.alerts.firstMatch.buttons["Allow"].firstMatch
+    if allow.waitForExistence(timeout: 5) { allow.tap() }
+  }
+
   func testAPhoneIsAddedWritesGetsAnAnswerAndStaysSignedIn() throws {
     app.launchArguments = ["-asNew", "-standIn"]
     app.launch()

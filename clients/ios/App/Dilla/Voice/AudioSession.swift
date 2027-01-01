@@ -1,5 +1,7 @@
 import AVFoundation
+import AVKit
 import PhoneClient
+import ScreenModels
 import UIKit
 
 /// AVAudioSession, for AudioSessionController (PhoneClient/Voice.swift).
@@ -13,6 +15,62 @@ import UIKit
   func setActive(_ on: Bool) throws { try session.setActive(on, options: on ? [] : .notifyOthersOnDeactivation) }
 
   var routeIsReceiver: Bool { session.currentRoute.outputs.contains { $0.portType == .builtInReceiver } }
+}
+
+/// Where the call's sound goes, for the room's Outputs sheet: the speaker, the earpiece while no wired headset takes its place, and
+/// each headset the system offers as an input (a call's sound follows its microphone). The system's own picker has the rest.
+@MainActor final class SystemAudioRoutes: AudioRoutes {
+  private var session: AVAudioSession { .sharedInstance() }
+  /// The system's picker, kept while its menu is open.
+  private var picker: AVRoutePickerView?
+
+  var current: OutputKind {
+    switch session.currentRoute.outputs.first?.portType {
+    case .builtInReceiver: .earpiece
+    case .builtInSpeaker, nil: .speaker
+    default: .headset
+    }
+  }
+
+  func outputs() -> OutputState {
+    let route = session.currentRoute
+    let out = route.outputs.first?.portType
+    let headsets = (session.availableInputs ?? []).filter { $0.portType != .builtInMic }
+    var outputs = [Output(id: Self.speaker, way: .speaker, inUse: out == .builtInSpeaker)]
+    if !headsets.contains(where: { $0.portType == .headsetMic }) { outputs.append(Output(id: Self.earpiece, way: .earpiece, inUse: out == .builtInReceiver)) }
+    for port in headsets {
+      let inUse = out != .builtInSpeaker && out != .builtInReceiver && route.inputs.contains { $0.uid == port.uid }
+      outputs.append(Output(id: port.uid, way: port.portType == .headsetMic ? .wired : .bluetooth(name: port.portName), inUse: inUse))
+    }
+    return OutputState(outputs: outputs, more: true)
+  }
+
+  func choose(_ id: String) {
+    do {
+      if id == Self.speaker {
+        try session.overrideOutputAudioPort(.speaker)
+        return
+      }
+      try session.overrideOutputAudioPort(.none)
+      let inputs = session.availableInputs ?? []
+      let port = id == Self.earpiece ? inputs.first { $0.portType == .builtInMic } : inputs.first { $0.uid == id }
+      try session.setPreferredInput(port)
+    } catch {
+      Diag.note(.audioRouteChanged)
+    }
+  }
+
+  func more() {
+    picker?.removeFromSuperview()
+    guard let window = UIApplication.shared.connectedScenes.lazy.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first else { return }
+    let picker = AVRoutePickerView(frame: .zero)
+    picker.isHidden = true
+    window.addSubview(picker)
+    self.picker = picker
+    (picker.subviews.first { $0 is UIButton } as? UIButton)?.sendActions(for: .touchUpInside)
+  }
+
+  private static let speaker = "speaker", earpiece = "earpiece"
 }
 
 /// The audio session's interruptions and route changes, handed to the controller on the main queue.
