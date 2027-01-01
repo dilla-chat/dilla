@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
@@ -28,7 +29,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -85,7 +85,16 @@ class VoiceCallService : Service() {
     }
 
     private fun begin() {
-        val pending = system.pending ?: return
+        val pending = system.pending
+        if (pending == null) {
+            // A start whose call ended before it arrived (a leave while the service was starting): the system still wants the
+            // service in the foreground once, then it goes (onStartCommand stops it).
+            if (call == null) {
+                runCatching { ServiceCompat.startForeground(this, NOTIFICATION, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL) }
+                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            }
+            return
+        }
         system.pending = null
         val id = pending.call
         call = id
@@ -99,6 +108,7 @@ class VoiceCallService : Service() {
             return
         }
         session = scope.launch {
+            var mine: CallControlScope? = null
             try {
                 val calls = CallsManager(this@VoiceCallService)
                 calls.registerAppWithTelecom(CallsManager.CAPABILITY_BASELINE)
@@ -111,14 +121,23 @@ class VoiceCallService : Service() {
                     onSetInactive = { controller.telecomInactive(id, true) },
                 ) {
                     control = this
+                    mine = this
                     pending.added.complete(Unit)
-                    // Telecom's mute (a car, a watch, a headset): what changes after the start, not the state it starts with.
-                    launch { isMuted.distinctUntilChanged().drop(1).collect { controller.telecomMuted(id, it) } }
+                    // Telecom's mute (a car, a watch, a headset). The state it starts with counts where it is muted: a call never
+                    // starts open while Telecom says muted; an unmuted start changes nothing the person chose.
+                    launch {
+                        var first = true
+                        isMuted.distinctUntilChanged().collect { muted ->
+                            if (!first || muted) controller.telecomMuted(id, muted)
+                            first = false
+                        }
+                    }
                 }
             } catch (failed: Exception) {
                 pending.added.completeExceptionally(failed)
             } finally {
-                control = null
+                // Only this call's own: a newer call's Telecom control stays.
+                if (control === mine) control = null
                 // The session ended (Telecom tore it down): the call ends with it, once.
                 if (pending.added.isCompleted && call == id) scope.launch { controller.telecomDisconnected(id) }
             }
@@ -132,6 +151,9 @@ class VoiceCallService : Service() {
 
     suspend fun resume(id: UUID): Boolean {
         val control = control?.takeIf { call == id } ?: return false
+        // Another call holds the line (a carrier call under way or ringing): the voice call stays held, the other is not put on hold.
+        val mode = getSystemService(AudioManager::class.java).mode
+        if (mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_RINGTONE) return false
         return withTimeoutOrNull(TELECOM_MS) { control.setActive() } is CallControlResult.Success
     }
 
@@ -141,11 +163,16 @@ class VoiceCallService : Service() {
         mic = null
         val control = control
         val session = session
+        this.control = null
+        this.session = null
         scope.launch {
             if (report && control != null) withTimeoutOrNull(TELECOM_MS) { control.disconnect(DisconnectCause(DisconnectCause.LOCAL)) }
             session?.cancel()
-            ServiceCompat.stopForeground(this@VoiceCallService, ServiceCompat.STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            // A Join made meanwhile (its call begun, or its start waiting) owns the service now: its notification and the service stay.
+            if (call == null && system.pending == null) {
+                ServiceCompat.stopForeground(this@VoiceCallService, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
         }
     }
 
@@ -230,7 +257,11 @@ class AndroidCallSystem(private val context: Context) : CallSystem {
     override fun connected(call: UUID) { service?.connected(call) }
 
     override fun ended(call: UUID, failed: Boolean, report: Boolean) {
-        if (pending?.call == call) pending = null
+        // A start still waiting for the service answers at once: nothing waits its ten seconds for a call that is over.
+        pending?.takeIf { it.call == call }?.let { waiting ->
+            pending = null
+            waiting.added.completeExceptionally(IllegalStateException("ended"))
+        }
         service?.ended(call, report)
     }
 

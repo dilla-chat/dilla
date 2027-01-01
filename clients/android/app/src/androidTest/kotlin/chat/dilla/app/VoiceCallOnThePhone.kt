@@ -88,6 +88,23 @@ class VoiceCallOnThePhone {
         assertEndedWithTheMicrophoneClosed(leaves = 0)
     }
 
+    @Test fun aJoinRightAfterALeaveStays() {
+        joined()
+        VoiceCallService.leaveIntent(context).send()
+        // Join on the main thread's first turn after the first call ended, while its Telecom end is still under way.
+        assertNull(onMain {
+            while (app.voice.controller.isLive) kotlinx.coroutines.yield()
+            app.voice.join(CHANNEL, micAllowed = true)
+        })
+        waitUntil("the second call joined") { app.voice.controller.joined != null }
+        SystemClock.sleep(5_000)
+        assertTrue("the second call lives", app.voice.controller.joined != null)
+        assertTrue("its notification stays", VoiceCallService.isShowing(context))
+        assertTrue("its service stays in the foreground", serviceInForeground())
+        assertTrue("its Telecom call is active", telecomHasACall())
+        assertTrue(voice.microphoneOpen)
+    }
+
     @Test fun aSecondJoinIsBusyAndStartsNoSecondService() {
         joined()
         assertEquals("E_CALL_BUSY", join())
@@ -110,7 +127,7 @@ class VoiceCallOnThePhone {
 
     /**
      * `-e voiceHold 1`: a phone call answered over the voice call holds it (Telecom's onSetInactive: the engine's hold, the microphone closed);
-     * once it ended, the app in sight makes the call active again. The phone call comes from outside: the emulator's console (`gsm call`,
+     * the app coming into sight, or Resume, during the phone call leaves it held; once the phone call ended, Resume makes it active again. The phone call comes from outside: the emulator's console (`gsm call`,
      * answered with KEYCODE_CALL, ended with `gsm cancel`).
      */
     @Test fun aPhoneCallHoldsTheVoiceCall() {
@@ -119,15 +136,24 @@ class VoiceCallOnThePhone {
         waitUntil("held by the phone call", within = 120_000) { voice.held }
         assertFalse("the microphone is closed while held", voice.microphoneOpen)
         assertTrue("the call lives on", app.voice.controller.joined != null)
-        // Telecom leaves the voice call on hold once the phone call has ended: the app, in sight again, makes it active.
-        waitUntil("the phone call over", within = 120_000) { shell("dumpsys telecom").lineSequence().none { it.trimStart().startsWith("[Call id=") && "self_mng" !in it } }
-        assertTrue("still held until the app is seen", voice.held)
-        // Out of sight and back (the phone's own call screen may not have covered the app on the emulator).
+        // The app comes into sight during the phone call: the phone call keeps the line, the voice call stays on hold.
+        waitUntil("the phone call active") { phoneCallActive() }
         shell("input keyevent KEYCODE_HOME")
         SystemClock.sleep(1_000)
-        assertTrue("still held out of sight", voice.held)
         context.startActivity(android.content.Intent(context, MainActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
-        waitUntil("given back once the app is in sight") { !voice.held }
+        SystemClock.sleep(3_000)
+        assertTrue("the phone call keeps the line", phoneCallActive())
+        assertTrue("the voice call stays held", voice.held && telecomHasACall(state = "ON_HOLD"))
+        // A Resume tap while the phone call is up changes nothing.
+        onMain { app.voice.resume() }
+        SystemClock.sleep(2_000)
+        assertTrue("the phone call keeps the line", phoneCallActive())
+        assertTrue(voice.held)
+        // Once it ended, Telecom leaves the voice call on hold: the room's Resume gives it back.
+        waitUntil("the phone call over", within = 120_000) { shell("dumpsys telecom").lineSequence().none { it.trimStart().startsWith("[Call id=") && "self_mng" !in it } }
+        assertTrue("still held until Resume", voice.held)
+        onMain { app.voice.resume() }
+        waitUntil("given back by Resume") { !voice.held }
         waitUntil("Telecom's call active again") { telecomHasACall() }
         assertTrue(voice.microphoneOpen)
         assertEquals(0, voice.leaves.get())
@@ -188,6 +214,9 @@ class VoiceCallOnThePhone {
     private fun serviceInForeground() = services().let { "ServiceRecord{" in it && "isForeground=true" in it }
     private fun screenOn() = "mWakefulness=Awake" in shell("dumpsys power")
     /** Telecom's list of calls (dumpsys telecom, mCalls) holds an active self-managed one of this app's. */
+    /** A phone call of the carrier's, not this app's, is active. */
+    private fun phoneCallActive() = shell("dumpsys telecom").lineSequence().any { it.trimStart().startsWith("[Call id=") && "state=ACTIVE," in it && "self_mng" !in it }
+
     private fun telecomHasACall(state: String? = "ACTIVE") = shell("dumpsys telecom").lineSequence().any {
         it.trimStart().startsWith("[Call id=") && (state == null || "state=$state," in it) && "tpac=ComponentInfo{${context.packageName}/" in it && "self_mng" in it
     }

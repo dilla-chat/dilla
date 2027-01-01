@@ -125,7 +125,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge(bars, bars)
         lifecycle.addObserver(LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_START -> { app.session.start(); app.voice.foreground() }
+                Lifecycle.Event.ON_START -> app.session.start()
                 Lifecycle.Event.ON_STOP -> app.session.stop(changingConfigurations = isChangingConfigurations)
                 else -> Unit
             }

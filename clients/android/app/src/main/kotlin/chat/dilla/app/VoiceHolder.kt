@@ -7,6 +7,7 @@ import android.os.Build
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -58,8 +59,8 @@ class VoiceHolder(context: Context, private val session: Session) {
         return controller.join(channelId, micAllowed)
     }
 
-    /** The app came into sight: a hold Telecom left after a phone call is lifted where it can be. */
-    fun foreground() { scope.launch { controller.foreground() } }
+    /** The room's Resume: a hold Telecom left after a phone call is lifted where it can be (never by the app coming into sight). */
+    fun resume() { scope.launch { controller.resume() } }
 
     /** Reads the call as the engine has it now, and tells the controller: its end ends the system's call. */
     fun check() {
@@ -74,7 +75,9 @@ class VoiceHolder(context: Context, private val session: Session) {
 
 /**
  * Join from the app in sight: the microphone and the notification are asked at the first Join. A refused microphone joins listen-only; a
- * refused notification changes nothing (the service runs all the same). Made with the activity, before it starts.
+ * refused notification changes nothing (the service runs all the same). Made with the activity, before it starts. A Join that waits for the
+ * person's answer is dropped when the activity is made anew meanwhile (a turn of the phone): the new activity has no waiting Join, and the
+ * person presses Join again; nothing joins that nobody sees.
  */
 class VoiceJoin(private val activity: ComponentActivity, private val holder: VoiceHolder) {
     /** The Join that waits for the person's answer: its channel and what it tells. */
@@ -93,8 +96,9 @@ class VoiceJoin(private val activity: ComponentActivity, private val holder: Voi
         ask.launch(asked.toTypedArray())
     }
 
+    /** On the activity's own lifecycle: a Join whose activity is gone answers nobody. */
     private fun go(channelId: String, answer: (String?) -> Unit) {
-        CoroutineScope(Dispatchers.Main.immediate).launch { answer(holder.join(channelId, has(Manifest.permission.RECORD_AUDIO))) }
+        activity.lifecycleScope.launch { answer(holder.join(channelId, has(Manifest.permission.RECORD_AUDIO))) }
     }
 
     private fun has(permission: String) = ContextCompat.checkSelfPermission(activity, permission) == PackageManager.PERMISSION_GRANTED

@@ -317,7 +317,8 @@ test('no setting of an app brings such a player or loader, or lets sound go on i
   assert.deepEqual(settings('clients/ios/App/Dilla/Info.plist', plist(['audio'])), []);
   assert.deepEqual(settings('clients/ios/Gallery/project.yml', 'a: 1\nUIBackgroundModes: [audio]'), [2]);
   assert.deepEqual(settings('AndroidManifest.xml', '<service\n android:name=".A"\n android:foregroundServiceType="mediaPlayback" />'), [3]);
-  assert.deepEqual(settings('AndroidManifest.xml', '<service android:foregroundServiceType="microphone" />'), []);
+  assert.deepEqual(settings('AndroidManifest.xml', '<service android:name=".VoiceCallService" android:foregroundServiceType="microphone" />'), []);
+  assert.deepEqual(settings('AndroidManifest.xml', '<service android:foregroundServiceType="microphone" />'), [1], 'the microphone in the background is the call\'s service alone');
   assert.deepEqual(settings('AndroidManifest.xml', '<activity\n android:supportsPictureInPicture="true" />'), [2]);
   assert.deepEqual(settings('AndroidManifest.xml', '<activity android:supportsPictureInPicture="false" />'), []);
 });
@@ -458,6 +459,21 @@ test('the Android call speaks to Telecom and posts its notification from its one
   assert.ok(check(telecom.replace('.setPublicVersion(public)', ''), 'kt', { rules: 'code', telecom: true }).length > 0);
   // What stays refused there too: the lock screen itself.
   assert.ok(check('activity.setShowWhenLocked(true)', 'kt', { rules: 'code', telecom: true }).some(({ what }) => what.startsWith('the lock screen or a notification')));
+  // Past the words: the platform's Telecom, a channel, a bare Notification, a service or a class reached by its name, anywhere else.
+  for (const elsewhere of ['import android.telecom.TelecomManager', 'val d = android.telecom.DisconnectCause(1)', 'val c = NotificationChannel(id, name, 3)', 'val n = android.app.Notification()', 'val n = Notification(1, null, 0)',
+    'val m = getSystemService(Context.NOTIFICATION_SERVICE)', 'val t = getSystemService(Context.TELECOM_SERVICE)', 'val m = getSystemService("notification")', 'val t = context.getSystemService("telecom")',
+    'val c = Class.forName("android.telecom.TelecomManager")', 'val c = Class.forName("androidx.core.app.NotificationCompat")'])
+    assert.ok(check(elsewhere, 'kt', { rules: 'code' }).some(({ what }) => what.startsWith('the lock screen or a notification')), elsewhere);
+  for (const fine of ['val c = Class.forName("androidx.compose.ui.node.LayoutNode")', '// getSystemService("notification") is refused', 'val n: android.app.Notification = build()', 'val notices = Notices()'])
+    assert.deepEqual(check(fine, 'kt', { rules: 'code' }), [], fine);
+  assert.deepEqual(check('import android.telecom.DisconnectCause\nval c = NotificationChannel(a, b, 3)', 'kt', { rules: 'code', telecom: true }).filter(({ what }) => what.startsWith('the lock screen')), [], 'there they are its own');
+  assert.ok(check('val m = getSystemService("notification")', 'kt', { rules: 'code', telecom: true }).length > 0, 'by its name not even there');
+  // One service keeps the microphone or a call: VoiceCallService, once.
+  const service = '<service android:name=".VoiceCallService" android:exported="false" android:foregroundServiceType="phoneCall|microphone" />';
+  assert.deepEqual(checkSettings(`<application>\n${service}`, 'AndroidManifest.xml'), []);
+  assert.equal(checkSettings(`<application>\n${service}\n<service android:name=".Other" android:foregroundServiceType="microphone" />`, 'AndroidManifest.xml').length, 1);
+  assert.equal(checkSettings('<application>\n<service android:name=".Other" android:foregroundServiceType="phoneCall" />', 'AndroidManifest.xml').length, 1);
+  assert.deepEqual(checkSettings('<application>\n<service android:name=".Sync" android:foregroundServiceType="dataSync" />', 'AndroidManifest.xml'), []);
   // The file is pinned.
   const file = readFileSync(new URL(`../${TELECOM}`, import.meta.url), 'utf8');
   assert.equal(isPinnedTelecom(file), true);

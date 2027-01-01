@@ -21,6 +21,15 @@ class FakeVoice : VoiceCalls {
         private set
     @Volatile private var cancelled = false
     @Volatile var view: CallView? = null
+    /** The client stops as the join answers: the join went through, the room is gone by the time it is read. */
+    @Volatile var roomGoneAfterJoin = false
+    /** The engine's platform hold as it keeps it: across calls, until it is told otherwise (clients/phone-engine/src/voice.rs, `held`). */
+    @Volatile var engineHeld = false
+        private set
+    /** Whether the engine was told of a hold while the join was still under way. */
+    @Volatile var heldDuringJoin = false
+        private set
+    @Volatile private var joining = false
     val leaves get() = asked.count { it == "leave" }
     val joins get() = asked.count { it.startsWith("join") }
     /** Opens once a leave has been asked (with the join still under way, in the leave-beside-a-join case). */
@@ -30,11 +39,13 @@ class FakeVoice : VoiceCalls {
         asked += "join $micAllowed"
         cancelled = false
         inCall = true
-        joinGate.await(10, TimeUnit.SECONDS)
+        joining = true
+        try { joinGate.await(10, TimeUnit.SECONDS) } finally { joining = false }
         if (cancelled) throw EngineException("E_CANCELLED")
         joinFails?.let { inCall = false; throw EngineException(it) }
-        microphoneOpen = micAllowed
-        view = CallView(CallPhase.Live, connected = true, mic = if (micAllowed) MicView.On else MicView.Off, ended = false, paused = false)
+        // A call starts held while the engine keeps a hold: its microphone stays closed.
+        microphoneOpen = micAllowed && !engineHeld
+        view = if (roomGoneAfterJoin) null else CallView(CallPhase.Live, connected = true, mic = if (micAllowed) MicView.On else MicView.Off, ended = false, paused = engineHeld)
     }
 
     override fun voiceLeave() {
@@ -54,7 +65,15 @@ class FakeVoice : VoiceCalls {
     }
 
     override fun voiceDeafen(on: Boolean) { asked += "deafen $on" }
-    override fun voiceInterrupted(on: Boolean) { asked += "interrupted $on" }
+    override fun voiceInterrupted(on: Boolean) {
+        asked += "interrupted $on"
+        engineHeld = on
+        if (on && joining) heldDuringJoin = true
+        if (on) microphoneOpen = false
+    }
+
+    /** What a call before this one left in the engine. */
+    fun heldBefore() { engineHeld = true }
     override fun voiceRouteChanged() { asked += "route" }
     override fun callView(): CallView? = view
 
