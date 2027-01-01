@@ -1504,7 +1504,8 @@ async fn a_line_reaches_the_others_and_no_joiner() {
     .await;
     let lounge = lounge.channel_named(community, "Lounge").unwrap().id;
     enter(&m, lounge).await;
-    assert!(!m.state().borrow().voice.chat.joined_late, "she began it");
+    let began = until(&m, "mira is in", |s| s.voice.call.phase == CallPhase::In).await;
+    assert!(!began.voice.chat.joined_late, "she began it");
     enter(&a, lounge).await;
     until(&a, "ada joined late", |s| s.voice.chat.joined_late).await;
     enter(&a2, lounge).await;
@@ -1706,7 +1707,13 @@ async fn a_waiting_line_reaches_no_later_call() {
             assert_eq!(still, waiting, "they wait until he leaves");
         }
         b.voice().leave().await.unwrap().expect("bob leaves");
-        assert!(texts(&b).is_empty(), "the lines go with the call");
+        // The leave answers before its Idle is published: that snapshot is waited for, and the lines end with the call
+        // in it (`end_call`), not later.
+        let out = until(&b, "bob is out", |s| s.voice.call.phase == CallPhase::Idle).await;
+        assert!(
+            out.voice.chat.lines.is_empty(),
+            "the lines go with the call"
+        );
         let control = w.host.control.clone();
         tokio::task::spawn_blocking(move || world::advance_clock(&control, 60, false))
             .await
@@ -1757,6 +1764,8 @@ async fn a_flood_of_lines_holds_back_no_mute() {
         in_call(s, w.voice, w.bob.device_id, flags::IN_CALL)
     })
     .await;
+    // Bob's own state carries the call `say` writes into: the join answered before it was shown.
+    in_own_call(&b).await;
     let mut flood = 0;
     while flood < 50 && say(&b, &format!("flood {flood}")).is_ok() {
         flood += 1;
