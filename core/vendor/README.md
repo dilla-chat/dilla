@@ -450,11 +450,15 @@ disabled, so no audio left). dilla-media's `a_mute_during_a_pending_republish_is
 CI: the republish's track is muted as it is attached and unmuted a few milliseconds later. Now a task waits for its
 turn (one `tokio::sync::Mutex` per publication, `tell_mute`) and sends the publication's mute as it is then. The last
 turn starts after the last press and reads what that press left, and each turn sends before the next begins, so the
-SFU's last message is the track's state. A burst of presses still sends one message per press.
+SFU's last message is the track's state. A burst of presses still sends at least one message per press, as upstream
+did: a press through `LocalTrackPublication::mute` or `unmute` (dilla-media's reconnect path) sends two, one from the
+track's hook and one from the publication's own callback.
 
 Pinned by dilla-media's `quick_presses_leave_the_sfu_where_the_switch_ends` (tests/call.rs, in CI's media call tests):
-30 bursts of 20 quick mute and unmute pairs, each ending unmuted, after each of which Bob must hear Alice. On the SDK as
-published about 1 round in 7 failed (3 of 4 runs of 10 rounds).
+40 bursts of 20 quick press pairs. After each of the 20 that end unmuted Bob must hear Alice; on the SDK as published
+about 1 such round in 7 failed (3 of 4 runs of 10 rounds). After each of the 20 that end muted Bob must hear nothing.
+That half holds the client's mute after a burst, not the SFU's: a muted track is disabled and its feeder sends nothing,
+so Bob hears nothing whatever the SFU was told. What the SFU shows others (muted or not) is not read by any test.
 
 Drop this change when upstream tells the SFU a track's mutes in order. Remove this copy when all three changes are gone.
 

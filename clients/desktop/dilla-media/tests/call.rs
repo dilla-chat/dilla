@@ -1541,13 +1541,16 @@ fn a_mute_during_a_pending_republish_is_on_the_new_track() {
 }
 
 /// Quick presses reach the SFU in the order they were made: after a burst of mutes and unmutes that ends unmuted, Bob
-/// hears Alice. Only the call's audio edges are read, never the audio.
+/// hears Alice, and after one that ends muted he hears nothing. Only the call's audio edges are read, never the audio.
 ///
 /// Each press tells the SFU in a task the SDK spawns. livekit 0.11 sent each task's own value, so two presses a moment
 /// apart could arrive in the other order and leave the SFU muted behind an unmuted track: it then forwards nothing, and
-/// Bob hears nothing until the next press. On the SDK as published a round failed about 1 in 7 times here (3 of 4 runs
-/// of 10 rounds failed), so 30 rounds fail it almost always. The patch (core/vendor/README.md, "livekit 0.11.0")
-/// sends in turn, each the mute as it is then.
+/// Bob hears nothing until the next press. On the SDK as published a round ending unmuted failed about 1 in 7 times here
+/// (3 of 4 runs of 10 such rounds failed), so 20 of them fail it almost always. The patch (core/vendor/README.md,
+/// "livekit 0.11.0") sends in turn, each the mute as it is then.
+///
+/// The rounds ending muted hold the client's side: a muted track is disabled and its feeder sends nothing, so Bob hears
+/// nothing whatever the SFU was told. The SFU's own mute (what the others are shown) is read by no test here.
 ///
 /// The waits are for an absence: a late mute at the SFU sends nothing to wait on. One 500 ms for whatever was told to
 /// land and Alice's stream to go quiet at Bob if it did (an unmute was heard 50 to 130 ms after the press in these runs,
@@ -1555,7 +1558,8 @@ fn a_mute_during_a_pending_republish_is_on_the_new_track() {
 #[test]
 #[ignore = "needs dillad with its SFU: target/dilla-testhost and the wasi core"]
 fn quick_presses_leave_the_sfu_where_the_switch_ends() {
-    const ROUNDS: usize = 30;
+    // Even rounds end unmuted, odd rounds muted.
+    const ROUNDS: usize = 40;
     const PRESSES: usize = 20;
     let _serial = serial();
     let rt = call_runtime();
@@ -1574,9 +1578,10 @@ fn quick_presses_leave_the_sfu_where_the_switch_ends() {
     for round in 0..ROUNDS {
         {
             let _in = rt.enter();
+            let ends_muted = round % 2 == 1;
             for _ in 0..PRESSES {
-                call.set_muted(true);
-                call.set_muted(false);
+                call.set_muted(!ends_muted);
+                call.set_muted(ends_muted);
             }
         }
         std::thread::sleep(Duration::from_millis(500));
@@ -1586,11 +1591,19 @@ fn quick_presses_leave_the_sfu_where_the_switch_ends() {
         std::thread::sleep(Duration::from_millis(300));
         bob.send("edges");
         let edges = bob.next("edges", Duration::from_secs(5));
-        assert_eq!(
-            alice_audible(&edges),
-            Some(true),
-            "round {round}: Bob does not hear Alice after presses that ended unmuted"
-        );
+        if round % 2 == 1 {
+            assert_ne!(
+                alice_audible(&edges),
+                Some(true),
+                "round {round}: Bob hears Alice after presses that ended muted"
+            );
+        } else {
+            assert_eq!(
+                alice_audible(&edges),
+                Some(true),
+                "round {round}: Bob does not hear Alice after presses that ended unmuted"
+            );
+        }
     }
     rt.block_on(call.leave());
 }
