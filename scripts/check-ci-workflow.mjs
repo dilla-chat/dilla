@@ -64,9 +64,9 @@ export const REQUIRED_JOBS = {
   // desktop-gpui.yml (checkDesktopGpuiWorkflow, not checkCiWorkflow): the same-tree check and its named job, the areas,
   // the three OS builds, the Linux shards, the two package jobs, the aggregate check and the nightly issue.
   'desktop-gpui': ['check-tree', 'same-tree', 'changes', 'gpui', 'gpui-linux', 'gpui-mac-package', 'gpui-win-package', 'desktop-gpui-ok', 'nightly-report'],
-  // mobile.yml: the change filter, the design's generated code, the Android app over its engine and the ok check, with no
-  // watcher and no barrier. The jobs that build the phone apps join them with their code.
-  mobile: ['changes', 'design', 'android', 'engine', 'mobile-ok'],
+  // mobile.yml: the change filter, the design's generated code, the Android app over its engine, the engine's own checks,
+  // the iOS app and the ok check, with no watcher and no barrier. The jobs that build the phone apps join them with their code.
+  mobile: ['changes', 'design', 'android', 'engine', 'ios', 'mobile-ok'],
 };
 
 /**
@@ -213,6 +213,22 @@ const REQUIRED_STEPS = {
     '- run: node --test scripts/check-engine-so.test.mjs scripts/check-android-apk.test.mjs scripts/phone-engine-build.test.mjs',
     'run: ./gradlew --no-daemon --dependency-verification strict -PdillaAbis=x86_64 :screens:testDebugUnitTest :gallery:testDebugUnitTest :app:testDebugUnitTest :engine:assembleDebug :app:assembleRelease',
     '- run: bash scripts/check-android-apk.sh clients/android/app/build/outputs/apk/release/app-release-unsigned.apk x86_64',
+  ],
+  // mobile.yml: the iOS app on one Mac, with an Xcode named and not the image's default: the engine with voice for the
+  // simulator over the libwebrtc and the XcodeGen that are checked by digest, the tests of the two Swift packages, and the
+  // app with voice for the simulator.
+  ios: [
+    'runs-on: xcode-27',
+    'DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer',
+    '- run: rustup target add aarch64-apple-ios-sim',
+    '- run: bash scripts/fetch-libwebrtc.sh aarch64-apple-ios-sim "$PHONE_ENGINE_LIBWEBRTC"',
+    'PHONE_ENGINE_LIBWEBRTC: ${{ github.workspace }}/target-phone/libwebrtc',
+    '- run: bash clients/phone-engine/build-ios.sh simulator',
+    '- run: sh clients/ios/scripts/fetch-xcodegen.sh "$RUNNER_TEMP/xcodegen" >> "$GITHUB_ENV"',
+    '- run: sh clients/ios/scripts/generate.sh',
+    'swift test --package-path PhoneClient --scratch-path "$RUNNER_TEMP/swiftpm/pc"',
+    'swift test --package-path ScreenModels --scratch-path "$RUNNER_TEMP/swiftpm/sm"',
+    "run: xcodebuild -project App/Dilla.xcodeproj -scheme Dilla -configuration Debug -destination 'generic/platform=iOS Simulator' -derivedDataPath \"$RUNNER_TEMP/derived\" CODE_SIGNING_ALLOWED=NO build",
   ],
   // mobile.yml: the phone engine's own checks, in its own workspace, the live tests against a test host and the WASI core
   // built in the job.
@@ -4147,7 +4163,7 @@ const CACHE_PATH = /^(?:~\/\.[\w.-]+|\$\{\{\s*runner\.temp\s*\}\})(?:\/[\w.-]+)*
 // Nor ~/.cache itself or ~/.cache/dg…: build-android.sh's default CARGO_TARGET_DIR, with its libwebrtc, lies in there.
 const safeCachePath = (p) => CACHE_PATH.test(p) && !/^~\/\.cache(?:\/?$|\/dg)/.test(p) && !/(?:^|\/)\.\.?(?:\/|$)|target-phone|libwebrtc/.test(p);
 /** Scripts a CI step runs that compile with cargo themselves. */
-const CARGO_SCRIPTS = /(?:^|\s)(?:bash\s+)?clients\/phone-engine\/build-android\.sh(?:\s|$)/;
+const CARGO_SCRIPTS = /(?:^|\s)(?:bash\s+)?clients\/phone-engine\/build-(?:android|ios)\.sh(?:\s|$)/;
 /** A step that compiles: cargo on a command line, or a script that runs it (the install-ci-tool.sh downloads are prebuilt binaries). */
 const compilesRust = (step) => String(step?.run ?? '').split('\n').some((l) => !/install-ci-tool\.sh/.test(l) && (/(?:^|[\s;&|(])cargo\s/.test(l.replace(/#.*/, '')) || CARGO_SCRIPTS.test(l.replace(/#.*/, ''))));
 
