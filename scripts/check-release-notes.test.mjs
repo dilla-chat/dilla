@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { ASKED_ABOVE, notesProblems, serverLines, wireVersions } from './check-release-notes.mjs';
+import { ASKED_ABOVE, STORE_SECTION_ABOVE, notesProblems, serverLines, wireVersions } from './check-release-notes.mjs';
 
 /** A tree with the two wire constants and the given notes files ({ 'server/0.2.0.md': 'Wire: 7' }). */
 function tree({ go = 7, rust = 7, notes = {} } = {}) {
@@ -65,6 +65,8 @@ test('a product with no notes yet passes, and the real repository passes', () =>
 // The release hold (backlog R4): a desktop release that ships with a server release says so in its notes, on one line
 // `Server: <version>`. The desktop gate then refuses to sign it unless a reviewer holds its publish job back.
 const WIRE_11 = { go: 11, rust: 11 };
+// What desktop notes above alpha.54 hold besides, for the Store listing.
+const NEW = '## What\'s new\n\nFaster.\n\n';
 const SERVER_NOTES = { 'server/0.5.3.md': 'Wire: 10\n', 'server/0.6.0.md': 'Wire: 11\n' };
 
 test('a_desktop_release_that_changes_the_wire_names_its_server_release', () => {
@@ -78,7 +80,7 @@ test('a_desktop_release_that_changes_the_wire_names_its_server_release', () => {
   // With the line it passes.
   withTree({ ...WIRE_11, notes: { ...SERVER_NOTES, 'desktop/0.2.0-alpha.48.md': 'Wire: 10\n', 'desktop/0.2.0-alpha.49.md': '# alpha.49\n\nServer: 0.6.0\nWire: 11\n' } }, (root) => assert.deepEqual(notesProblems(root), []));
   // "Previous" is the next lower version, not the previous name: alpha.100 follows alpha.99.
-  withTree({ ...WIRE_11, notes: { ...SERVER_NOTES, 'desktop/0.2.0-alpha.99.md': 'Wire: 10\n', 'desktop/0.2.0-alpha.100.md': 'Wire: 11\n' } }, (root) => {
+  withTree({ ...WIRE_11, notes: { ...SERVER_NOTES, 'desktop/0.2.0-alpha.99.md': `${NEW}Wire: 10\n`, 'desktop/0.2.0-alpha.100.md': `${NEW}Wire: 11\n` } }, (root) => {
     const problems = notesProblems(root);
     assert.equal(problems.length, 1, problems.join('\n'));
     assert.match(problems[0], /desktop\/0\.2\.0-alpha\.100\.md: the wire changes from 10 to 11/);
@@ -113,9 +115,9 @@ test('every_desktop_notes_file_above_alpha_47_that_changes_the_wire_is_asked', (
   // The release being cut changes the wire and is not the newest file: a later alpha's notes exist already ...
   one({ '0.2.0-alpha.48': 'Wire: 10\n', '0.2.0-alpha.49': 'Wire: 11\n', '0.2.0-alpha.50': 'Wire: 11\n' }, asks('0.2.0-alpha.49', 10, 11));
   // ... or the first file of the next version line does.
-  one({ '0.2.0-alpha.48': 'Wire: 10\n', '0.2.0-alpha.49': 'Wire: 11\n', '0.3.0-alpha.1': 'Wire: 11\n' }, asks('0.2.0-alpha.49', 10, 11));
+  one({ '0.2.0-alpha.48': 'Wire: 10\n', '0.2.0-alpha.49': 'Wire: 11\n', '0.3.0-alpha.1': `${NEW}Wire: 11\n` }, asks('0.2.0-alpha.49', 10, 11));
   // With the line on the file that changes the wire, both pass.
-  for (const last of ['0.2.0-alpha.50', '0.3.0-alpha.1']) assert.deepEqual(problemsOf({ '0.2.0-alpha.48': 'Wire: 10\n', '0.2.0-alpha.49': 'Server: 0.6.0\nWire: 11\n', [last]: 'Wire: 11\n' }), []);
+  for (const last of ['0.2.0-alpha.50', '0.3.0-alpha.1']) assert.deepEqual(problemsOf({ '0.2.0-alpha.48': 'Wire: 10\n', '0.2.0-alpha.49': 'Server: 0.6.0\nWire: 11\n', [last]: `${NEW}Wire: 11\n` }), []);
   // The line on a later file does not answer for the one that changed the wire.
   one({ '0.2.0-alpha.48': 'Wire: 10\n', '0.2.0-alpha.49': 'Wire: 11\n', '0.2.0-alpha.50': 'Server: 0.6.0\nWire: 11\n' }, asks('0.2.0-alpha.49', 10, 11));
   // Every change is asked, each against the file before it.
@@ -185,4 +187,23 @@ test('the_server_line_is_one_line_naming_a_server_release_with_notes', () => {
   });
   // Server notes never hold it.
   only({ ...WIRE_11, notes: { 'server/0.5.3.md': 'Wire: 10\n', 'server/0.6.0.md': 'Server: 0.6.0\nWire: 11\n' } }, /docs\/releases\/server\/0\.6\.0\.md: server notes never hold a line starting with Server:/);
+});
+
+// The Microsoft Store listing's "What's new in this version" is the notes' `## What's new` section (msstore-submit.mjs).
+test('desktop notes above alpha.54 need a What\'s new section the Store can take', () => {
+  assert.equal(STORE_SECTION_ABOVE, '0.2.0-alpha.54');
+  const check = (notes) => withTree({ notes }, notesProblems);
+  // The files up to alpha.54 shipped without one, and server notes never need it.
+  assert.deepEqual(check({ 'desktop/0.2.0-alpha.53.md': 'Wire: 7\n', 'desktop/0.2.0-alpha.54.md': 'Wire: 7\n', 'server/0.9.0.md': 'Wire: 7\n' }), []);
+  assert.deepEqual(check({ 'desktop/0.2.0-alpha.55.md': '# a\n\n## What\'s new\n\n- Faster.\n\nWire: 7\n' }), []);
+  for (const [text, needle] of [
+    ['# a\n\nWire: 7\n', /no "## What's new" section/],
+    ['# a\n\n## What\'s new\n\nWire: 7\n', /section is empty/],
+  ]) {
+    // Every file above alpha.54 is asked, not only the newest.
+    const problems = check({ 'desktop/0.2.0-alpha.55.md': text, 'desktop/0.2.0-alpha.100.md': '## What\'s new\n\nFaster.\n\nWire: 7\n' });
+    assert.equal(problems.length, 1, problems.join('\n'));
+    assert.match(problems[0], /^docs\/releases\/desktop\/0\.2\.0-alpha\.55\.md: /);
+    assert.match(problems[0], needle);
+  }
 });
