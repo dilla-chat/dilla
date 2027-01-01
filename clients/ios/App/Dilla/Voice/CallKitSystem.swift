@@ -90,21 +90,29 @@ import PhoneClient
     if taken { action.fulfill() } else { action.fail() }
   }
 
+  // An action for an earlier call (CallKit answers in its own time) is failed: it never reaches the call of now.
+
   nonisolated func provider(_ provider: CXProvider, perform action: CXSetMutedCallAction) {
-    let on = action.isMuted
-    MainActor.assumeIsolated { controller?.performMute(on) }
-    action.fulfill()
+    let (call, on) = (action.callUUID, action.isMuted)
+    let taken = MainActor.assumeIsolated { controller?.performMute(call, on) ?? false }
+    if taken { action.fulfill() } else { action.fail() }
   }
 
   nonisolated func provider(_ provider: CXProvider, perform action: CXSetHeldCallAction) {
-    let on = action.isOnHold
-    MainActor.assumeIsolated { controller?.performHold(on) }
-    action.fulfill()
+    let (call, on) = (action.callUUID, action.isOnHold)
+    let taken = MainActor.assumeIsolated { controller?.performHold(call, on) ?? false }
+    if taken { action.fulfill() } else { action.fail() }
   }
 
   nonisolated func provider(_ provider: CXProvider, perform action: CXEndCallAction) {
-    MainActor.assumeIsolated { controller?.performEnd() }
-    action.fulfill()
+    let call = action.callUUID
+    let taken = MainActor.assumeIsolated { controller?.performEnd(call) ?? false }
+    if taken { action.fulfill() } else { action.fail() }
+  }
+
+  /// CallKit gave up on an action: the engine leaves, and the system is told the call ended.
+  nonisolated func provider(_ provider: CXProvider, timedOutPerforming action: CXAction) {
+    MainActor.assumeIsolated { controller?.timedOut() }
   }
 
   nonisolated func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {

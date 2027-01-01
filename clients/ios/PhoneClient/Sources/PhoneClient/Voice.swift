@@ -264,9 +264,9 @@ public enum CallAction: Equatable, Sendable { case start(UUID), mute(UUID, Bool)
     case .callKit:
       do { try await system.request(.mute(call.id, on)) } catch {
         note(.muteFailed)
-        if on { performMute(true) }
+        if on { mute(true) }
       }
-    case .inApp: performMute(on)
+    case .inApp: mute(on)
     }
   }
 
@@ -303,9 +303,33 @@ public enum CallAction: Equatable, Sendable { case start(UUID), mute(UUID, Bool)
   /// provider(_:didDeactivate:): the media closes with the session, also while the join is under way.
   public func didDeactivate() { pause(.deactivated, true) }
 
-  /// CXSetMutedCallAction. Where the engine does not take it, CallKit is asked for the opposite, so the lock screen never shows
-  /// muted while the microphone is open. (The engine's own changes, a moderator's mute, reach CallKit with the room: task I4.)
-  public func performMute(_ on: Bool) {
+  /// CXSetMutedCallAction, answered with whether it was this call's (fulfil) or an earlier one's (fail).
+  public func performMute(_ id: UUID, _ on: Bool) -> Bool {
+    guard call?.id == id else { return false }
+    mute(on)
+    return true
+  }
+
+  /// CXSetHeldCallAction: the engine's hold; its end opens the media again on the current route.
+  public func performHold(_ id: UUID, _ on: Bool) -> Bool {
+    guard call?.id == id else { return false }
+    pause(.hold, on)
+    return true
+  }
+
+  /// CXEndCallAction.
+  public func performEnd(_ id: UUID) -> Bool {
+    guard call?.id == id else { return false }
+    end(report: false)
+    return true
+  }
+
+  /// provider(_:timedOutPerforming:): CallKit gave up on an action; the engine leaves and the system is told the call ended.
+  public func timedOut() { end(report: true) }
+
+  /// A mute: where the engine does not take it, CallKit is asked for the opposite, so the lock screen never shows muted while
+  /// the microphone is open.
+  private func mute(_ on: Bool) {
     guard let current = call else { return }
     let restores = current.restoring == on
     if restores { call?.restoring = nil }
@@ -319,12 +343,6 @@ public enum CallAction: Equatable, Sendable { case start(UUID), mute(UUID, Bool)
       do { try await self.system.request(.mute(id, !on)) } catch { if self.call?.id == id { self.call?.restoring = nil } }
     }
   }
-
-  /// CXSetHeldCallAction: the engine's hold; its end opens the media again on the current route.
-  public func performHold(_ on: Bool) { pause(.hold, on) }
-
-  /// CXEndCallAction.
-  public func performEnd() { end(report: false) }
 
   /// providerDidReset: every call is gone from the system; the engine leaves too.
   public func providerReset() { end(report: false) }

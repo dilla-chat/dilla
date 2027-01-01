@@ -305,9 +305,9 @@ import Testing
   @Test func aHoldAndAnInterruptionAreApart() async throws {
     let w = World()
     await w.running()
-    w.calls.performHold(true)
+    _ = w.calls.performHold(w.system.call!, true)
     w.audio.interruption(began: true)
-    w.calls.performHold(false)
+    _ = w.calls.performHold(w.system.call!, false)
     await w.settled()
     #expect(w.voice.said.suffix(1) == [.interrupted(true)], "still closed: the interruption lasts")
     w.audio.interruption(began: false)
@@ -397,6 +397,34 @@ import Testing
     #expect(told == [.inApp])
     w.calls.use(.callKit)
     #expect(told == [.inApp, .callKit], "at once without a call")
+  }
+
+  /// A late action for an earlier call (CallKit answers in its own time) is failed, and nothing of it reaches the call of now.
+  @Test func anActionForAnEarlierCallIsFailed() async throws {
+    let w = World()
+    await w.running()
+    let earlier = w.system.call!
+    await w.calls.leave()
+    await w.settled()
+    await w.running()
+    let said = w.voice.said.count
+    w.system.perform(.mute(earlier, true))
+    w.system.perform(.hold(earlier, true))
+    w.system.perform(.end(earlier))
+    await w.settled()
+    #expect(w.system.taken.suffix(3) == [false, false, false])
+    #expect(w.voice.said.count == said, "nothing reached the engine: \(w.voice.said.suffix(3))")
+    #expect(w.calls.isLive)
+  }
+
+  /// An action CallKit timed out (provider(_:timedOutPerforming:)): the engine leaves and the system is told the call ended.
+  @Test func aTimedOutActionEndsTheCall() async throws {
+    let w = World()
+    await w.running()
+    w.calls.timedOut()
+    await w.settled()
+    #expect(w.voice.said.last == .leave)
+    #expect(w.system.ended == 1 && !w.calls.isLive && w.life.ended == 1)
   }
 
   /// A storefront that changes during a call changes the next one: this one ends as it began, through CallKit.
@@ -515,6 +543,8 @@ final class FakeVoice: VoiceCalls, @unchecked Sendable {
   /// Every request refused, as CXCallController does with an error.
   var refuses = false
   var onMuteRequest: () -> Void = {}
+  /// Whether the controller took each mute, hold and end performed (fulfilled) or not (failed).
+  var taken: [Bool] = []
   /// The call the system holds: it goes with an end the system took, or a report.
   var call: UUID?
 
@@ -532,9 +562,9 @@ final class FakeVoice: VoiceCalls, @unchecked Sendable {
     switch action {
     case .start(let id):
       if controller.performStart(id) { call = id; fulfilled += 1 }
-    case .mute(_, let on): controller.performMute(on)
-    case .hold(_, let on): controller.performHold(on)
-    case .end: controller.performEnd()
+    case .mute(let id, let on): taken.append(controller.performMute(id, on))
+    case .hold(let id, let on): taken.append(controller.performHold(id, on))
+    case .end(let id): taken.append(controller.performEnd(id))
     }
   }
 

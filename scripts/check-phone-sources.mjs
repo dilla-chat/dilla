@@ -85,7 +85,7 @@ const CALLKIT_MORE = /\bSelf\.name\b[^\n]*\n\s*[+.?&|]|\.configuration\s*=|\b(?:
  * The reviewed text of CALLKIT, SHA-256 with its line endings made \n: the rules above are a first layer, this the one that holds. A change
  * of that file changes this in the same commit, where a reviewer sees both.
  */
-export const CALLKIT_PIN = '7ea8333a61731a2fba725a2a27f51b01e3647ea19896a4fd20b6c5cb0b4327d8';
+export const CALLKIT_PIN = 'ab13280cdc3e9c91801e516ca3279b25d64eedc0de66f7cf7dc1091b65522904';
 export const isPinnedCallKit = (source) => createHash('sha256').update(source.replace(/\r\n?/g, '\n')).digest('hex') === CALLKIT_PIN;
 /** In the whole iPhone app (clients/ios/App): CallKit from its one file, and nothing that reaches a property, a method or a class by its name. */
 const BY_NAME = /\bimport\s+CallKit\b|\bsetValue\s*\(|\bvalue\s*\(\s*forKey\b|\bNS(?:Selector|Class)FromString\b|\bperform\s*\(\s*(?:#selector|Selector\s*\()/g;
