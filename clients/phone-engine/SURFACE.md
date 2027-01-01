@@ -46,6 +46,12 @@ and by a start that timed out (until its store has closed): meanwhile `start`, `
 `E_RUNNING`. So **`end()` the flow before `start`**, and **`stop` the client before signing in again** on the same instance
 (a `NoAccount` phase, for one).
 
+**Added after the freeze (1 January 2027, phone voice E1):** the section "Voice, v1" below, behind the crate's feature `voice`:
+the `PhoneClient` calls `voicePreview`, `voiceJoin`, `voiceLeave`, `voiceMute`, `voiceDeafen`, `voiceRoom`, `voiceInterrupted`,
+`voiceRouteChanged`, `voicePersonVolume`, `voiceMuteForMe`; `HomeView.voiceRows`; the records `VoiceRowView`, `VoicePersonView`,
+`VoicePreviewView`, `Door`, `TrustStop`, `RoomView`, `CallPhaseView`, `DockView`, `MicView`, `RoomBanner`, `RoomEnd`; the codes
+`E_CALL_BUSY` and `E_VOICE_NOT_READY`; Android's JNI entry points.
+
 ## Rules for every call
 
 - **Everything is synchronous and may block.** Call it from a thread or a coroutine of the app's own (Android `Dispatchers.IO`, a Swift
@@ -300,6 +306,138 @@ conversation holds (`Client::mark_read`); the badges follow. (The desktop marks 
 (`Client::focus`): a window shows the newest rows on opening. A phone opens at the "new messages" line, so the newest is
 what counts there.)
 
+## Voice, v1 (frozen 1 January 2027; the crate's feature `voice`, on in the shipped phone builds)
+
+Voice channels on both phones (notes/plan-phone-voice.md): see who is in a channel, join, talk, mute, deafen, pick the
+audio route, see who speaks, leave, with the screen off or locked. **Not in v1:** video, watching or sending a share,
+ringing 1:1 or DM calls, push, the soundboard, chat in the room. The phone joins only through `Client::voice().join`
+and runs the desktop's call driver (`dilla-call-session`: its fail-closed epochs, the microphone's switches, the
+bounded end); nothing of the call lives in Kotlin or Swift but the platform's call and audio session.
+
+Until E2 (the engine's call session) lands, every call below that reaches the call answers `E_VOICE_NOT_READY`,
+`voiceRoom()` is `null` and `HomeView.voiceRows` is empty (`src/voice.rs`, task E1's stubs). The signatures, the
+records and the codes are final.
+
+### Calls on `PhoneClient`
+
+| Call | Answers |
+|---|---|
+| `voicePreview(channelId: String): VoicePreviewView` | J1: the channel before joining it, from what the client holds and `Voice::load_channel`. **Sends nothing.** `E_BAD_ID`, `E_UNKNOWN_CHANNEL` |
+| `voiceJoin(channelId: String, micAllowed: Boolean)` | answers once the call's media is in, or fails. `micAllowed` false (the person refused the microphone permission) joins listen-only: `dock.mic` is `Off`, the banner `MicrophoneBlocked`. A call elsewhere is left first (`Door.Open.leaves` named it). **One call per process:** a second `PhoneClient` joining while one is in a call: `E_CALL_BUSY`, the first call untouched. Android before `initAndroid`: `E_VOICE_NOT_READY`. Otherwise the client's and the media's own codes (`E_CALL_FULL`, `E_NOT_FOUND`, `E_NETWORK`, `E_TIMEOUT`, `E_ROOM`, `E_AUDIO`, `E_KEYS`, `E_NO_EPOCH`, …) |
+| `voiceLeave()` | the acknowledged self-Remove (at most 2 s), then the media ends: microphone and playout closed, the room closed (bounded), the keys zeroized. No call: nothing. `E_LEAVE_UNACKNOWLEDGED`: the instance did not answer in time; the media ended all the same |
+| `voiceMute(on: Boolean)`, `voiceDeafen(on: Boolean)` | the person's own switches (`Voice::set_muted` / `set_deafened`); a deafened person is muted too. A moderator's mute or deafen is not lifted by them (`dock.mic = MutedByModerator`, `dock.deafenedByModerator`) |
+| `voiceRoom(): RoomView?` | the room while a call joins, runs, or has just ended (`end` set); `null` with no call. Cheap, as `home()` |
+| `voiceInterrupted(on: Boolean)` | the platform's hold: while `true` the call's microphone and speaker are closed at the media and the person's own switches are left as they are, so what they chose comes back with `false`. `paused` is true and the banner `OnHoldForPhoneCall` |
+| `voiceRouteChanged()` | the audio route changed: the microphone and the speaker reopen on the current default. The routes themselves (earpiece, speaker, wired, Bluetooth) are the phone's, never the engine's |
+| `voicePersonVolume(personId: String, percent: Int)`, `voiceMuteForMe(personId: String, on: Boolean)` | the room's person sheet (`RoomSheet.PersonMenu`): 0 to 200 %, and muted for this person alone. The first thing cut if v1 runs late |
+
+**Push to talk never applies on a phone** (a push-to-talk mode synced from a desktop mutes nothing) and a phone never reports
+itself AFK. **`nextChange`** answers every voice change as it answers the rest; the speaking rings reach it at most five
+times a second.
+
+### Records
+
+```
+HomeView.voiceRows: List<VoiceRowView>     // the voice channels with people in them; empty until the voice list has come
+VoiceRowView {                             // Android HomeRow.Voice, iPhone VoiceRow
+  channelId: String, serverId: String, name: String
+  people: List<VoicePersonView>            // empty while only the count is known
+  count: Int                               // "n in voice"
+  isAfk: Boolean                           // the server's AFK channel
+}
+VoicePersonView {                          // Android home.VoicePerson, iPhone VoicePerson (VoiceMark)
+  person: PersonView
+  isYou: Boolean
+  speaking: Boolean                        // this device's own only while its microphone sends
+  muted: Boolean, deafened: Boolean        // the person's own
+  mutedByModerator: Boolean
+  idle: Boolean                            // away for a while, as the instance says
+}                                          // Android's live and iPhone's sharing stay false in v1 (no share)
+VoicePreviewView {                         // Android voice.VoicePreviewState
+  channelId: String, room: String, server: String
+  people: List<VoicePersonView>?           // null until the voice list has come
+  door: Door
+}
+Door =                                     // Android voice.Door
+  | Open(leaves: String?, failed: Boolean) //   leaves: the call joining ends first, by its channel's name; failed: the last try
+  | Joining
+  | Full(here: Int, max: Int)
+  | HeldBack(stop: TrustStop)              //   joining waits for a comparison
+  | NetworkBlocks(instance: String)        //   calls do not get through on this network to the instance (its host)
+  | Gone                                   //   the channel is gone, or the person can no longer see it
+TrustStop = PersonChanged(name) | UnknownDevice | OtherIdentity | NothingToCompare | LeafFailed   // Android model.TrustStop
+RoomView {                                 // Android voice.RoomState, v1: no chat, sounds, share, camera or stage
+  channelId: String, room: String, server: String
+  phase: CallPhaseView                     // Joining, Live, Rejoining, Ended
+  connected: Boolean                       // the media is in
+  people: List<VoicePersonView>            // the person among them (isYou)
+  ping: Int?                               // ms; null until one is measured
+  dock: DockView
+  banner: RoomBanner?
+  end: RoomEnd?                            // set once the call is over for this phone: the room gives way to why
+  paused: Boolean                          // nothing sent or played: a changed safety number, an unchecked device, a hold
+}
+DockView { mic: MicView, deafened: Boolean, deafenedByModerator: Boolean }
+                                           // Android DockState without output: the route is the phone's own
+MicView = On | Muted | Off | MutedByModerator                                      // Android model.Mic
+RoomBanner =                               // v1's part of Android's fourteen (the share banners come with shares)
+  | Weak(ping: Int) | Rejoining | Moved(back: String?) | MutedByModerator | NoMicrophone | MicrophoneBlocked
+  | PausedSafetyNumber(name: String) | PausedUncheckedDevice | OnHoldForPhoneCall
+RoomEnd = Lost | Over | Closed | TakenOver(device: String) | Disconnected | Removed   // Android voice.RoomEnd; Lost alone offers Rejoin
+```
+
+The iPhone's `CallBar` is drawn from `RoomView`: `place` is `room(name: room, server: server)`, `state` is `rejoining` for
+phase `Rejoining`, `muted` when `dock.mic` is not `On`, else `connected`. `RoomPeople` is `RoomView.people`.
+
+### The call is `PhoneClient`'s
+
+The call lives in the running client (`voice: Mutex<Option<CallSession>>`, no static). `stop`, dropping the last handle
+and the `Revoked` path all run `wind_up`, which **ends the call first**: new joins are refused, `Voice::leave` gets 2 s,
+then the call session goes (microphone and playout closed, the room closed within its bound, the keys zeroized), and only
+then the client stops. A revoked device's microphone is closed before its store's erase begins. When the client's engine
+stops, the media link turns `None` and the driver ends the media.
+
+### The platform's side
+
+The engine never calls the phone; the phone calls these from its own callbacks and pulls `voiceRoom()` after `nextChange`.
+
+**Android** (androidx.core-telecom `CallsManager.addCall`, self-managed; a foreground service of type
+`phoneCall|microphone` started from visible UI, with a CallStyle ongoing notification):
+- Join button: the service starts, `addCall` is made, then `voiceJoin`. The system's call name is always "Dilla voice"
+  with an opaque address: no channel, server or person ever reaches Telecom, a car or a watch.
+- The notification's or Telecom's Mute: `voiceMute(on)`. Its Leave, Telecom's `onDisconnect`, the task swiped away
+  (`onTaskRemoved`): `voiceLeave()`.
+- `onSetInactive` / `onSetActive` (a GSM or another app's call): `voiceInterrupted(true)` / `voiceInterrupted(false)`.
+- An endpoint change (`CallEndpointCompat`: earpiece, speaker, wired, Bluetooth): `voiceRouteChanged()`.
+- **JNI, not UniFFI** (task A2): the library exports `JNI_OnLoad` (it hands the VM to libwebrtc) and
+  `Java_chat_dilla_engine_NativeInit_initAndroid(env, class, context)`, the native half of
+  `object NativeInit { external fun initAndroid(context: Context) }` in package `chat.dilla.engine`.
+  `DillaApp.onCreate` calls `System.loadLibrary("phone_engine")` first (JNA's dlopen runs no `JNI_OnLoad`), then
+  `NativeInit.initAndroid(this)`. Until then every voice call that opens media answers `E_VOICE_NOT_READY`.
+
+**iPhone** (the owner's choice: **CallKit now**; a voice channel is reported as an outgoing call, generic handle
+"Dilla voice", `includesCallsInRecents = false`, no video, no grouping, no holding UI beyond mute):
+- Join button: `CXStartCallAction` is requested; the provider fulfils it, and in `provider(_:didActivate:)` (the audio
+  session configured `.playAndRecord`, `.voiceChat`, `.allowBluetooth`) the app calls `voiceJoin`: the audio unit starts
+  only once the session is active.
+- `CXSetMutedCallAction` (the lock screen's and the Dynamic Island's mute): `voiceMute(isMuted)`. A mute pressed in the
+  app is requested as a `CXSetMutedCallAction` too, so both show the same.
+- `CXEndCallAction`: `voiceLeave()`.
+- `CXSetHeldCallAction`, an `AVAudioSession` interruption that began, and `provider(_:didDeactivate:)`:
+  `voiceInterrupted(true)`; the interruption's end or `didActivate` again: `voiceInterrupted(false)`, then
+  `voiceRouteChanged()`.
+- `AVAudioSession.routeChangeNotification`: `voiceRouteChanged()`.
+- The China storefront (no CallKit): Join calls `voiceJoin` directly with the session configured; interruptions and
+  route changes as above; mute only in the app (unlock to mute).
+- No JNI, no entry point of its own.
+
+### Privacy
+
+Never in a log, an error, a notification's public version, Telecom's or CallKit's attributes, or analytics: an id (call,
+group, channel, device, user), a name (person, channel, server, Bluetooth device, route), who speaks or is muted or
+deafened, the safety code, keys, tokens, the TURN credential or the LiveKit address. Codes, kinds, counts and durations
+only. The Android notification is `VISIBILITY_PRIVATE`, its public version "Voice connected".
+
 ## The engine's own codes
 
 | Code | When |
@@ -313,6 +451,8 @@ what counts there.)
 | `E_ADDRESS` | an address the engine does not take |
 | `E_TLS_NO_ROOTS` | Android: a connection before `setRoots` |
 | `E_KEYSTORE` | the phone's keystore failed |
+| `E_CALL_BUSY` | `voiceJoin` while another call of this process has the media (one call per process) |
+| `E_VOICE_NOT_READY` | a voice call that opens media before Android's `initAndroid`; every such call until E2 (task E1's stubs) |
 
 **Every code is an `E_*` code.** Besides those above and the desktop's own `E_*` codes, the client's labels come written so:
 `E_NETWORK`, `E_STOPPED`, `E_STORE`, `E_SYNC`, `E_REVOKED`, `E_SERVER_RESTORED`, `E_NO_IDENTITY`, `E_FACTOR_REQUIRED`,

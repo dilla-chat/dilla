@@ -171,6 +171,12 @@ jobs:
       - name: Clippy
         working-directory: clients/phone-engine
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      # Voice, v1 (SURFACE.md): the voice feature's calls and records, linted and tested too (E1's stubs until E2).
+      - name: Clippy and unit tests with voice
+        working-directory: clients/phone-engine
+        run: |
+          cargo clippy --locked --workspace --all-targets --features phone-engine/voice -- -D warnings
+          cargo test --locked --workspace --lib --features phone-engine/voice
       - name: Unit tests
         working-directory: clients/phone-engine
         run: cargo test --locked --workspace

@@ -221,6 +221,8 @@ const REQUIRED_STEPS = {
     'echo "DILLA_CORE_WASI=$GITHUB_WORKSPACE/target/wasm32-wasip1/release/dilla_core_wasi.wasm"',
     'working-directory: clients/phone-engine\n        run: cargo fmt --check -p phone-engine -p phone-engine-bindgen',
     'working-directory: clients/phone-engine\n        run: cargo clippy --locked --workspace --all-targets -- -D warnings',
+    'cargo clippy --locked --workspace --all-targets --features phone-engine/voice -- -D warnings',
+    'cargo test --locked --workspace --lib --features phone-engine/voice',
     'working-directory: clients/phone-engine\n        run: cargo test --locked --workspace\n',
     'working-directory: clients/phone-engine\n        run: cargo test --locked --test live -- --ignored --test-threads=2',
   ],

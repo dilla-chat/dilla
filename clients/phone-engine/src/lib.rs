@@ -7,6 +7,8 @@ mod client;
 mod engine;
 mod slot;
 mod views;
+#[cfg(feature = "voice")]
+mod voice;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,6 +19,8 @@ use zeroize::Zeroizing;
 pub use client::PhoneClient;
 pub use engine::{Engine, Enrolled, InstanceRow, Owed, SignInFlow};
 pub use views::*;
+#[cfg(feature = "voice")]
+pub use voice::*;
 
 uniffi::setup_scaffolding!();
 

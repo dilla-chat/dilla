@@ -19,6 +19,9 @@ crate-type = ["lib", "cdylib", "staticlib"]
 # The live tests' hooks (a store that reads as open, a crash before an erase): never in the shipped library. The
 # dev-dependency on this crate below turns it on for the tests.
 testing = []
+# Voice, v1 (SURFACE.md): the voice channels' calls and records. On in the shipped phone builds once E2 runs the call
+# driver under them; until then (task E1) the calls answer E_VOICE_NOT_READY and the views are empty.
+voice = []
 
 [dependencies]
 dilla-client = { path = "../desktop/dilla-client", default-features = false }

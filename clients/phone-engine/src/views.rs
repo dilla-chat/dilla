@@ -118,6 +118,9 @@ pub struct HomeView {
     pub loaded: bool,
     pub servers: Vec<ServerView>,
     pub dm_badge: Badge,
+    /// The voice channels with people in them (SURFACE.md, "Voice, v1"); empty until the voice list has come.
+    #[cfg(feature = "voice")]
+    pub voice_rows: Vec<crate::VoiceRowView>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -676,6 +679,8 @@ pub fn home(s: &AppState) -> HomeView {
             unread: dm.unread,
             mentions: dm.mentions,
         },
+        #[cfg(feature = "voice")]
+        voice_rows: Vec::new(),
     }
 }
 
