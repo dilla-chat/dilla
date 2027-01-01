@@ -263,6 +263,8 @@ extension CallKitController: PhoneCall {}
 
 @MainActor public final class CallKitController {
   public var note: @MainActor (VoiceNote) -> Void = { _ in }
+  /// Lets seconds pass: a test has a clock of its own.
+  public var pause: @MainActor (Double) async -> Void = { try? await Task.sleep(for: .seconds($0)) }
   /// The route calls are made by from now on: told once no call lives (the app lets CallKit's provider go without it).
   public var routeTaken: @MainActor (CallRoute) -> Void = { _ in }
   /// How the next call is made (`use`).
@@ -401,9 +403,10 @@ extension CallKitController: PhoneCall {}
     await show()
   }
 
-  /// The engine's latest on the lock screen, one request at a time. A refused one is not asked again as it was: a system that
-  /// refuses is asked once per change of the engine's.
-  private func show(refused: Bool? = nil) async {
+  /// The engine's latest on the lock screen, one request at a time. A refused mute is not asked again as it was, so a system that
+  /// refuses is not asked in a loop. A refused unmute is asked once more a while later (`retried`): a lock screen left muted while
+  /// the engine is live says less than is true.
+  private func show(refused: Bool? = nil, retried: Bool = false) async {
     guard let current = call, !current.ending, current.restoring == nil, current.showing == nil, let on = current.wanted,
       current.shownMuted != on, on != refused
     else { return }
@@ -411,9 +414,17 @@ extension CallKitController: PhoneCall {}
     do { try await system.request(.mute(current.id, on)) } catch {
       guard call?.id == current.id else { return }
       call?.showing = nil
-      await show(refused: on)
+      if !on, !retried {
+        await pause(Self.retryAfter)
+        guard call?.id == current.id else { return }
+        return await show(retried: true)
+      }
+      await show(refused: on, retried: retried)
     }
   }
+
+  /// Seconds before a refused unmute is asked once more.
+  static let retryAfter = 2.0
 
   /// Leave: through CallKit, as the system's own end. Where CallKit refuses, the engine leaves and the system is told the call ended.
   public func leave() async {
@@ -558,7 +569,8 @@ extension CallKitController: PhoneCall {}
       // Listen-only: CallKit shows muted, as the dock does.
       if !micAllowed, self.route == .callKit {
         self.call?.restoring = true
-        try? await self.system.request(.mute(id, true))
+        // Refused, nothing waits for it: the lock screen shows the engine's from then on.
+        do { try await self.system.request(.mute(id, true)) } catch { if self.call?.id == id { self.call?.restoring = nil } }
       }
     }
   }

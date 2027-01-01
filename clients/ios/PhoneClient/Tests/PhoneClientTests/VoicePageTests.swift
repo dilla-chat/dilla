@@ -76,6 +76,35 @@ extension CallTests {
     #expect(mutes.count == 1, "\(mutes)")
   }
 
+  /// A lock screen left showing muted while the engine is live and unmuted says less than is true: the unmute it refused is asked
+  /// once more, a while later, and no more than that (the re-review's M-1).
+  @Test func aRefusedUnmuteIsAskedOnceMoreLater() async throws {
+    let w = World()
+    var waited: [Double] = []
+    w.calls.pause = { waited.append($0) }
+    await w.running()
+    await w.calls.engineMuted(true)
+    await w.settled()
+    w.system.refuses = true
+    await w.calls.engineMuted(false)
+    await w.settled()
+    let unmutes = w.system.requests.filter { if case .mute(_, false) = $0 { true } else { false } }
+    #expect(unmutes.count == 2, "\(w.system.requests)")
+    #expect(waited.count == 1 && waited.allSatisfy { $0 > 0 })
+  }
+
+  /// A listen-only call whose mute the system refused still shows the engine's later: the refusal leaves nothing waiting (M-3).
+  @Test func aRefusedListenOnlyMuteLeavesTheLockScreenFree() async throws {
+    let w = World(microphone: false)
+    w.system.refusesMutes = true
+    await w.running()
+    w.system.refusesMutes = false
+    await w.calls.engineMuted(true)
+    await w.settled()
+    let call = try #require(w.system.call)
+    #expect(w.system.requests.filter { $0 == .mute(call, true) }.count == 2, "\(w.system.requests)")
+  }
+
   /// The person's unmute on the lock screen, taken while the engine's mute waited: the engine's value, not yet changed, is shown
   /// again once the engine's own comes back and the engine has said otherwise.
   @Test func anEngineChangeAfterThePersonsPressIsShown() async throws {

@@ -740,6 +740,8 @@ final class FakeVoice: VoiceCalls, @unchecked Sendable {
   var fulfilled = 0, connected = 0, failed = 0, ended = 0
   /// Every request refused, as CXCallController does with an error.
   var refuses = false
+  /// Only mutes refused.
+  var refusesMutes = false
   var onMuteRequest: () -> Void = {}
   /// Whether the controller took each mute, hold and end performed (fulfilled) or not (failed).
   var taken: [Bool] = []
@@ -754,6 +756,7 @@ final class FakeVoice: VoiceCalls, @unchecked Sendable {
     requests.append(action)
     if case .mute = action { onMuteRequest() }
     if refuses { throw CocoaError(.featureUnsupported) }
+    if refusesMutes, case .mute = action { throw CocoaError(.featureUnsupported) }
     if holdsMutes, case .mute = action { held.append(action); return }
     perform(action)
     if case .end = action { call = nil }
