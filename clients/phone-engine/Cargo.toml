@@ -18,16 +18,27 @@ crate-type = ["lib", "cdylib", "staticlib"]
 [features]
 # The live tests' hooks (a store that reads as open, a crash before an erase): never in the shipped library. The
 # dev-dependency on this crate below turns it on for the tests.
-testing = []
+testing = [
+    "dilla-call-session?/test-hooks",
+    "dilla-call-session?/testing",
+    "dilla-media?/testing",
+    "webrtc-sys?/dilla-test-frames",
+]
 # Voice, v1 (SURFACE.md): the voice channels' calls and records. On in the shipped phone builds once E2 runs the call
 # driver under them; until then (task E1) the calls answer E_VOICE_NOT_READY and the views are empty.
-voice = ["dep:dilla-media"]
+voice = ["dep:dilla-media", "dep:dilla-call-session", "dep:livekit", "dep:webrtc-sys"]
 
 [dependencies]
 dilla-client = { path = "../desktop/dilla-client", default-features = false }
 # The desktop's media (voice): no screen or camera sources and no application sound; DeepFilterNet3 as on the desktop
 # (phone voice plan, owner 2027-01-01). It is what the LiveKit patches below are for.
 dilla-media = { path = "../desktop/dilla-media", default-features = false, features = ["enhanced-noise"], optional = true }
+# The one call driver (phone voice plan, section 2), without the desktop's share and sounds.
+dilla-call-session = { path = "../desktop/dilla-call-session", optional = true }
+# Named only so the tests can reach them (tests/hook_enforced.rs: a PeerConnection without the dilla-sframe hook is
+# refused); already linked through dilla-media, so the library gains nothing.
+livekit = { version = "=0.11.0", optional = true }
+webrtc-sys = { version = "=0.3.54", optional = true }
 uniffi = "=0.33.0"
 tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
 url = "2"

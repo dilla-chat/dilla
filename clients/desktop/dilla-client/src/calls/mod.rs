@@ -65,6 +65,56 @@ pub(crate) fn lock<C>(
     })
 }
 
+/// Tests (feature `testing`): the call gate of one device refuses every media epoch with a chosen code, as the core does
+/// for a changed identity (`E_UMK_CHANGED`, a pause) or an unlisted device (`E_DEVICE_UNLISTED`, a leave), until lifted.
+/// Never in a shipping build.
+#[cfg(feature = "testing")]
+pub mod faults {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    static REFUSALS: Mutex<Option<HashMap<[u8; 16], String>>> = Mutex::new(None);
+
+    /// From now on the gate of `device` refuses every media epoch with `code` (`None`: it judges as the core does again).
+    pub fn refuse_media_epochs(device: [u8; 16], code: Option<&str>) {
+        let mut r = REFUSALS.lock().unwrap_or_else(|p| p.into_inner());
+        let map = r.get_or_insert_with(HashMap::new);
+        match code {
+            Some(code) => {
+                map.insert(device, code.to_owned());
+            }
+            None => {
+                map.remove(&device);
+            }
+        }
+    }
+
+    static GONE: Mutex<Vec<[u8; 16]>> = Mutex::new(Vec::new());
+
+    /// From now on `device` reads its own leaf as gone from its call group (another member committed its Remove), and
+    /// every media epoch as refused (the gate no longer finds the leaf), until `false`.
+    pub fn remove_own_leaf(device: [u8; 16], gone: bool) {
+        let mut g = GONE.lock().unwrap_or_else(|p| p.into_inner());
+        g.retain(|d| *d != device);
+        if gone {
+            g.push(device);
+        }
+        drop(g);
+        refuse_media_epochs(device, gone.then_some("E_LEAF_GONE"));
+    }
+
+    pub(crate) fn leaf_gone_for(device: [u8; 16]) -> bool {
+        GONE.lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(&device)
+    }
+
+    pub(crate) fn refusal_for(device: [u8; 16]) -> Option<String> {
+        let r = REFUSALS.lock().unwrap_or_else(|p| p.into_inner());
+        r.as_ref().and_then(|m| m.get(&device).cloned())
+    }
+}
+
 /// A `ClientCore` failure, by its code.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{code}: {detail}")]

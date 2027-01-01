@@ -133,7 +133,22 @@ pub fn follow_call(
     link: Arc<MediaLink>,
     switch: MuteSwitch,
 ) -> impl std::future::Future<Output = ()> {
-    let mute = follow_mute(inputs, drive(switch, links.clone(), link.clone()));
+    follow_call_then(inputs, links, link, switch, |_| {})
+}
+
+/// [`follow_call`] with `before` called ahead of each value it applies (a test's hook: a follower that panics there).
+pub(crate) fn follow_call_then(
+    inputs: MicInputs,
+    links: watch::Receiver<Option<Arc<MediaLink>>>,
+    link: Arc<MediaLink>,
+    switch: MuteSwitch,
+    mut before: impl FnMut((bool, bool)),
+) -> impl std::future::Future<Output = ()> {
+    let mut drive = drive(switch, links.clone(), link.clone());
+    let mute = follow_mute(inputs, move |want| {
+        before(want);
+        drive(want);
+    });
     async move {
         tokio::select! {
             biased;

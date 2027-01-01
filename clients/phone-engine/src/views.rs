@@ -680,7 +680,7 @@ pub fn home(s: &AppState) -> HomeView {
             mentions: dm.mentions,
         },
         #[cfg(feature = "voice")]
-        voice_rows: Vec::new(),
+        voice_rows: crate::voice::voice_rows(s),
     }
 }
 

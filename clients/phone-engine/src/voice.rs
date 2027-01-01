@@ -1,19 +1,34 @@
-//! Voice, v1 (SURFACE.md, "Voice, v1", frozen 1 January 2027): the calls and records both phones build their voice
-//! screens on, behind the crate's `voice` feature. Task E1 froze the shapes; until E2 runs the call driver
-//! (`dilla-call-session`) under them, every call that would reach the call answers `E_VOICE_NOT_READY` and every view
-//! is empty, so the phones' view-models and E2's gates can be written against the real signatures now.
+//! Voice, v1 (SURFACE.md, "Voice, v1", frozen 1 January 2027), behind the crate's `voice` feature: the voice channels'
+//! calls and records, over the one call driver the desktop runs (`dilla-call-session`'s `CallSession`, without its share
+//! and sounds). The call is the running client's ([`VoiceSlot`] in `PhoneClient`, no static); it joins only through
+//! `Client::voice().join`, and `wind_up` ends it first ([`PhoneClient::end_voice`]).
 //!
 //! Nothing here is logged, and no record prints a name or an id in a log line: the phones' rules (SURFACE.md, "Rules
 //! for every call") hold for voice too.
 
-use crate::{EngineError, PersonView, PhoneClient, id, refused};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-/// What E1's stubs answer for a call that would reach the call; E2 keeps the code for Android before `initAndroid`.
+use dilla_call_session::{CallSession, Parts, Platform, PlatformControls};
+use dilla_client::calls::CallPhase;
+use dilla_client::features::voice_prefs::values::{Setting, VoiceValues};
+use dilla_client::state::voice::{VoiceNotice, VoiceParticipant, moderation};
+use dilla_client::state::{AppState, ChannelId};
+
+use crate::engine::lock;
+use crate::views::person;
+use crate::{CALL_LIMIT, EngineError, PersonView, PhoneClient, client_code, id, refused};
+
+/// A voice call that opens media before the phone's audio stack is ready (Android before `initAndroid`, task A2).
 pub const VOICE_NOT_READY: &str = "E_VOICE_NOT_READY";
 
-fn not_ready() -> EngineError {
-    refused(VOICE_NOT_READY)
-}
+/// How long a leave's acknowledgement is waited for (`voiceLeave`, and `wind_up` before the client stops).
+const LEAVE_WAIT: Duration = Duration::from_secs(2);
+/// How long a call session that goes waits for its media to end ([`Platform::quit_wait`]).
+const QUIT_WAIT: Duration = Duration::from_secs(2);
+/// A ping at or above this many milliseconds is weak (the room's `Weak` banner).
+const WEAK_PING_MS: u32 = 300;
 
 /// Somebody in a voice channel (Android `chat.dilla.home.VoicePerson`, iPhone `VoicePerson`).
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -187,85 +202,468 @@ pub struct RoomView {
     pub paused: bool,
 }
 
+/// The phone's call: the running client's call session and what the platform told it. One per `PhoneClient`.
+#[derive(Default)]
+pub(crate) struct VoiceSlot {
+    /// Made at the first join, gone at `end_voice`.
+    session: Mutex<Option<CallSession>>,
+    controls: Mutex<Option<PlatformControls>>,
+    /// `end_voice` began: no new join.
+    closed: AtomicBool,
+    /// The last join was listen-only (`micAllowed` false): the platform says the microphone is denied.
+    mic_denied: Arc<AtomicBool>,
+    /// `voiceInterrupted(true)` holds.
+    held: AtomicBool,
+    /// The channel of the last join, until `voiceLeave`: its room is drawn, with its end, after the call ended.
+    active: Mutex<Option<ChannelId>>,
+    #[cfg(feature = "testing")]
+    host: Mutex<Option<Arc<dyn dilla_media::devices::AudioHost>>>,
+}
+
+/// The phone's input stage: the input volume and the sensitivity gate as set; push to talk never turns it off here.
+fn phone_stage(v: &VoiceValues) -> dilla_media::gate::InputConfig {
+    dilla_media::gate::InputConfig {
+        gain: v.input_volume.min(200) as f32 / 100.0,
+        gate: dilla_media::gate::SensitivityConfig {
+            enabled: true,
+            auto: v.sensitivity_auto,
+            threshold_db: v.sensitivity_db as f32,
+        },
+    }
+}
+
+/// Whether the phone's audio stack can open media now. Android waits for `initAndroid` (task A2).
+fn media_ready() -> bool {
+    cfg!(not(target_os = "android"))
+}
+
+/// Whether another call of this process holds the media router (one call per process): a probe the router takes and
+/// gives back at once.
+fn media_busy() -> Result<bool, EngineError> {
+    let router = dilla_media::transform::Router::get().map_err(|e| refused(e.code()))?;
+    let probe = dilla_media::transform::CallMedia::new();
+    match router.begin(probe.clone()) {
+        Ok(()) => {
+            router.end(&probe);
+            Ok(false)
+        }
+        Err(dilla_media::MediaError::Busy) => Ok(true),
+        Err(e) => Err(refused(e.code())),
+    }
+}
+
+/// Why the call is over, from the code its end left (`call.error`).
+fn end_of(code: Option<&str>) -> RoomEnd {
+    match code {
+        Some("E_REMOVED") => RoomEnd::Removed,
+        Some("E_CALL_ENDED") => RoomEnd::Closed,
+        Some("E_DISCONNECTED") => RoomEnd::Lost,
+        _ => RoomEnd::Over,
+    }
+}
+
+fn voice_person(
+    s: &AppState,
+    p: &VoiceParticipant,
+    community: Option<dilla_client::state::CommunityId>,
+) -> VoicePersonView {
+    let locked = community
+        .and_then(|c| s.voice.moderation.get(&c))
+        .and_then(|m| m.get(&p.user_id))
+        .copied()
+        .unwrap_or(0);
+    VoicePersonView {
+        person: person(s, p.user_id),
+        is_you: p.own,
+        speaking: s.voice.speaking.contains(&p.device_id),
+        muted: p.muted() || p.deafened(),
+        deafened: p.deafened(),
+        muted_by_moderator: locked & moderation::MUTED != 0,
+        idle: false,
+    }
+}
+
+fn people(s: &AppState, channel: ChannelId) -> Vec<VoicePersonView> {
+    let community = s.channel(channel).map(|c| c.community_id);
+    s.voice
+        .participants(channel)
+        .iter()
+        .map(|p| voice_person(s, p, community))
+        .collect()
+}
+
+/// Home's voice rows: every voice channel with people in it, in the order the state keeps them.
+pub(crate) fn voice_rows(s: &AppState) -> Vec<VoiceRowView> {
+    s.voice
+        .calls
+        .iter()
+        .filter(|(_, call)| !call.participants.is_empty())
+        .filter_map(|(channel, call)| {
+            let c = s.channel(*channel)?;
+            let afk = s.ring.afk.get(&c.community_id).and_then(|a| a.channel) == Some(*channel);
+            Some(VoiceRowView {
+                channel_id: channel.hex(),
+                server_id: c.community_id.hex(),
+                name: c.name.clone(),
+                people: people(s, *channel),
+                count: u32::try_from(call.participants.len()).unwrap_or(u32::MAX),
+                is_afk: afk,
+            })
+        })
+        .collect()
+}
+
 #[uniffi::export]
 impl PhoneClient {
-    /// J1: the channel before joining it, from what the client holds and `Voice::load_channel`; sends nothing.
+    /// J1: the channel before joining it, from what the client holds (the voice list follows the instance from the
+    /// client's start); sends nothing.
     pub fn voice_preview(&self, channel_id: String) -> Result<VoicePreviewView, EngineError> {
-        self.voice_call()?;
-        id(&channel_id)?;
-        Err(not_ready())
+        self.voice_running()?;
+        let channel = ChannelId(id(&channel_id)?);
+        let s = self.state();
+        let Some(c) = s.channel(channel) else {
+            return Ok(VoicePreviewView {
+                channel_id,
+                room: String::new(),
+                server: String::new(),
+                people: None,
+                door: Door::Gone,
+            });
+        };
+        let server = s
+            .communities
+            .iter()
+            .find(|m| m.id == c.community_id)
+            .map(|m| m.name.clone())
+            .unwrap_or_default();
+        let call = &s.voice.call;
+        let door = if call.channel == Some(channel)
+            && matches!(call.phase, CallPhase::Joining | CallPhase::WaitingForRemove)
+        {
+            Door::Joining
+        } else {
+            let leaves = call
+                .channel
+                .filter(|other| *other != channel && call.phase != CallPhase::Idle)
+                .and_then(|other| s.channel(other).map(|o| o.name.clone()));
+            let failed = call.phase == CallPhase::Idle
+                && call.error.is_some()
+                && *lock(&self.voice.active) == Some(channel);
+            Door::Open { leaves, failed }
+        };
+        Ok(VoicePreviewView {
+            channel_id,
+            room: c.name.clone(),
+            server,
+            people: s.communities_loaded.then(|| people(&s, channel)),
+            door,
+        })
     }
 
-    /// Joins `channel_id` through `Client::voice().join` and the one call driver; `mic_allowed` false joins listen-only
-    /// (`MicView::Off`, `RoomBanner::MicrophoneBlocked`). One call per process: `E_CALL_BUSY`.
+    /// Joins `channel_id` through `Client::voice().join` and the one call driver; answers once the call's media is in
+    /// its room. `mic_allowed` false joins listen-only. One call per process: `E_CALL_BUSY`.
     pub fn voice_join(&self, channel_id: String, mic_allowed: bool) -> Result<(), EngineError> {
-        self.voice_call()?;
-        id(&channel_id)?;
-        let _ = mic_allowed;
-        Err(not_ready())
+        self.voice_running()?;
+        let channel = ChannelId(id(&channel_id)?);
+        if !media_ready() {
+            return Err(refused(VOICE_NOT_READY));
+        }
+        self.voice.mic_denied.store(!mic_allowed, Ordering::Release);
+        let live = self.with_session(|s| s.media_live())?;
+        if !live && media_busy()? {
+            return Err(refused("E_CALL_BUSY"));
+        }
+        *lock(&self.voice.active) = Some(channel);
+        let joined = self
+            .with(|c| c.voice().join(channel))
+            .and_then(|answer| self.answered(answer))
+            .and_then(|()| self.media_in());
+        if joined.is_err() {
+            *lock(&self.voice.active) = None;
+        }
+        self.changes.poke();
+        joined
     }
 
-    /// Leaves the call (an acknowledged self-Remove, bounded), then its media ends. No call: nothing.
+    /// Leaves the call (the acknowledged self-Remove, at most two seconds), then waits for its media to end. No call:
+    /// nothing. `E_LEAVE_UNACKNOWLEDGED`: the instance did not answer in time; the media ended all the same.
     pub fn voice_leave(&self) -> Result<(), EngineError> {
-        self.voice_call()
+        self.voice_running()?;
+        *lock(&self.voice.active) = None;
+        let answered = self.leave_call();
+        self.changes.poke();
+        answered
     }
 
     /// The person's own mute (CallKit's `CXSetMutedCallAction`, the notification's Mute). A moderator's stays.
     pub fn voice_mute(&self, on: bool) -> Result<(), EngineError> {
-        self.voice_call()?;
-        let _ = on;
-        Err(not_ready())
+        self.voice_running()?;
+        self.with(|c| c.voice().set_muted(on))
     }
 
     /// The person's own deafen (a deafened person is muted too).
     pub fn voice_deafen(&self, on: bool) -> Result<(), EngineError> {
-        self.voice_call()?;
-        let _ = on;
-        Err(not_ready())
+        self.voice_running()?;
+        self.with(|c| c.voice().set_deafened(on))
     }
 
-    /// The room while a call is joining, in or just ended; `None` with no call.
+    /// The room while a call joins, runs, or has just ended (`end` set); `None` with no call.
     pub fn voice_room(&self) -> Option<RoomView> {
-        None
+        let s = self.state();
+        let call = &s.voice.call;
+        let active = *lock(&self.voice.active);
+        let channel = call
+            .channel
+            .filter(|_| call.phase != CallPhase::Idle)
+            .or(active)?;
+        let phase = match call.phase {
+            CallPhase::Joining | CallPhase::WaitingForRemove => CallPhaseView::Joining,
+            CallPhase::In => CallPhaseView::Live,
+            CallPhase::Idle if call.next == Some(channel) => CallPhaseView::Rejoining,
+            // Idle, and any phase the client adds later: the call is not this phone's any more.
+            _ => CallPhaseView::Ended,
+        };
+        let connected = phase == CallPhaseView::Live
+            && lock(&self.voice.session)
+                .as_ref()
+                .is_some_and(CallSession::media_joined);
+        let (mod_muted, mod_deafened) = dilla_client::features::voice_moderation::own_locked(&s);
+        let denied = self.voice.mic_denied.load(Ordering::Acquire);
+        let mic_lost = s.voice.notice == Some(VoiceNotice::MicLost);
+        let mic = if denied || mic_lost {
+            MicView::Off
+        } else if mod_muted {
+            MicView::MutedByModerator
+        } else if s.voice.self_mute || s.voice.self_deaf {
+            MicView::Muted
+        } else {
+            MicView::On
+        };
+        let held = self.voice.held.load(Ordering::Acquire);
+        let paused = held || (phase == CallPhaseView::Live && call.paused());
+        let ping = call.ping_ms;
+        let banner = if phase == CallPhaseView::Ended {
+            None
+        } else if held {
+            Some(RoomBanner::OnHoldForPhoneCall)
+        } else if call.paused() {
+            match (call.error.as_deref(), call.changed_user) {
+                (Some("E_UMK_CHANGED"), Some(user)) => Some(RoomBanner::PausedSafetyNumber {
+                    name: person(&s, user).name,
+                }),
+                _ => Some(RoomBanner::PausedUncheckedDevice),
+            }
+        } else if denied {
+            Some(RoomBanner::MicrophoneBlocked)
+        } else if mic_lost {
+            Some(RoomBanner::NoMicrophone)
+        } else if mod_muted {
+            Some(RoomBanner::MutedByModerator)
+        } else if phase == CallPhaseView::Rejoining {
+            Some(RoomBanner::Rejoining)
+        } else {
+            ping.filter(|ms| *ms >= WEAK_PING_MS)
+                .map(|ping| RoomBanner::Weak { ping })
+        };
+        let c = s.channel(channel);
+        let server = c
+            .and_then(|c| s.communities.iter().find(|m| m.id == c.community_id))
+            .map(|m| m.name.clone())
+            .unwrap_or_default();
+        Some(RoomView {
+            channel_id: channel.hex(),
+            room: c.map(|c| c.name.clone()).unwrap_or_default(),
+            server,
+            phase,
+            connected,
+            people: people(&s, channel),
+            ping,
+            dock: DockView {
+                mic,
+                deafened: s.voice.self_deaf,
+                deafened_by_moderator: mod_deafened,
+            },
+            banner,
+            end: (phase == CallPhaseView::Ended).then(|| end_of(call.error.as_deref())),
+            paused,
+        })
     }
 
     /// The platform's hold (Telecom inactive/active, CallKit hold, an audio-session interruption, losing the audio
-    /// session): muted and deafened at the media, the person's own switches untouched, `OnHoldForPhoneCall`.
+    /// session): muted and deafened at the media, the others told so through this device's `voice_self`, the person's
+    /// own switches untouched; `OnHoldForPhoneCall`.
     pub fn voice_interrupted(&self, on: bool) -> Result<(), EngineError> {
-        self.voice_call()?;
-        let _ = on;
+        self.voice_running()?;
+        self.voice.held.store(on, Ordering::Release);
+        if let Some(controls) = lock(&self.voice.controls).as_ref() {
+            controls.hold(on);
+        }
+        self.with(|c| c.voice().set_platform_hold(on))?;
+        self.changes.poke();
         Ok(())
     }
 
     /// The audio route changed: the microphone and the speaker reopen on the current default.
     pub fn voice_route_changed(&self) -> Result<(), EngineError> {
-        self.voice_call()
+        self.voice_running()?;
+        if let Some(controls) = lock(&self.voice.controls).as_ref() {
+            controls.route_changed();
+        }
+        Ok(())
     }
 
     /// `person_id`'s volume for this person alone, 0 to 200 percent (the room's person sheet).
     pub fn voice_person_volume(&self, person_id: String, percent: u32) -> Result<(), EngineError> {
-        self.voice_call()?;
-        id(&person_id)?;
-        let _ = percent;
-        Err(not_ready())
+        self.voice_running()?;
+        let user = crate::views::hex(&id(&person_id)?);
+        self.with(|c| c.voice_prefs().set(Setting::UserVolume { user, percent }))?
+            .map(drop)
+            .map_err(|e| refused(client_code(e.code())))
     }
 
-    /// Mutes `person_id` for this person alone.
+    /// Mutes `person_id` for this person alone (their volume to 0), or back to 100.
     pub fn voice_mute_for_me(&self, person_id: String, on: bool) -> Result<(), EngineError> {
-        self.voice_call()?;
-        id(&person_id)?;
-        let _ = on;
-        Err(not_ready())
+        self.voice_person_volume(person_id, if on { 0 } else { 100 })
     }
 }
 
 impl PhoneClient {
-    /// Every voice call after `stop` answers `E_STOPPED`, as every other call does.
-    fn voice_call(&self) -> Result<(), EngineError> {
-        if self.is_running() {
+    /// Every voice call after `stop` (or once `end_voice` began) answers `E_STOPPED`, as every other call does.
+    fn voice_running(&self) -> Result<(), EngineError> {
+        if self.is_running() && !self.voice.closed.load(Ordering::Acquire) {
             Ok(())
         } else {
             Err(refused("E_STOPPED"))
+        }
+    }
+
+    /// `f` on the call session, made at the first join: the phones' platform (no push to talk, the platform's hold, a
+    /// listen-only join when the microphone is not allowed), on the system's audio host.
+    fn with_session<T>(&self, f: impl FnOnce(&CallSession) -> T) -> Result<T, EngineError> {
+        let mut slot = lock(&self.voice.session);
+        if slot.is_none() {
+            let denied = self.voice.mic_denied.clone();
+            let (platform, controls) = Platform::new(
+                Arc::new(move || denied.load(Ordering::Acquire)),
+                false,
+                phone_stage,
+                QUIT_WAIT,
+            );
+            controls.hold(self.voice.held.load(Ordering::Acquire));
+            #[cfg(feature = "testing")]
+            let host = lock(&self.voice.host)
+                .clone()
+                .unwrap_or_else(dilla_media::devices::system);
+            #[cfg(not(feature = "testing"))]
+            let host = dilla_media::devices::system();
+            let started = self.with(|c| CallSession::start(c, Parts::audio(platform, host)))?;
+            *slot = Some(started.map_err(|_| refused("E_RUNTIME"))?);
+            *lock(&self.voice.controls) = Some(controls);
+        }
+        Ok(f(slot.as_ref().expect("made above")))
+    }
+
+    /// Waits until the joined call's media is in its room, or the call ended (its code), within the engine's limit.
+    fn media_in(&self) -> Result<(), EngineError> {
+        let end = Instant::now() + CALL_LIMIT;
+        loop {
+            if lock(&self.voice.session)
+                .as_ref()
+                .is_some_and(CallSession::media_joined)
+            {
+                return Ok(());
+            }
+            let s = self.state();
+            if s.voice.call.phase == CallPhase::Idle && s.voice.call.next.is_none() {
+                let code = s
+                    .voice
+                    .call
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| "E_CALL_ENDED".to_owned());
+                return Err(refused(client_code(&code)));
+            }
+            if Instant::now() >= end {
+                return Err(refused("E_TIMEOUT"));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Leaves the call if there is one (at most [`LEAVE_WAIT`] for its acknowledgement), then waits for its media to end.
+    fn leave_call(&self) -> Result<(), EngineError> {
+        let live = lock(&self.voice.session)
+            .as_ref()
+            .is_some_and(CallSession::media_live);
+        if self.state().voice.call.phase == CallPhase::Idle && !live {
+            return Ok(());
+        }
+        let left = self.with(|c| c.voice().leave())?;
+        let answered = self
+            .waits
+            .block_on(async { tokio::time::timeout(LEAVE_WAIT, left).await });
+        let end = Instant::now() + QUIT_WAIT;
+        while lock(&self.voice.session)
+            .as_ref()
+            .is_some_and(CallSession::media_live)
+            && Instant::now() < end
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        match answered {
+            Ok(Ok(Ok(()))) => Ok(()),
+            Ok(Ok(Err(e))) => Err(refused(client_code(e.code()))),
+            Ok(Err(_)) => Err(refused("E_STOPPED")),
+            Err(_) => Err(refused("E_LEAVE_UNACKNOWLEDGED")),
+        }
+    }
+
+    /// The first step of `wind_up` (stop, the last handle's drop, a removed device): no new join; the call left (its
+    /// acknowledgement waited for at most [`LEAVE_WAIT`]); then the call session goes: the microphone and the playout
+    /// closed, the room's close handed on within its bound, the media's keys dropped with it.
+    pub(crate) fn end_voice(&self) {
+        self.voice.closed.store(true, Ordering::Release);
+        if self.is_running() {
+            let _ = self.leave_call();
+        }
+        let session = lock(&self.voice.session).take();
+        drop(session);
+        lock(&self.voice.controls).take();
+    }
+}
+
+/// The live tests' hooks (feature `testing`): never in the shipped library.
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+impl PhoneClient {
+    /// The audio host the next call session opens its devices on (a fake one that counts open streams).
+    pub fn set_voice_host_for_test(&self, host: Arc<dyn dilla_media::devices::AudioHost>) {
+        *lock(&self.voice.host) = Some(host);
+    }
+
+    /// Runs `f` on the running client.
+    pub fn with_client_for_test<T>(&self, f: impl FnOnce(&dilla_client::Client) -> T) -> Option<T> {
+        self.with(f).ok()
+    }
+
+    /// Whether the call's microphone is muted at the audio path; `None` before the first call.
+    pub fn voice_mic_muted_for_test(&self) -> Option<bool> {
+        lock(&self.voice.session)
+            .as_ref()
+            .and_then(CallSession::mic_muted)
+    }
+
+    /// Whether the call's speaker is deafened at the audio path; `None` before the first call.
+    pub fn voice_speaker_deafened_for_test(&self) -> Option<bool> {
+        lock(&self.voice.session)
+            .as_ref()
+            .and_then(CallSession::speaker_deafened)
+    }
+
+    /// The current call's microphone follower panics at its next change (gate G7).
+    pub fn panic_voice_follower_for_test(&self) {
+        if let Some(s) = lock(&self.voice.session).as_ref() {
+            s.panic_follower_for_test();
         }
     }
 }
@@ -275,8 +673,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_stub_code_is_an_e_code() {
-        assert!(VOICE_NOT_READY.starts_with("E_"));
-        assert_eq!(not_ready(), refused("E_VOICE_NOT_READY"));
+    fn an_ended_call_says_why() {
+        assert_eq!(end_of(Some("E_REMOVED")), RoomEnd::Removed);
+        assert_eq!(end_of(Some("E_CALL_ENDED")), RoomEnd::Closed);
+        assert_eq!(end_of(Some("E_DISCONNECTED")), RoomEnd::Lost);
+        assert_eq!(end_of(Some("E_DEVICE_UNLISTED")), RoomEnd::Over);
+        assert_eq!(end_of(None), RoomEnd::Over);
+    }
+
+    #[test]
+    fn a_phone_never_gates_on_push_to_talk() {
+        let ptt = VoiceValues {
+            mode: dilla_client::features::voice_prefs::values::InputMode::Ptt,
+            ..VoiceValues::default()
+        };
+        assert!(phone_stage(&ptt).gate.enabled);
     }
 }

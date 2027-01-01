@@ -131,7 +131,7 @@ export const PATH_RULES = [
   // its fonts (gen-phone-design.test.mjs compares them). Their job runs npm scripts on the Node of .nvmrc.
   { areas: ['mobile'], patterns: ['clients/ios/**', 'clients/android/**', 'clients/phone-core/**', 'clients/phone-engine/**', 'clients/desktop/strings/**', 'clients/desktop/dilla-desktop-ui/assets/fonts/**', 'clients/desktop/dilla-desktop-ui/src/components/avatar.rs', 'package.json', '.nvmrc'] },
   // What the phones' engine builds from beyond the phones' own folders (it has its own lock: the root Cargo.lock is not one).
-  { areas: ['phone-engine'], patterns: ['clients/desktop/dilla-client/**', 'clients/desktop/dilla-emoji/**', 'core/dilla-core/**', 'core/vendor/libsqlite3-sys/**', 'clients/desktop/dilla-media/**', 'core/vendor/webrtc-sys/**', 'core/vendor/libwebrtc/**', 'core/vendor/livekit/**', 'core/vendor/cpal/**', 'rust-toolchain.toml'] },
+  { areas: ['phone-engine'], patterns: ['clients/desktop/dilla-client/**', 'clients/desktop/dilla-emoji/**', 'core/dilla-core/**', 'core/vendor/libsqlite3-sys/**', 'clients/desktop/dilla-media/**', 'clients/desktop/dilla-call-session/**', 'core/vendor/webrtc-sys/**', 'core/vendor/libwebrtc/**', 'core/vendor/livekit/**', 'core/vendor/cpal/**', 'rust-toolchain.toml'] },
   // What cmd/dilla-testhost builds from, which dilla-client's real-server suites run against. `go list -deps
   // ./cmd/dilla-testhost` reaches far beyond the wire-facing packages (internal/store, internal/web, internal/bot/...,
   // internal/ops, internal/obs and more) and no other cmd/ package, so every Go package under internal/ counts (fix

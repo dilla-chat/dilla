@@ -46,8 +46,8 @@ use tokio::sync::{mpsc, watch};
 
 use crate::platform::Platform;
 use crate::{
-    CallOver, MicInputs, feed_epochs, follow_apart, follow_call, hex, is_current, mic_want,
-    own_gate, same_join, session_closed, speaking_set, superseded, token_of, unhex, until_over,
+    CallOver, MicInputs, feed_epochs, follow_apart, hex, is_current, mic_want, own_gate, same_join,
+    session_closed, speaking_set, superseded, token_of, unhex, until_over,
 };
 
 /// The call's microphone from Task 19's voice values: the chosen input, its noise choice (Automatic is the enhanced
@@ -749,6 +749,8 @@ pub struct CallSession {
     room_closes: dilla_media::RoomCloses,
     /// How long the drop waits ([`Platform::quit_wait`]).
     quit_wait: std::time::Duration,
+    /// The current call's media is in its room ([`CallSession::media_joined`]).
+    joined: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(feature = "share")]
     videos: Arc<Mutex<RemoteVideos>>,
     /// What this device sends, for its own tiles ([`CallSession::local_videos`]).
@@ -780,6 +782,9 @@ pub struct CallSession {
     /// Test hook: a recording session's commands, kept instead of run ([`CallSession::recording`]).
     #[cfg(feature = "test-hooks")]
     recorded: Option<Mutex<mpsc::UnboundedReceiver<Command>>>,
+    /// Test hook ([`CallSession::panic_follower_for_test`]).
+    #[cfg(feature = "test-hooks")]
+    panic_follower: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// What a session is made of ([`CallSession::start`]): its platform, the audio host its calls open their devices on, and
@@ -1068,8 +1073,12 @@ impl CallSession {
         let hold_mic = watch::Sender::new(dilla_media::room::PublishHold::Off);
         #[cfg(feature = "test-hooks")]
         let mic_switch = Arc::new(Mutex::new(None));
+        #[cfg(feature = "test-hooks")]
+        let panic_follower = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let quit_wait = parts.platform.quit_wait;
+        let joined = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let ctx = Ctx {
+            joined: joined.clone(),
             voice: client.voice(),
             states: client.state(),
             prefs: client.prefs(),
@@ -1103,6 +1112,8 @@ impl CallSession {
             hold_mic: hold_mic.clone(),
             #[cfg(feature = "test-hooks")]
             mic_switch: mic_switch.clone(),
+            #[cfg(feature = "test-hooks")]
+            panic_follower: panic_follower.clone(),
         };
         let task = runtime.spawn(run(ctx, rx));
         Ok(CallSession {
@@ -1112,6 +1123,7 @@ impl CallSession {
             live,
             room_closes,
             quit_wait,
+            joined,
             #[cfg(feature = "share")]
             videos,
             #[cfg(feature = "share")]
@@ -1133,6 +1145,8 @@ impl CallSession {
             mic_switch,
             #[cfg(feature = "test-hooks")]
             recorded: None,
+            #[cfg(feature = "test-hooks")]
+            panic_follower,
         })
     }
 
@@ -1149,6 +1163,7 @@ impl CallSession {
             live: Arc::new(MediaLive::default()),
             room_closes: dilla_media::RoomCloses::default(),
             quit_wait: std::time::Duration::ZERO,
+            joined: Arc::default(),
             #[cfg(feature = "share")]
             videos: Arc::new(Mutex::new(RemoteVideos::new())),
             #[cfg(feature = "share")]
@@ -1167,6 +1182,7 @@ impl CallSession {
             hold_mic: watch::Sender::new(dilla_media::room::PublishHold::Off),
             mic_switch: Arc::new(Mutex::new(None)),
             recorded: Some(Mutex::new(rx)),
+            panic_follower: Arc::default(),
         }
     }
 
@@ -1242,6 +1258,13 @@ impl CallSession {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone()
+    }
+
+    /// Test hook: the current call's microphone follower panics at its next change (the phones' gate G7): what it
+    /// applies as it ends closes the microphone, and nothing opens it again in that call.
+    #[cfg(feature = "test-hooks")]
+    pub fn panic_follower_for_test(&self) {
+        self.panic_follower.store(true, Ordering::Release);
     }
 
     /// Test hook: as [`mic_muted`](CallSession::mic_muted), whether the call's speaker is deafened.
@@ -1378,6 +1401,12 @@ impl CallSession {
         self.live.is_live()
     }
 
+    /// Whether the current call's media has joined its room: from the join's answer until its end (a phone's
+    /// `voiceJoin` answers then).
+    pub fn media_joined(&self) -> bool {
+        self.joined.load(Ordering::Acquire)
+    }
+
     /// Whether this session's call media is live, or its left call's room is still closing (for [`ROOM_CLOSE_WAIT`] at
     /// most). This window's own next join waits for it to clear (the desktop's `rooms_open_for_join`), so a rejoin never
     /// starts while its own old room is still connected.
@@ -1509,6 +1538,8 @@ fn end_wait(quit_wait: std::time::Duration) -> std::time::Duration {
 }
 
 struct Ctx {
+    /// Set while the current call's media is in its room ([`CallSession::media_joined`]).
+    joined: Arc<std::sync::atomic::AtomicBool>,
     voice: Voice,
     states: watch::Receiver<Arc<AppState>>,
     prefs: dilla_client::prefs::Prefs,
@@ -1553,6 +1584,9 @@ struct Ctx {
     /// Test hook ([`CallSession::mic_muted`], [`CallSession::speaker_deafened`]).
     #[cfg(feature = "test-hooks")]
     mic_switch: Arc<Mutex<Option<MuteSwitch>>>,
+    /// Test hook ([`CallSession::panic_follower_for_test`]).
+    #[cfg(feature = "test-hooks")]
+    panic_follower: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Whether a call's media is live in the session: from the start of a join until the call's media ended (or the join
@@ -1667,7 +1701,7 @@ impl Ctx {
         MicSettings::of(&self.values(), &self.platform)
     }
 
-    /// What a call's microphone follows ([`follow_call`]).
+    /// What a call's microphone follows ([`crate::follow_call`]).
     fn mic_inputs(
         &self,
         asks: watch::Receiver<dilla_client::features::voice::MicAsk>,
@@ -1881,11 +1915,24 @@ async fn in_call(
     }
     // From before the join until this call's end, and beside everything it awaits below. A task of this runtime: the
     // SDK spawns one for a track's mute. Dropping the set ends the follower, on every way out of here.
-    let follower = follow_apart(follow_call(
+    // Test hook: the follower panics at its next change ([`CallSession::panic_follower_for_test`]).
+    #[cfg(feature = "test-hooks")]
+    let before = {
+        let panics = ctx.panic_follower.clone();
+        move |_: (bool, bool)| {
+            if panics.swap(false, Ordering::AcqRel) {
+                panic!("test hook: the microphone's follower panics");
+            }
+        }
+    };
+    #[cfg(not(feature = "test-hooks"))]
+    let before = |_: (bool, bool)| {};
+    let follower = follow_apart(crate::mic::follow_call_then(
         ctx.mic_inputs(asks),
         links.clone(),
         link.clone(),
         switch.clone(),
+        before,
     ))
     .await;
     let options = |withheld: bool| {
@@ -1978,6 +2025,7 @@ async fn in_call(
         Err(e) => return failed(ctx, links, link, feeder, &cuts, &e),
     };
     cuts.joined();
+    ctx.joined.store(true, Ordering::Release);
     let _ = slot.set(call.media());
     log::info!("{}", mic_applied.settings().log_line(call.mic_mode()));
     // An epoch refused before the call existed: its keys go now.
@@ -2408,6 +2456,7 @@ async fn in_call(
     .await;
     // The microphone first. The follower goes with it, and what it applies as it ends opens nothing.
     switch.close();
+    ctx.joined.store(false, Ordering::Release);
     drop(follower);
     if let CallOver::Room(end) = over {
         // session.ts `onRoomEnd` → `leave('lost')`: a newer device took voice over, the room closed, the connection gave

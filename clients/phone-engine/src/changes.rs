@@ -12,12 +12,23 @@ use crate::{EngineError, refused};
 /// The longest wait `next` allows: a loop that asks for more waits this long and asks again.
 pub(crate) const LONGEST_WAIT_MS: u64 = 60_000;
 
+/// The speaking rings reach the loop at most five times a second (SURFACE.md, "Voice, v1"): an answer that carries a
+/// change of who speaks comes at least this long after the last one that did.
+#[cfg(feature = "voice")]
+pub(crate) const SPEAKING_EVERY: Duration = Duration::from_millis(200);
+
 pub(crate) struct Changes {
     states: Mutex<watch::Receiver<Arc<AppState>>>,
     /// The engine's own changes (a page's `open` or `load_earlier`), which the client's state does not carry.
     pokes: watch::Sender<()>,
     poked: Mutex<watch::Receiver<()>>,
     count: Mutex<u64>,
+    /// When the last answer that carried a change of who speaks was given, and who spoke then.
+    #[cfg(feature = "voice")]
+    spoke: Mutex<(
+        Option<std::time::Instant>,
+        std::collections::BTreeSet<dilla_client::state::DeviceId>,
+    )>,
 }
 
 impl Changes {
@@ -28,6 +39,8 @@ impl Changes {
             pokes,
             poked: Mutex::new(poked),
             count: Mutex::new(0),
+            #[cfg(feature = "voice")]
+            spoke: Mutex::new((None, std::collections::BTreeSet::new())),
         }
     }
 
@@ -62,6 +75,27 @@ impl Changes {
             Err(_) => return Ok(None),
             Ok(false) => return Err(refused("E_STOPPED")),
             Ok(true) => {}
+        }
+        // Who speaks changed: not sooner than SPEAKING_EVERY after the last such answer (what changes meanwhile is in it).
+        #[cfg(feature = "voice")]
+        {
+            let speaking = copy.borrow().voice.speaking.clone();
+            let mut spoke = lock(&self.spoke);
+            if speaking != spoke.1 {
+                if let Some(at) = spoke.0 {
+                    let since = at.elapsed();
+                    if since < SPEAKING_EVERY {
+                        let rest = SPEAKING_EVERY - since;
+                        drop(spoke);
+                        waits.block_on(async move { tokio::time::sleep(rest).await });
+                        spoke = lock(&self.spoke);
+                    }
+                }
+                *spoke = (
+                    Some(std::time::Instant::now()),
+                    copy.borrow().voice.speaking.clone(),
+                );
+            }
         }
         // What this answer saw is seen, of both: the next asks for what comes after it, and the reads see both.
         copy.borrow_and_update();
@@ -151,5 +185,40 @@ mod tests {
         let (tx, changes, waits) = world();
         drop(tx);
         assert_eq!(changes.next(&waits, 1_000), Err(refused("E_STOPPED")));
+    }
+
+    /// SURFACE.md, "Voice, v1": a ring that flickers reaches the loop at most five times a second.
+    #[cfg(feature = "voice")]
+    #[test]
+    fn the_speaking_rings_reach_the_loop_at_most_five_times_a_second() {
+        use dilla_client::state::DeviceId;
+        let (tx, changes, waits) = world();
+        let flicker = std::thread::spawn(move || {
+            let end = Instant::now() + Duration::from_millis(1_000);
+            let mut on = false;
+            while Instant::now() < end {
+                on = !on;
+                tx.send_modify(|s| {
+                    let speaking = &mut Arc::make_mut(s).voice.speaking;
+                    if on {
+                        speaking.insert(DeviceId([7; 16]));
+                    } else {
+                        speaking.clear();
+                    }
+                });
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            tx
+        });
+        let end = Instant::now() + Duration::from_millis(1_000);
+        let mut answers = 0;
+        while Instant::now() < end {
+            if changes.next(&waits, 100).unwrap().is_some() {
+                answers += 1;
+            }
+        }
+        drop(flicker.join());
+        assert!(answers <= 6, "{answers} answers in a second");
+        assert!(answers >= 3, "the rings still reach the loop: {answers}");
     }
 }

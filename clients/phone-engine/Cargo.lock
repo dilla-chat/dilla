@@ -1368,6 +1368,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "dilla-call-session"
+version = "0.1.0"
+dependencies = [
+ "dilla-client",
+ "dilla-media",
+ "log",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
 name = "dilla-client"
 version = "0.1.0"
 dependencies = [
@@ -4282,15 +4293,18 @@ name = "phone-engine"
 version = "0.0.0"
 dependencies = [
  "apple-native-keyring-store",
+ "dilla-call-session",
  "dilla-client",
  "dilla-media",
  "libc",
+ "livekit",
  "log",
  "phone-engine",
  "serde_json",
  "tokio",
  "uniffi",
  "url",
+ "webrtc-sys",
  "zeroize",
 ]
 

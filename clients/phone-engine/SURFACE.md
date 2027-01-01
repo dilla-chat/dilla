@@ -314,9 +314,11 @@ ringing 1:1 or DM calls, push, the soundboard, chat in the room. The phone joins
 and runs the desktop's call driver (`dilla-call-session`: its fail-closed epochs, the microphone's switches, the
 bounded end); nothing of the call lives in Kotlin or Swift but the platform's call and audio session.
 
-Until E2 (the engine's call session) lands, every call below that reaches the call answers `E_VOICE_NOT_READY`,
-`voiceRoom()` is `null` and `HomeView.voiceRows` is empty (`src/voice.rs`, task E1's stubs). The signatures, the
-records and the codes are final.
+Since E2 (1 January 2027) the calls run the call driver (`src/voice.rs`). On Android every call that opens media still
+answers `E_VOICE_NOT_READY` until `initAndroid` exists (task A2). What v1's engine does not produce yet, though the
+records carry it: `Door.Full`, `Door.HeldBack` and `Door.NetworkBlocks` (a preview's door is `Open`, `Joining` or
+`Gone`), `RoomBanner.Moved`, `VoicePersonView.idle` (always false), and `RoomEnd.TakenOver` (a takeover reads
+`Removed`). `voiceMuteForMe(false)` sets the person's volume back to 100 %.
 
 ### Calls on `PhoneClient`
 
@@ -522,3 +524,10 @@ only. The Android notification is `VISIBILITY_PRIVATE`, its public version "Voic
   class of that name inside the sealed class and shadowed `kotlin.collections.List` for every field in it, so the glue did
   not compile. Every other name of the surface was checked against Kotlin's and Swift's own types; `build-android.sh` now
   compiles the generated Kotlin (`:engine:compileDebugKotlin`) before it answers.
+- 1 January 2027, phone voice E2: the voice calls run `dilla-call-session`'s `CallSession` with the phones' platform (no
+  push to talk, the platform's hold, listen-only when the microphone is not allowed, a 2 s bound on the drop). The call
+  is the `PhoneClient`'s; `wind_up` ends it first (no new join, the leave within 2 s, the session dropped) before the
+  client stops or a removed device's store is erased. `voiceInterrupted` also tells the call's others this device is
+  muted and deafened (`voice_self`, through dilla-client's `Voice::set_platform_hold`), its own switches untouched.
+  `nextChange` answers a change of who speaks at most five times a second. The gates are `tests/voice_live.rs` (G1-G8,
+  G10, the hold) and `tests/hook_enforced.rs` (G9).

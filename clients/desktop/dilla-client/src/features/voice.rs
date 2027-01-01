@@ -151,6 +151,9 @@ struct Runtime {
     /// (at most [`VOICE_SELF_RECONNECT_SENDS`] times), apart from the re-send rule's own budget.
     self_offline: Option<([u8; 16], u8)>,
     last_stats: Option<std::time::Instant>,
+    /// The platform holds the call ([`Voice::set_platform_hold`]): the others are told this device is muted and deafened,
+    /// whatever its own switches say.
+    platform_hold: bool,
     /// The newest AFK read seq of each community whose moderator move was acted on: a move is followed once per read
     /// that announces it.
     moved_seq: std::collections::HashMap<CommunityId, u64>,
@@ -191,6 +194,7 @@ impl Default for Runtime {
             resends: None,
             self_offline: None,
             last_stats: None,
+            platform_hold: false,
             moved_seq: std::collections::HashMap::new(),
         }
     }
@@ -1099,7 +1103,7 @@ impl Voice {
             crate::features::share_quality::take_pending(&mut s.voice);
         });
         // Product walk M5: a call started muted or deafened says so to the others at once.
-        let flags = self.inner.snapshot().voice.self_flags();
+        let flags = self.held_flags(self.inner.snapshot().voice.self_flags());
         if flags != 0 {
             self.voice_self(call_id, flags);
         }
@@ -1612,6 +1616,30 @@ impl Voice {
         send_voice_self(&self.inner, call, flags);
     }
 
+    /// The flags the others are told: the own switches' (`own`), or muted and deafened while the platform holds the call.
+    fn held_flags(&self, own: u8) -> u8 {
+        if lock(&self.rt()).platform_hold {
+            // `voice_self`'s two bits ([`crate::state::voice::VoiceState::self_flags`]): muted, deafened.
+            own | 0b11
+        } else {
+            own
+        }
+    }
+
+    /// The platform holds the call (`true`: another call or the system took the audio; a phone's call session closes the
+    /// media) or lets it go. While held, the call's others are told this device is muted and deafened (`voice_self`), and
+    /// its own switches stay as the person left them: the release tells them those again.
+    pub fn set_platform_hold(&self, on: bool) {
+        let changed = {
+            let rt = self.rt();
+            let mut r = lock(&rt);
+            std::mem::replace(&mut r.platform_hold, on) != on
+        };
+        if changed {
+            self.self_changed();
+        }
+    }
+
     /// The flags changed: the call this device is in is told (`voice_self`).
     fn self_changed(&self) {
         let rt = self.rt();
@@ -1623,7 +1651,7 @@ impl Voice {
             if let Some(call) = call
                 && s.voice.call.phase == CallPhase::In
             {
-                this.voice_self(call, s.voice.self_flags());
+                this.voice_self(call, this.held_flags(s.voice.self_flags()));
             }
         });
     }
