@@ -1,7 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The network, and nothing else: no notification, no lock screen, no background work in v0. -->
+<!-- The network, and a voice call (phone voice plan, task A4): nothing else runs in the background. While a call lives a foreground service of
+     type phoneCall|microphone keeps it, with Telecom's call and its one ongoing notification ("Dilla voice", never a name of the call); it
+     stops when the call ends. No other notification, nothing on the lock screen, no other background work. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- A voice call: the microphone (asked at the first Join; refused, the call is listen-only), the service that keeps the call, Telecom's
+         self-managed call, the call's audio mode, and its notification (asked at the first Join; refused, the service still runs). WAKE_LOCK: the
+         proximity sensor turns the screen off at the ear (task A5). -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />
+    <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <permission android:name="${applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" tools:node="remove" />
     <uses-permission android:name="${applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" tools:node="remove" />
 
@@ -15,6 +28,9 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- The call's service: started by Join from the app in sight, never by another app, and not stopped with the task (its removal leaves the
+             call: onTaskRemoved). -->
+        <service android:name=".VoiceCallService" android:exported="false" android:stopWithTask="false" android:foregroundServiceType="phoneCall|microphone" />
         <provider android:name="androidx.startup.InitializationProvider" android:authorities="${applicationId}.androidx-startup" tools:node="remove" />
         <receiver android:name="androidx.profileinstaller.ProfileInstallReceiver" tools:node="remove" />
     </application>

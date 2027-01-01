@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { DIAG, buildsPalette, isPinnedCallKit, keysRows, check, checkSettings, checkShipping, madeByATool, rulesOf } from './check-phone-sources.mjs';
+import { DIAG, TELECOM, buildsPalette, isPinnedCallKit, isPinnedTelecom, keysRows, check, checkSettings, checkShipping, madeByATool, rulesOf } from './check-phone-sources.mjs';
 
 const refused = (language, what, sources) => {
   for (const source of sources) {
@@ -432,6 +432,37 @@ test('nothing of the app is on the lock screen or in a notification before M4', 
   for (const drawn of ['import SwiftUI', 'struct Dock: View {}']) assert.ok(check(drawn, 'swift', { rules: 'code', voice: true }).some(({ what }) => what.startsWith('the voice call')), drawn);
   assert.ok(check('let center = UNUserNotificationCenter.current()', 'swift', { rules: 'code', callKit: true }).some(({ what }) => what.startsWith('the lock screen or a notification')), 'a notification stays refused there');
   assert.deepEqual(check('val notified = false', 'kt', { rules: 'code' }), []);
+});
+
+test('the Android call speaks to Telecom and posts its notification from its one file, with the one name', () => {
+  const telecom = [
+    'import androidx.core.telecom.CallsManager',
+    'val attributes = CallAttributesCompat(getString(ScreensR.string.callsystem_dilla_voice), ADDRESS, CallAttributesCompat.DIRECTION_OUTGOING)',
+    'val name = Person.Builder().setName(getString(ScreensR.string.callsystem_dilla_voice)).build()',
+    'val public = NotificationCompat.Builder(this, CHANNEL).setContentTitle(getString(ScreensR.string.voice_dock_connected)).build()',
+    'val b = NotificationCompat.Builder(this, CHANNEL).setStyle(NotificationCompat.CallStyle.forOngoingCall(name, leave)).setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setPublicVersion(public)',
+    'ServiceCompat.startForeground(this, 1, n, t); getSystemService(NotificationManager::class.java).notify(1, n)',
+  ].join('\n');
+  assert.deepEqual(check(telecom, 'kt', { rules: 'code', telecom: true }), []);
+  assert.ok(check(telecom, 'kt', { rules: 'code' }).some(({ what }) => what.startsWith('the lock screen or a notification')), 'Telecom anywhere else');
+  assert.deepEqual(rulesOf(TELECOM), 'code');
+  const tc = (wrong) => check(`${telecom}\n${wrong}`, 'kt', { rules: 'code', telecom: true }).map(({ line }) => line);
+  for (const wrong of ['val a = CallAttributesCompat(room.name, ADDRESS, CallAttributesCompat.DIRECTION_OUTGOING)', 'val p = Person.Builder().setName(person.name).build()',
+    'val p = Person.Builder().setName(getString(ScreensR.string.callsystem_dilla_voice)).setIcon(icon).build()', 'b.setLargeIcon(picture)', 'b.setContentText(room.name)',
+    'b.setSubText(server.name)', 'b.setFullScreenIntent(i, true)', 'b.setVisibility(NotificationCompat.VISIBILITY_PUBLIC)', 'extras.putBoolean(PhoneAccount.EXTRA_LOG_SELF_MANAGED_CALLS, true)',
+    'b.setStyle(NotificationCompat.CallStyle.forIncomingCall(name, a, b))', 'b.setContentTitle(room.name)', 'val t = getSystemService(TelecomManager::class.java)', 'b.addPerson(p)'])
+    assert.ok(tc(wrong).includes(7), wrong);
+  // The call is added once, and the notification is private with its public version.
+  assert.ok(check(`${telecom}\nval again = CallAttributesCompat(getString(ScreensR.string.callsystem_dilla_voice), ADDRESS, CallAttributesCompat.DIRECTION_OUTGOING)`, 'kt', { rules: 'code', telecom: true }).length > 0);
+  assert.ok(check(telecom.replace('.setVisibility(NotificationCompat.VISIBILITY_PRIVATE)', ''), 'kt', { rules: 'code', telecom: true }).length > 0);
+  assert.ok(check(telecom.replace('.setPublicVersion(public)', ''), 'kt', { rules: 'code', telecom: true }).length > 0);
+  // What stays refused there too: the lock screen itself.
+  assert.ok(check('activity.setShowWhenLocked(true)', 'kt', { rules: 'code', telecom: true }).some(({ what }) => what.startsWith('the lock screen or a notification')));
+  // The file is pinned.
+  const file = readFileSync(new URL(`../${TELECOM}`, import.meta.url), 'utf8');
+  assert.equal(isPinnedTelecom(file), true);
+  assert.equal(isPinnedTelecom(file + '\n// x'), false);
+  assert.deepEqual(check(file, 'kt', { rules: 'code', telecom: true }), []);
 });
 
 

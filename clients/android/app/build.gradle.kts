@@ -49,7 +49,7 @@ android {
             isDebuggable = false
             isMinifyEnabled = true
             isShrinkResources = false
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = null
         }
         // The release as R8 makes it, signed with the debug key so that an instrumented test can run against it
@@ -92,6 +92,9 @@ dependencies {
     implementation(project(":engine"))
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    // A voice call's system side (VoiceCallService.kt): Telecom's self-managed call on minSdk 28, and the CallStyle notification
+    // (androidx.core, which it brings). 1.0.1: the last release built against Kotlin 2.0's standard library, which the app compiles with.
+    implementation("androidx.core:core-telecom:1.0.1")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
     androidTestImplementation("androidx.compose.ui:ui-test-junit4:1.10.6")

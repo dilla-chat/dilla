@@ -1,0 +1,109 @@
+package chat.dilla.app
+
+import java.util.Collections
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+/**
+ * The engine's voice calls as the engine makes them, invented: a join blocks until [joinGate] opens (or a leave cancels it, E_CANCELLED), a
+ * leave closes the microphone at once, beside a join under way. It keeps what it was asked, in order.
+ */
+class FakeVoice : VoiceCalls {
+    val asked: MutableList<String> = Collections.synchronizedList(mutableListOf())
+    @Volatile var joinGate = CountDownLatch(0)
+    @Volatile var joinFails: String? = null
+    @Volatile var muteFails: String? = null
+    /** Whether the microphone is open at the media: a join that went through with the microphone allowed, not muted, not held. */
+    @Volatile var microphoneOpen = false
+        private set
+    @Volatile var inCall = false
+        private set
+    @Volatile private var cancelled = false
+    @Volatile var view: CallView? = null
+    val leaves get() = asked.count { it == "leave" }
+    val joins get() = asked.count { it.startsWith("join") }
+    /** Opens once a leave has been asked (with the join still under way, in the leave-beside-a-join case). */
+    val left = CountDownLatch(1)
+
+    override fun voiceJoin(channelId: String, micAllowed: Boolean) {
+        asked += "join $micAllowed"
+        cancelled = false
+        inCall = true
+        joinGate.await(10, TimeUnit.SECONDS)
+        if (cancelled) throw EngineException("E_CANCELLED")
+        joinFails?.let { inCall = false; throw EngineException(it) }
+        microphoneOpen = micAllowed
+        view = CallView(CallPhase.Live, connected = true, mic = if (micAllowed) MicView.On else MicView.Off, ended = false, paused = false)
+    }
+
+    override fun voiceLeave() {
+        asked += "leave"
+        cancelled = true
+        microphoneOpen = false
+        inCall = false
+        view = null
+        left.countDown()
+    }
+
+    override fun voiceMute(on: Boolean) {
+        asked += "mute $on"
+        muteFails?.let { throw EngineException(it) }
+        if (inCall) view = view?.copy(mic = if (on) MicView.Muted else MicView.On)
+        microphoneOpen = inCall && !on
+    }
+
+    override fun voiceDeafen(on: Boolean) { asked += "deafen $on" }
+    override fun voiceInterrupted(on: Boolean) { asked += "interrupted $on" }
+    override fun voiceRouteChanged() { asked += "route" }
+    override fun callView(): CallView? = view
+
+    /** The engine ended the call itself (a remove, a lost room): the microphone is closed and the room says it ended. */
+    fun endsByItself() {
+        microphoneOpen = false
+        inCall = false
+        view = view?.copy(phase = CallPhase.Ended, ended = true)
+    }
+}
+
+/** The system's side: the service runs from start to ended, its notification with it. */
+class FakeSystem : CallSystem {
+    val told: MutableList<String> = Collections.synchronizedList(mutableListOf())
+    var startFails = false
+    @Volatile var serviceRunning = false
+        private set
+    @Volatile var notificationShown = false
+        private set
+    @Volatile var call: UUID? = null
+        private set
+    val starts get() = told.count { it.startsWith("start") }
+    val ends get() = told.count { it.startsWith("ended") }
+
+    override suspend fun start(call: UUID, micAllowed: Boolean) {
+        told += "start $micAllowed"
+        this.call = call
+        serviceRunning = true
+        notificationShown = true
+        if (startFails) throw IllegalStateException("refused")
+    }
+
+    override fun connected(call: UUID) { told += "connected" }
+
+    override fun ended(call: UUID, failed: Boolean, report: Boolean) {
+        told += "ended failed=$failed report=$report"
+        serviceRunning = false
+        notificationShown = false
+    }
+
+    override fun shown(call: UUID, mic: MicView) { told += "shown $mic" }
+
+    var resumes = true
+    override suspend fun resume(call: UUID): Boolean { told += "resume"; return resumes }
+}
+
+class FakeLife : CallLife {
+    var started = 0
+    var ended = 0
+    override fun callStarted() { started += 1 }
+    override fun callEnded() { ended += 1 }
+}
