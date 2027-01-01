@@ -53,6 +53,25 @@ struct Counts {
     outputs: AtomicUsize,
     /// The last second the speaker played (48 kHz mono), for the E3 walk.
     played: Mutex<std::collections::VecDeque<i16>>,
+    /// The microphone plays speech (tests/data/speech.wav of dilla-media, over and over) instead of the tone.
+    speech: AtomicBool,
+}
+
+/// dilla-media's tests/data/speech.wav (48 kHz mono 16-bit, a plain 44-byte header) as 10 ms frames, as `call-peer` reads it.
+fn speech_frames() -> Vec<Vec<i16>> {
+    let wav = include_bytes!("../../desktop/dilla-media/tests/data/speech.wav");
+    let samples: Vec<i16> = wav[44..]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| i16::from_le_bytes(*b))
+        .collect();
+    samples
+        .as_chunks::<480>()
+        .0
+        .iter()
+        .map(|f| f.to_vec())
+        .collect()
 }
 
 /// A microphone that plays a steady tone ([`PHONE_HZ`]) into the call every 10 ms and a speaker that pulls what the call
@@ -107,12 +126,21 @@ impl AudioHost for FakeHost {
         self.0.inputs.fetch_add(1, Ordering::AcqRel);
         let stop = Arc::new(AtomicBool::new(false));
         let done = stop.clone();
+        let frames = if self.0.speech.load(Ordering::Acquire) {
+            speech_frames()
+        } else {
+            vec![
+                (0..480)
+                    .map(|i| ((i as f32 * PHONE_STEP).sin() * 8_000.0) as i16)
+                    .collect(),
+            ]
+        };
         std::thread::spawn(move || {
-            let tone: Vec<i16> = (0..480)
-                .map(|i| ((i as f32 * PHONE_STEP).sin() * 8_000.0) as i16)
-                .collect();
-            while !done.load(Ordering::Acquire) {
-                sink(&tone);
+            for frame in frames.iter().cycle() {
+                if done.load(Ordering::Acquire) {
+                    break;
+                }
+                sink(frame);
                 std::thread::sleep(Duration::from_millis(10));
             }
         });
@@ -851,12 +879,18 @@ fn the_room_never_says_off_while_a_microphone_stream_is_open() {
     let p = Arc::new(phone(&mut w, false, "mode-race"));
     joins(&p);
     let done = Arc::new(AtomicUsize::new(0));
+    // The joins go on until the room was read often enough (at least 4 each, at most 60): a fast machine runs its joins
+    // before a fixed number of them gave the reads any room.
+    let reads = Arc::new(AtomicUsize::new(0));
     let joiners: Vec<_> = [true, false]
         .into_iter()
         .map(|allowed| {
-            let (p, done) = (p.clone(), done.clone());
+            let (p, done, reads) = (p.clone(), done.clone(), reads.clone());
             std::thread::spawn(move || {
-                for _ in 0..4 {
+                for n in 0..60 {
+                    if n >= 4 && reads.load(Ordering::Acquire) >= 200 {
+                        break;
+                    }
                     let joined = p.client.voice_join(p.room.clone(), allowed);
                     eprintln!(
                         "mode race: join allowed={allowed} -> {}",
@@ -877,6 +911,7 @@ fn the_room_never_says_off_while_a_microphone_stream_is_open() {
             .is_some_and(|r| r.dock.mic == phone_engine::MicView::Off);
         let after = p.host.inputs();
         looked += 1;
+        reads.store(looked, Ordering::Release);
         if off {
             said_off += 1;
             assert!(
@@ -889,7 +924,10 @@ fn the_room_never_says_off_while_a_microphone_stream_is_open() {
     for j in joiners {
         j.join().unwrap();
     }
-    assert!(looked > 10, "the room was read while the joins ran");
+    assert!(
+        looked >= 200,
+        "the room was read while the joins ran: {looked}"
+    );
     assert!(
         said_off > 0,
         "a listen-only call was seen: the race was run"
@@ -1242,26 +1280,52 @@ struct Peer {
     child: std::process::Child,
     stdin: std::process::ChildStdin,
     lines: std::sync::mpsc::Receiver<serde_json::Value>,
+    /// The last lines the participant wrote to stderr, for a failure's message.
+    stderr: Arc<Mutex<std::collections::VecDeque<String>>>,
 }
 
 impl Peer {
-    /// The built example: `DILLA_CALL_PEER`, else the nearest `examples/call-peer` above this test binary (`cargo build
-    /// --features voice --example call-peer` puts it in the same profile folder).
+    /// `DILLA_CALL_PEER`, else the nearest `examples/call-peer` above this test binary (`cargo build --features voice
+    /// --example call-peer` puts it in the same profile folder). A call-peer older than a source it is built from (its
+    /// own, dilla-media's, the core's, the vendored LiveKit and libwebrtc glue, the engine's lock) is refused: one left
+    /// over from an older tree would test that tree's far side.
     fn bin() -> std::path::PathBuf {
         if let Some(p) = std::env::var_os("DILLA_CALL_PEER") {
             return p.into();
         }
         let exe = std::env::current_exe().unwrap();
-        let found = exe
+        let bin = exe
             .ancestors()
             .map(|d| d.join("examples").join("call-peer"))
-            .find(|b| b.exists());
-        found.unwrap_or_else(|| {
+            .find(|b| b.exists())
+            .unwrap_or_else(|| {
+                panic!(
+                    "no call-peer above {}: cargo build --features voice --example call-peer, or DILLA_CALL_PEER",
+                    exe.display()
+                )
+            });
+        let built = std::fs::metadata(&bin).and_then(|m| m.modified()).unwrap();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let sources = [
+            "Cargo.lock",
+            "../desktop/dilla-media/src",
+            "../desktop/dilla-media/examples/call-peer.rs",
+            "../../core/dilla-core/src",
+            "../../core/vendor/livekit/src",
+            "../../core/vendor/libwebrtc/src",
+            "../../core/vendor/webrtc-sys/src",
+        ];
+        if let Some(newer) = sources
+            .iter()
+            .find_map(|p| newer_than(&root.join(p), built))
+        {
             panic!(
-                "no call-peer above {}: cargo build --features voice --example call-peer, or DILLA_CALL_PEER",
-                exe.display()
-            )
-        })
+                "{} is older than {}: cargo build --features voice --example call-peer",
+                bin.display(),
+                newer.display()
+            );
+        }
+        bin
     }
 
     fn start(url: &str, token: &str, tone: u32) -> Peer {
@@ -1270,9 +1334,23 @@ impl Peer {
             .args(["--url", url, "--token", token, "--tone", &tone.to_string()])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
             .spawn()
             .unwrap();
+        let stderr = Arc::new(Mutex::new(std::collections::VecDeque::new()));
+        let (err, kept) = (
+            std::io::BufReader::new(child.stderr.take().unwrap()),
+            stderr.clone(),
+        );
+        std::thread::spawn(move || {
+            for line in err.lines().map_while(Result::ok) {
+                let mut kept = kept.lock().unwrap();
+                kept.push_back(line);
+                if kept.len() > 40 {
+                    kept.pop_front();
+                }
+            }
+        });
         let stdin = child.stdin.take().unwrap();
         let out = std::io::BufReader::new(child.stdout.take().unwrap());
         let (tx, lines) = std::sync::mpsc::channel();
@@ -1289,6 +1367,7 @@ impl Peer {
             child,
             stdin,
             lines,
+            stderr,
         }
     }
 
@@ -1306,8 +1385,11 @@ impl Peer {
                 .recv_timeout(end.saturating_duration_since(Instant::now()))
             {
                 Ok(v) if v["event"] == event => return v,
-                Ok(v) => assert_ne!(v["event"], "failed", "{v}"),
-                Err(_) => panic!("no {event} from the peer within {within:?}"),
+                Ok(v) => assert_ne!(v["event"], "failed", "{v}\n{}", self.said()),
+                Err(_) => panic!(
+                    "no {event} from the peer within {within:?}\n{}",
+                    self.said()
+                ),
             }
         }
     }
@@ -1329,6 +1411,16 @@ impl Peer {
         self.next("epoch", Duration::from_secs(5));
     }
 
+    /// What the participant last wrote to stderr (it is ended at a failure, so this is what it said before).
+    fn said(&self) -> String {
+        let lines = self.stderr.lock().unwrap();
+        format!(
+            "call-peer's stderr, last {} lines:\n{}",
+            lines.len(),
+            lines.iter().cloned().collect::<Vec<_>>().join("\n")
+        )
+    }
+
     fn stats(&mut self) -> serde_json::Value {
         self.send("stats");
         self.next("stats", Duration::from_secs(5))
@@ -1342,6 +1434,18 @@ impl Drop for Peer {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// A file at or below `path` changed after `built`, if any.
+fn newer_than(path: &std::path::Path, built: std::time::SystemTime) -> Option<std::path::PathBuf> {
+    let meta = std::fs::metadata(path).ok()?;
+    if meta.is_dir() {
+        return std::fs::read_dir(path)
+            .ok()?
+            .flatten()
+            .find_map(|e| newer_than(&e.path(), built));
+    }
+    (meta.modified().ok()? > built).then(|| path.to_owned())
 }
 
 /// What the peer hears from `device`: its level (0 to 1) and its loudest frequency, `None` while it hears nothing.
@@ -1361,7 +1465,39 @@ fn phone_stats() -> Option<dilla_media::transform::Stats> {
 }
 
 /// Waits until the phone's speaker plays the peer's tone, and the phone opened the peer's frames with none undecrypted.
-fn phone_hears_peer(p: &Phone, bob_dev: &str) {
+/// The undecrypted counts of both sides once the call's keys settled ([`settled`]): from then on neither may grow.
+#[derive(Clone, Copy)]
+struct Undecrypted {
+    peer: u64,
+    phone: u64,
+}
+
+/// Waits until the far side holds bob's current epoch (handed over by the walk's feeder, `fed`) and the phone seals under
+/// that same epoch, then answers both sides' undecrypted counts. Frames sealed before the far side had their key (the
+/// phone's first frames at a join, before the feeder's next round) may run out their hold there; those are the
+/// harness's hand-over, not the call's, and are left out by starting the count here.
+fn settled(
+    p: &Phone,
+    peer: &Mutex<Peer>,
+    fed: &std::sync::atomic::AtomicU64,
+    calls: &dilla_client::calls::Calls,
+    group: &[u8; 16],
+) -> Undecrypted {
+    wait("the far side and the phone hold one epoch", WAIT, || {
+        let now = calls.media_epoch(group).map(|m| m.epoch).ok();
+        now.is_some()
+            && now == Some(fed.load(Ordering::Acquire))
+            && p.client.voice_sending_epoch_for_test() == now
+    });
+    // A hold's frames still in flight end within its bound: count after it.
+    std::thread::sleep(Duration::from_secs(2));
+    Undecrypted {
+        peer: peer_undecrypted(&peer.lock().unwrap().stats()),
+        phone: phone_stats().map_or(0, |s| s.undecrypted),
+    }
+}
+
+fn phone_hears_peer(p: &Phone, bob_dev: &str, base: Undecrypted) {
     wait("the phone plays the peer's tone", WAIT, || {
         let (hz, rms) = peak_and_rms(&p.host.played());
         (hz - f64::from(PEER_HZ)).abs() <= 20.0 && rms > 0.01
@@ -1371,25 +1507,29 @@ fn phone_hears_peer(p: &Phone, bob_dev: &str) {
         s.verified.get(bob_dev).copied().unwrap_or(0) > 0,
         "the phone verified the peer's frames: {s:?}"
     );
-    assert_eq!(s.undecrypted, 0, "the phone decrypted every frame: {s:?}");
+    assert_eq!(
+        s.undecrypted, base.phone,
+        "the phone decrypted every frame since the keys settled: {s:?}"
+    );
 }
 
 /// Waits until the peer hears the phone's tone, with nothing undecrypted.
-fn peer_hears_phone(peer: &Mutex<Peer>, phone_dev: &str) {
+fn peer_hears_phone(peer: &Mutex<Peer>, phone_dev: &str, base: Undecrypted) {
     let end = Instant::now() + WAIT;
     loop {
         let (level, peak, s) = peer_hears(peer, phone_dev);
         if level.is_some_and(|l| l > 0.01) && peak.is_some_and(|h| (h - PHONE_HZ).abs() <= 20.0) {
             assert_eq!(
                 peer_undecrypted(&s),
-                0,
-                "the peer decrypted every frame: {s}"
+                base.peer,
+                "the peer decrypted every frame since the keys settled: {s}"
             );
             return;
         }
         assert!(
             Instant::now() < end,
-            "the peer never heard the phone's tone: {s}"
+            "the peer never heard the phone's tone: {s}\n{}",
+            peer.lock().unwrap().said()
         );
         std::thread::sleep(Duration::from_millis(250));
     }
@@ -1451,23 +1591,24 @@ fn e3_the_phone_and_a_desktop_hear_each_other() {
 
     // Bob's keys follow his client's group (the phone's joins and leaves move its epoch), as the desktop's driver does.
     let stop = AtomicBool::new(false);
+    let fed = std::sync::atomic::AtomicU64::new(joined.media.epoch);
     std::thread::scope(|scope| {
         scope.spawn(|| {
-            let mut last = joined.media.epoch;
             while !stop.load(Ordering::Acquire) {
                 if let Ok(m) = calls.media_epoch(&group)
-                    && m.epoch != last
+                    && m.epoch != fed.load(Ordering::Acquire)
                 {
-                    last = m.epoch;
                     peer.lock().unwrap().epoch(&m);
+                    fed.store(m.epoch, Ordering::Release);
                 }
                 std::thread::sleep(Duration::from_millis(100));
             }
         });
         let walk = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            // Both hear each other.
-            peer_hears_phone(&peer, &phone_dev);
-            phone_hears_peer(&p, &bob_dev);
+            // Both hear each other, every frame decrypted once the keys settled.
+            let base = settled(&p, &peer, &fed, &calls, &group);
+            peer_hears_phone(&peer, &phone_dev, base);
+            phone_hears_peer(&p, &bob_dev, base);
 
             // The tone holds (so the silence after the mute is the mute's), then the mute edge: silence at the far side
             // within the bound, the tone back after the unmute.
@@ -1489,7 +1630,8 @@ fn e3_the_phone_and_a_desktop_hear_each_other() {
                 }
                 assert!(
                     muted.elapsed() < MUTE_EDGE,
-                    "the peer still hears the muted phone: {s}"
+                    "the peer still hears the muted phone: {s}\n{}",
+                    peer.lock().unwrap().said()
                 );
                 std::thread::sleep(Duration::from_millis(100));
             }
@@ -1500,7 +1642,27 @@ fn e3_the_phone_and_a_desktop_hear_each_other() {
                 "silence stays while muted: {s}"
             );
             p.client.voice_mute(false).unwrap();
-            peer_hears_phone(&peer, &phone_dev);
+            peer_hears_phone(&peer, &phone_dev, base);
+
+            // The deafen edge: the phone's speaker plays silence within the bound; a deafened person is muted too (SURFACE
+            // voiceDeafen), so the far side hears silence as well. The undeafen brings both tones back.
+            p.client.voice_deafen(true).unwrap();
+            wait("the deafened phone plays silence", MUTE_EDGE, || {
+                peak_and_rms(&p.host.played()[38_400..]).1 < 0.001
+            });
+            wait(
+                "the far side hears the deafened phone muted",
+                MUTE_EDGE,
+                || peer_hears(&peer, &phone_dev).0.is_none_or(|l| l < 0.005),
+            );
+            std::thread::sleep(Duration::from_secs(1));
+            assert!(
+                peak_and_rms(&p.host.played()).1 < 0.001,
+                "silence stays while deafened"
+            );
+            p.client.voice_deafen(false).unwrap();
+            phone_hears_peer(&p, &bob_dev, base);
+            peer_hears_phone(&peer, &phone_dev, base);
 
             // The leave: the far side hears the phone go, and no microphone stream stays open.
             p.client.voice_leave().unwrap();
@@ -1514,9 +1676,116 @@ fn e3_the_phone_and_a_desktop_hear_each_other() {
 
             // The rejoin: the same call, both hear each other again.
             joins(&p);
-            peer_hears_phone(&peer, &phone_dev);
+            let base = settled(&p, &peer, &fed, &calls, &group);
+            peer_hears_phone(&peer, &phone_dev, base);
             *p.host.0.played.lock().unwrap() = Default::default();
-            phone_hears_peer(&p, &bob_dev);
+            phone_hears_peer(&p, &bob_dev, base);
+            p.client.voice_leave().unwrap();
+        }));
+        stop.store(true, Ordering::Release);
+        if let Err(e) = walk {
+            std::panic::resume_unwind(e);
+        }
+    });
+    drop(peer);
+    let _ =
+        w.rt.block_on(calls.leave(group, joined.started.call_id, true));
+    bob.stop();
+}
+
+/// Review of E3 (M4): at the phone's default audio settings (its noise suppressor, gain control, echo canceller and voice
+/// gate as a new account has them), speech from the phone's microphone reaches the desktop's participant: its level passes
+/// the speaking ring's threshold (`dilla_media::speaking::RING_RMS`) and the far side hears the phone's stream turn audible.
+#[test]
+#[ignore = "needs dilla-testhost and the WASI core: see the top of this file"]
+fn e3_speech_passes_the_phones_default_processing() {
+    let mut w = world("e3-speech");
+    let p = phone(&mut w, false, "e3-speech");
+    p.host.0.speech.store(true, Ordering::Release);
+    let bob = w.rt.block_on(start(&w.bob));
+    let room = channel(&p.room);
+    wait("bob lists the room", WAIT, || {
+        state_holds(&bob, |s| s.channel(room).is_some())
+    });
+    let community = bob.state().borrow().channel(room).unwrap().community_id.0;
+    joins(&p);
+    let phone_dev = hex(&phone_device(&p.client).0);
+    let calls = bob.calls();
+    let target = dilla_client::calls::CallTarget {
+        channel: room.0,
+        community: Some(community),
+        vdec: String::new(),
+    };
+    let joined =
+        w.rt.block_on(calls.join(target).outcome())
+            .unwrap()
+            .expect("bob joins");
+    let group = joined.group_id;
+    let peer = Mutex::new(Peer::start(
+        &joined.started.livekit_url,
+        &joined.started.token,
+        PEER_HZ,
+    ));
+    peer.lock().unwrap().epoch(&joined.media);
+    peer.lock().unwrap().next("connected", WAIT);
+    peer.lock().unwrap().send("listen");
+    peer.lock()
+        .unwrap()
+        .next("listening", Duration::from_secs(5));
+    let stop = AtomicBool::new(false);
+    let fed = std::sync::atomic::AtomicU64::new(joined.media.epoch);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !stop.load(Ordering::Acquire) {
+                if let Ok(m) = calls.media_epoch(&group)
+                    && m.epoch != fed.load(Ordering::Acquire)
+                {
+                    peer.lock().unwrap().epoch(&m);
+                    fed.store(m.epoch, Ordering::Release);
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        let walk = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let base = settled(&p, &peer, &fed, &calls, &group);
+            let ring = f64::from(dilla_media::speaking::RING_RMS);
+            let end = Instant::now() + WAIT;
+            let mut loudest = 0.0f64;
+            while loudest <= ring {
+                let (level, _, s) = peer_hears(&peer, &phone_dev);
+                loudest = loudest.max(level.unwrap_or(0.0));
+                assert!(
+                    Instant::now() < end,
+                    "the far side never heard the phone's speech over the ring's {ring}: {s}"
+                );
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let end = Instant::now() + WAIT;
+            loop {
+                let mut guard = peer.lock().unwrap();
+                guard.send("edges");
+                let e = guard.next("edges", Duration::from_secs(5));
+                drop(guard);
+                let audible = e["edges"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|x| x["device"] == phone_dev.as_str() && x["audible"] == true);
+                if audible {
+                    break;
+                }
+                assert!(
+                    Instant::now() < end,
+                    "the phone's stream never turned audible at the far side: {e}"
+                );
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            let s = peer.lock().unwrap().stats();
+            assert_eq!(
+                peer_undecrypted(&s),
+                base.peer,
+                "every frame decrypted since the keys settled: {s}"
+            );
             p.client.voice_leave().unwrap();
         }));
         stop.store(true, Ordering::Release);

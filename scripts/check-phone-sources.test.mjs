@@ -248,7 +248,24 @@ test('the app logs through Diag alone: a code, in a debug build (phone voice pla
   assert.deepEqual(diag(kt, 'kt'), []);
   assert.deepEqual(diag(swift, 'swift'), []);
   const wrong = (source, language, what) => assert.ok(diag(source, language).some((w) => what.test(w)), `${what}: ${source}`);
-  wrong(kt.replace('if (on) Log.d', 'Log.d'), 'kt', /outside the debug build/);
+  wrong(kt.replace('if (BuildConfig.DEBUG) Log.d', 'Log.d'), 'kt', /outside the debug build/);
+  // Review of E3+L1 (I1): a log switched at run time is refused, in each of the ways found passing a runtime switch.
+  const switched = kt.replace('object Diag {', 'object Diag {\n    @Volatile\n    private var on = false\n\n    fun start(debuggable: Boolean) {\n        on = debuggable\n    }\n');
+  wrong(switched, 'kt', /state in Diag/);
+  wrong(switched, 'kt', /takes a DiagCode/);
+  wrong(switched.replace('private var on = false', 'private var on = true'), 'kt', /state in Diag/);
+  wrong(switched.replace('if (BuildConfig.DEBUG) Log.d', 'if (on) Log.d'), 'kt', /outside the debug build/);
+  wrong(kt.replace('if (BuildConfig.DEBUG) Log.d("dilla", code.name)', 'if (on) {}; Log.d("dilla", code.name)'), 'kt', /outside the debug build/);
+  wrong(kt.replace('if (BuildConfig.DEBUG) Log.d("dilla", code.name)', 'if (BuildConfig.DEBUG) {}; Log.d("dilla", code.name)'), 'kt', /outside the debug build/);
+  wrong(kt.replace('if (BuildConfig.DEBUG)', 'if ((flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0)'), 'kt', /state in Diag/);
+  assert.ok(check('Diag.start(true)', 'kt', app).some(({ what }) => /nothing but note/.test(what)));
+  assert.ok(check('Diag.start(true)', 'swift', { rules: 'code' }).some(({ what }) => /nothing but note/.test(what)));
+  // Review of E3+L1 (M2): Diag's own log says the code's name and nothing else.
+  wrong(kt.replace('code.name)', 'code.name + channelId)'), 'kt', /saying more than the code/);
+  wrong(kt.replace('Log.d("dilla", code.name)', 'Log.d("dilla", "$code")'), 'kt', /saying more than the code/);
+  wrong(swift.replace('code.rawValue, privacy: .public', 'name, privacy: .public'), 'swift', /saying more than the code/);
+  wrong(swift.replace('code.rawValue, privacy: .public)', 'code.rawValue, privacy: .public) \\(id)'), 'swift', /saying more than the code/);
+  wrong(swift.replace('enum Diag {', 'enum Diag {\n    static var on = false'), 'swift', /state in Diag/);
   wrong(kt.replace('fun note(code: DiagCode)', 'fun note(code: DiagCode, name: String)'), 'kt', /takes a DiagCode/);
   wrong(kt.replace('fun note(code: DiagCode)', 'fun note(text: String)'), 'kt', /takes a DiagCode/);
   wrong(kt.replace('enum class DiagCode {', 'enum class DiagCode(val text: String) {'), 'kt', /holds a value/);
