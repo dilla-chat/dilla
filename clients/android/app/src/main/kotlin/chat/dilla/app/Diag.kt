@@ -7,13 +7,15 @@ import android.util.Log
  * section 6). check-phone-sources.mjs holds every other file to no log at all, and this one to a code alone.
  */
 enum class DiagCode {
+    VoiceStartRefused,
     VoiceJoinFailed,
     VoiceLeaveFailed,
+    VoiceMuteFailed,
     AudioFocusLost,
     AudioRouteChanged,
 }
 
-/** The app's one log, in a debug build alone: BuildConfig.DEBUG is fixed when the app is built, false in a release. Used nowhere yet. */
+/** The app's one log, in a debug build alone: BuildConfig.DEBUG is fixed when the app is built, false in a release. */
 object Diag {
     /** Notes `code`. */
     fun note(code: DiagCode) {

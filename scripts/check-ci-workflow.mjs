@@ -201,17 +201,18 @@ const REQUIRED_STEPS = {
     '- run: npm run check:phone-design',
     '- run: node scripts/check-phone-sources.mjs',
   ],
-  // mobile.yml: the engine for the emulator's ABI with the NDK the script links with, then the Android unit tests and the
-  // engine's library with every Gradle download checked against the verification metadata.
+  // mobile.yml: the engine for the emulator's ABI and the phones' (arm64, so that a pull request meets its size budget)
+  // with the NDK the script links with, then the Android unit tests and the engine's library, for the emulator's ABI, with
+  // every Gradle download checked against the verification metadata.
   android: [
     "'ndk;28.2.13676358'",
-    '- run: rustup target add x86_64-linux-android',
-    '- run: bash clients/phone-engine/build-android.sh x86_64',
-    // The library as it ships: the JNI exports of the libwebrtc it linked, the engine's JNI entry points, UniFFI, 16 KB
-    // pages, no testing probe (phone voice plan, A1).
-    '- run: node --test scripts/check-engine-so.test.mjs',
-    '- run: bash scripts/check-engine-so.sh "$PHONE_ENGINE_OUT/jniLibs/x86_64/libphone_engine.so" "$CARGO_TARGET_DIR/libwebrtc/android-x64-release/lib/libwebrtc.a"',
-    'run: ./gradlew --no-daemon --dependency-verification strict :screens:testDebugUnitTest :gallery:testDebugUnitTest :app:testDebugUnitTest :engine:assembleDebug',
+    '- run: rustup target add x86_64-linux-android aarch64-linux-android',
+    '- run: bash clients/phone-engine/build-android.sh x86_64 arm64',
+    // The library as it ships (build-android.sh runs check-engine-so.sh) and the release APK as R8 makes it: the checks'
+    // tests, and the APK's ABI folders, stored 16 KB-aligned libraries and kept classes (phone voice plan, A1/A2).
+    '- run: node --test scripts/check-engine-so.test.mjs scripts/check-android-apk.test.mjs scripts/phone-engine-build.test.mjs',
+    'run: ./gradlew --no-daemon --dependency-verification strict -PdillaAbis=x86_64 :screens:testDebugUnitTest :gallery:testDebugUnitTest :app:testDebugUnitTest :engine:assembleDebug :app:assembleRelease',
+    '- run: bash scripts/check-android-apk.sh clients/android/app/build/outputs/apk/release/app-release-unsigned.apk x86_64',
   ],
   // mobile.yml: the phone engine's own checks, in its own workspace, the live tests against a test host and the WASI core
   // built in the job.
@@ -4137,6 +4138,14 @@ export const SCCACHE_START = 'bash scripts/ci-sccache-start.sh';
 const SCCACHE_CLEAN_FILES = ['desktop-release.yml', 'desktop-sign.yml', 'server-release.yml', 'android-release.yml'];
 /** Jobs that run cargo without compiling the workspace: `cargo deny` downloads a prebuilt binary and reads manifests. */
 const SCCACHE_EXEMPT_JOBS = new Set(['server.yml:deny']);
+/**
+ * The only cache paths a CI job may name: a dot folder of the home (`~/.cargo/registry`) or a folder of the runner's
+ * temp, written out. Anything else could take in the phone engine's build folder or its libwebrtc: the workspace or a
+ * part of it, a glob, `..`, an expression that names a folder at run time. Refusing those needs no glob matching.
+ */
+const CACHE_PATH = /^(?:~\/\.[\w.-]+|\$\{\{\s*runner\.temp\s*\}\})(?:\/[\w.-]+)*\/?$/;
+// Nor ~/.cache itself or ~/.cache/dg…: build-android.sh's default CARGO_TARGET_DIR, with its libwebrtc, lies in there.
+const safeCachePath = (p) => CACHE_PATH.test(p) && !/^~\/\.cache(?:\/?$|\/dg)/.test(p) && !/(?:^|\/)\.\.?(?:\/|$)|target-phone|libwebrtc/.test(p);
 /** Scripts a CI step runs that compile with cargo themselves. */
 const CARGO_SCRIPTS = /(?:^|\s)(?:bash\s+)?clients\/phone-engine\/build-android\.sh(?:\s|$)/;
 /** A step that compiles: cargo on a command line, or a script that runs it (the install-ci-tool.sh downloads are prebuilt binaries). */
@@ -4153,6 +4162,13 @@ export function checkSccache(root) {
       for (const step of steps) {
         if (typeof step?.uses === 'string' && /^actions\/cache(?:\/[^@\s]+)?@/.test(step.uses) && String(step.with?.path ?? '').split('\n').some((p) => /^(?:\*\*\/)?target\/?(?:\*\*)?$/.test(p.trim()))) {
           problems.push(`${file}: job "${name}" caches target/; sccache replaces it (keep only ~/.cargo/registry and ~/.cargo/git)`);
+        }
+      }
+      // Nor the phone engine's build folder, by any path that takes it in: build-android.sh trusts the libwebrtc it finds
+      // there as far as its list goes, and both lie in that folder.
+      for (const step of steps) {
+        if (typeof step?.uses === 'string' && /^actions\/cache(?:\/[^@\s]+)?@/.test(step.uses) && String(step.with?.path ?? '').split('\n').map((p) => p.trim()).some((p) => p !== '' && !safeCachePath(p))) {
+          problems.push(`${file}: job "${name}" caches a path that could take in the phone engine's build folder (target-phone), where the fetched libwebrtc lies; name a folder under ~/.… or runner.temp, with no glob`);
         }
       }
       const first = steps.findIndex(compilesRust);
@@ -4190,7 +4206,8 @@ export function checkSccache(root) {
  * android-release.yml: the Android app's pre-release, from a tag android-v<X.Y.Z>-alpha.<N> on main (a dispatch on main is
  * the dry run). Pinned: the triggers, a read-only workflow token, the four jobs and their conditions and needs.
  * - build: outside every environment and read-only, with the load-bearing commands (the version and main checks, the
- *   engine for both ABIs, Gradle with strict verification, the debuggable check, the unsigned APK's SHA-256).
+ *   engine for arm64 alone, Gradle with strict verification and -PdillaAbis=arm64-v8a, the APK check (arm64-v8a alone,
+ *   stored 16 KB-aligned libraries, the classes kept by R8), the debuggable check, the unsigned APK's SHA-256).
  * - sign: a tag push only, in the environment android-release, read-only, with the release certificate's fingerprint.
  *   It runs no build tool and no checkout: its actions are the two artifact actions, and no step runs Gradle, cargo,
  *   rustup, a repository script, node, npm or go. It checks the unsigned APK's hash, signs with v2 and v3 by the SDK's
@@ -4223,9 +4240,11 @@ export const ANDROID_RELEASE_STEPS = {
     'git merge-base --is-ancestor "$GITHUB_SHA" origin/main',
     'test -f "docs/releases/android/$version.md"',
     "'ndk;28.2.13676358'",
-    '- run: rustup target add aarch64-linux-android x86_64-linux-android',
-    '- run: bash clients/phone-engine/build-android.sh arm64 x86_64',
-    'run: ./gradlew --no-daemon --dependency-verification strict -PdillaVersionName="$VERSION" -PdillaVersionCode="$CODE" :app:assembleRelease',
+    '- run: rustup target add aarch64-linux-android',
+    // arm64 alone: the alpha ships no x86_64 (the emulator's).
+    '- run: bash clients/phone-engine/build-android.sh arm64\n',
+    'run: ./gradlew --no-daemon --dependency-verification strict -PdillaVersionName="$VERSION" -PdillaVersionCode="$CODE" -PdillaAbis=arm64-v8a :app:assembleRelease',
+    'run: bash scripts/check-android-apk.sh clients/android/app/build/outputs/apk/release/app-release-unsigned.apk arm64-v8a',
     "if grep -q 'android:debuggable' <<<\"$manifest\"; then",
     'echo "sha256=$sum" >> "$GITHUB_OUTPUT"',
     'name: android-unsigned',
@@ -4361,9 +4380,19 @@ export function checkAndroidReleaseWorkflow(root) {
   return problems;
 }
 
+/** check-engine-so.sh and check-android-apk.sh read another budget file where ENGINE_SIZE_BUDGET names one: their tests'
+ *  override. A workflow that set it, by any way, would choose its own budget. */
+export function checkSizeBudgetOverride(root) {
+  const dir = join(root, '.github', 'workflows');
+  let files = [];
+  try { files = readdirSync(dir).filter((f) => /\.ya?ml$/.test(f)).sort(); } catch { return []; }
+  return files.flatMap((file) => readFileSync(join(dir, file), 'utf8').split('\n').flatMap((line, i) =>
+    line.includes('ENGINE_SIZE_BUDGET') ? [`${file}:${i + 1}: sets ENGINE_SIZE_BUDGET; the size checks read the committed clients/phone-engine/size-budget.json`] : []));
+}
+
 if (import.meta.url === `file://${process.argv[1]}`) {
   const root = process.argv[2] ?? process.cwd();
-  const problems = [...checkActionPins(root), ...checkServerWorkflow(root), ...checkMobileWorkflow(root), ...checkReleaseWorkflow(root), ...checkRerunStarvedWorkflow(root), ...checkStoreAuthCheckWorkflow(root), ...checkStoreSubmitWorkflow(root), ...checkStoreCredentialsReach(root), ...checkDesktopGpuiWorkflow(root), ...desktopAutomationSuiteProblems(root), ...audioFigureProblems(root), ...checkDesktopGpuiReleaseWorkflow(root), ...checkDesktopGpuiSignWorkflow(root), ...checkReleasesFeedWorkflow(root), ...checkPagesPushes(root), ...checkSecretsReach(root), ...checkSccache(root), ...checkLocalMirror(root), ...checkAndroidReleaseWorkflow(root)];
+  const problems = [...checkActionPins(root), ...checkServerWorkflow(root), ...checkMobileWorkflow(root), ...checkReleaseWorkflow(root), ...checkRerunStarvedWorkflow(root), ...checkStoreAuthCheckWorkflow(root), ...checkStoreSubmitWorkflow(root), ...checkStoreCredentialsReach(root), ...checkDesktopGpuiWorkflow(root), ...desktopAutomationSuiteProblems(root), ...audioFigureProblems(root), ...checkDesktopGpuiReleaseWorkflow(root), ...checkDesktopGpuiSignWorkflow(root), ...checkReleasesFeedWorkflow(root), ...checkPagesPushes(root), ...checkSecretsReach(root), ...checkSccache(root), ...checkLocalMirror(root), ...checkAndroidReleaseWorkflow(root), ...checkSizeBudgetOverride(root)];
   for (const p of problems) console.error(p);
   process.exit(problems.length === 0 ? 0 : 1);
 }

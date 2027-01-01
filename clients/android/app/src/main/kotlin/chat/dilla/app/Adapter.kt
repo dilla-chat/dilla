@@ -64,7 +64,7 @@ private class FlowOf(private val flow: GeneratedFlow) : SignInFlow {
     }
 }
 
-private class ClientOf(private val client: GeneratedClient) : PhoneClient {
+private class ClientOf(private val client: GeneratedClient) : PhoneClient, VoiceCalls {
     override fun nextChange(waitMs: Long) = refusing { client.nextChange(waitMs.toULong()) }?.toLong()
     override fun status() = refusing { client.status() }.mine()
     override fun home() = refusing { client.home() }.mine()
@@ -80,6 +80,15 @@ private class ClientOf(private val client: GeneratedClient) : PhoneClient {
     override fun react(conversationId: String, messageId: String, emoji: String, on: Boolean) = refusing { client.react(conversationId, messageId, emoji, on) }
     override fun reconnect() = refusing { client.reconnect() }
     override fun stop() = refusing { client.stop() }
+    override fun voiceJoin(channelId: String, micAllowed: Boolean) = refusing { client.voiceJoin(channelId, micAllowed) }
+    override fun voiceLeave() = refusing { client.voiceLeave() }
+    override fun voiceMute(on: Boolean) = refusing { client.voiceMute(on) }
+    override fun voiceDeafen(on: Boolean) = refusing { client.voiceDeafen(on) }
+    override fun voiceInterrupted(on: Boolean) = refusing { client.voiceInterrupted(on) }
+    override fun voiceRouteChanged() = refusing { client.voiceRouteChanged() }
+    override fun callView() = refusing { client.voiceRoom() }?.let { room ->
+        CallView(room.phase.mine(), room.connected, room.dock.mic.mine(), ended = room.end != null, paused = room.paused)
+    }
 }
 
 internal fun chat.dilla.engine.StatusView.mine() = StatusView(
@@ -232,3 +241,17 @@ private fun chat.dilla.engine.MessageView.mine() = MessageView(
     },
     removalUnchecked, blocked, sharedBelow?.mine(),
 )
+
+private fun chat.dilla.engine.CallPhaseView.mine() = when (this) {
+    chat.dilla.engine.CallPhaseView.JOINING -> CallPhase.Joining
+    chat.dilla.engine.CallPhaseView.LIVE -> CallPhase.Live
+    chat.dilla.engine.CallPhaseView.REJOINING -> CallPhase.Rejoining
+    chat.dilla.engine.CallPhaseView.ENDED -> CallPhase.Ended
+}
+
+private fun chat.dilla.engine.MicView.mine() = when (this) {
+    chat.dilla.engine.MicView.ON -> MicView.On
+    chat.dilla.engine.MicView.MUTED -> MicView.Muted
+    chat.dilla.engine.MicView.OFF -> MicView.Off
+    chat.dilla.engine.MicView.MUTED_BY_MODERATOR -> MicView.MutedByModerator
+}

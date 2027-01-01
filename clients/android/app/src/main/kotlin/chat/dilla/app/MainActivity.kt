@@ -72,6 +72,8 @@ class DillaApp : Application() {
     }
     val session: Session by lazy { Session(engine, library, ::systemRoots, Preferences(this)) }
     val nav: Navigator by lazy { Navigator(if (session.instance != null) Page.Home else Page.Start) }
+    /** A voice call, as long as the process: it holds its client while the call lives (VoiceHolder). */
+    val voice: VoiceHolder by lazy { VoiceHolder(this, session) }
     val texts: Texts by lazy { PhoneTexts(this) }
 }
 
@@ -108,13 +110,17 @@ private class PhoneTexts(private val context: Context) : Texts {
 
 /**
  * The one activity. Foreground only: the client starts when the app is seen and stops when it is not, so that no file of the store stays open in the
- * background, and the pages and their models go with it.
+ * background, and the pages and their models go with it. A voice call is the one exception: while it lives the client runs on (Session's CallLife).
  */
 class MainActivity : ComponentActivity() {
     private val app get() = application as DillaApp
+    /** Join from a page of this activity: the microphone and the notification asked at the first one. */
+    lateinit var voiceJoin: VoiceJoin
+        private set
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        voiceJoin = VoiceJoin(this, app.voice)
         val bars = SystemBarStyle.dark(Color.Transparent.toArgb())
         enableEdgeToEdge(bars, bars)
         lifecycle.addObserver(LifecycleEventObserver { _, event ->

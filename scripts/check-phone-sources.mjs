@@ -92,6 +92,32 @@ const BY_NAME = /\bimport\s+CallKit\b|\bsetValue\s*\(|\bvalue\s*\(\s*forKey\b|\b
 const CALLKIT_SAYS = 'CallKit is told the one generic name and nothing of a channel, a server or a person; no Recents, no video';
 /** What CallKit shows, reached from any file but CallKitSystem.swift. */
 const CALLKIT_SHOWS = /\b(?:localizedCallerName|remoteHandle|contactIdentifier)\b|\blocalizedName\s*[:=]/g;
+/**
+ * The one file of the Android app that may speak to Telecom, run the call's foreground service and post a notification (the phone voice
+ * plan, task A4): Core-Telecom's call and the CallStyle notification, under TELECOM_ONLY below and pinned by TELECOM_PIN, as CALLKIT is.
+ */
+export const TELECOM = 'clients/android/app/src/main/kotlin/chat/dilla/app/VoiceCallService.kt';
+/** The design's one name for every call, as that file takes it. */
+const THE_WORD = String.raw`getString\(ScreensR\.string\.callsystem_dilla_voice\)`;
+/**
+ * What Telecom and the notification may be told there: the one name, the one address, an outgoing audio call; a person who is that name and
+ * nothing more; no picture, no text beside it, no call log, no video, nothing public on the lock screen.
+ */
+const TELECOM_ONLY = new RegExp([
+  String.raw`\bCallAttributesCompat\s*\((?!\s*${THE_WORD}\s*,\s*ADDRESS\s*,\s*CallAttributesCompat\.DIRECTION_OUTGOING\s*\))`,
+  String.raw`\bPerson\.Builder\s*\(\s*\)(?!\.setName\(${THE_WORD}\)\.build\(\))`,
+  String.raw`\bsetStyle\s*\((?!NotificationCompat\.CallStyle\.forOngoingCall\(name,\s*leave\)\))`,
+  String.raw`\bsetContentTitle\s*\((?!getString\(ScreensR\.string\.voice_dock_connected\)\))`,
+  String.raw`\b(?:setLargeIcon|setIcon|IconCompat|setUri|setKey|addPerson|setFullScreenIntent|setContentText|setSubText|setTicker|setContentInfo|setLocusId|setShortcutId|EXTRA_LOG_SELF_MANAGED_CALLS|CALL_TYPE_VIDEO_CALL|SUPPORTS_STREAM|SUPPORTS_TRANSFER|VISIBILITY_PUBLIC|VISIBILITY_SECRET|setLockscreenVisibility|forIncomingCall|forScreeningCall|PhoneAccount\w*|TelecomManager|ConnectionService)\b`,
+].join('|'), 'g');
+const TELECOM_SAYS = 'Telecom and the notification are told the one name and nothing of a channel, a server or a person; no picture, no call log, private on the lock screen';
+/** What that file may use of what LOCK_SCREEN refuses everywhere else. */
+const TELECOM_MAY = /^(?:NotificationCompat|NotificationManager|NotificationChannel|CallStyle|startForeground|androidx\.core\.telecom|android\.telecom)$/;
+/** What reaches Telecom or a notification by its name, past the words above (a class or a service named in a text): refused in every Android file. */
+const ANDROID_BY_NAME = /\bClass\.forName\s*\(\s*"(?:android\.telecom|androidx\.core\.telecom|android\.app\.Notification|androidx\.core\.app\.Notification)|\bgetSystemService\s*\(\s*"(?:notification|telecom)"/g;
+/** The reviewed text of TELECOM, as CALLKIT_PIN. */
+export const TELECOM_PIN = '11cdedaa83fcb5cef409baee0d8c06b11f20baea4dd76a135f4bbd4fc4af153a';
+export const isPinnedTelecom = (source) => createHash('sha256').update(source.replace(/\r\n?/g, '\n')).digest('hex') === TELECOM_PIN;
 /** The one file of each phone that may log (the rules above). */
 export const DIAG = new Set(['clients/android/app/src/main/kotlin/chat/dilla/app/Diag.kt', 'clients/ios/App/Dilla/Diag.swift']);
 export const rulesOf = (path) => RULES.find(([start]) => path.startsWith(start))?.[1] ?? 'views';
@@ -321,7 +347,7 @@ const KEEPS_OR_TELLS = {
 const TELLS = 'a player or a loader that tells the phone what it plays, or keeps it on the disk';
 /** What puts the app on the lock screen or into a notification. Calls come to both with M4, with the boards' words only: the name, never a picture or a message. */
 const LOCK_SCREEN = {
-  kt: /\b(?:setShowWhenLocked|setTurnScreenOn|requestDismissKeyguard|FLAG_SHOW_WHEN_LOCKED|FLAG_TURN_SCREEN_ON|FLAG_DISMISS_KEYGUARD|setFullScreenIntent|NotificationCompat|NotificationManager(?:Compat)?|CallStyle|ConnectionService|TelecomManager|PhoneAccount\w*|startForeground|RemoteViews|setLockscreenVisibility|VISIBILITY_PUBLIC)\b|\bNotification\.Builder\b|\bandroidx\.core\.telecom\b/g,
+  kt: /\b(?:setShowWhenLocked|setTurnScreenOn|requestDismissKeyguard|FLAG_SHOW_WHEN_LOCKED|FLAG_TURN_SCREEN_ON|FLAG_DISMISS_KEYGUARD|setFullScreenIntent|NotificationCompat|NotificationManager(?:Compat)?|NotificationChannel(?:Compat|Group)?|NOTIFICATION_SERVICE|TELECOM_SERVICE|CallStyle|ConnectionService|TelecomManager|PhoneAccount\w*|startForeground|RemoteViews|setLockscreenVisibility|VISIBILITY_PUBLIC)\b|\bNotification\.Builder\b|(?<![\w.])(?:android\.app\.)?Notification\s*\(|\bandroidx?\.core\.telecom\b|\bandroid\.telecom\b/g,
   swift: /\bUNUserNotificationCenter\b|\bUNMutableNotificationContent\b|\bUNNotificationServiceExtension\b|\bCX[A-Z][a-z]\w*|\bPKPushRegistry\w*|\bActivityKit\b|\bregisterForRemoteNotifications\b/g,
 };
 const LOCKED = 'the lock screen or a notification: calls come to them with M4, with the name only, never a picture or a message';
@@ -342,6 +368,12 @@ function joinable(code) {
   if (/<application\b[^>]*\btaskAffinity\s*=\s*""/.test(code)) return [];
   return [...code.matchAll(/<activity\b[^>]*>/g)].filter(([tag]) => /\bexported\s*=\s*"true"/.test(tag) && !/\btaskAffinity\s*=\s*""/.test(tag)).map((m) => m.index);
 }
+/** The one service that may hold the microphone or a call in the background: VoiceCallService (the phone voice plan, task A4). */
+const CALL_SERVICE = 'a service that keeps the microphone or a call: VoiceCallService alone, once';
+function callServices(code) {
+  const tags = [...code.matchAll(/<service\b[^>]*>/g)].filter(([tag]) => /\bforegroundServiceType\s*=\s*"[^"]*\b(?:microphone|phoneCall)\b/.test(tag));
+  return tags.filter(([tag], i) => i > 0 || !/\bandroid:name\s*=\s*"(?:\.|chat\.dilla\.app\.)VoiceCallService"/.test(tag)).map((m) => m.index);
+}
 /** What a setting of an app holds that it may not: [{ line, what }]. `name`: of its file. */
 export function checkSettings(source, name) {
   const kind = /\.(kts|gradle|swift|toml|plist|yml|xml)$/.exec(name)?.[1];
@@ -351,7 +383,7 @@ export function checkSettings(source, name) {
     : ['toml', 'yml'].includes(kind) ? source.replace(/("[^"\n]*"|'[^'\n]*')|(?<!\S)#[^\n]*/g, (all, text) => text ?? blank(all))
       : source.replace(/("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|\/\/[^\n]*|\/\*[^]*?\*\//g, (all, text) => text ?? blank(all));
   const at = (index, what) => ({ line: source.slice(0, index).split('\n').length, what });
-  const hijacked = kind === 'xml' ? joinable(code).map((index) => at(index, HIJACKED)) : [];
+  const hijacked = kind === 'xml' ? [...joinable(code).map((index) => at(index, HIJACKED)), ...callServices(code).map((index) => at(index, CALL_SERVICE))] : [];
   const path = name.replaceAll('\\', '/');
   if (GOES_ON[kind] && CALLS_IN_BACKGROUND.test(path)) return hijacked;
   // The app that ships may keep a call going out of sight; the test host, and every other target of the project, may not.
@@ -376,7 +408,7 @@ function isName(code, at) {
 const unescaped = (text) => text.replace(/\\u\{?([0-9A-Fa-f]{1,8})\}?/g, (whole, code) => (parseInt(code, 16) <= 0x10FFFF ? String.fromCodePoint(parseInt(code, 16)) : whole)).replace(/\\[nrt]/g, '');
 
 /** What a source holds that it may not: [{ line, what }]. */
-export function check(source, language, { rules = 'views', palette = false, keys = false, ownsSecure = false, diag = false, callKit = false, voice = false, app = false } = {}) {
+export function check(source, language, { rules = 'views', palette = false, keys = false, ownsSecure = false, diag = false, callKit = false, telecom = false, voice = false, app = false } = {}) {
   const { code, texts } = read(source, language);
   const found = new Map();
   const line = (at) => source.slice(0, at).split('\n').length;
@@ -445,7 +477,14 @@ export function check(source, language, { rules = 'views', palette = false, keys
   }
   for (const m of code.matchAll(NETWORK[language])) add(m.index, 'the network: the shell calls nothing');
   for (const m of code.matchAll(KEEPS_OR_TELLS[language])) add(m.index, TELLS);
-  for (const m of code.matchAll(LOCK_SCREEN[language])) if (!(callKit && m[0].startsWith('CX'))) add(m.index, LOCKED);
+  for (const m of code.matchAll(LOCK_SCREEN[language])) if (!(callKit && m[0].startsWith('CX')) && !(telecom && TELECOM_MAY.test(m[0]))) add(m.index, LOCKED);
+  // Read in the source, as the name is in a text; a comment says nothing (the code there is blank).
+  if (language === 'kt') for (const m of source.matchAll(ANDROID_BY_NAME)) if (code.startsWith(m[0].slice(0, 5), m.index)) add(m.index, LOCKED);
+  if (telecom) {
+    for (const m of code.matchAll(TELECOM_ONLY)) add(m.index, TELECOM_SAYS);
+    if (!/\.setVisibility\(NotificationCompat\.VISIBILITY_PRIVATE\)/.test(code) || !/\.setPublicVersion\(public\)/.test(code)) add(0, TELECOM_SAYS);
+    if ([...code.matchAll(/\bCallAttributesCompat\s*\(/g)].length !== 1) add(0, TELECOM_SAYS);
+  }
   if (callKit) {
     const allowed = THE_NAME.exec(code);
     for (const m of code.matchAll(CALLKIT_ONLY)) if (!(allowed && m.index >= allowed.index && m.index < allowed.index + allowed[0].length)) add(m.index, CALLKIT_SAYS);
@@ -506,7 +545,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const given = process.argv.slice(2).map((folder) => resolve(folder));
   let files = 0, wrong = 0;
   for (const folder of given.length > 0 ? given : ['clients/android', 'clients/ios'].map((each) => join(ROOT, each))) {
-    const paths = existsSync(folder) && statSync(folder).isDirectory() ? sourcesOf(folder, /\.(kt|swift)$/) : [];
+    const paths = existsSync(folder) && statSync(folder).isDirectory() ? sourcesOf(folder, /\.(kt|java|swift)$/) : [];
     if (paths.length === 0) {
       console.error(`no Kotlin or Swift source in ${relative(ROOT, folder) || folder}`);
       process.exit(2);
@@ -518,7 +557,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const named = (path) => relative(ROOT, path).replaceAll('\\', '/');
     for (const path of paths.filter((each) => !GENERATED.has(named(each)))) {
       files += 1;
-      for (const { line, what } of check(readFileSync(path, 'utf8'), path.endsWith('.kt') ? 'kt' : 'swift', { rules: given.length > 0 ? 'views' : rulesOf(named(path)), palette: buildsPalette(named(path)), ownsSecure: /\/design\/(?:SecureWindow|WatchCover)\.kt$|\/src\/test\//.test(named(path)), keys: keysRows(named(path)), diag: DIAG.has(named(path)), callKit: named(path) === CALLKIT, voice: named(path).startsWith('clients/ios/App/Dilla/Voice/'), app: named(path).startsWith('clients/ios/App/') })) {
+      for (const { line, what } of check(readFileSync(path, 'utf8'), path.endsWith('.swift') ? 'swift' : 'kt', { rules: given.length > 0 ? 'views' : rulesOf(named(path)), palette: buildsPalette(named(path)), ownsSecure: /\/design\/(?:SecureWindow|WatchCover)\.kt$|\/src\/test\//.test(named(path)), keys: keysRows(named(path)), diag: DIAG.has(named(path)), callKit: named(path) === CALLKIT, telecom: named(path) === TELECOM, voice: named(path).startsWith('clients/ios/App/Dilla/Voice/'), app: named(path).startsWith('clients/ios/App/') })) {
         wrong += 1;
         console.error(`${relative(process.cwd(), path)}:${line}: ${what}`);
       }
@@ -531,6 +570,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     if (!existsSync(callKit) || !isPinnedCallKit(readFileSync(callKit, 'utf8'))) {
       wrong += 1;
       console.error(`${CALLKIT}:1: not the reviewed text: a change of it updates CALLKIT_PIN in scripts/check-phone-sources.mjs in the same commit`);
+    }
+    const telecom = join(ROOT, TELECOM);
+    if (!existsSync(telecom) || !isPinnedTelecom(readFileSync(telecom, 'utf8'))) {
+      wrong += 1;
+      console.error(`${TELECOM}:1: not the reviewed text: a change of it updates TELECOM_PIN in scripts/check-phone-sources.mjs in the same commit`);
     }
     for (const { name, line, what } of checkShipping(readFileSync(join(app, 'project.yml'), 'utf8'), sources)) {
       wrong += 1;

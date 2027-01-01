@@ -87,4 +87,38 @@ class SessionTest {
         assertEquals(read, engine.instancesRead)
         session.stop()
     }
+
+    @Test fun whileACallLivesTheClientRunsOnOutOfSight() {
+        val session = started(engine)
+        session.callStarted()
+        session.stop()
+        assertFalse(session.seen.value)
+        // The stop waits behind nothing: give it the time it would take.
+        val before = session.changes.value
+        engine.client.changed = true
+        waitFor { session.changes.value > before }
+        assertFalse("the call keeps the client", engine.client.stopped)
+        // The call's end out of sight stops it, as the stop would have.
+        session.callEnded()
+        waitFor { engine.client.stopped }
+    }
+
+    @Test fun aCallThatEndsInSightLeavesTheClientRunning() {
+        val session = started(engine)
+        session.callStarted()
+        session.callEnded()
+        val before = session.changes.value
+        engine.client.changed = true
+        waitFor { session.changes.value > before }
+        assertFalse(engine.client.stopped)
+        session.stop()
+        waitFor { engine.client.stopped }
+    }
+
+    @Test fun theClientsStopIsAChangeTooSoACallSeesItsRoomGo() {
+        val session = started(engine)
+        val before = session.changes.value
+        session.stop()
+        waitFor { engine.client.stopped && session.changes.value > before }
+    }
 }

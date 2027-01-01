@@ -6,11 +6,13 @@
 # env-android.sh. The library alone (`cargo rustc --crate-type cdylib`): where the crate types include lib or staticlib
 # (Cargo.toml), rustc applies no LTO. The glue comes from a `phone` build without LTO, whose UniFFI metadata stands as written.
 # With voice (the `voice` feature, phone voice plan section 5, task A1): libwebrtc is LiveKit's prebuilt Android one,
-# fetched and checked against its SHA-256 by scripts/fetch-libwebrtc.sh into $CARGO_TARGET_DIR/libwebrtc/ and linked through
+# fetched and checked against its SHA-256 by scripts/fetch-libwebrtc.sh into $CARGO_TARGET_DIR/libwebrtc/ (each later
+# build checks the unpacked folder against the list it wrote then) and linked through
 # LK_CUSTOM_WEBRTC (webrtc-sys downloads nothing). cargo applies webrtc-sys's own JNI link arguments to webrtc-sys alone,
 # so the final link here exports the Java_livekit_org_webrtc_* natives that libwebrtc.a defines (an @rsp of --undefined and
 # --export-dynamic-symbol, and a version script naming them). LiveKit's Java classes, libwebrtc.jar, go to
-# $PHONE_ENGINE_OUT/libs/ for :engine. scripts/check-engine-so.sh then checks each stripped library.
+# $PHONE_ENGINE_OUT/libs/ for :engine. scripts/check-engine-features.sh refuses dilla-client's test features before the
+# compile, and scripts/check-engine-so.sh checks each stripped library (its size against size-budget.json too).
 # PHONE_ENGINE_PROBE=1 adds the testing probe (the feature factory-probe: the app's FactoryOnThePhone test); never for a
 # library that ships, so give it a PHONE_ENGINE_OUT of its own (check-engine-so.sh fails a shipped library that has it).
 # Usage: build-android.sh [arm64|x86_64]...    (no argument: both)
@@ -51,10 +53,24 @@ for abi in "${abis[@]}"; do
   [ -x "$clang" ] || { echo "build-android.sh: no NDK compiler at $clang" >&2; exit 2; }
   var=${target//-/_}
   upper=$(echo "$var" | tr '[:lower:]' '[:upper:]')
-  # The reviewed libwebrtc: fetched and checked once, then kept (a folder of the build's own, under CARGO_TARGET_DIR).
+  # The reviewed libwebrtc: fetched and its archive checked against the pinned SHA-256, then kept (a folder of the build's
+  # own, under CARGO_TARGET_DIR) with a list of what it unpacked to (scripts/tree-manifest.sh: every entry, symlinks and
+  # empty folders too, and every file's SHA-256). A kept folder is used again only while it still matches that list; one
+  # without its list, or that changed, is fetched anew.
   webrtc=$webrtc_root/$archive
-  [ -d "$webrtc" ] || bash "$here/../../scripts/fetch-libwebrtc.sh" "$target" "$webrtc_root" >/dev/null
+  sums=$webrtc_root/$archive.sha256
+  if [ -d "$webrtc" ] && ! { [ -f "$sums" ] && bash "$here/../../scripts/tree-manifest.sh" "$webrtc" | cmp -s - "$sums"; }; then
+    echo "build-android.sh: $webrtc is not as it was fetched: fetching it again" >&2
+    rm -rf "$webrtc" "$sums"
+  fi
+  if [ ! -d "$webrtc" ]; then
+    rm -f "$sums"
+    bash "$here/../../scripts/fetch-libwebrtc.sh" "$target" "$webrtc_root" >/dev/null
+    bash "$here/../../scripts/tree-manifest.sh" "$webrtc" > "$sums.part" && mv "$sums.part" "$sums"
+  fi
   [ -f "$webrtc/lib/libwebrtc.a" ] && [ -f "$webrtc/libwebrtc.jar" ] || { echo "build-android.sh: no libwebrtc in $webrtc" >&2; exit 1; }
+  # No dilla-client test code in what ships (it can carry no marker for check-engine-so.sh to find).
+  bash "$here/../../scripts/check-engine-features.sh" "$here/Cargo.toml" "$features" "$target"
   # The natives libwebrtc.jar's classes call, as libwebrtc.a defines them: kept and exported at the final link.
   jni=$CARGO_TARGET_DIR/jni-$target
   mkdir -p "$jni"

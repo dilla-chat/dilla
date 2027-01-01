@@ -1,0 +1,207 @@
+package chat.dilla.app
+
+import java.util.UUID
+
+/** The system's side of a call: the foreground service with its notification, and Telecom's call (VoiceCallService.kt). By the call's own id, nothing else. */
+interface CallSystem {
+    /** The service starts in the foreground, its notification posted, and the call is added to Telecom. Answers once the call is added; throws if it is refused. */
+    suspend fun start(call: UUID, micAllowed: Boolean)
+    /** The call's media is in: Telecom's call is set active. */
+    fun connected(call: UUID)
+    /** The call is over: Telecom is told ([report]: not when Telecom ended it itself), the service stops and its notification goes. */
+    fun ended(call: UUID, failed: Boolean, report: Boolean)
+    /** What the notification's mute offers, from the engine's microphone. */
+    fun shown(call: UUID, mic: MicView)
+    /** Asks Telecom to make the held call active again: whether it did (no other call holds the line). */
+    suspend fun resume(call: UUID): Boolean
+}
+
+/** The rest of the app, told when a call starts and ends: the session keeps the client running in the background while a call lives. */
+interface CallLife {
+    fun callStarted()
+    fun callEnded()
+}
+
+/**
+ * The system's call on Android, by the iPhone's CallKitController's rules: Join starts the service and adds Telecom's call, then the engine
+ * joins; Telecom's disconnect, the notification's Leave and the task swiped away leave, at once and beside a join under way; Telecom's inactive
+ * and active are the engine's hold. One call at a time. Used from the main thread alone.
+ *
+ * Android's mute needs no put-back: the notification shows the engine's microphone as the engine reports it after each mute, so it never says
+ * muted while the microphone is open (Core-Telecom gives an app no way to set Telecom's own mute, only to hear it).
+ */
+class CallController(private val system: CallSystem, private val line: VoiceLine, private val life: CallLife) {
+    var note: (VoiceNote) -> Unit = {}
+
+    /** Why the media is closed while the call goes on: each its own, so the end of one leaves the others. Telecom's hold for now; A5 may add the audio focus. */
+    private enum class Pause { Hold }
+
+    private class Call(val id: UUID, val micAllowed: Boolean) {
+        var joining = false
+        var joined = false
+        /** A leave was asked for: nothing the join answers after it counts. */
+        var ending = false
+        val pauses = mutableSetOf<Pause>()
+    }
+    private var call: Call? = null
+    /** The platform hold as the engine was last told it. The engine keeps it across calls (its `held`), so the next join is told first. */
+    private var engineHeld = false
+
+    /** Whether a call lives: starting, joined, or held. */
+    val isLive: Boolean get() = call != null
+
+    /** The call once its join went through, and until it ends. */
+    val joined: UUID? get() = call?.takeIf { it.joined && !it.ending }?.id
+
+    /** Join. Answers null, or E_CALL_BUSY while a call lives (nothing of it is started). */
+    suspend fun join(channelId: String, micAllowed: Boolean): String? {
+        if (call != null) return BUSY
+        val current = Call(UUID.randomUUID(), micAllowed)
+        call = current
+        life.callStarted()
+        try {
+            system.start(current.id, micAllowed)
+        } catch (refused: Exception) {
+            // A leave while the service was starting has ended the call already.
+            if (call === current) {
+                note(VoiceNote.StartRefused)
+                finish(current, failed = true, report = false)
+            }
+            return null
+        }
+        if (call === current && !current.ending) joinNow(current, channelId)
+        return null
+    }
+
+    /** The app's or the notification's mute. */
+    fun setMuted(on: Boolean) { mute(on) }
+
+    /** The app's or the notification's Leave. */
+    fun leave() { end(report = true) }
+
+    /** The task was swiped away (the service's onTaskRemoved). */
+    fun taskRemoved() { end(report = true) }
+
+    /** What the engine said of [call] (read once it was joined): its end, or no room any more (the client stopped), ends the system's call. */
+    fun roomChanged(call: UUID, view: CallView?) {
+        val current = this.call ?: return
+        if (current.id != call || !current.joined || current.ending) return
+        // The engine ended the call itself: the system is told, and nothing is asked of the engine.
+        if (view == null || view.ended) finish(current, failed = false, report = true) else system.shown(call, view.mic)
+    }
+
+    /**
+     * The room's Resume (task A6 draws it beside "On hold during your phone call"): a hold Telecom left in place after a phone call is lifted,
+     * where Telecom lets the call be active and no other call holds the line. Nothing else lifts Telecom's hold but Telecom's own onSetActive:
+     * the app coming into sight does not (it would put a carrier call still under way on hold), as on the iPhone.
+     */
+    suspend fun resume() {
+        val current = call ?: return
+        if (Pause.Hold !in current.pauses || current.ending) return
+        if (system.resume(current.id) && call === current) pause(Pause.Hold, false)
+    }
+
+    /** An audio route changed (task A5): the media reopens on it, once joined and not held. */
+    fun routeChanged() {
+        val current = call ?: return
+        if (!current.joined || current.ending || current.pauses.isNotEmpty()) return
+        line.send({ it.voiceRouteChanged() })
+    }
+
+    // Telecom's callbacks, for the call they name.
+
+    /** Telecom ended the call (a car, a watch, the system): the engine leaves, and Telecom is not told again. */
+    fun telecomDisconnected(call: UUID) { if (this.call?.id == call) end(report = false) }
+
+    /** Telecom's onSetInactive (true) and onSetActive (false): the engine's hold. */
+    fun telecomInactive(call: UUID, on: Boolean) { if (this.call?.id == call) pause(Pause.Hold, on) }
+
+    /** Telecom's mute (a car, a headset). */
+    fun telecomMuted(call: UUID, on: Boolean) { if (this.call?.id == call) mute(on) }
+
+    // Within.
+
+    private fun joinNow(current: Call, channelId: String) {
+        current.joining = true
+        // The engine starts the call held or not as it was last told: a hold an earlier call left there is lifted first.
+        tellHold(current.pauses.isNotEmpty(), urgent = false)
+        line.send({ it.voiceJoin(channelId, current.micAllowed) }) { done ->
+            // A leave asked for while the join was under way ends the call: nothing the join answers counts.
+            if (call !== current || current.ending) return@send
+            current.joining = false
+            if (!done) {
+                note(VoiceNote.JoinFailed)
+                finish(current, failed = true, report = true)
+                return@send
+            }
+            current.joined = true
+            system.connected(current.id)
+            tellHold(current.pauses.isNotEmpty(), urgent = false)
+            shown(current)
+        }
+    }
+
+    /** A mute, then the notification shows what the engine took: where it refused, the microphone as it still is. */
+    private fun mute(on: Boolean) {
+        val current = call ?: return
+        if (current.ending) return
+        line.send({ it.voiceMute(on) }) { done -> if (!done && call === current && !current.ending) note(VoiceNote.MuteFailed) }
+        if (current.joined) shown(current)
+    }
+
+    /** Reads the engine's microphone after what was asked before, and shows it. */
+    private fun shown(current: Call) {
+        var view: CallView? = null
+        line.send({ view = it.callView() }) {
+            if (call !== current || !current.joined || current.ending) return@send
+            // No room any more (the client stopped as the join answered): the call is over, as roomChanged has it.
+            val read = view ?: return@send finish(current, failed = false, report = true)
+            system.shown(current.id, read.mic)
+        }
+    }
+
+    /** One reason of a pause on or off; the engine hears when the media closes (the first) or opens (the last), once joined. */
+    private fun pause(reason: Pause, on: Boolean) {
+        val current = call ?: return
+        val was = current.pauses.isNotEmpty()
+        if (on) current.pauses += reason else current.pauses -= reason
+        val now = current.pauses.isNotEmpty()
+        if (current.ending || now == was) return
+        if (current.joined) {
+            tellHold(now, urgent = false)
+            if (!now) line.send({ it.voiceRouteChanged() })
+        } else if (current.joining) {
+            // Beside the join under way: the engine holds the call it is starting, so its microphone never opens meanwhile.
+            tellHold(now, urgent = true)
+        }
+    }
+
+    private fun tellHold(on: Boolean, urgent: Boolean) {
+        if (on == engineHeld) return
+        engineHeld = on
+        if (urgent) line.sendNow({ it.voiceInterrupted(on) }) else line.send({ it.voiceInterrupted(on) })
+    }
+
+    /** The engine leaves at once, beside a join still under way (the engine ends that join), and the call is over. */
+    private fun end(report: Boolean) {
+        val current = call ?: return
+        if (current.ending) return
+        current.ending = true
+        line.sendNow({ it.voiceLeave() }) { done ->
+            if (call !== current) return@sendNow
+            if (!done) note(VoiceNote.LeaveFailed)
+            finish(current, failed = false, report = report)
+        }
+    }
+
+    private fun finish(ended: Call, failed: Boolean, report: Boolean) {
+        if (call !== ended) return
+        call = null
+        system.ended(ended.id, failed, report)
+        life.callEnded()
+    }
+
+    private companion object {
+        const val BUSY = "E_CALL_BUSY"
+    }
+}
