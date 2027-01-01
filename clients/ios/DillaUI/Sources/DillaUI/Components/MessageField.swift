@@ -32,6 +32,7 @@ extension FieldClosed {
     case .safety(.unknownDevice): Words.privacyOwnUnlisted()
     case .safety(.otherIdentity): Words.privacyOwnChanged()
     case .safety(.nothingToCompare): Words.s46SendingIsPausedHereThere()
+    case .safety(.leafFailed): Words.privacyLeafFailed()
     }
   }
 }

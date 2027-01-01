@@ -17,6 +17,15 @@ public protocol VoiceCalls: AnyObject, Sendable {
   func voiceInterrupted(on: Bool) throws
   /// The microphone and the speaker reopen on the current default.
   func voiceRouteChanged() throws
+  /// A deafened person is muted too. A moderator's deafen is not lifted by it.
+  func voiceDeafen(on: Bool) throws
+  /// The channel before joining it; sends nothing.
+  func voicePreview(channelId: String) throws -> VoicePreviewView
+  /// The room while a call joins, runs or has just ended; nil with no call. Cheap.
+  func voiceRoom() -> RoomView?
+  /// For this person alone: 0 to 200 %.
+  func voicePersonVolume(personId: String, percent: UInt32) throws
+  func voiceMuteForMe(personId: String, on: Bool) throws
 }
 
 /// What the app may note of a call: a code, nothing else (App/Dilla/Diag.swift).
@@ -185,6 +194,8 @@ public enum CallAction: Equatable, Sendable { case start(UUID), mute(UUID, Bool)
 /// the session itself and the same calls follow. One call at a time.
 @MainActor public final class CallKitController {
   public var note: @MainActor (VoiceNote) -> Void = { _ in }
+  /// The route calls are made by from now on: told once no call lives (the app lets CallKit's provider go without it).
+  public var routeTaken: @MainActor (CallRoute) -> Void = { _ in }
   /// How the next call is made (`use`).
   public private(set) var route: CallRoute
   private let system: any CallSystem
@@ -226,7 +237,9 @@ public enum CallAction: Equatable, Sendable { case start(UUID), mute(UUID, Bool)
 
   /// How calls are made from the next one on (the storefront changed): a call that lives ends as it began.
   public func use(_ route: CallRoute) {
-    if call == nil { self.route = route } else { nextRoute = route }
+    guard call == nil else { nextRoute = route; return }
+    self.route = route
+    routeTaken(route)
   }
 
   // MARK: The app's buttons
@@ -260,9 +273,9 @@ public enum CallAction: Equatable, Sendable { case start(UUID), mute(UUID, Bool)
     case .callKit:
       do { try await system.request(.mute(call.id, on)) } catch {
         note(.muteFailed)
-        if on { performMute(true) }
+        if on { mute(true) }
       }
-    case .inApp: performMute(on)
+    case .inApp: mute(on)
     }
   }
 
@@ -291,15 +304,41 @@ public enum CallAction: Equatable, Sendable { case start(UUID), mute(UUID, Bool)
   public func didActivate() {
     guard let current = call else { return }
     if !current.joined, !current.joining { joinNow() }
+    // The system's activation also ends an interruption that never said it ended (Siri on a locked phone).
+    pause(.interruption, false)
     pause(.deactivated, false)
   }
 
   /// provider(_:didDeactivate:): the media closes with the session, also while the join is under way.
   public func didDeactivate() { pause(.deactivated, true) }
 
-  /// CXSetMutedCallAction. Where the engine does not take it, CallKit is asked for the opposite, so the lock screen never shows
-  /// muted while the microphone is open. (The engine's own changes, a moderator's mute, reach CallKit with the room: task I4.)
-  public func performMute(_ on: Bool) {
+  /// CXSetMutedCallAction, answered with whether it was this call's (fulfil) or an earlier one's (fail).
+  public func performMute(_ id: UUID, _ on: Bool) -> Bool {
+    guard call?.id == id else { return false }
+    mute(on)
+    return true
+  }
+
+  /// CXSetHeldCallAction: the engine's hold; its end opens the media again on the current route.
+  public func performHold(_ id: UUID, _ on: Bool) -> Bool {
+    guard call?.id == id else { return false }
+    pause(.hold, on)
+    return true
+  }
+
+  /// CXEndCallAction.
+  public func performEnd(_ id: UUID) -> Bool {
+    guard call?.id == id else { return false }
+    end(report: false)
+    return true
+  }
+
+  /// provider(_:timedOutPerforming:): CallKit gave up on an action; the engine leaves and the system is told the call ended.
+  public func timedOut() { end(report: true) }
+
+  /// A mute: where the engine does not take it, CallKit is asked for the opposite, so the lock screen never shows muted while
+  /// the microphone is open.
+  private func mute(_ on: Bool) {
     guard let current = call else { return }
     let restores = current.restoring == on
     if restores { call?.restoring = nil }
@@ -307,17 +346,12 @@ public enum CallAction: Equatable, Sendable { case start(UUID), mute(UUID, Bool)
     line.send({ try $0.voiceMute(on: on) }) { [weak self] done in
       guard !done, let self else { return }
       self.note(.muteFailed)
-      guard !restores, route == .callKit, self.call?.id == id else { return }
+      guard !restores, route == .callKit, let now = self.call, now.id == id, !now.ending else { return }
       self.call?.restoring = !on
-      try? await self.system.request(.mute(id, !on))
+      // A put-back CallKit refuses is forgotten: the next refused mute is put back again.
+      do { try await self.system.request(.mute(id, !on)) } catch { if self.call?.id == id { self.call?.restoring = nil } }
     }
   }
-
-  /// CXSetHeldCallAction: the engine's hold; its end opens the media again on the current route.
-  public func performHold(_ on: Bool) { pause(.hold, on) }
-
-  /// CXEndCallAction.
-  public func performEnd() { end(report: false) }
 
   /// providerDidReset: every call is gone from the system; the engine leaves too.
   public func providerReset() { end(report: false) }
@@ -393,7 +427,10 @@ public enum CallAction: Equatable, Sendable { case start(UUID), mute(UUID, Bool)
     if route == .callKit, report { system.reportEnded(ended.id, failed: failed) }
     if route == .inApp { audio.activate(false) }
     audio.callEnds()
-    if let nextRoute { (route, self.nextRoute) = (nextRoute, nil) }
+    if let nextRoute {
+      (route, self.nextRoute) = (nextRoute, nil)
+      routeTaken(route)
+    }
     await life?.callEnded()
   }
 }

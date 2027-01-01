@@ -305,9 +305,9 @@ import Testing
   @Test func aHoldAndAnInterruptionAreApart() async throws {
     let w = World()
     await w.running()
-    w.calls.performHold(true)
+    _ = w.calls.performHold(w.system.call!, true)
     w.audio.interruption(began: true)
-    w.calls.performHold(false)
+    _ = w.calls.performHold(w.system.call!, false)
     await w.settled()
     #expect(w.voice.said.suffix(1) == [.interrupted(true)], "still closed: the interruption lasts")
     w.audio.interruption(began: false)
@@ -342,6 +342,89 @@ import Testing
     await w.settled()
     #expect(w.port.active == [true, true])
     #expect(w.voice.said.suffix(3) == [.interrupted(true), .interrupted(false), .routeChanged])
+  }
+
+  /// A mute the engine refuses as a leave comes is not put back: the call is ending, CallKit is asked nothing more of it.
+  @Test func aMuteRefusedAsTheCallEndsIsNotPutBack() async throws {
+    let w = World()
+    await w.running()
+    w.voice.muteRefusedAsALeaveComes = true
+    // The leave answers once CallKit is asked for a mute, or after half a second: a bound for what must not happen, not a wait.
+    let voice = w.voice
+    w.system.onMuteRequest = { voice.muteWasAsked() }
+    w.system.perform(.mute(w.system.call!, true))
+    w.system.perform(.end(w.system.call!))
+    await w.settled()
+    #expect(!w.system.requests.contains { if case .mute = $0 { true } else { false } }, "\(w.system.requests)")
+  }
+
+  /// A put-back CallKit refuses is forgotten: the next mute the engine refuses is put back again.
+  @Test func aRefusedPutBackIsForgotten() async throws {
+    let w = World()
+    await w.running()
+    let call = w.system.call!
+    w.voice.refusesMute = true
+    w.system.refuses = true
+    w.system.perform(.mute(call, true))
+    await w.settled()
+    w.system.refuses = false
+    w.system.perform(.mute(call, false))
+    await w.settled()
+    #expect(w.system.requests.last == .mute(call, true), "put back: the engine kept the microphone shut")
+  }
+
+  /// With CallKit, the system's activation ends an interruption that never said it ended (Siri on a locked phone): not silent after.
+  @Test func anActivationEndsALingeringInterruption() async throws {
+    let w = World()
+    await w.running()
+    w.audio.interruption(began: true)
+    w.audio.interruption(began: false, shouldResume: false)
+    w.calls.didActivate()
+    await w.settled()
+    #expect(w.voice.said.suffix(2) == [.interrupted(false), .routeChanged])
+  }
+
+  /// The route taken at a call's end is told, so the app lets CallKit's provider go once calls go without it.
+  @Test func theRouteTakenAtTheEndIsTold() async throws {
+    let w = World()
+    var told: [CallRoute] = []
+    w.calls.routeTaken = { told.append($0) }
+    await w.running()
+    w.calls.use(.inApp)
+    #expect(told.isEmpty, "not while the call lives")
+    await w.calls.leave()
+    await w.settled()
+    #expect(told == [.inApp])
+    w.calls.use(.callKit)
+    #expect(told == [.inApp, .callKit], "at once without a call")
+  }
+
+  /// A late action for an earlier call (CallKit answers in its own time) is failed, and nothing of it reaches the call of now.
+  @Test func anActionForAnEarlierCallIsFailed() async throws {
+    let w = World()
+    await w.running()
+    let earlier = w.system.call!
+    await w.calls.leave()
+    await w.settled()
+    await w.running()
+    let said = w.voice.said.count
+    w.system.perform(.mute(earlier, true))
+    w.system.perform(.hold(earlier, true))
+    w.system.perform(.end(earlier))
+    await w.settled()
+    #expect(w.system.taken.suffix(3) == [false, false, false])
+    #expect(w.voice.said.count == said, "nothing reached the engine: \(w.voice.said.suffix(3))")
+    #expect(w.calls.isLive)
+  }
+
+  /// An action CallKit timed out (provider(_:timedOutPerforming:)): the engine leaves and the system is told the call ended.
+  @Test func aTimedOutActionEndsTheCall() async throws {
+    let w = World()
+    await w.running()
+    w.calls.timedOut()
+    await w.settled()
+    #expect(w.voice.said.last == .leave)
+    #expect(w.system.ended == 1 && !w.calls.isLive && w.life.ended == 1)
   }
 
   /// A storefront that changes during a call changes the next one: this one ends as it began, through CallKit.
@@ -382,12 +465,19 @@ extension CallTests.World {
 
 /// The engine's voice calls, as said.
 final class FakeVoice: VoiceCalls, @unchecked Sendable {
-  enum Said: Equatable { case join(String, micAllowed: Bool), leave, mute(Bool), interrupted(Bool), routeChanged }
+  enum Said: Equatable { case join(String, micAllowed: Bool), leave, mute(Bool), deafen(Bool), interrupted(Bool), routeChanged }
   private let lock = NSLock()
   private var all: [Said] = []
-  private var flags = (join: false, mute: false, waits: false, endedByLeave: false, inAsALeaveComes: false)
+  private var flags = (join: false, mute: false, waits: false, endedByLeave: false, inAsALeaveComes: false, muteAsALeaveComes: false)
   private let left = DispatchSemaphore(value: 0)
   private let joinAnswered = DispatchSemaphore(value: 0)
+  private let muteAsked = DispatchSemaphore(value: 0)
+  func muteWasAsked() { muteAsked.signal() }
+  /// A mute refused just as a leave comes, and that leave answers only after it.
+  var muteRefusedAsALeaveComes: Bool {
+    get { lock.withLock { flags.muteAsALeaveComes } }
+    set { lock.withLock { flags.muteAsALeaveComes = newValue } }
+  }
   /// A join that answers "in" just as a leave comes, and that leave answers only after it.
   var joinSucceedsAsALeaveComes: Bool {
     get { lock.withLock { flags.inAsALeaveComes } }
@@ -430,13 +520,29 @@ final class FakeVoice: VoiceCalls, @unchecked Sendable {
     note(.leave)
     left.signal()
     if joinSucceedsAsALeaveComes { _ = joinAnswered.wait(timeout: .now() + 5) }
+    if muteRefusedAsALeaveComes { _ = muteAsked.wait(timeout: .now() + 0.5) }
   }
   func voiceMute(on: Bool) throws {
     note(.mute(on))
+    if muteRefusedAsALeaveComes {
+      _ = left.wait(timeout: .now() + 5)
+      throw EngineError("E_NETWORK")
+    }
     if refusesMute { throw EngineError("E_NETWORK") }
   }
   func voiceInterrupted(on: Bool) throws { note(.interrupted(on)) }
   func voiceRouteChanged() throws { note(.routeChanged) }
+  func voiceDeafen(on: Bool) throws { note(.deafen(on)) }
+  func voicePreview(channelId: String) throws -> VoicePreviewView { throw EngineError("E_UNKNOWN_CHANNEL") }
+  /// The room the engine answers with.
+  var room: RoomView? {
+    get { lock.withLock { shown } }
+    set { lock.withLock { shown = newValue } }
+  }
+  private var shown: RoomView?
+  func voiceRoom() -> RoomView? { room }
+  func voicePersonVolume(personId: String, percent: UInt32) throws {}
+  func voiceMuteForMe(personId: String, on: Bool) throws {}
 }
 
 /// CallKit as the controller sees it: a request is answered with the provider's perform call at once, as CXCallController does
@@ -447,11 +553,15 @@ final class FakeVoice: VoiceCalls, @unchecked Sendable {
   var fulfilled = 0, connected = 0, failed = 0, ended = 0
   /// Every request refused, as CXCallController does with an error.
   var refuses = false
+  var onMuteRequest: () -> Void = {}
+  /// Whether the controller took each mute, hold and end performed (fulfilled) or not (failed).
+  var taken: [Bool] = []
   /// The call the system holds: it goes with an end the system took, or a report.
   var call: UUID?
 
   func request(_ action: CallAction) async throws {
     requests.append(action)
+    if case .mute = action { onMuteRequest() }
     if refuses { throw CocoaError(.featureUnsupported) }
     perform(action)
     if case .end = action { call = nil }
@@ -463,9 +573,9 @@ final class FakeVoice: VoiceCalls, @unchecked Sendable {
     switch action {
     case .start(let id):
       if controller.performStart(id) { call = id; fulfilled += 1 }
-    case .mute(_, let on): controller.performMute(on)
-    case .hold(_, let on): controller.performHold(on)
-    case .end: controller.performEnd()
+    case .mute(let id, let on): taken.append(controller.performMute(id, on))
+    case .hold(let id, let on): taken.append(controller.performHold(id, on))
+    case .end(let id): taken.append(controller.performEnd(id))
     }
   }
 

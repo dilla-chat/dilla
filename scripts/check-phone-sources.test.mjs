@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { DIAG, buildsPalette, keysRows, check, checkSettings, checkShipping, madeByATool, rulesOf } from './check-phone-sources.mjs';
+import { DIAG, buildsPalette, isPinnedCallKit, keysRows, check, checkSettings, checkShipping, madeByATool, rulesOf } from './check-phone-sources.mjs';
 
 const refused = (language, what, sources) => {
   for (const source of sources) {
@@ -312,7 +312,7 @@ test('no setting of an app brings such a player or loader, or lets sound go on i
   // The iPhone app's own: a voice call goes on in the background (its players stay refused by their own rule). No other target's.
   const targets = (dilla, host) => `targets:\n  Dilla:\n    info:\n      properties:\n        UIBackgroundModes: [${dilla}]\n  TestHost:\n    info:\n      properties:\n        UIBackgroundModes: [${host}]\n`;
   assert.deepEqual(settings('clients/ios/App/project.yml', targets('audio', 'fetch')), [], 'the app that ships');
-  assert.deepEqual(settings('clients/ios/App/project.yml', targets('fetch', 'audio')), [9], 'the test host is not the app that ships');
+  assert.deepEqual(settings('clients/ios/App/project.yml', targets('fetch', 'audio')), [9], 'no other target block of the project (the test host reads Dilla/Info.plist, never archived)');
   assert.deepEqual(settings('clients/ios/App/project.yml', 'a: 1\nUIBackgroundModes: [audio]'), [2], 'outside the Dilla target');
   assert.deepEqual(settings('clients/ios/App/Dilla/Info.plist', plist(['audio'])), []);
   assert.deepEqual(settings('clients/ios/Gallery/project.yml', 'a: 1\nUIBackgroundModes: [audio]'), [2]);
@@ -396,7 +396,7 @@ test('nothing of the app is on the lock screen or in a notification before M4', 
   assert.ok(check('class Service: UNNotificationServiceExtension {}', 'swift', { rules: 'code' }).some(({ what }) => what.startsWith('the lock screen or a notification')));
   assert.deepEqual(check('val CXY = 1', 'swift', { rules: 'code' }), []);
   // The voice call's CallKit, in its one file: the system's call, with the one generic name and nothing of a channel, a server or a person.
-  const callKit = 'let provider = CXProvider(configuration: c)\nlet handle = CXHandle(type: .generic, value: Self.name)\nupdate.localizedCallerName = Self.name\nc.includesCallsInRecents = false\nc.supportsVideo = false';
+  const callKit = 'let c = CXProviderConfiguration(); let provider = CXProvider(configuration: c)\nlet handle = CXHandle(type: .generic, value: Self.name)\nupdate.localizedCallerName = Self.name\nc.includesCallsInRecents = false\nc.supportsVideo = false';
   assert.deepEqual(check(callKit, 'swift', { rules: 'code', callKit: true }), []);
   assert.ok(check(callKit, 'swift', { rules: 'code' }).length > 0, 'CallKit anywhere else');
   const ck = (wrong) => check(`${callKit}\n${wrong}`, 'swift', { rules: 'code', callKit: true }).filter(({ what }) => what.startsWith('CallKit')).map(({ line }) => line);
@@ -407,7 +407,23 @@ test('nothing of the app is on the lock screen or in a notification before M4', 
     'typealias Update = CXCallUpdate', 'let name = room.title', 'func f(name: String) {}', 'list.map { name in name }'])
     assert.deepEqual(ck(wrong), [6], wrong);
   assert.deepEqual(ck('update.localizedCallerName = Self.name;'), [], 'the constant, ended');
-  assert.deepEqual(ck('private static let name = Words.callName()'), [], 'the one name, a word of the design');
+  assert.deepEqual(ck('private static let name = Words.callsystemDillaVoice()'), [], 'the one name, the design\'s word');
+  // The re-review's probes: a name made of more, a line that goes on, a second configuration, the system's pictures and sounds.
+  for (const wrong of ['private static let name = Words.callsystemDillaVoice() + Self.room', 'private static let name = Words.callName()',
+    'c.iconTemplateImageData = data', 'c.ringtoneSound = "ring.caf"', 'provider.configuration = other'])
+    assert.deepEqual(ck(wrong), [6], wrong);
+  assert.deepEqual(ck('update.localizedCallerName = Self.name\n  + Self.room'), [6], 'a line that goes on');
+  assert.deepEqual(ck('let start = CXStartCallAction(call: id, handle: CXHandle(type: .generic, value: Self.name)\n  .appending(room))'), [6], 'a call that goes on');
+  assert.deepEqual(ck('let other = CXProviderConfiguration()'), [6], 'one configuration only: the other may have Recents on');
+  // The file is pinned: any other text than the reviewed one is refused, whatever the rules above let through.
+  const file = readFileSync(new URL('../clients/ios/App/Dilla/Voice/CallKitSystem.swift', import.meta.url), 'utf8');
+  assert.equal(isPinnedCallKit(file), true);
+  assert.equal(isPinnedCallKit(file.replaceAll('\n', '\r\n')), true, 'line endings are not content');
+  assert.equal(isPinnedCallKit(file + '\n// x'), false);
+  // In the whole app: CallKit from its one file only, and nothing that reaches a property or a class by its name.
+  for (const reached of ['import CallKit', 'u.setValue(x, forKey: "localizedCallerName")', 'let v = u.value(forKey: "k")', 'let s = NSSelectorFromString("a")', 'let c = NSClassFromString("CXCallUpdate")', 'o.perform(#selector(f))', 'o.perform(Selector(("f")))'])
+    assert.ok(check(reached, 'swift', { rules: 'code', app: true }).some(({ what }) => what.startsWith('the app')), reached);
+  assert.deepEqual(check('w.system.perform(.end(id))', 'swift', { rules: 'code', app: true }), [], 'a method of its own named perform');
   assert.deepEqual(check(callKit.replace('c.includesCallsInRecents = false', 'c.maximumCallGroups = 1'), 'swift', { rules: 'code', callKit: true }).filter(({ what }) => what.startsWith('CallKit')).length, 1, 'Recents are on unless turned off');
   // Elsewhere nothing reaches what CallKit shows, not even through a name of another.
   for (const elsewhere of ['update.localizedCallerName = room.title', 'u.remoteHandle = h', 'start.contactIdentifier = id', 'let c = Config(localizedName: x)'])

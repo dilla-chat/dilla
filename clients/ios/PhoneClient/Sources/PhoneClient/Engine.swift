@@ -168,7 +168,11 @@ public struct HomeView: Equatable, Sendable {
   public var loaded: Bool
   public var servers: [ServerView]
   public var dmBadge: Badge
-  public init(loaded: Bool, servers: [ServerView], dmBadge: Badge = Badge()) { (self.loaded, self.servers, self.dmBadge) = (loaded, servers, dmBadge) }
+  /// The voice channels with people in them; empty until the voice list has come.
+  public var voiceRows: [VoiceRowView]
+  public init(loaded: Bool, servers: [ServerView], dmBadge: Badge = Badge(), voiceRows: [VoiceRowView] = []) {
+    (self.loaded, self.servers, self.dmBadge, self.voiceRows) = (loaded, servers, dmBadge, voiceRows)
+  }
 }
 
 public struct PersonView: Equatable, Sendable {
