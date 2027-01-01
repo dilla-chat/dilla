@@ -79,6 +79,12 @@ import ScreenModels
   /// Since when the open page has waited with nothing to show.
   @ObservationIgnored private var waitingSince: ContinuousClock.Instant?
   @ObservationIgnored private let opens: @MainActor (URL) -> Void
+  /// The system's time to finish a task once the app is out of sight (UIApplication.beginBackgroundTask).
+  @ObservationIgnored private let backgroundTime: any BackgroundTime
+  /// A voice call lives (CallKitController): the engine runs on in the background.
+  @ObservationIgnored private var holdsCall = false
+  /// The app is out of sight.
+  @ObservationIgnored private var inBackground = false
   @ObservationIgnored private let copies: @MainActor (String) -> Void
 
   /// `doneShownFor`: how long Home shows a finished restore before the card goes. `remembered`: what stays from one start to the
@@ -87,9 +93,9 @@ import ScreenModels
   public init(
     engine: any Engine, deviceName: String, days: Days, doneShownFor: Duration = .seconds(5), remembered: any Remembers = UserDefaults.standard,
     opens: @escaping @MainActor (URL) -> Void = { _ in }, copies: @escaping @MainActor (String) -> Void = { _ in },
-    slowAfter: Duration = .seconds(5)
+    slowAfter: Duration = .seconds(5), backgroundTime: any BackgroundTime = NoBackgroundTime()
   ) {
-    self.slowAfter = slowAfter
+    (self.slowAfter, self.backgroundTime) = (slowAfter, backgroundTime)
     (self.engine, self.deviceName, self.days, self.doneShownFor, self.remembered) = (engine, deviceName, days, doneShownFor, remembered)
     (self.opens, self.copies) = (opens, copies)
     start.handle = { [unowned self] in onStart($0) }
@@ -113,12 +119,16 @@ import ScreenModels
 
   /// The app is in sight again: the client of before runs again.
   public func foreground() async {
+    inBackground = false
     guard client == nil, let instance else { return }
     _ = await run(instance)
   }
 
-  /// The app is out of sight: nothing of the account goes on behind it, and no file of its store stays open.
+  /// The app is out of sight: nothing of the account goes on behind it, and no file of its store stays open. While a voice call
+  /// lives the engine runs on, and it stops once the call ends (`callEnded`).
   public func background() async {
+    inBackground = true
+    guard !holdsCall else { return }
     changes?.stop()
     changes = nil
     dayTurns?.cancel()
@@ -637,4 +647,33 @@ import ScreenModels
     default: break
     }
   }
+}
+
+/// A voice call keeps the engine running in the background; its end there stops it, within the time the system gives for that.
+extension Session: CallLife {
+  public func callStarted() { holdsCall = true }
+
+  public func callEnded() async {
+    holdsCall = false
+    guard inBackground else { return }
+    let token = backgroundTime.begin()
+    await background()
+    backgroundTime.end(token)
+  }
+
+  /// The running client's voice calls, nil without a client or where it has none.
+  public var voice: (any VoiceCalls)? { client as? any VoiceCalls }
+}
+
+/// The time the system gives the app to finish once it is out of sight.
+@MainActor public protocol BackgroundTime {
+  func begin() -> Int
+  func end(_ token: Int)
+}
+
+/// No such time asked for: tests, and where a stop does not need it.
+public struct NoBackgroundTime: BackgroundTime {
+  public init() {}
+  public func begin() -> Int { 0 }
+  public func end(_ token: Int) {}
 }

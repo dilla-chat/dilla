@@ -28,6 +28,8 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     lint.checkReleaseBuilds = false
+    // BuildConfig.DEBUG: Diag logs in a debug build alone, fixed when the app is built (check-phone-sources.mjs).
+    buildFeatures.buildConfig = true
     buildTypes {
         // Not debuggable, so the app takes no loopback address (MainActivity: FLAG_DEBUGGABLE). Shrunk by R8: the engine's
         // consumer rules (clients/android/engine/consumer-rules.pro) keep what native code and JNA reach by name, LiveKit's

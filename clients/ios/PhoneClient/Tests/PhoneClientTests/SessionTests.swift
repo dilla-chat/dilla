@@ -365,6 +365,25 @@ import Testing
     try await until("Home at once") { again.place == .home && again.home.state.server != nil }
   }
 
+  /// Gate G11: a call keeps the engine running in the background, and its end there stops it, within the system's background time.
+  @Test func aCallKeepsTheEngineInTheBackgroundAndItsEndThereStopsIt() async throws {
+    let keys = KeysInMemory(), engine = StandIn(keys: keys, answerAfter: nil), time = CountedTime()
+    let session = Session(engine: engine, deviceName: "iPhone", days: days, remembered: RememberedInMemory(), backgroundTime: time)
+    try await signIn(session)
+    session.callStarted()
+    await session.background()
+    #expect(engine.client != nil, "the engine runs on while the call lives")
+    await session.callEnded()
+    #expect(engine.client == nil, "the call over in the background: the engine stops")
+    #expect(time.begun == 1 && time.ended == 1, "within the system's background time")
+    await session.foreground()
+    #expect(engine.client != nil)
+    // A call that ends in sight stops nothing.
+    session.callStarted()
+    await session.callEnded()
+    #expect(engine.client != nil && time.begun == 1)
+  }
+
   /// What is unread stays so until its newest message has been shown, not when the conversation opens.
   @Test func aConversationIsReadOnceItsNewestMessageWasShown() async throws {
     let keys = KeysInMemory(), engine = StandIn(keys: keys, answerAfter: nil)
@@ -563,4 +582,11 @@ private final class Once: @unchecked Sendable {
   private var go: CheckedContinuation<Void, Never>?
   init(_ go: CheckedContinuation<Void, Never>) { self.go = go }
   func resume() { lock.withLock { go.take() }?.resume() }
+}
+
+/// The system's background time, counted.
+@MainActor final class CountedTime: BackgroundTime {
+  var begun = 0, ended = 0
+  func begin() -> Int { begun += 1; return begun }
+  func end(_ token: Int) { ended += 1 }
 }

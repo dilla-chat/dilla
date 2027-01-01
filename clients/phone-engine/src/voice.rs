@@ -921,6 +921,21 @@ impl PhoneClient {
     }
 }
 
+/// The iPhone's factory check (task I1): LiveKit's runtime built with no network, and its video encoder factory asked
+/// for its codecs. That is where an app linked without libwebrtc's Objective-C categories (`-ObjC`, or a `-force_load`
+/// of this library) aborts ("unrecognized selector" in `MaxSupportedLevelForProfile`), even in a voice-only call: the
+/// test host calls it at launch (App/TestHost, `-voiceFactoryCheck`). Not in the UniFFI surface; the shipped app never
+/// calls it, so its link drops it. True once the factory answered with at least one codec.
+#[unsafe(no_mangle)]
+pub extern "C" fn phone_engine_voice_factory_check() -> bool {
+    let runtime = livekit::rtc_engine::lk_runtime::LkRuntime::instance();
+    !runtime
+        .pc_factory()
+        .get_rtp_sender_capabilities(livekit::webrtc::MediaType::Video)
+        .codecs
+        .is_empty()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

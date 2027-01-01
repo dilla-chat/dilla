@@ -12,6 +12,11 @@
 # Needs a Mac with Xcode, and the Rust targets aarch64-apple-ios and aarch64-apple-ios-sim.
 # PHONE_ENGINE_OUT defaults to ~/.cache/dg/target-phone-app/ios, CARGO_TARGET_DIR to ~/.cache/dg/target-phone-app.
 # At most two compile jobs (CARGO_BUILD_JOBS overrides it), at the lowest priority. Exit: 0 built, 2 usage, else the failing step's.
+# PHONE_ENGINE_FEATURES: the engine's features, comma-separated; `voice` (the desktop's media, with LiveKit's libwebrtc) when
+# unset, as the app needs it (its test host calls the voice factory check). Set it empty for an engine without voice.
+# PHONE_ENGINE_LIBWEBRTC: a directory that scripts/fetch-libwebrtc.sh filled for aarch64-apple-ios and -sim
+# (ios-device-arm64-release/, ios-simulator-arm64-release/): each slice links that digest-checked libwebrtc
+# (LK_CUSTOM_WEBRTC) and webrtc-sys downloads nothing. Without it webrtc-sys fetches its own, unchecked.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -31,14 +36,30 @@ for kind in "${kinds[@]}"; do
   esac
 done
 
+features=()
+wanted=${PHONE_ENGINE_FEATURES-voice}
+[ -z "$wanted" ] || features=(--features "$wanted")
+# The pinned libwebrtc of a target, when PHONE_ENGINE_LIBWEBRTC names them.
+webrtc_of() {
+  [ -n "${PHONE_ENGINE_LIBWEBRTC:-}" ] || return 0
+  local dir
+  case "$1" in
+    aarch64-apple-ios) dir=$PHONE_ENGINE_LIBWEBRTC/ios-device-arm64-release ;;
+    aarch64-apple-ios-sim) dir=$PHONE_ENGINE_LIBWEBRTC/ios-simulator-arm64-release ;;
+  esac
+  [ -f "$dir/webrtc.ninja" ] || { echo "build-ios.sh: no fetched libwebrtc in $dir (scripts/fetch-libwebrtc.sh $1 ...)" >&2; exit 2; }
+  echo "$dir"
+}
+
 slices=$out/slices
 rm -rf -- "$slices"
 for target in "${targets[@]}"; do
+  webrtc=$(webrtc_of "$target")
   # The cc crate (SQLite, aws-lc) takes the deployment target from here; the generator below is built for the Mac apart.
   # The static library alone, with the profile phone-lto: where the crate types include lib or cdylib (Cargo.toml), LTO
   # does not apply, and the app linked one object per crate with every Rust symbol exported.
-  IPHONEOS_DEPLOYMENT_TARGET=18.0 nice -n 19 cargo rustc --manifest-path "$here/Cargo.toml" --locked --profile phone-lto \
-    --lib --target "$target" --crate-type staticlib
+  env IPHONEOS_DEPLOYMENT_TARGET=18.0 ${webrtc:+LK_CUSTOM_WEBRTC=$webrtc} nice -n 19 cargo rustc --manifest-path "$here/Cargo.toml" \
+    --locked --profile phone-lto --lib --target "$target" --crate-type staticlib ${features[@]+"${features[@]}"}
   mkdir -p "$slices/$target"
   # As built, not stripped: strip rewrites the archive's objects, and the app's link then fails on aws-lc's assembly ("address
   # not in any section"). The app's own release build strips the linked binary.
@@ -47,8 +68,9 @@ done
 
 # The glue is generated from a library built without LTO (profile phone, all crate types), whose UniFFI metadata stands as
 # written; it is the same for every target, so the first one's is read.
-IPHONEOS_DEPLOYMENT_TARGET=18.0 nice -n 19 cargo build --manifest-path "$here/Cargo.toml" --locked --profile phone \
-  --lib --target "${targets[0]}"
+webrtc=$(webrtc_of "${targets[0]}")
+env IPHONEOS_DEPLOYMENT_TARGET=18.0 ${webrtc:+LK_CUSTOM_WEBRTC=$webrtc} nice -n 19 cargo build --manifest-path "$here/Cargo.toml" \
+  --locked --profile phone --lib --target "${targets[0]}" ${features[@]+"${features[@]}"}
 built=$CARGO_TARGET_DIR/${targets[0]}/phone/libphone_engine.a
 
 # The glue comes from the library's own metadata (the unstripped one), the same for every target. The generator runs on this computer.
@@ -72,7 +94,21 @@ args=()
 for target in "${targets[@]}"; do args+=(-library "$slices/$target/libphone_engine.a" -headers "$headers"); done
 xcodebuild -create-xcframework "${args[@]}" -output "$package/PhoneEngineFFI.xcframework" >/dev/null
 cp "$gen/PhoneEngine.swift" "$package/Sources/PhoneEngine/"
-cat >"$package/Package.swift" <<'P'
+# A static library carries none of its native dependencies: the app's link is told them here. With voice, libwebrtc and the
+# media need libc++, iconv and these frameworks (rustc's --print native-static-libs of the voice build, 2027-01-01; the
+# system's own libraries, clang's runtime and the Swift side's frameworks come by themselves).
+links=""
+case ",$wanted," in
+  *,voice,*)
+    links='.linkedLibrary("c++"), .linkedLibrary("iconv")'
+    for framework in AVFAudio AVFoundation AudioToolbox CloudKit CoreAudio CoreData CoreFoundation CoreGraphics CoreImage \
+      CoreLocation CoreMedia CoreText CoreVideo Foundation GLKit Metal MetalKit Network OpenGLES QuartzCore Security UIKit \
+      UserNotifications VideoToolbox; do
+      links="$links, .linkedFramework(\"$framework\")"
+    done
+    ;;
+esac
+cat >"$package/Package.swift" <<P
 // swift-tools-version:6.0
 // Written by clients/phone-engine/build-ios.sh: not edited by hand.
 import PackageDescription
@@ -83,7 +119,7 @@ let package = Package(
   products: [.library(name: "PhoneEngine", targets: ["PhoneEngine"])],
   targets: [
     .binaryTarget(name: "PhoneEngineFFI", path: "PhoneEngineFFI.xcframework"),
-    .target(name: "PhoneEngine", dependencies: ["PhoneEngineFFI"], swiftSettings: [.swiftLanguageMode(.v5)]),
+    .target(name: "PhoneEngine", dependencies: ["PhoneEngineFFI"], swiftSettings: [.swiftLanguageMode(.v5)], linkerSettings: [$links]),
   ])
 P
 for target in "${targets[@]}"; do

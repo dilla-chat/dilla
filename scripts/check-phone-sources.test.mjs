@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { buildsPalette, keysRows, check, checkSettings, checkShipping, madeByATool, rulesOf } from './check-phone-sources.mjs';
+import { DIAG, buildsPalette, keysRows, check, checkSettings, checkShipping, madeByATool, rulesOf } from './check-phone-sources.mjs';
 
 const refused = (language, what, sources) => {
   for (const source of sources) {
@@ -221,6 +221,61 @@ test('a log call is refused', () => {
   assert.equal(check('print("one")', 'swift', { rules: 'code' }).length, 1);
 });
 
+test('the app logs through Diag alone: a code, in a debug build (phone voice plan, section 6)', () => {
+  const app = { rules: rulesOf('clients/android/app/src/main/kotlin/chat/dilla/app/Session.kt') };
+  const ios = { rules: rulesOf('clients/ios/App/Dilla/Root.swift') };
+  // In the app's own files every log call is refused: Kotlin Log, println, Timber; Swift print, os_log, Logger, NSLog.
+  for (const source of ['Log.d("dilla", channelId)', 'println(name)', 'Timber.d(name)', 'android.util.Log.i(a, b)']) {
+    const found = check(source, 'kt', app);
+    assert.equal(found.length, 1, source);
+    assert.match(found[0].what, /log call.*Diag/, source);
+  }
+  for (const source of ['print(name)', 'os_log("%@", name)', 'Logger().info("\\(id)")', 'NSLog(name)']) {
+    const found = check(source, 'swift', ios);
+    assert.ok(found.some(({ what }) => /log call/.test(what)), `${source}: ${JSON.stringify(found)}`);
+  }
+  // A call of Diag names a code and nothing else.
+  assert.deepEqual(check('Diag.note(DiagCode.VoiceJoinFailed)', 'kt', app), []);
+  assert.deepEqual(check('Diag.note(.voiceJoinFailed)', 'swift', { rules: 'code' }), []);
+  for (const [source, language] of [['Diag.note(DiagCode.valueOf(name))', 'kt'], ['Diag.note(code(channelId))', 'kt'], ['Diag.note(DiagCode(rawValue: name)!)', 'swift']]) {
+    assert.ok(check(source, language, { rules: 'code' }).some(({ what }) => /Diag\.note takes a DiagCode/.test(what)), source);
+  }
+  // Diag itself: the real ones pass, and each way out of the rules is refused.
+  assert.deepEqual([...DIAG], ['clients/android/app/src/main/kotlin/chat/dilla/app/Diag.kt', 'clients/ios/App/Dilla/Diag.swift']);
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const [kt, swift] = [...DIAG].map((path) => readFileSync(join(root, path), 'utf8'));
+  const diag = (source, language) => check(source, language, { rules: 'code', diag: true }).map(({ what }) => what);
+  assert.deepEqual(diag(kt, 'kt'), []);
+  assert.deepEqual(diag(swift, 'swift'), []);
+  const wrong = (source, language, what) => assert.ok(diag(source, language).some((w) => what.test(w)), `${what}: ${source}`);
+  wrong(kt.replace('if (BuildConfig.DEBUG) Log.d', 'Log.d'), 'kt', /outside the debug build/);
+  // Review of E3+L1 (I1): a log switched at run time is refused, in each of the ways found passing a runtime switch.
+  const switched = kt.replace('object Diag {', 'object Diag {\n    @Volatile\n    private var on = false\n\n    fun start(debuggable: Boolean) {\n        on = debuggable\n    }\n');
+  wrong(switched, 'kt', /state in Diag/);
+  wrong(switched, 'kt', /takes a DiagCode/);
+  wrong(switched.replace('private var on = false', 'private var on = true'), 'kt', /state in Diag/);
+  wrong(switched.replace('if (BuildConfig.DEBUG) Log.d', 'if (on) Log.d'), 'kt', /outside the debug build/);
+  wrong(kt.replace('if (BuildConfig.DEBUG) Log.d("dilla", code.name)', 'if (on) {}; Log.d("dilla", code.name)'), 'kt', /outside the debug build/);
+  wrong(kt.replace('if (BuildConfig.DEBUG) Log.d("dilla", code.name)', 'if (BuildConfig.DEBUG) {}; Log.d("dilla", code.name)'), 'kt', /outside the debug build/);
+  wrong(kt.replace('if (BuildConfig.DEBUG)', 'if ((flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0)'), 'kt', /state in Diag/);
+  assert.ok(check('Diag.start(true)', 'kt', app).some(({ what }) => /nothing but note/.test(what)));
+  assert.ok(check('Diag.start(true)', 'swift', { rules: 'code' }).some(({ what }) => /nothing but note/.test(what)));
+  // Review of E3+L1 (M2): Diag's own log says the code's name and nothing else.
+  wrong(kt.replace('code.name)', 'code.name + channelId)'), 'kt', /saying more than the code/);
+  wrong(kt.replace('Log.d("dilla", code.name)', 'Log.d("dilla", "$code")'), 'kt', /saying more than the code/);
+  wrong(swift.replace('code.rawValue, privacy: .public', 'name, privacy: .public'), 'swift', /saying more than the code/);
+  wrong(swift.replace('code.rawValue, privacy: .public)', 'code.rawValue, privacy: .public) \\(id)'), 'swift', /saying more than the code/);
+  wrong(swift.replace('enum Diag {', 'enum Diag {\n    static var on = false'), 'swift', /state in Diag/);
+  wrong(kt.replace('fun note(code: DiagCode)', 'fun note(code: DiagCode, name: String)'), 'kt', /takes a DiagCode/);
+  wrong(kt.replace('fun note(code: DiagCode)', 'fun note(text: String)'), 'kt', /takes a DiagCode/);
+  wrong(kt.replace('enum class DiagCode {', 'enum class DiagCode(val text: String) {'), 'kt', /holds a value/);
+  wrong(kt.replace('enum class DiagCode', 'enum class Codes'), 'kt', /without its DiagCode/);
+  wrong(swift.replace('#if DEBUG', '#if true'), 'swift', /outside the debug build/);
+  wrong(swift.replace('static func note(_ code: DiagCode)', 'static func note(_ text: String)'), 'swift', /takes a DiagCode/);
+  wrong(swift.replace('case audioRouteChanged', 'case audioRouteChanged(String)'), 'swift', /holds a value/);
+  wrong(`${swift}\nfunc more() { print("x") }\n`, 'swift', /outside the debug build/);
+});
+
 test('a network import is refused', () => {
   refused('kt', /network/, ['import java.net.URL', 'import okhttp3.OkHttpClient', 'val a = java.net.Socket()', 'import javax.net.ssl.SSLSocket', 'import io.ktor.client.HttpClient', 'import android.webkit.WebView']);
   refused('swift', /network/, ['import Network', '@preconcurrency import Network', 'URLSession.shared.data(from: a)', 'let r = URLRequest(url: a)', 'import WebKit', 'AsyncImage(url: a)']);
@@ -254,6 +309,10 @@ test('no setting of an app brings such a player or loader, or lets sound go on i
   for (const modes of ['[audio]', '[fetch, audio]', '\n  - fetch\n  - audio', '\n  - "audio"']) assert.deepEqual(settings('project.yml', `a: 1\nUIBackgroundModes: ${modes}\nb: 2`), [2], modes);
   assert.deepEqual(settings('project.yml', 'INFOPLIST_KEY_UIBackgroundModes: audio'), [1]);
   assert.deepEqual(settings('project.yml', '# UIBackgroundModes: [audio]\nUIBackgroundModes: [fetch]\nname: audio'), []);
+  // The iPhone app's own: a voice call goes on in the background (its players stay refused by their own rule). No other target's.
+  assert.deepEqual(settings('clients/ios/App/project.yml', 'a: 1\nUIBackgroundModes: [audio]'), []);
+  assert.deepEqual(settings('clients/ios/App/Dilla/Info.plist', plist(['audio'])), []);
+  assert.deepEqual(settings('clients/ios/Gallery/project.yml', 'a: 1\nUIBackgroundModes: [audio]'), [2]);
   assert.deepEqual(settings('AndroidManifest.xml', '<service\n android:name=".A"\n android:foregroundServiceType="mediaPlayback" />'), [3]);
   assert.deepEqual(settings('AndroidManifest.xml', '<service android:foregroundServiceType="microphone" />'), []);
   assert.deepEqual(settings('AndroidManifest.xml', '<activity\n android:supportsPictureInPicture="true" />'), [2]);
@@ -333,6 +392,13 @@ test('nothing of the app is on the lock screen or in a notification before M4', 
   assert.deepEqual(checkSettings('<application>\n<!-- <activity android:exported="true"> -->', 'AndroidManifest.xml'), []);
   assert.ok(check('class Service: UNNotificationServiceExtension {}', 'swift', { rules: 'code' }).some(({ what }) => what.startsWith('the lock screen or a notification')));
   assert.deepEqual(check('val CXY = 1', 'swift', { rules: 'code' }), []);
+  // The voice call's CallKit, in its one file: the system's call, with the one generic name and nothing of a channel, a server or a person.
+  const callKit = 'let provider = CXProvider(configuration: c)\nlet handle = CXHandle(type: .generic, value: Self.name)\nupdate.localizedCallerName = name\nc.includesCallsInRecents = false\nc.supportsVideo = false';
+  assert.deepEqual(check(callKit, 'swift', { rules: 'code', callKit: true }), []);
+  assert.ok(check(callKit, 'swift', { rules: 'code' }).length > 0, 'CallKit anywhere else');
+  for (const [wrong, line] of [['CXHandle(type: .generic, value: room.title)', 1], ['update.localizedCallerName = person.name', 1], ['c.includesCallsInRecents = true', 1], ['c.supportsVideo = true', 1], ['CXHandle(type: .phoneNumber, value: name)', 1]])
+    assert.deepEqual(check(wrong, 'swift', { rules: 'code', callKit: true }).map(({ line: at, what }) => [at, what.startsWith('CallKit')]), [[line, true]], wrong);
+  assert.ok(check('let center = UNUserNotificationCenter.current()', 'swift', { rules: 'code', callKit: true }).some(({ what }) => what.startsWith('the lock screen or a notification')), 'a notification stays refused there');
   assert.deepEqual(check('val notified = false', 'kt', { rules: 'code' }), []);
 });
 
@@ -347,7 +413,7 @@ test('the iPhone app that ships takes nothing that a test asks for', () => {
   assert.deepEqual(whats(checkShipping(linked, {})), ['the app that ships takes StandInEngine', 'the app that ships takes ScreenFixtures']);
   assert.deepEqual(whats(checkShipping(project.replace('      - Dilla\n      - path', '      - Dilla\n      - TestHost\n      - path'), {})), ['the app that ships takes TestHost']);
   // The switches, the stand-in, and the test host outside its condition.
-  for (const source of ['if arguments.contains("-asNew") { wipe() }', 'if arguments.contains("-standIn") { use() }', 'import StandInEngine', 'return StandIn(keys: keys)', 'import ScreenFixtures'])
+  for (const source of ['if arguments.contains("-asNew") { wipe() }', 'if arguments.contains("-standIn") { use() }', 'if arguments.contains("-voiceFactoryCheck") { check() }', 'import StandInEngine', 'return StandIn(keys: keys)', 'import ScreenFixtures'])
     assert.equal(checkShipping(project, { 'A.swift': source }).length, 1, source);
   assert.deepEqual(whats(checkShipping(project, { 'A.swift': 'let a = TestHost.engine(keys, arguments, root: root)' })), ['the test host is reached outside #if TEST_HOST']);
   // In a comment, or inside #if TEST_HOST, it is not built into the app.

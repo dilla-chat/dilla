@@ -40,6 +40,9 @@
 //!                                             decoded, for each inbound video
 //!   videos                                    prints each verified remote video stream
 //!   quit
+//! The phone engine builds this same file as its own example (clients/phone-engine/Cargo.toml) with the phones' media:
+//! no `app-audio` there, so `appaudio` and `unappaudio` answer {"event":"error"}.
+//!
 //! stdout: one JSON object per line ({"event": ...}); {"event":"ended","code":...} once the room ends on its own.
 
 use std::f64::consts::TAU;
@@ -526,6 +529,9 @@ async fn main() {
                 }
                 emit(json!({"event": "shares_ended", "kinds": kinds}));
             }
+            // Application sound is the desktop's (`app-audio`): the phone engine builds this same participant for its E3
+            // walk without it, and answers these two as errors there.
+            #[cfg(feature = "app-audio")]
             ["appaudio", pid] => {
                 let pid: u32 = pid.parse().unwrap_or(0);
                 let found = dilla_media::app_audio::sources()
@@ -547,6 +553,7 @@ async fn main() {
                     Err(e) => emit(json!({"event": "appaudio", "error": e})),
                 }
             }
+            #[cfg(feature = "app-audio")]
             ["unappaudio"] => {
                 call.unpublish_app_audio().await;
                 emit(json!({"event": "unappaudio"}));

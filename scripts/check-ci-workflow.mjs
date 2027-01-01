@@ -246,7 +246,8 @@ const REQUIRED_STEPS = {
     'working-directory: clients/phone-engine\n        run: cargo clippy --locked --workspace --all-targets -- -D warnings',
     'cargo clippy --locked --workspace --all-targets --features phone-engine/voice -- -D warnings',
     'cargo test --locked --workspace --lib --features phone-engine/voice',
-    'cargo test --locked --features voice --test voice_live -- --ignored --test-threads=1',
+    // The E3 walk's far side (the desktop's call-peer), built before the gates that spawn it.
+    'cargo build --locked --features voice --example call-peer\n          cargo test --locked --features voice --test voice_live -- --ignored --test-threads=1',
     'cargo test --locked --features voice --test hook_enforced',
     'working-directory: clients/phone-engine\n        run: cargo test --locked --workspace\n',
     'working-directory: clients/phone-engine\n        run: cargo test --locked --test live -- --ignored --test-threads=2',
