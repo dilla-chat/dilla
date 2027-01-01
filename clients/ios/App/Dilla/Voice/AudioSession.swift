@@ -22,10 +22,13 @@ import UIKit
   init(_ audio: AudioSessionController) {
     let center = NotificationCenter.default
     observers.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak audio] note in
-      let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
-      guard let raw, let kind = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+      let info = note.userInfo
+      guard let raw = info?[AVAudioSessionInterruptionTypeKey] as? UInt, let kind = AVAudioSession.InterruptionType(rawValue: raw) else { return }
       let began = kind == .began
-      MainActor.assumeIsolated { audio?.interruption(began: began) }
+      let options = AVAudioSession.InterruptionOptions(rawValue: info?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
+      let reason = (info?[AVAudioSessionInterruptionReasonKey] as? UInt).flatMap(AVAudioSession.InterruptionReason.init(rawValue:))
+      let (shouldResume, suspended) = (options.contains(.shouldResume), reason == .appWasSuspended)
+      MainActor.assumeIsolated { audio?.interruption(began: began, shouldResume: shouldResume, appWasSuspended: suspended) }
     })
     observers.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak audio] _ in
       MainActor.assumeIsolated { audio?.routeChanged() }

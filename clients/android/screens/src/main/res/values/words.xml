@@ -329,6 +329,7 @@
     <string name="callStage_preview_one">%1$s is here</string>
     <string name="callStage_screenOf">%1$s · screen</string>
     <string name="callStage_watching_spoken">%1$,d watching</string>
+    <string name="callsystem_dilla_voice">Dilla voice</string>
     <string name="callsystem_end_the_call">End the call</string>
     <string name="callsystem_open_dilla_the_phone_unlocks">Open Dilla. The phone unlocks first</string>
     <string name="chperm_access_more">and %1$,d more</string>

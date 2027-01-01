@@ -6,10 +6,11 @@ import Foundation
 // fakes of both (CallTests, gate G11). Nothing here names a channel, a server or a person to the system: a call is a UUID of its
 // own, and the system's call name is the app's one generic handle.
 
-/// The engine's voice calls the platform's side makes. They block: VoiceLine makes them one at a time, off the main thread.
+/// The engine's voice calls the platform's side makes. They block: VoiceLine makes them off the main thread.
 public protocol VoiceCalls: AnyObject, Sendable {
   /// Answers once the call's media is in, or fails. `micAllowed` false joins listen-only.
   func voiceJoin(channelId: String, micAllowed: Bool) throws
+  /// Ends a join still under way at once, as well as a call that runs.
   func voiceLeave() throws
   func voiceMute(on: Bool) throws
   /// The platform's hold: while true the microphone and the speaker are closed at the media.
@@ -19,13 +20,15 @@ public protocol VoiceCalls: AnyObject, Sendable {
 }
 
 /// What the app may note of a call: a code, nothing else (App/Dilla/Diag.swift).
-public enum VoiceNote: Equatable, Sendable { case joinFailed, leaveFailed, sessionFailed, interrupted, routeChanged }
+public enum VoiceNote: Equatable, Sendable { case startRefused, joinFailed, leaveFailed, muteFailed, sessionFailed, interrupted, routeChanged }
 
 /// The engine's voice calls in the order they were asked for, each after the one before it has answered, on a queue of their own:
-/// a join blocks until the media is in, and nothing of the rest of the app waits behind it.
+/// a join blocks until the media is in, and nothing of the rest of the app waits behind it. A leave does not wait (`sendNow`).
 @MainActor public final class VoiceLine {
   private let voice: @MainActor () -> (any VoiceCalls)?
   private let calls = Calls()
+  /// For a call that may not wait behind a join: its own queue.
+  private let urgent = Calls()
   private var last: Task<Bool, Never>?
 
   /// `voice`: the running client's calls, or nil without one.
@@ -38,13 +41,33 @@ public enum VoiceNote: Equatable, Sendable { case joinFailed, leaveFailed, sessi
     let (previous, voice, calls) = (last, voice, calls)
     let task = Task { @MainActor in
       _ = await previous?.value
-      var done = false
-      if let client = voice() { done = (try? await calls.run { try body(client) }) != nil }
-      await then(done)
-      return done
+      return await Self.make(body, on: voice(), calls, then)
     }
     last = task
     return task
+  }
+
+  /// Makes `body` at once, beside a call under way; what is asked after it waits for it too.
+  @discardableResult public func sendNow(
+    _ body: @escaping @Sendable (any VoiceCalls) throws -> Void, then: @escaping @MainActor (Bool) async -> Void = { _ in }
+  ) -> Task<Bool, Never> {
+    let (previous, voice, urgent) = (last, voice, urgent)
+    let task = Task { @MainActor in await Self.make(body, on: voice(), urgent, then) }
+    last = Task { @MainActor in
+      _ = await previous?.value
+      return await task.value
+    }
+    return task
+  }
+
+  private static func make(
+    _ body: @escaping @Sendable (any VoiceCalls) throws -> Void, on client: (any VoiceCalls)?, _ calls: Calls,
+    _ then: @MainActor (Bool) async -> Void
+  ) async -> Bool {
+    var done = false
+    if let client { done = (try? await calls.run { try body(client) }) != nil }
+    await then(done)
+    return done
   }
 
   /// Once every call asked for so far, and what followed each, has run.
@@ -64,6 +87,23 @@ public enum CallRoute: Equatable, Sendable {
   public init(storefront: String?) { self = storefront == "CHN" ? .inApp : .callKit }
 }
 
+/// The last storefront known, remembered so a call is routed at once and offline: only whether it was China's, never cleared by
+/// a storefront that is not known.
+public struct StorefrontRoute {
+  private static let key = "voice.storefrontHasNoCallKit"
+  private let remembered: any Remembers
+
+  public init(_ remembered: any Remembers) { self.remembered = remembered }
+
+  public var route: CallRoute { remembered.bool(forKey: Self.key) ? .inApp : .callKit }
+
+  /// A storefront's country, as StoreKit gives it; nil (none known, offline) changes nothing.
+  public func remember(_ storefront: String?) {
+    guard let storefront else { return }
+    remembered.set(CallRoute(storefront: storefront) == .inApp, forKey: Self.key)
+  }
+}
+
 /// A CallKit action, by the call's own UUID and nothing else.
 public enum CallAction: Equatable, Sendable { case start(UUID), mute(UUID, Bool), hold(UUID, Bool), end(UUID) }
 
@@ -74,7 +114,7 @@ public enum CallAction: Equatable, Sendable { case start(UUID), mute(UUID, Bool)
   func request(_ action: CallAction) async throws
   /// The call's media is in.
   func reportConnected(_ call: UUID)
-  /// The call ended without an end action: a join that failed, or the engine's own end.
+  /// The call ended without an end action the system took: a join that failed, an end it refused, the engine's own end.
   func reportEnded(_ call: UUID, failed: Bool)
 }
 
@@ -94,23 +134,24 @@ public enum CallAction: Equatable, Sendable { case start(UUID), mute(UUID, Bool)
   var routeIsReceiver: Bool { get }
 }
 
-/// The audio session's side: its interruptions and route changes, and the screen's proximity sensor at the ear.
+/// The audio session's side: its notifications, handed to the call (CallKitController), and the screen's proximity sensor at the ear.
 @MainActor public final class AudioSessionController {
   /// The proximity sensor on or off (UIDevice.isProximityMonitoringEnabled).
   public var proximity: @MainActor (Bool) -> Void = { _ in }
   public var note: @MainActor (VoiceNote) -> Void = { _ in }
+  var interrupted: @MainActor (_ began: Bool, _ shouldResume: Bool) -> Void = { _, _ in }
+  var rerouted: @MainActor () -> Void = {}
   private let port: any AudioSessionPort
-  private let line: VoiceLine
   private var live = false
 
-  public init(port: any AudioSessionPort, line: VoiceLine) { (self.port, self.line) = (port, line) }
+  public init(port: any AudioSessionPort) { self.port = port }
 
-  /// An `AVAudioSession.interruptionNotification`: one that began closes the media, its end opens it again on the current route.
-  public func interruption(began: Bool) {
-    guard live else { return }
+  /// An `AVAudioSession.interruptionNotification`. One that began because the app was suspended (`.appWasSuspended`) never ends
+  /// with a notification, and holds nothing. An end without `.shouldResume` leaves the call held until the app is in sight again.
+  public func interruption(began: Bool, shouldResume: Bool = true, appWasSuspended: Bool = false) {
+    guard live, !(began && appWasSuspended) else { return }
     note(.interrupted)
-    line.send { try $0.voiceInterrupted(on: began) }
-    if !began { line.send { try $0.voiceRouteChanged() } }
+    interrupted(began, shouldResume)
   }
 
   /// An `AVAudioSession.routeChangeNotification`.
@@ -118,7 +159,7 @@ public enum CallAction: Equatable, Sendable { case start(UUID), mute(UUID, Bool)
     sense()
     guard live else { return }
     note(.routeChanged)
-    line.send { try $0.voiceRouteChanged() }
+    rerouted()
   }
 
   func callBegins() {
@@ -144,12 +185,16 @@ public enum CallAction: Equatable, Sendable { case start(UUID), mute(UUID, Bool)
 /// the session itself and the same calls follow. One call at a time.
 @MainActor public final class CallKitController {
   public var note: @MainActor (VoiceNote) -> Void = { _ in }
-  public let route: CallRoute
+  /// How the next call is made (`use`).
+  public private(set) var route: CallRoute
   private let system: any CallSystem
   private let audio: AudioSessionController
   private let line: VoiceLine
   private weak var life: (any CallLife)?
   private let microphone: @MainActor () async -> Bool
+
+  /// Why the media is closed while the call goes on: each its own, so the end of one leaves the others.
+  private enum Pause: Hashable { case hold, deactivated, interruption }
 
   private struct Call {
     let id: UUID
@@ -157,19 +202,32 @@ public enum CallAction: Equatable, Sendable { case start(UUID), mute(UUID, Bool)
     let micAllowed: Bool
     var joining = false
     var joined = false
+    /// A leave was asked for: nothing the join answers after it counts.
+    var ending = false
+    var pauses: Set<Pause> = []
+    /// The mute CallKit is asked for to put back what the engine did not take: it is not put back in turn.
+    var restoring: Bool?
   }
   private var call: Call?
+  private var nextRoute: CallRoute?
 
-  /// `microphone`: whether the microphone may be used, asked at the first join (AVAudioApplication.requestRecordPermission).
+  /// `microphone`: whether the microphone may be used, asked at the join (AVAudioApplication.requestRecordPermission).
   public init(
     route: CallRoute, system: any CallSystem, audio: AudioSessionController, line: VoiceLine, life: any CallLife,
     microphone: @escaping @MainActor () async -> Bool
   ) {
     (self.route, self.system, self.audio, self.line, self.life, self.microphone) = (route, system, audio, line, life, microphone)
+    audio.interrupted = { [weak self] began, shouldResume in self?.interruption(began: began, shouldResume: shouldResume) }
+    audio.rerouted = { [weak self] in self?.routeChanged() }
   }
 
   /// Whether a call lives: starting, joined, or held.
   public var isLive: Bool { call != nil }
+
+  /// How calls are made from the next one on (the storefront changed): a call that lives ends as it began.
+  public func use(_ route: CallRoute) {
+    if call == nil { self.route = route } else { nextRoute = route }
+  }
 
   // MARK: The app's buttons
 
@@ -184,35 +242,45 @@ public enum CallAction: Equatable, Sendable { case start(UUID), mute(UUID, Bool)
     audio.callBegins()
     switch route {
     case .callKit:
-      do { try await system.request(.start(id)) } catch { await finish(failed: true, report: false) }
+      do { try await system.request(.start(id)) } catch {
+        note(.startRefused)
+        await finish(failed: true, report: false)
+      }
     case .inApp:
       audio.activate(true)
       joinNow()
     }
   }
 
-  /// The app's mute: through CallKit, so its mute and the app's show the same.
+  /// The app's mute: through CallKit, so its mute and the app's show the same. Where CallKit refuses, a mute still closes the
+  /// microphone (the room's dock shows the engine's state), and an unmute does nothing.
   public func setMuted(_ on: Bool) async {
     guard let call else { return }
     switch route {
     case .callKit:
-      do { try await system.request(.mute(call.id, on)) } catch { performMute(on) }
+      do { try await system.request(.mute(call.id, on)) } catch {
+        note(.muteFailed)
+        if on { performMute(true) }
+      }
     case .inApp: performMute(on)
     }
   }
 
-  /// Leave: through CallKit, as the system's own end.
+  /// Leave: through CallKit, as the system's own end. Where CallKit refuses, the engine leaves and the system is told the call ended.
   public func leave() async {
     guard let call else { return }
     switch route {
     case .callKit:
-      do { try await system.request(.end(call.id)) } catch { performEnd() }
-    case .inApp: performEnd()
+      do { try await system.request(.end(call.id)) } catch { end(report: true) }
+    case .inApp: end(report: false)
     }
   }
 
   /// The engine ended the call itself (the room's `end`): the system is told, and nothing is asked of the engine.
   public func engineEnded() async { await finish(failed: false, report: true) }
+
+  /// The app is in sight again: an interruption that ended without `.shouldResume` is over now.
+  public func foreground() { resume() }
 
   // MARK: CXProviderDelegate
 
@@ -222,60 +290,100 @@ public enum CallAction: Equatable, Sendable { case start(UUID), mute(UUID, Bool)
   /// provider(_:didActivate:): the first activation joins; a later one opens the media again on the current route.
   public func didActivate() {
     guard let current = call else { return }
-    if current.joined {
-      line.send { try $0.voiceInterrupted(on: false) }
-      line.send { try $0.voiceRouteChanged() }
-    } else if !current.joining {
-      joinNow()
-    }
+    if !current.joined, !current.joining { joinNow() }
+    pause(.deactivated, false)
   }
 
-  /// provider(_:didDeactivate:): the media closes with the session.
-  public func didDeactivate() {
-    guard call?.joined == true else { return }
-    line.send { try $0.voiceInterrupted(on: true) }
-  }
+  /// provider(_:didDeactivate:): the media closes with the session, also while the join is under way.
+  public func didDeactivate() { pause(.deactivated, true) }
 
-  /// CXSetMutedCallAction.
+  /// CXSetMutedCallAction. Where the engine does not take it, CallKit is asked for the opposite, so the lock screen never shows
+  /// muted while the microphone is open. (The engine's own changes, a moderator's mute, reach CallKit with the room: task I4.)
   public func performMute(_ on: Bool) {
-    guard call != nil else { return }
-    line.send { try $0.voiceMute(on: on) }
+    guard let current = call else { return }
+    let restores = current.restoring == on
+    if restores { call?.restoring = nil }
+    let (id, route) = (current.id, route)
+    line.send({ try $0.voiceMute(on: on) }) { [weak self] done in
+      guard !done, let self else { return }
+      self.note(.muteFailed)
+      guard !restores, route == .callKit, self.call?.id == id else { return }
+      self.call?.restoring = !on
+      try? await self.system.request(.mute(id, !on))
+    }
   }
 
   /// CXSetHeldCallAction: the engine's hold; its end opens the media again on the current route.
-  public func performHold(_ on: Bool) {
-    guard call != nil else { return }
-    line.send { try $0.voiceInterrupted(on: on) }
-    if !on { line.send { try $0.voiceRouteChanged() } }
-  }
+  public func performHold(_ on: Bool) { pause(.hold, on) }
 
   /// CXEndCallAction.
-  public func performEnd() {
-    guard call != nil else { return }
-    line.send({ try $0.voiceLeave() }) { [weak self] done in
-      if !done { self?.note(.leaveFailed) }
-      await self?.finish(failed: false, report: false)
-    }
-  }
+  public func performEnd() { end(report: false) }
 
   /// providerDidReset: every call is gone from the system; the engine leaves too.
-  public func providerReset() { performEnd() }
+  public func providerReset() { end(report: false) }
 
   // MARK: Within
+
+  private func interruption(began: Bool, shouldResume: Bool) {
+    if began { pause(.interruption, true) } else if shouldResume { resume() }
+  }
+
+  private func resume() {
+    guard call?.pauses.contains(.interruption) == true else { return }
+    // Without CallKit nothing activates the session again but the app.
+    if route == .inApp { audio.activate(true) }
+    pause(.interruption, false)
+  }
+
+  private func routeChanged() {
+    guard let current = call, current.joined, current.pauses.isEmpty, !current.ending else { return }
+    line.send { try $0.voiceRouteChanged() }
+  }
+
+  /// One reason of a pause on or off; the engine hears when the media closes (the first) or opens (the last), once joined.
+  private func pause(_ reason: Pause, _ on: Bool) {
+    guard var current = call else { return }
+    let was = !current.pauses.isEmpty
+    if on { current.pauses.insert(reason) } else { current.pauses.remove(reason) }
+    call = current
+    let now = !current.pauses.isEmpty
+    guard current.joined, !current.ending, now != was else { return }
+    line.send { try $0.voiceInterrupted(on: now) }
+    if !now { line.send { try $0.voiceRouteChanged() } }
+  }
 
   private func joinNow() {
     guard let current = call else { return }
     call?.joining = true
     let (id, channelId, micAllowed) = (current.id, current.channelId, current.micAllowed)
     line.send({ try $0.voiceJoin(channelId: channelId, micAllowed: micAllowed) }) { [weak self] done in
-      guard let self, self.call?.id == id else { return }
-      if done {
-        self.call?.joined = true
-        if self.route == .callKit { self.system.reportConnected(id) }
-      } else {
+      // A leave asked for while the join was under way ends the call: nothing the join answers counts.
+      guard let self, let now = self.call, now.id == id, !now.ending else { return }
+      guard done else {
         self.note(.joinFailed)
         await self.finish(failed: true, report: true)
+        return
       }
+      self.call?.joined = true
+      if self.route == .callKit { self.system.reportConnected(id) }
+      if !now.pauses.isEmpty { self.line.send { try $0.voiceInterrupted(on: true) } }
+      // Listen-only: CallKit shows muted, as the dock does.
+      if !micAllowed, self.route == .callKit {
+        self.call?.restoring = true
+        try? await self.system.request(.mute(id, true))
+      }
+    }
+  }
+
+  /// The engine leaves at once, beside a join still under way (the engine ends that join), and the call is over.
+  private func end(report: Bool) {
+    guard let current = call, !current.ending else { return }
+    call?.ending = true
+    let id = current.id
+    line.sendNow({ try $0.voiceLeave() }) { [weak self] done in
+      guard let self, self.call?.id == id else { return }
+      if !done { self.note(.leaveFailed) }
+      await self.finish(failed: false, report: report)
     }
   }
 
@@ -285,6 +393,7 @@ public enum CallAction: Equatable, Sendable { case start(UUID), mute(UUID, Bool)
     if route == .callKit, report { system.reportEnded(ended.id, failed: failed) }
     if route == .inApp { audio.activate(false) }
     audio.callEnds()
+    if let nextRoute { (route, self.nextRoute) = (nextRoute, nil) }
     await life?.callEnded()
   }
 }

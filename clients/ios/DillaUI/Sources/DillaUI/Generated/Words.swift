@@ -914,6 +914,9 @@ public enum Words {
   /// {count} watching
   public static func callStageWatchingSpoken(count: Int) -> String { Self.text("callStage.watching.spoken", count) }
 
+  /// Dilla voice
+  public static func callsystemDillaVoice() -> String { Self.text("callsystem.dilla_voice") }
+
   /// End the call
   public static func callsystemEndTheCall() -> String { Self.text("callsystem.end_the_call") }
 

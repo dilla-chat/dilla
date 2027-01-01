@@ -7,17 +7,19 @@ import UniformTypeIdentifiers
 @main struct DillaApp: App {
   @Environment(\.scenePhase) private var phase
   @State private var session: Session
-  /// A voice call's parts, once the storefront has said how calls are made here.
-  @State private var voice: VoiceStack?
+  /// A voice call's parts: CallKit's or the app's alone, as the storefront last said.
+  @State private var voice: VoiceStack
 
   init() {
     let keys = Keychain(service: "chat.dilla.app.engine")
     let arguments = ProcessInfo.processInfo.arguments
     let days = Days(today: Words.d1DayToday(), yesterday: Words.d1DayYesterday())
-    _session = State(initialValue: Session(
+    let session = Session(
       engine: Self.engine(keys, arguments), deviceName: UIDevice.current.model, days: days,
       opens: { UIApplication.shared.open($0) }, copies: { UIPasteboard.general.setItems([[UTType.plainText.identifier: $0]], options: [.localOnly: true]) },
-      backgroundTime: SystemBackgroundTime()))
+      backgroundTime: SystemBackgroundTime())
+    _session = State(initialValue: session)
+    _voice = State(initialValue: VoiceStack(session: session))
   }
 
   /// The engine, in a folder of its own that is in no backup. What a test may ask for (a phone that is new, the stand-in) is in the
@@ -48,11 +50,12 @@ import UniformTypeIdentifiers
       // The fonts, and the look as the phone asks for it: its text size, more contrast, less motion.
       DillaTheme { Root(session: session) }
         .task { await session.open() }
-        .task { if voice == nil { voice = VoiceStack(session: session, route: await VoiceStack.route()) } }
         .onChange(of: phase) { _, now in
           Task {
             switch now {
-            case .active: await session.foreground()
+            case .active:
+              voice.calls.foreground()
+              await session.foreground()
             case .background: await session.background()
             default: break
             }

@@ -3422,6 +3422,17 @@
         }
       }
     },
+    "callsystem.dilla_voice": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dilla voice"
+          }
+        }
+      }
+    },
     "callsystem.end_the_call": {
       "extractionState": "manual",
       "localizations": {
