@@ -166,6 +166,51 @@ import Testing
     #expect(w.voice.said.last == .routeChanged)
   }
 
+  /// Another room pressed while the first's join waits for the system: the join goes to the room pressed last, once.
+  @Test func anotherRoomBeforeTheJoinGoesThereInstead() async throws {
+    let w = World()
+    let other = String(repeating: "d", count: 32)
+    await w.calls.join(channelId: channel)
+    await w.calls.join(channelId: other)
+    w.calls.didActivate()
+    await w.settled()
+    #expect(w.voice.said.filter { if case .join = $0 { true } else { false } } == [.join(other, micAllowed: true)])
+    #expect(w.system.requests.filter { if case .start = $0 { true } else { false } }.count == 1, "one system call")
+  }
+
+  /// Another room pressed while the join is under way: the engine moves there after it, as from a joined call.
+  @Test func anotherRoomDuringTheJoinMovesThere() async throws {
+    let w = World()
+    let other = String(repeating: "d", count: 32)
+    await w.calls.join(channelId: channel)
+    w.calls.didActivate()
+    await w.calls.join(channelId: other)
+    await w.settled()
+    #expect(w.voice.said.filter { if case .join = $0 { true } else { false } } == [.join(channel, micAllowed: true), .join(other, micAllowed: true)])
+  }
+
+  /// Another room pressed while the microphone is being asked for: the call goes there.
+  @Test func anotherRoomWhileTheMicrophoneIsAskedGoesThere() async throws {
+    let gate = Gate()
+    let voice = FakeVoice(), system = FakeSystem()
+    let line = VoiceLine { voice }
+    let calls = CallKitController(
+      route: .callKit, system: system, audio: AudioSessionController(port: FakePort()), line: line, life: FakeLife(),
+      microphone: { await gate.wait(); return true })
+    system.controller = calls
+    let other = String(repeating: "d", count: 32)
+    async let first: Void = calls.join(channelId: channel)
+    async let second: Void = calls.join(channelId: other)
+    for _ in 0..<4 { await Task.yield() }
+    gate.open()
+    _ = await (first, second)
+    calls.didActivate()
+    for _ in 0..<4 { await Task.yield() }
+    await line.settled()
+    #expect(voice.said.filter { if case .join = $0 { true } else { false } }.last == .join(other, micAllowed: true))
+    #expect(system.requests.filter { if case .start = $0 { true } else { false } }.count == 1)
+  }
+
   /// The speaker the person chose stays theirs: the system's activation and its own route changes (a category set, a wake)
   /// drop it, and it is asked for again. A headset put in is a choice of its own, and so is another the person picks; a call's
   /// end forgets it too.
@@ -690,4 +735,16 @@ final class FakeVoice: VoiceCalls, @unchecked Sendable {
   var started = 0, ended = 0
   func callStarted() { started += 1 }
   func callEnded() async { ended += 1 }
+}
+
+/// Holds whoever waits until it opens: the microphone's question, answered when a test says.
+@MainActor final class Gate {
+  private var isOpen = false
+  private var waiting: [CheckedContinuation<Void, Never>] = []
+  func wait() async { if !isOpen { await withCheckedContinuation { waiting.append($0) } } }
+  func open() {
+    isOpen = true
+    waiting.forEach { $0.resume() }
+    waiting = []
+  }
 }

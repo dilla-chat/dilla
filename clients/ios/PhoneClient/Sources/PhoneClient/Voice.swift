@@ -290,6 +290,8 @@ extension CallKitController: PhoneCall {}
   }
   private var call: Call?
   private var nextRoute: CallRoute?
+  /// The room pressed last, while the microphone is asked for: the call goes there.
+  private var pressed: String?
 
   /// `microphone`: whether the microphone may be used, asked at the join (AVAudioApplication.requestRecordPermission).
   public init(
@@ -314,11 +316,13 @@ extension CallKitController: PhoneCall {}
   // MARK: The app's buttons
 
   /// Join: a refused microphone joins listen-only. In a call already, the engine moves to the other channel (it leaves the first
-  /// itself) and the system's call stays the same.
+  /// itself) and the system's call stays the same. The room pressed last wins: one pressed before the join is sent takes its
+  /// place, one pressed while it is under way moves the engine there after it.
   public func join(channelId: String) async {
     if let current = call {
-      guard current.joined, !current.ending, current.channelId != channelId else { return }
+      guard !current.ending, current.channelId != channelId else { return }
       call?.channelId = channelId
+      guard current.joined || current.joining else { return }
       let micAllowed = current.micAllowed
       line.send({ try $0.voiceJoin(channelId: channelId, micAllowed: micAllowed) }) { [weak self] done in
         guard !done, let self, let now = self.call, now.id == current.id, !now.ending else { return }
@@ -327,7 +331,14 @@ extension CallKitController: PhoneCall {}
       }
       return
     }
+    guard pressed == nil else {
+      pressed = channelId
+      return
+    }
+    pressed = channelId
     let micAllowed = await microphone()
+    let channelId = pressed ?? channelId
+    pressed = nil
     guard call == nil else { return }
     let id = UUID()
     call = Call(id: id, channelId: channelId, micAllowed: micAllowed)
