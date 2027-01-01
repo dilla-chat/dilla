@@ -216,8 +216,12 @@ pub(crate) struct VoiceSlot {
     /// The last `voiceJoin` did not allow the microphone: the platform's `mic_off` (the follower closes a running call's
     /// microphone at once; a join is listen-only).
     mic_off: AtomicBool,
-    /// `voiceJoin` and `voiceLeave` run one at a time, each whole: no join sees another's half-done mode change.
+    /// `voiceJoin` and `voiceLeave` run one at a time, each whole: no join sees another's half-done mode change. A leave
+    /// acts before it takes this (the microphone off, the client's leave issued) and only waits under it.
     ops: Mutex<()>,
+    /// Moves at every `voiceLeave`, before it waits for `ops`: a join that began before it is abandoned (checked before
+    /// the join is issued and again once its media is in).
+    leaves: std::sync::atomic::AtomicU64,
     /// `voiceInterrupted(true)` holds.
     held: AtomicBool,
     /// The channel of the last join, until `voiceLeave`: its room is drawn, with its end, after the call ended.
@@ -227,6 +231,9 @@ pub(crate) struct VoiceSlot {
     /// Test hook: runs once in the next `voiceJoin`, after its running check and before it makes or uses the session.
     #[cfg(feature = "testing")]
     before_session: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Test hook: runs once in the next `voiceJoin`, right after its media is in.
+    #[cfg(feature = "testing")]
+    after_media_in: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// Test hook: runs once in the next `wind_up`, right after `end_voice`.
     #[cfg(feature = "testing")]
     pub(crate) after_end_voice: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -386,6 +393,8 @@ impl PhoneClient {
         if !media_ready() {
             return Err(refused(VOICE_NOT_READY));
         }
+        // Taken before the wait for `ops`: a leave from now on cancels this join, also while it waits for the lock.
+        let ticket = self.voice.leaves.load(Ordering::SeqCst);
         let _one = lock(&self.voice.ops);
         #[cfg(feature = "testing")]
         if let Some(hook) = lock(&self.voice.before_session).take() {
@@ -407,11 +416,28 @@ impl PhoneClient {
         if changes_mode {
             let _ = self.leave_call();
         }
+        // After `set_mic_off` above: a leave that moves `leaves` after this check also turns the microphone off after it,
+        // and the client's leave it issued cancels this join (or the check after the media does).
+        if self.voice.leaves.load(Ordering::SeqCst) != ticket {
+            return Err(refused("E_CANCELLED"));
+        }
         *lock(&self.voice.active) = Some(channel);
         let joined = self
             .with(|c| c.voice().join(channel))
             .and_then(|answer| self.answered(answer))
-            .and_then(|()| self.media_in());
+            .and_then(|()| self.media_in())
+            .and_then(|()| {
+                #[cfg(feature = "testing")]
+                if let Some(hook) = lock(&self.voice.after_media_in).take() {
+                    hook();
+                }
+                // A leave came while this joined: the call it made is left again.
+                if self.voice.leaves.load(Ordering::SeqCst) == ticket {
+                    Ok(())
+                } else {
+                    Err(refused("E_CANCELLED"))
+                }
+            });
         // `end_voice` began while this joined: the join is left again, and the answer is the stop.
         let joined = match joined {
             Ok(()) if self.voice.closed.load(Ordering::Acquire) => Err(refused("E_STOPPED")),
@@ -433,9 +459,16 @@ impl PhoneClient {
     /// nothing. `E_LEAVE_UNACKNOWLEDGED`: the instance did not answer in time; the media ended all the same.
     pub fn voice_leave(&self) -> Result<(), EngineError> {
         self.voice_running()?;
+        // The hang-up acts at once, before any wait: a join in flight is abandoned, the microphone closes now, and the
+        // client's leave is issued (it cancels a join the client still runs). Only the wait for the teardown is
+        // serialized with the joins.
+        self.voice.leaves.fetch_add(1, Ordering::SeqCst);
+        self.set_mic_off(true);
+        let left = self.with(|c| c.voice().leave())?;
+        self.changes.poke();
         let _one = lock(&self.voice.ops);
         *lock(&self.voice.active) = None;
-        let answered = self.leave_call();
+        let answered = self.finish_leave(left);
         self.changes.poke();
         answered
     }
@@ -689,6 +722,14 @@ impl PhoneClient {
     /// so a rejoin or a followed move the client still had pending ends `E_CANCELLED`.
     fn leave_call(&self) -> Result<(), EngineError> {
         let left = self.with(|c| c.voice().leave())?;
+        self.finish_leave(left)
+    }
+
+    /// Waits for an issued leave's answer (bounded) and then for the call's media to end (bounded).
+    fn finish_leave(
+        &self,
+        left: tokio::sync::oneshot::Receiver<Result<(), dilla_client::ClientError>>,
+    ) -> Result<(), EngineError> {
         let answered = self
             .waits
             .block_on(async { tokio::time::timeout(LEAVE_WAIT, left).await });
@@ -768,6 +809,11 @@ impl PhoneClient {
     /// Runs `hook` once in the next `voiceJoin`, after its running check and before it makes or uses the session.
     pub fn before_voice_session_for_test(&self, hook: Box<dyn FnOnce() + Send>) {
         *lock(&self.voice.before_session) = Some(hook);
+    }
+
+    /// Runs `hook` once in the next `voiceJoin`, right after its media is in (a join that just connected).
+    pub fn after_voice_media_in_for_test(&self, hook: Box<dyn FnOnce() + Send>) {
+        *lock(&self.voice.after_media_in) = Some(hook);
     }
 
     /// Runs `hook` once in the next `wind_up`, right after the call was ended there.

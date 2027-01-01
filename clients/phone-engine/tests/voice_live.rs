@@ -962,3 +962,78 @@ fn two_joins_at_once_get_one_call() {
         let _ = p.client.voice_leave();
     }
 }
+
+/// Security review of E2, round 3: a hang-up while a join is in flight acts at once. The join has just connected and
+/// is still running (held after its media came in): the `voiceLeave` closes the microphone and ends the media without
+/// waiting for the join, the join answers `E_CANCELLED`, and no input stream is open after it returns. A join still
+/// waiting to be issued is abandoned the same way.
+#[test]
+#[ignore = "needs dilla-testhost and the WASI core: see the top of this file"]
+fn a_leave_during_a_slow_join_acts_at_once() {
+    let mut w = world("slow-join");
+    let p = phone(&mut w, false, "slow-join");
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let (in_tx, in_rx) = std::sync::mpsc::channel::<()>();
+    p.client.after_voice_media_in_for_test(Box::new(move || {
+        let _ = in_tx.send(());
+        let _ = go_rx.recv_timeout(Duration::from_secs(40));
+    }));
+    let joiner = {
+        let (c, room) = (p.client.clone(), p.room.clone());
+        std::thread::spawn(move || c.voice_join(room, true))
+    };
+    in_rx.recv_timeout(WAIT).expect("the join's media is in");
+    assert!(p.host.inputs() >= 1, "the join opened the microphone");
+    let leaver = {
+        let c = p.client.clone();
+        std::thread::spawn(move || c.voice_leave())
+    };
+    // The join still runs (held): the leave must act without it.
+    wait(
+        "the microphone closes at once",
+        Duration::from_secs(5),
+        || p.client.voice_mic_muted_for_test() != Some(false),
+    );
+    wait("the media ends at once", Duration::from_secs(10), || {
+        p.host.inputs() == 0
+    });
+    assert!(!joiner.is_finished(), "the join was still in flight");
+    go_tx.send(()).unwrap();
+    let answer = joiner.join().unwrap();
+    assert_eq!(answer.unwrap_err().to_string(), "E_CANCELLED");
+    let _ = leaver.join().unwrap();
+    assert_eq!(
+        p.host.inputs(),
+        0,
+        "no input stream after the join returned"
+    );
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(p.host.inputs(), 0, "and none opens later");
+    assert!(p.client.voice_room().is_none(), "no room is drawn");
+
+    // A join held before it is issued (it holds the lock): the leave abandons it too.
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
+    p.client.before_voice_session_for_test(Box::new(move || {
+        let _ = held_tx.send(());
+        let _ = go_rx.recv_timeout(Duration::from_secs(40));
+    }));
+    let joiner = {
+        let (c, room) = (p.client.clone(), p.room.clone());
+        std::thread::spawn(move || c.voice_join(room, true))
+    };
+    held_rx.recv_timeout(WAIT).expect("the join is held");
+    let leaver = {
+        let c = p.client.clone();
+        std::thread::spawn(move || c.voice_leave())
+    };
+    std::thread::sleep(Duration::from_millis(300));
+    go_tx.send(()).unwrap();
+    assert_eq!(
+        joiner.join().unwrap().unwrap_err().to_string(),
+        "E_CANCELLED"
+    );
+    let _ = leaver.join().unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(p.host.inputs(), 0, "the abandoned join opened nothing");
+}
