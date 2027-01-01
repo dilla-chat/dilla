@@ -2265,7 +2265,7 @@ dependencies = [
  "wayland-protocols",
  "webrtc-sys",
  "windows 0.62.2",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
  "x11rb",
  "zbus 5.19.3",
  "zeroize",
