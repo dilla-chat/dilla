@@ -282,6 +282,10 @@ jobs:
       - name: The call driver without share and sounds (Linux)
         if: runner.os == 'Linux' && !cancelled()
         run: cargo clippy -p dilla-call-session --lib --locked -- -D warnings
+      # The phones' gates build it with the test hooks and the recording sink but still without share and sounds.
+      - name: The call driver with the test hooks, without share and sounds (Linux)
+        if: runner.os == 'Linux' && !cancelled()
+        run: cargo check -p dilla-call-session --lib --features test-hooks,testing --locked
       # The window test runs on GPUI's test platform, so it needs no display. It runs after a lint failure too (the job stays
       # red): one unused import on Windows hid that OS's test results for a whole round (run 51792333069).
       - if: ${{ !cancelled() && steps.build.outcome == 'success' }}

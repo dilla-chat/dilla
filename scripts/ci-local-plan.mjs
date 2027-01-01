@@ -91,6 +91,7 @@ export const EXTRA_JOBS = {
       'cargo clippy -p dilla-client -p dilla-emoji -p dilla-media -p dilla-call-session -p dilla-desktop-ui -p dilla-desktop -p dilla-parity --all-targets --locked -- -D warnings',
       // The call driver as the phones build it: without its share and sounds features.
       'cargo clippy -p dilla-call-session --lib --locked -- -D warnings',
+      'cargo check -p dilla-call-session --lib --features test-hooks,testing --locked',
       'cargo test -p dilla-client -p dilla-emoji -p dilla-media -p dilla-call-session -p dilla-desktop-ui -p dilla-desktop -p dilla-parity --locked',
       // dilla's real Bot for the Bot tests (desktop-gpui.yml's "Build the Bot for the Bot tests" step).
       'go build -tags dilla_testhost -o target/dillabot ./cmd/dillabot',
@@ -127,7 +128,8 @@ export const EXTRA_JOBS = {
       'cargo test -p dilla-desktop --features testing --test soundboard_e2e --locked -- --ignored',
       'cargo test -p dilla-desktop --test slice --locked -- --ignored',
       'cargo test -p dilla-media --test live --test call --test e2e_call --locked -- --ignored',
-      'cargo test -p dilla-call-session --test phone_call --locked -- --ignored',
+      // As desktop-gpui.yml's media shard: on a null sound card (no device of this machine opens).
+      'asound="$(mktemp)" && printf \'pcm.!default {\\n  type null\\n}\\n\' > "$asound" && ALSA_CONFIG_PATH="$asound" cargo test -p dilla-call-session --test phone_call --locked -- --ignored',
       // Without the camera test, which finds none on CI and would switch this machine's own camera on.
       'cargo test -p dilla-media --test capture --locked -- --ignored --skip camera_first_frame_within_budget',
       // Live bugs #37: the application-audio tests capture a real pw-play through this machine's own PipeWire session;
