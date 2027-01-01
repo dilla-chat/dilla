@@ -48,6 +48,8 @@ import ScreenModels
   @ObservationIgnored private var leftRoom: String?
   /// The person sheet's values of this call, by person: their volume and the mute for this phone alone.
   @ObservationIgnored private var tuned: [String: (volume: Int, mutedForMe: Bool)] = [:]
+  /// The dock as the person's presses leave it, until the room shows the same: a second press before then turns the first around.
+  @ObservationIgnored private var pressed: DockState?
   /// A join was asked for and the engine has not taken it yet: the end it still says is the call before's.
   @ObservationIgnored private var joining = false
   /// The refresh that runs last: the next waits for it.
@@ -765,6 +767,7 @@ extension Session {
 
   /// Leave: the room goes at once, and the call with it.
   private func leaveCall() {
+    pressed = nil
     if let room { leftRoom = room.state.id.id }
     room = nil
     if place == .room { place = belowVoice }
@@ -787,7 +790,12 @@ extension Session {
     let output = routes?.current ?? .speaker
     if let room, room.state.id.id == view.channelId {
       room.state = Translate.room(view, on: host, output: output, sheet: room.state.sheet)
+      let shown = room.state.dock
+      if let pressed, pressed.mic == shown.mic && pressed.deafened == shown.deafened || shown.micPress == nil && shown.headsetPress == nil {
+        self.pressed = nil
+      }
     } else {
+      pressed = nil
       let page = Page<RoomState, RoomAction>(Translate.room(view, on: host, output: output))
       page.handle = { [weak self, unowned page] in self?.onRoom(page, $0) }
       (room, tuned) = (page, [:])
@@ -812,13 +820,16 @@ extension Session {
     switch action {
     case .back: place = belowVoice
     case .mic, .magicTap:
-      // Only the person's own switch: no microphone, or a moderator's mute, is not theirs to open.
-      let mic = page.state.dock.mic
-      guard page.state.end == nil, mic == .on || mic == .muted else { return }
-      Task { await phoneCall?.setMuted(mic == .on) }
+      // Only the person's own switch: no microphone, or a moderator's mute or deafen, is not theirs to open (DockState.micPress).
+      guard page.state.end == nil, page.state.dock.micPress != nil, var dock = pressed ?? Optional(page.state.dock), let muted = dock.micPress else { return }
+      (dock.mic, dock.deafened) = (muted ? .muted : .on, muted && dock.deafened)
+      pressed = dock
+      Task { await phoneCall?.setMuted(muted) }
     case .deafen:
-      guard page.state.end == nil, !page.state.dock.deafenedByModerator else { return }
-      phoneCall?.setDeafened(!page.state.dock.deafened)
+      guard page.state.end == nil, page.state.dock.headsetPress != nil, var dock = pressed ?? Optional(page.state.dock), let on = dock.headsetPress else { return }
+      dock.deafened = on
+      pressed = dock
+      phoneCall?.setDeafened(on)
     case .leave: leaveCall()
     case .outputs: if let routes { page.state.sheet = .outputs(routes.outputs()) }
     case .pickOutput(let id):

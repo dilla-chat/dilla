@@ -538,6 +538,8 @@ extension StandIn.Client: VoiceCalls {
     try live("voiceMute") {
       guard world.voice.inCall, !world.voice.mutedByModerator || on else { return }
       world.voice.mic = on ? .muted : .on
+      // Unmuting undeafens too, as the engine's does.
+      if !on { world.voice.deafened = false }
       world.changed()
     }
   }

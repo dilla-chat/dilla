@@ -57,6 +57,18 @@ import ScreenModels
       banner: try banner(row["banner"]), end: try end(row["end"]), paused: cannot || row["paused"] as? Bool == true)
   }
 
+  /// What the dock's two switches ask for, from what the dock shows.
+  @Test func whatTheDocksSwitchesAsk() throws {
+    for row in try rows("toggle") {
+      let shown = try #require(row["dock"] as? Row)
+      let dock = DockState(
+        mic: try mic(shown["mic"]), deafened: shown["deafened"] as? Bool == true, deafenedByModerator: shown["deafenedByModerator"] as? Bool == true)
+      let mic: String? = dock.micPress.map { $0 ? "mute" : "unmute" }, headset: String? = dock.headsetPress.map { $0 ? "deafen" : "undeafen" }
+      #expect(mic == row["mic"] as? String, "\(row)")
+      #expect(headset == row["headset"] as? String, "\(row)")
+    }
+  }
+
   @Test func theLineUnderTheRoomsName() throws {
     for row in try rows("line") {
       let line: String = switch try room(row).line {

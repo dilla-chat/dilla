@@ -5,6 +5,7 @@
     "people: the one sign a person carries besides speaking, by what matters most: a moderator's mute before one's own deafen, a deafen before a mute (a deafened person is muted too), idle last.",
     "bar: the call bar of Home and a conversation, from the room. Rejoining wins; then any microphone but On is muted; no bar once the call has ended.",
     "line: the room header's line under the name. notConnected while an end is set or the media is not in; paused for a joined but paused call; connecting while rejoining; weak with a Weak banner; connectedMs with a ping; else connected.",
+    "toggle: what the dock's Microphone and Headset buttons ask for, as the desktop's toggles do: null where a press asks nothing. Unmuting undeafens too, so a deafened person's Microphone asks to unmute whatever it shows; a moderator's mute or deafen, and no microphone, are not the person's to open.",
     "systemMuted: whether the system's call (CallKit, Telecom) shows muted, from the dock: any microphone but On, and a deafened person, is muted there.",
     "told: what the room says by itself between two lists. Who joins or leaves, by name, only while five are here at most before and after, never oneself; nothing while the call cannot tell (not connected, paused or rejoining), and the first list after that begins again. One's own microphone only between On and Muted, also while paused, and never while the banner is NoMicrophone or MicrophoneBlocked."
   ],
@@ -40,6 +41,17 @@
     { "connected": true, "ping": 24, "banner": "Rejoining", "line": "connecting" },
     { "connected": true, "ping": 320, "banner": { "Weak": 320 }, "line": "weak" },
     { "connected": true, "ping": 24, "banner": "NoMicrophone", "line": "connectedMs" }
+  ],
+  "toggle": [
+    { "dock": { "mic": "On" }, "mic": "mute", "headset": "deafen" },
+    { "dock": { "mic": "Muted" }, "mic": "unmute", "headset": "deafen" },
+    { "dock": { "mic": "On", "deafened": true }, "mic": "unmute", "headset": "undeafen" },
+    { "dock": { "mic": "Muted", "deafened": true }, "mic": "unmute", "headset": "undeafen" },
+    { "dock": { "mic": "Off" }, "mic": null, "headset": "deafen" },
+    { "dock": { "mic": "Off", "deafened": true }, "mic": null, "headset": "undeafen" },
+    { "dock": { "mic": "MutedByModerator" }, "mic": null, "headset": "deafen" },
+    { "dock": { "mic": "MutedByModerator", "deafened": true }, "mic": null, "headset": "undeafen" },
+    { "dock": { "mic": "Muted", "deafened": true, "deafenedByModerator": true }, "mic": null, "headset": null }
   ],
   "systemMuted": [
     { "dock": { "mic": "On" }, "muted": false },

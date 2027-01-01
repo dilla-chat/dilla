@@ -225,6 +225,29 @@ extension SessionTests {
     #expect(!v.calls.isLive)
   }
 
+  /// A deafened person's microphone unmutes and undeafens them, whatever it shows, as the desktop's does
+  /// (clients/phone-core/cases/voice.json, toggle).
+  @Test func theMicrophoneOfADeafenedPersonUnmutesAndUndeafens() async throws {
+    let v = try await inLounge()
+    let session = v.session
+    session.room?.send(.deafen)
+    try await until("deafened, the microphone shown on") { session.room?.state.dock.deafened == true && session.room?.state.dock.mic == .on }
+    session.room?.send(.mic)
+    try await until("heard again") { session.room?.state.dock.deafened == false && session.room?.state.dock.mic == .on }
+    #expect(v.system.requests.contains { if case .mute(_, false) = $0 { true } else { false } }, "the lock screen shows the unmute")
+  }
+
+  /// Two presses before the room shows the first: the second turns the first around, and the call ends where it began.
+  @Test func twoPressesBeforeTheRoomShowsTheFirstTurnItAround() async throws {
+    let v = try await inLounge()
+    let session = v.session
+    session.room?.send(.mic)
+    session.room?.send(.magicTap)
+    try await until("both reach the system") { v.system.requests.filter { if case .mute = $0 { true } else { false } }.count == 2 }
+    #expect(v.system.requests.compactMap { if case .mute(_, let on) = $0 { on } else { nil } } == [true, false])
+    try await until("on again") { session.room?.state.dock.mic == .on && v.engine.dock?.mic == .on }
+  }
+
   /// A moderator's mute reaches the lock screen, and the room's mute button cannot lift it.
   @Test func aModeratorsMuteShowsOnTheLockScreen() async throws {
     let v = try await inLounge()

@@ -18,6 +18,16 @@ public struct DockState: Equatable, Sendable {
     self.output = output
     self.deafenedByModerator = deafenedByModerator
   }
+
+  /// What the Microphone button asks: mute (`true`) or unmute, or nil where it is not the person's to open (no microphone, a
+  /// moderator's mute or deafen). Unmuting undeafens too, so a deafened person's asks to unmute (clients/phone-core/cases/voice.json).
+  public var micPress: Bool? {
+    guard !deafenedByModerator, mic == .on || mic == .muted else { return nil }
+    return !(mic == .muted || deafened)
+  }
+
+  /// What the Headset button asks: deafen (`true`) or undeafen, or nil under a moderator's deafen.
+  public var headsetPress: Bool? { deafenedByModerator ? nil : !deafened }
 }
 
 /// Where the sound can come out.
