@@ -5,6 +5,14 @@
 # Release code built for size with LTO (the profile `phone-lto` of Cargo.toml), API level 28, with the NDK's clang as in M0's
 # env-android.sh. The library alone (`cargo rustc --crate-type cdylib`): where the crate types include lib or staticlib
 # (Cargo.toml), rustc applies no LTO. The glue comes from a `phone` build without LTO, whose UniFFI metadata stands as written.
+# With voice (the `voice` feature, phone voice plan section 5, task A1): libwebrtc is LiveKit's prebuilt Android one,
+# fetched and checked against its SHA-256 by scripts/fetch-libwebrtc.sh into $CARGO_TARGET_DIR/libwebrtc/ and linked through
+# LK_CUSTOM_WEBRTC (webrtc-sys downloads nothing). cargo applies webrtc-sys's own JNI link arguments to webrtc-sys alone,
+# so the final link here exports the Java_livekit_org_webrtc_* natives that libwebrtc.a defines (an @rsp of --undefined and
+# --export-dynamic-symbol, and a version script naming them). LiveKit's Java classes, libwebrtc.jar, go to
+# $PHONE_ENGINE_OUT/libs/ for :engine. scripts/check-engine-so.sh then checks each stripped library.
+# PHONE_ENGINE_PROBE=1 adds the testing probe (the feature factory-probe: the app's FactoryOnThePhone test); never for a
+# library that ships, so give it a PHONE_ENGINE_OUT of its own (check-engine-so.sh fails a shipped library that has it).
 # Usage: build-android.sh [arm64|x86_64]...    (no argument: both)
 # Needs ANDROID_HOME with NDK 28.2.13676358, and the Rust targets aarch64-linux-android and x86_64-linux-android.
 # PHONE_ENGINE_OUT defaults to ~/.cache/dg/target-phone-app/android, CARGO_TARGET_DIR to ~/.cache/dg/target-phone-app.
@@ -21,12 +29,21 @@ ndk=$ANDROID_HOME/ndk/28.2.13676358
 bin=$ndk/toolchains/llvm/prebuilt/$(uname | tr '[:upper:]' '[:lower:]')-x86_64/bin
 [ -d "$bin" ] || { echo "build-android.sh: no NDK 28.2.13676358 under $ANDROID_HOME/ndk" >&2; exit 2; }
 
+features=voice
+check_probe=()
+if [ "${PHONE_ENGINE_PROBE:-}" = 1 ]; then features=voice,factory-probe; check_probe=(--probe); fi
+# webrtc-sys finds the NDK's tools through ANDROID_NDK_HOME.
+export ANDROID_NDK_HOME=$ndk
+webrtc_root=$CARGO_TARGET_DIR/libwebrtc
+mkdir -p "$webrtc_root" "$out/libs"
+rm -f "$out/libs/libwebrtc.jar"
+
 abis=("$@")
 [ ${#abis[@]} -gt 0 ] || abis=(arm64 x86_64)
 for abi in "${abis[@]}"; do
   case "$abi" in
-    arm64) cpu=aarch64; dir=arm64-v8a ;;
-    x86_64) cpu=x86_64; dir=x86_64 ;;
+    arm64) cpu=aarch64; dir=arm64-v8a; archive=android-arm64-release ;;
+    x86_64) cpu=x86_64; dir=x86_64; archive=android-x64-release ;;
     *) echo "usage: build-android.sh [arm64|x86_64]..." >&2; exit 2 ;;
   esac
   target=$cpu-linux-android
@@ -34,17 +51,39 @@ for abi in "${abis[@]}"; do
   [ -x "$clang" ] || { echo "build-android.sh: no NDK compiler at $clang" >&2; exit 2; }
   var=${target//-/_}
   upper=$(echo "$var" | tr '[:lower:]' '[:upper:]')
-  # The cc crate (SQLite, aws-lc) and the linker take the NDK's clang for this target only.
+  # The reviewed libwebrtc: fetched and checked once, then kept (a folder of the build's own, under CARGO_TARGET_DIR).
+  webrtc=$webrtc_root/$archive
+  [ -d "$webrtc" ] || bash "$here/../../scripts/fetch-libwebrtc.sh" "$target" "$webrtc_root" >/dev/null
+  [ -f "$webrtc/lib/libwebrtc.a" ] && [ -f "$webrtc/libwebrtc.jar" ] || { echo "build-android.sh: no libwebrtc in $webrtc" >&2; exit 1; }
+  # The natives libwebrtc.jar's classes call, as libwebrtc.a defines them: kept and exported at the final link.
+  jni=$CARGO_TARGET_DIR/jni-$target
+  mkdir -p "$jni"
+  "$bin/llvm-nm" --defined-only --format=just-symbols "$webrtc/lib/libwebrtc.a" 2>/dev/null \
+    | grep -E '^Java_livekit_org_webrtc_' | sort -u > "$jni/symbols.txt"
+  [ -s "$jni/symbols.txt" ] || { echo "build-android.sh: $webrtc/lib/libwebrtc.a defines no Java_livekit_org_webrtc_*" >&2; exit 1; }
+  sed 's/.*/-Wl,--undefined=&\n-Wl,--export-dynamic-symbol=&/' "$jni/symbols.txt" > "$jni/link.rsp"
+  { printf 'JNI_WEBRTC {\n\tglobal: '; paste -sd';' "$jni/symbols.txt" | sed 's/;/; /g'; printf '; \n};\n'; } > "$jni/webrtc_jni.map"
+  # The cc crate (SQLite, aws-lc, webrtc-sys's C++) and the linker take the NDK's clang for this target only.
   ndk_env=("CC_$var=$clang" "CXX_$var=$clang++" "AR_$var=$bin/llvm-ar" "CXXSTDLIB_$var=c++_static"
-    "CARGO_TARGET_${upper}_LINKER=$clang")
+    "CARGO_TARGET_${upper}_LINKER=$clang" "LK_CUSTOM_WEBRTC=$webrtc")
   env "${ndk_env[@]}" nice -n 19 cargo rustc --manifest-path "$here/Cargo.toml" --locked --profile phone-lto --lib \
-    --target "$target" --crate-type cdylib
+    --target "$target" --crate-type cdylib --features "$features" \
+    -- -C "link-arg=@$jni/link.rsp" -C "link-arg=-Wl,--version-script=$jni/webrtc_jni.map"
   mkdir -p "$out/jniLibs/$dir"
   "$bin/llvm-strip" --strip-unneeded -o "$out/jniLibs/$dir/libphone_engine.so" \
     "$CARGO_TARGET_DIR/$target/phone-lto/libphone_engine.so"
+  LLVM_BIN=$bin bash "$here/../../scripts/check-engine-so.sh" "$out/jniLibs/$dir/libphone_engine.so" \
+    "$webrtc/lib/libwebrtc.a" "${check_probe[@]}"
+  # One jar for every ABI: the archives carry the same classes.
+  if [ -f "$out/libs/libwebrtc.jar" ]; then
+    cmp -s "$webrtc/libwebrtc.jar" "$out/libs/libwebrtc.jar" || { echo "build-android.sh: $archive's libwebrtc.jar differs from the other ABI's" >&2; exit 1; }
+  else
+    cp "$webrtc/libwebrtc.jar" "$out/libs/libwebrtc.jar"
+  fi
   if [ -z "${built:-}" ]; then
     # The glue's library, from the first target: the plain `phone` build, without LTO.
-    env "${ndk_env[@]}" nice -n 19 cargo build --manifest-path "$here/Cargo.toml" --locked --profile phone --lib --target "$target"
+    env "${ndk_env[@]}" nice -n 19 cargo build --manifest-path "$here/Cargo.toml" --locked --profile phone --lib --target "$target" \
+      --features "$features"
     built=$CARGO_TARGET_DIR/$target/phone/libphone_engine.so
   fi
 done
@@ -66,5 +105,5 @@ jdk=${jdk:-${JAVA_HOME:-}}
   nice -n 19 ./gradlew -q :engine:compileDebugKotlin)
 
 for so in "$out"/jniLibs/*/libphone_engine.so; do
-  echo "$(stat -c %s "$so") bytes  ${so#"$out/"}"
+  echo "$(stat -c %s "$so") bytes, $(gzip -9 -c "$so" | wc -c) gzip -9  ${so#"$out/"}"
 done

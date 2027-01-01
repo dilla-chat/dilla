@@ -2169,6 +2169,8 @@ test('mobile-ok reports on every change, and passes when no phone job had to run
     ['the test host not handed on', '            echo "DILLA_TESTHOST=$GITHUB_WORKSPACE/target/dilla-testhost"\n', '', 'job "engine" is missing: echo "DILLA_TESTHOST='],
     ['the engine\'s inputs missing from the filter', '      phone-engine: ${{ steps.areas.outputs.phone-engine }}\n', '', 'job "changes" is missing: phone-engine:'],
     ['no engine before Gradle', '      - run: bash clients/phone-engine/build-android.sh x86_64\n', '', 'job "android" is missing: - run: bash clients/phone-engine/build-android.sh x86_64'],
+    ['the engine library check gone', '      - run: bash scripts/check-engine-so.sh "$PHONE_ENGINE_OUT/jniLibs/x86_64/libphone_engine.so" "$CARGO_TARGET_DIR/libwebrtc/android-x64-release/lib/libwebrtc.a"\n', '', 'job "android" is missing: - run: bash scripts/check-engine-so.sh'],
+    ['the engine library check\'s test gone', '      - run: node --test scripts/check-engine-so.test.mjs\n', '', 'job "android" is missing: - run: node --test scripts/check-engine-so.test.mjs'],
     ['the engine for both ABIs, without the Rust target of the phones', '      - run: rustup target add x86_64-linux-android\n', '', 'job "android" is missing: - run: rustup target add x86_64-linux-android'],
     ['no NDK', " 'ndk;28.2.13676358'", '', "job \"android\" is missing: 'ndk;28.2.13676358'"],
     ['Gradle without the verification metadata in force', ' --dependency-verification strict', ' --dependency-verification lenient', 'job "android" is missing: run: ./gradlew'],
@@ -2630,6 +2632,8 @@ const UNFOLLOWED = {
   'scripts/gen-phone-design.test.mjs': { calls: 1, starts: ['scripts/gen-phone-design.mjs'] },
   'scripts/check-phone-sources.test.mjs': { calls: 4, starts: ['scripts/check-phone-sources.mjs'] },
   'scripts/phone-shots-list.test.mjs': { calls: 1, starts: ['scripts/phone-shots-list.mjs'] },
+  // The engine library check, run by its test through bash on libraries it builds with cc and ar (no package imported).
+  'scripts/check-engine-so.test.mjs': { calls: 2, starts: ['scripts/check-engine-so.sh'] },
 };
 
 /**

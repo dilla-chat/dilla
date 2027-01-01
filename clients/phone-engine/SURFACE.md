@@ -316,7 +316,7 @@ and runs the desktop's call driver (`dilla-call-session`: its fail-closed epochs
 bounded end); nothing of the call lives in Kotlin or Swift but the platform's call and audio session.
 
 Since E2 (1 January 2027) the calls run the call driver (`src/voice.rs`). On Android every call that opens media still
-answers `E_VOICE_NOT_READY` until `initAndroid` exists (task A2). What v1's engine does not produce yet, though the
+answers `E_VOICE_NOT_READY` until the app has called `initAndroid` (task A2, below). What v1's engine does not produce yet, though the
 records carry it: `Door.Full`, `Door.HeldBack` and `Door.NetworkBlocks` (a preview's door is `Open`, `Joining` or
 `Gone`), `RoomBanner.Moved`, `VoicePersonView.idle` (always false), and `RoomEnd.TakenOver` (a takeover reads
 `Removed`). `dock.mic` is `Off` only from the session's real state: a call running listen-only, or one whose microphone

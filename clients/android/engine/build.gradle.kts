@@ -1,5 +1,7 @@
-// The phone engine for Android: the Kotlin glue that UniFFI generates and the library for each ABI, both written by
-// clients/phone-engine/build-android.sh into PHONE_ENGINE_OUT (by default the folder the script uses). Neither is in the repository.
+// The phone engine for Android: the Kotlin glue that UniFFI generates, the library for each ABI and LiveKit's Java classes
+// (libwebrtc.jar, from the same SHA-256-checked archive as the libwebrtc the library links), all written by
+// clients/phone-engine/build-android.sh into PHONE_ENGINE_OUT (by default the folder the script uses). None is in the
+// repository. NativeInit (src/main/kotlin) is the one hand-written part.
 plugins {
     id("com.android.library")
     id("org.jetbrains.kotlin.android")
@@ -14,6 +16,8 @@ android {
         minSdk = 28
         // The platform's own runner: the smoke test needs nothing that is not on the phone already.
         testInstrumentationRunner = "android.test.InstrumentationTestRunner"
+        // An app that shrinks keeps what native code and JNA reach by name.
+        consumerProguardFiles("consumer-rules.pro")
     }
     useLibrary("android.test.runner")
     useLibrary("android.test.base")
@@ -49,8 +53,8 @@ for (variant in listOf("Debug", "Release")) {
 // Without the script's output there is nothing to build: say so before Kotlin does.
 tasks.named("preBuild") {
     doFirst {
-        check(file("$built/kotlin/chat/dilla/engine/phone_engine.kt").exists()) {
-            "no engine glue in $built: run clients/phone-engine/build-android.sh first"
+        check(file("$built/kotlin/chat/dilla/engine/phone_engine.kt").exists() && file("$built/libs/libwebrtc.jar").exists()) {
+            "no engine glue or libwebrtc.jar in $built: run clients/phone-engine/build-android.sh first"
         }
     }
 }
@@ -58,4 +62,6 @@ tasks.named("preBuild") {
 dependencies {
     // The generated glue calls the library through JNA; the aar brings JNA's own native part for each ABI.
     api("net.java.dev.jna:jna:5.19.1@aar")
+    // LiveKit's livekit.org.webrtc classes, whose natives the library exports (check-engine-so.sh).
+    api(files("$built/libs/libwebrtc.jar"))
 }

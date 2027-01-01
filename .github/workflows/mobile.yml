@@ -100,7 +100,15 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - name: sccache server, with a local-only fallback
         run: bash scripts/ci-sccache-start.sh
+      # With voice: libwebrtc from scripts/fetch-libwebrtc.sh (its SHA-256 pinned), linked through LK_CUSTOM_WEBRTC.
       - run: bash clients/phone-engine/build-android.sh x86_64
+      # The library as it ships (phone voice plan, A1; build-android.sh runs it too): every Java_livekit_org_webrtc_* of the
+      # libwebrtc.a it linked exported, JNI_OnLoad and initAndroid, UniFFI, 16 KB LOAD alignment, no testing probe, the size.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: .nvmrc
+      - run: node --test scripts/check-engine-so.test.mjs
+      - run: bash scripts/check-engine-so.sh "$PHONE_ENGINE_OUT/jniLibs/x86_64/libphone_engine.so" "$CARGO_TARGET_DIR/libwebrtc/android-x64-release/lib/libwebrtc.a"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |

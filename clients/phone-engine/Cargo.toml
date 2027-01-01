@@ -27,6 +27,10 @@ testing = [
 # Voice, v1 (SURFACE.md): the voice channels' calls and records. On in the shipped phone builds once E2 runs the call
 # driver under them; until then (task E1) the calls answer E_VOICE_NOT_READY and the views are empty.
 voice = ["dep:dilla-media", "dep:dilla-call-session", "dep:livekit", "dep:webrtc-sys"]
+# Testing only (the app's instrumented FactoryOnThePhone): `voice_factory_probe`. Never in a shipped library:
+# build-android.sh builds it only with PHONE_ENGINE_PROBE=1, into a folder of its own, and check-engine-so.sh fails a
+# library that has it unless asked for one.
+factory-probe = ["voice"]
 
 [dependencies]
 dilla-client = { path = "../desktop/dilla-client", default-features = false }
@@ -43,6 +47,12 @@ uniffi = "=0.33.0"
 tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
 url = "2"
 zeroize = "1"
+
+# Android's JNI entry points (src/android.rs): the JNI types, and the context cpal's AAudio host reads (the one copy
+# cpal links, already in the lock).
+[target.'cfg(target_os = "android")'.dependencies]
+jni-sys = "=0.3.1"
+ndk-context = "=0.1.1"
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
 libc = "0.2"
