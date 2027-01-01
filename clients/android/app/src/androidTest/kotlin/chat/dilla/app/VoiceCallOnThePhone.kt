@@ -194,6 +194,35 @@ class VoiceCallOnThePhone {
         assertEndedWithTheMicrophoneClosed()
     }
 
+    @Test fun aLeaveBeforeTelecomAddsTheCallLeavesNoTelecomEntry() {
+        // The service is in the foreground; the leave lands before Telecom is asked to add the call.
+        app.voice.system.beforeAddCall = { app.voice.controller.leave() }
+        try {
+            assertNull(join())
+            assertEndedWithTheMicrophoneClosed(leaves = 1)
+            SystemClock.sleep(3_000)
+            assertFalse("no self-managed entry left in Telecom", telecomHasACall(state = null))
+        } finally {
+            app.voice.system.beforeAddCall = {}
+        }
+    }
+
+    @Test fun aStartThatTimesOutWhileTelecomAddsTheCallLeavesNoTelecomEntry() {
+        // Telecom is asked to add the call only after the start's ten seconds: the call ended as refused (Telecom not to be told), and
+        // the call Telecom then adds is ended there all the same.
+        app.voice.system.beforeAddCall = { kotlinx.coroutines.delay(11_000) }
+        try {
+            assertNull(join())
+            waitUntil("the start given up", within = 20_000) { !app.voice.controller.isLive }
+            SystemClock.sleep(6_000)
+            assertFalse("no self-managed entry left in Telecom", telecomHasACall(state = null))
+            waitUntil("the service gone") { !serviceRuns() }
+            assertFalse(VoiceCallService.isShowing(context))
+        } finally {
+            app.voice.system.beforeAddCall = {}
+        }
+    }
+
     @Test fun aSecondJoinIsBusyAndStartsNoSecondService() {
         joined()
         assertEquals("E_CALL_BUSY", join())
