@@ -15,9 +15,10 @@
  *     gallery and its fixtures invent their texts and lengths: there those two rules do not hold. Tests, models and package
  *     files hold no view, or one that is wrong on purpose: there only the last three rules hold.
  *   - The one log is Diag (clients/android/app/…/Diag.kt, clients/ios/App/Dilla/Diag.swift; phone voice plan, section 6): it
- *     logs only in a debug build (Kotlin: under `if (on)`, which only a debuggable build turns on; Swift: inside `#if DEBUG`),
- *     and it takes a DiagCode alone, an enum with no value of its own, never a name, an id or an error's text. A call of it
- *     anywhere names a DiagCode case, nothing else.
+ *     logs only in a debug build, as fixed when the app is built (Kotlin: `if (BuildConfig.DEBUG) Log.d("dilla", code.name)`
+ *     as one statement; Swift: `code.rawValue` inside `#if DEBUG`), holds no state that could turn it on, and takes a DiagCode
+ *     alone, an enum with no value of its own, never a name, an id or an error's text. A call of it anywhere names a DiagCode
+ *     case, nothing else.
  *   - What the generator wrote for the views is left out, file by file.
  *   - No file that a tool makes for one person or one Mac is in git: Xcode's per-user state (it names devices) and what
  *     generate.sh writes. Ignoring them is not enough, as `git add -f` takes them anyway.
@@ -382,26 +383,31 @@ export function check(source, language, { rules = 'views', palette = false, keys
     const given = key && source.slice(key.from, key.to).trim();
     if (given && !/^(?:"[^"$]*"|[A-Z]\w*(?:\.[A-Z]\w*)*(?:::class)?)$/.test(given)) add(m.index, 'rows with a key: one that comes from what the row shows may come twice, so it goes through rows(…) of Lists.kt');
   }
-  // Diag's own log, where a debug build alone reaches it: Kotlin under `if (on)` on its line, Swift inside `#if DEBUG`.
+  // Diag's own log, where a debug build alone reaches it, as fixed at build time, and with the code's name as all it says: Kotlin
+  // `if (BuildConfig.DEBUG) Log.d("dilla", code.name)` as one statement, Swift `code.rawValue` alone inside `#if DEBUG`.
   const debugOnly = language === 'kt'
-    ? (at) => /\bif\s*\(\s*on\s*\)/.test(lines[line(at) - 1].slice(0, at - source.lastIndexOf('\n', at - 1) - 1))
-    : (at) => [...code.matchAll(/#if\s+DEBUG\b[^]*?#endif/g)].some((m) => at > m.index && at < m.index + m[0].length);
+    ? (at) => /\bif\s*\(\s*BuildConfig\.DEBUG\s*\)\s*$/.test(code.slice(0, at)) && /^Log\.d\(\s*"dilla"\s*,\s*code\.name\s*\)/.test(source.slice(at))
+    : (at) => [...code.matchAll(/#if\s+DEBUG\b[^]*?#endif/g)].some((m) => at > m.index && at < m.index + m[0].length) && /^Logger\(subsystem:\s*"chat\.dilla",\s*category:\s*"diag"\)\.debug\("\\\(code\.rawValue, privacy: \.public\)"\)/.test(source.slice(at));
   for (const m of code.matchAll(LOGS[language])) {
     if (diag && (debugOnly(m.index) || /^\s*import\s/.test(lines[line(m.index) - 1]))) continue;
-    add(m.index, diag ? 'a log call outside the debug build: Diag logs only under `if (on)` (Kotlin) or `#if DEBUG` (Swift)' : 'a log call: the shell logs nothing, but through Diag with a DiagCode');
+    add(m.index, diag ? 'a log call outside the debug build, or saying more than the code: Diag logs `code.name` under `if (BuildConfig.DEBUG)` (Kotlin), `code.rawValue` inside `#if DEBUG` (Swift)' : 'a log call: the shell logs nothing, but through Diag with a DiagCode');
   }
   if (diag) {
+    // Nothing a running app could turn the log on with: no state, no switch, no debuggable flag read at run time.
+    for (const m of code.matchAll(language === 'kt' ? /\b(?:var|lateinit)\b|\bFLAG_DEBUGGABLE\b|\bisDebuggable\b/g : /\bvar\b|\bstatic\s+let\b/g)) add(m.index, 'state in Diag: its log is fixed when the app is built, not switched at run time');
     // What Diag takes: a DiagCode alone, an enum with no value of its own.
     const params = language === 'kt' ? /\bfun\s+\w+\s*\(([^)]*)\)/g : /\bfunc\s+\w+\s*\(([^)]*)\)/g;
     for (const m of code.matchAll(params)) {
       const given = m[1].split(',').map((p) => p.trim()).filter(Boolean);
-      if (given.some((p) => !(language === 'kt' ? /^\w+\s*:\s*(?:DiagCode|Boolean)$/ : /^(?:_\s+)?\w+\s*:\s*(?:DiagCode|Bool)$/).test(p))) add(m.index, 'Diag takes a DiagCode, never a text, a name or an id');
+      if (given.some((p) => !(language === 'kt' ? /^\w+\s*:\s*DiagCode$/ : /^(?:_\s+)?\w+\s*:\s*DiagCode$/).test(p))) add(m.index, 'Diag takes a DiagCode, never a text, a name or an id');
     }
     const enumStart = language === 'kt' ? /\benum\s+class\s+DiagCode\b\s*(\()?/ : /\benum\s+DiagCode\b/;
     const e = enumStart.exec(code);
     if (!e) add(0, 'Diag without its DiagCode enum');
     else if (e[1] || (language === 'swift' && /\bcase\s+\w+\s*\(/.test(code.slice(e.index, closing(code, code.indexOf('{', e.index)))))) add(e.index, 'a DiagCode that holds a value: codes only');
   }
+  // Diag has no switch, and nothing calls one.
+  for (const m of code.matchAll(/\bDiag\s*\.\s*(?!note\b)\w+\s*\(/g)) add(m.index, 'Diag has nothing but note(code): its log is fixed when the app is built');
   // A call of Diag names a code and nothing else.
   for (const m of code.matchAll(/\bDiag\s*\.\s*note\s*\(/g)) {
     const to = closing(code, m.index + m[0].length - 1);

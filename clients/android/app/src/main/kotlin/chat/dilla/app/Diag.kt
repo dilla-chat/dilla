@@ -13,18 +13,10 @@ enum class DiagCode {
     AudioRouteChanged,
 }
 
-/** The app's one log, on only in a debuggable build (MainActivity's FLAG_DEBUGGABLE), never in a release. Used nowhere yet. */
+/** The app's one log, in a debug build alone: BuildConfig.DEBUG is fixed when the app is built, false in a release. Used nowhere yet. */
 object Diag {
-    @Volatile
-    private var on = false
-
-    /** Turns the log on for a debuggable build. */
-    fun start(debuggable: Boolean) {
-        on = debuggable
-    }
-
     /** Notes `code`. */
     fun note(code: DiagCode) {
-        if (on) Log.d("dilla", code.name)
+        if (BuildConfig.DEBUG) Log.d("dilla", code.name)
     }
 }

@@ -28,6 +28,8 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     lint.checkReleaseBuilds = false
+    // BuildConfig.DEBUG: Diag logs in a debug build alone, fixed when the app is built (check-phone-sources.mjs).
+    buildFeatures.buildConfig = true
     buildTypes {
         // Not debuggable, so the app takes no loopback address (MainActivity: FLAG_DEBUGGABLE). Not shrunk in v0: the
         // UniFFI glue reaches the engine through JNA, which finds its classes and methods by reflection, and R8 would need
