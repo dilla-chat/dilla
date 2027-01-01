@@ -347,7 +347,7 @@ test('the iPhone app that ships takes nothing that a test asks for', () => {
   assert.deepEqual(whats(checkShipping(linked, {})), ['the app that ships takes StandInEngine', 'the app that ships takes ScreenFixtures']);
   assert.deepEqual(whats(checkShipping(project.replace('      - Dilla\n      - path', '      - Dilla\n      - TestHost\n      - path'), {})), ['the app that ships takes TestHost']);
   // The switches, the stand-in, and the test host outside its condition.
-  for (const source of ['if arguments.contains("-asNew") { wipe() }', 'if arguments.contains("-standIn") { use() }', 'import StandInEngine', 'return StandIn(keys: keys)', 'import ScreenFixtures'])
+  for (const source of ['if arguments.contains("-asNew") { wipe() }', 'if arguments.contains("-standIn") { use() }', 'if arguments.contains("-voiceFactoryCheck") { check() }', 'import StandInEngine', 'return StandIn(keys: keys)', 'import ScreenFixtures'])
     assert.equal(checkShipping(project, { 'A.swift': source }).length, 1, source);
   assert.deepEqual(whats(checkShipping(project, { 'A.swift': 'let a = TestHost.engine(keys, arguments, root: root)' })), ['the test host is reached outside #if TEST_HOST']);
   // In a comment, or inside #if TEST_HOST, it is not built into the app.

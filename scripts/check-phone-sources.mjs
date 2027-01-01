@@ -370,8 +370,11 @@ export function check(source, language, { rules = 'views', palette = false, keys
   return [...found.values()].sort((a, b) => a.line - b.line);
 }
 
-/** What only the walk's tests may ask of the iPhone app: the stand-in, the fixtures, and the switches that make a phone new or invented. */
-const ASKED_BY_TESTS = /\b(?:StandInEngine|ScreenFixtures|StandIn)\b|"-(?:standIn|asNew)"/g;
+/**
+ * What only the walk's tests may ask of the iPhone app: the stand-in, the fixtures, the switches that make a phone new or invented,
+ * and the one that runs the voice factory check.
+ */
+const ASKED_BY_TESTS = /\b(?:StandInEngine|ScreenFixtures|StandIn)\b|"-(?:standIn|asNew|voiceFactoryCheck)"/g;
 /**
  * The iPhone app that ships holds nothing that a test asks for: [{ line, what }]. `project`: App/project.yml; `sources`: { name: text }
  * of App/Dilla. The test host (App/TestHost) has it, and the app's code reaches it only inside `#if TEST_HOST`.
