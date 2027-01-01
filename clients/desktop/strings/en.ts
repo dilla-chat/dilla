@@ -209,6 +209,7 @@ export const en = {
   // The desktop's fatal boot splash reads this key (clients/desktop boot.rs secondary_key); strings.rs is generated from here.
   'mobile.switchInstance': 'Switch instance',
   'dialog.close': 'Close',
+  'common.open': 'Open',
   'toast.from': 'Message from Dilla',
   'onboarding.step': 'New account · step {n} of {total}',
   'onboarding.back': 'Back',

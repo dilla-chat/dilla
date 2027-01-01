@@ -332,6 +332,7 @@
     <string name="chperm_create_private">Private channel</string>
     <string name="chperm_privateTag">private</string>
     <string name="commands_retry">Retry</string>
+    <string name="common_open">Open</string>
     <string name="create_actions">Server actions</string>
     <string name="d_discard">Discard</string>
     <string name="d1_day_today">Today</string>
@@ -620,7 +621,6 @@
     <string name="history_unchecked">Some messages could not be checked yet.</string>
     <string name="home_empty_body">Direct messages stay between you and the people in them.</string>
     <string name="home_tab">Home</string>
-    <string name="hostReports_file_open">Open</string>
     <string name="i_mentioned_you_channel_server">mentioned you · #%1$s · %2$s</string>
     <string name="i_open_dilla_to_read_it">Open Dilla to read it</string>
     <string name="i_this_phone_has_no_push">This phone has no push service. To get messages while Dilla is closed, keep a permanent notice or allow Dilla to run in the background.</string>

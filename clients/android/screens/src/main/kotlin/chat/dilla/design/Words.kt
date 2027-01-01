@@ -1603,6 +1603,11 @@ object Words {
     fun commandsRetry(): String =
         stringResource(R.string.commands_retry)
 
+    /** Open */
+    @Composable
+    fun commonOpen(): String =
+        stringResource(R.string.common_open)
+
     /** Server actions */
     @Composable
     fun createActions(): String =
@@ -2847,11 +2852,6 @@ object Words {
     @Composable
     fun homeTab(): String =
         stringResource(R.string.home_tab)
-
-    /** Open */
-    @Composable
-    fun hostReportsFileOpen(): String =
-        stringResource(R.string.hostReports_file_open)
 
     /** mentioned you · #{channel} · {server} */
     @Composable

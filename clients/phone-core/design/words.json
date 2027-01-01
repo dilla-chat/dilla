@@ -1,5 +1,6 @@
 {
   "desktop": [
+    "common.open",
     "onboarding.startOver.confirm",
     "activity.file",
     "activity.poll",
@@ -99,7 +100,6 @@
     "history.sharedBy",
     "home.empty.body",
     "home.tab",
-    "hostReports.file.open",
     "join.error.forbidden",
     "join.error.invalid",
     "join.error.malformed",
