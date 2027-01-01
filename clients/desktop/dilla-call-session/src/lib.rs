@@ -5,18 +5,33 @@
 //! [`MuteSwitch`] ([`follow_call`], closed on every way out), who speaks ([`speaking_set`]), and the join's end
 //! ([`until_over`]). `scripts/check-one-call-driver.mjs` keeps it the only copy.
 //!
+//! The audio loop itself is [`CallSession`] ([`session`]): one per process, on a runtime of its own, behind a
+//! [`Platform`] (the microphone's permission, push to talk or not, the platform's hold, route changes, the input stage).
+//! Its features, both off by default (the phones' build): `share` (camera and screen shares, their sound, the video
+//! frames) and `sounds` (the soundboard and the About theme in the call's speaker mix); the desktop turns both on.
+//!
 //! [`MediaLink`]: dilla_client::features::voice::MediaLink
 //! [`MuteSwitch`]: dilla_media::MuteSwitch
 
+pub mod conn;
 mod epochs;
 mod link;
 mod mic;
+mod platform;
+pub mod session;
 mod speaking;
+pub mod stats_report;
 
 // apply_epoch, follow_mute, drive, mic_open and speaking_due stay inside the crate until S2's driver needs them outside.
 pub use epochs::{MediaSlot, feed_epochs, token_of};
 pub use link::{CallOver, is_current, same_join, session_closed, superseded, until_over};
-pub use mic::{follow_apart, follow_call, mic_want, own_gate, own_switches};
+pub use mic::{MicInputs, follow_apart, follow_call, mic_want, own_gate, own_switches};
+pub use platform::{Platform, PlatformControls};
+pub use session::{CallSession, Parts};
+#[cfg(feature = "sounds")]
+pub use session::{CallSounds, SoundArm, ThemeWatch};
+#[cfg(feature = "share")]
+pub use session::{ShareParts, VideoFeed};
 pub use speaking::{hex, publish_speaking, speaking_set, unhex};
 
 #[cfg(test)]

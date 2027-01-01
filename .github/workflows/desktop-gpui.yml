@@ -277,6 +277,11 @@ jobs:
         shell: bash
       - run: cargo clippy $GPUI_CRATES --all-targets --locked --keep-going -- -D warnings  # every crate's lints in one run
         shell: bash
+      # The call driver as the phones build it (phone voice plan, S2): without its share and sounds features, which the
+      # desktop's build above turns on.
+      - name: The call driver without share and sounds (Linux)
+        if: runner.os == 'Linux' && !cancelled()
+        run: cargo clippy -p dilla-call-session --lib --locked -- -D warnings
       # The window test runs on GPUI's test platform, so it needs no display. It runs after a lint failure too (the job stays
       # red): one unused import on Windows hid that OS's test results for a whole round (run 51792333069).
       - if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -635,6 +640,8 @@ jobs:
           cargo test -p dilla-media --test live --test call --test e2e_call --test capture --test app_audio --locked -- --ignored --skip bot_play_from_enter_to_first_audio_frame_meets_g3 --skip bot_next_queued_track_gap_is_under_150_ms --skip bot_repeated_track_starts_within_500_ms_at_p95 --skip a_new_device_uses_play_within_its_first_session
           # The Bot music timing tests (G3) are latency budgets: measured one at a time, not beside a Bot restart or another call.
           cargo test -p dilla-media --test call --locked -- --ignored --exact --test-threads=1 bot_play_from_enter_to_first_audio_frame_meets_g3 bot_next_queued_track_gap_is_under_150_ms bot_repeated_track_starts_within_500_ms_at_p95 a_new_device_uses_play_within_its_first_session
+          # The one call driver as the phones run it (phone voice plan, S2): audio only, no push to talk, a platform hold.
+          ALSA_CONFIG_PATH="$RUNNER_TEMP/asound-null.conf" cargo test -p dilla-call-session --test phone_call --locked -- --ignored
       - name: sccache statistics
         if: always()
         run: sccache --show-stats

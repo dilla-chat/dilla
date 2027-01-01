@@ -10,7 +10,8 @@
 pub mod afk;
 pub mod badge;
 pub mod chat;
-pub mod conn;
+// The connection statistics' books moved with the call driver (phone voice plan, S2).
+pub use dilla_call_session::conn;
 pub mod cues;
 pub mod frames;
 mod grid;
@@ -21,7 +22,6 @@ pub mod panel;
 pub mod session;
 mod stage;
 pub mod stats;
-mod stats_report;
 mod tile_name;
 pub(crate) use tile_name::mark_words;
 pub mod watching;
@@ -282,52 +282,8 @@ mod m {
     pub const DIVIDER_INSET_X: f32 = 4.0;
 }
 
-/// What the screen share's sound is, and who chose it (Task 44, D21). It belongs to one share (Jonas 2026-11-25): every
-/// share starts `Unset`, so a window brings its own application's sound, and a choice in the live panel holds until that
-/// share (or the call) ends. Share flow (2026-12-16): the share dialog's sound pills choose before a share; a window's
-/// default is its own (`Unset`, then `Window` once found), anything else is the person's (`Person`): a screen's
-/// default No sound, "All apps" (`AppSource::all_but_own`) or an application, and the system-picks form's choice.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum ShareSound {
-    /// Nothing chosen: a shared window brings its application's sound.
-    #[default]
-    Unset,
-    /// The person's choice in the live panel's sound row for this share: an application, or switched off (`None`). The
-    /// window's lookup landing late never replaces it.
-    Person(Option<dilla_media::app_audio::AppSource>),
-    /// What the shared window brings by itself: its application, found by the lookup. It goes when that share ends or
-    /// another share starts.
-    Window(dilla_media::app_audio::AppSource),
-}
-
-impl ShareSound {
-    /// The application whose sound the share carries, whoever chose it.
-    pub fn app(&self) -> Option<&dilla_media::app_audio::AppSource> {
-        match self {
-            ShareSound::Unset | ShareSound::Person(None) => None,
-            ShareSound::Person(Some(app)) | ShareSound::Window(app) => Some(app),
-        }
-    }
-
-    /// A share starts: from nothing, whatever the last one carried.
-    pub fn on_share(self) -> ShareSound {
-        ShareSound::Unset
-    }
-
-    /// The window's application was looked up for the current share: `Unset` and `Some(a)` become `Window(a)`;
-    /// everything else is kept (`None`: no owner, or it is not playing).
-    pub fn found(self, app: Option<dilla_media::app_audio::AppSource>) -> ShareSound {
-        match (self, app) {
-            (ShareSound::Unset, Some(app)) => ShareSound::Window(app),
-            (other, _) => other,
-        }
-    }
-
-    /// The share (or the call) ended: nothing is remembered for the next share.
-    pub fn ended(self) -> ShareSound {
-        ShareSound::Unset
-    }
-}
+// The screen share's sound and who chose it moved with the call driver (phone voice plan, S2).
+pub use dilla_call_session::session::ShareSound;
 
 /// #37: how often a window share whose application was not found is looked up again: the first lookup, then one every
 /// 2 s up to 20 s (eleven in all), then (Jonas 2026-12-16: a game may play only once it has loaded) one every 10 s for

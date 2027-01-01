@@ -16,27 +16,8 @@ use dilla_media::{LocalVideos, RemoteFrame, RemoteVideos, ShareKind, ShareOption
 use gpui::RenderImage;
 use tokio::sync::{Notify, watch};
 
-/// A screen share's quality: its frame height and its frame rate (`1080p60`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ShareQuality {
-    pub height: u16,
-    pub fps: u8,
-}
-
-impl ShareQuality {
-    /// The quality `options` chose: its resolution's height ("Source": `source_height`, the sent frame's own height,
-    /// `None` while no frame was sent) and its rate.
-    pub fn of_options(options: ShareOptions, source_height: Option<u32>) -> Option<Self> {
-        let height = match options.resolution.frame() {
-            Some((_, h)) => h,
-            None => source_height?,
-        };
-        Some(Self {
-            height: u16::try_from(height).unwrap_or(u16::MAX),
-            fps: u8::try_from(options.fps).unwrap_or(u8::MAX),
-        })
-    }
-}
+// A share's quality moved with the call driver (phone voice plan, S2): the call's loop tells the call of the own one.
+pub use dilla_call_session::session::ShareQuality;
 
 /// What a screen share's tile badge says (share quality badge plan): the sharer's chosen quality, what this device
 /// receives of it, and whether that is lower.

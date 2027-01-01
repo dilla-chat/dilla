@@ -16,16 +16,16 @@ workspace = true
 automation = ["test-hooks", "dilla-client/testing", "gpui/test-support", "gpui-platform/test-support", "dilla-desktop-ui/probe"]
 # The AppView hooks the tests drive (review M6: `forget_from_forced` signs out and wipes, so release builds do not have
 # it). The crate's own tests turn it on through the dev-dependency on itself below.
-test-hooks = ["dilla-desktop-ui/advances-seam"]
+test-hooks = ["dilla-desktop-ui/advances-seam", "dilla-call-session/test-hooks"]
 # The soundboard tests' recording speaker mix (Task 9): `dilla_media::playout::PlayoutSink::recording` and the media
 # session's sink override (`MediaSession::start_with_sink`). Never in a shipping build.
-testing = ["dilla-media/testing"]
+testing = ["dilla-media/testing", "dilla-call-session/testing"]
 
 [dependencies]
 dilla-client = { path = "../dilla-client" }
 dilla-media = { path = "../dilla-media" }
-# The one call driver (phone voice plan, section 2): the epochs, the microphone's switches, who speaks and the join's end.
-dilla-call-session = { path = "../dilla-call-session" }
+# The one call driver (phone voice plan, section 2): the call's media session, with the desktop's shares and sounds.
+dilla-call-session = { path = "../dilla-call-session", features = ["share", "sounds"] }
 dilla-desktop-ui = { path = "../dilla-desktop-ui" }
 # The emoji table: the picker's sections and search, the `:shortcodes:` and a received reaction's name.
 dilla-emoji = { path = "../dilla-emoji" }

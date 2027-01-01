@@ -1413,6 +1413,8 @@ export const GPUI_PINNED_STEPS = {
   desktopNodeTests: ["# Linux only, as in the old web CI: they read docs and generated CSS byte for byte, and a Windows checkout is CRLF.", "- if: runner.os == 'Linux'", `  run: ${DESKTOP_NODE_TESTS}`].join('\n'),
   // Every behaviour-gate test title has a row in clients/desktop/BEHAVIOUR-GATES.md (scripts/behaviour-gates.test.mjs, Task 28).
   behaviourGates: '- run: node --test scripts/behaviour-gates.test.mjs',
+  // The call driver as the phones build it (phone voice plan, S2): its library without the share and sounds features.
+  callDriverPhones: ['# The call driver as the phones build it (phone voice plan, S2): without its share and sounds features, which the', "# desktop's build above turns on.", '- name: The call driver without share and sounds (Linux)', "  if: runner.os == 'Linux' && !cancelled()", '  run: cargo clippy -p dilla-call-session --lib --locked -- -D warnings'].join('\n'),
   // One call driver (phone voice plan, section 2): the gate that keeps dilla-call-session the only copy of the call driver,
   // and the shipping code outside dilla-client off `Calls::join` and `media_epoch`. Never cut (plan section 11).
   oneCallDriver: ['# Linux only: the check reads source text, the same on every OS.', "- if: runner.os == 'Linux'", '  run: node --test scripts/check-one-call-driver.test.mjs', "- if: runner.os == 'Linux'", '  run: npm run check:one-call-driver'].join('\n'),
@@ -1568,6 +1570,8 @@ export const GPUI_PINNED_STEPS = {
     '    cargo test -p dilla-media --test live --test call --test e2e_call --test capture --test app_audio --locked -- --ignored --skip bot_play_from_enter_to_first_audio_frame_meets_g3 --skip bot_next_queued_track_gap_is_under_150_ms --skip bot_repeated_track_starts_within_500_ms_at_p95 --skip a_new_device_uses_play_within_its_first_session',
     '    # The Bot music timing tests (G3) are latency budgets: measured one at a time, not beside a Bot restart or another call.',
     '    cargo test -p dilla-media --test call --locked -- --ignored --exact --test-threads=1 bot_play_from_enter_to_first_audio_frame_meets_g3 bot_next_queued_track_gap_is_under_150_ms bot_repeated_track_starts_within_500_ms_at_p95 a_new_device_uses_play_within_its_first_session',
+    '    # The one call driver as the phones run it (phone voice plan, S2): audio only, no push to talk, a platform hold.',
+    '    ALSA_CONFIG_PATH="$RUNNER_TEMP/asound-null.conf" cargo test -p dilla-call-session --test phone_call --locked -- --ignored',
   ].join('\n'),
   // macOS CI plan (2026-11-16), Task 4 and D-D: a real CoreAudio default input and output for the macOS call tests, the
   // runner's own when present, else BlackHole 2ch pinned by SHA-256.
@@ -1648,10 +1652,10 @@ export const GPUI_PINNED_STEPS = {
 };
 
 /** The job(s) each GPUI_PINNED_STEPS entry must be in; an entry not named here belongs to the gpui-linux job. */
-const GPUI_PIN_JOBS = { rustfmt: ['gpui'], macParity: ['gpui'], macVideoToolbox: ['gpui'], tokens: ['gpui'], strings: ['gpui'], desktopNodeTests: ['gpui'], behaviourGates: ['gpui'], oneCallDriver: ['gpui'], node: ['gpui', 'gpui-linux'], build: ['gpui'], macAudio: ['gpui'], macCalls: ['gpui'], linuxNotifications: ['gpui'], audioFigures: ['gpui'], linuxGlobalMenu: ['gpui'], linuxPackageFormat: ['gpui'] };
+const GPUI_PIN_JOBS = { rustfmt: ['gpui'], macParity: ['gpui'], macVideoToolbox: ['gpui'], tokens: ['gpui'], strings: ['gpui'], desktopNodeTests: ['gpui'], behaviourGates: ['gpui'], oneCallDriver: ['gpui'], callDriverPhones: ['gpui'], node: ['gpui', 'gpui-linux'], build: ['gpui'], macAudio: ['gpui'], macCalls: ['gpui'], linuxNotifications: ['gpui'], audioFigures: ['gpui'], linuxGlobalMenu: ['gpui'], linuxPackageFormat: ['gpui'] };
 
 /** The GPUI crates' integration-test directories (relative to the repository root) and the `cargo test -p` crate each one's `--ignored` run names. */
-const GPUI_IGNORED_TEST_DIRS = [['clients/desktop/dilla-client/tests', 'dilla-client'], ['clients/desktop/dilla-desktop/tests', 'dilla-desktop'], ['clients/desktop/dilla-media/tests', 'dilla-media'], ['clients/desktop/dilla-desktop-ui/tests', 'dilla-desktop-ui'], ['clients/desktop/parity/tests', 'dilla-parity']];
+const GPUI_IGNORED_TEST_DIRS = [['clients/desktop/dilla-client/tests', 'dilla-client'], ['clients/desktop/dilla-desktop/tests', 'dilla-desktop'], ['clients/desktop/dilla-media/tests', 'dilla-media'], ['clients/desktop/dilla-call-session/tests', 'dilla-call-session'], ['clients/desktop/dilla-desktop-ui/tests', 'dilla-desktop-ui'], ['clients/desktop/parity/tests', 'dilla-parity']];
 /** Test files whose #[ignore] needs something CI cannot give (the real OS keychain, a developer's desktop session, a private PipeWire: scripts/private-pipewire-burst.sh). */
 const GPUI_IGNORED_BY_HAND = new Set(['clients/desktop/dilla-client/tests/store.rs', 'clients/desktop/dilla-media/tests/sound_server.rs', 'clients/desktop/dilla-media/tests/mic_bursts.rs']);
 /**

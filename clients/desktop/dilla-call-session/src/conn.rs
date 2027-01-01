@@ -81,12 +81,12 @@ const HISTORY_SPAN: Duration = Duration::from_secs(PING_WINDOW as u64);
 /// the call was out between them (a rejoin keeps the history), and the graph shows nothing there rather than smooth
 /// over the outage.
 const MAX_BRIDGE: Duration =
-    Duration::from_millis(super::session::LINK_EVERY.as_millis() as u64 * 5 / 2);
+    Duration::from_millis(crate::session::LINK_EVERY.as_millis() as u64 * 5 / 2);
 /// The most dock pings kept: a minute at one every 2 s, and one older that the oldest slot is drawn from.
 const HISTORY_CAP: usize = 32;
 
 /// The dock's 2 s pings of the last minute, with when each answered; `None` is a read with no ping (a gap). Kept in
-/// memory only, never written or logged; at most [`HISTORY_CAP`], so a full ring allocates nothing more.
+/// memory only, never written or logged; at most `HISTORY_CAP`, so a full ring allocates nothing more.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PingHistory(VecDeque<(Instant, Option<u32>)>);
 
@@ -150,7 +150,7 @@ impl PingHistory {
 pub struct Seed {
     /// One slot a second, oldest first, up to the second before `now`: each lies between two readings and takes the
     /// value on the straight line between them, in whole ms; the seconds after the newest reading hold it. A slot next to
-    /// a gap, across an outage ([`MAX_BRIDGE`]) or before the oldest reading has none and is left out (as a failed 1 s
+    /// a gap, across an outage (`MAX_BRIDGE`) or before the oldest reading has none and is left out (as a failed 1 s
     /// read adds no ping).
     pub slots: Vec<u32>,
     /// The real readings among the slots, oldest first, each with how many slots lie at or before it.

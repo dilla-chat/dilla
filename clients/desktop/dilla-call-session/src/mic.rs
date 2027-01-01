@@ -41,34 +41,65 @@ pub fn own_switches(s: &AppState, ask: MicAsk) -> MicAsk {
 
 /// What the call's microphone should be now, `(muted, deafened)`, from the state and the ask ([`own_switches`]) and the
 /// settings as they are now (review I2: the mode is read on every change of the state, so a switch to push to talk
-/// mid-call applies at once, as session.ts `setMode` does). A moderator's mute closes it whatever is asked.
-pub fn mic_want(prefs: &dilla_client::prefs::Prefs, s: &AppState, ask: MicAsk) -> (bool, bool) {
-    let ptt = VoiceValues::read(prefs).mode == InputMode::Ptt;
+/// mid-call applies at once, as session.ts `setMode` does). A moderator's mute closes it whatever is asked. Where push to
+/// talk does not apply (`ptt_allowed` false: a phone) a push-to-talk mode in the settings mutes nothing.
+pub fn mic_want(
+    prefs: &dilla_client::prefs::Prefs,
+    s: &AppState,
+    ask: MicAsk,
+    ptt_allowed: bool,
+) -> (bool, bool) {
+    let ptt = ptt_allowed && VoiceValues::read(prefs).mode == InputMode::Ptt;
     let (_, server_deaf) = dilla_client::features::voice_moderation::own_locked(s);
     let own = own_switches(s, ask);
     (!opens(s, own, ptt), own.deafened || server_deaf)
 }
 
-/// Applies `(muted, deafened)` ([`mic_want`]) as it is now and on every change of the state or the ask, and awaits nothing
+/// What a call's microphone follows ([`follow_call`]): the client's state, the person's last ask, the settings, and the
+/// platform's hold ([`crate::Platform`]), on a platform where push to talk applies or not.
+pub struct MicInputs {
+    pub states: watch::Receiver<Arc<AppState>>,
+    pub asks: watch::Receiver<MicAsk>,
+    pub prefs: dilla_client::prefs::Prefs,
+    /// While true (another call or the audio session took the media) the microphone and the speaker are closed; the
+    /// person's own switches are not touched, so their choice comes back with the release. Its sender gone, the last
+    /// hold stands.
+    pub hold: watch::Receiver<bool>,
+    pub ptt_allowed: bool,
+}
+
+/// Applies `(muted, deafened)` ([`mic_want`], or `(true, true)` while the platform holds the call) as it is now and on
+/// every change of the state, the ask or the hold, and awaits nothing
 /// else: nothing the call's loop or the client's publisher waits for can hold a mute back. Once no state can come any more
 /// it applies `(true, true)` and returns; ended from outside (the call is over) or by a panic it applies the same as it
 /// goes, also when it never ran. Nothing starts it again: a microphone whose follower is gone stays closed for the rest of its call. The ask's
 /// sender says nothing of an end: it may outlive the client, and once it is gone the last ask stands.
 pub(crate) fn follow_mute<F: FnMut((bool, bool))>(
-    mut states: watch::Receiver<Arc<AppState>>,
-    mut asks: watch::Receiver<MicAsk>,
-    prefs: dilla_client::prefs::Prefs,
+    inputs: MicInputs,
     apply: F,
 ) -> impl std::future::Future<Output = ()> + use<F> {
+    let MicInputs {
+        mut states,
+        mut asks,
+        prefs,
+        mut hold,
+        ptt_allowed,
+    } = inputs;
     let mut apply = EndsClosed(apply);
     async move {
         let mut applied = None;
         let mut asking = true;
+        let mut holding = true;
         loop {
             // The ask last: it is the newer of the two.
             let s = states.borrow_and_update().clone();
             let ask = *asks.borrow_and_update();
-            let want = mic_want(&prefs, &s, ask);
+            let held = *hold.borrow_and_update();
+            let want = if held {
+                (true, true)
+            } else {
+                mic_want(&prefs, &s, ask, ptt_allowed)
+            };
             if applied != Some(want) {
                 (apply.0)(want);
                 applied = Some(want);
@@ -76,6 +107,7 @@ pub(crate) fn follow_mute<F: FnMut((bool, bool))>(
             tokio::select! {
                 r = states.changed() => if r.is_err() { return },
                 r = asks.changed(), if asking => asking = r.is_ok(),
+                r = hold.changed(), if holding => holding = r.is_ok(),
             }
         }
     }
@@ -96,19 +128,12 @@ impl<F: FnMut((bool, bool))> Drop for EndsClosed<F> {
 /// switch at once, also while the call still joins. The call's loop ends on the same condition ([`until_over`](crate::until_over)), so a rejoin
 /// of the same call gets a switch and a follower of its own.
 pub fn follow_call(
-    states: watch::Receiver<Arc<AppState>>,
-    asks: watch::Receiver<MicAsk>,
-    prefs: dilla_client::prefs::Prefs,
+    inputs: MicInputs,
     links: watch::Receiver<Option<Arc<MediaLink>>>,
     link: Arc<MediaLink>,
     switch: MuteSwitch,
 ) -> impl std::future::Future<Output = ()> {
-    let mute = follow_mute(
-        states,
-        asks,
-        prefs,
-        drive(switch, links.clone(), link.clone()),
-    );
+    let mute = follow_mute(inputs, drive(switch, links.clone(), link.clone()));
     async move {
         tokio::select! {
             biased;
@@ -203,15 +228,21 @@ mod tests {
         let s = AppState::default();
         let ask = MicAsk::default();
         assert_eq!(
-            mic_want(&prefs, &s, ask),
+            mic_want(&prefs, &s, ask, true),
             (false, false),
             "voice activity: open"
         );
         prefs.set("voice.mode", &"ptt").unwrap();
         assert_eq!(
-            mic_want(&prefs, &s, ask),
+            mic_want(&prefs, &s, ask, true),
             (true, false),
             "push to talk, key up: muted"
+        );
+        // On a phone push to talk never applies: a synced push-to-talk mode does not mute it.
+        assert_eq!(
+            mic_want(&prefs, &s, ask, false),
+            (false, false),
+            "no push to talk here"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -221,6 +252,9 @@ mod tests {
         states: watch::Sender<Arc<AppState>>,
         asks: watch::Sender<MicAsk>,
         prefs: dilla_client::prefs::Prefs,
+        /// The platform's hold ([`crate::Platform`]): another call or the audio session took the media.
+        hold: watch::Sender<bool>,
+        ptt_allowed: bool,
         follower: std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>,
         applied: std::sync::mpsc::Receiver<(bool, bool)>,
         dir: std::path::PathBuf,
@@ -233,7 +267,12 @@ mod tests {
         }
 
         /// As [`start`](Followed::start), where `apply` gets each value once it is recorded.
-        fn applying(tag: &str, mut apply: impl FnMut((bool, bool)) + 'static) -> Self {
+        fn applying(tag: &str, apply: impl FnMut((bool, bool)) + 'static) -> Self {
+            Self::on(tag, true, apply)
+        }
+
+        /// As [`applying`](Followed::applying), on a platform where push to talk applies or (a phone) not.
+        fn on(tag: &str, ptt_allowed: bool, mut apply: impl FnMut((bool, bool)) + 'static) -> Self {
             let dir =
                 std::env::temp_dir().join(format!("dilla-follow-{tag}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
@@ -246,8 +285,16 @@ mod tests {
             s.account.user_id = Some(ME);
             let (states, rx) = watch::channel(Arc::new(s));
             let (asks, asked) = watch::channel(HELD);
+            let (hold, held) = watch::channel(false);
             let (tx, applied) = std::sync::mpsc::channel();
-            let follower = Box::pin(follow_mute(rx, asked, prefs.clone(), move |want| {
+            let inputs = MicInputs {
+                states: rx,
+                asks: asked,
+                prefs: prefs.clone(),
+                hold: held,
+                ptt_allowed,
+            };
+            let follower = Box::pin(follow_mute(inputs, move |want| {
                 let _ = tx.send(want);
                 apply(want);
             }));
@@ -255,6 +302,8 @@ mod tests {
                 states,
                 asks,
                 prefs,
+                hold,
+                ptt_allowed,
                 follower,
                 applied,
                 dir,
@@ -270,6 +319,24 @@ mod tests {
         /// One change of the state, and what the follower applied for it.
         fn change(&mut self, change: impl FnOnce(&mut AppState)) -> Vec<(bool, bool)> {
             self.states.send_modify(|s| change(Arc::make_mut(s)));
+            assert!(!self.poll(), "it follows on");
+            self.applied.try_iter().collect()
+        }
+
+        /// What a follower of its own (one call's, [`follow_call`]) is given: this one's state, ask, prefs and hold.
+        fn inputs(&self) -> MicInputs {
+            MicInputs {
+                states: self.states.subscribe(),
+                asks: self.asks.subscribe(),
+                prefs: self.prefs.clone(),
+                hold: self.hold.subscribe(),
+                ptt_allowed: self.ptt_allowed,
+            }
+        }
+
+        /// As [`change`](Followed::change), of the platform's hold alone.
+        fn hold(&mut self, on: bool) -> Vec<(bool, bool)> {
+            self.hold.send_replace(on);
             assert!(!self.poll(), "it follows on");
             self.applied.try_iter().collect()
         }
@@ -543,14 +610,7 @@ mod tests {
             let (links, rx) = watch::channel(Some(link.clone()));
             let switch = MuteSwitch::new(false, false);
             let mut f = Followed::start("over");
-            f.follower = Box::pin(follow_call(
-                f.states.subscribe(),
-                f.asks.subscribe(),
-                f.prefs.clone(),
-                rx,
-                link,
-                switch.clone(),
-            ));
+            f.follower = Box::pin(follow_call(f.inputs(), rx, link, switch.clone()));
             assert!(!f.poll() && !switch.is_muted(), "open in the call");
             links.send_replace(next.map(media_link));
             assert!(f.poll(), "it ends with its call, left for {next:?}");
@@ -567,14 +627,7 @@ mod tests {
             let (links, rx) = watch::channel(Some(link.clone()));
             let switch = MuteSwitch::new(false, false);
             let mut f = Followed::start("unbegun");
-            f.follower = Box::pin(follow_call(
-                f.states.subscribe(),
-                f.asks.subscribe(),
-                f.prefs.clone(),
-                rx,
-                link,
-                switch.clone(),
-            ));
+            f.follower = Box::pin(follow_call(f.inputs(), rx, link, switch.clone()));
             links.send_replace(None);
             if runs {
                 assert!(f.poll(), "it ends with its call");
@@ -591,14 +644,7 @@ mod tests {
         let (links, rx) = watch::channel(Some(link.clone()));
         let switch = MuteSwitch::new(false, false);
         let mut f = Followed::start("renewed");
-        f.follower = Box::pin(follow_call(
-            f.states.subscribe(),
-            f.asks.subscribe(),
-            f.prefs.clone(),
-            rx,
-            link.clone(),
-            switch.clone(),
-        ));
+        f.follower = Box::pin(follow_call(f.inputs(), rx, link.clone(), switch.clone()));
         assert!(!f.poll() && !switch.is_muted(), "open in the call");
         links.send_replace(Some(renewed(&link)));
         assert!(!f.poll() && !switch.is_muted(), "still open");
@@ -619,14 +665,7 @@ mod tests {
         let (_links, rx) = watch::channel(Some(link.clone()));
         let switch = MuteSwitch::new(false, false);
         let f = Followed::start("starts");
-        let follower = follow_call(
-            f.states.subscribe(),
-            f.asks.subscribe(),
-            f.prefs.clone(),
-            rx,
-            link,
-            switch.clone(),
-        );
+        let follower = follow_call(f.inputs(), rx, link, switch.clone());
         let (opening, opens) = std::sync::mpsc::channel();
         let (heard, hears) = std::sync::mpsc::channel::<()>();
         let join = rt.spawn(async move {
@@ -663,5 +702,103 @@ mod tests {
         s.voice.self_deaf = false;
         s.voice.self_mute = true;
         assert!(!mic_open(&s, false));
+    }
+
+    /// Phone voice plan, section 1 ("Interrupted"): a platform hold (another call, the audio session lost) closes the
+    /// microphone and the speaker at the media, and leaves the person's own switches as they were; released, what they
+    /// chose comes back.
+    #[test]
+    fn a_hold_closes_the_media_and_its_release_gives_back_the_persons_switches() {
+        let mut f = Followed::start("hold");
+        assert_eq!(f.change(|_| {}), vec![(false, false)], "open");
+        assert_eq!(f.hold(true), vec![(true, true)], "held: muted and deafened");
+        let s = f.states.borrow().clone();
+        assert!(
+            !s.voice.self_mute && !s.voice.self_deaf,
+            "the person's own switches are untouched"
+        );
+        assert_eq!(*f.asks.borrow(), HELD, "and so is what they asked");
+        assert_eq!(
+            f.change(|s| s.voice.self_mute = true),
+            vec![],
+            "a mute while held changes nothing yet"
+        );
+        assert_eq!(
+            f.hold(false),
+            vec![(true, false)],
+            "released: their own mute, not the hold's deafen"
+        );
+        assert_eq!(
+            f.change(|s| s.voice.self_mute = false),
+            vec![(false, false)]
+        );
+    }
+
+    /// Nothing the person does opens a held call: an unmute, a key press, a lifted deafen.
+    #[test]
+    fn nothing_opens_a_held_call() {
+        let mut f = Followed::start("held-open");
+        f.change(|s| s.voice.self_deaf = true);
+        f.hold(true);
+        let mut applied = f.change(|s| s.voice.self_deaf = false);
+        applied.extend(f.ask(HELD));
+        applied.extend(f.change(|s| s.voice.ptt_held = true));
+        assert!(
+            applied.iter().all(|want| *want == (true, true)),
+            "{applied:?}"
+        );
+        assert_eq!(f.hold(false), vec![(false, false)]);
+    }
+
+    /// The hold's sender gone (the platform's end) leaves the last hold standing: a held call stays closed.
+    #[test]
+    fn a_hold_whose_sender_is_gone_stays() {
+        let mut f = Followed::start("hold-gone");
+        assert_eq!(f.change(|s| s.voice.self_mute = true), vec![(true, false)]);
+        assert_eq!(f.hold(true), vec![(true, true)]);
+        f.hold = watch::channel(false).0;
+        assert!(!f.poll(), "the states still follow");
+        assert_eq!(
+            f.change(|s| s.voice.self_mute = false),
+            vec![],
+            "an unmute opens nothing: still held"
+        );
+        assert_eq!(f.applied.try_iter().last(), None);
+    }
+
+    /// A call's own follower ([`follow_call`]) obeys the hold too, at the call's switch.
+    #[test]
+    fn a_hold_reaches_the_calls_switch() {
+        let link = media_link([2; 16]);
+        let (_links, rx) = watch::channel(Some(link.clone()));
+        let switch = MuteSwitch::new(false, false);
+        let mut f = Followed::start("hold-switch");
+        f.follower = Box::pin(follow_call(f.inputs(), rx, link, switch.clone()));
+        assert!(!f.poll() && !switch.is_muted(), "open in the call");
+        f.hold.send_replace(true);
+        assert!(!f.poll());
+        assert!(
+            switch.is_muted() && switch.is_deafened(),
+            "held at the media"
+        );
+        f.hold.send_replace(false);
+        assert!(!f.poll());
+        assert!(!switch.is_muted() && !switch.is_deafened(), "released");
+    }
+
+    /// On a phone (push to talk not allowed) a synced push-to-talk mode never mutes: the key is never held there.
+    #[test]
+    fn push_to_talk_never_mutes_where_it_does_not_apply() {
+        let mut f = Followed::on("no-ptt", false, |_| {});
+        assert_eq!(
+            f.change(|s| s.voice.ptt_held = false),
+            vec![(false, false)],
+            "open, key up"
+        );
+        assert_eq!(
+            f.change(|s| s.voice.self_mute = true),
+            vec![(true, false)],
+            "a mute still mutes"
+        );
     }
 }
