@@ -16,6 +16,14 @@
 //!    some point in the one to two days before it. That time is kept in
 //!    the data directory ([`WRITER_FILE`]), so a restart does not reset it. A due chunk: `archive_chunk_build` (at most [`MAX_PLAIN`] of entries),
 //!    `PUT /v1/backups/2/{seq}`.
+//!
+//!    **A new own device** (protocol/06 § Archive): at every tick the writer reads the own device list the core
+//!    accepted ([`Writer::note_own_list`]). An unrevoked device other than this one, added within
+//!    [`NEW_DEVICE_WINDOW`] by the instance's clock and not before this device, that it has not answered yet, is
+//!    answered: kept first in [`ADDED_FILE`], so a restart or a replayed list never answers it again, then the new
+//!    entries go up one chunk a tick, at most [`DRAIN`] chunks, ending at the first tick with nothing new (with nothing
+//!    new at all, nothing goes up). Then the 1 MiB and slot rules apply again. The list is accepted on a ready, on op 13
+//!    kind 1 and when a trust pass caches a newer own list than the accepted one (`Upkeep::own_list_changed`).
 //! 3. The manifest with the chunk added (the held list, every other device's entries as held), sealed at the served
 //!    version + 1 and written under compare-and-swap. On a `409` the newer copy is fetched and opened, then the list is
 //!    sealed again over it, at most [`ROUNDS`] times a tick. Only once the instance accepted a manifest listing the chunk
@@ -157,6 +165,10 @@ pub trait ArchivePort: Send + Sync {
     async fn index(&self) -> Result<Vec<IndexRow>, ApiError>;
     /// This device: the writer of its own chunks, which a restore that follows the manifest never downloads.
     fn device(&self) -> [u8; 16];
+    /// Unix seconds by the instance's clock, if known (else the writer's own clock is taken).
+    fn instance_now_s(&self) -> Option<u64> {
+        None
+    }
 }
 
 fn hex16(b: &[u8; 16]) -> String {
@@ -171,6 +183,10 @@ fn decode_err(e: value::DecodeError) -> ApiError {
 impl ArchivePort for Live {
     fn device(&self) -> [u8; 16] {
         self.device
+    }
+
+    fn instance_now_s(&self) -> Option<u64> {
+        Some(self.api.server_now_s())
     }
 
     async fn manifest(&self) -> Result<Option<Versioned>, ApiError> {
@@ -431,6 +447,14 @@ pub struct Writer {
     quota_dropped: bool,
     /// This device's daily slot, seconds into the UTC day ([`daily_slot`]): the only time the day trigger fires.
     slot: u64,
+    /// Where [`Writer::added`] is kept ([`ADDED_FILE`]); `None` keeps it in memory only.
+    added_path: Option<PathBuf>,
+    /// The own devices answered already with an early upload, or found when the kept set could not be read.
+    added: BTreeSet<[u8; 16]>,
+    /// The kept set could not be read: the next devices found are taken as answered, and answer nothing.
+    added_unread: bool,
+    /// Chunks an answer to a new own device may still drain, one a tick, while new entries wait ([`DRAIN`]).
+    drain: u8,
 }
 
 /// Ruling R63: this device's daily slot, a fixed second of the UTC day derived locally from its device id (a hash, mod
@@ -509,6 +533,27 @@ fn write_since(path: &Path, secs: u64) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
+/// The answered own devices kept in `path` ([`ADDED_FILE`]): none when it is absent, `Err` when it cannot be read or is
+/// not whole device ids.
+fn read_added(path: &Path) -> Result<BTreeSet<[u8; 16]>, ()> {
+    let raw = match std::fs::read(path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
+        Err(_) => return Err(()),
+    };
+    let (ids, rest) = raw.as_chunks::<16>();
+    if !rest.is_empty() {
+        return Err(());
+    }
+    Ok(ids.iter().copied().collect())
+}
+
+fn write_added(path: &Path, added: &BTreeSet<[u8; 16]>) -> std::io::Result<()> {
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, added.iter().flatten().copied().collect::<Vec<u8>>())?;
+    std::fs::rename(&tmp, path)
+}
+
 /// A core refusal that every later pass would meet again: the writer stops until the next start (reported once).
 fn repeats(code: &str) -> bool {
     code == E_CORE_LIMIT || code == E_CORE_STATE
@@ -525,6 +570,16 @@ impl Writer {
     ) -> Self {
         let since_path = data_dir.map(|d| d.join(WRITER_FILE));
         let since = since_path.as_deref().and_then(read_since);
+        let added_path = data_dir.map(|d| d.join(ADDED_FILE));
+        let kept = added_path
+            .as_deref()
+            .map_or(Ok(BTreeSet::new()), read_added);
+        if kept.is_err() {
+            log::warn!(
+                "archive: the answered own devices were not read; none is answered until the next one"
+            );
+        }
+        let added_unread = kept.is_err();
         Self {
             core,
             port,
@@ -542,11 +597,70 @@ impl Writer {
             sweep: true,
             quota_dropped: false,
             slot: daily_slot(&device),
+            added_path,
+            added: kept.unwrap_or_default(),
+            added_unread,
+            drain: 0,
         }
     }
 
-    /// protocol/06 § Archive, "A new own device" (T3 stub: answers nothing yet).
-    pub fn note_own_list(&mut self, _list: &[OwnEntry]) {}
+    /// protocol/06 § Archive, "A new own device": `list` is the own device list this device accepted. Each unrevoked
+    /// device other than this one, added (by the instance's clock) within [`NEW_DEVICE_WINDOW`], not before this
+    /// device was, and not answered before, is answered: the next ticks drain the new entries, at most [`DRAIN`]
+    /// chunks, and with none nothing goes up. It is kept as answered first ([`ADDED_FILE`]); when that fails, nothing is
+    /// answered now, so a restart answers it at most once.
+    pub fn note_own_list(&mut self, list: &[OwnEntry]) {
+        let Some(me) = list.iter().find(|e| e.device == self.device && !e.revoked) else {
+            return;
+        };
+        let now = self
+            .port
+            .instance_now_s()
+            .unwrap_or_else(|| self.cadence.now());
+        let new: Vec<[u8; 16]> = list
+            .iter()
+            .filter(|e| {
+                e.device != self.device
+                    && !e.revoked
+                    && e.added_at >= me.added_at
+                    && now.saturating_sub(e.added_at) <= NEW_DEVICE_WINDOW
+                    && !self.added.contains(&e.device)
+            })
+            .map(|e| e.device)
+            .collect();
+        if new.is_empty() {
+            return;
+        }
+        let unread = std::mem::take(&mut self.added_unread);
+        self.added.extend(new);
+        if let Some(path) = &self.added_path
+            && let Err(e) = write_added(path, &self.added)
+        {
+            log::warn!(
+                "archive: the answered own devices were not kept ({}); no early upload",
+                e.kind()
+            );
+            return;
+        }
+        if unread {
+            return;
+        }
+        // No count and no id: only that an answer is under way.
+        log::debug!("archive: an own device was added; the new entries go up early");
+        self.drain = DRAIN;
+    }
+
+    /// The own device list the core accepted, for [`Writer::note_own_list`]: read at every tick, so an answer goes at the
+    /// first tick after a list that adds a device was accepted (a ready, op 13 kind 1, a trust pass, the Devices page).
+    async fn note_accepted_list(&mut self) {
+        let list = core(&self.core, |c| c.own_device_list())
+            .await
+            .and_then(|raw| decode_own_entries(&raw).map_err(core_decode));
+        match list {
+            Ok(list) => self.note_own_list(&list),
+            Err(code) => log::debug!("archive: the own device list was not read ({code})"),
+        }
+    }
 
     fn stop(&mut self, code: &str) {
         log::warn!("archive: stopped until the next start ({code})");
@@ -576,6 +690,8 @@ impl Writer {
     async fn due(&mut self) -> Result<bool, String> {
         let pending = core(&self.core, |c| c.archive_pending_bytes()).await?;
         if pending == 0 {
+            // An answer to a new own device ends with the new entries (protocol/06 § Archive).
+            self.drain = 0;
             return Ok(false);
         }
         let now = self.cadence.now();
@@ -588,6 +704,7 @@ impl Writer {
         };
         // R63: the day trigger fires only at this device's slot, the first at least a day after the first new entry.
         Ok(self.cadence.flush()
+            || self.drain > 0
             || pending >= MAX_PLAIN as u64
             || now >= slot_at_or_after(since.saturating_add(DAY), self.slot))
     }
@@ -700,6 +817,7 @@ impl Writer {
             let index = self.port.index().await.map_err(|e| api_code(&e))?;
             self.sweep_orphans(&index).await?;
         }
+        self.note_accepted_list().await;
         if self.chunk.is_none() && self.due().await? {
             match core(&self.core, |c| c.archive_chunk_build(MAX_PLAIN)).await {
                 Ok(None) => {}
@@ -861,6 +979,7 @@ impl Writer {
                         core(&self.core, move |c| c.archive_chunk_uploaded(seq)).await?;
                         self.chunk = None;
                         self.quota_dropped = false;
+                        self.drain = self.drain.saturating_sub(1);
                         // R62: the next day counts from the next new entry, not from this upload.
                         self.note_since(None);
                         self.report.send_modify(|r| r.chunks += 1);

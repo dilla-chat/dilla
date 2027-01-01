@@ -48,6 +48,16 @@ pub enum BackupError {
     Core(String),
 }
 
+/// The stable code of `e` alone, for a log line: never an instance's message or a core's detail.
+pub fn code_of(e: &BackupError) -> &str {
+    match e {
+        BackupError::RootMismatch => "E_ROOT_MISMATCH",
+        BackupError::Api(e) if e.code.is_empty() => "E_HTTP",
+        BackupError::Api(e) => &e.code,
+        BackupError::Core(code) => code.split(':').next().unwrap_or("E_CORE"),
+    }
+}
+
 impl From<ApiError> for BackupError {
     fn from(e: ApiError) -> Self {
         Self::Api(e)

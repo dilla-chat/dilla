@@ -112,6 +112,8 @@ pub(crate) struct Upkeep {
     archive_cadence: Arc<archive::Cadence>,
     /// Attempts at a whole restore that ended, finished or failed (tests wait on it).
     restore_runs: tokio::sync::watch::Sender<u64>,
+    /// One read of the own device list at a time for [`Upkeep::own_list_changed`].
+    own_refresh: Arc<tokio::sync::Mutex<()>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -186,6 +188,7 @@ impl Upkeep {
             data_dir: Mutex::default(),
             archive_cadence: Arc::default(),
             restore_runs: tokio::sync::watch::channel(0).0,
+            own_refresh: Arc::default(),
             #[cfg(test)]
             panic_next: AtomicBool::new(false),
         })
@@ -496,6 +499,44 @@ impl Upkeep {
         if let Some(engine) = lock(&self.sync).as_ref() {
             engine.fetch();
         }
+    }
+
+    /// The account's own device list changed: op 13 kind 1 at `version` (then `fetch`: the backup index is read after
+    /// it, protocol/02 § Control), or a trust pass cached an own list at `version`, newer than the accepted one (an
+    /// instance that sends no kind 1). The list is read again and adopted ([`backups::ReadyPort::refresh_own_list`]),
+    /// once per version: not when the accepted list is at `version` already. The archive writer's next tick answers a
+    /// device it adds (protocol/06 § Archive, "A new own device").
+    pub(crate) fn own_list_changed(&self, version: u64, fetch: bool) {
+        let Some(me) = self.me.upgrade() else {
+            return;
+        };
+        if self.stopped() {
+            return;
+        }
+        self.runtime.spawn(async move {
+            {
+                let _one = me.own_refresh.lock().await;
+                let device = me.device;
+                let held = try_core(&me.core, |c| c.own_device_list())
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .and_then(|raw| backups::decode_own_list(&raw, &device).ok())
+                    .map(|l| l.version);
+                if !me.stopped() && held.is_none_or(|held| held < version) {
+                    use backups::ReadyPort as _;
+                    if let Err(e) = me.live().refresh_own_list().await {
+                        log::warn!(
+                            "account: the own device list was not read again ({})",
+                            backups::code_of(&e)
+                        );
+                    }
+                }
+            }
+            if fetch {
+                me.sync_fetch();
+            }
+        });
     }
 
     /// The person's "Sync now": a fetch, then an upload pass, at once (nothing when sync is off).

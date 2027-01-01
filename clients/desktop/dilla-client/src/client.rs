@@ -464,13 +464,21 @@ impl SyncHooks for Hooks {
             crate::features::removed_files::on_group_changed(&inner, group);
         }
     }
-    fn account_changed(&self, kind: u8) {
+    fn account_changed(&self, kind: u8, version: u64) {
         if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
             if kind == crate::gateway::frames::ACCOUNT_CHANGED_SIGN_IN {
                 crate::features::factors::on_changed(&inner);
+            } else if kind == crate::gateway::frames::ACCOUNT_CHANGED_OWN_LIST {
+                // The own list first (once per version), then the backup index (protocol/02 § Control).
+                inner.upkeep.own_list_changed(version, true);
             } else {
                 inner.upkeep.sync_fetch();
             }
+        }
+    }
+    fn own_list_cached(&self, version: u64) {
+        if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
+            inner.upkeep.own_list_changed(version, false);
         }
     }
     fn history_wanted(&self, wanted: crate::gateway::frames::HistoryWantedFrame) {

@@ -288,8 +288,11 @@ pub trait SyncHooks: Send + Sync {
     /// `community.changed` (op 54): the community's structure changed; the model reads it again.
     fn community_changed(&self, community: Gid);
     /// `account_changed` (op 13, Part C wave 2): another device of this account wrote an account section, or (kind 255)
-    /// changed how the account signs in.
-    fn account_changed(&self, _kind: u8) {}
+    /// changed how the account signs in, or (kind 1) the account's own device list changed; `version` is the frame's.
+    fn account_changed(&self, _kind: u8, _version: u64) {}
+    /// A trust pass cached the account's own device list at `version`, newer than the one the core accepted (a leaf of
+    /// a device added since, on an instance that sends no op 13 kind 1): the client reads its own list again.
+    fn own_list_cached(&self, _version: u64) {}
     /// `history_wanted` (op 22, Part C wave 4): a device gained a channel and wants its history; the sharer decides.
     fn history_wanted(&self, _wanted: frames::HistoryWantedFrame) {}
     /// A frame the engine does not consume, for the area [`route::route`] names (presence, typing, voice state, rings,
@@ -1324,8 +1327,8 @@ impl Engine {
             return;
         }
         if f.op == Op::ACCOUNT_CHANGED {
-            if let Ok((kind, _)) = frames::account_changed_of(&f) {
-                self.hooks.account_changed(kind);
+            if let Ok((kind, version)) = frames::account_changed_of(&f) {
+                self.hooks.account_changed(kind, version);
             }
             return;
         }

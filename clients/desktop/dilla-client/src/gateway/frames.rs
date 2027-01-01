@@ -713,6 +713,9 @@ pub fn call_ring_of(f: &Frame) -> Result<CallRingFrame, FrameError> {
 
 /// The `kind` of op 13 that names no section: how the account signs in changed, and `version` is the change's id.
 pub const ACCOUNT_CHANGED_SIGN_IN: u8 = 255;
+/// The `kind` of op 13 after an accepted `PUT` of the account's own device list: `version` is the list's version
+/// (protocol/02 § Control).
+pub const ACCOUNT_CHANGED_OWN_LIST: u8 = 1;
 
 /// op 13 `[kind, version, ...]`: the section kind another device wrote and the version it stored.
 pub fn account_changed_of(f: &Frame) -> Result<(u8, u64), FrameError> {

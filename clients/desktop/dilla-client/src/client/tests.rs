@@ -2165,9 +2165,9 @@ async fn every_ready_reads_the_factors() {
 async fn kind_255_reads_the_factors_and_not_the_records() {
     let mut c = Changing::start(Some(vec![(1, 1000)])).await;
     let fetches = c.inner.upkeep.count_fetches();
-    c.hooks.account_changed(5);
+    c.hooks.account_changed(5, 1);
     assert_eq!(fetches.load(Ordering::SeqCst), 1);
-    c.hooks.account_changed(255);
+    c.hooks.account_changed(255, 1);
     c.tells(Some(1)).await;
     assert_eq!(fetches.load(Ordering::SeqCst), 1, "not the records");
     assert_eq!(c.reads.load(Ordering::SeqCst), 1);

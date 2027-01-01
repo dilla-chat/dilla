@@ -927,8 +927,14 @@ pub(crate) async fn refresh(
             return true;
         }
         let (api, core, memory) = (&engine.api, &engine.core, &engine.trust);
-        let Refreshed { ingested, whole } =
-            refresh_once(api, core, memory, &engine.trust_pass, scope, now_s).await;
+        let Refreshed {
+            ingested,
+            whole,
+            own_cached,
+        } = refresh_once(api, core, memory, &engine.trust_pass, scope, now_s).await;
+        if let Some(version) = own_cached {
+            engine.hooks.own_list_cached(version);
+        }
         if ingested {
             engine.hooks.trust_changed();
             for g in engine.groups().await.iter().filter(|g| g.state == 2) {
@@ -986,6 +992,9 @@ pub struct Refreshed {
     pub ingested: bool,
     /// Whether every leaf in its scope had its turn; not if it stepped aside ([`TrustPass::first_waits`]).
     pub whole: bool,
+    /// The own user's list this pass cached, when it is newer than the one the core accepted (a device added since):
+    /// its version. The core accepts it only through `own_device_list_update`, which the client runs then.
+    pub own_cached: Option<u64>,
 }
 
 /// The retry of the groups that did not load ([`every_leaf`]), among those of the leaves.
@@ -1036,6 +1045,7 @@ pub async fn refresh_once(
             return Refreshed {
                 ingested: false,
                 whole: true,
+                own_cached: None,
             };
         }
     };
@@ -1069,6 +1079,7 @@ pub async fn refresh_once(
         *v = (*v).min(leaf.cached_version);
     }
     let mut ingested = false;
+    let mut own_cached: Option<u64> = None;
     let now = tokio::time::Instant::now();
     // The outcome codes logged this pass: one line per code, however many leaves share it.
     let mut logged: HashSet<String> = HashSet::new();
@@ -1251,6 +1262,9 @@ pub async fn refresh_once(
             accepted = true;
         }
         ingested |= accepted;
+        if accepted && own == Some(user) {
+            own_cached = own_list_ahead(core, user).await.max(own_cached);
+        }
         if accepted {
             memory.lock().await.none_accepted.remove(&user);
         } else {
@@ -1275,7 +1289,30 @@ pub async fn refresh_once(
     if ingested || after != before {
         pass.bump();
     }
-    Refreshed { ingested, whole }
+    Refreshed {
+        ingested,
+        whole,
+        own_cached,
+    }
+}
+
+/// The version of `user`'s (the own user's) list the trust cache holds, when it is newer than the own list the core
+/// accepted.
+async fn own_list_ahead(core: &CoreHandle, user: [u8; 16]) -> Option<u64> {
+    with_core(core, move |c| {
+        let cached = c
+            .trusted_device_list(&user)
+            .ok()
+            .flatten()?
+            .unsigned
+            .version;
+        let raw = c.own_device_list().ok()?;
+        let accepted = crate::account::backups::decode_own_list(&raw, &[0; 16])
+            .ok()?
+            .version;
+        (cached > accepted).then_some(cached)
+    })
+    .await
 }
 
 /// Lets go the shared history that is owed ([`dilla_core::client::ClientCore::shared_history_owed`]) of those `who` names,
