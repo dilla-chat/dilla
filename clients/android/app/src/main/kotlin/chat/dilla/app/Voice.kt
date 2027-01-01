@@ -29,3 +29,11 @@ data class CallView(val phase: CallPhase, val connected: Boolean, val mic: MicVi
 
 /** What the app may note of a call: a code, nothing else (Diag). */
 enum class VoiceNote { StartRefused, JoinFailed, LeaveFailed, MuteFailed }
+
+/**
+ * Whether the room's Resume may make our held call active, by the phone's audio mode. Measured on the emulator: a carrier call is
+ * MODE_IN_CALL; once it is over, our held call leaves the mode MODE_IN_COMMUNICATION (owned by Telecom), sometimes MODE_NORMAL. Those two
+ * alone let it through; every other mode is refused (a carrier call, ringing, screening, a redirect, one not known). Another VoIP call's
+ * MODE_IN_COMMUNICATION cannot be told from ours without READ_PHONE_STATE: Telecom then holds that call for ours, as a call switch.
+ */
+fun lineIsFree(mode: Int): Boolean = mode == android.media.AudioManager.MODE_NORMAL || mode == android.media.AudioManager.MODE_IN_COMMUNICATION

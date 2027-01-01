@@ -1,12 +1,14 @@
 package chat.dilla.app
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 import java.util.UUID
 
 /** The system's side of a call: the foreground service with its notification, and Telecom's call (VoiceCallService.kt). By the call's own id, nothing else. */
 interface CallSystem {
     /** The service starts in the foreground, its notification posted, and the call is added to Telecom. Answers once the call is added; throws if it is refused. */
     suspend fun start(call: UUID, micAllowed: Boolean)
-    /** The call's media is in: Telecom's call is set active. */
+    /** The call's media is in, and nothing holds it. */
     fun connected(call: UUID)
     /** The call is over: Telecom is told ([report]: not when Telecom ended it itself), the service stops and its notification goes. */
     fun ended(call: UUID, failed: Boolean, report: Boolean)
@@ -61,6 +63,16 @@ class CallController(private val system: CallSystem, private val line: VoiceLine
         life.callStarted()
         try {
             system.start(current.id, micAllowed)
+        } catch (late: TimeoutCancellationException) {
+            if (call === current) {
+                note(VoiceNote.StartRefused)
+                finish(current, failed = true, report = false)
+            }
+            return null
+        } catch (cancelled: CancellationException) {
+            // Whoever asked went away during the start: the call ends (no refusal of the system's), and the cancellation goes on.
+            if (call === current) finish(current, failed = false, report = true)
+            throw cancelled
         } catch (refused: Exception) {
             // A leave while the service was starting has ended the call already.
             if (call === current) {
@@ -135,7 +147,9 @@ class CallController(private val system: CallSystem, private val line: VoiceLine
                 return@send
             }
             current.joined = true
-            system.connected(current.id)
+            // Told only where nothing holds it: a call held during its join (a carrier call answered meanwhile) waits for Telecom's
+            // onSetActive or the room's Resume.
+            if (current.pauses.isEmpty()) system.connected(current.id)
             tellHold(current.pauses.isNotEmpty(), urgent = false)
             shown(current)
         }
@@ -161,10 +175,12 @@ class CallController(private val system: CallSystem, private val line: VoiceLine
     }
 
     /** One reason of a pause on or off; the engine hears when the media closes (the first) or opens (the last), once joined. */
-    private fun pause(reason: Pause, on: Boolean) {
+    private fun pause(reason: Pause, on: Boolean) = pause(setOf(reason), on)
+
+    private fun pause(reasons: Set<Pause>, on: Boolean) {
         val current = call ?: return
         val was = current.pauses.isNotEmpty()
-        if (on) current.pauses += reason else current.pauses -= reason
+        if (on) current.pauses += reasons else current.pauses -= reasons
         val now = current.pauses.isNotEmpty()
         if (current.ending || now == was) return
         if (current.joined) {

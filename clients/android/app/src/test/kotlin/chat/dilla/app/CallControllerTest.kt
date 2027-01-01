@@ -1,5 +1,6 @@
 package chat.dilla.app
 
+import android.media.AudioManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -182,6 +183,18 @@ class CallControllerTest {
         assertEquals(1, life.ended)
     }
 
+    @Test fun aJoinWhoseCallerIsCancelledDuringTheStartEndsTheCallWithoutARefusal() {
+        system.startGate = kotlinx.coroutines.CompletableDeferred()
+        val joining = scope.launch { controller.join(CHANNEL, true) }
+        waitFor { system.starts == 1 }
+        onMain { joining.cancel() }
+        settle()
+        assertFalse(controller.isLive)
+        assertFalse(system.serviceRunning)
+        assertEquals(emptyList<VoiceNote>(), notes)
+        assertEquals(0, voice.joins)
+    }
+
     @Test fun aJoinThatFailsEndsTheSystemsCall() {
         voice.joinFails = "E_NETWORK"
         onMain { controller.join(CHANNEL, true) }
@@ -257,6 +270,30 @@ class CallControllerTest {
         settle()
         assertFalse(controller.isLive)
         assertFalse(system.serviceRunning)
+    }
+
+    @Test fun aCallHeldDuringItsJoinIsNotMadeActiveWhenTheJoinAnswers() {
+        voice.joinGate = CountDownLatch(1)
+        onMain { controller.join(CHANNEL, true) }
+        val call = system.call!!
+        // A carrier call answered while the join is under way: Telecom holds ours.
+        onMain { controller.telecomInactive(call, true) }
+        voice.joinGate.countDown()
+        settle()
+        assertTrue(controller.joined != null)
+        assertFalse("Telecom is not asked to make it active over the carrier call", "connected" in system.told)
+        // Telecom gives it back itself: no setActive is asked of it either.
+        onMain { controller.telecomInactive(call, false) }
+        settle()
+        assertFalse("connected" in system.told)
+    }
+
+    @Test fun resumeOnlyWhereTheLineIsFree() {
+        assertTrue(lineIsFree(AudioManager.MODE_NORMAL))
+        assertTrue("our own held call's mode", lineIsFree(AudioManager.MODE_IN_COMMUNICATION))
+        for (mode in listOf(AudioManager.MODE_RINGTONE, AudioManager.MODE_IN_CALL, AudioManager.MODE_CALL_SCREENING,
+            AudioManager.MODE_CALL_REDIRECT, AudioManager.MODE_COMMUNICATION_REDIRECT, AudioManager.MODE_INVALID, AudioManager.MODE_CURRENT, 99))
+            assertFalse("mode $mode", lineIsFree(mode))
     }
 
     @Test fun aHoldDuringTheJoinIsKeptOnceJoined() {

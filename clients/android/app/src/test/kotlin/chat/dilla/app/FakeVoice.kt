@@ -103,8 +103,12 @@ class FakeSystem : CallSystem {
         this.call = call
         serviceRunning = true
         notificationShown = true
+        startGate?.await()
         if (startFails) throw IllegalStateException("refused")
     }
+
+    /** A start that waits until it is let through. */
+    @Volatile var startGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
 
     override fun connected(call: UUID) { told += "connected" }
 
