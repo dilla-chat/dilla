@@ -185,6 +185,8 @@ public enum CallAction: Equatable, Sendable { case start(UUID), mute(UUID, Bool)
 /// the session itself and the same calls follow. One call at a time.
 @MainActor public final class CallKitController {
   public var note: @MainActor (VoiceNote) -> Void = { _ in }
+  /// The route calls are made by from now on: told once no call lives (the app lets CallKit's provider go without it).
+  public var routeTaken: @MainActor (CallRoute) -> Void = { _ in }
   /// How the next call is made (`use`).
   public private(set) var route: CallRoute
   private let system: any CallSystem
@@ -226,7 +228,9 @@ public enum CallAction: Equatable, Sendable { case start(UUID), mute(UUID, Bool)
 
   /// How calls are made from the next one on (the storefront changed): a call that lives ends as it began.
   public func use(_ route: CallRoute) {
-    if call == nil { self.route = route } else { nextRoute = route }
+    guard call == nil else { nextRoute = route; return }
+    self.route = route
+    routeTaken(route)
   }
 
   // MARK: The app's buttons
@@ -291,6 +295,8 @@ public enum CallAction: Equatable, Sendable { case start(UUID), mute(UUID, Bool)
   public func didActivate() {
     guard let current = call else { return }
     if !current.joined, !current.joining { joinNow() }
+    // The system's activation also ends an interruption that never said it ended (Siri on a locked phone).
+    pause(.interruption, false)
     pause(.deactivated, false)
   }
 
@@ -307,9 +313,10 @@ public enum CallAction: Equatable, Sendable { case start(UUID), mute(UUID, Bool)
     line.send({ try $0.voiceMute(on: on) }) { [weak self] done in
       guard !done, let self else { return }
       self.note(.muteFailed)
-      guard !restores, route == .callKit, self.call?.id == id else { return }
+      guard !restores, route == .callKit, let now = self.call, now.id == id, !now.ending else { return }
       self.call?.restoring = !on
-      try? await self.system.request(.mute(id, !on))
+      // A put-back CallKit refuses is forgotten: the next refused mute is put back again.
+      do { try await self.system.request(.mute(id, !on)) } catch { if self.call?.id == id { self.call?.restoring = nil } }
     }
   }
 
@@ -393,7 +400,10 @@ public enum CallAction: Equatable, Sendable { case start(UUID), mute(UUID, Bool)
     if route == .callKit, report { system.reportEnded(ended.id, failed: failed) }
     if route == .inApp { audio.activate(false) }
     audio.callEnds()
-    if let nextRoute { (route, self.nextRoute) = (nextRoute, nil) }
+    if let nextRoute {
+      (route, self.nextRoute) = (nextRoute, nil)
+      routeTaken(route)
+    }
     await life?.callEnded()
   }
 }

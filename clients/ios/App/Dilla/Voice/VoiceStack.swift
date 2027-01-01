@@ -23,6 +23,8 @@ import UIKit
       route: storefront.route, system: system, audio: audio, line: line, life: session,
       microphone: { await AVAudioApplication.requestRecordPermission() })
     system.controller = calls
+    // Calls go without CallKit from now on (at once, or at the end of the call that lives): its provider goes.
+    calls.routeTaken = { [system] route in if route == .inApp { system.invalidate() } }
     audio.proximity = { UIDevice.current.isProximityMonitoringEnabled = $0 }
     audio.note = Self.note
     calls.note = Self.note
@@ -39,7 +41,6 @@ import UIKit
   private func storefrontChanged(_ country: String?) {
     storefront.remember(country)
     calls.use(storefront.route)
-    if storefront.route == .inApp, !calls.isLive { system.invalidate() }
   }
 
   /// A call's note in the app's one log: its code alone.
