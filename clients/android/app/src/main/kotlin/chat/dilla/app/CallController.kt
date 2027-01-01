@@ -1,12 +1,15 @@
 package chat.dilla.app
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** The system's side of a call: the foreground service with its notification, and Telecom's call (VoiceCallService.kt). By the call's own id, nothing else. */
 interface CallSystem {
     /** The service starts in the foreground, its notification posted, and the call is added to Telecom. Answers once the call is added; throws if it is refused. */
     suspend fun start(call: UUID, micAllowed: Boolean)
-    /** The call's media is in: Telecom's call is set active. */
+    /** The call's media is in, and nothing holds it. */
     fun connected(call: UUID)
     /** The call is over: Telecom is told ([report]: not when Telecom ended it itself), the service stops and its notification goes. */
     fun ended(call: UUID, failed: Boolean, report: Boolean)
@@ -42,8 +45,12 @@ class CallController(private val system: CallSystem, private val line: VoiceLine
         /** A leave was asked for: nothing the join answers after it counts. */
         var ending = false
         val pauses = mutableSetOf<Pause>()
-        /** The hold as the engine was told it for this call. The engine starts every call un-held: a hold ends with its call (SURFACE.md, voiceInterrupted). */
+        /** The hold as the engine was told it for this call. A hold ends with its call in the engine, but one told between calls is kept for the next. */
         var engineHeld = false
+        /** Whether a pause holds the call, for the engine's threads: a telling of the hold beside the join says this, read under [tellLock]. */
+        val holdNow = AtomicBoolean(false)
+        /** One telling of the hold at a time, each saying [holdNow] as it is then: the last one the engine hears is the latest. */
+        val tellLock = Any()
     }
     private var call: Call? = null
 
@@ -61,6 +68,16 @@ class CallController(private val system: CallSystem, private val line: VoiceLine
         life.callStarted()
         try {
             system.start(current.id, micAllowed)
+        } catch (late: TimeoutCancellationException) {
+            if (call === current) {
+                note(VoiceNote.StartRefused)
+                finish(current, failed = true, report = false)
+            }
+            return null
+        } catch (cancelled: CancellationException) {
+            // Whoever asked went away during the start: the call ends (no refusal of the system's), and the cancellation goes on.
+            if (call === current) finish(current, failed = false, report = true)
+            throw cancelled
         } catch (refused: Exception) {
             // A leave while the service was starting has ended the call already.
             if (call === current) {
@@ -123,9 +140,14 @@ class CallController(private val system: CallSystem, private val line: VoiceLine
 
     private fun joinNow(current: Call, channelId: String) {
         current.joining = true
-        // A hold Telecom gave while the call was being added is told before the join: the engine holds the call it starts.
-        tellHold(current, current.pauses.isNotEmpty(), urgent = false)
-        line.send({ it.voiceJoin(channelId, current.micAllowed) }) { done ->
+        // The hold as it stands is told before every join, un-held included (a false with no call opens nothing): a hold Telecom gave
+        // while the call was being added holds the call the engine starts, and one that landed just after the last call's end (its
+        // engine end before roomChanged ran, or a failed join still answering) is not taken for this call's.
+        current.engineHeld = current.pauses.isNotEmpty()
+        line.send({
+            synchronized(current.tellLock) { it.voiceInterrupted(current.holdNow.get()) }
+            it.voiceJoin(channelId, current.micAllowed)
+        }) { done ->
             // A leave asked for while the join was under way ends the call: nothing the join answers counts.
             if (call !== current || current.ending) return@send
             current.joining = false
@@ -135,8 +157,10 @@ class CallController(private val system: CallSystem, private val line: VoiceLine
                 return@send
             }
             current.joined = true
-            system.connected(current.id)
-            tellHold(current, current.pauses.isNotEmpty(), urgent = false)
+            // Told only where nothing holds it: a call held during its join (a carrier call answered meanwhile) waits for Telecom's
+            // onSetActive or the room's Resume.
+            if (current.pauses.isEmpty()) system.connected(current.id)
+            tellHold(current, current.pauses.isNotEmpty())
             shown(current)
         }
     }
@@ -161,25 +185,30 @@ class CallController(private val system: CallSystem, private val line: VoiceLine
     }
 
     /** One reason of a pause on or off; the engine hears when the media closes (the first) or opens (the last), once joined. */
-    private fun pause(reason: Pause, on: Boolean) {
+    private fun pause(reason: Pause, on: Boolean) = pause(setOf(reason), on)
+
+    private fun pause(reasons: Set<Pause>, on: Boolean) {
         val current = call ?: return
         val was = current.pauses.isNotEmpty()
-        if (on) current.pauses += reason else current.pauses -= reason
+        if (on) current.pauses += reasons else current.pauses -= reasons
         val now = current.pauses.isNotEmpty()
+        current.holdNow.set(now)
         if (current.ending || now == was) return
         if (current.joined) {
-            tellHold(current, now, urgent = false)
+            tellHold(current, now)
             if (!now) line.send({ it.voiceRouteChanged() })
         } else if (current.joining) {
-            // Beside the join under way: the engine holds the call it is starting, so its microphone never opens meanwhile.
-            tellHold(current, now, urgent = true)
+            // Beside the join under way: the engine holds the call it is starting, so its microphone never opens meanwhile. It says the
+            // hold as it is when it runs, as the telling before the join does, so whichever the engine hears last is the latest.
+            current.engineHeld = now
+            line.sendNow({ synchronized(current.tellLock) { it.voiceInterrupted(current.holdNow.get()) } })
         }
     }
 
-    private fun tellHold(current: Call, on: Boolean, urgent: Boolean) {
+    private fun tellHold(current: Call, on: Boolean) {
         if (on == current.engineHeld) return
         current.engineHeld = on
-        if (urgent) line.sendNow({ it.voiceInterrupted(on) }) else line.send({ it.voiceInterrupted(on) })
+        line.send({ it.voiceInterrupted(on) })
     }
 
     /** The engine leaves at once, beside a join still under way (the engine ends that join), and the call is over. */

@@ -22,6 +22,7 @@ import androidx.core.telecom.CallAttributesCompat
 import androidx.core.telecom.CallControlResult
 import androidx.core.telecom.CallControlScope
 import androidx.core.telecom.CallsManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -48,9 +49,21 @@ class VoiceCallService : Service() {
     private val system get() = (application as DillaApp).voice.system
     private val controller get() = (application as DillaApp).voice.controller
     private var call: UUID? = null
-    private var control: CallControlScope? = null
-    private var session: Job? = null
+    /** One call's Telecom session: its addCall, and its control once Telecom has added it. [ending]: the call is over; once added it is ended there. */
+    private class Session {
+        var job: Job? = null
+        var control: CallControlScope? = null
+        var ending = false
+        var report = true
+    }
+    /** The session of the call that lives. */
+    private var current: Session? = null
+    /** Every session whose addCall has not returned yet, an ended one among them: each keeps the service until Telecom is done with it. */
+    private val sessions = mutableListOf<Session>()
+    private val control get() = current?.control
     private var mic: MicView? = null
+    /** The id of the last command the service was started with: a stop names it, so a START still queued behind it keeps the service. */
+    private var lastStartId = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -60,13 +73,14 @@ class VoiceCallService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStartId = startId
         when (intent?.action) {
             START -> begin()
             LEAVE -> controller.leave()
             MUTE -> controller.setMuted(intent.getBooleanExtra(ON, true))
         }
         // No call of this service's own (a Leave after the end, a start the system repeats): nothing runs.
-        if (call == null && system.pending == null) stopSelf(startId)
+        if (call == null && system.pending == null && sessions.isEmpty()) stopSelf(startId)
         return START_NOT_STICKY
     }
 
@@ -107,8 +121,10 @@ class VoiceCallService : Service() {
             pending.added.completeExceptionally(refused)
             return
         }
-        session = scope.launch {
-            var mine: CallControlScope? = null
+        val session = Session()
+        current = session
+        sessions += session
+        session.job = scope.launch {
             try {
                 val calls = CallsManager(this@VoiceCallService)
                 calls.registerAppWithTelecom(CallsManager.CAPABILITY_BASELINE)
@@ -120,9 +136,17 @@ class VoiceCallService : Service() {
                     onSetActive = { controller.telecomInactive(id, false) },
                     onSetInactive = { controller.telecomInactive(id, true) },
                 ) {
-                    control = this
-                    mine = this
+                    session.control = this
+                    // Ended while Telecom was adding it: it is ended there now, never left connecting in Telecom's list.
+                    if (session.ending) {
+                        scope.launch { close(session) }
+                        return@addCall
+                    }
                     pending.added.complete(Unit)
+                    // Active at once: from then on Telecom holds ours for a carrier call answered later (onSetInactive), never the carrier
+                    // call for ours at the join's answer. (A carrier call already under way is held by Telecom itself as ours is added: its
+                    // rule for every outgoing call.)
+                    launch { setActive() }
                     // Telecom's mute (a car, a watch, a headset). The state it starts with counts where it is muted: a call never
                     // starts open while Telecom says muted; an unmuted start changes nothing the person chose.
                     launch {
@@ -133,47 +157,59 @@ class VoiceCallService : Service() {
                         }
                     }
                 }
+            } catch (ended: CancellationException) {
+                // The call ended before Telecom added it: its start answers as refused, never as a cancellation of the one who waits.
+                pending.added.completeExceptionally(IllegalStateException("ended"))
+                throw ended
             } catch (failed: Exception) {
                 pending.added.completeExceptionally(failed)
             } finally {
-                // Only this call's own: a newer call's Telecom control stays.
-                if (control === mine) control = null
+                sessions -= session
+                if (current === session) current = null
                 // The session ended (Telecom tore it down): the call ends with it, once.
                 if (pending.added.isCompleted && call == id) scope.launch { controller.telecomDisconnected(id) }
+                stopIfIdle()
             }
         }
     }
 
-    fun connected(id: UUID) {
-        if (call != id) return
-        scope.launch { control?.setActive() }
+    /** Ends a session's call in Telecom (where it is to be told), then its addCall. */
+    private suspend fun close(session: Session) {
+        val control = session.control
+        if (session.report && control != null) withTimeoutOrNull(TELECOM_MS) { control.disconnect(DisconnectCause(DisconnectCause.LOCAL)) }
+        session.job?.cancel()
     }
+
 
     suspend fun resume(id: UUID): Boolean {
         val control = control?.takeIf { call == id } ?: return false
         // Another call holds the line (a carrier call under way or ringing): the voice call stays held, the other is not put on hold.
-        val mode = getSystemService(AudioManager::class.java).mode
-        if (mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_RINGTONE) return false
+        if (!lineIsFree(getSystemService(AudioManager::class.java).mode)) return false
         return withTimeoutOrNull(TELECOM_MS) { control.setActive() } is CallControlResult.Success
     }
 
+    /**
+     * Stops the service where nothing owns it: no call begun, no start waiting. By the last command's id: a START the system still holds for
+     * the service (a Join after it) keeps it, and arrives to start in the foreground once and go (begin).
+     */
+    private fun stopIfIdle() {
+        if (call != null || system.pending != null || sessions.isNotEmpty()) return
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        stopSelf(lastStartId)
+    }
+
     fun ended(id: UUID, report: Boolean) {
-        if (call != id) return
+        // Not this service's call (one whose start never reached it): no service or notification outlives every call.
+        if (call != id) return stopIfIdle()
         call = null
         mic = null
-        val control = control
-        val session = session
-        this.control = null
-        this.session = null
-        scope.launch {
-            if (report && control != null) withTimeoutOrNull(TELECOM_MS) { control.disconnect(DisconnectCause(DisconnectCause.LOCAL)) }
-            session?.cancel()
-            // A Join made meanwhile (its call begun, or its start waiting) owns the service now: its notification and the service stay.
-            if (call == null && system.pending == null) {
-                ServiceCompat.stopForeground(this@VoiceCallService, ServiceCompat.STOP_FOREGROUND_REMOVE)
-                stopSelf()
-            }
-        }
+        val session = current ?: return stopIfIdle()
+        current = null
+        session.ending = true
+        session.report = report
+        // Added already: ended there now. Still being added: the session ends it once Telecom has (or addCall gives up within its 5 s).
+        // The service goes once no session is left (the session's end stops it), unless a Join made meanwhile owns it.
+        if (session.control != null) scope.launch { close(session) }
     }
 
     fun shown(id: UUID, mic: MicView) {
@@ -241,12 +277,14 @@ internal class PendingCall(val call: UUID, val micAllowed: Boolean, val added: C
 class AndroidCallSystem(private val context: Context) : CallSystem {
     internal var service: VoiceCallService? = null
     internal var pending: PendingCall? = null
+    /** How the service is started: the system's call; a test on the phone gives one whose start never arrives. */
+    internal var startService: (Context, Intent) -> Unit = { to, intent -> ContextCompat.startForegroundService(to, intent) }
 
     override suspend fun start(call: UUID, micAllowed: Boolean) {
         val pending = PendingCall(call, micAllowed)
         this.pending = pending
         try {
-            ContextCompat.startForegroundService(context, VoiceCallService.startIntent(context))
+            startService(context, VoiceCallService.startIntent(context))
             withTimeout(START_MS) { pending.added.await() }
         } catch (refused: Exception) {
             if (this.pending === pending) this.pending = null
@@ -254,7 +292,8 @@ class AndroidCallSystem(private val context: Context) : CallSystem {
         }
     }
 
-    override fun connected(call: UUID) { service?.connected(call) }
+    /** Telecom's call was made active as soon as Telecom added it: the media coming in asks nothing more of Telecom. */
+    override fun connected(call: UUID) = Unit
 
     override fun ended(call: UUID, failed: Boolean, report: Boolean) {
         // A start still waiting for the service answers at once: nothing waits its ten seconds for a call that is over.

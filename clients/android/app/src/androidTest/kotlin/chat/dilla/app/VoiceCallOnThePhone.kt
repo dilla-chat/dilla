@@ -7,6 +7,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.junit.After
@@ -105,6 +106,94 @@ class VoiceCallOnThePhone {
         assertTrue(voice.microphoneOpen)
     }
 
+    @Test fun aLeaveOfASecondCallBeforeItsServiceStartedLeavesNothing() {
+        joined()
+        VoiceCallService.leaveIntent(context).send()
+        // Leave A, Join B, Leave B before B's start reached the service, while A's Telecom end is still under way.
+        onMain {
+            while (app.voice.controller.isLive) kotlinx.coroutines.yield()
+            val second = kotlinx.coroutines.CoroutineScope(Dispatchers.Main.immediate).async { app.voice.join(CHANNEL, micAllowed = true) }
+            app.voice.controller.leave()
+            second.await()
+        }
+        assertEndedWithTheMicrophoneClosed(leaves = 2)
+        SystemClock.sleep(6_000)
+        assertFalse("no service left", serviceRuns())
+        assertFalse("no notification left", VoiceCallService.isShowing(context))
+        assertFalse(app.voice.controller.isLive)
+    }
+
+    @Test fun aStartThatNeverArrivesLeavesNoServiceBehind() {
+        joined()
+        val start = app.voice.system.startService
+        try {
+            // B's start never reaches the service (it is refused, or the system drops it) while A's end is under way.
+            app.voice.system.startService = { _, _ -> }
+            VoiceCallService.leaveIntent(context).send()
+            onMain {
+                while (app.voice.controller.isLive) kotlinx.coroutines.yield()
+                app.voice.join(CHANNEL, micAllowed = true)
+            }
+            waitUntil("the second call given up") { !app.voice.controller.isLive }
+            waitUntil("the service gone") { !serviceRuns() }
+            waitUntil("the notification gone") { !VoiceCallService.isShowing(context) }
+        } finally {
+            app.voice.system.startService = start
+        }
+    }
+
+    @Test fun aTurnOfThePhoneDuringTheJoinKeepsTheCall() {
+        scenario!!.onActivity { it.voiceJoin.join(CHANNEL) }
+        // At once: the activity is made anew while the service starts and Telecom adds the call.
+        scenario!!.recreate()
+        waitUntil("the call joined") { app.voice.controller.joined != null }
+        SystemClock.sleep(2_000)
+        assertTrue(app.voice.controller.joined != null)
+        assertTrue(VoiceCallService.isShowing(context))
+        assertTrue(serviceInForeground())
+        assertTrue(telecomHasACall())
+    }
+
+    /**
+     * `-e voiceHoldDuringJoin 1`: a carrier call answered while the join is still under way holds ours (it is active from Telecom's add on);
+     * the join's answer does not make ours active over the carrier call, the engine holds ours, and Resume gives it back once the carrier
+     * call is over (driven from the emulator's console as `-e voiceHold`).
+     */
+    @Test fun aCarrierCallAnsweredDuringTheJoinKeepsTheLine() {
+        assumeTrue("only with -e voiceHoldDuringJoin", InstrumentationRegistry.getArguments().getString("voiceHoldDuringJoin") != null)
+        voice.joinGate = java.util.concurrent.CountDownLatch(1)
+        assertNull(join())
+        // Ours is active as soon as Telecom added it: the carrier call answered over the join makes Telecom hold ours (onSetInactive).
+        try {
+            waitUntil("the carrier call answered over the join", within = 120_000) { phoneCallActive() && telecomHasACall(state = "ON_HOLD") }
+        } finally {
+            voice.joinGate.countDown()
+        }
+        waitUntil("the join answered") { app.voice.controller.joined != null }
+        SystemClock.sleep(3_000)
+        assertTrue("the carrier call keeps the line", phoneCallActive())
+        assertFalse("ours is not made active over it", telecomHasACall())
+        assertTrue("the engine holds ours", voice.held)
+        assertFalse(voice.microphoneOpen)
+        // Once the carrier call is over, the room's Resume makes ours active.
+        waitUntil("the phone call over", within = 120_000) { shell("dumpsys telecom").lineSequence().none { it.trimStart().startsWith("[Call id=") && "self_mng" !in it } }
+        // Pressed again until it takes, as a person would: the phone's audio mode settles a moment after the phone call ends.
+        waitUntil("given back by Resume") { onMain { app.voice.resume() }; SystemClock.sleep(900); !voice.held }
+        waitUntil("Telecom's call active") { telecomHasACall() }
+    }
+
+    @Test fun aLeaveWhileTheJoinIsUnderWayEndsTelecomsCallToo() {
+        voice.joinGate = java.util.concurrent.CountDownLatch(1)
+        try {
+            assertNull(join())
+            waitUntil("Telecom's call added") { telecomHasACall(state = null) }
+            VoiceCallService.leaveIntent(context).send()
+        } finally {
+            voice.joinGate.countDown()
+        }
+        assertEndedWithTheMicrophoneClosed()
+    }
+
     @Test fun aSecondJoinIsBusyAndStartsNoSecondService() {
         joined()
         assertEquals("E_CALL_BUSY", join())
@@ -152,8 +241,8 @@ class VoiceCallOnThePhone {
         // Once it ended, Telecom leaves the voice call on hold: the room's Resume gives it back.
         waitUntil("the phone call over", within = 120_000) { shell("dumpsys telecom").lineSequence().none { it.trimStart().startsWith("[Call id=") && "self_mng" !in it } }
         assertTrue("still held until Resume", voice.held)
-        onMain { app.voice.resume() }
-        waitUntil("given back by Resume") { !voice.held }
+        // Pressed again until it takes, as a person would: the phone's audio mode settles a moment after the phone call ends.
+        waitUntil("given back by Resume") { onMain { app.voice.resume() }; SystemClock.sleep(900); !voice.held }
         waitUntil("Telecom's call active again") { telecomHasACall() }
         assertTrue(voice.microphoneOpen)
         assertEquals(0, voice.leaves.get())
@@ -250,8 +339,12 @@ private class PhoneVoice : VoiceCalls {
         private set
     @Volatile private var muted = false
 
+    /** A join blocks until it opens, as a join over a slow network. */
+    @Volatile var joinGate = java.util.concurrent.CountDownLatch(0)
+
     override fun voiceJoin(channelId: String, micAllowed: Boolean) {
         joins.incrementAndGet()
+        joinGate.await(120, java.util.concurrent.TimeUnit.SECONDS)
         muted = !micAllowed
         view = CallView(CallPhase.Live, connected = true, mic = if (micAllowed) MicView.On else MicView.Off, ended = false, paused = false)
         open()
