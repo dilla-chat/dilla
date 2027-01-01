@@ -802,6 +802,111 @@ fn a_hold_during_the_session_start_holds_the_call() {
     p.client.voice_leave().unwrap();
 }
 
+/// The platform's hold belongs to the call it was told in (Android A4's M4 review): a call that ended while held, by its
+/// leave or by the engine itself, leaves nothing behind. The next call starts un-held, its microphone as the person's
+/// own switches say, the others told those switches, and no hold drawn.
+#[test]
+#[ignore = "needs dilla-testhost and the WASI core: see the top of this file"]
+fn a_call_that_ended_while_held_starts_the_next_one_unheld() {
+    let mut w = world("hold-ends");
+    let (p, bob, device) = in_a_call(&mut w, "hold-ends");
+    let room = channel(&p.room);
+    let flags_of = |bob: &Client| {
+        bob.state()
+            .borrow()
+            .voice
+            .participants(room)
+            .iter()
+            .find(|v| v.device_id == device)
+            .map(|v| (v.muted(), v.deafened()))
+    };
+    let unheld = |what: &str, muted: bool| {
+        wait(what, WAIT, || {
+            p.client.voice_mic_muted_for_test() == Some(muted)
+                && p.client.voice_speaker_deafened_for_test() == Some(false)
+        });
+        let view = p.client.voice_room().unwrap();
+        assert!(!view.paused, "{what}: not paused");
+        assert_eq!(view.banner, None, "{what}: no hold drawn");
+        wait(&format!("{what}: bob is told the switches"), WAIT, || {
+            flags_of(&bob) == Some((muted, false))
+        });
+    };
+
+    // Ended by its leave while held.
+    p.client.voice_interrupted(true).unwrap();
+    wait("bob sees the hold", WAIT, || {
+        flags_of(&bob) == Some((true, true))
+    });
+    p.client.voice_leave().unwrap();
+    joins(&p);
+    unheld("after a held call's leave", false);
+
+    // Ended by the engine (a trust block) while held, the person muted: the next call is muted, not held.
+    p.client.voice_mute(true).unwrap();
+    p.client.voice_interrupted(true).unwrap();
+    wait("bob sees the hold", WAIT, || {
+        flags_of(&bob) == Some((true, true))
+    });
+    dilla_client::calls::faults::refuse_media_epochs(device.0, Some("E_DEVICE_UNLISTED"));
+    until(&p.client, "the call ends by itself", |c| {
+        c.voice_room().and_then(|r| r.end)
+    });
+    dilla_client::calls::faults::refuse_media_epochs(device.0, None);
+    wait("the microphone closes", WAIT, || p.host.inputs() == 0);
+    let ended = p.client.voice_room();
+    assert!(
+        ended.is_none_or(|r| !r.paused),
+        "the ended room draws no hold"
+    );
+    p.client
+        .voice_join(p.room.clone(), true)
+        .expect("joins again");
+    unheld("after a held call the engine ended", true);
+    p.client.voice_leave().unwrap();
+    bob.stop();
+}
+
+/// A hold told while a call starts is that call's, also right after a held call ended: told during the join (before
+/// its session is used), or after the last call's end and before the next join. Only a call's end ends a hold.
+#[test]
+#[ignore = "needs dilla-testhost and the WASI core: see the top of this file"]
+fn a_hold_told_as_a_call_starts_holds_that_call() {
+    let mut w = world("hold-join");
+    let p = phone(&mut w, false, "hold-join");
+    let held = |what: &str| {
+        wait(what, WAIT, || {
+            p.client.voice_mic_muted_for_test() == Some(true)
+                && p.client.voice_speaker_deafened_for_test() == Some(true)
+        });
+        let view = p.client.voice_room().unwrap();
+        assert!(view.paused, "{what}: paused");
+        assert_eq!(view.banner, Some(RoomBanner::OnHoldForPhoneCall));
+    };
+    joins(&p);
+    p.client.voice_interrupted(true).unwrap();
+    held("the first call is held");
+    p.client.voice_leave().unwrap();
+
+    // Told during the join.
+    let client = p.client.clone();
+    p.client
+        .before_voice_session_for_test(Box::new(move || client.voice_interrupted(true).unwrap()));
+    joins(&p);
+    held("a hold told during the join holds the call");
+    p.client.voice_leave().unwrap();
+
+    // Told between the calls.
+    p.client.voice_interrupted(true).unwrap();
+    joins(&p);
+    held("a hold told before the join holds the call");
+    p.client.voice_interrupted(false).unwrap();
+    wait("the release opens it", WAIT, || {
+        p.client.voice_mic_muted_for_test() == Some(false)
+    });
+    p.client.voice_leave().unwrap();
+}
+
 /// Security review of E2 (3): listen-only is enforced, not only drawn: a `voiceJoin(false)` in a running call with the
 /// microphone closes it, and the call goes on listen-only with no microphone stream open.
 #[test]
