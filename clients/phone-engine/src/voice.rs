@@ -222,8 +222,15 @@ pub(crate) struct VoiceSlot {
     /// Moves at every `voiceLeave`, before it waits for `ops`: a join that began before it is abandoned (checked before
     /// the join is issued and again once its media is in).
     leaves: std::sync::atomic::AtomicU64,
-    /// `voiceInterrupted(true)` holds.
+    /// `voiceInterrupted(true)` holds. A hold belongs to one call: stored with `held_in_call`, it ends with that call
+    /// ([`PhoneClient::hold_of_an_ended_call`]), so every call starts un-held unless a hold was told for it.
     held: AtomicBool,
+    /// The hold was told while a call was this phone's (joining, in it, or rejoining it), or was taken up by a join: it
+    /// ends once that call is over. A hold told between calls is the next call's. Changed under `controls`.
+    held_in_call: AtomicBool,
+    /// A `voiceJoin` runs (from its entry, before the client's call says so): a hold told meanwhile is that call's.
+    /// Changed under `controls`.
+    joining: AtomicBool,
     /// The session's dead-follower flag ([`CallSession::mic_dead_flag`]), read without the session's lock.
     mic_dead: Mutex<Option<Arc<AtomicBool>>>,
     /// The channel of the last join, until `voiceLeave`: its room is drawn, with its end, after the call ended.
@@ -421,6 +428,7 @@ impl PhoneClient {
         // Taken before the wait for `ops`: a leave from now on cancels this join, also while it waits for the lock.
         let ticket = self.voice.leaves.load(Ordering::SeqCst);
         let _one = lock(&self.voice.ops);
+        let _runs = self.begin_join();
         #[cfg(feature = "testing")]
         if let Some(hook) = lock(&self.voice.before_session).take() {
             hook();
@@ -560,7 +568,7 @@ impl PhoneClient {
         } else {
             MicView::On
         };
-        let held = self.voice.held.load(Ordering::Acquire);
+        let held = self.voice.held.load(Ordering::Acquire) && !self.hold_of_an_ended_call();
         let paused = held || (phase == CallPhaseView::Live && call.paused());
         let ping = call.ping_ms;
         let banner = if phase == CallPhaseView::Ended {
@@ -612,29 +620,19 @@ impl PhoneClient {
 
     /// The platform's hold (Telecom inactive/active, CallKit hold, an audio-session interruption, losing the audio
     /// session): muted and deafened at the media, the others told so through this device's `voice_self`, the person's
-    /// own switches untouched; `OnHoldForPhoneCall`.
+    /// own switches untouched; `OnHoldForPhoneCall`. The hold is the call's it is told in (one starting, running or
+    /// rejoining), or the next call's when told between calls; it ends with that call.
     pub fn voice_interrupted(&self, on: bool) -> Result<(), EngineError> {
         self.voice_running()?;
-        // A call whose microphone follower is gone stays told muted and deafened whatever the platform says: its flag,
-        // read under the platform's telling lock (the session sets it under that lock too).
-        let dead = lock(&self.voice.mic_dead).clone();
-        let tell = |on: bool| {
-            let dead = dead.as_ref().is_some_and(|d| d.load(Ordering::Acquire));
-            self.with(|c| c.voice().set_platform_hold(on || dead))
-        };
         {
             // The media's hold and what the others are told, under one lock: no second change lands between them, and
             // no telling of the session's own (a call's start, a dead follower) either.
             let controls = lock(&self.voice.controls);
-            self.voice.held.store(on, Ordering::Release);
-            match controls.as_ref() {
-                Some(controls) => {
-                    let mut told = Ok(());
-                    controls.hold_then(on, || told = tell(on));
-                    told?;
-                }
-                None => tell(on)?,
-            }
+            let in_call = !self.call_over();
+            self.voice
+                .held_in_call
+                .store(on && in_call, Ordering::Release);
+            self.apply_hold(controls.as_ref(), on)?;
         }
         self.changes.poke();
         Ok(())
@@ -708,6 +706,59 @@ impl PhoneClient {
             *installed = Some(controls);
         }
         Ok(f(slot.as_ref().expect("made above")))
+    }
+
+    /// Stores the platform's hold and applies it: the media's hold, then what the others are told (`voice_self`), both
+    /// under the platform's telling lock. The caller holds `controls`' lock (`controls` is what it guards).
+    fn apply_hold(&self, controls: Option<&PlatformControls>, on: bool) -> Result<(), EngineError> {
+        // A call whose microphone follower is gone stays told muted and deafened whatever the platform says: its flag,
+        // read under the platform's telling lock (the session sets it under that lock too).
+        let dead = lock(&self.voice.mic_dead).clone();
+        let tell = |on: bool| {
+            let dead = dead.as_ref().is_some_and(|d| d.load(Ordering::Acquire));
+            self.with(|c| c.voice().set_platform_hold(on || dead))
+        };
+        self.voice.held.store(on, Ordering::Release);
+        match controls {
+            Some(controls) => {
+                let mut told = Ok(());
+                controls.hold_then(on, || told = tell(on));
+                told
+            }
+            None => tell(on),
+        }
+    }
+
+    /// No call is this phone's: no `voiceJoin` runs, and the client's call is over (idle, with no rejoin or move to
+    /// come). A leave, a failed join, and the engine's own ends (a removal, a trust block, a lost call given up) all end
+    /// here.
+    fn call_over(&self) -> bool {
+        if self.voice.joining.load(Ordering::Acquire) {
+            return false;
+        }
+        let s = self.state();
+        s.voice.call.phase == CallPhase::Idle && s.voice.call.next.is_none()
+    }
+
+    /// The stored hold was told in a call (or taken up by one) that is over now: it ended with that call.
+    fn hold_of_an_ended_call(&self) -> bool {
+        self.voice.held_in_call.load(Ordering::Acquire) && self.call_over()
+    }
+
+    /// `voiceJoin`'s entry, under `controls`' lock: a hold left by a call that ended is let go (it was that call's, and
+    /// nothing of it reaches this one), and from here on a hold told is this join's, as is one told before it, between
+    /// calls. Answers the guard that says the join is over when dropped.
+    fn begin_join(&self) -> JoinRuns<'_> {
+        let controls = lock(&self.voice.controls);
+        if self.voice.held.load(Ordering::Acquire) && self.hold_of_an_ended_call() {
+            // No call runs: the media has nothing to open, and the client has no call to tell. A stopped client's
+            // refusal is the join's own to answer.
+            let _ = self.apply_hold(controls.as_ref(), false);
+        }
+        self.voice.joining.store(true, Ordering::Release);
+        let held = self.voice.held.load(Ordering::Acquire);
+        self.voice.held_in_call.store(held, Ordering::Release);
+        JoinRuns(self)
     }
 
     /// Stores whether the microphone is not allowed and applies it to the session's controls, under their lock.
@@ -820,8 +871,24 @@ impl PhoneClient {
         }
         let session = lock(&self.voice.session).take();
         drop(session);
-        lock(&self.voice.controls).take();
+        {
+            // The call is over, and its hold with it.
+            let mut controls = lock(&self.voice.controls);
+            controls.take();
+            self.voice.held.store(false, Ordering::Release);
+            self.voice.held_in_call.store(false, Ordering::Release);
+        }
         lock(&self.voice.mic_dead).take();
+    }
+}
+
+/// A `voiceJoin` runs while this lives ([`PhoneClient::begin_join`]); its drop says it is over, under `controls`' lock.
+struct JoinRuns<'a>(&'a PhoneClient);
+
+impl Drop for JoinRuns<'_> {
+    fn drop(&mut self) {
+        let _controls = lock(&self.0.voice.controls);
+        self.0.voice.joining.store(false, Ordering::Release);
     }
 }
 

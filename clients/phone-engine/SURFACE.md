@@ -332,7 +332,7 @@ follower failed (its microphone stays closed for the call, and the others are to
 | `voiceLeave()` | the acknowledged self-Remove (at most 2 s), then the media ends: microphone and playout closed, the room closed (bounded), the keys zeroized. No call: nothing is sent, but a move or an automatic rejoin still pending is undone (`E_CANCELLED` to its join). `E_LEAVE_UNACKNOWLEDGED`: the instance did not answer in time; the media ended all the same |
 | `voiceMute(on: Boolean)`, `voiceDeafen(on: Boolean)` | the person's own switches (`Voice::set_muted` / `set_deafened`); a deafened person is muted too. A moderator's mute or deafen is not lifted by them (`dock.mic = MutedByModerator`, `dock.deafenedByModerator`) |
 | `voiceRoom(): RoomView?` | the room while a call joins, runs, or has just ended (`end` set); `null` with no call. Cheap, as `home()` |
-| `voiceInterrupted(on: Boolean)` | the platform's hold: while `true` the call's microphone and speaker are closed at the media and the person's own switches are left as they are, so what they chose comes back with `false`. `paused` is true and the banner `OnHoldForPhoneCall` |
+| `voiceInterrupted(on: Boolean)` | the platform's hold: while `true` the call's microphone and speaker are closed at the media and the person's own switches are left as they are, so what they chose comes back with `false`. `paused` is true and the banner `OnHoldForPhoneCall`. A hold belongs to one call: the call it is told in (starting, running or rejoining; a hold told during a `voiceJoin` holds the call that join starts), or the next call when told between calls. It ends with that call (its `voiceLeave`, the engine's own end, `wind_up`): every call starts un-held, its microphone as the person's own switches say, unless a hold was told for it |
 | `voiceRouteChanged()` | the audio route changed: the microphone and the speaker reopen on the current default. The routes themselves (earpiece, speaker, wired, Bluetooth) are the phone's, never the engine's |
 | `voicePersonVolume(personId: String, percent: Int)`, `voiceMuteForMe(personId: String, on: Boolean)` | the room's person sheet (`RoomSheet.PersonMenu`): 0 to 200 %, and muted for this person alone. The first thing cut if v1 runs late |
 
@@ -541,3 +541,6 @@ only. The Android notification is `VISIBILITY_PRIVATE`, its public version "Voic
   (no microphone left open); a hold that lands while the call session starts holds the call; `voiceJoin(micAllowed:
   false)` in a running call closes its microphone at once and joins again listen-only (and `true` joins again with it),
   so `MicView.Off` is drawn only for a call that really is listen-only.
+- 1 January 2027, the hold's lifetime (Android A4's M4 review): a call that ended while held no longer starts the next one
+  held with its microphone closed. The hold is the call's it was told in and ends with it; a hold told during a join (or
+  between calls) still holds the call that starts. The platforms need not lift a hold an earlier call left.
