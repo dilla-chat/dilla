@@ -12,7 +12,7 @@ ACCOUNT
 Version
 Copy
 Profile
-Dilla 0.2.0-alpha.53 · Linux
+Dilla 0.2.0-alpha.54 · Linux
 Sign-in
 Updates
 Check for updates
