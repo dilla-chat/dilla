@@ -166,6 +166,65 @@ import Testing
     #expect(w.voice.said.last == .routeChanged)
   }
 
+  /// The speaker the person chose stays theirs: the system's activation and its own route changes (a category set, a wake)
+  /// drop it, and it is asked for again. A headset put in is a choice of its own, and so is another the person picks; a call's
+  /// end forgets it too.
+  @Test func theSpeakerChosenIsKeptOverTheSystemsChanges() async throws {
+    let w = World()
+    await w.running()
+    w.audio.chose(speaker: true)
+    w.calls.didActivate()
+    #expect(w.port.speakerAsked == [true], "after an activation")
+    w.port.onSpeaker = false
+    w.audio.routeChanged(.other)
+    #expect(w.port.speakerAsked == [true, true], "after the system's own change")
+    w.audio.routeChanged(.other)
+    #expect(w.port.speakerAsked == [true, true], "on the speaker already: nothing asked")
+    w.port.onSpeaker = false
+    w.audio.routeChanged(.deviceGone)
+    #expect(w.port.speakerAsked == [true, true], "a headset out goes where the system puts it")
+    w.audio.routeChanged(.newDevice)
+    w.audio.routeChanged(.other)
+    w.calls.didActivate()
+    #expect(w.port.speakerAsked == [true, true], "a headset put in is chosen over the speaker")
+  }
+
+  @Test func anotherOutputChosenOrTheCallsEndForgetsTheSpeaker() async throws {
+    let w = World()
+    await w.running()
+    w.audio.chose(speaker: true)
+    w.audio.chose(speaker: false)
+    w.calls.didActivate()
+    #expect(w.port.speakerAsked.isEmpty, "the person picked another")
+    w.audio.chose(speaker: true)
+    await w.calls.leave()
+    await w.settled()
+    await w.running()
+    #expect(w.port.speakerAsked.isEmpty, "a new call starts where the system puts it")
+    w.audio.routeChanged(.other)
+    #expect(w.port.speakerAsked.isEmpty)
+  }
+
+  /// A call without CallKit: the app's own activation keeps the speaker too.
+  @Test func anInAppActivationKeepsTheSpeaker() async throws {
+    let w = World(route: .inApp)
+    await w.running()
+    w.audio.chose(speaker: true)
+    w.audio.interruption(began: true)
+    w.audio.interruption(began: false)
+    #expect(w.port.speakerAsked == [true])
+  }
+
+  /// Where the sound goes changes on the room's sheet whether or not a call lives: the sheet is told of each change.
+  @Test func eachRouteChangeIsToldToTheRoomsSheet() {
+    let w = World()
+    var told = 0
+    w.audio.routesChanged = { told += 1 }
+    w.audio.routeChanged(.newDevice)
+    w.audio.routeChanged(.other)
+    #expect(told == 2)
+  }
+
   /// The screen goes dark at the ear: proximity only on the receiver (earpiece) route, and only while a call lives.
   @Test func proximityOnlyAtTheEarDuringACall() async throws {
     let w = World()
@@ -617,6 +676,14 @@ final class FakeVoice: VoiceCalls, @unchecked Sendable {
     active.append(on)
   }
   var routeIsReceiver: Bool { atTheEar }
+  /// The speaker as the route has it now, and each time the controller asked for it.
+  var onSpeaker = false
+  var speakerAsked: [Bool] = []
+  func setSpeaker(_ on: Bool) throws {
+    speakerAsked.append(on)
+    onSpeaker = on
+  }
+  var routeIsSpeaker: Bool { onSpeaker }
 }
 
 @MainActor final class FakeLife: CallLife {

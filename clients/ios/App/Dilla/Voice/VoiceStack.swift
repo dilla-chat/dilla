@@ -14,7 +14,6 @@ import UIKit
   private let storefront: StorefrontRoute
   private var watching: Task<Void, Never>?
   private let routes = SystemAudioRoutes()
-  private var rerouted: (any NSObjectProtocol)?
 
   init(session: Session, remembered: any Remembers = UserDefaults.standard) {
     let line = VoiceLine { [weak session] in session?.voice }
@@ -31,22 +30,18 @@ import UIKit
     audio.note = Self.note
     calls.note = Self.note
     events = AudioSessionEvents(audio)
-    // The room's pages drive the call, and show where its sound goes.
+    // The room's pages drive the call, and show where its sound goes; the call keeps the speaker the person picks.
     session.phoneCall = calls
     session.routes = routes
-    rerouted = NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak session] _ in
-      MainActor.assumeIsolated { session?.routesChanged() }
-    }
+    audio.routesChanged = { [weak session] in session?.routesChanged() }
+    routes.chose = { [weak audio] in audio?.chose(speaker: $0) }
     watching = Task { [weak self] in
       self?.storefrontChanged(await Storefront.current?.countryCode)
       for await now in Storefront.updates { self?.storefrontChanged(now.countryCode) }
     }
   }
 
-  isolated deinit {
-    watching?.cancel()
-    if let rerouted { NotificationCenter.default.removeObserver(rerouted) }
-  }
+  isolated deinit { watching?.cancel() }
 
   /// A storefront StoreKit named: remembered, and the next call goes by it.
   private func storefrontChanged(_ country: String?) {

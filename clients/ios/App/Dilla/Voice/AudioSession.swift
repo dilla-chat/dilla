@@ -15,6 +15,10 @@ import UIKit
   func setActive(_ on: Bool) throws { try session.setActive(on, options: on ? [] : .notifyOthersOnDeactivation) }
 
   var routeIsReceiver: Bool { session.currentRoute.outputs.contains { $0.portType == .builtInReceiver } }
+
+  var routeIsSpeaker: Bool { session.currentRoute.outputs.contains { $0.portType == .builtInSpeaker } }
+
+  func setSpeaker(_ on: Bool) throws { try session.overrideOutputAudioPort(on ? .speaker : .none) }
 }
 
 /// Where the call's sound goes, for the room's Outputs sheet: the speaker, the earpiece while no wired headset takes its place, and
@@ -23,6 +27,8 @@ import UIKit
   private var session: AVAudioSession { .sharedInstance() }
   /// The system's picker, kept while its menu is open.
   private var picker: AVRoutePickerView?
+  /// Told what the person picked: the speaker (`true`) or another, for the call to keep it.
+  var chose: @MainActor (_ speaker: Bool) -> Void = { _ in }
 
   var current: OutputKind {
     switch session.currentRoute.outputs.first?.portType {
@@ -46,6 +52,7 @@ import UIKit
   }
 
   func choose(_ id: String) {
+    chose(id == Self.speaker)
     do {
       if id == Self.speaker {
         try session.overrideOutputAudioPort(.speaker)
@@ -56,7 +63,7 @@ import UIKit
       let port = id == Self.earpiece ? inputs.first { $0.portType == .builtInMic } : inputs.first { $0.uid == id }
       try session.setPreferredInput(port)
     } catch {
-      Diag.note(.audioRouteChanged)
+      Diag.note(.audioSessionFailed)
     }
   }
 
@@ -88,8 +95,15 @@ import UIKit
       let (shouldResume, suspended) = (options.contains(.shouldResume), reason == .appWasSuspended)
       MainActor.assumeIsolated { audio?.interruption(began: began, shouldResume: shouldResume, appWasSuspended: suspended) }
     })
-    observers.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak audio] _ in
-      MainActor.assumeIsolated { audio?.routeChanged() }
+    observers.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak audio] note in
+      let reason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt).flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))
+      let why: RouteChange =
+        switch reason {
+        case .newDeviceAvailable: .newDevice
+        case .oldDeviceUnavailable: .deviceGone
+        default: .other
+        }
+      MainActor.assumeIsolated { audio?.routeChanged(why) }
     })
   }
 

@@ -148,7 +148,14 @@ public enum CallAction: Equatable, Sendable { case start(UUID), mute(UUID, Bool)
   func setActive(_ on: Bool) throws
   /// The sound goes to the earpiece.
   var routeIsReceiver: Bool { get }
+  /// The sound goes to the speaker.
+  var routeIsSpeaker: Bool { get }
+  /// The speaker over the route the system picked, or that route again (overrideOutputAudioPort).
+  func setSpeaker(_ on: Bool) throws
 }
+
+/// Why the route changed, as `AVAudioSession.routeChangeNotification` says: a headset in, a headset out, or the system's own.
+public enum RouteChange: Sendable { case newDevice, deviceGone, other }
 
 /// The audio session's side: its notifications, handed to the call (CallKitController), and the screen's proximity sensor at the ear.
 @MainActor public final class AudioSessionController {
@@ -157,8 +164,12 @@ public enum CallAction: Equatable, Sendable { case start(UUID), mute(UUID, Bool)
   public var note: @MainActor (VoiceNote) -> Void = { _ in }
   var interrupted: @MainActor (_ began: Bool, _ shouldResume: Bool) -> Void = { _, _ in }
   var rerouted: @MainActor () -> Void = {}
+  /// Each route change, a call or none: the room's Outputs sheet shows where the sound goes now.
+  public var routesChanged: @MainActor () -> Void = {}
   private let port: any AudioSessionPort
   private var live = false
+  /// The person chose the speaker in this call: the system's activation and its own route changes drop it, and it is asked again.
+  private var speaker = false
 
   public init(port: any AudioSessionPort) { self.port = port }
 
@@ -170,12 +181,27 @@ public enum CallAction: Equatable, Sendable { case start(UUID), mute(UUID, Bool)
     interrupted(began, shouldResume)
   }
 
-  /// An `AVAudioSession.routeChangeNotification`.
-  public func routeChanged() {
+  /// An `AVAudioSession.routeChangeNotification`. A headset put in is the person's choice over the speaker; a headset taken out
+  /// leaves the sound where the system puts it.
+  public func routeChanged(_ why: RouteChange = .other) {
+    if why == .newDevice { speaker = false }
+    if why == .other { keepSpeaker() }
     sense()
+    routesChanged()
     guard live else { return }
     note(.routeChanged)
     rerouted()
+  }
+
+  /// The person picked where the sound goes: the speaker (`true`), or anything else.
+  public func chose(speaker: Bool) { self.speaker = live && speaker }
+
+  /// The session is active again (CallKit's activation, or the app's own): the speaker chosen is asked for again.
+  func activated() { keepSpeaker() }
+
+  private func keepSpeaker() {
+    guard live, speaker, !port.routeIsSpeaker else { return }
+    do { try port.setSpeaker(true) } catch { note(.sessionFailed) }
   }
 
   func callBegins() {
@@ -185,7 +211,7 @@ public enum CallAction: Equatable, Sendable { case start(UUID), mute(UUID, Bool)
   }
 
   func callEnds() {
-    live = false
+    (live, speaker) = (false, false)
     sense()
   }
 
@@ -195,6 +221,7 @@ public enum CallAction: Equatable, Sendable { case start(UUID), mute(UUID, Bool)
       note(.sessionFailed)
       return false
     }
+    if on { activated() }
     return true
   }
 
@@ -385,6 +412,7 @@ extension CallKitController: PhoneCall {}
   /// provider(_:didActivate:): the first activation joins; a later one opens the media again on the current route.
   public func didActivate() {
     guard let current = call else { return }
+    audio.activated()
     if !current.joined, !current.joining { joinNow() }
     // The system's activation also ends an interruption that never said it ended (Siri on a locked phone).
     pause(.interruption, false)
