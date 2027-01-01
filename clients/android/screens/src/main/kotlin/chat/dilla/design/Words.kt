@@ -1573,6 +1573,11 @@ object Words {
     fun callStageWatchingSpoken(count: Int): String =
         stringResource(R.string.callStage_watching_spoken, count)
 
+    /** Dilla voice */
+    @Composable
+    fun callsystemDillaVoice(): String =
+        stringResource(R.string.callsystem_dilla_voice)
+
     /** End the call */
     @Composable
     fun callsystemEndTheCall(): String =
