@@ -88,6 +88,81 @@ fn add_error_maps_each_code() {
     );
 }
 
+/// The instance's 403, its other refusals and the core's refusals are each their own cause, with codes only: a test
+/// failure or a log tells them apart. A code neither list knows is named by its side alone.
+#[test]
+fn play_refusals_keep_their_cause() {
+    assert_eq!(
+        play_refused_of_api(&api(403, "E_LEAF_NOT_CURRENT")),
+        PlayRefused::Forbidden
+    );
+    assert_eq!(
+        play_refused_of_api(&api(422, "E_COMMIT_INVALID")),
+        PlayRefused::Refused {
+            status: 422,
+            code: "E_COMMIT_INVALID"
+        }
+    );
+    assert_eq!(
+        play_refused_of_api(&api(425, "E_COMMIT_REQUIRED")),
+        PlayRefused::Refused {
+            status: 425,
+            code: "E_COMMIT_REQUIRED"
+        }
+    );
+    assert_eq!(
+        play_refused_of_api(&api(500, "E_SOMETHING_NEW")),
+        PlayRefused::Refused {
+            status: 500,
+            code: "E_OTHER"
+        }
+    );
+    assert_eq!(
+        play_refused_of_core("E_DEVICE_LIST_STALE"),
+        PlayRefused::Core("E_DEVICE_LIST_STALE")
+    );
+    assert_eq!(
+        play_refused_of_core("E_CORE_STATE"),
+        PlayRefused::Core("E_CORE_STATE")
+    );
+    assert_eq!(
+        play_refused_of_core("E_SOMETHING_NEW"),
+        PlayRefused::Core("E_CORE_OTHER")
+    );
+    assert_eq!(play_refused_of_core("E_CORE_INPUT"), PlayRefused::NotInCall);
+    assert_eq!(
+        play_refused_of_core("E_CORE_NOT_FOUND"),
+        PlayRefused::NotInCall
+    );
+    for code in PLAY_CORE_CODES {
+        assert!(
+            !matches!(play_refused_of_core(code), PlayRefused::Forbidden),
+            "{code}"
+        );
+    }
+}
+
+/// What a press builds again, once: a leaf the gate holds pending or judged, and a play refused for its epoch alone.
+#[test]
+fn a_press_builds_again_only_for_a_join_it_outran() {
+    assert!(play_gate_pending("E_DEVICE_LIST_STALE"));
+    assert!(play_gate_pending("E_DEVICE_UNLISTED"));
+    assert!(!play_gate_pending("E_CORE_STATE"));
+    assert!(!play_gate_pending("E_UMK_CHANGED"));
+    let epoch = ApiError {
+        extra: vec![Value::Text("epoch".into())],
+        ..api(422, "E_COMMIT_INVALID")
+    };
+    assert!(play_epoch_refused(&epoch));
+    let other_rule = ApiError {
+        extra: vec![Value::Text("content_type".into())],
+        ..api(422, "E_COMMIT_INVALID")
+    };
+    assert!(!play_epoch_refused(&other_rule));
+    assert!(!play_epoch_refused(&api(422, "E_COMMIT_INVALID")));
+    assert!(!play_epoch_refused(&api(403, "E_FORBIDDEN")));
+}
+
 #[test]
 fn sound_entry_carries_its_uploader() {
     let rows = vec![CatalogRow {

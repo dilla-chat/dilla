@@ -132,13 +132,22 @@ impl std::fmt::Debug for EditError {
     }
 }
 
-/// Why a press played nothing.
+/// Why a press played nothing. Each cause is its own variant, with codes only (never an id, a name or content), so a
+/// log or a test failure tells the instance's refusal from the core's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlayRefused {
     /// `429 E_RATE_LIMITED`: the 3 s cooldown; `retry_after_ms` is the instance's.
     Cooldown { retry_after_ms: u64 },
-    /// `403`, or the call's own gate refused the send.
+    /// `403` from the instance: its rules refused the play (Use soundboard, a server mute or deafen, a timeout, a
+    /// call that ended, a leaf no longer in the group).
     Forbidden,
+    /// The core built no play: its code ([`PLAY_CORE_CODES`], else `E_CORE_OTHER`). The call's own gate refusing a
+    /// leaf, or `E_CORE_STATE` while a proposal of the call is pending.
+    Core(&'static str),
+    /// The instance refused the play otherwise: its status and its code ([`PLAY_API_CODES`], else `E_OTHER`); status 0
+    /// when no answer came. `422 E_COMMIT_INVALID` is a play built for an epoch the call group has left, after its
+    /// one rebuild.
+    Refused { status: u16, code: &'static str },
     /// This device is not in a community voice channel's call.
     NotInCall,
 }
@@ -250,14 +259,65 @@ pub fn add_error_of_core(code: &str) -> AddError {
     }
 }
 
+/// The core's refusals of a play that [`PlayRefused::Core`] names; any other is `E_CORE_OTHER`.
+pub const PLAY_CORE_CODES: &[&str] = &[
+    "E_DEVICE_LIST_STALE",
+    "E_CORE_STATE",
+    "E_CORE_POISONED",
+    "E_UMK_CHANGED",
+    "E_DEVICE_UNLISTED",
+    "E_DEVICE_REVOKED",
+    "E_CREDENTIAL",
+    "E_TIER_MISMATCH",
+];
+
+/// The instance's refusals of a play that [`PlayRefused::Refused`] names; any other is `E_OTHER`.
+pub const PLAY_API_CODES: &[&str] = &[
+    "E_COMMIT_INVALID",
+    "E_COMMIT_REQUIRED",
+    "E_COMMITMENT_INVALID",
+    "E_NOT_FOUND",
+    "E_GROUP_CLOSED",
+];
+
+fn known(codes: &[&'static str], code: &str, other: &'static str) -> &'static str {
+    codes.iter().copied().find(|c| *c == code).unwrap_or(other)
+}
+
 /// A press's refusal by the instance.
 pub fn play_refused_of_api(e: &ApiError) -> PlayRefused {
     match e.status {
         429 => PlayRefused::Cooldown {
             retry_after_ms: e.retry_after_ms.unwrap_or(3_000),
         },
-        _ => PlayRefused::Forbidden,
+        403 => PlayRefused::Forbidden,
+        status => PlayRefused::Refused {
+            status,
+            code: known(PLAY_API_CODES, &e.code, "E_OTHER"),
+        },
     }
+}
+
+/// A press's refusal by the core: not in a call for a group it has no call row of, else its code.
+pub fn play_refused_of_core(code: &str) -> PlayRefused {
+    match code {
+        "E_CORE_INPUT" | "E_CORE_NOT_FOUND" => PlayRefused::NotInCall,
+        c => PlayRefused::Core(known(PLAY_CORE_CODES, c, "E_CORE_OTHER")),
+    }
+}
+
+/// Whether the call's gate refused a play for a leaf it has not judged yet (`E_DEVICE_LIST_STALE`: a joiner's device
+/// list not read yet) or judged on a list that may be out of date (a leaf verdict): reading the group's leaves again
+/// may pass it. The core alone decides the second answer.
+pub fn play_gate_pending(code: &str) -> bool {
+    code == "E_DEVICE_LIST_STALE" || crate::sync::trust::LEAF_VERDICTS.contains(&code)
+}
+
+/// Whether the instance refused a play for its epoch alone (`422 E_COMMIT_INVALID`, rule `"epoch"`): the call group
+/// moved on (a commit, such as another member's join, that this device has not applied yet). The play was not stored
+/// (nor its cooldown kept), so it may be built again once the group is read to its end.
+pub fn play_epoch_refused(e: &ApiError) -> bool {
+    e.is(422, "E_COMMIT_INVALID") && e.extra.first().and_then(Value::as_text) == Some("epoch")
 }
 
 /// Whether a failed add drops its unsent outbox row (so its name is free again): only when no reference can be left
@@ -1879,20 +1939,46 @@ async fn play_flow(inner: Arc<Inner>, asset: AssetId) -> Result<PlayId, PlayRefu
         return Err(PlayRefused::NotInCall);
     };
     let play_id = PlayId(random16());
-    let sent = now_ms();
-    let raw = core_call(&inner, move |core| {
-        core.call_play_send(&group, 0, &play_id.0, Some(&asset.0), sent)
-    })
-    .await
-    .map_err(|code| match code.as_str() {
-        "E_CORE_INPUT" | "E_CORE_NOT_FOUND" => PlayRefused::NotInCall,
-        _ => PlayRefused::Forbidden,
-    })?;
-    let upload: Upload = Value::decode(&raw)
-        .ok()
-        .and_then(|v| upload_of(&v).ok())
-        .ok_or(PlayRefused::Forbidden)?;
-    match inner.engine().post_uploads(vec![upload]).await.pop() {
+    // A press just after somebody joined the call can outrun this device's take of the join: the call's gate still
+    // holds the joiner's leaf pending until their device list is read (`E_DEVICE_LIST_STALE`), or the play is sealed
+    // for the epoch before the join's commit (`422`, rule `"epoch"`). The voice loop waits for both before it keys the
+    // joiner; a press waits for neither, so on each refusal it reads the group's leaves again (or the group to its end)
+    // once and builds the play again. Nothing was posted or stored for a refused build.
+    let (mut trust_again, mut epoch_again) = (true, true);
+    let (sent, answer) = loop {
+        let sent = now_ms();
+        let built = core_call(&inner, move |core| {
+            core.call_play_send(&group, 0, &play_id.0, Some(&asset.0), sent)
+        })
+        .await;
+        let raw = match built {
+            Ok(raw) => raw,
+            Err(code) if trust_again && play_gate_pending(&code) => {
+                trust_again = false;
+                let _ = tokio::time::timeout(
+                    crate::calls::session::WAIT_LIST,
+                    inner.engine().refresh_group_trust(group),
+                )
+                .await;
+                continue;
+            }
+            Err(code) => return Err(play_refused_of_core(&code)),
+        };
+        let upload: Upload = Value::decode(&raw)
+            .ok()
+            .and_then(|v| upload_of(&v).ok())
+            .ok_or(PlayRefused::Core("E_CORE_OTHER"))?;
+        match inner.engine().post_uploads(vec![upload]).await.pop() {
+            Some(Err(e)) if epoch_again && play_epoch_refused(&e) => {
+                epoch_again = false;
+                if !inner.engine().catch_up(group).await {
+                    break (sent, Some(Err(e)));
+                }
+            }
+            answer => break (sent, answer),
+        }
+    };
+    match answer {
         Some(Ok(resp)) => {
             observe_upload(&inner, sent, &resp);
             let own_user = inner.snapshot().account.user_id;
@@ -1935,7 +2021,10 @@ async fn play_flow(inner: Arc<Inner>, asset: AssetId) -> Result<PlayId, PlayRefu
             );
             Err(refused)
         }
-        None => Err(PlayRefused::Forbidden),
+        None => Err(PlayRefused::Refused {
+            status: 0,
+            code: "E_OTHER",
+        }),
     }
 }
 
@@ -1970,14 +2059,17 @@ async fn stop_flow(inner: Arc<Inner>) -> Result<(), PlayRefused> {
     let upload: Upload = Value::decode(&raw)
         .ok()
         .and_then(|v| upload_of(&v).ok())
-        .ok_or(PlayRefused::Forbidden)?;
+        .ok_or(PlayRefused::Core("E_CORE_OTHER"))?;
     match inner.engine().post_uploads(vec![upload]).await.pop() {
         Some(Ok(resp)) => {
             observe_upload(&inner, sent, &resp);
             Ok(())
         }
         Some(Err(e)) => Err(play_refused_of_api(&e)),
-        None => Err(PlayRefused::Forbidden),
+        None => Err(PlayRefused::Refused {
+            status: 0,
+            code: "E_OTHER",
+        }),
     }
 }
 
