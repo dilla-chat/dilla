@@ -674,27 +674,38 @@ fn decode_chunk<'a>(
     Ok((entries, sig, message))
 }
 
-/// `[imported, skipped, unheld_group, gap]`: the gap `[device_id, chunk_seq]`, or null.
-fn import_outcome(counts: [u64; 3], gap: Option<(&[u8; 16], u64)>) -> Vec<u8> {
+/// The channels of the entries that wait for a group, each with the newest `recv_ts` among them.
+type Waiting = std::collections::BTreeMap<[u8; 16], u64>;
+
+/// `[imported, skipped, unheld_group, gap, waiting]`: the gap `[device_id, chunk_seq]`, or null; `waiting`
+/// `[[channel_id, newest recv_ts]…]`, one per channel of the entries counted in `unheld_group` (protocol/06 § Restore,
+/// "Importing a chunk"; local only, never sent).
+fn import_outcome(counts: [u64; 3], gap: Option<(&[u8; 16], u64)>, waiting: &Waiting) -> Vec<u8> {
     let mut e = Encoder::new();
-    e.array(4).uint(counts[0]).uint(counts[1]).uint(counts[2]);
+    e.array(5).uint(counts[0]).uint(counts[1]).uint(counts[2]);
     match gap {
         Some((device, seq)) => e.array(2).bytes(device).uint(seq),
         None => e.null(),
     };
+    e.array(waiting.len());
+    for (channel, newest) in waiting {
+        e.array(2).bytes(channel).uint(*newest);
+    }
     e.into_vec()
 }
 
 /// Stores the entries of one verified chunk under the rank rule (live 0 beats archive 1, which
 /// beats shared 2, for one `(group_id, seq)`; an equal or lower rank never replaces), then retracts
-/// the restored rows of senders a signed list refuses. Answers `[imported, skipped, unheld]`.
+/// the restored rows of senders a signed list refuses. Answers `[imported, skipped, unheld]` and the channels the unheld
+/// entries wait in.
 fn restore_entries(
     c: &rusqlite::Connection,
     rec: &IdentityRecord,
     own_list: &DeviceList,
     entries: &[Entry<'_>],
-) -> Result<[u64; 3], StorageError> {
+) -> Result<([u64; 3], Waiting), StorageError> {
     let (mut imported, mut skipped, mut unheld) = (0u64, 0u64, 0u64);
+    let mut waiting = Waiting::new();
     // `(group_id, sender_user, sender_device)` → the list's refusal, retracted once per pair.
     type Sender = ([u8; 16], [u8; 16], [u8; 16]);
     let mut refused: std::collections::BTreeMap<Sender, &'static str> =
@@ -709,6 +720,8 @@ fn restore_entries(
             }
             Fate::Unheld => {
                 unheld += 1;
+                let newest = waiting.entry(entry.channel_id).or_insert(entry.recv_ts);
+                *newest = (*newest).max(entry.recv_ts);
                 continue;
             }
         }
@@ -734,7 +747,7 @@ fn restore_entries(
     for ((group, user, device), code) in refused {
         super::trust::retract_restored(c, &group, &user, &device, code)?;
     }
-    Ok([imported, skipped, unheld])
+    Ok(([imported, skipped, unheld], waiting))
 }
 
 /// Restores the archive entries that waited for their sender's kind (`Fate::Awaiting`), in the
@@ -1061,12 +1074,13 @@ fn restore_deletion(c: &rusqlite::Connection, entry: &Entry<'_>) -> Result<Fate,
 
 impl ClientCore {
     /// Imports one downloaded archive chunk (protocol/06 § Restore) and returns
-    /// `[imported, skipped, unheld_group, gap]`.
+    /// `[imported, skipped, unheld_group, gap, waiting]`, `waiting` naming the channels of the unheld entries with the
+    /// newest `recv_ts` of each (a gap: `[]`).
     ///
     /// `expected_blob_id` names the chunk in the manifest this device holds, which gives its
     /// `device_id` and `chunk_seq`; a blob id it does not list is `E_CORE_INPUT`, and no held
     /// manifest is `E_CORE_STATE`. A chunk that fails a check is a gap, `[0, 0, 0, [device_id,
-    /// chunk_seq]]`, with nothing stored from it, and the restore goes on with the next: its bytes
+    /// chunk_seq], []]`, with nothing stored from it, and the restore goes on with the next: its bytes
     /// are past the cap or their SHA-256 is not the blob id, it does not open under K_backup and
     /// its aad, its plaintext is not the strict layout (`decode_chunk`), or its signature does not
     /// verify under the DSK the newest own device list this device accepted lists for its writer
@@ -1095,7 +1109,7 @@ impl ClientCore {
             else {
                 return Err(input("the held manifest does not list this chunk"));
             };
-            let gap = import_outcome([0; 3], Some((&device, chunk_seq)));
+            let gap = import_outcome([0; 3], Some((&device, chunk_seq)), &Waiting::new());
             if stored_chunk.len() > MAX_CHUNK_STORED || sha256(stored_chunk) != *expected_blob_id {
                 return Ok(gap);
             }
@@ -1110,8 +1124,9 @@ impl ClientCore {
             }
             let own_list =
                 DeviceList::decode(&rec.device_list).map_err(|_| malformed(schema::IDENTITY))?;
-            let counts = u.with_conn(|c| restore_entries(c, &rec, &own_list, &entries))?;
-            Ok(import_outcome(counts, None))
+            let (counts, waiting) =
+                u.with_conn(|c| restore_entries(c, &rec, &own_list, &entries))?;
+            Ok(import_outcome(counts, None, &waiting))
         })
     }
 
