@@ -9710,12 +9710,12 @@ public enum Catalogue {
     ], actions: [:]),
     CatalogueEntry(id: "VoiceRoom:sheet=output", title: "J2 Voice channel · sheet: output", family: .voice, looks: [.normal, .large, .small], spoken: [
       "Sound output",
-      "Speaker · This phone · in use",
+      "Speaker · This iPhone · in use",
       "Earpiece · Held to the ear",
       "Ada’s earbuds · Bluetooth",
     ], read: [
       "Sound output",
-      "Speaker · This phone · in use",
+      "Speaker · This iPhone · in use",
       "Earpiece · Held to the ear",
       "Ada’s earbuds · Bluetooth",
     ], actions: [:]),
@@ -10206,12 +10206,12 @@ public enum Catalogue {
     ], actions: [:]),
     CatalogueEntry(id: "RoomOutput", title: "J2 Sound output: speaker, earpiece, Bluetooth", family: .voice, looks: [.normal, .large, .small], spoken: [
       "Sound output",
-      "Speaker · This phone · in use",
+      "Speaker · This iPhone · in use",
       "Earpiece · Held to the ear",
       "Ada’s earbuds · Bluetooth",
     ], read: [
       "Sound output",
-      "Speaker · This phone · in use",
+      "Speaker · This iPhone · in use",
       "Earpiece · Held to the ear",
       "Ada’s earbuds · Bluetooth",
     ], actions: [:]),
