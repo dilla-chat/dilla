@@ -133,9 +133,12 @@ pub const RESTORE_MARKER: &str = "archive-restore";
 pub const WRITER_FILE: &str = "archive-writer";
 /// The store's setting (inside the encrypted store) that keeps the own devices this writer answered with an early
 /// upload (protocol/06 § Archive, "A new own device"), so a restart or a replayed list never answers one again:
-/// `1:` and their ids in hex. A value that does not read so answers nothing.
+/// `2:`, the cutoff in decimal, `:`, and their ids in hex. The cutoff only ever rises: it is the highest "instance time
+/// less the window" this writer answered at, and no device added at or before it is ever answered, so an instance that
+/// sets its clock back cannot make a device the set no longer keeps look new. A value that does not read so answers
+/// nothing.
 pub const ANSWERED_KEY: &str = "archive.answered_devices";
-/// The most answered ids kept: the newest by `added_at`, of those still in the window (the value's size bound).
+/// The most answered ids kept: the newest by `added_at`, of those added after the cutoff (the value's size bound).
 pub const ANSWERED_MAX: usize = 30;
 /// An own device added longer ago than this, by the instance's clock, is not answered (protocol/06 § Archive).
 pub const NEW_DEVICE_WINDOW: u64 = 2 * DAY;
@@ -432,6 +435,8 @@ pub struct Writer {
     /// The own devices answered already with an early upload, as the store keeps them ([`ANSWERED_KEY`]); `None` until
     /// read (at the first list noted).
     added: Option<BTreeSet<[u8; 16]>>,
+    /// The kept cutoff ([`ANSWERED_KEY`]): a device added at or before it is never answered.
+    cutoff: u64,
     /// The kept set could not be read: nothing is answered until the next start.
     added_unread: bool,
     /// Chunks an answer to a new own device may still drain, one a tick, while new entries wait ([`DRAIN`]).
@@ -514,24 +519,34 @@ fn write_since(path: &Path, secs: u64) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-/// [`ANSWERED_KEY`]'s value for `ids`.
-fn encode_answered(ids: &BTreeSet<[u8; 16]>) -> String {
-    let mut v = String::from("1:");
+/// [`ANSWERED_KEY`]'s value for `cutoff` and `ids`.
+fn encode_answered(cutoff: u64, ids: &BTreeSet<[u8; 16]>) -> String {
+    let mut v = format!("2:{cutoff}:");
     for id in ids {
         v.push_str(&crate::state::hex(id));
     }
     v
 }
 
-/// [`ANSWERED_KEY`]'s value read back: `Err` for anything but `1:` and whole lower-case hex ids.
-fn decode_answered(v: &str) -> Result<BTreeSet<[u8; 16]>, ()> {
-    let hex = v.strip_prefix("1:").ok_or(())?;
+/// [`ANSWERED_KEY`]'s value read back, as `(cutoff, ids)`: `Err` for anything but `2:`, a decimal cutoff, `:` and whole
+/// lower-case hex ids (or a development build's `1:` and ids, read with a cutoff of 0).
+fn decode_answered(v: &str) -> Result<(u64, BTreeSet<[u8; 16]>), ()> {
+    let (cutoff, hex) = if let Some(rest) = v.strip_prefix("2:") {
+        let (cutoff, hex) = rest.split_once(':').ok_or(())?;
+        if cutoff.is_empty() || !cutoff.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(());
+        }
+        (cutoff.parse().map_err(|_| ())?, hex)
+    } else {
+        (0, v.strip_prefix("1:").ok_or(())?)
+    };
     if hex.len() % 32 != 0 || !hex.is_ascii() {
         return Err(());
     }
-    (0..hex.len() / 32)
+    let ids = (0..hex.len() / 32)
         .map(|i| crate::features::server_admin::unhex_id(&hex[i * 32..(i + 1) * 32]).ok_or(()))
-        .collect()
+        .collect::<Result<_, ()>>()?;
+    Ok((cutoff, ids))
 }
 
 /// The store's value of `key` among its settings (`[[key, value]…]`), if any.
@@ -584,6 +599,7 @@ impl Writer {
             quota_dropped: false,
             slot: daily_slot(&device),
             added: None,
+            cutoff: 0,
             added_unread: false,
             drain: 0,
         }
@@ -600,7 +616,7 @@ impl Writer {
             .and_then(|raw| setting_of(&raw, ANSWERED_KEY).map_err(core_decode));
         let set = match kept {
             Ok(Some(v)) => decode_answered(&v),
-            Ok(None) => Ok(BTreeSet::new()),
+            Ok(None) => Ok((0, BTreeSet::new())),
             Err(_) => Err(()),
         };
         if set.is_err() {
@@ -609,7 +625,9 @@ impl Writer {
             );
         }
         self.added_unread = set.is_err();
-        self.added = Some(set.unwrap_or_default());
+        let (cutoff, ids) = set.unwrap_or_default();
+        self.cutoff = cutoff;
+        self.added = Some(ids);
     }
 
     /// protocol/06 § Archive, "A new own device": `list` is the own device list this device accepted. Each unrevoked
@@ -636,29 +654,43 @@ impl Writer {
             return;
         }
         self.load_added().await;
-        let added = self.added.get_or_insert_default();
-        if candidates.iter().all(|e| added.contains(&e.device)) {
-            return;
-        }
         if self.added_unread {
             return;
         }
-        // Kept: the answered ids still in the window (an id out of it is never answered again), the newest first.
-        let mut keep: Vec<&OwnEntry> = candidates.clone();
-        keep.sort_by(|a, b| b.added_at.cmp(&a.added_at).then(a.device.cmp(&b.device)));
-        keep.truncate(ANSWERED_MAX);
-        let next: BTreeSet<[u8; 16]> = keep.iter().map(|e| e.device).collect();
-        if candidates.iter().any(|e| !next.contains(&e.device)) {
+        // The cutoff only rises: the kept one, or this moment less the window, whichever is later. A device added at or
+        // before it is never answered, whatever the instance's clock says now.
+        let floor = self.cutoff.max(now.saturating_sub(NEW_DEVICE_WINDOW));
+        let added = self.added.get_or_insert_default();
+        let new: Vec<[u8; 16]> = candidates
+            .iter()
+            .filter(|e| e.added_at > floor && !added.contains(&e.device))
+            .map(|e| e.device)
+            .collect();
+        if new.is_empty() {
+            return;
+        }
+        // Kept: the answered ids and the new ones, of the devices added after the cutoff (one at or before it is never
+        // answered again anyway), the newest first.
+        let mut keep: Vec<&OwnEntry> = list
+            .iter()
+            .filter(|e| {
+                e.added_at > floor && (added.contains(&e.device) || new.contains(&e.device))
+            })
+            .collect();
+        if keep.len() > ANSWERED_MAX {
             // More new devices in two days than the value holds: none is answered rather than one twice.
             log::warn!("archive: too many own devices added at once; no early upload");
             return;
         }
-        let v = encode_answered(&next);
+        keep.sort_by(|a, b| b.added_at.cmp(&a.added_at).then(a.device.cmp(&b.device)));
+        let next: BTreeSet<[u8; 16]> = keep.iter().map(|e| e.device).collect();
+        let v = encode_answered(floor, &next);
         if let Err(code) = core(&self.core, move |c| c.setting_put(ANSWERED_KEY, &v)).await {
             log::warn!("archive: the answered own devices were not kept ({code}); no early upload");
             return;
         }
         self.added = Some(next);
+        self.cutoff = floor;
         // No count and no id: only that an answer is under way.
         log::debug!("archive: an own device was added; the new entries go up early");
         self.drain = DRAIN;
@@ -2528,7 +2560,11 @@ pub(crate) mod tests {
         assert_eq!(r.tick().await.chunks, 1);
         assert_eq!(
             answered_value(&r),
-            Some(format!("1:{}", crate::state::hex(&NEW))),
+            Some(format!(
+                "2:{}:{}",
+                ADD_NOW - NEW_DEVICE_WINDOW,
+                crate::state::hex(&NEW)
+            )),
             "kept in the store"
         );
         restart(&mut r, Some(dir.path()));
@@ -2538,6 +2574,51 @@ pub(crate) mod tests {
             assert_eq!(r.tick().await.chunks, 0, "not after a restart");
         }
         assert_eq!(r.fake.s().chunk_puts, 1);
+    }
+
+    /// PR #338 review: the answered set's cutoff only rises, so an instance that sets its clock back cannot make an
+    /// answered device look new once the set no longer keeps it. B is answered; C, added 49 hours later, is answered
+    /// then, and B (now past the window) leaves the set; the clock goes back to when B was new, and B is not answered
+    /// again, nor after a restart.
+    #[tokio::test]
+    async fn a_clock_set_back_does_not_answer_a_device_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = rig();
+        restart(&mut r, Some(dir.path()));
+        let b = entry(NEW, ADD_NOW - 3600, false);
+        r.cadence.set_now(ADD_NOW);
+        add_row(&r.conn, 1, 200);
+        r.writer.note_own_list(&own_list(&r, &[b])).await;
+        assert_eq!(r.tick().await.chunks, 1, "B answered");
+        assert_eq!(r.tick().await.chunks, 1, "nothing new: the drain is over");
+        let later = ADD_NOW + 49 * 3600;
+        let c = entry(NEWER, later - 3600, false);
+        r.cadence.set_now(later);
+        add_row(&r.conn, 2, 200);
+        r.writer.note_own_list(&own_list(&r, &[b, c])).await;
+        assert_eq!(r.tick().await.chunks, 2, "C answered");
+        assert_eq!(r.tick().await.chunks, 2, "nothing new: the drain is over");
+        let kept = answered_value(&r).unwrap();
+        assert!(
+            !kept.contains(&crate::state::hex(&NEW)),
+            "B left the set: {kept}"
+        );
+        for restarted in [false, true] {
+            if restarted {
+                restart(&mut r, Some(dir.path()));
+            }
+            // The instance's clock back to when B was an hour old: B looks new.
+            r.cadence.set_now(ADD_NOW);
+            add_row(&r.conn, if restarted { 4 } else { 3 }, 200);
+            r.writer.note_own_list(&own_list(&r, &[b, c])).await;
+            // The instance's count: a restart starts the writer's own report again.
+            r.tick().await;
+            assert_eq!(
+                r.fake.s().chunk_puts,
+                2,
+                "B not answered again (restarted: {restarted})"
+            );
+        }
     }
 
     /// A kept value that does not read (empty, or not `1:` and hex ids) answers nothing.

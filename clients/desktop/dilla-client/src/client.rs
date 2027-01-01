@@ -442,7 +442,9 @@ impl crate::account::restore_join::JoinPort for RestoreTo {
         };
         // The DM list once a run (the pass asks at its first): a DM this device has not listed yet is then known, with
         // its group. Later DM list reads come from the client's own events, never from a wake of the restore.
-        if read_lists && let Err(e) = crate::features::dms::reload(&inner).await {
+        // The list only: nothing is joined here (the DM list's own reload opens every DM it knows a group of), so every
+        // join of the restore goes through the pass.
+        if read_lists && let Err(e) = crate::features::dms::reload_list(&inner).await {
             log::debug!("restore: the DM list was not read ({})", e.code());
         }
         let engine = inner.engine().clone();

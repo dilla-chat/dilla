@@ -485,7 +485,10 @@ uploaded and the device counts as answered. That upload, and the ones after it, 
 entries one chunk a tick, at most 8 chunks; after that the 1 MiB and daily-slot rules apply again,
 from the next new entry. The answered device ids are kept in the device's encrypted local store, so a
 restart, a second refresh or a replayed list never fires it again, and a list that only revokes
-never fires it. With the 48-hour window, the first start of a release that has this rule does not
+never fires it. Beside them the device keeps a cutoff that only ever rises: the latest instance
+time it answered at, less 48 hours. A device whose `added_at` is at or before the cutoff is never
+answered, so the ids it keeps are only those added after it, and an instance that sets its clock
+back cannot make a device it answered before look new again. With the 48-hour window, the first start of a release that has this rule does not
 fire for devices added long before.
 
 What the instance learns from it, beyond what it knew: the trigger is the user's own signed

@@ -383,6 +383,18 @@ pub(crate) async fn join_existing(
 /// controller.ts `loadDms`: the instance's DM list, each DM's text group read once it is known, published. Every DM
 /// whose group is known is opened in the background, so a DM another person opened is joined (the web's expected set).
 pub(crate) async fn reload(inner: &Arc<Inner>) -> Result<(), ClientError> {
+    reload_with(inner, true).await
+}
+
+/// [`reload`] without opening any DM: the list and each DM's group are read and published, and nothing is joined. A
+/// restore's join pass reads the list so (PR #338): every join it causes goes through the pass's spacing and caps, and
+/// only for the DMs its archive names.
+pub(crate) async fn reload_list(inner: &Arc<Inner>) -> Result<(), ClientError> {
+    reload_with(inner, false).await
+}
+
+/// [`reload`]'s read; `open`: each DM whose group is known is opened in the background.
+async fn reload_with(inner: &Arc<Inner>, open: bool) -> Result<(), ClientError> {
     let answer = inner
         .socket_requests()
         .request("GET", "/v1/dms".to_owned(), Vec::new().into(), None)
@@ -439,7 +451,7 @@ pub(crate) async fn reload(inner: &Arc<Inner>) -> Result<(), ClientError> {
         let mut m = memory.lock().await;
         m.dms = next.clone();
         next.into_iter()
-            .filter(|d| d.group.is_some() && m.opening.insert(d.channel))
+            .filter(|d| open && d.group.is_some() && m.opening.insert(d.channel))
             .collect()
     };
     for dm in to_open {
