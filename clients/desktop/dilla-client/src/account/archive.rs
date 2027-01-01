@@ -1413,19 +1413,29 @@ async fn import_one(
     }
 }
 
-/// Waits for a reason to try again: a group change (`true`), or [`RESTORE_RETRY`] when `timed`; `false` once the
+/// Waits for a reason to try again: a group change (`true`), or the end of `timed` when given; `false` once the
 /// nudges are gone (the client stopped).
-async fn wait_for_retry(nudges: &mut mpsc::UnboundedReceiver<()>, timed: bool) -> bool {
-    let woke = if timed {
+async fn wait_for_retry(
+    nudges: &mut mpsc::UnboundedReceiver<()>,
+    timed: Option<std::time::Duration>,
+) -> bool {
+    let woke = if let Some(timed) = timed {
         tokio::select! {
             n = nudges.recv() => n.is_some(),
-            () = tokio::time::sleep(RESTORE_RETRY) => true,
+            () = tokio::time::sleep(timed) => true,
         }
     } else {
         nudges.recv().await.is_some()
     };
     while nudges.try_recv().is_ok() {}
     woke
+}
+
+/// How long the restore loop waits with nothing new: `None` after the follow window (only a group change wakes it),
+/// else [`RESTORE_RETRY`] (the held manifest is looked at again), or sooner when the join pass's next pass is due
+/// (`joining`, [`JoinPass::wait`]).
+fn idle_wake(following: bool, joining: Option<std::time::Duration>) -> Option<std::time::Duration> {
+    following.then(|| joining.map_or(RESTORE_RETRY, |j| j.min(RESTORE_RETRY)))
 }
 
 /// The restore a recovery-key sign-in owes (see the module documentation). `nudges`: a group appeared or changed on
@@ -1474,7 +1484,7 @@ pub async fn run_restore(
             Err(code) => {
                 log::warn!("archive: the restore did not finish ({code}); it is tried again");
                 sink.publish(RestoreState::Idle);
-                if !wait_for_retry(&mut nudges, true).await {
+                if !wait_for_retry(&mut nudges, Some(RESTORE_RETRY)).await {
                     return false;
                 }
             }
@@ -1525,8 +1535,10 @@ pub async fn run_restore(
             {
                 continue;
             }
-            // While following, the held manifest is looked at again after RESTORE_RETRY.
-            if !wait_for_retry(&mut nudges, following).await {
+            // While following, the held manifest is looked at again after RESTORE_RETRY, and the join pass's own next
+            // pass (a cut pass's rest, a backoff) comes when it is due, if sooner.
+            let joining = (!owing.pending.is_empty()).then(|| joins.wait()).flatten();
+            if !wait_for_retry(&mut nudges, idle_wake(following, joining)).await {
                 return false;
             }
             continue;
@@ -1618,7 +1630,7 @@ pub async fn run_restore(
         if following && !owing.pending.is_empty() && joins.any() {
             joins.run(sink.as_ref()).await;
         }
-        if failed && !wait_for_retry(&mut nudges, true).await {
+        if failed && !wait_for_retry(&mut nudges, Some(RESTORE_RETRY)).await {
             return false;
         }
     }
@@ -2946,6 +2958,39 @@ pub(crate) mod tests {
         // Nothing is still to join: the phones' card gives way to Done.
         assert_eq!(o.sink.left.lock().unwrap().last(), Some(&0));
         run.abort();
+    }
+
+    /// Re-review 2: the restore loop wakes for the join pass's own next pass: a pass cut at its cap is followed
+    /// [`super::super::restore_join::PAUSE`] later, not at [`RESTORE_RETRY`]; a backoff longer than that waits for the
+    /// manifest's look; after the window nothing times.
+    #[tokio::test(start_paused = true)]
+    async fn the_loop_wakes_for_a_cut_join_pass() {
+        use super::super::restore_join::{JoinPort, Joined, PAUSE, Target};
+        struct Refusing;
+        #[async_trait::async_trait]
+        impl JoinPort for Refusing {
+            async fn target(&self, _channel: [u8; 16]) -> Target {
+                Target::Text
+            }
+            async fn join(&self, _channel: [u8; 16], _target: Target) -> Joined {
+                Joined::Dropped
+            }
+        }
+        let mut joins = JoinPass::default();
+        let waiting: Vec<([u8; 16], u64)> = (0..45u8).map(|n| ([n; 16], 1)).collect();
+        joins.note(&waiting);
+        joins.run(&Refusing).await;
+        assert_eq!(
+            idle_wake(true, joins.wait()),
+            Some(PAUSE),
+            "the rest, 2 s on"
+        );
+        assert_eq!(idle_wake(true, None), Some(RESTORE_RETRY));
+        assert_eq!(
+            idle_wake(true, Some(RESTORE_RETRY * 10)),
+            Some(RESTORE_RETRY)
+        );
+        assert_eq!(idle_wake(false, joins.wait()), None, "after the window");
     }
 
     /// I1: after the follow window the join pass does not run at all: the chunk that waits for [`OTHER`] stays pending,

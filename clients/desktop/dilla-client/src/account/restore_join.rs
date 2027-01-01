@@ -184,16 +184,16 @@ impl JoinPass {
         }
         let read_lists = !std::mem::replace(&mut self.lists_read, true);
         let held = port.held_channels(read_lists).await;
-        let mut dms = Vec::new();
-        let mut texts = Vec::new();
+        // `(asked before and failed, tier: 0 DM 1 text, newest recv_ts, channel)`.
+        let mut asks: Vec<(bool, u8, u64, [u8; 16])> = Vec::new();
         for (&channel, &newest) in &self.waiting {
             if held.contains(&channel) || self.dropped.contains(&channel) {
                 continue;
             }
             let retried = self.failed.contains(&channel);
             match port.target(channel).await {
-                Target::Dm => dms.push((retried, newest, channel)),
-                Target::Text => texts.push((retried, newest, channel)),
+                Target::Dm => asks.push((retried, 0, newest, channel)),
+                Target::Text => asks.push((retried, 1, newest, channel)),
                 Target::NoHistory => {
                     self.dropped.insert(channel);
                 }
@@ -206,32 +206,34 @@ impl JoinPass {
             .retain(|c, _| !dropped.contains(c) && !held_now.contains(c));
         self.failed
             .retain(|c| !dropped.contains(c) && !held_now.contains(c));
-        // Not asked before first, then newest first.
-        let order_of = |a: &(bool, u64, [u8; 16]), b: &(bool, u64, [u8; 16])| {
-            a.0.cmp(&b.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2))
-        };
-        dms.sort_by(order_of);
-        texts.sort_by(order_of);
-        let order: Vec<(Target, [u8; 16])> = dms
+        // Every channel not asked before first, DMs then text channels, then the ones that failed before in the same
+        // order; newest first within each.
+        asks.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then(a.1.cmp(&b.1))
+                .then(b.2.cmp(&a.2))
+                .then(a.3.cmp(&b.3))
+        });
+        let order: Vec<(Target, [u8; 16])> = asks
             .into_iter()
-            .map(|(_, _, c)| (Target::Dm, c))
-            .chain(texts.into_iter().map(|(_, _, c)| (Target::Text, c)))
+            .map(|(_, tier, _, c)| (if tier == 0 { Target::Dm } else { Target::Text }, c))
             .collect();
-        let total = order.len();
-        let mut left = u32::try_from(total).unwrap_or(u32::MAX);
+        let mut left = u32::try_from(order.len()).unwrap_or(u32::MAX);
         port.joining(left);
-        // Channels this pass did not reach because it stopped at its cap.
+        // Channels this pass did not reach because it stopped at its cap, and that have not failed before.
         let mut unreached = 0usize;
         let (mut asked, mut paused_for, mut joined) = (0u32, false, false);
         // The outcome codes this pass met, logged once at its end.
         let mut met: BTreeSet<&'static str> = BTreeSet::new();
         let mut cut = false;
-        for (i, (target, channel)) in order.into_iter().enumerate() {
+        for (i, &(target, channel)) in order.iter().enumerate() {
             if cut || self.asked >= PER_RUN {
                 break;
             }
             if asked >= PER_PASS {
-                unreached = total - i;
+                // Only the channels not reached that have not failed are joinable now; the failed ones wait for
+                // their backoff.
+                unreached = order_rest(&order, i, &self.failed);
                 break;
             }
             let mut tries = 0;
@@ -320,6 +322,14 @@ impl JoinPass {
         }
         joined
     }
+}
+
+/// How many of `order` from `from` on have not failed before: what a pass cut at its cap leaves joinable now.
+fn order_rest(order: &[(Target, [u8; 16])], from: usize, failed: &BTreeSet<[u8; 16]>) -> usize {
+    order[from..]
+        .iter()
+        .filter(|(_, c)| !failed.contains(c))
+        .count()
 }
 
 #[cfg(test)]
@@ -648,5 +658,88 @@ mod tests {
         assert!(started.elapsed() < MAX_RETRY_WAIT, "not parked");
         assert_eq!(port.asked(), [DM_NEW]);
         assert_eq!(pass.wait(), Some(FIRST_BACKOFF));
+    }
+
+    fn numbered(n: u32, tag: u8) -> Vec<[u8; 16]> {
+        (0..n)
+            .map(|i| {
+                let mut c = [0u8; 16];
+                c[..4].copy_from_slice(&i.to_be_bytes());
+                c[15] = tag;
+                c
+            })
+            .collect()
+    }
+
+    /// Re-review 1: when every channel a cut pass did not reach has failed before, the next pass waits for the
+    /// backoff, not [`PAUSE`]: 60 channels that always fail spend their joins over growing waits, not in minutes.
+    #[tokio::test(start_paused = true)]
+    async fn a_cut_pass_over_failed_channels_waits_for_the_backoff() {
+        let channels = numbered(60, 0xe1);
+        let targets: Vec<([u8; 16], Target)> =
+            channels.iter().map(|c| (*c, Target::Text)).collect();
+        let port = Port::with(&targets);
+        for c in &channels {
+            port.answer(*c, &[Joined::Failed; 10]);
+        }
+        let mut pass = JoinPass::default();
+        let waiting: Vec<([u8; 16], u64)> = channels.iter().map(|c| (*c, 1)).collect();
+        pass.note(&waiting);
+        pass.run(&port).await;
+        assert_eq!(
+            pass.wait(),
+            Some(PAUSE),
+            "20 never asked: their own next pass"
+        );
+        tokio::time::advance(PAUSE).await;
+        pass.run(&port).await;
+        assert_eq!(port.asked().len(), 80);
+        assert_eq!(
+            pass.wait(),
+            Some(FIRST_BACKOFF),
+            "every channel left has failed: the backoff, not 2 s"
+        );
+        assert_eq!(
+            port.left.lock().unwrap().last(),
+            Some(&0),
+            "none joinable now"
+        );
+        tokio::time::advance(FIRST_BACKOFF).await;
+        pass.run(&port).await;
+        assert_eq!(pass.wait(), Some(FIRST_BACKOFF * 2), "and it grows");
+        assert_eq!(port.asked().len(), 120);
+    }
+
+    /// Re-review 1: channels that failed before go after every channel not asked yet, DMs and text channels alike:
+    /// 45 failing DMs do not starve 5 text channels never asked.
+    #[tokio::test(start_paused = true)]
+    async fn failed_dms_do_not_starve_fresh_text_channels() {
+        let dms = numbered(45, 0xe2);
+        let texts = numbered(5, 0xe3);
+        let mut targets: Vec<([u8; 16], Target)> = dms.iter().map(|c| (*c, Target::Dm)).collect();
+        targets.extend(texts.iter().map(|c| (*c, Target::Text)));
+        let port = Port::with(&targets);
+        for c in &dms {
+            port.answer(*c, &[Joined::Failed; 10]);
+        }
+        let mut pass = JoinPass::default();
+        let waiting: Vec<([u8; 16], u64)> = dms.iter().map(|c| (*c, 9)).collect();
+        pass.note(&waiting);
+        // Every DM is asked, and fails.
+        pass.run(&port).await;
+        tokio::time::advance(PAUSE).await;
+        pass.run(&port).await;
+        let before = port.asked().len();
+        assert!(before >= 45);
+        let texts_waiting: Vec<([u8; 16], u64)> = texts.iter().map(|c| (*c, 1)).collect();
+        pass.note(&texts_waiting);
+        tokio::time::advance(MAX_BACKOFF).await;
+        pass.run(&port).await;
+        let this_pass = port.asked()[before..].to_vec();
+        assert_eq!(
+            this_pass[..5],
+            texts[..],
+            "the never-asked text channels go first"
+        );
     }
 }
