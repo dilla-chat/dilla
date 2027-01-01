@@ -57,7 +57,7 @@ jobs:
       - run: node scripts/check-phone-sources.mjs
 
   # The Android app (clients/android): the phone engine (clients/phone-engine: dilla-client behind UniFFI) built for the
-  # emulator's ABI alone, x86_64, into the folder the :engine module reads; then the unit tests of :screens, :gallery and
+  # emulator's ABI, x86_64, into the folder the :engine module reads (and arm64, for its checks); then the unit tests of :screens, :gallery and
   # :app, and the :engine library. Gradle checks every download against gradle/verification-metadata.xml (strict) and the
   # wrapper's distribution against its digest, and fetches no part of the SDK itself (android.builder.sdkDownload=false):
   # sdkmanager installs the parts the build names. The runner's image has the SDK and its sdkmanager. It runs for a phone
@@ -89,7 +89,7 @@ jobs:
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null < <(yes)
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-36' 'build-tools;35.0.0' 'ndk;28.2.13676358'
-      - run: rustup target add x86_64-linux-android
+      - run: rustup target add x86_64-linux-android aarch64-linux-android
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -101,14 +101,16 @@ jobs:
       - name: sccache server, with a local-only fallback
         run: bash scripts/ci-sccache-start.sh
       # With voice: libwebrtc from scripts/fetch-libwebrtc.sh (its SHA-256 pinned), linked through LK_CUSTOM_WEBRTC.
-      - run: bash clients/phone-engine/build-android.sh x86_64
+      # x86_64 first (the emulator's, which the Gradle steps below package, and the glue's), then arm64, built for its
+      # checks alone: the phones' library meets its size budget on a pull request, not first at a release.
+      - run: bash clients/phone-engine/build-android.sh x86_64 arm64
       # build-android.sh checks each library as it ships with scripts/check-engine-so.sh (phone voice plan, A1): every
       # Java_livekit_org_webrtc_* of the libwebrtc.a it linked exported, JNI_OnLoad and initAndroid, UniFFI, 16 KB LOAD
       # alignment, no testing probe or test hooks, the size. Its test, and the APK check's, run here.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: .nvmrc
-      - run: node --test scripts/check-engine-so.test.mjs scripts/check-android-apk.test.mjs
+      - run: node --test scripts/check-engine-so.test.mjs scripts/check-android-apk.test.mjs scripts/phone-engine-build.test.mjs
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -118,7 +120,7 @@ jobs:
       - name: Unit tests of :screens, :gallery and :app, the :engine library, and the release APK
         working-directory: clients/android
         run: ./gradlew --no-daemon --dependency-verification strict -PdillaAbis=x86_64 :screens:testDebugUnitTest :gallery:testDebugUnitTest :app:testDebugUnitTest :engine:assembleDebug :app:assembleRelease
-      # The release as R8 shrinks it (for the one ABI built here): lib/ holds x86_64 alone, stored and 16 KB aligned, and the
+      # The release as R8 shrinks it (for the one ABI Gradle packages here): lib/ holds x86_64 alone, stored and 16 KB aligned, and the
       # classes native code and JNA reach by name kept unrenamed.
       - run: bash scripts/check-android-apk.sh clients/android/app/build/outputs/apk/release/app-release-unsigned.apk x86_64
       - name: sccache statistics

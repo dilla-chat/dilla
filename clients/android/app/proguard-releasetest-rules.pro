@@ -1,5 +1,7 @@
 # releaseTest only (never the release): what the instrumented tests take from the app, which R8 would otherwise remove from
 # the app under test, or merge into another class. Nothing of the engine's glue or LiveKit: their rules are the release's.
+# What is kept here R8 does not shrink in releaseTest, so a run of it says nothing about whether the release keeps those
+# parts: the real release APK is checked statically only (scripts/check-android-apk.sh: classes and method names).
 # The test runner's own parts, from the app's dependencies.
 -keep class androidx.tracing.** { *; }
 -keep class kotlin.** { *; }
