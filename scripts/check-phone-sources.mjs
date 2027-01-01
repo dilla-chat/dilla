@@ -49,11 +49,23 @@ const RULES = [
   ['clients/ios/PhoneClient/', 'code'],
   ['clients/ios/App/WalkUITests/', 'code'],
   ['clients/ios/App/Dilla/DillaApp.swift', 'code'],
+  // A voice call's CallKit and audio session: they draw nothing.
+  ['clients/ios/App/Dilla/Voice/', 'code'],
   // The app's one log draws nothing.
   ['clients/ios/App/Dilla/Diag.swift', 'code'],
   ['clients/ios/App/TestHost/', 'code'],
   ['clients/ios/DillaUI/Package.swift', 'code'],
 ];
+/** The one file of the iPhone app that may speak to CallKit (the phone voice plan: CallKit now), under CALLKIT_ONLY below. */
+export const CALLKIT = 'clients/ios/App/Dilla/Voice/CallKitSystem.swift';
+/** The iPhone app's own settings, where a voice call goes on in the background (`UIBackgroundModes` audio; its players stay refused). */
+const CALLS_IN_BACKGROUND = /(?:^|\/)clients\/ios\/App\/(?:project\.yml|Dilla\/Info\.plist)$/;
+/**
+ * What CallKit may be told in that file: a generic handle and caller name that are its one constant name, never a channel's, a
+ * server's or a person's; no Recents, no video.
+ */
+const CALLKIT_ONLY = /\bCXHandle\s*\((?!\s*type:\s*\.generic\s*,\s*value:\s*(?:Self\.)?name\s*\))|\blocalizedCallerName\s*=(?!\s*(?:Self\.)?name\b)|\b(?:includesCallsInRecents|supportsVideo)\s*=\s*true\b/g;
+const CALLKIT_SAYS = 'CallKit is told the one generic name and nothing of a channel, a server or a person; no Recents, no video';
 /** The one file of each phone that may log (the rules above). */
 export const DIAG = new Set(['clients/android/app/src/main/kotlin/chat/dilla/app/Diag.kt', 'clients/ios/App/Dilla/Diag.swift']);
 export const rulesOf = (path) => RULES.find(([start]) => path.startsWith(start))?.[1] ?? 'views';
@@ -314,6 +326,7 @@ export function checkSettings(source, name) {
       : source.replace(/("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|\/\/[^\n]*|\/\*[^]*?\*\//g, (all, text) => text ?? blank(all));
   const at = (index, what) => ({ line: source.slice(0, index).split('\n').length, what });
   const hijacked = kind === 'xml' ? joinable(code).map((index) => at(index, HIJACKED)) : [];
+  if (GOES_ON[kind] && CALLS_IN_BACKGROUND.test(name.replaceAll('\\', '/'))) return hijacked;
   if (GOES_ON[kind]) return [...[...code.matchAll(GOES_ON[kind])].map((m) => at(m.index, 'a sound that goes on in the background')), ...hijacked];
   return [...code.matchAll(ARTIFACTS)].map((m) => at(m.index, TELLS));
 }
@@ -333,7 +346,7 @@ function isName(code, at) {
 const unescaped = (text) => text.replace(/\\u\{?([0-9A-Fa-f]{1,8})\}?/g, (whole, code) => (parseInt(code, 16) <= 0x10FFFF ? String.fromCodePoint(parseInt(code, 16)) : whole)).replace(/\\[nrt]/g, '');
 
 /** What a source holds that it may not: [{ line, what }]. */
-export function check(source, language, { rules = 'views', palette = false, keys = false, ownsSecure = false, diag = false } = {}) {
+export function check(source, language, { rules = 'views', palette = false, keys = false, ownsSecure = false, diag = false, callKit = false } = {}) {
   const { code, texts } = read(source, language);
   const found = new Map();
   const line = (at) => source.slice(0, at).split('\n').length;
@@ -397,7 +410,8 @@ export function check(source, language, { rules = 'views', palette = false, keys
   }
   for (const m of code.matchAll(NETWORK[language])) add(m.index, 'the network: the shell calls nothing');
   for (const m of code.matchAll(KEEPS_OR_TELLS[language])) add(m.index, TELLS);
-  for (const m of code.matchAll(LOCK_SCREEN[language])) add(m.index, LOCKED);
+  for (const m of code.matchAll(LOCK_SCREEN[language])) if (!(callKit && m[0].startsWith('CX'))) add(m.index, LOCKED);
+  if (callKit) for (const m of code.matchAll(CALLKIT_ONLY)) add(m.index, CALLKIT_SAYS);
   // Two owners of one flag lift it under each other: a secret page would be left open to captures when a share is left.
   if (language === 'kt' && !ownsSecure) for (const m of code.matchAll(/\b(?:FLAG_SECURE|securePolicy|SecureFlagPolicy|setSecure|setRecentsScreenshotEnabled)\b|\b(?:(?:add|set|clear)Flags\s*\([^)]*|attributes\b[^\n]*)(?<![\w.])(?:0x0*2000|8192)(?![\w.])/gi)) add(m.index, "the window's cover by hand: FLAG_SECURE and the recents picture go through SecureWindow, its one owner");
   return [...found.values()].sort((a, b) => a.line - b.line);
@@ -459,7 +473,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const named = (path) => relative(ROOT, path).replaceAll('\\', '/');
     for (const path of paths.filter((each) => !GENERATED.has(named(each)))) {
       files += 1;
-      for (const { line, what } of check(readFileSync(path, 'utf8'), path.endsWith('.kt') ? 'kt' : 'swift', { rules: given.length > 0 ? 'views' : rulesOf(named(path)), palette: buildsPalette(named(path)), ownsSecure: /\/design\/(?:SecureWindow|WatchCover)\.kt$|\/src\/test\//.test(named(path)), keys: keysRows(named(path)), diag: DIAG.has(named(path)) })) {
+      for (const { line, what } of check(readFileSync(path, 'utf8'), path.endsWith('.kt') ? 'kt' : 'swift', { rules: given.length > 0 ? 'views' : rulesOf(named(path)), palette: buildsPalette(named(path)), ownsSecure: /\/design\/(?:SecureWindow|WatchCover)\.kt$|\/src\/test\//.test(named(path)), keys: keysRows(named(path)), diag: DIAG.has(named(path)), callKit: named(path) === CALLKIT })) {
         wrong += 1;
         console.error(`${relative(process.cwd(), path)}:${line}: ${what}`);
       }

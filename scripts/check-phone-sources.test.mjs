@@ -292,6 +292,10 @@ test('no setting of an app brings such a player or loader, or lets sound go on i
   for (const modes of ['[audio]', '[fetch, audio]', '\n  - fetch\n  - audio', '\n  - "audio"']) assert.deepEqual(settings('project.yml', `a: 1\nUIBackgroundModes: ${modes}\nb: 2`), [2], modes);
   assert.deepEqual(settings('project.yml', 'INFOPLIST_KEY_UIBackgroundModes: audio'), [1]);
   assert.deepEqual(settings('project.yml', '# UIBackgroundModes: [audio]\nUIBackgroundModes: [fetch]\nname: audio'), []);
+  // The iPhone app's own: a voice call goes on in the background (its players stay refused by their own rule). No other target's.
+  assert.deepEqual(settings('clients/ios/App/project.yml', 'a: 1\nUIBackgroundModes: [audio]'), []);
+  assert.deepEqual(settings('clients/ios/App/Dilla/Info.plist', plist(['audio'])), []);
+  assert.deepEqual(settings('clients/ios/Gallery/project.yml', 'a: 1\nUIBackgroundModes: [audio]'), [2]);
   assert.deepEqual(settings('AndroidManifest.xml', '<service\n android:name=".A"\n android:foregroundServiceType="mediaPlayback" />'), [3]);
   assert.deepEqual(settings('AndroidManifest.xml', '<service android:foregroundServiceType="microphone" />'), []);
   assert.deepEqual(settings('AndroidManifest.xml', '<activity\n android:supportsPictureInPicture="true" />'), [2]);
@@ -371,6 +375,13 @@ test('nothing of the app is on the lock screen or in a notification before M4', 
   assert.deepEqual(checkSettings('<application>\n<!-- <activity android:exported="true"> -->', 'AndroidManifest.xml'), []);
   assert.ok(check('class Service: UNNotificationServiceExtension {}', 'swift', { rules: 'code' }).some(({ what }) => what.startsWith('the lock screen or a notification')));
   assert.deepEqual(check('val CXY = 1', 'swift', { rules: 'code' }), []);
+  // The voice call's CallKit, in its one file: the system's call, with the one generic name and nothing of a channel, a server or a person.
+  const callKit = 'let provider = CXProvider(configuration: c)\nlet handle = CXHandle(type: .generic, value: Self.name)\nupdate.localizedCallerName = name\nc.includesCallsInRecents = false\nc.supportsVideo = false';
+  assert.deepEqual(check(callKit, 'swift', { rules: 'code', callKit: true }), []);
+  assert.ok(check(callKit, 'swift', { rules: 'code' }).length > 0, 'CallKit anywhere else');
+  for (const [wrong, line] of [['CXHandle(type: .generic, value: room.title)', 1], ['update.localizedCallerName = person.name', 1], ['c.includesCallsInRecents = true', 1], ['c.supportsVideo = true', 1], ['CXHandle(type: .phoneNumber, value: name)', 1]])
+    assert.deepEqual(check(wrong, 'swift', { rules: 'code', callKit: true }).map(({ line: at, what }) => [at, what.startsWith('CallKit')]), [[line, true]], wrong);
+  assert.ok(check('let center = UNUserNotificationCenter.current()', 'swift', { rules: 'code', callKit: true }).some(({ what }) => what.startsWith('the lock screen or a notification')), 'a notification stays refused there');
   assert.deepEqual(check('val notified = false', 'kt', { rules: 'code' }), []);
 });
 
