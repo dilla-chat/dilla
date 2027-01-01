@@ -1798,3 +1798,174 @@ fn e3_speech_passes_the_phones_default_processing() {
         w.rt.block_on(calls.leave(group, joined.started.call_id, true));
     bob.stop();
 }
+
+// ---- the walk host (WALK.md) ----
+
+/// `examples/walk-host` as a walk starts it: its JSON line, its control listener, and stdin's end to stop it. Dropped
+/// early (a failure), it is killed by its own process id.
+struct WalkHost {
+    child: std::process::Child,
+    public: String,
+    control: String,
+}
+
+impl WalkHost {
+    /// `DILLA_WALK_HOST`, else beside call-peer. Returns once its line is out (everything is up).
+    fn start() -> WalkHost {
+        use std::io::BufRead;
+        let bin = std::env::var_os("DILLA_WALK_HOST")
+            .map_or_else(|| Peer::bin().with_file_name("walk-host"), Into::into);
+        let mut child = std::process::Command::new(bin)
+            .env("DILLA_CALL_PEER", Peer::bin())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("cargo build --features voice --example walk-host");
+        let out = child.stdout.take().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            let _ = std::io::BufReader::new(out).read_line(&mut line);
+            let _ = tx.send(line);
+        });
+        let mut host = WalkHost {
+            child,
+            public: String::new(),
+            control: String::new(),
+        };
+        let line = rx.recv_timeout(Duration::from_secs(90)).expect("its line");
+        let line: serde_json::Value = serde_json::from_str(&line).expect("the walk host came up");
+        host.public = line["public"].as_str().unwrap().to_owned();
+        host.control = line["control"].as_str().unwrap().to_owned();
+        host
+    }
+
+    fn get(&self, path: &str) -> serde_json::Value {
+        use std::io::{Read, Write};
+        let addr = self.control.strip_prefix("http://").unwrap();
+        let mut stream = std::net::TcpStream::connect(addr).unwrap();
+        stream.set_read_timeout(Some(WAIT)).unwrap();
+        write!(stream, "GET {path} HTTP/1.1\r\nhost: {addr}\r\n\r\n").unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        assert!(answer.starts_with("HTTP/1.1 200"), "GET {path}");
+        serde_json::from_str(answer.split_once("\r\n\r\n").unwrap().1).unwrap()
+    }
+
+    /// The processes it started and that still run (Linux's /proc; empty elsewhere).
+    fn children(&self) -> Vec<u32> {
+        let tasks = format!("/proc/{}/task", self.child.id());
+        std::fs::read_dir(tasks)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|t| std::fs::read_to_string(t.path().join("children")).ok())
+            .flat_map(|c| {
+                c.split_whitespace()
+                    .filter_map(|p| p.parse().ok())
+                    .collect::<Vec<u32>>()
+            })
+            .collect()
+    }
+
+    /// Ends its stdin and waits: it exits cleanly and leaves none of its processes behind.
+    fn stop(mut self) {
+        let children = self.children();
+        if cfg!(target_os = "linux") {
+            assert_eq!(children.len(), 2, "the instance and call-peer");
+        }
+        drop(self.child.stdin.take());
+        let end = Instant::now() + Duration::from_secs(20);
+        let status = loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                break status;
+            }
+            assert!(Instant::now() < end, "the walk host did not stop");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert!(status.success(), "{status}");
+        for pid in children {
+            assert!(
+                !std::path::Path::new(&format!("/proc/{pid}")).exists(),
+                "process {pid} is left behind"
+            );
+        }
+    }
+}
+
+impl Drop for WalkHost {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// The walk host's voice channel, from what the app shows: a phone that signs in as ada sees "lounge" on Home with one
+/// person in it, joins it, sees bob speaking and plays the 440 Hz tone; then the host stops and leaves no process.
+#[test]
+#[ignore = "needs dilla-testhost, the WASI core, and the walk-host and call-peer examples"]
+fn the_walk_hosts_peer_is_heard_speaking() {
+    let _media = MEDIA.lock().unwrap_or_else(|p| p.into_inner());
+    let walk = WalkHost::start();
+    let ada = walk.get("/ada");
+    let ids = walk.get("/ids");
+    let text = |v: &serde_json::Value, k: &str| v[k].as_str().unwrap().to_owned();
+
+    let root = std::env::temp_dir()
+        .join(format!("walk-host-{}", std::process::id()))
+        .join("phone");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let keys = Arc::new(Keys::default());
+    let engine = Engine::open(root.to_str().unwrap().to_owned(), keys.clone(), true).unwrap();
+    let flow = engine.sign_in(walk.public.clone()).unwrap();
+    assert_eq!(
+        flow.login(text(&ada, "username"), text(&ada, "password"))
+            .unwrap(),
+        Owed::Code
+    );
+    flow.code(text(&walk.get("/code"), "code")).unwrap();
+    assert_eq!(
+        flow.add_device(text(&ada, "recoveryKey")).unwrap(),
+        Enrolled::Ready
+    );
+    let instance = flow.instance_id();
+    flow.end();
+    let client = engine.start(instance).unwrap();
+    let speaker = FakeHost::default();
+    client.set_voice_host_for_test(Arc::new(speaker.clone()));
+
+    let room = until(&client, "the voice channel in the list", |p| {
+        p.home().servers.iter().find_map(|s| {
+            s.channels
+                .iter()
+                .find(|c| c.kind == ChannelKind::Voice && c.name == text(&ids, "voiceName"))
+                .map(|c| c.id.clone())
+        })
+    });
+    assert_eq!(room, text(&ids, "voiceChannel"));
+    until(&client, "one person in it, as the instance says", |p| {
+        p.home()
+            .voice_rows
+            .iter()
+            .any(|r| r.channel_id == room && r.count == 1)
+            .then_some(())
+    });
+
+    client.voice_join(room, true).expect("the phone joins");
+    until(&client, "bob speaking", |p| {
+        p.voice_room()?
+            .people
+            .iter()
+            .any(|v| !v.is_you && v.speaking)
+            .then_some(())
+    });
+    wait("the phone plays bob's tone", WAIT, || {
+        let (hz, rms) = peak_and_rms(&speaker.played());
+        (hz - 440.0).abs() <= 20.0 && rms > 0.01
+    });
+    client.voice_leave().unwrap();
+    drop((client, engine));
+    let _ = std::fs::remove_dir_all(root.parent().unwrap());
+    walk.stop();
+}
