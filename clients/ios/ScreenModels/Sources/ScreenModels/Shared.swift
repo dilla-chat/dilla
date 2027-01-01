@@ -190,10 +190,13 @@ public struct VoicePerson: Equatable, Identifiable, Sendable {
 public struct Progress: Equatable, Sendable {
   public let done: Int
   public let total: Int
+  /// Conversations still to join, once all parts are read.
+  public let joining: Int
 
-  public init(done: Int, total: Int) {
+  public init(done: Int, total: Int, joining: Int = 0) {
     self.done = done
     self.total = total
+    self.joining = joining
   }
 }
 

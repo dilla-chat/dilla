@@ -1675,6 +1675,8 @@ other route here.
   `account_changed [kind, version]` (`02` § Control) to every connection of the user's other
   devices, never to the writing device. It is not replayed: a device that was offline reads
   `GET /v1/backups/index` when it connects and fetches each kind whose version is newer than its own.
+  After an accepted `PUT` of the user's own device list it sends op 13 `[1, list_version]` the
+  same way: kind `1` there means "your own device list changed; read it" (`02` § Control).
 - **The root object is written once.** The first `PUT` of kind `0` stores it; the same bytes again
   answer `200` and change nothing; different bytes answer `409 E_INVALID_REQUEST` and the stored
   object stays. A stolen enrolled session can upload a junk root before the owner's first upload;

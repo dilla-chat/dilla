@@ -171,8 +171,8 @@ type Deps struct {
 	SectionMeter *UploadMeter
 
 	// AccountChanged carries op 13 account_changed (Part C) to the user's other devices after a
-	// committed PUT of backup kinds 3 to 7. Nil sends nothing: a device then learns of the change
-	// from GET /v1/backups/index on its next ready.
+	// committed PUT of backup kinds 3 to 7 or of the device list. Nil sends nothing: a device then
+	// learns of the change on its next ready.
 	AccountChanged AccountChangedGateway
 
 	// BotIdentity verifies the public credential's native bot tuple in the real

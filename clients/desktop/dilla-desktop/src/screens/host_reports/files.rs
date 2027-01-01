@@ -153,7 +153,7 @@ impl Queue {
                 ("host-report-file", key.1),
                 t(match opening {
                     true => "hostReports.file.opening",
-                    false => "hostReports.file.open",
+                    false => "common.open",
                 }),
             )
             .a11y_name(tf("hostReports.file.open.said", &[("name", &name)]))

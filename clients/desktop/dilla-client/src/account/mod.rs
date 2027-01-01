@@ -11,10 +11,11 @@
 pub mod archive;
 pub mod backups;
 pub mod keypackages;
+pub mod restore_join;
 pub mod search_index;
 pub mod sync;
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -112,6 +113,11 @@ pub(crate) struct Upkeep {
     archive_cadence: Arc<archive::Cadence>,
     /// Attempts at a whole restore that ended, finished or failed (tests wait on it).
     restore_runs: tokio::sync::watch::Sender<u64>,
+    /// One read of the own device list at a time for [`Upkeep::own_list_changed`].
+    own_refresh: Arc<tokio::sync::Mutex<()>>,
+    /// The last version [`Upkeep::own_list_changed`] read the own list for, and the read succeeded: the same version
+    /// named again is not read again, whatever the served list came back at.
+    own_asked: AtomicU64,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -186,6 +192,8 @@ impl Upkeep {
             data_dir: Mutex::default(),
             archive_cadence: Arc::default(),
             restore_runs: tokio::sync::watch::channel(0).0,
+            own_refresh: Arc::default(),
+            own_asked: AtomicU64::new(0),
             #[cfg(test)]
             panic_next: AtomicBool::new(false),
         })
@@ -211,9 +219,24 @@ impl Upkeep {
         }
     }
 
-    /// Where this instance's data lives: an owed restore's marker ([`archive::mark_restore_owed`]) is read there.
+    /// Where this instance's data lives. An older version's plaintext restore marker there is moved into the store
+    /// now, and the file deleted ([`archive::migrate_marker_file`]); the marker lives in the store from then on.
     pub(crate) fn set_data_dir(&self, dir: std::path::PathBuf) {
+        if let Ok(mut core) = self.core.lock() {
+            archive::migrate_marker_file(&mut core, &dir);
+        }
         *lock(&self.data_dir) = Some(dir);
+    }
+
+    /// Whether the store owes a restore; `true` without a data directory (a client's own tests), so nothing is settled
+    /// as if none were owed.
+    async fn owes_restore(&self) -> bool {
+        if lock(&self.data_dir).is_none() {
+            return true;
+        }
+        try_core(&self.core, |c| archive::restore_owed(c))
+            .await
+            .unwrap_or(true)
     }
 
     /// The archive writer this device's sync engine runs on its tick.
@@ -245,12 +268,14 @@ impl Upkeep {
         self.restore_runs.subscribe()
     }
 
-    /// Whether this device still owes a restore (its marker is in the data directory).
+    /// Whether this device still owes a restore (its marker is in the store).
     #[cfg(feature = "testing")]
     pub(crate) fn restore_owed(&self) -> bool {
-        lock(&self.data_dir)
-            .as_deref()
-            .is_some_and(archive::restore_owed)
+        lock(&self.data_dir).is_some()
+            && self
+                .core
+                .lock()
+                .is_ok_and(|core| archive::restore_owed(&core))
     }
 
     /// The archive writer's counters and the archive's usage, as they change.
@@ -272,11 +297,14 @@ impl Upkeep {
 
     /// Starts the restore a recovery-key sign-in owes, once a ready found this device listed and holding K_backup; one at
     /// a time. A run that ends early leaves the marker, and the next ready starts it again.
-    fn restore_after_ready(&self, sink: Arc<dyn archive::RestoreSink>) {
-        let Some(dir) = lock(&self.data_dir).clone() else {
+    async fn restore_after_ready(&self, sink: Arc<dyn archive::RestoreSink>) {
+        if lock(&self.data_dir).is_none() || self.stopped() {
             return;
-        };
-        if !archive::restore_owed(&dir) || self.stopped() {
+        }
+        let owed = try_core(&self.core, |c| archive::restore_owed(c))
+            .await
+            .unwrap_or(false);
+        if !owed {
             return;
         }
         let mut slot = lock(&self.restore);
@@ -288,7 +316,6 @@ impl Upkeep {
         let run = archive::run_restore(
             self.core.clone(),
             Arc::new(self.live()),
-            dir,
             sink,
             rx,
             self.archive_report.clone(),
@@ -323,7 +350,7 @@ impl Upkeep {
             self.tidy_store();
             self.sync_after_ready(sink).await;
             if lock(&self.sync).is_some() {
-                self.restore_after_ready(restore);
+                self.restore_after_ready(restore).await;
             }
             // Counted only once this ready decided whether the device syncs: a ready whose own-list refresh failed
             // decided nothing, and must not read as "sync is off" (the prompt to turn it on).
@@ -361,9 +388,6 @@ impl Upkeep {
         let restoring = lock(&self.restore)
             .as_ref()
             .is_some_and(|(_, task)| !task.is_finished());
-        let owed = lock(&self.data_dir)
-            .as_deref()
-            .is_none_or(archive::restore_owed);
         let me = self.me.clone();
         let report = self.archive_report.clone();
         let task = self.runtime.spawn(async move {
@@ -371,6 +395,10 @@ impl Upkeep {
             let store = || {
                 let upkeep = me.upgrade().filter(|upkeep| !upkeep.leaving())?;
                 Some(upkeep.core.clone())
+            };
+            let owed = match me.upgrade() {
+                Some(upkeep) => upkeep.owes_restore().await,
+                None => true,
             };
             if !restoring && !owed {
                 archive::settle_edits(store, &report).await;
@@ -496,6 +524,51 @@ impl Upkeep {
         if let Some(engine) = lock(&self.sync).as_ref() {
             engine.fetch();
         }
+    }
+
+    /// The account's own device list changed: op 13 kind 1 at `version` (then `fetch`: the backup index is read after
+    /// it, protocol/02 § Control), or a trust pass cached an own list at `version`, newer than the accepted one (an
+    /// instance that sends no kind 1). The list is read again and adopted ([`backups::ReadyPort::refresh_own_list`]),
+    /// once per version: when the accepted list is at `version` already, nothing is done (no read, no fetch). The
+    /// archive writer's next tick answers a device it adds (protocol/06 § Archive, "A new own device").
+    pub(crate) fn own_list_changed(&self, version: u64, fetch: bool) {
+        let Some(me) = self.me.upgrade() else {
+            return;
+        };
+        if self.stopped() {
+            return;
+        }
+        self.runtime.spawn(async move {
+            {
+                let _one = me.own_refresh.lock().await;
+                let device = me.device;
+                let held = try_core(&me.core, |c| c.own_device_list())
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .and_then(|raw| backups::decode_own_list(&raw, &device).ok())
+                    .map(|l| l.version);
+                // Once per version the instance names, even one the served list never reaches: a nudge that names
+                // `u64::MAX` again and again is read once, and a later honest version is still read. Only a read that
+                // succeeded counts: after a failed one the same version is read again at its next nudge (another op
+                // 13, or the trust pass, whose leaves wait their own backoff).
+                let asked = me.own_asked.load(Ordering::Acquire);
+                if me.stopped() || held.is_some_and(|held| held >= version) || asked == version {
+                    return;
+                }
+                use backups::ReadyPort as _;
+                match me.live().refresh_own_list().await {
+                    Ok(_) => me.own_asked.store(version, Ordering::Release),
+                    Err(e) => log::warn!(
+                        "account: the own device list was not read again ({})",
+                        backups::code_of(&e)
+                    ),
+                }
+            }
+            if fetch {
+                me.sync_fetch();
+            }
+        });
     }
 
     /// The person's "Sync now": a fetch, then an upload pass, at once (nothing when sync is off).
@@ -945,11 +1018,21 @@ mod tests {
     async fn the_index_is_cleaned_while_a_restore_waits_for_a_group() {
         let o = Older::new();
         let waiting = archive::encode_chunks(&[([3; 16], 4, [5; 32])]);
-        std::fs::write(o.dir.path().join(archive::RESTORE_MARKER), waiting).unwrap();
+        o.upkeep
+            .core
+            .lock()
+            .unwrap()
+            .archive_restore_marker_put(&waiting)
+            .unwrap();
         o.upkeep.tidy_store();
         o.cleaned().await;
         assert_eq!((o.edits(), o.edit_passes()), (1, 0), "the edit waits");
-        std::fs::remove_file(o.dir.path().join(archive::RESTORE_MARKER)).unwrap();
+        o.upkeep
+            .core
+            .lock()
+            .unwrap()
+            .archive_restore_marker_clear()
+            .unwrap();
         o.upkeep.tidy_store();
         o.cleaning_ends().await;
         assert_eq!((o.edits(), o.edit_passes()), (0, 1));
@@ -1018,6 +1101,7 @@ mod tests {
     #[tokio::test]
     async fn a_store_is_left_alone_when_a_sign_out_is_under_way() {
         struct NoRestore;
+        impl restore_join::JoinPort for NoRestore {}
         #[async_trait::async_trait]
         impl archive::RestoreSink for NoRestore {
             async fn groups(&self) -> std::collections::BTreeSet<[u8; 16]> {

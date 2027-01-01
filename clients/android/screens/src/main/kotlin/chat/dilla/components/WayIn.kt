@@ -121,8 +121,9 @@ internal fun letterByLetter(letters: String): AnnotatedString = buildAnnotatedSt
 /** How much of the history is here already. [short]: over a list, which can be used meanwhile. */
 @Composable
 internal fun Restoring(progress: Progress, modifier: Modifier = Modifier, short: Boolean = false) = Card(modifier, if (short) PaddingValues(Sizes.fieldBelow, Sizes.fieldPadding) else PaddingValues(Sizes.cardPadding)) {
-    val isDone = progress.done >= progress.total
-    val counted = Words.d5NOfTotal(progress.done, progress.total)
+    val isJoining = progress.joining > 0
+    val isDone = !isJoining && progress.done >= progress.total
+    val counted = if (isJoining) Words.a4RestoreNConversationsToGo(progress.joining) else Words.d5NOfTotal(progress.done, progress.total)
     val title = if (short) Type.interfaceLarge.copy(weight = SEMI_BOLD) else Type.body.copy(weight = Type.heading.weight)
     Column(Modifier.semantics(mergeDescendants = true) { if (isDone) liveRegion = LiveRegionMode.Polite }) {
         Row(horizontalArrangement = Arrangement.spacedBy(Sizes.rowGap), verticalAlignment = Alignment.CenterVertically) {
@@ -136,7 +137,8 @@ internal fun Restoring(progress: Progress, modifier: Modifier = Modifier, short:
     val part = if (progress.total == 0) 1f else progress.done.toFloat() / progress.total
     val name = Words.b1HistoryRestored()
     // On a page of its own, and once it is full, it says nothing that the words above it do not. Without the merge Compose leaves it out of what is swiped through.
-    val spoken = if (isDone || !short) Modifier else Modifier.semantics(mergeDescendants = true) { contentDescription = name; progressBarRangeInfo = ProgressBarRangeInfo(part, 0f..1f) }
+    // While joining, all parts are read and the bar is full: it says nothing of the joining.
+    val spoken = if (isDone || isJoining || !short) Modifier else Modifier.semantics(mergeDescendants = true) { contentDescription = name; progressBarRangeInfo = ProgressBarRangeInfo(part, 0f..1f) }
     Box(Modifier.padding(top = above).zIndex(-1f).overlapping((Sizes.touchTarget - Sizes.sliderTrack) / 2).fillMaxWidth().height(Sizes.touchTarget).then(spoken), Alignment.CenterStart) {
         Box(Modifier.fillMaxWidth().height(Sizes.sliderTrack).background(Dilla.colors.cardEdge, CircleShape)) {
             Box(Modifier.fillMaxWidth(part).height(Sizes.sliderTrack).background(Colors.accent, CircleShape))

@@ -131,12 +131,13 @@ private final class Client: SurfaceClient, @unchecked Sendable {
     let restore: SurfaceRestorePhase = switch v.restore.phase {
     case .none: .none
     case .restoring: .restoring
+    case .joining: .joining
     case .done: .done
     case .noArchive: .noArchive
     }
     return SurfaceStatus(
       phase: phase, failure: v.failure, connection: connection, userId: v.userId, username: v.username,
-      restore: SurfaceRestore(phase: restore, done: v.restore.done, total: v.restore.total, gaps: v.restore.gaps))
+      restore: SurfaceRestore(phase: restore, done: v.restore.done, total: v.restore.total, joining: v.restore.joining, gaps: v.restore.gaps))
   }
 
   static func badge(_ v: Badge) -> SurfaceBadge { SurfaceBadge(unread: v.unread, mentions: v.mentions) }

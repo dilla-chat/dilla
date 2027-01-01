@@ -963,6 +963,18 @@ class JoinTest : OnPhone(join) {
         }
     }
 
+    /** The chunks are read and conversations are still to join: the card says how many, and not that the history is restored. */
+    @Test fun theHistoryCardSaysWhatIsStillToJoin() {
+        var state by mutableStateOf(main.copy(restored = Progress(10, 10, joining = 4)))
+        show({ HomeScreen(state) {} }) {
+            assertTrue("${said()}", said().any { "Restoring your history" in it && "4 conversations to go" in it })
+            assertFalse("${said()}", said().any { "restored" in it || "10 of 10" in it })
+            state = state.copy(restored = Progress(0, 0, joining = 1))
+            compose.waitForIdle()
+            assertTrue("${said()}", said().any { "1 conversation to go" in it })
+        }
+    }
+
     // Everything
 
     @Test fun theMainButtonIsReachableAtTheWorst() {

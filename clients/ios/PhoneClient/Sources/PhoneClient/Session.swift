@@ -187,6 +187,11 @@ import ScreenModels
     case .restoring:
       restoring = ScreenModels.Progress(done: Int(restore.done), total: Int(restore.total))
       return (restoring, false, false)
+    // The join pass after the chunks: the card stays until that is done too.
+    case .joining:
+      let parts = restoring?.total ?? home.state.restored?.total ?? 0
+      restoring = ScreenModels.Progress(done: parts, total: parts, joining: Int(restore.joining))
+      return (restoring, false, false)
     case .done where restore.gaps > 0:
       restoring = nil
       return (nil, !gapsClosed, false)
@@ -196,6 +201,8 @@ import ScreenModels
     case .done:
       guard let was = restoring else { return (home.state.restored, false, false) }
       restoring = nil
+      // After a restart only the joining was seen: there are no parts to name.
+      guard was.total > 0 else { return (nil, false, false) }
       let wait = doneShownFor
       Task { [weak self] in
         try? await Task.sleep(for: wait)

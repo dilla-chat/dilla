@@ -246,12 +246,12 @@ crate = "skrifa@0.40.0"
 reason = "skrifa 0.40.0 comes from cosmic-text; the rest of the graph uses 0.44.0. Collapses when those upgrade."
 
 [[bans.skip]]
-crate = "zbus@5.19.2"
-reason = "zbus 5.19.2 comes from accesskit_unix, ashpd, atspi-common, atspi-proxies, oo7 and others; the rest of the graph uses 6.11.0. Collapses when those upgrade."
+crate = "zbus@5.19.3"
+reason = "zbus 5.19.3 comes from accesskit_unix, ashpd, atspi-common, atspi-proxies, oo7 and others; the rest of the graph uses 6.12.0. Collapses when those upgrade."
 
 [[bans.skip]]
-crate = "zbus_macros@5.19.2"
-reason = "zbus_macros 5.19.2 comes from oo7, zbus; the rest of the graph uses 6.11.0. Collapses when those upgrade."
+crate = "zbus_macros@5.19.3"
+reason = "zbus_macros 5.19.3 comes from oo7, zbus; the rest of the graph uses 6.12.0. Collapses when those upgrade."
 
 [[bans.skip]]
 crate = "aes@0.8.4"

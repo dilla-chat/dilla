@@ -1362,9 +1362,18 @@ impl Writer {
 type Outcome = (u64, u64, u64, Option<([u8; 16], u64)>);
 
 fn import(core: &mut Core, stored: &[u8], blob: &[u8; 32]) -> Outcome {
+    import_waiting(core, stored, blob).0
+}
+
+/// The channels of the entries counted in `unheld_group`, each with the newest `recv_ts` among them.
+type Waiting = Vec<([u8; 16], u64)>;
+
+/// [`import`] with the result's fifth element, `waiting` (protocol/06 § Restore, "Importing a chunk"). A result of four
+/// elements (no `waiting`) answers `None` for it.
+fn import_waiting(core: &mut Core, stored: &[u8], blob: &[u8; 32]) -> (Outcome, Option<Waiting>) {
     let bytes = core.core.archive_import(stored, blob).expect("import");
     decode_strict(&bytes, |d| {
-        d.array(4)?;
+        let n = d.array_len()?;
         let imported = d.uint()?;
         let skipped = d.uint()?;
         let unheld = d.uint()?;
@@ -1374,9 +1383,20 @@ fn import(core: &mut Core, stored: &[u8], blob: &[u8; 32]) -> Outcome {
             d.array(2)?;
             Some((d.bytes_exact()?, d.uint()?))
         };
-        Ok((imported, skipped, unheld, gap))
+        let waiting = if n == 5 {
+            let m = d.array_len()?;
+            let mut w = Vec::with_capacity(m);
+            for _ in 0..m {
+                d.array(2)?;
+                w.push((d.bytes_exact()?, d.uint()?));
+            }
+            Some(w)
+        } else {
+            None
+        };
+        Ok(((imported, skipped, unheld, gap), waiting))
     })
-    .expect("[imported, skipped, unheld_group, gap]")
+    .expect("[imported, skipped, unheld_group, gap, waiting]")
 }
 
 #[derive(Debug, PartialEq)]
@@ -2295,6 +2315,79 @@ fn an_entry_of_an_unheld_group_is_counted_apart() {
     assert_eq!(import(&mut b, &stored, &blob), (0, 0, 1, None));
     add_group(&b);
     assert_eq!(import(&mut b, &stored, &blob), (1, 0, 0, None));
+}
+
+/// The client's restore marker is kept in the store (encrypted with it), as opaque bytes: put, read back, replaced,
+/// cleared; one past the bound is refused and the kept one stays.
+#[test]
+fn the_restore_marker_is_kept_in_the_store() {
+    let (mut a, _rk) = ready_core_with_key(0x42, "alice");
+    assert_eq!(a.core.archive_restore_marker().expect("read"), None);
+    a.core
+        .archive_restore_marker_put(&[2, 0x84, 1, 1, 0x80, 0x80])
+        .expect("put");
+    assert_eq!(
+        a.core.archive_restore_marker().expect("read"),
+        Some(vec![2, 0x84, 1, 1, 0x80, 0x80])
+    );
+    a.core
+        .archive_restore_marker_put(&[])
+        .expect("an empty one (an old version's)");
+    assert_eq!(
+        a.core.archive_restore_marker().expect("read"),
+        Some(Vec::new())
+    );
+    let big = vec![0; dilla_core::client::MAX_RESTORE_MARKER + 1];
+    let refused = a.core.archive_restore_marker_put(&big).unwrap_err();
+    assert_eq!(refused.code, "E_CORE_LIMIT");
+    assert_eq!(
+        a.core.archive_restore_marker().expect("read"),
+        Some(Vec::new())
+    );
+    a.core.archive_restore_marker_clear().expect("clear");
+    assert_eq!(a.core.archive_restore_marker().expect("read"), None);
+}
+
+/// protocol/06 § Restore, "Importing a chunk": the result's fifth element names, once each, the channels of the entries
+/// that wait for a group, with the newest `recv_ts` among them; it is empty once the group is held, and on a gap.
+#[test]
+fn the_waiting_entries_name_their_channel_and_newest_time() {
+    let (mut a, rk) = ready_core_with_key(0x42, "alice");
+    add_group(&a);
+    let sender = (PEER, PEER_DEVICE);
+    for seq in 1..=3 {
+        let body = format!("comet {seq}");
+        put_message(
+            &a,
+            &GROUP,
+            seq,
+            sender,
+            &env(seq as u8, EnvelopeType::Message, None, &body),
+            0,
+            None,
+        );
+    }
+    let mut w = Writer::new();
+    let (stored, blob) = w.chunk(&mut a);
+    let mut b = enrolled_core(&a, &rk, NOW + 60);
+    b.core
+        .archive_manifest_open(&w.manifest, w.version)
+        .expect("open")
+        .expect("taken");
+    assert_eq!(
+        import_waiting(&mut b, &stored, &blob),
+        ((0, 0, 3, None), Some(vec![(CHANNEL, 1_003)]))
+    );
+    add_group(&b);
+    assert_eq!(
+        import_waiting(&mut b, &stored, &blob),
+        ((3, 0, 0, None), Some(Vec::new()))
+    );
+    let mut bad = stored.clone();
+    bad[0] ^= 1;
+    let gap = import_waiting(&mut b, &bad, &blob);
+    assert_eq!(gap.1, Some(Vec::new()), "a gap waits for nothing");
+    assert!(gap.0.3.is_some());
 }
 
 /// Ruling R51: a held shared row is raised to the archive's rank only when it names the signed

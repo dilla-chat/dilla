@@ -2,6 +2,7 @@
 
 use super::error::{
     E_CORE_INPUT, E_CORE_MLS, E_CORE_NOT_FOUND, E_CORE_RELOAD, E_CORE_STATE, E_CORE_STORAGE,
+    E_DEVICE_LIST_STALE, E_DEVICE_UNLISTED,
 };
 use super::fold;
 use super::groups::{
@@ -300,7 +301,44 @@ fn apply_message(
     Ok((true, false))
 }
 
+/// The most seqs [`ClientCore::rows_wait_for_list`] looks at: the newest of one apply.
+pub const LIST_WAIT_LOOK: usize = 16;
+
 impl ClientCore {
+    /// Whether a row of `group` at one of `seqs` (the newest [`LIST_WAIT_LOOK`] of them) is held until a read of its
+    /// sender's device list: this device holds none yet (`E_DEVICE_LIST_STALE`), or the one it holds does not name the
+    /// sending device (`E_DEVICE_UNLISTED`). A trust pass that reads the list releases either. A status and reason
+    /// look only: no body is read, so a client can ask it at every apply.
+    pub fn rows_wait_for_list(&self, group: &[u8; 16], seqs: &[u64]) -> Result<bool, ClientError> {
+        let mut newest: Vec<u64> = seqs.to_vec();
+        newest.sort_unstable_by(|a, b| b.cmp(a));
+        newest.dedup();
+        newest.truncate(LIST_WAIT_LOOK);
+        if newest.is_empty() {
+            return Ok(false);
+        }
+        self.read(|c| {
+            let mut q = c.prepare_cached(
+                "SELECT 1 FROM app_messages WHERE group_id=?1 AND seq=?2 AND status=?3 AND reason IN (?4, ?5) LIMIT 1",
+            )?;
+            for seq in &newest {
+                let Ok(seq) = i64::try_from(*seq) else {
+                    continue;
+                };
+                if q.exists(params![
+                    group.as_slice(),
+                    seq,
+                    STATUS_CANNOT_DECRYPT,
+                    E_DEVICE_LIST_STALE,
+                    E_DEVICE_UNLISTED
+                ])? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })
+    }
+
     /// Drain retained application evidence in pages of at most 256 rows after signed history arrives
     /// or a key is verified. Evidence is retained for a pending leaf and for a leaf whose verdict
     /// failed (unlisted, changed key, wrong key); a row becomes readable only after MLS and the

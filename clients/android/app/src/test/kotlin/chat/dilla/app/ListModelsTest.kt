@@ -568,7 +568,7 @@ class ListModelsTest {
         assertEquals(read, engine.instancesRead)
     }
 
-    private fun restoring(phase: RestorePhase, done: Int, total: Int, gaps: Int = 0) { client.status = client.status.copy(restore = RestoreView(phase, done, total, gaps)) }
+    private fun restoring(phase: RestorePhase, done: Int, total: Int, gaps: Int = 0, joining: Int = 0) { client.status = client.status.copy(restore = RestoreView(phase, done, total, gaps, joining)) }
 
     @Test fun homeSaysHowMuchOfTheHistoryIsBackAndThenLetsItGo() = runTest {
         var now = 0L
@@ -578,7 +578,13 @@ class ListModelsTest {
         val home = HomeModel(session, nav, backgroundScope, io())
         runCurrent()
         assertEquals(Progress(3, 10), home.state.value.restored)
-        restoring(RestorePhase.Done, 10, 10)
+        // The engine names no parts once it is done; the join pass that may follow keeps the card.
+        restoring(RestorePhase.Done, 0, 0)
+        aChange()
+        restoring(RestorePhase.Joining, 0, 0, joining = 4)
+        aChange()
+        assertEquals(Progress(10, 10, joining = 4), home.state.value.restored)
+        restoring(RestorePhase.Done, 0, 0)
         aChange()
         assertEquals("all of it, for a while", Progress(10, 10), home.state.value.restored)
         now = 5_000

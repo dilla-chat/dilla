@@ -46,6 +46,8 @@ class Session(
 
     private var sawRestoring = false
     private var doneAt: Long? = null
+    /** How many parts the restore that was seen had: a finished one no longer says. */
+    private var parts = 0
 
     /**
      * What the pages say of [restore]: how much is back while it comes, and all of it for five seconds once it is done (only where it was seen
@@ -56,11 +58,13 @@ class Session(
         return when (restore.phase) {
             RestorePhase.None -> History(null, hasGaps = false, endsIn = null)
             RestorePhase.NoArchive -> History(null, hasGaps = false, endsIn = null, noArchive = remembered.noArchiveTold != instance)
-            RestorePhase.Restoring -> { sawRestoring = true; History(Progress(restore.done, restore.total), hasGaps = false, endsIn = null) }
+            RestorePhase.Restoring -> { sawRestoring = true; parts = restore.total; History(Progress(restore.done, restore.total), hasGaps = false, endsIn = null) }
+            // The join pass after the chunks: the card stays, and its five seconds start when that is done too.
+            RestorePhase.Joining -> { doneAt = null; History(Progress(parts, parts, restore.joining), hasGaps = false, endsIn = null) }
             RestorePhase.Done -> {
                 if (sawRestoring && doneAt == null) doneAt = now
                 val left = doneAt?.let { RESTORED_SHOWN_MS - (now - it) }?.takeIf { it > 0 }
-                History(left?.let { Progress(restore.total, restore.total) }, hasGaps = restore.gaps > 0 && remembered.gapsTold != instance, endsIn = left)
+                History(left?.let { Progress(parts, parts) }, hasGaps = restore.gaps > 0 && remembered.gapsTold != instance, endsIn = left)
             }
         }
     }

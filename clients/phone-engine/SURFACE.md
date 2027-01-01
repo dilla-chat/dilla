@@ -160,13 +160,14 @@ StatusView {
   userId: String?, username: String
   restore: RestoreView              // the history restore after a sign-in with the recovery key
 }
-RestoreView { phase: RestorePhase, done: Int, total: Int, gaps: Int }   // counts only, no names
+RestoreView { phase: RestorePhase, done: Int, total: Int, joining: Int, gaps: Int }   // counts only, no names
   // None: nothing to restore yet, or not applicable (no restore owed, or the next attempt waits).
   // NoArchive: the account has no history archive at all: "No history backup was found." with the Sync hint. A manifest
   //   that appears later, while the device follows the archive, is restored and reads Done. Restoring: done of total chunks read, newest first: "Restoring your history… {done} of {total}".
   // Done: every chunk was tried; with gaps > 0, once: "Some history could not be restored" (restore.gaps). done and total are 0.
   // For 72 h after the sign-in the engine also takes the chunks the account's other devices upload later; the phase stays Done.
-  // Not yet (the plan's later parts): Joining and its count.
+  // Joining: the chunks are read, joining conversations they name are still to join: "{joining} conversations to go".
+  //   Also after a restart. gaps is kept; the phones say it at Done.
 
 HomeView {
   loaded: Boolean                   // the list of servers was read at least once: no number before that
@@ -522,3 +523,6 @@ only. The Android notification is `VISIBILITY_PRIVATE`, its public version "Voic
   class of that name inside the sealed class and shadowed `kotlin.collections.List` for every field in it, so the glue did
   not compile. Every other name of the surface was checked against Kotlin's and Swift's own types; `build-android.sh` now
   compiles the generated Kotlin (`:engine:compileDebugKotlin`) before it answers.
+- 1 January, the new device's history, T7: `RestorePhase.Joining` and `RestoreView.joining` (before `gaps`), from
+  `AppState.restore_joining`. Joining replaces `None` or `Done` while the count is above 0. Both phones say the count in
+  the restoring card.

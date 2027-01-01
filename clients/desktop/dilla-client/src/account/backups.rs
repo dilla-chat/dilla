@@ -48,6 +48,16 @@ pub enum BackupError {
     Core(String),
 }
 
+/// The stable code of `e` alone, for a log line: never an instance's message or a core's detail.
+pub fn code_of(e: &BackupError) -> &str {
+    match e {
+        BackupError::RootMismatch => "E_ROOT_MISMATCH",
+        BackupError::Api(e) if e.code.is_empty() => "E_HTTP",
+        BackupError::Api(e) => &e.code,
+        BackupError::Core(code) => code.split(':').next().unwrap_or("E_CORE"),
+    }
+}
+
 impl From<ApiError> for BackupError {
     fn from(e: ApiError) -> Self {
         Self::Api(e)
@@ -252,22 +262,41 @@ pub(crate) struct Live {
 /// routes.ts `DEVICE_LIST_HISTORY_PAGE`.
 const HISTORY_PAGE: usize = 64;
 
-/// core-port.ts `ownDeviceList`: `[version, published, [[device_id, dsk_pub, tier, added_at, revoked_at|null]]]`;
-/// listed is signup.ts' rule (an entry for `device` that is not revoked).
-pub fn decode_own_list(raw: &[u8], device: &[u8; 16]) -> Result<OwnList, value::DecodeError> {
+/// One entry of the own device list this device accepted (`own_device_list`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OwnEntry {
+    pub device: [u8; 16],
+    /// Unix seconds, stamped by the adding device from the instance's clock (inside the SSK-signed list).
+    pub added_at: u64,
+    pub revoked: bool,
+}
+
+/// core-port.ts `ownDeviceList`: `[version, published, [[device_id, dsk_pub, tier, added_at, revoked_at|null]]]`, as
+/// its version and entries. The one decoder of that answer.
+pub fn decode_own_entries(raw: &[u8]) -> Result<(u64, Vec<OwnEntry>), value::DecodeError> {
     let v = value::decode(raw)?;
     let a = at_least(&v, 3)?;
     let version = uint(&a[0])?;
     let entries = a[2]
         .as_array()
-        .ok_or(value::DecodeError("own list entries"))?;
-    let mut listed = false;
-    for entry in entries {
-        let e = at_least(entry, 5)?;
-        if value::bin16(&e[0])? == *device && matches!(e[4], Value::Null) {
-            listed = true;
-        }
-    }
+        .ok_or(value::DecodeError("own list entries"))?
+        .iter()
+        .map(|entry| {
+            let e = at_least(entry, 5)?;
+            Ok(OwnEntry {
+                device: value::bin16(&e[0])?,
+                added_at: uint(&e[3])?,
+                revoked: !matches!(e[4], Value::Null),
+            })
+        })
+        .collect::<Result<_, value::DecodeError>>()?;
+    Ok((version, entries))
+}
+
+/// [`decode_own_entries`] as [`OwnList`]: listed is signup.ts' rule (an entry for `device` that is not revoked).
+pub fn decode_own_list(raw: &[u8], device: &[u8; 16]) -> Result<OwnList, value::DecodeError> {
+    let (version, entries) = decode_own_entries(raw)?;
+    let listed = entries.iter().any(|e| e.device == *device && !e.revoked);
     Ok(OwnList { version, listed })
 }
 
@@ -347,10 +376,6 @@ pub fn decode_index_page(
     Ok((rows, next))
 }
 
-fn hex16(b: &[u8; 16]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
-}
-
 #[async_trait::async_trait]
 impl BackupPort for Live {
     async fn list(&self) -> Result<Vec<u8>, ApiError> {
@@ -411,8 +436,13 @@ impl BackupPort for Live {
         let mut rows = Vec::new();
         let mut after: Option<IndexCursor> = None;
         loop {
-            let cursor = after
-                .map(|(kind, device, seq)| (kind.to_string(), hex16(&device), seq.to_string()));
+            let cursor = after.map(|(kind, device, seq)| {
+                (
+                    kind.to_string(),
+                    crate::state::hex(&device),
+                    seq.to_string(),
+                )
+            });
             let args: Vec<&str> = match &cursor {
                 Some((k, d, s)) => vec![k.as_str(), d.as_str(), s.as_str()],
                 None => Vec::new(),
