@@ -57,6 +57,10 @@ const STAGED: &str = "archive_manifest_staged";
 const NEXT_SEQ: &str = "archive_next_seq";
 /// `app_meta`: the last chunk built and not yet confirmed, `[chunk_seq, [[group_id, seq]…]]`.
 const PENDING: &str = "archive_pending";
+/// The client's restore marker (`archive_restore_marker`).
+const RESTORE_MARKER: &str = "archive_restore_marker";
+/// The largest restore marker kept (chunk references, 56 bytes each and some framing).
+pub const MAX_RESTORE_MARKER: usize = 8 << 20;
 /// `app_meta`: present once a restored row was stored, so a list ingest looks for restored rows to
 /// retract only in a store that holds some (`trust::retract_refused_restored`).
 pub(super) const RESTORED: &str = "archive_restored";
@@ -1276,6 +1280,28 @@ impl ClientCore {
 
     /// The `chunk_seq` of the chunk this device last built and has not confirmed, kept in the store:
     /// after a restart, the client finds it here to confirm it once a manifest listing it is
+    /// The restore marker the client keeps (protocol/06 § Restore: what an owed restore still owes, chunk references
+    /// only): opaque local bytes in the encrypted store, never sent. `None` when no restore is owed.
+    pub fn archive_restore_marker(&self) -> Result<Option<Vec<u8>>, ClientError> {
+        self.read(|c| schema::meta_get(c, RESTORE_MARKER))
+    }
+
+    /// Keeps `marker` as the restore marker, replacing any. Past [`MAX_RESTORE_MARKER`] bytes is `E_CORE_LIMIT`.
+    pub fn archive_restore_marker_put(&mut self, marker: &[u8]) -> Result<(), ClientError> {
+        if marker.len() > MAX_RESTORE_MARKER {
+            return Err(ClientError::new(
+                E_CORE_LIMIT,
+                "the restore marker is too large",
+            ));
+        }
+        self.write(|_, u| Ok(u.with_conn(|c| schema::meta_put(c, RESTORE_MARKER, marker))?))
+    }
+
+    /// Removes the restore marker: no restore is owed.
+    pub fn archive_restore_marker_clear(&mut self) -> Result<(), ClientError> {
+        self.write(|_, u| Ok(u.with_conn(|c| schema::meta_del(c, RESTORE_MARKER))?))
+    }
+
     /// accepted. `None` when none waits.
     pub fn archive_chunk_pending(&self) -> Result<Option<u64>, ClientError> {
         let Some(raw) = self.read(|c| schema::meta_get(c, PENDING))? else {

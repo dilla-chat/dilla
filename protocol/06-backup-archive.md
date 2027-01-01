@@ -526,7 +526,9 @@ which is no new ability: their device reads the archive and joins channels live 
    devices of the account upload early for a new device (§ Archive, "A new own device"), so the
    chunks it follows arrive within minutes, not at their writers' daily slots.
 
-The device records the restore in a local marker, which is never sent. Version 2 of the marker
+The device records the restore in a local marker, kept in its encrypted local store (never in a
+plaintext file beside it) and never sent; a marker an earlier version kept in a file is moved into
+the store at the next start and the file deleted. Version 2 of the marker
 carries a version byte, the chunks still pending, the chunks it tried, and the time the following
 ends. A marker with no version byte (the earlier layout) is read as a whole restore that has not
 finished: the device restores from the whole manifest again, which the merge makes harmless.

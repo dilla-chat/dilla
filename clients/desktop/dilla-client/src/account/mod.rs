@@ -219,9 +219,24 @@ impl Upkeep {
         }
     }
 
-    /// Where this instance's data lives: an owed restore's marker ([`archive::mark_restore_owed`]) is read there.
+    /// Where this instance's data lives. An older version's plaintext restore marker there is moved into the store
+    /// now, and the file deleted ([`archive::migrate_marker_file`]); the marker lives in the store from then on.
     pub(crate) fn set_data_dir(&self, dir: std::path::PathBuf) {
+        if let Ok(mut core) = self.core.lock() {
+            archive::migrate_marker_file(&mut core, &dir);
+        }
         *lock(&self.data_dir) = Some(dir);
+    }
+
+    /// Whether the store owes a restore; `true` without a data directory (a client's own tests), so nothing is settled
+    /// as if none were owed.
+    async fn owes_restore(&self) -> bool {
+        if lock(&self.data_dir).is_none() {
+            return true;
+        }
+        try_core(&self.core, |c| archive::restore_owed(c))
+            .await
+            .unwrap_or(true)
     }
 
     /// The archive writer this device's sync engine runs on its tick.
@@ -253,12 +268,14 @@ impl Upkeep {
         self.restore_runs.subscribe()
     }
 
-    /// Whether this device still owes a restore (its marker is in the data directory).
+    /// Whether this device still owes a restore (its marker is in the store).
     #[cfg(feature = "testing")]
     pub(crate) fn restore_owed(&self) -> bool {
-        lock(&self.data_dir)
-            .as_deref()
-            .is_some_and(archive::restore_owed)
+        lock(&self.data_dir).is_some()
+            && self
+                .core
+                .lock()
+                .is_ok_and(|core| archive::restore_owed(&core))
     }
 
     /// The archive writer's counters and the archive's usage, as they change.
@@ -280,11 +297,14 @@ impl Upkeep {
 
     /// Starts the restore a recovery-key sign-in owes, once a ready found this device listed and holding K_backup; one at
     /// a time. A run that ends early leaves the marker, and the next ready starts it again.
-    fn restore_after_ready(&self, sink: Arc<dyn archive::RestoreSink>) {
-        let Some(dir) = lock(&self.data_dir).clone() else {
+    async fn restore_after_ready(&self, sink: Arc<dyn archive::RestoreSink>) {
+        if lock(&self.data_dir).is_none() || self.stopped() {
             return;
-        };
-        if !archive::restore_owed(&dir) || self.stopped() {
+        }
+        let owed = try_core(&self.core, |c| archive::restore_owed(c))
+            .await
+            .unwrap_or(false);
+        if !owed {
             return;
         }
         let mut slot = lock(&self.restore);
@@ -296,7 +316,6 @@ impl Upkeep {
         let run = archive::run_restore(
             self.core.clone(),
             Arc::new(self.live()),
-            dir,
             sink,
             rx,
             self.archive_report.clone(),
@@ -331,7 +350,7 @@ impl Upkeep {
             self.tidy_store();
             self.sync_after_ready(sink).await;
             if lock(&self.sync).is_some() {
-                self.restore_after_ready(restore);
+                self.restore_after_ready(restore).await;
             }
             // Counted only once this ready decided whether the device syncs: a ready whose own-list refresh failed
             // decided nothing, and must not read as "sync is off" (the prompt to turn it on).
@@ -369,9 +388,6 @@ impl Upkeep {
         let restoring = lock(&self.restore)
             .as_ref()
             .is_some_and(|(_, task)| !task.is_finished());
-        let owed = lock(&self.data_dir)
-            .as_deref()
-            .is_none_or(archive::restore_owed);
         let me = self.me.clone();
         let report = self.archive_report.clone();
         let task = self.runtime.spawn(async move {
@@ -379,6 +395,10 @@ impl Upkeep {
             let store = || {
                 let upkeep = me.upgrade().filter(|upkeep| !upkeep.leaving())?;
                 Some(upkeep.core.clone())
+            };
+            let owed = match me.upgrade() {
+                Some(upkeep) => upkeep.owes_restore().await,
+                None => true,
             };
             if !restoring && !owed {
                 archive::settle_edits(store, &report).await;
@@ -995,11 +1015,21 @@ mod tests {
     async fn the_index_is_cleaned_while_a_restore_waits_for_a_group() {
         let o = Older::new();
         let waiting = archive::encode_chunks(&[([3; 16], 4, [5; 32])]);
-        std::fs::write(o.dir.path().join(archive::RESTORE_MARKER), waiting).unwrap();
+        o.upkeep
+            .core
+            .lock()
+            .unwrap()
+            .archive_restore_marker_put(&waiting)
+            .unwrap();
         o.upkeep.tidy_store();
         o.cleaned().await;
         assert_eq!((o.edits(), o.edit_passes()), (1, 0), "the edit waits");
-        std::fs::remove_file(o.dir.path().join(archive::RESTORE_MARKER)).unwrap();
+        o.upkeep
+            .core
+            .lock()
+            .unwrap()
+            .archive_restore_marker_clear()
+            .unwrap();
         o.upkeep.tidy_store();
         o.cleaning_ends().await;
         assert_eq!((o.edits(), o.edit_passes()), (0, 1));

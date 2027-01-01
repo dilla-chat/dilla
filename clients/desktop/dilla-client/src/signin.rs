@@ -706,10 +706,10 @@ impl SignIn {
         if matches!(outcome, AfterComplete::Enrolled(_)) {
             // Part C wave 3: the account's history archive is restored once the device starts (its first ready). A
             // marker the store cannot hold is no reason to fail the sign-in: the device simply restores nothing.
-            if let Err(e) = crate::account::archive::mark_restore_owed(&self.cfg.data_dir) {
+            if let Err(e) = self.with_core(crate::account::archive::mark_restore_owed) {
                 log::warn!(
                     "sign-in: the archive restore was not marked owed ({})",
-                    e.kind()
+                    e.code()
                 );
             }
         }

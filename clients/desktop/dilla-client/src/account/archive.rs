@@ -105,6 +105,7 @@ use crate::state::DeviceId;
 use crate::state::restore::{ArchiveReport, ArchiveUsage, RestoreState};
 use crate::sync::api::{ApiError, CoreHandle, try_core};
 use crate::sync::value::{self, at_least, uint};
+use dilla_core::client::ClientError;
 
 use super::Ongoing;
 use super::backups::{IndexRow, Live, Versioned};
@@ -122,7 +123,9 @@ pub const MAX_ROLLBACK: u64 = 1024;
 pub const MANIFEST: u8 = 3;
 /// The archive chunks' backup kind.
 pub const CHUNK: u8 = 2;
-/// The marker of an owed restore, in the instance's data directory.
+/// Where an older version kept the marker of an owed restore, in plaintext in the instance's data directory: moved
+/// into the store at the client's start ([`migrate_marker_file`]), then deleted. The marker lives in the encrypted
+/// store now (`archive_restore_marker`).
 pub const RESTORE_MARKER: &str = "archive-restore";
 /// When the writer first saw a new entry after its previous upload, in Unix seconds as decimal text, in the instance's
 /// data directory (rulings R59 and R62); absent while nothing new waits.
@@ -1258,25 +1261,68 @@ impl Owing {
     }
 }
 
-/// A recovery-key sign-in owes a restore: the marker is written (the whole archive, followed for [`FOLLOW`] from now)
-/// in `data_dir`.
-pub fn mark_restore_owed(data_dir: &Path) -> std::io::Result<()> {
+/// A recovery-key sign-in owes a restore: the marker is kept in the store (the whole archive, followed for [`FOLLOW`]
+/// from now).
+pub fn mark_restore_owed(core: &mut dilla_core::client::ClientCore) -> Result<(), ClientError> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    mark_restore_owed_until(data_dir, now.saturating_add(FOLLOW))
+    mark_restore_owed_until(core, now.saturating_add(FOLLOW))
 }
 
 /// [`mark_restore_owed`], following the manifest until `follow_until` (Unix seconds).
-pub(crate) fn mark_restore_owed_until(data_dir: &Path, follow_until: u64) -> std::io::Result<()> {
-    write_marker(
-        &data_dir.join(RESTORE_MARKER),
-        &Owing {
-            whole: true,
-            follow_until,
-            ..Owing::default()
-        },
-    )
+pub(crate) fn mark_restore_owed_until(
+    core: &mut dilla_core::client::ClientCore,
+    follow_until: u64,
+) -> Result<(), ClientError> {
+    core.archive_restore_marker_put(&marker_bytes(&Owing {
+        whole: true,
+        follow_until,
+        ..Owing::default()
+    }))
+}
+
+/// Moves an older version's plaintext marker file in `data_dir` ([`RESTORE_MARKER`]) into the store, as it is (the
+/// store's marker is read by the same rules: an older layout owes the whole archive), then deletes the file. A marker
+/// the store holds already stays; a file that cannot be read, or a store that does not take it, leaves the file for the
+/// next start.
+pub fn migrate_marker_file(core: &mut dilla_core::client::ClientCore, data_dir: &Path) {
+    let path = data_dir.join(RESTORE_MARKER);
+    let raw = match std::fs::read(&path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        Err(e) => {
+            log::warn!(
+                "archive: the older restore marker file was not read ({})",
+                e.kind()
+            );
+            return;
+        }
+    };
+    let held = match core.archive_restore_marker() {
+        Ok(held) => held,
+        Err(e) => {
+            log::warn!("archive: the restore marker was not read ({})", e.code);
+            return;
+        }
+    };
+    if held.is_none()
+        && let Err(e) = core.archive_restore_marker_put(&raw)
+    {
+        log::warn!(
+            "archive: the older restore marker was not moved ({})",
+            e.code
+        );
+        return;
+    }
+    if let Err(e) = std::fs::remove_file(&path)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        log::warn!(
+            "archive: the older restore marker file was not removed ({})",
+            e.kind()
+        );
+    }
 }
 
 fn chunks_value(list: &[ChunkRef]) -> Value {
@@ -1293,7 +1339,7 @@ fn chunks_value(list: &[ChunkRef]) -> Value {
     )
 }
 
-fn write_marker(path: &Path, owing: &Owing) -> std::io::Result<()> {
+fn marker_bytes(owing: &Owing) -> Vec<u8> {
     let mut body = vec![MARKER_V2];
     body.extend(
         Value::Array(vec![
@@ -1304,9 +1350,7 @@ fn write_marker(path: &Path, owing: &Owing) -> std::io::Result<()> {
         ])
         .encode(),
     );
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, body)?;
-    std::fs::rename(&tmp, path)
+    body
 }
 
 fn decode_owing(raw: &[u8]) -> Result<Owing, value::DecodeError> {
@@ -1320,24 +1364,48 @@ fn decode_owing(raw: &[u8]) -> Result<Owing, value::DecodeError> {
     })
 }
 
-/// What the marker says: `None` no restore is owed. A marker an older version wrote (empty, or the waiting chunks alone)
-/// owes the whole archive again, which the import takes without repeats, and follows nothing, as that version did not;
-/// so does one that does not decode.
-fn read_marker(path: &Path) -> Option<Owing> {
-    let raw = std::fs::read(path).ok()?;
+/// What a kept marker says. A marker an older version wrote (empty, or the waiting chunks alone) owes the whole archive
+/// again, which the import takes without repeats, and follows nothing, as that version did not; so does one that does
+/// not decode.
+fn owing_of(raw: &[u8]) -> Owing {
     let whole = Owing {
         whole: true,
         ..Owing::default()
     };
-    Some(match raw.split_first() {
+    match raw.split_first() {
         Some((&MARKER_V2, rest)) => decode_owing(rest).unwrap_or(whole),
         _ => whole,
-    })
+    }
 }
 
-/// Whether `data_dir` owes a restore.
-pub fn restore_owed(data_dir: &Path) -> bool {
-    data_dir.join(RESTORE_MARKER).exists()
+/// The store's marker: `None` no restore is owed (or the store could not be read, as a marker file that could not be
+/// read was).
+fn read_marker(core: &dilla_core::client::ClientCore) -> Option<Owing> {
+    match core.archive_restore_marker() {
+        Ok(raw) => raw.as_deref().map(owing_of),
+        Err(e) => {
+            log::warn!("archive: the restore marker was not read ({})", e.code);
+            None
+        }
+    }
+}
+
+/// Whether the store owes a restore.
+pub fn restore_owed(core: &dilla_core::client::ClientCore) -> bool {
+    read_marker(core).is_some()
+}
+
+/// [`read_marker`] off the async workers.
+async fn marker_of(c: &CoreHandle) -> Option<Owing> {
+    try_core(c, |c| read_marker(c)).await.ok().flatten()
+}
+
+/// [`settle_marker`] off the async workers; a failure is logged (its code), and the next round writes it again.
+async fn settle(c: &CoreHandle, owing: &Owing, following: bool) {
+    let owing = owing.clone();
+    if let Err(code) = core(c, move |c| settle_marker(c, &owing, following)).await {
+        log::warn!("archive: the restore marker was not kept ({code})");
+    }
 }
 
 /// What the restore needs of the client beside the core and the instance; the join pass's port too
@@ -1451,7 +1519,6 @@ async fn wait_for_retry(nudges: &mut mpsc::UnboundedReceiver<()>, timed: bool) -
 pub async fn run_restore(
     c: CoreHandle,
     port: Arc<dyn ArchivePort>,
-    data_dir: PathBuf,
     sink: Arc<dyn RestoreSink>,
     mut nudges: mpsc::UnboundedReceiver<()>,
     report: watch::Sender<ArchiveReport>,
@@ -1459,12 +1526,11 @@ pub async fn run_restore(
     clock: Arc<Cadence>,
     leaving: impl Fn() -> bool,
 ) -> bool {
-    let marker = data_dir.join(RESTORE_MARKER);
     // The channels the waiting entries name, joined after each round of imports (protocol/06 § Restore).
     let mut joins = JoinPass::default();
     // `seen`: the held manifest version whose list was gone through; `None` after a restart, so it is looked at once.
     let (mut owing, mut known, mut gaps, mut seen, restarted) = loop {
-        let Some(owed) = read_marker(&marker) else {
+        let Some(owed) = marker_of(&c).await else {
             return false;
         };
         // Read before any import: a group joined while the chunks download is then a new one below.
@@ -1477,7 +1543,6 @@ pub async fn run_restore(
         let outcome = full_restore(
             &c,
             port.as_ref(),
-            &marker,
             owed.follow_until,
             sink.as_ref(),
             &mut joins,
@@ -1624,9 +1689,7 @@ pub async fn run_restore(
         if gaps.len() > gaps_before {
             sink.publish(RestoreState::Done { gaps: gaps.clone() });
         }
-        if let Err(e) = settle_marker(&marker, &owing, following) {
-            log::warn!("archive: the restore marker was not written ({})", e.kind());
-        }
+        settle(&c, &owing, following).await;
         // After each round of imports: the channels its waiting entries name (a join is a group change, which the
         // next round imports again for).
         if following && !owing.pending.is_empty() && joins.any() {
@@ -1636,9 +1699,7 @@ pub async fn run_restore(
             return false;
         }
     }
-    if let Err(e) = settle_marker(&marker, &owing, false) {
-        log::warn!("archive: the restore marker was not removed ({})", e.kind());
-    }
+    settle(&c, &owing, false).await;
     settle_edits(|| (!leaving()).then(|| c.clone()), &report).await
 }
 
@@ -1691,7 +1752,6 @@ pub(super) async fn settle_edits(
 async fn full_restore(
     c: &CoreHandle,
     port: &dyn ArchivePort,
-    marker: &Path,
     follow_until: u64,
     sink: &dyn RestoreSink,
     joins: &mut JoinPass,
@@ -1702,9 +1762,7 @@ async fn full_restore(
         ..Owing::default()
     };
     let Some((version, mut list)) = full_list(c, port).await? else {
-        if let Err(e) = settle_marker(marker, &owing, true) {
-            log::warn!("archive: the restore marker was not written ({})", e.kind());
-        }
+        settle(c, &owing, true).await;
         // No archive at all: said as such, never as a restore that is done.
         sink.publish(RestoreState::NoArchive);
         return Ok((owing, Vec::new(), None));
@@ -1744,9 +1802,7 @@ async fn full_restore(
     if touched {
         sink.restored().await;
     }
-    if let Err(e) = settle_marker(marker, &owing, true) {
-        log::warn!("archive: the restore marker was not written ({})", e.kind());
-    }
+    settle(c, &owing, true).await;
     log::info!(
         "archive: restored {total} chunks ({} gaps, {} waiting for a group)",
         gaps.len(),
@@ -1757,14 +1813,15 @@ async fn full_restore(
 }
 
 /// The marker after a round: removed when nothing waits and the window is over (`following` false), else written.
-fn settle_marker(marker: &Path, owing: &Owing, following: bool) -> std::io::Result<()> {
+fn settle_marker(
+    core: &mut dilla_core::client::ClientCore,
+    owing: &Owing,
+    following: bool,
+) -> Result<(), ClientError> {
     if owing.pending.is_empty() && !following {
-        match std::fs::remove_file(marker) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        }
+        core.archive_restore_marker_clear()
     } else {
-        write_marker(marker, owing)
+        core.archive_restore_marker_put(&marker_bytes(owing))
     }
 }
 
@@ -1815,52 +1872,98 @@ pub(crate) mod tests {
     /// those tried, and gone once none waits and the window is over. An older version's marker owes the whole archive.
     #[test]
     fn the_restore_marker_owes_the_whole_archive_then_the_waiting_chunks() {
-        let dir = tempfile::tempdir().unwrap();
-        let marker = dir.path().join(RESTORE_MARKER);
-        assert_eq!(read_marker(&marker), None);
-        mark_restore_owed_until(dir.path(), 77).unwrap();
+        let (core, _conn, _) = ready();
+        let mut c = core.lock().unwrap();
+        assert_eq!(read_marker(&c), None);
+        mark_restore_owed_until(&mut c, 77).unwrap();
         let whole = Owing {
             whole: true,
             follow_until: 77,
             ..Owing::default()
         };
-        assert_eq!(read_marker(&marker), Some(whole));
+        assert_eq!(read_marker(&c), Some(whole));
         let owing = Owing {
             whole: false,
             follow_until: 77,
             pending: vec![([3; 16], 4, [5; 32])],
             tried: vec![([3; 16], 5, [6; 32]), ([7; 16], 1, [8; 32])],
         };
-        settle_marker(&marker, &owing, false).unwrap();
-        assert_eq!(read_marker(&marker), Some(owing.clone()));
+        settle_marker(&mut c, &owing, false).unwrap();
+        assert_eq!(read_marker(&c), Some(owing.clone()));
         let done = Owing {
             pending: Vec::new(),
             ..owing
         };
-        settle_marker(&marker, &done, true).unwrap();
-        assert_eq!(read_marker(&marker), Some(done.clone()));
-        settle_marker(&marker, &done, false).unwrap();
-        assert_eq!(read_marker(&marker), None);
+        settle_marker(&mut c, &done, true).unwrap();
+        assert_eq!(read_marker(&c), Some(done.clone()));
+        settle_marker(&mut c, &done, false).unwrap();
+        assert_eq!(read_marker(&c), None);
         let old_whole = Owing {
             whole: true,
             ..Owing::default()
         };
+        // An older layout, or a kept value that does not decode, owes the whole archive.
         for old in [
             Vec::new(),
             encode_chunks(&[([3; 16], 4, [5; 32])]),
             vec![2, 0xff],
         ] {
-            std::fs::write(&marker, old).unwrap();
-            assert_eq!(read_marker(&marker), Some(old_whole.clone()));
+            c.archive_restore_marker_put(&old).unwrap();
+            assert_eq!(read_marker(&c), Some(old_whole.clone()));
         }
         // The sign-in's marker follows for 72 hours.
-        mark_restore_owed(dir.path()).unwrap();
-        let until = read_marker(&marker).unwrap().follow_until;
+        mark_restore_owed(&mut c).unwrap();
+        let until = read_marker(&c).unwrap().follow_until;
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_secs();
         assert!((now + FOLLOW - 5..=now + FOLLOW + 5).contains(&until));
+    }
+
+    /// An older version's plaintext marker file, v1 (the waiting chunks alone, or empty) or v2, is moved into the store
+    /// as it is and deleted: the store then says what the file said, and no marker file is left. A marker the store
+    /// holds already is kept over the file's.
+    #[test]
+    fn an_older_marker_file_is_moved_into_the_store() {
+        let v2 = Owing {
+            whole: false,
+            follow_until: 99,
+            pending: vec![([3; 16], 4, [5; 32])],
+            tried: vec![([7; 16], 1, [8; 32])],
+        };
+        let whole = Owing {
+            whole: true,
+            ..Owing::default()
+        };
+        for (file, said) in [
+            (marker_bytes(&v2), v2.clone()),
+            (encode_chunks(&[([3; 16], 4, [5; 32])]), whole.clone()),
+            (Vec::new(), whole.clone()),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join(RESTORE_MARKER), &file).unwrap();
+            let (core, _conn, _) = ready();
+            let mut c = core.lock().unwrap();
+            migrate_marker_file(&mut c, dir.path());
+            assert!(
+                !dir.path().join(RESTORE_MARKER).exists(),
+                "no marker file left"
+            );
+            assert_eq!(read_marker(&c), Some(said));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(RESTORE_MARKER), marker_bytes(&v2)).unwrap();
+        let (core, _conn, _) = ready();
+        let mut c = core.lock().unwrap();
+        mark_restore_owed_until(&mut c, 5).unwrap();
+        migrate_marker_file(&mut c, dir.path());
+        assert!(!dir.path().join(RESTORE_MARKER).exists());
+        assert_eq!(
+            read_marker(&c).unwrap().follow_until,
+            5,
+            "the store's stays"
+        );
     }
 
     // ---- the writer against an in-memory instance and a real core ----------------------------------------------
@@ -2809,7 +2912,7 @@ pub(crate) mod tests {
             )
             .unwrap();
         let dir = tempfile::tempdir().unwrap();
-        mark_restore_owed_until(dir.path(), follow_until).unwrap();
+        mark_restore_owed_until(&mut core.lock().unwrap(), follow_until).unwrap();
         let clock = Arc::new(Cadence::default());
         clock.set_now(NOW);
         Owed {
@@ -2891,7 +2994,6 @@ pub(crate) mod tests {
             let run = run_restore(
                 self.core.clone(),
                 self.fake.clone(),
-                self.dir.path().to_owned(),
                 self.sink.clone(),
                 nudges,
                 self.report.clone(),
@@ -2994,14 +3096,14 @@ pub(crate) mod tests {
         r.fake.s().chunks.remove(&(r.fake.device, 1));
         let (nudge, run) = r.run();
         r.attempt_ended().await;
-        assert!(restore_owed(r.dir.path()), "chunk 3 waits");
+        assert!(restore_owed(&r.core.lock().unwrap()), "chunk 3 waits");
         assert_eq!(r.edit_passes(), 0);
         assert_eq!(r.edits(), [2]);
         add_other(&r.conn);
         r.sink.groups.lock().unwrap().insert(OTHER);
         nudge.send(()).unwrap();
         assert!(Owed::finished(run).await, "settled");
-        assert!(!restore_owed(r.dir.path()));
+        assert!(!restore_owed(&r.core.lock().unwrap()));
         assert_eq!(r.edits(), [0; 0]);
         assert_eq!(r.edit_passes(), 1);
     }
@@ -3017,7 +3119,7 @@ pub(crate) mod tests {
         drop(nudge);
         assert!(!Owed::finished(run).await, "nothing settled");
         assert_eq!(r.state(), RestoreState::Idle);
-        assert!(restore_owed(r.dir.path()));
+        assert!(restore_owed(&r.core.lock().unwrap()));
         assert_eq!(r.edits(), [2]);
         assert_eq!(r.edit_passes(), 0);
     }
@@ -3035,7 +3137,7 @@ pub(crate) mod tests {
         assert_eq!(r.messages(GROUP), [1]);
         assert_eq!(r.state(), RestoreState::Done { gaps: Vec::new() });
         // Still owed: the device follows the manifest.
-        assert!(restore_owed(r.dir.path()));
+        assert!(restore_owed(&r.core.lock().unwrap()));
         assert!(!run.is_finished());
         r.list_later();
         nudge.send(()).unwrap();
@@ -3047,7 +3149,7 @@ pub(crate) mod tests {
         r.clock.set_now(NOW + FOLLOW);
         nudge.send(()).unwrap();
         assert!(Owed::finished(run).await, "settled");
-        assert!(!restore_owed(r.dir.path()));
+        assert!(!restore_owed(&r.core.lock().unwrap()));
         assert_eq!(r.edit_passes(), 1);
     }
 
@@ -3067,7 +3169,7 @@ pub(crate) mod tests {
         let (_nudge, run) = r.run();
         assert!(Owed::finished(run).await, "settled");
         assert_eq!(r.messages(GROUP), [1]);
-        assert!(!restore_owed(r.dir.path()));
+        assert!(!restore_owed(&r.core.lock().unwrap()));
     }
 
     /// A later chunk for a group this device does not hold yet waits (it is not marked tried), also across a restart,
@@ -3148,7 +3250,10 @@ pub(crate) mod tests {
         .unwrap();
         let list = decode_chunks(&at_least(&raw, 2).unwrap()[1]).unwrap();
         let two: Vec<_> = list.iter().filter(|c| c.1 == 2).copied().collect();
+        // As an older version left it, in a plaintext file: the start moves it into the store.
         std::fs::write(r.dir.path().join(RESTORE_MARKER), encode_chunks(&two)).unwrap();
+        migrate_marker_file(&mut r.core.lock().unwrap(), r.dir.path());
+        assert!(!r.dir.path().join(RESTORE_MARKER).exists());
         r.conn
             .lock()
             .unwrap()
@@ -3159,6 +3264,31 @@ pub(crate) mod tests {
         // Chunk 1, which the old marker did not name, came back; nothing is there twice.
         assert_eq!(r.messages(GROUP), [1]);
         assert_eq!(count(), before);
+    }
+
+    /// A restart resumes from the marker the store keeps: the chunk that waits for [`OTHER`] is kept pending there (no
+    /// whole restore owed any more), and the next run, once the group is held, imports it and ends.
+    #[tokio::test]
+    async fn a_restart_resumes_from_the_stored_marker() {
+        let r = owed();
+        let (_nudge, run) = r.run();
+        r.attempt_ended().await;
+        r.imported(GROUP, 1).await;
+        run.abort();
+        let kept = read_marker(&r.core.lock().unwrap()).expect("still owed");
+        assert!(!kept.whole, "the whole archive was gone through");
+        assert_eq!(kept.pending.len(), 1, "the chunk for OTHER waits");
+        assert!(!r.dir.path().join(RESTORE_MARKER).exists(), "never a file");
+        add_other(&r.conn);
+        r.sink.groups.lock().unwrap().insert(OTHER);
+        let (_nudge, run) = r.run();
+        r.imported(OTHER, 3).await;
+        assert!(Owed::finished(run).await);
+        assert_eq!(
+            read_marker(&r.core.lock().unwrap()),
+            None,
+            "done: the marker is gone"
+        );
     }
 
     /// While following, a chunk this device uploaded itself is not downloaded: its entries are in the store already.
