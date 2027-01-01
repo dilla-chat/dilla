@@ -22,6 +22,7 @@
 //! is dropped, a frame that does not authenticate is never decoded.
 
 pub mod apm;
+#[cfg(feature = "app-audio")]
 pub mod app_audio;
 mod backlog;
 pub mod capture;

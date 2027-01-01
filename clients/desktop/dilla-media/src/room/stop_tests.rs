@@ -189,6 +189,7 @@ async fn a_share_stopped_while_it_is_published_leaves_the_own_tile() {
     assert_eq!(publishing.await.unwrap(), Ok(7));
 }
 
+#[cfg(feature = "app-audio")]
 #[tokio::test]
 async fn a_stopped_application_sound_sends_no_more() {
     let sound = || vec![0.5f32; crate::app_audio::FRAME_SAMPLES];

@@ -13,7 +13,7 @@ workspace = true
 
 [features]
 # The camera and screen shares, their application sound and the video frames (dilla-desktop turns it on; the phones not).
-share = []
+share = ["dilla-media/share"]
 # The soundboard's sounds and the About theme in the call's speaker mix (dilla-desktop; not the phones).
 sounds = []
 # Test hooks of CallSession (hold_pickup, mic_switch, recording sessions). Never in a shipping build.
@@ -25,13 +25,16 @@ testing = ["dilla-media/testing"]
 # takes it as a path dependency. scripts/check-one-call-driver.mjs keeps it the only copy.
 [dependencies]
 dilla-client = { path = "../dilla-client" }
-dilla-media = { path = "../dilla-media" }
+# No default features: the phones choose (`share` above turns on the desktop's; `enhanced-noise` is the app's choice).
+dilla-media = { path = "../dilla-media", default-features = false }
 # All already in the lock (dilla-desktop and dilla-media use the same).
 tokio = { version = "1", features = ["sync", "rt", "rt-multi-thread", "macros", "time"] }
 zeroize = "1"
 log = "0.4"
 
 [dev-dependencies]
+# The tests run the desktop's media, every default feature on.
+dilla-media = { path = "../dilla-media" }
 # The crate's own tests run with every feature (as dilla-desktop's do through its dependency on itself); the library
 # itself builds with none (the phones' build), which `cargo clippy -p dilla-call-session --lib` checks.
 dilla-call-session = { path = ".", features = ["share", "sounds", "test-hooks", "testing"] }

@@ -21,6 +21,8 @@ use std::sync::{Arc, OnceLock};
 
 mod frames;
 #[cfg(target_os = "linux")]
+// What finds a shared window's sound is called with `share` only.
+#[cfg_attr(not(feature = "share"), allow(dead_code))]
 pub(crate) mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -179,11 +181,13 @@ impl NoWindowSound {
     }
 }
 
+#[cfg(all(feature = "share", not(any(target_os = "android", target_os = "ios"))))]
 /// The application whose sound a shared window plays ([`window_sound`]); `None` for any reason.
 pub fn sound_of_window(source: &crate::sources::desktop::DesktopSource) -> Option<AppSource> {
     window_sound(source).ok()
 }
 
+#[cfg(all(feature = "share", not(any(target_os = "android", target_os = "ios"))))]
 /// The application whose sound a shared window plays, or why there is none:
 /// [`crate::sources::desktop::window_owner_pid`], then [`sources`], then [`app_of_window`] with this platform's parents:
 /// - Linux: `linux::parent`, `/proc`.
@@ -213,6 +217,7 @@ pub fn window_sound(
     found_of_window(owner, &listed).ok_or(NoWindowSound::OwnerNotPlaying)
 }
 
+#[cfg(all(feature = "share", not(any(target_os = "android", target_os = "ios"))))]
 /// [`app_of_window`] for `owner` among `listed`, with this platform's parents; on Linux [`app_of_wine_window`], so a
 /// Wine or Proton window finds its game's sound in another Wine process of its prefix.
 fn found_of_window(owner: u32, listed: &[AppSource]) -> Option<AppSource> {
