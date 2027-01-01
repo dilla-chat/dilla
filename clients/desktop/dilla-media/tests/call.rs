@@ -1465,9 +1465,16 @@ fn a_revoked_and_restored_microphone_is_published_again() {
 /// effect at once and is on the new track: Bob hears nothing of Alice until she unmutes, and then he does. Only the
 /// call's audio edges are read, never the audio.
 ///
-/// What it cannot show: a mute that lands inside the publish that succeeds (this one most likely lands before it), a
-/// sound before Bob's record starts over that has ended by then, and a track left open behind the feeder's silence. The
-/// unit tests in src/room/switch_tests.rs cover the first and the last.
+/// The publish this mute lands in is mostly the one the SFU never answers (it was sent before the grant), and a second
+/// republish publishes a track muted from the start. On a loaded machine the first one's request reaches the SFU after
+/// the grant and is answered: that track was published unmuted, the mute reaches it as it is attached, and the unmute
+/// follows a few milliseconds later. Those two used to reach the SFU in either order, and in the wrong one the SFU kept
+/// the track muted, so Bob never heard Alice again (PR #341's CI; 1 in 7 such runs under load). The SDK now tells the
+/// SFU in order (core/vendor/README.md, "livekit 0.11.0", the third change), and
+/// `quick_presses_leave_the_sfu_where_the_switch_ends` pins that.
+///
+/// What it cannot show: a sound before Bob's record starts over that has ended by then, and a track left open behind the
+/// feeder's silence. The unit tests in src/room/switch_tests.rs cover a mute inside the publish and the open track.
 #[test]
 #[ignore = "needs dillad with its SFU: target/dilla-testhost and the wasi core"]
 fn a_mute_during_a_pending_republish_is_on_the_new_track() {
@@ -1530,6 +1537,61 @@ fn a_mute_during_a_pending_republish_is_on_the_new_track() {
     });
     let early = from_alice(&edges).iter().filter(|t| **t < unmuted).count();
     assert_eq!(early, 0, "heard before the unmute");
+    rt.block_on(call.leave());
+}
+
+/// Quick presses reach the SFU in the order they were made: after a burst of mutes and unmutes that ends unmuted, Bob
+/// hears Alice. Only the call's audio edges are read, never the audio.
+///
+/// Each press tells the SFU in a task the SDK spawns. livekit 0.11 sent each task's own value, so two presses a moment
+/// apart could arrive in the other order and leave the SFU muted behind an unmuted track: it then forwards nothing, and
+/// Bob hears nothing until the next press. On the SDK as published a round failed about 1 in 7 times here (3 of 4 runs
+/// of 10 rounds failed), so 30 rounds fail it almost always. The patch (core/vendor/README.md, "livekit 0.11.0")
+/// sends in turn, each the mute as it is then.
+///
+/// The waits are for an absence: a late mute at the SFU sends nothing to wait on. One 500 ms for whatever was told to
+/// land and Alice's stream to go quiet at Bob if it did (an unmute was heard 50 to 130 ms after the press in these runs,
+/// under load too), and one 300 ms after the record starts over, in which a stream the SFU stopped would turn quiet.
+#[test]
+#[ignore = "needs dillad with its SFU: target/dilla-testhost and the wasi core"]
+fn quick_presses_leave_the_sfu_where_the_switch_ends() {
+    const ROUNDS: usize = 30;
+    const PRESSES: usize = 20;
+    let _serial = serial();
+    let rt = call_runtime();
+    let (call, mut bob, _host) =
+        seat_alice_with_bob_sending(&rt, dilla_media::RoomCloses::default(), Some(440.0));
+    let a_dev = call.identity();
+    support::live::hears(&mut bob, &a_dev, 440.0, Duration::from_secs(20));
+    let alice_audible = |edges: &serde_json::Value| -> Option<bool> {
+        edges["edges"]
+            .as_array()?
+            .iter()
+            .rev()
+            .find(|e| e["device"] == a_dev.as_str())
+            .map(|e| e["audible"] == true)
+    };
+    for round in 0..ROUNDS {
+        {
+            let _in = rt.enter();
+            for _ in 0..PRESSES {
+                call.set_muted(true);
+                call.set_muted(false);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        // The record starts with an audible edge for each stream audible now.
+        bob.send("listen");
+        bob.next("listening", Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(300));
+        bob.send("edges");
+        let edges = bob.next("edges", Duration::from_secs(5));
+        assert_eq!(
+            alice_audible(&edges),
+            Some(true),
+            "round {round}: Bob does not hear Alice after presses that ended unmuted"
+        );
+    }
     rt.block_on(call.leave());
 }
 
