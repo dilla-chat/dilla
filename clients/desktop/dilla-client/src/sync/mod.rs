@@ -107,6 +107,9 @@ pub const CURSOR_DEBOUNCE: Duration = Duration::from_millis(30_000);
 pub const JOIN_ALL_RETRY: Duration = Duration::from_millis(60_000);
 /// engine.ts `HELD_MAX`: frames held per group while it registers or joins.
 pub const HELD_MAX: usize = 512;
+/// How many timeline rows, down from an apply's newest, are looked at for a new one held for its sender's list
+/// ([`Engine::held_for_list`]): a live frame brings one, a backlog page many, and its newest are enough to tell of.
+const HELD_LOOK: u32 = 16;
 /// How many groups' backlogs are retried at once ([`Engine::retry_backlog`]): an outage fails many together.
 const BACKLOG_RETRIES: usize = 4;
 /// How long one of them keeps its turn at most: a retry that only waits (for its lane, or for an answer) goes on without.
@@ -2136,10 +2139,14 @@ impl Engine {
             if r.epoch_changed || !r.new_seqs.is_empty() {
                 let this = Arc::clone(&self);
                 let members_changed = r.epoch_changed;
+                let seqs = r.new_seqs;
                 self.spawn_watched(async move {
-                    // A running call is silent until its new member is judged: somebody waits for that. Its messages
-                    // bring no member, and each such read makes the pass of everything step aside.
-                    if members_changed && this.row(g).await.is_some_and(|row| row.kind == 1) {
+                    // Somebody waits for these, so the group is read at once, not after the page: a running call is
+                    // silent until its new member is judged, and a new message held for its sender's list is not shown
+                    // (nor told of). Each such read makes the pass of everything step aside.
+                    let call_member =
+                        members_changed && this.row(g).await.is_some_and(|row| row.kind == 1);
+                    if call_member || this.held_for_list(g, &seqs).await {
                         this.refresh_joining_trust(g).await;
                     }
                     this.refresh_trust().await;
@@ -4177,6 +4184,31 @@ impl Engine {
         self.refresh_trust_for(trust::Scope::All, None).await;
     }
 
+    /// Whether a row at one of `seqs` of `g` (among the newest [`HELD_LOOK`] of its timeline) is held because this
+    /// device has not read its sender's list yet (`E_DEVICE_LIST_STALE`). Asked only while the passes stay back for the
+    /// page ([`trust::PageWait::holds`]): else the pass that reads the list runs at once anyway.
+    async fn held_for_list(&self, g: Gid, seqs: &[u64]) -> bool {
+        let Some(&newest) = seqs.iter().max() else {
+            return false;
+        };
+        if !self.page.holds() {
+            return false;
+        }
+        let before = newest.saturating_add(1);
+        let raw = with_core(&self.core, move |c| {
+            c.timeline(&g, before, HELD_LOOK)
+                .map(zeroize::Zeroizing::new)
+        })
+        .await;
+        let Ok(Ok(rows)) = raw.map(|raw| crate::state::messages::decode_timeline(&raw)) else {
+            return false;
+        };
+        rows.into_iter().any(|row| {
+            drop(zeroize::Zeroizing::new(row.body));
+            row.status == 1 && row.reason == "E_DEVICE_LIST_STALE" && seqs.contains(&row.seq)
+        })
+    }
+
     /// The pass of `scope` at once, for the feed of `reading` when that is what asks. Any other feed that waited for a
     /// list this answered is read again at once.
     async fn refresh_trust_for(&self, scope: trust::Scope, reading: Option<(removals::Feed, Gid)>) {
@@ -4272,8 +4304,8 @@ impl Engine {
         let _ = tokio::spawn(pass).await;
     }
 
-    /// [`Engine::refresh_trust`] of `g` at once, for a join of it that a leaf without a list holds up: a read of the
-    /// group's leaves that failed before is tried again now, unless the instance asked to wait.
+    /// [`Engine::refresh_trust`] of `g` at once, for a join of it (or a new message in it) that a leaf without a list
+    /// holds up: a read of the group's leaves that failed before is tried again now, unless the instance asked to wait.
     pub(crate) async fn refresh_joining_trust(&self, g: Gid) {
         let scope = trust::Scope::Group { id: g, anew: false };
         self.refresh_group_scope(scope).await;

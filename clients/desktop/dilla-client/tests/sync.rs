@@ -606,3 +606,34 @@ async fn a_start_shows_the_open_page_before_it_reads_the_lists() {
     assert!(took < Duration::from_secs(4), "with the page: {took:?}");
     assert!(read(&b.state().borrow()), "the page came first");
 }
+
+/// A message held for its sender's list (plan-held-message-wait, 1 Jan): b has no page open, so the passes nobody waits
+/// for stay back for `PAGE_WAIT` (5 s) after its ready, but the pass for a new message held until a's list is read runs
+/// at once, and b shows (and could tell of) the message well before that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_held_message_does_not_wait_for_the_page() {
+    let (_host, pa, pb, c) = two_people("held-now").await;
+    let a = start(&pa).await;
+    let b = start(&pb).await;
+    let channel = general(&a, c).await;
+    general(&b, c).await;
+    both_in(&a, &b, channel).await;
+    let ready = |s: &AppState| s.connection.readies > 0;
+    wait_for(&b, Duration::from_secs(30), "b's ready", ready).await;
+
+    a.send_text(channel, "no page".into())
+        .await
+        .unwrap()
+        .expect("queued");
+    let sent = Instant::now();
+    wait_for(&b, Duration::from_secs(5), "b to show a's message", |s| {
+        bodies_from(s, channel, pa.user_id) == ["no page"]
+    })
+    .await;
+    let took = sent.elapsed();
+    assert!(
+        took < Duration::from_millis(1500),
+        "b showed it after {took:?}"
+    );
+}

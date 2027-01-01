@@ -777,6 +777,12 @@ impl PageWait {
         self.waiting.send_replace(None);
     }
 
+    /// Whether the passes stay back now ([`Self::over`] would wait).
+    pub fn holds(&self) -> bool {
+        let now = tokio::time::Instant::now();
+        self.waiting.borrow().is_some_and(|(_, until)| until > now)
+    }
+
     /// Waits as long as the passes stay back.
     pub async fn over(&self) {
         let mut waiting = self.waiting.subscribe();
