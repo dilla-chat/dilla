@@ -30,8 +30,11 @@ import Testing
       system.controller = calls
     }
 
-    /// Lets every engine call asked for so far run.
-    func settled() async { await line.settled() }
+    /// Lets every engine call asked for so far run, and what the controller started for itself (a mute shown after another).
+    func settled() async {
+      for _ in 0..<4 { await Task.yield() }
+      await line.settled()
+    }
   }
 
   // MARK: The system's call
@@ -47,7 +50,7 @@ import Testing
     #expect(w.port.configured == 1, "the session set for a call before the start")
     w.calls.didActivate()
     await w.settled()
-    #expect(w.voice.said == [.join(channel, micAllowed: true)])
+    #expect(w.voice.said == [.interrupted(false), .join(channel, micAllowed: true)])
     #expect(w.system.connected == 1, "the system is told the call connected")
     #expect(w.life.started == 1)
   }
@@ -64,7 +67,7 @@ import Testing
     #expect(w.system.requests.last == .mute(w.system.call!, false), "the app's mute goes through the system")
     w.system.perform(.end(w.system.call!))
     await w.settled()
-    #expect(w.voice.said == [.join(channel, micAllowed: true), .mute(true), .mute(false), .leave])
+    #expect(w.voice.said == [.interrupted(false), .join(channel, micAllowed: true), .mute(true), .mute(false), .leave])
     #expect(w.life.ended == 1, "the rest of the app hears the call ended")
     #expect(w.system.ended == 0, "the system ended it itself: nothing to report")
   }
@@ -134,7 +137,7 @@ import Testing
     await w.calls.join(channelId: channel)
     w.calls.didActivate()
     await w.settled()
-    #expect(w.voice.said == [.join(channel, micAllowed: false), .mute(true)])
+    #expect(w.voice.said == [.interrupted(false), .join(channel, micAllowed: false), .mute(true)])
     #expect(w.system.requests.last == .mute(w.system.call!, true), "CallKit shows muted, as the dock does")
   }
 
@@ -200,7 +203,7 @@ import Testing
     await w.settled()
     await w.calls.leave()
     await w.settled()
-    #expect(w.voice.said == [.join(channel, micAllowed: true), .mute(true), .leave])
+    #expect(w.voice.said == [.interrupted(false), .join(channel, micAllowed: true), .mute(true), .leave])
     #expect(w.port.active == [true, false])
     #expect(w.life.started == 1 && w.life.ended == 1)
   }
@@ -224,7 +227,7 @@ import Testing
     await w.running()
     await w.calls.engineEnded()
     #expect(w.system.ended == 1 && w.system.failed == 0)
-    #expect(w.voice.said == [.join(channel, micAllowed: true)])
+    #expect(w.voice.said == [.interrupted(false), .join(channel, micAllowed: true)])
     #expect(w.life.ended == 1)
     #expect(w.proximity.last == false)
   }
@@ -298,7 +301,10 @@ import Testing
     w.calls.didActivate()
     w.calls.didDeactivate()
     await w.settled()
-    #expect(w.voice.said == [.join(channel, micAllowed: true), .interrupted(true)])
+    // Told beside the join, in order after the join's own "not held": the engine holds the call it starts.
+    let said = w.voice.said
+    #expect(said.first == .interrupted(false) && said.contains(.join(channel, micAllowed: true)), "\(said)")
+    #expect(said.last(where: { if case .interrupted = $0 { true } else { false } }) == .interrupted(true), "\(said)")
   }
 
   /// A hold and an interruption are apart: the end of one leaves the media closed while the other lasts.
@@ -322,7 +328,7 @@ import Testing
     await w.running()
     w.audio.interruption(began: true, appWasSuspended: true)
     await w.settled()
-    #expect(w.voice.said == [.join(channel, micAllowed: true)], "a suspension holds nothing")
+    #expect(w.voice.said == [.interrupted(false), .join(channel, micAllowed: true)], "a suspension holds nothing")
     w.audio.interruption(began: true)
     w.audio.interruption(began: false, shouldResume: false)
     await w.settled()
@@ -559,12 +565,25 @@ final class FakeVoice: VoiceCalls, @unchecked Sendable {
   /// The call the system holds: it goes with an end the system took, or a report.
   var call: UUID?
 
+  /// Mutes asked for wait here, unperformed, while `holdsMutes`: as CallKit's do before it calls the delegate.
+  var holdsMutes = false
+  var held: [CallAction] = []
+
   func request(_ action: CallAction) async throws {
     requests.append(action)
     if case .mute = action { onMuteRequest() }
     if refuses { throw CocoaError(.featureUnsupported) }
+    if holdsMutes, case .mute = action { held.append(action); return }
     perform(action)
     if case .end = action { call = nil }
+  }
+
+  /// The held mutes performed, in their order.
+  func release() {
+    holdsMutes = false
+    let now = held
+    held = []
+    for action in now { perform(action) }
   }
 
   /// The provider's delegate, as CallKit calls it.
@@ -591,7 +610,12 @@ final class FakeVoice: VoiceCalls, @unchecked Sendable {
   var active: [Bool] = []
   var atTheEar = false
   func configureForCall() throws { configured += 1 }
-  func setActive(_ on: Bool) throws { active.append(on) }
+  /// An activation the system refuses (a carrier call holds the session).
+  var refusesActive = false
+  func setActive(_ on: Bool) throws {
+    if on, refusesActive { throw CocoaError(.featureUnsupported) }
+    active.append(on)
+  }
   var routeIsReceiver: Bool { atTheEar }
 }
 

@@ -40,6 +40,8 @@ public enum VoiceNote: Equatable, Sendable { case startRefused, joinFailed, leav
   /// For a call that may not wait behind a join: its own queue.
   private let urgent = Calls()
   private var last: Task<Bool, Never>?
+  /// The urgent call asked for last: urgent ones keep their order among themselves.
+  private var lastUrgent: Task<Bool, Never>?
 
   /// `voice`: the running client's calls, or nil without one.
   public init(_ voice: @escaping @MainActor () -> (any VoiceCalls)?) { self.voice = voice }
@@ -57,12 +59,16 @@ public enum VoiceNote: Equatable, Sendable { case startRefused, joinFailed, leav
     return task
   }
 
-  /// Makes `body` at once, beside a call under way; what is asked after it waits for it too.
+  /// Makes `body` at once, beside a call under way, after the urgent ones asked before it; what is asked after it waits for it too.
   @discardableResult public func sendNow(
     _ body: @escaping @Sendable (any VoiceCalls) throws -> Void, then: @escaping @MainActor (Bool) async -> Void = { _ in }
   ) -> Task<Bool, Never> {
-    let (previous, voice, urgent) = (last, voice, urgent)
-    let task = Task { @MainActor in await Self.make(body, on: voice(), urgent, then) }
+    let (previous, before, voice, urgent) = (last, lastUrgent, voice, urgent)
+    let task = Task { @MainActor in
+      _ = await before?.value
+      return await Self.make(body, on: voice(), urgent, then)
+    }
+    lastUrgent = task
     last = Task { @MainActor in
       _ = await previous?.value
       return await task.value
@@ -183,8 +189,13 @@ public enum CallAction: Equatable, Sendable { case start(UUID), mute(UUID, Bool)
     sense()
   }
 
-  func activate(_ on: Bool) {
-    do { try port.setActive(on) } catch { note(.sessionFailed) }
+  /// Whether the session is as asked: false where the system refused it.
+  @discardableResult func activate(_ on: Bool) -> Bool {
+    do { try port.setActive(on) } catch {
+      note(.sessionFailed)
+      return false
+    }
+    return true
   }
 
   private func sense() { proximity(live && port.routeIsReceiver) }
@@ -247,6 +258,8 @@ extension CallKitController: PhoneCall {}
     var shownMuted = false
     /// The mute CallKit is asked for to show the engine's (a moderator's mute, a deafen): the engine is not told it again.
     var showing: Bool?
+    /// The engine's latest, also what came while `showing` was on its way: shown once that is done.
+    var wanted: Bool?
   }
   private var call: Call?
   private var nextRoute: CallRoute?
@@ -300,7 +313,8 @@ extension CallKitController: PhoneCall {}
         await finish(failed: true, report: false)
       }
     case .inApp:
-      audio.activate(true)
+      // A session the system will not give (a carrier call holds it): the call starts held, and lifts once it activates.
+      if !audio.activate(true) { call?.pauses.insert(.interruption) }
       joinNow()
     }
   }
@@ -328,11 +342,23 @@ extension CallKitController: PhoneCall {}
   /// What the engine says of the microphone (any but on, or deafened): CallKit is asked to show the same, and the engine is not
   /// told it again, so a moderator's mute lifted leaves the person's own switch as it was.
   public func engineMuted(_ on: Bool) async {
-    guard route == .callKit, let current = call, current.joined, !current.ending, current.restoring == nil, current.showing == nil,
-      current.shownMuted != on
+    guard route == .callKit, call?.joined == true else { return }
+    call?.wanted = on
+    await show()
+  }
+
+  /// The engine's latest on the lock screen, one request at a time. A refused one is not asked again as it was: a system that
+  /// refuses is asked once per change of the engine's.
+  private func show(refused: Bool? = nil) async {
+    guard let current = call, !current.ending, current.restoring == nil, current.showing == nil, let on = current.wanted,
+      current.shownMuted != on, on != refused
     else { return }
     call?.showing = on
-    do { try await system.request(.mute(current.id, on)) } catch { if call?.id == current.id { call?.showing = nil } }
+    do { try await system.request(.mute(current.id, on)) } catch {
+      guard call?.id == current.id else { return }
+      call?.showing = nil
+      await show(refused: on)
+    }
   }
 
   /// Leave: through CallKit, as the system's own end. Where CallKit refuses, the engine leaves and the system is told the call ended.
@@ -375,8 +401,12 @@ extension CallKitController: PhoneCall {}
     // The engine's own, come back: nothing to tell it. Any other is the person's, and the engine's stays awaited, even behind theirs.
     if current.showing == on {
       call?.showing = nil
+      // What the engine said while this was on its way.
+      Task { await show() }
       return true
     }
+    // The person's: the engine takes it, and says so in its next view.
+    call?.wanted = on
     mute(on)
     return true
   }
@@ -443,7 +473,12 @@ extension CallKitController: PhoneCall {}
     if on { current.pauses.insert(reason) } else { current.pauses.remove(reason) }
     call = current
     let now = !current.pauses.isEmpty
-    guard current.joined, !current.ending, now != was else { return }
+    guard current.joined || current.joining, !current.ending, now != was else { return }
+    // During the join at once, beside it: the engine holds the call it is starting.
+    guard current.joined else {
+      line.sendNow { try $0.voiceInterrupted(on: now) }
+      return
+    }
     line.send { try $0.voiceInterrupted(on: now) }
     if !now { line.send { try $0.voiceRouteChanged() } }
   }
@@ -451,7 +486,10 @@ extension CallKitController: PhoneCall {}
   private func joinNow() {
     guard let current = call else { return }
     call?.joining = true
-    let (id, channelId, micAllowed) = (current.id, current.channelId, current.micAllowed)
+    let (id, channelId, micAllowed, held) = (current.id, current.channelId, current.micAllowed, !current.pauses.isEmpty)
+    // First whether it is held, "no" included: a hold the engine kept from between two calls is the next call's otherwise. On the
+    // urgent queue, where a hold told during the join follows it in order; the join waits for it.
+    line.sendNow { try $0.voiceInterrupted(on: held) }
     line.send({ try $0.voiceJoin(channelId: channelId, micAllowed: micAllowed) }) { [weak self] done in
       // A leave asked for while the join was under way ends the call: nothing the join answers counts.
       guard let self, let now = self.call, now.id == id, !now.ending else { return }
@@ -462,7 +500,6 @@ extension CallKitController: PhoneCall {}
       }
       self.call?.joined = true
       if self.route == .callKit { self.system.reportConnected(id) }
-      if !now.pauses.isEmpty { self.line.send { try $0.voiceInterrupted(on: true) } }
       // Listen-only: CallKit shows muted, as the dock does.
       if !micAllowed, self.route == .callKit {
         self.call?.restoring = true

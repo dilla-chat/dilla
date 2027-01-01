@@ -50,6 +50,8 @@ import ScreenModels
   @ObservationIgnored private var tuned: [String: (volume: Int, mutedForMe: Bool)] = [:]
   /// A join was asked for and the engine has not taken it yet: the end it still says is the call before's.
   @ObservationIgnored private var joining = false
+  /// The refresh that runs last: the next waits for it.
+  @ObservationIgnored private var lastRefresh: Task<Void, Never>?
 
   @ObservationIgnored private let engine: any Engine
   @ObservationIgnored private let calls = Calls()
@@ -291,7 +293,19 @@ import ScreenModels
   public func dayTurned() async { await refresh() }
 
   /// Asks the client again for all that is shown.
+  /// Each change starts one, and they run one after another: an older view never lands after a newer one, though a refresh
+  /// may wait on CallKit in between. Awaited, it is done when the newest asked for so far is.
   public func refresh() async {
+    let before = lastRefresh
+    let this = Task { [weak self] in
+      await before?.value
+      await self?.refreshNow()
+    }
+    lastRefresh = this
+    await this.value
+  }
+
+  private func refreshNow() async {
     guard let client, let instance else { return }
     let days = days
     guard let (status, home, dms) = try? await calls.run({ (try client.status(), try client.home(), try client.dms(utcOffsetMinutes: days.utcOffsetMinutes)) }) else { return }

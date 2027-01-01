@@ -50,6 +50,95 @@ extension CallTests {
     #expect(w.voice.said.last == .mute(false))
   }
 
+  /// Deafen and undeafen before CallKit took the first: the lock screen ends as the engine is, unmuted, and never says "muted" while
+  /// the microphone is open.
+  @Test func anEngineChangeWhileItsMuteIsOnItsWayIsShownAfterIt() async throws {
+    let w = World()
+    await w.running()
+    let call = try #require(w.system.call)
+    w.system.holdsMutes = true
+    await w.calls.engineMuted(true)
+    await w.calls.engineMuted(false)
+    w.system.release()
+    await w.settled()
+    #expect(w.system.requests.last == .mute(call, false), "\(w.system.requests)")
+    #expect(!w.voice.said.contains { if case .mute = $0 { true } else { false } }, "the engine is told nothing: \(w.voice.said)")
+  }
+
+  /// A system that refuses every mute is asked once per engine change, never again and again.
+  @Test func aSystemThatRefusesIsNotAskedInALoop() async throws {
+    let w = World()
+    await w.running()
+    w.system.refuses = true
+    await w.calls.engineMuted(true)
+    await w.settled()
+    let mutes = w.system.requests.filter { if case .mute = $0 { true } else { false } }
+    #expect(mutes.count == 1, "\(mutes)")
+  }
+
+  /// The person's unmute on the lock screen, taken while the engine's mute waited: the engine's value, not yet changed, is shown
+  /// again once the engine's own comes back and the engine has said otherwise.
+  @Test func anEngineChangeAfterThePersonsPressIsShown() async throws {
+    let w = World()
+    await w.running()
+    let call = try #require(w.system.call)
+    w.system.holdsMutes = true
+    await w.calls.engineMuted(true)
+    w.system.perform(.mute(call, false))
+    await w.calls.engineMuted(false)
+    w.system.release()
+    await w.settled()
+    #expect(w.system.requests.last == .mute(call, false), "\(w.system.requests)")
+  }
+
+  /// Every join tells the engine first whether the call is held, "no" included: a hold the engine kept from between two calls
+  /// (one that landed as the engine ended the first) never holds the next, mic closed.
+  @Test func aJoinTellsTheEngineItsHoldFirstFalseIncluded() async throws {
+    let w = World()
+    await w.running()
+    let first = try #require(w.system.call)
+    _ = w.calls.performHold(first, true)
+    await w.settled()
+    await w.calls.engineEnded()
+    await w.running()
+    let said = w.voice.said
+    let second = try #require(said.lastIndex { if case .join = $0 { true } else { false } })
+    #expect(said[..<second].last == .interrupted(false), "\(said)")
+    #expect(said.first == .interrupted(false), "the first join too: \(said)")
+  }
+
+  /// A hold that comes while the join runs is told at once: the engine holds the call it is starting.
+  @Test func aHoldDuringAJoinIsToldAtOnce() async throws {
+    let w = World()
+    w.voice.joinWaitsForALeave = true
+    await w.calls.join(channelId: channel)
+    w.calls.didActivate()
+    let call = try #require(w.system.call)
+    _ = w.calls.performHold(call, true)
+    await w.calls.leave()
+    await w.settled()
+    let said = w.voice.said
+    let held = try #require(said.firstIndex(of: .interrupted(true)), "\(said)")
+    let left = try #require(said.firstIndex(of: .leave))
+    #expect(held < left, "\(said)")
+  }
+
+  /// Without CallKit, a session that will not activate (a carrier call holds it) starts the call held, and it lifts once the
+  /// session activates.
+  @Test func anInAppCallWhoseSessionWillNotActivateStartsHeld() async throws {
+    let w = World(route: .inApp)
+    w.port.refusesActive = true
+    await w.calls.join(channelId: channel)
+    await w.settled()
+    let said = w.voice.said
+    let join = try #require(said.firstIndex { if case .join = $0 { true } else { false } })
+    #expect(said[..<join].last == .interrupted(true), "\(said)")
+    w.port.refusesActive = false
+    w.calls.foreground()
+    await w.settled()
+    #expect(w.voice.said.last(where: { if case .interrupted = $0 { true } else { false } }) == .interrupted(false), "\(w.voice.said)")
+  }
+
   /// Without CallKit there is no lock screen to show it on.
   @Test func withoutCallKitTheEnginesMuteAsksNothing() async throws {
     let w = World(route: .inApp)
