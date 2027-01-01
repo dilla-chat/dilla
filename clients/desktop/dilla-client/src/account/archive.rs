@@ -112,6 +112,13 @@ pub const RESTORE_MARKER: &str = "archive-restore";
 /// When the writer first saw a new entry after its previous upload, in Unix seconds as decimal text, in the instance's
 /// data directory (rulings R59 and R62); absent while nothing new waits.
 pub const WRITER_FILE: &str = "archive-writer";
+/// The own devices this writer answered with an early upload (protocol/06 § Archive, "A new own device"), in the
+/// instance's data directory: their device ids, 16 bytes each, so a restart or a replayed list never answers one again.
+pub const ADDED_FILE: &str = "archive-writer-added";
+/// An own device added longer ago than this, by the instance's clock, is not answered (protocol/06 § Archive).
+pub const NEW_DEVICE_WINDOW: u64 = 2 * DAY;
+/// The most chunks an answer to a new own device drains, one a tick, before the 1 MiB and daily-slot rules apply again.
+pub const DRAIN: u8 = 8;
 /// A chunk is due once this long passed since the last (ruling R59, protocol/06 § Archive).
 pub const DAY: u64 = 24 * 60 * 60;
 /// How long a device that restored keeps following the manifest after its sign-in (protocol/06 § Restore, step 4).
@@ -366,6 +373,36 @@ struct Built {
     put: bool,
 }
 
+/// One entry of the own device list this device accepted (`own_device_list`), as the writer's trigger for a new own
+/// device reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OwnEntry {
+    pub device: [u8; 16],
+    /// Unix seconds, stamped by the adding device from the instance's clock (inside the SSK-signed list).
+    pub added_at: u64,
+    pub revoked: bool,
+}
+
+/// core-port.ts `ownDeviceList`: `[version, published, [[device_id, dsk_pub, tier, added_at, revoked_at|null]]]`.
+pub fn decode_own_entries(raw: &[u8]) -> Result<Vec<OwnEntry>, value::DecodeError> {
+    let v = value::decode(raw)?;
+    let a = at_least(&v, 3)?;
+    let entries = a[2]
+        .as_array()
+        .ok_or(value::DecodeError("own list entries"))?;
+    entries
+        .iter()
+        .map(|entry| {
+            let e = at_least(entry, 5)?;
+            Ok(OwnEntry {
+                device: value::bin16(&e[0])?,
+                added_at: uint(&e[3])?,
+                revoked: !matches!(e[4], Value::Null),
+            })
+        })
+        .collect()
+}
+
 /// This device's archive writer, run by the sync engine on its tick ([`Writer::tick`]).
 pub struct Writer {
     core: CoreHandle,
@@ -507,6 +544,9 @@ impl Writer {
             slot: daily_slot(&device),
         }
     }
+
+    /// protocol/06 § Archive, "A new own device" (T3 stub: answers nothing yet).
+    pub fn note_own_list(&mut self, _list: &[OwnEntry]) {}
 
     fn stop(&mut self, code: &str) {
         log::warn!("archive: stopped until the next start ({code})");
@@ -2062,6 +2102,204 @@ mod tests {
         assert_eq!(swept.swept, 1, "{swept:?}");
         let left: Vec<u64> = r.fake.s().chunks.keys().map(|k| k.1).collect();
         assert_eq!(left, vec![1], "the listed chunk stays");
+    }
+
+    // ---- a new own device (protocol/06 § Archive, "A new own device") --------------------------------------------
+
+    /// The instance's clock in these tests, far from any daily slot's edge that matters (the slot rule needs a day).
+    const ADD_NOW: u64 = 1_800_000_000;
+    const NEW: [u8; 16] = [0x61; 16];
+    const NEWER: [u8; 16] = [0x62; 16];
+
+    fn entry(device: [u8; 16], added_at: u64, revoked: bool) -> OwnEntry {
+        OwnEntry {
+            device,
+            added_at,
+            revoked,
+        }
+    }
+
+    /// The own list with this device (added a month ago) and `others`.
+    fn own_list(r: &Rig, others: &[OwnEntry]) -> Vec<OwnEntry> {
+        let mut list = vec![entry(r.fake.device, ADD_NOW - 30 * DAY, false)];
+        list.extend_from_slice(others);
+        list
+    }
+
+    /// A writer over `r`'s core and instance as a restart makes it, keeping its state in `dir`.
+    fn restart(r: &mut Rig, dir: Option<&Path>) {
+        let (tx, reports) = watch::channel(ArchiveReport::default());
+        r.writer = Writer::new(
+            r.core.clone(),
+            r.fake.clone(),
+            r.fake.device,
+            tx,
+            r.cadence.clone(),
+            dir,
+        );
+        r.reports = reports;
+    }
+
+    /// An own device added an hour ago is answered at the next tick with the entries that wait (the slot is a day
+    /// away), once: the same list again, and a later refresh of it, upload nothing more. Another device added later is
+    /// answered on its own.
+    #[tokio::test]
+    async fn a_new_own_device_is_answered_once_with_an_upload_at_the_next_tick() {
+        let mut r = rig();
+        r.cadence.set_now(ADD_NOW);
+        add_row(&r.conn, 1, 200);
+        assert_eq!(r.tick().await.chunks, 0, "the slot is a day away");
+        let list = own_list(&r, &[entry(NEW, ADD_NOW - 3600, false)]);
+        r.writer.note_own_list(&list);
+        let report = r.tick().await;
+        assert_eq!(
+            (report.chunks, report.failed.clone()),
+            (1, None),
+            "{report:?}"
+        );
+        assert_eq!(r.own_listed(), vec![1]);
+        // Nothing new: the answer is over.
+        assert_eq!(r.tick().await.chunks, 1);
+        add_row(&r.conn, 2, 200);
+        r.writer.note_own_list(&list);
+        assert_eq!(r.tick().await.chunks, 1, "answered already");
+        r.writer.note_own_list(&list);
+        assert_eq!(r.tick().await.chunks, 1, "a replayed list answers nothing");
+        let later = own_list(
+            &r,
+            &[
+                entry(NEW, ADD_NOW - 3600, false),
+                entry(NEWER, ADD_NOW - 60, false),
+            ],
+        );
+        r.writer.note_own_list(&later);
+        assert_eq!(r.tick().await.chunks, 2, "the next device is answered");
+    }
+
+    /// A list that only revokes answers nothing: a revoked device (even one added within the window) and the revocation
+    /// of an old one.
+    #[tokio::test]
+    async fn a_list_that_only_revokes_answers_nothing() {
+        let mut r = rig();
+        r.cadence.set_now(ADD_NOW);
+        add_row(&r.conn, 1, 200);
+        r.writer.note_own_list(&own_list(
+            &r,
+            &[
+                entry(NEW, ADD_NOW - 3600, true),
+                entry(NEWER, ADD_NOW - 40 * DAY, true),
+            ],
+        ));
+        for _ in 0..3 {
+            assert_eq!(r.tick().await.chunks, 0);
+        }
+        assert_eq!(r.fake.s().chunk_puts, 0, "nothing went up");
+    }
+
+    /// The answered devices are kept in the data directory: after a restart the same list (a ready reads it again)
+    /// uploads nothing.
+    #[tokio::test]
+    async fn an_answered_device_is_not_answered_again_after_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = rig();
+        restart(&mut r, Some(dir.path()));
+        r.cadence.set_now(ADD_NOW);
+        add_row(&r.conn, 1, 200);
+        let list = own_list(&r, &[entry(NEW, ADD_NOW - 3600, false)]);
+        r.writer.note_own_list(&list);
+        assert_eq!(r.tick().await.chunks, 1);
+        assert!(dir.path().join(ADDED_FILE).exists(), "the answer is kept");
+        restart(&mut r, Some(dir.path()));
+        add_row(&r.conn, 2, 200);
+        r.writer.note_own_list(&list);
+        for _ in 0..2 {
+            assert_eq!(r.tick().await.chunks, 0, "not after a restart");
+        }
+        assert_eq!(r.fake.s().chunk_puts, 1);
+    }
+
+    /// The first start of this release answers no device added before the 48-hour window (the answered set is empty
+    /// then), nor one listed before this device was (this device's sign-in list did not add it).
+    #[tokio::test]
+    async fn the_first_start_answers_no_device_added_long_ago() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = rig();
+        restart(&mut r, Some(dir.path()));
+        r.cadence.set_now(ADD_NOW);
+        add_row(&r.conn, 1, 200);
+        r.writer.note_own_list(&own_list(
+            &r,
+            &[
+                entry(NEW, ADD_NOW - NEW_DEVICE_WINDOW - 1, false),
+                entry(NEWER, ADD_NOW - 3 * DAY, false),
+            ],
+        ));
+        assert_eq!(r.tick().await.chunks, 0, "older than 48 hours");
+        // A device signed in an hour ago finds one added two hours ago: listed before it, so no list it took added it.
+        let me = entry(r.fake.device, ADD_NOW - 3600, false);
+        r.writer
+            .note_own_list(&[me, entry(NEW, ADD_NOW - 7200, false)]);
+        assert_eq!(r.tick().await.chunks, 0, "listed before this device");
+        assert_eq!(r.fake.s().chunk_puts, 0);
+    }
+
+    /// The answer drains the new entries one chunk a tick, at most [`DRAIN`] chunks; then the slot rule applies again,
+    /// from the next new entry.
+    #[tokio::test]
+    async fn the_answer_drains_at_most_eight_chunks_then_the_slot_rule_applies() {
+        let mut r = rig();
+        r.cadence.set_now(ADD_NOW);
+        r.writer
+            .note_own_list(&own_list(&r, &[entry(NEW, ADD_NOW - 3600, false)]));
+        for n in 1..=u64::from(DRAIN) {
+            add_row(&r.conn, n, 200);
+            let report = r.tick().await;
+            assert_eq!(
+                (report.chunks, report.failed.clone()),
+                (n, None),
+                "{report:?}"
+            );
+        }
+        let last = u64::from(DRAIN) + 1;
+        add_row(&r.conn, last, 200);
+        assert_eq!(r.tick().await.chunks, u64::from(DRAIN), "the drain is over");
+        r.cadence.set_now(slot_due(ADD_NOW, r.writer.slot) - 1);
+        assert_eq!(r.tick().await.chunks, u64::from(DRAIN));
+        r.cadence.set_now(slot_due(ADD_NOW, r.writer.slot));
+        assert_eq!(r.tick().await.chunks, last, "at the slot");
+    }
+
+    /// A tick with nothing new ends the drain early: a later entry waits for the slot.
+    #[tokio::test]
+    async fn the_drain_ends_at_the_first_tick_with_nothing_new() {
+        let mut r = rig();
+        r.cadence.set_now(ADD_NOW);
+        add_row(&r.conn, 1, 200);
+        r.writer
+            .note_own_list(&own_list(&r, &[entry(NEW, ADD_NOW - 3600, false)]));
+        assert_eq!(r.tick().await.chunks, 1);
+        assert_eq!(r.tick().await.chunks, 1, "nothing new");
+        add_row(&r.conn, 2, 200);
+        assert_eq!(r.tick().await.chunks, 1, "the slot rule again");
+    }
+
+    /// With no new entries nothing is uploaded (no chunk, no manifest), and the device counts as answered: an entry
+    /// written after it waits for the slot.
+    #[tokio::test]
+    async fn with_no_new_entries_nothing_is_uploaded_and_the_device_is_answered() {
+        let mut r = rig();
+        r.cadence.set_now(ADD_NOW);
+        r.writer
+            .note_own_list(&own_list(&r, &[entry(NEW, ADD_NOW - 3600, false)]));
+        assert_eq!(r.tick().await.chunks, 0);
+        let puts = {
+            let s = r.fake.s();
+            (s.chunk_puts, s.manifest_puts)
+        };
+        assert_eq!(puts, (0, 0), "nothing went up");
+        add_row(&r.conn, 1, 200);
+        assert_eq!(r.tick().await.chunks, 0, "answered with nothing");
+        assert_eq!(r.fake.s().chunk_puts, 0);
     }
 
     // ---- the restore, and the edits it leaves without a message ------------------------------------------------
