@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { checkLogPrivacy, findLeaks, loadAllowlist, maskComments } from './check-log-privacy.mjs';
+import { SCOPE, checkLogPrivacy, findLeaks, loadAllowlist, maskComments } from './check-log-privacy.mjs';
 
 const leaks = (src) => findLeaks(src, 'x.rs');
 
@@ -109,6 +109,29 @@ test('the walker skips tests/, vendor/ and target/, and honours the allowlist', 
     assert.equal(problems.length, 1);
     assert.match(problems[0], /clients\/desktop\/crate\/src\/a\.rs:1/);
     assert.deepEqual(checkLogPrivacy(root, [{ path: 'clients/desktop/crate/src/a.rs', needle: '{e}' }]), []);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('the phone engine and the one call driver are in scope: an id or a name logged there fails', () => {
+  const root = mkdtempSync(join(tmpdir(), 'logpriv-'));
+  try {
+    const files = {
+      'clients/phone-engine/src/voice.rs': 'fn a(channel_id: &str) { log::info!("voice: joining {channel_id}"); }\n',
+      'clients/desktop/dilla-call-session/src/session.rs': 'fn b(p: &P) { log::warn!("speaking: {}", p.name); }\n',
+      'clients/phone-engine/bindgen/src/main.rs': 'fn c(device_id: u8) { log::debug!("{}", device_id); }\n',
+      // The engine's tests and examples are not shipped code: out of scope, as the desktop's.
+      'clients/phone-engine/tests/voice_live.rs': 'fn d(id: u8) { log::info!("{id}"); }\n',
+    };
+    for (const [path, body] of Object.entries(files)) {
+      mkdirSync(join(root, path, '..'), { recursive: true });
+      writeFileSync(join(root, path), body);
+    }
+    const problems = checkLogPrivacy(root, []);
+    assert.equal(problems.length, 3, problems.join('\n'));
+    assert.match(problems.join('\n'), /clients\/phone-engine\/src\/voice\.rs:1: .*channel_id/);
+    assert.match(problems.join('\n'), /clients\/desktop\/dilla-call-session\/src\/session\.rs:1: .*name/);
+    assert.match(problems.join('\n'), /clients\/phone-engine\/bindgen\/src\/main\.rs:1/);
+    assert.deepEqual(SCOPE, [['clients', 'desktop'], ['clients', 'phone-engine']]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

@@ -3,6 +3,10 @@
 //! fake audio host that counts its open streams. G9 is tests/hook_enforced.rs; G7 also has the driver's own unit tests
 //! (dilla-call-session `a_follower_that_panics_closes_the_microphone`).
 //!
+//! E3 (`e3_the_phone_and_a_desktop_hear_each_other`) walks a call against the desktop's own participant, dilla-media's
+//! `call-peer`, which this crate builds from that same source with the phone's media: `cargo build --features voice
+//! --example call-peer` first (or `DILLA_CALL_PEER`).
+//!
 //! Needs `dilla-testhost` and the WASI core (`DILLA_TESTHOST`, `DILLA_CORE_WASI`), so it runs only when asked, one at a
 //! time (the frame hook takes one call per process): `cargo test --features voice --test voice_live -- --ignored
 //! --test-threads=1`.
@@ -30,6 +34,11 @@ use phone_engine::{
 };
 
 const WAIT: Duration = Duration::from_secs(45);
+/// The fake microphone's tone: this step in radians a sample, at 48 kHz about 993 Hz.
+const PHONE_STEP: f32 = 0.13;
+const PHONE_HZ: f64 = PHONE_STEP as f64 * 48_000.0 / std::f64::consts::TAU;
+/// The far side's tone (`call-peer --tone`).
+const PEER_HZ: u32 = 440;
 /// How long the others may take to see a phone's media go (the engine's leave bound and the room's close, with slack).
 const GONE_WITHIN: Duration = Duration::from_secs(15);
 
@@ -42,10 +51,12 @@ static MEDIA: Mutex<()> = Mutex::new(());
 struct Counts {
     inputs: AtomicUsize,
     outputs: AtomicUsize,
+    /// The last second the speaker played (48 kHz mono), for the E3 walk.
+    played: Mutex<std::collections::VecDeque<i16>>,
 }
 
-/// A microphone that plays a steady tone into the call every 10 ms and a speaker that takes nothing; both counted while
-/// open.
+/// A microphone that plays a steady tone ([`PHONE_HZ`]) into the call every 10 ms and a speaker that pulls what the call
+/// plays every 10 ms and keeps its last second; both counted while open.
 #[derive(Clone, Default)]
 struct FakeHost(Arc<Counts>);
 
@@ -98,7 +109,7 @@ impl AudioHost for FakeHost {
         let done = stop.clone();
         std::thread::spawn(move || {
             let tone: Vec<i16> = (0..480)
-                .map(|i| ((i as f32 * 0.13).sin() * 8_000.0) as i16)
+                .map(|i| ((i as f32 * PHONE_STEP).sin() * 8_000.0) as i16)
                 .collect();
             while !done.load(Ordering::Acquire) {
                 sink(&tone);
@@ -115,14 +126,28 @@ impl AudioHost for FakeHost {
     fn open_output(
         &self,
         _: Option<&AudioId>,
-        _: OutputSource,
+        mut source: OutputSource,
         _: OnLost,
     ) -> Result<Box<dyn Running>, MediaError> {
         self.0.outputs.fetch_add(1, Ordering::AcqRel);
+        let stop = Arc::new(AtomicBool::new(false));
+        let (done, counts) = (stop.clone(), self.0.clone());
+        std::thread::spawn(move || {
+            let mut buf = vec![0i16; 480];
+            while !done.load(Ordering::Acquire) {
+                source(&mut buf);
+                let mut played = counts.played.lock().unwrap();
+                played.extend(buf.iter().copied());
+                let over = played.len().saturating_sub(48_000);
+                played.drain(..over);
+                drop(played);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
         Ok(Box::new(Open {
             counts: self.0.clone(),
             input: false,
-            stop: Arc::new(AtomicBool::new(false)),
+            stop,
         }))
     }
 }
@@ -130,6 +155,11 @@ impl AudioHost for FakeHost {
 impl FakeHost {
     fn inputs(&self) -> usize {
         self.0.inputs.load(Ordering::Acquire)
+    }
+
+    /// The last second the speaker played.
+    fn played(&self) -> Vec<i16> {
+        self.0.played.lock().unwrap().iter().copied().collect()
     }
 }
 
@@ -1169,5 +1199,333 @@ fn a_dead_follower_stays_told_muted_through_a_hold_release() {
         .unwrap();
     assert!(own, "the phone's own view agrees");
     p.client.voice_leave().unwrap();
+    bob.stop();
+}
+
+// ---- E3: the walk against the desktop's call participant ----
+
+/// The power of `hz` in `samples` (the Goertzel filter, as `call-peer`'s own).
+fn power_at(samples: &[f32], hz: f64) -> f64 {
+    let w = std::f64::consts::TAU * hz / 48_000.0;
+    let coeff = 2.0 * w.cos();
+    let (mut s1, mut s2) = (0.0f64, 0.0f64);
+    for &x in samples {
+        let s0 = f64::from(x) + coeff * s1 - s2;
+        s2 = s1;
+        s1 = s0;
+    }
+    (s1 * s1 + s2 * s2 - coeff * s1 * s2) / (samples.len().max(1) as f64).powi(2)
+}
+
+/// The frequency with the most power between 100 Hz and 4 kHz, in 10 Hz steps, and the RMS (0 to 1).
+fn peak_and_rms(samples: &[i16]) -> (f64, f64) {
+    let x: Vec<f32> = samples.iter().map(|s| f32::from(*s) / 32768.0).collect();
+    let rms = (x.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>() / x.len().max(1) as f64).sqrt();
+    let (mut best, mut hz) = ((0.0, f64::MIN), 100.0);
+    while hz <= 4_000.0 {
+        let p = power_at(&x, hz);
+        if p > best.1 {
+            best = (hz, p);
+        }
+        hz += 10.0;
+    }
+    (best.0, rms)
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// The desktop's call participant (`call-peer`, dilla-media's examples/call-peer.rs built by this crate with the
+/// phone's media), in a process of its own: it publishes a tone and says what it hears, one JSON line each.
+struct Peer {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    lines: std::sync::mpsc::Receiver<serde_json::Value>,
+}
+
+impl Peer {
+    /// The built example: `DILLA_CALL_PEER`, else the nearest `examples/call-peer` above this test binary (`cargo build
+    /// --features voice --example call-peer` puts it in the same profile folder).
+    fn bin() -> std::path::PathBuf {
+        if let Some(p) = std::env::var_os("DILLA_CALL_PEER") {
+            return p.into();
+        }
+        let exe = std::env::current_exe().unwrap();
+        let found = exe
+            .ancestors()
+            .map(|d| d.join("examples").join("call-peer"))
+            .find(|b| b.exists());
+        found.unwrap_or_else(|| {
+            panic!(
+                "no call-peer above {}: cargo build --features voice --example call-peer, or DILLA_CALL_PEER",
+                exe.display()
+            )
+        })
+    }
+
+    fn start(url: &str, token: &str, tone: u32) -> Peer {
+        use std::io::BufRead;
+        let mut child = std::process::Command::new(Self::bin())
+            .args(["--url", url, "--token", token, "--tone", &tone.to_string()])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let out = std::io::BufReader::new(child.stdout.take().unwrap());
+        let (tx, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in out.lines().map_while(Result::ok) {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line)
+                    && tx.send(v).is_err()
+                {
+                    break;
+                }
+            }
+        });
+        Peer {
+            child,
+            stdin,
+            lines,
+        }
+    }
+
+    fn send(&mut self, line: &str) {
+        use std::io::Write;
+        writeln!(self.stdin, "{line}").unwrap();
+        self.stdin.flush().unwrap();
+    }
+
+    fn next(&mut self, event: &str, within: Duration) -> serde_json::Value {
+        let end = Instant::now() + within;
+        loop {
+            match self
+                .lines
+                .recv_timeout(end.saturating_duration_since(Instant::now()))
+            {
+                Ok(v) if v["event"] == event => return v,
+                Ok(v) => assert_ne!(v["event"], "failed", "{v}"),
+                Err(_) => panic!("no {event} from the peer within {within:?}"),
+            }
+        }
+    }
+
+    /// The call group's keys, as the desktop's media takes them.
+    fn epoch(&mut self, e: &dilla_client::calls::MediaEpoch) {
+        let roster: Vec<String> = e
+            .roster
+            .iter()
+            .map(|(l, d, _)| format!("{l}:{}", hex(d)))
+            .collect();
+        self.send(&format!(
+            "epoch {} {} {} {}",
+            e.epoch,
+            hex(&*e.base_key),
+            e.own_leaf,
+            roster.join(",")
+        ));
+        self.next("epoch", Duration::from_secs(5));
+    }
+
+    fn stats(&mut self) -> serde_json::Value {
+        self.send("stats");
+        self.next("stats", Duration::from_secs(5))
+    }
+}
+
+impl Drop for Peer {
+    fn drop(&mut self) {
+        let _ = std::io::Write::write_all(&mut self.stdin, b"quit\n");
+        std::thread::sleep(Duration::from_millis(200));
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// What the peer hears from `device`: its level (0 to 1) and its loudest frequency, `None` while it hears nothing.
+fn peer_hears(peer: &Mutex<Peer>, device: &str) -> (Option<f64>, Option<f64>, serde_json::Value) {
+    let s = peer.lock().unwrap().stats();
+    (s["levels"][device].as_f64(), s["peaks"][device].as_f64(), s)
+}
+
+/// Frames this side could not decrypt, in a `call-peer` stats line.
+fn peer_undecrypted(s: &serde_json::Value) -> u64 {
+    s["media"]["undecrypted"].as_u64().unwrap_or(0)
+}
+
+/// The phone's own media counters (the process's one call).
+fn phone_stats() -> Option<dilla_media::transform::Stats> {
+    dilla_media::transform::Router::get().unwrap().live_stats()
+}
+
+/// Waits until the phone's speaker plays the peer's tone, and the phone opened the peer's frames with none undecrypted.
+fn phone_hears_peer(p: &Phone, bob_dev: &str) {
+    wait("the phone plays the peer's tone", WAIT, || {
+        let (hz, rms) = peak_and_rms(&p.host.played());
+        (hz - f64::from(PEER_HZ)).abs() <= 20.0 && rms > 0.01
+    });
+    let s = phone_stats().expect("the phone's call");
+    assert!(
+        s.verified.get(bob_dev).copied().unwrap_or(0) > 0,
+        "the phone verified the peer's frames: {s:?}"
+    );
+    assert_eq!(s.undecrypted, 0, "the phone decrypted every frame: {s:?}");
+}
+
+/// Waits until the peer hears the phone's tone, with nothing undecrypted.
+fn peer_hears_phone(peer: &Mutex<Peer>, phone_dev: &str) {
+    let end = Instant::now() + WAIT;
+    loop {
+        let (level, peak, s) = peer_hears(peer, phone_dev);
+        if level.is_some_and(|l| l > 0.01) && peak.is_some_and(|h| (h - PHONE_HZ).abs() <= 20.0) {
+            assert_eq!(
+                peer_undecrypted(&s),
+                0,
+                "the peer decrypted every frame: {s}"
+            );
+            return;
+        }
+        assert!(
+            Instant::now() < end,
+            "the peer never heard the phone's tone: {s}"
+        );
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// E3 (phone voice plan, section 9): the phone, through the engine's surface with a fake microphone playing a tone,
+/// against the desktop's own call participant (`call-peer`) through dillad. Both hear each other's tone, every frame
+/// decrypted; the phone's mute reaches the far side as silence within [`MUTE_EDGE`] and its unmute brings the tone
+/// back; the phone leaves (the far side hears it go) and rejoins, and both hear each other again.
+#[test]
+#[ignore = "needs dilla-testhost and the WASI core: see the top of this file"]
+fn e3_the_phone_and_a_desktop_hear_each_other() {
+    const MUTE_EDGE: Duration = Duration::from_secs(3);
+    let mut w = world("e3-walk");
+    let p = phone(&mut w, false, "e3");
+    let bob = w.rt.block_on(start(&w.bob));
+    let room = channel(&p.room);
+    wait("bob lists the room", WAIT, || {
+        state_holds(&bob, |s| s.channel(room).is_some())
+    });
+    let community = bob.state().borrow().channel(room).unwrap().community_id.0;
+    let bob_dev = hex(&w.bob.device_id);
+
+    // The walk measures the tone itself: no noise suppressor, gain control, echo canceller or voice gate may take a
+    // steady sine for noise.
+    p.client
+        .with_client_for_test(|c| {
+            use dilla_client::features::voice_prefs::{NoisePreference, Setting};
+            let prefs = c.voice_prefs();
+            prefs.set(Setting::Noise(NoisePreference::Off)).unwrap();
+            prefs.set(Setting::Agc(false)).unwrap();
+            prefs.set(Setting::Echo(false)).unwrap();
+            prefs.set(Setting::SensitivityAuto(false)).unwrap();
+            prefs.set(Setting::Sensitivity(-100)).unwrap();
+        })
+        .unwrap();
+
+    // The phone opens the call, then bob joins it with his desktop's media.
+    joins(&p);
+    let phone_dev = hex(&phone_device(&p.client).0);
+    let calls = bob.calls();
+    let target = dilla_client::calls::CallTarget {
+        channel: room.0,
+        community: Some(community),
+        vdec: String::new(),
+    };
+    let joined =
+        w.rt.block_on(calls.join(target.clone()).outcome())
+            .unwrap()
+            .expect("bob joins");
+    let group = joined.group_id;
+    let peer = Mutex::new(Peer::start(
+        &joined.started.livekit_url,
+        &joined.started.token,
+        PEER_HZ,
+    ));
+    peer.lock().unwrap().epoch(&joined.media);
+    peer.lock().unwrap().next("connected", WAIT);
+
+    // Bob's keys follow his client's group (the phone's joins and leaves move its epoch), as the desktop's driver does.
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut last = joined.media.epoch;
+            while !stop.load(Ordering::Acquire) {
+                if let Ok(m) = calls.media_epoch(&group)
+                    && m.epoch != last
+                {
+                    last = m.epoch;
+                    peer.lock().unwrap().epoch(&m);
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        let walk = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // Both hear each other.
+            peer_hears_phone(&peer, &phone_dev);
+            phone_hears_peer(&p, &bob_dev);
+
+            // The tone holds (so the silence after the mute is the mute's), then the mute edge: silence at the far side
+            // within the bound, the tone back after the unmute.
+            let steady = Instant::now();
+            while steady.elapsed() < Duration::from_secs(2) {
+                let (level, _, s) = peer_hears(&peer, &phone_dev);
+                assert!(
+                    level.is_some_and(|l| l > 0.01),
+                    "the phone's tone holds before the mute: {s}"
+                );
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            p.client.voice_mute(true).unwrap();
+            let muted = Instant::now();
+            loop {
+                let (level, _, s) = peer_hears(&peer, &phone_dev);
+                if level.is_none_or(|l| l < 0.005) {
+                    break;
+                }
+                assert!(
+                    muted.elapsed() < MUTE_EDGE,
+                    "the peer still hears the muted phone: {s}"
+                );
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            std::thread::sleep(Duration::from_secs(1));
+            let (level, _, s) = peer_hears(&peer, &phone_dev);
+            assert!(
+                level.is_none_or(|l| l < 0.005),
+                "silence stays while muted: {s}"
+            );
+            p.client.voice_mute(false).unwrap();
+            peer_hears_phone(&peer, &phone_dev);
+
+            // The leave: the far side hears the phone go, and no microphone stream stays open.
+            p.client.voice_leave().unwrap();
+            assert_eq!(p.host.inputs(), 0, "the microphone closed with the leave");
+            wait("bob's group has only bob", WAIT, || {
+                calls.media_epoch(&group).is_ok_and(|m| m.roster.len() == 1)
+            });
+            wait("the peer stops hearing the phone", WAIT, || {
+                peer_hears(&peer, &phone_dev).0.is_none_or(|l| l < 0.005)
+            });
+
+            // The rejoin: the same call, both hear each other again.
+            joins(&p);
+            peer_hears_phone(&peer, &phone_dev);
+            *p.host.0.played.lock().unwrap() = Default::default();
+            phone_hears_peer(&p, &bob_dev);
+            p.client.voice_leave().unwrap();
+        }));
+        stop.store(true, Ordering::Release);
+        if let Err(e) = walk {
+            std::panic::resume_unwind(e);
+        }
+    });
+    drop(peer);
+    let _ =
+        w.rt.block_on(calls.leave(group, joined.started.call_id, true));
     bob.stop();
 }
