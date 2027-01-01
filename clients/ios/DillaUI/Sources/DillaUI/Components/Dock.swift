@@ -140,7 +140,7 @@ struct OutputSheet: View {
       layout {
         VStack(alignment: .leading, spacing: 0) {
           Text(verbatim: name).type(output.inUse ? Type.row.bold : Type.row).foregroundStyle(Colors.text)
-          Text(verbatim: detail).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet)
+          if let detail { Text(verbatim: detail).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet) }
         }
         .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
         if output.inUse { Text(verbatim: "✓ \(Words.voiceRoomInUse())").type(Type.interface).foregroundStyle(look.colors.accentSign) }
@@ -149,18 +149,19 @@ struct OutputSheet: View {
     }
     .buttonStyle(RowStyle())
     .isOneButton()
-    .accessibilityLabel(Text(said: name)).accessibilityValue(Text(said: output.inUse ? "\(detail) · \(Words.voiceRoomInUse())" : detail)).accessibilityAddTraits(output.inUse ? .isSelected : [])
+    .accessibilityLabel(Text(said: name)).accessibilityValue(Text(said: [detail, output.inUse ? Words.voiceRoomInUse() : nil].compactMap(\.self).joined(separator: " · "))).accessibilityAddTraits(output.inUse ? .isSelected : [])
     .overlay(alignment: .top) { look.colors.hairline.frame(height: 1) }
   }
 }
 
 extension Output.Way {
-  fileprivate var words: (name: String, detail: String) {
+  fileprivate var words: (name: String, detail: String?) {
     switch self {
     case .speaker: (Words.voiceRoomSpeaker(), Words.voiceRoomThisIphone())
     case .earpiece: (Words.voiceRoomEarpiece(), Words.voiceRoomHeldToTheEar())
     case .bluetooth(let name): (name.plain, Words.voiceRoomBluetooth())
     case .wired: (Words.voiceRoomWiredHeadset(), Words.voiceRoomPluggedIn())
+    case .other(let name): (name.plain, nil)
     }
   }
 }

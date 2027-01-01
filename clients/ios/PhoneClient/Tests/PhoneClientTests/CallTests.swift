@@ -199,11 +199,11 @@ import Testing
       microphone: { await gate.wait(); return true })
     system.controller = calls
     let other = String(repeating: "d", count: 32)
-    async let first: Void = calls.join(channelId: channel)
-    async let second: Void = calls.join(channelId: other)
-    for _ in 0..<4 { await Task.yield() }
+    let first = Task { await calls.join(channelId: channel) }
+    while gate.waiters == 0 { await Task.yield() }
+    await calls.join(channelId: other)
     gate.open()
-    _ = await (first, second)
+    await first.value
     calls.didActivate()
     for _ in 0..<4 { await Task.yield() }
     await line.settled()
@@ -741,6 +741,7 @@ final class FakeVoice: VoiceCalls, @unchecked Sendable {
 @MainActor final class Gate {
   private var isOpen = false
   private var waiting: [CheckedContinuation<Void, Never>] = []
+  var waiters: Int { waiting.count }
   func wait() async { if !isOpen { await withCheckedContinuation { waiting.append($0) } } }
   func open() {
     isOpen = true

@@ -837,8 +837,9 @@ extension Session {
       page.state.sheet = nil
       if let routes { page.state.dock.output = routes.current }
     case .moreOutputs:
-      page.state.sheet = nil
-      routes?.more()
+      guard let routes else { return }
+      // A picker that will not open leaves the sheet, without the way that did nothing.
+      if routes.more() { page.state.sheet = nil } else { page.state.sheet = .outputs(OutputState(outputs: routes.outputs().outputs, more: false)) }
     case .openPerson(let id):
       guard let person = page.state.drawn.first(where: { $0.id == id }) else { return }
       let mine = tuned[id.id] ?? (100, false)

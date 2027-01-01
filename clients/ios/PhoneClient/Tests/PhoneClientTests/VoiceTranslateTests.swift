@@ -64,6 +64,53 @@ import Testing
     }
   }
 
+  private func kind(_ word: Any?) throws -> AudioPort.Kind {
+    switch word as? String {
+    case "mic": .builtInMic
+    case "speaker": .speaker
+    case "receiver": .receiver
+    case "headphones": .headphones
+    case "headsetMic": .headsetMic
+    case "bluetooth": .bluetoothHFP
+    case "bluetoothA2DP": .bluetoothA2DP
+    case "bluetoothLE": .bluetoothLE
+    case "usb": .usb
+    case "car": .car
+    case "airPlay": .airPlay
+    case let other: throw Unknown(description: "\(other ?? "")")
+    }
+  }
+
+  /// The room's Outputs sheet from what the system has.
+  @Test func whereTheSoundCanGo() throws {
+    for row in try rows("outputs") {
+      let ports = try (row["ports"] as? [Row] ?? []).enumerated().map { at, port in
+        AudioPort(uid: "port\(at)", kind: try kind(port["kind"]), name: port["name"] as? String ?? "")
+      }
+      let out = AudioPort(uid: "out", kind: try kind(row["out"]), name: row["name"] as? String ?? "")
+      let input = (row["in"] as? Int).map { ports[$0] }
+      let state = OutputList.of(inputs: ports, route: AudioRoute(out: out, in: input))
+      let list: [Row] = try #require(row["list"] as? [Row])
+      let expected = try list.map { way -> (Output.Way, Bool) in
+        let named = way["name"] as? String ?? ""
+        let how: Output.Way =
+          switch way["way"] as? String {
+          case "speaker": .speaker
+          case "earpiece": .earpiece
+          case "wired": .wired
+          case "bluetooth": .bluetooth(name: named)
+          case "other": .other(name: named)
+          case let other: throw Unknown(description: "\(other ?? "")")
+          }
+        return (how, way["inUse"] as? Bool == true)
+      }
+      #expect(state.outputs.map(\.way) == expected.map(\.0), "\(row)")
+      #expect(state.outputs.map(\.inUse) == expected.map(\.1), "\(row)")
+      #expect(Set(state.outputs.map(\.id)).count == state.outputs.count, "each once: \(row)")
+      #expect(state.more)
+    }
+  }
+
   @Test func whatTheSystemsCallShows() throws {
     for row in try rows("systemMuted") {
       let dock = try #require(row["dock"] as? Row)

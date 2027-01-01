@@ -6,6 +6,7 @@
     "bar: the call bar of Home and a conversation, from the room. Rejoining wins; then any microphone but On is muted; no bar once the call has ended.",
     "line: the room header's line under the name. notConnected while an end is set or the media is not in; paused for a joined but paused call; connecting while rejoining; weak with a Weak banner; connectedMs with a ping; else connected.",
     "toggle: what the dock's Microphone and Headset buttons ask for, as the desktop's toggles do: null where a press asks nothing. Unmuting undeafens too, so a deafened person's Microphone asks to unmute whatever it shows; a moderator's mute or deafen, and no microphone, are not the person's to open.",
+    "outputs: the room's Outputs sheet, from the system's inputs (ports: mic, headsetMic, bluetooth, usb, car, each with the name the system gives) and its route now (out: speaker, receiver, headphones, headsetMic, bluetooth (a call's, with its microphone), bluetoothA2DP and bluetoothLE (sound only), usb, car, airPlay; in: the port its microphone is). The speaker first, then the earpiece unless a cable takes its place, then each input but the phone's own microphone, then what the sound goes to now if it is none of those. A way: speaker, earpiece, wired, bluetooth (named), other (named, no word of ours). One is in use.",
     "systemMuted: whether the system's call (CallKit, Telecom) shows muted, from the dock: any microphone but On, and a deafened person, is muted there.",
     "told: what the room says by itself between two lists. Who joins or leaves, by name, only while five are here at most before and after, never oneself; nothing while the call cannot tell (not connected, paused or rejoining), and the first list after that begins again. One's own microphone only between On and Muted, also while paused, and never while the banner is NoMicrophone or MicrophoneBlocked."
   ],
@@ -52,6 +53,18 @@
     { "dock": { "mic": "MutedByModerator" }, "mic": null, "headset": "deafen" },
     { "dock": { "mic": "MutedByModerator", "deafened": true }, "mic": null, "headset": "undeafen" },
     { "dock": { "mic": "Muted", "deafened": true, "deafenedByModerator": true }, "mic": null, "headset": null }
+  ],
+  "outputs": [
+    { "ports": [], "out": "speaker", "list": [{ "way": "speaker", "inUse": true }, { "way": "earpiece" }] },
+    { "ports": [], "out": "receiver", "list": [{ "way": "speaker" }, { "way": "earpiece", "inUse": true }] },
+    { "ports": [{ "kind": "headsetMic" }], "out": "headsetMic", "in": 0, "list": [{ "way": "speaker" }, { "way": "wired", "inUse": true }] },
+    { "ports": [], "out": "headphones", "list": [{ "way": "speaker" }, { "way": "wired", "inUse": true }] },
+    { "ports": [{ "kind": "bluetooth", "name": "Pods" }], "out": "bluetooth", "in": 0, "list": [{ "way": "speaker" }, { "way": "earpiece" }, { "way": "bluetooth", "name": "Pods", "inUse": true }] },
+    { "ports": [{ "kind": "bluetooth", "name": "Pods" }], "out": "speaker", "list": [{ "way": "speaker", "inUse": true }, { "way": "earpiece" }, { "way": "bluetooth", "name": "Pods" }] },
+    { "ports": [], "out": "bluetoothA2DP", "name": "Boom", "list": [{ "way": "speaker" }, { "way": "earpiece" }, { "way": "bluetooth", "name": "Boom", "inUse": true }] },
+    { "ports": [{ "kind": "usb", "name": "USB Audio" }], "out": "usb", "in": 0, "list": [{ "way": "speaker" }, { "way": "earpiece" }, { "way": "other", "name": "USB Audio", "inUse": true }] },
+    { "ports": [{ "kind": "car", "name": "CarPlay" }], "out": "car", "in": 0, "list": [{ "way": "speaker" }, { "way": "earpiece" }, { "way": "other", "name": "CarPlay", "inUse": true }] },
+    { "ports": [], "out": "airPlay", "name": "Den", "list": [{ "way": "speaker" }, { "way": "earpiece" }, { "way": "other", "name": "Den", "inUse": true }] }
   ],
   "systemMuted": [
     { "dock": { "mic": "On" }, "muted": false },

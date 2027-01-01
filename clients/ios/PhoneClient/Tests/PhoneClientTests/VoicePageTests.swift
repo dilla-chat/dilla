@@ -248,6 +248,23 @@ extension SessionTests {
     try await until("on again") { session.room?.state.dock.mic == .on && v.engine.dock?.mic == .on }
   }
 
+  /// The system's own picker that will not open leaves the sheet open without its More: the press is not lost without a word.
+  @Test func aPickerThatWillNotOpenLeavesTheSheetWithoutMore() async throws {
+    let v = try await inLounge()
+    let routes = FakeRoutes()
+    v.session.routes = routes
+    v.session.room?.send(.outputs)
+    #expect(v.session.room?.state.sheet == .outputs(routes.outputs()))
+    routes.opens = true
+    v.session.room?.send(.moreOutputs)
+    #expect(v.session.room?.state.sheet == nil, "the system's picker is over the room")
+    v.session.room?.send(.outputs)
+    routes.opens = false
+    v.session.room?.send(.moreOutputs)
+    #expect(routes.asked == 2)
+    #expect(v.session.room?.state.sheet == .outputs(OutputState(outputs: routes.outputs().outputs, more: false)))
+  }
+
   /// A moderator's mute reaches the lock screen, and the room's mute button cannot lift it.
   @Test func aModeratorsMuteShowsOnTheLockScreen() async throws {
     let v = try await inLounge()
@@ -310,5 +327,20 @@ extension SessionTests {
     room.send(.openPerson(mira))
     if case .personMenu(_, let volume, let muted) = room.state.sheet { #expect(volume == 200 && muted) } else { Issue.record("no sheet") }
     try await until("the engine heard both") { v.engine.client?.asked.contains("voiceMuteForMe") == true && v.engine.client?.asked.contains("voicePersonVolume") == true }
+  }
+}
+
+/// Where the sound goes, as the tests say: the speaker and the earpiece, and a system picker that opens or not.
+@MainActor final class FakeRoutes: AudioRoutes {
+  var opens = true
+  var asked = 0
+  var current: OutputKind { .speaker }
+  func outputs() -> OutputState {
+    OutputState(outputs: [Output(id: OutputList.speaker, way: .speaker, inUse: true), Output(id: OutputList.earpiece, way: .earpiece)], more: true)
+  }
+  func choose(_ id: String) {}
+  func more() -> Bool {
+    asked += 1
+    return opens
   }
 }

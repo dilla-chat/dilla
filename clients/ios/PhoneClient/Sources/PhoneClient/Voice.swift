@@ -238,8 +238,8 @@ public enum RouteChange: Sendable { case newDevice, deviceGone, other }
   /// What the sound can go to now, the one in use marked; `more`: the system's picker has others.
   func outputs() -> OutputState
   func choose(_ id: String)
-  /// The system's own picker (AVRoutePickerView).
-  func more()
+  /// The system's own picker (AVRoutePickerView); false where it could not be opened.
+  func more() -> Bool
 }
 
 /// The call as the pages drive it: CallKitController, and the tests' own.

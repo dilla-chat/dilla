@@ -36,6 +36,8 @@ public struct Output: Equatable, Identifiable, Sendable {
     case speaker, earpiece
     case bluetooth(name: String)
     case wired
+    /// USB, CarPlay, AirPlay and the like, by the name the system gives: no word of ours says what it is.
+    case other(name: String)
   }
 
   public let id: String
