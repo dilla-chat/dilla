@@ -230,6 +230,10 @@ impl PhoneClient {
         // before the client stops or a removed device's store is erased.
         #[cfg(feature = "voice")]
         self.end_voice();
+        #[cfg(all(feature = "voice", feature = "testing"))]
+        if let Some(hook) = crate::engine::lock(&self.voice.after_end_voice).take() {
+            hook();
+        }
         self.note_revoked();
         let client = lock(&self.client).take();
         if let Some(client) = client {

@@ -364,6 +364,17 @@ fn g1_a_paused_epoch_seals_nothing_until_an_epoch_passes() {
         c.voice_room().filter(|r| r.paused).map(drop)
     });
     std::thread::sleep(Duration::from_millis(300));
+    // The drop-keys arm, not the mute: the microphone still sends into the media, which holds no key to seal with.
+    assert_eq!(
+        p.client.voice_mic_muted_for_test(),
+        Some(false),
+        "the microphone is open"
+    );
+    assert_eq!(
+        p.client.voice_sending_epoch_for_test(),
+        None,
+        "the media holds no sending key"
+    );
     let before = sealed();
     std::thread::sleep(Duration::from_secs(1));
     assert_eq!(
@@ -380,6 +391,10 @@ fn g1_a_paused_epoch_seals_nothing_until_an_epoch_passes() {
     wait("frames are sealed again", WAIT, || {
         sealed().values().sum::<u64>() > before.values().sum::<u64>()
     });
+    assert!(
+        p.client.voice_sending_epoch_for_test().is_some(),
+        "a key again"
+    );
     p.client.voice_leave().unwrap();
 }
 
@@ -463,14 +478,37 @@ fn g4_stop_ends_the_call_first() {
     bob.stop();
 }
 
-/// G5: the same when the app lets go of the last handle.
+/// G5: the device is removed and the app lets go of the last handle without reading the status first: the drop ends
+/// the call first, and the microphone is closed before the store's erase begins (its key's delete), as at G6.
 #[test]
 #[ignore = "needs dilla-testhost and the WASI core: see the top of this file"]
 fn g5_dropping_the_last_handle_ends_the_call_first() {
     let mut w = world("g5-drop");
     let (p, bob, device) = in_a_call(&mut w, "g5");
-    let (host, room) = (p.host.clone(), p.room.clone());
+    let other = w.rt.block_on(second_device(&w.host, &mut w.ada, "g5-drop"));
+    let key = zeroize::Zeroizing::new(w.ada.recovery_key.clone());
+    w.rt.block_on(other.devices().revoke(device, Some(key)))
+        .unwrap()
+        .expect("the phone is removed");
+    // The phone's client hears it (its gateway refuses it); nothing here reads the status.
+    wait("the phone's client hears the removal", WAIT, || {
+        p.client
+            .with_client_for_test(|c| {
+                c.state().borrow().account.phase == dilla_client::state::AccountPhase::Revoked
+            })
+            .unwrap_or(true)
+    });
+    let (host, keys, room) = (p.host.clone(), p.keys.clone(), p.room.clone());
     drop(p);
+    let at_delete = keys.open_at_delete.lock().unwrap().clone();
+    assert!(
+        !at_delete.is_empty(),
+        "the drop erased the removed device's store"
+    );
+    assert!(
+        at_delete.iter().all(|n| *n == 0),
+        "the microphone closed before the erase: {at_delete:?}"
+    );
     assert_eq!(
         host.inputs(),
         0,
@@ -480,6 +518,7 @@ fn g5_dropping_the_last_handle_ends_the_call_first() {
         !sees(&bob, channel(&room), device)
     });
     wait("the key slot empties", GONE_WITHIN, key_slot_empty);
+    other.stop();
     bob.stop();
 }
 
@@ -513,13 +552,13 @@ fn g6_a_revoked_phone_closes_its_microphone_before_the_erase() {
     bob.stop();
 }
 
-/// G7: a panic inside the microphone's follower closes the microphone, and nothing opens it again in that call.
+/// G7: a panic inside the microphone's follower closes the microphone, and nothing opens it again in that call; the
+/// room draws it off and the others are told this device is muted and deafened.
 #[test]
 #[ignore = "needs dilla-testhost and the WASI core: see the top of this file"]
 fn g7_a_panicking_follower_closes_the_microphone() {
     let mut w = world("g7-panic");
-    let p = phone(&mut w, false, "g7");
-    joins(&p);
+    let (p, bob, device) = in_a_call(&mut w, "g7");
     assert_eq!(p.client.voice_mic_muted_for_test(), Some(false));
     p.client.panic_voice_follower_for_test();
     p.client.voice_mute(true).unwrap();
@@ -533,7 +572,22 @@ fn g7_a_panicking_follower_closes_the_microphone() {
         Some(true),
         "it stays closed"
     );
+    until(&p.client, "the room draws the microphone off", |c| {
+        c.voice_room()
+            .filter(|r| r.dock.mic == phone_engine::MicView::Off)
+            .map(drop)
+    });
+    let room = channel(&p.room);
+    wait("bob is told muted and deafened", WAIT, || {
+        bob.state()
+            .borrow()
+            .voice
+            .participants(room)
+            .iter()
+            .any(|v| v.device_id == device && v.muted() && v.deafened())
+    });
     p.client.voice_leave().unwrap();
+    bob.stop();
 }
 
 /// G8: a second phone client of this process joining while the first is in a call is refused (`E_CALL_BUSY`), and the
@@ -709,4 +763,202 @@ fn listen_only_in_a_running_call_closes_the_microphone() {
     assert_eq!(room.banner, Some(RoomBanner::MicrophoneBlocked));
     assert_eq!(p.client.voice_mic_muted_for_test(), Some(true));
     p.client.voice_leave().unwrap();
+}
+
+/// Security review of E2, round 2 (1): a leave with no call left but a move still pending (the client's call is Idle,
+/// its next join named, no media live: the moment a followed move or an automatic rejoin waits for its reads) still
+/// reaches the client: the pending move is undone (`call.next` cleared, the client's join generation moved on, so the
+/// follow-up join ends `E_CANCELLED`), and no microphone stream opens afterwards. A failed join's cancellation is the
+/// same leave.
+#[test]
+#[ignore = "needs dilla-testhost and the WASI core: see the top of this file"]
+fn a_leave_cancels_a_move_the_client_still_had_pending() {
+    let mut w = world("pending-move");
+    let p = phone(&mut w, false, "pending-move");
+    joins(&p);
+    let room = channel(&p.room);
+    let moving = p
+        .client
+        .with_client_for_test(|c| c.voice().leave_to(room))
+        .unwrap();
+    w.rt.block_on(async { tokio::time::timeout(WAIT, moving).await })
+        .expect("the move's leave answers")
+        .unwrap()
+        .expect("left for the move");
+    wait("the old call's media ends", WAIT, || p.host.inputs() == 0);
+    let next = || {
+        p.client
+            .with_client_for_test(|c| {
+                let s = c.state().borrow().clone();
+                (s.voice.call.phase, s.voice.call.next)
+            })
+            .unwrap()
+    };
+    assert_eq!(
+        next(),
+        (CallPhase::Idle, Some(room)),
+        "idle, a move pending"
+    );
+    let _ = p.client.voice_leave();
+    wait("the pending move is undone", WAIT, || {
+        next() == (CallPhase::Idle, None)
+    });
+    assert!(p.client.voice_room().is_none(), "no room is drawn");
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(
+        p.host.inputs(),
+        0,
+        "no microphone stream opened after the leave"
+    );
+}
+
+/// Security review of E2, round 2 (2): joins with and without the microphone, from two threads at once, are run one at
+/// a time, and the room never says the microphone is off while an input stream is open.
+#[test]
+#[ignore = "needs dilla-testhost and the WASI core: see the top of this file"]
+fn the_room_never_says_off_while_a_microphone_stream_is_open() {
+    let mut w = world("mode-race");
+    let p = Arc::new(phone(&mut w, false, "mode-race"));
+    joins(&p);
+    let done = Arc::new(AtomicUsize::new(0));
+    let joiners: Vec<_> = [true, false]
+        .into_iter()
+        .map(|allowed| {
+            let (p, done) = (p.clone(), done.clone());
+            std::thread::spawn(move || {
+                for _ in 0..4 {
+                    let joined = p.client.voice_join(p.room.clone(), allowed);
+                    eprintln!(
+                        "mode race: join allowed={allowed} -> {}",
+                        joined.map_or_else(|e| e.to_string(), |()| "ok".into())
+                    );
+                }
+                done.fetch_add(1, Ordering::AcqRel);
+            })
+        })
+        .collect();
+    let mut looked = 0;
+    let mut said_off = 0;
+    while done.load(Ordering::Acquire) < 2 {
+        let before = p.host.inputs();
+        let off = p
+            .client
+            .voice_room()
+            .is_some_and(|r| r.dock.mic == phone_engine::MicView::Off);
+        let after = p.host.inputs();
+        looked += 1;
+        if off {
+            said_off += 1;
+            assert!(
+                before == 0 || after == 0,
+                "the room says the microphone is off while an input stream is open ({before}, {after})"
+            );
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for j in joiners {
+        j.join().unwrap();
+    }
+    assert!(looked > 10, "the room was read while the joins ran");
+    assert!(
+        said_off > 0,
+        "a listen-only call was seen: the race was run"
+    );
+    p.client.voice_leave().unwrap();
+}
+
+/// Opus review of E2 (I1): a `voiceJoin` that passed its running check before `stop` began makes no call session after
+/// the call was ended there: no session is left, and no microphone stream is open once `stop` returns.
+#[test]
+#[ignore = "needs dilla-testhost and the WASI core: see the top of this file"]
+fn a_join_racing_the_wind_up_starts_no_call() {
+    let mut w = world("join-race");
+    let p = phone(&mut w, false, "join-race");
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<String>();
+    p.client.before_voice_session_for_test(Box::new(move || {
+        let _ = go_rx.recv_timeout(WAIT);
+    }));
+    // Right after `stop` ended the call, and before the client stops: the join goes on now, and stop waits for it.
+    p.client.after_end_voice_for_test(Box::new(move || {
+        let _ = go_tx.send(());
+        let _ = done_rx.recv_timeout(Duration::from_secs(40));
+    }));
+    let joiner = {
+        let (c, room) = (p.client.clone(), p.room.clone());
+        std::thread::spawn(move || {
+            let answer = c.voice_join(room, true);
+            let _ = done_tx.send(format!("{answer:?}"));
+            answer
+        })
+    };
+    std::thread::sleep(Duration::from_millis(300));
+    p.client.stop().unwrap();
+    let answer = joiner.join().unwrap();
+    assert_eq!(answer.unwrap_err().to_string(), "E_STOPPED");
+    assert!(
+        !p.client.has_voice_session_for_test(),
+        "no session after the call was ended"
+    );
+    assert_eq!(p.host.inputs(), 0, "no microphone stream is open");
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(p.host.inputs(), 0, "and none opens later");
+}
+
+/// Opus review of E2 (M2): two phone clients of the process joining at the same moment. Both may pass the busy probe
+/// (check, then act); the router then admits one call's media only, so the other join fails closed: `E_CALL_BUSY` when
+/// the probe caught it, `E_CALL_ENDED` when its media was refused after the probe. One call, one microphone stream, and
+/// the refused client is left in no call.
+#[test]
+#[ignore = "needs dilla-testhost and the WASI core: see the top of this file"]
+fn two_joins_at_once_get_one_call() {
+    let mut w = world("busy-race");
+    let first = Arc::new(phone(&mut w, false, "busy-race"));
+    let second = Arc::new(phone(&mut w, true, "busy-race"));
+    let start = Arc::new(std::sync::Barrier::new(2));
+    let joins: Vec<_> = [first.clone(), second.clone()]
+        .into_iter()
+        .map(|p| {
+            let start = start.clone();
+            std::thread::spawn(move || {
+                start.wait();
+                p.client
+                    .voice_join(p.room.clone(), true)
+                    .map_err(|e| e.to_string())
+            })
+        })
+        .collect();
+    let answers: Vec<_> = joins.into_iter().map(|j| j.join().unwrap()).collect();
+    assert_eq!(
+        answers.iter().filter(|a| a.is_ok()).count(),
+        1,
+        "{answers:?}"
+    );
+    assert!(
+        answers.iter().any(|a| matches!(
+            a.as_ref().err().map(String::as_str),
+            Some("E_CALL_BUSY" | "E_CALL_ENDED")
+        )),
+        "{answers:?}"
+    );
+    let loser = if answers[0].is_ok() { &second } else { &first };
+    wait("the refused client is in no call", WAIT, || {
+        loser
+            .client
+            .with_client_for_test(|c| c.state().borrow().voice.call.phase)
+            .unwrap()
+            == CallPhase::Idle
+    });
+    assert!(
+        loser.client.voice_room().is_none(),
+        "no room for the refused one"
+    );
+    assert_eq!(
+        first.host.inputs() + second.host.inputs(),
+        1,
+        "one microphone stream"
+    );
+    for p in [&first, &second] {
+        let _ = p.client.voice_leave();
+    }
 }

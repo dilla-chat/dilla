@@ -751,6 +751,13 @@ pub struct CallSession {
     quit_wait: std::time::Duration,
     /// The current call's media is in its room ([`CallSession::media_joined`]).
     joined: Arc<std::sync::atomic::AtomicBool>,
+    /// The current call joined without a device microphone ([`CallSession::listen_only`]).
+    listening: Arc<std::sync::atomic::AtomicBool>,
+    /// The current call's microphone follower is gone while the call runs ([`CallSession::mic_closed_for_good`]).
+    mic_dead: Arc<std::sync::atomic::AtomicBool>,
+    /// Test hook: the current call's media ([`CallSession::sending_epoch_for_test`]).
+    #[cfg(feature = "test-hooks")]
+    media_now: Arc<Mutex<Option<Arc<dilla_media::transform::CallMedia>>>>,
     #[cfg(feature = "share")]
     videos: Arc<Mutex<RemoteVideos>>,
     /// What this device sends, for its own tiles ([`CallSession::local_videos`]).
@@ -777,7 +784,6 @@ pub struct CallSession {
     #[cfg(feature = "testing")]
     hold_mic: watch::Sender<dilla_media::room::PublishHold>,
     /// Test hook: the switch of the current call's microphone, or the last call's ([`CallSession::mic_muted`]).
-    #[cfg(feature = "test-hooks")]
     mic_switch: Arc<Mutex<Option<MuteSwitch>>>,
     /// Test hook: a recording session's commands, kept instead of run ([`CallSession::recording`]).
     #[cfg(feature = "test-hooks")]
@@ -1071,14 +1077,21 @@ impl CallSession {
         let (hold, held) = watch::channel(false);
         #[cfg(feature = "testing")]
         let hold_mic = watch::Sender::new(dilla_media::room::PublishHold::Off);
-        #[cfg(feature = "test-hooks")]
         let mic_switch = Arc::new(Mutex::new(None));
         #[cfg(feature = "test-hooks")]
         let panic_follower = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let quit_wait = parts.platform.quit_wait;
         let joined = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let listening = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mic_dead = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        #[cfg(feature = "test-hooks")]
+        let media_now = Arc::new(Mutex::new(None));
         let ctx = Ctx {
             joined: joined.clone(),
+            listening: listening.clone(),
+            mic_dead: mic_dead.clone(),
+            #[cfg(feature = "test-hooks")]
+            media_now: media_now.clone(),
             voice: client.voice(),
             states: client.state(),
             prefs: client.prefs(),
@@ -1110,7 +1123,6 @@ impl CallSession {
             held,
             #[cfg(feature = "testing")]
             hold_mic: hold_mic.clone(),
-            #[cfg(feature = "test-hooks")]
             mic_switch: mic_switch.clone(),
             #[cfg(feature = "test-hooks")]
             panic_follower: panic_follower.clone(),
@@ -1124,6 +1136,10 @@ impl CallSession {
             room_closes,
             quit_wait,
             joined,
+            listening,
+            mic_dead,
+            #[cfg(feature = "test-hooks")]
+            media_now,
             #[cfg(feature = "share")]
             videos,
             #[cfg(feature = "share")]
@@ -1141,7 +1157,6 @@ impl CallSession {
             hold,
             #[cfg(feature = "testing")]
             hold_mic,
-            #[cfg(feature = "test-hooks")]
             mic_switch,
             #[cfg(feature = "test-hooks")]
             recorded: None,
@@ -1164,6 +1179,9 @@ impl CallSession {
             room_closes: dilla_media::RoomCloses::default(),
             quit_wait: std::time::Duration::ZERO,
             joined: Arc::default(),
+            listening: Arc::default(),
+            mic_dead: Arc::default(),
+            media_now: Arc::default(),
             #[cfg(feature = "share")]
             videos: Arc::new(Mutex::new(RemoteVideos::new())),
             #[cfg(feature = "share")]
@@ -1407,6 +1425,28 @@ impl CallSession {
         self.joined.load(Ordering::Acquire)
     }
 
+    /// Whether the current call's microphone follower is gone while the call runs (a panic): its microphone and speaker
+    /// stay closed for the rest of the call, and the others are told so.
+    pub fn mic_closed_for_good(&self) -> bool {
+        self.mic_dead.load(Ordering::Acquire)
+    }
+
+    /// Test hook: the epoch the current call's media seals under (`None`: it holds no sending key, or no call).
+    #[cfg(feature = "test-hooks")]
+    pub fn sending_epoch_for_test(&self) -> Option<u64> {
+        self.media_now
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .and_then(|m| m.sending_epoch())
+    }
+
+    /// Whether the current call's media is in its room with no device microphone (listen-only: not allowed, denied by
+    /// the OS, or none could open): no input stream is open for it. What a phone draws as its microphone off.
+    pub fn listen_only(&self) -> bool {
+        self.joined.load(Ordering::Acquire) && self.listening.load(Ordering::Acquire)
+    }
+
     /// Whether this session's call media is live, or its left call's room is still closing (for [`ROOM_CLOSE_WAIT`] at
     /// most). This window's own next join waits for it to clear (the desktop's `rooms_open_for_join`), so a rejoin never
     /// starts while its own old room is still connected.
@@ -1490,6 +1530,15 @@ impl Drop for CallSession {
             return;
         };
         // Closing these ends the session's loop (see `run` and `in_call`): a join or a call's loop is cancelled at once.
+        // Fail closed: the current call's microphone and speaker close here and now, before anything is waited for.
+        if let Some(switch) = self
+            .mic_switch
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+        {
+            switch.close();
+        }
         self.closing.take();
         self.commands.take();
         let quit_wait = self.quit_wait;
@@ -1540,6 +1589,13 @@ fn end_wait(quit_wait: std::time::Duration) -> std::time::Duration {
 struct Ctx {
     /// Set while the current call's media is in its room ([`CallSession::media_joined`]).
     joined: Arc<std::sync::atomic::AtomicBool>,
+    /// Set while the current call runs with no device microphone ([`CallSession::listen_only`]).
+    listening: Arc<std::sync::atomic::AtomicBool>,
+    /// Set once the current call's microphone follower is gone while the call runs ([`CallSession::mic_closed_for_good`]).
+    mic_dead: Arc<std::sync::atomic::AtomicBool>,
+    /// Test hook ([`CallSession::sending_epoch_for_test`]).
+    #[cfg(feature = "test-hooks")]
+    media_now: Arc<Mutex<Option<Arc<dilla_media::transform::CallMedia>>>>,
     voice: Voice,
     states: watch::Receiver<Arc<AppState>>,
     prefs: dilla_client::prefs::Prefs,
@@ -1582,7 +1638,6 @@ struct Ctx {
     #[cfg(feature = "testing")]
     hold_mic: watch::Sender<dilla_media::room::PublishHold>,
     /// Test hook ([`CallSession::mic_muted`], [`CallSession::speaker_deafened`]).
-    #[cfg(feature = "test-hooks")]
     mic_switch: Arc<Mutex<Option<MuteSwitch>>>,
     /// Test hook ([`CallSession::panic_follower_for_test`]).
     #[cfg(feature = "test-hooks")]
@@ -1910,10 +1965,8 @@ async fn in_call(
         mic_want(&ctx.prefs, &now, ask, ctx.platform.ptt_allowed)
     };
     let switch = MuteSwitch::new(muted, deafened);
-    #[cfg(feature = "test-hooks")]
-    {
-        *ctx.mic_switch.lock().unwrap_or_else(|p| p.into_inner()) = Some(switch.clone());
-    }
+    // The session's drop closes this switch first, whatever its wait for the media's end then answers.
+    *ctx.mic_switch.lock().unwrap_or_else(|p| p.into_inner()) = Some(switch.clone());
     // From before the join until this call's end, and beside everything it awaits below. A task of this runtime: the
     // SDK spawns one for a track's mute. Dropping the set ends the follower, on every way out of here.
     // Test hook: the follower panics at its next change ([`CallSession::panic_follower_for_test`]).
@@ -1928,7 +1981,10 @@ async fn in_call(
     };
     #[cfg(not(feature = "test-hooks"))]
     let before = |_: (bool, bool)| {};
-    let follower = follow_apart(crate::mic::follow_call_then(
+    // A new call starts with the microphone's follower alive: the others are told only what the platform holds.
+    ctx.mic_dead.store(false, Ordering::Release);
+    ctx.voice.set_platform_hold(ctx.platform.held());
+    let mut follower = follow_apart(crate::mic::follow_call_then(
         ctx.mic_inputs(asks),
         links.clone(),
         link.clone(),
@@ -2026,8 +2082,14 @@ async fn in_call(
         Err(e) => return failed(ctx, links, link, feeder, &cuts, &e),
     };
     cuts.joined();
+    ctx.listening
+        .store(call.mic_mode().is_none(), Ordering::Release);
     ctx.joined.store(true, Ordering::Release);
     let _ = slot.set(call.media());
+    #[cfg(feature = "test-hooks")]
+    {
+        *ctx.media_now.lock().unwrap_or_else(|p| p.into_inner()) = Some(call.media());
+    }
     log::info!("{}", mic_applied.settings().log_line(call.mic_mode()));
     // An epoch refused before the call existed: its keys go now.
     if link.epochs.borrow().is_none() {
@@ -2202,6 +2264,15 @@ async fn in_call(
             }
             tokio::select! {
                 r = states.changed() => if r.is_err() { break },
+                // The microphone's follower ended while this call runs (a panic: its end closed the microphone and the
+                // speaker, and nothing opens them again): the others are told this device is muted and deafened, and
+                // the session says so.
+                done = follower.join_next(), if !ctx.mic_dead.load(Ordering::Acquire) && is_current(links, link) => {
+                    if done.is_some() {
+                        ctx.mic_dead.store(true, Ordering::Release);
+                        ctx.voice.set_platform_hold(true);
+                    }
+                }
                 // A microphone switch finished: the chain that runs now, or why the old one stays.
                 Some(done) = switched.recv() => match done {
                     Ok(_) => log::info!("{}", mic_applied.settings().log_line(call.mic_mode())),
@@ -2458,6 +2529,11 @@ async fn in_call(
     // The microphone first. The follower goes with it, and what it applies as it ends opens nothing.
     switch.close();
     ctx.joined.store(false, Ordering::Release);
+    ctx.listening.store(false, Ordering::Release);
+    #[cfg(feature = "test-hooks")]
+    {
+        *ctx.media_now.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
     drop(follower);
     if let CallOver::Room(end) = over {
         // session.ts `onRoomEnd` → `leave('lost')`: a newer device took voice over, the room closed, the connection gave

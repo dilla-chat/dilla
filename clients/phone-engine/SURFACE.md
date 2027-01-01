@@ -319,15 +319,17 @@ Since E2 (1 January 2027) the calls run the call driver (`src/voice.rs`). On And
 answers `E_VOICE_NOT_READY` until `initAndroid` exists (task A2). What v1's engine does not produce yet, though the
 records carry it: `Door.Full`, `Door.HeldBack` and `Door.NetworkBlocks` (a preview's door is `Open`, `Joining` or
 `Gone`), `RoomBanner.Moved`, `VoicePersonView.idle` (always false), and `RoomEnd.TakenOver` (a takeover reads
-`Removed`). `voiceMuteForMe(false)` sets the person's volume back to 100 %.
+`Removed`). `dock.mic` is `Off` only from the session's real state: a call running listen-only, or one whose microphone
+follower failed (its microphone stays closed for the call, and the others are told muted and deafened).
+`voiceMuteForMe(false)` sets the person's volume back to 100 %.
 
 ### Calls on `PhoneClient`
 
 | Call | Answers |
 |---|---|
 | `voicePreview(channelId: String): VoicePreviewView` | J1: the channel before joining it, from what the client holds and `Voice::load_channel`. **Sends nothing.** `E_BAD_ID`, `E_UNKNOWN_CHANNEL` |
-| `voiceJoin(channelId: String, micAllowed: Boolean)` | answers once the call's media is in, or fails. `micAllowed` false (the person refused the microphone permission) joins listen-only: `dock.mic` is `Off`, the banner `MicrophoneBlocked`. A call elsewhere is left first (`Door.Open.leaves` named it). **One call per process:** a second `PhoneClient` joining while one is in a call: `E_CALL_BUSY`, the first call untouched. Android before `initAndroid`: `E_VOICE_NOT_READY`. Otherwise the client's and the media's own codes (`E_CALL_FULL`, `E_NOT_FOUND`, `E_NETWORK`, `E_TIMEOUT`, `E_ROOM`, `E_AUDIO`, `E_KEYS`, `E_NO_EPOCH`, …) |
-| `voiceLeave()` | the acknowledged self-Remove (at most 2 s), then the media ends: microphone and playout closed, the room closed (bounded), the keys zeroized. No call: nothing. `E_LEAVE_UNACKNOWLEDGED`: the instance did not answer in time; the media ended all the same |
+| `voiceJoin(channelId: String, micAllowed: Boolean)` | answers once the call's media is in, or fails. `micAllowed` false (the person refused the microphone permission) joins listen-only: `dock.mic` is `Off`, the banner `MicrophoneBlocked`. A call elsewhere is left first (`Door.Open.leaves` named it). **One call per process:** a second `PhoneClient` joining while one is in a call: `E_CALL_BUSY`, the first call untouched (two joining at the very same moment: one call, the other `E_CALL_BUSY` or `E_CALL_ENDED`, left in no call). `voiceJoin` and `voiceLeave` run one at a time; a join racing `stop` answers `E_STOPPED` and leaves nothing open. A failed join is left again and its microphone stays off. Android before `initAndroid`: `E_VOICE_NOT_READY`. Otherwise the client's and the media's own codes (`E_CALL_FULL`, `E_NOT_FOUND`, `E_NETWORK`, `E_TIMEOUT`, `E_ROOM`, `E_AUDIO`, `E_KEYS`, `E_NO_EPOCH`, …) |
+| `voiceLeave()` | the acknowledged self-Remove (at most 2 s), then the media ends: microphone and playout closed, the room closed (bounded), the keys zeroized. No call: nothing is sent, but a move or an automatic rejoin still pending is undone (`E_CANCELLED` to its join). `E_LEAVE_UNACKNOWLEDGED`: the instance did not answer in time; the media ended all the same |
 | `voiceMute(on: Boolean)`, `voiceDeafen(on: Boolean)` | the person's own switches (`Voice::set_muted` / `set_deafened`); a deafened person is muted too. A moderator's mute or deafen is not lifted by them (`dock.mic = MutedByModerator`, `dock.deafenedByModerator`) |
 | `voiceRoom(): RoomView?` | the room while a call joins, runs, or has just ended (`end` set); `null` with no call. Cheap, as `home()` |
 | `voiceInterrupted(on: Boolean)` | the platform's hold: while `true` the call's microphone and speaker are closed at the media and the person's own switches are left as they are, so what they chose comes back with `false`. `paused` is true and the banner `OnHoldForPhoneCall` |

@@ -216,14 +216,20 @@ pub(crate) struct VoiceSlot {
     /// The last `voiceJoin` did not allow the microphone: the platform's `mic_off` (the follower closes a running call's
     /// microphone at once; a join is listen-only).
     mic_off: AtomicBool,
-    /// The mode the current call joined with: listen-only (what the room draws as `MicView::Off`).
-    listen_only: AtomicBool,
+    /// `voiceJoin` and `voiceLeave` run one at a time, each whole: no join sees another's half-done mode change.
+    ops: Mutex<()>,
     /// `voiceInterrupted(true)` holds.
     held: AtomicBool,
     /// The channel of the last join, until `voiceLeave`: its room is drawn, with its end, after the call ended.
     active: Mutex<Option<ChannelId>>,
     #[cfg(feature = "testing")]
     host: Mutex<Option<Arc<dyn dilla_media::devices::AudioHost>>>,
+    /// Test hook: runs once in the next `voiceJoin`, after its running check and before it makes or uses the session.
+    #[cfg(feature = "testing")]
+    before_session: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Test hook: runs once in the next `wind_up`, right after `end_voice`.
+    #[cfg(feature = "testing")]
+    pub(crate) after_end_voice: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// Test hook: runs once between the call session's start and its controls' install.
     #[cfg(feature = "testing")]
     after_start: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -380,9 +386,17 @@ impl PhoneClient {
         if !media_ready() {
             return Err(refused(VOICE_NOT_READY));
         }
+        let _one = lock(&self.voice.ops);
+        #[cfg(feature = "testing")]
+        if let Some(hook) = lock(&self.voice.before_session).take() {
+            hook();
+        }
+        // The mode the call runs with now (no device microphone, or one), not one recorded after the fact.
+        let listening = lock(&self.voice.session)
+            .as_ref()
+            .is_some_and(CallSession::listen_only);
+        let changes_mode = self.in_call() && listening == mic_allowed;
         // The choice applies at once: a running call's microphone closes now if it is not allowed.
-        let changes_mode =
-            self.in_call() && self.voice.listen_only.load(Ordering::Acquire) == mic_allowed;
         self.set_mic_off(!mic_allowed);
         let live = self.with_session(|s| s.media_live())?;
         if !live && media_busy()? {
@@ -398,17 +412,18 @@ impl PhoneClient {
             .with(|c| c.voice().join(channel))
             .and_then(|answer| self.answered(answer))
             .and_then(|()| self.media_in());
-        match joined {
-            Ok(()) => self
-                .voice
-                .listen_only
-                .store(!mic_allowed, Ordering::Release),
-            Err(_) => {
-                // The join was issued: it is cancelled (the leave ends the call's media, the microphone with it) before
-                // the error is answered.
-                let _ = self.leave_call();
-                *lock(&self.voice.active) = None;
-            }
+        // `end_voice` began while this joined: the join is left again, and the answer is the stop.
+        let joined = match joined {
+            Ok(()) if self.voice.closed.load(Ordering::Acquire) => Err(refused("E_STOPPED")),
+            other => other,
+        };
+        if joined.is_err() {
+            // The join was issued: it is cancelled before the error is answered. The leave always goes out (with no
+            // call it answers at once), so a rejoin or a move the client still had pending is cancelled too; and until
+            // the next join says otherwise the microphone is not allowed, so nothing that slips through opens one.
+            self.set_mic_off(true);
+            let _ = self.leave_call();
+            *lock(&self.voice.active) = None;
         }
         self.changes.poke();
         joined
@@ -418,6 +433,7 @@ impl PhoneClient {
     /// nothing. `E_LEAVE_UNACKNOWLEDGED`: the instance did not answer in time; the media ended all the same.
     pub fn voice_leave(&self) -> Result<(), EngineError> {
         self.voice_running()?;
+        let _one = lock(&self.voice.ops);
         *lock(&self.voice.active) = None;
         let answered = self.leave_call();
         self.changes.poke();
@@ -457,10 +473,19 @@ impl PhoneClient {
                 .as_ref()
                 .is_some_and(CallSession::media_joined);
         let (mod_muted, mod_deafened) = dilla_client::features::voice_moderation::own_locked(&s);
-        let denied =
-            self.voice.listen_only.load(Ordering::Acquire) && phase != CallPhaseView::Ended;
+        // Off only for a call whose media really runs without a device microphone (no input stream is open then).
+        let listening = phase == CallPhaseView::Live
+            && lock(&self.voice.session)
+                .as_ref()
+                .is_some_and(CallSession::listen_only);
+        let not_allowed = listening && self.voice.mic_off.load(Ordering::Acquire);
         let mic_lost = s.voice.notice == Some(VoiceNotice::MicLost);
-        let mic = if denied || mic_lost {
+        // A call whose microphone follower is gone keeps its microphone closed: drawn off, whatever the switches say.
+        let dead = phase == CallPhaseView::Live
+            && lock(&self.voice.session)
+                .as_ref()
+                .is_some_and(CallSession::mic_closed_for_good);
+        let mic = if listening || dead {
             MicView::Off
         } else if mod_muted {
             MicView::MutedByModerator
@@ -483,9 +508,9 @@ impl PhoneClient {
                 }),
                 _ => Some(RoomBanner::PausedUncheckedDevice),
             }
-        } else if denied {
+        } else if not_allowed {
             Some(RoomBanner::MicrophoneBlocked)
-        } else if mic_lost {
+        } else if mic_lost || listening || dead {
             Some(RoomBanner::NoMicrophone)
         } else if mod_muted {
             Some(RoomBanner::MutedByModerator)
@@ -524,14 +549,21 @@ impl PhoneClient {
     /// own switches untouched; `OnHoldForPhoneCall`.
     pub fn voice_interrupted(&self, on: bool) -> Result<(), EngineError> {
         self.voice_running()?;
+        // A call whose microphone follower is gone stays told muted and deafened whatever the platform says. Read before
+        // the controls' lock and without waiting: a session being made now (its lock held) has a live follower.
+        let dead = match self.voice.session.try_lock() {
+            Ok(slot) => slot.as_ref().is_some_and(CallSession::mic_closed_for_good),
+            Err(_) => false,
+        };
         {
+            // The media's hold and what the others are told, under one lock: no second change lands between them.
             let controls = lock(&self.voice.controls);
             self.voice.held.store(on, Ordering::Release);
             if let Some(controls) = controls.as_ref() {
                 controls.hold(on);
             }
+            self.with(|c| c.voice().set_platform_hold(on || dead))?;
         }
-        self.with(|c| c.voice().set_platform_hold(on))?;
         self.changes.poke();
         Ok(())
     }
@@ -574,6 +606,10 @@ impl PhoneClient {
     /// listen-only join when the microphone is not allowed), on the system's audio host.
     fn with_session<T>(&self, f: impl FnOnce(&CallSession) -> T) -> Result<T, EngineError> {
         let mut slot = lock(&self.voice.session);
+        // `end_voice` began: no session is made or used any more (checked under the lock `end_voice` closes under).
+        if self.voice.closed.load(Ordering::Acquire) {
+            return Err(refused("E_STOPPED"));
+        }
         if slot.is_none() {
             // The phone's own permission comes as `micAllowed` (the platform's `mic_off`), not from the OS here.
             let (platform, controls) =
@@ -648,14 +684,10 @@ impl PhoneClient {
         }
     }
 
-    /// Leaves the call if there is one (at most [`LEAVE_WAIT`] for its acknowledgement), then waits for its media to end.
+    /// Leaves the call (at most [`LEAVE_WAIT`] for its acknowledgement), then waits for its media to end.
+    /// The leave is always issued, also with no call (it answers at once then): it moves the client's join generation on,
+    /// so a rejoin or a followed move the client still had pending ends `E_CANCELLED`.
     fn leave_call(&self) -> Result<(), EngineError> {
-        let live = lock(&self.voice.session)
-            .as_ref()
-            .is_some_and(CallSession::media_live);
-        if self.state().voice.call.phase == CallPhase::Idle && !live {
-            return Ok(());
-        }
         let left = self.with(|c| c.voice().leave())?;
         let answered = self
             .waits
@@ -680,7 +712,12 @@ impl PhoneClient {
     /// acknowledgement waited for at most [`LEAVE_WAIT`]); then the call session goes: the microphone and the playout
     /// closed, the room's close handed on within its bound, the media's keys dropped with it.
     pub(crate) fn end_voice(&self) {
-        self.voice.closed.store(true, Ordering::Release);
+        // Closed under the session's lock, the lock a new session is made under ([`PhoneClient::with_session`]): a join
+        // that passed its running check before this finds no session to join with, and makes none.
+        {
+            let _slot = lock(&self.voice.session);
+            self.voice.closed.store(true, Ordering::Release);
+        }
         if self.is_running() {
             let _ = self.leave_call();
         }
@@ -726,6 +763,28 @@ impl PhoneClient {
     /// The join's wait for its media answers `E_TIMEOUT` once the media is in, until `false`.
     pub fn fail_voice_media_in_for_test(&self, on: bool) {
         self.voice.media_in_fails.store(on, Ordering::Release);
+    }
+
+    /// Runs `hook` once in the next `voiceJoin`, after its running check and before it makes or uses the session.
+    pub fn before_voice_session_for_test(&self, hook: Box<dyn FnOnce() + Send>) {
+        *lock(&self.voice.before_session) = Some(hook);
+    }
+
+    /// Runs `hook` once in the next `wind_up`, right after the call was ended there.
+    pub fn after_end_voice_for_test(&self, hook: Box<dyn FnOnce() + Send>) {
+        *lock(&self.voice.after_end_voice) = Some(hook);
+    }
+
+    /// The epoch the current call's media seals under; `None` when it holds no sending key (or there is no call).
+    pub fn voice_sending_epoch_for_test(&self) -> Option<u64> {
+        lock(&self.voice.session)
+            .as_ref()
+            .and_then(CallSession::sending_epoch_for_test)
+    }
+
+    /// Whether a call session exists (made at a join, gone at `end_voice`).
+    pub fn has_voice_session_for_test(&self) -> bool {
+        lock(&self.voice.session).is_some()
     }
 
     /// The current call's microphone follower panics at its next change (gate G7).

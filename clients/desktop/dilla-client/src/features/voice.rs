@@ -1103,8 +1103,8 @@ impl Voice {
             crate::features::share_quality::take_pending(&mut s.voice);
         });
         // Product walk M5: a call started muted or deafened says so to the others at once.
-        let flags = self.held_flags(self.inner.snapshot().voice.self_flags());
-        if flags != 0 {
+        let flags = self.inner.snapshot().voice.self_flags();
+        if flags != 0 || lock(&self.rt()).platform_hold {
             self.voice_self(call_id, flags);
         }
         self.follow_epochs(generation, live, epochs_tx, first.epoch);
@@ -1588,6 +1588,9 @@ impl Voice {
             self.inner.snapshot().connection.status == crate::state::ConnectionStatus::Online;
         let rt = self.rt();
         let mut r = lock(&rt);
+        // The platform's hold is read under the same lock it is set under ([`Voice::set_platform_hold`]), so no send made
+        // around a change says the other: while held the others are told muted and deafened (`voice_self`'s two bits).
+        let flags = if r.platform_hold { flags | 0b11 } else { flags };
         r.last_self = Some((call, flags));
         if !online {
             r.self_offline = Some((call, VOICE_SELF_RECONNECT_SENDS));
@@ -1616,16 +1619,6 @@ impl Voice {
         send_voice_self(&self.inner, call, flags);
     }
 
-    /// The flags the others are told: the own switches' (`own`), or muted and deafened while the platform holds the call.
-    fn held_flags(&self, own: u8) -> u8 {
-        if lock(&self.rt()).platform_hold {
-            // `voice_self`'s two bits ([`crate::state::voice::VoiceState::self_flags`]): muted, deafened.
-            own | 0b11
-        } else {
-            own
-        }
-    }
-
     /// The platform holds the call (`true`: another call or the system took the audio; a phone's call session closes the
     /// media) or lets it go. While held, the call's others are told this device is muted and deafened (`voice_self`), and
     /// its own switches stay as the person left them: the release tells them those again.
@@ -1651,7 +1644,7 @@ impl Voice {
             if let Some(call) = call
                 && s.voice.call.phase == CallPhase::In
             {
-                this.voice_self(call, this.held_flags(s.voice.self_flags()));
+                this.voice_self(call, s.voice.self_flags());
             }
         });
     }
