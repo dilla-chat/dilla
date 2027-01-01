@@ -25,7 +25,8 @@
 //! a part, the type 7) drops the request until the next signal or ready pass: nothing sleeps and nothing retries. Any
 //! failure past the claim leaves the claim to lapse, and a share whose parts were not all stored never queues a type 7.
 //! A request parked after its claim (its group held meanwhile) is answered again under this device's own claim while it
-//! is live: the instance refuses a second claim of it then.
+//! is live: the instance refuses a second claim of it then. Its claim is kept too while such a request, refused on that
+//! replay for its joiner's list, waits for the list.
 //!
 //! Part keys stay in the core's zeroized answer and are never decoded here; errors and diagnostics carry codes only.
 
@@ -357,8 +358,8 @@ pub(crate) struct Sharer {
     /// This device's own claims, by request: the claim's expiry (unix seconds by the instance's clock), recorded from
     /// the instance's `200` to this device's claim and nothing else. A request parked after its claim
     /// ([`still_readable`]) is answered again under it ([`claim_once`]): the instance refuses a second claim while this
-    /// one is live (409). Forgotten on every outcome but a park ([`Sharer::settle`]), and once it lapsed; one near its
-    /// expiry is waited out before the request is claimed again.
+    /// one is live (409). Forgotten on every outcome but a park or a wait for the joiner's list ([`Sharer::settle`]),
+    /// and once it lapsed; one near its expiry is waited out before the request is claimed again.
     claimed: Mutex<HashMap<[u8; 16], u64>>,
     /// Woken whenever a group's rows or outbox changed: a share waiting for its type 7 to be stored looks again.
     changed: tokio::sync::Notify,
@@ -483,7 +484,9 @@ impl Sharer {
     /// The requests that wait for the list of one of `users`, copied to be answered again. They stay kept until their
     /// replay settles ([`Sharer::settle`]): a refusal for the same reason counts one more try
     /// ([`Sharer::wait_for_list`]), any other outcome forgets them. A replay that finds the request already being
-    /// worked on ([`answer`]) leaves it to that task's settle.
+    /// worked on ([`answer`]) does nothing: that lists-taken signal is lost for it. If the running task is refused for
+    /// the list, the request waits for a later trust pass that takes the list, or for the next ready; nothing is shared
+    /// meanwhile (fails closed).
     fn take_for_lists(&self, users: &HashSet<[u8; 16]>) -> Vec<Wanted> {
         let lists = self
             .for_list
@@ -2599,5 +2602,36 @@ mod tests {
         }
         assert!(sharer.take_for_lists(&HashSet::from([JOINER])).is_empty());
         assert!(sharer.claims().is_empty(), "spent: forgotten");
+    }
+
+    /// #338 review: a request parked after its claim, refused for its list on the release while the requests waiting for
+    /// a list are full ([`PARKED_MAX`]), is kept nowhere: its claim is forgotten with it (it lapses at the instance).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_parked_request_with_no_room_to_wait_forgets_its_claim() {
+        let (inner, fake, now, _dir) = claim_client(|now| vec![(200, now + 600)]);
+        let sharer = inner.sharer().clone();
+        let w = PARKED_REQUEST;
+        for i in 0..PARKED_MAX {
+            sharer.settle(nth(0xc0, i), Outcome::JoinerListUntrusted);
+        }
+        assert_eq!(
+            claim_once(&inner, &sharer, w.request_id).await,
+            Ok(now + 600)
+        );
+        assert_eq!(claims_sent(&fake), 1);
+        sharer.settle(w, Outcome::RemovalsUnread);
+        assert_eq!(sharer.claims(), vec![(w.request_id, now + 600)], "parked");
+        let released = sharer.take_parked();
+        assert_eq!(released.len(), 1);
+        sharer.settle(released[0], Outcome::JoinerListUntrusted);
+        assert!(sharer.parked().is_empty(), "not parked again");
+        assert!(
+            !sharer
+                .take_for_lists(&HashSet::from([JOINER]))
+                .iter()
+                .any(|k| k.request_id == w.request_id),
+            "no room to wait"
+        );
+        assert!(sharer.claims().is_empty(), "kept nowhere: forgotten");
     }
 }
