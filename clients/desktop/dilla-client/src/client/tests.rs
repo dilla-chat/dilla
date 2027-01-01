@@ -2160,14 +2160,272 @@ async fn every_ready_reads_the_factors() {
     assert_eq!(c.reads.load(Ordering::SeqCst), 3, "one read each");
 }
 
+/// protocol/06 § Archive, "A new own device": this device A, signed up an hour ago with one message waiting for its
+/// archive slot, and the served own list, which a second device B (enrolled now) grew to version 2.
+struct NewOwnDevice {
+    store: Arc<Mutex<rusqlite::Connection>>,
+    device: [u8; 16],
+    /// The own list that adds B (version 2), as the instance serves it.
+    v2: Vec<u8>,
+}
+
+impl NewOwnDevice {
+    fn new() -> Self {
+        let now = now_s();
+        let store = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
+        let mut a = dilla_core::client::ClientCore::open(store.clone()).unwrap();
+        let key = a.signup_begin(&[1; 16]).unwrap();
+        a.signup_complete(&[2; 16], "dag", now - 3600, &seed_signer())
+            .unwrap();
+        a.device_list_published().unwrap();
+        let device = Identity::decode(&a.identity().unwrap())
+            .unwrap()
+            .device_id
+            .unwrap();
+        let sealed = crate::sync::value::decode(&a.sealed_objects().unwrap()).unwrap();
+        let sealed = crate::sync::value::arr(&sealed, 3).unwrap().to_vec();
+        let bytes = |n: usize| crate::sync::value::bytes(&sealed[n]).unwrap();
+        let mut b = dilla_core::client::ClientCore::open(Arc::new(Mutex::new(
+            rusqlite::Connection::open_in_memory().unwrap(),
+        )))
+        .unwrap();
+        b.enrol_begin(&[1; 16]).unwrap();
+        b.enrol_session_sign(&[0x5e; 32], b"assertion").unwrap();
+        b.enrol_registered(&[2; 16]).unwrap();
+        let body = a.device_list_body().unwrap();
+        b.enrol_complete(&key, &bytes(0), &bytes(1), &body, "dag", now)
+            .unwrap();
+        b.device_list_published().unwrap();
+        let v2 = b.device_list_body().unwrap();
+        drop(a);
+        store
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO app_groups (group_id, kind, target_id, state) VALUES (?1, 1, ?2, 1)",
+                rusqlite::params![
+                    crate::account::archive::tests::GROUP.as_slice(),
+                    [0x33u8; 16].as_slice()
+                ],
+            )
+            .unwrap();
+        crate::account::archive::tests::add_row(&store, 1, 200);
+        Self { store, device, v2 }
+    }
+
+    /// A client over A's store, on an instance that serves `served` as the own list (head and history page); answers
+    /// the client, how often the own list was read, and A's core.
+    async fn client(
+        &self,
+        served: Vec<u8>,
+    ) -> (
+        Arc<Inner>,
+        Hooks,
+        Arc<AtomicU32>,
+        CoreHandle,
+        tempfile::TempDir,
+    ) {
+        self.client_failing(served, 0).await
+    }
+
+    /// [`NewOwnDevice::client`] whose first `failing` reads of the own list's head answer `503`.
+    async fn client_failing(
+        &self,
+        served: Vec<u8>,
+        failing: u32,
+    ) -> (
+        Arc<Inner>,
+        Hooks,
+        Arc<AtomicU32>,
+        CoreHandle,
+        tempfile::TempDir,
+    ) {
+        let reads = Arc::new(AtomicU32::new(0));
+        let counted = reads.clone();
+        let base = http_host(move |r| match (r.method.as_str(), r.path.as_str()) {
+            ("GET", p) if p.contains("/device-list?after=") => {
+                let mut page = vec![0x81];
+                page.extend_from_slice(&served);
+                (200, page)
+            }
+            ("GET", p) if p.ends_with("/device-list") => {
+                if counted.fetch_add(1, Ordering::SeqCst) < failing {
+                    return (503, refusal("E_UNAVAILABLE"));
+                }
+                (200, served.clone())
+            }
+            _ => (404, refusal("E_NOT_FOUND")),
+        })
+        .await;
+        let (publisher, rx, state, core, _engine) = publisher_at(base.as_str(), self.store.clone());
+        let (inner, dir) = inner_of(&publisher, state);
+        let hooks = Hooks {
+            tx: publisher.updates.clone(),
+            inner: publisher.inner.clone(),
+        };
+        tokio::spawn(publisher.run(rx));
+        (inner, hooks, reads, core, dir)
+    }
+
+    /// The version of the own list `core` accepted.
+    fn accepted(core: &CoreHandle) -> u64 {
+        let raw = core.lock().unwrap().own_device_list().unwrap();
+        crate::account::backups::decode_own_list(&raw, &[0; 16])
+            .unwrap()
+            .version
+    }
+
+    /// Waits until `core` accepted the own list at `version`.
+    async fn accepts(core: &CoreHandle, version: u64) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while Self::accepted(core) < version {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the own list was not adopted"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// A's archive writer ticks once on `core` (its slot a day away): the chunks it uploaded.
+    async fn writer_tick(&self, core: &CoreHandle, dir: &std::path::Path) -> u64 {
+        let (tx, reports) = watch::channel(crate::state::restore::ArchiveReport::default());
+        let mut writer = crate::account::archive::Writer::new(
+            core.clone(),
+            crate::account::archive::tests::Fake::new(self.device),
+            self.device,
+            tx,
+            Arc::default(),
+            Some(dir),
+        );
+        writer.tick().await;
+        let report = reports.borrow().clone();
+        assert_eq!(report.failed, None, "{report:?}");
+        report.chunks
+    }
+}
+
+fn now_s() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+/// op 13 kind 1 alone: the client reads its own list once for the version, adopts the list that adds B, then reads the
+/// backup index, and the archive writer's next tick answers B with an upload. The same kind 1 again (a version not newer
+/// than the accepted one) reads nothing and fetches nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn op_13_kind_1_adopts_the_own_list_and_the_writer_answers_the_new_device() {
+    let a = NewOwnDevice::new();
+    let (inner, hooks, reads, core, dir) = a.client(a.v2.clone()).await;
+    let fetches = inner.upkeep.count_fetches();
+    assert_eq!(a.writer_tick(&core, dir.path()).await, 0, "the slot waits");
+    hooks.account_changed(crate::gateway::frames::ACCOUNT_CHANGED_OWN_LIST, 2);
+    NewOwnDevice::accepts(&core, 2).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while fetches.load(Ordering::SeqCst) == 0 {
+        assert!(tokio::time::Instant::now() < deadline, "no fetch after it");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(reads.load(Ordering::SeqCst), 1, "one read for the version");
+    assert_eq!(a.writer_tick(&core, dir.path()).await, 1, "B answered");
+    // Not newer than the accepted list: nothing at all.
+    hooks.account_changed(crate::gateway::frames::ACCOUNT_CHANGED_OWN_LIST, 2);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(reads.load(Ordering::SeqCst), 1, "no read");
+    assert_eq!(fetches.load(Ordering::SeqCst), 1, "no fetch");
+    assert_eq!(NewOwnDevice::accepted(&core), 2);
+    // T8 M6: an instance that names a version its list never reaches is read once for it, not at every nudge.
+    for _ in 0..3 {
+        hooks.account_changed(crate::gateway::frames::ACCOUNT_CHANGED_OWN_LIST, u64::MAX);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(reads.load(Ordering::SeqCst), 2, "once for the version");
+}
+
+/// Final review m1: a read of the own list that failed does not count for its version. The same version named again
+/// (here by the trust pass, after op 13's read met a 503) is read again, and the list that adds B is adopted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_own_list_read_is_read_again_for_the_same_version() {
+    let a = NewOwnDevice::new();
+    let (_inner, hooks, reads, core, _dir) = a.client_failing(a.v2.clone(), 1).await;
+    hooks.account_changed(crate::gateway::frames::ACCOUNT_CHANGED_OWN_LIST, 2);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while reads.load(Ordering::SeqCst) == 0 {
+        assert!(tokio::time::Instant::now() < deadline, "no read");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(NewOwnDevice::accepted(&core), 1, "the read failed");
+    hooks.own_list_cached(2);
+    NewOwnDevice::accepts(&core, 2).await;
+    assert_eq!(
+        reads.load(Ordering::SeqCst),
+        2,
+        "read again for the same version"
+    );
+}
+
+/// The fallback with no op 13 at all: a trust pass cached the own list at version 2, newer than the accepted one, and
+/// tells the client (`own_list_cached`); it adopts the list and the writer answers B. The backup index is not read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_newer_cached_own_list_is_adopted_and_the_writer_answers_without_op_13() {
+    let a = NewOwnDevice::new();
+    let (inner, hooks, reads, core, dir) = a.client(a.v2.clone()).await;
+    let fetches = inner.upkeep.count_fetches();
+    assert_eq!(a.writer_tick(&core, dir.path()).await, 0, "the slot waits");
+    hooks.own_list_cached(2);
+    NewOwnDevice::accepts(&core, 2).await;
+    assert_eq!(a.writer_tick(&core, dir.path()).await, 1, "B answered");
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    assert_eq!(fetches.load(Ordering::SeqCst), 0, "no op 13, no fetch");
+}
+
+/// T8 I2: the instance answers a join by a device its ACL does not admit with `404 E_NOT_FOUND` (internal/ds/resync.go,
+/// `errNotFound("group")`, written by server.WriteError as `[code, detail, null]`), on the GroupInfo read and the commit
+/// alike: the join pass drops that channel for the run, as it does a 403, a closed group and a refused rejoin. A 429 is
+/// waited out; anything else is tried again later.
+#[test]
+fn the_join_pass_drops_the_instances_404_for_a_device_it_does_not_admit() {
+    use crate::account::restore_join::Joined;
+    use crate::sync::SyncError;
+    let body = |code: &str, detail: &str| {
+        let mut e = dilla_core::cbor::Encoder::new();
+        e.array(3).text(code).text(detail).null();
+        e.into_vec()
+    };
+    let api = |status: u16, code: &str, detail: &str| {
+        SyncError::Api(ApiError::from_body(status, &body(code, detail)))
+    };
+    assert_eq!(
+        joined_of(&api(404, "E_NOT_FOUND", "group")),
+        Joined::Dropped
+    );
+    assert_eq!(joined_of(&api(403, "E_FORBIDDEN", "")), Joined::Dropped);
+    assert_eq!(joined_of(&api(409, "E_GROUP_CLOSED", "")), Joined::Dropped);
+    assert_eq!(joined_of(&SyncError::ChannelGone), Joined::Dropped);
+    assert_eq!(joined_of(&api(503, "E_UNAVAILABLE", "")), Joined::Failed);
+    assert_eq!(
+        joined_of(&api(404, "E_KEYPACKAGES_EXHAUSTED", "")),
+        Joined::Failed
+    );
+    let mut limited = ApiError::from_body(429, &body("E_RATE_LIMITED", ""));
+    limited.retry_after_ms = Some(1500);
+    assert_eq!(
+        joined_of(&SyncError::Api(limited)),
+        Joined::RetryAfter(Duration::from_millis(1500))
+    );
+}
+
 /// Kind 255 is how the account signs in; the others are the account's records.
 #[tokio::test]
 async fn kind_255_reads_the_factors_and_not_the_records() {
     let mut c = Changing::start(Some(vec![(1, 1000)])).await;
     let fetches = c.inner.upkeep.count_fetches();
-    c.hooks.account_changed(5);
+    c.hooks.account_changed(5, 1);
     assert_eq!(fetches.load(Ordering::SeqCst), 1);
-    c.hooks.account_changed(255);
+    c.hooks.account_changed(255, 1);
     c.tells(Some(1)).await;
     assert_eq!(fetches.load(Ordering::SeqCst), 1, "not the records");
     assert_eq!(c.reads.load(Ordering::SeqCst), 1);

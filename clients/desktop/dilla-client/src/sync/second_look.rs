@@ -90,6 +90,8 @@ impl Engine {
         if taken.is_empty() {
             return;
         }
+        // A history request that waited for one of these lists is answered again (the sharer's own wait).
+        self.hooks.lists_taken(taken);
         let owed: Vec<Gid> = {
             let mut st = self.st();
             let look = &mut st.second_look;

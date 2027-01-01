@@ -123,13 +123,16 @@ public struct StatusView: Equatable, Sendable {
 
 /// None: no restore under way. Restoring: `done` of `total` chunks read. Done: every chunk was tried, `gaps` of them in vain; then
 /// `done` and `total` are 0. Counts only, no names.
-public enum RestorePhase: Equatable, Sendable { case none, restoring, done, noArchive }
+public enum RestorePhase: Equatable, Sendable { case none, restoring, joining, done, noArchive }
 public struct RestoreView: Equatable, Sendable {
   public var phase: RestorePhase
   public var done: UInt32
   public var total: UInt32
+  public var joining: UInt32
   public var gaps: UInt32
-  public init(phase: RestorePhase = .none, done: UInt32 = 0, total: UInt32 = 0, gaps: UInt32 = 0) { (self.phase, self.done, self.total, self.gaps) = (phase, done, total, gaps) }
+  public init(phase: RestorePhase = .none, done: UInt32 = 0, total: UInt32 = 0, joining: UInt32 = 0, gaps: UInt32 = 0) {
+    (self.phase, self.done, self.total, self.joining, self.gaps) = (phase, done, total, joining, gaps)
+  }
 }
 
 public struct Badge: Equatable, Sendable {

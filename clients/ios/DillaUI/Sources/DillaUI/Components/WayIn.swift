@@ -80,22 +80,25 @@ struct RestoringCard: View {
   var isShort = false
 
   var body: some View {
-    let isDone = progress.done >= progress.total, share = isDone ? 1 : max(Double(progress.done) / Double(progress.total), 0)
+    let isJoining = progress.joining > 0
+    let isDone = !isJoining && progress.done >= progress.total
+    let share = isDone || isJoining ? 1 : max(Double(progress.done) / Double(progress.total), 0)
+    let counted = isJoining ? Words.a4RestoreNConversationsToGo(n: progress.joining) : Words.d5NOfTotal(n: progress.done, total: progress.total)
     let shape = RoundedRectangle(cornerRadius: Sizes.radiusCard)
     VStack(alignment: .leading, spacing: isShort ? Sizes.rowGap : Sizes.fieldPadding) {
       let layout = look.isLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: Sizes.rowGap))
       layout {
         title(isDone).type(isShort ? Type.interfaceLarge.semibold : Type.body.bold).foregroundStyle(Colors.text).frame(maxWidth: .infinity, alignment: .leading)
-        Text(verbatim: Words.d5NOfTotal(n: progress.done, total: progress.total)).type(Type.interface).foregroundStyle(look.colors.textQuiet)
+        Text(verbatim: counted).type(Type.interface).foregroundStyle(look.colors.textQuiet)
       }
       .accessibilityElement(children: .ignore)
-      .accessibilityLabel(Text(ours: isDone ? Words.restoreDone() : Words.restoreTitle())).accessibilityValue(Text(ours: Words.d5NOfTotal(n: progress.done, total: progress.total)))
+      .accessibilityLabel(Text(ours: isDone ? Words.restoreDone() : Words.restoreTitle())).accessibilityValue(Text(ours: counted))
       GeometryReader { space in Capsule().fill(Colors.accent).frame(width: space.size.width * share) }
         .frame(height: Sizes.sliderTrack).background(Colors.controlEdge, in: Capsule())
         .frame(height: Sizes.touchTarget).contentShape(Rectangle()) // as high as a finger that explores the screen needs
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(said: Words.b1HistoryRestored())).accessibilityValue(Text(said: Words.voiceVolumeValue(n: Int((share * 100).rounded()))))
-        .accessibilityHidden(isDone || !isShort) // the words above it say it
+        .accessibilityHidden(isDone || isJoining || !isShort) // the words above it say it; while joining the bar is full and says nothing
         .padding(.vertical, (Sizes.sliderTrack - Sizes.touchTarget) / 2)
       if !isShort && !isDone { Text(verbatim: Words.b3YouCanStartNowOlder()).type(Type.interfaceLarge).foregroundStyle(Colors.textStrong) }
     }

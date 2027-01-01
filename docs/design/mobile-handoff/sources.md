@@ -368,6 +368,7 @@ The table the app ships is `clients/desktop/dilla-desktop/src/strings.rs`, gener
 | {who} reacted with {emoji} | `shell.message.reactedWith` en.ts:479 |
 | Save | `admin.channel.save` admin.ts:194; `admin.overview.save` admin.ts:30; `avatar.crop.save` avatars.ts:11; `botCommand.save` botCommand.ts:2; `devices.renameSave` en.ts:410; `emoji.dialog.save` emoji.ts:54; `roles.editor.save` roles.ts:36; `settings.editing.save`; `shell.lightbox.save` en.ts:578 |
 | Close | `dialog.close` en.ts:192; `media.control.closePip` en.ts:722; `poll.dismiss`; `shell.lightbox.close` en.ts:577; `shell.pins.close` en.ts:548; `voice.stats.close` connectionStats.ts:11; `voice.unsupported.close` en.ts:690 |
+| Open | `common.open` en.ts:212 (added after that commit) |
 | Previous image | `shell.lightbox.previous` en.ts:579 |
 | Next image | `shell.lightbox.next` en.ts:580 |
 | This file is no longer available. | `history.attachmentExpired` sharedHistory.ts:6 |
@@ -545,7 +546,7 @@ The table the app ships is `clients/desktop/dilla-desktop/src/strings.rs`, gener
 | Compare | `settingsRedesign.safety.compare` settingsRedesign.ts:142 |
 | {used} of {quota} used | `sync.archiveUsage` sync.ts:22 |
 | Confirm it is you | `factorSettings.stepUp.title` factorSettings.ts:43 |
-| Type your password to change how you sign in. | `factorSettings.stepUp.body` factorSettings.ts:44 |
+| Type your password to change how you sign in. | `factorSettings.stepUp.body`, a phone-only word: `clients/phone-core/design/words.json` (no longer a desktop key) |
 | That password did not work. | `factorSettings.stepUp.failed` factorSettings.ts:50; `settings.password.error.wrong` password.ts:21 |
 | That took too long. Confirm it is you again. | `factorSettings.stepUp.expired` factorSettings.ts:51 |
 | Change your password | `settings.password.titleChange` password.ts:5 |

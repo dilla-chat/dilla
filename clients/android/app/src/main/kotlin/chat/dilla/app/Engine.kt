@@ -76,10 +76,10 @@ enum class Connection { Offline, Connecting, Online }
 data class StatusView(val phase: Phase, val failure: String?, val connection: Connection, val userId: String?, val username: String, val restore: RestoreView = RestoreView()) {
     override fun toString() = "StatusView($phase, $failure, $connection, ${username.length}, $restore)"
 }
-/** The history restored from the account's archive after a sign-in: [done] of [total] parts, [gaps] of them could not be restored. */
-data class RestoreView(val phase: RestorePhase = RestorePhase.None, val done: Int = 0, val total: Int = 0, val gaps: Int = 0)
+/** The history restored from the account's archive after a sign-in: [done] of [total] parts, [gaps] of them could not be restored; [joining] conversations are still to join. */
+data class RestoreView(val phase: RestorePhase = RestorePhase.None, val done: Int = 0, val total: Int = 0, val gaps: Int = 0, val joining: Int = 0)
 /** NoArchive: the account has no history archive at all. */
-enum class RestorePhase { None, Restoring, Done, NoArchive }
+enum class RestorePhase { None, Restoring, Joining, Done, NoArchive }
 
 data class Badge(val unread: Int, val mentions: Int)
 data class HomeView(val loaded: Boolean, val servers: List<ServerView>, val dmBadge: Badge)

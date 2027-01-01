@@ -92,17 +92,23 @@ async fn two_devices_exchange_text() {
     let channel = general(&a, c).await;
     general(&b, c).await;
     both_in(&a, &b, channel).await;
+    // Both show the channel, as the app does once a person looks at it. A message whose sender's list this device has not
+    // read yet is held until a trust pass reads it, and after a ready the passes nobody waits for stay back until the
+    // open page is shown, or `PAGE_WAIT` (5 s) long: with no page open, b would show a's message only at that bound.
+    a.open_page(channel);
+    b.open_page(channel);
 
     a.send_text(channel, "hello from gpui".into())
         .await
         .unwrap()
         .expect("queued");
     let sent = Instant::now();
-    let s = wait_for(&b, Duration::from_secs(5), "b to show a's message", |s| {
+    // Well inside `PAGE_WAIT`: a message held for the page's sake would show only at that bound.
+    let s = wait_for(&b, Duration::from_secs(3), "b to show a's message", |s| {
         bodies_from(s, channel, pa.user_id) == ["hello from gpui"]
     })
     .await;
-    assert!(sent.elapsed() <= Duration::from_secs(5));
+    assert!(sent.elapsed() <= Duration::from_secs(3));
     let item = s.timelines[&channel]
         .items
         .iter()
@@ -599,4 +605,42 @@ async fn a_start_shows_the_open_page_before_it_reads_the_lists() {
     let took = at.elapsed();
     assert!(took < Duration::from_secs(4), "with the page: {took:?}");
     assert!(read(&b.state().borrow()), "the page came first");
+}
+
+/// A message held for its sender's list (plan-held-message-wait, 1 Jan): b has no page open, so the passes nobody waits
+/// for stay back for `PAGE_WAIT` (5 s) after its ready, but the pass for a new message held until a's list is read runs
+/// at once, and b shows (and could tell of) the message well before that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_held_message_does_not_wait_for_the_page() {
+    let (_host, pa, pb, c) = two_people("held-now").await;
+    let a = start(&pa).await;
+    let b = start(&pb).await;
+    let channel = general(&a, c).await;
+    general(&b, c).await;
+    both_in(&a, &b, channel).await;
+    let ready = |s: &AppState| s.connection.readies > 0;
+    wait_for(&b, Duration::from_secs(30), "b's ready", ready).await;
+
+    a.send_text(channel, "no page".into())
+        .await
+        .unwrap()
+        .expect("queued");
+    let sent = Instant::now();
+    // Else the passes no longer stay back, and this would pass without the pass of the held message.
+    assert!(b.trust_passes_stay_back(), "b's wait for its page is over");
+    wait_for(&b, Duration::from_secs(5), "b to show a's message", |s| {
+        bodies_from(s, channel, pa.user_id) == ["no page"]
+    })
+    .await;
+    let took = sent.elapsed();
+    // Still before the page's pass: only the pass of the held message can have read a's list.
+    assert!(
+        b.trust_passes_stay_back(),
+        "b's wait for its page ended first"
+    );
+    assert!(
+        took < Duration::from_millis(1500),
+        "b showed it after {took:?}"
+    );
 }

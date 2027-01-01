@@ -475,6 +475,40 @@ first. The daily slot is a fixed second of the UTC day that the device derives l
 device id and never sends. The slot trigger fires at the first slot that comes at least 24 hours
 after the first new entry since the device's previous upload, and only on the fixed sync tick.
 
+**A new own device.** A device also uploads a chunk at the first sync tick after it accepts an own
+device list (`03-identity.md` § Device list) that adds an unrevoked device other than itself,
+whose `added_at` is within the last 48 hours by the instance's clock, and that it has not answered
+before. A device listed with an `added_at` earlier than the answering device's own entry is never
+answered: no list the answering device accepted added it. It answers each such device once, and only
+while it has new entries: with none, nothing is
+uploaded and the device counts as answered. That upload, and the ones after it, drain its new
+entries one chunk a tick, at most 8 chunks; after that the 1 MiB and daily-slot rules apply again,
+from the next new entry. The answered device ids are kept in the device's encrypted local store, so a
+restart, a second refresh or a replayed list never fires it again, and a list that only revokes
+never fires it. Beside them the device keeps a cutoff that only ever rises: the latest instance
+time it answered at, less 48 hours. A device whose `added_at` is at or before the cutoff is never
+answered, so the ids it keeps are only those added after it, and an instance that sets its clock
+back cannot make a device it answered before look new again. With the 48-hour window, the first start of a release that has this rule does not
+fire for devices added long before.
+
+What the instance learns from it, beyond what it knew: the trigger is the user's own signed
+device-list `PUT`, which the instance stores and times itself, so an upload a minute later says
+nothing about when messages were written. Only the user can cause it: a list needs the `SSK`
+signature and the device checks its chain, so the instance can neither forge nor replay one. It
+learns one bit per added device and answering device, "this device had at least one un-archived
+entry since its last upload", over a window of at most about two days: a little finer than the
+slot rule's "an entry 1 to 2 days before". The buckets are those the next slot would have shown,
+only sooner. The drain after it tells a little more: each later chunk of the answer, at most 7,
+says that new entries came within the last sync tick, so for up to 8 minutes the instance learns
+at tick resolution whether the device stored anything new (mostly messages it delivered itself).
+The 48-hour window is kept by the instance's own clock (the `added_at` stamps come from it too), so
+it bounds nothing against a dishonest instance: one that sets its clock back can have each own
+device added since the answering one answered once, at a moment it picks, and never a second time.
+This is accepted. An empty padded chunk to hide the bit would cost 64 KiB per device
+added for almost nothing, and jitter would hide nothing, since the instance knows the trigger. Someone
+holding the recovery key and a session gets the last 1 to 2 days at once instead of within 2 days,
+which is no new ability: their device reads the archive and joins channels live anyway.
+
 ## Restore
 
 1. With `RK`: derive `K_header` and `K_backup`, download and decrypt the root object under
@@ -487,12 +521,29 @@ after the first new entry since the device's previous upload, and only on the fi
    then steps from "download the manifest".
 3. A chunk that fails to decrypt or whose `blob_id` mismatches is reported to the user as a gap
    with its `device_id` and `chunk_seq`; restore continues with the rest.
+4. A device that restored keeps following the manifest for 72 hours after its sign-in: whenever it
+   learns that the manifest moved (op 13 `account_changed` of kind 3, `02` § Control, or the
+   backup index read after a `ready`), it opens the served copy (§ Archive, "Opening the
+   manifest") and imports, newest first, each chunk it lists that the device has not tried. After
+   72 hours it follows no more; entries that wait for a group stay as "Merging" says. Other
+   devices of the account upload early for a new device (§ Archive, "A new own device"), so the
+   chunks it follows arrive within minutes, not at their writers' daily slots.
+
+The device records the restore in a local marker, kept in its encrypted local store (never in a
+plaintext file beside it) and never sent; a marker an earlier version kept in a file is moved into
+the store at the next start and the file deleted. Version 2 of the marker
+carries a version byte, the chunks still pending, the chunks it tried, and the time the following
+ends. A marker with no version byte (the earlier layout) is read as a whole restore that has not
+finished: the device restores from the whole manifest again, which the merge makes harmless.
 
 **Importing a chunk.** The reader imports chunks named by the manifest it holds: the `blob_id`
 gives the chunk's `device_id` and `chunk_seq`, and a `blob_id` that manifest does not list is
 refused. Each chunk is imported on its own, with the result
-`[imported, skipped, unheld_group, gap]`, where `gap` is null or `[device_id, chunk_seq]`. A chunk
-is a gap, `[0, 0, 0, [device_id, chunk_seq]]`, and nothing from it is stored, when any of these
+`[imported, skipped, unheld_group, gap, waiting]`, where `gap` is null or `[device_id, chunk_seq]`,
+and `waiting` is `[[channel_id, newest recv_ts]…]`, one per channel of the entries counted in
+`unheld_group`, with the newest `recv_ts` among them. The result is local only and never sent; a
+reader that knows only the first four elements ignores the fifth. A chunk
+is a gap, `[0, 0, 0, [device_id, chunk_seq], []]`, and nothing from it is stored, when any of these
 fails:
 
 - its stored bytes are at most the largest bucket plus the object's frame, and their SHA-256 is the
@@ -553,6 +604,28 @@ target (its provenance number at most the target's): restored or shared history 
 live row, and shared history never changes a restored one. With the target not yet held, a delete
 blanks only the edits at its own rank or a less trusted one. They are history, not news: they never
 count as unread or as a mention and raise no notification.
+
+**Joining for waiting entries.** After each round of imports, a device that restored joins the
+channels whose entries wait for a group: the channels the `waiting` of its results name, less
+those it holds a group for. It joins no other channel, and only while it follows the manifest
+(Restore step 4): after the 72 hours it joins nothing, and the entries wait for the user to open
+their channel. DMs and group DMs go first, then community
+text channels, each by the newest `recv_ts`, newest first. It only joins an existing group
+(`01-groups.md` § Joining) and never registers one: a channel with no active text group is
+skipped, and waits until the user opens it. Only channels that carry history are joined; a voice
+channel is dropped, and so is a channel whose join is refused because the user is no longer a
+member or may not read it: the instance answers a device its access rules do not admit `404
+E_NOT_FOUND` (`02` § Errors: it never says that the group exists), and a `403 E_FORBIDDEN` or a
+closed group count the same. A dropped channel is not asked again while the app runs. A join that
+fails otherwise is asked again after the channels not asked yet, after a wait that doubles from a
+minute up to an hour; a channel not known yet, or with no group, is looked at again only when a
+group appears, never on a timer.
+Each external join is a commit that every member of the channel receives, so the pass is capped:
+one join at a time on the channel's lane, a 2-second pause between joins, at most 40 joins a pass
+and 200 from each start of the app, and a `429` is obeyed for its `retry_after_ms` up to 60 seconds
+(a longer one ends the pass). Importing a chunk again after
+its group was joined takes the entries that waited (above); a DM's group is usually there already,
+because the instance proposes the new device into the user's DMs after its list `PUT`.
 
 Trust pins and the validated device-list cache are local to each device. A restored archive does
 not transfer another device's trust verdict: before displaying restored group messages, this

@@ -237,13 +237,18 @@ fn playing(video: OpenedVideo) -> VideoPlayback {
 /// As [`playing`], with the device pulling each sample after `pace`, or as fast as it can with `None` (a test that
 /// waits for the sound to end: paced, a clip takes seconds to play out, and longer than its wait on a loaded machine).
 fn playing_paced(video: OpenedVideo, pace: Option<Duration>) -> VideoPlayback {
+    /// Samples the unpaced device takes per turn, about a device callback's buffer.
+    const BUFFER: usize = 1024;
     let (p, out) = VideoPlayback::start_detached(video);
-    if let Some(out) = out {
-        std::thread::spawn(move || {
-            for _ in out {
-                match pace {
-                    Some(d) => std::thread::sleep(d),
-                    None => std::thread::yield_now(),
+    if let Some(mut out) = out {
+        std::thread::spawn(move || match pace {
+            Some(d) => out.for_each(|_| std::thread::sleep(d)),
+            // A buffer per yield, not a sample: each yield hands the core to any other runnable thread, so a yield
+            // per sample of a 2 s, 48 kHz clip did not drain it in 10 s beside one busy thread on the same core. It
+            // ends when the player drops (its queue stops keeping alive, so a short buffer comes).
+            None => {
+                while out.by_ref().take(BUFFER).count() == BUFFER {
+                    std::thread::yield_now();
                 }
             }
         });

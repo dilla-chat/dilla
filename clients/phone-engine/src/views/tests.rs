@@ -880,6 +880,7 @@ fn the_restore_is_told_in_counts() {
             phase: RestorePhase::None,
             done: 0,
             total: 0,
+            joining: 0,
             gaps: 0
         }
     );
@@ -890,6 +891,7 @@ fn the_restore_is_told_in_counts() {
             phase: RestorePhase::Restoring,
             done: 3,
             total: 9,
+            joining: 0,
             gaps: 0
         }
     );
@@ -902,9 +904,52 @@ fn the_restore_is_told_in_counts() {
             phase: RestorePhase::Done,
             done: 0,
             total: 0,
+            joining: 0,
             gaps: 2
         }
     );
+}
+
+#[test]
+fn the_join_after_a_restore_is_told_by_its_count() {
+    use dilla_client::state::DeviceId;
+    use dilla_client::state::restore::RestoreState;
+    let mut s = world(Vec::new());
+    s.restore_joining = 4;
+    // After the chunks are read, and after a restart (the state stays Idle), with the gaps kept.
+    for (state, gaps) in [
+        (
+            RestoreState::Done {
+                gaps: vec![(DeviceId([1; 16]), 4)],
+            },
+            1,
+        ),
+        (RestoreState::Idle, 0),
+    ] {
+        s.restore = state;
+        assert_eq!(
+            status(&s).restore,
+            RestoreView {
+                phase: RestorePhase::Joining,
+                done: 0,
+                total: 0,
+                joining: 4,
+                gaps
+            }
+        );
+    }
+    // While chunks are still read, and with no archive, the count is not told.
+    for (state, phase) in [
+        (
+            RestoreState::Running { done: 1, total: 2 },
+            RestorePhase::Restoring,
+        ),
+        (RestoreState::NoArchive, RestorePhase::NoArchive),
+    ] {
+        s.restore = state;
+        let view = status(&s).restore;
+        assert_eq!((view.phase, view.joining), (phase, 0));
+    }
 }
 
 // ---- A message's body by the desktop's markdown

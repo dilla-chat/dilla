@@ -404,6 +404,107 @@ impl RestoreTo {
     }
 }
 
+/// How a join of the restore's join pass ended, from the engine's error.
+fn joined_of(e: &crate::sync::SyncError) -> crate::account::restore_join::Joined {
+    use crate::account::restore_join::{DEFAULT_RETRY, Joined};
+    match e {
+        crate::sync::SyncError::ChannelGone => Joined::Dropped,
+        _ => match e.api() {
+            Some(a) if a.status == 429 => Joined::RetryAfter(
+                a.retry_after_ms
+                    .map_or(DEFAULT_RETRY, std::time::Duration::from_millis),
+            ),
+            // The user may not read the channel (any more): the instance answers a device its ACL does not admit `404
+            // E_NOT_FOUND` on the GroupInfo read and the commit alike (it never says that the group exists), a closed
+            // group is gone, and a 403 or a refused rejoin is final too.
+            Some(a)
+                if a.is(404, "E_NOT_FOUND")
+                    || a.code == "E_GROUP_CLOSED"
+                    || a.status == 403
+                    || a.code == "E_FORBIDDEN"
+                    || a.code == "E_NOT_MEMBER" =>
+            {
+                Joined::Dropped
+            }
+            _ => Joined::Failed,
+        },
+    }
+}
+
+/// The join pass of a restore (protocol/06 § Restore, "Joining for waiting entries"): the channels this device holds,
+/// what a channel is (the structure's text channels, the DM list's DMs), and joins of the group the instance already
+/// names, never registering one.
+#[async_trait::async_trait]
+impl crate::account::restore_join::JoinPort for RestoreTo {
+    async fn held_channels(&self, read_lists: bool) -> std::collections::BTreeSet<[u8; 16]> {
+        let Some(inner) = self.inner.upgrade() else {
+            return std::collections::BTreeSet::new();
+        };
+        // The DM list once a run (the pass asks at its first): a DM this device has not listed yet is then known, with
+        // its group. Later DM list reads come from the client's own events, never from a wake of the restore.
+        // The list only: nothing is joined here (the DM list's own reload opens every DM it knows a group of), so every
+        // join of the restore goes through the pass.
+        if read_lists && let Err(e) = crate::features::dms::reload_list(&inner).await {
+            log::debug!("restore: the DM list was not read ({})", e.code());
+        }
+        let engine = inner.engine().clone();
+        drop(inner);
+        engine
+            .groups()
+            .await
+            .into_iter()
+            .filter(|g| g.kind == 0 && matches!(g.state, 2 | 3))
+            .map(|g| g.target_id)
+            .collect()
+    }
+
+    async fn target(&self, channel: [u8; 16]) -> crate::account::restore_join::Target {
+        use crate::account::restore_join::Target;
+        let Some(inner) = self.inner.upgrade() else {
+            return Target::Unknown;
+        };
+        let listed = inner
+            .state
+            .borrow()
+            .channel(ChannelId(channel))
+            .map(crate::state::Channel::is_text);
+        match listed {
+            Some(true) => Target::Text,
+            Some(false) => Target::NoHistory,
+            None if crate::features::dms::is_dm(&inner, channel).await => Target::Dm,
+            None => Target::Unknown,
+        }
+    }
+
+    async fn join(
+        &self,
+        channel: [u8; 16],
+        target: crate::account::restore_join::Target,
+    ) -> crate::account::restore_join::Joined {
+        use crate::account::restore_join::{Joined, Target};
+        let Some(inner) = self.inner.upgrade() else {
+            return Joined::Failed;
+        };
+        let joined = match target {
+            Target::Dm => crate::features::dms::join_existing(&inner, channel).await,
+            Target::Text => inner.join_existing(ChannelId(channel)).await,
+            Target::NoHistory | Target::Unknown => return Joined::Failed,
+        };
+        // The pass logs its outcomes once, as codes: nothing per channel here.
+        match joined {
+            Ok(Some(_)) => Joined::Joined,
+            Ok(None) => Joined::NoGroup,
+            Err(e) => joined_of(&e),
+        }
+    }
+
+    fn joining(&self, left: u32) {
+        if let Some(inner) = self.inner.upgrade() {
+            inner.publish(move |s| s.restore_joining = left);
+        }
+    }
+}
+
 #[async_trait::async_trait]
 impl crate::account::archive::RestoreSink for RestoreTo {
     async fn groups(&self) -> std::collections::BTreeSet<[u8; 16]> {
@@ -464,13 +565,26 @@ impl SyncHooks for Hooks {
             crate::features::removed_files::on_group_changed(&inner, group);
         }
     }
-    fn account_changed(&self, kind: u8) {
+    fn account_changed(&self, kind: u8, version: u64) {
         if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
             if kind == crate::gateway::frames::ACCOUNT_CHANGED_SIGN_IN {
                 crate::features::factors::on_changed(&inner);
+            } else if kind == crate::gateway::frames::ACCOUNT_CHANGED_OWN_LIST {
+                // The own list first (once per version), then the backup index (protocol/02 § Control).
+                inner.upkeep.own_list_changed(version, true);
             } else {
                 inner.upkeep.sync_fetch();
             }
+        }
+    }
+    fn lists_taken(&self, users: &std::collections::HashSet<[u8; 16]>) {
+        if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
+            crate::features::history::share::on_lists_taken(&inner, users);
+        }
+    }
+    fn own_list_cached(&self, version: u64) {
+        if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
+            inner.upkeep.own_list_changed(version, false);
         }
     }
     fn history_wanted(&self, wanted: crate::gateway::frames::HistoryWantedFrame) {
@@ -1212,6 +1326,13 @@ impl Client {
         let hold = TrustHold(Arc::clone(&self.inner.engine));
         self.inner.engine.hold_trust_passes().await;
         hold
+    }
+
+    /// Feature `testing`: whether the trust passes nobody waits for stay back for the page now (after a ready, until
+    /// the open page is shown or `PAGE_WAIT` is over).
+    #[cfg(feature = "testing")]
+    pub fn trust_passes_stay_back(&self) -> bool {
+        self.inner.engine.passes_stay_back()
     }
 
     /// Feature `testing`: how many own rows the instance refused for good (the engine's `fold_refused` hook ran).
@@ -1993,6 +2114,30 @@ impl Inner {
             let msg = inner.engine.send_text(g, text, previews).await?;
             Ok(MessageId(msg))
         })
+    }
+
+    /// A restore's join pass: `channel`'s text group, when the structure names one, joined as [`Inner::open`] opens it
+    /// (on the channel's lane); `None`, with nothing asked, when it names none. Never registers a group: the group is
+    /// passed to the engine, which only joins a named group.
+    pub(crate) async fn join_existing(
+        &self,
+        channel: ChannelId,
+    ) -> Result<Option<[u8; 16]>, crate::sync::SyncError> {
+        let known = self.state.borrow().channel(channel).cloned();
+        let Some(group) = known
+            .as_ref()
+            .filter(|c| c.is_text())
+            .and_then(|c| c.text_group_id)
+        else {
+            return Ok(None);
+        };
+        let community = known.map(|c| c.community_id.0);
+        let g = self
+            .engine
+            .open_channel(community, channel.0, Some(group.0), false)
+            .await?;
+        let _ = self.updates.send(Update::Group(g));
+        Ok(Some(g))
     }
 
     /// The channel's text group, opened.

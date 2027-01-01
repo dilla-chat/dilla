@@ -16,6 +16,15 @@
 //!    some point in the one to two days before it. That time is kept in
 //!    the data directory ([`WRITER_FILE`]), so a restart does not reset it. A due chunk: `archive_chunk_build` (at most [`MAX_PLAIN`] of entries),
 //!    `PUT /v1/backups/2/{seq}`.
+//!
+//!    **A new own device** (protocol/06 § Archive): at every tick the writer reads the own device list the core
+//!    accepted ([`Writer::note_own_list`]). An unrevoked device other than this one, added within
+//!    [`NEW_DEVICE_WINDOW`] by the instance's clock and not before this device, that it has not answered yet, is
+//!    answered: kept first in the store's encrypted settings ([`ANSWERED_KEY`]), so a restart or a replayed list never
+//!    answers it again, then the new
+//!    entries go up one chunk a tick, at most [`DRAIN`] chunks, ending at the first tick with nothing new (with nothing
+//!    new at all, nothing goes up). Then the 1 MiB and slot rules apply again. The list is accepted on a ready, on op 13
+//!    kind 1 and when a trust pass caches a newer own list than the accepted one (`Upkeep::own_list_changed`).
 //! 3. The manifest with the chunk added (the held list, every other device's entries as held), sealed at the served
 //!    version + 1 and written under compare-and-swap. On a `409` the newer copy is fetched and opened, then the list is
 //!    sealed again over it, at most [`ROUNDS`] times a tick. Only once the instance accepted a manifest listing the chunk
@@ -42,8 +51,9 @@
 //! index is read and this device's stored chunks that neither the held manifest lists nor the writer still has in
 //! hand are deleted (a crash's chunk, a drop whose delete failed); a delete that fails is tried on the next tick.
 //!
-//! **Restore** ([`run_restore`]), owed after a recovery-key sign-in ([`mark_restore_owed`]: a marker file in the data
-//! directory, so a restore cut short by a quit runs again at the next start), started by the first ready pass of a device
+//! **Restore** ([`run_restore`]), owed after a recovery-key sign-in ([`mark_restore_owed`]: a marker kept in the encrypted
+//! store, so a restore cut short by a quit runs again at the next start; an older version's marker file is moved into
+//! the store at the start, [`migrate_marker_file`]), started by the first ready pass of a device
 //! that holds K_backup: the manifest is fetched and opened, every chunk it lists downloaded newest first and handed to
 //! `archive_import`, and [`RestoreState`] published as it goes (`Running` only once the list's length is known). Live
 //! sync runs beside it. A chunk that is missing, or that the core reports as a gap, is listed in
@@ -55,12 +65,17 @@
 //!
 //! **Chunks for groups this device does not hold yet** (`unheld_group > 0`): a new device holds none of the account's
 //! groups until it joins them (a Welcome, or opening the channel), so most of a restore's entries are unheld at first.
-//! Such a chunk is kept (its device, `chunk_seq` and `blob_id`, never its bytes) in a pending list, written to the marker
-//! file, so it survives a restart. While the list is not empty, every group change the engine reports nudges the
+//! Such a chunk is kept (its device, `chunk_seq` and `blob_id`, never its bytes) in a pending list, kept in the store's
+//! marker, so it survives a restart. While the list is not empty, every group change the engine reports nudges the
 //! restore; it reads this device's groups and, when one appeared since its last import, downloads the pending chunks
 //! again and imports them (the core takes what it now holds and skips what it took already). A chunk leaves the list
 //! once an import finds no unheld entry in it; the marker goes with the last. A chunk whose groups this device never
 //! joins stays pending, and costs nothing until a group appears.
+//!
+//! **Joining for waiting entries** (protocol/06 § Restore): each import result names the channels its unheld entries
+//! wait in (`waiting`). After each round of imports, and at each wake while some wait, the join pass
+//! ([`super::restore_join`]) joins those channels that this device holds no group for, through the group the instance
+//! already names (never registering one), capped; a join is a group change, so the next round imports their chunks.
 //!
 //! **Following the manifest** (protocol/06 § Restore, step 4): a device that restored keeps following the manifest for
 //! [`FOLLOW`] after its sign-in (the marker keeps `follow_until`), since another device lists its new entries only at its
@@ -91,9 +106,11 @@ use crate::state::DeviceId;
 use crate::state::restore::{ArchiveReport, ArchiveUsage, RestoreState};
 use crate::sync::api::{ApiError, CoreHandle, try_core};
 use crate::sync::value::{self, at_least, uint};
+use dilla_core::client::ClientError;
 
 use super::Ongoing;
 use super::backups::{IndexRow, Live, Versioned};
+use super::restore_join::JoinPass;
 
 /// The most entries one chunk takes (plaintext bytes; the core pads to the 64 KiB, 256 KiB or 1 MiB bucket).
 pub const MAX_PLAIN: usize = 1024 * 1024;
@@ -107,11 +124,26 @@ pub const MAX_ROLLBACK: u64 = 1024;
 pub const MANIFEST: u8 = 3;
 /// The archive chunks' backup kind.
 pub const CHUNK: u8 = 2;
-/// The marker of an owed restore, in the instance's data directory.
+/// Where an older version kept the marker of an owed restore, in plaintext in the instance's data directory: moved
+/// into the store at the client's start ([`migrate_marker_file`]), then deleted. The marker lives in the encrypted
+/// store now (`archive_restore_marker`).
 pub const RESTORE_MARKER: &str = "archive-restore";
 /// When the writer first saw a new entry after its previous upload, in Unix seconds as decimal text, in the instance's
 /// data directory (rulings R59 and R62); absent while nothing new waits.
 pub const WRITER_FILE: &str = "archive-writer";
+/// The store's setting (inside the encrypted store) that keeps the own devices this writer answered with an early
+/// upload (protocol/06 § Archive, "A new own device"), so a restart or a replayed list never answers one again:
+/// `2:`, the cutoff in decimal, `:`, and their ids in hex. The cutoff only ever rises: it is the highest "instance time
+/// less the window" this writer answered at, and no device added at or before it is ever answered, so an instance that
+/// sets its clock back cannot make a device the set no longer keeps look new. A value that does not read so answers
+/// nothing.
+pub const ANSWERED_KEY: &str = "archive.answered_devices";
+/// The most answered ids kept: the newest by `added_at`, of those added after the cutoff (the value's size bound).
+pub const ANSWERED_MAX: usize = 30;
+/// An own device added longer ago than this, by the instance's clock, is not answered (protocol/06 § Archive).
+pub const NEW_DEVICE_WINDOW: u64 = 2 * DAY;
+/// The most chunks an answer to a new own device drains, one a tick, before the 1 MiB and daily-slot rules apply again.
+pub const DRAIN: u8 = 8;
 /// A chunk is due once this long passed since the last (ruling R59, protocol/06 § Archive).
 pub const DAY: u64 = 24 * 60 * 60;
 /// How long a device that restored keeps following the manifest after its sign-in (protocol/06 § Restore, step 4).
@@ -150,10 +182,10 @@ pub trait ArchivePort: Send + Sync {
     async fn index(&self) -> Result<Vec<IndexRow>, ApiError>;
     /// This device: the writer of its own chunks, which a restore that follows the manifest never downloads.
     fn device(&self) -> [u8; 16];
-}
-
-fn hex16(b: &[u8; 16]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
+    /// Unix seconds by the instance's clock, if known (else the writer's own clock is taken).
+    fn instance_now_s(&self) -> Option<u64> {
+        None
+    }
 }
 
 fn decode_err(e: value::DecodeError) -> ApiError {
@@ -164,6 +196,10 @@ fn decode_err(e: value::DecodeError) -> ApiError {
 impl ArchivePort for Live {
     fn device(&self) -> [u8; 16] {
         self.device
+    }
+
+    fn instance_now_s(&self) -> Option<u64> {
+        Some(self.api.server_now_s())
     }
 
     async fn manifest(&self) -> Result<Option<Versioned>, ApiError> {
@@ -219,7 +255,7 @@ impl ArchivePort for Live {
         let reply = self
             .api
             .http_call::<r::GetArchiveChunk>(
-                &[&chunk_seq.to_string(), &hex16(device)],
+                &[&chunk_seq.to_string(), &crate::state::hex(device)],
                 NoBody,
                 true,
             )
@@ -235,7 +271,7 @@ impl ArchivePort for Live {
     async fn delete_chunk(&self, device: &[u8; 16], chunk_seq: u64) -> Result<(), ApiError> {
         self.api
             .http_call::<r::DeleteArchiveChunk>(
-                &[&chunk_seq.to_string(), &hex16(device)],
+                &[&chunk_seq.to_string(), &crate::state::hex(device)],
                 NoBody,
                 true,
             )
@@ -366,6 +402,8 @@ struct Built {
     put: bool,
 }
 
+pub use super::backups::{OwnEntry, decode_own_entries};
+
 /// This device's archive writer, run by the sync engine on its tick ([`Writer::tick`]).
 pub struct Writer {
     core: CoreHandle,
@@ -394,6 +432,15 @@ pub struct Writer {
     quota_dropped: bool,
     /// This device's daily slot, seconds into the UTC day ([`daily_slot`]): the only time the day trigger fires.
     slot: u64,
+    /// The own devices answered already with an early upload, as the store keeps them ([`ANSWERED_KEY`]); `None` until
+    /// read (at the first list noted).
+    added: Option<BTreeSet<[u8; 16]>>,
+    /// The kept cutoff ([`ANSWERED_KEY`]): a device added at or before it is never answered.
+    cutoff: u64,
+    /// The kept set could not be read: nothing is answered until the next start.
+    added_unread: bool,
+    /// Chunks an answer to a new own device may still drain, one a tick, while new entries wait ([`DRAIN`]).
+    drain: u8,
 }
 
 /// Ruling R63: this device's daily slot, a fixed second of the UTC day derived locally from its device id (a hash, mod
@@ -472,6 +519,52 @@ fn write_since(path: &Path, secs: u64) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
+/// [`ANSWERED_KEY`]'s value for `cutoff` and `ids`.
+fn encode_answered(cutoff: u64, ids: &BTreeSet<[u8; 16]>) -> String {
+    let mut v = format!("2:{cutoff}:");
+    for id in ids {
+        v.push_str(&crate::state::hex(id));
+    }
+    v
+}
+
+/// [`ANSWERED_KEY`]'s value read back, as `(cutoff, ids)`: `Err` for anything but `2:`, a decimal cutoff, `:` and whole
+/// lower-case hex ids (or a development build's `1:` and ids, read with a cutoff of 0).
+fn decode_answered(v: &str) -> Result<(u64, BTreeSet<[u8; 16]>), ()> {
+    let (cutoff, hex) = if let Some(rest) = v.strip_prefix("2:") {
+        let (cutoff, hex) = rest.split_once(':').ok_or(())?;
+        if cutoff.is_empty() || !cutoff.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(());
+        }
+        (cutoff.parse().map_err(|_| ())?, hex)
+    } else {
+        (0, v.strip_prefix("1:").ok_or(())?)
+    };
+    if hex.len() % 32 != 0 || !hex.is_ascii() {
+        return Err(());
+    }
+    let ids = (0..hex.len() / 32)
+        .map(|i| crate::features::server_admin::unhex_id(&hex[i * 32..(i + 1) * 32]).ok_or(()))
+        .collect::<Result<_, ()>>()?;
+    Ok((cutoff, ids))
+}
+
+/// The store's value of `key` among its settings (`[[key, value]…]`), if any.
+fn setting_of(raw: &[u8], key: &str) -> Result<Option<String>, value::DecodeError> {
+    let v = value::decode(raw)?;
+    let rows = v.as_array().ok_or(value::DecodeError("settings"))?;
+    for row in rows {
+        let kv = at_least(row, 2)?;
+        if matches!(&kv[0], Value::Text(k) if k == key) {
+            return match &kv[1] {
+                Value::Text(v) => Ok(Some(v.clone())),
+                _ => Err(value::DecodeError("a setting's value")),
+            };
+        }
+    }
+    Ok(None)
+}
+
 /// A core refusal that every later pass would meet again: the writer stops until the next start (reported once).
 fn repeats(code: &str) -> bool {
     code == E_CORE_LIMIT || code == E_CORE_STATE
@@ -505,6 +598,117 @@ impl Writer {
             sweep: true,
             quota_dropped: false,
             slot: daily_slot(&device),
+            added: None,
+            cutoff: 0,
+            added_unread: false,
+            drain: 0,
+        }
+    }
+
+    /// The answered set, read from the store once a start. A value that does not read answers nothing until the next
+    /// start.
+    async fn load_added(&mut self) {
+        if self.added.is_some() {
+            return;
+        }
+        let kept = core(&self.core, |c| c.settings())
+            .await
+            .and_then(|raw| setting_of(&raw, ANSWERED_KEY).map_err(core_decode));
+        let set = match kept {
+            Ok(Some(v)) => decode_answered(&v),
+            Ok(None) => Ok((0, BTreeSet::new())),
+            Err(_) => Err(()),
+        };
+        if set.is_err() {
+            log::warn!(
+                "archive: the answered own devices were not read; none is answered until the next start"
+            );
+        }
+        self.added_unread = set.is_err();
+        let (cutoff, ids) = set.unwrap_or_default();
+        self.cutoff = cutoff;
+        self.added = Some(ids);
+    }
+
+    /// protocol/06 § Archive, "A new own device": `list` is the own device list this device accepted. Each unrevoked
+    /// device other than this one, added (by the instance's clock) within [`NEW_DEVICE_WINDOW`], not before this
+    /// device was, and not answered before, is answered: the next ticks drain the new entries, at most [`DRAIN`]
+    /// chunks, and with none nothing goes up. It is kept as answered first, in the store ([`ANSWERED_KEY`]); when that
+    /// fails, or the kept set could not be read, nothing is answered.
+    pub async fn note_own_list(&mut self, list: &[OwnEntry]) {
+        let Some(me) = list.iter().find(|e| e.device == self.device && !e.revoked) else {
+            return;
+        };
+        let now = self
+            .port
+            .instance_now_s()
+            .unwrap_or_else(|| self.cadence.now());
+        let within = |e: &OwnEntry| {
+            e.added_at >= me.added_at && now.saturating_sub(e.added_at) <= NEW_DEVICE_WINDOW
+        };
+        let candidates: Vec<&OwnEntry> = list
+            .iter()
+            .filter(|e| e.device != self.device && !e.revoked && within(e))
+            .collect();
+        if candidates.is_empty() {
+            return;
+        }
+        self.load_added().await;
+        if self.added_unread {
+            return;
+        }
+        // The cutoff only rises: the kept one, or this moment less the window, whichever is later. A device added at or
+        // before it is never answered, whatever the instance's clock says now.
+        let floor = self.cutoff.max(now.saturating_sub(NEW_DEVICE_WINDOW));
+        let added = self.added.get_or_insert_default();
+        let new: Vec<[u8; 16]> = candidates
+            .iter()
+            .filter(|e| e.added_at > floor && !added.contains(&e.device))
+            .map(|e| e.device)
+            .collect();
+        if new.is_empty() {
+            return;
+        }
+        // Kept: the answered ids and the new ones, of the devices added after the cutoff (one at or before it is never
+        // answered again anyway), the newest first.
+        let mut keep: Vec<&OwnEntry> = list
+            .iter()
+            .filter(|e| {
+                e.added_at > floor && (added.contains(&e.device) || new.contains(&e.device))
+            })
+            .collect();
+        if keep.len() > ANSWERED_MAX {
+            // More new devices in two days than the value holds: none is answered rather than one twice.
+            log::warn!("archive: too many own devices added at once; no early upload");
+            return;
+        }
+        keep.sort_by(|a, b| b.added_at.cmp(&a.added_at).then(a.device.cmp(&b.device)));
+        let next: BTreeSet<[u8; 16]> = keep.iter().map(|e| e.device).collect();
+        let v = encode_answered(floor, &next);
+        if let Err(code) = core(&self.core, move |c| c.setting_put(ANSWERED_KEY, &v)).await {
+            log::warn!("archive: the answered own devices were not kept ({code}); no early upload");
+            return;
+        }
+        self.added = Some(next);
+        self.cutoff = floor;
+        // No count and no id: only that an answer is under way.
+        log::debug!("archive: an own device was added; the new entries go up early");
+        self.drain = DRAIN;
+    }
+
+    /// The own device list the core accepted, for [`Writer::note_own_list`]: read at every tick, so an answer goes at the
+    /// first tick after a list that adds a device was accepted (a ready, op 13 kind 1, a trust pass, the Devices page).
+    async fn note_accepted_list(&mut self) {
+        let list = core(&self.core, |c| c.own_device_list())
+            .await
+            .and_then(|raw| {
+                decode_own_entries(&raw)
+                    .map(|(_, entries)| entries)
+                    .map_err(core_decode)
+            });
+        match list {
+            Ok(list) => self.note_own_list(&list).await,
+            Err(code) => log::debug!("archive: the own device list was not read ({code})"),
         }
     }
 
@@ -536,6 +740,8 @@ impl Writer {
     async fn due(&mut self) -> Result<bool, String> {
         let pending = core(&self.core, |c| c.archive_pending_bytes()).await?;
         if pending == 0 {
+            // An answer to a new own device ends with the new entries (protocol/06 § Archive).
+            self.drain = 0;
             return Ok(false);
         }
         let now = self.cadence.now();
@@ -548,6 +754,7 @@ impl Writer {
         };
         // R63: the day trigger fires only at this device's slot, the first at least a day after the first new entry.
         Ok(self.cadence.flush()
+            || self.drain > 0
             || pending >= MAX_PLAIN as u64
             || now >= slot_at_or_after(since.saturating_add(DAY), self.slot))
     }
@@ -660,6 +867,7 @@ impl Writer {
             let index = self.port.index().await.map_err(|e| api_code(&e))?;
             self.sweep_orphans(&index).await?;
         }
+        self.note_accepted_list().await;
         if self.chunk.is_none() && self.due().await? {
             match core(&self.core, |c| c.archive_chunk_build(MAX_PLAIN)).await {
                 Ok(None) => {}
@@ -821,6 +1029,7 @@ impl Writer {
                         core(&self.core, move |c| c.archive_chunk_uploaded(seq)).await?;
                         self.chunk = None;
                         self.quota_dropped = false;
+                        self.drain = self.drain.saturating_sub(1);
                         // R62: the next day counts from the next new entry, not from this upload.
                         self.note_since(None);
                         self.report.send_modify(|r| r.chunks += 1);
@@ -1003,25 +1212,68 @@ impl Owing {
     }
 }
 
-/// A recovery-key sign-in owes a restore: the marker is written (the whole archive, followed for [`FOLLOW`] from now)
-/// in `data_dir`.
-pub fn mark_restore_owed(data_dir: &Path) -> std::io::Result<()> {
+/// A recovery-key sign-in owes a restore: the marker is kept in the store (the whole archive, followed for [`FOLLOW`]
+/// from now).
+pub fn mark_restore_owed(core: &mut dilla_core::client::ClientCore) -> Result<(), ClientError> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    mark_restore_owed_until(data_dir, now.saturating_add(FOLLOW))
+    mark_restore_owed_until(core, now.saturating_add(FOLLOW))
 }
 
 /// [`mark_restore_owed`], following the manifest until `follow_until` (Unix seconds).
-pub(crate) fn mark_restore_owed_until(data_dir: &Path, follow_until: u64) -> std::io::Result<()> {
-    write_marker(
-        &data_dir.join(RESTORE_MARKER),
-        &Owing {
-            whole: true,
-            follow_until,
-            ..Owing::default()
-        },
-    )
+pub(crate) fn mark_restore_owed_until(
+    core: &mut dilla_core::client::ClientCore,
+    follow_until: u64,
+) -> Result<(), ClientError> {
+    core.archive_restore_marker_put(&marker_bytes(&Owing {
+        whole: true,
+        follow_until,
+        ..Owing::default()
+    }))
+}
+
+/// Moves an older version's plaintext marker file in `data_dir` ([`RESTORE_MARKER`]) into the store, as it is (the
+/// store's marker is read by the same rules: an older layout owes the whole archive), then deletes the file. A marker
+/// the store holds already stays; a file that cannot be read, or a store that does not take it, leaves the file for the
+/// next start.
+pub fn migrate_marker_file(core: &mut dilla_core::client::ClientCore, data_dir: &Path) {
+    let path = data_dir.join(RESTORE_MARKER);
+    let raw = match std::fs::read(&path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        Err(e) => {
+            log::warn!(
+                "archive: the older restore marker file was not read ({})",
+                e.kind()
+            );
+            return;
+        }
+    };
+    let held = match core.archive_restore_marker() {
+        Ok(held) => held,
+        Err(e) => {
+            log::warn!("archive: the restore marker was not read ({})", e.code);
+            return;
+        }
+    };
+    if held.is_none()
+        && let Err(e) = core.archive_restore_marker_put(&raw)
+    {
+        log::warn!(
+            "archive: the older restore marker was not moved ({})",
+            e.code
+        );
+        return;
+    }
+    if let Err(e) = std::fs::remove_file(&path)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        log::warn!(
+            "archive: the older restore marker file was not removed ({})",
+            e.kind()
+        );
+    }
 }
 
 fn chunks_value(list: &[ChunkRef]) -> Value {
@@ -1038,7 +1290,7 @@ fn chunks_value(list: &[ChunkRef]) -> Value {
     )
 }
 
-fn write_marker(path: &Path, owing: &Owing) -> std::io::Result<()> {
+fn marker_bytes(owing: &Owing) -> Vec<u8> {
     let mut body = vec![MARKER_V2];
     body.extend(
         Value::Array(vec![
@@ -1049,9 +1301,7 @@ fn write_marker(path: &Path, owing: &Owing) -> std::io::Result<()> {
         ])
         .encode(),
     );
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, body)?;
-    std::fs::rename(&tmp, path)
+    body
 }
 
 fn decode_owing(raw: &[u8]) -> Result<Owing, value::DecodeError> {
@@ -1065,29 +1315,54 @@ fn decode_owing(raw: &[u8]) -> Result<Owing, value::DecodeError> {
     })
 }
 
-/// What the marker says: `None` no restore is owed. A marker an older version wrote (empty, or the waiting chunks alone)
-/// owes the whole archive again, which the import takes without repeats, and follows nothing, as that version did not;
-/// so does one that does not decode.
-fn read_marker(path: &Path) -> Option<Owing> {
-    let raw = std::fs::read(path).ok()?;
+/// What a kept marker says. A marker an older version wrote (empty, or the waiting chunks alone) owes the whole archive
+/// again, which the import takes without repeats, and follows nothing, as that version did not; so does one that does
+/// not decode.
+fn owing_of(raw: &[u8]) -> Owing {
     let whole = Owing {
         whole: true,
         ..Owing::default()
     };
-    Some(match raw.split_first() {
+    match raw.split_first() {
         Some((&MARKER_V2, rest)) => decode_owing(rest).unwrap_or(whole),
         _ => whole,
-    })
+    }
 }
 
-/// Whether `data_dir` owes a restore.
-pub fn restore_owed(data_dir: &Path) -> bool {
-    data_dir.join(RESTORE_MARKER).exists()
+/// The store's marker: `None` no restore is owed (or the store could not be read, as a marker file that could not be
+/// read was).
+fn read_marker(core: &dilla_core::client::ClientCore) -> Option<Owing> {
+    match core.archive_restore_marker() {
+        Ok(raw) => raw.as_deref().map(owing_of),
+        Err(e) => {
+            log::warn!("archive: the restore marker was not read ({})", e.code);
+            None
+        }
+    }
 }
 
-/// What the restore needs of the client beside the core and the instance.
+/// Whether the store owes a restore.
+pub fn restore_owed(core: &dilla_core::client::ClientCore) -> bool {
+    read_marker(core).is_some()
+}
+
+/// [`read_marker`] off the async workers.
+async fn marker_of(c: &CoreHandle) -> Option<Owing> {
+    try_core(c, |c| read_marker(c)).await.ok().flatten()
+}
+
+/// [`settle_marker`] off the async workers; a failure is logged (its code), and the next round writes it again.
+async fn settle(c: &CoreHandle, owing: &Owing, following: bool) {
+    let owing = owing.clone();
+    if let Err(code) = core(c, move |c| settle_marker(c, &owing, following)).await {
+        log::warn!("archive: the restore marker was not kept ({code})");
+    }
+}
+
+/// What the restore needs of the client beside the core and the instance; the join pass's port too
+/// ([`super::restore_join`]).
 #[async_trait::async_trait]
-pub trait RestoreSink: Send + Sync {
+pub trait RestoreSink: super::restore_join::JoinPort {
     /// The groups this device holds now.
     async fn groups(&self) -> BTreeSet<[u8; 16]>;
     /// Restored rows were stored: every timeline is read again.
@@ -1098,20 +1373,38 @@ pub trait RestoreSink: Send + Sync {
     fn ended(&self) {}
 }
 
-/// `[imported, skipped, unheld_group, gap]`.
+/// `[imported, skipped, unheld_group, gap, waiting]` (a core without `waiting` answers four: none waits then).
 struct Imported {
     imported: u64,
     unheld: u64,
     gap: bool,
+    /// The channels of the unheld entries, each with the newest `recv_ts` among them.
+    waiting: Vec<([u8; 16], u64)>,
 }
 
 fn decode_import(raw: &[u8]) -> Result<Imported, String> {
     let v = value::decode(raw).map_err(core_decode)?;
     let a = at_least(&v, 4).map_err(core_decode)?;
+    let waiting = match a.get(4) {
+        None => Vec::new(),
+        Some(w) => w
+            .as_array()
+            .ok_or(value::DecodeError("waiting"))
+            .and_then(|rows| {
+                rows.iter()
+                    .map(|row| {
+                        let r = at_least(row, 2)?;
+                        Ok((value::bin16(&r[0])?, uint(&r[1])?))
+                    })
+                    .collect()
+            })
+            .map_err(core_decode)?,
+    };
     Ok(Imported {
         imported: uint(&a[0]).map_err(core_decode)?,
         unheld: uint(&a[2]).map_err(core_decode)?,
         gap: !matches!(a[3], Value::Null),
+        waiting,
     })
 }
 
@@ -1152,19 +1445,29 @@ async fn import_one(
     }
 }
 
-/// Waits for a reason to try again: a group change (`true`), or [`RESTORE_RETRY`] when `timed`; `false` once the
+/// Waits for a reason to try again: a group change (`true`), or the end of `timed` when given; `false` once the
 /// nudges are gone (the client stopped).
-async fn wait_for_retry(nudges: &mut mpsc::UnboundedReceiver<()>, timed: bool) -> bool {
-    let woke = if timed {
+async fn wait_for_retry(
+    nudges: &mut mpsc::UnboundedReceiver<()>,
+    timed: Option<std::time::Duration>,
+) -> bool {
+    let woke = if let Some(timed) = timed {
         tokio::select! {
             n = nudges.recv() => n.is_some(),
-            () = tokio::time::sleep(RESTORE_RETRY) => true,
+            () = tokio::time::sleep(timed) => true,
         }
     } else {
         nudges.recv().await.is_some()
     };
     while nudges.try_recv().is_ok() {}
     woke
+}
+
+/// How long the restore loop waits with nothing new: `None` after the follow window (only a group change wakes it),
+/// else [`RESTORE_RETRY`] (the held manifest is looked at again), or sooner when the join pass's next pass is due
+/// (`joining`, [`JoinPass::wait`]).
+fn idle_wake(following: bool, joining: Option<std::time::Duration>) -> Option<std::time::Duration> {
+    following.then(|| joining.map_or(RESTORE_RETRY, |j| j.min(RESTORE_RETRY)))
 }
 
 /// The restore a recovery-key sign-in owes (see the module documentation). `nudges`: a group appeared or changed on
@@ -1177,7 +1480,6 @@ async fn wait_for_retry(nudges: &mut mpsc::UnboundedReceiver<()>, timed: bool) -
 pub async fn run_restore(
     c: CoreHandle,
     port: Arc<dyn ArchivePort>,
-    data_dir: PathBuf,
     sink: Arc<dyn RestoreSink>,
     mut nudges: mpsc::UnboundedReceiver<()>,
     report: watch::Sender<ArchiveReport>,
@@ -1185,10 +1487,11 @@ pub async fn run_restore(
     clock: Arc<Cadence>,
     leaving: impl Fn() -> bool,
 ) -> bool {
-    let marker = data_dir.join(RESTORE_MARKER);
+    // The channels the waiting entries name, joined after each round of imports (protocol/06 § Restore).
+    let mut joins = JoinPass::default();
     // `seen`: the held manifest version whose list was gone through; `None` after a restart, so it is looked at once.
     let (mut owing, mut known, mut gaps, mut seen, restarted) = loop {
-        let Some(owed) = read_marker(&marker) else {
+        let Some(owed) = marker_of(&c).await else {
             return false;
         };
         // Read before any import: a group joined while the chunks download is then a new one below.
@@ -1198,8 +1501,14 @@ pub async fn run_restore(
             break (owed, known, Vec::new(), None, true);
         }
         let importing = imports.begin();
-        let outcome =
-            full_restore(&c, port.as_ref(), &marker, owed.follow_until, sink.as_ref()).await;
+        let outcome = full_restore(
+            &c,
+            port.as_ref(),
+            owed.follow_until,
+            sink.as_ref(),
+            &mut joins,
+        )
+        .await;
         drop(importing);
         sink.ended();
         match outcome {
@@ -1207,7 +1516,7 @@ pub async fn run_restore(
             Err(code) => {
                 log::warn!("archive: the restore did not finish ({code}); it is tried again");
                 sink.publish(RestoreState::Idle);
-                if !wait_for_retry(&mut nudges, true).await {
+                if !wait_for_retry(&mut nudges, Some(RESTORE_RETRY)).await {
                     return false;
                 }
             }
@@ -1216,8 +1525,18 @@ pub async fn run_restore(
     // A chunk whose download or import failed is tried again after RESTORE_RETRY, with no new group needed; after a
     // restart the waiting ones are tried once, since a group may have come meanwhile.
     let mut failed = restarted;
+    // The join pass runs only while the restore follows the manifest (protocol/06 § Restore).
+    if clock.now() < owing.follow_until && !owing.pending.is_empty() && joins.any() {
+        joins.run(sink.as_ref()).await;
+    }
+    // Told once that nothing is still to join, when the joining ends with the follow window.
+    let mut joins_ended = false;
     loop {
         let following = clock.now() < owing.follow_until;
+        if !following && !joins_ended {
+            joins.end(sink.as_ref());
+            joins_ended = true;
+        }
         if owing.pending.is_empty() && !following {
             break;
         }
@@ -1238,8 +1557,20 @@ pub async fn run_restore(
         };
         let moved = held_now.as_ref().is_some_and(|(v, _)| Some(*v) != seen);
         if !grew && !failed && !moved {
-            // While following, the held manifest is looked at again after RESTORE_RETRY.
-            if !wait_for_retry(&mut nudges, following).await {
+            // A join that failed in a way that may pass later is tried again once its backoff is over, and only while
+            // following; a channel not known yet, or with no group, waits for a group change (a join is one too, which
+            // the next round imports for).
+            if following
+                && !owing.pending.is_empty()
+                && joins.due()
+                && joins.run(sink.as_ref()).await
+            {
+                continue;
+            }
+            // While following, the held manifest is looked at again after RESTORE_RETRY, and the join pass's own next
+            // pass (a cut pass's rest, a backoff) comes when it is due, if sooner.
+            let joining = (!owing.pending.is_empty()).then(|| joins.wait()).flatten();
+            if !wait_for_retry(&mut nudges, idle_wake(following, joining)).await {
                 return false;
             }
             continue;
@@ -1257,6 +1588,7 @@ pub async fn run_restore(
                     Ok(Fate::Gap | Fate::Skipped) => owing.tried.push(chunk),
                     Ok(Fate::Imported(out)) => {
                         touched |= out.imported > 0;
+                        joins.note(&out.waiting);
                         if out.unheld > 0 {
                             still.push(chunk);
                         } else {
@@ -1292,6 +1624,7 @@ pub async fn run_restore(
                     Ok(Fate::Skipped) => owing.tried.push(chunk),
                     Ok(Fate::Imported(out)) => {
                         touched |= out.imported > 0;
+                        joins.note(&out.waiting);
                         if out.unheld > 0 {
                             owing.pending.push(chunk);
                         } else {
@@ -1319,16 +1652,21 @@ pub async fn run_restore(
         if gaps.len() > gaps_before {
             sink.publish(RestoreState::Done { gaps: gaps.clone() });
         }
-        if let Err(e) = settle_marker(&marker, &owing, following) {
-            log::warn!("archive: the restore marker was not written ({})", e.kind());
+        settle(&c, &owing, following).await;
+        // No chunk waits for a group any more (imported, or dropped by a newer manifest): nothing is left to join.
+        if owing.pending.is_empty() && joins.any() {
+            joins.clear(sink.as_ref());
         }
-        if failed && !wait_for_retry(&mut nudges, true).await {
+        // After each round of imports: the channels its waiting entries name (a join is a group change, which the
+        // next round imports again for).
+        if following && !owing.pending.is_empty() && joins.any() {
+            joins.run(sink.as_ref()).await;
+        }
+        if failed && !wait_for_retry(&mut nudges, Some(RESTORE_RETRY)).await {
             return false;
         }
     }
-    if let Err(e) = settle_marker(&marker, &owing, false) {
-        log::warn!("archive: the restore marker was not removed ({})", e.kind());
-    }
+    settle(&c, &owing, false).await;
     settle_edits(|| (!leaving()).then(|| c.clone()), &report).await
 }
 
@@ -1381,9 +1719,9 @@ pub(super) async fn settle_edits(
 async fn full_restore(
     c: &CoreHandle,
     port: &dyn ArchivePort,
-    marker: &Path,
     follow_until: u64,
     sink: &dyn RestoreSink,
+    joins: &mut JoinPass,
 ) -> Result<(Owing, Vec<(DeviceId, u64)>, Option<u64>), String> {
     let mut owing = Owing {
         whole: false,
@@ -1391,9 +1729,7 @@ async fn full_restore(
         ..Owing::default()
     };
     let Some((version, mut list)) = full_list(c, port).await? else {
-        if let Err(e) = settle_marker(marker, &owing, true) {
-            log::warn!("archive: the restore marker was not written ({})", e.kind());
-        }
+        settle(c, &owing, true).await;
         // No archive at all: said as such, never as a restore that is done.
         sink.publish(RestoreState::NoArchive);
         return Ok((owing, Vec::new(), None));
@@ -1412,6 +1748,7 @@ async fn full_restore(
             Ok(Fate::Skipped) => owing.tried.push(*chunk),
             Ok(Fate::Imported(out)) => {
                 touched |= out.imported > 0;
+                joins.note(&out.waiting);
                 if out.unheld > 0 {
                     owing.pending.push(*chunk);
                 } else {
@@ -1432,9 +1769,7 @@ async fn full_restore(
     if touched {
         sink.restored().await;
     }
-    if let Err(e) = settle_marker(marker, &owing, true) {
-        log::warn!("archive: the restore marker was not written ({})", e.kind());
-    }
+    settle(c, &owing, true).await;
     log::info!(
         "archive: restored {total} chunks ({} gaps, {} waiting for a group)",
         gaps.len(),
@@ -1445,14 +1780,15 @@ async fn full_restore(
 }
 
 /// The marker after a round: removed when nothing waits and the window is over (`following` false), else written.
-fn settle_marker(marker: &Path, owing: &Owing, following: bool) -> std::io::Result<()> {
+fn settle_marker(
+    core: &mut dilla_core::client::ClientCore,
+    owing: &Owing,
+    following: bool,
+) -> Result<(), ClientError> {
     if owing.pending.is_empty() && !following {
-        match std::fs::remove_file(marker) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        }
+        core.archive_restore_marker_clear()
     } else {
-        write_marker(marker, owing)
+        core.archive_restore_marker_put(&marker_bytes(owing))
     }
 }
 
@@ -1475,7 +1811,7 @@ async fn full_list(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// The core takes a chunk list ascending by `(device_id, chunk_seq)` with no repeats, whatever order it was built in.
@@ -1503,52 +1839,98 @@ mod tests {
     /// those tried, and gone once none waits and the window is over. An older version's marker owes the whole archive.
     #[test]
     fn the_restore_marker_owes_the_whole_archive_then_the_waiting_chunks() {
-        let dir = tempfile::tempdir().unwrap();
-        let marker = dir.path().join(RESTORE_MARKER);
-        assert_eq!(read_marker(&marker), None);
-        mark_restore_owed_until(dir.path(), 77).unwrap();
+        let (core, _conn, _) = ready();
+        let mut c = core.lock().unwrap();
+        assert_eq!(read_marker(&c), None);
+        mark_restore_owed_until(&mut c, 77).unwrap();
         let whole = Owing {
             whole: true,
             follow_until: 77,
             ..Owing::default()
         };
-        assert_eq!(read_marker(&marker), Some(whole));
+        assert_eq!(read_marker(&c), Some(whole));
         let owing = Owing {
             whole: false,
             follow_until: 77,
             pending: vec![([3; 16], 4, [5; 32])],
             tried: vec![([3; 16], 5, [6; 32]), ([7; 16], 1, [8; 32])],
         };
-        settle_marker(&marker, &owing, false).unwrap();
-        assert_eq!(read_marker(&marker), Some(owing.clone()));
+        settle_marker(&mut c, &owing, false).unwrap();
+        assert_eq!(read_marker(&c), Some(owing.clone()));
         let done = Owing {
             pending: Vec::new(),
             ..owing
         };
-        settle_marker(&marker, &done, true).unwrap();
-        assert_eq!(read_marker(&marker), Some(done.clone()));
-        settle_marker(&marker, &done, false).unwrap();
-        assert_eq!(read_marker(&marker), None);
+        settle_marker(&mut c, &done, true).unwrap();
+        assert_eq!(read_marker(&c), Some(done.clone()));
+        settle_marker(&mut c, &done, false).unwrap();
+        assert_eq!(read_marker(&c), None);
         let old_whole = Owing {
             whole: true,
             ..Owing::default()
         };
+        // An older layout, or a kept value that does not decode, owes the whole archive.
         for old in [
             Vec::new(),
             encode_chunks(&[([3; 16], 4, [5; 32])]),
             vec![2, 0xff],
         ] {
-            std::fs::write(&marker, old).unwrap();
-            assert_eq!(read_marker(&marker), Some(old_whole.clone()));
+            c.archive_restore_marker_put(&old).unwrap();
+            assert_eq!(read_marker(&c), Some(old_whole.clone()));
         }
         // The sign-in's marker follows for 72 hours.
-        mark_restore_owed(dir.path()).unwrap();
-        let until = read_marker(&marker).unwrap().follow_until;
+        mark_restore_owed(&mut c).unwrap();
+        let until = read_marker(&c).unwrap().follow_until;
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_secs();
         assert!((now + FOLLOW - 5..=now + FOLLOW + 5).contains(&until));
+    }
+
+    /// An older version's plaintext marker file, v1 (the waiting chunks alone, or empty) or v2, is moved into the store
+    /// as it is and deleted: the store then says what the file said, and no marker file is left. A marker the store
+    /// holds already is kept over the file's.
+    #[test]
+    fn an_older_marker_file_is_moved_into_the_store() {
+        let v2 = Owing {
+            whole: false,
+            follow_until: 99,
+            pending: vec![([3; 16], 4, [5; 32])],
+            tried: vec![([7; 16], 1, [8; 32])],
+        };
+        let whole = Owing {
+            whole: true,
+            ..Owing::default()
+        };
+        for (file, said) in [
+            (marker_bytes(&v2), v2.clone()),
+            (encode_chunks(&[([3; 16], 4, [5; 32])]), whole.clone()),
+            (Vec::new(), whole.clone()),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join(RESTORE_MARKER), &file).unwrap();
+            let (core, _conn, _) = ready();
+            let mut c = core.lock().unwrap();
+            migrate_marker_file(&mut c, dir.path());
+            assert!(
+                !dir.path().join(RESTORE_MARKER).exists(),
+                "no marker file left"
+            );
+            assert_eq!(read_marker(&c), Some(said));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(RESTORE_MARKER), marker_bytes(&v2)).unwrap();
+        let (core, _conn, _) = ready();
+        let mut c = core.lock().unwrap();
+        mark_restore_owed_until(&mut c, 5).unwrap();
+        migrate_marker_file(&mut c, dir.path());
+        assert!(!dir.path().join(RESTORE_MARKER).exists());
+        assert_eq!(
+            read_marker(&c).unwrap().follow_until,
+            5,
+            "the store's stays"
+        );
     }
 
     // ---- the writer against an in-memory instance and a real core ----------------------------------------------
@@ -1559,13 +1941,13 @@ mod tests {
         0x1f, 0x9f, 0x2e, 0x1e, 0xce, 0x7d, 0xf4, 0xcb, 0x2a, 0xc0, 0x51, 0x90, 0xf3, 0x7f, 0xcc,
         0x1f, 0x9d,
     ];
-    type Conn = Arc<std::sync::Mutex<rusqlite::Connection>>;
-    const GROUP: [u8; 16] = [0x44; 16];
+    pub(crate) type Conn = Arc<std::sync::Mutex<rusqlite::Connection>>;
+    pub(crate) const GROUP: [u8; 16] = [0x44; 16];
     const PEER: [u8; 16] = [0x55; 16];
 
     /// The instance's archive routes, in memory: one manifest under compare-and-swap, this device's chunks, an
     /// optional quota on chunk bytes (`507` with `[used, quota]`), and deletes that can be made to fail.
-    struct Fake {
+    pub(crate) struct Fake {
         device: [u8; 16],
         s: std::sync::Mutex<Server>,
         /// The device a restore takes itself for: another one than the chunks' writer, unless a test says so.
@@ -1594,7 +1976,7 @@ mod tests {
     }
 
     impl Fake {
-        fn new(device: [u8; 16]) -> Arc<Self> {
+        pub(crate) fn new(device: [u8; 16]) -> Arc<Self> {
             Arc::new(Self {
                 device,
                 s: std::sync::Mutex::default(),
@@ -1718,7 +2100,7 @@ mod tests {
     }
 
     /// A stored message row at `seq` with an envelope of `len` bytes.
-    fn add_row(conn: &Conn, seq: u64, len: usize) {
+    pub(crate) fn add_row(conn: &Conn, seq: u64, len: usize) {
         conn.lock()
             .unwrap()
             .execute(
@@ -2064,18 +2446,335 @@ mod tests {
         assert_eq!(left, vec![1], "the listed chunk stays");
     }
 
+    // ---- a new own device (protocol/06 § Archive, "A new own device") --------------------------------------------
+
+    /// The instance's clock in these tests, far from any daily slot's edge that matters (the slot rule needs a day).
+    const ADD_NOW: u64 = 1_800_000_000;
+    const NEW: [u8; 16] = [0x61; 16];
+    const NEWER: [u8; 16] = [0x62; 16];
+
+    fn entry(device: [u8; 16], added_at: u64, revoked: bool) -> OwnEntry {
+        OwnEntry {
+            device,
+            added_at,
+            revoked,
+        }
+    }
+
+    /// The own list with this device (added a month ago) and `others`.
+    fn own_list(r: &Rig, others: &[OwnEntry]) -> Vec<OwnEntry> {
+        let mut list = vec![entry(r.fake.device, ADD_NOW - 30 * DAY, false)];
+        list.extend_from_slice(others);
+        list
+    }
+
+    /// A writer over `r`'s core and instance as a restart makes it, keeping its state in `dir`.
+    fn restart(r: &mut Rig, dir: Option<&Path>) {
+        let (tx, reports) = watch::channel(ArchiveReport::default());
+        r.writer = Writer::new(
+            r.core.clone(),
+            r.fake.clone(),
+            r.fake.device,
+            tx,
+            r.cadence.clone(),
+            dir,
+        );
+        r.reports = reports;
+    }
+
+    /// An own device added an hour ago is answered at the next tick with the entries that wait (the slot is a day
+    /// away), once: the same list again, and a later refresh of it, upload nothing more. Another device added later is
+    /// answered on its own.
+    #[tokio::test]
+    async fn a_new_own_device_is_answered_once_with_an_upload_at_the_next_tick() {
+        let mut r = rig();
+        r.cadence.set_now(ADD_NOW);
+        add_row(&r.conn, 1, 200);
+        assert_eq!(r.tick().await.chunks, 0, "the slot is a day away");
+        let list = own_list(&r, &[entry(NEW, ADD_NOW - 3600, false)]);
+        r.writer.note_own_list(&list).await;
+        let report = r.tick().await;
+        assert_eq!(
+            (report.chunks, report.failed.clone()),
+            (1, None),
+            "{report:?}"
+        );
+        assert_eq!(r.own_listed(), vec![1]);
+        // Nothing new: the answer is over.
+        assert_eq!(r.tick().await.chunks, 1);
+        add_row(&r.conn, 2, 200);
+        r.writer.note_own_list(&list).await;
+        assert_eq!(r.tick().await.chunks, 1, "answered already");
+        r.writer.note_own_list(&list).await;
+        assert_eq!(r.tick().await.chunks, 1, "a replayed list answers nothing");
+        let later = own_list(
+            &r,
+            &[
+                entry(NEW, ADD_NOW - 3600, false),
+                entry(NEWER, ADD_NOW - 60, false),
+            ],
+        );
+        r.writer.note_own_list(&later).await;
+        assert_eq!(r.tick().await.chunks, 2, "the next device is answered");
+    }
+
+    /// A list that only revokes answers nothing: a revoked device (even one added within the window) and the revocation
+    /// of an old one.
+    #[tokio::test]
+    async fn a_list_that_only_revokes_answers_nothing() {
+        let mut r = rig();
+        r.cadence.set_now(ADD_NOW);
+        add_row(&r.conn, 1, 200);
+        r.writer
+            .note_own_list(&own_list(
+                &r,
+                &[
+                    entry(NEW, ADD_NOW - 3600, true),
+                    entry(NEWER, ADD_NOW - 40 * DAY, true),
+                ],
+            ))
+            .await;
+        for _ in 0..3 {
+            assert_eq!(r.tick().await.chunks, 0);
+        }
+        assert_eq!(r.fake.s().chunk_puts, 0, "nothing went up");
+    }
+
+    /// The store's value of [`ANSWERED_KEY`].
+    fn answered_value(r: &Rig) -> Option<String> {
+        let raw = r.core.lock().unwrap().settings().unwrap();
+        setting_of(&raw, ANSWERED_KEY).unwrap()
+    }
+
+    /// The answered devices are kept in the store's encrypted settings, never in a plaintext file: after a restart the
+    /// same list (a ready reads it again) uploads nothing.
+    #[tokio::test]
+    async fn an_answered_device_is_not_answered_again_after_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = rig();
+        restart(&mut r, Some(dir.path()));
+        r.cadence.set_now(ADD_NOW);
+        add_row(&r.conn, 1, 200);
+        let list = own_list(&r, &[entry(NEW, ADD_NOW - 3600, false)]);
+        r.writer.note_own_list(&list).await;
+        assert_eq!(r.tick().await.chunks, 1);
+        assert_eq!(
+            answered_value(&r),
+            Some(format!(
+                "2:{}:{}",
+                ADD_NOW - NEW_DEVICE_WINDOW,
+                crate::state::hex(&NEW)
+            )),
+            "kept in the store"
+        );
+        restart(&mut r, Some(dir.path()));
+        add_row(&r.conn, 2, 200);
+        r.writer.note_own_list(&list).await;
+        for _ in 0..2 {
+            assert_eq!(r.tick().await.chunks, 0, "not after a restart");
+        }
+        assert_eq!(r.fake.s().chunk_puts, 1);
+    }
+
+    /// PR #338 review: the answered set's cutoff only rises, so an instance that sets its clock back cannot make an
+    /// answered device look new once the set no longer keeps it. B is answered; C, added 49 hours later, is answered
+    /// then, and B (now past the window) leaves the set; the clock goes back to when B was new, and B is not answered
+    /// again, nor after a restart.
+    #[tokio::test]
+    async fn a_clock_set_back_does_not_answer_a_device_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = rig();
+        restart(&mut r, Some(dir.path()));
+        let b = entry(NEW, ADD_NOW - 3600, false);
+        r.cadence.set_now(ADD_NOW);
+        add_row(&r.conn, 1, 200);
+        r.writer.note_own_list(&own_list(&r, &[b])).await;
+        assert_eq!(r.tick().await.chunks, 1, "B answered");
+        assert_eq!(r.tick().await.chunks, 1, "nothing new: the drain is over");
+        let later = ADD_NOW + 49 * 3600;
+        let c = entry(NEWER, later - 3600, false);
+        r.cadence.set_now(later);
+        add_row(&r.conn, 2, 200);
+        r.writer.note_own_list(&own_list(&r, &[b, c])).await;
+        assert_eq!(r.tick().await.chunks, 2, "C answered");
+        assert_eq!(r.tick().await.chunks, 2, "nothing new: the drain is over");
+        let kept = answered_value(&r).unwrap();
+        assert!(
+            !kept.contains(&crate::state::hex(&NEW)),
+            "B left the set: {kept}"
+        );
+        for restarted in [false, true] {
+            if restarted {
+                restart(&mut r, Some(dir.path()));
+            }
+            // The instance's clock back to when B was an hour old: B looks new.
+            r.cadence.set_now(ADD_NOW);
+            add_row(&r.conn, if restarted { 4 } else { 3 }, 200);
+            r.writer.note_own_list(&own_list(&r, &[b, c])).await;
+            // The instance's count: a restart starts the writer's own report again.
+            r.tick().await;
+            assert_eq!(
+                r.fake.s().chunk_puts,
+                2,
+                "B not answered again (restarted: {restarted})"
+            );
+        }
+    }
+
+    /// A kept value that does not read (empty, or not `1:` and hex ids) answers nothing.
+    #[tokio::test]
+    async fn an_unreadable_answered_value_answers_nothing() {
+        for bad in ["", "1:abc", "2:", "garbage"] {
+            let mut r = rig();
+            r.core
+                .lock()
+                .unwrap()
+                .setting_put(ANSWERED_KEY, bad)
+                .unwrap();
+            r.cadence.set_now(ADD_NOW);
+            add_row(&r.conn, 1, 200);
+            r.writer
+                .note_own_list(&own_list(&r, &[entry(NEW, ADD_NOW - 3600, false)]))
+                .await;
+            assert_eq!(r.tick().await.chunks, 0, "{bad:?}");
+        }
+    }
+
+    /// The first start of this release answers no device added before the 48-hour window (the answered set is empty
+    /// then), nor one listed before this device was (this device's sign-in list did not add it).
+    #[tokio::test]
+    async fn the_first_start_answers_no_device_added_long_ago() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = rig();
+        restart(&mut r, Some(dir.path()));
+        r.cadence.set_now(ADD_NOW);
+        add_row(&r.conn, 1, 200);
+        r.writer
+            .note_own_list(&own_list(
+                &r,
+                &[
+                    entry(NEW, ADD_NOW - NEW_DEVICE_WINDOW - 1, false),
+                    entry(NEWER, ADD_NOW - 3 * DAY, false),
+                ],
+            ))
+            .await;
+        assert_eq!(r.tick().await.chunks, 0, "older than 48 hours");
+        // A device signed in an hour ago finds one added two hours ago: listed before it, so no list it took added it.
+        let me = entry(r.fake.device, ADD_NOW - 3600, false);
+        r.writer
+            .note_own_list(&[me, entry(NEW, ADD_NOW - 7200, false)])
+            .await;
+        assert_eq!(r.tick().await.chunks, 0, "listed before this device");
+        assert_eq!(r.fake.s().chunk_puts, 0);
+    }
+
+    /// The answer drains the new entries one chunk a tick, at most [`DRAIN`] chunks; then the slot rule applies again,
+    /// from the next new entry.
+    #[tokio::test]
+    async fn the_answer_drains_at_most_eight_chunks_then_the_slot_rule_applies() {
+        let mut r = rig();
+        r.cadence.set_now(ADD_NOW);
+        r.writer
+            .note_own_list(&own_list(&r, &[entry(NEW, ADD_NOW - 3600, false)]))
+            .await;
+        for n in 1..=u64::from(DRAIN) {
+            add_row(&r.conn, n, 200);
+            let report = r.tick().await;
+            assert_eq!(
+                (report.chunks, report.failed.clone()),
+                (n, None),
+                "{report:?}"
+            );
+        }
+        let last = u64::from(DRAIN) + 1;
+        add_row(&r.conn, last, 200);
+        assert_eq!(r.tick().await.chunks, u64::from(DRAIN), "the drain is over");
+        r.cadence.set_now(slot_due(ADD_NOW, r.writer.slot) - 1);
+        assert_eq!(r.tick().await.chunks, u64::from(DRAIN));
+        r.cadence.set_now(slot_due(ADD_NOW, r.writer.slot));
+        assert_eq!(r.tick().await.chunks, last, "at the slot");
+    }
+
+    /// A tick with nothing new ends the drain early: a later entry waits for the slot.
+    #[tokio::test]
+    async fn the_drain_ends_at_the_first_tick_with_nothing_new() {
+        let mut r = rig();
+        r.cadence.set_now(ADD_NOW);
+        add_row(&r.conn, 1, 200);
+        r.writer
+            .note_own_list(&own_list(&r, &[entry(NEW, ADD_NOW - 3600, false)]))
+            .await;
+        assert_eq!(r.tick().await.chunks, 1);
+        assert_eq!(r.tick().await.chunks, 1, "nothing new");
+        add_row(&r.conn, 2, 200);
+        assert_eq!(r.tick().await.chunks, 1, "the slot rule again");
+    }
+
+    /// With no new entries nothing is uploaded (no chunk, no manifest), and the device counts as answered: an entry
+    /// written after it waits for the slot.
+    #[tokio::test]
+    async fn with_no_new_entries_nothing_is_uploaded_and_the_device_is_answered() {
+        let mut r = rig();
+        r.cadence.set_now(ADD_NOW);
+        r.writer
+            .note_own_list(&own_list(&r, &[entry(NEW, ADD_NOW - 3600, false)]))
+            .await;
+        assert_eq!(r.tick().await.chunks, 0);
+        let puts = {
+            let s = r.fake.s();
+            (s.chunk_puts, s.manifest_puts)
+        };
+        assert_eq!(puts, (0, 0), "nothing went up");
+        add_row(&r.conn, 1, 200);
+        assert_eq!(r.tick().await.chunks, 0, "answered with nothing");
+        assert_eq!(r.fake.s().chunk_puts, 0);
+    }
+
     // ---- the restore, and the edits it leaves without a message ------------------------------------------------
 
     const OTHER: [u8; 16] = [0x45; 16];
 
     /// What the client tells the restore, and what the restore tells the client.
     struct Sink {
+        /// Set: the join pass may join [`OTHER`]'s channel, which adds its group to this store.
+        join_into: std::sync::Mutex<Option<Conn>>,
+        /// The channels the join pass joined.
+        joined: std::sync::Mutex<Vec<[u8; 16]>>,
+        /// Every count still to join it was told.
+        left: std::sync::Mutex<Vec<u32>>,
         groups: std::sync::Mutex<BTreeSet<[u8; 16]>>,
         /// How often the restore asked for the groups (once a round).
         asked: std::sync::atomic::AtomicU64,
         state: std::sync::Mutex<RestoreState>,
         ended: watch::Sender<u64>,
         imports: Ongoing,
+    }
+
+    #[async_trait::async_trait]
+    impl super::super::restore_join::JoinPort for Sink {
+        async fn target(&self, channel: [u8; 16]) -> super::super::restore_join::Target {
+            use super::super::restore_join::Target;
+            if self.join_into.lock().unwrap().is_some() && channel == OTHER {
+                Target::Text
+            } else {
+                Target::Unknown
+            }
+        }
+        async fn join(
+            &self,
+            channel: [u8; 16],
+            _target: super::super::restore_join::Target,
+        ) -> super::super::restore_join::Joined {
+            self.joined.lock().unwrap().push(channel);
+            if let Some(conn) = self.join_into.lock().unwrap().as_ref() {
+                add_other(conn);
+            }
+            self.groups.lock().unwrap().insert(channel);
+            super::super::restore_join::Joined::Joined
+        }
+        fn joining(&self, left: u32) {
+            self.left.lock().unwrap().push(left);
+        }
     }
 
     #[async_trait::async_trait]
@@ -2200,7 +2899,7 @@ mod tests {
             )
             .unwrap();
         let dir = tempfile::tempdir().unwrap();
-        mark_restore_owed_until(dir.path(), follow_until).unwrap();
+        mark_restore_owed_until(&mut core.lock().unwrap(), follow_until).unwrap();
         let clock = Arc::new(Cadence::default());
         clock.set_now(NOW);
         Owed {
@@ -2208,6 +2907,9 @@ mod tests {
             conn,
             fake,
             sink: Arc::new(Sink {
+                join_into: std::sync::Mutex::default(),
+                joined: std::sync::Mutex::default(),
+                left: std::sync::Mutex::default(),
                 groups: std::sync::Mutex::new(BTreeSet::from([GROUP])),
                 asked: std::sync::atomic::AtomicU64::new(0),
                 state: std::sync::Mutex::default(),
@@ -2279,7 +2981,6 @@ mod tests {
             let run = run_restore(
                 self.core.clone(),
                 self.fake.clone(),
-                self.dir.path().to_owned(),
                 self.sink.clone(),
                 nudges,
                 self.report.clone(),
@@ -2325,6 +3026,77 @@ mod tests {
         }
     }
 
+    /// protocol/06 § Restore, "Joining for waiting entries": chunk 3's message waits for [`OTHER`], which this device does
+    /// not hold. After the round of imports the join pass joins that channel (and no other), and the next round imports
+    /// the chunk again: the message is stored and the restore ends.
+    #[tokio::test]
+    async fn the_restore_joins_the_channel_its_waiting_entries_name() {
+        let o = owed_with(&[], NOW + FOLLOW);
+        *o.sink.join_into.lock().unwrap() = Some(o.conn.clone());
+        let (_nudge, run) = o.run();
+        o.imported(OTHER, 3).await;
+        assert_eq!(*o.sink.joined.lock().unwrap(), vec![OTHER]);
+        // Nothing is still to join: the phones' card gives way to Done.
+        assert_eq!(o.sink.left.lock().unwrap().last(), Some(&0));
+        run.abort();
+    }
+
+    /// Re-review 2: the restore loop wakes for the join pass's own next pass: a pass cut at its cap is followed
+    /// [`super::super::restore_join::PAUSE`] later, not at [`RESTORE_RETRY`]; a backoff longer than that waits for the
+    /// manifest's look; after the window nothing times.
+    #[tokio::test(start_paused = true)]
+    async fn the_loop_wakes_for_a_cut_join_pass() {
+        use super::super::restore_join::{JoinPort, Joined, PAUSE, Target};
+        struct Refusing;
+        #[async_trait::async_trait]
+        impl JoinPort for Refusing {
+            async fn target(&self, _channel: [u8; 16]) -> Target {
+                Target::Text
+            }
+            async fn join(&self, _channel: [u8; 16], _target: Target) -> Joined {
+                Joined::Dropped
+            }
+        }
+        let mut joins = JoinPass::default();
+        let waiting: Vec<([u8; 16], u64)> = (0..45u8).map(|n| ([n; 16], 1)).collect();
+        joins.note(&waiting);
+        joins.run(&Refusing).await;
+        assert_eq!(
+            idle_wake(true, joins.wait()),
+            Some(PAUSE),
+            "the rest, 2 s on"
+        );
+        assert_eq!(idle_wake(true, None), Some(RESTORE_RETRY));
+        assert_eq!(
+            idle_wake(true, Some(RESTORE_RETRY * 10)),
+            Some(RESTORE_RETRY)
+        );
+        assert_eq!(idle_wake(false, joins.wait()), None, "after the window");
+    }
+
+    /// I1: after the follow window the join pass does not run at all: the chunk that waits for [`OTHER`] stays pending,
+    /// for a group change, and nothing is joined.
+    #[tokio::test]
+    async fn after_the_follow_window_nothing_is_joined() {
+        let o = owed();
+        *o.sink.join_into.lock().unwrap() = Some(o.conn.clone());
+        let (_nudge, run) = o.run();
+        o.attempt_ended().await;
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(
+            o.sink.joined.lock().unwrap().is_empty(),
+            "no join after the window"
+        );
+        assert_eq!(
+            *o.sink.left.lock().unwrap(),
+            vec![0],
+            "the window over: nothing is still to join"
+        );
+        assert!(!o.messages(OTHER).contains(&3));
+        assert!(!run.is_finished(), "the chunk still waits for its group");
+        run.abort();
+    }
+
     /// The message's chunk is missing: its edit is restored, and goes when the restore is over.
     #[tokio::test]
     async fn a_finished_restore_settles_the_edits() {
@@ -2346,14 +3118,14 @@ mod tests {
         r.fake.s().chunks.remove(&(r.fake.device, 1));
         let (nudge, run) = r.run();
         r.attempt_ended().await;
-        assert!(restore_owed(r.dir.path()), "chunk 3 waits");
+        assert!(restore_owed(&r.core.lock().unwrap()), "chunk 3 waits");
         assert_eq!(r.edit_passes(), 0);
         assert_eq!(r.edits(), [2]);
         add_other(&r.conn);
         r.sink.groups.lock().unwrap().insert(OTHER);
         nudge.send(()).unwrap();
         assert!(Owed::finished(run).await, "settled");
-        assert!(!restore_owed(r.dir.path()));
+        assert!(!restore_owed(&r.core.lock().unwrap()));
         assert_eq!(r.edits(), [0; 0]);
         assert_eq!(r.edit_passes(), 1);
     }
@@ -2369,7 +3141,7 @@ mod tests {
         drop(nudge);
         assert!(!Owed::finished(run).await, "nothing settled");
         assert_eq!(r.state(), RestoreState::Idle);
-        assert!(restore_owed(r.dir.path()));
+        assert!(restore_owed(&r.core.lock().unwrap()));
         assert_eq!(r.edits(), [2]);
         assert_eq!(r.edit_passes(), 0);
     }
@@ -2387,7 +3159,7 @@ mod tests {
         assert_eq!(r.messages(GROUP), [1]);
         assert_eq!(r.state(), RestoreState::Done { gaps: Vec::new() });
         // Still owed: the device follows the manifest.
-        assert!(restore_owed(r.dir.path()));
+        assert!(restore_owed(&r.core.lock().unwrap()));
         assert!(!run.is_finished());
         r.list_later();
         nudge.send(()).unwrap();
@@ -2399,7 +3171,7 @@ mod tests {
         r.clock.set_now(NOW + FOLLOW);
         nudge.send(()).unwrap();
         assert!(Owed::finished(run).await, "settled");
-        assert!(!restore_owed(r.dir.path()));
+        assert!(!restore_owed(&r.core.lock().unwrap()));
         assert_eq!(r.edit_passes(), 1);
     }
 
@@ -2419,7 +3191,7 @@ mod tests {
         let (_nudge, run) = r.run();
         assert!(Owed::finished(run).await, "settled");
         assert_eq!(r.messages(GROUP), [1]);
-        assert!(!restore_owed(r.dir.path()));
+        assert!(!restore_owed(&r.core.lock().unwrap()));
     }
 
     /// A later chunk for a group this device does not hold yet waits (it is not marked tried), also across a restart,
@@ -2500,7 +3272,10 @@ mod tests {
         .unwrap();
         let list = decode_chunks(&at_least(&raw, 2).unwrap()[1]).unwrap();
         let two: Vec<_> = list.iter().filter(|c| c.1 == 2).copied().collect();
+        // As an older version left it, in a plaintext file: the start moves it into the store.
         std::fs::write(r.dir.path().join(RESTORE_MARKER), encode_chunks(&two)).unwrap();
+        migrate_marker_file(&mut r.core.lock().unwrap(), r.dir.path());
+        assert!(!r.dir.path().join(RESTORE_MARKER).exists());
         r.conn
             .lock()
             .unwrap()
@@ -2511,6 +3286,31 @@ mod tests {
         // Chunk 1, which the old marker did not name, came back; nothing is there twice.
         assert_eq!(r.messages(GROUP), [1]);
         assert_eq!(count(), before);
+    }
+
+    /// A restart resumes from the marker the store keeps: the chunk that waits for [`OTHER`] is kept pending there (no
+    /// whole restore owed any more), and the next run, once the group is held, imports it and ends.
+    #[tokio::test]
+    async fn a_restart_resumes_from_the_stored_marker() {
+        let r = owed();
+        let (_nudge, run) = r.run();
+        r.attempt_ended().await;
+        r.imported(GROUP, 1).await;
+        run.abort();
+        let kept = read_marker(&r.core.lock().unwrap()).expect("still owed");
+        assert!(!kept.whole, "the whole archive was gone through");
+        assert_eq!(kept.pending.len(), 1, "the chunk for OTHER waits");
+        assert!(!r.dir.path().join(RESTORE_MARKER).exists(), "never a file");
+        add_other(&r.conn);
+        r.sink.groups.lock().unwrap().insert(OTHER);
+        let (_nudge, run) = r.run();
+        r.imported(OTHER, 3).await;
+        assert!(Owed::finished(run).await);
+        assert_eq!(
+            read_marker(&r.core.lock().unwrap()),
+            None,
+            "done: the marker is gone"
+        );
     }
 
     /// While following, a chunk this device uploaded itself is not downloaded: its entries are in the store already.

@@ -142,6 +142,11 @@ struct Fake {
     /// How many of the next own-list reads and `confirmed` calls fail.
     own_list_fails: AtomicUsize,
     confirmed_fails: AtomicUsize,
+    /// Set: the next read of another user's list reads the list, then waits until it is notified before it answers
+    /// (what it read then is what it answers, as a read on the wire is).
+    list_hold: Mutex<Option<Arc<tokio::sync::Notify>>>,
+    /// Set: `refs_ingest` of a list that names nothing drops the user's record, as the core does.
+    ingest_drops: AtomicBool,
 }
 
 impl Fake {
@@ -168,6 +173,8 @@ impl Fake {
             restored: Mutex::default(),
             own_list_fails: AtomicUsize::new(0),
             confirmed_fails: AtomicUsize::new(0),
+            list_hold: Mutex::default(),
+            ingest_drops: AtomicBool::new(false),
         }
     }
 
@@ -284,7 +291,13 @@ impl Ports for Fake {
         owed.extend(self.dms.iter().copied());
         Ok(())
     }
-    async fn refs_ingest(&self, _: UserId, _: Vec<u8>) -> Result<(bool, bool), String> {
+    async fn refs_ingest(&self, user: UserId, list: Vec<u8>) -> Result<(bool, bool), String> {
+        if self.ingest_drops.load(Ordering::SeqCst) && list == list_of(&[]) {
+            self.records
+                .lock()
+                .unwrap()
+                .remove(&AvatarTarget::User(user));
+        }
         Ok((false, false))
     }
     async fn history_ingest(&self, _: UserId) {}
@@ -383,14 +396,19 @@ impl Ports for Fake {
             self.note("list".into());
             return Ok(list_of(&self.refs.lock().unwrap()));
         }
-        Ok(list_of(
+        let read = list_of(
             self.others
                 .lock()
                 .unwrap()
                 .get(&user)
                 .map(Vec::as_slice)
                 .unwrap_or(&[]),
-        ))
+        );
+        let hold = self.list_hold.lock().unwrap().take();
+        if let Some(hold) = hold {
+            hold.notified().await;
+        }
+        Ok(read)
     }
 }
 
@@ -1443,4 +1461,36 @@ async fn an_oversized_record_is_never_fetched_and_is_marked_bad() {
         // Bad either way: never planned again.
         assert!(pump(&rt, &fake).await.is_empty());
     }
+}
+
+/// CI on #338 (`removal_falls_back_to_initials_everywhere`): a read of Alice's list is under way (here it read her list
+/// while she still had a picture, and its answer is slow) when her removal asks for the list again. The second ask is not
+/// dropped: once the first read ends, the list is read once more, and the entry goes.
+#[tokio::test]
+async fn a_list_asked_for_while_one_is_read_is_read_again_after_it() {
+    let rt = Arc::new(Runtime::default());
+    let fake = Arc::new(Fake::new());
+    fake.ingest_drops.store(true, Ordering::SeqCst);
+    let p: Arc<dyn Ports> = fake.clone();
+    fake.others.lock().unwrap().insert(ALICE, vec![r(B1, 5, 5)]);
+    fake.record(AvatarTarget::User(ALICE), B1);
+    let hold = Arc::new(tokio::sync::Notify::new());
+    *fake.list_hold.lock().unwrap() = Some(hold.clone());
+    let first = {
+        let (rt, p) = (rt.clone(), p.clone());
+        tokio::spawn(async move { refresh_user(&rt, p.as_ref(), ALICE).await })
+    };
+    while fake.reads(ALICE) == 0 {
+        tokio::task::yield_now().await;
+    }
+    // Alice removes her picture while the first read's answer is on its way.
+    fake.others.lock().unwrap().insert(ALICE, Vec::new());
+    refresh_user(&rt, p.as_ref(), ALICE).await;
+    hold.notify_one();
+    first.await.unwrap();
+    assert_eq!(fake.reads(ALICE), 2, "read again after the first");
+    assert!(
+        !fake.state.lock().unwrap().users.contains_key(&ALICE),
+        "the entry is gone"
+    );
 }

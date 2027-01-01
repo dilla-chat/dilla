@@ -33,6 +33,7 @@ type Client struct {
 	pending map[uint64]chan gateway.SocketResponse
 	order   []uint64 // response ids in arrival order
 	errs    []string // codes of error frames, in arrival order
+	pushed  [][]byte // every other frame, in arrival order
 	closed  chan struct{}
 	readErr error
 }
@@ -172,8 +173,27 @@ func (c *Client) readLoop() {
 				c.errs = append(c.errs, fmt.Sprint(payload[1]))
 			}
 			c.mu.Unlock()
+		default:
+			c.mu.Lock()
+			c.pushed = append(c.pushed, b)
+			c.mu.Unlock()
 		}
 	}
+}
+
+// Pushed answers the payload of every frame of op the server sent on its own since Dial, in
+// arrival order.
+func (c *Client) Pushed(op gateway.Op) []cbor.RawMessage {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []cbor.RawMessage
+	for _, b := range c.pushed {
+		var elems []cbor.RawMessage
+		if got, ok := gateway.FrameOp(b); ok && got == op && cborx.Unmarshal(b, &elems) == nil && len(elems) == 4 {
+			out = append(out, elems[3])
+		}
+	}
+	return out
 }
 
 // Send writes one request frame and returns its id without waiting for the answer.

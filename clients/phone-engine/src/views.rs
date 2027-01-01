@@ -72,6 +72,8 @@ pub enum RestorePhase {
     None,
     /// `done` of `total` chunks of the archive were read, newest first.
     Restoring,
+    /// The chunks are read and `joining` conversations they name are still to join (the restore's join pass).
+    Joining,
     /// Every chunk was tried; `gaps` could not be restored.
     Done,
     /// The account has no history archive at all: nothing can be restored ("No history backup was found.").
@@ -83,6 +85,8 @@ pub struct RestoreView {
     pub phase: RestorePhase,
     pub done: u32,
     pub total: u32,
+    /// Conversations still to join; 0 unless `phase` is `Joining`.
+    pub joining: u32,
     pub gaps: u32,
 }
 
@@ -602,11 +606,11 @@ pub fn status(s: &AppState) -> StatusView {
         },
         user_id: account.user_id.map(|u| u.hex()),
         username: account.username.clone(),
-        restore: restore(&s.restore),
+        restore: restore(&s.restore, s.restore_joining),
     }
 }
 
-fn restore(r: &dilla_client::state::restore::RestoreState) -> RestoreView {
+fn restore(r: &dilla_client::state::restore::RestoreState, joining: u32) -> RestoreView {
     use dilla_client::state::restore::RestoreState;
     let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     let (phase, done, total, gaps) = match r {
@@ -615,10 +619,16 @@ fn restore(r: &dilla_client::state::restore::RestoreState) -> RestoreView {
         RestoreState::Done { gaps } => (RestorePhase::Done, 0, 0, count(gaps.len())),
         RestoreState::NoArchive => (RestorePhase::NoArchive, 0, 0, 0),
     };
+    // The join pass runs once the chunks are read: after `Done`, and after a restart, where the state stays `Idle`.
+    let (phase, joining) = match phase {
+        RestorePhase::None | RestorePhase::Done if joining > 0 => (RestorePhase::Joining, joining),
+        _ => (phase, 0),
+    };
     RestoreView {
         phase,
         done,
         total,
+        joining,
         gaps,
     }
 }
