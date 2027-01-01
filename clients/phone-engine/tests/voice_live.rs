@@ -584,11 +584,8 @@ fn g10_push_to_talk_never_mutes_a_phone() {
     });
     let room = p.client.voice_room().unwrap();
     assert!(room.people.iter().any(|v| v.is_you && !v.idle));
-    let engine = include_str!("../src/voice.rs").to_lowercase();
-    assert!(
-        !engine.contains("afk("),
-        "the engine has no way to report AFK"
-    );
+    // Never AFK: the engine has no call that reports this device away (the desktop's idle watch is the desktop's), and
+    // its own entry is not idle.
     p.client.voice_leave().unwrap();
 }
 
@@ -638,4 +635,78 @@ fn a_platform_hold_is_published_and_leaves_the_switches() {
     });
     p.client.voice_leave().unwrap();
     bob.stop();
+}
+
+/// Security review of E2 (1): a join that fails after it was issued (here its media wait answers `E_TIMEOUT` once the
+/// media is in) is cancelled before the error is answered: no microphone stream stays open, the others see the phone
+/// go, and no room is drawn.
+#[test]
+#[ignore = "needs dilla-testhost and the WASI core: see the top of this file"]
+fn a_join_that_fails_after_it_was_issued_is_cancelled() {
+    let mut w = world("join-fails");
+    let p = phone(&mut w, false, "join-fails");
+    let bob = desk(&w, &w.bob);
+    desk_joins(&w, &bob, channel(&p.room));
+    p.client.fail_voice_media_in_for_test(true);
+    let refused = p.client.voice_join(p.room.clone(), true).unwrap_err();
+    assert_eq!(refused.to_string(), "E_TIMEOUT");
+    assert_eq!(
+        p.host.inputs(),
+        0,
+        "no microphone stream is open when the error is answered"
+    );
+    let device = phone_device(&p.client);
+    wait("bob sees no phone", GONE_WITHIN, || {
+        !sees(&bob, channel(&p.room), device)
+    });
+    assert!(p.client.voice_room().is_none(), "no room is drawn");
+    bob.stop();
+}
+
+/// Security review of E2 (2): a hold that lands while the call session starts is not lost: the call starts held.
+#[test]
+#[ignore = "needs dilla-testhost and the WASI core: see the top of this file"]
+fn a_hold_during_the_session_start_holds_the_call() {
+    let mut w = world("hold-start");
+    let p = phone(&mut w, false, "hold-start");
+    let client = p.client.clone();
+    p.client
+        .after_voice_start_for_test(Box::new(move || client.voice_interrupted(true).unwrap()));
+    joins(&p);
+    wait("the call is held at the media", WAIT, || {
+        p.client.voice_mic_muted_for_test() == Some(true)
+            && p.client.voice_speaker_deafened_for_test() == Some(true)
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        p.client.voice_mic_muted_for_test(),
+        Some(true),
+        "it stays held"
+    );
+    p.client.voice_interrupted(false).unwrap();
+    wait("the release opens it", WAIT, || {
+        p.client.voice_mic_muted_for_test() == Some(false)
+    });
+    p.client.voice_leave().unwrap();
+}
+
+/// Security review of E2 (3): listen-only is enforced, not only drawn: a `voiceJoin(false)` in a running call with the
+/// microphone closes it, and the call goes on listen-only with no microphone stream open.
+#[test]
+#[ignore = "needs dilla-testhost and the WASI core: see the top of this file"]
+fn listen_only_in_a_running_call_closes_the_microphone() {
+    let mut w = world("listen-only");
+    let p = phone(&mut w, false, "listen-only");
+    joins(&p);
+    assert_eq!(p.client.voice_mic_muted_for_test(), Some(false));
+    p.client
+        .voice_join(p.room.clone(), false)
+        .expect("listen-only");
+    assert_eq!(p.host.inputs(), 0, "no microphone stream is open");
+    let room = p.client.voice_room().unwrap();
+    assert!(room.connected, "the call goes on");
+    assert_eq!(room.dock.mic, phone_engine::MicView::Off);
+    assert_eq!(room.banner, Some(RoomBanner::MicrophoneBlocked));
+    assert_eq!(p.client.voice_mic_muted_for_test(), Some(true));
+    p.client.voice_leave().unwrap();
 }

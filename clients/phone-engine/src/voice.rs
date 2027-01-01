@@ -207,17 +207,29 @@ pub struct RoomView {
 pub(crate) struct VoiceSlot {
     /// Made at the first join, gone at `end_voice`.
     session: Mutex<Option<CallSession>>,
+    /// The session's platform controls. `held` and `mic_off` are stored and applied under this lock, and a new session's
+    /// controls are installed (with both applied) under it before the session can join: no hold or listen-only choice
+    /// is lost between a session's start and its controls.
     controls: Mutex<Option<PlatformControls>>,
     /// `end_voice` began: no new join.
     closed: AtomicBool,
-    /// The last join was listen-only (`micAllowed` false): the platform says the microphone is denied.
-    mic_denied: Arc<AtomicBool>,
+    /// The last `voiceJoin` did not allow the microphone: the platform's `mic_off` (the follower closes a running call's
+    /// microphone at once; a join is listen-only).
+    mic_off: AtomicBool,
+    /// The mode the current call joined with: listen-only (what the room draws as `MicView::Off`).
+    listen_only: AtomicBool,
     /// `voiceInterrupted(true)` holds.
     held: AtomicBool,
     /// The channel of the last join, until `voiceLeave`: its room is drawn, with its end, after the call ended.
     active: Mutex<Option<ChannelId>>,
     #[cfg(feature = "testing")]
     host: Mutex<Option<Arc<dyn dilla_media::devices::AudioHost>>>,
+    /// Test hook: runs once between the call session's start and its controls' install.
+    #[cfg(feature = "testing")]
+    after_start: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Test hook: the join's wait for its media answers `E_TIMEOUT` once the media is in (a lost answer).
+    #[cfg(feature = "testing")]
+    media_in_fails: AtomicBool,
 }
 
 /// The phone's input stage: the input volume and the sensitivity gate as set; push to talk never turns it off here.
@@ -368,18 +380,35 @@ impl PhoneClient {
         if !media_ready() {
             return Err(refused(VOICE_NOT_READY));
         }
-        self.voice.mic_denied.store(!mic_allowed, Ordering::Release);
+        // The choice applies at once: a running call's microphone closes now if it is not allowed.
+        let changes_mode =
+            self.in_call() && self.voice.listen_only.load(Ordering::Acquire) == mic_allowed;
+        self.set_mic_off(!mic_allowed);
         let live = self.with_session(|s| s.media_live())?;
         if !live && media_busy()? {
             return Err(refused("E_CALL_BUSY"));
+        }
+        // A call of the other mode is left and joined again: a listen-only join opens no microphone, and a join with it
+        // publishes one.
+        if changes_mode {
+            let _ = self.leave_call();
         }
         *lock(&self.voice.active) = Some(channel);
         let joined = self
             .with(|c| c.voice().join(channel))
             .and_then(|answer| self.answered(answer))
             .and_then(|()| self.media_in());
-        if joined.is_err() {
-            *lock(&self.voice.active) = None;
+        match joined {
+            Ok(()) => self
+                .voice
+                .listen_only
+                .store(!mic_allowed, Ordering::Release),
+            Err(_) => {
+                // The join was issued: it is cancelled (the leave ends the call's media, the microphone with it) before
+                // the error is answered.
+                let _ = self.leave_call();
+                *lock(&self.voice.active) = None;
+            }
         }
         self.changes.poke();
         joined
@@ -428,7 +457,8 @@ impl PhoneClient {
                 .as_ref()
                 .is_some_and(CallSession::media_joined);
         let (mod_muted, mod_deafened) = dilla_client::features::voice_moderation::own_locked(&s);
-        let denied = self.voice.mic_denied.load(Ordering::Acquire);
+        let denied =
+            self.voice.listen_only.load(Ordering::Acquire) && phase != CallPhaseView::Ended;
         let mic_lost = s.voice.notice == Some(VoiceNotice::MicLost);
         let mic = if denied || mic_lost {
             MicView::Off
@@ -494,9 +524,12 @@ impl PhoneClient {
     /// own switches untouched; `OnHoldForPhoneCall`.
     pub fn voice_interrupted(&self, on: bool) -> Result<(), EngineError> {
         self.voice_running()?;
-        self.voice.held.store(on, Ordering::Release);
-        if let Some(controls) = lock(&self.voice.controls).as_ref() {
-            controls.hold(on);
+        {
+            let controls = lock(&self.voice.controls);
+            self.voice.held.store(on, Ordering::Release);
+            if let Some(controls) = controls.as_ref() {
+                controls.hold(on);
+            }
         }
         self.with(|c| c.voice().set_platform_hold(on))?;
         self.changes.poke();
@@ -542,14 +575,9 @@ impl PhoneClient {
     fn with_session<T>(&self, f: impl FnOnce(&CallSession) -> T) -> Result<T, EngineError> {
         let mut slot = lock(&self.voice.session);
         if slot.is_none() {
-            let denied = self.voice.mic_denied.clone();
-            let (platform, controls) = Platform::new(
-                Arc::new(move || denied.load(Ordering::Acquire)),
-                false,
-                phone_stage,
-                QUIT_WAIT,
-            );
-            controls.hold(self.voice.held.load(Ordering::Acquire));
+            // The phone's own permission comes as `micAllowed` (the platform's `mic_off`), not from the OS here.
+            let (platform, controls) =
+                Platform::new(Arc::new(|| false), false, phone_stage, QUIT_WAIT);
             #[cfg(feature = "testing")]
             let host = lock(&self.voice.host)
                 .clone()
@@ -558,9 +586,35 @@ impl PhoneClient {
             let host = dilla_media::devices::system();
             let started = self.with(|c| CallSession::start(c, Parts::audio(platform, host)))?;
             *slot = Some(started.map_err(|_| refused("E_RUNTIME"))?);
-            *lock(&self.voice.controls) = Some(controls);
+            #[cfg(feature = "testing")]
+            if let Some(hook) = lock(&self.voice.after_start).take() {
+                hook();
+            }
+            // Installed with the hold and the microphone's choice as they are now, under the lock they are changed under,
+            // before this returns and the session can join.
+            let mut installed = lock(&self.voice.controls);
+            controls.hold(self.voice.held.load(Ordering::Acquire));
+            controls.microphone_allowed(!self.voice.mic_off.load(Ordering::Acquire));
+            *installed = Some(controls);
         }
         Ok(f(slot.as_ref().expect("made above")))
+    }
+
+    /// Stores whether the microphone is not allowed and applies it to the session's controls, under their lock.
+    fn set_mic_off(&self, off: bool) {
+        let controls = lock(&self.voice.controls);
+        self.voice.mic_off.store(off, Ordering::Release);
+        if let Some(controls) = controls.as_ref() {
+            controls.microphone_allowed(!off);
+        }
+    }
+
+    /// Whether this phone is in a call: joining, in it, or its media still live.
+    fn in_call(&self) -> bool {
+        self.state().voice.call.phase != CallPhase::Idle
+            || lock(&self.voice.session)
+                .as_ref()
+                .is_some_and(CallSession::media_live)
     }
 
     /// Waits until the joined call's media is in its room, or the call ended (its code), within the engine's limit.
@@ -571,6 +625,10 @@ impl PhoneClient {
                 .as_ref()
                 .is_some_and(CallSession::media_joined)
             {
+                #[cfg(feature = "testing")]
+                if self.voice.media_in_fails.load(Ordering::Acquire) {
+                    return Err(refused("E_TIMEOUT"));
+                }
                 return Ok(());
             }
             let s = self.state();
@@ -658,6 +716,16 @@ impl PhoneClient {
         lock(&self.voice.session)
             .as_ref()
             .and_then(CallSession::speaker_deafened)
+    }
+
+    /// Runs `hook` once, between the next call session's start and its controls' install.
+    pub fn after_voice_start_for_test(&self, hook: Box<dyn FnOnce() + Send>) {
+        *lock(&self.voice.after_start) = Some(hook);
+    }
+
+    /// The join's wait for its media answers `E_TIMEOUT` once the media is in, until `false`.
+    pub fn fail_voice_media_in_for_test(&self, on: bool) {
+        self.voice.media_in_fails.store(on, Ordering::Release);
     }
 
     /// The current call's microphone follower panics at its next change (gate G7).

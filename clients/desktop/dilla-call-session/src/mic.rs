@@ -65,6 +65,9 @@ pub struct MicInputs {
     /// person's own switches are not touched, so their choice comes back with the release. Its sender gone, the last
     /// hold stands.
     pub hold: watch::Receiver<bool>,
+    /// While true (the person did not allow the microphone: a listen-only join) the microphone is closed and the
+    /// speaker plays; a change applies to a running call at once. Its sender gone, the last value stands.
+    pub mic_off: watch::Receiver<bool>,
     pub ptt_allowed: bool,
 }
 
@@ -83,6 +86,7 @@ pub(crate) fn follow_mute<F: FnMut((bool, bool))>(
         mut asks,
         prefs,
         mut hold,
+        mut mic_off,
         ptt_allowed,
     } = inputs;
     let mut apply = EndsClosed(apply);
@@ -90,15 +94,18 @@ pub(crate) fn follow_mute<F: FnMut((bool, bool))>(
         let mut applied = None;
         let mut asking = true;
         let mut holding = true;
+        let mut offing = true;
         loop {
             // The ask last: it is the newer of the two.
             let s = states.borrow_and_update().clone();
             let ask = *asks.borrow_and_update();
             let held = *hold.borrow_and_update();
+            let off = *mic_off.borrow_and_update();
             let want = if held {
                 (true, true)
             } else {
-                mic_want(&prefs, &s, ask, ptt_allowed)
+                let (muted, deafened) = mic_want(&prefs, &s, ask, ptt_allowed);
+                (muted || off, deafened)
             };
             if applied != Some(want) {
                 (apply.0)(want);
@@ -108,6 +115,7 @@ pub(crate) fn follow_mute<F: FnMut((bool, bool))>(
                 r = states.changed() => if r.is_err() { return },
                 r = asks.changed(), if asking => asking = r.is_ok(),
                 r = hold.changed(), if holding => holding = r.is_ok(),
+                r = mic_off.changed(), if offing => offing = r.is_ok(),
             }
         }
     }
@@ -269,6 +277,8 @@ mod tests {
         prefs: dilla_client::prefs::Prefs,
         /// The platform's hold ([`crate::Platform`]): another call or the audio session took the media.
         hold: watch::Sender<bool>,
+        /// The person did not allow the microphone ([`crate::Platform`]).
+        mic_off: watch::Sender<bool>,
         ptt_allowed: bool,
         follower: std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>,
         applied: std::sync::mpsc::Receiver<(bool, bool)>,
@@ -301,12 +311,14 @@ mod tests {
             let (states, rx) = watch::channel(Arc::new(s));
             let (asks, asked) = watch::channel(HELD);
             let (hold, held) = watch::channel(false);
+            let (mic_off, off) = watch::channel(false);
             let (tx, applied) = std::sync::mpsc::channel();
             let inputs = MicInputs {
                 states: rx,
                 asks: asked,
                 prefs: prefs.clone(),
                 hold: held,
+                mic_off: off,
                 ptt_allowed,
             };
             let follower = Box::pin(follow_mute(inputs, move |want| {
@@ -318,6 +330,7 @@ mod tests {
                 asks,
                 prefs,
                 hold,
+                mic_off,
                 ptt_allowed,
                 follower,
                 applied,
@@ -345,6 +358,7 @@ mod tests {
                 asks: self.asks.subscribe(),
                 prefs: self.prefs.clone(),
                 hold: self.hold.subscribe(),
+                mic_off: self.mic_off.subscribe(),
                 ptt_allowed: self.ptt_allowed,
             }
         }
@@ -842,5 +856,28 @@ mod tests {
             ..HELD
         };
         assert_eq!(mic_want(&f.prefs, &s, muted, false), (true, false));
+    }
+
+    /// Security review of E2 (3): listen-only is what the follower applies, not only what is shown. The microphone not
+    /// allowed closes a running call's microphone at once (the speaker plays on), whatever the person's switches say;
+    /// allowed again, their choice stands.
+    #[test]
+    fn a_microphone_not_allowed_closes_a_running_call_at_once() {
+        let mut f = Followed::start("mic-off");
+        assert_eq!(f.change(|_| {}), vec![(false, false)], "open");
+        f.mic_off.send_replace(true);
+        assert!(!f.poll(), "it follows on");
+        assert_eq!(
+            f.applied.try_iter().collect::<Vec<_>>(),
+            vec![(true, false)],
+            "closed, the speaker plays"
+        );
+        assert_eq!(f.ask(HELD), vec![], "no ask opens it");
+        f.mic_off.send_replace(false);
+        assert!(!f.poll());
+        assert_eq!(
+            f.applied.try_iter().collect::<Vec<_>>(),
+            vec![(false, false)]
+        );
     }
 }

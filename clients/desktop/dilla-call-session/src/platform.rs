@@ -22,6 +22,9 @@ pub struct Platform {
     /// Bumped on every audio route change ([`PlatformControls::route_changed`]): the call's microphone and speaker reopen
     /// on the device each now names (the system default when none is chosen).
     pub route: watch::Receiver<u64>,
+    /// The person did not allow the microphone ([`PlatformControls::microphone_allowed`]): a join is listen-only, and a
+    /// running call's microphone closes at once.
+    pub mic_off: watch::Receiver<bool>,
     /// The microphone's input stage (its volume and its sensitivity gate) from the voice values: the desktop's is its
     /// microphone test's (`voice_settings::mic_test::input_config`), where push to talk turns the gate off.
     pub mic_stage: fn(&VoiceValues) -> InputConfig,
@@ -34,6 +37,7 @@ pub struct Platform {
 pub struct PlatformControls {
     hold: watch::Sender<bool>,
     route: watch::Sender<u64>,
+    mic_off: watch::Sender<bool>,
 }
 
 impl Platform {
@@ -47,25 +51,28 @@ impl Platform {
     ) -> (Platform, PlatformControls) {
         let (hold_tx, hold) = watch::channel(false);
         let (route_tx, route) = watch::channel(0);
+        let (mic_off_tx, mic_off) = watch::channel(false);
         (
             Platform {
                 microphone_denied,
                 ptt_allowed,
                 hold,
                 route,
+                mic_off,
                 mic_stage,
                 quit_wait,
             },
             PlatformControls {
                 hold: hold_tx,
                 route: route_tx,
+                mic_off: mic_off_tx,
             },
         )
     }
 
-    /// Whether the OS denies the app the microphone now (it would only send silence).
+    /// Whether the OS denies the app the microphone now (it would only send silence), or the person did not allow it.
     pub fn microphone_denied(&self) -> bool {
-        (self.microphone_denied)()
+        *self.mic_off.borrow() || (self.microphone_denied)()
     }
 
     /// Whether the platform holds the call now.
@@ -78,6 +85,12 @@ impl PlatformControls {
     /// Puts every session of the platform on hold (`true`) or takes it off.
     pub fn hold(&self, on: bool) {
         self.hold.send_replace(on);
+    }
+
+    /// The person allows the microphone (`true`) or not: not allowed, every session's call is listen-only from now on
+    /// and a running call's microphone closes at once.
+    pub fn microphone_allowed(&self, on: bool) {
+        self.mic_off.send_replace(!on);
     }
 
     /// The audio route changed (a headset came or went, the speaker was chosen): the microphone and speaker reopen.

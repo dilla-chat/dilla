@@ -1711,6 +1711,7 @@ impl Ctx {
             asks,
             prefs: self.prefs.clone(),
             hold: self.platform.hold.clone(),
+            mic_off: self.platform.mic_off.clone(),
             ptt_allowed: self.platform.ptt_allowed,
         }
     }

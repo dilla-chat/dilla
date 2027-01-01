@@ -535,3 +535,7 @@ only. The Android notification is `VISIBILITY_PRIVATE`, its public version "Voic
   muted and deafened (`voice_self`, through dilla-client's `Voice::set_platform_hold`), its own switches untouched.
   `nextChange` answers a change of who speaks at most five times a second. The gates are `tests/voice_live.rs` (G1-G8,
   G10, the hold) and `tests/hook_enforced.rs` (G9).
+- 1 January 2027, the security review of E2: a `voiceJoin` that fails after its join went out leaves before it answers
+  (no microphone left open); a hold that lands while the call session starts holds the call; `voiceJoin(micAllowed:
+  false)` in a running call closes its microphone at once and joins again listen-only (and `true` joins again with it),
+  so `MicView.Off` is drawn only for a call that really is listen-only.
