@@ -260,10 +260,42 @@ extension SessionTests {
     let v = try await inLounge()
     let session = v.session
     session.room?.send(.deafen)
-    try await until("deafened, the microphone shown on") { session.room?.state.dock.deafened == true && session.room?.state.dock.mic == .on }
+    try await until("deafened, the microphone shown muted") { session.room?.state.dock.deafened == true && session.room?.state.dock.mic == .muted }
     session.room?.send(.mic)
     try await until("heard again") { session.room?.state.dock.deafened == false && session.room?.state.dock.mic == .on }
     #expect(v.system.requests.contains { if case .mute(_, false) = $0 { true } else { false } }, "the lock screen shows the unmute")
+  }
+
+  /// A deafen pressed, then an unmute from the lock screen: the room's Mute mutes. The engine shows a deafened person muted, so the
+  /// press is matched by what its switches ask, not by its fields, and never stands in for the room (the Android review's privacy bug).
+  @Test func aPressAnsweredNeverStandsInForTheRoom() async throws {
+    let v = try await inLounge()
+    let session = v.session
+    let call = try #require(v.system.call)
+    session.room?.send(.deafen)
+    try await until("deafened") { session.room?.state.dock.deafened == true && v.engine.dock?.deafened == true }
+    v.system.perform(.mute(call, false))
+    try await until("heard again, from the lock screen") { session.room?.state.dock.mic == .on && session.room?.state.dock.deafened == false }
+    session.room?.send(.mic)
+    try await until("muted by the room's Mute") { v.engine.dock?.mic == .muted }
+    #expect(session.room?.state.dock.micPress == false, "the room shows muted")
+  }
+
+  /// An unmute the system refused is never shown: the press is forgotten with the next view, and the next press asks what the room
+  /// shows (unmute), not the press's turn around.
+  @Test func aPressTheRoomNeverShowsIsForgotten() async throws {
+    let v = try await inLounge()
+    let session = v.session
+    session.room?.send(.mic)
+    try await until("muted") { session.room?.state.dock.mic == .muted && v.engine.dock?.mic == .muted }
+    v.system.refuses = true
+    session.room?.send(.mic)
+    try await until("the unmute asked and refused") { v.system.requests.filter { if case .mute(_, false) = $0 { true } else { false } }.count == 1 }
+    v.system.refuses = false
+    v.engine.miraSpeaks(true)
+    try await until("a view after it") { session.room?.state.people.contains { $0.speaking } == true }
+    session.room?.send(.mic)
+    try await until("unmuted, as the room's Unmute says") { v.engine.dock?.mic == .on }
   }
 
   /// Two presses before the room shows the first: the second turns the first around, and the call ends where it began.

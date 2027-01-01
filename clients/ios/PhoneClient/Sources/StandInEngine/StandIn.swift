@@ -500,8 +500,9 @@ extension StandIn {
 }
 
 extension StandIn.Client: VoiceCalls {
+  /// A deafened person is muted too, as the engine says it (self_mute || self_deaf).
   static func mic(_ voice: StandIn.World.Voice) -> MicView {
-    voice.mutedByModerator ? .mutedByModerator : !voice.micAllowed ? .off : voice.mic
+    voice.mutedByModerator ? .mutedByModerator : !voice.micAllowed ? .off : voice.deafened ? .muted : voice.mic
   }
 
   fileprivate var inLounge: [VoicePersonView] {
