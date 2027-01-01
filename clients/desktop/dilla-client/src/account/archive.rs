@@ -102,6 +102,7 @@ use crate::sync::value::{self, at_least, uint};
 
 use super::Ongoing;
 use super::backups::{IndexRow, Live, Versioned};
+use super::restore_join::JoinPass;
 
 /// The most entries one chunk takes (plaintext bytes; the core pads to the 64 KiB, 256 KiB or 1 MiB bucket).
 pub const MAX_PLAIN: usize = 1024 * 1024;
@@ -1244,9 +1245,10 @@ pub fn restore_owed(data_dir: &Path) -> bool {
     data_dir.join(RESTORE_MARKER).exists()
 }
 
-/// What the restore needs of the client beside the core and the instance.
+/// What the restore needs of the client beside the core and the instance; the join pass's port too
+/// ([`super::restore_join`]).
 #[async_trait::async_trait]
-pub trait RestoreSink: Send + Sync {
+pub trait RestoreSink: super::restore_join::JoinPort {
     /// The groups this device holds now.
     async fn groups(&self) -> BTreeSet<[u8; 16]>;
     /// Restored rows were stored: every timeline is read again.
@@ -1257,20 +1259,38 @@ pub trait RestoreSink: Send + Sync {
     fn ended(&self) {}
 }
 
-/// `[imported, skipped, unheld_group, gap]`.
+/// `[imported, skipped, unheld_group, gap, waiting]` (a core without `waiting` answers four: none waits then).
 struct Imported {
     imported: u64,
     unheld: u64,
     gap: bool,
+    /// The channels of the unheld entries, each with the newest `recv_ts` among them.
+    waiting: Vec<([u8; 16], u64)>,
 }
 
 fn decode_import(raw: &[u8]) -> Result<Imported, String> {
     let v = value::decode(raw).map_err(core_decode)?;
     let a = at_least(&v, 4).map_err(core_decode)?;
+    let waiting = match a.get(4) {
+        None => Vec::new(),
+        Some(w) => w
+            .as_array()
+            .ok_or(value::DecodeError("waiting"))
+            .and_then(|rows| {
+                rows.iter()
+                    .map(|row| {
+                        let r = at_least(row, 2)?;
+                        Ok((value::bin16(&r[0])?, uint(&r[1])?))
+                    })
+                    .collect()
+            })
+            .map_err(core_decode)?,
+    };
     Ok(Imported {
         imported: uint(&a[0]).map_err(core_decode)?,
         unheld: uint(&a[2]).map_err(core_decode)?,
         gap: !matches!(a[3], Value::Null),
+        waiting,
     })
 }
 
@@ -1345,6 +1365,8 @@ pub async fn run_restore(
     leaving: impl Fn() -> bool,
 ) -> bool {
     let marker = data_dir.join(RESTORE_MARKER);
+    // The channels the waiting entries name, joined after each round of imports (protocol/06 § Restore).
+    let mut joins = JoinPass::default();
     // `seen`: the held manifest version whose list was gone through; `None` after a restart, so it is looked at once.
     let (mut owing, mut known, mut gaps, mut seen, restarted) = loop {
         let Some(owed) = read_marker(&marker) else {
@@ -1357,8 +1379,15 @@ pub async fn run_restore(
             break (owed, known, Vec::new(), None, true);
         }
         let importing = imports.begin();
-        let outcome =
-            full_restore(&c, port.as_ref(), &marker, owed.follow_until, sink.as_ref()).await;
+        let outcome = full_restore(
+            &c,
+            port.as_ref(),
+            &marker,
+            owed.follow_until,
+            sink.as_ref(),
+            &mut joins,
+        )
+        .await;
         drop(importing);
         sink.ended();
         match outcome {
@@ -1375,6 +1404,9 @@ pub async fn run_restore(
     // A chunk whose download or import failed is tried again after RESTORE_RETRY, with no new group needed; after a
     // restart the waiting ones are tried once, since a group may have come meanwhile.
     let mut failed = restarted;
+    if !owing.pending.is_empty() && joins.any() {
+        joins.run(sink.as_ref()).await;
+    }
     loop {
         let following = clock.now() < owing.follow_until;
         if owing.pending.is_empty() && !following {
@@ -1416,6 +1448,7 @@ pub async fn run_restore(
                     Ok(Fate::Gap | Fate::Skipped) => owing.tried.push(chunk),
                     Ok(Fate::Imported(out)) => {
                         touched |= out.imported > 0;
+                        joins.note(&out.waiting);
                         if out.unheld > 0 {
                             still.push(chunk);
                         } else {
@@ -1451,6 +1484,7 @@ pub async fn run_restore(
                     Ok(Fate::Skipped) => owing.tried.push(chunk),
                     Ok(Fate::Imported(out)) => {
                         touched |= out.imported > 0;
+                        joins.note(&out.waiting);
                         if out.unheld > 0 {
                             owing.pending.push(chunk);
                         } else {
@@ -1480,6 +1514,11 @@ pub async fn run_restore(
         }
         if let Err(e) = settle_marker(&marker, &owing, following) {
             log::warn!("archive: the restore marker was not written ({})", e.kind());
+        }
+        // After each round of imports: the channels its waiting entries name (a join is a group change, which the
+        // next round imports again for).
+        if !owing.pending.is_empty() && joins.any() {
+            joins.run(sink.as_ref()).await;
         }
         if failed && !wait_for_retry(&mut nudges, true).await {
             return false;
@@ -1543,6 +1582,7 @@ async fn full_restore(
     marker: &Path,
     follow_until: u64,
     sink: &dyn RestoreSink,
+    joins: &mut JoinPass,
 ) -> Result<(Owing, Vec<(DeviceId, u64)>, Option<u64>), String> {
     let mut owing = Owing {
         whole: false,
@@ -1571,6 +1611,7 @@ async fn full_restore(
             Ok(Fate::Skipped) => owing.tried.push(*chunk),
             Ok(Fate::Imported(out)) => {
                 touched |= out.imported > 0;
+                joins.note(&out.waiting);
                 if out.unheld > 0 {
                     owing.pending.push(*chunk);
                 } else {
@@ -2427,12 +2468,40 @@ pub(crate) mod tests {
 
     /// What the client tells the restore, and what the restore tells the client.
     struct Sink {
+        /// Set: the join pass may join [`OTHER`]'s channel, which adds its group to this store.
+        join_into: std::sync::Mutex<Option<Conn>>,
+        /// The channels the join pass joined.
+        joined: std::sync::Mutex<Vec<[u8; 16]>>,
         groups: std::sync::Mutex<BTreeSet<[u8; 16]>>,
         /// How often the restore asked for the groups (once a round).
         asked: std::sync::atomic::AtomicU64,
         state: std::sync::Mutex<RestoreState>,
         ended: watch::Sender<u64>,
         imports: Ongoing,
+    }
+
+    #[async_trait::async_trait]
+    impl super::super::restore_join::JoinPort for Sink {
+        async fn target(&self, channel: [u8; 16]) -> super::super::restore_join::Target {
+            use super::super::restore_join::Target;
+            if self.join_into.lock().unwrap().is_some() && channel == OTHER {
+                Target::Text
+            } else {
+                Target::Unknown
+            }
+        }
+        async fn join(
+            &self,
+            channel: [u8; 16],
+            _target: super::super::restore_join::Target,
+        ) -> super::super::restore_join::Joined {
+            self.joined.lock().unwrap().push(channel);
+            if let Some(conn) = self.join_into.lock().unwrap().as_ref() {
+                add_other(conn);
+            }
+            self.groups.lock().unwrap().insert(channel);
+            super::super::restore_join::Joined::Joined
+        }
     }
 
     #[async_trait::async_trait]
@@ -2565,6 +2634,8 @@ pub(crate) mod tests {
             conn,
             fake,
             sink: Arc::new(Sink {
+                join_into: std::sync::Mutex::default(),
+                joined: std::sync::Mutex::default(),
                 groups: std::sync::Mutex::new(BTreeSet::from([GROUP])),
                 asked: std::sync::atomic::AtomicU64::new(0),
                 state: std::sync::Mutex::default(),
@@ -2680,6 +2751,19 @@ pub(crate) mod tests {
             let rows = q.query_map([], |r| r.get(0)).unwrap();
             rows.collect::<Result<_, _>>().unwrap()
         }
+    }
+
+    /// protocol/06 § Restore, "Joining for waiting entries": chunk 3's message waits for [`OTHER`], which this device does
+    /// not hold. After the round of imports the join pass joins that channel (and no other), and the next round imports
+    /// the chunk again: the message is stored and the restore ends.
+    #[tokio::test]
+    async fn the_restore_joins_the_channel_its_waiting_entries_name() {
+        let o = owed();
+        *o.sink.join_into.lock().unwrap() = Some(o.conn.clone());
+        let (_nudge, run) = o.run();
+        o.imported(OTHER, 3).await;
+        assert_eq!(*o.sink.joined.lock().unwrap(), vec![OTHER]);
+        assert!(Owed::finished(run).await, "nothing waits any more");
     }
 
     /// The message's chunk is missing: its edit is restored, and goes when the restore is over.

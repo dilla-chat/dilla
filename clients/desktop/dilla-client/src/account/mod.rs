@@ -11,6 +11,7 @@
 pub mod archive;
 pub mod backups;
 pub mod keypackages;
+pub mod restore_join;
 pub mod search_index;
 pub mod sync;
 
@@ -1060,6 +1061,7 @@ mod tests {
     #[tokio::test]
     async fn a_store_is_left_alone_when_a_sign_out_is_under_way() {
         struct NoRestore;
+        impl restore_join::JoinPort for NoRestore {}
         #[async_trait::async_trait]
         impl archive::RestoreSink for NoRestore {
             async fn groups(&self) -> std::collections::BTreeSet<[u8; 16]> {

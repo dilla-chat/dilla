@@ -318,6 +318,82 @@ async fn a_device_added_after_messages_sees_them_from_the_archive_within_minutes
     drop((a, b));
 }
 
+/// protocol/06 § Restore, "Joining for waiting entries": Ada's only device wrote a DM with Bob and #general to the
+/// archive, and then everyone went offline, so nobody proposes her new device into either group. B signs in with the
+/// recovery key and, without opening anything, joins the DM and the channel its waiting entries name, and shows their
+/// restored messages as history. The count still to join ends at nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_new_device_joins_the_conversations_its_archive_names() {
+    let tag = "archive-join";
+    let host = host(tag).await;
+    let invite = host.invites.last().unwrap().clone();
+    let ada = sign_up(&host, &invite, "ada", "ada", tag).await;
+    let bob = sign_up(&host, &invite, "bob", "bob", tag).await;
+    let (host, mut ada, bob, c) = tokio::task::spawn_blocking(move || {
+        let c = community_with(&host, &ada, "archive", &[&bob], &[]);
+        clear_session(&ada);
+        clear_session(&bob);
+        (host, ada, bob, c)
+    })
+    .await
+    .unwrap();
+    let a = start(&ada).await;
+    syncing(&a).await;
+    let general = channel(&a, c, "general").await;
+    post(&a, ada.user_id, general, &["history in general"]).await;
+    let dm = a
+        .dms()
+        .open_dm(UserId(bob.user_id))
+        .await
+        .unwrap()
+        .expect("the DM opens");
+    a.dms()
+        .open(dm)
+        .await
+        .unwrap()
+        .expect("a registers the DM's group");
+    a.dms()
+        .send_text(dm, "history in the dm".into())
+        .await
+        .unwrap()
+        .expect("queued");
+    wait_for(&a, WAIT, "the DM post delivered", |s| {
+        s.timelines.get(&dm).is_some_and(|t| {
+            t.items
+                .iter()
+                .any(|i| i.body == "history in the dm" && i.seq.is_some())
+        })
+    })
+    .await;
+    let report = tick(&a).await;
+    assert_eq!(
+        (report.chunks, report.failed.clone()),
+        (1, None),
+        "{report:?}"
+    );
+    a.halt();
+    drop(a);
+
+    let b = second_device(&host, &mut ada, "archive-join-b").await;
+    assert_eq!(restored(&b).await, Vec::new(), "no gap");
+    let s = wait_for(
+        &b,
+        WAIT,
+        "the DM and the channel joined, with their history",
+        |s| {
+            shows(s, general, ada.user_id, "history in general")
+                && shows(s, dm, ada.user_id, "history in the dm")
+        },
+    )
+    .await;
+    assert_eq!(s.unread_of(general), 0, "restored history is not news");
+    assert_eq!(s.unread_of(dm), 0);
+    wait_for(&b, WAIT, "nothing left to join", |s| s.restore_joining == 0).await;
+    b.halt();
+    drop(b);
+}
+
 /// Two devices of one account write a chunk each at once: the second, which had not seen the first's manifest (its
 /// nudges held), loses the compare-and-swap, fetches and opens the newer manifest, and writes it again with its own
 /// chunk added. Both chunks are listed.

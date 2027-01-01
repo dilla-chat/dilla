@@ -404,6 +404,9 @@ impl RestoreTo {
     }
 }
 
+/// The join pass of a restore (T6 stub: joins nothing yet).
+impl crate::account::restore_join::JoinPort for RestoreTo {}
+
 #[async_trait::async_trait]
 impl crate::account::archive::RestoreSink for RestoreTo {
     async fn groups(&self) -> std::collections::BTreeSet<[u8; 16]> {
