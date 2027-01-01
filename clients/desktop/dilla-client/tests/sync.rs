@@ -627,6 +627,8 @@ async fn a_held_message_does_not_wait_for_the_page() {
         .unwrap()
         .expect("queued");
     let sent = Instant::now();
+    // Else the passes no longer stay back, and this would pass without the pass of the held message.
+    assert!(b.trust_passes_stay_back(), "b's wait for its page is over");
     wait_for(&b, Duration::from_secs(5), "b to show a's message", |s| {
         bodies_from(s, channel, pa.user_id) == ["no page"]
     })

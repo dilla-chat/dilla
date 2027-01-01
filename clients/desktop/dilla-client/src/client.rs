@@ -1214,6 +1214,13 @@ impl Client {
         hold
     }
 
+    /// Feature `testing`: whether the trust passes nobody waits for stay back for the page now (after a ready, until
+    /// the open page is shown or `PAGE_WAIT` is over).
+    #[cfg(feature = "testing")]
+    pub fn trust_passes_stay_back(&self) -> bool {
+        self.inner.engine.passes_stay_back()
+    }
+
     /// Feature `testing`: how many own rows the instance refused for good (the engine's `fold_refused` hook ran).
     #[cfg(feature = "testing")]
     pub fn fold_refusals(&self) -> u64 {

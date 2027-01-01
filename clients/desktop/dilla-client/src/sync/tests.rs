@@ -3253,6 +3253,115 @@ async fn only_a_new_epoch_of_a_running_call_is_read_at_once() {
     engine.stop();
 }
 
+/// Plan held-message-wait: stores the rows `seqs` of `G` as received and held with `reason` (a sender's list to read).
+fn store_held(
+    store: &Mutex<rusqlite::Connection>,
+    seqs: std::ops::RangeInclusive<u64>,
+    reason: &str,
+) {
+    let held = "INSERT INTO app_messages(group_id,seq,epoch,recv_ts,status,reason,sender_user,sender_device,franking_tag) \
+                VALUES(?1,?2,1,1,?3,?4,?5,?6,x'')";
+    let status = if reason.is_empty() { 0 } else { 1 };
+    let c = store.lock().unwrap();
+    for seq in seqs {
+        let row = rusqlite::params![
+            G.as_slice(),
+            seq as i64,
+            status,
+            reason,
+            [7u8; 16].as_slice(),
+            [8u8; 16].as_slice()
+        ];
+        assert_eq!(c.execute(held, row).unwrap(), 1);
+    }
+}
+
+/// An apply of the messages `seqs` of `G`, as a live frame brings them.
+async fn apply_messages(engine: &Arc<Engine>, seqs: Vec<u64>) {
+    let applied = super::timeline::ApplyResult {
+        state: 2,
+        epoch: 1,
+        next_seq: seqs.iter().max().map_or(1, |s| s + 1),
+        new_seqs: seqs,
+        ..Default::default()
+    };
+    let applied = engine.clone().apply_hook(G, applied, super::Source::Frame);
+    applied.await.expect("applied");
+}
+
+/// Plan held-message-wait: a new message held for its sender's list (none read yet, or one that does not name the
+/// device) is what the look finds, a readable one is not, and with no page to wait for nothing is looked at.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_message_is_found_only_while_the_passes_wait_for_the_page() {
+    let (engine, _events, _sink, store) = gated_engine_and_store(0).await;
+    store_held(&store, 1..=1, "E_DEVICE_LIST_STALE");
+    store_held(&store, 2..=2, "E_DEVICE_UNLISTED");
+    store_held(&store, 3..=3, "");
+    store_held(&store, 4..=4, "E_DEVICE_REVOKED");
+    // No page expected: nothing is looked at, though a held row is there.
+    assert!(!engine.held_for_list(G, &[1]).await, "no page, no look");
+    engine.expect_page();
+    engine.st().ready_gen = 1;
+    engine.page.ready(1);
+    assert!(engine.held_for_list(G, &[1]).await, "no list yet");
+    assert!(
+        engine.held_for_list(G, &[2]).await,
+        "a list without the device"
+    );
+    assert!(!engine.held_for_list(G, &[3]).await, "readable");
+    assert!(!engine.held_for_list(G, &[4]).await, "final");
+    assert!(!engine.held_for_list(G, &[3, 4]).await);
+    assert!(!engine.held_for_list(G, &[]).await);
+    engine.page_shown(1);
+    assert!(!engine.held_for_list(G, &[1]).await, "the page is shown");
+    engine.stop();
+}
+
+/// Plan held-message-wait: after a ready whose page is not shown, a new message held for its sender's list has the list
+/// read at once; a readable one waits for the page, as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_message_is_read_at_once_a_readable_one_waits_for_the_page() {
+    let (engine, _events, _sink, store) = gated_engine_and_store(0).await;
+    let lists = refused_lists(&engine).await;
+    engine.expect_page();
+    engine.st().ready_gen = 1;
+    engine.page.ready(1);
+    store_held(&store, 1..=1, "");
+    apply_messages(&engine, vec![1]).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(lists.refused(), 0, "a readable message waits for the page");
+    store_held(&store, 2..=2, "E_DEVICE_LIST_STALE");
+    apply_messages(&engine, vec![2]).await;
+    assert!(eventually(AT_ONCE, || lists.refused() > 0).await, "at once");
+    assert!(engine.page.holds(), "before the page");
+    engine.stop();
+}
+
+/// Review of 8c6dd6ffc, I1: after a reconnect a sender whose list cannot be read sends many messages: one pass of the
+/// group (and one more for those that came while it ran) reads the list, and its backoff stands, so the list is not
+/// asked for with every message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn many_held_messages_read_the_list_once() {
+    let (engine, _events, _sink, store) = gated_engine_and_store(0).await;
+    let lists = refused_lists(&engine).await;
+    engine.expect_page();
+    engine.st().ready_gen = 1;
+    engine.page.ready(1);
+    store_held(&store, 1..=20, "E_DEVICE_LIST_STALE");
+    for seq in 1..=20 {
+        apply_messages(&engine, vec![seq]).await;
+    }
+    assert!(eventually(AT_ONCE, || lists.refused() > 0).await, "at once");
+    assert!(
+        eventually(AT_ONCE, || engine.st().held_passes.is_empty()).await,
+        "the passes end"
+    );
+    let reads = lists.refused();
+    assert!(reads <= 2, "{reads} reads for 20 messages");
+    assert!(engine.page.holds(), "before the page");
+    engine.stop();
+}
+
 /// Review of step 3a, M2: a pass that has to step aside reads somebody first, or groups that ask again and again would
 /// keep it from its end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

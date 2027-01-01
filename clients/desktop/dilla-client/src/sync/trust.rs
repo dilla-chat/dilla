@@ -625,9 +625,18 @@ impl TrustMemory {
     /// What somebody who asks for `scope` wants read whatever an earlier pass did.
     fn asked(&mut self, scope: Scope) {
         match scope {
-            Scope::All => {}
-            Scope::Group { id, anew: true } => self.forget_group(&id),
-            Scope::Group { id, anew: false } => self.ask_again_for(&id),
+            Scope::Group {
+                id,
+                again: Again::Every,
+            } => self.forget_group(&id),
+            Scope::Group {
+                id,
+                again: Again::Failed,
+            } => self.ask_again_for(&id),
+            Scope::All
+            | Scope::Group {
+                again: Again::Due, ..
+            } => {}
         }
     }
 
@@ -723,9 +732,20 @@ impl TrustMemory {
 pub enum Scope {
     /// Every leaf that is due. Between two people it steps aside for a [`Scope::Group`].
     All,
-    /// Only the leaves of the group `id`, for somebody who waits for them (a send, a call, a join). With `anew` those read
-    /// before are read again ([`TrustMemory::forget_group`]), else those that failed ([`TrustMemory::ask_again_for`]).
-    Group { id: [u8; 16], anew: bool },
+    /// Only the leaves of the group `id`, for somebody who waits for them (a send, a call, a join, a held message).
+    /// `again` says which of those read before are read again.
+    Group { id: [u8; 16], again: Again },
+}
+
+/// Which leaves read before a pass of one group ([`Scope::Group`]) reads again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Again {
+    /// Every one ([`TrustMemory::forget_group`]).
+    Every,
+    /// Those that failed, without this device's own backoff ([`TrustMemory::ask_again_for`]).
+    Failed,
+    /// None: only those that are due, a failed one once its backoff is over.
+    Due,
 }
 
 /// How long the trust passes nobody waits for stay back after a ready, if no page is shown before.
