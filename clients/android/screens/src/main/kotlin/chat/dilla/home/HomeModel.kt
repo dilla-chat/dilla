@@ -128,7 +128,19 @@ data class VoicePerson(
     val soundOff: Boolean = false,
     /** Away from the phone for a while, as the instance says. */
     val idle: Boolean = false,
+    val mutedByModerator: Boolean = false,
 )
+
+/** The one sign a person carries besides speaking, by what matters most (clients/phone-core/cases/voice.json, people). */
+enum class VoiceMark { None, Muted, Deafened, MutedByModerator, Idle }
+
+val VoicePerson.mark: VoiceMark get() = when {
+    mutedByModerator -> VoiceMark.MutedByModerator
+    soundOff -> VoiceMark.Deafened
+    microphoneOff -> VoiceMark.Muted
+    idle -> VoiceMark.Idle
+    else -> VoiceMark.None
+}
 
 /** What a person asked for by holding something, over Home. */
 sealed interface HomeSheet {

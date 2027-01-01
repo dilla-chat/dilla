@@ -37,6 +37,7 @@ import chat.dilla.model.StageAction
 import chat.dilla.model.StageTileState
 import chat.dilla.model.TilePhase
 import chat.dilla.model.TrustStop
+import chat.dilla.model.VoiceLead
 import chat.dilla.voice.Door
 import chat.dilla.voice.PreviewAction
 import chat.dilla.voice.RoomAction
@@ -65,8 +66,11 @@ private const val CAMERA = "720p30"
 /** Watching Sam's screen, upright. */
 internal val watching = Stage.Watching(listOf(samsScreen), samsScreen.id, volume = 80)
 
+/** The boards draw every button: the app offers each once it has the page it leads to. */
+private val allLeads = VoiceLead.entries.toSet()
+
 /** The preview of the board VoicePreview. */
-internal val preview = VoicePreviewState(lounge, Cast.Rooms.lounge, Cast.midgard.name, listOf(mira, samLive, bjorn), Door.Open())
+internal val preview = VoicePreviewState(lounge, Cast.Rooms.lounge, Cast.midgard.name, listOf(mira, samLive, bjorn), Door.Open(), offers = allLeads)
 
 /** The fourteen of the board: who speaks, who is muted, deafened or idle, and the person last. */
 private val fourteen = listOf(
@@ -76,7 +80,7 @@ private val fourteen = listOf(
     VoicePerson(Cast.nils.person(), idle = true), ada,
 )
 private val dock = DockState(Mic.On, deafened = false, OutputKind.Speaker)
-private fun room(vararg people: VoicePerson) = RoomState(lounge, Cast.Rooms.lounge, Cast.midgard.name, people.toList(), ping = PING, connected = true, dock = dock)
+private fun room(vararg people: VoicePerson) = RoomState(lounge, Cast.Rooms.lounge, Cast.midgard.name, people.toList(), ping = PING, connected = true, dock = dock, offers = allLeads)
 private const val PING = 24
 /** The five of the board Room5. */
 internal val roomOfFive = room(mira, VoicePerson(Cast.sam.person(), idle = true), bjorn, lin, ada)
@@ -107,6 +111,7 @@ private fun afterOn(state: RoomState, action: RoomAction): RoomState = when (act
     is RoomAction.Pick -> state.copy(stage = (state.stage as? Stage.Watching)?.copy(onStage = action.id) ?: state.stage)
     is RoomAction.Zoom -> state.copy(stage = (state.stage as? Stage.Watching)?.copy(zoom = action.level) ?: state.stage)
     RoomAction.Watch -> state.copy(banner = null, stage = watching)
+    RoomAction.Resume -> state.copy(banner = null, paused = false)
     else -> state.copy(sheet = null)
 }
 private fun preview(id: String, state: VoicePreviewState) = fixture(id, state, next = ::afterOn) { shown, send -> VoicePreviewScreen(shown, send) }
@@ -196,7 +201,7 @@ private val watchingFour get() = ofFourWatching(watching)
 /** As the view-model gives it: a banner of a pause comes with the pause. */
 private fun RoomState.with(banner: RoomBanner) = copy(banner = banner, paused = paused || banner.pauses)
 private val RoomBanner.pauses get() = this is RoomBanner.PausedSafetyNumber || this == RoomBanner.PausedUncheckedDevice || this == RoomBanner.OnHoldForPhoneCall
-private val moved get() = RoomState(idOf("afk"), Cast.Rooms.afk, Cast.midgard.name, listOf(VoicePerson(Cast.kari.person(), idle = true), ada), ping = PING, connected = true, dock = dock, banner = RoomBanner.Moved(Cast.Rooms.lounge))
+private val moved get() = RoomState(idOf("afk"), Cast.Rooms.afk, Cast.midgard.name, listOf(VoicePerson(Cast.kari.person(), idle = true), ada), ping = PING, connected = true, dock = dock, banner = RoomBanner.Moved(Cast.Rooms.lounge), offers = allLeads)
 
 /** Home while in Lounge: the person among those there, and the call's bar. */
 private val loungeBar = CallBar(CallPlace.Room(Cast.Rooms.lounge, Cast.midgard.name), time = null, CallBarState.Connected)

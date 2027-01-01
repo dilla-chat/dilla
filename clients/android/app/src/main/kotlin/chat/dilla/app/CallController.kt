@@ -39,7 +39,13 @@ class CallController(private val system: CallSystem, private val line: VoiceLine
     /** Why the media is closed while the call goes on: each its own, so the end of one leaves the others. Telecom's hold for now; A5 may add the audio focus. */
     private enum class Pause { Hold }
 
-    private class Call(val id: UUID, val micAllowed: Boolean) {
+    private class Call(val id: UUID, var micAllowed: Boolean, channelId: String) {
+        /** The channel pressed last, read on the engine's threads by the joins queued there. */
+        @Volatile var channelId = channelId
+        /** The call is over or ending: no join of it reaches the engine from then on ([joinEngine]). */
+        val over = AtomicBoolean(false)
+        /** A change of route told to the engine and not yet made: more of them meanwhile are the same one (Bluetooth can flap). */
+        val routeQueued = AtomicBoolean(false)
         var joining = false
         var joined = false
         /** A leave was asked for: nothing the join answers after it counts. */
@@ -60,10 +66,13 @@ class CallController(private val system: CallSystem, private val line: VoiceLine
     /** The call once its join went through, and until it ends. */
     val joined: UUID? get() = call?.takeIf { it.joined && !it.ending }?.id
 
-    /** Join. Answers null, or E_CALL_BUSY while a call lives (nothing of it is started). */
+    /**
+     * Join. The room pressed last wins: another channel while a call lives moves the call there, also while it is being added or joined (the system's
+     * call stays the same one). Answers null, or E_CALL_BUSY for the channel the call is in, and while it ends.
+     */
     suspend fun join(channelId: String, micAllowed: Boolean): String? {
-        if (call != null) return BUSY
-        val current = Call(UUID.randomUUID(), micAllowed)
+        call?.let { return move(it, channelId, micAllowed) }
+        val current = Call(UUID.randomUUID(), micAllowed, channelId)
         call = current
         life.callStarted()
         try {
@@ -86,12 +95,20 @@ class CallController(private val system: CallSystem, private val line: VoiceLine
             }
             return null
         }
-        if (call === current && !current.ending) joinNow(current, channelId)
+        if (call === current && !current.ending) joinNow(current)
         return null
     }
 
     /** The app's or the notification's mute. */
     fun setMuted(on: Boolean) { mute(on) }
+
+    /** The app's deafen: a deafened person is muted too, and the notification shows it. */
+    fun setDeafened(on: Boolean) {
+        val current = call ?: return
+        if (current.ending) return
+        line.send({ it.voiceDeafen(on) }) { done -> if (!done && call === current && !current.ending) note(VoiceNote.MuteFailed) }
+        if (current.joined) shown(current)
+    }
 
     /** The app's or the notification's Leave. */
     fun leave() { end(report = true) }
@@ -102,7 +119,8 @@ class CallController(private val system: CallSystem, private val line: VoiceLine
     /** What the engine said of [call] (read once it was joined): its end, or no room any more (the client stopped), ends the system's call. */
     fun roomChanged(call: UUID, view: CallView?) {
         val current = this.call ?: return
-        if (current.id != call || !current.joined || current.ending) return
+        // While a move is under way the engine's room is between two calls, and says nothing of ours.
+        if (current.id != call || !current.joined || current.joining || current.ending) return
         // The engine ended the call itself: the system is told, and nothing is asked of the engine.
         if (view == null || view.ended) finish(current, failed = false, report = true) else system.shown(call, view.mic)
     }
@@ -121,8 +139,8 @@ class CallController(private val system: CallSystem, private val line: VoiceLine
     /** An audio route changed (task A5): the media reopens on it, once joined and not held. */
     fun routeChanged() {
         val current = call ?: return
-        if (!current.joined || current.ending || current.pauses.isNotEmpty()) return
-        line.send({ it.voiceRouteChanged() })
+        if (!current.joined || current.ending || current.pauses.isNotEmpty() || !current.routeQueued.compareAndSet(false, true)) return
+        line.send({ current.routeQueued.set(false); it.voiceRouteChanged() }) { current.routeQueued.set(false) }
     }
 
     // Telecom's callbacks, for the call they name.
@@ -138,31 +156,73 @@ class CallController(private val system: CallSystem, private val line: VoiceLine
 
     // Within.
 
-    private fun joinNow(current: Call, channelId: String) {
+    private fun move(current: Call, channelId: String, micAllowed: Boolean): String? {
+        if (current.ending || current.channelId == channelId) return BUSY
+        current.channelId = channelId
+        current.micAllowed = micAllowed
+        // While the call is still being added to Telecom, its join goes to the channel pressed last by itself.
+        if (!current.joining && !current.joined) return null
         current.joining = true
+        current.engineHeld = current.pauses.isNotEmpty()
+        line.send({
+            // A hold ends with the engine's call it was told in: a held call leaves first, so that the hold told now is the next one's.
+            if (current.wants(channelId) && current.holdNow.get()) {
+                it.voiceLeave()
+                synchronized(current.tellLock) { it.voiceInterrupted(current.holdNow.get()) }
+            }
+            joinEngine(it, current, channelId, micAllowed)
+        }) { done -> afterJoin(current, done, channelId) }
+        return null
+    }
+
+    /** Whether a join of [channelId] queued earlier is still asked for: the call lives, and no other channel was pressed since. */
+    private fun Call.wants(channelId: String) = !over.get() && this.channelId == channelId
+
+    /**
+     * On the engine's thread: a join reaches the engine only while it is still asked for, checked right before it. Each join gets a fresh ticket
+     * from the instance, so one made after a leave would open the microphone with no call of the system's. Should a leave pass it on its way in, the
+     * call it made is left again.
+     */
+    private fun joinEngine(voice: VoiceCalls, current: Call, channelId: String, micAllowed: Boolean) {
+        if (!current.wants(channelId)) return
+        voice.voiceJoin(channelId, micAllowed)
+        if (current.over.get()) voice.voiceLeave()
+    }
+
+    private fun joinNow(current: Call) {
+        current.joining = true
+        val channelId = current.channelId
         // The hold as it stands is told before every join, un-held included (a false with no call opens nothing): a hold Telecom gave
         // while the call was being added holds the call the engine starts, and one that landed just after the last call's end (its
         // engine end before roomChanged ran, or a failed join still answering) is not taken for this call's.
         current.engineHeld = current.pauses.isNotEmpty()
+        val micAllowed = current.micAllowed
         line.send({
+            if (!current.wants(channelId)) return@send
             synchronized(current.tellLock) { it.voiceInterrupted(current.holdNow.get()) }
-            it.voiceJoin(channelId, current.micAllowed)
-        }) { done ->
-            // A leave asked for while the join was under way ends the call: nothing the join answers counts.
-            if (call !== current || current.ending) return@send
-            current.joining = false
-            if (!done) {
-                note(VoiceNote.JoinFailed)
-                finish(current, failed = true, report = true)
-                return@send
-            }
-            current.joined = true
-            // Told only where nothing holds it: a call held during its join (a carrier call answered meanwhile) waits for Telecom's
-            // onSetActive or the room's Resume.
-            if (current.pauses.isEmpty()) system.connected(current.id)
-            tellHold(current, current.pauses.isNotEmpty())
-            shown(current)
+            joinEngine(it, current, channelId, micAllowed)
+        }) { done -> afterJoin(current, done, channelId) }
+    }
+
+    private fun afterJoin(current: Call, done: Boolean, channelId: String) {
+        // A leave asked for while the join was under way ends the call: nothing the join answers counts.
+        if (call !== current || current.ending) return
+        // A join that fails ends the call, and with it whatever was pressed meanwhile: finish() is what keeps that from the engine.
+        if (!done) {
+            note(VoiceNote.JoinFailed)
+            finish(current, failed = true, report = true)
+            return
         }
+        // A channel pressed after this one decides.
+        if (channelId != current.channelId) return
+        current.joining = false
+        val first = !current.joined
+        current.joined = true
+        // Told only where nothing holds it: a call held during its join (a carrier call answered meanwhile) waits for Telecom's
+        // onSetActive or the room's Resume.
+        if (first && current.pauses.isEmpty()) system.connected(current.id)
+        tellHold(current, current.pauses.isNotEmpty())
+        shown(current)
     }
 
     /** A mute, then the notification shows what the engine took: where it refused, the microphone as it still is. */
@@ -216,6 +276,7 @@ class CallController(private val system: CallSystem, private val line: VoiceLine
         val current = call ?: return
         if (current.ending) return
         current.ending = true
+        current.over.set(true)
         line.sendNow({ it.voiceLeave() }) { done ->
             if (call !== current) return@sendNow
             if (!done) note(VoiceNote.LeaveFailed)
@@ -226,6 +287,7 @@ class CallController(private val system: CallSystem, private val line: VoiceLine
     private fun finish(ended: Call, failed: Boolean, report: Boolean) {
         if (call !== ended) return
         call = null
+        ended.over.set(true)
         system.ended(ended.id, failed, report)
         life.callEnded()
     }

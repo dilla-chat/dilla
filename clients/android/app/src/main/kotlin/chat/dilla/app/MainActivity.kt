@@ -4,7 +4,10 @@ import chat.dilla.components.copyToClipboard
 import android.app.Application
 import android.content.pm.ApplicationInfo
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import android.text.format.DateFormat
 import android.text.format.DateUtils
 import androidx.activity.ComponentActivity
@@ -37,11 +40,14 @@ import chat.dilla.design.WatchCover
 import chat.dilla.design.recentsCover
 import chat.dilla.home.DmsScreen
 import chat.dilla.home.HomeScreen
+import chat.dilla.model.OutputKind
 import chat.dilla.model.PictureRef
 import chat.dilla.signin.AddDeviceScreen
 import chat.dilla.signin.CodeScreen
 import chat.dilla.signin.SignInScreen
 import chat.dilla.signin.StartScreen
+import chat.dilla.voice.RoomScreen
+import chat.dilla.voice.VoicePreviewScreen
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -73,7 +79,9 @@ class DillaApp : Application() {
     val session: Session by lazy { Session(engine, library, ::systemRoots, Preferences(this)) }
     val nav: Navigator by lazy { Navigator(if (session.instance != null) Page.Home else Page.Start) }
     /** A voice call, as long as the process: it holds its client while the call lives (VoiceHolder). */
-    val voice: VoiceHolder by lazy { VoiceHolder(this, session) }
+    val voice: VoiceHolder by lazy { VoiceHolder(this, session).also { holder -> holder.ended = { desk.seen(it) { dock -> dockOf(dock, OutputKind.Speaker) } } } }
+    /** What the voice pages share. */
+    val desk = CallDesk()
     val texts: Texts by lazy { PhoneTexts(this) }
 }
 
@@ -118,6 +126,18 @@ class MainActivity : ComponentActivity() {
     lateinit var voiceJoin: VoiceJoin
         private set
 
+    /** The call as this activity's pages drive it. */
+    internal val calling: Calling by lazy {
+        Calling(object : PhoneCall, CallControls by app.voice {
+            override fun join(channelId: String, answer: (String?) -> Unit) = voiceJoin.join(channelId, answer)
+        }, app.desk)
+    }
+
+    /** The system's settings of this app, where the microphone is allowed. */
+    internal fun openAppSettings() {
+        startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         voiceJoin = VoiceJoin(this, app.voice)
@@ -142,7 +162,7 @@ private object NoPictures : PictureSource {
 }
 
 @Composable
-private fun App(app: DillaApp, activity: ComponentActivity) {
+private fun App(app: DillaApp, activity: MainActivity) {
     val secrets = remember(activity) { SecretPages { secret -> SecureWindow.hold(activity.window, SecureWindow.Reason.SecretPage, secret) } }
     val watched = remember(activity) { WatchCover { on -> recentsCover(activity)(on) } }
     DillaTheme(pictures = NoPictures) {
@@ -154,7 +174,7 @@ private fun App(app: DillaApp, activity: ComponentActivity) {
             // A sign-in's pages keep what was typed, as a person may go to a password manager and back.
             val seen by app.session.seen.collectAsState()
             val tab = remember(activity) { PasskeyTab(activity) }
-            if (seen || !page.needsClient) key(page) { PageOf(page, app, tab) }
+            if (seen || !page.needsClient) key(page) { PageOf(page, app, tab, activity) }
         }
     }
 }
@@ -169,7 +189,7 @@ private fun <M : Model<*, *>> model(make: (CoroutineScope) -> M): M {
 }
 
 @Composable
-private fun PageOf(page: Page, app: DillaApp, tab: PasskeyTab) {
+private fun PageOf(page: Page, app: DillaApp, tab: PasskeyTab, activity: MainActivity) {
     val io = Dispatchers.IO
     val engine = app.engine
     val session = app.session
@@ -189,10 +209,12 @@ private fun PageOf(page: Page, app: DillaApp, tab: PasskeyTab) {
             val s by m.state.collectAsState()
             AddDeviceScreen(s, m::send)
         }
-        Page.Home -> { val m = model { HomeModel(session, nav, it, io) }; val s by m.state.collectAsState(); HomeScreen(s, m::send) }
-        Page.Dms -> { val m = model { DmsModel(session, texts, nav, it, io) }; val s by m.state.collectAsState(); DmsScreen(s, m::send) }
+        Page.Home -> { val m = model { HomeModel(session, nav, it, io, activity.calling) }; val s by m.state.collectAsState(); HomeScreen(s, m::send) }
+        Page.Dms -> { val m = model { DmsModel(session, texts, nav, it, io, calling = activity.calling) }; val s by m.state.collectAsState(); DmsScreen(s, m::send) }
+        is Page.VoicePreview -> { val m = model { VoicePreviewModel(session, page, activity.calling, nav, it, io) }; val s by m.state.collectAsState(); VoicePreviewScreen(s, m::send) }
+        is Page.VoiceRoom -> { val m = model { RoomModel(session, page, activity.calling, nav, it, io, activity::openAppSettings) }; val s by m.state.collectAsState(); RoomScreen(s, m::send) }
         is Page.Conversation -> {
-            val m = model { ConversationModel(session, page.id, texts, nav, it, io, clipboard = { text -> copyToClipboard(app, text) }) }
+            val m = model { ConversationModel(session, page.id, texts, nav, it, io, clipboard = { text -> copyToClipboard(app, text) }, calling = activity.calling) }
             val s by m.state.collectAsState()
             ConversationScreen(s) { _, action -> m.send(action) }
         }

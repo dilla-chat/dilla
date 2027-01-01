@@ -1,0 +1,131 @@
+package chat.dilla.app
+
+import chat.dilla.model.CallBarAction
+import chat.dilla.model.DockState
+import chat.dilla.model.Mic
+import chat.dilla.model.headsetPress
+import chat.dilla.model.micPress
+import kotlinx.coroutines.flow.StateFlow
+
+/** What the voice pages ask of the call that lives (VoiceHolder), all but the join. */
+interface CallControls {
+    val isLive: Boolean
+    /** Counts the calls that started and ended. */
+    val changes: StateFlow<Long>
+    /** Where the sound can go and goes. */
+    val routeState: StateFlow<Routes>
+    fun setMuted(on: Boolean)
+    fun setDeafened(on: Boolean)
+    fun leave()
+    /** A hold Telecom left after a phone call is lifted where it can be. */
+    fun resume()
+    fun pickOutput(outputId: String)
+}
+
+/** The call as the pages drive it. Join asks for the microphone first, so it is the activity's (VoiceJoin). */
+interface PhoneCall : CallControls {
+    /** [answer]: null once the join is under way, or the code of a refusal. */
+    fun join(channelId: String, answer: (String?) -> Unit)
+}
+
+/** A person's volume and mute for this phone alone, as set in this call. */
+data class Tuned(val volume: Int = 100, val mutedForMe: Boolean = false)
+
+/**
+ * What the voice pages share and no single page keeps, as long as the process (as the iPhone's Session keeps it): the dock as the person's presses
+ * leave it, the call that was lost out of sight, the room that was left. Used from the main thread alone.
+ */
+class CallDesk {
+    /** The dock as the presses leave it, until the room shows the same: a second press before then turns the first around. */
+    private var pressed: DockState? = null
+    /** The room the person left or closed: what the engine still says of it does not open it again. */
+    private var left: String? = null
+    /** A join was asked for and the engine has not taken it yet: the end it still says is the call before's. */
+    private var joining = false
+    /** A call lost and not closed: Home offers to join it again. */
+    var lost: RoomView? = null
+        private set
+    /** The room as it was read last, for the pages to begin with. */
+    var last: RoomView? = null
+        private set
+    private val tuned = mutableMapOf<String, Tuned>()
+
+    /** Takes in what `voiceRoom()` answered, and answers what the pages show of it. */
+    fun seen(view: RoomView?, dock: (DockView) -> DockState): RoomView? {
+        if (view == null) {
+            pressed = null
+            last = null
+            return null
+        }
+        if (view.channelId == left) return null
+        if (view.end == null) joining = false else if (joining) return null
+        if (view.channelId != last?.channelId) {
+            pressed = null
+            tuned.clear()
+        }
+        pressed?.let { press ->
+            val shown = dock(view.dock)
+            if (press.mic == shown.mic && press.deafened == shown.deafened || shown.micPress == null && shown.headsetPress == null) pressed = null
+        }
+        lost = view.takeIf { it.end == VoiceEnd.Lost }
+        last = view
+        return view
+    }
+
+    fun join(call: PhoneCall, channelId: String, answer: (String?) -> Unit = {}) {
+        left = null
+        lost = null
+        joining = true
+        call.join(channelId) { code ->
+            if (code != null) joining = false
+            answer(code)
+        }
+    }
+
+    /** The microphone's button, on the dock or a bar, from the dock as [shown]. */
+    fun microphone(call: CallControls, shown: DockState) {
+        if (shown.micPress == null) return
+        val dock = pressed ?: shown
+        val mute = dock.micPress ?: return
+        pressed = dock.copy(mic = if (mute) Mic.Muted else Mic.On, deafened = mute && dock.deafened)
+        call.setMuted(mute)
+    }
+
+    /** The headset's button. */
+    fun headset(call: CallControls, shown: DockState) {
+        if (shown.headsetPress == null) return
+        val dock = pressed ?: shown
+        val deafen = dock.headsetPress ?: return
+        pressed = dock.copy(deafened = deafen)
+        call.setDeafened(deafen)
+    }
+
+    /** Leave: the room goes at once, and the call with it. */
+    fun leave(call: CallControls) {
+        pressed = null
+        left = last?.channelId
+        last = null
+        lost = null
+        call.leave()
+    }
+
+    /** The end was read and closed. */
+    fun close(channelId: String) {
+        left = channelId
+        last = null
+        lost = null
+    }
+
+    fun tuned(personId: String): Tuned = tuned[personId] ?: Tuned()
+    fun tune(personId: String, to: Tuned) { tuned[personId] = to }
+}
+
+/** The call's bar, pressed on a page that is not the room. */
+internal fun CallDesk.onBar(action: CallBarAction, call: PhoneCall, nav: Navigator, dock: (DockView) -> DockState) {
+    val view = last ?: return
+    when (action) {
+        CallBarAction.Open -> nav.go(Page.VoiceRoom(view.channelId))
+        CallBarAction.Mute, CallBarAction.Unmute -> microphone(call, dock(view.dock))
+        CallBarAction.Leave -> leave(call)
+    }
+}

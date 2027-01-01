@@ -34,11 +34,11 @@ class RoutesTest {
         override suspend fun request(endpoint: Endpoint): Boolean { asked += endpoint.id; return moves }
     }
 
-    private class FakeBluetooth(override var permission: BluetoothPermission = BluetoothPermission.NotAsked, var answer: Boolean = true) : BluetoothAccess {
+    private class FakeBluetooth(override var permission: BluetoothPermission = BluetoothPermission.NotAsked, var answer: Boolean? = true) : BluetoothAccess {
         var asked = 0
-        override suspend fun ask(): Boolean {
+        override suspend fun ask(): Boolean? {
             asked += 1
-            permission = if (answer) BluetoothPermission.Allowed else BluetoothPermission.Refused
+            permission = when (answer) { true -> BluetoothPermission.Allowed; false -> BluetoothPermission.Refused; null -> BluetoothPermission.NotAsked }
             return answer
         }
     }
@@ -60,7 +60,7 @@ class RoutesTest {
     @Test fun theRoutesInTheirOrderWithTheOneInUse() {
         val shown = routesOf(listOf(speaker, buds, earpiece), current = speaker, BluetoothPermission.Allowed)
         assertEquals(
-            listOf(Output("e", OutputKind.Earpiece, null, false), Output("s", OutputKind.Speaker, null, true), Output("b", OutputKind.Bluetooth, "Ada's buds", false)),
+            listOf(Output("s", OutputKind.Speaker, null, true), Output("e", OutputKind.Earpiece, null, false), Output("b", OutputKind.Bluetooth, "Ada's buds", false)),
             shown.outputs,
         )
         assertEquals(OutputKind.Speaker, shown.inUse)
@@ -79,12 +79,24 @@ class RoutesTest {
     }
 
     @Test fun bluetoothIsHiddenOnceItsPermissionWasRefusedAndOfferedBeforeItIsAsked() {
-        assertEquals(listOf(OutputKind.Earpiece, OutputKind.Speaker), routesOf(listOf(earpiece, speaker, buds), speaker, BluetoothPermission.Refused).outputs.map { it.kind })
-        assertEquals(listOf(OutputKind.Earpiece, OutputKind.Speaker, OutputKind.Bluetooth), routesOf(listOf(earpiece, speaker, buds), speaker, BluetoothPermission.NotAsked).outputs.map { it.kind })
+        assertEquals(listOf(OutputKind.Speaker, OutputKind.Earpiece), routesOf(listOf(earpiece, speaker, buds), speaker, BluetoothPermission.Refused).outputs.map { it.kind })
+        assertEquals(listOf(OutputKind.Speaker, OutputKind.Earpiece, OutputKind.Bluetooth), routesOf(listOf(earpiece, speaker, buds), speaker, BluetoothPermission.NotAsked).outputs.map { it.kind })
     }
 
-    @Test fun aRouteOfAKindTheAppDoesNotKnowIsNotOffered() {
-        assertEquals(listOf(OutputKind.Speaker), routesOf(listOf(speaker, streaming), streaming, BluetoothPermission.Allowed).outputs.map { it.kind })
+    @Test fun aRouteOfAKindTheAppHasNoWordForIsOfferedByItsNameAlone() {
+        assertEquals(listOf(null, "Cast"), routesOf(listOf(speaker, streaming), streaming, BluetoothPermission.Allowed).outputs.map { it.name })
+        assertEquals(listOf(OutputKind.Speaker), routesOf(listOf(speaker, streaming.copy(name = "")), null, BluetoothPermission.Allowed).outputs.map { it.kind })
+    }
+
+    @Test fun aQuestionNobodyAnsweredIsNoRefusal() = runBlocking {
+        bluetooth.answer = null
+        routes.callStarted()
+        routes.available(listOf(speaker, buds))
+        assertFalse(routes.pick("b"))
+        assertEquals(listOf(OutputKind.Speaker, OutputKind.Bluetooth), routes.state.value.outputs.map { it.kind })
+        bluetooth.answer = true
+        assertTrue(routes.pick("b"))
+        assertEquals(2, bluetooth.asked)
     }
 
     @Test fun aBluetoothNamePrintsAsItsLength() {
@@ -133,7 +145,7 @@ class RoutesTest {
         routes.available(listOf(earpiece, speaker, buds))
         assertFalse(routes.pick("b"))
         assertEquals(emptyList<String>(), platform.asked)
-        assertEquals(listOf(OutputKind.Earpiece, OutputKind.Speaker), routes.state.value.outputs.map { it.kind })
+        assertEquals(listOf(OutputKind.Speaker, OutputKind.Earpiece), routes.state.value.outputs.map { it.kind })
         // Not asked again.
         assertFalse(routes.pick("b"))
         assertEquals(1, bluetooth.asked)

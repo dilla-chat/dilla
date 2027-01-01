@@ -386,6 +386,10 @@ class VoiceCallOnThePhone {
 
 /** The engine's voice calls, invented: a join goes through at once; whether the microphone is open is all it keeps, with counts. */
 private class PhoneVoice : VoiceCalls {
+    override fun voicePreview(channelId: String) = VoicePreviewView(channelId, "", "", null, VoiceDoor.Open())
+    override fun voiceRoom(): RoomView? = null
+    override fun voicePersonVolume(personId: String, percent: Int) = Unit
+    override fun voiceMuteForMe(personId: String, on: Boolean) = Unit
     val joins = AtomicInteger()
     val leaves = AtomicInteger()
     @Volatile var microphoneOpen = false

@@ -82,7 +82,7 @@ data class RestoreView(val phase: RestorePhase = RestorePhase.None, val done: In
 enum class RestorePhase { None, Restoring, Joining, Done, NoArchive }
 
 data class Badge(val unread: Int, val mentions: Int)
-data class HomeView(val loaded: Boolean, val servers: List<ServerView>, val dmBadge: Badge)
+data class HomeView(val loaded: Boolean, val servers: List<ServerView>, val dmBadge: Badge, val voiceRows: List<VoiceRowView> = emptyList())
 data class ServerView(val id: String, val name: String, val badge: Badge, val channels: List<ChannelView>) { override fun toString() = "ServerView(id=$id, ${name.length}, $badge, $channels)" }
 enum class ChannelKind { Text, Voice, Category, Other }
 data class ChannelView(val id: String, val name: String, val kind: ChannelKind, val parentId: String?, val position: Int, val isPrivate: Boolean, val badge: Badge) {

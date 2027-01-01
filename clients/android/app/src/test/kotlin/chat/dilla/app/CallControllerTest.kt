@@ -100,11 +100,81 @@ class CallControllerTest {
 
     @Test fun aSecondJoinWhileACallLivesIsBusyAndStartsNoSecondService() {
         joined()
-        assertEquals("E_CALL_BUSY", onMain { controller.join(OTHER, true) })
+        assertEquals("E_CALL_BUSY", onMain { controller.join(CHANNEL, true) })
         settle()
         assertEquals(1, system.starts)
         assertEquals(1, voice.joins)
         assertTrue("the first call goes on", voice.microphoneOpen)
+    }
+
+    // The room pressed last wins; a queued move reaches the engine only while its call lives.
+
+    /** A join of [CHANNEL] under way at the engine. */
+    private fun joiningUnderWay() {
+        voice.joinGate = CountDownLatch(1)
+        assertNull(onMain { controller.join(CHANNEL, true) })
+        waitFor { voice.channels.size == 1 }
+    }
+
+    @Test fun anotherRoomPressedDuringAJoinMovesTheCallThereAfterIt() {
+        joiningUnderWay()
+        assertNull(onMain { controller.join(OTHER, true) })
+        voice.joinGate.countDown()
+        settle()
+        assertEquals(listOf(CHANNEL, OTHER), voice.channels.toList())
+        assertEquals("one call of the system's", 1, system.starts)
+        assertTrue(controller.isLive)
+        assertTrue(voice.microphoneOpen)
+    }
+
+    @Test fun aRoomPressedThenLeaveIsNeverJoined() {
+        joiningUnderWay()
+        onMain { controller.join(OTHER, true); controller.leave() }
+        assertTrue(voice.left.await(5, TimeUnit.SECONDS))
+        voice.joinGate.countDown()
+        settle()
+        assertEquals(listOf(CHANNEL), voice.channels.toList())
+        assertEquals(1, voice.leaves)
+        assertFalse(voice.microphoneOpen)
+        assertFalse(controller.isLive)
+    }
+
+    @Test fun aRoomPressedDuringAJoinThatFailsIsNeverJoined() {
+        voice.joinFails = "E_NETWORK"
+        joiningUnderWay()
+        onMain { controller.join(OTHER, true) }
+        voice.joinGate.countDown()
+        settle()
+        assertEquals(listOf(CHANNEL), voice.channels.toList())
+        assertFalse(controller.isLive)
+        assertFalse(system.serviceRunning)
+    }
+
+    @Test fun twoRoomsPressedThenLeaveAreNeverJoined() {
+        joiningUnderWay()
+        onMain { controller.join(OTHER, true); controller.join(THIRD, true); controller.leave() }
+        assertTrue(voice.left.await(5, TimeUnit.SECONDS))
+        voice.joinGate.countDown()
+        settle()
+        assertEquals(listOf(CHANNEL), voice.channels.toList())
+    }
+
+    @Test fun ofTwoRoomsPressedOnlyTheLastIsJoined() {
+        joiningUnderWay()
+        onMain { controller.join(OTHER, true); controller.join(THIRD, true) }
+        voice.joinGate.countDown()
+        settle()
+        assertEquals(listOf(CHANNEL, THIRD), voice.channels.toList())
+        assertTrue(controller.isLive)
+    }
+
+    @Test fun aJoinTheLeaveOvertakesOnItsWayToTheEngineIsLeftAgain() {
+        voice.beforeJoin = { onMain { controller.leave() }; waitFor { voice.leaves == 1 } }
+        onMain { controller.join(CHANNEL, true) }
+        settle()
+        assertEquals("the stale call is left too", 2, voice.leaves)
+        assertFalse(voice.microphoneOpen)
+        assertFalse(controller.isLive)
     }
 
     @Test fun aLeaveDuringAnInFlightJoinActsAtOnce() {
@@ -127,6 +197,7 @@ class CallControllerTest {
     @Test fun aJoinThatAnswersAfterALeaveCountsForNothing() {
         voice.joinGate = CountDownLatch(1)
         onMain { controller.join(CHANNEL, true) }
+        waitFor { voice.channels.size == 1 }
         onMain { controller.leave() }
         voice.left.await(5, TimeUnit.SECONDS)
         voice.joinGate.countDown()
@@ -466,5 +537,6 @@ class CallControllerTest {
     private companion object {
         const val CHANNEL = "0123456789abcdef0123456789abcdef"
         const val OTHER = "fedcba9876543210fedcba9876543210"
+        const val THIRD = "00112233445566778899aabbccddeeff"
     }
 }

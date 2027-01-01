@@ -78,6 +78,8 @@ kotlin {
     }
 }
 tasks.withType<Test>().configureEach {
+    // The shared view-model cases (VoiceCasesTest): a change of them runs the tests again.
+    inputs.dir(rootProject.file("../phone-core/cases")).withPathSensitivity(PathSensitivity.RELATIVE)
     testLogging {
         events("passed", "failed", "skipped")
         exceptionFormat = TestExceptionFormat.FULL

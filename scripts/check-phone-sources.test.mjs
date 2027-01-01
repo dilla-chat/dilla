@@ -54,6 +54,12 @@ test('a text in a view is refused', () => {
   assert.equal(spawnSync(process.execPath, [fileURLToPath(new URL('./check-phone-sources.mjs', import.meta.url))], { encoding: 'utf8' }).status, 0);
 });
 
+test('the call\'s test hooks are given by tests alone', () => {
+  refused('kt', /test hook/, ['system.beforeAddCall = { gate.await() }', 'app.voice.system.startService = { _, _ -> }', 'fun f() { beforeAddCall={} }']);
+  allowed('kt', ['internal var beforeAddCall: suspend () -> Unit = {}', 'internal var startService: (Context, Intent) -> Unit = { context, intent -> context.startForegroundService(intent) }', 'context.startService(intent)', 'val same = startService == other', '// beforeAddCall = {}']);
+  assert.deepEqual(check('app.voice.system.beforeAddCall = { }', 'kt', { testCode: true }), []);
+});
+
 test('every phone source is read, by the rules of its place, and a new folder by all of them', () => {
   const root = fileURLToPath(new URL('..', import.meta.url));
   const all = ['clients/android', 'clients/ios'].flatMap((folder) => readdirSync(join(root, folder), { recursive: true }))

@@ -3,6 +3,8 @@ package chat.dilla.voice
 import chat.dilla.home.VoicePerson
 import chat.dilla.model.DockAction
 import chat.dilla.model.DockState
+import chat.dilla.model.Mic
+import chat.dilla.model.VoiceLead
 import chat.dilla.model.Output
 import chat.dilla.model.RemoteId
 import chat.dilla.model.StageAction
@@ -11,7 +13,7 @@ import chat.dilla.model.TrustStop
 import chat.dilla.model.printed
 
 /** A voice channel before joining it: who is there ([people]: null until the voice list has come), and whether one can go in. Opening it sends nothing. */
-data class VoicePreviewState(val id: RemoteId, val room: String, val server: String, val people: List<VoicePerson>?, val door: Door) {
+data class VoicePreviewState(val id: RemoteId, val room: String, val server: String, val people: List<VoicePerson>?, val door: Door, val offers: Set<VoiceLead> = emptySet()) {
     override fun toString() = printed(room, server, people, door, id = id)
 }
 
@@ -61,8 +63,64 @@ data class RoomState(
      * stand while it lasts, and the header and the wide view still say it.
      */
     val paused: Boolean = false,
+    /** The buttons whose page is there: the others are not drawn. */
+    val offers: Set<VoiceLead> = emptySet(),
 ) {
     override fun toString() = printed(room, server, people, ping, connected, dock, sheet, banner, end, stage, paused, id = id)
+}
+
+/** The line under the room's name: what is known of the connection, and no more. */
+sealed interface RoomLine {
+    data object NotConnected : RoomLine
+    data object Paused : RoomLine
+    data object Connecting : RoomLine
+    data class Weak(val ping: Int) : RoomLine
+    data class Connected(val ping: Int?) : RoomLine
+}
+
+val RoomState.line: RoomLine get() {
+    val banner = banner
+    return when {
+        end != null || !connected -> RoomLine.NotConnected
+        paused -> RoomLine.Paused
+        banner == RoomBanner.Rejoining -> RoomLine.Connecting
+        banner is RoomBanner.Weak -> RoomLine.Weak(banner.ping)
+        else -> RoomLine.Connected(ping)
+    }
+}
+
+/** What the room says by itself: who came or went, and one's own microphone. */
+sealed interface RoomNews {
+    data class Joined(val name: String) : RoomNews { override fun toString() = printed(name) }
+    data class Left(val name: String) : RoomNews { override fun toString() = printed(name) }
+    data class Microphone(val on: Boolean) : RoomNews
+}
+
+/** Up to so many people the room tells who comes and goes; with more only on request. */
+private const val FEW = 5
+
+/** Whether the list can be compared with the next one: not while the call is not in, rejoining or paused. */
+private val RoomState.canTell: Boolean get() = connected && !paused && banner != RoomBanner.Rejoining
+
+/**
+ * What is told between two rooms ([before] null: the first, which tells nothing). Who comes or goes, by name, only while five are here at most before
+ * and after, never oneself, and nothing while the call cannot tell. One's own microphone only between On and Muted, also while paused, and never while
+ * the banner says it is lost or refused. Never who speaks, nor anybody else's microphone.
+ */
+fun roomNews(before: RoomState?, after: RoomState): List<RoomNews> {
+    if (before == null) return emptyList()
+    return buildList {
+        val old = before.people
+        val new = after.people
+        if (before.canTell && after.canTell && old.size <= FEW && new.size <= FEW) {
+            val ids = old.map { it.person.id }.toSet()
+            val newIds = new.map { it.person.id }.toSet()
+            new.filter { !it.isYou && it.person.id !in ids }.forEach { add(RoomNews.Joined(it.person.name)) }
+            old.filter { !it.isYou && it.person.id !in newIds }.forEach { add(RoomNews.Left(it.person.name)) }
+        }
+        val micSays = after.banner != RoomBanner.NoMicrophone && after.banner != RoomBanner.MicrophoneBlocked
+        if (micSays && setOf(before.dock.mic, after.dock.mic) == setOf(Mic.On, Mic.Muted)) add(RoomNews.Microphone(after.dock.mic == Mic.On))
+    }
 }
 
 /**
@@ -134,6 +192,7 @@ sealed interface RoomAction {
     data class Block(val id: RemoteId) : RoomAction
     data object CloseSheet : RoomAction
     /** What a banner's button does. */
+    data object Resume : RoomAction
     data object Watch : RoomAction
     data object GoBack : RoomAction
     data object OpenSettings : RoomAction
