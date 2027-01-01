@@ -63,6 +63,17 @@ log = "0.4"
 [[example]]
 name = "walk-host"
 
+# The desktop's call participant (dilla-media examples/call-peer.rs), the same source built with the phone's media: the
+# E3 walk (tests/voice_live.rs) runs it in a process of its own (the frame hook is process-wide) on the call's far side.
+[[example]]
+name = "call-peer"
+path = "../desktop/dilla-media/examples/call-peer.rs"
+required-features = ["voice"]
+
+# examples/call-peer is dilla-media's own source: its `app-audio` arms are that crate's feature, never one of this crate.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("app-audio"))'] }
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
