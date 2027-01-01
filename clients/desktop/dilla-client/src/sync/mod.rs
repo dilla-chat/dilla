@@ -289,6 +289,9 @@ pub trait SyncHooks: Send + Sync {
     /// A trust pass cached the account's own device list at `version`, newer than the one the core accepted (a leaf of
     /// a device added since, on an instance that sends no op 13 kind 1): the client reads its own list again.
     fn own_list_cached(&self, _version: u64) {}
+    /// The core took the newest signed lists of `users` (a trust pass, or a removal feed's read): what waited for one of
+    /// them may go on. Each must return at once.
+    fn lists_taken(&self, _users: &std::collections::HashSet<[u8; 16]>) {}
     /// `history_wanted` (op 22, Part C wave 4): a device gained a channel and wants its history; the sharer decides.
     fn history_wanted(&self, _wanted: frames::HistoryWantedFrame) {}
     /// A frame the engine does not consume, for the area [`route::route`] names (presence, typing, voice state, rings,

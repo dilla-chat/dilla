@@ -577,6 +577,11 @@ impl SyncHooks for Hooks {
             }
         }
     }
+    fn lists_taken(&self, users: &std::collections::HashSet<[u8; 16]>) {
+        if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
+            crate::features::history::share::on_lists_taken(&inner, users);
+        }
+    }
     fn own_list_cached(&self, version: u64) {
         if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
             inner.upkeep.own_list_changed(version, false);
