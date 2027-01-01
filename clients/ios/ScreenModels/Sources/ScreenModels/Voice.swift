@@ -9,10 +9,24 @@ public struct VoicePreviewState: Equatable, Sendable, Discreet {
   public let server: String
   public let people: [VoicePerson]?
   public let door: Door
+  public var offers: Set<VoiceLead>
 
-  public init(id: RemoteId, room: String, server: String, people: [VoicePerson]?, door: Door) {
-    (self.id, self.room, self.server, self.people, self.door) = (id, room.plain, server.plain, people, door)
+  public init(id: RemoteId, room: String, server: String, people: [VoicePerson]?, door: Door, offers: Set<VoiceLead> = []) {
+    (self.id, self.room, self.server, self.people, self.door, self.offers) = (id, room.plain, server.plain, people, door, offers)
   }
+}
+
+/// A button of the voice pages that leads to a page the app does not have yet: it is drawn only where the state offers it, and
+/// each is offered once its page is there. Until then what it stands by (a banner's words, the menu) is drawn without it.
+public enum VoiceLead: Equatable, Hashable, Sendable, CaseIterable {
+  /// A changed safety number compared: the preview's held-back banner, the room's paused one.
+  case compare
+  /// The host of a network that blocks calls.
+  case contactHost
+  /// Back to the room a moderator moved the person from.
+  case goBack
+  /// The person menu's Profile, Message and Block.
+  case profile, message, block
 }
 
 /// Whether the person can join, and if not, why.
@@ -51,13 +65,14 @@ public struct RoomState: Equatable, Sendable, Discreet {
   public var banner: RoomBanner?
   public var end: RoomEnd?
   public var paused: Bool
+  public var offers: Set<VoiceLead>
 
   public init(
     id: RemoteId, room: String, server: String, people: [VoicePerson], ping: Int? = nil, connected: Bool = true, dock: DockState = DockState(),
-    sheet: RoomSheet? = nil, banner: RoomBanner? = nil, end: RoomEnd? = nil, paused: Bool = false
+    sheet: RoomSheet? = nil, banner: RoomBanner? = nil, end: RoomEnd? = nil, paused: Bool = false, offers: Set<VoiceLead> = []
   ) {
     (self.id, self.room, self.server, self.people, self.ping, self.connected) = (id, room.plain, server.plain, people, ping, connected)
-    (self.dock, self.sheet, self.banner, self.end, self.paused) = (dock, sheet, banner, end, paused)
+    (self.dock, self.sheet, self.banner, self.end, self.paused, self.offers) = (dock, sheet, banner, end, paused, offers)
   }
 
   /// The people as drawn: one's own face with the dock's microphone and headset, so the two never differ.

@@ -94,15 +94,19 @@ extension Fixtures {
 
   // MARK: The pages
 
+  /// The pages as designed, every button drawn: the app offers each only once its page is there (VoiceLead).
+  private static let designed = Set(VoiceLead.allCases)
+
   private static func preview(_ id: String, _ people: [VoicePerson]?, _ door: Door = .open()) -> Fixture {
-    Fixture(id, VoicePreviewState(id: idOf("lounge"), room: Cast.Rooms.lounge, server: Cast.midgard.name, people: people, door: door), sends: PreviewAction.self)
+    Fixture(id, VoicePreviewState(id: idOf("lounge"), room: Cast.Rooms.lounge, server: Cast.midgard.name, people: people, door: door, offers: designed), sends: PreviewAction.self)
   }
 
   private static func room(
     _ id: String, _ people: [VoicePerson], in room: String = Cast.Rooms.lounge, sheet: RoomSheet? = nil, banner: RoomBanner? = nil, end: RoomEnd? = nil, paused: Bool = false
   ) -> Fixture {
     let state = RoomState(
-      id: idOf(room.lowercased()), room: room, server: Cast.midgard.name, people: people, ping: 24, dock: DockState(), sheet: sheet, banner: banner, end: end, paused: paused)
+      id: idOf(room.lowercased()), room: room, server: Cast.midgard.name, people: people, ping: 24, dock: DockState(), sheet: sheet, banner: banner, end: end, paused: paused,
+      offers: designed)
     return Fixture(id, state, next: inRoom)
   }
 

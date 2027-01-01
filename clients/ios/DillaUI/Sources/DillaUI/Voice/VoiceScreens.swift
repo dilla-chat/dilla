@@ -70,7 +70,9 @@ struct VoicePreviewScreen: View {
   @ViewBuilder private var doorBanner: some View {
     switch state.door {
     case .heldBack(.personChanged(let name)):
-      BannerView(kind: .warning, text: Words.voiceBlockedChanged(name: name.isolated), button: (title: Words.settingsRedesignSafetyCompare(), action: { send(.compare) }))
+      BannerView(
+        kind: .warning, text: Words.voiceBlockedChanged(name: name.isolated),
+        button: state.offers.contains(.compare) ? (title: Words.settingsRedesignSafetyCompare(), action: { send(.compare) }) : nil)
     case .heldBack: BannerView(kind: .warning, text: Words.voiceBlockedJoin())
     case .networkBlocks(let instance): BannerView(kind: .warning, text: Words.j1CallsCantGetThroughOn(), detail: Words.j1SomeMobileNetworksBlockCalls(instance: instance.isolated))
     default: EmptyView()
@@ -81,7 +83,7 @@ struct VoicePreviewScreen: View {
     VStack(spacing: Sizes.chipGap) {
       if case .networkBlocks = state.door {
         WideButton(title: Words.j1TryAgain(), kind: .secondary) { send(.tryAgain) }
-        TextButton(title: Words.j1ContactTheHost()) { send(.contactHost) }
+        if state.offers.contains(.contactHost) { TextButton(title: Words.j1ContactTheHost()) { send(.contactHost) } }
       } else {
         let leaves: String? = if case .open(let leaves?, _) = state.door { leaves } else { nil }
         WideButton(title: leaves.map { Words.jJoinVoiceLeavesWhere(where: $0.isolated) } ?? Words.callStagePreviewJoin(), kind: .join, busy: state.door == .joining, off: !state.door.isOpen) { send(.join) }
@@ -224,7 +226,7 @@ struct RoomScreen: View {
       } else {
         if let banner = state.banner {
           // As high as its words: the people scroll.
-          RoomBannerView(banner: banner, room: state.room, send: send).padding(.horizontal, Sizes.marginBanner).padding(.top, Sizes.bannerMarginTop)
+          RoomBannerView(banner: banner, room: state.room, offers: state.offers, send: send).padding(.horizontal, Sizes.marginBanner).padding(.top, Sizes.bannerMarginTop)
             .fixedSize(horizontal: false, vertical: true)
         }
         people
@@ -347,7 +349,8 @@ struct RoomScreen: View {
       OutputSheet(state: outputs, choose: { send(.pickOutput($0)) }, more: { send(.moreOutputs) }, onClose: { send(.closeSheet) })
     case .personMenu(let person, let volume, let mutedForMe):
       // Somebody who left the call while the menu is open keeps Profile, Message and Block only.
-      PersonMenu(person: person, volume: volume, mutedForMe: mutedForMe, inCall: person.you || state.people.contains { $0.id == person.id }, send: send)
+      PersonMenu(
+        person: person, volume: volume, mutedForMe: mutedForMe, inCall: person.you || state.people.contains { $0.id == person.id }, offers: state.offers, send: send)
     case nil: EmptyView()
     }
   }
@@ -357,6 +360,8 @@ struct RoomScreen: View {
 private struct RoomBannerView: View {
   let banner: RoomBanner
   let room: String
+  /// The buttons whose page is there: the others' banners are drawn without them.
+  let offers: Set<VoiceLead>
   let send: (RoomAction) -> Void
 
   var body: some View {
@@ -366,12 +371,16 @@ private struct RoomBannerView: View {
     case .rejoining: BannerView(kind: kind, text: Words.voiceAnnounceRejoining(where: room.isolated))
     case .moved(let back):
       // Only with a room the engine gives is there a way back.
-      BannerView(kind: kind, text: Words.voiceModMoved(room: room.isolated), button: back.map { back in (title: Words.voiceRoomBackToRoom(room: back.isolated), action: { send(.goBack) }) })
+      BannerView(
+        kind: kind, text: Words.voiceModMoved(room: room.isolated),
+        button: back.flatMap { back in offers.contains(.goBack) ? (title: Words.voiceRoomBackToRoom(room: back.isolated), action: { send(.goBack) }) : nil })
     case .mutedByModerator: BannerView(kind: kind, text: Words.voiceModMutedMarker(), detail: Words.voiceRoomYouCanListenOnlyA())
     case .noMicrophone: BannerView(kind: kind, text: Words.voiceMicMissing())
     case .microphoneBlocked: BannerView(kind: kind, text: Words.voiceMicDenied(), button: (title: Words.settingsTitle(), action: { send(.openSettings) }))
     case .pausedSafetyNumber(let name):
-      BannerView(kind: kind, text: Words.voicePaused(name: name.isolated), button: (title: Words.settingsRedesignSafetyCompare(), action: { send(.compare) }))
+      BannerView(
+        kind: kind, text: Words.voicePaused(name: name.isolated),
+        button: offers.contains(.compare) ? (title: Words.settingsRedesignSafetyCompare(), action: { send(.compare) }) : nil)
     case .pausedUncheckedDevice: BannerView(kind: kind, text: Words.voiceHeld())
     case .onHoldForPhoneCall: BannerView(kind: kind, text: Words.voiceRoomOnHoldDuringYourPhone(), detail: Words.voiceRoomNothingYouSayIsSent())
     }
@@ -385,6 +394,7 @@ private struct PersonMenu: View {
   let volume: Int
   let mutedForMe: Bool
   let inCall: Bool
+  let offers: Set<VoiceLead>
   let send: (RoomAction) -> Void
 
   var body: some View {
@@ -406,10 +416,10 @@ private struct PersonMenu: View {
           .padding(.horizontal, Sizes.marginRow).padding(.vertical, Sizes.fieldPadding)
         SwitchRow(title: Words.callStageMenuMuteForMe(), isOn: mutedForMe) { send(.muteForMe(id, on: $0)) }
       }
-      SettingsRow(title: Words.profileTitle(), opens: false) { send(.profile(id)) }
+      if offers.contains(.profile) { SettingsRow(title: Words.profileTitle(), opens: false) { send(.profile(id)) } }
       if !person.you {
-        SettingsRow(title: Words.gMessage(), opens: false) { send(.message(id)) }
-        SettingsRow(title: Words.blockBlock(), isDanger: true, opens: false) { send(.block(id)) }
+        if offers.contains(.message) { SettingsRow(title: Words.gMessage(), opens: false) { send(.message(id)) } }
+        if offers.contains(.block) { SettingsRow(title: Words.blockBlock(), isDanger: true, opens: false) { send(.block(id)) } }
       }
     }
   }
