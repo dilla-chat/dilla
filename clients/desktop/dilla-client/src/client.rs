@@ -394,18 +394,126 @@ impl crate::account::sync::SyncSink for AccountSyncSink {
 /// device holds, every group's timeline read again once restored rows were stored, and the app state's restore slice.
 pub(crate) struct RestoreTo {
     inner: Weak<Inner>,
+    /// When the join pass last read the DM list ([`DM_LIST_EVERY`] apart at most).
+    dm_list_read: std::sync::Mutex<Option<tokio::time::Instant>>,
 }
+
+/// The join pass reads the DM list at most this often.
+const DM_LIST_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
 
 impl RestoreTo {
     pub(crate) fn new(inner: &Arc<Inner>) -> Self {
         Self {
             inner: Arc::downgrade(inner),
+            dm_list_read: std::sync::Mutex::default(),
         }
     }
 }
 
-/// The join pass of a restore (T6 stub: joins nothing yet).
-impl crate::account::restore_join::JoinPort for RestoreTo {}
+/// How a join of the restore's join pass ended, from the engine's error.
+fn joined_of(e: &crate::sync::SyncError) -> crate::account::restore_join::Joined {
+    use crate::account::restore_join::{DEFAULT_RETRY, Joined};
+    match e {
+        crate::sync::SyncError::ChannelGone => Joined::Dropped,
+        _ => match e.api() {
+            Some(a) if a.status == 429 => Joined::RetryAfter(
+                a.retry_after_ms
+                    .map_or(DEFAULT_RETRY, std::time::Duration::from_millis),
+            ),
+            // The user may not read the channel (any more): 403, or a join the instance refused the device itself.
+            Some(a) if a.status == 403 || a.code == "E_FORBIDDEN" || a.code == "E_NOT_MEMBER" => {
+                Joined::Dropped
+            }
+            _ => Joined::Failed,
+        },
+    }
+}
+
+/// The join pass of a restore (protocol/06 § Restore, "Joining for waiting entries"): the channels this device holds,
+/// what a channel is (the structure's text channels, the DM list's DMs), and joins of the group the instance already
+/// names, never registering one.
+#[async_trait::async_trait]
+impl crate::account::restore_join::JoinPort for RestoreTo {
+    async fn held_channels(&self) -> std::collections::BTreeSet<[u8; 16]> {
+        let Some(inner) = self.inner.upgrade() else {
+            return std::collections::BTreeSet::new();
+        };
+        // The DM list read at a pass (at most every DM_LIST_EVERY): a DM this device has not listed yet is then known,
+        // with its group.
+        let due = {
+            let mut read = self
+                .dm_list_read
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let now = tokio::time::Instant::now();
+            let due = read.is_none_or(|at| now.duration_since(at) >= DM_LIST_EVERY);
+            if due {
+                *read = Some(now);
+            }
+            due
+        };
+        if due && let Err(e) = crate::features::dms::reload(&inner).await {
+            log::debug!("restore: the DM list was not read ({})", e.code());
+        }
+        let engine = inner.engine().clone();
+        drop(inner);
+        engine
+            .groups()
+            .await
+            .into_iter()
+            .filter(|g| g.kind == 0 && matches!(g.state, 2 | 3))
+            .map(|g| g.target_id)
+            .collect()
+    }
+
+    async fn target(&self, channel: [u8; 16]) -> crate::account::restore_join::Target {
+        use crate::account::restore_join::Target;
+        let Some(inner) = self.inner.upgrade() else {
+            return Target::Unknown;
+        };
+        let listed = inner
+            .state
+            .borrow()
+            .channel(ChannelId(channel))
+            .map(crate::state::Channel::is_text);
+        match listed {
+            Some(true) => Target::Text,
+            Some(false) => Target::NoHistory,
+            None if crate::features::dms::is_dm(&inner, channel).await => Target::Dm,
+            None => Target::Unknown,
+        }
+    }
+
+    async fn join(
+        &self,
+        channel: [u8; 16],
+        target: crate::account::restore_join::Target,
+    ) -> crate::account::restore_join::Joined {
+        use crate::account::restore_join::{Joined, Target};
+        let Some(inner) = self.inner.upgrade() else {
+            return Joined::Failed;
+        };
+        let joined = match target {
+            Target::Dm => crate::features::dms::join_existing(&inner, channel).await,
+            Target::Text => inner.join_existing(ChannelId(channel)).await,
+            Target::NoHistory | Target::Unknown => return Joined::Failed,
+        };
+        match joined {
+            Ok(Some(_)) => Joined::Joined,
+            Ok(None) => Joined::NoGroup,
+            Err(e) => {
+                log::debug!("restore: a join did not finish ({})", e.code());
+                joined_of(&e)
+            }
+        }
+    }
+
+    fn joining(&self, left: u32) {
+        if let Some(inner) = self.inner.upgrade() {
+            inner.publish(move |s| s.restore_joining = left);
+        }
+    }
+}
 
 #[async_trait::async_trait]
 impl crate::account::archive::RestoreSink for RestoreTo {
@@ -2014,6 +2122,30 @@ impl Inner {
     }
 
     /// The channel's text group, opened.
+    /// A restore's join pass: `channel`'s text group, when the structure names one, joined as [`Inner::open`] opens it
+    /// (on the channel's lane); `None`, with nothing asked, when it names none. Never registers a group: the group is
+    /// passed to the engine, which only joins a named group.
+    pub(crate) async fn join_existing(
+        &self,
+        channel: ChannelId,
+    ) -> Result<Option<[u8; 16]>, crate::sync::SyncError> {
+        let known = self.state.borrow().channel(channel).cloned();
+        let Some(group) = known
+            .as_ref()
+            .filter(|c| c.is_text())
+            .and_then(|c| c.text_group_id)
+        else {
+            return Ok(None);
+        };
+        let community = known.map(|c| c.community_id.0);
+        let g = self
+            .engine
+            .open_channel(community, channel.0, Some(group.0), false)
+            .await?;
+        let _ = self.updates.send(Update::Group(g));
+        Ok(Some(g))
+    }
+
     pub(crate) async fn open(&self, channel: ChannelId) -> Result<[u8; 16], ClientError> {
         let mut kept = self.engine.lists_kept();
         let known = self.state.borrow().channel(channel).cloned();

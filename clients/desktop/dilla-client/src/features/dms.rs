@@ -338,6 +338,48 @@ pub(crate) async fn open_group(
     Ok(g)
 }
 
+/// Whether `channel` is a DM of this account that the last DM list read names.
+pub(crate) async fn is_dm(inner: &Arc<Inner>, channel: [u8; 16]) -> bool {
+    memory(inner)
+        .lock()
+        .await
+        .dms
+        .iter()
+        .any(|d| d.channel == channel)
+}
+
+/// A restore's join pass (protocol/06 § Restore, "Joining for waiting entries"): the DM's group is joined when the DM
+/// list names one, as [`open_group`] opens it; `None`, with nothing asked, when it names none. It never registers a
+/// group.
+pub(crate) async fn join_existing(
+    inner: &Arc<Inner>,
+    channel: [u8; 16],
+) -> Result<Option<[u8; 16]>, crate::sync::SyncError> {
+    let memory = memory(inner);
+    let known = memory
+        .lock()
+        .await
+        .dms
+        .iter()
+        .find(|d| d.channel == channel)
+        .and_then(|d| d.group);
+    let Some(group) = known else {
+        return Ok(None);
+    };
+    let g = inner
+        .engine()
+        .open_channel(None, channel, Some(group), false)
+        .await?;
+    {
+        let mut m = memory.lock().await;
+        if let Some(dm) = m.dms.iter_mut().find(|d| d.channel == channel) {
+            dm.group = Some(g);
+        }
+    }
+    publish_dms(inner).await;
+    Ok(Some(g))
+}
+
 /// controller.ts `loadDms`: the instance's DM list, each DM's text group read once it is known, published. Every DM
 /// whose group is known is opened in the background, so a DM another person opened is joined (the web's expected set).
 pub(crate) async fn reload(inner: &Arc<Inner>) -> Result<(), ClientError> {

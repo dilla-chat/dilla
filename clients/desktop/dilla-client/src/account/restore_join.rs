@@ -104,8 +104,90 @@ impl JoinPass {
 
     /// One pass (see the module documentation). Answers whether a channel was joined (its waiting chunks are then
     /// imported again).
-    pub async fn run(&mut self, _port: &dyn JoinPort) -> bool {
-        false
+    pub async fn run(&mut self, port: &dyn JoinPort) -> bool {
+        if self.waiting.is_empty() {
+            return false;
+        }
+        let held = port.held_channels().await;
+        let mut dms = Vec::new();
+        let mut texts = Vec::new();
+        for (&channel, &newest) in &self.waiting {
+            if held.contains(&channel) || self.dropped.contains(&channel) {
+                continue;
+            }
+            match port.target(channel).await {
+                Target::Dm => dms.push((newest, channel)),
+                Target::Text => texts.push((newest, channel)),
+                Target::NoHistory => {
+                    self.dropped.insert(channel);
+                }
+                // The structure or the DM list may not name it yet: a later pass looks again.
+                Target::Unknown => {}
+            }
+        }
+        let (dropped, held_now) = (&self.dropped, &held);
+        self.waiting
+            .retain(|c, _| !dropped.contains(c) && !held_now.contains(c));
+        let newest_first =
+            |a: &(u64, [u8; 16]), b: &(u64, [u8; 16])| b.0.cmp(&a.0).then(a.1.cmp(&b.1));
+        dms.sort_by(newest_first);
+        texts.sort_by(newest_first);
+        let order: Vec<(Target, [u8; 16])> = dms
+            .into_iter()
+            .map(|(_, c)| (Target::Dm, c))
+            .chain(texts.into_iter().map(|(_, c)| (Target::Text, c)))
+            .collect();
+        let mut left = u32::try_from(order.len()).unwrap_or(u32::MAX);
+        port.joining(left);
+        let (mut asked, mut paused_for, mut joined) = (0u32, false, false);
+        for (target, channel) in order {
+            if asked >= PER_PASS || self.asked >= PER_RUN {
+                break;
+            }
+            let mut tries = 0;
+            let outcome = loop {
+                // One join at a time, a pause after each that reached the instance (a 429's wait stands for it).
+                if paused_for {
+                    tokio::time::sleep(PAUSE).await;
+                }
+                let out = port.join(channel, target).await;
+                paused_for = out != Joined::NoGroup;
+                if paused_for {
+                    asked += 1;
+                    self.asked += 1;
+                }
+                match out {
+                    Joined::RetryAfter(wait)
+                        if tries < RETRIES && asked < PER_PASS && self.asked < PER_RUN =>
+                    {
+                        tries += 1;
+                        log::debug!("restore: a join was rate limited; waited out");
+                        tokio::time::sleep(wait).await;
+                        paused_for = false;
+                    }
+                    out => break out,
+                }
+            };
+            match outcome {
+                Joined::Joined => {
+                    self.waiting.remove(&channel);
+                    joined = true;
+                    left -= 1;
+                }
+                Joined::Dropped => {
+                    log::info!("restore: a conversation may not be read any more; not joined");
+                    self.waiting.remove(&channel);
+                    self.dropped.insert(channel);
+                    left -= 1;
+                }
+                // Waits for the user to open it: not counted as still to join.
+                Joined::NoGroup => left -= 1,
+                // Tried again at a later pass: still to join.
+                Joined::Failed | Joined::RetryAfter(_) => {}
+            }
+            port.joining(left);
+        }
+        joined
     }
 }
 

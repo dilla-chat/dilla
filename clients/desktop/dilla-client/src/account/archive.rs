@@ -70,6 +70,11 @@
 //! once an import finds no unheld entry in it; the marker goes with the last. A chunk whose groups this device never
 //! joins stays pending, and costs nothing until a group appears.
 //!
+//! **Joining for waiting entries** (protocol/06 § Restore): each import result names the channels its unheld entries
+//! wait in (`waiting`). After each round of imports, and at each wake while some wait, the join pass
+//! ([`super::restore_join`]) joins those channels that this device holds no group for, through the group the instance
+//! already names (never registering one), capped; a join is a group change, so the next round imports their chunks.
+//!
 //! **Following the manifest** (protocol/06 § Restore, step 4): a device that restored keeps following the manifest for
 //! [`FOLLOW`] after its sign-in (the marker keeps `follow_until`), since another device lists its new entries only at its
 //! next upload. The writer opens each newer manifest the instance serves at its tick after the index says it moved (op
@@ -1429,8 +1434,14 @@ pub async fn run_restore(
         };
         let moved = held_now.as_ref().is_some_and(|(v, _)| Some(*v) != seen);
         if !grew && !failed && !moved {
-            // While following, the held manifest is looked at again after RESTORE_RETRY.
-            if !wait_for_retry(&mut nudges, following).await {
+            // Channels the last pass could not join yet (not listed yet, no group yet, a failure) are looked at again
+            // at each wake; a join is a group change, which the next round imports for.
+            let joinable = !owing.pending.is_empty() && joins.any();
+            if joinable && joins.run(sink.as_ref()).await {
+                continue;
+            }
+            // While following, or while a channel waits to be joined, the loop wakes after RESTORE_RETRY too.
+            if !wait_for_retry(&mut nudges, following || joinable).await {
                 return false;
             }
             continue;
