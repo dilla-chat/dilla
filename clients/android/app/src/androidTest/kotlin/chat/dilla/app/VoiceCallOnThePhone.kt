@@ -194,6 +194,60 @@ class VoiceCallOnThePhone {
         assertEndedWithTheMicrophoneClosed()
     }
 
+    @Test fun aLeaveBeforeTelecomAddsTheCallLeavesNoTelecomEntry() {
+        // The service is in the foreground; the leave lands before Telecom is asked to add the call.
+        app.voice.system.beforeAddCall = { app.voice.controller.leave() }
+        try {
+            assertNull(join())
+            assertEndedWithTheMicrophoneClosed(leaves = 1)
+            SystemClock.sleep(3_000)
+            assertFalse("no self-managed entry left in Telecom", telecomHasACall(state = null))
+        } finally {
+            app.voice.system.beforeAddCall = {}
+        }
+    }
+
+    @Test fun aStartThatTimesOutWhileTelecomAddsTheCallLeavesNoTelecomEntry() {
+        // Telecom is asked to add the call only after the start's ten seconds: the call ended as refused (Telecom not to be told), and
+        // the call Telecom then adds is ended there all the same.
+        app.voice.system.beforeAddCall = { kotlinx.coroutines.delay(11_000) }
+        try {
+            assertNull(join())
+            waitUntil("the start given up", within = 20_000) { !app.voice.controller.isLive }
+            SystemClock.sleep(6_000)
+            assertFalse("no self-managed entry left in Telecom", telecomHasACall(state = null))
+            waitUntil("the service gone") { !serviceRuns() }
+            assertFalse(VoiceCallService.isShowing(context))
+        } finally {
+            app.voice.system.beforeAddCall = {}
+        }
+    }
+
+    @Test fun theRoutesComeFromTelecomAndTheEarpieceTurnsTheScreenOffAtTheEar() {
+        joined()
+        waitUntil("Telecom's routes") { app.voice.routes.state.value.inUse != null && app.voice.routes.state.value.outputs.isNotEmpty() }
+        val routes = app.voice.routes.state.value
+        assertEquals("the route in use is one of those offered", 1, routes.outputs.count { it.inUse })
+        assertEquals(routes.inUse, routes.outputs.single { it.inUse }.kind)
+        assertTrue("no Bluetooth name where no headset is", routes.outputs.all { it.name == null || it.kind == chat.dilla.model.OutputKind.Bluetooth })
+        val earpiece = routes.outputs.firstOrNull { it.kind == chat.dilla.model.OutputKind.Earpiece }
+        val speaker = routes.outputs.firstOrNull { it.kind == chat.dilla.model.OutputKind.Speaker }
+        assumeTrue("this phone offers the earpiece and the speaker (the emulator: ${routes.outputs.map { it.kind }})", earpiece != null && speaker != null)
+        earpiece!!
+        speaker!!
+        onMain { app.voice.pickOutput(earpiece.id) }
+        waitUntil("on the earpiece") { app.voice.routes.state.value.inUse == chat.dilla.model.OutputKind.Earpiece }
+        waitUntil("the screen off at the ear") { proximityHeld() }
+        onMain { app.voice.pickOutput(speaker.id) }
+        waitUntil("on the speaker") { app.voice.routes.state.value.inUse == chat.dilla.model.OutputKind.Speaker }
+        waitUntil("the screen back") { !proximityHeld() }
+        onMain { app.voice.pickOutput(earpiece.id) }
+        waitUntil("the screen off at the ear again") { proximityHeld() }
+        VoiceCallService.leaveIntent(context).send()
+        assertEndedWithTheMicrophoneClosed()
+        waitUntil("the screen never left off") { !proximityHeld() }
+    }
+
     @Test fun aSecondJoinIsBusyAndStartsNoSecondService() {
         joined()
         assertEquals("E_CALL_BUSY", join())
@@ -301,6 +355,8 @@ class VoiceCallOnThePhone {
     private fun services() = shell("dumpsys activity services ${context.packageName}/${VoiceCallService::class.java.name}")
     private fun serviceRuns() = "ServiceRecord{" in services()
     private fun serviceInForeground() = services().let { "ServiceRecord{" in it && "isForeground=true" in it }
+    /** The call's proximity wake lock, as the power manager lists it. */
+    private fun proximityHeld() = shell("dumpsys power").lineSequence().any { "PROXIMITY_SCREEN_OFF_WAKE_LOCK" in it && "dilla:proximity" in it }
     private fun screenOn() = "mWakefulness=Awake" in shell("dumpsys power")
     /** Telecom's list of calls (dumpsys telecom, mCalls) holds an active self-managed one of this app's. */
     /** A phone call of the carrier's, not this app's, is active. */

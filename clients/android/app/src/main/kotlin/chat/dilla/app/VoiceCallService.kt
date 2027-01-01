@@ -19,6 +19,7 @@ import androidx.core.app.Person
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.core.telecom.CallAttributesCompat
+import androidx.core.telecom.CallEndpointCompat
 import androidx.core.telecom.CallControlResult
 import androidx.core.telecom.CallControlScope
 import androidx.core.telecom.CallsManager
@@ -48,6 +49,7 @@ class VoiceCallService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val system get() = (application as DillaApp).voice.system
     private val controller get() = (application as DillaApp).voice.controller
+    private val routes get() = (application as DillaApp).voice.routes
     private var call: UUID? = null
     /** One call's Telecom session: its addCall, and its control once Telecom has added it. [ending]: the call is over; once added it is ended there. */
     private class Session {
@@ -55,6 +57,8 @@ class VoiceCallService : Service() {
         var control: CallControlScope? = null
         var ending = false
         var report = true
+        /** The routes Telecom offers now, as it gave them: a pick is asked of Telecom with its own. */
+        var endpoints: List<CallEndpointCompat> = emptyList()
     }
     /** The session of the call that lives. */
     private var current: Session? = null
@@ -126,6 +130,7 @@ class VoiceCallService : Service() {
         sessions += session
         session.job = scope.launch {
             try {
+                system.beforeAddCall()
                 val calls = CallsManager(this@VoiceCallService)
                 calls.registerAppWithTelecom(CallsManager.CAPABILITY_BASELINE)
                 val attributes = CallAttributesCompat(getString(ScreensR.string.callsystem_dilla_voice), ADDRESS, CallAttributesCompat.DIRECTION_OUTGOING)
@@ -137,16 +142,27 @@ class VoiceCallService : Service() {
                     onSetInactive = { controller.telecomInactive(id, true) },
                 ) {
                     session.control = this
-                    // Ended while Telecom was adding it: it is ended there now, never left connecting in Telecom's list.
+                    // Ended while Telecom was adding it: it is ended there now, whoever ended it (a start given up after its ten seconds
+                    // too), never left connecting in Telecom's list.
                     if (session.ending) {
-                        scope.launch { close(session) }
+                        scope.launch { close(session, always = true) }
                         return@addCall
                     }
                     pending.added.complete(Unit)
                     // Active at once: from then on Telecom holds ours for a carrier call answered later (onSetInactive), never the carrier
                     // call for ours at the join's answer. (A carrier call already under way is held by Telecom itself as ours is added: its
-                    // rule for every outgoing call.)
-                    launch { setActive() }
+                    // rule for every outgoing call.) Where Telecom refuses, ours stays connecting and no onSetInactive would come: it is
+                    // held as if Telecom had held it, the microphone closed, until Telecom's onSetActive or the room's Resume.
+                    launch { if (setActive() is CallControlResult.Error) controller.telecomInactive(id, true) }
+                    // The routes, for this call alone: each to the app (AudioRoutes), never to a log; the current one's changes reopen the media.
+                    launch {
+                        availableEndpoints.collect { offered ->
+                            if (call != id) return@collect
+                            session.endpoints = offered
+                            routes.available(offered.map(::endpointOf))
+                        }
+                    }
+                    launch { currentCallEndpoint.collect { route -> if (call == id) routes.current(endpointOf(route)) } }
                     // Telecom's mute (a car, a watch, a headset). The state it starts with counts where it is muted: a call never
                     // starts open while Telecom says muted; an unmuted start changes nothing the person chose.
                     launch {
@@ -173,10 +189,18 @@ class VoiceCallService : Service() {
         }
     }
 
-    /** Ends a session's call in Telecom (where it is to be told), then its addCall. */
-    private suspend fun close(session: Session) {
+    /** The person's pick, asked of Telecom with its own endpoint: whether it moved the sound. */
+    suspend fun requestRoute(route: Endpoint): Boolean {
+        val session = current ?: return false
+        val control = session.control ?: return false
+        val endpoint = session.endpoints.firstOrNull { it.identifier.toString() == route.id } ?: return false
+        return withTimeoutOrNull(TELECOM_MS) { control.requestEndpointChange(endpoint) } is CallControlResult.Success
+    }
+
+    /** Ends a session's call in Telecom (where it is to be told, or [always]: one Telecom added after the call ended), then its addCall. */
+    private suspend fun close(session: Session, always: Boolean = false) {
         val control = session.control
-        if (session.report && control != null) withTimeoutOrNull(TELECOM_MS) { control.disconnect(DisconnectCause(DisconnectCause.LOCAL)) }
+        if ((always || session.report) && control != null) withTimeoutOrNull(TELECOM_MS) { control.disconnect(DisconnectCause(DisconnectCause.LOCAL)) }
         session.job?.cancel()
     }
 
@@ -267,6 +291,19 @@ class VoiceCallService : Service() {
         fun leaveIntent(context: Context): PendingIntent = PendingIntent.getService(context, 1, Intent(context, VoiceCallService::class.java).setAction(LEAVE), PendingIntent.FLAG_IMMUTABLE)
 
         internal fun startIntent(context: Context): Intent = Intent(context, VoiceCallService::class.java).setAction(START)
+
+        /** Telecom's endpoint as the app's route: Telecom's id for it, its kind, and the system's name (shown in the app alone). */
+        private fun endpointOf(endpoint: CallEndpointCompat) = Endpoint(
+            endpoint.identifier.toString(),
+            when (endpoint.type) {
+                CallEndpointCompat.TYPE_EARPIECE -> EndpointKind.Earpiece
+                CallEndpointCompat.TYPE_SPEAKER -> EndpointKind.Speaker
+                CallEndpointCompat.TYPE_WIRED_HEADSET -> EndpointKind.Wired
+                CallEndpointCompat.TYPE_BLUETOOTH -> EndpointKind.Bluetooth
+                else -> EndpointKind.Other
+            },
+            endpoint.name.toString(),
+        )
     }
 }
 
@@ -274,9 +311,11 @@ class VoiceCallService : Service() {
 internal class PendingCall(val call: UUID, val micAllowed: Boolean, val added: CompletableDeferred<Unit> = CompletableDeferred())
 
 /** The system's call as the controller asks for it: the service above, started from the app in sight. Used from the main thread alone. */
-class AndroidCallSystem(private val context: Context) : CallSystem {
+class AndroidCallSystem(private val context: Context) : CallSystem, RoutePlatform {
     internal var service: VoiceCallService? = null
     internal var pending: PendingCall? = null
+    /** What runs in the foreground service just before Telecom is asked to add the call: nothing; a test on the phone leaves or waits there. */
+    internal var beforeAddCall: suspend () -> Unit = {}
     /** How the service is started: the system's call; a test on the phone gives one whose start never arrives. */
     internal var startService: (Context, Intent) -> Unit = { to, intent -> ContextCompat.startForegroundService(to, intent) }
 
@@ -307,6 +346,8 @@ class AndroidCallSystem(private val context: Context) : CallSystem {
     override fun shown(call: UUID, mic: MicView) { service?.shown(call, mic) }
 
     override suspend fun resume(call: UUID): Boolean = service?.resume(call) == true
+
+    override suspend fun request(endpoint: Endpoint): Boolean = service?.requestRoute(endpoint) == true
 
     private companion object {
         /** Telecom's own limit for adding a call is 5 s; the service's start comes before it. */

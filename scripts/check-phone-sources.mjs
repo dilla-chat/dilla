@@ -116,7 +116,7 @@ const TELECOM_MAY = /^(?:NotificationCompat|NotificationManager|NotificationChan
 /** What reaches Telecom or a notification by its name, past the words above (a class or a service named in a text): refused in every Android file. */
 const ANDROID_BY_NAME = /\bClass\.forName\s*\(\s*"(?:android\.telecom|androidx\.core\.telecom|android\.app\.Notification|androidx\.core\.app\.Notification)|\bgetSystemService\s*\(\s*"(?:notification|telecom)"/g;
 /** The reviewed text of TELECOM, as CALLKIT_PIN. */
-export const TELECOM_PIN = '96a6077554c2abd0a73fbd553c339a6ac8540aac6d509f3baeff008351b90a78';
+export const TELECOM_PIN = '89963a01303128da64fa885810be80a5d03203a797ed759e519ec1ef824b2d20';
 export const isPinnedTelecom = (source) => createHash('sha256').update(source.replace(/\r\n?/g, '\n')).digest('hex') === TELECOM_PIN;
 /** The one file of each phone that may log (the rules above). */
 export const DIAG = new Set(['clients/android/app/src/main/kotlin/chat/dilla/app/Diag.kt', 'clients/ios/App/Dilla/Diag.swift']);
