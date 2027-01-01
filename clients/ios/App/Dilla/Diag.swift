@@ -7,9 +7,10 @@ enum DiagCode: String {
     case voiceLeaveFailed
     case audioSessionInterrupted
     case audioRouteChanged
+    case audioSessionFailed
 }
 
-/// The app's one log, in a debug build only, never in a release. Used nowhere yet.
+/// The app's one log, in a debug build only, never in a release: a voice call's codes (App/Dilla/Voice).
 enum Diag {
     /// Notes `code`.
     static func note(_ code: DiagCode) {

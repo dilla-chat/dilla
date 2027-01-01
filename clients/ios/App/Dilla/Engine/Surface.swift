@@ -5,6 +5,7 @@ import PhoneClient
 typealias Surface = Engine
 typealias SurfaceFlow = SignInFlow
 typealias SurfaceClient = PhoneClient
+typealias SurfaceVoice = VoiceCalls
 typealias SurfaceKeys = KeyStore
 typealias SurfaceError = EngineError
 typealias SurfaceInstance = InstanceRow

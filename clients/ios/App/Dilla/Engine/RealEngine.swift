@@ -82,7 +82,7 @@ private final class Flow: SurfaceFlow, @unchecked Sendable {
   }
 }
 
-private final class Client: SurfaceClient, @unchecked Sendable {
+private final class Client: SurfaceClient, SurfaceVoice, @unchecked Sendable {
   private let client: PhoneClient
   init(_ client: PhoneClient) { self.client = client }
 
@@ -109,6 +109,16 @@ private final class Client: SurfaceClient, @unchecked Sendable {
   }
   func reconnect() throws { try call { try client.reconnect() } }
   func stop() throws { try call { try client.stop() } }
+
+  // MARK: Voice (the platform's side: App/Dilla/Voice)
+
+  func voiceJoin(channelId: String, micAllowed: Bool) throws {
+    try call { try client.voiceJoin(channelId: channelId, micAllowed: micAllowed) }
+  }
+  func voiceLeave() throws { try call { try client.voiceLeave() } }
+  func voiceMute(on: Bool) throws { try call { try client.voiceMute(on: on) } }
+  func voiceInterrupted(on: Bool) throws { try call { try client.voiceInterrupted(on: on) } }
+  func voiceRouteChanged() throws { try call { try client.voiceRouteChanged() } }
 
   // MARK: The records
 

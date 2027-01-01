@@ -50,6 +50,8 @@ targets:
         CFBundleDisplayName: Dilla Chat
         # Asked before a voice call's first join (the phone voice plan, task I1's words).
         NSMicrophoneUsageDescription: Dilla uses your microphone in encrypted calls.
+        # A voice call goes on with the app out of sight (CallKit's call, the audio session); voip only later, with PushKit.
+        UIBackgroundModes: [audio]
         UILaunchScreen: {}
         UIUserInterfaceStyle: Dark
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
