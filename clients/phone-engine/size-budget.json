@@ -1,0 +1,26 @@
+{
+  "about": "The phone engine's size budgets (phone voice plan, section 5, task B3). All numbers are bytes (MB is 1000000). A budget is the measured size and some 5 % of headroom, rounded up to 500000. Raising one is a reviewed change: measure again, and write the new measurement and its source beside it.",
+  "android": {
+    "arm64-v8a": {
+      "stripped": 56000000,
+      "stripped_measured": 53154696,
+      "stripped_source": "libphone_engine.so as clients/phone-engine/build-android.sh arm64 writes it (voice, phone-lto, llvm-strip --strip-unneeded, NDK 28.2.13676358), Linux, 2027-01-01",
+      "apk": 61000000,
+      "apk_measured": 57697391,
+      "apk_source": "app-release-unsigned.apk, -PdillaAbis=arm64-v8a :app:assembleRelease, Linux, 2027-01-01"
+    },
+    "x86_64": {
+      "stripped": 64500000,
+      "stripped_measured": 61409368,
+      "stripped_source": "libphone_engine.so as clients/phone-engine/build-android.sh x86_64 writes it (the emulator's ABI, which CI builds; not released), Linux, 2027-01-01"
+    }
+  },
+  "ios": {
+    "enforced": false,
+    "source": "The Mac's last report (dilla-mbp, task I1, dc60aade1, 2027-01-02): voice with DeepFilterNet3, linked with -ObjC, adds about 20 MB to the iPhone app's download and 36 MB installed. An increase over the app without voice, rounded by the report; not measurable on Linux, and no check reads it. Measure again on the Mac (App Thinning report) before raising it.",
+    "voice_increase": {
+      "download": { "measured": 20000000, "budget": 21000000 },
+      "installed": { "measured": 36000000, "budget": 38000000 }
+    }
+  }
+}

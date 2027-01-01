@@ -46,7 +46,9 @@ pub unsafe extern "system" fn JNI_OnLoad(vm: *mut JavaVM, _reserved: *mut c_void
 
 /// `chat.dilla.engine.NativeInit.initAndroid(context)`: the application context for the audio stack. Idempotent, and
 /// retried by the next call if a JNI step fails: those run before the one-time part, which only a reference that was made
-/// reaches. Until it succeeds, voice answers E_VOICE_NOT_READY (fail closed).
+/// reaches. Only those are retried: a panic inside the one-time part poisons its `Once`, every later call panics there
+/// (caught here), and voice stays not ready for the life of the process. Until it succeeds, voice answers
+/// E_VOICE_NOT_READY (fail closed).
 ///
 /// # Safety
 /// Called by the Java VM alone, as the static native method it implements: `env` is the calling thread's valid

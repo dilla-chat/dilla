@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { after } from 'node:test';
@@ -43,9 +43,12 @@ function archive(symbols) {
   assert.equal(spawnSync('ar', ['rcs', a, o]).status, 0);
   return a;
 }
+// A budget nothing here reaches, for the tests that are about something else.
+const ROOMY = join(dir, 'roomy.json');
+writeFileSync(ROOMY, JSON.stringify({ android: { 'arm64-v8a': { stripped: 1e9 }, x86_64: { stripped: 1e9 } } }));
 const run = (args, env = {}) => spawnSync('bash', [script, ...args], {
   encoding: 'utf8',
-  env: { ...process.env, ...(llvm ? { LLVM_BIN: llvm } : { LLVM_BIN: '', ANDROID_HOME: '' }), ENGINE_SIZE_BUDGET: join(dir, 'none.json'), ...env },
+  env: { ...process.env, ...(llvm ? { LLVM_BIN: llvm } : { LLVM_BIN: '', ANDROID_HOME: '' }), ENGINE_SIZE_BUDGET: ROOMY, ...env },
 });
 
 test('a library exporting every JNI native of libwebrtc.a, the engine entry points and UniFFI passes', { skip }, () => {
@@ -101,7 +104,7 @@ test('the iPhone\'s test-host hook fails an Android library, with --probe too', 
   }
 });
 
-for (const marker of ['dilla_testing_build_phone_engine', 'dilla_testing_build_media', 'dilla_testing_build_call_session_hooks']) {
+for (const marker of ['dilla_testing_build_phone_engine', 'dilla_testing_build_media', 'dilla_testing_build_call_session_hooks', 'dilla_testing_build_call_session']) {
   test(`a build with test hooks (${marker}) fails, with --probe too`, { skip }, () => {
     const a = archive(JNI);
     const hooked = library([...JNI, ...ENGINE, 'uniffi_phone_engine_fn_func_voice_factory_probe', marker]);
@@ -127,6 +130,39 @@ test('size-budget.json: over its ABI budget fails, within passes, no entry for t
   assert.match(run([so, a], { ENGINE_SIZE_BUDGET: budget({ android: { [abi]: { stripped: 1 } } }) }).stderr, /over the budget of 1/);
   assert.equal(run([so, a], { ENGINE_SIZE_BUDGET: budget({ android: { [abi]: { stripped: 1e9 } } }) }).status, 0);
   assert.match(run([so, a], { ENGINE_SIZE_BUDGET: budget({ android: {} }) }).stderr, /has no android\["/);
+});
+
+test('size-budget.json missing, empty, malformed or not a whole number of bytes fails', { skip }, () => {
+  const so = library([...JNI, ...ENGINE]);
+  const a = archive(JNI);
+  const abi = process.arch === 'arm64' ? 'arm64-v8a' : 'x86_64';
+  const text = (body) => { const p = join(dir, `bad${++n}.json`); writeFileSync(p, body); return p; };
+  const at = (value) => text(JSON.stringify({ android: { [abi]: { stripped: value } } }));
+  for (const [what, file] of [
+    ['missing', join(dir, 'absent.json')], ['empty', text('')], ['{}', text('{}')], ['malformed', text('{"android":')],
+    ['a string', at('1000000000')], ['zero', at(0)], ['negative', at(-1)], ['a fraction', at(1e9 + 0.5)], ['null', at(null)],
+  ]) {
+    const r = run([so, a], { ENGINE_SIZE_BUDGET: file });
+    assert.notEqual(r.status, 0, `${what}: ${r.stdout}`);
+    assert.doesNotMatch(r.stdout, /passes/, what);
+  }
+});
+
+test('the committed size-budget.json holds a budget for both ABIs and the release APK', () => {
+  const b = JSON.parse(readFileSync(join(dirname(script), '..', 'clients/phone-engine/size-budget.json'), 'utf8'));
+  for (const [abi, key] of [['arm64-v8a', 'stripped'], ['x86_64', 'stripped'], ['arm64-v8a', 'apk']]) {
+    const budget = b.android[abi][key];
+    const measured = b.android[abi][`${key}_measured`];
+    assert.ok(Number.isInteger(budget) && budget % 500000 === 0, `${abi}.${key}`);
+    // The measured size and some 5 % of headroom, rounded up to half a megabyte.
+    assert.equal(budget, Math.ceil((measured * 1.05) / 500000) * 500000, `${abi}.${key}`);
+    assert.ok(b.android[abi][`${key}_source`], `${abi}.${key}_source`);
+  }
+  for (const key of ['download', 'installed']) {
+    const v = b.ios.voice_increase[key];
+    assert.equal(v.budget, Math.ceil((v.measured * 1.05) / 500000) * 500000, `ios ${key}`);
+  }
+  assert.ok(b.ios.source && b.ios.enforced === false);
 });
 
 test('bad usage or a missing file is a tool error (exit 2)', () => {

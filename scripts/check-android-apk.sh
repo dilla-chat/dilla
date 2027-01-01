@@ -5,11 +5,18 @@
 #     libraries must not leave a folder of another ABI), each with the engine's libphone_engine.so;
 #   - every lib/**.so is stored uncompressed (the phone maps it from the APK, as Play lays it out) and zipalign -P 16 finds
 #     them 16 KB aligned;
+#   - each ABI folder holds JNA's libjnidispatch.so;
 #   - R8 kept, under their own names, the classes native code and JNA reach by name: livekit.org.webrtc.PeerConnectionFactory,
 #     livekit.org.jni_zero.JniZero (what webrtc::InitAndroid looks up in JNI_OnLoad), chat.dilla.engine.UniffiLib (the
-#     glue's JNA library) and chat.dilla.engine.NativeInit (its native method is bound by name).
+#     glue's JNA library), chat.dilla.engine.NativeInit (its native method is bound by name) and com.sun.jna.Native
+#     (libjnidispatch.so binds to it by name);
+#   - it kept the method names bound by name too: NativeInit.initAndroid, and UniffiLib's uniffi_phone_engine_fn_* (JNA's
+#     direct mapping finds each in the library under the method's own name);
+#   - the release APK (the ABI arm64-v8a alone) is within `.android["arm64-v8a"].apk` bytes of
+#     clients/phone-engine/size-budget.json (ENGINE_SIZE_BUDGET overrides the path). A missing file, or one without that
+#     number, fails. Other ABI sets (CI's x86_64 build, which is not released) have no APK budget.
 # Usage: check-android-apk.sh <apk> <abi>...
-# dexdump and zipalign: DEXDUMP and ZIPALIGN, else ANDROID_HOME's build-tools 35.0.0. zipinfo (unzip's) on PATH.
+# dexdump and zipalign: DEXDUMP and ZIPALIGN, else ANDROID_HOME's build-tools 35.0.0. zipinfo (unzip's) and jq on PATH.
 # Exit: 0 passes, 1 a finding, 2 usage or tooling error.
 set -uo pipefail
 
@@ -23,6 +30,7 @@ zipalign=${ZIPALIGN:-$tools/zipalign}
 for t in "$dexdump" "$zipalign"; do [ -x "$t" ] || { echo "check-android-apk: no $t (set ANDROID_HOME, or DEXDUMP and ZIPALIGN)" >&2; exit 2; }; done
 command -v zipinfo >/dev/null 2>&1 || { echo "check-android-apk: zipinfo is not installed" >&2; exit 2; }
 
+here=$(cd "$(dirname "$0")" && pwd)
 fail=0
 finding() { echo "check-android-apk: ${apk}: $*" >&2; fail=1; }
 
@@ -33,7 +41,9 @@ have=$(awk '{ split($2, p, "/"); print p[2] }' <<<"$libs" | sort -u | paste -sd'
 want=$(printf '%s\n' "$@" | sort -u | paste -sd' ' -)
 [ "$have" = "$want" ] || finding "lib/ holds ABI folders [$have], not [$want]"
 for abi in "$@"; do
-  grep -qx "[a-zA-Z]* lib/$abi/libphone_engine.so" <<<"$libs" || finding "has no lib/$abi/libphone_engine.so"
+  for lib in libphone_engine.so libjnidispatch.so; do
+    grep -qx "[a-zA-Z]* lib/$abi/$lib" <<<"$libs" || finding "has no lib/$abi/$lib"
+  done
 done
 while read -r method name; do
   [ -n "$name" ] || continue
@@ -41,11 +51,42 @@ while read -r method name; do
 done <<<"$libs"
 "$zipalign" -c -P 16 4 "$apk" >/dev/null 2>&1 || finding "zipalign -c -P 16 4 fails: a native library is not 16 KB aligned"
 
-classes=$("$dexdump" "$apk" 2>/dev/null | sed -n "s/^ *Class descriptor *: *'\(.*\)'$/\1/p") || true
-[ -n "$classes" ] || { echo "check-android-apk: dexdump read no class from $apk" >&2; exit 2; }
-for class in Llivekit/org/webrtc/PeerConnectionFactory\; Llivekit/org/jni_zero/JniZero\; Lchat/dilla/engine/UniffiLib\; Lchat/dilla/engine/NativeInit\;; do
-  grep -qxF -- "$class" <<<"$classes" || finding "R8 removed or renamed $class"
+# From dexdump's listing: each class ("C <descriptor>") and each method ("M <descriptor> <name>"). Fields have the same
+# name lines as methods, so only those under a "methods" heading count.
+dexed=$("$dexdump" "$apk" 2>/dev/null | awk -v q="'" '
+  /^ *Class descriptor *:/ { split($0, p, q); print "C " p[2]; methods = 0; next }
+  /^ *(Direct|Virtual) methods / { methods = 1; next }
+  /^ *(Static|Instance) fields / || /^Class #/ { methods = 0; next }
+  methods && /^ *#[0-9]+ *: \(in / { of = $0; sub(/^.*\(in /, "", of); sub(/\)$/, "", of); next }
+  methods && /^ *name *:/ { split($0, p, q); print "M " of " " p[2] }
+') || true
+grep -q '^C ' <<<"$dexed" || { echo "check-android-apk: dexdump read no class from $apk" >&2; exit 2; }
+for class in Llivekit/org/webrtc/PeerConnectionFactory\; Llivekit/org/jni_zero/JniZero\; Lchat/dilla/engine/UniffiLib\; Lchat/dilla/engine/NativeInit\; Lcom/sun/jna/Native\;; do
+  grep -qxF -- "C $class" <<<"$dexed" || finding "R8 removed or renamed $class"
 done
+grep -qxF -- "M Lchat/dilla/engine/NativeInit; initAndroid" <<<"$dexed" ||
+  finding "R8 removed or renamed the method Lchat/dilla/engine/NativeInit; initAndroid"
+grep -q -- "^M Lchat/dilla/engine/UniffiLib; uniffi_phone_engine_fn_" <<<"$dexed" ||
+  finding "R8 removed or renamed every method Lchat/dilla/engine/UniffiLib; uniffi_phone_engine_fn_*"
+
+# The release's size (arm64-v8a alone).
+size=$(stat -c %s "$apk")
+echo "check-android-apk: $size bytes"
+if [ "$want" = arm64-v8a ]; then
+  budget_file=${ENGINE_SIZE_BUDGET:-$here/../clients/phone-engine/size-budget.json}
+  if [ -f "$budget_file" ]; then
+    command -v jq >/dev/null 2>&1 || { echo "check-android-apk: jq is not installed (reads size-budget.json)" >&2; exit 2; }
+    budget=$(jq -r '.android["arm64-v8a"].apk | if type == "number" and . > 0 and . == floor then . else empty end' "$budget_file") ||
+      { echo "check-android-apk: $budget_file does not parse" >&2; exit 2; }
+    if [ -z "$budget" ]; then
+      finding "size-budget.json has no android[\"arm64-v8a\"].apk (a whole number of bytes)"
+    elif [ "$size" -gt "$budget" ]; then
+      finding "is $size bytes, over the budget of $budget (raising it is a reviewed change)"
+    fi
+  else
+    finding "no size budget: $budget_file is missing"
+  fi
+fi
 
 [ "$fail" -eq 0 ] && echo "check-android-apk: $apk passes (lib/: $have)"
 exit "$fail"

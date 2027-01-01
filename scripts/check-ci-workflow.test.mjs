@@ -2171,7 +2171,7 @@ test('mobile-ok reports on every change, and passes when no phone job had to run
     ['no engine before Gradle', '      - run: bash clients/phone-engine/build-android.sh x86_64\n', '', 'job "android" is missing: - run: bash clients/phone-engine/build-android.sh x86_64'],
     ['the APK check gone', '      - run: bash scripts/check-android-apk.sh clients/android/app/build/outputs/apk/release/app-release-unsigned.apk x86_64\n', '', 'job "android" is missing: - run: bash scripts/check-android-apk.sh'],
     ['no release APK built', ' :engine:assembleDebug :app:assembleRelease', ' :engine:assembleDebug', 'job "android" is missing: run: ./gradlew'],
-    ['the library checks\' tests gone', '      - run: node --test scripts/check-engine-so.test.mjs scripts/check-android-apk.test.mjs\n', '', 'job "android" is missing: - run: node --test scripts/check-engine-so.test.mjs'],
+    ['the library checks\' tests gone', '      - run: node --test scripts/check-engine-so.test.mjs scripts/check-android-apk.test.mjs scripts/phone-engine-build.test.mjs\n', '', 'job "android" is missing: - run: node --test scripts/check-engine-so.test.mjs'],
     ['the engine for both ABIs, without the Rust target of the phones', '      - run: rustup target add x86_64-linux-android\n', '', 'job "android" is missing: - run: rustup target add x86_64-linux-android'],
     ['no NDK', " 'ndk;28.2.13676358'", '', "job \"android\" is missing: 'ndk;28.2.13676358'"],
     ['Gradle without the verification metadata in force', ' --dependency-verification strict', ' --dependency-verification lenient', 'job "android" is missing: run: ./gradlew'],
@@ -2637,6 +2637,8 @@ const UNFOLLOWED = {
   'scripts/check-engine-so.test.mjs': { calls: 2, starts: ['scripts/check-engine-so.sh'] },
   // The APK check, run by its test through bash on zips python3 writes, with stand-in tools (no package imported).
   'scripts/check-android-apk.test.mjs': { calls: 2, starts: ['scripts/check-android-apk.sh'] },
+  // The engine build's two helpers, run by their test through bash on workspaces and folders it writes (no package imported).
+  'scripts/phone-engine-build.test.mjs': { calls: 4, starts: ['scripts/check-engine-features.sh', 'scripts/tree-manifest.sh'] },
 };
 
 /**
@@ -5120,6 +5122,14 @@ test('no CI job caches target/', () => {
   for (const file of SCCACHE_FILES) assert.match(readFileSync(join(REPO_ROOT, '.github', 'workflows', file), 'utf8'), /~\/\.cargo\/registry\n\s+~\/\.cargo\/git\n/, file);
   // The Windows "saved even when a leg fails" target/ save is gone.
   assert.doesNotMatch(readFileSync(join(REPO_ROOT, '.github', 'workflows', 'desktop-gpui.yml'), 'utf8'), /always\(\) && steps\.cache\.outputs\.cache-hit/);
+});
+
+test('no CI cache holds the phone engine\'s build folder', () => {
+  const registry = '            ~/.cargo/git\n';
+  for (const path of ['target-phone', 'target-phone/libwebrtc', '${{ github.workspace }}/target-phone', '${{ env.CARGO_TARGET_DIR }}/libwebrtc', '${{ env.PHONE_ENGINE_OUT }}', '${{ github.workspace }}', '.', '**']) {
+    const problems = sccacheProblems({ 'mobile.yml': (t) => mustChange(t, registry, `${registry}            ${path}\n`) });
+    assert.ok(problems.some((p) => p.startsWith('mobile.yml: job "android"') && p.includes('the phone engine\'s build folder')), `${path}: ${problems.join('|')}`);
+  }
 });
 
 test('sccache falls back on cache I/O errors', () => {

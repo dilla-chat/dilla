@@ -209,7 +209,7 @@ const REQUIRED_STEPS = {
     '- run: bash clients/phone-engine/build-android.sh x86_64',
     // The library as it ships (build-android.sh runs check-engine-so.sh) and the release APK as R8 makes it: the checks'
     // tests, and the APK's ABI folders, stored 16 KB-aligned libraries and kept classes (phone voice plan, A1/A2).
-    '- run: node --test scripts/check-engine-so.test.mjs scripts/check-android-apk.test.mjs',
+    '- run: node --test scripts/check-engine-so.test.mjs scripts/check-android-apk.test.mjs scripts/phone-engine-build.test.mjs',
     'run: ./gradlew --no-daemon --dependency-verification strict -PdillaAbis=x86_64 :screens:testDebugUnitTest :gallery:testDebugUnitTest :app:testDebugUnitTest :engine:assembleDebug :app:assembleRelease',
     '- run: bash scripts/check-android-apk.sh clients/android/app/build/outputs/apk/release/app-release-unsigned.apk x86_64',
   ],
@@ -4137,6 +4137,8 @@ export const SCCACHE_START = 'bash scripts/ci-sccache-start.sh';
 const SCCACHE_CLEAN_FILES = ['desktop-release.yml', 'desktop-sign.yml', 'server-release.yml', 'android-release.yml'];
 /** Jobs that run cargo without compiling the workspace: `cargo deny` downloads a prebuilt binary and reads manifests. */
 const SCCACHE_EXEMPT_JOBS = new Set(['server.yml:deny']);
+/** A cache path that takes in target-phone: by name, through the env that names it, or as the whole workspace. */
+const PHONE_BUILD_PATH = /target-phone|\benv\.(?:CARGO_TARGET_DIR|PHONE_ENGINE_OUT)\b|^(?:\$\{\{\s*github\.workspace\s*\}\}|\.|\*\*?)(?:\/\*{0,2})?$/;
 /** Scripts a CI step runs that compile with cargo themselves. */
 const CARGO_SCRIPTS = /(?:^|\s)(?:bash\s+)?clients\/phone-engine\/build-android\.sh(?:\s|$)/;
 /** A step that compiles: cargo on a command line, or a script that runs it (the install-ci-tool.sh downloads are prebuilt binaries). */
@@ -4153,6 +4155,13 @@ export function checkSccache(root) {
       for (const step of steps) {
         if (typeof step?.uses === 'string' && /^actions\/cache(?:\/[^@\s]+)?@/.test(step.uses) && String(step.with?.path ?? '').split('\n').some((p) => /^(?:\*\*\/)?target\/?(?:\*\*)?$/.test(p.trim()))) {
           problems.push(`${file}: job "${name}" caches target/; sccache replaces it (keep only ~/.cargo/registry and ~/.cargo/git)`);
+        }
+      }
+      // Nor the phone engine's build folder, by any path that takes it in: build-android.sh trusts the libwebrtc it finds
+      // there as far as its list goes, and both lie in that folder.
+      for (const step of steps) {
+        if (typeof step?.uses === 'string' && /^actions\/cache(?:\/[^@\s]+)?@/.test(step.uses) && String(step.with?.path ?? '').split('\n').some((p) => PHONE_BUILD_PATH.test(p.trim()))) {
+          problems.push(`${file}: job "${name}" caches the phone engine's build folder (target-phone), where the fetched libwebrtc lies`);
         }
       }
       const first = steps.findIndex(compilesRust);
