@@ -8,7 +8,7 @@ struct HomeScreen: View {
   let send: (HomeAction) -> Void
 
   var body: some View {
-    page.withSheet(isOpen: state.sheet != nil, kind: state.sheet?.kind ?? 0, onClose: { if state.sheet?.isBusy == false { send(.closeSheet) } }) {
+    page.magicTapMutes(state.callBar) { send(.toggleMute) }.withSheet(isOpen: state.sheet != nil, kind: state.sheet?.kind ?? 0, onClose: { if state.sheet?.isBusy == false { send(.closeSheet) } }) {
       if let sheet = state.sheet { HomeSheetView(sheet: sheet, send: send) }
     }
   }

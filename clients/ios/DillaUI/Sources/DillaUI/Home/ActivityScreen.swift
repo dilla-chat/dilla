@@ -17,6 +17,7 @@ struct ActivityScreen: View {
     }
     .background { Colors.ground.ignoresSafeArea() }
     .announced(state.connection)
+    .magicTapMutes(state.callBar) { send(.toggleMute) }
   }
 
   @ViewBuilder private var content: some View {

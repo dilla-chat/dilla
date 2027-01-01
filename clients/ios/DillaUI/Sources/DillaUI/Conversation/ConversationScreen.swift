@@ -17,7 +17,7 @@ struct ConversationScreen: View {
 
   var body: some View {
     let sheet = state.shownSheet
-    page(isHeld: sheet != nil).withSheet(isOpen: sheet != nil, kind: sheet?.kind ?? 0, onClose: { send(.closeSheet) }) {
+    page(isHeld: sheet != nil).magicTapMutes(state.callBar) { send(.toggleMute) }.withSheet(isOpen: sheet != nil, kind: sheet?.kind ?? 0, onClose: { send(.closeSheet) }) {
       if let sheet { ConversationSheetView(sheet: sheet, send: send).environment(\.sheetOffersClose, true) }
     }
   }
