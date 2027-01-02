@@ -2558,10 +2558,14 @@ pub(crate) fn on_assets_applied(inner: &Arc<Inner>, assets: AssetsApply) {
 pub(crate) fn on_play(inner: &Arc<Inner>, group: [u8; 16], row: PlayRow, source: Source) {
     let s = inner.snapshot();
     let call = &s.voice.call;
-    let live = source == Source::Frame
-        && call.phase == crate::calls::CallPhase::In
+    let in_call = call.phase == crate::calls::CallPhase::In
         && call.group_id == Some(group)
         && call.community == Some(CommunityId(row.community));
+    // Rule 1 is a play's: one read late (a backfill, or a catch-up that read it while its frame waited) is never
+    // played. A stop of the play that sounds now ends it however it came (the soundboard spec's Mixing: a stop naming
+    // the current play_id clears it): a catch-up that reads the stop first has the lane skip its frame, and the clip
+    // would play on.
+    let live = in_call && (source == Source::Frame || row.asset.is_none());
     let community = CommunityId(row.community);
     let entry = row.asset.and_then(|a| {
         s.soundboard
