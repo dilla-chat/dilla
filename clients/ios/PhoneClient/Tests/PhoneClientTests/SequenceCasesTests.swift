@@ -1,11 +1,13 @@
 import Foundation
 import PhoneClient
+import StandInEngine
 import Testing
 
 /// The shared table for both phones: `clients/phone-core/cases/voice.json`, sequence, one test per case. Rooms are switched while
 /// the engine is slow: every join waits for the case's answer, and the system's call is CallKit's, faked.
 @MainActor @Suite struct SequenceCasesTests {
-  nonisolated static var names: [String] { SharedCases.cases("sequence").map(\.name) }
+  /// The cases of the system's call; those with the dock's presses run through the session (below).
+  nonisolated static var names: [String] { SharedCases.cases("sequence").filter { !SharedCases.hasPresses($0.row) }.map(\.name) }
 
   @Test func theTableIsRead() { #expect(Self.names.count >= 10) }
 
@@ -20,8 +22,25 @@ import Testing
       let at = "event \(index + 1)"
       if let letter = event["join"] as? String {
         let first = !w.calls.isLive
+        switch event["leave"] as? String {
+        case "beforeAsked": w.voice.holdsTelling = true
+        case "asAsked": w.voice.leaveCancelsJoins = false
+        default: break
+        }
         await w.calls.join(channelId: room(letter))
         if first { w.calls.didActivate() }
+        switch event["leave"] as? String {
+        case "beforeAsked":
+          // Leave while the telling before the join is under way, then let it return.
+          try await until(at, "the telling under way") { w.voice.isTellingHeld }
+          await w.calls.leave()
+          w.voice.releaseTelling()
+        case "asAsked":
+          // Leave as the engine is asked to join, before it takes the join up: the join goes through after it.
+          try await until(at, "the join asked") { w.voice.joinsUnderWay > 0 }
+          await w.calls.leave()
+        default: break
+        }
         try await quiet(w, at)
       } else if event["leave"] as? Bool == true {
         await w.calls.leave()
@@ -45,7 +64,9 @@ import Testing
     await w.settled()
     let said = w.voice.said
     let joins = said.compactMap { if case .join(let id, _) = $0 { id } else { nil } }
-    #expect(joins == (end["joins"] as? [String] ?? []).map(room), "joins: \(said)")
+    if let all = end["joins"] as? [String] { #expect(joins == all.map(room), "joins: \(said)") }
+    if let most = end["joinsAtMost"] as? [String] { #expect(most.map(room).starts(with: joins), "joins at most: \(said)") }
+    if let inRoom = end["inRoom"] as? Bool { #expect((w.voice.inRoomNow != nil) == inRoom, "in a room: \(said)") }
     let lastAsked = said.last { if case .join = $0 { true } else if case .leave = $0 { true } else { false } }
     #expect((lastAsked == .leave) == (end["left"] as? Bool ?? false), "left: \(said)")
     #expect(w.calls.isLive == (end["live"] as? Bool ?? false), "live")
@@ -73,5 +94,48 @@ import Testing
   private func until(_ at: String, _ what: String, _ condition: () -> Bool) async throws {
     for _ in 0..<200_000 where !condition() { await Task.yield() }
     try #require(condition(), "\(at): \(what)")
+  }
+}
+
+/// The sequence cases with the dock's presses: through the session, its dock and CallKit's fake, on the stand-in's engine. The case's
+/// first join is the lounge's; a `slow` press's CallKit action comes only at `returns`.
+extension SessionTests {
+  nonisolated static var pressSequences: [String] { SharedCases.cases("sequence").filter { SharedCases.hasPresses($0.row) }.map(\.name) }
+
+  @Test func theSequenceTableHasPresses() { #expect(!Self.pressSequences.isEmpty) }
+
+  @Test(arguments: pressSequences) func aPressSequence(_ name: String) async throws {
+    let row = try #require(SharedCases.cases("sequence").first { $0.name == name }?.row)
+    let events = try #require(row["events"] as? [CaseRow])
+    let end = try #require(row["end"] as? CaseRow)
+    let v = try await inLounge()
+    let trip = Gate()
+    for (index, event) in events.enumerated() {
+      let at = "event \(index + 1)"
+      if event["join"] != nil || event["answers"] != nil { continue }  // the lounge, joined above
+      if let button = event["press"] as? String {
+        v.system.mutesPerformLater = event["slow"] as? Bool == true ? trip : nil
+        v.session.room?.send(button == "microphone" ? .mic : .deafen)
+        // The lock screen's own catching up may wait at the same gate.
+        if event["slow"] as? Bool == true { try await until("\(at): its round trip") { trip.waiters >= 1 } }
+      } else if event["returns"] as? Bool == true {
+        trip.open()
+      } else {
+        Issue.record("\(at): not a press case's event: \(event)")
+      }
+    }
+    let want = try (end["sent"] as? [CaseRow] ?? []).map { row -> VoiceSent in
+      if let on = row["mute"] as? Bool { return .mute(on) }
+      if let on = row["deafen"] as? Bool { return .deafen(on) }
+      throw SharedCases.Unknown(description: "\(row)")
+    }
+    try await until("every press taken") { v.engine.voiceSent.count >= want.count }
+    for _ in 0..<50 { await Task.yield() }
+    await v.line.settled()
+    #expect(v.engine.voiceSent == want, "sent")
+    let dock = try #require(v.engine.dock)
+    if let deafened = end["deafened"] as? Bool { #expect(dock.deafened == deafened, "deafened") }
+    if let micOpen = end["micOpen"] as? Bool { #expect((dock.mic == .on && !dock.deafened) == micOpen, "micOpen: \(dock)") }
+    if let live = end["live"] as? Bool { #expect(v.calls.isLive == live, "live") }
   }
 }

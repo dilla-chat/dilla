@@ -19,6 +19,9 @@ enum SharedCases {
     else { return [] }
     return cases.map { ($0["name"] as? String ?? "", $0) }
   }
+
+  /// Whether a sequence case presses the dock's buttons.
+  static func hasPresses(_ row: CaseRow) -> Bool { (row["events"] as? [CaseRow] ?? []).contains { $0["press"] != nil } }
 }
 
 @Suite struct DockPressCasesTests {

@@ -557,6 +557,7 @@ import Testing
     w.voice.joinWaitsForALeave = true
     await w.calls.join(channelId: channel)
     w.calls.didActivate()
+    while !w.voice.said.contains(.join(channel, micAllowed: true)) { await Task.yield() }
     w.system.perform(.end(w.system.call!))
     await w.settled()
     #expect(w.voice.said.contains(.leave))
@@ -823,6 +824,8 @@ final class FakeVoice: VoiceCalls, @unchecked Sendable {
   func voiceJoin(channelId: String, micAllowed: Bool) throws {
     note(.join(channelId, micAllowed: micAllowed))
     if lock.withLock({ scripted }) {
+      // A join asked after a leave of it answers as a cancelled one (the shared cases' note).
+      if lock.withLock({ all.dropLast().contains(.leave) }) { throw EngineError("E_CANCELLED") }
       let mine = DispatchSemaphore(value: 0)
       lock.withLock { waiting.append(mine) }
       // The bound is the test's own failure: a case that never answers a join.
@@ -860,7 +863,7 @@ final class FakeVoice: VoiceCalls, @unchecked Sendable {
     note(.leave)
     lock.withLock {
       inRoom = nil
-      cancelled.formUnion(waiting.map(ObjectIdentifier.init))
+      if leaveCancelsJoins { cancelled.formUnion(waiting.map(ObjectIdentifier.init)) }
     }
     left.signal()
     if joinSucceedsAsALeaveComes { _ = joinAnswered.wait(timeout: .now() + 5) }
@@ -874,7 +877,26 @@ final class FakeVoice: VoiceCalls, @unchecked Sendable {
     }
     if refusesMute { throw EngineError("E_NETWORK") }
   }
-  func voiceInterrupted(on: Bool) throws { note(.interrupted(on)) }
+  /// The next telling (voiceInterrupted) waits under way until `releaseTelling`: a leave can land on the join's way to the engine.
+  var holdsTelling = false
+  private var tellingHeld = false
+  private let tellingReleased = DispatchSemaphore(value: 0)
+  var isTellingHeld: Bool { lock.withLock { tellingHeld } }
+  func releaseTelling() { tellingReleased.signal() }
+  /// A leave cancels the joins under way (the engine's does, once it has taken them up); off, one under way goes through after it.
+  var leaveCancelsJoins = true
+
+  func voiceInterrupted(on: Bool) throws {
+    note(.interrupted(on))
+    let hold = lock.withLock {
+      guard holdsTelling else { return false }
+      (holdsTelling, tellingHeld) = (false, true)
+      return true
+    }
+    guard hold else { return }
+    _ = tellingReleased.wait(timeout: .now() + 5)
+    lock.withLock { tellingHeld = false }
+  }
   func voiceRouteChanged() throws { note(.routeChanged) }
   func voiceDeafen(on: Bool) throws { note(.deafen(on)) }
   func voicePreview(channelId: String) throws -> VoicePreviewView { throw EngineError("E_UNKNOWN_CHANNEL") }

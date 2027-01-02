@@ -277,6 +277,8 @@ public final class StandIn: Engine, @unchecked Sendable {
       var miraSpeaks = false
       var end: VoiceEnd?
       var micAllowed = true
+      /// The person's mutes and deafens, in the order the engine took them.
+      var sent: [VoiceSent] = []
     }
 
     init(answerAfter: Duration?, now: @escaping @Sendable () -> Date) {
@@ -500,6 +502,9 @@ extension StandIn {
   public func moderatorMutes(_ on: Bool) { world.lock.withLock { world.voice.mutedByModerator = on; world.changed() } }
   /// The call ends for this phone, as the engine says why.
   public func callEnds(_ end: VoiceEnd) { world.lock.withLock { world.voice.end = end; world.changed() } }
+  /// The person's mutes and deafens, in the order the engine took them. For tests.
+  public var voiceSent: [VoiceSent] { world.lock.withLock { world.voice.sent } }
+
   /// In the call, as the engine has it: its microphone and deafen.
   public var dock: DockView? {
     world.lock.withLock { world.voice.inCall ? DockView(mic: Client.mic(world.voice), deafened: world.voice.deafened) : nil }
@@ -545,6 +550,7 @@ extension StandIn.Client: VoiceCalls {
   public func voiceMute(on: Bool) throws {
     if world.lock.withLock({ world.refusesMute ? { world.refusesMute = false; return true }() : false }) { throw EngineError("E_NETWORK") }
     try live("voiceMute") {
+      world.voice.sent.append(.mute(on))
       guard world.voice.inCall, !world.voice.mutedByModerator || on else { return }
       world.voice.mic = on ? .muted : .on
       // Unmuting undeafens too, as the engine's does.
@@ -555,6 +561,7 @@ extension StandIn.Client: VoiceCalls {
 
   public func voiceDeafen(on: Bool) throws {
     try live("voiceDeafen") {
+      world.voice.sent.append(.deafen(on))
       guard world.voice.inCall else { return }
       world.voice.deafened = on
       world.changed()
@@ -577,4 +584,10 @@ extension StandIn.Client: VoiceCalls {
   public func voiceRouteChanged() throws { try live("voiceRouteChanged") {} }
   public func voicePersonVolume(personId: String, percent: UInt32) throws { try live("voicePersonVolume") {} }
   public func voiceMuteForMe(personId: String, on: Bool) throws { try live("voiceMuteForMe") {} }
+}
+
+/// A mute or a deafen, as the stand-in's engine took it (StandIn.voiceSent).
+public enum VoiceSent: Equatable, Sendable {
+  case mute(Bool)
+  case deafen(Bool)
 }

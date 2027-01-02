@@ -297,6 +297,8 @@ extension CallKitController: PhoneCall {}
     var showing: Bool?
     /// The engine's latest, also what came while `showing` was on its way: shown once that is done.
     var wanted: Bool?
+    /// The room the engine was last sent to (the join, or a move about to run): a move there is left out.
+    var sentChannel: String?
     /// A refused unmute waits to be asked once more: the views that come meanwhile ask nothing of their own.
     var retrying = false
     /// The unmute was refused twice: not asked again until the engine mutes once more.
@@ -366,7 +368,11 @@ extension CallKitController: PhoneCall {}
           self.end(report: true)
         },
         // A later room pressed meanwhile takes this one's place: only the last pressed is joined.
-        while: { [weak self] in live() && self?.call?.channelId == channelId })
+        while: { [weak self] in
+          guard let self, live(), self.call?.channelId == channelId, self.call?.sentChannel != channelId else { return false }
+          self.call?.sentChannel = channelId
+          return true
+        })
       return
     }
     guard pressed == nil else {
@@ -605,9 +611,16 @@ extension CallKitController: PhoneCall {}
     // First whether it is held, "no" included: a hold the engine kept from between two calls is the next call's otherwise. On the
     // urgent queue, where a hold told during the join follows it in order; the join waits for it.
     line.sendNow { try $0.voiceInterrupted(on: held) }
-    line.send({ try $0.voiceJoin(channelId: channelId, micAllowed: micAllowed) }) { [weak self] done in
-      // A leave asked for while the join was under way ends the call: nothing the join answers counts.
-      guard let self, let now = self.call, now.id == id, !now.ending else { return }
+    call?.sentChannel = channelId
+    let live: @MainActor @Sendable () -> Bool = { [weak self] in self?.call.map { $0.id == id && !$0.ending } ?? false }
+    line.send({ try $0.voiceJoin(channelId: channelId, micAllowed: micAllowed) }, then: { [weak self] done in
+      // A leave asked for while the join was under way ends the call: nothing the join answers counts, and a join the engine took
+      // up after the leave (its ticket is its own) is left again, awaited, so what follows finds it left.
+      guard let self else { return }
+      guard live(), self.call != nil else {
+        if done { _ = await self.line.sendNow { try $0.voiceLeave() }.value }
+        return
+      }
       guard done else {
         self.note(.joinFailed)
         // The engine is asked to leave before the system hears the call ended: a join it refused may leave a call of its running.
@@ -624,7 +637,9 @@ extension CallKitController: PhoneCall {}
         // Refused, nothing waits for it: the lock screen shows the engine's from then on.
         do { try await self.system.request(.mute(id, true)) } catch { if self.call?.id == id { self.call?.restoring = nil } }
       }
-    }
+    },
+    // A leave that landed before the engine is asked: the join is never asked.
+    while: live)
   }
 
   /// The engine leaves at once, beside a join still under way (the engine ends that join), and the call is over.
