@@ -322,6 +322,14 @@ test('no setting of an app brings such a player or loader, or lets sound go on i
   assert.deepEqual(settings('clients/ios/App/project.yml', 'a: 1\nUIBackgroundModes: [audio]'), [2], 'outside the Dilla target');
   assert.deepEqual(settings('clients/ios/App/Dilla/Info.plist', plist(['audio'])), []);
   assert.deepEqual(settings('clients/ios/Gallery/project.yml', 'a: 1\nUIBackgroundModes: [audio]'), [2]);
+  // voip (CallKit refuses a call request of an app without it) by the same rule: the Dilla target's alone.
+  assert.deepEqual([['voip'], ['fetch', 'voip'], ['audio', 'voip']].map((modes) => settings('Info.plist', plist(modes)).length), [1, 1, 1]);
+  for (const modes of ['[voip]', '[fetch, voip]', '\n  - fetch\n  - voip', '\n  - "voip"']) assert.deepEqual(settings('project.yml', `a: 1\nUIBackgroundModes: ${modes}\nb: 2`), [2], modes);
+  assert.deepEqual(settings('clients/ios/App/project.yml', targets('audio, voip', 'fetch')), [], 'the app that ships, with CallKit');
+  assert.deepEqual(settings('clients/ios/App/project.yml', targets('audio', 'voip')), [9], 'voip in the test host');
+  assert.deepEqual(settings('clients/ios/App/project.yml', 'a: 1\nUIBackgroundModes: [voip]'), [2], 'voip outside the Dilla target');
+  assert.deepEqual(settings('clients/ios/App/Dilla/Info.plist', plist(['audio', 'voip'])), []);
+  assert.deepEqual(settings('project.yml', '# UIBackgroundModes: [voip]\nUIBackgroundModes: [fetch]\nname: voip'), []);
   assert.deepEqual(settings('AndroidManifest.xml', '<service\n android:name=".A"\n android:foregroundServiceType="mediaPlayback" />'), [3]);
   assert.deepEqual(settings('AndroidManifest.xml', '<service android:name=".VoiceCallService" android:foregroundServiceType="microphone" />'), []);
   assert.deepEqual(settings('AndroidManifest.xml', '<service android:foregroundServiceType="microphone" />'), [1], 'the microphone in the background is the call\'s service alone');

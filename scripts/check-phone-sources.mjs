@@ -353,10 +353,11 @@ const LOCK_SCREEN = {
 const LOCKED = 'the lock screen or a notification: calls come to them with M4, with the name only, never a picture or a message';
 /** The same as a dependency. */
 const ARTIFACTS = /\bmedia3-(?:session|ui)\b|\bandroidx\.media:media\b|\bcom\.facebook\.fresco\b|\bio\.coil-kt\b|\bbumptech\b|\bsquareup\.picasso\b|\b(?:Kingfisher|SDWebImage\w*|Nuke)(?:\.git)?["']/g;
-/** What lets a sound go on once the app is left. A call will need it (M3): then it is allowed for the app by name, and the players still stop. */
+/** What lets a sound or a call go on once the app is left (audio; voip, without which CallKit refuses a call): the iPhone app's target alone
+ * may have them (a call), and the players still stop. */
 const GOES_ON = {
-  plist: /<key>\s*UIBackgroundModes\s*<\/key>\s*<array>(?:(?!<\/array>)[^])*?<string>\s*audio\s*<\/string>/g,
-  yml: /\b(?:INFOPLIST_KEY_)?UIBackgroundModes\b["']?\s*:\s*(?:["']?audio\b|\[[^\]]*\baudio\b|(?:\s*-\s*["']?\w[\w-]*["']?[ \t]*\n)*\s*-\s*["']?audio\b)/g,
+  plist: /<key>\s*UIBackgroundModes\s*<\/key>\s*<array>(?:(?!<\/array>)[^])*?<string>\s*(?:audio|voip)\s*<\/string>/g,
+  yml: /\b(?:INFOPLIST_KEY_)?UIBackgroundModes\b["']?\s*:\s*(?:["']?(?:audio|voip)\b|\[[^\]]*\b(?:audio|voip)\b|(?:\s*-\s*["']?\w[\w-]*["']?[ \t]*\n)*\s*-\s*["']?(?:audio|voip)\b)/g,
   xml: /\bforegroundServiceType\s*=\s*"[^"]*\bmediaPlayback\b|\bsupportsPictureInPicture\s*=\s*"true"|\b(?:showWhenLocked|turnScreenOn|showOnLockScreen|showForAllUsers)\s*=\s*"true"/g,
 };
 /**
@@ -389,7 +390,7 @@ export function checkSettings(source, name) {
   // The app that ships may keep a call going out of sight; the test host, and every other target of the project, may not.
   const target = kind === 'yml' && APP_PROJECT.test(path) ? dillaTarget(code) : null;
   const scanned = target ? code.slice(0, target[0]) + code.slice(target[0], target[1]).replace(/[^\n]/g, ' ') + code.slice(target[1]) : code;
-  if (GOES_ON[kind]) return [...[...scanned.matchAll(GOES_ON[kind])].map((m) => at(m.index, 'a sound that goes on in the background')), ...hijacked];
+  if (GOES_ON[kind]) return [...[...scanned.matchAll(GOES_ON[kind])].map((m) => at(m.index, 'a sound or a call that goes on in the background')), ...hijacked];
   return [...code.matchAll(ARTIFACTS)].map((m) => at(m.index, TELLS));
 }
 /** Before a string that is a name for the code, not a text. */
