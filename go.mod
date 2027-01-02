@@ -11,7 +11,7 @@ require (
 	github.com/go-logr/logr v1.4.4
 	github.com/go-webauthn/webauthn v0.18.2
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
-	github.com/jackc/pgx/v5 v5.14.0
+	github.com/jackc/pgx/v5 v5.14.1
 	github.com/libdns/libdns v1.1.1
 	github.com/livekit/livekit-server v1.14.1
 	// B13: the protocol / server-sdk-go pair is chosen, not tidied.

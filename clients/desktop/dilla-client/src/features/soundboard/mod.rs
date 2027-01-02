@@ -35,6 +35,7 @@ use tokio::sync::broadcast;
 use tokio::sync::oneshot;
 
 use crate::client::{Client, Inner};
+use crate::features::call_send;
 use crate::gateway::frames::Value;
 use crate::read_order::ReadOrder;
 use crate::state::soundboard::{Catalog, PlayNotice, Playing, SoundEntry};
@@ -132,13 +133,22 @@ impl std::fmt::Debug for EditError {
     }
 }
 
-/// Why a press played nothing.
+/// Why a press played nothing. Each cause is its own variant, with codes only (never an id, a name or content), so a
+/// log or a test failure tells the instance's refusal from the core's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlayRefused {
     /// `429 E_RATE_LIMITED`: the 3 s cooldown; `retry_after_ms` is the instance's.
     Cooldown { retry_after_ms: u64 },
-    /// `403`, or the call's own gate refused the send.
+    /// `403` from the instance: its rules refused the play (Use soundboard, a server mute or deafen, a timeout, a
+    /// call that ended, a leaf no longer in the group).
     Forbidden,
+    /// The core built no play: its code ([`call_send::CORE_CODES`], else `E_CORE_OTHER`). The call's own gate refusing a
+    /// leaf, or `E_CORE_STATE` while a proposal of the call is pending.
+    Core(&'static str),
+    /// The instance refused the play otherwise: its status and its code ([`call_send::API_CODES`], else `E_OTHER`); status 0
+    /// when no answer came. `422 E_COMMIT_INVALID` is a play built for an epoch the call group has left, after its
+    /// one rebuild.
+    Refused { status: u16, code: &'static str },
     /// This device is not in a community voice channel's call.
     NotInCall,
 }
@@ -256,7 +266,19 @@ pub fn play_refused_of_api(e: &ApiError) -> PlayRefused {
         429 => PlayRefused::Cooldown {
             retry_after_ms: e.retry_after_ms.unwrap_or(3_000),
         },
-        _ => PlayRefused::Forbidden,
+        403 => PlayRefused::Forbidden,
+        status => PlayRefused::Refused {
+            status,
+            code: call_send::api_code(&e.code),
+        },
+    }
+}
+
+/// A press's refusal by the core: not in a call for a group it has no call row of, else its code.
+pub fn play_refused_of_core(code: &str) -> PlayRefused {
+    match code {
+        "E_CORE_INPUT" | "E_CORE_NOT_FOUND" => PlayRefused::NotInCall,
+        c => PlayRefused::Core(call_send::core_code(c)),
     }
 }
 
@@ -1874,26 +1896,35 @@ fn duration_of(inner: &Arc<Inner>, community: CommunityId, asset: AssetId) -> Du
         })
 }
 
+/// A refused call send, as a press's refusal: each cause its own, codes only.
+fn play_refused_of_send(e: &call_send::SendError) -> PlayRefused {
+    match e {
+        call_send::SendError::Core(code) => play_refused_of_core(code),
+        call_send::SendError::Undecodable => PlayRefused::Core("E_CORE_OTHER"),
+        call_send::SendError::Api(e) => play_refused_of_api(e),
+        call_send::SendError::Left => PlayRefused::NotInCall,
+    }
+}
+
 async fn play_flow(inner: Arc<Inner>, asset: AssetId) -> Result<PlayId, PlayRefused> {
     let Some((group, community)) = own_call(&inner) else {
         return Err(PlayRefused::NotInCall);
     };
     let play_id = PlayId(random16());
-    let sent = now_ms();
-    let raw = core_call(&inner, move |core| {
-        core.call_play_send(&group, 0, &play_id.0, Some(&asset.0), sent)
+    // A press just after a join is built again once per cause the join outran (`call_send`); `sent` is the last build's.
+    let sent = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let stamp = sent.clone();
+    let answer = call_send::send(&inner, group, None, move || {
+        let at = now_ms();
+        stamp.store(at, std::sync::atomic::Ordering::Relaxed);
+        move |core: &mut dilla_core::client::ClientCore| {
+            core.call_play_send(&group, 0, &play_id.0, Some(&asset.0), at)
+        }
     })
-    .await
-    .map_err(|code| match code.as_str() {
-        "E_CORE_INPUT" | "E_CORE_NOT_FOUND" => PlayRefused::NotInCall,
-        _ => PlayRefused::Forbidden,
-    })?;
-    let upload: Upload = Value::decode(&raw)
-        .ok()
-        .and_then(|v| upload_of(&v).ok())
-        .ok_or(PlayRefused::Forbidden)?;
-    match inner.engine().post_uploads(vec![upload]).await.pop() {
-        Some(Ok(resp)) => {
+    .await;
+    let sent = sent.load(std::sync::atomic::Ordering::Relaxed);
+    match answer {
+        Ok(resp) => {
             observe_upload(&inner, sent, &resp);
             let own_user = inner.snapshot().account.user_id;
             {
@@ -1924,18 +1955,19 @@ async fn play_flow(inner: Arc<Inner>, asset: AssetId) -> Result<PlayId, PlayRefu
             inner.soundboard().emit(SoundEvent::Own { asset, play_id });
             Ok(play_id)
         }
-        Some(Err(e)) => {
-            let refused = play_refused_of_api(&e);
-            set_notice(
-                &inner,
-                match refused {
-                    PlayRefused::Cooldown { .. } => PlayNotice::Cooldown,
-                    _ => PlayNotice::Forbidden,
-                },
-            );
+        Err(e) => {
+            let refused = play_refused_of_send(&e);
+            if let call_send::SendError::Api(_) = e {
+                set_notice(
+                    &inner,
+                    match refused {
+                        PlayRefused::Cooldown { .. } => PlayNotice::Cooldown,
+                        _ => PlayNotice::Forbidden,
+                    },
+                );
+            }
             Err(refused)
         }
-        None => Err(PlayRefused::Forbidden),
     }
 }
 
@@ -1954,30 +1986,35 @@ async fn stop_flow(inner: Arc<Inner>) -> Result<(), PlayRefused> {
     let Some(own) = own else {
         return Ok(());
     };
-    // At once here; the stop then goes to the call.
+    // At once here; the stop then goes to the call, built again as a play is when it outran a join (`call_send`).
     inner.soundboard().emit(SoundEvent::OwnStop);
     inner.publish(move |s| {
         if let Some(u) = own_user {
             s.soundboard.playing.remove(&u);
         }
     });
-    let sent = now_ms();
-    let raw = core_call(&inner, move |core| {
-        core.call_play_send(&own.group, 1, &own.play_id.0, None, sent)
+    let sent = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let stamp = sent.clone();
+    let OwnPlay { play_id, group, .. } = own;
+    let answer = call_send::send(&inner, group, None, move || {
+        let at = now_ms();
+        stamp.store(at, std::sync::atomic::Ordering::Relaxed);
+        move |core: &mut dilla_core::client::ClientCore| {
+            core.call_play_send(&group, 1, &play_id.0, None, at)
+        }
     })
-    .await
-    .map_err(|_| PlayRefused::NotInCall)?;
-    let upload: Upload = Value::decode(&raw)
-        .ok()
-        .and_then(|v| upload_of(&v).ok())
-        .ok_or(PlayRefused::Forbidden)?;
-    match inner.engine().post_uploads(vec![upload]).await.pop() {
-        Some(Ok(resp)) => {
-            observe_upload(&inner, sent, &resp);
+    .await;
+    match answer {
+        Ok(resp) => {
+            observe_upload(
+                &inner,
+                sent.load(std::sync::atomic::Ordering::Relaxed),
+                &resp,
+            );
             Ok(())
         }
-        Some(Err(e)) => Err(play_refused_of_api(&e)),
-        None => Err(PlayRefused::Forbidden),
+        // Its cause, as a play's: a stop the core or the instance refused is not "not in a call".
+        Err(e) => Err(play_refused_of_send(&e)),
     }
 }
 
@@ -2521,10 +2558,14 @@ pub(crate) fn on_assets_applied(inner: &Arc<Inner>, assets: AssetsApply) {
 pub(crate) fn on_play(inner: &Arc<Inner>, group: [u8; 16], row: PlayRow, source: Source) {
     let s = inner.snapshot();
     let call = &s.voice.call;
-    let live = source == Source::Frame
-        && call.phase == crate::calls::CallPhase::In
+    let in_call = call.phase == crate::calls::CallPhase::In
         && call.group_id == Some(group)
         && call.community == Some(CommunityId(row.community));
+    // Rule 1 is a play's: one read late (a backfill, or a catch-up that read it while its frame waited) is never
+    // played. A stop of the play that sounds now ends it however it came (the soundboard spec's Mixing: a stop naming
+    // the current play_id clears it): a catch-up that reads the stop first has the lane skip its frame, and the clip
+    // would play on.
+    let live = in_call && (source == Source::Frame || row.asset.is_none());
     let community = CommunityId(row.community);
     let entry = row.asset.and_then(|a| {
         s.soundboard

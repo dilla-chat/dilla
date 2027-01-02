@@ -88,6 +88,89 @@ fn add_error_maps_each_code() {
     );
 }
 
+/// The instance's 403, its other refusals and the core's refusals are each their own cause, with codes only: a test
+/// failure or a log tells them apart. A code neither list knows is named by its side alone.
+#[test]
+fn play_refusals_keep_their_cause() {
+    assert_eq!(
+        play_refused_of_api(&api(403, "E_LEAF_NOT_CURRENT")),
+        PlayRefused::Forbidden
+    );
+    assert_eq!(
+        play_refused_of_api(&api(422, "E_COMMIT_INVALID")),
+        PlayRefused::Refused {
+            status: 422,
+            code: "E_COMMIT_INVALID"
+        }
+    );
+    assert_eq!(
+        play_refused_of_api(&api(425, "E_COMMIT_REQUIRED")),
+        PlayRefused::Refused {
+            status: 425,
+            code: "E_COMMIT_REQUIRED"
+        }
+    );
+    assert_eq!(
+        play_refused_of_api(&api(500, "E_SOMETHING_NEW")),
+        PlayRefused::Refused {
+            status: 500,
+            code: "E_OTHER"
+        }
+    );
+    assert_eq!(
+        play_refused_of_core("E_DEVICE_LIST_STALE"),
+        PlayRefused::Core("E_DEVICE_LIST_STALE")
+    );
+    assert_eq!(
+        play_refused_of_core("E_CORE_STATE"),
+        PlayRefused::Core("E_CORE_STATE")
+    );
+    assert_eq!(
+        play_refused_of_core("E_SOMETHING_NEW"),
+        PlayRefused::Core("E_CORE_OTHER")
+    );
+    assert_eq!(play_refused_of_core("E_CORE_INPUT"), PlayRefused::NotInCall);
+    assert_eq!(
+        play_refused_of_core("E_CORE_NOT_FOUND"),
+        PlayRefused::NotInCall
+    );
+    for code in call_send::CORE_CODES {
+        assert!(
+            !matches!(play_refused_of_core(code), PlayRefused::Forbidden),
+            "{code}"
+        );
+    }
+}
+
+/// A play's and a stop's refused send keep their cause: only a call left is "not in a call".
+#[test]
+fn a_refused_send_keeps_its_cause() {
+    use call_send::SendError;
+    assert_eq!(
+        play_refused_of_send(&SendError::Core("E_DEVICE_LIST_STALE".into())),
+        PlayRefused::Core("E_DEVICE_LIST_STALE")
+    );
+    assert_eq!(
+        play_refused_of_send(&SendError::Api(api(422, "E_COMMIT_INVALID"))),
+        PlayRefused::Refused {
+            status: 422,
+            code: "E_COMMIT_INVALID"
+        }
+    );
+    assert_eq!(
+        play_refused_of_send(&SendError::Api(api(403, "E_FORBIDDEN"))),
+        PlayRefused::Forbidden
+    );
+    assert_eq!(
+        play_refused_of_send(&SendError::Undecodable),
+        PlayRefused::Core("E_CORE_OTHER")
+    );
+    assert_eq!(
+        play_refused_of_send(&SendError::Left),
+        PlayRefused::NotInCall
+    );
+}
+
 #[test]
 fn sound_entry_carries_its_uploader() {
     let rows = vec![CatalogRow {
@@ -160,7 +243,8 @@ fn a_stop_matches_sender_and_play_id() {
         rt.receive_play(&row(ALICE, None, 2, 1_000), live_ctx(now)),
         None
     );
-    // A backfilled stop is never applied.
+    // A stop not counted live (this device is not in the call) is not applied; `on_play` counts a caught-up stop in the
+    // call as live (`a_caught_up_stop_ends_the_play_that_sounds`).
     let mut old = live_ctx(now);
     old.live = false;
     assert_eq!(rt.receive_play(&row(ALICE, None, 1, 1_000), old), None);
@@ -755,6 +839,30 @@ fn offline_listing(
     let store = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
     let (inner, published, dir) = crate::client::tests::offline_inner(store, state.clone());
     (inner, published, state, dir)
+}
+
+/// PR #341 review: a catch-up that reads a stop while its frame still waits on the group's lane (the frame is then
+/// skipped, its seq read already) stops the play that sounds now; a play it reads is still never played (rule 1).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_caught_up_stop_ends_the_play_that_sounds() {
+    const G: [u8; 16] = [0x33; 16];
+    let a = AssetId([7; 16]);
+    let (_, _, mut state, _dir) = offline_listing(C, a);
+    state.voice.call.phase = crate::calls::CallPhase::In;
+    state.voice.call.group_id = Some(G);
+    state.voice.call.community = Some(C);
+    let store = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
+    let (inner, _published, _dir) = crate::client::tests::offline_inner(store, state);
+    let rt = inner.soundboard();
+    rt.clips.put(C, a, Arc::from(vec![0i16; 10])).unwrap();
+    let now_s = inner.api().server_now_s();
+    let sounds = |rt: &Runtime| lock(&rt.st).playing.get(&ALICE).map(|(p, _)| *p);
+    on_play(&inner, G, row(ALICE, Some(a), 1, now_s), Source::CatchUp);
+    assert_eq!(sounds(rt), None, "a play read late is not played");
+    on_play(&inner, G, row(ALICE, Some(a), 2, now_s), Source::Frame);
+    assert_eq!(sounds(rt), Some(PlayId([2; 16])), "a live play is");
+    on_play(&inner, G, row(ALICE, None, 2, now_s), Source::CatchUp);
+    assert_eq!(sounds(rt), None, "its stop, read by a catch-up, ends it");
 }
 
 /// Review I1: a star is pressed on the UI thread. It does not wait for a clip write: a download holds the state lock

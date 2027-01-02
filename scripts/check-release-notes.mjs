@@ -12,6 +12,9 @@
 // newest. For a release whose notes hold the line, the desktop gate (scripts/desktop-gpui-gate.mjs) refuses to sign
 // unless the publish job waits for a reviewer. Server notes never hold the line.
 //
+// Desktop notes above STORE_SECTION_ABOVE also need a `## What's new` section: it is the Microsoft Store listing's text,
+// read by the same function the submission uses (scripts/msstore-submit.mjs storeReleaseNotes).
+//
 // What this check cannot know is which release went public. A release that named its server release and was then
 // given up leaves its notes file behind; the next alpha's file, with the same wire, differs from nothing and is not
 // asked. So that file is renamed for the next alpha, with its line, and never kept beside a new one (RELEASING.md).
@@ -21,6 +24,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { compareVersions } from './desktop-gpui-release-notes.mjs';
+import { storeReleaseNotes } from './msstore-submit.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const PRODUCTS = Object.freeze(['server', 'desktop']);
@@ -30,6 +34,8 @@ export const PRODUCTS = Object.freeze(['server', 'desktop']);
  * wire without one. Every desktop notes file above it is asked.
  */
 export const ASKED_ABOVE = '0.2.0-alpha.47';
+/** The newest desktop release whose notes were written without a `## What's new` section; every file above it needs one. */
+export const STORE_SECTION_ABOVE = '0.2.0-alpha.54';
 const GO_FILE = 'internal/auth/session.go';
 const RUST_FILE = 'core/dilla-core/src/lib.rs';
 
@@ -88,6 +94,9 @@ export function notesProblems(root) {
       const server = serverLines(text);
       const named = serverLine(root, product, path, server);
       problems.push(...named.problems);
+      if (product === 'desktop' && compareVersions(version, STORE_SECTION_ABOVE) > 0) {
+        try { storeReleaseNotes(text); } catch (e) { problems.push(`${path}: ${e.message} (RELEASING.md, "The notes and their Wire line")`); }
+      }
       const lines = text.split('\n').filter((l) => /^Wire:/.test(l));
       const m = lines.length === 1 ? /^Wire: (\d+)$/.exec(lines[0]) : null;
       if (!m) { problems.push(`${path}: needs exactly one line that reads "Wire: <number>" (found ${lines.length} starting with Wire:)`); continue; }

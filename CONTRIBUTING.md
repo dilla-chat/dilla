@@ -214,6 +214,8 @@ Release notes are written by hand, one file per release and product: `docs/relea
 `server-release.yml` uses the server file as the release body when it exists (a tag from before the split uses
 `docs/deploy/releases/<tag>.md`); `desktop-release.yml` refuses a tag with no desktop file. Each file has exactly one
 `Wire: <N>` line, and the newest of each product must name the wire the code speaks (`npm run check:release-notes`).
+Desktop notes also need a `## What's new` section, the Microsoft Store listing's text: 2 to 4 lines for users, with no
+ids and no wire talk.
 Tags, gates, signing, the Pages feeds and recovery are in [RELEASING.md](RELEASING.md). Checklist for the notes:
 
 - If `deploy/dilla.service` (or the copies `install.sh` and `install-bot.sh` embed) changed since the previous tag, say
