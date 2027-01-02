@@ -26,8 +26,9 @@ case ${4-} in
   --walk) allowed='phone-engine testing;dilla-call-session testing;dilla-call-session test-hooks;dilla-media testing;webrtc-sys dilla-test-frames' ;;
   *) usage ;;
 esac
-# One line a package: `<name> v<version> …|<its features>`.
-tree=$(cargo tree --manifest-path "$1" --locked -p phone-engine -e normal --features "$2" --target "$3" \
+# One line a package: `<name> v<version> …|<its features>`, then " (*)" on one already printed. No colour, whatever
+# CARGO_TERM_COLOR says (CI: always): it wraps that mark in escape codes, and the mark would stay part of the last feature's name.
+tree=$(cargo tree --color never --manifest-path "$1" --locked -p phone-engine -e normal --features "$2" --target "$3" \
   --prefix none -f '{p}|{f}') || { echo "check-engine-features: cargo tree failed" >&2; exit 2; }
 grep -q '^dilla-client ' <<<"$tree" || { echo "check-engine-features: cargo tree names no dilla-client" >&2; exit 2; }
 found=$(awk -F'|' -v allowed="$allowed" '

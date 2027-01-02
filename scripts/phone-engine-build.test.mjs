@@ -105,6 +105,20 @@ test("--walk lets the engine's testing through, not dilla-client's and not the p
   refused(guard(manifest, 'voice,testing,factory-probe', '--walk'), 'phone-engine feature "factory-probe"');
 });
 
+// CI sets CARGO_TERM_COLOR=always, and cargo then colours the " (*)" after the features of a package it already printed.
+test('every mode reads feature names as they are, on a package cargo tree printed before and with colour forced', { skip }, () => {
+  const manifest = workspace();
+  const colored = (features, ...mode) => spawnSync('bash', [join(here, 'check-engine-features.sh'), manifest, features, 'aarch64-linux-android', ...mode],
+    { encoding: 'utf8', env: { ...process.env, CARGO_TERM_COLOR: 'always' } });
+  for (const [features, ...mode] of [['voice'], ['voice,factory-probe', '--probe'], ['voice,testing', '--walk']]) {
+    const r = colored(features, ...mode);
+    assert.equal(r.status, 0, `${features}: ${r.stderr}`);
+  }
+  const r = colored('voice,testing');
+  refused(r, 'dilla-media feature "testing"');
+  assert.doesNotMatch(r.stderr, /\(\*\)|\u001b/, 'no annotation in a feature name');
+});
+
 test('a mode the guard does not know is a usage error, never a pass', { skip }, () => {
   const manifest = workspace();
   assert.equal(guard(manifest, 'voice', '--release').status, 2);
