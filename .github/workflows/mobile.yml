@@ -226,11 +226,12 @@ jobs:
       # The phone's voice gates (phone voice plan, section 4): G1-G8, G10 and the hold against the test host built above,
       # one at a time (one call per process); G9 in a binary of its own (the frame hook installs once per process). The E3
       # walk among them needs the desktop's call participant, built first from dilla-media's own source with the phone's
-      # media (the example call-peer), and found next to the test binary.
+      # media (the example call-peer), and the walk host's own check needs the example walk-host: both found next to the test
+      # binary.
       - name: Voice gates against the test host
         working-directory: clients/phone-engine
         run: |
-          cargo build --locked --features voice --example call-peer
+          cargo build --locked --features voice --example call-peer --example walk-host
           cargo test --locked --features voice --test voice_live -- --ignored --test-threads=1
           cargo test --locked --features voice --test hook_enforced
       - name: Unit tests
