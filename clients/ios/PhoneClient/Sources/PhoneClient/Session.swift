@@ -37,7 +37,9 @@ import ScreenModels
   public private(set) var preview: Page<VoicePreviewState, PreviewAction>?
   public private(set) var room: Page<RoomState, RoomAction>?
   /// The call as the pages drive it (the app's CallKitController); without one the voice buttons do nothing.
-  @ObservationIgnored public weak var phoneCall: (any PhoneCall)?
+  @ObservationIgnored public weak var phoneCall: (any PhoneCall)? {
+    didSet { phoneCall?.systemMuted = { [weak self] _ in self?.mutedOutside() } }
+  }
   /// Where the sound goes (AVAudioSession); without it the speaker, and no Outputs sheet.
   @ObservationIgnored public var routes: (any AudioRoutes)?
   /// Where the voice pages go back to.
@@ -839,6 +841,13 @@ extension Session {
       if room === page { draw(on: page) }
       await refresh()
     }
+  }
+
+  /// A mute from the lock screen: the room the engine shows is drawn, not a press that waited, and read now.
+  private func mutedOutside() {
+    presses.changedOutside()
+    if let room { draw(on: room) }
+    Task { await refresh() }
   }
 
   /// The switches as the presses leave them; the rest of the dock (the output) is the page's own.

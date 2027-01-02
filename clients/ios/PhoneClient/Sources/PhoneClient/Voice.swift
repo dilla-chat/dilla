@@ -259,6 +259,8 @@ public enum RouteChange: Sendable { case newDevice, deviceGone, reset, other }
   func leave() async
   func engineEnded() async
   func engineMuted(_ on: Bool) async
+  /// Told of a mute the system performed of its own (the lock screen), not one the app asked for.
+  var systemMuted: (@MainActor (Bool) -> Void)? { get set }
 }
 
 extension CallKitController: PhoneCall {}
@@ -306,10 +308,13 @@ extension CallKitController: PhoneCall {}
   }
   private var call: Call?
   private var nextRoute: CallRoute?
-  /// The app's mutes CallKit was asked for, and those it has performed: a request can be answered before its action comes.
+  /// The app's mutes CallKit was asked for and has not performed yet, in order: a request can be answered before its action comes.
+  /// A performed mute that is none of them is the system's own (the lock screen, a headset's button).
   private var mutesAsked = 0
-  private var mutesTaken = 0
-  private var waitingForMutes: [(upTo: Int, go: CheckedContinuation<Void, Never>)] = []
+  private var mutesOnTheirWay: [(number: Int, on: Bool)] = []
+  private var waitingForMutes: [(number: Int, go: CheckedContinuation<Void, Never>)] = []
+  /// A mute the system performed of its own: the dock drops a press it was waiting to show (Session).
+  public var systemMuted: (@MainActor (Bool) -> Void)?
   /// The room pressed last, while the microphone is asked for: the call goes there.
   private var pressed: String?
 
@@ -412,12 +417,15 @@ extension CallKitController: PhoneCall {}
     case .callKit:
       mutesAsked += 1
       let mine = mutesAsked
+      mutesOnTheirWay.append((mine, on))
       do {
         try await system.request(.mute(call.id, on))
         // Taken: its action may still be on its way (CallKit's round trip). The engine hears it before this returns.
-        if mutesTaken < mine, self.call?.id == call.id { await withCheckedContinuation { waitingForMutes.append((mine, $0)) } }
+        if mutesOnTheirWay.contains(where: { $0.number == mine }), self.call?.id == call.id {
+          await withCheckedContinuation { waitingForMutes.append((mine, $0)) }
+        }
       } catch {
-        mutesTaken = max(mutesTaken, mine)
+        tookMute(mine)
         note(.muteFailed)
         if on { mute(true) }
       }
@@ -515,15 +523,17 @@ extension CallKitController: PhoneCall {}
     // The person's: the engine takes it, and says so in its next view.
     call?.wanted = on
     mute(on)
-    tookMute()
+    // The app's own, in the order asked (CallKit performs them so), or the system's.
+    if let first = mutesOnTheirWay.first, first.on == on { tookMute(first.number) } else { systemMuted?(on) }
     return true
   }
 
-  /// A mute of the app's performed (or the call gone): what waited for it goes on.
-  private func tookMute(all: Bool = false) {
-    mutesTaken = all ? mutesAsked : min(mutesTaken + 1, mutesAsked)
-    let ready = waitingForMutes.filter { $0.upTo <= mutesTaken }
-    waitingForMutes.removeAll { $0.upTo <= mutesTaken }
+  /// The app's mute `number` performed, refused, or the call gone (nil: all of them): what waited for it goes on.
+  private func tookMute(_ number: Int?) {
+    let done = number ?? mutesAsked
+    mutesOnTheirWay.removeAll { $0.number <= done }
+    let ready = waitingForMutes.filter { $0.number <= done }
+    waitingForMutes.removeAll { $0.number <= done }
     ready.forEach { $0.go.resume() }
   }
 
@@ -657,7 +667,7 @@ extension CallKitController: PhoneCall {}
   private func finish(failed: Bool, report: Bool) async {
     guard let ended = call else { return }
     call = nil
-    tookMute(all: true)
+    tookMute(nil)
     if route == .callKit, report { system.reportEnded(ended.id, failed: failed) }
     if route == .inApp { audio.activate(false) }
     audio.callEnds()

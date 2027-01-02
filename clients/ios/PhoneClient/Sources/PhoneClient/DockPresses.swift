@@ -59,6 +59,10 @@ public struct DockPresses: Sendable {
     return (send, last)
   }
 
+  /// The switches changed outside the dock (the lock screen): the room the engine shows next is drawn, and the presses waiting are
+  /// forgotten, as they no longer say what the person last asked. The calls they sent still reach the engine in order.
+  public mutating func changedOutside() { (kept, lastAnswered) = (nil, true) }
+
   /// The call has taken the press (every call sent for it has returned). Only the last press's answer counts.
   public mutating func answered(_ press: Int) { if press == last { lastAnswered = true } }
 

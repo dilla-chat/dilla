@@ -389,6 +389,30 @@ extension SessionTests {
     #expect(v.engine.dock?.deafened == true && v.engine.dock?.mic == .muted, "\(String(describing: v.engine.dock))")
   }
 
+  /// A mute pressed in the app, its CallKit action on its way, and an unmute from the lock screen meanwhile: the dock shows the
+  /// lock screen's, not the press it was waiting for (the re-review's M5).
+  @Test func aLockScreenChangeWhileAPressWaitsIsDrawn() async throws {
+    let v = try await inLounge()
+    let session = v.session
+    let call = try #require(v.system.call)
+    let trip = Gate()
+    v.system.mutesPerformLater = trip
+    session.room?.send(.mic)
+    try await until("the mute asked, its action on its way") { trip.waiters >= 1 }
+    #expect(session.room?.state.dock.mic == .muted, "the press is drawn")
+    v.system.mutesPerformLater = nil
+    v.system.perform(.mute(call, false))
+    v.engine.miraSpeaks(true)
+    try await until("the lock screen's unmute drawn") { session.room?.state.dock.mic == .on && v.engine.dock?.mic == .on }
+    // The app's mute is still on its way: a press now waits for it, and reaches the engine after it.
+    session.room?.send(.deafen)
+    for _ in 0..<50 { await Task.yield() }
+    await v.line.settled()
+    #expect(!v.engine.voiceSent.contains(.deafen(true)), "the deafen went before the mute it follows: \(v.engine.voiceSent)")
+    trip.open()
+    try await until("both, in order") { v.engine.voiceSent.suffix(2) == [.mute(true), .deafen(true)] }
+  }
+
   /// Two presses before the room shows the first: the second turns the first around, and the call ends where it began.
   @Test func twoPressesBeforeTheRoomShowsTheFirstTurnItAround() async throws {
     let v = try await inLounge()
