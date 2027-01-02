@@ -250,6 +250,16 @@ test('a failed fetch, or one that unpacks elsewhere, builds nothing on an unchec
   }
 });
 
+test('build-ios.sh --no-lto (CI\'s) compiles the engine once, and reads the glue from that library; without it, LTO', () => {
+  const script = readFileSync(join(here, '..', 'clients', 'phone-engine', 'build-ios.sh'), 'utf8');
+  assert.match(script, /^    --no-lto\) profile=phone ;;$/m, 'the flag');
+  assert.match(script, /^profile=phone-lto$/m, 'LTO unless asked');
+  assert.match(script, /cargo rustc --manifest-path "\$here\/Cargo\.toml" \\\n    --locked --profile "\$profile" --lib --target "\$target" --crate-type staticlib/, 'the slice by the profile');
+  assert.match(script, /cp "\$CARGO_TARGET_DIR\/\$target\/\$profile\/libphone_engine\.a"/);
+  assert.match(script, /if \[ "\$profile" = phone-lto \]; then\n[^]*?cargo build [^]*?--profile phone --lib[^]*?\nfi\n/, 'the glue\'s own build only under LTO');
+  assert.match(script, /built=\$CARGO_TARGET_DIR\/\$\{targets\[0\]\}\/phone\/libphone_engine\.a/, 'a phone build either way');
+});
+
 test('build-ios.sh decides voice once, by the tree, for libwebrtc and the app\'s link alike', () => {
   const script = readFileSync(join(here, '..', 'clients', 'phone-engine', 'build-ios.sh'), 'utf8');
   // factory-probe alone turns voice on: a test of the feature list's words would give its link none of libwebrtc's needs.

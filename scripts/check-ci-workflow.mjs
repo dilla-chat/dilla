@@ -223,7 +223,8 @@ const REQUIRED_STEPS = {
     '- run: rustup target add aarch64-apple-ios-sim',
     // Where build-ios.sh keeps the libwebrtc it fetches and checks by digest itself (scripts/lib/pinned-libwebrtc.sh).
     'PHONE_ENGINE_LIBWEBRTC: ${{ github.workspace }}/target-phone/libwebrtc',
-    '- run: bash clients/phone-engine/build-ios.sh simulator',
+    // The engine compiled once, without LTO (the glue read from the same library): the job's time (PR #342's run ran out at 60 minutes).
+    '- run: bash clients/phone-engine/build-ios.sh --no-lto simulator',
     '- run: sh clients/ios/scripts/fetch-xcodegen.sh "$RUNNER_TEMP/xcodegen" >> "$GITHUB_ENV"',
     '- run: sh clients/ios/scripts/generate.sh',
     'swift test --package-path PhoneClient --scratch-path "$RUNNER_TEMP/swiftpm/pc"',
@@ -4422,6 +4423,8 @@ export function checkIosUploads(root) {
       steps.forEach((step, at) => {
         if (!IOS_UPLOAD.test(said(step))) return;
         const checked = steps.slice(0, at).findLastIndex((s) => typeof s?.run === 'string' && IOS_RELEASE_CHECK.test(s.run.trim()) && !s['continue-on-error']);
+        const unoptimized = steps.slice(0, at).findIndex((s) => /build-ios\.sh\b[^\n]*--no-lto/.test(s?.run ?? ''));
+        if (unoptimized >= 0) problems.push(`${file}: job "${name}" builds the engine without LTO (--no-lto, CI's) in step ${unoptimized + 1}, then uploads the iPhone app (step ${at + 1})`);
         if (checked < 0) {
           problems.push(`${file}: job "${name}" uploads the iPhone app (step ${at + 1}) without running clients/ios/scripts/check-release.sh for a phone before it, in a step of its own that may not fail`);
         } else if (steps.slice(checked + 1, at).some((s) => /xcodebuild\b[^\n]*\b(?:build|archive)\b/.test(s?.run ?? ''))) {

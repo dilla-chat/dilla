@@ -2185,7 +2185,7 @@ test('mobile-ok reports on every change, and passes when no phone job had to run
     ['the iOS job on the image\'s default Xcode', '      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer\n', '', 'job "ios" is missing: DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer'],
     ['the iOS job on another image', '    runs-on: xcode-27\n', '    runs-on: macos-15\n', 'job "ios" is missing: runs-on: xcode-27'],
     ['the checked libwebrtc where the engine does not look', '      PHONE_ENGINE_LIBWEBRTC: ${{ github.workspace }}/target-phone/libwebrtc\n', '', 'job "ios" is missing: PHONE_ENGINE_LIBWEBRTC:'],
-    ['no iOS engine', '      - run: bash clients/phone-engine/build-ios.sh simulator\n', '', 'job "ios" is missing: - run: bash clients/phone-engine/build-ios.sh simulator'],
+    ['no iOS engine', '      - run: bash clients/phone-engine/build-ios.sh --no-lto simulator\n', '', 'job "ios" is missing: - run: bash clients/phone-engine/build-ios.sh --no-lto simulator'],
     ['an XcodeGen of the image, unchecked', '      - run: sh clients/ios/scripts/fetch-xcodegen.sh "$RUNNER_TEMP/xcodegen" >> "$GITHUB_ENV"\n', '', 'job "ios" is missing: - run: sh clients/ios/scripts/fetch-xcodegen.sh'],
     ['the projects not generated', '      - run: sh clients/ios/scripts/generate.sh\n', '', 'job "ios" is missing: - run: sh clients/ios/scripts/generate.sh'],
     ['PhoneClient untested', '          swift test --package-path PhoneClient --scratch-path "$RUNNER_TEMP/swiftpm/pc"\n', '', 'job "ios" is missing: swift test --package-path PhoneClient'],
@@ -5206,6 +5206,7 @@ test('no iPhone build reaches TestFlight without check-release.sh for a phone be
     ['built again after the check', check + archive + upload, 'builds the iPhone app again'],
     ['an upload by an action', archive + '      - uses: apple-actions/upload-testflight-build@0000000000000000000000000000000000000000 # v3\n', 'without running clients/ios/scripts/check-release.sh'],
     ['an upload by fastlane', archive + '      - run: fastlane pilot upload --ipa Dilla.ipa\n', 'without running clients/ios/scripts/check-release.sh'],
+    ['an engine without LTO uploaded', '      - run: bash clients/phone-engine/build-ios.sh --no-lto device\n' + archive + check + upload, 'builds the engine without LTO (--no-lto, CI\'s)'],
   ]) assertReported(problemsOf(steps), needle, what);
   const cli = spawnSync(process.execPath, [SCRIPT_PATH, workflowsRoot({ 'testflight.yml': () => job(archive + upload) })], { encoding: 'utf8' });
   assert.match(cli.stderr, /^testflight\.yml: job "upload" uploads the iPhone app/m);

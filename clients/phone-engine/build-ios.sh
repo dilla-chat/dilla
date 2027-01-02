@@ -6,7 +6,10 @@
 #                                                             release build strips what it links
 #   $PHONE_ENGINE_OUT/PhoneEngine/Sources/PhoneEngine/        the Swift glue, generated from the library
 # Release code built for size with LTO (the profile `phone-lto` of Cargo.toml), iOS 18.
-# Usage: build-ios.sh [device|simulator]...    (no argument: both)
+# Usage: build-ios.sh [--no-lto] [device|simulator]...    (no target: both)
+#   --no-lto: CI's, for the simulator's tests and checks: the static library with the profile `phone` (no LTO), and the Swift glue
+#   read from that same library, so the engine is compiled once and not twice. Never for a build that ships: an upload job may not
+#   use it (scripts/check-ci-workflow.mjs).
 # The xcframework holds the slices of this run only: the glue checks nothing at load (uniffi.toml), so a slice of older
 # code behind newer glue would go unseen.
 # Needs a Mac with Xcode, and the Rust targets aarch64-apple-ios and aarch64-apple-ios-sim.
@@ -29,16 +32,17 @@ out=${PHONE_ENGINE_OUT:-$HOME/.cache/dg/target-phone-app/ios}
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$HOME/.cache/dg/target-phone-app}
 export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-2}
 
-kinds=("$@")
-[ ${#kinds[@]} -gt 0 ] || kinds=(device simulator)
+profile=phone-lto
 targets=()
-for kind in "${kinds[@]}"; do
+for kind in "$@"; do
   case "$kind" in
+    --no-lto) profile=phone ;;
     device) targets+=(aarch64-apple-ios) ;;
     simulator) targets+=(aarch64-apple-ios-sim) ;;
-    *) echo "usage: build-ios.sh [device|simulator]..." >&2; exit 2 ;;
+    *) echo "usage: build-ios.sh [--no-lto] [device|simulator]..." >&2; exit 2 ;;
   esac
 done
+[ ${#targets[@]} -gt 0 ] || targets=(aarch64-apple-ios aarch64-apple-ios-sim)
 
 features=()
 wanted=${PHONE_ENGINE_FEATURES-voice}
@@ -72,20 +76,22 @@ for target in "${targets[@]}"; do
   bash "$here/../../scripts/check-engine-features.sh" "$here/Cargo.toml" "$wanted" "$target" ${check_walk[@]+"${check_walk[@]}"}
   # The cc crate (SQLite, aws-lc) takes the deployment target from here; the generator below is built for the Mac apart.
   # The static library alone, with the profile phone-lto: where the crate types include lib or cdylib (Cargo.toml), LTO
-  # does not apply, and the app linked one object per crate with every Rust symbol exported.
+  # does not apply, and the app linked one object per crate with every Rust symbol exported. With --no-lto, the profile phone.
   env IPHONEOS_DEPLOYMENT_TARGET=18.0 LK_CUSTOM_WEBRTC="$webrtc" nice -n 19 cargo rustc --manifest-path "$here/Cargo.toml" \
-    --locked --profile phone-lto --lib --target "$target" --crate-type staticlib ${features[@]+"${features[@]}"}
+    --locked --profile "$profile" --lib --target "$target" --crate-type staticlib ${features[@]+"${features[@]}"}
   mkdir -p "$slices/$target"
   # As built, not stripped: strip rewrites the archive's objects, and the app's link then fails on aws-lc's assembly ("address
   # not in any section"). The app's own release build strips the linked binary.
-  cp "$CARGO_TARGET_DIR/$target/phone-lto/libphone_engine.a" "$slices/$target/libphone_engine.a"
+  cp "$CARGO_TARGET_DIR/$target/$profile/libphone_engine.a" "$slices/$target/libphone_engine.a"
 done
 
-# The glue is generated from a library built without LTO (profile phone, all crate types), whose UniFFI metadata stands as
-# written; it is the same for every target, so the first one's is read.
-webrtc=$(webrtc_of "${targets[0]}")
-env IPHONEOS_DEPLOYMENT_TARGET=18.0 LK_CUSTOM_WEBRTC="$webrtc" nice -n 19 cargo build --manifest-path "$here/Cargo.toml" \
-  --locked --profile phone --lib --target "${targets[0]}" ${features[@]+"${features[@]}"}
+# The glue is generated from a library built without LTO (profile phone), whose UniFFI metadata stands as written; it is the same
+# for every target, so the first one's is read. With --no-lto that is the slice just built.
+if [ "$profile" = phone-lto ]; then
+  webrtc=$(webrtc_of "${targets[0]}")
+  env IPHONEOS_DEPLOYMENT_TARGET=18.0 LK_CUSTOM_WEBRTC="$webrtc" nice -n 19 cargo build --manifest-path "$here/Cargo.toml" \
+    --locked --profile phone --lib --target "${targets[0]}" ${features[@]+"${features[@]}"}
+fi
 built=$CARGO_TARGET_DIR/${targets[0]}/phone/libphone_engine.a
 
 # The glue comes from the library's own metadata (the unstripped one), the same for every target. The generator runs on this computer.
