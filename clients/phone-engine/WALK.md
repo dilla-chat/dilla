@@ -46,7 +46,10 @@ does not check what the phone sends. Only one device of bob's joins; the host do
   `ws://127.0.0.1:P`, which on the emulator is the emulator itself without the reverse. The call's media is UDP, which
   `adb reverse` does not carry: it goes to the build machine's LAN address, which the SFU offers beside 127.0.0.1 and the
   emulator reaches through its NAT. So the build machine needs a network interface besides loopback.
-- **iOS simulator:** `http://127.0.0.1:P` (or `localhost`) directly, signalling and media.
+- **iOS simulator:** `http://127.0.0.1:P` (or `localhost`) directly, signalling and media. The iPhone's lounge walk
+  (`clients/ios/scripts/walk-engine.mjs … voice`: join, bob speaking, his level, mute and unmute, leave) runs on an engine test build
+  with the silent audio host (`src/silent_audio.rs`, feature `testing`, picked by `DILLA_SILENT_AUDIO=1`), so the Mac's microphone
+  and speakers stay out of it, and it hears no tone; it checks bob drawn speaking instead.
 - The phone needs its microphone allowed, or it joins listen-only.
 
 ## The control listener
