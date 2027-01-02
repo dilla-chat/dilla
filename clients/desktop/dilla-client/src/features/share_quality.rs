@@ -843,7 +843,8 @@ async fn one(
         What::Quality(_) | What::Watching(_) => None,
     };
     // Set while an upload of this send is out: given up on before one was (a rebuild's read of the leaves or of the
-    // group still running), it cannot have gone, so it is not taken now rather than lost (M1).
+    // group still running, or the upload still waiting for its turn on the group's lane), it cannot have gone, so it is
+    // not taken now rather than lost (M1).
     let in_flight = std::sync::atomic::AtomicBool::new(false);
     let answer = tokio::select! {
         r = post(inner, s, send, &in_flight) => r,
@@ -980,7 +981,6 @@ async fn post(
             );
             Err(Refused::of_refusal(&e))
         }
-        Err(SendError::Unanswered) => Err(Refused::Lost),
         Err(SendError::Left) => Err(Refused::Left),
     }
 }

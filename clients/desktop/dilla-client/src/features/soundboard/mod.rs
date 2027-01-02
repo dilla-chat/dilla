@@ -1902,10 +1902,6 @@ fn play_refused_of_send(e: &call_send::SendError) -> PlayRefused {
         call_send::SendError::Core(code) => play_refused_of_core(code),
         call_send::SendError::Undecodable => PlayRefused::Core("E_CORE_OTHER"),
         call_send::SendError::Api(e) => play_refused_of_api(e),
-        call_send::SendError::Unanswered => PlayRefused::Refused {
-            status: 0,
-            code: "E_OTHER",
-        },
         call_send::SendError::Left => PlayRefused::NotInCall,
     }
 }

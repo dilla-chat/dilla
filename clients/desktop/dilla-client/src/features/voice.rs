@@ -204,6 +204,12 @@ pub(crate) fn join_generation(inner: &Arc<Inner>) -> u64 {
     lock(&runtime(inner)).generation
 }
 
+/// A leave and a rejoin of the same call, as [`join_generation`] sees them (a test of a send that outlives its join).
+#[cfg(test)]
+pub(crate) fn leave_and_rejoin_for_test(inner: &Arc<Inner>) {
+    lock(&runtime(inner)).generation += 2;
+}
+
 /// The area's runtime for `inner`'s client (created on first use; entries of stopped clients are dropped).
 fn runtime(inner: &Arc<Inner>) -> Arc<Mutex<Runtime>> {
     static REGISTRY: OnceLock<Registry> = OnceLock::new();

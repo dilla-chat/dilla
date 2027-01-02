@@ -10,7 +10,8 @@
 //! within [`WAIT_LIST`], and the send is built again. One retry per cause, so at most two per send (three builds). The
 //! core alone decides every build: a leaf the fresh list leaves out or revokes still refuses. Nothing was stored for a
 //! refused build (the instance refuses before it stores, and a play's cooldown mark is undone), so the rebuild is not a
-//! second send. Before each rebuild the call must still be in the same group; a send whose call was left is dropped.
+//! second send. Each build, under the core's lock, and each post, at its turn on the group's lane, checks that the call
+//! is still in the join the send was made in; a send whose call was left (or left and joined again) is dropped.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -107,25 +108,22 @@ pub(crate) enum SendError {
     Undecodable,
     /// The instance refused it.
     Api(ApiError),
-    /// No answer came.
-    Unanswered,
-    /// This device's call is no longer in the group.
+    /// This device's call is no longer in the join the send was made in: nothing was sealed or sent for it.
     Left,
 }
 
-/// What [`send_with`] needs of the world: the build, the post, the two reads, and where the call is.
+/// What [`send_with`] needs of the world: the build, the post and the two reads. The build and the post each answer
+/// [`SendError::Left`] when this device's call is no longer in the join the send was made in.
 #[async_trait::async_trait]
 pub(crate) trait Port: std::marker::Send {
-    /// Builds the send; the core's code when it refuses.
-    async fn build(&mut self) -> Result<Vec<u8>, String>;
-    /// Posts the built upload on its group's lane.
-    async fn post(&mut self, upload: Upload) -> Option<Result<Vec<u8>, ApiError>>;
+    /// Builds the send: [`SendError::Core`] with the core's code when it refuses.
+    async fn build(&mut self) -> Result<Vec<u8>, SendError>;
+    /// Posts the built upload on its group's lane: [`SendError::Api`] when the instance refuses it.
+    async fn post(&mut self, upload: Upload) -> Result<Vec<u8>, SendError>;
     /// Reads the group's leaves again, bounded.
     async fn refresh_leaves(&mut self);
     /// Reads the group to its end, bounded: whether it was.
     async fn catch_up(&mut self) -> bool;
-    /// Whether this device's call is still in the group.
-    fn still_in(&self) -> bool;
 }
 
 /// [`send`]'s loop over `port`.
@@ -134,43 +132,54 @@ pub(crate) async fn send_with(port: &mut dyn Port) -> Result<Vec<u8>, SendError>
     loop {
         let raw = match port.build().await {
             Ok(raw) => raw,
-            Err(code) if !refreshed && gate_pending(&code) => {
+            Err(SendError::Core(code)) if !refreshed && gate_pending(&code) => {
                 refreshed = true;
                 port.refresh_leaves().await;
-                if !port.still_in() {
-                    return Err(SendError::Left);
-                }
                 continue;
             }
-            Err(code) => return Err(SendError::Core(code)),
+            Err(e) => return Err(e),
         };
         let upload = Value::decode(&raw)
             .ok()
             .and_then(|v| upload_of(&v).ok())
             .ok_or(SendError::Undecodable)?;
         match port.post(upload).await {
-            Some(Ok(body)) => return Ok(body),
-            Some(Err(e)) if !caught_up && epoch_refused(&e) => {
+            Ok(body) => return Ok(body),
+            Err(SendError::Api(e)) if !caught_up && epoch_refused(&e) => {
                 caught_up = true;
                 if !port.catch_up().await {
                     return Err(SendError::Api(e));
                 }
-                if !port.still_in() {
-                    return Err(SendError::Left);
-                }
             }
-            Some(Err(e)) => return Err(SendError::Api(e)),
-            None => return Err(SendError::Unanswered),
+            Err(e) => return Err(e),
         }
     }
 }
 
-/// The client's [`Port`] for the call group `group` in the join `generation`; `build` seals under the core's lock;
-/// `in_flight`, when given, is set while an upload is out.
-struct Live<'a, F> {
-    inner: &'a Arc<Inner>,
+/// The join a send was made in: this device's call in the group `group`, in the join `generation`.
+#[derive(Clone)]
+struct Join {
+    inner: Arc<Inner>,
     group: [u8; 16],
     generation: u64,
+}
+
+impl Join {
+    /// Whether this device's call is still in that join. The same join too (M3): a leave and a rejoin of the same call
+    /// keep its group, and a press of the first join must not land in the second.
+    fn still_in(&self) -> bool {
+        let s = self.inner.snapshot();
+        s.voice.call.phase == CallPhase::In
+            && s.voice.call.group_id == Some(self.group)
+            && crate::features::voice::join_generation(&self.inner) == self.generation
+    }
+}
+
+/// The client's [`Port`] for the join `join`. The join is checked where it counts: under the core's lock, as the send is
+/// sealed (a wait for the lock may outlast a leave and a rejoin), and again when the group's lane gives the upload its
+/// turn, just before it goes to the transport. `in_flight`, when given, is set from then until the answer.
+struct Live<'a, F> {
+    join: Join,
     in_flight: Option<&'a AtomicBool>,
     build: F,
 }
@@ -185,46 +194,52 @@ where
         + std::marker::Send
         + 'static,
 {
-    async fn build(&mut self) -> Result<Vec<u8>, String> {
-        match try_core(self.inner.engine().core(), (self.build)()).await {
-            Ok(Ok(raw)) => Ok(raw),
-            Ok(Err(e)) => Err(e.code.to_owned()),
-            Err(_) => Err("E_CORE_POISONED".to_owned()),
+    async fn build(&mut self) -> Result<Vec<u8>, SendError> {
+        let (join, build) = (self.join.clone(), (self.build)());
+        let sealed =
+            move |core: &mut dilla_core::client::ClientCore| join.still_in().then(|| build(core));
+        match try_core(self.join.inner.engine().core(), sealed).await {
+            Ok(Some(Ok(raw))) => Ok(raw),
+            Ok(Some(Err(e))) => Err(SendError::Core(e.code.to_owned())),
+            Ok(None) => Err(SendError::Left),
+            Err(_) => Err(SendError::Core("E_CORE_POISONED".to_owned())),
         }
     }
 
-    async fn post(&mut self, upload: Upload) -> Option<Result<Vec<u8>, ApiError>> {
-        if let Some(f) = self.in_flight {
-            f.store(true, Ordering::Release);
-        }
-        let answer = self.inner.engine().post_uploads(vec![upload]).await.pop();
+    async fn post(&mut self, upload: Upload) -> Result<Vec<u8>, SendError> {
+        let (join, in_flight) = (&self.join, self.in_flight);
+        let at_turn = || {
+            let go = join.still_in();
+            if let (true, Some(f)) = (go, in_flight) {
+                f.store(true, Ordering::Release);
+            }
+            go
+        };
+        let engine = self.join.inner.engine();
+        let answer = engine.post_upload_at_turn(upload, at_turn).await;
         if let Some(f) = self.in_flight {
             f.store(false, Ordering::Release);
         }
-        answer
+        match answer {
+            Some(Ok(body)) => Ok(body),
+            Some(Err(e)) => Err(SendError::Api(e)),
+            None => Err(SendError::Left),
+        }
     }
 
     async fn refresh_leaves(&mut self) {
-        refresh_leaves(self.inner, self.group).await;
+        refresh_leaves(&self.join.inner, self.join.group).await;
     }
 
     async fn catch_up(&mut self) -> bool {
-        catch_up_within(self.inner, self.group, WAIT_LIST).await
-    }
-
-    /// The same join too (M3): a leave and a rejoin of the same call keep its group, and a press of the first join must
-    /// not land in the second.
-    fn still_in(&self) -> bool {
-        let s = self.inner.snapshot();
-        s.voice.call.phase == CallPhase::In
-            && s.voice.call.group_id == Some(self.group)
-            && crate::features::voice::join_generation(self.inner) == self.generation
+        catch_up_within(&self.join.inner, self.join.group, WAIT_LIST).await
     }
 }
 
 /// Builds with `build` and posts into this device's call group `group`, building again once per cause a join outran
-/// (see the module). Answers the instance's answer body. `in_flight`, when given, is set while an upload is out: a caller
-/// that gives up can tell a send that cannot have gone from one that may have.
+/// (see the module). Answers the instance's answer body. `in_flight`, when given, is set while an upload is out (from
+/// the moment the group's lane hands it to the transport): a caller that gives up can tell a send that cannot have gone
+/// from one that may have.
 pub(crate) async fn send<F, G>(
     inner: &Arc<Inner>,
     group: [u8; 16],
@@ -239,11 +254,13 @@ where
         + std::marker::Send
         + 'static,
 {
-    let generation = crate::features::voice::join_generation(inner);
-    send_with(&mut Live {
-        inner,
+    let join = Join {
+        inner: Arc::clone(inner),
         group,
-        generation,
+        generation: crate::features::voice::join_generation(inner),
+    };
+    send_with(&mut Live {
+        join,
         in_flight,
         build,
     })
@@ -278,22 +295,31 @@ mod tests {
     #[derive(Default)]
     struct Script {
         builds: VecDeque<Result<Vec<u8>, String>>,
-        posts: VecDeque<Option<Result<Vec<u8>, ApiError>>>,
+        posts: VecDeque<Result<Vec<u8>, ApiError>>,
         caught_up: bool,
         left_after_read: bool,
         left: bool,
         log: Vec<&'static str>,
     }
 
+    /// A script's build and post answer [`SendError::Left`] once the call was left, as [`Live`]'s do.
     #[async_trait::async_trait]
     impl Port for Script {
-        async fn build(&mut self) -> Result<Vec<u8>, String> {
+        async fn build(&mut self) -> Result<Vec<u8>, SendError> {
             self.log.push("build");
-            self.builds.pop_front().expect("a scripted build")
+            if self.left {
+                return Err(SendError::Left);
+            }
+            let built = self.builds.pop_front().expect("a scripted build");
+            built.map_err(SendError::Core)
         }
-        async fn post(&mut self, _: Upload) -> Option<Result<Vec<u8>, ApiError>> {
+        async fn post(&mut self, _: Upload) -> Result<Vec<u8>, SendError> {
             self.log.push("post");
-            self.posts.pop_front().expect("a scripted post")
+            if self.left {
+                return Err(SendError::Left);
+            }
+            let answer = self.posts.pop_front().expect("a scripted post");
+            answer.map_err(SendError::Api)
         }
         async fn refresh_leaves(&mut self) {
             self.log.push("refresh");
@@ -303,9 +329,6 @@ mod tests {
             self.log.push("catch_up");
             self.left |= self.left_after_read;
             self.caught_up
-        }
-        fn still_in(&self) -> bool {
-            !self.left
         }
     }
 
@@ -320,7 +343,7 @@ mod tests {
     fn a_pending_leaf_is_read_again_and_the_send_built_once_more() {
         let mut s = Script {
             builds: [Err("E_DEVICE_LIST_STALE".into()), Ok(built())].into(),
-            posts: [Some(Ok(vec![9]))].into(),
+            posts: [Ok(vec![9])].into(),
             ..Script::default()
         };
         assert_eq!(run(&mut s).unwrap(), vec![9]);
@@ -345,7 +368,7 @@ mod tests {
     fn an_epoch_refusal_reads_the_group_and_builds_once_more() {
         let mut s = Script {
             builds: [Ok(built()), Ok(built())].into(),
-            posts: [Some(Err(epoch())), Some(Ok(vec![9]))].into(),
+            posts: [Err(epoch()), Ok(vec![9])].into(),
             caught_up: true,
             ..Script::default()
         };
@@ -359,7 +382,7 @@ mod tests {
     fn after_a_catch_up_a_pending_leaf_is_read_again_too() {
         let mut s = Script {
             builds: [Ok(built()), Err("E_DEVICE_LIST_STALE".into()), Ok(built())].into(),
-            posts: [Some(Err(epoch())), Some(Ok(vec![9]))].into(),
+            posts: [Err(epoch()), Ok(vec![9])].into(),
             caught_up: true,
             ..Script::default()
         };
@@ -376,7 +399,7 @@ mod tests {
     fn each_cause_is_answered_once() {
         let mut s = Script {
             builds: [Ok(built()), Ok(built())].into(),
-            posts: [Some(Err(epoch())), Some(Err(epoch()))].into(),
+            posts: [Err(epoch()), Err(epoch())].into(),
             caught_up: true,
             ..Script::default()
         };
@@ -388,7 +411,7 @@ mod tests {
     fn a_catch_up_that_fails_keeps_the_refusal() {
         let mut s = Script {
             builds: [Ok(built())].into(),
-            posts: [Some(Err(epoch()))].into(),
+            posts: [Err(epoch())].into(),
             ..Script::default()
         };
         assert!(matches!(run(&mut s), Err(SendError::Api(e)) if epoch_refused(&e)));
@@ -403,15 +426,16 @@ mod tests {
             ..Script::default()
         };
         assert!(matches!(run(&mut s), Err(SendError::Left)));
+        assert_eq!(s.log, ["build", "refresh", "build"]);
         let mut s = Script {
             builds: [Ok(built())].into(),
-            posts: [Some(Err(epoch()))].into(),
+            posts: [Err(epoch())].into(),
             caught_up: true,
             left_after_read: true,
             ..Script::default()
         };
         assert!(matches!(run(&mut s), Err(SendError::Left)));
-        assert_eq!(s.log, ["build", "post", "catch_up"]);
+        assert_eq!(s.log, ["build", "post", "catch_up", "build"]);
     }
 
     #[test]
@@ -435,7 +459,7 @@ mod tests {
         ] {
             let mut s = Script {
                 builds: [Ok(built())].into(),
-                posts: [Some(Err(e))].into(),
+                posts: [Err(e)].into(),
                 caught_up: true,
                 ..Script::default()
             };
@@ -527,5 +551,154 @@ mod tests {
         assert!(gate_pending("E_TIER_MISMATCH"));
         assert!(!gate_pending("E_CORE_STATE"));
         assert!(!gate_pending("E_UMK_CHANGED"));
+    }
+}
+
+/// [`send`] over a client (its requests fail at once): where the join is checked, and when an upload counts as out.
+#[cfg(test)]
+mod live_tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use super::*;
+    use crate::state::AppState;
+
+    const GROUP: [u8; 16] = [7; 16];
+
+    fn built() -> Vec<u8> {
+        Value::Array(vec![
+            Value::Bytes(GROUP.to_vec()),
+            Value::Bytes(vec![1, 2, 3]),
+        ])
+        .encode()
+    }
+
+    /// A client in a call in `GROUP`, and the sender of its snapshots (kept, so the call stays in).
+    fn in_call() -> (
+        Arc<Inner>,
+        tokio::sync::watch::Sender<Arc<AppState>>,
+        tempfile::TempDir,
+    ) {
+        let mut state = AppState::default();
+        state.voice.call.phase = CallPhase::In;
+        state.voice.call.group_id = Some(GROUP);
+        let (tx, rx) = tokio::sync::watch::channel(Arc::new(state));
+        let store = Arc::new(std::sync::Mutex::new(
+            rusqlite::Connection::open_in_memory().unwrap(),
+        ));
+        let (inner, _, dir) = crate::client::tests::offline_inner_on(store, rx);
+        (inner, tx, dir)
+    }
+
+    /// One build's work under the core's lock.
+    type Sealing = Box<
+        dyn FnOnce(
+                &mut dilla_core::client::ClientCore,
+            ) -> Result<Vec<u8>, dilla_core::client::ClientError>
+            + std::marker::Send,
+    >;
+
+    /// A build that records whether it sealed anything.
+    fn recorded(sealed: Arc<AtomicBool>) -> impl FnMut() -> Sealing + std::marker::Send {
+        move || {
+            let sealed = sealed.clone();
+            Box::new(move |_: &mut dilla_core::client::ClientCore| {
+                sealed.store(true, Ordering::SeqCst);
+                Ok(built())
+            })
+        }
+    }
+
+    /// Review (PR #341): a send whose build waits for the core's lock while the call is left and joined again seals
+    /// nothing for the new join.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_build_that_waited_for_the_core_is_not_sealed_for_a_later_join() {
+        let (inner, _state, _dir) = in_call();
+        let core = inner.engine().core().clone();
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            let _guard = core.lock().unwrap();
+            locked_tx.send(()).unwrap();
+            let _ = held.recv();
+        });
+        locked_rx.recv().unwrap();
+        let sealed = Arc::new(AtomicBool::new(false));
+        let task = tokio::spawn({
+            let (inner, build) = (inner.clone(), recorded(sealed.clone()));
+            async move { send(&inner, GROUP, None, build).await }
+        });
+        // The build waits for the lock.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!task.is_finished());
+        crate::features::voice::leave_and_rejoin_for_test(&inner);
+        release.send(()).unwrap();
+        holder.join().unwrap();
+        let answer = tokio::time::timeout(Duration::from_secs(10), task).await;
+        assert!(
+            !sealed.load(Ordering::SeqCst),
+            "nothing sealed for the later join"
+        );
+        let answer = answer.expect("answered").unwrap();
+        assert!(matches!(answer, Err(SendError::Left)), "{answer:?}");
+    }
+
+    /// Review (PR #341): an upload that waits for its turn on the group's lane is not out yet (a caller that gives up
+    /// then knows it cannot have gone), and a call left and joined again meanwhile gets nothing of it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_upload_waiting_for_its_lane_is_not_out_and_not_sent_into_a_later_join() {
+        let (inner, _state, _dir) = in_call();
+        let lanes = inner.engine().lanes_for_test();
+        let key = format!("g:{}", crate::state::hex(&GROUP));
+        let (release, held) = tokio::sync::oneshot::channel::<()>();
+        let holder = tokio::spawn({
+            let (lanes, key) = (lanes.clone(), key.clone());
+            async move {
+                lanes
+                    .run(&key, async {
+                        let _ = held.await;
+                    })
+                    .await;
+            }
+        });
+        let queued = |n: usize| {
+            let (lanes, key) = (lanes.clone(), key.clone());
+            async move {
+                for _ in 0..500 {
+                    if lanes.queued(&key) >= n {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                panic!("the lane never held {n} jobs");
+            }
+        };
+        queued(1).await;
+        let (sealed, out) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let task = tokio::spawn({
+            let (inner, build, out) = (inner.clone(), recorded(sealed.clone()), out.clone());
+            async move { send(&inner, GROUP, Some(&out), build).await }
+        });
+        // Sealed, and in line behind the holder.
+        queued(2).await;
+        assert!(sealed.load(Ordering::SeqCst));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            !out.load(Ordering::SeqCst),
+            "not out while it waits for its turn"
+        );
+        crate::features::voice::leave_and_rejoin_for_test(&inner);
+        release.send(()).unwrap();
+        holder.await.unwrap();
+        let answer = tokio::time::timeout(Duration::from_secs(10), task)
+            .await
+            .expect("answered")
+            .unwrap();
+        assert!(matches!(answer, Err(SendError::Left)), "{answer:?}");
+        assert!(!out.load(Ordering::SeqCst));
     }
 }

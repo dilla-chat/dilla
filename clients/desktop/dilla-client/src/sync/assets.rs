@@ -204,16 +204,31 @@ impl Engine {
         uploads: Vec<Upload>,
     ) -> Vec<Result<Vec<u8>, ApiError>> {
         let mut out = Vec::with_capacity(uploads.len());
-        for (g, body) in uploads {
-            self.let_direct(g).await;
-            let api = self.api.clone();
-            out.push(
-                self.lanes
-                    .run(&key(&g), async move { api.post_upload(&g, body).await })
-                    .await,
-            );
+        for upload in uploads {
+            if let Some(answer) = self.post_upload_at_turn(upload, || true).await {
+                out.push(answer);
+            }
         }
         out
+    }
+
+    /// Posts one upload on its group's lane, as [`Self::post_uploads`] does, if `at_turn` still lets it when the lane
+    /// gives it its turn (the moment it is handed to the transport); `None` when it did not, and nothing was sent.
+    /// Dropped before its turn, nothing is sent either.
+    pub(crate) async fn post_upload_at_turn(
+        self: &Arc<Self>,
+        (g, body): Upload,
+        at_turn: impl FnOnce() -> bool + Send,
+    ) -> Option<Result<Vec<u8>, ApiError>> {
+        self.let_direct(g).await;
+        let api = self.api.clone();
+        let job = async move {
+            if !at_turn() {
+                return None;
+            }
+            Some(api.post_upload(&g, body).await)
+        };
+        self.lanes.run(&key(&g), job).await
     }
 
     /// The assets group `g` committed an Add from this device (`commit_now`, already on the group's lane): the one

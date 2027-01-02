@@ -166,13 +166,6 @@ fn a_refused_send_keeps_its_cause() {
         PlayRefused::Core("E_CORE_OTHER")
     );
     assert_eq!(
-        play_refused_of_send(&SendError::Unanswered),
-        PlayRefused::Refused {
-            status: 0,
-            code: "E_OTHER"
-        }
-    );
-    assert_eq!(
         play_refused_of_send(&SendError::Left),
         PlayRefused::NotInCall
     );
