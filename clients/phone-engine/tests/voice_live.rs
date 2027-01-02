@@ -1925,7 +1925,7 @@ impl WalkHost {
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .spawn()
-            .expect("cargo build --features voice --example walk-host");
+            .expect("no walk-host: cargo build --features voice --example walk-host, or DILLA_WALK_HOST");
         let out = child.stdout.take().unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {

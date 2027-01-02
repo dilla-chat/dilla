@@ -304,7 +304,8 @@ Apache-2.0. The published copy is the first commit that adds it (`vendor: liveki
 published`): the published crate minus its `Cargo.lock`, so the diff of that commit's successor
 shows the whole patch. Patched into the root workspace (`[patch.crates-io]`, 2026-11-22).
 
-Two changes.
+Two changes, and one unused import removed (`src/room/track/remote_audio_track.rs`, `DILLA PATCH`:
+`AudioTrackFeature`, which warned in every build of the path dependency).
 
 The first change (`src/rtc_engine/rtc_session.rs`, `DILLA PATCH`): a closed session's fast-publish
 negotiation stops. dillad's SFU asks for fast publish, and `execute_negotiation_with_retry` sends the
