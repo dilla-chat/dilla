@@ -120,6 +120,38 @@ test('a Calls handle however it is named or reached, in shipping code, is report
   }
 });
 
+// R1 review M2: the handle reached by a path to the function, not by a method call.
+test('a fully qualified call to Client::calls, in shipping code, is reported', () => {
+  for (const code of [
+    'let j = Client::calls(c).join(t);',
+    'let j = Client::calls(&c)\n        .join(t);',
+    'let j = <Client>::calls(&c).join(t);',
+    'let j = <dilla_client::Client>::calls(&c).join(t);',
+    'let j = <Client as Reach>::calls(&c).join(t);',
+    'let j = dilla_client::Client::calls(&c).join(t);',
+    'let reach = dilla_client::Client::calls;',
+    'let all = clients.iter().map(Client::calls);',
+    'let j = Client :: calls (&c).join(t);',
+    'let j = Client::r#calls(&c).join(t);',
+    'use dilla_client::Client as C;\n    let j = C::calls(&c).join(t);',
+  ]) {
+    const problems = tree({ ...ONE, 'clients/phone-engine/src/voice.rs': `fn f() {\n    ${code}\n}\n` }, checkOneCallDriver);
+    assert.equal(problems.length, 1, code);
+    assert.match(problems[0], /^clients\/phone-engine\/src\/voice\.rs:\d: a path to `Client::calls`/, problems[0]);
+  }
+});
+
+test('a module named calls is no path to the function', () => {
+  for (const code of [
+    'use dilla_client::calls;',
+    'pub(crate) use dilla_client::calls as media_calls;',
+    'use dilla_client::calls::CallPhase;',
+    'let p = dilla_client::calls::CallPhase::In;',
+    'let p = dilla_client::calls\n        ::CallPhase::In;',
+    'let n = sink.calls_made();',
+  ]) assert.deepEqual(bypasses(`fn f() {\n    ${code}\n}\n`), [], code);
+});
+
 test('a file is test code by its place next to a Cargo.toml or by a cfg(test) mod declaration, not by its name', () => {
   const call = 'pub fn f() { let m = calls.media_epoch(&g); }\n';
   const engine = 'clients/phone-engine';
