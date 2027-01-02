@@ -379,7 +379,11 @@ fn joins(p: &Phone) {
         .voice_join(p.room.clone(), true)
         .expect("the phone joins");
     let room = p.client.voice_room().expect("a room");
-    assert!(room.connected, "the media is in when voiceJoin answers");
+    assert!(
+        room.connected,
+        "the media is in when voiceJoin answers: {:?} {:?}",
+        room.phase, room.end
+    );
     assert!(p.host.inputs() >= 1, "the microphone is open");
 }
 
@@ -907,6 +911,63 @@ fn a_hold_told_as_a_call_starts_holds_that_call() {
     p.client.voice_leave().unwrap();
 }
 
+/// `voiceJoin` answers once its room is drawn connected (live, its media in), also while the client's publisher is
+/// slow to say the call is in (a busy publisher: a changed group's re-read, a loaded phone). The CI run of PR #342 saw it
+/// answer with the media in and the published call still joining.
+#[test]
+#[ignore = "needs dilla-testhost and the WASI core: see the top of this file"]
+fn a_join_answers_once_its_room_is_drawn_connected() {
+    let mut w = world("join-drawn");
+    let p = phone(&mut w, false, "join-drawn");
+    let client = p.client.clone();
+    let before = p.client.voice_media_joins_for_test();
+    // Once the call is published joining, the publisher is held until the media is in, and a moment past it: the call
+    // in waits behind it.
+    let slow = std::thread::spawn(move || {
+        let joining = || {
+            client
+                .with_client_for_test(|c| c.state().borrow().voice.call.phase == CallPhase::Joining)
+                .unwrap_or(false)
+        };
+        let end = Instant::now() + WAIT;
+        while !joining() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let held = client.with_client_for_test(|c| c.hold_publisher()).unwrap();
+        while client.voice_media_joins_for_test() == before && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        let _ = held.send(());
+    });
+    joins(&p);
+    slow.join().unwrap();
+    p.client.voice_leave().unwrap();
+    wait("the leave is shown", WAIT, || {
+        p.client
+            .with_client_for_test(|c| c.state().borrow().voice.call.phase == CallPhase::Idle)
+            .unwrap_or(false)
+    });
+
+    // Held from before the join: the state still shows no call while the join goes through, which is not its end.
+    let client = p.client.clone();
+    p.client.before_voice_issue_for_test(Box::new(move || {
+        let held = client.with_client_for_test(|c| c.hold_publisher()).unwrap();
+        let before = client.voice_media_joins_for_test();
+        let watched = client.clone();
+        std::thread::spawn(move || {
+            let end = Instant::now() + WAIT;
+            while watched.voice_media_joins_for_test() == before && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            std::thread::sleep(Duration::from_millis(500));
+            let _ = held.send(());
+        });
+    }));
+    joins(&p);
+    p.client.voice_leave().unwrap();
+}
+
 /// Security review of E2 (3): listen-only is enforced, not only drawn: a `voiceJoin(false)` in a running call with the
 /// microphone closes it, and the call goes on listen-only with no microphone stream open.
 #[test]
@@ -996,11 +1057,18 @@ fn the_room_never_says_off_while_a_microphone_stream_is_open() {
                     if n >= 4 && reads.load(Ordering::Acquire) >= 200 {
                         break;
                     }
+                    let seen = reads.load(Ordering::Acquire);
                     let joined = p.client.voice_join(p.room.clone(), allowed);
                     eprintln!(
                         "mode race: join allowed={allowed} -> {}",
                         joined.map_or_else(|e| e.to_string(), |()| "ok".into())
                     );
+                    // A join in the mode the call has answers at once: the room is read a few times before the next,
+                    // so a thread's joins never all run before the reads do.
+                    let end = Instant::now() + WAIT;
+                    while reads.load(Ordering::Acquire) < seen + 4 && Instant::now() < end {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
                 }
                 done.fetch_add(1, Ordering::AcqRel);
             })

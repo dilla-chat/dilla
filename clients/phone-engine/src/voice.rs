@@ -799,18 +799,24 @@ impl PhoneClient {
             if self.cancelled(ticket) {
                 return Err(refused("E_CANCELLED"));
             }
-            if lock(&self.voice.session)
+            // In as `voiceRoom` draws it connected: the media joined and the published call in. The client answers its
+            // join before its publisher shows the call in (a busy publisher shows it later), and the media may be in
+            // before that: the answer waits for both.
+            let joined = lock(&self.voice.session)
                 .as_ref()
-                .is_some_and(CallSession::media_joined)
-            {
+                .is_some_and(CallSession::media_joined);
+            let s = self.state();
+            if joined && s.voice.call.phase == CallPhase::In {
                 #[cfg(feature = "testing")]
                 if self.voice.media_in_fails.load(Ordering::Acquire) {
                     return Err(refused("E_TIMEOUT"));
                 }
                 return Ok(());
             }
-            let s = self.state();
-            if s.voice.call.phase == CallPhase::Idle && s.voice.call.next.is_none() {
+            // Over only when the client's own call says so too (its media link gone, set at once by every end): an idle
+            // the publisher has not moved on from yet is the state from before this join.
+            let linked = self.with(|c| c.voice().media().borrow().is_some())?;
+            if s.voice.call.phase == CallPhase::Idle && s.voice.call.next.is_none() && !linked {
                 let code = s
                     .voice
                     .call
