@@ -2457,6 +2457,16 @@ pub mod read_faults {
             .unwrap_or(0)
     }
 
+    /// Whether `client`'s engine holds a commit of `group` staged (built, not yet applied or dropped).
+    pub async fn commit_staged(client: &super::Client, group: [u8; 16]) -> bool {
+        client
+            .inner
+            .engine
+            .row(group)
+            .await
+            .is_some_and(|r| r.pending_commit)
+    }
+
     /// Whether nothing is queued or running on `group`'s lane in `client`'s engine.
     pub fn lane_idle(client: &super::Client, group: [u8; 16]) -> bool {
         client.inner.engine.lane_idle(group)

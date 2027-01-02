@@ -2639,7 +2639,9 @@ impl Engine {
                             if rebuild.cause == Cause::Timing {
                                 let _ = with_core(&self.core, move |c| c.commit_abort(&g)).await;
                             }
-                            self.clone().settle_refused(g, attempt, rebuild, 0).await;
+                            self.clone()
+                                .settle_refused(g, row.epoch, attempt, rebuild, 0)
+                                .await;
                         } else {
                             self.clone().catch_up_now(g, Source::Commit).await;
                         }
@@ -2667,8 +2669,9 @@ impl Engine {
         })
     }
 
-    /// After a refused commit of `g` (`rebuild`, on the group's lane): the log is read to its end; a commit still staged
-    /// after a conflict lost to another device's and is dropped (one that landed was taken by the read); then it is built
+    /// After a refused commit of `g` (`rebuild`, built at epoch `built_at`, on the group's lane): the log is read to its
+    /// end; the refused commit still staged after a conflict lost to another device's and is dropped (one that landed was
+    /// taken by the read); then it is built
     /// again within its cause's bound ([`Self::commit_again`]). Only a read that reached the end tells: one that fails
     /// partway may not have reached an own commit that landed, so the commit stays staged and the read is tried again
     /// after a wait, up to [`SETTLE_READS`] times, carrying the rebuild with it (the read owed after a failed one applies
@@ -2676,6 +2679,7 @@ impl Engine {
     fn settle_refused(
         self: Arc<Self>,
         g: Gid,
+        built_at: u64,
         attempt: Attempts,
         rebuild: Rebuild,
         reads: u32,
@@ -2685,14 +2689,29 @@ impl Engine {
                 if reads < SETTLE_READS && !self.stopped() {
                     let wait = SETTLE_WAIT * 2u32.pow(reads);
                     self.arm(wait, move |this| async move {
-                        let job = Arc::clone(&this).settle_refused(g, attempt, rebuild, reads + 1);
+                        let job = Arc::clone(&this).settle_refused(
+                            g,
+                            built_at,
+                            attempt,
+                            rebuild,
+                            reads + 1,
+                        );
                         this.lane_spawn(&key(&g), job);
                     });
                 }
                 return;
             }
+            #[cfg(feature = "testing")]
+            faults::settle_read(&self.core, &g).await;
+            // Only the refused commit: one built on the epoch it was built on (`built_at`). A commit staged since (a
+            // call's rotation stages its own off the lane, and sends it) is at a later epoch, and is not this one to
+            // drop: dropped, one that lands could no longer be taken, and the call would end as removed. In a call's
+            // group the refused commit leaves staging only by being applied (which moves the epoch) or dropped here.
             if rebuild.cause == Cause::Conflict
-                && self.row(g).await.is_some_and(|r| r.pending_commit)
+                && self
+                    .row(g)
+                    .await
+                    .is_some_and(|r| r.pending_commit && r.epoch == built_at)
             {
                 let _ = with_core(&self.core, move |c| c.commit_abort(&g)).await;
             }
@@ -5615,6 +5634,62 @@ pub mod faults {
             return std::future::pending().await;
         }
         answer
+    }
+
+    /// Groups whose next settle after a refused commit stages a commit of its own once its read reached the end, as a
+    /// call's rotation does off the lane ([`stage_during_settle`]); `true` once it did.
+    static STAGE: Mutex<Option<HashMap<[u8; 16], bool>>> = Mutex::new(None);
+
+    /// The next settle of a refused commit of `group` that reads to the end stages another (empty) commit right after its
+    /// read, before it decides whether to drop the refused one: a rotation staged in that window
+    /// ([`commit_staged_during_settle`] says when it was).
+    pub fn stage_during_settle(group: [u8; 16]) {
+        STAGE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_or_insert_with(HashMap::new)
+            .insert(group, false);
+    }
+
+    /// Waits up to `within` until a settle of `group` staged its commit.
+    pub async fn commit_staged_during_settle(group: [u8; 16], within: Duration) -> bool {
+        let mut rx = CHANGED.subscribe();
+        let staged = move || {
+            STAGE
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+                .and_then(|m| m.get(&group).copied())
+                == Some(true)
+        };
+        tokio::time::timeout(within, rx.wait_for(|_| staged()))
+            .await
+            .is_ok_and(|r| r.is_ok())
+    }
+
+    pub(super) async fn settle_read(core: &super::CoreHandle, group: &[u8; 16]) {
+        let armed = STAGE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .and_then(|m| m.get(group).copied())
+            == Some(false);
+        if !armed {
+            return;
+        }
+        let g = *group;
+        let none = super::Value::Array(Vec::new()).encode();
+        let staged = super::api::with_core(core, move |c| c.commit_build(&g, &none)).await;
+        if staged.is_ok() {
+            if let Some(m) = STAGE
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_mut()
+            {
+                m.insert(g, true);
+            }
+            changed();
+        }
     }
 
     /// A commit of `group` about to read its pending proposals waits here while the group is held.
