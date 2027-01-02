@@ -3218,6 +3218,25 @@ async fn an_import_reads_the_lists_of_senders_outside_its_group() {
     engine.stop();
 }
 
+/// PR #341 review: a shared read of a group's leaves whose list read failed is answered as failed, to the caller that
+/// started it and to one that comes while it is fresh (which reads nothing again): the voice loop leaves a call on a
+/// leaf verdict only after a read that succeeded, not on a cached list that may predate the device.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shared_leaf_read_that_failed_is_answered_as_failed() {
+    let (engine, _events, _sink) = gated_engine(0).await;
+    let lists = refused_lists(&engine).await;
+    let within = Duration::from_secs(10);
+    let once = engine.refresh_group_trust_once(G, within);
+    let read = tokio::time::timeout(AT_ONCE, once).await.expect("at once");
+    assert_eq!(lists.refused(), 1, "the list was asked for");
+    assert!(!read, "a read that failed is no read");
+    let once = engine.refresh_group_trust_once(G, within);
+    let again = tokio::time::timeout(AT_ONCE, once).await.expect("at once");
+    assert_eq!(lists.refused(), 1, "held back");
+    assert!(!again, "and still no read");
+    engine.stop();
+}
+
 /// Review of step 3a, I3 and N1: a member without a known list who joins a running call is read at once: the call is
 /// silent until then. A new member comes with an epoch: the messages of a call ask for no pass of its group, or a busy
 /// call would keep the pass of everything from its end.
@@ -3395,7 +3414,7 @@ async fn a_groups_pass_ends_though_its_caller_stopped_waiting() {
     lists.hold_trust_reads();
     let mut asks = Box::pin(engine.refresh_group_trust(G));
     tokio::select! {
-        () = &mut asks => panic!("the read is held"),
+        _ = &mut asks => panic!("the read is held"),
         waits = lists.trust_read_waiting(AT_ONCE) => assert!(waits),
     }
     drop(asks);

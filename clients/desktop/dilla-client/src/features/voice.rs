@@ -1161,14 +1161,22 @@ impl Voice {
                         let code = e.code.clone();
                         this.inner
                             .publish(move |s| hold_call(s, live.group_id, code, None));
-                        crate::features::call_send::refresh_leaves(&this.inner, live.group_id)
-                            .await;
+                        let read =
+                            crate::features::call_send::refresh_leaves(&this.inner, live.group_id)
+                                .await;
                         if this.inner.engine().stopped()
                             || lock(&this.rt()).generation != generation
                         {
                             continue;
                         }
-                        this.calls.media_epoch(&live.group_id)
+                        match this.calls.media_epoch(&live.group_id) {
+                            // The lists could not be read again (or not in time): a verdict now is the cached list's,
+                            // which may predate the device. It is no reason to leave: the call stays held, its keys
+                            // dropped, and the next poll asks again (the shared read holds a failed list back for
+                            // `WAIT_LIST`, so it is not read at every poll).
+                            Err(e) if !read && is_leaf_verdict(&e.code) => continue,
+                            judged => judged,
+                        }
                     }
                     other => other,
                 };

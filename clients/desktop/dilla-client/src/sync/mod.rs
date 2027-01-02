@@ -4428,12 +4428,14 @@ impl Engine {
     /// [`Self::refresh_group_trust`] once per epoch and `within` ([`LeafRefreshes`]): a leaf that stays pending is not
     /// read again and again. A caller that comes while such a read runs waits for it rather than getting nothing: its
     /// send is built again on the leaves that read found. The read is a task of its own, so a caller that stops waiting
-    /// cuts nothing. Answers whether the leaves were read for this call (by it, or by the read it waited for).
+    /// cuts nothing. Answers whether the group's leaves were read at this epoch, every list they asked for with it (by
+    /// this call, by the read it waited for, or by the one less than `within` ago): a read that failed is shared as one
+    /// that failed, so nobody decides on what a cached list says as if the list had been read again.
     pub async fn refresh_group_trust_once(&self, g: Gid, within: Duration) -> bool {
         let epoch = self.row(g).await.map(|r| r.epoch);
         let ask = guard(&self.leaf_refreshes).ask(g, epoch, Instant::now(), within);
         let mut done = match ask {
-            RefreshAsk::Fresh => return false,
+            RefreshAsk::Fresh(read) => return read,
             RefreshAsk::Wait(done) => done,
             RefreshAsk::Start(tx) => {
                 let done = tx.subscribe();
@@ -4441,25 +4443,27 @@ impl Engine {
                     return false;
                 };
                 this.clone().spawn_watched(async move {
-                    this.refresh_group_trust(g).await;
-                    tx.send_replace(true);
+                    let read = this.refresh_group_trust(g).await;
+                    tx.send_replace(Some(read));
                 });
                 done
             }
         };
-        done.wait_for(|read| *read).await.is_ok()
+        let ended = done.wait_for(Option::is_some).await;
+        ended.is_ok_and(|read| *read == Some(true))
     }
 
     /// controller.ts `refreshGroupTrust`: forgets which leaves of `g` were already fetched and reads them again, at once
     /// and only them, for somebody who waits (a send, a call). A pass already running steps aside after the person it is
     /// at, and what it did for `g` does not count: this never returns before the group's leaves were read after the
-    /// call.
-    pub async fn refresh_group_trust(&self, g: Gid) {
+    /// call. Answers whether every list they asked for was read ([`trust::TrustMemory::group_read`]).
+    pub async fn refresh_group_trust(&self, g: Gid) -> bool {
         let scope = trust::Scope::Group {
             id: g,
             again: trust::Again::Every,
         };
         self.refresh_group_scope(scope).await;
+        self.trust.lock().await.group_read(&g)
     }
 }
 
@@ -4475,21 +4479,22 @@ fn guard<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// When each group's leaves were last read again, at which epoch, and whether that read has ended
+/// How a read of a group's leaves ended: `None` while it runs, then whether every list was read.
+type LeafRead = tokio::sync::watch::Receiver<Option<bool>>;
+
+/// When each group's leaves were last read again, at which epoch, and how that read ended, if it has
 /// ([`Engine::refresh_group_trust_once`]).
 #[derive(Default)]
-pub(crate) struct LeafRefreshes(
-    HashMap<Gid, (Option<u64>, Instant, tokio::sync::watch::Receiver<bool>)>,
-);
+pub(crate) struct LeafRefreshes(HashMap<Gid, (Option<u64>, Instant, LeafRead)>);
 
 /// What [`LeafRefreshes::ask`] answers.
 pub(crate) enum RefreshAsk {
-    /// Read them: send `true` on it when the read has ended.
-    Start(tokio::sync::watch::Sender<bool>),
+    /// Read them: send how the read went on it when it has ended.
+    Start(tokio::sync::watch::Sender<Option<bool>>),
     /// A read of this epoch runs: wait for it to end.
-    Wait(tokio::sync::watch::Receiver<bool>),
-    /// They were read at this epoch less than `within` ago.
-    Fresh,
+    Wait(LeafRead),
+    /// They were read at this epoch less than `within` ago: whether every list was.
+    Fresh(bool),
 }
 
 impl LeafRefreshes {
@@ -4504,20 +4509,20 @@ impl LeafRefreshes {
         within: Duration,
     ) -> RefreshAsk {
         self.0.retain(|_, (_, at, done)| {
-            now.saturating_duration_since(*at) < within || !*done.borrow()
+            now.saturating_duration_since(*at) < within || done.borrow().is_none()
         });
         if let Some((e, _, done)) = self.0.get(&g)
             && *e == epoch
         {
-            if *done.borrow() {
-                return RefreshAsk::Fresh;
+            if let Some(read) = *done.borrow() {
+                return RefreshAsk::Fresh(read);
             }
             // Still running, unless its sender went without ending it.
             if done.has_changed().is_ok() {
                 return RefreshAsk::Wait(done.clone());
             }
         }
-        let (tx, rx) = tokio::sync::watch::channel(false);
+        let (tx, rx) = tokio::sync::watch::channel(None);
         self.0.insert(g, (epoch, now, rx));
         RefreshAsk::Start(tx)
     }

@@ -80,9 +80,10 @@ pub fn epoch_refused(e: &ApiError) -> bool {
 /// Reads `group`'s leaves again, within [`WAIT_LIST`] (the voice loop's and a send's answer to a pending leaf), unless
 /// they were read again at the group's current epoch less than [`WAIT_LIST`] ago: a leaf that stays pending (a list that
 /// cannot be read) is not read again at every send and every poll ([`crate::sync::Engine::refresh_group_trust_once`]).
-pub(crate) async fn refresh_leaves(inner: &Inner, group: [u8; 16]) {
+/// Answers whether every list was read, in time: only then does a leaf verdict after it judge a fresh list.
+pub(crate) async fn refresh_leaves(inner: &Inner, group: [u8; 16]) -> bool {
     let once = inner.engine().refresh_group_trust_once(group, WAIT_LIST);
-    let _ = tokio::time::timeout(WAIT_LIST, once).await;
+    tokio::time::timeout(WAIT_LIST, once).await == Ok(true)
 }
 
 /// Reads `group` to its end for a send, waiting `within` at most for the answer: whether it was read in time. The
@@ -469,12 +470,13 @@ mod tests {
     }
 
     /// Review I-B: a leaf that stays pending is read again once per epoch and [`WAIT_LIST`], however often it is asked.
+    /// Its list cannot be read here, and whoever asks meanwhile is told so (PR #341 review): not that it was read.
     #[test]
     fn a_pending_leaf_is_read_again_a_bounded_number_of_times() {
         use crate::sync::{LeafRefreshes, RefreshAsk};
         let mut memo = LeafRefreshes::default();
         let t = tokio::time::Instant::now();
-        // Each read that starts ends at once.
+        // Each read that starts fails at once.
         let reads = |memo: &mut LeafRefreshes, g, epoch, ms: u64| match memo.ask(
             g,
             epoch,
@@ -482,11 +484,14 @@ mod tests {
             WAIT_LIST,
         ) {
             RefreshAsk::Start(tx) => {
-                tx.send_replace(true);
+                tx.send_replace(Some(false));
                 1
             }
             RefreshAsk::Wait(_) => panic!("no read runs"),
-            RefreshAsk::Fresh => 0,
+            RefreshAsk::Fresh(read) => {
+                assert!(!read, "a failed read is shared as failed");
+                0
+            }
         };
         // A second for a minute, at one epoch: once per WAIT_LIST.
         let asked: usize = (0..60)
@@ -517,14 +522,14 @@ mod tests {
         let RefreshAsk::Wait(mut done) = memo.ask(GROUP, Some(3), at(1_000), WAIT_LIST) else {
             panic!("the second caller waits for that read");
         };
-        let waiter = tokio::spawn(async move { done.wait_for(|read| *read).await.is_ok() });
+        let waiter = tokio::spawn(async move { *done.wait_for(Option::is_some).await.unwrap() });
         tokio::task::yield_now().await;
         assert!(!waiter.is_finished(), "not before the read ends");
-        tx.send_replace(true);
-        assert!(waiter.await.unwrap(), "answered once it ends");
+        tx.send_replace(Some(true));
+        assert_eq!(waiter.await.unwrap(), Some(true), "answered once it ends");
         assert!(matches!(
             memo.ask(GROUP, Some(3), at(2_000), WAIT_LIST),
-            RefreshAsk::Fresh
+            RefreshAsk::Fresh(true)
         ));
         assert!(matches!(
             memo.ask(GROUP, Some(3), at(11_000), WAIT_LIST),

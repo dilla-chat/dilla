@@ -663,6 +663,18 @@ impl TrustMemory {
             && !self.none_accepted.contains(user)
     }
 
+    /// Whether the last pass that read `group`'s leaves read every list it asked for: the leaves could be loaded, and no
+    /// leaf of the group failed but on the core's own verdict (a list read and judged is a read, a refused or stale read
+    /// is not). What a send or a call decides on a leaf verdict after a read that failed is a cached list's, not this one.
+    pub(crate) fn group_read(&self, group: &[u8; 16]) -> bool {
+        let prefix = format!("{}:", crate::state::hex(group));
+        let failed = |(key, r): (&String, &Retry)| {
+            (key == UNLOADED || key.starts_with(&prefix))
+                && !LEAF_VERDICTS.contains(&r.code.as_str())
+        };
+        !self.leaves_unread && !self.retry.iter().any(failed)
+    }
+
     /// When the earliest failed leaf is due again, if any.
     pub fn next_retry(&self) -> Option<tokio::time::Instant> {
         self.retry.values().map(|r| r.due).min()
