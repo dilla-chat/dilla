@@ -188,9 +188,10 @@ public enum RouteChange: Sendable { case newDevice, deviceGone, reset, other }
 
   /// An `AVAudioSession.routeChangeNotification`. A headset put in is the person's choice over the speaker; a headset taken out
   /// leaves the sound where the system puts it. Only the system's own reset drops the speaker the person picked: a way picked
-  /// outside the sheet is theirs too, and stays.
+  /// outside the sheet (Control Center, the system's picker) is theirs too, and stays, the speaker or not, over later resets.
   public func routeChanged(_ why: RouteChange = .other) {
     if why == .newDevice { speaker = false }
+    if why == .other { speaker = live && port.routeIsSpeaker }
     if why == .reset { keepSpeaker() }
     sense()
     routesChanged()
@@ -253,7 +254,8 @@ public enum RouteChange: Sendable { case newDevice, deviceGone, reset, other }
   var isLive: Bool { get }
   func join(channelId: String) async
   func setMuted(_ on: Bool) async
-  func setDeafened(_ on: Bool)
+  /// Returns once the engine has taken it, as setMuted does.
+  func setDeafened(_ on: Bool) async
   func leave() async
   func engineEnded() async
   func engineMuted(_ on: Bool) async
@@ -295,6 +297,10 @@ extension CallKitController: PhoneCall {}
     var showing: Bool?
     /// The engine's latest, also what came while `showing` was on its way: shown once that is done.
     var wanted: Bool?
+    /// A refused unmute waits to be asked once more: the views that come meanwhile ask nothing of their own.
+    var retrying = false
+    /// The unmute was refused twice: not asked again until the engine mutes once more.
+    var unmuteRefused = false
   }
   private var call: Call?
   private var nextRoute: CallRoute?
@@ -333,14 +339,22 @@ extension CallKitController: PhoneCall {}
       guard current.joined || current.joining else { return }
       let micAllowed = current.micAllowed
       // A move waits behind the join and the moves before it: it is left out once its call is over or ending, so the engine is never
-      // sent into a room without the system's call. One that reached the engine all the same is left again.
+      // sent into a room without the system's call. One that reached the engine all the same is left again, whatever call came
+      // since, and before anything asked after it runs (the next call's join waits for this): a leave can land before the engine
+      // begins the move, and the move then ends in the room.
       let live: @MainActor @Sendable () -> Bool = { [weak self] in self?.call.map { $0.id == current.id && !$0.ending } ?? false }
       line.send(
         { try $0.voiceJoin(channelId: channelId, micAllowed: micAllowed) },
         then: { [weak self] done in
           guard let self else { return }
           guard live() else {
-            if done, self.call == nil || self.call?.id == current.id { self.line.sendNow { try $0.voiceLeave() } }
+            guard done else { return }
+            _ = await self.line.sendNow { try $0.voiceLeave() }.value
+            // The hold the next call told is that call's: a leave between ends it with the call the engine was in, so it is told again.
+            if let next = self.call, next.id != current.id, next.joining || next.joined {
+              let held = !next.pauses.isEmpty
+              _ = await self.line.sendNow { try $0.voiceInterrupted(on: held) }.value
+            }
             return
           }
           guard !done else { return }
@@ -366,6 +380,8 @@ extension CallKitController: PhoneCall {}
     case .callKit:
       do { try await system.request(.start(id)) } catch {
         note(.startRefused)
+        // Whatever the engine was left in before (a move it finished late) goes with the call that did not start.
+        _ = await line.sendNow { try $0.voiceLeave() }.value
         await finish(failed: true, report: false)
       }
     case .inApp:
@@ -377,6 +393,7 @@ extension CallKitController: PhoneCall {}
 
   /// The app's mute: through CallKit, so its mute and the app's show the same. Where CallKit refuses, a mute still closes the
   /// microphone (the room's dock shows the engine's state), and an unmute does nothing.
+  /// Returns once the engine has taken what it asked (or refused it): a room read after this shows the engine's answer.
   public func setMuted(_ on: Bool) async {
     guard let call else { return }
     switch route {
@@ -387,12 +404,13 @@ extension CallKitController: PhoneCall {}
       }
     case .inApp: mute(on)
     }
+    await line.settled()
   }
 
   /// The person's deafen: CallKit has none of its own; the lock screen shows it as muted (`engineMuted`).
-  public func setDeafened(_ on: Bool) {
+  public func setDeafened(_ on: Bool) async {
     guard let current = call, !current.ending else { return }
-    line.send { try $0.voiceDeafen(on: on) }
+    _ = await line.send { try $0.voiceDeafen(on: on) }.value
   }
 
   /// What the engine says of the microphone (any but on, or deafened): CallKit is asked to show the same, and the engine is not
@@ -400,25 +418,29 @@ extension CallKitController: PhoneCall {}
   public func engineMuted(_ on: Bool) async {
     guard route == .callKit, call?.joined == true else { return }
     call?.wanted = on
+    if on { call?.unmuteRefused = false }
     await show()
   }
 
   /// The engine's latest on the lock screen, one request at a time. A refused mute is not asked again as it was, so a system that
   /// refuses is not asked in a loop. A refused unmute is asked once more a while later (`retried`): a lock screen left muted while
-  /// the engine is live says less than is true.
+  /// the engine is live says less than is true. Once per refusal, whatever views come (`retrying`, `unmuteRefused`).
   private func show(refused: Bool? = nil, retried: Bool = false) async {
-    guard let current = call, !current.ending, current.restoring == nil, current.showing == nil, let on = current.wanted,
-      current.shownMuted != on, on != refused
+    guard let current = call, !current.ending, current.restoring == nil, current.showing == nil, !current.retrying,
+      let on = current.wanted, current.shownMuted != on, on != refused, on || !current.unmuteRefused
     else { return }
     call?.showing = on
     do { try await system.request(.mute(current.id, on)) } catch {
       guard call?.id == current.id else { return }
       call?.showing = nil
       if !on, !retried {
+        call?.retrying = true
         await later(Self.retryAfter)
         guard call?.id == current.id else { return }
+        call?.retrying = false
         return await show(retried: true)
       }
+      if !on { call?.unmuteRefused = true }
       await show(refused: on, retried: retried)
     }
   }
