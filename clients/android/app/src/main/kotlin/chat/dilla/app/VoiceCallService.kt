@@ -287,6 +287,10 @@ class VoiceCallService : Service() {
         /** Whether the call's notification is up: the tests on the phone ask. */
         fun isShowing(context: Context): Boolean = context.getSystemService(NotificationManager::class.java).activeNotifications.any { it.id == NOTIFICATION }
 
+        /** What the action of that [title] on the call's notification sends, as it is posted now: the tests on the phone press it. */
+        fun actionOf(context: Context, title: String): PendingIntent? = context.getSystemService(NotificationManager::class.java).activeNotifications
+            .firstOrNull { it.id == NOTIFICATION }?.notification?.actions?.firstOrNull { it.title.toString() == title }?.actionIntent
+
         /** The notification's Leave, as the system sends it: the tests on the phone press it. */
         fun leaveIntent(context: Context): PendingIntent = PendingIntent.getService(context, 1, Intent(context, VoiceCallService::class.java).setAction(LEAVE), PendingIntent.FLAG_IMMUTABLE)
 
