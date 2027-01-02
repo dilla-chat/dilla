@@ -4196,12 +4196,13 @@ async fn feeds_that_hang_leave_room_for_the_person() {
     engine.stop();
 }
 
-/// A refused commit is built again only for its timing, each cause within its bound: another commit that won the epoch
-/// (409, spread out, [`super::COMMIT_RETRY_MAX`] tries) and a 422 for the epoch or a later proposal (once). A 422 of any
-/// other rule judges the commit itself, and so does any other refusal.
+/// A refused commit is built again only for its timing, each cause within its own bound: another commit that won the
+/// epoch (409, spread out, [`super::COMMIT_RETRY_MAX`] tries) and a 422 for the epoch or a later proposal (once). A 422
+/// of any other rule judges the commit itself, and so does any other refusal. The bounds are counted apart: a
+/// conflict's rebuilds leave a timing refusal its one.
 #[test]
 fn only_a_refusal_for_its_timing_builds_a_commit_again() {
-    use super::{COMMIT_RETRY_MAX, Rebuild, rebuild_after};
+    use super::{Attempts, COMMIT_RETRY_MAX, Cause, Rebuild, rebuild_after};
     let rule = |r: &str| ApiError {
         extra: vec![Value::Text(r.into())],
         ..ApiError::local(422, "E_COMMIT_INVALID", "")
@@ -4210,11 +4211,13 @@ fn only_a_refusal_for_its_timing_builds_a_commit_again() {
     assert_eq!(
         conflict,
         Some(Rebuild {
+            cause: Cause::Conflict,
             tries: COMMIT_RETRY_MAX,
             jitter: true
         })
     );
     let once = Some(Rebuild {
+        cause: Cause::Timing,
         tries: 1,
         jitter: false,
     });
@@ -4229,4 +4232,13 @@ fn only_a_refusal_for_its_timing_builds_a_commit_again() {
     ] {
         assert_eq!(rebuild_after(&other), None, "{}", other.code);
     }
+    let after_conflicts =
+        (0..COMMIT_RETRY_MAX).fold(Attempts::default(), |a, _| a.after(Cause::Conflict));
+    assert_eq!(after_conflicts.of(Cause::Conflict), COMMIT_RETRY_MAX);
+    assert_eq!(
+        after_conflicts.of(Cause::Timing),
+        0,
+        "a timing refusal keeps its one rebuild"
+    );
+    assert_eq!(after_conflicts.after(Cause::Timing).of(Cause::Timing), 1);
 }

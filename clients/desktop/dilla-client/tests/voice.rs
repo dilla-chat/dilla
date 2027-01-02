@@ -1805,14 +1805,10 @@ async fn landed_commit_answered_409(read_fails: bool, tag: &'static str) {
         .call
         .group_id
         .expect("bob's call group");
-    lose_commit(
-        group,
-        if read_fails {
-            Lost::LandedThenResentReadFails(w.bob.device_id)
-        } else {
-            Lost::LandedThenResent
-        },
-    );
+    lose_commit(group, Lost::LandedThenResent);
+    if read_fails {
+        dilla_client::sync::faults::then_fail_read(group, w.bob.device_id);
+    }
     a.voice().leave().await.unwrap().expect("alice leaves");
     assert!(
         commit_lost(group, WAIT).await,
@@ -1841,9 +1837,39 @@ async fn landed_commit_answered_409(read_fails: bool, tag: &'static str) {
     );
 }
 
-/// Alice leaves the call; bob's first commit of her Remove is answered `how`; bob's roster drops her all the same.
+/// [`remove_commit_refused`] with one refusal.
 async fn remove_commit_refused_once(how: dilla_client::sync::faults::Lost, tag: &'static str) {
-    use dilla_client::sync::faults::{commit_lost, lose_commit};
+    remove_commit_refused(&[how], false, tag).await;
+}
+
+/// PR #343 review: the read a timing refusal asks for fails before it reads anything. Nothing new is in the group's
+/// log then, so the read owed after it applies nothing and arms no volunteer: the rebuild waits for a read that reaches
+/// the end, rather than for the instance's next election, and bob's roster drops alice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_remove_commit_refused_for_its_epoch_survives_a_failed_read() {
+    use dilla_client::sync::faults::Lost;
+    remove_commit_refused(&[Lost::RefusedForEpoch], true, "voice-commit-epoch-read").await;
+}
+
+/// PR #343 review: each cause has its own bound. A conflict's rebuild (attempt 1) refused for its epoch is still built
+/// once more, not taken for a second timing refusal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_conflict_then_an_epoch_refusal_are_each_built_again() {
+    use dilla_client::sync::faults::Lost;
+    let how = [Lost::RefusedAsConflict, Lost::RefusedForEpoch];
+    remove_commit_refused(&how, false, "voice-commit-conflict-epoch").await;
+}
+
+/// Alice leaves the call; bob's first commits of her Remove are answered `how`, in turn (and then, with `read_fails`,
+/// his next read of the group fails); bob's roster drops her all the same.
+async fn remove_commit_refused(
+    how: &[dilla_client::sync::faults::Lost],
+    read_fails: bool,
+    tag: &'static str,
+) {
+    use dilla_client::sync::faults::{commit_lost, lose_commits};
     let w = world(tag).await;
     let (a, b) = (client(&w.alice).await, client(&w.bob).await);
     enter(&a, w.voice).await;
@@ -1856,7 +1882,10 @@ async fn remove_commit_refused_once(how: dilla_client::sync::faults::Lost, tag: 
         .call
         .group_id
         .expect("bob's call group");
-    lose_commit(group, how);
+    lose_commits(group, how);
+    if read_fails {
+        dilla_client::sync::faults::then_fail_read(group, w.bob.device_id);
+    }
     a.voice().leave().await.unwrap().expect("alice leaves");
     assert!(
         commit_lost(group, WAIT).await,
